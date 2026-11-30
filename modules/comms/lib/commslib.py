@@ -45,6 +45,14 @@ CHANNEL = {
 DEFAULT_CAP = 10
 ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[A-Za-z]{2,}")
 _SCRUB_ADDRESS = re.compile(r"[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
+# Any token still holding an `@` after the address pass (an IDN domain, a dotless or bracketed host):
+# output never prints one, whatever its shape.
+_SCRUB_AT = re.compile(r"[^\s<>]*@[^\s<>]*")
+# A phone-length digit run glued to a word (`Sam_15550000003`), which PHONE_IN_TEXT's word boundaries
+# skip; never one that starts inside a longer number or at a whole date.
+_GLUED_DIGITS = re.compile(r"(?<!\d)(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\+?\d(?:[.\-()]?\d){6,}")
+# Direction controls a display name may not carry; other format characters (ZWJ, a soft hyphen) may.
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 NUMBERISH = re.compile(r"[\s\d+().\-]{5,}")
 ISO_DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
 _PHONE_SEP = r"(?:(?! \d{4}-\d{2}\b)(?: ?(?:[.\-]? ?\(|(?:\) ?[.\-]?)|[.\-]) ?| ))?"
@@ -104,13 +112,13 @@ def is_numberish(s: str) -> bool:
 
 
 def scrub_address(text: str) -> str:
-    """Replace anything shaped like an e-mail address with `…`."""
-    return _SCRUB_ADDRESS.sub("…", text)
+    """Replace anything shaped like an e-mail address, or any other token holding `@`, with `…`."""
+    return _SCRUB_AT.sub("…", _SCRUB_ADDRESS.sub("…", text))
 
 
 def scrub_pii(text: str) -> str:
     """Replace anything shaped like an e-mail address or phone number with `…`."""
-    return PHONE_IN_TEXT.sub("…", _SCRUB_ADDRESS.sub("…", text))
+    return _GLUED_DIGITS.sub("…", PHONE_IN_TEXT.sub("…", scrub_address(text)))
 
 
 def _safe_word(val: object) -> str:
@@ -125,7 +133,9 @@ def _scrub_label_part(raw: str) -> str:
     s = "".join(" " if c in "\r\n\t" else c for c in (raw or "")
                 if c in "\r\n\t" or not unicodedata.category(c).startswith("C"))
     s = _SCRUB_ADDRESS.sub(" … ", s)
+    s = _SCRUB_AT.sub(" … ", s)
     s = PHONE_IN_TEXT.sub(" … ", s)
+    s = _GLUED_DIGITS.sub(" … ", s)
     s = re.sub(r"(?<![\w-])(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\d{5,}(?![\w-])", " … ", s)
     s = " ".join(s.split())
     return "…" if is_numberish(s) else s
@@ -280,17 +290,11 @@ def anchor_checkout(
     scopes = (reg or {}).get("scopes") or {}
     repos = (reg or {}).get("repos") or {}
     sc = scopes.get(scope_name)
-    ms = sc.get("repos") if isinstance(sc, dict) else None
-    if not (isinstance(ms, list) and ms and isinstance(ms[0], str) and ms[0]):
+    # book.md: the anchor is scope_members(sc, repos)[0], so a first glob with no hits moves on.
+    members = common.scope_members(sc, repos) if isinstance(sc, dict) else []
+    if not (members and isinstance(members[0], str) and members[0]):
         return None
-    first = ms[0]
-    if common.is_glob(first):
-        hits = sorted(k for k in repos if isinstance(k, str) and fnmatch.fnmatchcase(k, first))
-        if not hits:
-            return None
-        key = hits[0]
-    else:
-        key = first
+    key = members[0]
     if _has_ctrl(key):
         return None
     if key.startswith("/"):
@@ -356,10 +360,13 @@ class Caller:
         attended: bool = False,
         terminal: bool = False,
         reg: dict[str, Any] | None = None,
+        scopes: Sequence[str] | None = None,
     ) -> None:
         kind, _, rest = word.partition(":")
         self.kind = kind
-        self.scopes = tuple(s for s in rest.split(",") if s) if rest else ()
+        # caller_scope hands the names in whole: a scope name may hold a comma, which the word cannot carry.
+        self.scopes = (tuple(scopes) if scopes is not None
+                       else tuple(s for s in rest.split(",") if s) if rest else ())
         self.attended = bool(attended)
         self.terminal = bool(terminal)
         self.reg = reg
@@ -627,9 +634,10 @@ def caller_scope(
             only_roots = own_map[only][0]
             if dirs and all(p == touched and _truly_inside_scope(d, only, reg, hm, projects, only_roots)
                             for d, p in zip(dirs, per)):
-                return Caller("conf:" + only, attended=att, terminal=term, reg=reg)
+                return Caller("conf:" + only, attended=att, terminal=term, reg=reg, scopes=(only,))
         return Caller("mixed:", attended=att, terminal=term, reg=reg)
-    return Caller("open:" + ",".join(_open_scope_hits(here, reg, projects)), attended=att, terminal=term, reg=reg)
+    hits = list(_open_scope_hits(here, reg, projects))
+    return Caller("open:" + ",".join(hits), attended=att, terminal=term, reg=reg, scopes=tuple(hits))
 
 
 # ---------------------------------------------------------------- the book: two file shapes, closed by shape
@@ -753,10 +761,22 @@ def account_problems(
     return None, notes
 
 
+def _has_label_ctrl(s: str) -> bool:
+    """A name's or handle's own rule: control, surrogate, private and unassigned characters, and direction
+    controls; format characters such as ZWJ (an emoji sequence) or a soft hyphen are a name's own."""
+    return bool(_BIDI.search(s)) or any(unicodedata.category(c) in ("Cc", "Cs", "Co", "Cn") for c in s)
+
+
 def _bad_label_text(s: object) -> bool:
     return (not (isinstance(s, str) and s.strip())
-            or _has_ctrl(s) or "@" in s or bool(ADDRESS.search(s))
-            or bool(PHONE_IN_TEXT.search(s)) or is_numberish(s))
+            or _has_label_ctrl(s) or "@" in s or bool(ADDRESS.search(s))
+            or bool(PHONE_IN_TEXT.search(s)) or _numberish_whole(s))
+
+
+def _numberish_whole(s: str) -> bool:
+    """policy.py's whole-text rule: a name or handle made of digits and separators, a date shape included."""
+    t = s.strip()
+    return bool(t and any(c.isdigit() for c in t) and NUMBERISH.fullmatch(t))
 
 
 def contact_problems(
@@ -764,6 +784,8 @@ def contact_problems(
     file_scope: str | None,
     reg_info: Mapping[str, set[str]],
 ) -> tuple[str | None, list[str]]:
+    if isinstance(c.get("name"), str) and _BIDI.search(c["name"]):
+        return "a name holding a direction control", []
     if _bad_label_text(c.get("name")):
         return "a name shaped like an address or a number", []
     why = scopes_problem(c, file_scope, reg_info)
@@ -1179,7 +1201,7 @@ def decide(
     target: object = "",
     facts: object = None,
     *,
-    sends_today: int = 0,
+    sends_today: int | None = None,
 ) -> Decision:
     """Decide whether `caller` may run `verb` on `account_id` and `target`."""
     if facts is None:
@@ -1253,7 +1275,7 @@ def _send_or_reply(
     target: object,
     flags: set[str],
     facts_map: Mapping[str, Any],
-    sends_today: int,
+    sends_today: int | None,
 ) -> Decision:
     channel = CHANNEL[acct["rig"]]
     state_map = book.get("state")

@@ -428,7 +428,7 @@ def run_suite(T: Path) -> None:
             )
         caller = caller_cache[ckey]
         cur_book = torn_book_obj if cword == "torn:" else (corrupt_scope_book if "tornbook" in flags_set else book)
-        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), flags_set)
+        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), flags_set, sends_today=0)
         if got != expected:
             mismatches += 1
             print("FAIL  cases.csv:%d (%s %s %s): expected [%s] got [%s]"
@@ -444,11 +444,21 @@ def run_suite(T: Path) -> None:
     check("sends_today=19 under cap=20 sends with handle", (str(d19), d19.handles), ("send", (em("sam", "example.com"),)))
     check("sends_today=20 at cap=20 drafts", str(d20), "draft")
     check("negative or boolean sends_today fails closed to draft", (str(dbad), str(dbool)), ("draft", "draft"))
+    dnone = commslib.decide(book, open_caller, "send", "me", ["Sam Example"])
+    check("a send with no sends_today handed in drafts", str(dnone), "draft")
+    check("output scrub hides an IDN, dotless or bracketed address",
+          [commslib.scrub_pii(x) for x in ("id jo@почта.рф bad", "sam@intranet", "<sam@[192.0.2.1]>")],
+          ["id … bad", "…", "<…>"])
+    check("sender_label never prints an address of any shape",
+          "@" in commslib.sender_label("boss@почта.рф", "boss@почта.рф"), False)
+    check("a date-shaped number closes as a name or handle",
+          (commslib._bad_label_text("0701-23-45"), commslib._bad_label_text("1234-56-78"),
+           commslib._bad_label_text("Project 2026-11-28")), (True, True, False))
 
     acme_caller = commslib.caller_scope(cwd=projects / "acme", sid=None, reg_path=reg_file, home=hm)
     drep = commslib.decide(book, acme_caller, "reply", "acme-code",
                            {"from": em("SAM", "EMPLOYER.EXAMPLE"), "authenticated": True,
-                            "replyto": em("trap", "elsewhere.example")})
+                            "replyto": em("trap", "elsewhere.example")}, sends_today=0)
     check("authenticated reply uses book handle and ignores replyto",
           (str(drep), drep.handles, drep.unknown_sender), ("send", (em("sam", "employer.example"),), False))
     dunk = commslib.decide(book, acme_caller, "reply", "acme-code",
@@ -515,6 +525,21 @@ def run_suite(T: Path) -> None:
                     "scopes": {"corp": {"repos": ["missing-first", "venture"], "confidential": True}}}
     check("anchor_checkout is None when first member is not cloned here",
           commslib.anchor_checkout("corp", uncloned_reg, projects_dir=projects), None)
+    glob_first = {"repos": {"venture": {}},
+                  "scopes": {"corp": {"repos": ["corp-*", "venture"], "confidential": True}}}
+    check("anchor_checkout moves past a first glob with no hits, as scope_members does",
+          commslib.anchor_checkout("corp", glob_first, projects_dir=projects), projects / "venture")
+    comma = commslib.Caller("open:x,venture", scopes=("x,venture",))
+    check("a scope name holding a comma stays one scope", comma.scopes, ("x,venture",))
+    check("names with ZWJ or a soft hyphen stay live; a direction control closes on its own reason",
+          [(lambda r: r if r and "name" in r else None)(
+              commslib.contact_problems({"name": n, "handles": {"mail": em("sam", "example.com")}}, None, {})[0])
+           for n in ("Family \U0001f468\u200d\U0001f469", "Jos\u00e9 \u00adRuiz", "Evil \u202eabc")],
+          [None, None, "a name holding a direction control"])
+    check("a phone-length run glued to a word is scrubbed on output",
+          [commslib.scrub_pii(x) for x in ("Sam_15550000003", "Sam+15550000003", "Project 2026-11-28")]
+          + ["5550000003" in commslib.sender_label("Sam_5550000003", em("x", "ex.example"))],
+          ["Sam_…", "Sam…", "Project 2026-11-28", False])
 
     # Extra closed shapes & playbook path containment (`spec/book.md`).
     inside_pb = projects / "acme" / "playbook.md"
@@ -732,6 +757,20 @@ def run_suite(T: Path) -> None:
     check("core missing exits 2 with clear message",
           (r_lonely.returncode, "the regatta core is missing" in r_lonely.stderr), (2, True))
 
+    # An overlay marker with no keys: the core's import refuses, and comms says so in one line, exit 2.
+    half = T / "halfcfg"
+    (half / "regatta").mkdir(parents=True)
+    (half / "regatta" / "overlay").write_text("1\n", encoding="utf-8")
+    r_half = subprocess.run(
+        [sys.executable, str(MOD / "bin" / "comms"), "accounts"],
+        cwd=str(T),
+        env={"PATH": os.environ.get("PATH", ""), "HOME": str(T / "nohome"),
+             "REGATTA_CONFIG": str(half), "CLAUDE_CONFIG_DIR": str(T / "nocl")},
+        capture_output=True, text=True, timeout=10,
+    )
+    check("an incomplete overlay config exits 2 in one line, no traceback",
+          (r_half.returncode, "Traceback" in r_half.stderr, r_half.stderr.count("\n") <= 1), (2, False, True))
+
     _run_review_regressions(T, hm, cfg, projects, reg_data, torn_reg, book, open_caller, acme, commslib)
 
     # G4: zero addresses, phone numbers or private contact notes in any CLI stdout/stderr.
@@ -814,9 +853,9 @@ def _run_review_regressions(
           ("torn:", "conf:acme"))
 
     drep_facts = commslib.decide(book, open_caller, "reply", "me",
-                                 facts={"from": em("sam", "example.com"), "authenticated": True})
+                                 facts={"from": em("sam", "example.com"), "authenticated": True}, sends_today=0)
     drep_auth = commslib.decide(book, open_caller, "reply", "me",
-                                facts={"from": em("sam", "example.com"), "auth": "pass"})
+                                facts={"from": em("sam", "example.com"), "auth": "pass"}, sends_today=0)
     check("reply with omitted target reads facts['from'] and authenticated/auth",
           (str(drep_facts), drep_facts.handles, str(drep_auth)),
           ("send", (em("sam", "example.com"),), "send"))
@@ -992,7 +1031,7 @@ def _run_round2_regressions(
           (str(commslib.decide(book, open_caller, "reply", "me", {"from": em("sam", "example.com"), "authenticated": "false"})),
            str(commslib.decide(book, open_caller, "reply", "me", facts={"from": em("sam", "example.com"), "authenticated": "fail"})),
            str(commslib.decide(book, open_caller, "send", "me", "Sam Example", facts={"can_send": "false"})),
-           str(commslib.decide(book, open_caller, "reply", "me", "#1", facts={"from": em("sam", "example.com"), "authenticated": True})),
+           str(commslib.decide(book, open_caller, "reply", "me", "#1", facts={"from": em("sam", "example.com"), "authenticated": True}, sends_today=0)),
            str(commslib.decide(book, open_caller, "watch", "me", facts={"host": ""})),
            str(commslib.decide(book, term_acme, "login", "acme-code", facts={"host": ""})),
            str(commslib.decide(book, term_acme, "login", "", facts={"host": "node-b"})),

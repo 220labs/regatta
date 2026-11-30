@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load comms loads commslib from its own lib
-import commslib  # noqa: E402
+try:
+    import commslib  # noqa: E402
+except ImportError as e:  # an incomplete overlay config raises at the core's import
+    print("comms: %s" % str(e).splitlines()[0] if str(e) else "comms: the core does not load", file=sys.stderr)
+    sys.exit(2)
 
 
 def _clean_out(text: str) -> str:
