@@ -531,7 +531,14 @@ def _truly_inside_scope(
     if in_git:
         members = _member_checkout_reals(scope_name, reg, projects)
         return git_own is not None and git_own in members
-    return True
+    # git gave no answer: not a repository, or a failure (dubious ownership, its timeout, no git).
+    # A failure must not read as inside, so the nearest `.git` above decides: a checkout that is
+    # not one of the scope's members (a nested open repo) is not inside; no `.git` at all stays inside.
+    logical = _logical_checkout(norm)
+    if logical is None:
+        return True
+    lr = _safe_realpath(logical)
+    return lr is not None and lr in _member_checkout_reals(scope_name, reg, projects)
 
 
 def _dir_confidential_hits(

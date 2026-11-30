@@ -941,6 +941,28 @@ def _run_round2_regressions(
            commslib.caller_scope(cwd=hm, sid=None, reg_path=seal_reg, home=hm, projects_dir=pj2).word),
           ("conf:acme_g", "mixed:", "mixed:", "mixed:", "mixed:", "mixed:"))
 
+    # A git that cannot answer (dubious ownership) in a nested open repo never reads as inside.
+    real_git = shutil.which("git") or "/usr/bin/git"
+    stub_dir = T / "failgit"
+    stub_dir.mkdir(exist_ok=True)
+    stub = stub_dir / "git"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-C" ]; then case "$2" in *open-sub*) echo "fatal: detected dubious ownership" >&2; exit 128;; esac; fi\n'
+        'exec "%s" "$@"\n' % real_git, encoding="utf-8")
+    stub.chmod(0o755)
+    old_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = str(stub_dir) + os.pathsep + old_path
+    try:
+        got_fail = (commslib.caller_scope(cwd=pj2 / "acme" / "open-sub", sid=None,
+                                          reg_path=glob_reg, home=hm, projects_dir=pj2).word,
+                    commslib.caller_scope(cwd=pj2 / "acme", sid=None,
+                                          reg_path=glob_reg, home=hm, projects_dir=pj2).word)
+    finally:
+        os.environ["PATH"] = old_path
+    check("a nested open repo whose git fails is mixed:, its confidential parent still conf:acme",
+          got_fail, ("mixed:", "conf:acme"))
+
     # Symlinked registered checkouts work both via symlink path and after `os.chdir`.
     outside = T / "outside-phys"
     init_repo(outside / "acme-phys")
