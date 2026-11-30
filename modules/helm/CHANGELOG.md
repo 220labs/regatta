@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `main_check_cases.py` counts `nightly comms` in `check.yml`'s nightly step list (`comms` S3).
 - The Engine room shows a typed pin's diverged hold as needing branch reconciliation, as a held pin's (model-pin-why's
   finish review).
 

@@ -158,7 +158,7 @@ jobs:
     # reader judges them together. Sunday's cron keeps the three Mac parts: the whole line, Darwin branches and all.
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.schedule != '17 9 * * 0' && !inputs.whole && vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"the macOS share","suites":" macos-share "}]}' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"1/3","suites":" wharf-runs "},{"part":"2/3","suites":" marketplace regatta regatta-classes keel aurora atlas whatsapp-rig telegram-rig tailscale-rig helm todo-md quality "},{"part":"3/3","suites":" helloworld plumb sextant lighthouse wharf "}]}' || '{"include":[{"part":"","suites":""}]}') }}
+      matrix: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event.schedule != '17 9 * * 0' && !inputs.whole && vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"the macOS share","suites":" macos-share "}]}' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && '{"include":[{"part":"1/3","suites":" wharf-runs "},{"part":"2/3","suites":" marketplace regatta regatta-classes keel aurora atlas whatsapp-rig telegram-rig tailscale-rig comms helm todo-md quality "},{"part":"3/3","suites":" helloworld plumb sextant lighthouse wharf "}]}' || '{"include":[{"part":"","suites":""}]}') }}
     # keel's step runs where its session gate is: without hooks/sheep_gate.py keel's sheep fails
     # closed and its suite with it (178 cases on the twin's files, 2026-10-22). helm's step needs that
     # gate too (talk_nudge's cases). sheep_gate.py is public since keel-held (2026-10-23); the guard
@@ -336,6 +336,10 @@ jobs:
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' tailscale-rig ') }}
         run: |
           bash modules/tailscale-rig/tests/check.sh
+      - name: nightly comms
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' comms ') }}
+        run: |
+          bash modules/comms/tests/check.sh
       - name: nightly helm
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.setup.outcome == 'success' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && contains(matrix.suites, ' helm ') }}
         run: |
@@ -378,7 +382,7 @@ jobs:
       - name: check
         if: github.event_name == 'push' && needs.carry.outputs.carry != 'true' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
         run: |
-          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && bash modules/whatsapp-rig/tests/check.sh && bash modules/telegram-rig/tests/check.sh && bash modules/tailscale-rig/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; } && python3 modules/wharf/bin/quality . --base auto
+          claude plugin validate --strict . && bash modules/regatta/tests/check.sh && bash modules/regatta/tests/classes.sh && bash modules/helloworld/tests/check.sh && bash modules/plumb/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/keel/tests/check.sh; } && bash modules/sextant/tests/check.sh && bash modules/wharf-runs/tests/check.sh && bash modules/lighthouse/tests/check.sh && bash modules/wharf/tests/check.sh && bash modules/aurora/tests/check.sh && bash modules/atlas/tests/check.sh && bash modules/whatsapp-rig/tests/check.sh && bash modules/telegram-rig/tests/check.sh && bash modules/tailscale-rig/tests/check.sh && bash modules/comms/tests/check.sh && { [ ! -f modules/keel/hooks/sheep_gate.py ] || bash modules/helm/tests/check.sh; } && { [ ! -f TODO.md ] || python3 modules/wharf/bin/todo-md lint .; } && python3 modules/wharf/bin/quality . --base auto
   # The carry (wharf's `pr restack`, 2026-11-04): a push whose patch is the previous head's, list files
   # (TODO.md, CHANGELOG.md) aside, keeps that head's green instead of the whole line: per file the same entry,
   # or the same added and removed lines in order in a file a clean merge onto main's copy makes. It is what

@@ -74,6 +74,11 @@
       "name": "tailscale-rig",
       "source": "./modules/tailscale-rig",
       "description": "The fleet's tailnet from a session: check the CLI and credentials, read this host's node id and fleet drift without a secret, and list or manage devices through Tailscale's API."
+    },
+    {
+      "name": "comms",
+      "source": "./modules/comms",
+      "description": "One book of accounts and contacts for every comms rig, with the caller and send rules that decide what goes out, drafts or refuses."
     }
   ]
 }
