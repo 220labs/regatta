@@ -315,6 +315,15 @@ def scope_berths(scope_name: str, reg: dict[str, Any] | None) -> tuple[str, ...]
     return tuple(b.strip().lower() for b in bs if isinstance(b, str) and b.strip())
 
 
+def _host_fact_differs(facts_map: Mapping[str, Any], real: str) -> bool:
+    """A `host` fact only narrows (R10): one that names another host than this one refuses; it never stands in
+    for the real host, so a berth or watch host named in facts never widens a check."""
+    if "host" not in facts_map or facts_map["host"] is None:
+        return False
+    raw = facts_map["host"]
+    return (raw if isinstance(raw, str) else str(raw)).strip().lower() != real
+
+
 def on_berth(acct: Mapping[str, Any], reg: dict[str, Any] | None, host: str | None = None) -> bool:
     if acct.get("_file") is None:
         return True
@@ -534,11 +543,18 @@ def _truly_inside_scope(
     # git gave no answer: not a repository, or a failure (dubious ownership, its timeout, no git).
     # A failure must not read as inside, so the nearest `.git` above decides: a checkout that is
     # not one of the scope's members (a nested open repo) is not inside; no `.git` at all stays inside.
-    logical = _logical_checkout(norm)
-    if logical is None:
-        return True
-    lr = _safe_realpath(logical)
-    return lr is not None and lr in _member_checkout_reals(scope_name, reg, projects)
+    # Both walks, the path as given and its real path (git itself works from the real folder), must agree:
+    # a link inside a member checkout to an open repo's folder is not inside.
+    members = _member_checkout_reals(scope_name, reg, projects)
+    verdicts = set()
+    for start in {norm, rn} - {None}:
+        logical = _logical_checkout(start)
+        if logical is None:
+            verdicts.add("none")
+        else:
+            lr = _safe_realpath(logical)
+            verdicts.add("member" if lr is not None and lr in members else "other")
+    return verdicts in ({"none"}, {"member"})
 
 
 def _dir_confidential_hits(
@@ -1191,9 +1207,8 @@ def _watch_decision(
     watch_host = acct.get("watch")
     if not isinstance(watch_host, str) or not watch_host.strip():
         return Decision("refused: the account names no watch host", account=acct)
-    raw_host = facts_map["host"] if ("host" in facts_map and facts_map["host"] is not None) else common.host_name()
-    host = (raw_host if isinstance(raw_host, str) else str(raw_host)).strip().lower()
-    if not host or watch_host.strip().lower() != host:
+    host = common.host_name().strip().lower()
+    if _host_fact_differs(facts_map, host) or not host or watch_host.strip().lower() != host:
         return Decision("refused: another host watches this account", account=acct)
     if "deadcursor" in flags or facts_map.get("dead_cursor"):
         return Decision("refused: the provider no longer honours the cursor", account=acct)
@@ -1247,9 +1262,8 @@ def decide(
         if not (caller.terminal or "tty" in flags):
             return Decision("refused: a terminal only", account=acct)
         if verb in ("login", "client-set") and is_conf(acct):
-            raw_h = facts_map.get("host")
-            host_arg = (raw_h if isinstance(raw_h, str) else str(raw_h)) if raw_h is not None else None
-            if "offberth" in flags or not on_berth(acct, book.get("raw_reg"), host=host_arg):
+            if ("offberth" in flags or _host_fact_differs(facts_map, common.host_name().strip().lower())
+                    or not on_berth(acct, book.get("raw_reg"))):
                 return Decision("refused: this host is no berth of the account's scope", account=acct)
         return Decision("runs at the terminal", account=acct)
     if verb == "read":

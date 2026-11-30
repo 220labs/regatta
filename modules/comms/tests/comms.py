@@ -489,6 +489,17 @@ def run_suite(T: Path) -> None:
     check("login off berth refuses via real scope berths",
           str(commslib.decide(book, term_acme, "login", "acme-code", facts={"host": "node-b"})),
           "refused: this host is no berth of the account's scope")
+    # A host fact only narrows: naming a berth or the watch host from another host never widens the check.
+    real_host_name = commslib.common.host_name
+    commslib.common.host_name = lambda: "node-z"
+    try:
+        widened = (str(commslib.decide(book, term_acme, "login", "acme-code", facts={"host": "node-a"})),
+                   str(commslib.decide(book, open_caller, "watch", "me", facts={"host": "node-a"})))
+    finally:
+        commslib.common.host_name = real_host_name
+    check("a host fact naming a berth or the watch host, off it, refuses",
+          widened, ("refused: this host is no berth of the account's scope",
+                    "refused: another host watches this account"))
 
     # Attended and terminal environment rules (`spec/verbs.md`).
     check("interactive Claude session is attended, not terminal",
@@ -948,20 +959,25 @@ def _run_round2_regressions(
     stub = stub_dir / "git"
     stub.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = "-C" ]; then case "$2" in *open-sub*) echo "fatal: detected dubious ownership" >&2; exit 128;; esac; fi\n'
+        'if [ "$1" = "-C" ]; then case "$2" in *open-sub*|*link-docs*) echo "fatal: detected dubious ownership" >&2; exit 128;; esac; fi\n'
         'exec "%s" "$@"\n' % real_git, encoding="utf-8")
     stub.chmod(0o755)
+    init_repo(pj2 / "open-repo")
+    (pj2 / "open-repo" / "docs").mkdir(parents=True, exist_ok=True)
+    (pj2 / "acme" / "link-docs").symlink_to(pj2 / "open-repo" / "docs")
     old_path = os.environ.get("PATH", "")
     os.environ["PATH"] = str(stub_dir) + os.pathsep + old_path
     try:
         got_fail = (commslib.caller_scope(cwd=pj2 / "acme" / "open-sub", sid=None,
                                           reg_path=glob_reg, home=hm, projects_dir=pj2).word,
                     commslib.caller_scope(cwd=pj2 / "acme", sid=None,
+                                          reg_path=glob_reg, home=hm, projects_dir=pj2).word,
+                    commslib.caller_scope(cwd=pj2 / "acme" / "link-docs", sid=None,
                                           reg_path=glob_reg, home=hm, projects_dir=pj2).word)
     finally:
         os.environ["PATH"] = old_path
-    check("a nested open repo whose git fails is mixed:, its confidential parent still conf:acme",
-          got_fail, ("mixed:", "conf:acme"))
+    check("a nested open repo, or a link out to one, whose git fails is mixed:; the confidential parent still conf:acme",
+          got_fail, ("mixed:", "conf:acme", "mixed:"))
 
     # Symlinked registered checkouts work both via symlink path and after `os.chdir`.
     outside = T / "outside-phys"
