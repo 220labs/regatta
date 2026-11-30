@@ -62,6 +62,8 @@
   host, and `--off` and `--check` on another host refuse, naming where the switch is. `digest` counts the takeable,
   the labels and the land events (`tests/ops.sh`).
 - `ops` and `account` load their peers through the core's `common.load_source`; `orca-claude`, whose launcher read must not need the core, keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- `hosts` keeps scrubbed model/login pin reasons in the board's queue projection and maps divergent work
+  to a fixed reconciliation marker, without exposing commit subjects (model-pin-why review, 2026-11-26).
 - `account` (profile-themes, 2026-11-27): a login dir links `themes/` to the default dir's, as it links
   `rules/` and `skills/`, so the theme Orca's sync writes there once reaches logins made after its run. `add`
   and `setup` fold a real `themes/` folder into the shared one when its files match or are missing there,

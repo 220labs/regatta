@@ -5088,17 +5088,24 @@ check "$eid1 $(s3_env python3 "$REAL_DQ" answers get --repo "$X" --branch "$S3_T
 # a reply line's `--needs macos` reaching the absent case's fallback, on a host with no record and on one whose record rebuilds the entry
 S3_ABS1=claude/laptop/2026-11-26-s3abs1
 S3_ABS2=claude/laptop/2026-11-26-s3abs2
-git -C "$X" branch -q "$S3_ABS1" "$S3_BR"; git -C "$X" branch -q "$S3_ABS2" "$S3_BR"
-git -C "$X" push -q origin "$S3_ABS1" "$S3_ABS2" 2>/dev/null
+S3_ABS3=claude/laptop/2026-11-26-s3abs3
+git -C "$X" branch -q "$S3_ABS1" "$S3_BR"; git -C "$X" branch -q "$S3_ABS2" "$S3_BR"; git -C "$X" branch -q "$S3_ABS3" "$S3_BR"
+git -C "$X" push -q origin "$S3_ABS1" "$S3_ABS2" "$S3_ABS3" 2>/dev/null
 out=$(s3_env "$B/ask" answer docs/s3-2026-11-26.md D1 "A" --from coding-far --to run-gone --branch "$S3_ABS1" --repo "$X" --send-only --needs macos 2>&1); rc=$?
 check "$rc $(s3_env python3 -c "import importlib.machinery as m; q=m.SourceFileLoader('dq', '$REAL_DQ').load_module(); e=q.Fleet(q.home()).entries()[q.key_of('$X', '$S3_ABS1')]; print(e['needs'], '--needs' in e['args'] and e['args'][e['args'].index('--needs')+1])")" \
   "0 ['macos'] macos" "  a reply line's --needs macos on a host with no record: reaches the absent case's plain fallback in field and args"
 printf '{"session": "s-abs2", "branch": "%s", "repo": "%s", "topic": "s3abs2", "brief": "docs/handoff/x.md", "started": 100, "ended": 200, "task_mode": "default", "model": "claude-sonnet-5-5", "effort": "high", "prio": "normal"}\n' \
   "$S3_ABS2" "$X" > "$RR6/s3-abs2.json"
 out=$(s3_env "$B/ask" answer docs/s3-2026-11-26.md D1 "A" --from coding-far --to run-gone --branch "$S3_ABS2" --repo "$X" --send-only --needs macos 2>&1); rc=$?
-rm -f "$RR6/s3-abs2.json" "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/features)"
+rm -f "$RR6/s3-abs2.json"
 check "$rc $(s3_env python3 -c "import importlib.machinery as m; q=m.SourceFileLoader('dq', '$REAL_DQ').load_module(); e=q.Fleet('$QHOME').entries()[q.key_of('$X', '$S3_ABS2')]; print(e['needs'], 'claude-sonnet-5-5' in e['args'], e['args'][e['args'].index('--needs')+1])")" \
-  "0 ['macos'] True macos" "  …and on a host whose record rebuilds the entry: entry_of_record's model kept and --needs macos merged into field and args"
+  "0 ['macos'] False macos" "  …and on a host whose record rebuilds the entry: an unreasoned recorded model is not carried, and --needs macos merged into field and args"
+printf '{"session": "s-abs3", "branch": "%s", "repo": "%s", "topic": "s3abs3", "brief": "docs/handoff/x.md", "started": 100, "ended": 200, "task_mode": "default", "model": "claude-sonnet-5-5", "effort": "high", "model_why": "test: measure sonnet", "prio": "normal"}\n' \
+  "$S3_ABS3" "$X" > "$RR6/s3-abs3.json"
+out=$(s3_env "$B/ask" answer docs/s3-2026-11-26.md D1 "A" --from coding-far --to run-gone --branch "$S3_ABS3" --repo "$X" --send-only --needs macos 2>&1); rc=$?
+rm -f "$RR6/s3-abs3.json" "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/features)"
+check "$rc $(s3_env python3 -c "import importlib.machinery as m; q=m.SourceFileLoader('dq', '$REAL_DQ').load_module(); e=q.Fleet('$QHOME').entries()[q.key_of('$X', '$S3_ABS3')]; a=e['args']; print(e['needs'], '--model' in a and a[a.index('--model')+1], '--effort' in a and a[a.index('--effort')+1], '--model-why' in a and a[a.index('--model-why')+1], e.get('model_why'), a[a.index('--needs')+1])")" \
+  "0 ['macos'] claude-sonnet-5-5 high test: measure sonnet test: measure sonnet macos" "  …while a recorded model with model_why is kept in field and args beside --needs macos"
 echo "  the fresh run writes the line its note carries"
 out=$(cd "$X" && "$B/ask" apply --answer docs/exit-2026-10-31.md D1 "Relayed from coding-far (skipper, 2026-10-31): A — a Mac")
 has "$out" "applied docs/exit-2026-10-31.md D1" "  ask apply --answer writes it"

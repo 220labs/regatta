@@ -125,7 +125,7 @@ the seed says so when a brief does not make a valid one (it keeps going without)
 time to copy-paste prompts for you"):
 
 ```
-dispatch '<branch>' --next [--repo ~/projects/<repo>] [--model <the Tier line's> --effort <its>]
+dispatch '<branch>' --next [--repo ~/projects/<repo>]
 ```
 
 with a Bash timeout of 300000: a visible session (Remote Control, screen run-<repo>-<topic>, never

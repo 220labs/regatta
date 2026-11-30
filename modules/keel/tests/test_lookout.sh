@@ -3339,8 +3339,8 @@ cat > "$T/bin/dispatch-wake" <<EOF
 [ "\$1" = --start ] || exec "$T/bin/dispatch" "\$@"
 [ -n "\$2" ] && [ -n "\$4" ] || { echo "dispatch: --start needs a PROMPT and a NAME" >&2; exit 2; }
 [ -d "\$3" ] || { echo "dispatch: --start: no such dir \$3" >&2; exit 2; }
-sid=; acct=; p=; for a in "\$@"; do [ "\$p" = --resume ] && sid=\$a; [ "\$p" = --account ] && acct=\$a; p=\$a; done
-[ -n "\$sid" ] && [ -n "\$acct" ] || { echo "dispatch: the wake's call names --resume ID and --account L" >&2; exit 2; }
+sid=; acct=; why=; p=; for a in "\$@"; do [ "\$p" = --resume ] && sid=\$a; [ "\$p" = --account ] && acct=\$a; [ "\$p" = --account-why ] && why=\$a; p=\$a; done
+[ -n "\$sid" ] && [ -n "\$acct" ] && [ -n "\$why" ] || { echo "dispatch: the wake's call names --resume ID, --account L and --account-why TEXT" >&2; exit 2; }
 printf '%s\n' "\$*" >> "$T/wake.log"
 printf '%s %s\n' "\${CLAUDE_CONFIG_DIR:-none}" "\$PWD" >> "$T/wake-env.log"
 printf '%s\n' "\${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$T/wake-token.log"
@@ -3444,7 +3444,7 @@ answer
 lk
 has "$T/out" "answer demo@$W:docs/d.md D1 — waking · sesswgo1-0000-full · session sesswgo1, its process gone, 120k tokens under the 200k ceiling" \
   "process gone, under the ceiling: the doc's own session is woken (R9)"
-check "$(tail -1 "$T/wake.log")" "--start keel lookout woke this session (demo:$W:docs/d.md#D1): $(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.hail_text("answer"))' "$B/keel") $WT gone --resume sesswgo1-0000-full --account claude-w" \
+check "$(tail -1 "$T/wake.log")" "--start keel lookout woke this session (demo:$W:docs/d.md#D1): $(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.hail_text("answer"))' "$B/keel") $WT gone --resume sesswgo1-0000-full --account claude-w --account-why keel lookout: resume on the transcript's login" \
   "…by dispatch --start --resume: the hail's pointer as its turn, in its worktree, named after the branch's topic, on its own login"
 check "$(tail -1 "$T/wake-env.log")" "$WL $WT" "…under the login its transcript is in (CLAUDE_CONFIG_DIR), in its worktree"
 check "$(row_of "$W" tokens) $(row_of "$W" via)" "120000 Claude-Session trailer" "…the row keeps the size read and where the session was named"

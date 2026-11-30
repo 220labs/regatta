@@ -221,8 +221,40 @@ check "$(sched block DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "a lower-case ti
 check "$(sched worker)" "$(armof "$(pl worker)")" "an unforced draw is carried as drawn"
 case "$(armof "$(pl worker)")" in opus-high:0:$UNTIL:0|sonnet-high:1:$UNTIL:0|opus-high:[2345]:$UNTIL:0) r=ok;; *) r="$(armof "$(pl worker)")";; esac
 check "$r" "ok" "  an unforced word: any weighted arm, coin and arm agreeing (vendor coins as Opus fallback with no queue home), not forced"
-check "$(sched worker DISPATCH_COIN=1 -- --model claude-opus-5-5)" "" "a typed --model draws nothing"
-check "$(sched worker DISPATCH_COIN=1 -- --effort medium)" "" "a typed --effort draws nothing"
+for flag in --model --effort; do
+  value=opus; [ "$flag" = --effort ] && value=high
+  "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" "$flag" "$value" --dry-run > "$T/out" 2>&1
+  check "$?" 2 "$flag without --model-why is refused before a run is scheduled"
+  has "$T/out" '--model-why TEXT' 'the refusal names the reason flag'
+done
+"$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --dry-run > "$T/out" 2>&1
+check "$?" 2 'a named login without --account-why is refused'
+# a confidential repo's own scope login is that scope's rule: clock's scheduled passes name it with no reason flag
+echo '{"repos": {}, "scopes": {"open": {"repos": ["*"]}, "ap": {"repos": ["repo", "*/repo"], "confidential": true, "login": "acct-x"}}}' > "$T/aplogin.json"
+sched worker CLAUDE_REPOS_JSON="$T/aplogin.json" -- --account acct-x > /dev/null
+hasnt "$T/out" 'pass --account-why' "a confidential repo's own scope login needs no typed reason (clock's passes predate the flag)…"
+has "$(pl worker)" '<string>--account-why</string><string>confidential scope: its pass runs on the scope' '  …and its job carries the machine reason'
+CLAUDE_REPOS_JSON="$T/aplogin.json" "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-y --dry-run > "$T/out" 2>&1
+check "$?" 2 '  another login on that repo still needs its reason'
+has "$T/out" 'pass --account-why TEXT' '    …said'
+echo '{"repos": {}, "scopes": {"open": ' > "$T/aplogin.json"
+CLAUDE_REPOS_JSON="$T/aplogin.json" "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --dry-run > "$T/out" 2>&1
+check "$?" 2 '  a torn registry proves no scope: the login is refused as any other'
+rm_own "$JD"/org.example.claude.dispatch.repo.worker.*.plist 2>/dev/null
+"$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why '   ' --dry-run > "$T/out" 2>&1
+check "$?" 2 'a blank model reason is refused'
+LONGWHY=$(python3 -c 'print("—" * 700, end="")')   # 700 characters, 2100 bytes
+LC_ALL=C LANG=C "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why "$LONGWHY" --dry-run > "$T/out" 2>&1
+check "$?" 0 'a reason is counted in characters under a C locale, as the queue counts it (700, never its 2100 bytes)'
+LONGWHY=$(python3 -c 'print("—" * 2001, end="")')
+LC_ALL=C LANG=C "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model opus --model-why "$LONGWHY" --dry-run > "$T/out" 2>&1
+check "$?" 2 '  …and 2001 characters are refused'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "test: deliberate builder pin" --model claude-opus-5-5)" "" "a typed --model draws nothing"
+has "$(pl worker)" '<string>--model-why</string><string>test: deliberate builder pin</string>' 'the scheduled job carries the model reason'
+WHY='reproduce <a> & compare'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "$WHY" --model claude-opus-5-5)" '' 'a model pin with XML characters still draws nothing'
+check "$(python3 -c 'import plistlib,sys; a=plistlib.load(open(sys.argv[1],"rb"))["ProgramArguments"]; print(a[a.index("--model-why")+1])' "$(pl worker)")" "$WHY" 'the scheduled job decodes the exact reason'
+check "$(sched worker DISPATCH_COIN=1 -- --model-why "test: deliberate builder pin" --effort medium)" "" "a typed --effort draws nothing"
 check "$(sched sr DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "sr-worker draws (Sonnet on its line or not), Opus forced"
 case "$(sched sr DISPATCH_COIN=1)" in sonnet-high:*) r=sonnet;; "") r=none;; *) r=ok;; esac
 check "$r" "ok" "  never Sonnet, the other size's Claude arm, even forced"
@@ -422,7 +454,7 @@ clean
 DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox > "$T/out" 2>&1
 has "$T/ssh.calls" "DISPATCH_ARM=sonnet-high:1:$UNTIL:1 DISPATCH_DEPTH=" "the peer's dispatch is handed the arm"
 clean
-DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox --model claude-opus-5-5 > "$T/out" 2>&1
+DISPATCH_COIN=1 "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --on buildbox --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 has "$T/ssh.calls" "DISPATCH_ARM=- DISPATCH_DEPTH=" "  a typed --model hands none: the peer is told none was drawn"
 clean
 # the peer's side: a call carrying the word schedules its one-shot with it, and draws nothing of its own
@@ -445,10 +477,14 @@ check "$([ -n "$qp" ] && python3 -c 'import plistlib, sys; print(plistlib.load(o
 clean
 git --git-dir="$T/queue.git" update-ref -d refs/regatta/queue 2>/dev/null
 rm_own "$HL/Caches/run-seed/queue" 2>/dev/null
-DISPATCH_COIN=1 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model claude-opus-5-5 > "$T/out" 2>&1
+DISPATCH_COIN=1 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 qent=$(git --git-dir="$T/queue.git" ls-tree -r --name-only refs/regatta/queue 2>/dev/null | grep '^queue/' | head -1)
 check "$(git --git-dir="$T/queue.git" show "refs/regatta/queue:$qent" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("env", {}).get("DISPATCH_ARM"))' 2>/dev/null)" \
   "None" "  a typed --model: the entry carries none"
+check "$(git --git-dir="$T/queue.git" show "refs/regatta/queue:$qent" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("model_why"))')" \
+  'test: deliberate builder pin' 'the queue entry carries the reason for the model pin'
+"$B/dispatch" --queue > "$T/out" 2>&1
+has "$T/out" 'model why: test: deliberate builder pin' 'the queue listing shows the model reason'
 rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 cat > "$T/bad.py" <<'PY'
@@ -473,11 +509,16 @@ print(e["env"].get("DISPATCH_ARM"), "--model" in e["args"])
 print(q.run_flags(["--note", "x"], st, "sonnet-high:1:%s:0" % w), q.run_flags(["--note", "x"], st, None))
 st["model"] = "claude-opus-5-5"   # a run whose record ran another model than its arm: no arm to carry
 print(q.entry_of_record(st, "laptop", 0)["env"].get("DISPATCH_ARM"))
+print(q.run_flags(["--note", "x", "--model", "sonnet", "--effort", "high"], st))   # an entry put before the contract
+st["model_why"] = "test: preserve a measured model pin"
+print(q.run_flags([], st))
 PY
 out=$(python3 "$T/rq.py" "$B/dispatch-queue" "$UNTIL" "$R" 2>&1)
 check "$out" "sonnet-high:1:$UNTIL:0 False
-['--note', 'x'] ['--note', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high']
-None" "a record's arm rides as DISPATCH_ARM, its model untyped; an entry without it keeps the typed pair"
+['--note', 'x'] ['--note', 'x']
+None
+['--note', 'x', '--model', 'sonnet', '--effort', 'high', '--model-why', 'legacy typed pin: queued before model-pin-why']
+['--model', 'claude-opus-5-5', '--effort', 'high', '--model-why', 'test: preserve a measured model pin']" "a record's arm rides as DISPATCH_ARM; a default without a reason never becomes a typed pin; an entry queued before the contract keeps its typed pair"
 
 echo "the vendor arms: one grammar, held in every copy (S3 of docs/argon-builder-arm-2026-11-03.md; carbon-arm)"
 G=$(python3 "$B/buildercoin.py" grammar)
@@ -674,7 +715,7 @@ check "$(qentry | cut -d' ' -f1-2)" "opus-high:2:$UNTIL:1 []" "  a run pinned to
 has "$T/out" "fallback to opus-high: buildbox: pinned to laptop" "  said"
 qreset
 echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
-DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model claude-opus-5-5 > "$T/out" 2>&1
+DISPATCH_ARM="argon-high:2:$UNTIL:0" env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --model-why "test: deliberate builder pin" --model claude-opus-5-5 > "$T/out" 2>&1
 check "$(qentry | cut -d' ' -f1-2)" "None []" "a carried argon-high word with a typed --model: dropped, never holding the run for a builder host"
 has "$T/out" "builder coin argon-high:2:$UNTIL:0 dropped — a --model or --effort was given" "  said"
 qreset
@@ -697,7 +738,7 @@ check "$(grep -c '<string>--needs</string>' "$(pl worker)")" "0" "  the one-shot
 qreset
 qreset
 echo "buildbox:agy" > "$(cfg_own wharf-runs/features)"
-DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x > "$T/out" 2>&1; rc=$?
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x > "$T/out" 2>&1; rc=$?
 check "$rc|$(qentry | cut -d' ' -f1-2)" "0|opus-high:2:$UNTIL:1 []" "an Argon coin with a Claude login and no host pin: its authorized Opus fallback, never an unclaimable entry"
 has "$T/out" "the queue could not meet its agy, so its fallback opus-high:2:$UNTIL:1" "  the incompatible vendor/login combination is refused before enqueue"
 check "$(git --git-dir="$T/q3.git" show refs/regatta/queue:queue/repo--worker.json | python3 -c 'import json,sys; e=json.load(sys.stdin); print(e["account"], repr(e["host"]))')" "acct-x ''" "  the fallback keeps the login without adding a host pin"
@@ -708,7 +749,7 @@ check "$rc|$(qentry | cut -d' ' -f2)" "0|['agy']" "an Argon coin with --account 
 qreset
 # a typed --needs agy keeps the Argon draw's need, so no Opus fallback: refused in its own words, never the cap's
 # waiting ones, which stalls read as queued (login-pin-independent's finish review, 2026-11-12)
-DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --needs agy > "$T/out" 2>&1; rc=$?
+DISPATCH_COIN=2 DISPATCH_COIN_ROADS=antigravity env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x --needs agy > "$T/out" 2>&1; rc=$?
 check "$rc:$(qentry):$(grep -c 'waits for a run to end' "$T/out")" "2::0" "a typed --needs agy with a Claude login and an Argon draw: refused, no entry, no waiting words"
 has "$T/out" "refused for good — a vendor build cannot carry --account acct-x" "  in its own words"
 qreset
@@ -932,12 +973,12 @@ qreset
 # --next road needs a live run to reach, so its order is read from the source, as test_priority reads caller-prio's
 check "$(awk '/arm_out=\$\(DISPATCH_COIN=/ {d=NR} /if vendor_pending && \[ "\$account_typed" = 0 \]; then case "\$account" in .*login_free && account=""/ {l=NR} END {print (d && l > d) ? "after" : "missing"}' "$B/dispatch")" "after" \
   "a drawn GPT arm drops an inherited login label after the draw where the primary may run the repo (login_free), never a typed one"
-DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x > "$T/out" 2>&1
+DISPATCH_COIN=3 env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x > "$T/out" 2>&1
 check "$(git --git-dir="$T/q3.git" show "refs/regatta/queue:$(git --git-dir="$T/q3.git" ls-tree -r --name-only refs/regatta/queue | grep '^queue/' | head -1)" 2>/dev/null | python3 -c 'import json, sys; e = json.load(sys.stdin); a = e.get("args") or []; print(e.get("env", {}).get("DISPATCH_ARM", "").split(":")[0], "--account" in a and a[a.index("--account") + 1])')" "opus-high acct-x" \
   "  a typed --account on a GPT coin without a host pin takes its authorized Opus fallback"
 qreset
 for vendor in codex agy; do
-  env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account acct-x --harness "$vendor" > "$T/out" 2>&1
+  env -u DISPATCH_LABEL "$B/dispatch" claude/laptop/2026-11-02-worker --repo "$R" --account-why "test: deliberate login pin" --account acct-x --harness "$vendor" > "$T/out" 2>&1
   check "$?:$(qentry)" "2:" "a typed $vendor build with a Claude login is refused without an implicit fallback or an entry"
 done
 check "$(sched sr DISPATCH_COIN=3)" "gpt-big:3:$UNTIL:1" "Claude weights zero: a sr-worker/Opus brief draws GPT big"

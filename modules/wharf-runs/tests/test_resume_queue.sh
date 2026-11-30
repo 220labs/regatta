@@ -1053,8 +1053,10 @@ vend = entry("queued", id="v-held", host="laptop", pinned_why="commits origin la
 check(q.eligibility(vend, "laptop") is not None, True, "a held-pinned vendor entry: laptop (no codex) may not take it as it is")
 t = q.held_vendor_turn(vend, "laptop")
 check((sorted(t or {}), "--harness" in (t or {}).get("args", []), (t or {}).get("needs"), "--resumed" in (t or {}).get("args", [])),
-      (["args", "arm_need", "env", "needs"], False, ["feat-a"], True),
-      "  held_vendor_turn: (43)'s fields alone (args, env, needs, the arm need cleared), the harness gone, --resumed kept")
+      (["args", "arm_need", "env", "model_why", "needs"], False, ["feat-a"], True),
+      "  held_vendor_turn: (43)'s fields alone (args, env, needs, the arm need and its model reason cleared), the harness gone, --resumed kept")
+check((t["model_why"], "--model" in t["args"]), ("vendor fallback: pre-flight failed; run the Claude fallback", True),
+      "  …its model_why the fallback's machine reason for the typed pair it carries (model-pin-why)")
 check((t["env"].get("DISPATCH_SKIPPER"), q.eligibility(dict(vend, **t), "laptop"), q.bad_args(dict(vend, **t))), ("sk-1", None, None),
       "  turned, its skipper kept, it is eligible on the pinned host and its args read: the host claims it")
 check(q.held_vendor_turn(vend, "buildbox"), None, "a host that meets the vendor need: no turn")

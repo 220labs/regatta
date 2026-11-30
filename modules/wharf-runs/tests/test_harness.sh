@@ -31,8 +31,9 @@ unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED DISPATCH
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 # not under $TMPDIR: the stub starts build their profile with CW in $T, and the root holding it is walked, a row per
 # entry in one argument (a Mac's $TMPDIR, 9,080 entries: 775 KB of a 1 MiB limit; the sixth review)
-# an empty T would make the trap's rm the caller's cwd: a /tmp that refuses the folder stops the suite here
-T=$(mktemp -d /tmp/test-harness.XXXXXX) && T=$(cd "$T" && pwd -P) && [ -n "$T" ] || { echo "FAIL: no scratch folder under /tmp" >&2; exit 2; }
+# A sandbox may supply its own root, outside a linked worktree, as test_vendor.sh does.
+# an empty T would make the trap's rm the caller's cwd: a root that refuses the folder stops the suite here
+T=$(mktemp -d "${TEST_HARNESS_TMPDIR:-/tmp}/test-harness.XXXXXX") && T=$(cd "$T" && pwd -P) && [ -n "$T" ] || { echo "FAIL: no scratch folder under ${TEST_HARNESS_TMPDIR:-/tmp}" >&2; exit 2; }
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # F4's start probe reads every process of this user (finding 1): a stand-in names none (fence.sh has the live cases)
 : > "$T/holders-none"; export REGATTA_FENCE_HOLDERS="$T/holders-none"
@@ -594,11 +595,11 @@ mv "$T/config/public-repos.keep" "$T/config/wharf-runs/public-repos"
 H run --prompt x > /dev/null 2>&1; check "$?" 2 "no --cwd or --repo: refused"
 
 echo "claude-code V1: dispatch --start, detached, under the harness's own session id"
-H run --prompt "do the thing" --cwd "$T/projects/site-wt" --name v1-probe --model sonnet --effort medium --json > "$T/run.json" 2>"$T/err"
+H run --prompt "do the thing" --cwd "$T/projects/site-wt" --name v1-probe --model sonnet --effort medium --model-why "measure this pair" --account acct-a --account-why "owns this fixture" --json > "$T/run.json" 2>"$T/err"
 check "$?" 0 "run exits 0 (claude-code in site: only Codex stays out)"
 SID=$(jget "$T/run.json" 'd["session_id"]')
-has "$STUB_DISPATCH_CALLS" "--start do the thing $T/projects/site-wt v1-probe --session-id $SID --model sonnet --effort medium" \
-    "dispatch --start PROMPT DIR NAME --session-id <ours> --model --effort"
+has "$STUB_DISPATCH_CALLS" "--start do the thing $T/projects/site-wt v1-probe --session-id $SID --model sonnet --effort medium --account acct-a --model-why measure this pair --account-why owns this fixture" \
+    "dispatch --start PROMPT DIR NAME --session-id <ours>, with model and login pin reasons"
 check "$(jget "$T/run.json" '(d["harness"], d["state"], d["native"]["topic"], d["branch"])')" \
       "('claude-code', 'submitted', 'v1-probe', 'claude/laptop/2026-10-14-w')" "the record, read back: submitted (no registry entry yet), its run's topic and branch"
 kill -0 "$(jget "$T/run.json" 'd["pid"]')" 2>/dev/null; check "$?" 0 "  the run outlives the call that started it"
@@ -618,8 +619,8 @@ check "$(jget "$T/seedh.json" 'd["machine"]')" "laptop" "  --on here: this Mac's
 H run --prompt x --cwd "$T/projects/site-wt" --on buildbox > /dev/null 2>&1; check "$?" 2 "--on with --prompt: refused (a peer's runs start through a seeded branch)"
 
 echo "claude-code V2: dispatch --start --resume [--fork]"
-H resume s-e-idle --prompt "go on" --json > "$T/res.json" 2>"$T/err"; check "$?" 0 "continue an ended run"
-has "$STUB_DISPATCH_CALLS" "--start go on $REPO e-idle --resume s-e-idle" "  dispatch --start in its directory, named by its topic, --resume ID"
+H resume s-e-idle --prompt "go on" --model sonnet --model-why "repeat the measurement" --json > "$T/res.json" 2>"$T/err"; check "$?" 0 "continue an ended run"
+has "$STUB_DISPATCH_CALLS" "--start go on $REPO e-idle --resume s-e-idle --model sonnet --model-why repeat the measurement" "  dispatch --start in its directory, named by its topic, --resume ID and model reason"
 check "$(jget "$T/res.json" '(d["session_id"], d["native"]["resumed_from"])')" "('s-e-idle', 's-e-idle')" "  the same session, resumed_from naming it"
 H resume s-e-cancel --prompt again --fork --json > "$T/fork.json" 2>"$T/err"; check "$?" 0 "--fork an ended run"
 NEW=$(jget "$T/fork.json" 'd["session_id"]')
@@ -908,9 +909,10 @@ check "$(jget "$T/hst.json" '(d["state"], d["stop_reason"])')/$(kill -0 "$HP" 2>
       "('canceled', 'stopped by harness stop')/gone" "  SIGTERM after the start-time check: canceled, the process gone"
 
 echo "codex: a start whose fence walk never returns (the runner's held-run hang, tidy-codex-fence-hang)"
-# a listing that never returns, as a mount that does not answer: the walk lists $T (it holds the checkout, in the walked
-# /tmp), and only a process that imports this site file and lists $T meets it. Without the walk's own bound
+# A readable git config makes the fence walk the scratch HOME, even when /tmp's parent listing is denied.
+# Only a process that imports this site file and lists HOME meets the stalled listing. Without the walk's own bound
 # (codex.fence_bounded) the start waits in it until the suite's bound, 142, and that bound's note fails the suite too
+: > "$HD/.gitconfig"
 mkdir -p "$T/stall"; cat > "$T/stall/sitecustomize.py" <<'PY'
 import os, time
 _at = os.environ.get("FENCE_STALL_AT")
@@ -932,11 +934,11 @@ if _at:
 PY
 : > "$STUB_CODEX_CALLS"; RN0=$(ls "$T/hruns" | grep -c '^codex-.*\.json$'); SN0=$(ls "$HARNESS_CODEX_SCRATCH" | wc -l | tr -d ' ')
 ST0=$(date +%s)
-H_LIMIT=20 HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$T" PYTHONPATH="$T/stall" STUB_CODEX_THREAD=th-ssss0009 \
+H_LIMIT=20 HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$HOME" PYTHONPATH="$T/stall" STUB_CODEX_THREAD=th-ssss0009 \
   HC run --harness codex --cwd "$CW" --name stall --prompt x --json > /dev/null 2>"$T/err"
 check "$?" 1 "a walk that waits for good at a listing: the start fails, exit 1 (never the suite's bound, 142)"
 check "$(( $(date +%s) - ST0 < 15 ))" 1 "  in the walk's own seconds (HARNESS_FENCE_WAIT=2), not the caller's minute"
-has "$T/err" "the fence's walk did not end in 2 s, waiting at \"$T\": no codex run starts" "  naming the folder it waited at"
+has "$T/err" "the fence's walk did not end in 2 s, waiting at \"$HOME\": no codex run starts" "  naming the folder it waited at"
 check "$(wc -c < "$STUB_CODEX_CALLS" | tr -d ' ')" 0 "  codex never ran: no run without its fence"
 check "$(ls "$T/hruns" | grep -c '^codex-.*\.json$')/$(ls "$HARNESS_CODEX_SCRATCH" | wc -l | tr -d ' ')" "$RN0/$SN0" "  no run record left, its scratch removed"
 cat > "$T/fence-compare.py" <<'PY'
@@ -977,9 +979,10 @@ except subprocess.TimeoutExpired:
     p.kill(); rc = None
 print("%s/%d" % (rc, eof)); sys.stdout.flush(); os._exit(0)
 PY
-check "$(CLAUDE_CODE_SESSION_ID=sess-attended HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$T" FENCE_STALL_HOLD="$T/stub.pids" PYTHONPATH="$T/stall" \
+check "$(CLAUDE_CODE_SESSION_ID=sess-attended HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$HOME" FENCE_STALL_HOLD="$T/stub.pids" PYTHONPATH="$T/stall" \
   STUB_CODEX_THREAD=th-ssss0010 python3 "$T/eof.py" 15 python3 "$B/harness" run --harness codex --cwd "$CW" --name stall2 --prompt x --json)" "1/1" \
   "  a walk child left holding on past its kill holds none of the caller's pipes: \$(harness run) ends in seconds (r1's item 1)"
+rm_own "$HD/.gitconfig"
 cat > "$T/holder.py" <<'PY'
 import subprocess, time
 subprocess.Popen(["sleep", "10"])   # a descendant left with the call's stdout, as a call in the kernel past its kill

@@ -71,11 +71,12 @@ NEAR = 0.3              # a rule within 30 % of its limit is `near`
 KEEP_STORES = ("fleet",)   # the reader's store: a scope's local queue never leaves its host (a finish is a fleet entry since finish-as-task)
 ENTRY_KEYS = ("key", "topic", "state", "priority", "kind", "host", "prefer", "prefer_off", "running_on", "queued_at",
               "put_at", "claimed_at", "claimed_by", "attempts", "needs", "last_refusal", "refused_by",
-              "pin_kind", "pin_why", "pinned_why", "by",   # S4: the pin's kind, its why, a held pin's why (in fixed words) and the session
+              "pin_kind", "pin_why", "pinned_why", "model_why", "account_why", "by",   # pin reasons are scrubbed below
               "relayed_at", "ran_on")   # a `relayed` entry's (ask-resume-road S1): when its run relayed, the host it ran on
 # A held pin's why (dispatch-queue's held_here) in fixed words: the reason names a commit, and a later one could name a
 # path or a branch, so the page gets the kind of reason, never its text (S4; the first match wins)
-HELD_WORDS = (("answers wait", "answers wait in its worktree there"),
+HELD_WORDS = (("diverged work:", "diverged work: branch reconciliation needed"),
+              ("answers wait", "answers wait in its worktree there"),
               ("uncommitted", "uncommitted work in its worktree there"),
               ("origin did not answer", "origin did not answer, so its commits there are unproved"),
               ("commits origin lacks", "commits origin lacks in its worktree there"))
@@ -1089,6 +1090,10 @@ def queue_view(d):
                 v[k] = scrub(v[k], 160)
         if "pinned_why" in v:
             v["pinned_why"] = held_word(v["pinned_why"]) if v["pinned_why"] else None
+        for k in ("model_why", "account_why"):
+            if k in v:
+                w = " ".join(str(v[k] or "").split())
+                v[k] = scrub(w, 120) if w else None
         if "pin_why" in v:
             # a typed --pin's own reason passes as text, as last_refusal does; a finish's is autofinish-run's ladder
             # reason, which quotes the landing's hold (a gated path, the matched diff text): a held reason, so the

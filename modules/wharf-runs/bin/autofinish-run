@@ -3247,6 +3247,7 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
         cmd += ["--why-by", by]
     if arm:   # the rotation's arm, by full id (the header); none: dispatch's default, today's finisher
         cmd += ["--model", arm["model"], "--effort", arm["effort"]]
+        cmd += ["--model-why", "autofinish-run: preserve the selected finisher arm"]
     if priority:   # force-any: the finish's rank, judged in run_main (prio_refusal)
         cmd += ["--priority", priority]
     if queue:   # a claimed finish: dispatch's start holds that claim's slot and asks `mine` again (finish-as-task)

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HOST = "laptop"
 
@@ -159,6 +160,131 @@ class ClaimableHere(unittest.TestCase):
         r = self.cli()
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
         self.assertEqual(json.loads(self.cli("--json").stdout)["count"], 0)
+
+    def test_a_claude_turn_takes_the_fallback_reason_not_the_vendor_arms(self):
+        e = self.entry(args=["--harness", "codex", "--model", "gpt-x", "--model-why", "needs codex"], model_why="needs codex")
+        self.q.claude_turn(e)
+        self.assertIn("--model-why", e["args"])
+        self.assertEqual(e["model_why"], self.q.vendor_fallback_fields(dict(e, args=["--harness", "codex"]))["model_why"])
+        self.assertNotEqual(e["model_why"], "needs codex")
+
+    def test_a_put_over_a_typed_pin_keeps_its_diverged_hold(self):
+        # a typed pin wins over the held put it meets, but a diverged copy's hold stays beside it (the landing review)
+        k = "repo:claude/x/2026-11-25-b"
+        cur = {"id": "1", "key": k, "repo": "repo", "branch": "claude/x/2026-11-25-b", "topic": "b", "state": "queued",
+               "host": HOST, "pin_kind": "typed", "pin_why": "only it reaches the device", "by": "S1", "prefer": "",
+               "args": [], "env": {}, "needs": [], "queued_at": 100, "priority": "normal"}
+        why = "diverged work: local aaa, origin bbb; 2 local-only commits to reconcile"
+        new = dict(cur, id="2", pin_kind="", pinned_why=why, queued_at=200)
+        new.pop("pin_why")
+        entries = {k: dict(cur)}
+        self.q.apply_op(entries, {"op": "put", "key": k, "entry": new})
+        e = entries[k]
+        self.assertEqual((e.get("host"), e.get("pin_kind"), e.get("pinned_why")), (HOST, "typed", why))
+        self.assertEqual(self.q.claim_refusal(e), (why, False))
+        # any other held reason still gives way to the typed pin, as before
+        entries = {k: dict(cur)}
+        self.q.apply_op(entries, {"op": "put", "key": k, "entry": dict(new, pinned_why="uncommitted work in its worktree here")})
+        self.assertIsNone(entries[k].get("pinned_why"))
+
+    def test_diverged_work_names_the_commits_and_blocks_a_start(self):
+        repo = Path(self.scratch.name) / "repo"
+        remote = Path(self.scratch.name) / "origin.git"
+        branch = "claude/laptop/2026-11-25-tide"
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True, stderr=subprocess.DEVNULL).strip()
+
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        git("config", "user.name", "test")
+        git("config", "user.email", "t@t")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        base = git("rev-parse", "HEAD")
+        git("checkout", "-qb", branch)
+        git("commit", "-q", "--allow-empty", "-m", "keep the round three fix")
+        local = git("rev-parse", "HEAD")
+        # This stale tracking ref used to make held_here return early, hiding a remote rewrite.
+        git("update-ref", "refs/remotes/origin/" + branch, local)
+        git("checkout", "-q", "main")
+        git("commit", "-q", "--allow-empty", "-m", "rewritten remote build")
+        up = git("rev-parse", "HEAD")
+        subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(remote)], check=True)
+        subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "refs/heads/" + branch, up], check=True)
+        git("remote", "add", "origin", str(remote))
+        git("checkout", "-q", branch)
+        with mock.patch.object(self.q, "card") as card:
+            why = self.q.held_here(str(repo), branch)
+            self.assertTrue(why.startswith("diverged work:"), why)
+            self.assertIn(local, why)
+            self.assertIn(up, why)
+            self.assertIn("1 local-only commit to reconcile", why)
+            # the why rides the shared fleet entry (pinned_why): the commit subjects stay in this host's card event
+            self.assertNotIn("keep the round three fix", why)
+            self.assertEqual(card.call_args.args[0], "queue-diverged")
+            self.assertIn(local + " keep the round three fix", card.call_args.args[3])
+            self.assertIn(local, card.call_args.kwargs["mark"])
+            entry = self.entry("a", repo=str(repo), branch=branch, host=HOST, pinned_why=why)
+            self.assertEqual(self.count(entry), [], "a held copy must not start automatically")
+            self.assertEqual(self.q.claim_refusal(entry), (why, False))
+        self.assertEqual(git("rev-parse", "HEAD"), local, "no local work is discarded")
+        # Neither edits nor pending answers should hide the divergence behind an ordinary local-state pin.
+        (repo / "edit.txt").write_text("keep this edit\n")
+        git("add", "edit.txt")
+        pending = Path(git("rev-parse", "--absolute-git-dir")) / "claude" / "pending-answers.jsonl"
+        pending.parent.mkdir(exist_ok=True)
+        with mock.patch.object(self.q, "card") as card:
+            self.assertTrue(self.q.held_here(str(repo), branch).startswith("diverged work:"))
+            pending.write_text('{}\n')
+            self.assertTrue(self.q.held_here(str(repo), branch).startswith("diverged work:"))
+            self.assertEqual(card.call_count, 2)
+        self.assertEqual((repo / "edit.txt").read_text(), "keep this edit\n")
+        git("restore", "--staged", "edit.txt")
+        pending.unlink()
+        real_git = self.q.git_in
+
+        def unread_ancestry(wt, *args, **kwargs):
+            return (128, "fixture ancestry failure") if args[0] == "merge-base" else real_git(wt, *args, **kwargs)
+
+        # A failed ancestry read is no containment proof: the step stays held here, as main pinned it, never "no pin"
+        with mock.patch.object(self.q, "git_in", side_effect=unread_ancestry), mock.patch.object(self.q, "card") as card:
+            why = self.q.held_here(str(repo), branch)
+            self.assertTrue(why.startswith("commits origin lacks in its worktree here (%s)" % local[:10]), why)
+            self.assertIn("ancestry could not be read", why)
+            self.assertEqual(card.call_count, 0)
+
+        def unread_fetch(wt, *args, **kwargs):   # origin's tip absent here, and the fetch for it fails
+            if args[0] == "cat-file":
+                return (1, "")
+            if args[0] == "fetch":
+                return (128, "fixture fetch failure")
+            return real_git(wt, *args, **kwargs)
+
+        # Local work found before a failed origin read still holds the step: its callers read a raise as no pin.
+        (repo / "edit.txt").write_text("keep this edit\n")
+        git("add", "edit.txt")
+        for unread in (unread_ancestry, unread_fetch):
+            with mock.patch.object(self.q, "git_in", side_effect=unread), mock.patch.object(self.q, "card") as card:
+                self.assertEqual(self.q.held_here(str(repo), branch),
+                                 "uncommitted work in its worktree here; origin's ancestry unread")
+                self.assertEqual(card.call_count, 0)
+        git("restore", "--staged", "edit.txt")
+        # A genuine unpushed descendant still needs this host; a remote descendant lifts the hold.
+        subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "refs/heads/" + branch, base], check=True)
+        self.assertIn("commits origin lacks", self.q.held_here(str(repo), branch))
+        subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "refs/heads/" + branch, local], check=True)
+        self.assertIsNone(self.q.held_here(str(repo), branch))
+        # Pending answers found first keep their hold when the landing receipt's read fails: a raise there would read
+        # as no pin to its callers, freeing the step to a host without the answers (the landing review)
+        pending.write_text('{}\n')
+
+        def unread_receipt(*args, **kwargs):
+            raise RuntimeError("fixture ls-tree failure")
+
+        with mock.patch.object(self.q, "prepared_here", side_effect=unread_receipt):
+            self.assertEqual(self.q.held_here(str(repo), branch), "answers wait in its worktree here (pending-answers)")
+            pending.unlink()
+            with self.assertRaises(RuntimeError):   # nothing held before it: still no verdict, never "nothing held"
+                self.q.held_here(str(repo), branch)
 
 
 if __name__ == "__main__":

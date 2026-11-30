@@ -673,15 +673,18 @@ def dispatch_cmd(s, what, attempt, t):
         note = ("stalls: started (retry %d of %d) after S2 — the previous step's --next was refused by the run cap "
                 "(%s)." % (attempt, RETRIES, s.get("run")))
     argv = [exe, s["branch"], "--repo", str(local_repo(s)), "--note", note]
-    # the recorded model and effort are the stopped run's: the same step again keeps them, while S2 starts the
-    # NEXT step, whose brief's Tier: line decides (a principal tier's model and effort, principal tier S5). A run
+    # The same step keeps a reasoned model pin. An unreasoned default and S2's NEXT step let the brief's Tier:
+    # line decide again (a principal tier's model and effort, principal tier S5). A run
     # whose pair is its builder-rotation draw carries the draw instead (DISPATCH_ARM, below): typed, its retry
     # would run the arm unrecorded, and trim would read the landing as pinned
     arm = arm_word(d) if what == "redispatch" else None
-    if what == "redispatch" and d.get("model") and not arm:
+    pinned = what == "redispatch" and d.get("model_why") and not arm
+    if pinned and d.get("model"):
         argv += ["--model", str(d["model"])]
-    if what == "redispatch" and d.get("effort") and not arm:
+    if pinned and d.get("effort"):
         argv += ["--effort", str(d["effort"])]
+    if pinned:
+        argv += ["--model-why", str(d["model_why"])]
     if str(d.get("yolo") or "0") not in ("0", "", "False"):
         argv.append("--yolo")
     prio = prio_of(d)
@@ -701,6 +704,10 @@ def dispatch_cmd(s, what, attempt, t):
     env = tool_env(drop=LOGIN_ENV if s.get("limit") else ())
     if arm:
         env["DISPATCH_ARM"] = arm
+    elif what == "redispatch" and not pinned and not isinstance(d.get("arm"), dict):
+        # a step that never drew (a default, a legacy unreasoned pair, a failed draw) has no coin row of its own, so
+        # a plain draw would keep the branch's earlier step's arm (buildercoin's step_of): open this step's coin
+        env["DISPATCH_ARM_STEP"] = "new"
     elif what != "redispatch":
         # S2 starts the NEXT step (its --next was refused by the cap): a new step, its own coin, never the step
         # before's arm, which a plain dispatch of the branch would keep (dispatch's step_new; coin-fixes)

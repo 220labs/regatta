@@ -1162,6 +1162,13 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
     return {"orca": orca_rows, "plan": rows}
 
 
+def _account_text(account):
+    """A start row's login: a label carries the reason dispatch requires of a named login; auto names none."""
+    if not account:
+        return ""
+    return " --account %s" % account + ("" if account in ("auto", "bound") else ' --account-why "blueprint: the step names its login"')
+
+
 def _start_text(blueprint, st, here):
     s = st["raw"]
     br = branch_of(blueprint, st, here)
@@ -1175,7 +1182,7 @@ def _start_text(blueprint, st, here):
         on = remote_host(s, here) or ("auto" if s.get("host") == "auto" else None)
         # a named host is where the step must run (dispatch-queue S12: --on would only prefer it); auto is berth's pick
         return "dispatch %s%s%s%s" % (br, (" --on auto" if on == "auto" else ' --pin %s --why "blueprint host: %s"' % (on, on)) if on else "",
-                                      " --account %s" % s["account"] if s.get("account") else "", " --yolo" if s.get("yolo") else "")
+                                      _account_text(s.get("account")), " --yolo" if s.get("yolo") else "")
     return "sh -c %s, then task-update completed|failed" % json.dumps(s["command"])
 
 

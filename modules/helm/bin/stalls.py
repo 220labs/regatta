@@ -159,8 +159,8 @@ CANARY_AGO_RE = re.compile(r"\d+ min ago")
 CANARY_KEY_RE = re.compile(r"^canary ([^:\s]+):\s*(.*)$", re.S)
 # a raise to the ship's live skipper: written `skipper` since rename S5, `manager` read forever (stalls.jsonl)
 RAISE_TO_SKIPPER = ("skipper", "manager")
-DISPATCH_KEYS = ("repo", "wt", "model", "effort", "yolo", "pin", "manager", "manager_host", "manager_account",
-                 "plan", "plan_space", "manager_typed", "manager_scope",   # typed-send's marks, which a retry keeps
+DISPATCH_KEYS = ("repo", "wt", "model", "effort", "model_why", "yolo", "pin", "manager", "manager_host",
+                 "manager_account", "plan", "plan_space", "manager_typed", "manager_scope",   # typed-send's marks, which a retry keeps
                  "arm", "prio")   # arm: the builder rotation's draw (dispatch's), which a retry carries on;
                                   # prio: its rank in the queue, which a retry keeps (stalls_tick.prio_of)
 REPLY_CHARS = 1500      # of an unsure run's last reply, for B3's classifier (never a guarded repo's)

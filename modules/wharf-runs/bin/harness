@@ -19,7 +19,7 @@ file per harness).
         re-dispatched from its brief by bin/stalls_tick.py instead. Exit 2: not a failed run.
     harness run [--harness claude-code|orca|codex|agy] (--prompt TEXT | --prompt-file FILE | --branch BRANCH)
                 [--cwd DIR] [--repo DIR] [--name TOPIC] [--agent claude|codex] [--runner orca]
-                [--model M] [--effort E] [--account auto|LABEL [--ship KEY]] [--headless] [--on HOST]
+                [--model M] [--effort E] [--model-why TEXT] [--account auto|LABEL [--account-why TEXT] [--ship KEY]] [--headless] [--on HOST]
                 [--timeout S] [--ephemeral] [--json]
         V1: start a session; prints its record at once (state `submitted` or later, its session_id
         when the harness has one by then). claude-code (the default) is bin/dispatch: --prompt in
@@ -1337,7 +1337,7 @@ def prompt_of(args):
 
 def request(args):
     """The adapter's request from the command line; the date is today's, here, once."""
-    req = {k: args.get(k) for k in ("cwd", "repo", "name", "branch", "agent", "runner", "model", "effort",
+    req = {k: args.get(k) for k in ("cwd", "repo", "name", "branch", "agent", "runner", "model", "effort", "model-why", "account-why",
                                       "account", "ship", "on", "fork", "mode", "timeout", "deadline", "council",
                                       "review", "approved", "wait-slot", "slot-wait", "arm-user")}
     req["prompt"] = prompt_of(args)
@@ -1504,10 +1504,10 @@ def cmd_stop(args):
 VALUED = {"status": ("--host", "--harness", "--repo"), "list": ("--host", "--harness", "--repo"),
           "candidates": ("--host", "--harness", "--repo"),
           "run": ("--host", "--harness", "--repo", "--cwd", "--prompt", "--prompt-file", "--branch", "--name",
-                  "--agent", "--runner", "--model", "--effort", "--account", "--ship", "--on",
+                  "--agent", "--runner", "--model", "--effort", "--model-why", "--account", "--account-why", "--ship", "--on",
                   "--mode", "--timeout", "--deadline", "--council", "--review", "--approved",
                   "--wait-slot", "--slot-wait", "--arm-user"),
-          "resume": ("--host", "--harness", "--repo", "--prompt", "--prompt-file", "--model", "--effort", "--timeout"),
+          "resume": ("--host", "--harness", "--repo", "--prompt", "--prompt-file", "--model", "--effort", "--model-why", "--timeout"),
           "stop": ("--host", "--harness", "--repo"),
           "retry": ("--host", "--harness", "--repo", "--model", "--effort")}
 FLAGS = {"run": ("--json", "--headless", "--web", "--ephemeral", "--wait-slot"),

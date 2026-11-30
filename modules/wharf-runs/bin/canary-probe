@@ -5,7 +5,8 @@
 
 For every enabled claude login row set up on this Mac (`account limits --all --cached --json`: enabled,
 `here`, not another row's twin) it runs `dispatch main --probe --model haiku --account L --force --on here`
-(main: a made-up branch is not on origin), one at a time. dispatch writes `clock canary start probe --login L` before the session starts,
+(main: a made-up branch is not on origin), with machine reasons for the cheap probe model and the login under
+test, one at a time. dispatch writes `clock canary start probe --login L` before the session starts,
 and its watcher beats `probe@L` when the session answered (dispatch-rc `probe_beat`); this script reads
 the beat back, never dispatch's exit (a probe exits 0 even when it never started). A probe with no beat
 from after it is run once more after --retry-wait (default 600 s: a blip must not shut a login out for a
@@ -32,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -123,6 +125,13 @@ def tail(path, n=2):
         return ""
 
 
+def probe_argv(dispatch, branch, login):
+    """The one dispatch call a probe schedules: the run and the dry run's line read it, so they never differ."""
+    return [dispatch, branch, "--probe", "--model", "haiku", "--account", login, "--force", "--on", "here",
+            "--model-why", "canary-probe: cheapest interactive login probe",
+            "--account-why", "canary-probe: test this login's first turn"]
+
+
 def probe(dispatch, branch, login, wait, poll):
     """(True, line, False) when the probe's beat is from after it was asked for, else (False, why, retry):
     retry is False when dispatch refused to schedule it (a deny list, a branch not on origin: the same
@@ -130,8 +139,7 @@ def probe(dispatch, branch, login, wait, poll):
     replace its pending job."""
     started = int(time.time() * 1000)
     try:
-        r = subprocess.run([dispatch, branch, "--probe", "--model", "haiku", "--account", login, "--force", "--on", "here"],
-                           capture_output=True, text=True, timeout=SCHEDULE_TIMEOUT)
+        r = subprocess.run(probe_argv(dispatch, branch, login), capture_output=True, text=True, timeout=SCHEDULE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"dispatch did not answer: {e}", True
     # stdout last: its last line is "scheduled …; log …", stderr's the through-launchd notice
@@ -199,7 +207,7 @@ def main(argv):
             print(f"canary-probe: {label}: skipped — {a['login_end_off']}")
             continue
         if args.dry_run:
-            print(f"canary-probe: would run {dispatch} {args.branch} --probe --model haiku --account {label} --force --on here")
+            print("canary-probe: would run " + shlex.join(probe_argv(dispatch, args.branch, label)))
             continue
         ok, why, retry = probe(dispatch, args.branch, label, args.wait, args.poll)
         if not ok and retry and args.retry_wait >= 0:

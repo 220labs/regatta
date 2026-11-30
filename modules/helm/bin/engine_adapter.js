@@ -113,7 +113,9 @@
     var queue = (Array.isArray(Q.entries) ? Q.entries : []).filter(function (e) { return e && typeof e === 'object'; }).map(function (e) {
       var ts = topicStep(e.topic), store = String(e.qid || '').split(':')[0], pin = e.host || null, finish = e.kind === 'finish';
             // a finish with a host is held whatever its pin_kind (S4's rule: the ladder or held_here pinned it, never a person)
-      var held = (!!e.pinned_why && !e.pin_kind) || (finish && !!pin);
+      // a diverged copy's hold whatever the pin's kind: a scoped --pin here can carry it, and no host claims it (the landing review)
+      var div = typeof e.pinned_why === 'string' && e.pinned_why.indexOf('diverged work:') === 0;
+      var held = (!!e.pinned_why && !e.pin_kind) || (finish && !!pin) || div;
       var pinWhy = typeof e.pin_why === 'string' && e.pin_why ? e.pin_why : null;
       // queue-no-eat S3: `keep` is built in (dispatch-queue's keep_needs adds it to every ledger put once protocol 3 is on,
       // and no host's features row lists a built-in), so it is no need a person reads: it never reaches the chip or the meets check
@@ -124,6 +126,8 @@
         pinKind: pin ? (held ? 'held' : e.pin_kind === 'typed' || e.pin_kind === 'login' ? e.pin_kind : null) : null,
         pinWhy: pin && !held && e.pin_kind === 'typed' ? pinWhy : null, by: typeof e.by === 'string' && e.by ? e.by.slice(0, 8) : null,
         pinLogin: typeof e.pin_login === 'boolean' ? e.pin_login : null,
+        modelWhy: typeof e.model_why === 'string' ? e.model_why : null,
+        accountWhy: typeof e.account_why === 'string' ? e.account_why : null,
         needs: needs.length ? needs.join(', ') : null, needList: needs,
         after: Array.isArray(e.after) && e.after.length ? e.after.map(function (t) { return topicStep(t).step; }).join(', ') : null,
         age: mins(e.queued_at) || 0, attempts: num(e.attempts) || 0, refusal: typeof e.last_refusal === 'string' && e.last_refusal ? e.last_refusal : null,
@@ -139,6 +143,7 @@
       else if (q.parked) { q.state = 'parked · ' + (typeof e.park === 'string' && e.park ? e.park : 'for a person'); q.tone = 'wait'; q.why = 'no host claims it' + (typeof e.ran_on === 'string' && e.ran_on ? '; its run was on ' + e.ran_on : ''); q.acts = ['cancel']; }
       else if (e.state === 'running' || e.state === 'claimed') { q.state = (e.state === 'claimed' ? 'claimed by ' : 'running on ') + (q.runningOn || e.claimed_by || '?') + (q.claimedAt != null ? ' · ' + q.claimedAt + ' min ago' : ''); q.tone = 'run'; q.acts = ['watch', 'end']; }
       else if (e.state === 'waiting') { q.state = 'waiting on ' + (q.runningOn || e.claimed_by || '?'); q.tone = 'wait'; q.acts = ['watch', 'end']; }
+      else if (q.held && q.held.indexOf('diverged work:') === 0) { q.state = 'needs branch reconciliation'; q.why = q.held; q.tone = 'bad'; q.acts = ['cancel']; }
       else if (e.finish_hold) { q.state = String(e.finish_hold); q.why = 'the landing floor: no host claims a landing below normal; a raise (autofinish-run --priority high) lifts it'; q.acts = ['kick', 'raise', 'cancel']; }
       else if (e.start_hold) { q.state = String(e.start_hold) + (e.start_hold_on ? ' on ' + e.start_hold_on : ''); q.why = q.pin ? 'pinned to ' + q.pin + ': it starts there once that floor drops, or on a raise' : 'the floor on that host holds this start; another eligible host may claim it'; q.acts = ['kick', 'raise', 'cancel']; }
       else if (q.after) { q.state = 'waits for ' + q.after; q.tone = 'wait'; q.why = 'after: its step must land first'; q.acts = ['cancel']; }

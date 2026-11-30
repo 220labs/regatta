@@ -4458,6 +4458,7 @@ ENGINE_ALLOW = {
                                "start_hold": _V, "start_hold_on": _V, "finish_hold": _V,
                                "refused_by": {"*": _V}, "after": _V,
                                "pin_kind": _V, "pin_why": _V, "pinned_why": _V, "by": _V, "pin_login": _V,   # S4 + pin-why
+                               "model_why": _V, "account_why": _V,
                                "ran_on": _V, "relayed_at": _V,   # a relayed entry's (ask-resume-road S1)
                                "park": _V}],   # a parked ledger job's park in hosts' fixed words (queue-no-eat S3)
                   "dropped": _V, "local_only": _V, "fence_unreadable": _V, "unreadable": _V, "guard_unread": _V, "relayed": _V,

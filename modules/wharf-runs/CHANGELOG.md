@@ -267,6 +267,18 @@
   unreadable answer names its call (`CI response did not read: gh pr list`), and an OSError, ValueError, TypeError,
   KeyError or AttributeError check_ci did not expect names its type and line (any other exception stays red, as before) (`internal error: KeyError at check_ci.py:<n> in hold`), so a bug no longer reads as an
   outage. When check falls back is unchanged.
+- model-pin-why's finish review: a typed model pin with its reason takes today's road, not main's typed-send road,
+  which carries no reason; `held_here` keeps a pending-answers hold when the landing receipt does not read; the sweep
+  judges a typed pin's diverged hold again, clearing only its reason; `--account` reads a crashed scope probe as
+  could-not-tell, with the waiting words; and a typed login carried without a reason rides with legacy words. Its second round: a put
+  that meets a typed pin keeps a diverged copy's hold beside it (`drop_held`), and a reason's 2000 are counted in
+  characters under a C locale too.
+- model-pin-why's landing review: a requeued entry queued before the reason contract keeps the typed pair its own
+  args hold, with the machine reason `legacy typed pin: queued before model-pin-why` (`run_flags`), as dispatch's
+  header promises queued entries their old contract; and `--on HOST`'s ssh call, when it sends `--model-why` or
+  `--account-why`, first checks the peer's dispatch knows them, so an older peer exits 3 (`--fallback here` takes the
+  run) rather than 2 on an unknown option. Cases in `test_builder_coin.sh` and `test_dispatch.sh`.
+
 - Every load_module call outside the suites is gone (Python 3.15 removed it; code-quality S4): a tool that imports the core calls `common.load_source` (run-vendor and vendorreview through vendorlib's), and build-review, harness (a bare copy on a peer has no core), handover, vendorhandover and landingready keep the checked `_load_source` copy; dispatch's `--if-room` heredoc, node-up's control probe and the node payload's sheep read load with the loader's own steps, so a node whose core predates load_source still runs them. test_vendor patches the new loaders.
 - The Orca adapter asks for the whole record (`--full`) on every orchestration call where Orca's help lists it
   (Orca 1.4.259 at the latest prints a concise view by default, which left every ship's Tasks unmatched and
@@ -337,6 +349,9 @@
 - `held_here` reads each worktree's git dir from its `.git` (6-20 s a call over 589 worktrees, now under 1 s).
 - Rotated pending-answer batches keep a branch's automatic fleet pin until intake is consumed. Feedback's recorded
   branch ownership is checked across local worktrees, so changing a worktree's checkout cannot relocate its intake.
+- `tests/test_harness.sh` accepts `TEST_HARNESS_TMPDIR` for sandbox fixtures outside a linked
+  worktree; ordinary runs keep `/tmp`. Its stalled-walk cases force a scratch HOME listing, so they
+  exercise the timeout even when the sandbox refuses the parent temp directory's listing.
 - `rc-hosts`: a host runs at ProcessType Interactive, with no Nice or LowPriorityIO, as every session it spawns
   inherits it (`--check` FAILs a loaded host still at Background); `--capacity` defaults to 2, not 8; and a scope's
   leaves get no host where its anchor has one, the anchor's host counting as in use while any of the scope's repos is;
@@ -345,6 +360,24 @@
   settings file is missing or changed, and a plain run or the reaper writes it back in place, no session ended.
 - `tests/test_dispatch.sh`: the resume-entry section sets its fixture host explicitly, so guarded resumes
   keep the synthetic laptop pin on every machine and in the separate dispatch shard.
+- Harness run/resume requests carry model/login reasons through the Claude adapter; resumed queue copies
+  retain both top-level reason fields (model-pin-why review, 2026-11-26). Transport tests cover the source
+  projections, and stale queue/dispatch/vendor-refusal expectations now reflect the reason requirement.
+- Explicit dispatch model/effort pins require `--model-why`; named logins require `--account-why`
+  (model-pin-why, 2026-11-25). Reasons travel with queue entries, scheduled jobs and peer calls, appear in the
+  queue and Engine room, and system callers state their own reasons. Normal briefs name an agent tier;
+  `/later` and `/todo` no longer prescribe model flags. Retries preserve a recorded reason or drawn arm and
+  stop promoting an unreasoned default to a permanent pin. Diverged held work raises a reconciliation card
+  naming local-only commits and blocks automatic starts, preserving both tips; a cached tracking ref no longer
+  hides a remote rewrite. Existing queued entries and scheduled jobs remain compatible at fire time; odds and arms are
+  unchanged.
+- A confidential scope's own login on its repo carries a machine reason, so clock's scheduled passes keep firing;
+  `held_here` keeps local work's hold when a later origin read fails, and a diverged copy's entry reason holds both
+  tips and a count, the commit subjects staying in this host's card event; queue reasons are read in flag/value
+  pairs; a blueprint's start row and canary-probe's dry run carry the reasons dispatch sends; `harness resume` takes
+  no `--account-why` (model-pin-why's build review, 2026-11-27).
+- Pickup's fresh dispatch records its requested login's reason; divergence cards also take precedence over
+  dirty work and pending answers, and failed ancestry reads preserve the hold (model-pin-why, 2026-11-26).
 - A claimed finish refused at its start for a reason no wait fixes on its tip ends its fleet entry at the first claim
   (`failed`, a `queue-failed` card naming the move first), never back to `queued`: chain_refusal's words but "has not
   ended" carry `Refusal.for_tip`, which `claim_final` reads where this host put the finish (finish-refusal-loop: a chain

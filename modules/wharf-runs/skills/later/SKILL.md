@@ -46,8 +46,9 @@ Real unanswered decisions and unfinished work still hold. `/pickup` opens the br
   something). The run is unattended and its `python3`/`bash` are not fenced from `scripts/*.py`
   that act on the house; only a repo with `live: none` (git is the only state) can be scheduled.
   For the others, offer `/pickup` for when the owner is there.
-- **Tier:** the brief's `Tier:` line, mapped by the owner's model-routing rules → `--model opus
-  --effort high` is the default; Fable `--model fable --effort high`; Opus medium for copy.
+- **Tier:** name `worker`, `sr-worker` or `principal-worker` in the brief's `Tier:` line.
+  Dispatch chooses the builder at the live odds for that tier. Omit `--model` and `--effort`;
+  an exceptional model pin needs `--model-why TEXT`, and a named login needs `--account-why TEXT`.
   **A Fable seed defaults to `--at reset+60`**, Opus keeps `reset`: the 04:10 Fable seed of
   2026-10-04 got HTTP 429 "needs usage credits for Fable" ten minutes after the reset and ran
   on Opus (docs/record/aurora-sequence-2026-10-04.md E4, R4). Back to `reset` once a Fable run
@@ -68,7 +69,7 @@ Stop and ask when one of these holds:
 ## 3. Schedule it, then prove it
 
 ```
-dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here --why '…'] [--model opus --effort high] [--note '…']
+dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here --why '…'] [--note '…']
 ```
 
 `--repo` is required for a branch outside the default repo (the overlay's checkout where one is

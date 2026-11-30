@@ -40,6 +40,11 @@ who the owner is and where an overlay lives are config, below; the code names no
 A landing meeting a build's unwritten split asks the owner through Redesign? (exit 5). It never takes over that
 split: finish-phase `split` and `end --outcome land-split` require a recorded round in this session's own finish loop.
 
+Normal dispatch briefs name `Tier: worker`, `sr-worker` or `principal-worker`; omit model, effort and
+login flags. Exceptional `--model` or `--effort` pins need `--model-why TEXT`, and a named `--account`
+needs `--account-why TEXT`. Reasons travel with the entry and appear in the queue and board;
+`--why` remains the host pin's reason.
+
 Before the last whole build review, complete the wrap-up and run `build-review prepare WORKTREE
 --message-file FILE --brief FILE --base origin/main` (use the configured main ref). The message file
 holds the final subject, why and co-author trailer. Preparation keeps checkpoints on `<branch>-raw`,

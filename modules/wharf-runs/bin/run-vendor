@@ -657,7 +657,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     prompt = merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict)
     exe = exe or str(v.HERE / "dispatch")
     argv = [exe, "--start", prompt, str(wt), "merge · " + topic, "--session-id", msid,
-            "--model", MERGE_MODEL, "--effort", MERGE_EFFORT, "--account", "auto"]
+            "--model", MERGE_MODEL, "--effort", MERGE_EFFORT,
+            "--model-why", "run-vendor: dedicated Claude merge helper", "--account", "auto"]
     # a fresh caller of dispatch's Claude road: none of the vendor build's own markers or chain (the merge run is
     # no vendor session, and its slot is its own); DISPATCH_MERGE_FOR names the build it serves on its record,
     # which helm's stalls read so the merge run never reads as a build step of its own nor supersedes the build's;

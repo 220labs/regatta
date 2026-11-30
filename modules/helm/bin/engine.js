@@ -167,6 +167,9 @@
         // a parked ledger job (queue-no-eat S3): no host claims it until its landing, an answer or a person's --person
         if (q.parked) rt.unshift('<span class="rt any" title="parked: no host claims it until its landing, an answer or a person\'s --person">no host: parked</span>');
         if (!rt.length) rt.push('<span class="rt any">any host</span>');
+        // a model or login reason narrows which builder or login runs it, not where: after "any host" is decided
+        if (q.modelWhy) rt.push('<span class="rt hard" title="' + esc(q.modelWhy) + '">model pin</span>');
+        if (q.accountWhy) rt.push('<span class="rt hard" title="' + esc(q.accountWhy) + '">login pin</span>');
         var host = q.runningOn || q.pin || q.on || e.here, ck = function (k) { return k + '|' + (k === 'pin' ? e.here : host) + '|' + q.qid; };
         var acts = q.acts.map(function (k) { return k === 'watch' ? '<button type="button" class="btn sm ghost" data-k="b-watch-' + key(q.qid) + '" data-verb="e:watch:' + esc(host) + ':' + esc(q.qid) + '" title="the run\'s record on its host">Watch</button>' : act(k, k === 'pin' ? e.here : host, q.qid); }).join('');
         var conf = q.acts.map(function (k) { return confirmStrip(ck(k)); }).join('');

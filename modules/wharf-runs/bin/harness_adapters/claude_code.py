@@ -719,7 +719,7 @@ def _slug(text):
 
 def _tier(req):
     out = []
-    for k in ("model", "effort", "account"):
+    for k in ("model", "effort", "account", "model-why", "account-why"):
         if req.get(k):
             out += ["--" + k, req[k]]
     return out + (["--headless"] if req.get("headless") else [])

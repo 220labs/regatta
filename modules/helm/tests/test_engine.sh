@@ -32,7 +32,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "108" "the proof ran every case (108)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "110" "the proof ran every case (110)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included

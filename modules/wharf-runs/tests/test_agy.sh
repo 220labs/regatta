@@ -473,7 +473,7 @@ for f in --yolo --headless --probe --if-room; do
   case "$f" in --if-room) w="takes no --if-room";; *) w="builds a seeded branch: no --start, --probe, --headless or --yolo";; esac
   has "$T/err" "$w" "  by agy's own refusal ($f)"
 done
-D claude/laptop/2026-11-04-w --repo "$T/projects/site-o" --harness agy --account acct-b --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --account LABEL: refused"
+D claude/laptop/2026-11-04-w --repo "$T/projects/site-o" --harness agy --account acct-b --account-why "test the vendor login refusal" --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --account LABEL: refused"
 has "$T/err" "agy's login is account pick --provider antigravity's" "  saying whose login it is"
 DISPATCH_MODE=dnd DISPATCH_LABEL=org.example.claude.dispatch.site.w D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy --dry-run > "$T/out" 2>"$T/err"
 has "$T/out" "DRY RUN: would" "an agy job carrying a dnd (a dnd run's --next, its plist): its dry run reads"

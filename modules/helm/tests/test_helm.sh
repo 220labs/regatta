@@ -2306,12 +2306,12 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import stalls_tick as k
 s = {"host": "buildbox", "branch": "claude/x", "repo": "demo", "depth": 3, "class": "S1", "run": "x.json",
-     "dispatch": {"repo": "/elsewhere", "yolo": 1, "pin": "bound", "model": "sonnet", "effort": "high"}}
+     "dispatch": {"repo": "/elsewhere", "yolo": 1, "pin": "bound", "model": "sonnet", "effort": "high", "model_why": "a measured miss"}}
 argv, env = k.dispatch_cmd(s, "redispatch", 1, 1000)
 print(argv[3] == sys.argv[2] + "/projects/demo", argv[6:], env["DISPATCH_DEPTH"])
 PY
 )" \
-    "True ['--model', 'sonnet', '--effort', 'high', '--yolo', '--account', 'bound', '--on', 'buildbox', '--at', '@1120', '--fallback', 'here'] 2" \
+    "True ['--model', 'sonnet', '--effort', 'high', '--model-why', 'a measured miss', '--yolo', '--account', 'bound', '--on', 'buildbox', '--at', '@1120', '--fallback', 'here'] 2" \
     "an buildbox run retries on buildbox (--at @now+120, --fallback here), its mode and bound pin kept"
   check "$(python3 - "$B" <<'PY'
 import sys
@@ -2324,10 +2324,14 @@ argv, env = k.dispatch_cmd(s, "redispatch", 1, 1000)
 print("--model" in argv, "--effort" in argv, env.get("DISPATCH_ARM"))
 s["dispatch"]["model"] = "claude-opus-5-5"   # a pair other than the arm pair: typed, as before
 argv, env = k.dispatch_cmd(s, "redispatch", 1, 1000)
-print(argv[argv.index("--model") + 1], env.get("DISPATCH_ARM"))
+print("--model" in argv, env.get("DISPATCH_ARM"))
+s["dispatch"]["model_why"] = "retry: measured miss"
+argv, env = k.dispatch_cmd(s, "redispatch", 1, 1000)
+print(argv[argv.index("--model") + 1], argv[argv.index("--model-why") + 1])
 PY
 )" "False False sonnet-high:1:2026-11-30:0
-claude-opus-5-5 None" "a stalled builder-rotation run retries on its drawn arm (DISPATCH_ARM), not a typed pair that records it pinned"
+False None
+claude-opus-5-5 retry: measured miss" "a stalled builder-rotation run retries on its drawn arm (DISPATCH_ARM), not a typed pair that records it pinned"
   check "$(DISPATCH_ARM=sonnet-high:1:2026-11-30:1 DISPATCH_ARM_STEP=kept:s-tick DISPATCH_COIN=1 python3 - "$B" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -2338,8 +2342,21 @@ for what in ("redispatch", "start"):
     argv, env = k.dispatch_cmd(s, what, 1, 1000)
     print(env.get("DISPATCH_ARM"), env.get("DISPATCH_COIN"), env.get("DISPATCH_ARM_STEP"))
 PY
-)" "None None None
-None None new" "the tick's own DISPATCH_ARM, its step and DISPATCH_COIN never reach a re-dispatch or an S2 start (STRIP_ENV); an S2 start opens a new step (DISPATCH_ARM_STEP=new), never the step before's arm"
+)" "None None new
+None None new" "the tick's own DISPATCH_ARM, its step and DISPATCH_COIN never reach a re-dispatch or an S2 start (STRIP_ENV); an S2 start, and a re-dispatch of a step that never drew, open a new step (DISPATCH_ARM_STEP=new), never the step before's arm"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls_tick as k
+arm = {"name": "sonnet-high", "model": "claude-sonnet-5-5", "effort": "high", "coin": 1, "until": "2026-11-30", "forced": False}
+s = {"host": "buildbox", "branch": "claude/x", "repo": "demo", "depth": 3, "class": "S1", "run": "x.json",
+     "dispatch": {"repo": "/elsewhere", "model": "claude-opus-5-5", "effort": "high", "model_why": "a measured miss"}}
+print(k.dispatch_cmd(s, "redispatch", 1, 1000)[1].get("DISPATCH_ARM_STEP"))
+s["dispatch"] = {"repo": "/elsewhere", "model": "claude-opus-5-5", "effort": "high", "arm": arm}
+print(k.dispatch_cmd(s, "redispatch", 1, 1000)[1].get("DISPATCH_ARM_STEP"))
+PY
+)" "None
+None" "a reasoned pin's re-dispatch, and one whose record drew an arm, open no new step (its own coin row decides)"
   L="$T/launches"; git init -q -b main "$L"; git -C "$L" commit -q --allow-empty -m x
   for b in ns nl died ol nw; do git -C "$L" branch "claude/t/2026-10-14-$b"; done; mkdir -p "$L/.git/claude"
   # ol and nw stopped, then merged: the old word and rename S4's (M7) both end the stall

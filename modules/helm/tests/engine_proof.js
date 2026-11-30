@@ -221,6 +221,28 @@ const view = (src, road, sec) => {
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ');
 const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*):([^"]*)"[^>]*>/g)].map((m) => ({ kind: m[1], host: m[2], target: m[3], off: / disabled/.test(m[0]) }));
 {
+  const source = clone(SRC);
+  const entry = source.hosts.queue.entries.find((q) => q.qid === 'fleet:lease-renewal-s6');
+  entry.model_why = 'reproduce <model> & compare';
+  entry.account_why = 'login owns the fixture';
+  const pinned = view(source, 'press');
+  const free = clone(source);
+  Object.assign(free.hosts.queue.entries.find((q) => q.qid === entry.qid), { host: '', pin_kind: '', pin_why: '' });
+  ok('view: model and login reasons survive the adapter and are escaped on the pin tooltips; an entry with no host constraint keeps its any host',
+    pinned.E.queue.find((q) => q.qid === entry.qid).modelWhy === entry.model_why &&
+    /title="reproduce &lt;model&gt; &amp; compare">model pin/.test(pinned.html) &&
+    /title="login owns the fixture">login pin/.test(pinned.html) &&
+    /<span class="rt any">any host<\/span><span class="rt hard" title="reproduce &lt;model&gt; &amp; compare">model pin/.test(view(free, 'press').html));
+  entry.pin_kind = '';
+  entry.pinned_why = 'diverged work: keep local-only commits';
+  const held = view(source, 'press').E.queue.find((q) => q.qid === entry.qid);
+  entry.pin_kind = 'typed';   // a scoped --pin here carries the same hold (the landing review)
+  const heldTyped = view(source, 'press').E.queue.find((q) => q.qid === entry.qid);
+  ok('view: a diverged copy asks for reconciliation and offers no kick or raise, a typed pin\'s as well',
+    held.state === 'needs branch reconciliation' && held.acts.join() === 'cancel' &&
+    heldTyped.state === 'needs branch reconciliation' && heldTyped.acts.join() === 'cancel', heldTyped.state + ' ' + heldTyped.acts.join());
+}
+{
   const r = view(SRC, 'press');
   const T = text(r.html + r.head.h1 + r.head.sub);
   ok('view: the fixture renders every section, the tabs counted, no NaN, undefined or null in its text', ['e-needs', 'e-hosts', 'e-queue', 'e-logins', 'e-intake'].every((id) => r.html.indexOf('id="' + id + '"') >= 0) && (r.html.match(/data-esec=/g) || []).length === 6 && !/\bNaN\b|\bundefined\b|\bnull\b/.test(T), (T.match(/.{30}\b(NaN|undefined|null)\b.{30}/) || [''])[0]);

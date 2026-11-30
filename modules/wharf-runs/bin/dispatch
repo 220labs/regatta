@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# dispatch BRANCH [--repo DIR] [--at WHEN] [--on auto|HOST|here | --pin HOST|here --why TEXT] [--fallback here] [--note TEXT] [--model M] [--effort E]
-#                 [--account auto|bound|LABEL [--force]] [--headless] [--background allow|deny] [--yolo] [--if-room]
+# dispatch BRANCH [--repo DIR] [--at WHEN] [--on auto|HOST|here | --pin HOST|here --why TEXT] [--fallback here] [--note TEXT]
+#                 [--model M] [--effort E] [--model-why TEXT] [--account auto|bound|LABEL [--account-why TEXT] [--force]] [--headless] [--background allow|deny] [--yolo] [--if-room]
 #                 [--mode default|ask|dnd|yolo] [--priority low|normal|high|force] [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person]
 #                 [--needs a,b] [--skipper] [--harness claude|agy|codex]
 #                 [--after BRANCH2]... [--probe] [--dry-run]
-# dispatch BRANCH --next [--repo DIR] [--on here | --pin here --why TEXT] [--note TEXT] [--model M] [--effort E] [--headless]
+# dispatch BRANCH --next [--repo DIR] [--on here | --pin here --why TEXT] [--note TEXT] [--model M] [--effort E] [--model-why TEXT] [--headless]
 #                 [--background allow|deny] [--yolo] [--mode default|ask|dnd|yolo] [--priority low|normal|high|force]
 #                 [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person] [--after BRANCH2]...
 # dispatch BRANCH --resume-entry [--repo DIR] [--answer JSON] [--on here] [--needs a,b]
@@ -24,7 +24,10 @@
 # dispatch --end TOPIC [--repo DIR]
 # dispatch --requeue TOPIC|--all [--repo DIR] [--why TEXT] [--dry-run]
 # dispatch --start PROMPT DIR NAME [--session-id ID] [--resume ID [--fork]] [--allow TOOL]... [--undeny TOOL]...
-#                   [--model M] [--effort E] [--priority normal|high|force] [--life finish] [--headless] [--dry-run]
+#                   [--model M] [--effort E] [--model-why TEXT] [--priority normal|high|force] [--life finish] [--headless] [--dry-run]
+# Prefer Tier: worker/sr-worker/principal-worker in the brief: the live odds choose the builder.
+# A typed --model or --effort requires --model-why TEXT; a named --account requires --account-why TEXT.
+# --why remains the host pin's reason. System continuations record their own reason; old queued entries still run.
 #
 # Start a seeded claude/* branch (pickup seed: its brief is docs/handoff/*-<topic>.md on the
 # branch) as an unattended Claude Code session — on the dispatch host by default (Where, below) — now or once at a local time. Written
@@ -889,7 +892,8 @@ own_full() {
 origin_re='^([A-Za-z0-9][A-Za-z0-9._-]*|confidential:[0-9a-f]{8})$'
 needs_re='^[a-z0-9][a-z0-9._-]{0,39}(,[a-z0-9][a-z0-9._-]{0,39})*$'   # dispatch-queue's NEED_RE, comma-joined
 branch=""; repo="$primary"; repo_given=""; at=""; on=""; cancel=0; next=0; note=""; origin=""; model="opus"; effort="high"; model_given=0; effort_given=0; probe=0; dry=0; headless=0; end=""; bg=""; yolo=0; mode=""; mode_given=0; handed=0; fix_round=0; fix_blob=""
-account=""; account_typed=0; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
+account=""; account_typed=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
+xml_text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allow=(); undeny=()
 whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
 life=""   # --life finish: a landing's lifetime cap (Limits, the header)
@@ -958,6 +962,14 @@ while [ $# -gt 0 ]; do
         || { echo "dispatch: --origin takes a scope's name or its confidential:<8 hex> marker" >&2; exit 2; }; shift 2;;
     --model) model="$2"; model_given=1; shift 2;;
     --effort) effort="$2"; effort_given=1; shift 2;;
+    --model-why|--account-why)
+      reason="${2:-}"
+      # characters, as the queue's FLAGS count them: under a C locale (a launchd job's) ${#reason} counts bytes, so a
+      # long one is counted again in python (the landing review)
+      { [ -n "${reason//[[:space:]]/}" ] && { [ "${#reason}" -le 2000 ] \
+          || python3 -c 'import sys; sys.exit(len(sys.argv[1].encode("utf-8", "surrogateescape").decode("utf-8", "replace")) > 2000)' "$reason"; }; } \
+        || { echo "dispatch: $1 takes a reason (1–2000 characters)" >&2; exit 2; }
+      if [ "$1" = --model-why ]; then model_why="$reason"; else account_why="$reason"; fi; shift 2;;
     --probe) probe=1; shift;;
     # the login loader's job (jobguard.py's header): every run job's plist launchd does not hold, loaded as
     # LaunchAgents' were at login; nothing to parse, so it goes before the rest of the flags are read
@@ -1049,6 +1061,19 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$whyby" ] || [ "$start" = 1 ] || { echo "dispatch: --why-by goes with --start" >&2; exit 2; }
 [ -z "$life" ] || [ "$start" = 1 ] || { echo "dispatch: --life goes with --start" >&2; exit 2; }
+[ -z "$model_why" ] || [ "$model_given$effort_given" != 00 ] || { echo "dispatch: --model-why goes with --model or --effort" >&2; exit 2; }
+[ -z "$account_why" ] || [ -n "$account" ] || { echo "dispatch: --account-why goes with --account" >&2; exit 2; }
+# New typed pins need a reason. Already queued entries and one-shots keep their old contract; the
+# entry is not rewritten just because the receiving host upgraded. System callers supply their own reasons.
+# A named login's reason is judged once the repo is known (account_reason, below): a confidential scope's own login
+# on its own repo is the scope's rule, which clock's scheduled passes name with no reason flag.
+acct_reason_owed=0
+if [ -z "$fromq${DISPATCH_LABEL:-}" ]; then
+  if [ "$model_given$effort_given" != 00 ] && [ -z "$model_why" ]; then
+    echo "dispatch: --model or --effort pins the builder; pass --model-why TEXT, or name worker/sr-worker/principal-worker in the brief's Tier: line" >&2; exit 2
+  fi
+  case "$account" in ''|auto|bound) ;; *) [ -n "$account_why" ] || acct_reason_owed=1;; esac
+fi
 # a preference and a pin at once: the later flag would win silently over a pin the caller typed
 [ "$on_seen$hardpin" != 11 ] || { echo "dispatch: give one of --on and --pin" >&2; exit 2; }
 # ask-resume-road S2: --resume-entry takes BRANCH, --repo, --answer, --on here and --needs alone (the reply line's one
@@ -1079,6 +1104,7 @@ if [ -n "${WEEKLY_RUN:-}" ]; then
   # the job carries opus/high in so many words: the fired run reads the brief's Tier: line, and a principal
   # tier there then refuses (principal_flags) rather than raise the weekly pass's run to Fable xhigh
   model_given=1; effort_given=1
+  model_why="weekly-run: bounded Opus high pass; principal tiers must refuse"
 fi
 [ "$requeue$hardpin" != 11 ] || { echo "dispatch: --requeue takes no --pin" >&2; exit 2; }
 [ "$cancel$hardpin" != 11 ] || { echo "dispatch: --cancel takes --on HOST, not --pin" >&2; exit 2; }
@@ -1249,7 +1275,49 @@ if [ "$start" = 1 ]; then
   # the repo is the worktree's own, whatever --repo said: the run record's repo is what --status and the cap read
   repo="$(cd "$(git -C "$ldir" rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
 fi
+# A named login with no reason (above): the login a confidential scope holding this repo runs on is that scope's rule
+# (clock check requires its passes to name it), so it carries a machine reason; any other label is refused. Every
+# confidential scope is judged by the core's own rule from one registry read (the fence trap); a registry that does
+# not read (exit 3) proves no scope, so the label is refused for now, in the waiting words
+account_reason() {
+  python3 - "$core" "$repo" "$account" <<'PY' 2>/dev/null
+import sys
+sys.path.insert(0, sys.argv[1])   # cq: path-load the core registry rule, loaded as origin_read_back loads it
+import common
+reg, torn = common.read_registry()
+if torn:
+    sys.exit(3)
+repos = (reg or {}).get("repos") or {}
+for n, sc in common.confidential_scopes(reg=reg).items():
+    try:
+        held = common.scope_of_repo(sys.argv[2], reg={"scopes": {n: sc}, "repos": repos})[0] == n
+    except TypeError:
+        continue
+    if held and sc.get("login") == sys.argv[3]:
+        print(n)
+        break
+PY
+}
+if [ "$acct_reason_owed" = 1 ]; then
+  acct_rc=0; acct_scope=$(account_reason) || acct_rc=$?
+  if [ -n "$acct_scope" ]; then
+    account_why="confidential scope: its pass runs on the scope's own login"
+  elif [ "$acct_rc" != 0 ]; then
+    # a torn registry (3) or a probe that crashed (any other): could not tell, so the cap's waiting words
+    # (AGENTS.md's dispatch-refusal trap; a probe's refuse exit is never 1)
+    echo "dispatch: --account LABEL: refused for now — the registry does not read here (exit $acct_rc), so whether the login is a confidential scope's own cannot be judged. End with the WAITING line — the next step waits for a run to end and for repos.json to read; dispatch it again then" >&2; exit 2
+  else
+    echo "dispatch: --account LABEL pins the login; pass --account-why TEXT, or use auto" >&2; exit 2
+  fi
+fi
 [ -n "$branch" ] || { echo "dispatch: BRANCH required" >&2; exit 2; }
+# the reason a carried login rides with: its own, else a typed one's legacy words (a one-shot or entry from before
+# model-pin-why), else the chain's inherited login
+acct_why() {
+  if [ -n "$account_why" ]; then printf '%s' "$account_why"
+  elif [ "$account_typed" = 1 ]; then printf '%s' "legacy typed login: queued before model-pin-why"
+  else printf '%s' "chain: preserve the inherited login"; fi
+}
 topic="${branch##*/}"; topic="$(echo "$topic" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')"
 stopic="$topic"   # the branch's own topic, which spawn_judge reads its brief by
 # a start's topic is its NAME as a slug: "finish · autofinish-runner" → finish-autofinish-runner, so the
@@ -2130,6 +2198,10 @@ if [ "$cancel" = 0 ] && [ "${spawn_inside:-0}" = 1 ] && [ "$hardpin" = 1 ] && [ 
   rqwhy="pinned from inside a confidential scope"
   echo "== a --pin $on from inside a confidential scope: its --why stays here, and $on records a fixed reason (confidential-reach S6)" >&2
 fi
+if [ "${spawn_inside:-0}" = 1 ]; then
+  [ -z "$model_why" ] || model_why="model pin from inside a confidential scope"
+  [ -z "$account_why" ] || account_why="login pin from inside a confidential scope"
+fi
 # --on with no --at: now, on the peer — the margin a direct run takes here (below)
 [ -z "$on" ] || [ -n "$at" ] || [ "$cancel$next" != 00 ] || { at="@$(( $(date +%s) + ${DISPATCH_NEXT_DELAY:-90} ))"; at_default=1; }
 [ "$yolo$probe" != 11 ] || { echo "dispatch: --yolo is a seeded run's, not a probe's" >&2; exit 2; }
@@ -2490,6 +2562,7 @@ typed_road() {
     for nm in $brief_needs; do tneeds=$(printf '%s\n' ${tneeds//,/ } | grep -vxF -e "$nm" | paste -sd , -); done
     [ "$origin_typed" = 1 ] && f+=(--origin); [ -n "$tneeds" ] && f+=(--needs); { [ "$prio_given" = 0 ] || [ "$prio" = normal ]; } || f+=(--priority)
     [ "$account_typed" = 1 ] && [ "$account" != auto ] && f+=(--account); [ "$force" = 1 ] && f+=(--force)
+    [ -n "$model_why" ] && f+=(--model-why)   # a typed model's reason: no sent block carries it, today's road does (model-pin-why)
     [ "$harness_seen" = 1 ] && [ -n "$harness" ] && f+=(--harness)   # typed only, and never claude, the default: a --model gpt-*/gemini-* goes with the send, the yard derives it
     [ ${#f[@]} = 0 ] || why="${f[*]}: no sent block carries it"
   fi
@@ -2569,7 +2642,7 @@ PY
   # --lay-timeout 180: the lay, the longest call, inside a typed caller's own timeout (pickup's 330 s on dispatch --next)
   # as far as it can be (send's fetches, pushes and ssh reads keep their own). A caller that gives up first leaves a
   # send that finishes or reads back "cannot be told"; a retry then meets "sent already" (exit 6), never a second ship
-  local mf=()
+  local mf=()   # only an exempt caller's pair reaches here (a reasoned one took today's road above); the yard gives it a machine reason
   [ "$model_given" = 1 ] && mf+=(--model "$model"); [ "$effort_given" = 1 ] && mf+=(--effort "$effort")
   "$p_helm" send "$branch" --repo "$repo" --handoff --detach --lay-timeout 180 ${mf[@]+"${mf[@]}"} > "$out" 2>&1; rc=$?
   case "$rc" in
@@ -3008,6 +3081,7 @@ queue_args() {
   # A typed or inherited login rides independently of the entry's host pin/preference (2026-11-11).
   [ "$model_given" = 1 ] && qa+=(--arg=--model "--arg=$model")
   [ "$effort_given" = 1 ] && qa+=(--arg=--effort "--arg=$effort")
+  [ -n "$model_why" ] && qa+=(--arg=--model-why "--arg=$model_why")
   [ -n "$note" ] && qa+=(--arg=--note "--arg=$note")
   [ "$headless" = 1 ] && qa+=(--arg=--headless)
   [ "$yolo" = 1 ] && qa+=(--arg=--yolo)
@@ -3017,6 +3091,7 @@ queue_args() {
   [ "$mode_given" = 1 ] && [ -n "$mode" ] && [ "$mode" != yolo ] && qa+=(--arg=--mode "--arg=$mode")
   [ -n "$bg" ] && qa+=(--arg=--background "--arg=$bg")
   [ -n "$acct" ] && qa+=(--arg=--account "--arg=$acct")
+  case "$acct" in ''|auto|bound) ;; *) qa+=(--arg=--account-why "--arg=$(acct_why)");; esac
   [ "$force" = 1 ] && qa+=(--arg=--force)
   [ -n "$needs" ] && qa+=(--arg=--needs "--arg=$needs")   # beside --needs itself: a host that predates S5 skips the flag it does not know
   [ -n "$harness" ] && qa+=(--arg=--harness "--arg=$harness")   # likewise: a host that predates agy-road skips it
@@ -3838,6 +3913,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # only the flags given: the peer's fire-time read of the brief's Tier: line decides the rest (tier_run)
     [ "$model_given" = 1 ] && cmd="$cmd --model $(printf '%q' "$model")"
     [ "$effort_given" = 1 ] && cmd="$cmd --effort $(printf '%q' "$effort")"
+    [ -n "$model_why" ] && cmd="$cmd --model-why $(printf '%q' "$model_why")"
     # another repo: its path under the projects folder, whose home differs per host (one login name each)
     [ "$repo" != "$primary" ] && case "$repo" in "$projects/"*) cmd="$cmd --repo \$HOME/projects/$(printf '%q' "${repo#"$projects"/}")";; *) echo "dispatch: --on needs a repo under $projects" >&2; exit 2;; esac
     echo "scheduling on $on for epoch ${at#@} ($(dateat "${at#@}" '+%F %H:%M %Z') on this Mac)" >&2
@@ -3850,6 +3926,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     [ -n "$mode" ] && [ "$mode" != yolo ] && { [ "$harness" != agy ] || [ "$mode_given" = 1 ]; } && cmd="$cmd --mode $mode"
     [ -n "$bg" ] && cmd="$cmd --background $bg"
     [ -n "$account" ] && cmd="$cmd --account $(printf '%q' "$account")"
+    case "$account" in ''|auto|bound) ;; *) cmd="$cmd --account-why $(printf '%q' "$(acct_why)")";; esac
     [ "$force" = 1 ] && cmd="$cmd --force"
     [ "$prio" = normal ] || cmd="$cmd --priority $prio"
     [ -n "$typed_needs" ] && cmd="$cmd --needs $typed_needs"   # the arm's need is the peer's to add (its own need block)
@@ -3864,6 +3941,11 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # (the peer runs its core's module: that file is the one read)
     guard='grep -qs -- "pick --bound" "$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)/modules/wharf-runs/bin/dispatch" || { echo "dispatch on $(hostname -s) predates --account bound: pull its regatta main" >&2; exit 3; }; '
     [ "$account" = bound ] || guard=""
+    # a peer whose dispatch predates the reason flags exits 2 on them ("unknown option"): name it, and let
+    # --fallback here take the run (exit 3), as for bound
+    case "$cmd" in *" --model-why "*|*" --account-why "*)
+      guard="${guard}"'grep -qs -- "--model-why" "$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)/modules/wharf-runs/bin/dispatch" || { echo "dispatch on $(hostname -s) predates --model-why: pull its regatta main" >&2; exit 3; }; ';;
+    esac
     remote=1
     # the repo must be there too: one cloned only here (2026-10-13) falls back like an old peer, and so
     # does a peer whose config dir names no core
@@ -3988,6 +4070,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   # only the flags given, as over ssh: the job reads the brief's Tier: line when it fires (tier_run)
   [ "$model_given" = 1 ] && args="$args<string>--model</string><string>$model</string>"
   [ "$effort_given" = 1 ] && args="$args<string>--effort</string><string>$effort</string>"
+  [ -n "$model_why" ] && args="$args<string>--model-why</string><string>$(xml_text "$model_why")</string>"
   [ -n "$note" ] && args="$args<string>--note</string><string>$(printf '%s' "$note" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>"
   [ -n "$origin" ] && args="$args<string>--origin</string><string>$(printf '%s' "$origin" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')</string>"
   [ "$probe" = 1 ] && args="$args<string>--probe</string>"
@@ -3996,6 +4079,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   [ "$ifroom" = 1 ] && args="$args<string>--if-room</string>"
   [ -n "$bg" ] && args="$args<string>--background</string><string>$bg</string>"
   [ -n "$account" ] && args="$args<string>--account</string><string>$account</string>"
+  case "$account" in ''|auto|bound) ;; *) args="$args<string>--account-why</string><string>$(xml_text "$(acct_why)")</string>";; esac
   [ "$force" = 1 ] && args="$args<string>--force</string>"
   [ -n "$typed_needs" ] && args="$args<string>--needs</string><string>$typed_needs</string>"   # the fire adds the arm's again
   [ -n "$harness" ] && args="$args<string>--harness</string><string>$harness</string>"
@@ -4507,6 +4591,8 @@ sess_args() {
 chain_record() {
   local a
   crec=(depth="$depth" model="$model" effort="$effort" yolo="$yolo")
+  [ -n "$model_why" ] && crec+=(model_why="$model_why")
+  [ -n "$account_why" ] && crec+=(account_why="$account_why")
   # the builder rotation's draw (arm_apply): a forced coin is no read of an arm, as the finisher's rows say
   # (no `$(case …)` inside double quotes: bash 3.2 ends the substitution at the pattern's `)`)
   local asrc=coin; [ "${arm_word##*:}" = 1 ] && asrc=pinned

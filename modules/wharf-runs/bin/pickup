@@ -2808,7 +2808,8 @@ def dispatch_fresh(root, b, args, origin=None):
     rs = os.environ.get("PICKUP_DISPATCH") or str(BIN / "dispatch")   # tests: a stand-in
     cmd = [rs, b["name"], "--repo", str(primary), "--next"] \
         + (["--note", args.note] if getattr(args, "note", None) else []) \
-        + (["--account", args.account] if getattr(args, "account", "auto") not in (None, "auto") else []) \
+        + (["--account", args.account, "--account-why", "pickup: preserve the explicitly requested login"]
+           if getattr(args, "account", "auto") not in (None, "auto") else []) \
         + (["--origin", origin] if origin else []) \
         + (["--needs", needs] if needs else [])
     if args.dry_run:

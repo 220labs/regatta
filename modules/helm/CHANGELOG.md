@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Engine room shows a typed pin's diverged hold as needing branch reconciliation, as a held pin's (model-pin-why's
+  finish review).
+
 - The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
   (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
   page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and
@@ -94,6 +97,9 @@
   the rewound tip is refused too; a kill left as it was in a later unparseable commit keeps its first
   time (its cooldown no longer restarts); and `helm backlog hold|kill` carries a box's words that pick no
   word to Open feedback before writing its own word there.
+- A stall's re-dispatch of a step that never drew (no recorded arm, no reasoned pin) opens its own coin step
+  (`DISPATCH_ARM_STEP=new`), so dispatch's draw never keeps the branch's earlier step's arm (model-pin-why's landing
+  review). Cases in `test_helm.sh`.
 - The tick drops a yard's moved row (`helm skipper --moved … --drop`) once that ask is no longer open on the run's
   host, answered in the typed session or its run gone; nothing dropped it then, so the row kept or started a scope
   skipper on the yard for the rest of its 45 minutes with no question to relay.
@@ -154,6 +160,10 @@
   expiry), and its text fallback cuts the prose first past hail's 400-character limit so `--branch` and `--repo` stay
   whole. `README.md`'s `bin/ask` row updated; `TODO.md` `[ask-outbox]` and `[resume-from-record]` closed naming the
   design doc.
+- `tests/test_ask.sh`: the `ask-resume-road` S3 record-fallback case expects an unreasoned recorded model not to be
+  carried, paired with a sibling case where `model_why` preserves the recorded model beside `--needs`
+  (model-pin-why fix round 3, 2026-11-27).
+
 - ask-resume-road S3: `ask answer`'s `resume()` hands an open repo's answer to `dispatch B --repo T --resume-entry --answer <json>`
   and a guarded or confidential repo's (`helmlib.guarded()`, `guard_unread()` or `common.fenced_scopes()`) to the worktree's
   pending rows (`add_pending(..., unattended=unattended_caller())`) and `dispatch B --repo T --resume-entry --on here`,
@@ -184,6 +194,13 @@
 - Feedback writes journal their exact original and proposed documents before changing the worktree. Interrupted
   writes resume only against the matching branch, HEAD and index; subsequent edits remain untouched and pending.
   Board feedback replay checks complete branch history, including renamed documents, and waits on unread history.
+- The Engine room's model and login pills sit beside an unconstrained entry's `any host` rather than replacing it
+  (model-pin-why's build review, 2026-11-27).
+- Stall records retain `model_why`, so the complete record-to-retry path preserves a reasoned model pin
+  (model-pin-why review, 2026-11-26).
+- Stall redispatches preserve a reasoned model pin or matching drawn arm; an unreasoned recorded default lets
+  the brief choose again (model-pin-why, 2026-11-25). Engine room queue rows show model/login reasons as escaped
+  tooltips and name a diverged copy's reconciliation hold without offering a kick or raise.
 - ask-resume-road S7: `ask stored --repo R --branch B --worktree WT [--write | --end] [--entry ID]` reads the answer store
   (dispatch-queue `answers get`) at a fire, drops each row origin's branch answers (the item closed, the row's line already
   its Answer, or a non-owner row on an item a no-pick holds), and prints how many rows would apply in the worktree;

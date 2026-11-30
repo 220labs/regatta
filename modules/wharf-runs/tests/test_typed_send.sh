@@ -114,13 +114,20 @@ has "$T/out" "sent $(br tsend) to skipper · dock on yardhost: its run's skipper
 check "$(plists tsend)" "0" "  no launchd job here"
 check "$(cut -d' ' -f2,3 "$TR/.git/claude/dispatched/tsend" 2>/dev/null)" "yardhost $(br tsend)" "  dispatch's mark names the yard (pickup reads the seed as sent)"
 hasnt "$T/helm.calls" "page " "  no skipper page published for this session"
-reset; typed "$TR" "$(br tsend)" --model opus --effort xhigh
-has "$T/helm.calls" "--handoff --detach --lay-timeout 180 --model opus --effort xhigh" "  --model and --effort ride on the sent block"
-touch "$T/opus1"; reset; (cd "$T" && typed "$TR" "$(br tsend)" --model 'opus[1m]')
-has "$T/helm.calls" "--model opus[1m]" "  a model word passed whole, never globbed against the cwd"
-reset; typed "$TR" "$(br tsend)" --model gpt-5
-has "$T/helm.calls" "--handoff --detach --lay-timeout 180 --model gpt-5" "  a vendor model typed: sent, the yard derives its harness (never a --harness the session did not type)"
-hasnt "$T/err" "--harness" "  …and no fallback line naming --harness"
+# a typed model is a pin with a reason (model-pin-why), and no sent block carries the reason: today's road
+reset; typed "$TR" "$(br tlater)" --model opus --effort xhigh --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "a typed --model with its reason: no send, the reason rides on today's road (model-pin-why)"
+has "$T/err" "--model-why: no sent block carries it" "  the fallback line names --model-why"
+has <(plist_of tlater) "probe: a measured miss" "  …and the scheduled run carries the reason"
+has <(plist_of tlater) "opus" "  …beside its --model"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+touch "$T/opus1"; reset; (cd "$T" && typed "$TR" "$(br tlater)" --model 'opus[1m]' --model-why "probe: a measured miss")
+has <(plist_of tlater) "opus[1m]" "  a model word passed whole, never globbed against the cwd"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tlater)" --model gpt-5 --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "  a vendor model typed with its reason: today's road too"
+hasnt "$T/err" "--harness" "  …and no fallback line naming --harness (never one the session did not type)"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
 cat > "$T/repos-two.json" <<'JS'
 {"repos": {"trepo": {}}, "scopes": {"all": {"repos": ["*"], "yard": "farhost"}, "dock": {"repos": ["trepo"], "yard": "yardhost"}}}
 JS
@@ -147,9 +154,11 @@ export DISPATCH_QUEUE_BIN="$T/queue"
 reset; typed "$TR" "$(br tq)"; check "$?" "0" "a typed dispatch with a queue home: exit 0"
 has "$T/helm.calls" "send $(br tq) --repo $TR --handoff --detach" "  helm send, as on the direct road"
 hasnt "$T/queue.calls" "enqueue" "  the queue is never asked to put it"
-reset; typed "$TR" "$(br tq)" --model gpt-5
-has "$T/helm.calls" "--handoff --detach --lay-timeout 180 --model gpt-5" "a vendor model typed with a queue home: sent (its harness need is no typed --needs)"
-hasnt "$T/err" "no sent block carries it" "  …and no fallback line"
+reset; typed "$TR" "$(br tq)" --model gpt-5 --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "a vendor model typed with its reason and a queue home: no send (model-pin-why)"
+has "$T/queue.calls" "probe: a measured miss" "  …the put carries the reason"
+hasnt "$T/err" "--needs: no sent block" "  …and its harness need is no typed --needs"
+"$B/dispatch" "$(br tq)" --repo "$TR" --cancel > /dev/null 2>&1
 reset; typed "$TR" "$(br tqn)" --needs chrome
 has "$T/helm.calls" "send $(br tqn) --repo $TR --handoff --detach" "the brief's own needs: passed on as --needs (pickup's road): sent, the yard reads them from the brief"
 hasnt "$T/err" "no sent block carries it" "  …and no fallback line"

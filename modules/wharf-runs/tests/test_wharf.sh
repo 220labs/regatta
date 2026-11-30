@@ -666,6 +666,18 @@ check "$(echo "$out" | grep '^  resolve\|^  ok       pick')" "  ok       pick   
 has "$out" "stalled  build   dispatch ctx_b1 exited with no worker_done (S1: the tick's)" "  a dispatch Orca calls exited, no worker_done: stalled"
 has "$out" "changed  remote  spec differ from task_r (ready) — re-spec: fail it cancelled, create it again" "  Orca's spec is not the brief: changed"
 has "$out" 'start    remote  dispatch claude/buildbox/2026-10-16-remote --pin buildbox --why "blueprint host: buildbox" --account auto' "  a ready claude-code step starts through dispatch --pin buildbox --why (a named host: S12's pin)"
+# a step naming its login: the start row dispatch would run carries the reason dispatch requires (model-pin-why)
+cat > "$T/start_text.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import blueprintlib as b
+bp = {"meta": {"created": "2026-10-16"}}
+for acct in ("acct-c", "auto"):
+    st = {"id": "named", "kind": "session", "raw": {"provider": "claude-code", "host": "here", "account": acct}}
+    print(b._start_text(bp, st, "testhost"))
+PY
+check "$(python3 "$T/start_text.py" "$B")" 'dispatch claude/testhost/2026-10-16-named --account acct-c --account-why "blueprint: the step names its login"
+dispatch claude/testhost/2026-10-16-named --account auto' "  a step naming a login starts with its reason; auto needs none"
 has "$out" "create   launch  task-create --task-title launch --deps build,remote" "  a step Orca lacks: create"
 has "$out" "orphan   —       Orca task task_x (gone-block, pending) is in the Run but no step of the file" "  a Task no block names: orphan"
 has "$out" "ok       probe   plan task as the file says" "  the plan side: a task as declared"
@@ -1914,7 +1926,7 @@ br=$1; shift
 case "$br" in claude/*) ;; *) echo "dispatch: BRANCH must be claude/*" >&2; exit 2;; esac
 repo=; next=0
 while [ $# -gt 0 ]; do case "$1" in
-  --repo) repo=$2; shift 2;; --account|--model|--effort) [ -n "${2:-}" ] || exit 2; shift 2;; --next) next=1; shift;;
+  --repo) repo=$2; shift 2;; --account|--model|--effort|--model-why|--account-why) [ -n "${2:-}" ] || exit 2; shift 2;; --next) next=1; shift;;
   --needs) n=$(printf '%s' "${2:-}" | tr 'A-Z' 'a-z'); [[ $n =~ ^[a-z0-9][a-z0-9._-]{0,39}(,[a-z0-9][a-z0-9._-]{0,39})*$ ]] \
              || { echo "dispatch: --needs takes lower-case feature names, a,b (wharf-runs/features names each host's)" >&2; exit 2; }; shift 2;;
   *) echo "dispatch: unknown option $1" >&2; exit 2;; esac; done
@@ -2091,6 +2103,7 @@ has "$out" "sentshort  started claude/testhost/2026-11-01-sentshort by dispatch"
 f=$(sentbr sentmodel '  - id: sentmodel\n    provider: claude-code\n    model: claude-opus-5-5\n    effort: high\n')
 YS "$WH" apply --yard "$f" --plan yp-sentmodel --gen 0 > /dev/null 2>&1
 has "$(grep '^claude/testhost/2026-11-01-sentmodel ' "$YD/dispatch.calls")" "--model claude-opus-5-5 --effort high" "a step's own model and effort (helm send --text's): passed to dispatch, never only shown"
+has "$(grep '^claude/testhost/2026-11-01-sentmodel ' "$YD/dispatch.calls")" "--model-why wharf: explicit model or effort on the sent step" "the sent step records why its model is pinned"
 f=$(sentbr sentold "$(ccblock sentold)")
 for _ in 1 2 3; do YS env STUB_DISPATCH=fail1 "$WH" apply --yard "$f" --plan yp-sentold --gen 0 > /dev/null 2>&1; done
 has "$(YS "$WH" apply --yard "$f" --plan yp-sentold --gen 0 2>&1)" "sentold  not started: 3 starts failed" "  (the fixture: three counted failures spend a step's starts)"

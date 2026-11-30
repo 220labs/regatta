@@ -1310,6 +1310,102 @@ os.environ["VENDOR_MERGE_RUN"] = str(T / "merge-run")   # every arm's class: no 
 os.environ["BUILDERCOIN_PUBLISH"] = "off"   # a vendor end row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 
 
+class PinTransportTests(unittest.TestCase):
+    def load(self, name, path):
+        loader = importlib.machinery.SourceFileLoader(name, str(path))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+        loader.exec_module(mod)
+        return mod
+
+    def test_board_projection_keeps_scrubbed_reasons_and_a_fixed_divergence_marker(self):
+        hosts = self.load('pin_hosts', B.parents[1] / 'lighthouse/bin/hosts')
+        helm_bin = B.parents[1] / 'helm/bin'
+        sys.path.insert(0, str(helm_bin))
+        import helm_render
+        entry = {'qid': 'fleet:shop--pin', 'repo': 'shop', 'topic': 'pin', 'host': 'host-a',
+                 'state': 'queued', 'pin_kind': '', 'priority': 'normal',
+                 'model_why': 'measure /srv/fixture/model at https://example.invalid/model',
+                 'account_why': 'test acct' + AT,
+                 'pinned_why': 'diverged work: local abc123, origin def456; uncommitted secret subject'}
+        with patch.object(hosts.common, 'read_registry', return_value=({'repos': {}}, False)):
+            queue = hosts.queue_view({'entries': [entry]})
+        projected = queue['entries'][0]
+        self.assertEqual(projected['model_why'], 'measure <path> at <url>')
+        self.assertEqual(projected['account_why'], 'test <address>')
+        self.assertEqual(projected['pinned_why'], 'diverged work: branch reconciliation needed')
+        self.assertNotIn('secret subject', json.dumps(queue))
+        queue = helm_render.engine_pick(queue, helm_render.ENGINE_ALLOW['hosts']['queue'])
+        js = ('const fs=require("fs"),vm=require("vm");const c={};c.window=c;vm.createContext(c);'
+              'vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),c);'
+              'const q=JSON.parse(fs.readFileSync(0,"utf8"));'
+              'process.stdout.write(JSON.stringify(c.ENGINE_ADAPT({hosts:{hosts:{},queue:q}},100).queue[0]));')
+        r = subprocess.run(['node', '-e', js, str(helm_bin / 'engine_adapter.js')], input=json.dumps(queue),
+                           text=True, capture_output=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = json.loads(r.stdout)
+        self.assertEqual((row['modelWhy'], row['accountWhy']),
+                         (projected['model_why'], projected['account_why']))
+        self.assertEqual((row['state'], row['acts']), ('needs branch reconciliation', ['cancel']))
+
+    def test_stall_record_to_retry_preserves_a_reasoned_model_pin(self):
+        sys.path.insert(0, str(B.parents[1] / 'helm/bin'))
+        import stalls
+        import stalls_tick
+        record = {'repo': '/scratch/shop', 'branch': 'claude/laptop/pin', 'topic': 'pin',
+                  'model': 'opus', 'effort': 'high', 'depth': 2, 'model_why': 'reproduce a measured miss'}
+        with patch.object(stalls.helmlib, 'guarded', return_value=False):
+            stall = stalls._stall('S1', 'laptop', record, 'run.json', 'A1', ['stopped'], 100)
+        self.assertEqual(stall['dispatch']['model_why'], record['model_why'])
+        argv, _ = stalls_tick.dispatch_cmd(stall, 'redispatch', 1, 100)
+        for flag, value in (('--model', 'opus'), ('--effort', 'high'), ('--model-why', record['model_why'])):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+
+    def test_harness_parser_request_and_claude_adapter_carry_pin_reasons(self):
+        harness = self.load('pin_harness', B / 'harness')
+        adapter = self.load('pin_claude', B / 'harness_adapters/claude_code.py')
+        for argv in (['run', '--harness', 'claude-code', '--model', 'opus', '--effort', 'high',
+                      '--model-why', 'reproduce the miss', '--account', 'acct-a', '--account-why', 'owns the fixture'],
+                     ['resume', 'session-a', '--model', 'opus', '--effort', 'high', '--model-why', 'measure another turn']):
+            with self.subTest(verb=argv[0]):
+                request = harness.request(harness.parse(argv))
+                flags = adapter._tier(request)
+                for flag in ('--model', '--effort', '--model-why', '--account', '--account-why'):
+                    if flag in argv:
+                        self.assertEqual(flags[flags.index(flag) + 1], argv[argv.index(flag) + 1])
+
+    def test_resume_operation_keeps_both_reasons_for_relayed_running_and_queued_entries(self):
+        q = self.load('pin_resume_queue', B / 'dispatch-queue')
+        for state in ('relayed', 'running', 'queued'):
+            with self.subTest(state=state):
+                entry = {'id': 'old', 'key': 'shop--pin', 'repo': 'shop', 'branch': 'claude/laptop/pin',
+                         'topic': 'pin', 'state': state, 'priority': 'normal', 'host': '', 'mode': 'default',
+                         'env': {}, 'needs': [], 'running_on': 'laptop' if state == 'running' else None,
+                         'args': ['--model', 'opus', '--model-why', 'measure model', '--account', 'acct-a',
+                                  '--account-why', 'owns fixture'],
+                         'model_why': 'measure model', 'account_why': 'owns fixture'}
+                entries = {entry['key']: entry}
+                op = {'op': 'resume', 'key': entry['key'], 'repo': entry['repo'], 'branch': entry['branch'],
+                      'copy_id': 'new', 'from': 'laptop', 'at': 100, 'cap': 'normal'}
+                self.assertEqual(q.apply_op(entries, op), (True, 'kept' if state == 'queued' else 'queued'))
+                new = entries[entry['key']]
+                for field in ('model_why', 'account_why'):
+                    self.assertEqual(new[field], entry[field])
+                    flag = '--' + field.replace('_', '-')
+                    self.assertEqual(new['args'][new['args'].index(flag) + 1], new[field])
+                self.assertEqual(q.apply_op(entries, op), (False, 'kept' if state == 'queued' else 'queued'))
+
+    def test_record_rebuild_keeps_priority_without_inventing_a_model_pin(self):
+        q = self.load('pin_record_queue', B / 'dispatch-queue')
+        record = {'repo': 'shop', 'branch': 'claude/laptop/pin', 'prio': 'low',
+                  'model': 'opus-x', 'effort': 'max'}
+        entry = q.entry_of_record(record, 'laptop', 100, keep_priority=True)
+        self.assertEqual((entry['priority'], entry['args']), ('low', ['--priority', 'low']))
+        record['model_why'] = 'measure this exact pair'
+        entry = q.entry_of_record(record, 'laptop', 100, keep_priority=True)
+        self.assertEqual(entry['args'], ['--model', 'opus-x', '--effort', 'max',
+                                         '--model-why', 'measure this exact pair', '--priority', 'low'])
+
+
 class VendorEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1360,6 +1456,8 @@ class VendorEndTests(unittest.TestCase):
             self.assertEqual(e[k], self.entry()[k])
         self.assertIn("agy", e["args"])
         self.assertIn("gemini-4-argon-high", e["args"])
+        self.assertEqual(e["model_why"], "vendor retry: one retry on the failed vendor's model")
+        self.assertEqual(e["args"][e["args"].index("--model-why") + 1], e["model_why"])
         self.assertEqual(e["args"][e["args"].index("--note") + 1], "original note")
         self.assertEqual(e["vendor_retry_why"], "agy turn timed out")
         self.assertTrue(e["vendor_started"])
@@ -1493,6 +1591,7 @@ class VendorEndTests(unittest.TestCase):
         op = self.op(e, self.record())
         self.assertNotIn("--model", op["fields"]["args"])
         self.assertNotIn("--effort", op["fields"]["args"])
+        self.assertNotIn("--model-why", op["fields"]["args"])
         self.assertNotIn("env", op["fields"])
 
     def test_a_sweeps_racing_end_is_confirmed_and_replay_spends_no_retry(self):
@@ -4690,7 +4789,9 @@ First step description.
         e_agy = {"env": {}, "needs": ["agy", "mac"], "arm_need": "", "args": ["--needs", "agy,mac", "--harness", "agy"]}
         f_agy = q.vendor_fallback_fields(e_agy)
         self.assertEqual(f_agy["needs"], ["mac"])
-        self.assertEqual(f_agy["args"], ["--needs", "mac", "--model", "claude-opus-5-5", "--effort", "high"])
+        self.assertEqual(f_agy["args"], ["--needs", "mac", "--model", "claude-opus-5-5", "--effort", "high",
+                                         "--model-why", "vendor fallback: pre-flight failed; run the Claude fallback"])
+        self.assertEqual(f_agy["model_why"], f_agy["args"][-1])
         self.assertIsNone(q.bad_args(dict(e_agy, **f_agy)))
         with patch.object(q, "berth_candidates", return_value=(["laptop"], {})), \
                 patch.object(q, "builtin_met", return_value=False):

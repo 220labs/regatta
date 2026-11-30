@@ -419,7 +419,7 @@ SKIP = 3600              # a host that refused an entry at fire time skips it th
 HOST_FAIL_CAP = 3
 # the cards that end an entry with nothing run: each reaches the logbook too (helm/logbook-repo), not only this
 # host's queue.jsonl, which only this host's own stall pass reads
-LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked")   # S3: R15's, R18's
+LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged")   # S3: R15's, R18's; work held for reconciliation
 # S12 (pins only where required): an entry that only *prefers* a host (`--on HOST|here`, a live run's --next) is
 # that host's alone for this long after its put, unless that host says it cannot take it (prefer_off: its claim
 # found no room; or its fire-time refusal, refused_by); then, or after it, any eligible host with room claims it.
@@ -557,6 +557,7 @@ STATES = ("queued", TRANSFERRING) + LIVE
 # What a claimed entry may hand the fired dispatch: these flags alone, each value matched — an entry is
 # data written by any host with write on the home, never a command line (the claim's guard)
 FLAGS = {"--model": r"[A-Za-z0-9.\[\]_-]{1,40}", "--effort": r"low|medium|high|xhigh|max", "--note": r"(?s).{0,4000}",
+         "--model-why": r"(?s).{1,2000}", "--account-why": r"(?s).{1,2000}",
          "--background": r"allow|deny", "--account": r"[A-Za-z0-9_.@-]{1,60}", "--mode": r"default|ask|dnd|yolo",
          "--priority": r"low|normal|high|force", "--yolo": None, "--if-room": None, "--force": None, "--headless": None,
          "--login-pin": None,   # older claim readers reject independently pinned logins before starting them
@@ -3298,6 +3299,14 @@ def held_same(new, cur):
                 and (new.get("host") or "").lower() == (cur.get("host") or "").lower())
 
 
+def drop_held(e):
+    """Take E's held reason off as the typed pin it meets wins, bar a diverged copy's: that hold blocks every start
+    until a person reconciles the branch, and stays beside the typed pin for the sweep to judge again (typed_div;
+    the landing review)."""
+    if not str(e.get("pinned_why") or "").startswith("diverged work:"):
+        e.pop("pinned_why", None)
+
+
 def tomb_holds(new, cur):
     """Why finish NEW may not start on the tombstone CUR of the same tip, or None (one run per tip, the queue's
     alone): a run that died is started again (autofinish's sweep retries a died tip once, its died_twice), a
@@ -3681,7 +3690,7 @@ def vendor_end_op(k, e, rec, repo, h, qid):
         drawn = (ARM_WORD.fullmatch(str((e.get("env") or {}).get("DISPATCH_ARM") or ""))
                  and not any(x in old for x in ("--harness", "--model", "--effort")))
         while i < len(old):
-            if old[i] in ("--model", "--effort") and i + 1 < len(old):
+            if old[i] in ("--model", "--effort", "--model-why") and i + 1 < len(old):
                 i += 2
             else:
                 args.append(old[i]); i += 1
@@ -3689,6 +3698,10 @@ def vendor_end_op(k, e, rec, repo, h, qid):
         # would make dispatch drop that word at fire, losing the original arm.
         if not drawn:
             args += ["--model", rec["model"], "--effort", rec["effort"]]
+            model_why = (pair_values(old, "--model-why") or ["vendor retry: one retry on the failed vendor's model"])[-1]
+            args += ["--model-why", model_why]
+        else:
+            model_why = None
         fields.update(free_fields(e, repo, h, now(), qid))
         # The owner's draw-override (`claude`) lets the sweep's redraw_op take the retry as the draw's Opus fallback:
         # vendor_started stays off for it alone (the brief's one exception to "the draw stands")
@@ -3696,7 +3709,7 @@ def vendor_end_op(k, e, rec, repo, h, qid):
             override = bool(coin_mod().claude_override())
         except Exception:
             override = False   # a coin that will not load keeps the vendor arm
-        fields.update(state="queued", session="", started=None, args=args,
+        fields.update(state="queued", session="", started=None, args=args, model_why=model_why,
                       vendor_retries=1, vendor_retry_why=why, vendor_started=not override, event_at=now(),
                       vendor_retry_built=bool(rec.get("built")),
                       # the retry's own stamp, which a claim keeps (it restamps event_at): helm's stuck judge reads the
@@ -4100,7 +4113,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
             rep["pin_why"] = src["pin_why"]
         else:
             rep.pop("pin_why", None)
-        rep.pop("pinned_why", None)
+        drop_held(rep)
         pin = _low(src["host"])
     if on:
         rep["running_on"] = on
@@ -4328,8 +4341,9 @@ def ledger_take_next(cur, nxt, ran_on, t):
     # a typed pin only: a held one (pinned_why) was that worktree's work, which the built proof put on origin
     if (not cur.get("host") or held_same(cur, pin)) and pin.get("host") \
             and _low(cur.get("prefer") or pin["host"]) == _low(pin["host"]):
-        for f in ("host", "pin_kind", "pin_why", "pinned_why"):
+        for f in ("host", "pin_kind", "pin_why"):
             cur.pop(f, None)
+        drop_held(cur)
         cur.update(pin, prefer="")
     if not cur.get("host") and not cur.get("prefer") and ran_on != "-":
         cur["prefer"] = ran_on   # S12: the host it ran on first, as today's --next road
@@ -4428,7 +4442,7 @@ def ledger_op(entries, k, cur, op):
 MODE_RANK = {"ask": 0, "default": 1, "dnd": 2, "yolo": 3}
 RESUMED = "--resumed"   # the queue flag S2 writes and S7 made known (FLAGS): no host claims a resumed entry before then
 RESUME_COPY = ("args", "env", "needs", "mode", "host", "pin_kind", "pin_why", "prefer", "pinned_why", "priority", "arm_need",
-               "confined", "spawn", "account", "vendor_retries")
+               "confined", "spawn", "account", "model_why", "account_why", "vendor_retries")
 
 
 def arg_items(args):
@@ -4504,7 +4518,8 @@ def held_vendor_turn(e, h):
         claude_turn(t)
         if eligibility(t, h, feats):
             return None
-        return {"args": t.get("args") or [], "env": t.get("env") or {}, "needs": t.get("needs") or [], "arm_need": None}
+        return {"args": t.get("args") or [], "env": t.get("env") or {}, "needs": t.get("needs") or [], "arm_need": None,
+                "model_why": t.get("model_why")}   # None pops the vendor arm's reason through the set op
     except Exception as x:   # noqa: BLE001  # cq: broad-except a turn that cannot be judged is no turn
         event("held-vendor-turn-unread", key=e.get("key"), host=h, why="%s: %s" % (type(x).__name__, x))
         return None
@@ -4520,6 +4535,10 @@ def claude_turn(e):
     f = vendor_fallback_fields(e)
     e.update(args=f["args"], env=f["env"], needs=f["needs"])
     e.pop("arm_need", None)
+    if f.get("model_why"):   # the reason the rebuilt args carry, never the vendor arm's old one
+        e["model_why"] = f["model_why"]
+    else:
+        e.pop("model_why", None)
 
 
 def resume_copy(cur, op):
@@ -4839,7 +4858,7 @@ def apply_op(entries, op):
                     new["pin_why"] = cur["pin_why"]
                 else:
                     new.pop("pin_why", None)
-                new.pop("pinned_why", None)   # a typed pin, not the held one it outranks
+                drop_held(new)   # a typed pin, not the held one it outranks
             if not new.get("host") and cur.get("host") and cur.get("pinned_why") and not cur.get("pin_kind"):
                 # S12: a held pin (that host's worktree holds what the step needs) outlives a re-dispatch from anywhere:
                 # the step cannot run without that work; the host's own sweep or end judges it again (free_fields,
@@ -4934,7 +4953,7 @@ def apply_op(entries, op):
                     new["pin_why"] = cur["pin_why"]
                 else:
                     new.pop("pin_why", None)
-                new.pop("pinned_why", None)
+                drop_held(new)
             new["host"] = pin
             if not pin and not new.get("prefer"):
                 new["prefer"] = live_on
@@ -4964,7 +4983,7 @@ def apply_op(entries, op):
                     new["pin_why"] = cur["pin_why"]
                 else:
                     new.pop("pin_why", None)
-                new.pop("pinned_why", None)   # a typed pin, not the held one it outranks
+                drop_held(new)   # a typed pin, not the held one it outranks
             new["host"] = pin
             if not pin and not new.get("prefer"):
                 new["prefer"] = live_on
@@ -5110,6 +5129,8 @@ def apply_op(entries, op):
             cur["refused_until"] = {h: t for h, t in _as_dict(cur.get("refused_until")).items() if h != op["host"]}
         if op.get("args") is not None:
             cur["args"] = op["args"]
+            for field in ("model_why", "account_why"):
+                cur[field] = (pair_values(cur["args"], "--" + field.replace("_", "-")) or [""])[-1]
         if op.get("arm_step") and ARM_STEP.fullmatch(str(op["arm_step"])) and (cur.get("env") or {}).get("DISPATCH_ARM"):
             cur["env"] = dict(cur["env"], DISPATCH_ARM_STEP=op["arm_step"])
         if op.get("force"):
@@ -8037,6 +8058,8 @@ def claimable(e, h, t=None, fleet=False, floor=None, scope=None):
     t = now() if t is None else t
     if e.get("state") != "queued":
         return "it is %s" % e.get("state")
+    if str(e.get("pinned_why") or "").startswith("diverged work:"):
+        return e["pinned_why"]
     if e.get("migrate_parked"):
         # a local copy whose branch's job is parked in its scope's store (migrate_local): no run of it beside that park
         return "its job is parked in %s: a person's put or its wake clears it there" % e["migrate_parked"]
@@ -9388,6 +9411,8 @@ def claim_refusal(e, store=None):
     it has neither now. A scope's shared store (`scope=<marker hex>`, scope-queue) is judged as its node's queue, its
     `spawn` entries as `_spawn`'s. FINAL: no wait fixes it, so the claim drops the entry with a card rather than hand
     it back for an hourly retry."""
+    if str(e.get("pinned_why") or "").startswith("diverged work:"):
+        return e["pinned_why"], False
     repo = str(repo_path(e.get("repo") or "/nonexistent"))
     branch = e.get("branch") or ""
     args = list(e.get("args") or [])
@@ -9692,6 +9717,11 @@ def chain_depth(env):
 
 def flag_values(args, flag):
     return [args[i + 1] for i, f in enumerate(args[:-1]) if f == flag]
+
+
+def pair_values(args, flag):
+    """FLAG's values in ARGS read in pairs (arg_items): a note whose text is the flag's word is never its value."""
+    return [v for f, v in arg_items(args) if f == flag and v is not None]
 
 
 def callers_mode(repo, branch):
@@ -10126,6 +10156,8 @@ def cmd_enqueue(a, ctx):
         e["spawn"] = True   # a spawn out of the scope, in its store: judged as one at claim (claim_refusal)
     if pin_why:
         e["pin_why"] = pin_why
+    for field in ("model_why", "account_why"):
+        e[field] = (pair_values(args, "--" + field.replace("_", "-")) or [""])[-1]
     an = (getattr(a, "arm_need", "") or "").strip().lower()
     if an and an in needs and (env.get("DISPATCH_ARM") or "--harness" in args):
         # the re-draw (redraw_op) drops this need alone; a typed one stays. A harness's own need (--harness codex)
@@ -10271,7 +10303,7 @@ def cmd_enqueue(a, ctx):
                 event("berth-not-preferred", key=k, host=h, why=bwhy)
             if berth_pick:
                 try:
-                    need = held_here(repo, a.branch)
+                    need = held_here(repo, a.branch, quiet=True)   # only the preference drops here: no hold, no card
                 except Exception as x:
                     need = "its worktree here did not read (%s)" % type(x).__name__
                 if need:
@@ -11124,9 +11156,15 @@ def logbook_card(kind, qid, e, why):
         shut = (qid.startswith(("local=", "scope=")) or bool(LOCAL_QID_RE.search(str(why or ""))) or hl is None
                 or hl.guard_unread() or hl.guarded(e.get("repo") or ""))
         if shut:
-            title = "Queue: an entry ended on %s (%s)" % (h, kind)
-            body = ("A queue entry ended on %s with nothing run (%s). It is a node-local entry or its repo is guarded, or this host's guard list did "
-                    "not read, so its name stays in that host's queue.jsonl." % (h, kind))
+            if kind == "queue-diverged":
+                title = "Queue: branch reconciliation needed on %s (%s)" % (h, kind)
+                body = ("A local worktree and origin diverged on %s. Its commits are preserved, and no run may start "
+                        "on this held copy. The branch, both tips and local-only commits are in that host's queue.jsonl."
+                        % h)
+            else:
+                title = "Queue: an entry ended on %s (%s)" % (h, kind)
+                body = ("A queue entry ended on %s with nothing run (%s). It is a node-local entry or its repo is guarded, or this host's guard list did "
+                        "not read, so its name stays in that host's queue.jsonl." % (h, kind))
             note = "Again on %s (%s)." % (h, kind)
         elif qid.startswith("answers:"):
             # ask-resume-road S2: the store's sweep removed answers no run read back as answered (a row past its TTL, a
@@ -11151,6 +11189,11 @@ def logbook_card(kind, qid, e, why):
                     "`dispatch %s --person` (typed by a person) queues it again, or `dispatch %s --cancel` ends it" % (b, b))
             body = ("The queue's job %s (%s) ended on %s, parked: %s\n\nNothing was removed. %s."
                     % (qid, e.get("branch") or "?", h, why, road))
+        elif kind == "queue-diverged":
+            title = "Queue: %s needs branch reconciliation (%s)" % (qid, kind)
+            body = ("The worktree on %s and origin diverged: %s\n\nThe local commits are preserved. No run may start "
+                    "on this held copy. Compare both tips and reconcile the named commits before retrying."
+                    % (h, why))
             note = "Again on %s: %s" % (h, why)
         elif kind == "queue-not-queued":
             # S14: a put the home refused, never an entry that ended: nothing is on the queue to find
@@ -11199,7 +11242,7 @@ START_SURE = 600          # dispatch-rc's START_WAIT (300 s from its watcher's o
 REPUT_SPENT = "It was put again once already and ended again with nothing run: it is not put a third time."
 # what the re-put copies from the dead entry: what was asked, never a claim's or a run's state (a new id, queued now)
 REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "pin_kind", "prefer", "confined", "args",
-                "env", "mode", "account", "pin_why", "pinned_why", "arm_need", "after", "spawn", "note")
+                "env", "mode", "account", "pin_why", "pinned_why", "model_why", "account_why", "arm_need", "after", "spawn", "note")
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox) \((queue-[a-z-]+)\)$")
@@ -12065,8 +12108,11 @@ def _sweep(a, ctx):
                     why, mark = silent_word(e, t, last, host_rows)
                     card("queue-silent", qid, e, why, mark=mark)
             turned = False   # a held vendor entry turned to Claude in this pass: no inelig_ word judged on it until it lands
+            # a typed pin's diverged hold too (a scoped put's --pin here): judged again, only its pinned_why cleared, the
+            # person's host kept, so a reconciled branch is claimable again (the landing review)
+            typed_div = bool(e.get("pin_kind")) and str(e.get("pinned_why") or "").startswith("diverged work:")
             if st in ("queued", RELAYED) and not e.get("running_on") and (e.get("host") or "").lower() == h and e.get("pinned_why") \
-                    and not e.get("pin_kind"):
+                    and (not e.get("pin_kind") or typed_div):
                 # S12: a held pin is a verdict on this host's worktree at one moment (a blip of origin, work since
                 # pushed): judged again each sweep here, so it never holds a step on a full or idle host past its reason.
                 # A relayed entry's too (ask-resume-road S1): its RELAYED end pinned it here for work origin lacked,
@@ -12077,7 +12123,9 @@ def _sweep(a, ctx):
                     need = e.get("pinned_why")
                     event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
                 cond = {"id": e.get("id"), "state": st, "host": e.get("host"), "pinned_why": e.get("pinned_why")}
-                if not need:
+                if not need and typed_div:
+                    ops.append({"op": "set", "key": k, "fields": {"pinned_why": None}, "cond": cond})
+                elif not need:
                     ops.append({"op": "set", "key": k, "fields": {"host": "", "prefer": h, "pinned_why": None}, "cond": cond,
                                 "held_released": True})
                 else:
@@ -12085,7 +12133,7 @@ def _sweep(a, ctx):
                     # ask-resume-road S7 (56): a vendor put over a held-pinned entry inherits a pin to a host that cannot
                     # run its arm; still held here, it is turned to the Claude road this host runs, (43)'s fields alone,
                     # in the re-judge's one op under its cond
-                    turn = held_vendor_turn(e, h)
+                    turn = held_vendor_turn(e, h) if not typed_div else None
                     if turn:
                         fields.update(turn)
                         # the turn rewrites what it read: a resume put landing meanwhile (--resumed, a lowered mode)
@@ -12734,6 +12782,7 @@ def cmd_list(a, ctx):
             bits.append("prefers %s%s" % (e["prefer"], " (released: %s)" % str(e.get("prefer_why") or "any host")[:60] if e.get("prefer_off") else ""))
         if e.get("needs"):
             bits.append("needs " + ",".join(map(str, e["needs"])) if isinstance(e["needs"], list) else "needs ?")
+        bits += ["%s: %s" % (f.replace("_", " "), " ".join(str(e[f]).split())[:120]) for f in ("model_why", "account_why") if e.get(f)]
         bits.append("queued " + ago(e.get("queued_at")))
         if e.get("last_refusal"):
             bits.append("last refused: " + str(e["last_refusal"])[:80])
@@ -13351,22 +13400,36 @@ def arm_word(st):
     return w if ARM_WORD.fullmatch(w) else None
 
 
+LEGACY_PIN_WHY = "legacy typed pin: queued before model-pin-why"
+
+
 def run_flags(args, st, arm=None):
-    """ARGS with --model and --effort as the cut run's record has them, each held to FLAGS (an entry is data);
-    none where the entry's env carries the run's drawn arm (ARM, arm_word's), which decides them at fire time."""
-    a, out, i = list(args or []), [], 0
+    """Carry a reasoned pair from the cut run; a draw keeps ARM and a default lets the brief decide again."""
+    a, out, i, typed = list(args or []), [], 0, {}
     while i < len(a):
-        if a[i] in ("--model", "--effort") and i + 1 < len(a):
+        if a[i] in ("--model", "--effort", "--model-why") and i + 1 < len(a):
+            typed[a[i]] = a[i + 1]
             i += 2
             continue
         out.append(a[i])
         i += 1
     if arm and arm == arm_word(st):
         return out
+    if not st.get("model_why") and "--model-why" not in typed and ("--model" in typed or "--effort" in typed):
+        # an entry queued before model-pin-why: its own args hold a typed pair and no reason, which only the old
+        # contract wrote (dispatch refuses one now). It keeps that contract (dispatch's header), so its pair rides on
+        for f in ("--model", "--effort"):
+            if f in typed and re.fullmatch(FLAGS[f], str(typed[f])):
+                out += [f, str(typed[f])]
+        return out + ["--model-why", LEGACY_PIN_WHY]
+    # A stopped default is not a pin. Only a recorded reason carries a typed pair into a fresh run.
+    if not st.get("model_why"):
+        return out
     for f in ("--model", "--effort"):
         v = str(st.get(f[2:]) or "")
         if v and re.fullmatch(FLAGS[f], v):
             out += [f, v]
+    out += ["--model-why", str(st["model_why"])]
     return out
 
 
@@ -13444,6 +13507,7 @@ def entry_of_record(st, h, t, keep_priority=False, login=False):
             "topic": topic_of(st["branch"]), "priority": prio, "needs": needs, "host": "", "confined": False, "state": "queued",
             "queued_at": int(st.get("started") or t), "event_at": t, "put_at": t, "by": "", "from": h, "waiter": "",
             "attempts": 0, "session": "", "args": _rank_args(args, prio), "env": env, "mode": env.get("DISPATCH_MODE", ""),
+            "model_why": (pair_values(args, "--model-why") or [""])[-1],
             "requeued_from": h, "requeued_at": t, **({"arm_need": needs[0]} if needs else {}),
             **({"login_requeues": 1} if login else {})}
 
@@ -13974,7 +14038,7 @@ def vendor_fallback_fields(e):
     while i < len(old):
         flag = old[i]
         n = 2 if FLAGS.get(flag) is not None else 1
-        if flag not in ("--harness", "--model", "--effort", "--needs"):
+        if flag not in ("--harness", "--model", "--effort", "--model-why", "--needs"):
             args.extend(old[i:i + n])
         i += n
     # The arm's added feature goes, and codex/agy with it even where the caller typed it: only a vendor builder row
@@ -13987,9 +14051,11 @@ def vendor_fallback_fields(e):
         args += ["--needs", ",".join(n for n in needs if n != KEEP_NEED)]
     if not fallback:
         args += ["--model", "claude-opus-5-5", "--effort", "high"]
+        args += ["--model-why", "vendor fallback: pre-flight failed; run the Claude fallback"]
     # Keep host, pin_kind and pinned_why: a fallback grants no permission to move a hard-pinned build.
     # A pinned builder that cannot run Claude leaves it queued under only_refusal; an unpinned entry can move.
     return {"state": "queued", "env": env, "args": args, "needs": needs,
+            "model_why": "vendor fallback: pre-flight failed; run the Claude fallback" if not fallback else None,
             "arm_need": None, "running_on": "", "claimed_by": "", "job": "",
             "session": "", "started": None, "event_at": now(),
             # the fallback's own stamp, which a claim keeps (a claim restamps event_at): helm's stuck judge reads the
@@ -14382,16 +14448,23 @@ def tree_git_dir(wt):
     return str(gd) if gd is not None and gd.is_dir() else None
 
 
-def held_here(repo, branch, prepared_only=False):
-    """Why the next step of BRANCH needs this host's worktree of it (S12), or None: commits origin lacks (the run's
-    end pushes them, but that push is best effort), uncommitted work, answers waiting in the worktree's
-    pending-answers files or retained batches (their branch fields survive a checkout switch), or a brief only this
-    worktree's preparation receipt restores (prepared_here, overhead-s7 D1-B; PREPARED_ONLY: that and the answers alone,
-    for a put that prefers no host). Origin unanswered is a reason too: unproved is held, as the pin always held it. No
-    clone or no local branch here: None; a branch without a worktree still has its tip compared with origin (never
-    under PREPARED_ONLY: no worktree, no receipt). A git
-    call that fails where the worktree is (a timeout on a loaded Mac) raises: no verdict, and the callers keep a held
-    pin rather than read "nothing held" (the final review)."""
+def unread_hold(local_need, checked_out, tip, msg):
+    """held_here's verdict when a read past the local tip failed: an ancestry error is no containment proof, so the
+    step stays held here, as main pinned it, never "no pin" (a caller reads a raise as no pin)."""
+    if local_need:
+        return local_need + "; origin's ancestry unread"
+    return "commits origin lacks in its %s here (%s); origin's ancestry unread (%s)" % (
+        "worktree" if checked_out else "branch", tip[:10], msg)
+
+
+def held_here(repo, branch, prepared_only=False, quiet=False):
+    """Why the next step of BRANCH needs this host's copy of it (S12), or None: commits current origin lacks, uncommitted
+    work, answers waiting in any worktree's pending-answers file or retained batches (their branch fields survive a
+    checkout switch), a brief only its preparation receipt restores (prepared_here; PREPARED_ONLY: that and the answers
+    alone), or origin unanswered. A local tip diverged from origin's is `diverged work:` (both tips and a count), which
+    holds every automatic start for a person and files a redacted queue-diverged card (not under QUIET, a caller that
+    holds nothing). No clone or local branch: None. A read past the local tip that fails holds (unread_hold); an earlier
+    one raises, and the callers keep a held pin rather than read "nothing held"."""
     if not (Path(repo) / ".git").exists():
         return None
     rc, listing = git_in(repo, "worktree", "list", "--porcelain", timeout=20)
@@ -14407,6 +14480,7 @@ def held_here(repo, branch, prepared_only=False):
             if cur["branch"] == branch:
                 wt = cur["path"]
     unread = []   # reads that failed: a positive reason found after one still stands; "nothing held" never does
+    local_need = None   # local state cannot hide a divergent branch's reconciliation hold
     claudes = {}
     for tree in trees:
         if not Path(tree["path"]).is_dir():
@@ -14426,7 +14500,7 @@ def held_here(repo, branch, prepared_only=False):
         claudes[tree["path"]] = claude
         try:
             if pending_intake_here(claude, branch, tree["branch"]):
-                return "answers wait in its worktree here (pending-answers)"
+                local_need = local_need or "answers wait in its worktree here (pending-answers)"
         except (OSError, ValueError, RuntimeError) as e:
             # a sibling's intake that will not read (EACCES, a cut UTF-8 byte) leaves every other branch its verdict;
             # only the branch's own tree's counts (round 2's review)
@@ -14434,45 +14508,81 @@ def held_here(repo, branch, prepared_only=False):
                 unread.append(str(e))
     checked_out = bool(wt and Path(wt).is_dir())
     if checked_out:
-        prep = prepared_here(claudes[wt], wt, branch) if wt in claudes else None
-        if prepared_only and not prep and unread:
+        prep = None
+        if wt in claudes:
+            try:
+                prep = prepared_here(claudes[wt], wt, branch)
+            except RuntimeError:
+                if not local_need:
+                    raise   # a receipt that does not read: no verdict, unless answers hold the step already
+        if prepared_only and not prep and not local_need and unread:
             # the git dir did not read, so no receipt was judged: no verdict, never "nothing held" (the landing review)
             raise RuntimeError("; ".join(unread) + " in " + wt)
-        if prep or prepared_only:
-            return prep
+        local_need = local_need or prep
+        if prepared_only:
+            return local_need
         # no optional locks: a live run or session in that worktree commits meanwhile, and status would refresh its index
         rc, dirty = git_in(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", timeout=20)
         if rc != 0:
             unread.append("git status exit %s" % rc)
         elif dirty:
-            return "uncommitted work in its worktree here"
+            local_need = local_need or "uncommitted work in its worktree here"
     elif prepared_only:
-        if unread:
+        if unread and not local_need:
             raise RuntimeError("; ".join(unread))
-        return None   # no worktree here: no preparation receipt to restore from
+        return local_need   # no worktree here: no preparation receipt to restore from, answers a sibling holds aside
     else:
         wt = repo   # a local head can hold unpushed commits even when no worktree checks it out
+
+    def held_or_raise(msg):   # a later read failed: local state found before it still holds the step, never "no pin"
+        if local_need:
+            return local_need + "; origin's ancestry unread"
+        raise RuntimeError(msg)
     rc, tip = git_in(wt, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch + "^{commit}", timeout=20)
     if not checked_out and rc == 1:
-        return None   # no local head: there is no local branch work to protect
+        return local_need   # no local head: no branch work to protect, answers a sibling worktree holds aside
     if rc != 0 or not tip:
-        raise RuntimeError("git rev-parse %s exit %s in %s%s" % (branch, rc, wt, "; " + "; ".join(unread) if unread else ""))
+        return held_or_raise("git rev-parse %s exit %s in %s%s" % (branch, rc, wt, "; " + "; ".join(unread) if unread else ""))
 
     def none():   # no reason found: a verdict only when every read answered
+        if local_need:
+            return local_need
         if unread:
             raise RuntimeError("; ".join(unread) + " in " + wt)
         return None
-    # the cached remote-tracking ref holds the tip: that content was pushed (a rewrite on origin, as /finish's, keeps
-    # the content), and no ls-remote is spent on the caller's path (a put, a run's end, a sweep)
-    if git_in(wt, "merge-base", "--is-ancestor", tip, "refs/remotes/origin/" + branch, timeout=20)[0] == 0:
-        return none()
+    # A cached ancestor proves only what origin used to hold. A landing may have rewritten the branch since.
     up = origin_tip(wt, branch)
     if up is None:
-        return "origin did not answer, so this host's commits are not proved there"
+        return local_need or "origin did not answer, so this host's commits are not proved there"
     if up == tip:
         return none()
+    if up and git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
+        # Read the remote object without moving a remote-tracking ref (git opportunistically updates it otherwise).
+        rc, _ = git_in(wt, "fetch", "--refmap=", "--no-tags", "origin", "refs/heads/" + branch, timeout=60)
+        if rc != 0 or git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
+            return unread_hold(local_need, checked_out, tip, "origin's current tip could not be read for " + branch)
     rc, _ = git_in(wt, "merge-base", "--is-ancestor", tip, up, timeout=20) if up else (1, "")
-    return none() if rc == 0 else "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
+    if rc == 0:
+        return none()
+    if rc != 1:
+        return unread_hold(local_need, checked_out, tip, "local ancestry could not be read for " + branch)
+    rc = git_in(wt, "merge-base", "--is-ancestor", up, tip, timeout=20)[0] if up else 0
+    if rc not in (0, 1):
+        return unread_hold(local_need, checked_out, tip, "origin ancestry could not be read for " + branch)
+    if up and rc == 1:
+        rc, commits = git_in(wt, "log", "--format=%H %s", up + ".." + tip, timeout=20)
+        if rc != 0:
+            return unread_hold(local_need, checked_out, tip, "local-only commits could not be read for " + branch)
+        local_only = commits.splitlines()
+        # The why becomes the entry's pinned_why, which the shared fleet ref carries: both tips and a count. A confidential
+        # spawn may target an open repo, so the subjects stay in this host's card event (queue.jsonl; its logbook card redacted)
+        why = "diverged work: local %s, origin %s; %d local-only commit%s to reconcile, listed in %s's queue log" % (
+            tip, up, len(local_only), "" if len(local_only) == 1 else "s", host_name())
+        if not quiet:   # a caller that applies no hold (the berth road) files no card saying a start is held
+            card("queue-diverged", "local=held:" + key_of(repo, branch), {"repo": repo_word(repo), "branch": branch},
+                 why + ": " + "; ".join(local_only), mark=tip + ":" + up, say=False)
+        return why
+    return local_need or "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
 
 
 def cmd_has(a, ctx):

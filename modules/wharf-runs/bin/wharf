@@ -1520,6 +1520,7 @@ class Ship:
         argv = [os.environ.get("WHARF_DISPATCH") or str(HERE / "dispatch"), br, "--repo", str(self.repo)]   # WHARF_DISPATCH: tests
         if s.get("account") and s["account"] != "auto":
             argv += ["--account", s["account"]]
+            argv += ["--account-why", "wharf: explicit login on the sent step"]
         text = _git_text(self.repo, "show", "refs/remotes/origin/%s:%s" % (br, brief))
         if text is None:
             # an unread brief is no brief without needs: a run sent with none could reach a host that lacks them
@@ -1529,6 +1530,8 @@ class Ship:
             argv += ["--model", s["model"]]   # a step's own, as helm send --text writes it: dispatch's flag wins
         if s.get("effort"):                   # over the brief's Tier: line, so a principal tier's stays its own
             argv += ["--effort", s["effort"]]
+        if s.get("model") or s.get("effort"):
+            argv += ["--model-why", "wharf: explicit model or effort on the sent step"]
         if needs:
             argv += ["--needs", needs]
         e, crash = self.intent("seed", sid, road="sent", sent=br)

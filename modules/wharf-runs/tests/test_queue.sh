@@ -1739,7 +1739,7 @@ check "$(qget hrepo--held host pinned_why)" "laptop uncommitted work in its work
 qreset
 git -C "$HW" checkout -q -- f
 hcase git -C "$T/hrepo" remote set-url origin "$T/no-such-origin.git"
-check "$(qget hrepo--held host pinned_why)" " None" "origin silent, the tip already on the remote-tracking ref: not pinned, no network asked (the final review)"
+check "$(qget hrepo--held host pinned_why)" "laptop origin did not answer, so this host's commits are not proved there" "origin silent: a cached tracking ref cannot prove the current branch still holds the tip; keep the hold"
 qreset
 hsilent() { hunpushed o; }
 hcase hsilent
@@ -1753,6 +1753,18 @@ git -C "$HW" push -q origin $HB2
 python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
 check "$(qget hrepo--held state host prefer)" "queued  laptop" "  pushed since: the next sweep releases the held pin to a preference…"
 has "$QL" '"event": "held-released"' "  …said in queue.jsonl"
+qreset
+cat > "$T/typeddiv.py" <<'PY2'
+import importlib.machinery, os
+q = importlib.machinery.SourceFileLoader("dq", os.environ["QB"]).load_module()
+q.Fleet(q.home()).do([{"op": "set", "key": "hrepo--held", "fields": {"host": "laptop", "pin_kind": "typed", "pin_why": "a live system only there",
+                       "pinned_why": "diverged work: local a, origin b; fixture"}, "cond": {}}], "t")
+PY2
+"${QH[@]}" --branch $HB2 > /dev/null 2>&1
+QB="$QB" python3 "$T/typeddiv.py"
+python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
+check "$(qget hrepo--held state host pin_kind pinned_why)" "queued laptop typed None" \
+  "a typed pin's diverged hold, the branch reconciled since: the sweep clears the hold and keeps the typed host (the landing review)"
 qreset
 "${QH[@]}" --branch $HB2 --prefer laptop > /dev/null 2>&1
 hunpushed q
@@ -1915,8 +1927,10 @@ def git_in(wt, *a, timeout=60):
         return 124, ""
     if a[0] == "rev-parse":
         return 0, "abc123"
+    if a[0] == "ls-remote":
+        return 0, "abc123\trefs/heads/claude/x/2026-10-31-t"
     if a[0] == "merge-base":
-        return 0, ""   # the tip is on the cached remote ref: no reason found, but status never answered
+        return 0, ""   # origin holds the tip: no reason found, but status never answered
     return 0, ""
 q2 = importlib.machinery.SourceFileLoader("dq2", os.environ["QB"]).load_module()   # the real held_here (q's is stubbed)
 q2.git_in = git_in

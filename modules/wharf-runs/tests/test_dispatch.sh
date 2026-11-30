@@ -670,16 +670,16 @@ for pt in architect:fable worker:opus; do
   check "$(grep -c -- '--model opus --effort high' "$T/claude.calls")" "0" "  …never at the default opus/high"
   has "$HOME"/prin-$pn.log "== tier principal-$pn: $pm xhigh" "  the log names the tier"
   : > "$T/claude.calls"
-  DISPATCH_LOG="$HOME"/prin-$pn-max.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --effort max >/dev/null 2>&1
+  DISPATCH_LOG="$HOME"/prin-$pn-max.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --model-why "test: exercise explicit model routing" --effort max >/dev/null 2>&1
   has "$T/claude.calls" "--model $pm --effort max --permission-mode auto" "  an --effort given wins for its half (max after a named miss)"
   : > "$T/claude.calls"
-  DISPATCH_LOG="$HOME"/prin-$pn-high.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --effort high > "$T/out" 2>&1
+  DISPATCH_LOG="$HOME"/prin-$pn-high.log DISPATCH_LABEL=$(basename "$PP" .plist) "$B/dispatch" $PB --repo "$T/repo" --headless --model-why "test: exercise explicit model routing" --effort high > "$T/out" 2>&1
   check "$(grep -c -- '--model' "$T/claude.calls")" "0" "  an --effort high given (/later, a stall's re-start): no run below the tier"
   # refused at the early read (this Mac's ref, to stderr) or at fire time (FAILED, to the log): either says why
   cat "$HOME"/prin-$pn-high.log >> "$T/out" 2>/dev/null
   has "$T/out" "tier principal-$pn runs at xhigh (max only after a named miss); --effort high is below it" "    …refused, and said"
   git --git-dir="$T/repo/.git" fetch -q "$T/origin.git" "$PB:refs/heads/$PB" 2>/dev/null || true   # the early read reads this Mac's refs (a worktree on it already has them)
-  "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:20" --model sonnet > "$T/out" 2>&1; check "$?" "2" "  --model sonnet at scheduling: refused before a job is written"
+  "$B/dispatch" $PB --repo "$T/repo" --at "$FUT 04:20" --model-why "test: exercise explicit model routing" --model sonnet > "$T/out" 2>&1; check "$?" "2" "  --model sonnet at scheduling: refused before a job is written"
   has "$T/out" "tier principal-$pn runs on $pm; --model sonnet would run it elsewhere" "    …and said"
   WEEKLY_RUN=sextant "$B/dispatch" $PB --repo "$T/repo" --at reset --if-room --dry-run > "$T/out" 2>&1; check "$?" "2" "  WEEKLY_RUN: a principal brief is refused, never raised to its tier"
 done
@@ -2880,7 +2880,7 @@ FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=ending DISPATCH_ACCOUNT="$T/acct" nx > "$
 grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's login end)"
 own sess-A
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account acct-c typed, on a login that lends…"
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-c > "$T/out" 2>&1; check "$?" "0" "--next --account-why '…' --account acct-c typed, on a login that lends…"
 grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …rides as typed"
 own sess-A
 FIRE=" " STUB_WHICH=acct-c DISPATCH_PIN=bound DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a bound run (DISPATCH_PIN)…"
@@ -3119,29 +3119,29 @@ grep -q "^ACCOUNT_OVERDRAW_PICK=" "$T/env.calls"; check "$?" "1" "  and never th
 STUB_ACCT=f DISPATCH_LOG="$T/acct-over2.log" AR
 check "$(grep -c 'overdraw-log' "$T/acct.calls")" "0" "a pick with room: nothing logged"
 : > "$T/acct.calls"
-ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account acct-c > /dev/null 2>&1
+ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account-why "test: exercise the named login" --account acct-c > /dev/null 2>&1
 has "$T/acct.calls" 'overdraw-log stdin {"account":"acct-c","week":95}' "a launcher's overdraw (ACCOUNT_OVERDRAW_PICK) is logged at the start too"
 : > "$T/env.calls"
 STUB_ACCT=none CLAUDE_CONFIG_DIR="$HOME/.claude-pro" DISPATCH_LOG="$HOME/acct4.log" AR
 has "$HOME/acct4.log" "== account: no account registry here — the login this run was started with" "exit 4 (no registry): as before"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.claude-pro$" "$T/env.calls"; check "$?" "0" "  the caller's login kept"
 : > "$T/env.calls"
-DISPATCH_LOG="$HOME/acct5.log" AR --account acct-c
+DISPATCH_LOG="$HOME/acct5.log" AR --account-why "test: exercise the named login" --account acct-c
 has "$HOME/acct5.log" "== account acct-c ($HOME/.acct-c): as asked" "--account LABEL: that row"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  its config dir"
 has "$T/acct.calls" "account limits acct-c --repo $T/repo --json" "  read with the repo, so its tenancy counts"
 : > "$T/claude.calls"
-STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account acct-c
+STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account-why "test: exercise the named login" --account acct-c
 has "$HOME/acct6.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants) — run it on a login named there, or with no --account (pick walks to one); not running" "a named account in another tenant's repo: refused"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
-STUB_LIMITS=ending DISPATCH_LOG="$T/acct7e.log" AR --account acct-c --force
+STUB_LIMITS=ending DISPATCH_LOG="$T/acct7e.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$T/acct7e.log" "FAILED: --account acct-c: login ends in 3 h" "  --force never lifts a login that ends within login_min_left, as the login guard (round 2's review)"
-STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct7.log" AR --account acct-c --force
+STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct7.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct7.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants)" "  --force never crosses tenancy (the guard would block every prompt)"
-STUB_LIMITS=overage CLAUDE_UNATTENDED=dispatch DISPATCH_LOG="$HOME/acct8.log" AR --account acct-c --force
+STUB_LIMITS=overage CLAUDE_UNATTENDED=dispatch DISPATCH_LOG="$HOME/acct8.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct8.log" "FAILED: --account acct-c: extra usage on — --force past paid overage is a yes only a person gives, refused to an unattended caller; not running" \
   "  --force past paid overage, unattended: refused (costs S8, the finish review)"
-STUB_LIMITS=overage DISPATCH_LOG="$HOME/acct9.log" AR --account acct-c --force
+STUB_LIMITS=overage DISPATCH_LOG="$HOME/acct9.log" AR --account-why "test: exercise the named login" --account acct-c --force
 has "$HOME/acct9.log" "== account acct-c ($HOME/.acct-c): as asked, forced past: extra usage on" "  …a person's --force runs it"
 # a line on the account's stderr is never parsed: before 2026-10-22 it failed json.loads at char 0,
 # and auto and bound fell to the caller's login, --account to FAILED (tenants review, regatta#82)
@@ -3154,7 +3154,7 @@ STUB_NOISE="account: a warning" STUB_ACCT=acct-a CLAUDE_CONFIG_DIR="$HOME/.claud
 has "$HOME/acctn2.log" "== account acct-a: week 20% < 95%" "  bound still picks the row"
 grep -q "^CLAUDE_CONFIG_DIR=" "$T/env.calls"; check "$?" "1" "  on the default dir, not the caller's"
 : > "$T/env.calls"
-STUB_NOISE="account: a warning" DISPATCH_LOG="$HOME/acctn3.log" AR --account acct-c
+STUB_NOISE="account: a warning" DISPATCH_LOG="$HOME/acctn3.log" AR --account-why "test: exercise the named login" --account acct-c
 has "$HOME/acctn3.log" "== account acct-c ($HOME/.acct-c): as asked" "  --account LABEL still runs there"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  with its config dir"
 : > "$T/claude.calls"
@@ -3167,7 +3167,7 @@ for badpick in crashed empty invalid; do
   check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started ($badpick)"
 done
 : > "$T/claude.calls"
-STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account claude-x
+STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account-why "test: exercise the named login" --account claude-x
 has "$HOME/acctn5.log" "FAILED: --account claude-x: account: no such label claude-x; not running" "a failed --account quotes its stderr"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --force >/dev/null 2>&1; check "$?" "2" "--force without --account LABEL is refused"
@@ -3183,7 +3183,7 @@ EOF
 chmod +x "$T/clock"
 : > "$T/clock.calls"; : > "$T/claude.calls"
 STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl1.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
 has "$T/pl1.log" "== account acct-c ($HOME/.acct-c): as asked" "the probe runs as that login"
 has "$T/pl1.log" "probe answered: ok" "  and its session answered"
 check "$(sed -n 1p "$T/clock.calls")" "canary start probe --login acct-c" "  the start was written first, before the session"
@@ -3193,43 +3193,43 @@ has "$T/pl1.log" "probe beat: clock canary: stub beat" "  the beat said in the l
 has "$T/claude.calls" "claude reply with the single word ok --session-id" "  the prompt is the probe's own, unchanged"
 : > "$T/clock.calls"; : > "$T/claude.calls"
 STUB_RUN=silent DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl2.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
 has "$T/pl2.log" "FAILED: never busy" "a login whose session never starts: the watcher says so"
 has "$T/pl2.log" "probe: acct-c reached no first turn: no beat; its start file stays, and \`account pick\` skips it" "  and what that means for the login"
 check "$(cat "$T/clock.calls")" "canary start probe --login acct-c" "  the start is written, no beat follows: the verdict"
 : > "$T/clock.calls"
 STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl3.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c --headless
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --headless
 check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "--headless: no interactive start, no start file, no beat"
 : > "$T/clock.calls"
 STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl4.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c --dry-run > /dev/null 2>&1
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --dry-run > /dev/null 2>&1
 check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "--dry-run: writes nothing"
 : > "$T/clock.calls"
 STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=denied DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl5.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
 has "$T/pl5.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants)" "a refused login: no run"
 check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "  and no start written for it (the refusal is not its start failing)"
 : > "$T/clock.calls"
 STUB_RUN=work DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" STUB_LIMITS=overage DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl6.log" \
-  "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c --force
+  "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c --force
 has "$T/pl6.log" "FAILED: --account acct-c: extra usage on — --force past paid overage is a yes only a person gives, refused to a probe; not running" \
   "a probe forced past paid overage: refused, attended or not (the daily job's cached reading may be stale)"
 check "$(wc -l < "$T/clock.calls" | tr -d ' ')" "0" "  and no start written for it"
 for m in autherr:0 ratelim:1 synth:0 oauthx:0 limsyn:1; do
   : > "$T/clock.calls"
   STUB_RUN=${m%:*} DISPATCH_CLOCK="$T/clock" DISPATCH_TRUST="$T/trust" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/pl-${m%:*}.log" \
-    "$B/dispatch" $BR --repo "$T/repo" --probe --model haiku --account acct-c
+    "$B/dispatch" $BR --repo "$T/repo" --probe --model-why "test: exercise explicit model routing" --model haiku --account-why "test: exercise the named login" --account acct-c
   check "$(grep -c '^canary beat probe --login acct-c' "$T/clock.calls")" "${m#*:}" "a probe whose reply is ${m%:*}: $([ "${m#*:}" = 1 ] && echo 'the API was reached, a first turn: beats' || echo 'no first turn: no beat')"
 done
 has "$T/pl-autherr.log" "probe: the reply was an API error (authentication_failed): no beat" "  a rejected login said"
 has "$T/pl-oauthx.log" "probe: its login was signed out: no beat" "  a signed-out login said, whatever its error kind (main's sign-out road)"
-"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account acct-c >/dev/null
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account-why "test: exercise the named login" --account acct-c >/dev/null
 has "$(pl)" "<string>--account</string><string>acct-c</string>" "--account travels in the plist"
 : > "$T/ssh.calls"
-DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at reset+5 --account acct-c --dry-run >/dev/null 2>&1
+DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$HOME/projects/other" --on buildbox --at reset+5 --account-why "test: exercise the named login" --account acct-c --dry-run >/dev/null 2>&1
 has "$T/ssh.calls" "--at @$((EP + 300)) " "--at reset with a label: that row's weekly reset"
-has "$T/ssh.calls" "--account acct-c --dry-run" "  and --account crosses to the peer"
+has "$T/ssh.calls" "--account acct-c --account-why" "  and --account crosses to the peer with its reason"
 # trust is the picked dir's: trusted in ~/.claude.json, not in ~/.acct-c's
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "$HOME/.claude.json"
 printf '{"projects": {}}' > "$HOME/.acct-c/.claude.json"
@@ -3331,10 +3331,10 @@ STUB_ACCT=f STUB_ROOM=full DISPATCH_LOG="$T/room3.log" PR $PA
 has "$T/room3.log" "FAILED: no account may run this now — acct-p: no Fable on its plan (pro): --room fable; acct-a: Fable's week 100% ≥ 95%" "no login with Fable room: refused, each login's reason"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 : > "$T/acct.calls"
-STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account acct-c
+STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account-why "test: exercise the named login" --account acct-c
 has "$T/room4.log" "== tier principal-architect: fable xhigh; asked, not what ran: acct-c has no Fable on its plan (pro), so this run is not Fable at xhigh as its tier asks" "a named --account whose plan lacks Fable: the tier line says what ran"
 has "$T/acct.calls" "account limits acct-c --repo $T/repo --json --cached" "  read from its cached limits"
-STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account acct-c
+STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account-why "test: exercise the named login" --account acct-c
 has "$T/room5.log" "== tier principal-architect: fable xhigh; on acct-c, Fable on its plan (its week 37%)" "a named --account with Fable on its plan: said so"
 STUB_ROOM=none DISPATCH_LOG="$T/room6.log" PR $PA
 has "$T/room6.log" "== tier principal-architect: fable xhigh; on the login this run was started with (no account pick), its Fable room unknown" "no registry: the tier line says the room is unknown"
@@ -3415,6 +3415,12 @@ rm -f $(plo)
 STUB_PROBE_RC=3 OB --at "@$EP" --fallback here --account bound > "$T/out" 2>&1; check "$?" "0" "a peer whose dispatch predates bound (3): here instead"
 check "$(plo | wc -l | tr -d ' ')" "1" "  scheduled here"
 rm -f $(plo)
+: > "$T/ssh.calls"
+OB --at "@$EP" --fallback here --model sonnet --effort high --model-why "test: a measured miss" >/dev/null 2>&1; check "$?" "0" "a reasoned model pin: scheduled on the peer"
+has "$T/ssh.calls" 'grep -qs -- "--model-why"' "  the peer's dispatch checked for the reason flags first (an older one exits 2 on them)"
+: > "$T/ssh.calls"
+OB --at "@$EP" --fallback here --account bound >/dev/null 2>&1
+check "$(grep -c -- 'grep -qs -- "--model-why"' "$T/ssh.calls")" "0" "  no reason flag sent: no reason guard"
 NOW1=$(( $(date +%s) + 30 ))
 STUB_PROBE_RC=255 OB --at "@$NOW1" --fallback here >/dev/null 2>&1; check "$?" "0" "an epoch 30 s out, fallen back: moved to 90 s, not refused as past"
 rm -f $(plo)
@@ -3424,7 +3430,7 @@ STUB_SSH_RC=1 OB --at "@$EP" --fallback here >/dev/null 2>&1; check "$?" "1" "pr
 check "$(plo | wc -l | tr -d ' ')" "0" "  nothing here"
 STUB_SSH_RC=255 OB --at "@$EP" >/dev/null 2>&1; check "$?" "255" "without --fallback: no probe, the ssh failure as before"
 : > "$T/ssh.calls"
-OB --at "@$EP" --account acct-c >/dev/null 2>&1
+OB --at "@$EP" --account-why "test: exercise the named login" --account acct-c >/dev/null 2>&1
 grep -q "pick --bound" "$T/ssh.calls"; check "$?" "1" "a label crosses without the bound guard"
 STUB_ACCT=short "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --account bound > "$T/out" 2>&1; check "$?" "1" "bound, the primary out of room now: refused when scheduling"
 has "$T/out" "the primary has no room now" "  saying so, with --at reset as the way"
@@ -4123,7 +4129,7 @@ WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --if-roo
 has "$T/out" "under WEEKLY_RUN=sextant only" "  and said"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: --at reset without --if-room is refused"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --cancel --at reset --if-room --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: --cancel is refused"
-WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --if-room --model fable --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: another model is refused"
+WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset --if-room --model-why "test: exercise explicit model routing" --model fable --dry-run > "$T/out" 2>&1; check "$?" "2" "WEEKLY_RUN: another model is refused"
 WEEKLY_RUN=sextant "$B/dispatch" $BR --repo "$T/repo" --at reset+30 --if-room --dry-run > "$T/out" 2>&1
 grep -q "under WEEKLY_RUN" "$T/out"; check "$?" "1" "WEEKLY_RUN: the queue's own shape passes the guard"
 echo "a vendor build's merge run (merge-hold-heal)"
@@ -5154,12 +5160,15 @@ check "$(qget repo--demo state host running_on)" "queued buildbox None" "the run
 qreset
 # S12's put-time judge (dispatch-queue held_here) pins a put preferring this host when the branch's worktree here holds
 # what origin lacks; the cases before left the demo and step worktrees with commits a stub run made, never sent. These
-# cases are about the queue's roads, not that judge (test_queue's): the branches' work counts as on origin, as a run's
-# end leaves it, through the remote-tracking ref the judge reads first, and their worktrees clean
+# cases are about the queue's roads, not that judge (test_queue's): the branches' work is pushed to origin, as a run's
+# end leaves it, and their worktrees clean. The judge reads origin itself since model-pin-why (a cached tracking ref
+# proves only what origin once held), so moving that ref alone left a whole-file run's earlier unsent commits held here
+# and these cases pinned; CI's four parts skip the cases that leave them, so only an unsplit run showed it
 fi
 s12clean() {
   local b w
   for b in $BR ${NB:-}; do
+    git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "refs/heads/$b:refs/heads/$b" >/dev/null 2>&1
     git -C "$T/repo" update-ref "refs/remotes/origin/$b" "refs/heads/$b" 2>/dev/null
     w=$(git -C "$T/repo" worktree list --porcelain | awk -v x="branch refs/heads/$b" '/^worktree /{w=substr($0,10)} $0==x{print w}')
     [ -n "$w" ] && git -C "$w" checkout -q -- . 2>/dev/null
@@ -5228,8 +5237,9 @@ for sa in none empty denied noprimary; do
 done
 qreset; own sess-A
 : > "$T/acct.calls"
-FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx --account acct-a > "$T/out" 2>&1
+FIRE=" " DISPATCH_MAX_RUNS=0 STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx --account-why "test: exercise the named login" --account acct-a > "$T/out" 2>&1
 check "$?:$(qget repo--step state host)" "0:queued " "a typed --account LABEL pins the login alone"
+check "$(qget repo--step account_why)" 'test: exercise the named login' 'the named login reason is stored on the entry'
 check "$(qget repo--step args | grep -c -- "'--account', 'acct-a'"):$(qget repo--step args | grep -c -- 'acct-c')" "1:0" \
   "  the typed label rides, never the session's own"
 check "$(grep -c 'limits --all' "$T/acct.calls")" "0" "  …no primary-row check changes the named login"
@@ -6504,7 +6514,7 @@ DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/q1.log" DISPATCH_LABEL=$PASTL "$B/dispatch
 check "$(qget repo--demo args | grep -cE -- '--(model|effort)')" "0" \
   "item 1: a one-shot's fire-time entry carries no --model or --effort it was not given (tier_run decides at the claim)"
 qreset
-env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --on here --headless --model sonnet > /dev/null 2>&1
+env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=0 "$B/dispatch" $BR --repo "$T/repo" --on here --headless --model-why "test: exercise explicit model routing" --model sonnet > /dev/null 2>&1
 check "$(qget repo--demo args | grep -c -- "'--model', 'sonnet'"):$(qget repo--demo args | grep -c -- '--effort')" "1:0" \
   "  a given --model rides alone; the effort it was not given stays the brief's"
 qreset
@@ -7013,6 +7023,10 @@ RANK = {"force": "force", "low": "low", "high": "high",
 st = {"session": sid, "branch": br, "repo": wt, "topic": topic, "wt": wt, "brief": brief, "started": t - 600, "model": "opus-x",
       "effort": "max", "prio": RANK.get(case, "low" if case in ("entryless", "limitentryless") else "normal"),
       "depth": 2, "pid": 1, "proc_start": "x", "mode": "rc"}
+if case in ("basic", "limitnorm"):
+    # a run dispatched with --model-why: its record keeps the reason, so its pair is a pin the requeue carries; every
+    # other case's record is unreasoned, a default no requeue turns into a typed pin (model-pin-why)
+    st["model_why"] = "test: measure this exact pair"
 if case == "confidential":
     st["origin"] = "vault"
 d = q.logdir() / "run-seed-runs"; d.mkdir(parents=True, exist_ok=True)
@@ -7090,7 +7104,8 @@ ent = q.Fleet(url).entries().get(k) or {}
 rec = json.load(open(path))
 log = g("log", "--format=%s", "-n", "3", br, cwd=wt).splitlines()
 for kv in (("rc", rc), ("state", ent.get("state")), ("from", ent.get("requeued_from")), ("on", ent.get("running_on")),
-           ("prio", ent.get("priority")), ("args", ",".join(ent.get("args") or [])), ("ended", bool(rec.get("ended"))),
+           ("prio", ent.get("priority")), ("args", ",".join(ent.get("args") or [])), ("model_why", ent.get("model_why")),
+           ("ended", bool(rec.get("ended"))),
            ("reason", (rec.get("end_reason") or "-").split(" (")[0]), ("full_reason", rec.get("end_reason") or "-"),
            ("outbox_at_end", seen.get("outbox")),
            ("outbox_now", len(q.outbox_files())), ("dirty", bool(g("status", "--porcelain", cwd=wt))), ("head", (log or ["-"])[0]),
@@ -7113,17 +7128,18 @@ check "$(echo "$out" | grep '^WIPFILES')" "WIPFILES f,new.txt" "  …the WIP com
 check "$(rqw "$w" head)/$(rqw "$w" origin_eq)" "Requeue: rq-basic from laptop/True" "  …the brief's section committed as the host's word, and pushed"
 check "$(rqw "$w" author)" "t" "  …in the user's own git identity, never the queue clone's"
 check "$(rqw "$w" skip)" "laptop" "  …by hand, this Mac skips it the hour, or its own poll claims it back before the lid shuts"
-check "$(rqw "$w" args)" "--note,keep me,--model,opus-x,--effort,max,--priority,force" "  …the record's model and effort carried, the entry's other flags kept, the rank in them"
+check "$(rqw "$w" args)" "--note,keep me,--model,opus-x,--effort,max,--model-why,test: measure this exact pair,--priority,force" "  …a reasoned record's model, effort and reason carried over the entry's own --model, its other flags kept, the rank in them"
+check "$(rqw "$w" model_why)" "test: measure this exact pair" "  …the entry's model_why field read from the carried flag"
 check "$(rqw "$w" prio)" "force" "  …a normal entry goes back at force, in the entry and in its --priority (the owner, 2026-10-30)"
 b=$(echo "$out" | grep '^BRIEF ')
 case "$b" in *"## Continue from here (requeued from laptop, "*"Build: half of it"*"uncommitted: in "*", new.txt"*"  > Tier: principal-architect"*"transcript: session=s-basic-0000-0000 host=laptop archive=projects/transcripts/rq-basic/"*) r=ok;; *) r="$b";; esac
 check "$r" ok "  …the brief's section: the run's commits, the WIP files, the last reply quoted, the transcript: pointer"
 for c in low high force; do
   w=$(rq $c 2>&1)
-  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/force/--note,keep me,--model,opus-x,--effort,max,--priority,force" "  a $c entry is requeued at force, its --priority flag too"
+  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/force/--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,force" "  a $c entry is requeued at force, its --priority flag too; its own typed --model with no reason (queued before model-pin-why) kept under the legacy reason"
 done
 w=$(rq entryless 2>&1)
-check "$(rqw "$w" state)/$(rqw "$w" from)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/laptop/force/--model,opus-x,--effort,max,--priority,force" "  a run with no entry (its record low): a put built from it, at force, queued for any host"
+check "$(rqw "$w" state)/$(rqw "$w" from)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/laptop/force/--priority,force" "  a run with no entry (its record low): a put built from it, at force, queued for any host; its unreasoned model is no pin"
 w=$(rq unattended 2>&1)
 check "$(rqw "$w" rc)/$(rqw "$w" state)/$(rqw "$w" ended)" "2/running/False" "  an unattended caller is refused, nothing ended"
 w=$(rq offline 2>&1)
@@ -7242,24 +7258,24 @@ PYFIN
 check "$(python3 "$T/fin.py" "$B/dispatch-rc" "$T" 2>/dev/null | tail -1)" "1 True" "S10: an orphaned run's finish() claims nothing when it was requeued, and claims after any other end"
 out=$(rq limitnorm 2>&1); w=$out
 check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)/$(rqw "$w" skip)/$(rqw "$w" full_reason)" \
-  "queued/normal/--note,keep me,--model,opus-x,--effort,max//requeued from laptop (limit)" \
-  "limit-stop-requeue: --why limit re-queues a normal entry at normal (no --priority force, no host skip)"
+  "queued/normal/--note,keep me,--model,opus-x,--effort,max,--model-why,test: measure this exact pair//requeued from laptop (limit)" \
+  "limit-stop-requeue: --why limit re-queues a normal entry at normal (no --priority force, no host skip), its reasoned pair kept"
 b=$(echo "$out" | grep '^BRIEF ')
 case "$b" in *"## Continue from here (requeued from laptop, "*"was cut as its login on laptop hit a usage limit and handed back to the queue"*) r=ok;; *) r="$b";; esac
 check "$r" ok "  …the brief's section names the usage-limit stop"
-for pair in "limitlow:low:--note,keep me,--model,opus-x,--effort,max,--priority,low" \
-            "limithigh:high:--note,keep me,--model,opus-x,--effort,max,--priority,high" \
-            "limitforce:force:--note,keep me,--model,opus-x,--effort,max,--priority,force"; do
+for pair in "limitlow:low:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,low" \
+            "limithigh:high:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,high" \
+            "limitforce:force:--note,keep me,--model,opus,--model-why,legacy typed pin: queued before model-pin-why,--priority,force"; do
   c="${pair%%:*}"; rest="${pair#*:}"; p="${rest%%:*}"; a="${rest#*:}"
   w=$(rq "$c" 2>&1)
-  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)/$(rqw "$w" skip)" "queued/$p/$a/" "  --why limit keeps a $p entry's priority and args, with no host skip"
+  check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)/$(rqw "$w" skip)" "queued/$p/$a/" "  --why limit keeps a $p entry's priority and args, with no host skip; its own typed --model with no reason (queued before model-pin-why) kept under the legacy reason"
 done
 w=$(rq limitpinned 2>&1)
 check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" skip)" "queued/normal/" "  --why limit re-queues a host-pinned entry too so another login here can take it"
 w=$(rq limitloginpinned 2>&1)
 check "$(rqw "$w" rc)/$(rqw "$w" state)/$(rqw "$w" ended)" "0/running/False" "  --why limit leaves a login-pinned (--account) entry as it is so it does not loop on its exhausted login"
 w=$(rq limitentryless 2>&1)
-check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/low/--model,opus-x,--effort,max,--priority,low" "  --why limit on a run with no entry keeps the record's own priority (low)"
+check "$(rqw "$w" state)/$(rqw "$w" prio)/$(rqw "$w" args)" "queued/low/--priority,low" "  --why limit on a run with no entry keeps its priority (low) without pinning an unreasoned recorded model"
 
 cat > "$T/limit_landing.py" <<'PYLAND'
 import json, pathlib, re, sys
@@ -8052,7 +8068,8 @@ check "$?" "0" "no queue home here, --resume-entry alone: exit 0…"
 has "$T/out" "no queue home here — the one-shot run, a plain entry" "  …the one-shot run, said (no record here: a plain run)"
 has "$T/calls" "bootstrap gui/" "  …a launchd job loaded"
 "$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
-# a record of the branch here, its model, mode, skipper and ship, and a guarded put (--on here): the one-shot carries them,
+# a record of the branch here, its mode, skipper and ship, and a guarded put (--on here): the one-shot carries them,
+# while the record's model has no reason and must be chosen again from the brief,
 # stays here whatever the default host, and keeps the caller's own chain depth, never the record's
 RSR="$HA/Library/Logs/claude-weekly/run-seed-runs"; mkdir -p "$RSR"; 
 printf '{"session": "s-rsn", "branch": "%s", "repo": "%s", "topic": "rsn", "started": 1, "brief": "docs/handoff/x.md", "task_mode": "ask", "prio": "normal", "model": "claude-sonnet-5-5", "effort": "high", "manager": "sk-9", "plan": "ship-9", "depth": 4}\n' \
@@ -8067,8 +8084,8 @@ has "$T/out" "rebuilt from this host's newest run record" "  the one-shot rebuil
 RSP=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rsn.*.plist 2>/dev/null | head -1)
 check "$(python3 -c 'import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb")); a, e = d["ProgramArguments"], d.get("EnvironmentVariables") or {}
-print("claude-sonnet-5-5" in a, e.get("DISPATCH_SKIPPER"), e.get("DISPATCH_SHIP"), e.get("DISPATCH_MODE") or ("ask" if "ask" in a else ""), e.get("DISPATCH_DEPTH") != "4")' "$RSP" 2>&1)" \
-  "True sk-9 ship-9 ask True" "  its plist: the record's model, skipper, ship and mode ask; never the record's chain depth"
+print("--model" not in a, e.get("DISPATCH_SKIPPER"), e.get("DISPATCH_SHIP"), e.get("DISPATCH_MODE") or ("ask" if "ask" in a else ""), e.get("DISPATCH_DEPTH") != "4")' "$RSP" 2>&1)" \
+  "True sk-9 ship-9 ask True" "  its plist: no unreasoned model pin; the record's skipper, ship and mode ask; never the record's chain depth"
 hasnt "$T/calls" "ssh" "  scheduled here, whatever the default host's pick"
 "$B/dispatch" $RSN --repo "$T/repo" --cancel > /dev/null 2>&1
 rm -f "$RSR/s-rsn.json" "$RSNG/claude/pending-answers.jsonl"; git -C "$T/repo" worktree remove --force "$T/wt-rsn" 2>/dev/null

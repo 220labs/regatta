@@ -75,6 +75,8 @@
   and relay, read `blank` in status and draw no card. The choice finding names the scaffold and helm's guarded
   chat-answer verb. Outside `dnd` and `yolo`, the stand sweep leaves a due doc beside code for the lander's G4 road,
   using autofinish's base/overlay records rule (ad-hoc-decisions S2, 2026-11-26).
+- Lookout's session wake records why it needs the transcript's login, so dispatch's login-pin reason
+  requirement preserves the resume road (model-pin-why, 2026-11-26).
 - The lookout takes an event before it acts (lookout-realtime S7; R10, G6), once `keel/lookout-take` says `on`: before a
   hail, a wake or a seed the actor creates the event's take on the doc's origin, `refs/lookout/<branch>/h<doc>/<event
   key>/<n>`, leased on its absence, so of two hosts one acts; the other writes nothing (no claim, no Save taken in, no

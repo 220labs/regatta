@@ -155,6 +155,8 @@
 - `/finish` takes a review round's exit 6, a land and split (rabbit-holes S8): it writes the split, ends the landing's
   loop `land-split` and lands; where a split ended the branch's step, its verifier reads a raised item a carried finding
   names, below S1, as `verdict: CARRIED`, and step 4 counts the carried findings as recorded in the split's step.
+- `/todo` dispatches its next build using the brief's agent tier, without translating it into model flags
+  (model-pin-why, 2026-11-25). Exceptional dispatch model and login pins carry their own reason flags.
 - `council`, `review-gate`, `pr`, `branches.py` and sync.py load their peers through the core's `common.load_source`; sync.py's detached usage-report child takes the loader's own steps, and council and review-gate fall back to them on a core without load_source (`_core_load`). Python 3.15 removed load_module (code-quality S4).
 - sync.py names an owed claude-host sitting at every session start on a Mac, to the owner and the model, until it
   is done (wharf-runs' `rc-hosts --owed`; about 0.2 s, and no wharf-runs or a refusing rc-hosts is no note); never

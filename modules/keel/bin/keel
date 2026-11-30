@@ -21341,7 +21341,9 @@ def wake_start(f, req):
             raise FileNotFoundError("the session's directory is gone from this host")
         take_held(req, ev, "wake")   # S7: the take read again (renewed when aged) before the resume, or TakeLost
         size0 = tx.stat().st_size
-        acct = ["--account", str(w["account"])] if w.get("account") else []   # dispatch's own pick judges that login again
+        # A resume needs the login that owns its transcript; dispatch still judges that login again.
+        acct = (["--account", str(w["account"]), "--account-why", "keel lookout: resume on the transcript's login"]
+                if w.get("account") else [])
         with open(log, "a") as lf:
             p = subprocess.Popen([disp, "--start", str(w["prompt"]), str(w["dir"]), str(w["name"]), "--resume", str(w["session"])] + acct,
                                  stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, cwd=str(w["dir"]), env=env,
