@@ -18,7 +18,10 @@ import sys
 if sys.argv[1:] != ["app-server"]:
     sys.stderr.write("stub codex: only `app-server`\n")
     sys.exit(2)
-home = os.environ["CODEX_HOME"]
+# as Codex 0.170.0 does (probed, the fourth landing's review): a CODEX_HOME it is given is canonicalized, links
+# followed; with none, the home folder's .codex is kept as written, so its review keys name the link's own spelling
+home = os.path.realpath(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else \
+    os.path.join(os.environ["HOME"], ".codex")
 store = os.path.join(home, "stub-trust.json")
 hooks_file = os.path.join(home, "hooks.json")
 

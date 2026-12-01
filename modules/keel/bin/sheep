@@ -1291,9 +1291,16 @@ class CodexRpc:
         exe = codex_bin()
         if not exe:
             raise Refused("no codex CLI on PATH")
-        # resolved: a relative CODEX_HOME would otherwise be read again from inside itself, the child's cwd
-        home = str(Path(self.home).resolve())
-        env = dict(os.environ, CODEX_HOME=home)
+        # CODEX_HOME only where the caller has one, made absolute (a relative one would be read again from inside
+        # itself, the child's cwd): Codex canonicalizes a given CODEX_HOME but keeps the home folder's .codex as written when none
+        # is set (0.170.0, probed), and its review keys hold that path, so a set one on a host whose .codex folder is a
+        # link would record keys the owner's own codex never looks up
+        home = os.path.abspath(str(self.home))
+        env = dict(os.environ)
+        if os.environ.get("CODEX_HOME"):
+            env["CODEX_HOME"] = home
+        else:
+            env.pop("CODEX_HOME", None)
         try:
             self.p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env=env, cwd=home)

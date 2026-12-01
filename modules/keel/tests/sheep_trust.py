@@ -18,7 +18,12 @@ for need in ("SHEEP_CODEX", "SHEEP_GATE", "XDG_STATE_HOME"):
 sys.path.insert(0, str(D.parents[1] / "regatta" / "tests"))
 import own_config  # noqa: E402
 
-own_config.own(str(HOME.parent), "sheep_trust.sh", extra=("XDG_STATE_HOME", "STUB_LOG"))
+# sessionpipe's config.json is written, torn and removed below: its homes are judged too, and a SESSIONPIPE_CONFIG
+# (a builder's reporting environment pins the live one) refuses outright, as sheep_trust.sh unsets it
+if os.environ.get("SESSIONPIPE_CONFIG"):
+    sys.exit("sheep_trust.py: SESSIONPIPE_CONFIG is set — run it through sheep_trust.sh")
+own_config.own(str(HOME.parent), "sheep_trust.sh",
+               extra=("XDG_STATE_HOME", "STUB_LOG", "XDG_CONFIG_HOME", "SESSIONPIPE_STATE"))
 sys.argv = ["sheep"]
 ld = importlib.machinery.SourceFileLoader("sheep", str(D.parent / "bin" / "sheep"))
 s = importlib.util.module_from_spec(importlib.util.spec_from_loader("sheep", ld))
@@ -421,12 +426,28 @@ except ValueError as exc:
 mark.unlink()
 here = os.getcwd()
 os.chdir(HOME)
+os.environ["CODEX_HOME"] = ".codex"
 try:
     got = s.codex_rpc(Path(".codex"), [("hooks/list", {"cwds": [str(HOME)]})])[0]
     check(len(got["data"][0]["hooks"]) > 0, True, "a relative CODEX_HOME reaches the same hooks.json the caller read")
 except s.Refused as exc:
     check(f"refused: {exc}", "listed", "a relative CODEX_HOME")
 finally:
+    del os.environ["CODEX_HOME"]
     os.chdir(here)
+# a linked .codex folder and no CODEX_HOME: Codex keys its review by the link's spelling, so the app-server is handed none
+linked = HOME.parent / "linked-home"
+(HOME.parent / "codex-target").mkdir()
+(HOME.parent / "codex-target" / "hooks.json").write_text(CX.read_text())
+linked.mkdir()
+(linked / ".codex").symlink_to(HOME.parent / "codex-target")
+real_home = os.environ["HOME"]
+os.environ["HOME"] = str(linked)
+try:
+    got = s.codex_rpc(linked / ".codex", [("hooks/list", {"cwds": [str(linked)]})])[0]["data"][0]["hooks"]
+    check((len(got) > 0, all(h["key"].startswith(str(linked / ".codex" / "hooks.json")) for h in got)), (True, True),
+          "a linked .codex folder with no CODEX_HOME: the keys name the link, as the owner's own codex looks them up")
+finally:
+    os.environ["HOME"] = real_home
 
 sys.exit(1 if fails else 0)
