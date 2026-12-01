@@ -55,7 +55,7 @@
   hash reads as reviewed in config.toml: one Mac's guard and sheep's PreToolUse entry had swapped places and sat
   `modified`, unrun by Codex, and three hosts had regatta's 13 entries unreviewed or stale. A Codex that fails to answer is not started again for an hour. One trust is one app-server under 20 s (list, write, list back), and the heal's write road keeps that hour too;
   a Codex notify or Gemini CLI entry, which gate never fixes, sends no start down it. A dry run of `gate` starts no Codex, an app-server that
-  dies mid-trust is a refusal rather than a SIGPIPE, and the app-server starts in CODEX_HOME, not the session's folder. Tests: `tests/sheep_trust.sh`
+  dies mid-trust is a refusal rather than a SIGPIPE, and the app-server starts in CODEX_HOME, not the session's folder. The heal says `not touched` of a login dir whose settings.json will not read and goes on to the rest (`gate` still refuses there), and stamps the forget before it writes, so a write that stops part way still names a private session at the next start. Tests: `tests/sheep_trust.sh`
   against a stub app-server.
 - `keel landing` reads the branch's own board feedback intake under helm's `intake.lock` (shared), so a drain's
   append that judged the landing's `finishing` marker before it stood completes before the read.

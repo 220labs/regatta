@@ -254,6 +254,48 @@ check((len(again), "1 private session in the outbox" in "".join(again), "/sheep 
 s.private_sessions = lambda: []
 check((s.hooks_heal(), s.forget_stamp().exists()), ([], False), "…and once forgotten, nothing, the stamp gone")
 s.private_sessions = real_private
+
+print("finish review: a torn login dir stops no heal, and a write that stops part way leaves the forget named")
+torn = HOME / ".claude-acct-torn"
+(torn / "projects").mkdir(parents=True)
+(torn / "settings.json").write_text("{torn")
+darkb = HOME / ".claude-acct-torn-b"
+(darkb / "projects").mkdir(parents=True)
+(darkb / "settings.json").write_text("{}\n")
+c["hooks"]["Stop"][0]["hooks"][0]["command"] = f'"{L}" claude-code Stop'
+(HOME / ".claude" / "settings.json").write_text(json.dumps(c) + "\n")
+s.private_sessions = lambda: [("claude-code/x", "private scope")]
+lines = s.hooks_heal()
+check((any(".claude-acct-torn/settings.json: not touched" in x for x in lines), len(s.hook_totals()[4]),
+       s.counts(s.survey(json.loads((HOME / ".claude" / "settings.json").read_text())))["ungated"],
+       any("forget-private" in x for x in lines)), (True, 0, 0, True),
+      "the torn dir named, every other dir gated, the private session named")
+check(s.forget_stamp().exists(), True, "…the forget's stamp kept")
+s.forget_stamp().unlink()
+(HOME / ".claude" / "settings.json").write_text(json.dumps(c) + "\n")
+real_write = s.write_hooks
+
+
+def stops(*a, **k):
+    raise OSError("stopped part way")
+
+
+s.write_hooks = stops
+try:
+    s.hooks_heal()
+    check("ran", "raised", "a write that stops part way")
+except OSError:
+    pass
+s.write_hooks = real_write
+check(s.forget_stamp().exists(), True, "a write that stops part way still leaves the forget's stamp")
+check(any("forget-private" in x for x in s.hooks_heal()), True, "…so the next start names the private session")
+s.private_sessions = lambda: []
+s.hooks_heal()
+check(s.forget_stamp().exists(), False, "…and once forgotten, the stamp goes")
+s.private_sessions = real_private
+(torn / "settings.json").write_text("{}\n")
+s.hooks_heal()
+check(len(s.hook_totals()[4]), 0, "the mended dir is gated at the next start")
 print("a notify beside an unreadable Codex file cancels no real ungated entry")
 good = CX.read_text()
 CX.write_text("{not json")

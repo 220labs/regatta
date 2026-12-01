@@ -125,7 +125,8 @@ runs `control_heal`: a new repo is added to the folders by itself (control-autoa
 through Codex, where vendor-hooks' gate_refusal() allows (hooks-everywhere, 2026-11-28). Never `sessionpipe connect`,
 `install` or `spacesheep machine on`: each rewrites the gated hook entries.
 
-Tests: modules/keel/tests/sheep_control.sh (the daemon, control_heal, the policy refusal); the overlay's
+Tests: modules/keel/tests/sheep_control.sh (the daemon, control_heal, the policy refusal); sheep_trust.sh (trust,
+hooks_heal, against codex_app_server_stub.py); the overlay's
 hooks/test_hooks.sh, "sheep". $SHEEP_PROJECTS, $SHEEP_LAUNCH_AGENTS and $SHEEP_LAUNCHCTL point
 control at a scratch tree.
 """
@@ -1100,11 +1101,13 @@ def ensure_r2_sink(dry):
     return 0, line + f" — events stay here, in {want['url'][5:]}"
 
 
-def write_hooks(dry, out=None, trust=True):
+def write_hooks(dry, out=None, trust=True, skip_unread=False):
     """The hooks part of `gate`: every Claude config dir's settings.json, then Codex's and Antigravity's hooks file
     seeded from them, each entry gated and every missing event added; Codex's entries of ours then trusted through
     Codex (codex_trust). OUT takes each report line (say by default). (totals, hooked). Refused, writing nothing,
-    when the gate file is missing or fails on an empty event, or the seed's hook launcher is gone."""
+    when the gate file is missing or fails on an empty event, or the seed's hook launcher is gone. SKIP_UNREAD (the
+    heal's) says `not touched` of a settings.json that will not read or whose lock is held and goes on to the next,
+    so one torn login dir never stops every start's heal; `gate` keeps refusing there, before it writes a sink."""
     out = out or say
     if not GATE.is_file():
         raise Refused(f"{GATE} does not exist — every hook behind it would exit 2; "
@@ -1120,7 +1123,13 @@ def write_hooks(dry, out=None, trust=True):
                       "then `sheep gate` at once (an install rewrites every entry ungated)")
     for d in claude_dirs():
         path = d / "settings.json"
-        changes, s = gate_file(path, dry, seed)
+        try:
+            changes, s = gate_file(path, dry, seed)
+        except Exception as exc:   # cq: broad-except one torn login dir never stops the heal
+            if not skip_unread:
+                raise
+            out(f"{path}: not touched — {type(exc).__name__}: {exc}")
+            continue
         if s is None:
             continue
         c = counts(s)
@@ -1673,7 +1682,11 @@ def hooks_heal():
         return ([f"⚠ sessionpipe: hooks owed here, none written — {why}"] if dark or fixable > 0 else []) + owed_forget
     lines = []
     if dark or fixable > 0:
-        write_hooks(False, lines.append, trust=due)
+        if fixable > 0:   # stamped before writing: a write that stops part way still leaves the forget named
+            with contextlib.suppress(OSError):
+                forget_stamp().parent.mkdir(parents=True, exist_ok=True)
+                forget_stamp().write_text("owed\n", encoding="utf-8")
+        write_hooks(False, lines.append, trust=due, skip_unread=True)
         gated = any(" — changed: " in ln and "gated " in ln.split(" — changed: ", 1)[1] for ln in lines)
         lines = [f"sessionpipe: {ln.strip()}" for ln in lines
                  if " — changed: " in ln or ": not touched — " in ln or ln.startswith("  ")]
