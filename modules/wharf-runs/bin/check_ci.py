@@ -672,7 +672,7 @@ class CI:
                 except RuntimeError:
                     worker = None
                     watch(p, start, command)   # no thread available: enforce the bound before waiting on CI
-                jobs.append((command, p, start, worker))
+                jobs.append((command, p, start, worker, Path(log.name).name))
             if reused:
                 self.ci_passed = len(names)
                 self.say("PASSED " + time.strftime("%Y-%m-%d %H:%M") + " CI")
@@ -682,7 +682,7 @@ class CI:
         finally:
             # Even an unavailable CI verdict must leave no private gate running in the background.
             local_passed = 0
-            for command, p, start, worker in jobs:
+            for command, p, start, worker, logname in jobs:
                 if worker is not None:
                     worker.join()
                 code = codes[p.pid]
@@ -691,6 +691,9 @@ class CI:
                     # a code below 0 is a kill from outside (the low-memory killer), no verdict on the tree
                     self.local_red.append(command)
                 took = ended[p.pid] - start
+                # check_compare's map from a summary line to its log (check --main-red), written before the line
+                with (self.out / ".check-commands.tsv").open("a") as rows:
+                    rows.write("%d\t%s\t%s\n" % (code, logname, command))
                 self.say(time.strftime("%H:%M") + " rc=%d %ds %s" % (code, took, command))
             self.defer_failure = False
             self.deadline = None

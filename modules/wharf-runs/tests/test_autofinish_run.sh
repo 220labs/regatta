@@ -2371,6 +2371,30 @@ with open(sys.argv[1], "w") as f:
     f.writelines(keep)
 PY
 python3 "$T/drop.py" "$ROWS"
+# the main-red compare's copy beside the state (finish-red-main): the row keeps this run's verdict and counts, never
+# another session's
+mkdir -p "$T/mrstate"
+cat > "$T/mainred.py" <<'PY'
+import importlib.machinery, json, os, sys, types
+af = importlib.machinery.SourceFileLoader("afr", sys.argv[1]).load_module()
+sd = sys.argv[3]
+with open(os.path.join(sd, af.MAIN_RED), "w") as f:
+    json.dump({"verdict": "land", "both": 3, "branch_only": [], "no_verdict": [], "touched": [], "ci_red": [],
+               "session": "s-mr", "tip": "abc"}, f)
+t = types.SimpleNamespace(primary=sys.argv[2], repo="repo", branch="b", tip="0" * 40, path=sys.argv[2], state_dir=sd)
+for sid in ("s-mr", "s-other"):
+    af.rotation_row(t, {"session": sid}, "launched", None, 9)
+    with open(os.path.join(af.LOGS, af.ROTATION_LOG)) as f:
+        print(sid, json.dumps(json.loads(f.readlines()[-1])["main_red"], sort_keys=True))
+t2 = types.SimpleNamespace(primary=sys.argv[2], repo="repo", branch="b", tip="0" * 40, path=sys.argv[2])
+print("no state dir", af.main_red_of(t2, {"session": "s-mr"}))
+PY
+python3 "$T/mainred.py" "$B/autofinish-run" "$R" "$T/mrstate" > "$T/out" 2>&1
+has "$T/out" 's-mr {"both": 3, "branch_only": 0, "ci_red": 0, "no_verdict": 0, "tip": "abc", "touched": 0, "verdict": "land"}' \
+  "a landing past main's red: its row keeps the compare's verdict and counts"
+has "$T/out" "s-other null" "  a record another session wrote: no read of this run"
+has "$T/out" "no state dir None" "  a run with no state folder: none"
+python3 "$T/drop.py" "$ROWS"
 
 R2="$T/repo2"; git init -q -b main "$R2"; git -C "$R2" config user.email t@t; git -C "$R2" config user.name t
 c2() { echo "$1" >> "$R2/$2"; git -C "$R2" add "$2"; GIT_AUTHOR_DATE="$3" GIT_COMMITTER_DATE="$3" git -C "$R2" commit -qm "$4"; }

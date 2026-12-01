@@ -13,6 +13,18 @@
 #                commands skipped from the run and no headroom gate, a branch-only one still UNRUN
 #   bin/check --slots    the slot count this host runs by, nothing run (`regatta limit`'s trial read)
 #   bin/check [<checkout>] --verify [--commit <rev>] [--base <rev>]
+#   bin/check <worktree> --main-red <out>   a finished red run (its --out folder) judged against main's red on this host
+#
+# --main-red (finish-red-main, 2026-12-01; the finish-stops study's D2-B, the owner's pick): a landing whose check is red
+# the way main's is red goes on when every failing case of the branch's run fails on main's run of the same commands,
+# on this host and login, the branch touches none of the failing commands' files, and every command ran to a verdict.
+# It runs the run's UNRUN commands on the branch, then the red ones on a detached checkout of the branch's base (each
+# through this script's own --local --fresh --only, under its slot), compares by case and writes the verdict record,
+# <out>/main-red.json and <out>/main-red.md (the JSON last: poll for it), with a copy in the worktree's <git dir>/claude/.
+# Exit 0 land, 1 stop, 2 usage. A command CI's line covers stays a stop: the PR's required check is red there too, and
+# protection refuses its merge. check_compare.py holds the rules, the files a command counts and what fails closed.
+# Every run writes what that judge reads beside its summary, as dotfiles a listing of the folder never shows:
+# .check-run.json (host, login, mode, HEAD, base, which commands CI covers) and .check-commands.tsv (rc, log, command).
 #
 # The local road is scoped (2026-10-23): a module's suite (a script under modules/<m>/tests/) runs only when
 # the checkout changed something under modules/<m>/ since it forked from origin/main (main without a
@@ -193,12 +205,23 @@ slots_here() {
   [ -n "$v" ] || v="$(sed -n 's/^[[:space:]]*\*:[[:space:]]*//p' "$c/live/wharf-runs/check-slots" "$f" 2>/dev/null | head -1)"
   echo "${v:-2}" | tr -d '[:space:]'
 }
-wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""
+wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""
 ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_logs=""
-# a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it
+# a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it; under --main-red
+# (found before any other option is read) it writes the compare's stop record, which that caller polls for
+for mr_a in "$@"; do   # the last --main-red, as the option loop keeps it
+  if [ "$mr_next" = 1 ]; then mainred="$mr_a"; mr_next=""; elif [ "$mr_a" = --main-red ]; then mr_next=1; fi
+done
 refuse() {
   echo "check: $1" >&2
   [ -n "$out" ] && mkdir -p "$out" 2>/dev/null && echo "REFUSED $1" >> "$out/summary"
+  # never into a folder that is not there, and never the caller's shell's repo: no worktree named, no git-dir copy
+  if [ -n "$mainred" ] && [ -d "$mainred" ]; then
+    rm -f "$mainred/main-red.json" "$mainred/main-red.md"
+    local st=(--no-state); [ -z "$wt" ] || st=()
+    python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" run "${wt:-$mainred}" "$mainred" --check "$0" \
+      --refuse "$1" "${st[@]+"${st[@]}"}" >/dev/null 2>&1 || true
+  fi
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -216,6 +239,7 @@ while [ $# -gt 0 ]; do
     --commit|--base) [ $# -ge 2 ] || refuse "$1 needs a revision"
       if [ "$1" = --commit ]; then vcommit="$2"; else vbase="$2"; fi; mode=""; shift 2; continue ;;
     --builder) builder=1; mode=""; shift; continue ;;
+    --main-red) [ $# -ge 2 ] || refuse "--main-red needs the red run's --out folder"; mainred="$2"; mode=""; shift 2; continue ;;
     --ci) ci=1; mode=""; shift; continue ;;
     --local) ci=""; mode=""; shift; continue ;;
     --ci-wait) [ $# -ge 2 ] || refuse "--ci-wait needs minutes"; ci_wait="$2"; ci_wait_set=1; mode=""; shift 2; continue ;;
@@ -236,6 +260,15 @@ done
 wt="$(cd "$wt" && pwd -P)"
 case "$ci_wait" in ''|*[!0-9]*) refuse "--ci-wait must be whole minutes from 0" ;; esac
 [ -n "$ci" ] || [ -z "$ci_merge$ci_wait_set" ] || refuse "CI options cannot be used with --local"
+# --main-red (the header): the judge runs it all, its child checks through this script; nothing here takes a slot
+if [ -n "$mainred" ]; then
+  [ -d "$mainred" ] || refuse "--main-red: no run folder $mainred"
+  rm -f "$mainred/main-red.json" "$mainred/main-red.md"   # an earlier compare's record must not answer the poll
+  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$ci_merge$ci_wait_set" ] \
+    || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --out, --builder, --verify or CI option")
+  exec python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" run "$wt" "$mainred" \
+    --check "$(cd "$(dirname "$0")" && pwd)/check" "${mr[@]+"${mr[@]}"}"
+fi
 # merging main into a ready PR leaves it unlandable (AGENTS.md's trap): the flag is a person's yes
 [ "$ci_merge" != 1 ] || [ -z "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ] \
   || refuse "--ci-merge-main is the owner's yes, never an unattended run's"
@@ -491,6 +524,17 @@ ci_covers() {
   if [ -n "$ci_exact" ]; then case $'\n'"$ci_line" in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; fi
   case "$ci_line" in *"$1"*) return 0 ;; esac; return 1
 }
+# run_meta <road>: .check-run.json beside the summary (the header's --main-red reads it), the rows file emptied. Which
+# commands CI's line covers is known only where ci_line was read (not under --only, --full or --fresh). Never fails the
+# check: a meta that cannot be written makes --main-red stop, not this run.
+run_meta() {
+  local c cov="" flag=--ci-unknown
+  if [ -n "${ci_line_read:-}" ]; then
+    flag=""; for c in "${cmds[@]}"; do ci_covers "$c" && cov="$cov$c"$'\n'; done
+  fi
+  python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" meta --worktree "$wt" --out "$out" --road "$1" \
+    ${flag:+"$flag"} --ci-covered "$cov" 2>/dev/null || true
+}
 # CI answers after the contract is read; --local may only reuse an existing exact-tree green.
 # landing-only: what the isolated vendor user cannot run (no Claude login, no private publish word list);
 # /finish runs the complete contract on the owner's row. One pattern for both roads. 220labs.dev's
@@ -499,12 +543,14 @@ landing_only() { case "$1" in 'claude plugin validate '*|*'modules/helloworld/bi
 if [ -n "$asked_only$full$fresh" ]; then
   [ -z "$ci" ] || echo "check: CI unavailable (local options requested); falling back to local check"
 else
-  ci_line=""; ci_exact=""
+  ci_line=""; ci_exact=""; ci_line_read=""
   if [ -f "$wt/.github/ci/share.sh" ]; then
     ci_line="$(bash "$wt/.github/ci/share.sh" line "$wt" 2>/dev/null)"
   else
     ci_declared; ci_line="$declared"; ci_exact=1
   fi
+  # known only where CI's line answered, or where the repo has no CI line at all: a read that failed is unknown
+  if [ -n "$ci_line" ] || { [ ! -f "$wt/.github/ci/share.sh" ] && [ ! -f "$wt/.github/ci/line" ]; }; then ci_line_read=1; fi
   if [ -z "$ci_line" ]; then
     # without the CI's own line nothing says which of the contract's commands a CI green covers
     [ -z "$ci" ] || ci_fallback "no .github/ci/share.sh line or .github/ci/line to compare"
@@ -524,7 +570,7 @@ else
     done
     [ -n "$out" ] || out="${CHECK_LOGS:-$HOME/Library/Caches/check-runs}/$(basename "$wt")-$(date +%Y%m%d-%H%M%S)-$$"
     mkdir -p "$out" || refuse "cannot make $out"
-    out="$(cd "$out" && pwd -P)"; : > "$out/summary"
+    out="$(cd "$out" && pwd -P)"; : > "$out/summary"; rm -f "$out/main-red.json" "$out/main-red.md"; run_meta ci
     if [ -n "$ci" ]; then echo "logs: $out"; ci_logs=1; fi
     # in the background under traps, so a signal to check ends the helper too and says INTERRUPTED
     rm -f "$out/ci-unavailable"
@@ -659,7 +705,7 @@ total=${#run[@]}
 
 [ -n "$out" ] || out="${CHECK_LOGS:-$HOME/Library/Caches/check-runs}/$(basename "$wt")-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$out" || refuse "cannot make $out"
-out="$(cd "$out" && pwd -P)"; : > "$out/summary"
+out="$(cd "$out" && pwd -P)"; : > "$out/summary"; rm -f "$out/main-red.json" "$out/main-red.md"; run_meta local
 [ -n "$ci_logs" ] || echo "logs: $out"
 [ -z "$scope_line" ] || echo "check: scope — $scope_line"
 for nt in "${notes[@]+"${notes[@]}"}"; do echo "check: note — $nt"; done
@@ -836,6 +882,7 @@ for c in "${run[@]}"; do
   set -m; (cd "$wt" && exec bash -c "$c") > "$log" 2>&1 < /dev/null &
   child=$!; set +m; wait "$child"; rc=$?; child=""
   [ "$rc" -eq 0 ] && { passed=$((passed + 1)); remember "$c"; }
+  printf '%s\t%s\t%s\n' "$rc" "$(basename "$log")" "$c" >> "$out/.check-commands.tsv"   # --main-red's map to the log
   l="$(date +%H:%M) rc=$rc $(( $(date +%s) - t0 ))s $c"
   echo "$l" >> "$out/summary"; echo "$l"
 done

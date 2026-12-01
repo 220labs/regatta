@@ -2678,6 +2678,30 @@ def rotation_lock():
             fcntl.flock(lk, fcntl.LOCK_UN)
 
 
+MAIN_RED = "main-red.json"   # check --main-red's copy of its verdict record (wharf-runs' check_compare.py)
+
+
+def main_red_of(t, st):
+    """This run's last main-red compare, as its rotation row keeps it: the verdict and its counts, with the tip it judged,
+    read from the copy `check --main-red` writes beside this state (the finish-stops study's D2-B, finish-red-main). None
+    when this session made none, or with no state folder: a record another session wrote is no read of this run. The
+    tip is kept, never matched: curation and the rebase move it, so a reader of the row compares it with the landed
+    tip itself (a stop at one tip, then a green landing at another, keeps that stop with its own tip)."""
+    sd = getattr(t, "state_dir", None)
+    if not sd:
+        return None
+    try:
+        with open(os.path.join(sd, MAIN_RED)) as f:
+            d = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(d, dict) or not st.get("session") or d.get("session") != st.get("session"):
+        return None
+    return {"verdict": d.get("verdict"), "both": d.get("both"), "branch_only": len(d.get("branch_only") or ()),
+            "no_verdict": len(d.get("no_verdict") or ()), "touched": len(d.get("touched") or ()),
+            "ci_red": len(d.get("ci_red") or ()), "tip": d.get("tip")}
+
+
 def rotation_row(t, st, outcome, gate, pr):
     """One row for every finish run (task-shape S1: the rows a landing is read from, the rotation on or off);
     `arm` null when none was drawn, the model then dispatch's record of the run and the effort the skill's. None written (and
@@ -2704,7 +2728,7 @@ def rotation_row(t, st, outcome, gate, pr):
            "outcome": outcome, "gate": gate, "pr": pr, "hold": st.get("hold"),
            "pushed": st.get("pushed"), "base": st.get("base"), "base_tip": st.get("base_tip"),
            "cost_usd": cost.get("cost_usd"), "agents_cost_usd": cost.get("agents_cost_usd"),
-           "touched_48h": None, "fix_48h": None, "settled": None, "landing": None,
+           "touched_48h": None, "fix_48h": None, "settled": None, "landing": None, "main_red": main_red_of(t, st),
            # the scope that let it rotate, and whether it is confidential: trim counts such a row in its arm
            # tallies only, never naming it (trimlib's collect_fence)
            "scope": scope.get("scope"), "confidential": bool(scope.get("confidential"))}

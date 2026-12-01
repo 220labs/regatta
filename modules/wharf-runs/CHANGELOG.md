@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `bin/check --main-red <out>` (finish-red-main; the finish-stops study's D2-B, the owner's pick): a landing whose check
+  is red the way main's is red no longer stops. `check_compare.py` runs the red run's UNRUN commands on the branch, the
+  red commands on a detached checkout of the branch's base on this host (each through `check --local --fresh --only`),
+  and lands only when every failing case of the branch's run also fails on main's (by case, never by exit code; counts
+  and every case main's run passed or failed present, a repeated label keyed by its occurrence), the branch touches
+  none of the failing commands' files (a module folder for a path under `modules/<m>/`, the scope map's globs from main
+  where it names the command, else the whole tree; and check's own scope must not reach the command, so only a red
+  an unscoped run made can land: an UNRUN command, a CI road's local input, and in a repo without a scope map only
+  once main's map names the red command), and every
+  command ran to a verdict. A red CI line or a command CI's line covers stays a stop: main's protection refuses that
+  merge, and no override is taken. The verdict record is `<out>/main-red.json` and `main-red.md`, with a copy in the
+  worktree's `<git dir>/claude/`. Every check run now writes `.check-run.json` (host, login, mode, HEAD, base, which
+  commands CI covers) and `.check-commands.tsv` (rc, log, command) beside its summary, as `check_ci.py` does for its
+  local commands. 55 stops over 43 PRs in 33 days were a red main shared.
 - A node's `yard-link.timer` pass (`node-up.py clones`) runs the overlay's `--config` again where the overlay's clone
   moved since its last run there (`regatta/.config-at`, which `up` writes too), inside `up`'s put-backs: the node's
   pause, its own walk, never the Macs' kick keys, and this node's own `wharf-runs/features` rows as node-up last
@@ -95,6 +109,8 @@
   whose `--out` names no session, is left alone, and so is every check of a session that lives on: in another run, or
   in a claude a person resumed by its id (a live pid in any login's session registry). The cap's end stops its spared
   check too. working_under now finds a session's tasks on a Linux node (Claude Code's temp root, no longer `/private/tmp`).
+- `autofinish-run`: the rotation row's `main_red` holds this run's compare verdict and counts (`main_red_of`), null
+  when the run made none.
 - The yard road leaves a branch with board feedback waiting in an intake to `/finish`, whose step 4 runs `ask apply`;
   `held_here` reads a sibling's intake with a cut byte replaced, as keel does.
 - A builder's local-input bounds run while CI waits, rather than at its later verdict. If a watcher thread cannot

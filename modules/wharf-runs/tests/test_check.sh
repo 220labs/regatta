@@ -523,6 +523,230 @@ check "$(grep -c '^PASSED' "$T/m10/summary")" "0" "CHECK_PASS_TTL=0: the memory 
 CHECK_PASS_TTL=x "$B/check" --local "$S" > /dev/null 2>&1; check "$?" "2" "CHECK_PASS_TTL that is not a number: exit 2"
 export CHECK_PASS_TTL=0
 
+echo "--main-red: a red the way main is red lands, anything else stops (the finish-stops study's D2-B)"
+# main is red: suite.sh fails the cases fails.txt names, host.sh fails the way a host's live config does. A branch
+# lands past that red only when its failing cases are main's, its change touches no failing command's files, and every
+# command ran to a verdict. Each case below is one way to stop; the first is the way to land.
+MR="$T/mr"; mkdir -p "$MR"
+cat > "$MR/suite.sh" <<'EOF'
+echo "  ok   first"
+f=0; while IFS= read -r c; do [ -n "$c" ] && { echo "  FAIL $c: expected [a] got [b]"; f=1; }; done < fails.txt
+[ -f early ] && exit 1
+echo "  ok   second"
+exit $f
+EOF
+printf 'echo "  ok      the login loader"\necho "⚠ the host config is off" >&2\nexit 1\n' > "$MR/host.sh"
+printf 'c1\nc2\n' > "$MR/fails.txt"; printf 'notes\n' > "$MR/notes.txt"
+printf -- '- check: `bash suite.sh && bash host.sh`\n' > "$MR/AGENTS.md"
+# main's scope map names what each red command reads (a folder by its trailing `/`) and the files no command tests: a
+# root script no map names reads the whole tree, and a path the map places nowhere reaches every command (check's
+# own scope), so any such change would stop
+mkdir -p "$MR/.claude" "$MR/lib"; printf 'x\n' > "$MR/lib/a.txt"
+printf '{"commands": {"suite.sh": ["suite.sh", "lib/"], "host.sh": ["host.sh"]}, "untested": ["notes.txt", "fails.txt", "early"]}\n' > "$MR/.claude/check-scope.json"
+( cd "$MR" && git init -q && git checkout -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm red ) > /dev/null 2>&1
+CC="$B/check_compare.py"
+# unscoped <worktree> <out>: the whole line run, as a CI road's local inputs or an UNRUN command are (a scoped run's red
+# is one check's scope reached, which never lands), its meta then saying CI's line was read and covers none of it
+unscoped() {
+  "$B/check" --local --full "$1" --out "$2" > /dev/null 2>&1
+  python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["ci_known"] = True; json.dump(d, open(p, "w"))' "$2/.check-run.json"
+}
+# mrb <name> <edit…>: a branch worktree of main, the edit committed, its check run into $T/<name>; prints the worktree
+mrb() {
+  local n="$1" w="$T/wt-$1"; shift
+  ( cd "$MR" && git worktree add -q -b "claude/$n" "$w" main ) > /dev/null 2>&1
+  ( cd "$w" && eval "$*" && git add -A && git -c user.name=t -c user.email=t@t commit -qm "$n" ) > /dev/null 2>&1
+  unscoped "$w" "$T/$n"
+  echo "$w"
+}
+verdict() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["verdict"], "|".join(d["reasons"]))' "$1/main-red.json"; }
+W=$(mrb land 'echo more >> notes.txt')
+check "$(tail -1 "$T/land/summary")" "DONE 0/2" "the branch's run: red in both commands, as main is"
+check "$(ls -A "$T/land" | grep -c '^\.check-')" "2" "…its run meta and rows beside the summary, as dotfiles"
+"$B/check" "$W" --main-red "$T/land" > "$T/land.mr" 2>&1; rc=$?
+check "$rc" "0" "every failing case is main's, the change touches neither command: land (exit 0)"
+check "$(grep -c '^MAIN-RED LAND' "$T/land.mr")" "1" "…said on one line"
+check "$(verdict "$T/land")" "land " "…the record says land, no reason to stop"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["both"], d["branch_only"], [c["main_rc"] for c in d["commands"]])' "$T/land/main-red.json")" \
+  "3 [] [1, 1]" "…three cases fail on both (two in the suite, the host's warning), none only on the branch"
+check "$(grep -c "Landed past main's red" "$T/land/main-red.md")" "1" "the report the landing quotes"
+check "$(grep -c '`c1`, `c2`' "$T/land/main-red.md")" "1" "…naming the cases main shares"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["verdict"])' "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json")" \
+  "land" "a copy in the worktree's state, for autofinish-run's row"
+check "$(git -C "$MR" worktree list | grep -c check-main)" "0" "main's checkout is gone after the compare"
+check "$(cut -d' ' -f4- "$T/land/main-red/main/summary" | grep -v '^$' | tr '\n' '|')" "bash suite.sh|bash host.sh|" "main's run: the red commands alone, on main's tree"
+
+W=$(mrb new 'echo c3 >> fails.txt')
+"$B/check" "$W" --main-red "$T/new" > /dev/null 2>&1; rc=$?
+check "$rc:$(verdict "$T/new")" "1:stop bash suite.sh fails 1 case(s) main's run does not: c3" "a fourth failure beside main's three: stop, naming it"
+W=$(mrb twice 'echo c1 >> fails.txt')
+"$B/check" "$W" --main-red "$T/twice" > /dev/null 2>&1
+check "$?:$(verdict "$T/twice")" "1:stop bash suite.sh fails 1 case(s) main's run does not: c1 #2" "a case failing twice where main fails it once: stop, naming the second"
+W=$(mrb touch 'echo "# a comment" >> suite.sh')
+"$B/check" "$W" --main-red "$T/touch" > /dev/null 2>&1
+check "$?:$(verdict "$T/touch")" "1:stop the branch touches suite.sh, a file of the failing bash suite.sh" "a branch that touches a failing suite: stop, though its cases are main's"
+W=$(mrb early 'touch early')
+"$B/check" "$W" --main-red "$T/early" > /dev/null 2>&1
+check "$?:$(verdict "$T/early" | grep -c "^stop the branch's run of bash suite.sh lacks 1 case(s) main's run passed or failed (a run that stopped early?): second$")" "1:1" \
+  "a branch run that stopped early (fewer cases, all of them main's): stop"
+W=$(mrb libdir 'echo y >> lib/a.txt')
+"$B/check" "$W" --main-red "$T/libdir" > /dev/null 2>&1
+check "$?:$(verdict "$T/libdir" | grep -c '^stop the branch touches lib/a.txt, a file of the failing bash suite.sh')" "1:1" \
+  "a change under a folder the scope map names as \`lib/\`: stop (the trailing \`/\` is the folder's every file)"
+W=$(mrb reach 'echo y > other.txt')
+"$B/check" "$W" --main-red "$T/reach" > /dev/null 2>&1
+check "$?:$(verdict "$T/reach" | grep -c "^stop the branch's change reaches bash suite.sh by check's own scope: other.txt changed")" "1:1" \
+  "a change main's map places nowhere: check's own scope runs every command, so it reaches the red ones: stop"
+W=$(mrb quiet 'printf "echo boom; exit 1\n" > host.sh')
+"$B/check" "$W" --main-red "$T/quiet" > /dev/null 2>&1
+check "$?:$(verdict "$T/quiet" | grep -c '^stop the branch touches host.sh, a file of the failing bash host.sh')" "1:1" "a red command whose script the branch rewrote: stop"
+cp -R "$T/land" "$T/noparse"; printf 'boom\n' > "$(ls "$T/noparse"/02-*.log)"
+python3 "$CC" judge "$T/wt-land" --branch "$T/noparse" --main "$T/land/main-red/main" > /dev/null 2>&1
+check "$?" "1" "a failing log with no case in a form the compare reads: stop"
+python3 "$CC" judge "$T/wt-land" --branch "$T/noparse" --main "$T/land/main-red/main" --write "$T/noparse" > /dev/null 2>&1
+check "$(verdict "$T/noparse" | grep -c "holds no failing case")" "1" "…saying the log holds no case it reads"
+# an abort that prints no ok line after it: main's failure the branch neither fails nor passes is a case lost
+cp -R "$T/land" "$T/lost"; printf '  ok   first\n  FAIL c1: expected [a] got [b]\n  ok   second\n' > "$(ls "$T/lost"/01-*.log)"
+python3 "$CC" judge "$T/wt-land" --branch "$T/lost" --main "$T/land/main-red/main" --write "$T/lost" > /dev/null 2>&1
+check "$?:$(verdict "$T/lost" | grep -c 'lacks 1 case(s) main.s run passed or failed (a run that stopped early?): c2')" "1:1" \
+  "a failure main has that the branch's run lost (no ok line said it passed): stop"
+# a label a log repeats: the second one's failure is not main's failure at the first
+cp -R "$T/land" "$T/b-rep"; cp -R "$T/land/main-red/main" "$T/m-rep"
+printf '  ok   first\n  FAIL c1: expected [a] got [b]\n  FAIL c2: expected [a] got [b]\n  ok   said\n  FAIL said: expected [a] got [b]\n  ok   second\n' > "$(ls "$T/b-rep"/01-*.log)"
+printf '  ok   first\n  FAIL c1: expected [a] got [b]\n  FAIL c2: expected [a] got [b]\n  FAIL said: expected [a] got [b]\n  ok   said\n  ok   second\n' > "$(ls "$T/m-rep"/01-*.log)"
+python3 "$CC" judge "$T/wt-land" --branch "$T/b-rep" --main "$T/m-rep" --write "$T/b-rep" > /dev/null 2>&1
+check "$?:$(verdict "$T/b-rep" | grep -c "fails 1 case(s) main's run does not: said #2")" "1:1" \
+  "a repeated label failing at its second occurrence where main fails the first: stop, naming the occurrence"
+# what a command reads of the tree, by its words and main's scope map
+cat > "$T/files.py" <<'PY2'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("cc", sys.argv[1]); cc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cc)
+wt = sys.argv[2]; base = cc.git(wt, "rev-parse", "HEAD"); m = {"commands": {"suite.sh": ["lib/"]}}
+for c, sm in (("make check", {}), ('X="$(git rev-parse --show-toplevel)" bash suite.sh', m), ("bash suite.sh", {}),
+              ("bash suite.sh", m), ("bash $DIR/suite.sh", m), ("python3 ~acct-a/x/regatta check", {})):
+    p, g = cc.files_of(c, wt, base, sm)
+    print("%s=%s" % (",".join(x or "ALL" for x in p) or "-", ",".join(g) or "-"))
+PY2
+check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=- suite.sh=lib/* ALL=lib/* ALL=- " \
+  "a command reads the whole tree unless its words show modules or main's map names it; a computed word reads it all"
+
+echo "--main-red: what fails closed"
+J() { python3 "$CC" judge "$T/wt-land" --branch "$1" --main "${2:-$T/land/main-red/main}" --write "$1" > /dev/null 2>&1; echo "$?:$(verdict "$1" | cut -c1-${3:-70})"; }
+cp -R "$T/land" "$T/nolog"; rm "$(ls "$T/nolog"/01-*.log)"
+check "$(J "$T/nolog" "" 300 | grep -c "^1:stop $T/nolog/01-suite.sh.log: No such file")" "1" "an unreadable log: stop"
+cp -R "$T/land" "$T/nometa"; rm "$T/nometa/.check-run.json"
+check "$(J "$T/nometa" "" 200 | grep -c 'a run made by a check older than this compare')" "1" "a run with no meta (a check older than this one): stop"
+cp -R "$T/land" "$T/killed"; sed -i.bak 's/ rc=1 \([0-9]*s bash suite.sh\)/ rc=137 \1/' "$T/killed/summary" && rm -f "$T/killed/summary.bak"
+check "$(J "$T/killed" "" 200 | grep -c 'killed by signal 9')" "1" "a killed command (rc 137): no verdict, stop"
+cp -R "$T/land" "$T/cut"; sed -i.bak '/^DONE/d' "$T/cut/summary" && rm -f "$T/cut/summary.bak"
+check "$(J "$T/cut" "" 200 | grep -c 'no DONE or FAILED line')" "1" "a summary with no end line (still running, or cut): stop"
+cp -R "$T/land" "$T/rc2"; sed -i.bak 's/ rc=1 \([0-9]*s bash suite.sh\)/ rc=2 \1/' "$T/rc2/summary" && rm -f "$T/rc2/summary.bak"
+python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().splitlines(True)
+open(p, "w").writelines("2" + l[1:] if l.rstrip("\n").endswith("\tbash suite.sh") else l for l in t)' "$T/rc2/.check-commands.tsv"
+check "$(J "$T/rc2" "" 200 | grep -c 'bash suite.sh exits 2 on the branch.s run and 1 on main.s')" "1" "an exit code main's run does not share, its cases alike: stop"
+cp -R "$T/land" "$T/dup"; python3 - "$T/dup" <<'PY2'
+import os, sys
+d = sys.argv[1]
+s = open(os.path.join(d, "summary")).read().splitlines(True)
+row = [l for l in s if l.rstrip().endswith(" bash suite.sh")][0]
+s.insert(s.index(row) + 1, row.replace(" rc=1 ", " rc=0 "))
+open(os.path.join(d, "summary"), "w").writelines(s)
+t = open(os.path.join(d, ".check-commands.tsv")).read().splitlines(True)
+r = [l for l in t if l.rstrip().endswith("\tbash suite.sh")][0]
+t.append("0" + r[1:])
+open(os.path.join(d, ".check-commands.tsv"), "w").writelines(t)
+PY2
+check "$(J "$T/dup" "" 200 | grep -c 'bash suite.sh: it ran twice in one run, rc 1 then rc 0')" "1" "a command the run lists twice, red then green: no verdict, stop"
+cp -R "$T/land" "$T/refused"; echo "REFUSED some reason" >> "$T/refused/summary"
+check "$(J "$T/refused" "" 200 | grep -c 'no verdict — the run: REFUSED')" "1" "a refused run: stop"
+cp -R "$T/land" "$T/cired"; sed -i.bak '1i\
+10:00 rc=1 0s CI check — boom
+' "$T/cired/summary" && rm -f "$T/cired/summary.bak"
+check "$(J "$T/cired" "" 200 | grep -c "CI's required check check is red: protection refuses the merge")" "1" "a required CI check red: stop, whatever main does (protection)"
+cp -R "$T/land" "$T/covered"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["ci_covered"] = ["bash suite.sh"]; json.dump(d, open(p, "w"))' "$T/covered/.check-run.json"
+check "$(J "$T/covered" "" 200 | grep -c 'bash suite.sh is red and the PR.s CI runs it')" "1" "a red command CI's line covers: stop (its required check is red too)"
+cp -R "$T/land" "$T/unknown"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["ci_known"] = False; json.dump(d, open(p, "w"))' "$T/unknown/.check-run.json"
+check "$(J "$T/unknown" "" 200 | grep -c 'which commands the PR.s CI covers was not read')" "1" "a run that never read CI's line (--only, --full, --fresh): stop"
+cp -R "$T/land/main-red/main" "$T/mhost"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["host"] = "elsewhere"; json.dump(d, open(p, "w"))' "$T/mhost/.check-run.json"
+cp -R "$T/land" "$T/b-mhost"
+check "$(J "$T/b-mhost" "$T/mhost" 200 | grep -c "main's run ran on host elsewhere")" "1" "a main run from another host: stop"
+cp -R "$T/land/main-red/main" "$T/mlogin"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["login"]["config"] = "/elsewhere"; json.dump(d, open(p, "w"))' "$T/mlogin/.check-run.json"
+cp -R "$T/land" "$T/b-mlogin"
+check "$(J "$T/b-mlogin" "$T/mlogin" 200 | grep -c "main's run ran under another login")" "1" "a main run under another login: stop"
+( cd "$MR" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m later ) > /dev/null 2>&1
+git -C "$T/wt-land" -c user.name=t -c user.email=t@t rebase -q main > /dev/null 2>&1   # the branch's base moves past the main run's commit
+unscoped "$T/wt-land" "$T/moved"
+check "$(J "$T/moved" "" 200 | grep -c "main's run is at [0-9a-f]*, older than the branch's base")" "1" "a main run older than the branch's base: stop"
+check "$(J "$T/land" "$T/land/main-red/main" 200 | grep -c 'judged [0-9a-f]*, and the worktree is at')" "1" "a branch run at another HEAD than the worktree's: stop"
+CHECK_HOST=elsewhere unscoped "$T/wt-land" "$T/bhost"
+check "$(J "$T/bhost" "$T/land/main-red/main" 200 | grep -c "the branch's run $T/bhost ran on host elsewhere")" "1" "a branch run from another host: stop"
+
+echo "--main-red: owed and unrun commands"
+# a CI road's UNRUN command (one CI's line does not cover): the compare runs it on the branch, and on main where red
+cp -R "$T/moved" "$T/owed"
+python3 - "$T/owed" <<'PY'
+import os, sys
+d = sys.argv[1]
+s = [l for l in open(os.path.join(d, "summary")) if not l.rstrip().endswith("bash host.sh")]
+s.insert(-1, "UNRUN bash host.sh\n")
+open(os.path.join(d, "summary"), "w").writelines(s)
+rows = [l for l in open(os.path.join(d, ".check-commands.tsv")) if not l.rstrip().endswith("bash host.sh")]
+open(os.path.join(d, ".check-commands.tsv"), "w").writelines(rows)
+PY
+"$B/check" "$T/wt-land" --main-red "$T/owed" > "$T/owed.mr" 2>&1; rc=$?
+check "$rc:$(verdict "$T/owed")" "0:land " "an UNRUN command red the way main's is: run here, compared, land"
+check "$(grep -c 'running 1 UNRUN command' "$T/owed.mr")" "1" "…said"
+check "$(cut -d' ' -f4- "$T/owed/main-red/branch/summary" | grep -v '^$' | tr '\n' '|')" "bash host.sh|" "…run on the branch under check's own rules"
+W=$(mrb extra 'printf "echo extra\n" > extra.sh; printf -- "- check: \`bash suite.sh && bash host.sh && bash extra.sh\`\n" > AGENTS.md')
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/extra" > /dev/null 2>&1
+check "$(grep -c '^UNRUN bash extra.sh' "$T/extra/summary")" "1" "unattended, a command only the branch's line has: UNRUN"
+CLAUDE_UNATTENDED=dispatch "$B/check" "$W" --main-red "$T/extra" > /dev/null 2>&1
+check "$?:$(verdict "$T/extra" | grep -c 'REFUSED --only bash extra.sh: not in the check line')" "1:1" "…never run by the compare (main's line lacks it): no verdict, stop"
+W=$(mrb green 'printf "" > fails.txt; printf "exit 0\n" > host.sh')
+"$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
+check "$?:$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["note"])' "$T/green/main-red.json")" "0:nothing red: every command passed" "a green run: nothing to compare, land"
+check "$(ls "$T/green/main-red" 2>/dev/null | grep -c main)" "0" "…and no main run made for it"
+"$B/check" "$W" --main-red "$T/green" --only suite > /dev/null 2>&1
+check "$?:$(verdict "$T/green" | cut -c1-29)" "2:stop refused: --main-red runs" "--main-red with another run option: refused, and a stop record for a caller polling for one"
+"$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
+check "$?:$(verdict "$T/green")" "0:land " "…the next compare in that folder writes its own, never reads the last"
+"$B/check" "$W" --main-red "$T/nowhere" > /dev/null 2>&1; check "$?:$(ls -d "$T/nowhere" 2>/dev/null | grep -c .)" "2:0" \
+  "--main-red without a run folder: refused, and no folder made for its record"
+"$B/check" "$W" --main-red "$T/green" --ci-wait 5 --local > /dev/null 2>&1
+check "$?:$(verdict "$T/green" | cut -c1-30)" "2:stop refused: CI options canno" "a refusal before --main-red's own block still writes a stop record"
+( cd "$MR" && "$B/check" --bogus "$W" --main-red "$T/green" > /dev/null 2>&1 ); rc=$?
+check "$rc:$(verdict "$T/green" | grep -c '^stop refused: ')" "2:1" "…an unknown option before --main-red too"
+check "$(ls "$(git -C "$MR" rev-parse --absolute-git-dir)/claude/main-red.json" 2>/dev/null | grep -c .)" "0" \
+  "…and no copy in the caller's shell's repo: no worktree was named yet"
+
+echo "--main-red: how a log reads"
+cat > "$T/cases.log" <<'EOF'
+  ok   a case
+  FAIL b case: expected [x] got [y]
+not ok 3 - tap case
+ok 4 - tap fine
+FAIL: test_u (m.C.test_u)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "x.py", line 1, in test_u
+AssertionError: 1 != 2
+FAILED (failures=1)
+Traceback (most recent call last):
+  File "y.py", line 2, in <module>
+KeyError: 'k'
+EOF
+python3 "$CC" cases "$T/cases.log" > "$T/cases.out"; rc=$?
+check "$rc:$(grep -c '' "$T/cases.out")" "0:6" "a mixed log: four failing cases, two passing"
+check "$(grep '^FAIL' "$T/cases.out" | tr '\n' '|')" "FAIL Traceback: KeyError: 'k'|FAIL b case|FAIL tap case|FAIL test_u (m.C.test_u)|" \
+  "…the house label, TAP's, unittest's header (its traceback folded in) and a bare traceback's exception"
+check "$(grep -c "FAILED (failures" "$T/cases.out")" "0" "…never unittest's total"
+printf 'all quiet\n' > "$T/quiet.log"; python3 "$CC" cases "$T/quiet.log" > /dev/null; check "$?" "1" "a log with no failure line: exit 1"
+
 fi
 
 echo "the Linux PR trigger asks the same scope: .github/ci/share.sh scope (check_scope.py)"
