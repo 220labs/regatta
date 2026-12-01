@@ -388,4 +388,45 @@ check((r.returncode, "not trusted" in r.stdout), (1, True), "`sheep trust` says 
 toml.write_text(kept_toml)
 (HOME / ".codex" / "stub-trust.json").write_text(kept_store)
 
+print("the fourth landing's review: update_check turned off, an undecodable mark, a relative CODEX_HOME")
+cfg_file = s.config_file()
+cfg_file.parent.mkdir(parents=True, exist_ok=True)
+cfg_file.write_text(json.dumps({"update_check": True}) + "\n")
+c = json.loads((HOME / ".claude" / "settings.json").read_text())
+c["hooks"]["Stop"][0]["hooks"][0]["command"] = f'"{L}" claude-code Stop'
+(HOME / ".claude" / "settings.json").write_text(json.dumps(c) + "\n")
+s.private_sessions = lambda: []
+lines = s.hooks_heal()
+kept = json.loads(cfg_file.read_text())
+check((any("gated Stop" in x for x in lines), kept.get("update_check"), "machine" in kept,
+       any("config: set" in x for x in lines)), (True, False, True, True),
+      "a heal that gates an entry turns sessionpipe's update_check off, as gate does, and says so")
+check(any("config:" in x for x in s.hooks_heal()), False, "…once: a later start leaves the config alone")
+cfg_file.write_text("{torn")
+c["hooks"]["Stop"][0]["hooks"][0]["command"] = f'"{L}" claude-code Stop'
+(HOME / ".claude" / "settings.json").write_text(json.dumps(c) + "\n")
+lines = s.hooks_heal()
+check((any("gated Stop" in x for x in lines), any("update_check not turned off" in x for x in lines),
+       cfg_file.read_text()), (True, True, "{torn"),
+      "an unreadable config: the entry still gated, the config untouched and named")
+s.private_sessions = real_private
+cfg_file.unlink()
+mark = s.trusted_mark(CX)
+mark.parent.mkdir(parents=True, exist_ok=True)
+mark.write_bytes(b"\xff\xfe\x00bad")
+try:
+    check(s.codex_owed(CX) >= 1, True, "an undecodable mark reads as no mark: owed, never a raise")
+except ValueError as exc:
+    check(f"raised {exc!r}", "owed", "an undecodable mark reads as no mark")
+mark.unlink()
+here = os.getcwd()
+os.chdir(HOME)
+try:
+    got = s.codex_rpc(Path(".codex"), [("hooks/list", {"cwds": [str(HOME)]})])[0]
+    check(len(got["data"][0]["hooks"]) > 0, True, "a relative CODEX_HOME reaches the same hooks.json the caller read")
+except s.Refused as exc:
+    check(f"refused: {exc}", "listed", "a relative CODEX_HOME")
+finally:
+    os.chdir(here)
+
 sys.exit(1 if fails else 0)

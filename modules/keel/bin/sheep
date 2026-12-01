@@ -1291,10 +1291,12 @@ class CodexRpc:
         exe = codex_bin()
         if not exe:
             raise Refused("no codex CLI on PATH")
-        env = dict(os.environ, CODEX_HOME=str(self.home))
+        # resolved: a relative CODEX_HOME would otherwise be read again from inside itself, the child's cwd
+        home = str(Path(self.home).resolve())
+        env = dict(os.environ, CODEX_HOME=home)
         try:
             self.p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL, env=env, cwd=str(self.home))
+                                      stderr=subprocess.DEVNULL, env=env, cwd=home)
         except OSError as exc:
             raise Refused(f"codex app-server did not start: {exc}")
         # main() sets SIGPIPE to its default (`sheep check | head -1`): a write to an app-server that died would then
@@ -1481,7 +1483,7 @@ def codex_owed(path):
     old hashes in place (found 2026-11-28) — so a changed file is asked of Codex, never judged from the records."""
     try:
         seen = trusted_mark(path).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, ValueError):   # ValueError: a mark a disk fault left undecodable reads as no mark
         seen = None
     if seen:
         now = trust_digest(path)
@@ -1691,7 +1693,13 @@ def hooks_heal():
         lines = [f"sessionpipe: {ln.strip()}" for ln in lines
                  if " — changed: " in ln or ": not touched — " in ln or ln.startswith("  ")]
         if gated:   # an entry was ungated until now: what it sent of a private session is gate's forget to make
-            return lines + forget_owed()
+            # and what ungated it, a sessionpipe self-update, is turned off as gate does (ensure_kept: a local
+            # write, no network): healed quietly, nothing at a start would ever point at update_check again
+            try:
+                kept = ensure_kept(False)
+            except (Refused, OSError) as exc:
+                kept = f"⚠ config: update_check not turned off — {exc}"
+            return lines + ([f"sessionpipe: {kept}"] if kept else []) + forget_owed()
     else:
         for path in owed:
             lines += [f"sessionpipe: {ln}" for ln in trust_lines(path, False)]
