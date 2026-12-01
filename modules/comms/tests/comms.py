@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -551,6 +552,19 @@ def run_suite(T: Path) -> None:
           [commslib.scrub_pii(x) for x in ("Sam_15550000003", "Sam+15550000003", "Project 2026-11-28")]
           + ["5550000003" in commslib.sender_label("Sam_5550000003", em("x", "ex.example"))],
           ["Sam_…", "Sam…", "Project 2026-11-28", False])
+    seps = (" ", "\u00a0", "\u202f", "\u2009", "\u2011", "\u2013", "/", "_")
+    split = ["Sam " + sep.join(["555", "000", "0003"]) for sep in seps]
+    check("a number split by any space, any dash, a slash or an underscore closes a name and never prints",
+          [(commslib._bad_label_text(n), commslib.scrub_pii(n), commslib.sender_label(n, em("x", "ex.example")))
+           for n in split],
+          [(True, "Sam …", "Sam … (ex.example)")] * len(seps))
+    check("words with a slash or an underscore and no number stay a name's own",
+          [commslib._bad_label_text(n) for n in ("Room 12/3", "a_b c/d", "Jane Example")], [False] * 3)
+    t0 = time.monotonic()
+    commslib.sender_label("A" * 50000, em("x", "ex.example"))
+    commslib.scrub_pii("A" * 50000)
+    commslib._bad_label_text("A" * 50000)
+    check("a 50,000-character token scrubs in linear time", time.monotonic() - t0 < 3, True)
 
     # Extra closed shapes & playbook path containment (`spec/book.md`).
     inside_pb = projects / "acme" / "playbook.md"
@@ -711,6 +725,10 @@ def run_suite(T: Path) -> None:
     rc_ma, out_ma, _ = run_cli(["accounts", "--json"], cwd=hm, extra_env=cenv)
     check("absent comms/book.json: check exits 1 owed, accounts --json=[]",
           (rc_m, "owed" in out_m, rc_ma, json.loads(out_ma)), (1, True, 0, []))
+    (clean_cfg / "comms" / "book.json").write_text("[" * 50000, encoding="utf-8")
+    rc_deep, _, err_deep = run_cli(["accounts"], cwd=hm, extra_env=cenv)
+    check("a deeply nested book refuses with exit 2, no traceback",
+          (rc_deep, "Traceback" in err_deep), (2, False))
 
     a_clean = em("me", "example.com")
     (clean_cfg / "comms" / "book.json").write_text(json.dumps({

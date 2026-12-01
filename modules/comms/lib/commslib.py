@@ -43,19 +43,20 @@ CHANNEL = {
     "telegram": "telegram",
 }
 DEFAULT_CAP = 10
-ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[A-Za-z]{2,}")
-_SCRUB_ADDRESS = re.compile(r"[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
+# Each address pattern starts only at a token start: unanchored, a long token with no `@` cost quadratic time.
+ADDRESS = re.compile(r"(?<![^@\s<>])[^@\s<>]+@[^@\s<>]+\.[A-Za-z]{2,}")
+_SCRUB_ADDRESS = re.compile(r"(?<![^\s@<>])[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
 # Any token still holding an `@` after the address pass (an IDN domain, a dotless or bracketed host):
 # output never prints one, whatever its shape.
-_SCRUB_AT = re.compile(r"[^\s<>]*@[^\s<>]*")
+_SCRUB_AT = re.compile(r"(?<![^\s<>])[^\s<>]*@[^\s<>]*")
 # A phone-length digit run glued to a word (`Sam_15550000003`), which PHONE_IN_TEXT's word boundaries
 # skip; never one that starts inside a longer number or at a whole date.
-_GLUED_DIGITS = re.compile(r"(?<!\d)(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\+?\d(?:[.\-()]?\d){6,}")
+_GLUED_DIGITS = re.compile(r"(?<!\d)(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\+?\d(?:[.\-()/_]?\d){6,}")
 # Direction controls a display name may not carry; other format characters (ZWJ, a soft hyphen) may.
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 NUMBERISH = re.compile(r"[\s\d+().\-]{5,}")
 ISO_DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
-_PHONE_SEP = r"(?:(?! \d{4}-\d{2}\b)(?: ?(?:[.\-]? ?\(|(?:\) ?[.\-]?)|[.\-]) ?| ))?"
+_PHONE_SEP = r"(?:(?! \d{4}-\d{2}\b)(?: ?(?:[.\-/_]? ?\(|(?:\) ?[.\-/_]?)|[.\-/_]) ?| ))?"
 PHONE_IN_TEXT = re.compile(
     r"(?<![\w+-])"
     r"(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))"
@@ -106,8 +107,25 @@ def _has_ctrl(s: str) -> bool:
     return any(unicodedata.category(c).startswith("C") for c in s)
 
 
+def _fold(s: str) -> str:
+    """The text the number patterns read: every space (Zs) a plain space, every dash (Pd) a `-`, one
+    character for one, so a match's span is the original's."""
+    return "".join(" " if unicodedata.category(c) == "Zs" else "-" if unicodedata.category(c) == "Pd" else c
+                   for c in s)
+
+
+def _sub_folded(rx: re.Pattern[str], repl: str, s: str) -> str:
+    """`rx.sub(repl, s)`, matched on `_fold(s)` and cut from `s` itself."""
+    out, last = [], 0
+    for m in rx.finditer(_fold(s)):
+        out += [s[last:m.start()], repl]
+        last = m.end()
+    out.append(s[last:])
+    return "".join(out)
+
+
 def is_numberish(s: str) -> bool:
-    t = s.strip()
+    t = _fold(s).strip()
     return bool(t and any(c.isdigit() for c in t) and NUMBERISH.fullmatch(t) and not ISO_DATE.fullmatch(t))
 
 
@@ -118,7 +136,7 @@ def scrub_address(text: str) -> str:
 
 def scrub_pii(text: str) -> str:
     """Replace anything shaped like an e-mail address or phone number with `…`."""
-    return _GLUED_DIGITS.sub("…", PHONE_IN_TEXT.sub("…", scrub_address(text)))
+    return _sub_folded(_GLUED_DIGITS, "…", _sub_folded(PHONE_IN_TEXT, "…", scrub_address(text)))
 
 
 def _safe_word(val: object) -> str:
@@ -134,11 +152,14 @@ def _scrub_label_part(raw: str) -> str:
                 if c in "\r\n\t" or not unicodedata.category(c).startswith("C"))
     s = _SCRUB_ADDRESS.sub(" … ", s)
     s = _SCRUB_AT.sub(" … ", s)
-    s = PHONE_IN_TEXT.sub(" … ", s)
-    s = _GLUED_DIGITS.sub(" … ", s)
-    s = re.sub(r"(?<![\w-])(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\d{5,}(?![\w-])", " … ", s)
+    s = _sub_folded(PHONE_IN_TEXT, " … ", s)
+    s = _sub_folded(_GLUED_DIGITS, " … ", s)
+    s = _sub_folded(_LONG_DIGITS, " … ", s)
     s = " ".join(s.split())
     return "…" if is_numberish(s) else s
+
+
+_LONG_DIGITS = re.compile(r"(?<![\w-])(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\d{5,}(?![\w-])")
 
 
 def sender_label(display: str, address: str) -> str:
@@ -792,13 +813,13 @@ def _has_label_ctrl(s: str) -> bool:
 
 def _bad_label_text(s: object) -> bool:
     return (not (isinstance(s, str) and s.strip())
-            or _has_label_ctrl(s) or "@" in s or bool(ADDRESS.search(s))
-            or bool(PHONE_IN_TEXT.search(s)) or _numberish_whole(s))
+            or _has_label_ctrl(s) or "@" in s
+            or bool(PHONE_IN_TEXT.search(_fold(s))) or _numberish_whole(s))
 
 
 def _numberish_whole(s: str) -> bool:
     """policy.py's whole-text rule: a name or handle made of digits and separators, a date shape included."""
-    t = s.strip()
+    t = _fold(s).strip()
     return bool(t and any(c.isdigit() for c in t) and NUMBERISH.fullmatch(t))
 
 
@@ -965,7 +986,7 @@ def _read_book_json(path: Path, allow_symlink: bool) -> tuple[object, bool, str 
     try:
         text = path.read_text(encoding="utf-8")
         return json.loads(text), True, None
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None, True, "does not parse as UTF-8 JSON"
 
 
