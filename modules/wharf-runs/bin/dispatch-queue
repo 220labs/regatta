@@ -4864,6 +4864,14 @@ def apply_op(entries, op):
                 # the step cannot run without that work; the host's own sweep or end judges it again (free_fields,
                 # cmd_sweep's held re-judge), and `--cancel` is the way past it
                 new.update(host=cur["host"], pinned_why=cur["pinned_why"], prefer="")
+            if str(cur.get("pinned_why") or "").startswith("diverged work:") and cur.get("host") \
+                    and not str(new.get("pinned_why") or "").startswith("diverged work:") \
+                    and (not new.get("host") or new["host"].lower() == cur["host"].lower()):
+                # a diverged copy waits for a person whatever its pin kind: a put that brings no answered divergence verdict
+                # of its own (another session's, a silent origin's) never releases or weakens it (the fourth landing's review)
+                new.update(host=cur["host"], pinned_why=cur["pinned_why"], prefer="")
+                if cur.get("pin_kind") and not new.get("pin_kind"):
+                    new.update(pin_kind=cur["pin_kind"], **({"pin_why": cur["pin_why"]} if cur.get("pin_why") else {}))
             # its --note too (dispatch-keep-note): a put that brings none keeps the queued build's own, so the fresh run
             # `ask answer` queued (helm's bin/ask, RESUME_NOTE) still carries the owner's answer after a plain re-dispatch
             # or a --priority raise of the step, which asked the item again (agy-linux's D2, 2026-11-08). Kept here, the
@@ -13180,6 +13188,11 @@ def cmd_repin(a, ctx):
                           "its run there lifts it; cancel it to start over elsewhere" % (qid, pin))
         raise Refused("dispatch-queue repin %s: a pin of no known kind (put before S12, or written by hand) — cancel it "
                       "and dispatch it again" % qid)
+    if str(e.get("pinned_why") or "").startswith("diverged work:"):
+        # a typed pin carries a diverged hold too: moved or dropped, nothing would judge the hold again (the fourth
+        # landing's review)
+        raise Refused("dispatch-queue repin %s: %s's copy diverged from origin — reconcile it there, or cancel it to start "
+                      "over" % (qid, pin or "a host"))
     # Moving a host pin keeps the independent login constraint. The target judges its own login at claim time.
     raw_why = " ".join(str(a.why or "").split())[:200]
     if target != "any" and raw_why and raw_why not in REPIN_WHYS:
@@ -14475,6 +14488,52 @@ def unread_hold(local_need, checked_out, tip, msg):
         "worktree" if checked_out else "branch", tip[:10], msg)
 
 
+def origin_verdict(repo, wt, branch, tip, local_need, unread, checked_out, quiet):
+    """held_here's second half: LOCAL_NEED (or None) judged against current origin's tip of BRANCH from the local TIP.
+    Diverged tips are `diverged work:` (a card filed unless QUIET); a read of origin that fails keeps LOCAL_NEED with
+    the unread mark, or holds (unread_hold); with no reason at all, UNREAD (reads that failed earlier) raises."""
+    def none():   # no reason found: a verdict only when every read answered
+        if local_need:
+            return local_need
+        if unread:
+            raise RuntimeError("; ".join(unread) + " in " + wt)
+        return None
+    # A cached ancestor proves only what origin used to hold. A landing may have rewritten the branch since.
+    up = origin_tip(wt, branch)
+    if up is None:
+        # the unread mark rides on a local reason too, so a sweep keeps a diverged hold it meets (the fourth landing's review)
+        return (local_need + "; " + UNREAD_MARK) if local_need else UNREAD_PREFIX + ", so this host's commits are not proved there"
+    if up == tip:
+        return none()
+    if up and git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
+        # Read the remote object without moving a remote-tracking ref (git opportunistically updates it otherwise).
+        rc, _ = git_in(wt, "fetch", "--refmap=", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch, timeout=60)
+        if rc != 0 or git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
+            return unread_hold(local_need, checked_out, tip, "origin's current tip could not be read for " + branch)
+    rc, _ = git_in(wt, "merge-base", "--is-ancestor", tip, up, timeout=20) if up else (1, "")
+    if rc == 0:
+        return none()
+    if rc != 1:
+        return unread_hold(local_need, checked_out, tip, "local ancestry could not be read for " + branch)
+    rc = git_in(wt, "merge-base", "--is-ancestor", up, tip, timeout=20)[0] if up else 0
+    if rc not in (0, 1):
+        return unread_hold(local_need, checked_out, tip, "origin ancestry could not be read for " + branch)
+    if up and rc == 1:
+        rc, commits = git_in(wt, "log", "--format=%H %s", up + ".." + tip, timeout=20)
+        if rc != 0:
+            return unread_hold(local_need, checked_out, tip, "local-only commits could not be read for " + branch)
+        local_only = commits.splitlines()
+        # The why becomes the entry's pinned_why, which the shared fleet ref carries: both tips and a count. A confidential
+        # spawn may target an open repo, so the subjects stay in this host's card event (queue.jsonl; its logbook card redacted)
+        why = "diverged work: local %s, origin %s; %d local-only commit%s to reconcile, listed in %s's queue log" % (
+            tip, up, len(local_only), "" if len(local_only) == 1 else "s", host_name())
+        if not quiet:   # a caller that applies no hold (the berth road) files no card saying a start is held
+            card("queue-diverged", "local=held:" + key_of(repo, branch), {"repo": repo_word(repo), "branch": branch},
+                 why + ": " + "; ".join(local_only), mark=tip + ":" + up, say=False)
+        return why
+    return local_need or "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
+
+
 def held_here(repo, branch, prepared_only=False, quiet=False):
     """Why the next step of BRANCH needs this host's copy of it (S12), or None: commits current origin lacks, uncommitted
     work, answers waiting in any worktree's pending-answers file or retained batches (their branch fields survive a
@@ -14562,45 +14621,7 @@ def held_here(repo, branch, prepared_only=False, quiet=False):
     if rc != 0 or not tip:
         return held_or_raise("git rev-parse %s exit %s in %s%s" % (branch, rc, wt, "; " + "; ".join(unread) if unread else ""))
 
-    def none():   # no reason found: a verdict only when every read answered
-        if local_need:
-            return local_need
-        if unread:
-            raise RuntimeError("; ".join(unread) + " in " + wt)
-        return None
-    # A cached ancestor proves only what origin used to hold. A landing may have rewritten the branch since.
-    up = origin_tip(wt, branch)
-    if up is None:
-        return local_need or "origin did not answer, so this host's commits are not proved there"
-    if up == tip:
-        return none()
-    if up and git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
-        # Read the remote object without moving a remote-tracking ref (git opportunistically updates it otherwise).
-        rc, _ = git_in(wt, "fetch", "--refmap=", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch, timeout=60)
-        if rc != 0 or git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
-            return unread_hold(local_need, checked_out, tip, "origin's current tip could not be read for " + branch)
-    rc, _ = git_in(wt, "merge-base", "--is-ancestor", tip, up, timeout=20) if up else (1, "")
-    if rc == 0:
-        return none()
-    if rc != 1:
-        return unread_hold(local_need, checked_out, tip, "local ancestry could not be read for " + branch)
-    rc = git_in(wt, "merge-base", "--is-ancestor", up, tip, timeout=20)[0] if up else 0
-    if rc not in (0, 1):
-        return unread_hold(local_need, checked_out, tip, "origin ancestry could not be read for " + branch)
-    if up and rc == 1:
-        rc, commits = git_in(wt, "log", "--format=%H %s", up + ".." + tip, timeout=20)
-        if rc != 0:
-            return unread_hold(local_need, checked_out, tip, "local-only commits could not be read for " + branch)
-        local_only = commits.splitlines()
-        # The why becomes the entry's pinned_why, which the shared fleet ref carries: both tips and a count. A confidential
-        # spawn may target an open repo, so the subjects stay in this host's card event (queue.jsonl; its logbook card redacted)
-        why = "diverged work: local %s, origin %s; %d local-only commit%s to reconcile, listed in %s's queue log" % (
-            tip, up, len(local_only), "" if len(local_only) == 1 else "s", host_name())
-        if not quiet:   # a caller that applies no hold (the berth road) files no card saying a start is held
-            card("queue-diverged", "local=held:" + key_of(repo, branch), {"repo": repo_word(repo), "branch": branch},
-                 why + ": " + "; ".join(local_only), mark=tip + ":" + up, say=False)
-        return why
-    return local_need or "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
+    return origin_verdict(repo, wt, branch, tip, local_need, unread, checked_out, quiet)
 
 
 def cmd_has(a, ctx):

@@ -1164,7 +1164,7 @@ git -C "$T/repo" worktree add -q -b claude/laptop/2026-11-16-bf "$T/wt-bf" 2>/de
 echo dirty >> "$T/wt-bf/f"
 "${BFQ[@]}" --branch claude/laptop/2026-11-16-bf --prefer-berth > /dev/null 2>&1
 check "$(qget repo--bf prefer claimed_by)" " laptop" "uncommitted work in this host's worktree of the branch (held_here): no preference, this host runs it"
-has "$QL" '"why": "held here: uncommitted work in its worktree here"' "  said in queue.jsonl"
+has "$QL" '"why": "held here: uncommitted work in its worktree here' "  said in queue.jsonl (an origin that did not answer marks it unread)"
 git -C "$T/repo" worktree remove --force "$T/wt-bf"; git -C "$T/repo" branch -q -D claude/laptop/2026-11-16-bf
 qreset; brow buildbox "$(date +%s)" 0 3
 echo "buildbox:writes" > "$(cfg_own wharf-runs/queue-mode)"
@@ -1774,16 +1774,28 @@ if os.environ.get("TYPED"):
     f.update(pin_kind="typed", pin_why="a live system only there")
 q.Fleet(q.home()).do([{"op": "set", "key": "hrepo--held", "fields": f, "cond": {}}], "t")
 PY2
+for dirt in "" 1; do
 for typed in "" 1; do
   "${QH[@]}" --branch $HB2 > /dev/null 2>&1
   TYPED="$typed" QB="$QB" python3 "$T/divhold.py"
+  [ -z "$dirt" ] || echo dirt >> "$HW/f"
   git -C "$T/hrepo" remote set-url origin "$T/no-such-origin.git"
   python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
   git -C "$T/hrepo" remote set-url origin "$T/horigin.git"
+  [ -z "$dirt" ] || git -C "$HW" checkout -q -- f
   check "$(qget hrepo--held host pinned_why | cut -c1-21)" "laptop diverged work:" \
-    "a ${typed:+typed }diverged hold whose origin did not answer at the sweep: the hold stands (the fourth landing's review)"
+    "a ${typed:+typed }diverged hold whose origin did not answer at the sweep${dirt:+, its worktree dirty}: the hold stands (the fourth landing's review)"
   qreset
 done
+done
+"${QH[@]}" --branch $HB2 > /dev/null 2>&1
+TYPED=1 QB="$QB" python3 "$T/divhold.py"
+"${QH[@]}" --branch $HB2 > /dev/null 2>&1
+check "$(qget hrepo--held host pin_kind pinned_why | cut -c1-27)" "laptop typed diverged work:" \
+  "a typed pin's diverged hold met by another session's plain put: the hold and its host stay (the fourth landing's review)"
+python3 "$QB" repin fleet:hrepo--held any "${QC[@]}" > "$T/out" 2>&1; check "$?" 2 "  repin of a diverged hold: refused, nothing would judge it again"
+has "$T/out" "diverged from origin" "  …naming the reconciliation"
+qreset
 "${QH[@]}" --branch $HB2 > /dev/null 2>&1
 TYPED=1 QB="$QB" python3 "$T/divhold.py"
 echo dirt >> "$HW/f"

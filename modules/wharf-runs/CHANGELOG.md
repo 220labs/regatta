@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A diverged hold stays held until a read of origin answers: the sweep keeps it over an unread verdict, a silent origin
+  marks a local reason unread, a put from another session keeps it on a typed pin, and `repin` refuses it; held_here's
+  origin half is `origin_verdict`, and its fetch writes no FETCH_HEAD (model-pin-why's fourth landing).
 - `bin/check --main-red <out>` (finish-red-main; the finish-stops study's D2-B, the owner's pick): a landing whose check
   is red the way main's is red no longer stops. `check_compare.py` runs the red run's UNRUN commands on the branch, the
   red commands on a detached checkout of the branch's base on this host (each through `check --local --fresh --only`),
