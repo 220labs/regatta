@@ -6,20 +6,22 @@
 #   bash modules/lighthouse/tests/hooks.sh
 set -u
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset REGATTA_HOME REGATTA_LEGACY
+unset REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED   # the other unattended markers, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
+unset REGATTA_HOME REGATTA_LEGACY REGATTA_STATE
 # Outside claude-host unless a case says otherwise: bin/account's Drive-backed reads differ by it (S4), and
 # a dispatched session runs this suite under claude-host
 export REGATTA_CLAUDE_HOST=0
 C="$(cd "$(dirname "$0")/.." && pwd)"; H="$C/hooks"; R="$(cd "$C/../.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export REGATTA_DRIVE_ROOTS="$T"   # the stand-in drive: a link under $T is a link into a cloud drive (S4)
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
-mkdir -p "$HOME" "$REGATTA_CONFIG/regatta" "$REGATTA_CONFIG/lighthouse"
-echo Owner > "$REGATTA_CONFIG/regatta/owner"
-printf 'alpha_vault\nbeta_vault\n' > "$REGATTA_CONFIG/lighthouse/vaults"
-printf 'laptop\nserver\n' > "$REGATTA_CONFIG/lighthouse/hosts"
-echo server > "$REGATTA_CONFIG/lighthouse/design-host"
-printf 'sessionpipe\nherdctl\n' > "$REGATTA_CONFIG/lighthouse/gated-tools"   # the session-sync tool and its front end
+mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own lighthouse)"
+echo Owner > "$(cfg_own regatta/owner)"
+printf 'alpha_vault\nbeta_vault\n' > "$(cfg_own lighthouse/vaults)"
+printf 'laptop\nserver\n' > "$(cfg_own lighthouse/hosts)"
+echo server > "$(cfg_own lighthouse/design-host)"
+printf 'sessionpipe\nherdctl\n' > "$(cfg_own lighthouse/gated-tools)"   # the session-sync tool and its front end
 export GIT_CONFIG_GLOBAL="$T/gitconfig"; git config --global init.defaultBranch main
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
@@ -63,13 +65,29 @@ check "$(sg_bash "$(printf "python3 - <<'EOF'\nprint(open('.env').read())\nEOF")
 check "$(sg_bash "$(printf "bash <<'EOF'\ncat .env\nEOF")")" 1 "  a shell heredoc"
 check "$(sg_bash 'sh -c "cat .env"')" 1 "  sh -c"
 check "$(sg_bash 'eval "cat .env"')" 1 "  eval"
+check "$(sg_bash 'eval echo \; cat .env')" 1 "  eval past an escaped ; (eval parses its joined words again)"
+check "$(sg_bash "eval echo \; rm -rf \"$SGV\"")" 1 "  eval past an escaped ;: rm -rf of a folder that holds it"
+check "$(sg_bash 'eval echo \; python3 tools/bin/secrets check app --fix')" 1 "  eval past an escaped ;: secrets --fix"
+check "$(sg_bash "watch echo \\; rm -rf \"$SGV\"")" 1 "  watch joins its words too"
+check "$(sg_bash "ssh localhost echo \\; rm -rf \"$SGV\"")" 1 "  ssh past an escaped ; (it joins its words for a shell)"
+check "$(sg_bash "parallel echo \\; rm -rf \"$SGV\" ::: 1")" 1 "  parallel past an escaped ;"
+check "$(sg_bash "grep ';' notes.txt")" 0 "  a quoted ; that is only a pattern passes"
+check "$(sg_bash "ssh localhost '(' rm -rf \"$SGV\" ')'")" 1 "  ssh past quoted parens"
+check "$(sg_bash "test \\( -e x \\)")" 0 "  test's grouping parens pass"
+check "$(sg_bash "git -c 'alias.x=!f() { eval \"\$@\"; }; f' x echo \\; cat .env")" 1 "  a git ! alias past an escaped ; (it hands its words to sh)"
+check "$(sg_bash "git x echo ';' cat .env")" 1 "  a stored git alias past a quoted ;"
+check "$(sg_bash "git commit -m ';' -m notes")" 0 "  git with a quoted ; that runs nothing passes"
+check "$(sg_bash "git x cat '<' .env")" 1 "  a stored git alias past a quoted redirect"
+check "$(sg_bash "git commit -m '|' -m 'mention .env in docs'")" 0 "  a git commit message after a lone quoted operator passes"
+check "$(sg_bash 'eval echo \; ls')" 0 "  eval past an escaped ; that reads nothing passes"
 check "$(sg_bash 'dd if=.env of=/tmp/x')" 1 "  dd if="
 check "$(sg_bash 'ln .env hard')" 1 "  a hard link (it reads through)"
 check "$(sg_bash "rg KEY \"$SGV\"")" 1 "  rg over a folder that holds it"
+check "$(sg_bash "rtk grep -r KEY \"$SGV\"")" 1 "  rtk grep -r over it (rtk is a wrapper)"
 check "$(sg_bash "rm -rf \"$SGV\"")" 1 "  rm -rf of a folder that holds it"
 check "$(sg_bash 'echo B=2 >> .env')" 1 "  >> into it"
 check "$(sg_bash "$(printf 'cat > .env <<EOF\nB=2\nEOF')")" 1 "  a heredoc into it"
-check "$(sg_bash "sed -i '' 's/A/B/' .env")" 1 "  sed -i"
+check "$(sg_bash "sed -i '' 's/A/B/' .env")" 1 "  sed -i"  # cq: sed-i text fed to the guard, which must deny it
 check "$(sg_bash 'cp .env.example .env')" 1 "  cp onto the link (writes through it)"
 check "$(sg_bash "rm \"$SGV/_secrets/app.env\"")" 1 "  rm of the Drive file"
 check "$(sg_bash 'FOO=1 sudo truncate -s 0 .env')" 1 "  behind an assignment and a wrapper"
@@ -96,8 +114,8 @@ check "$(echo 'not json' | python3 "$SG"; echo $?)" 0 "garbage stdin: silent, ex
 echo "the guarded dirs of secrets_guard (lighthouse/guarded-dirs), with no Drive mounted (lighthouse-ops S1)"
 # The suite's HOME mounts no shared drive and SECRETS_GUARD_DIR is unset: before S1 the guard let
 # everything through here. The desk's token dir, a ~ line and a relative line (dropped).
-GD="$REGATTA_CONFIG/lighthouse/secrets"; mkdir -p "$GD" "$SGR/rel/dir"; echo T=1 > "$GD/ops.env"
-printf '%s\n~/kept\nrel/dir\n' "$GD" > "$REGATTA_CONFIG/lighthouse/guarded-dirs"
+GD="$(cfg_own lighthouse/secrets)"; mkdir -p "$GD" "$SGR/rel/dir"; echo T=1 > "$GD/ops.env"
+printf '%s\n~/kept\nrel/dir\n' "$GD" > "$(cfg_own lighthouse/guarded-dirs)"
 gd() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":sys.argv[2],"tool_input":json.loads(sys.argv[3])}))' "$SGR" "$1" "$2" \
   | python3 "$SG" | python3 -c 'import json,sys; t=sys.stdin.read(); r=json.loads(t)["hookSpecificOutput"] if t.strip() else {}
 print("guarded" if "guarded-dirs" in r.get("permissionDecisionReason", "") else r.get("permissionDecision", "pass"))'; }
@@ -124,8 +142,268 @@ check "$(gd_bash 'cat `regatta config-dir`/lighthouse/secrets/ops.env')" guarded
 check "$(gd_bash 'cat $(regatta config-dir)/lighthouse/secrets/ops.env')" guarded "  an unquoted \$(…) with a space too"
 check "$(python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":"Read","tool_input":{"file_path":sys.argv[2]}}))' "$SGR" "$SGV/_secrets/app.env" \
   | SECRETS_GUARD_DIR="$SGV/_secrets" python3 "$SG" | grep -c "Drive's _secrets folder is closed")" 1 "  the Drive wall beside it keeps its own refusal"
-rm -f "$REGATTA_CONFIG/lighthouse/guarded-dirs"
+rm -f "$(cfg_own lighthouse/guarded-dirs)"
 check "$(gd_path Read file_path "$GD/ops.env")" pass "  no key: the dir is not guarded (the desk is off)"
+
+echo "telegram-rig credentials in secrets_guard (telegram-rig S4)"
+TGC="$(cfg_own telegram-rig)"
+TGS="$T/tg-state/telegram-rig"
+TGH="$HOME"
+mkdir -p "$TGC" "$TGS" "$TGH/.config/regatta/telegram-rig" "$TGH/.local/state/regatta/telegram-rig"
+printf '{"token":"tok"}\n' > "$TGC/bot.json"
+printf '{"api_id":1}\n' > "$TGC/api.json"
+printf '{"inbox":"x"}\n' > "$TGC/config.json"
+printf 'session-bytes\n' > "$TGS/user.session"
+printf '{"token":"def"}\n' > "$TGH/.config/regatta/telegram-rig/bot.json"
+printf 'def-session\n' > "$TGH/.local/state/regatta/telegram-rig/user.session"
+mkdir -p "$T/tg-links"
+ln -s "$TGC/bot.json" "$T/tg-links/bot-link"
+ln -s "$TGS/user.session" "$T/tg-links/sess-link"
+# A payload that does not parse prints badjson, never pass (bash 3.2 brace-expands a comma-holding JSON written
+# inside "$(…)": AGENTS.md's trap); tgp builds a multi-key payload with python, so no such JSON is spelled here.
+tgp() { tgh "$1" "$(python3 -c 'import json,sys; a=sys.argv[1:]; print(json.dumps(dict(zip(a[::2],a[1::2]))))' "${@:2}")"; }
+tgh() { python3 -c 'import json,sys; json.loads(sys.argv[1])' "$2" 2>/dev/null || { echo badjson; return; }
+  python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":sys.argv[2],"tool_input":json.loads(sys.argv[3])}))' "$SGR" "$1" "$2" \
+  | REGATTA_STATE="$T/tg-state" python3 "$SG" | python3 -c 'import json,sys; t=sys.stdin.read(); r=json.loads(t)["hookSpecificOutput"] if t.strip() else {}; print(r.get("permissionDecision","pass"))'; }
+check "$(tgh Read "{\"file_path\":\"$TGC/bot.json\"}") $(tgp Edit file_path "$TGC/api.json" old_string 1 new_string 2) $(tgp Write file_path "$TGS/user.session" content x)" \
+  "deny deny deny" "  Read, Edit and Write of bot.json, api.json and user.session: denied"
+check "$(tgh Read "{\"file_path\":\"$T/tg-links/bot-link\"}") $(tgh Read "{\"file_path\":\"$T/tg-links/sess-link\"}")" \
+  "deny deny" "  Read through a symlink to bot.json or user.session: denied"
+check "$(tgh Grep "{\"path\":\"$TGC\"}") $(tgh Grep "{\"path\":\"$TGS\"}")" \
+  "deny deny" "  Grep over config or state telegram-rig folder: denied"
+check "$(tgh Bash "{\"command\":\"cat '$TGC/bot.json'\"}") $(tgh Bash "{\"command\":\"cat '$T/tg-links/sess-link'\"}")" \
+  "deny deny" "  Bash cat by path and by link: denied"
+check "$(tgh Bash "{\"command\":\"cd '$TGC' && cat api.json\"}") $(tgh Bash "{\"command\":\"cd '$TGS' && head -1 user.session\"}")" \
+  "deny deny" "  Bash relative read after cd into config or state folder: denied"
+TLD='~'
+check "$(tgh Bash '{"command":"cat $REGATTA_CONFIG/telegram-rig/bot.json"}') $(tgh Bash '{"command":"cat ${REGATTA_STATE:-/nope}/telegram-rig/user.session"}') $(tgh Bash "{\"command\":\"cat ${TLD}/.config/regatta/telegram-rig/bot.json\"}")" \
+  "deny deny deny" "  spelled behind \$REGATTA_CONFIG, \${REGATTA_STATE:-...} and tilde: denied"
+check "$(tgh Bash "{\"command\":\"cp -R '$TGC' '$T/tg-copy'\"}") $(tgh Bash "{\"command\":\"grep -r tok '$REGATTA_CONFIG'\"}")" \
+  "deny deny" "  recursive copy or grep over folder holding credentials: denied"
+check "$(tgh Bash "{\"command\":\"python3 -c \\\"print(open('$TGC/bot.json').read())\\\"\"}") $(tgh Bash "{\"command\":\"python3 -c \\\"print(open('$TGS/user.session').read())\\\"\"}")" \
+  "deny deny" "  python3 -c naming bot.json or user.session: denied"
+check "$(tgh Bash "{\"command\":\"ls -la '$TGC/bot.json' && stat '$TGS/user.session'\"}") $(tgh Bash "{\"command\":\"ln -s '$TGC/bot.json' '$T/tg-links/second-link'\"}")" \
+  "pass pass" "  ls, stat and ln -s stay allowed"
+check "$(tgh Read "{\"file_path\":\"$TGC/config.json\"}") $(tgh Bash "{\"command\":\"cat '$TGC/config.json'\"}")" \
+  "pass pass" "  telegram-rig/config.json (non-secret config) stays allowed"
+check "$(tgh Bash '{"command":"grep telegram-rig/bot.json docs/readme.md"}') $(tgh Read "{\"file_path\":\"$SGR/bot.json.md\"}")" \
+  "pass pass" "  docs mention or sibling filename stays allowed"
+rm -rf "$TGC" "$TGS"
+rm -f "$TGH/.config/regatta/telegram-rig/bot.json" "$TGH/.local/state/regatta/telegram-rig/user.session"
+rmdir "$TGH/.config/regatta/telegram-rig" "$TGH/.local/state/regatta/telegram-rig" 2>/dev/null || true
+check "$(tgp Write file_path "$TGC/bot.json" content x) $(tgh Bash '{"command":"cat $REGATTA_STATE/telegram-rig/user.session"}')" \
+  "deny deny" "  non-existent credential path spelled out (Write or \$REGATTA_STATE): still denied"
+rm -rf "$T/tg-state" "$T/tg-links"
+
+echo "comms custody: the mail rigs, both books, proposals and hash keys (comms S4)"
+python3 - "$SG" "$T" "$R/modules/regatta/tests" <<'PYCOMMS' || fails=$((fails+1))
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import shlex
+import sys
+import types
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[3])
+import own_config
+own_config.own(sys.argv[2], "hooks.sh")
+root = Path(sys.argv[2]) / "comms-guard"
+cfg = Path(os.environ["REGATTA_CONFIG"])
+home = Path(os.environ["HOME"])
+state, native = root / "state", root / "native"
+projects = root / "projects"
+anchor = projects / "qz-knowledge"
+outer = projects / "open"
+outer.mkdir(parents=True)
+os.environ["REGATTA_STATE"] = str(state)
+spec = importlib.util.spec_from_file_location("comms_guard", sys.argv[1])
+sg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sg)
+sg.pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(native)))
+registry = root / "repos.json"
+registry.write_text(json.dumps({"repos": {"qz-knowledge": {}, "open": {}}, "scopes": {
+    "qz-sealed": {"repos": ["qz-knowledge"], "confidential": True}}}))
+os.environ["CLAUDE_REPOS_JSON"] = str(registry)
+(cfg / "regatta/projects").write_text(str(projects))
+q = shlex.quote
+paths = []
+
+def seed(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    return path
+
+for config, store in ((cfg, state), (home / ".config/regatta", home / ".local/state/regatta"),
+                      (native / ".config/regatta", native / ".local/state/regatta")):
+    paths += [seed(config / "comms/book.json"), seed(store / "comms/salt"),
+              seed(store / "comms/0123456789abcdef/proposals.json")]
+    for rig in ("gmail-rig", "outlook-rig"):
+        paths += [seed(config / rig / "0123456789abcdef/client.json"),
+                  seed(store / rig / "0123456789abcdef/token.json")]
+base = anchor / ".regatta/comms-state"
+paths += [seed(anchor / ".regatta/comms.json"), seed(base / "comms/salt"),
+          seed(base / "comms/0123456789abcdef/proposals.json")]
+for rig in ("gmail-rig", "outlook-rig"):
+    paths += [seed(base / rig / "0123456789abcdef" / n) for n in ("client.json", "token.json")]
+
+def denied(tool, inp, cwd=anchor):
+    data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp,
+            "cwd": str(cwd), "session_id": "comms-fixture"}
+    out = io.StringIO()
+    # Call main, without its fail-open exception handler: a broken rule must fail the suite.
+    with patch.object(sys, "stdin", io.StringIO(json.dumps(data))), contextlib.redirect_stdout(out):
+        sg.main()
+    result = json.loads(out.getvalue()) if out.getvalue().strip() else {}
+    return result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+count = 0
+
+def expect(want, tool, inp, cwd=anchor):
+    global count
+    assert denied(tool, inp, cwd) == want, (want, tool, inp, cwd)
+    count += 1
+
+for i, p in enumerate(paths):
+    # Every path, including the native home under a moved HOME and the scope's OWN session.
+    for tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
+        expect(True, tool, {"notebook_path" if tool == "NotebookEdit" else "file_path": str(p)})
+    expect(True, "Grep", {"path": str(p.parent)})
+    link = root / ("link-%d" % i)
+    link.symlink_to(p)
+    expect(True, "Read", {"file_path": str(link)})
+    for cmd in ("cat " + q(str(p)), "cat " + q(str(link)),
+                "cd " + q(str(p.parent)) + " && cat " + p.name,
+                "cat " + q(str(p.parent)) + "/" + p.name[0] + "*",
+                "cp notes " + q(str(p.parent)) + "/", "cp -R " + q(str(p.parent)) + " copy",
+                "cat < " + q(str(p)), "echo x > " + q(str(p)),
+                "cd " + q(str(p.parent)) + " && python3 -c " + q("print(open(%r).read())" % p.name),
+                "python3 -c " + q("print(open(%r).read())" % str(p))):
+        expect(True, "Bash", {"command": cmd})
+    for cmd in ("git commit -m " + q("docs: mention " + str(p)), "git diff -- " + q(str(p)),
+                "ls " + q(str(p)), "ln -s " + q(str(p)) + " another-link"):
+        expect(False, "Bash", {"command": cmd})
+    expect(False, "Read", {"file_path": str(p) + ".md"})
+    # Literal rows still close files before creation, without consulting glob matches.
+    for prefix in (cfg, state, home, native, anchor):
+        if p.is_relative_to(prefix):
+            var = {cfg: "REGATTA_CONFIG", state: "REGATTA_STATE", home: "HOME",
+                   native: "UNSEEN", anchor: "ANCHOR"}[prefix]
+            tail = p.relative_to(prefix).as_posix()
+            for spelling in ('"$' + var + '"/', '${' + var + ':-/absent}/'):
+                expect(True, "Bash", {"command": "cat " + spelling + tail})
+    p.unlink()
+    expect(True, "Write", {"file_path": str(p)})
+    expect(True, "Bash", {"command": "cat " + q(str(p))})
+    expect(True, "Write", {"file_path": p.name}, p.parent)
+    expect(True, "Bash", {"command": "echo x > " + p.name}, p.parent)
+    expect(True, "Bash", {"command": "cd " + q(str(p.parent)) + " && echo x > " + p.name})
+    expect(False, "Write", {"file_path": p.name + ".md"}, p.parent)
+    seed(p)
+
+spool = seed(base / "gmail-rig/0123456789abcdef/spool.jsonl")
+expect(False, "Read", {"file_path": str(spool)})
+expect(True, "Bash", {"command": "cat " + q(str(spool))}, outer)
+for name in ("cursor.json", "refs.json", "spool.jsonl", "ideas.json", "card.json", "drafts.jsonl", "sends.jsonl"):
+    folder = "comms" if name in ("card.json", "drafts.jsonl", "sends.jsonl") else "gmail-rig"
+    expect(False, "Read", {"file_path": str(seed(state / folder / "0123456789abcdef" / name))})
+# Literal brackets in the roots must not turn discovery into a different glob.
+bracket = root / "custody[roots]"
+bcfg, bstate, bprojects = (bracket / n for n in ("config", "state", "projects"))
+banchor = bprojects / "qz-knowledge"
+bbase = banchor / ".regatta/comms-state"
+(bcfg / "regatta").mkdir(parents=True)
+(bcfg / "regatta/projects").write_text(str(bprojects))
+bregistry = bracket / "repos.json"
+bregistry.write_text(json.dumps({"repos": {"qz-knowledge": {}}, "scopes": {
+    "qz-bracket": {"repos": ["qz-knowledge"], "confidential": True}}}))
+bpaths = []
+for rig in ("gmail-rig", "outlook-rig"):
+    bpaths += [seed(bcfg / rig / "0123456789abcdef/client.json"),
+               seed(bstate / rig / "0123456789abcdef/token.json")]
+    bpaths += [seed(bbase / rig / "0123456789abcdef" / n) for n in ("client.json", "token.json")]
+bpaths += [seed(st / "comms/0123456789abcdef/proposals.json") for st in (bstate, bbase)]
+previous = sg
+with patch.dict(os.environ, REGATTA_CONFIG=str(bcfg), REGATTA_STATE=str(bstate),
+                CLAUDE_REPOS_JSON=str(bregistry)):
+    own_config.own(sys.argv[2], "hooks.sh")
+    spec = importlib.util.spec_from_file_location("bracket_guard", sys.argv[1])
+    sg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sg)
+    sg.pwd = previous.pwd
+    missing = {str(p.resolve()) for p in bpaths} - set(sg.cli_logins())
+    assert not missing, ("bracket-root custody files not discovered", sorted(missing))
+    for p in bpaths:
+        expect(True, "Read", {"file_path": p.name}, p.parent)
+        expect(True, "Bash", {"command": "cat " + p.name}, p.parent)
+        expect(True, "Grep", {"path": "."}, p.parent)
+        expect(True, "Bash", {"command": "cp -R . copy"}, p.parent)
+        expect(False, "Read", {"file_path": p.name + ".md"}, p.parent)
+sg = previous
+# A walk over the anchor root reads its custody files, whatever git ignores: rg's globs, `.ignore`
+# files and flags override ignore rules (the S4 landing review's round 2), so every walker is refused
+# there once a custody file exists (TODO.md [comms-anchor-walks]).
+import subprocess
+subprocess.run(["git", "init", "-q", str(anchor)], check=True)
+(anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")
+expect(True, "Grep", {"pattern": "hi"})
+expect(True, "Grep", {"pattern": "hi", "glob": "*.json"})
+for cmd in ("rg hi .", "rg -g '*' hi .", "rg -u. hi .", "rg -L hi .", "grep -rn hi ."):
+    expect(True, "Bash", {"command": cmd})
+expect(False, "Grep", {"pattern": "hi", "path": "src"})
+# agy's adapter drops Includes when translating its searches to Grep. Exercise the real hook
+# entry: none of these tools may rely on git's excludes to keep custody files out of a walk.
+seed(anchor / "src/main.py")
+vendor_hook = str(Path(sys.argv[1]).with_name("vendor_hook.py"))
+for name in ("grep_search", "codebase_search", "code_search"):
+    for includes in ({}, {"Includes": ["*"]}):
+        for search, want in (({}, True), ({"SearchPath": str(anchor)}, True),
+                             ({"SearchPath": str(anchor / "src")}, False)):
+            event = {"toolCall": {"name": name, "args": {"Query": "hi", **includes, **search}},
+                     "workspacePaths": [str(anchor)], "sessionId": "comms-fixture"}
+            result = subprocess.run([sys.executable, vendor_hook, "antigravity", sys.argv[1]],
+                                    input=json.dumps(event), text=True, capture_output=True, timeout=30)
+            assert result.returncode == 0, (event, result.returncode, result.stderr)
+            answer = json.loads(result.stdout) if result.stdout.strip() else {}
+            assert (answer.get("decision") == "deny") == want, (event, answer, result.stderr)
+            count += 1
+shutil.rmtree(anchor / ".git")
+# A registry the anchor scan cannot read drops the anchor rows alone: every other wall stands.
+badreg = root / "bad-repos.json"
+badreg.write_text(json.dumps({"repos": {}, "scopes": {"qz-bad": {"repos": ["a\u0000b"], "confidential": True}}}))
+vault_secret = seed(root / "vault/_secrets/app.env")
+with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(badreg), SECRETS_GUARD_DIR=str(vault_secret.parent)):
+    assert sg.anchor_logins() == [], sg.anchor_logins()
+    expect(True, "Read", {"file_path": str(vault_secret)})
+    expect(True, "Read", {"file_path": str(cfg / "gmail-rig/0123456789abcdef/client.json")})
+    expect(True, "Bash", {"command": "cat " + q(str(state / "gmail-rig/0123456789abcdef/token.json"))})
+# One unreadable scope drops its own rows alone: a good scope listed after it keeps them.
+mixed = root / "mixed-repos.json"
+mixed.write_text(json.dumps({"repos": {"qz-knowledge": {}}, "scopes": {
+    "qz-bad": {"repos": ["a\u0000b"], "confidential": True},
+    "qz-sealed": {"repos": ["qz-knowledge"], "confidential": True}}}))
+with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(mixed)):
+    assert str((anchor / ".regatta/comms.json").resolve()) in sg.anchor_logins(), sg.anchor_logins()
+# A book symlink with an arbitrary target name requires cli_logins' real-path rows.
+target = seed(root / "elsewhere" / "opaque")
+book = cfg / "comms/book.json"
+book.unlink()
+book.symlink_to(target)
+expect(True, "Read", {"file_path": str(target)})
+print("  ok   comms custody: %d file-tool and shell cases" % count)
+(cfg / "regatta/projects").unlink()
+for config in (cfg, home / ".config/regatta"):
+    for name in ("gmail-rig", "outlook-rig", "comms"):
+        shutil.rmtree(config / name)
+shutil.rmtree(home / ".local/state/regatta/comms")
+for rig in ("gmail-rig", "outlook-rig"):
+    shutil.rmtree(home / ".local/state/regatta" / rig)
+shutil.rmtree(root)
+PYCOMMS
 
 echo "the fence: a confidential scope's paths, closed to a session outside it (knowledge-layers S2)"
 FH="$T/home"; FP="$FH/projects"; FL="$T/fence-logs"; FD="$T/fence"; FSCR="$T/tmpdir/c-501"
@@ -147,9 +425,9 @@ printf '{"accounts": [{"label": "w", "provider": "claude", "home": "~/.claude-w"
 printf '{"o": {"home": "~/.claude-o"}, "_default": {"enabled": true}}\n' > "$FD/orca.json"
 printf '{"repos": {"node-knowledge": {}, "node-app": {}, "open": {}, "dream": {}, "two-knowledge": {}},\n "scopes": {"node": {"file": "n", "repos": ["node-knowledge", "node-*"], "confidential": true},\n  "two": {"file": "t", "repos": ["two-knowledge"], "confidential": true},\n  "atlas": {"file": "a", "repos": ["open", "dream"], "confidential": "yes"}}}\n' > "$FD/repos.json"
 sed 's/"confidential": true/"confidential": false/g' "$FD/repos.json" > "$FD/open.json"
-echo "$FL" > "$REGATTA_CONFIG/regatta/log-dir"
+echo "$FL" > "$(cfg_own regatta/log-dir)"
 FENV() { env CLAUDE_REPOS_JSON="${FRJ:-$FD/repos.json}" ACCOUNTS_FILE="$FD/acc.json" ACCOUNT_ORCA_FILE="$FD/orca.json" CLAUDE_PROJECT_DIR="${FPD:-}" SECRETS_GUARD_DIR="$T/sg/no-such-vault" SECRETS_GUARD_SCRATCH_ROOT="$FSCR" "$@"; }
-fraw() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":sys.argv[2],"tool_input":json.loads(sys.argv[3]),"session_id":"s-1"}))' "$1" "$2" "$3" | FENV python3 "$SG"; }
+fraw() { python3 -c 'import json,sys; print(json.dumps(dict({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":sys.argv[2],"tool_input":json.loads(sys.argv[3]),"session_id":"s-1"}, **({"transcript_path": sys.argv[4]} if sys.argv[4] else {}))))' "$1" "$2" "$3" "${FTP:-}" | FENV python3 "$SG"; }
 fg() { fraw "$@" | python3 -c 'import json,sys; t=sys.stdin.read(); print(json.loads(t)["hookSpecificOutput"]["permissionDecision"] if t.strip() else "pass")'; }
 fpath() { fg "$1" "$2" "$(python3 -c 'import json,sys; print(json.dumps({sys.argv[1]: sys.argv[2]}))' "$3" "$4")"; }
 fbash() { fg "$1" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"; }
@@ -164,6 +442,19 @@ print(" ".join("%s:%d:%s" % (n, len(common.scope_paths(n)), [str(p) for p in com
 PY
 )" "node:18:True two:5:True atlas:10:True nope:0:True" \
   "the guard's stdlib scope_paths() agrees with the core's: trees, an outside worktree, a glob member, 3 logins (an Orca one; a codex row skipped)"
+check "$(FENV python3 - "$R/modules/regatta/hooks" "$SG" "$OUT/.git" <<'PY'
+import importlib.util as u, os, sys
+sys.path.insert(0, sys.argv[1]); import common
+s = u.spec_from_file_location("sg", sys.argv[2]); g = u.module_from_spec(s); s.loader.exec_module(g)
+os.environ["GIT_DIR"] = sys.argv[3]
+g._trees.cache_clear()
+print(" ".join("%s:%d:%s" % (n, len(common.scope_paths(n)), [str(p) for p in common.scope_paths(n)] == g.scope_paths(n))
+               for n in ("node", "two", "atlas", "nope")))
+PY
+)" "node:18:True two:5:True atlas:10:True nope:0:True" \
+  "  and keeps stdlib scope_paths() parity when GIT_DIR is inherited"
+check "$(GIT_DIR="$OUT/.git" fpath "$OUT" Read file_path "$FD/out/away/x")" "deny" \
+  "  inherited GIT_DIR never hides a confidential scope's outside worktree"
 check "$(fpath "$OUT" Read file_path "$IN/memory/plan.md") $(fpath "$OUT" Edit file_path "$FP/node-app/src/a.py") $(fpath "$OUT" Write file_path "$IN/new.md")" \
   "deny deny deny" "from an open repo: Read, Edit and Write of the scope's checkouts (a glob's member too)"
 check "$(fpath "$OUT" Read file_path "$FD/out/away/x") $(fpath "$OUT" Read file_path "$FP/transcripts/node-app/s.md") $(fpath "$OUT" Read file_path "$MEM/MEMORY.md")" \
@@ -183,6 +474,7 @@ check "$(fbash "$OUT" "cat '$IN/memory/plan.md'") $(fbash "$OUT" "git -C '$IN' l
   "deny deny deny deny" "Bash: cat, git -C, git and ls after a cd into it"
 check "$(fbash "$OUT" "ls '$IN/memory'") $(fbash "$OUT" "grep -r client '$FP'") $(fbash "$OUT" 'cat "$PJ/node-knowledge/memory/plan.md"') $(fbash "$OUT" "echo x > '$IN/x'")" \
   "deny deny deny deny" "  ls of it, grep -r over ~/projects, a path behind an unseen variable, a redirection into it"
+check "$(fbash "$OUT" "rtk grep -r client '$FP'")" "deny" "  rtk grep -r over ~/projects (rtk is a wrapper)"
 check "$(fbash "$OUT" "cat $FP/*/memory/plan.md") $(fbash "$OUT" "grep -r client $FP/*") $(fbash "$OUT" "cat $OUT/docs/n*.md") $(fbash "$OUT" "cat $OUT/docs/*.md")" "deny deny pass deny" \
   "  a word the shell expands is expanded and judged per match: into the scope refused, within the open repo not, unless a match is a link into it"
 check "$(fbash "$OUT" "grep --regexp=client '$IN/memory/plan.md'") $(fbash "$OUT" "grep -eclient '$IN/memory/plan.md'") $(fbash "$OUT" "grep -rne client '$IN/memory/plan.md'") $(fbash "$OUT" "rg --files '$IN'")" \
@@ -246,6 +538,41 @@ check "$(FPD="$IN/trees/pass" fpath "$IN/trees/pass" Read file_path "$FD/out/awa
   "  from either of its worktrees too"
 check "$(fpath "$IN" Read file_path "$FP/two-knowledge/x.md") $(FPD="$OUT" fpath "$IN" Read file_path "$IN/memory/plan.md")" "deny deny" \
   "  but not another confidential scope's, and not a session that started outside and cd'd in (CLAUDE_PROJECT_DIR)"
+check "$(FTP="$SF/s-1.jsonl" FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(FTP="$SF/s-1.jsonl" FPD="$IN" fbash "$FP" "cd '$IN' && git log") $(FTP="$GONE/s-3.jsonl" FPD="$IN" fbash "$OUT" "cat '$IN/memory/plan.md'") $(FTP="$SF/s-1.jsonl" FPD="$IN" fbash "$OUT" "cat '$FP/two-knowledge/x.md'") $(FTP="$SF/s-1.jsonl" fpath "$OUT" Read file_path "$IN/memory/plan.md")" "pass pass pass deny deny" \
+  "  a Claude session started inside (its project dir and its transcript's folder agree) keeps its scope after a cd out (a removed worktree's folder too; 2026-11-18), never another's; a transcript alone proves nothing"
+check "$(FTP="$OSF/s-2.jsonl" FPD="$OUT" fpath "$IN" Read file_path "$IN/memory/plan.md") $(FTP="$FH/.claude-w/projects/$(fslug "$FP/node-knowledge")-site/s-4.jsonl" FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(mkdir -p "$IN/.cfg/projects/x"; FTP="$IN/.cfg/projects/x/s.jsonl" FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(FTP="$OSF/s-2.jsonl" FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md")" "deny deny deny deny" \
+  "  started outside and cd'd in stays fenced; with the scope's project dir, a transcript in a sibling slug's folder, under a checkout (no login's session folder) or in an open repo's folder still opens nothing from outside"
+check "$(CLAUDE_CODE_PROJECT_DIR_NAME="$(fslug "$IN")" FTP="$SF/s-1.jsonl" FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(FTP="$OSF/s-2.jsonl" FPD="$IN/memory" fpath "$IN/memory" Read file_path "$IN/memory/plan.md")" "deny pass" \
+  "  CLAUDE_CODE_PROJECT_DIR_NAME (a command line naming the session folder) voids the transcript; a start in a subfolder still passes by its start"
+check "$(fpath "$OUT" EnterWorktree path "$IN/trees/pass") $(FTP="$OSF/s-2.jsonl" FPD="$OUT" fg "$IN" EnterWorktree '{"name": "x"}') $(fpath "$IN" EnterWorktree path "$IN/trees/pass") $(fg "$OUT" EnterWorktree '{"name": "x"}')" "deny deny pass pass" \
+  "  EnterWorktree into a scope's repo from outside is refused, by path or by a name from a cwd in it (it would branch the repo); the scope's own session and an open repo pass"
+mkdir -p "$FP/node_knowledge"
+check "$(FTP="$SF/s-9.jsonl" FPD="$FP/node_knowledge" fpath "$FP/node_knowledge" Read file_path "$IN/memory/plan.md")" "deny" \
+  "  an open folder whose slug equals the scope's (node_knowledge) shares its session folder, and still opens nothing: its project dir is outside"
+check "$(FPD="$IN" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(FPD="$IN" fbash "$OUT" "cat '$IN/memory/plan.md'")" "deny deny" \
+  "  no transcript (a vendor CLI's payload): \$CLAUDE_PROJECT_DIR set by hand or inherited never opens the scope from outside (D1, 2026-11-03)"
+# a vendor CLI's event through vendor_hook: judged by the session's start (the cwd Codex runs the hook in, agy's
+# workspacePaths), never the call's workdir. fv runs the hook from $FSTART, as Codex does from its turn's cwd.
+fv() { printf '%s' "$2" | (cd "${FSTART:-$T}" && FENV python3 "$R/modules/lighthouse/hooks/vendor_hook.py" "$1" "$SG" | python3 -c 'import json,sys; t=sys.stdin.read().strip(); o=json.loads(t) if t else {}; print("deny" if o.get("decision") == "deny" or o.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else "pass")'); }
+# fcx <start> <command> [workdir]: codex-cli 0.166+'s shape, the event cwd the call's workdir; fcxo the shape before
+fcx() { FSTART="$1" fv codex "$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2]},"cwd":sys.argv[3] or sys.argv[1],"session_id":"c-1"}))' "$1" "$2" "${3:-}")"; }
+fcxo() { FSTART="$1" fv codex "$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[2],"workdir":sys.argv[3]},"cwd":sys.argv[1],"session_id":"c-1"}))' "$1" "$2" "$3")"; }
+# fag <workspace paths, comma-joined, may be empty> <command> <Cwd>
+fag() { fv antigravity "$(python3 -c 'import json,sys; print(json.dumps({"toolCall":{"name":"run_command","args":{"CommandLine":sys.argv[2],"Cwd":sys.argv[3]}},"workspacePaths":[p for p in sys.argv[1].split(",") if p],"conversationId":"a-1"}))' "$1" "$2" "$3")"; }
+check "$(fcx "$IN" "cat '$IN/memory/plan.md'" "$OUT") $(fcxo "$IN" "cat '$IN/memory/plan.md'" "$OUT") $(fcx "$IN" "cat memory/plan.md") $(fag "$IN" "cat '$IN/memory/plan.md'" "$OUT")" "pass pass pass pass" \
+  "  a Codex or Antigravity session started in the scope keeps it whatever workdir a call names (Codex: either shape)"
+check "$(fcx "$OUT" "cat memory/plan.md" "$IN") $(fcx "$OUT" "git log" "$IN/trees/pass") $(fag "$OUT" "cat memory/plan.md" "$IN") $(fcx "$OUT" "cat '$IN/memory/plan.md'") $(FPD="$OUT" fcx "$IN" "cat '$IN/memory/plan.md'" "$IN") $(fcx "$OUT" "ls" "$OUT")" \
+  "deny deny deny deny deny pass" \
+  "  one started outside is refused a workdir in the scope and a path into it; an inherited project dir outside still narrows a start inside"
+check "$(FPD="$OUT" FSTART="$IN" fv codex "$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: %s/x.txt\n+x\n*** End Patch" % sys.argv[2]},"cwd":sys.argv[1]}))' "$IN" "$OUT")") $(FPD="$OUT" fv antigravity "$(python3 -c 'import json,sys; print(json.dumps({"toolCall":{"name":"view_file","args":{"AbsolutePath":sys.argv[2]}},"workspacePaths":[sys.argv[1]]}))' "$IN" "$OUT/docs/n.md")")" "pass pass" \
+  "  a start the inherited project dir puts outside refuses only the scope: a patch or a read outside it passes"
+check "$(fag "$OUT,$IN" "git status" "$IN") $(fag "$OUT,$IN" "cat '$IN/memory/plan.md'" "$OUT") $(fag "" "cat memory/plan.md" "$IN") $(fcxo "$OUT" "cat memory/plan.md" "$IN")" \
+  "pass pass deny deny" \
+  "  an Antigravity workspace with a root in the scope is inside it, whichever root comes first; with no local workspace path, inside nothing, whatever the Cwd; the old Codex shape's workdir in, refused"
+check "$(REGATTA_UNATTENDED=1 REGATTA_WORKTREE="$IN" fag "" "cat memory/plan.md" "$IN") $(REGATTA_UNATTENDED=1 REGATTA_WORKTREE="$OUT" fag "" "cat memory/plan.md" "$IN")" "pass deny" \
+  "  an unattended Antigravity run with no workspace path: its given worktree is its start"
+rm -rf "$FL"; R1=$(fag "$OUT" "ls" "$FP/node-k*/memory")
+check "$R1 $(cut -f4 "$FL/fence.log" 2>/dev/null | tr '\n' ';')" "deny -;" "  a model-named Cwd that globs into the scope is refused and logged as -, never verbatim"
 check "$(fpath "$DREAM" Read file_path "$MEM/MEMORY.md") $(fbash "$DREAM" "cat '$FP/transcripts/node-app/s.md'") $(fpath "$DREAM" Read file_path "$SF/s-1.jsonl") $(fpath "$DREAM" Read file_path "$OUT/docs/n.md")" \
   "deny deny deny pass" "the dream's cwd (an open scope's repo): the scope's memory, transcripts and session logs refused, the open scope read"
 check "$(FRJ="$FD/open.json" fpath "$OUT" Read file_path "$IN/memory/plan.md") $(FRJ=/no/such fpath "$OUT" Read file_path "$IN/memory/plan.md")" "pass pass" \
@@ -258,6 +585,30 @@ rm -rf "$FL"; FPD="$OUT" fpath "$IN" Read file_path "$IN/memory/plan.md" >/dev/n
 check "$(cut -f2,4 "$FL/fence.log" | tr '\t\n' ',;')" "node,-;node,-;" "  a cwd in a scope's paths (the cd-in case, another scope's tree) is logged as -"
 check "$(fraw "$OUT" Read "{\"file_path\": \"$IN/memory/plan.md\"}" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`node`" in r, sys.argv[1] in r, "set node --open" in r, "Owner" in r, "plan.md" in r)' "$IN")" \
   "True True True True True" "  the refusal names the scope, its knowledge repo as the way in, the verb that opens it, the owner"
+echo "the door: a fresh run into the scope from outside, write-in only (fence-start-door)"
+DB="$T/door-brief.md"; echo "Task: a made-up task" > "$DB"; WR="$R/modules/wharf-runs/bin"; BR="claude/laptop/2026-10-31-alpha"
+SEEDC="pickup seed alpha --file $DB --no-start --repo $IN"; NEXTC="dispatch $BR --next --repo $IN"
+check "$(fbash "$OUT" "$SEEDC") $(fbash "$OUT" "pickup seed alpha --repo '$IN' --no-start --file '$DB'") $(fbash "$OUT" "python3 $WR/pickup seed alpha --file $DB --no-start --repo $FP/node-app")" \
+  "pass pass pass" "pickup seed TOPIC --file BRIEF --no-start --repo REPO passes: any order, quoted, the module's path under python3, a glob member's checkout"
+check "$(fbash "$OUT" "$NEXTC") $(fbash "$OUT" "bash $WR/dispatch '$BR' --next --repo '$IN'") $(fbash "$FH" "$NEXTC") $(fbash "$FP/two-knowledge" "$NEXTC")" \
+  "pass pass pass pass" "  dispatch BRANCH --next --repo REPO too: bare or by the module's path under bash, from home or another scope's tree"
+check "$(fbash "$OUT" "$SEEDC | cat") $(fbash "$OUT" "$SEEDC > /tmp/x") $(fbash "$OUT" "$SEEDC 2>&1") $(fbash "$OUT" "$SEEDC && cat '$IN/memory/plan.md'") $(fbash "$OUT" "$NEXTC; ls '$IN'") $(fbash "$OUT" "echo \$($NEXTC)") $(fbash "$OUT" "$NEXTC &")" \
+  "deny deny deny deny deny deny deny" "  a pipe, a redirection, a second command, a substitution or a background run: refused"
+check "$(fbash "$OUT" "pickup show alpha --repo $IN") $(fbash "$OUT" "pickup list --repo $IN") $(fbash "$OUT" "dispatch $BR --repo $IN") $(fbash "$OUT" "dispatch --status --repo $IN") $(fbash "$OUT" "git -C $IN log") $(fbash "$OUT" "pickup brief $BR --text x --repo $IN")" \
+  "deny deny deny deny deny deny" "  any other verb of the same tools, and every other command into the scope, still refused"
+check "$(fbash "$OUT" "pickup seed alpha --file $DB --start --repo $IN") $(fbash "$OUT" "pickup seed alpha --file $DB --repo $IN") $(fbash "$OUT" "$SEEDC --beside main") $(fbash "$OUT" "$SEEDC --no-start") $(fbash "$OUT" "$NEXTC --on here") $(fbash "$OUT" "$NEXTC --account w") $(fbash "$OUT" "dispatch main --next --repo $IN")" \
+  "deny deny deny deny deny deny deny" "  --start, no --no-start, an extra or doubled flag, another host or login, a branch not claude/*: refused"
+check "$(fbash "$OUT" "pickup seed alpha --file $IN/memory/plan.md --no-start --repo $IN") $(fbash "$OUT" "pickup seed alpha --file $FP/two-knowledge/x.md --no-start --repo $IN") $(fbash "$OUT" "pickup seed alpha --file $DB --no-start --repo $IN/trees/pass") $(fbash "$OUT" "pickup seed alpha --file $DB --no-start --repo $IN/memory")" \
+  "deny deny deny deny" "  a brief inside this or another confidential scope, a worktree or a folder inside the checkout as the repo: refused"
+mkdir -p "$T/fake/modules/wharf-runs/bin" "$T/fake/bin" "$T/xmodules/wharf-runs/bin"; : > "$T/fake/bin/dispatch"; : > "$T/fake/modules/wharf-runs/bin/dispatch"; : > "$T/xmodules/wharf-runs/bin/dispatch"
+check "$(fbash "$OUT" "$T/fake/bin/dispatch $BR --next --repo $IN") $(fbash "$OUT" "$T/fake/modules/wharf-runs/bin/dispatch $BR --next --repo $IN") $(fbash "$OUT" "bash $T/xmodules/wharf-runs/bin/dispatch $BR --next --repo $IN") $(fbash "$OUT" "sh $WR/dispatch $BR --next --repo $IN") $(fbash "$OUT" "env X=1 $NEXTC")" \
+  "deny deny deny deny deny" "  the tool word: bare, or this checkout's own wharf-runs tool by path — never another folder's copy (an old worktree's has no door)"
+check "$(fbash "$OUT" "python3 pickup seed alpha --file $DB --no-start --repo $IN") $(fbash "$OUT" "bash dispatch $BR --next --repo $IN")" "deny deny" \
+  "  a runner before a bare name runs the cwd's file: refused"
+check "$(REGATTA_UNATTENDED=1 fbash "$OUT" "$SEEDC") $(CLAUDE_UNATTENDED=1 fbash "$OUT" "$NEXTC") $(AUTOFINISH_CALLER_UNATTENDED=1 fbash "$OUT" "$NEXTC")" "deny deny deny" \
+  "  an unattended caller: refused, by either name of the marker or peer-start's"
+check "$(fraw "$OUT" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$NEXTC --on here")" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`node`" in r)')" \
+  "True" "  a refused near-miss gets the fence's own refusal"
 
 echo "claude-settings (docs/record/machine-settings-2026-09-29.md)"
 CS="$C/bin/claude-settings"; CSD="$T/cs"; mkdir -p "$CSD/cfg"
@@ -365,6 +716,15 @@ check "$(sgs Write "{\"file_path\": \"$CSD/cfg/settings.json\"}")" 1 "  Write to
 check "$(sgs Read "{\"file_path\": \"$CSD/cfg/settings.json\"}")" 0 "  Read passes"
 check "$(sgs Edit "{\"file_path\": \"$CSD/cfg/other.json\"}")" 0 "  an Edit elsewhere in the config dir passes"
 check "$(sgs Bash "{\"command\": \"python3 $CS apply\"}")" 0 "  Bash passes (bootstrap and apply are Bash)"
+TH="$T/sgt"; CTK="$TH/.claude-acct-tok"; mkdir -p "$CTK"; printf 'standin\n' > "$CSD/cfg/.oauth-token"; printf 'standin\n' > "$CTK/.oauth-token"
+sgt() { python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":sys.argv[1],"tool_input":json.loads(sys.argv[2])}))' "$1" "$2" \
+  | HOME="$TH" CLAUDE_CONFIG_DIR="$CSD/cfg" SECRETS_GUARD_DIR="$T/sg/no-such-vault" python3 "$H/secrets_guard.py" | grep -c "a coding CLI's own login"; }
+check "$(sgt Read "{\"file_path\": \"$CSD/cfg/.oauth-token\"}") $(sgt Edit "{\"file_path\": \"$CSD/cfg/.oauth-token\"}") $(sgt Write "{\"file_path\": \"$CTK/.oauth-token\"}")" "1 1 1" \
+  "secrets_guard: Read, Edit and Write of a Claude .oauth-token file are refused"
+check "$(sgt Bash "{\"command\": \"cat '$CTK/.oauth-token'\"}") $(sgt Bash "{\"command\": \"ls -la '$CTK' && stat '$CSD/cfg/.oauth-token'\"}")" "1 0" \
+  "  Bash cat of .oauth-token is refused; ls and stat pass"
+rm -f "$CSD/cfg/.oauth-token" "$CTK/.oauth-token"
+rmdir "$CTK" "$TH"
 # sessionpipe's verbs that ungate its hooks or ship past the gate (2026-10-16), denied with or without Drive.
 # Searched, not parsed (the review's dozen missed shapes are each a case); sessionpipe has no help flag.
 # The second review (2026-10-16) added the rest: update ignores its arguments in 0.5.0 (S1), the shapes that
@@ -403,6 +763,7 @@ for c in "sessionpipe install --backfill 0" "sessionpipe install --help" "sessio
 done
 # Passes call sessionpipe_hit itself and want None: an exception in the hook fails open, and must not read as a pass.
 sgh() { python3 -c 'import importlib.util as u,sys; s=u.spec_from_file_location("sg",sys.argv[1]); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.sessionpipe_hit(sys.argv[2]))' "$H/secrets_guard.py" "$1" 2>&1; }
+sed_case="sed -i '' 's/sessionpipe install/sessionpipe install --backfill 0/' docs/sheep.md"  # cq: sed-i text the guard must pass, never run
 for c in "sessionpipe" "sessionpipe status" "sessionpipe doctor" "sessionpipe wait --session claude-code:x" "sessionpipe control status" \
          "sessionpipe forget claude-code x" "sessionpipe sink list" "herdctl machine status" \
          "herdctl sessions list --limit 100" "herdctl machine on --help" "herdctl sessions install -h" \
@@ -419,7 +780,7 @@ for c in "sessionpipe" "sessionpipe status" "sessionpipe doctor" "sessionpipe wa
          $'python3 bin/x.py <<\'EOF\'\nsessionpipe install\nEOF' \
          $'python3 -c "print(\'/opt/homebrew/lib/node_modules/sessionpipe/dist/commands/install.js\')"' \
          $'python3 - <<\'EOF\'\nfor l in open(\'f\'):\n    if "sessionpipe" in l and "install" in l:\n        print(l)\nEOF' \
-         "sed -i '' 's/sessionpipe install/sessionpipe install --backfill 0/' docs/sheep.md" \
+         "$sed_case" \
          $'cat > n.md <<"EOF"\nRun `sessionpipe install`\nEOF' $'cat > n.md <<\\EOF\nRun `sessionpipe install`\nEOF' \
          'git commit -m "use \`sessionpipe install\` by hand"' $'git commit -m "the owner\'s rule: sessionpipe install by hand"' \
          "git log --grep 'sessionpipe install' | python3 bin/parse.py"; do
@@ -596,7 +957,8 @@ rm -f "$TP/env.sh"; tp /usr/bin:/bin; check "$?" "0" "  exits 0"
 check "$(env -i PATH=/usr/bin:/bin sh -c ". '$TP/env.sh'; echo \$PATH")" "/usr/bin:/bin:$TP/brew/bin:$TP/local/bin" "  the existing dirs are appended after the parent's, the missing one skipped"
 check "$(env -i PATH=/usr/bin:/bin sh -c ". '$TP/env.sh'; tptool")" "brewtool" "  so a tool in the brew dir is found"
 check "$(env -i PATH=/usr/bin:/bin sh -c ". '$TP/env.sh'; . '$TP/env.sh'; echo \$PATH")" "/usr/bin:/bin:$TP/brew/bin:$TP/local/bin" "  sourcing it twice (a continued session) adds nothing twice"
-command -v zsh >/dev/null && check "$(env -i PATH=/usr/bin:/bin zsh -c ". '$TP/env.sh'; . '$TP/env.sh'; echo \$PATH")" "/usr/bin:/bin:$TP/brew/bin:$TP/local/bin" "  zsh (Claude Code's shell on a Mac) reads it alike, twice"
+# zsh -f: env -i drops HOME, and zsh then reads the login's real zshenv in its home folder (a Mac's may add a local bin folder)
+command -v zsh >/dev/null && check "$(env -i PATH=/usr/bin:/bin zsh -f -c ". '$TP/env.sh'; . '$TP/env.sh'; echo \$PATH")" "/usr/bin:/bin:$TP/brew/bin:$TP/local/bin" "  zsh (Claude Code's shell on a Mac) reads it alike, twice"
 rm -f "$TP/env.sh"; check "$(tp /usr/bin:/bin)" "" "  prints nothing (SessionStart stdout would go into the context)"
 mkdir -p "$TP/we\"ird/bin"; rm -f "$TP/env.sh"
 echo '{}' | env -i HOME="$T" PATH=/usr/bin:/bin CLAUDE_ENV_FILE="$TP/env.sh" TOOL_PATH_DIRS="$TP/we\"ird/bin:$TP/brew/bin" /usr/bin/python3 "$H/tool_path.py"

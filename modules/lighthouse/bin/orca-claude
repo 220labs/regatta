@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""orca-claude — the Claude command Orca starts: every session on the login the walk gives it (orca-logins S6).
+
+Set once per host as Orca's saved Claude Command (Settings → Agents → Claude → Command: the owner's hand step,
+orca-logins S7; nothing here writes an Orca setting, R15). Orca runs it for every Claude call it makes: a chat's start
+and resume, a terminal agent's start, and calls of its own. What each call is was read from S1's log on the owner's
+laptop (docs/orca-s1-2026-11-19.md, findings 1, 2, 3 and 14), and the call is one of two kinds:
+
+- Orca's own call, passed through untouched (argv and environment as Orca gave them, exec'd at once), so Orca's
+  usage meter keeps reading its own selection and its checks see the claude they expect: a call started in Orca's
+  `rate-limit-pty-cwd` (its rate-limit probe, `-p` with stream-json), `-p`/`--print` outside a chat (the model
+  helper, `-p --tools Read,Grep,Glob --permission-mode dontAsk`), `--version`/`-v`/`--help`/`-h`, and a Claude Code
+  subcommand (`auth`, `mcp`, `doctor`, …: none starts a session; S1 logged none). Never told by
+  `CLAUDE_CODE_ENTRYPOINT=orca`: Orca's rate-limit probe carries it too (finding 1).
+- A session: a chat (`ORCA_STRUCTURED_SESSION` set, its `--session-id=` or `--resume=` in argv), a terminal
+  agent's start, or any other call (a resume typed into a chat's tab is a chat's). It runs on the worktree's pin
+  (`account pin`, R12), else the walk's `account pick --repo <cwd> --cached` (R11; `--cached` reads no limit, so a tab
+  opens without waiting on a limit read): `CLAUDE_CONFIG_DIR` set to the login's dir, or cleared for the default
+  dir; Orca's two variables that name its own selection (`ORCA_CLAUDE_CONFIG_DIR`, `ORCA_CLAUDE_PROFILE_POINTER`),
+  every token and another session's identity (finding 10: an Orca opened from a Claude Code shell hands its
+  opener's on) cleared; then claude-host (`rc-hosts --launcher claude`, wharf-runs' launcherlib rule), else
+  `claude`, exec'd with argv unchanged. Orca's other variables (its hooks, its chat's protocol) stay: its view needs
+  them. A refusal, or an `account` that cannot answer, exits 3 and starts nothing: a session in a tenant's or a
+  scope's repo never runs on Orca's selection instead (Orca's model helper, passed through above, still does, as
+  it does without this wrapper: TODO.md [orca-claude-s3]). No registry on this host (`account` exit 4) starts as Orca would,
+  unchanged.
+
+The receipt: one JSON line per call in the log (`ORCA_CLAUDE_LOG`, else `orca-claude.log` in the home's
+`Library/Logs/claude-weekly`, kept under 1 MB with one `.1` beside it): the time, the pid (the exec keeps it: claude-host's, or
+claude's own with no claude-host) and ppid, the kind (`orca`, `chat`, `terminal`, `other`) and what was done
+(`pass`, `start`, `refused`, `no-registry`, `no-claude`), the cwd, `CLAUDE_CODE_ENTRYPOINT` as Orca set it, the
+session id argv carries when it is one (a uuid; `-r <search text>` is none) and Orca's own (`ORCA_AGENT_SESSION_ID`),
+whether it is a resume, the login's label and the dir set (`default` for the default dir), the pin's worktree, the pick's reason, the program exec'd, the milliseconds
+spent and argv's flag names (Claude Code's own; any other word shaped like one is `?`). Never a value of argv (a prompt, `--settings`' JSON) and never a variable's value bar
+the entrypoint and the dirs: no token reaches the log.
+
+The launch record a launcher writes for the worktree (session id, `-n`, tool lists, the start dir, a pid file) is
+taken here by `orca-terminal` S2, which owns its take; it goes after the login is set and before the exec.
+
+Stand-ins for a suite: `ORCA_CLAUDE_ACCOUNT` (the account script), `ORCA_CLAUDE_RCHOSTS` (rc-hosts; empty: none, so
+`claude` is exec'd bare). Stdlib, Python 3.9.
+"""
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+T0 = time.monotonic()
+BIN = Path(__file__).resolve().parent
+HOME = Path.home()
+LOG = Path(os.environ.get("ORCA_CLAUDE_LOG") or HOME / "Library" / "Logs" / "claude-weekly" / "orca-claude.log")
+LOG_MAX = 1 << 20
+ACCOUNT = Path(os.environ.get("ORCA_CLAUDE_ACCOUNT") or BIN / "account")
+PICK_TIMEOUT = 60       # --cached reads no limit: the registry, the copies and git, each bounded inside account; a walk
+                        # that finds no row with room asks each logged-out row's `claude auth status` (30 s each)
+REFUSED = 3
+
+# Orca's own calls (S1): the rate-limit probe's folder, and the subcommands that start no session
+ORCA_PROBE_DIR = "rate-limit-pty-cwd"
+SUBCOMMANDS = {"auth", "mcp", "config", "doctor", "update", "upgrade", "install", "setup-token", "plugin", "plugins",
+               "migrate-installer", "agents"}
+INFO_FLAGS = {"--version", "-v", "--help", "-h"}
+# cleared from a session's start: Orca's selection, every token, another session's identity (header)
+CLEARED = ("CLAUDE_CONFIG_DIR", "ORCA_CLAUDE_CONFIG_DIR", "ORCA_CLAUDE_PROFILE_POINTER",
+           "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+           "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+           "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
+           "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID")
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
+
+
+def kind_of(argv, env, cwd):
+    """`orca` (Orca's own call: passed through), `chat`, `terminal` or `other` (a session)."""
+    if env.get("ORCA_STRUCTURED_SESSION"):
+        return "chat"
+    if cwd and Path(cwd).name == ORCA_PROBE_DIR:
+        return "orca"
+    if argv and (argv[0] in SUBCOMMANDS or argv[0] in INFO_FLAGS):
+        return "orca"
+    # a terminal's marks before -p: a terminal agent started with -p is a session, never Orca's helper, which carries
+    # none of them (S1's log; the landing review of orca-logins S6, round 2)
+    if env.get("ORCA_TERMINAL_HANDLE") or env.get("ORCA_AGENT_LAUNCH") or env.get("ORCA_PANE_KEY"):
+        return "terminal"
+    if any(a in ("-p", "--print") for a in argv):
+        return "orca"
+    return "other"
+
+
+def flag_value(argv, names):
+    """The value of the first of `names` in argv, as `--x=v` or `--x v`, else None."""
+    for i, a in enumerate(argv):
+        for n in names:
+            if a.startswith(n + "="):
+                return a[len(n) + 1:]
+            if a == n and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                return argv[i + 1]
+    return None
+
+
+FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*")
+SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+
+
+# Claude Code's flag names, read from `claude --help` (2.1.331, 2026-11-24); the only names a receipt writes. A word
+# shaped like a flag that is none of them (a newer flag, or a one-word prompt `-refactor`, which argv cannot tell from
+# one) is logged as "?" (the landing review of orca-logins S6, 2026-11-21, pick A). `--thinking-display` is hidden from
+# --help and Orca passes it on every chat (S1's docs/orca-s1-2026-11-19/wrapper.log).
+KNOWN_FLAGS = frozenset("""
+    --thinking-display
+    --add-dir --agent --agents --all --allow-dangerously-skip-permissions --allowed-tools --allowedTools
+    --append-system-prompt --autocompact --ax-screen-reader --background --bare --betas --bg --brief --chrome --cloud
+    --continue --dangerously-skip-permissions --debug --debug-file --desktop --disable-slash-commands
+    --disallowed-tools --disallowedTools --effort --environment --exclude-dynamic-system-prompt-sections
+    --fallback-model --file --fork-session --forward-subagent-text --from-pr --help --ide --include-hook-events
+    --include-partial-messages --input-format --json-schema --max-budget-usd --mcp-config --model --name --no-chrome
+    --no-session-persistence --output-format --permission-mode --permission-prompt-tool --permission-prompts
+    --plugin-dir --plugin-url --print --prompt-suggestions --remote-control --remote-control-session-name-prefix
+    --replay-user-messages --restricted --resume --safe-mode --session-id --setting-sources --settings
+    --strict-mcp-config --system-prompt --system-prompt-snapshot --teleport --tmux --tools --verbose --version
+    --worktree -c -d -h -n -p -r -v -w
+""".split())
+
+
+def flags_of(argv):
+    """argv's flag names, never a value: `--settings={…}` is `--settings`; a word shaped like a flag that is not one of
+    KNOWN_FLAGS is "?" (it may be a prompt); a word that only starts with a dash (a prompt `- fix …`) stays out."""
+    return [n if n in KNOWN_FLAGS else "?"
+            for n in (a.split("=", 1)[0] for a in argv if a.startswith("-")) if FLAG.fullmatch(n)]
+
+
+def log(rec):
+    rec = {"at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-4] + "Z",
+           "ms": int((time.monotonic() - T0) * 1000), **rec}
+    line = json.dumps(rec, ensure_ascii=False) + "\n"
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if LOG.stat().st_size > LOG_MAX:
+                # under a lock, the size read again once held: two calls at once would each move the log, the
+                # second over the first's history (the landing review of orca-logins S6, 2026-11-21)
+                with open(LOG.with_name(LOG.name + ".lock"), "w") as lk:
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                    if LOG.stat().st_size > LOG_MAX:
+                        os.replace(LOG, LOG.with_name(LOG.name + ".1"))
+        except OSError:
+            pass
+        fd = os.open(str(LOG), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass   # a log that cannot be written never stops a start
+
+
+def peer(name):
+    """A wharf-runs file: this checkout's, else the core's lookup (common.tool). None: not found."""
+    here = BIN.parent.parent / "wharf-runs" / "bin" / name
+    if here.is_file():
+        return here
+    try:
+        sys.path.insert(0, str(BIN.parent / "lib"))  # cq: path-load the module's own lib, to find the core
+        import find_core
+        hooks = next((str(c) for c in find_core.candidates() if (c / "common.py").is_file()), None)
+        if not hooks:
+            return None
+        sys.path.insert(0, hooks)  # cq: path-load the core's hooks folder, for common.tool
+        import common
+        return common.tool(name)
+    except Exception:   # noqa: BLE001  # cq: broad-except a core that will not load is no launcher: claude bare
+        return None
+
+
+def launcher():
+    """claude-host's path when rc-hosts says it may start claude here, else None (launcherlib's rule)."""
+    rc = os.environ.get("ORCA_CLAUDE_RCHOSTS")
+    if rc is not None and not rc:
+        return None
+    rc = rc or peer("rc-hosts")
+    lib = peer("launcherlib.py")
+    if not rc or not lib:
+        return None
+    try:
+        return _load_source("launcherlib", str(lib)).ask(rc, "claude")
+    except Exception:   # noqa: BLE001  # cq: broad-except a launcherlib that will not load or answer: claude bare
+        return None
+
+
+def plain_claude():
+    """The `claude` on PATH that is not this wrapper, else Claude Code's native install; None: none."""
+    me = os.path.realpath(__file__)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        c = os.path.join(d or ".", "claude")
+        if os.path.isfile(c) and os.access(c, os.X_OK) and os.path.realpath(c) != me:
+            return c
+    c = str(HOME / ".local" / "bin" / "claude")
+    return c if os.path.isfile(c) and os.access(c, os.X_OK) else None
+
+
+def exec_claude(argv, env, rec, host=None):
+    """Exec claude (through claude-host when `host`) with argv; logs the receipt first. Returns only on failure."""
+    prog = [host, "claude"] if host else [plain_claude()]
+    if not prog[0]:
+        log({**rec, "action": "no-claude"})
+        print("orca-claude: no claude on PATH, nor Claude Code's native install in the home", file=sys.stderr)
+        return 127
+    log({**rec, "via": prog[0]})
+    try:
+        os.execve(prog[0], prog + argv, env)
+    except OSError as e:
+        log({**rec, "action": "no-claude", "reason": str(e)})
+        print(f"orca-claude: cannot start {prog[0]}: {e}", file=sys.stderr)
+        return 127
+
+
+def wants(argv, flag):
+    """True when argv asks for FLAG (`--chrome`, `--remote-control`, or its `=` form), up to a bare `--`."""
+    head = argv[:argv.index("--")] if "--" in argv else argv
+    return any(a == flag or a.startswith(flag + "=") for a in head)
+
+
+def token_of(d):
+    """A token login's CLAUDE_CODE_OAUTH_TOKEN, read from the file the pick names (`token_file`; account never prints
+    the token), or None: no such file named, or one that does not read."""
+    p = d.get("token_file")
+    if not p:
+        return None
+    try:
+        t = open(p, encoding="utf-8").read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return t if t and not any(c.isspace() for c in t) else None
+
+
+def pick(cwd, argv=()):
+    """→ (code, answer dict or None, error text): account's pick for a session in cwd, the pin first. A session that
+    asks for Remote Control or Claude in Chrome says so, so a token login (inference-only) is never its answer."""
+    try:
+        # CLEARED out of the pick's environment too: its walk may ask a logged-out row's `claude auth status`, which a
+        # token Orca handed on would answer loggedIn, clearing a dead login's mark and picking it (the build review of
+        # the orca-claude fix round, 2026-11-24)
+        asks = [f for f in ("--remote-control", "--chrome") if wants(list(argv), f)]
+        r = subprocess.run([sys.executable, str(ACCOUNT), "pick", "--repo", cwd, "--cached", "--pinned", "--json"] + asks,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PICK_TIMEOUT,
+                           env={k: v for k, v in os.environ.items() if k not in CLEARED})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, None, f"account did not answer ({type(e).__name__})"
+    try:
+        d = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
+    except ValueError:
+        d = None
+    return r.returncode, d if isinstance(d, dict) else None, (r.stderr or "").strip()[-300:]
+
+
+def overdraw_log(d):
+    """Hand the pick's answer to `account overdraw-log`, detached: the session starts now, and the log's logbook
+    note may wait on GitHub. Nothing on this process's stdout (a chat's stream), the tokens cleared as for the pick."""
+    try:
+        p = subprocess.Popen([sys.executable, str(ACCOUNT), "overdraw-log"], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                             env={k: v for k, v in os.environ.items() if k not in CLEARED})
+        p.stdin.write(json.dumps(d).encode())
+        p.stdin.close()
+    except OSError:   # the session starts whatever the log says
+        pass
+
+
+def main(argv):
+    env = dict(os.environ)
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    kind = kind_of(argv, env, cwd)
+    rec = {"pid": os.getpid(), "ppid": os.getppid(), "kind": kind, "cwd": cwd,
+           "entrypoint": env.get("CLAUDE_CODE_ENTRYPOINT"), "flags": flags_of(argv)}
+    if kind == "orca":
+        return exec_claude(argv, env, {**rec, "action": "pass", "dir": env.get("CLAUDE_CONFIG_DIR") or "default"})
+    resume = any(a in ("--resume", "-r", "--continue", "-c") or a.startswith("--resume=") for a in argv)
+    sid = flag_value(argv, ("--session-id", "--resume", "-r"))   # an id only: `-r <search text>` is a value of argv
+    rec.update({"session": sid if sid and SESSION_ID.fullmatch(sid) else None, "resume": resume,
+                "orca_session": env.get("ORCA_AGENT_SESSION_ID")})
+    if not cwd:
+        log({**rec, "action": "refused", "reason": "no current folder"})
+        print("orca-claude: no current folder to pick a login for — nothing started", file=sys.stderr)
+        return REFUSED
+    code, d, err = pick(cwd, argv)
+    if code == 4:   # no registry on this host: as Orca would start it
+        return exec_claude(argv, env, {**rec, "action": "no-registry", "dir": env.get("CLAUDE_CONFIG_DIR") or "default"})
+    if code != 0 or not d or not d.get("account"):
+        skipped = (d or {}).get("skipped") if code == REFUSED and d else None
+        why = ("; ".join(f"{e[0]}: {e[1]}" for e in skipped if isinstance(e, (list, tuple)) and len(e) == 2
+                         and isinstance(e[0], str)) if isinstance(skipped, list) else "") or err or f"account exit {code}"
+        log({**rec, "action": "refused", "code": code, "reason": why[:500]})
+        print(f"orca-claude: no login may start this session — {why} (nothing started)", file=sys.stderr)
+        return REFUSED
+    new = {k: v for k, v in env.items() if k not in CLEARED}
+    set_env = d.get("env") if isinstance(d.get("env"), dict) else {}
+    new.update({k: str(v) for k, v in set_env.items()})
+    if d.get("token_file"):   # a token login: its token from its file, into the session's env alone (never the log)
+        tok = token_of(d)
+        if not tok:
+            log({**rec, "action": "refused", "label": d["account"], "reason": "its token file does not read"})
+            print(f"orca-claude: {d['account']}'s token file does not read — nothing started", file=sys.stderr)
+            return REFUSED
+        new["CLAUDE_CODE_OAUTH_TOKEN"] = tok
+    if isinstance(d.get("overdraw"), dict):   # a pin past its soft week bar: logged as the walk's overdraw is
+        overdraw_log(d)
+    # orca-terminal S2 takes the worktree's launch record here (header)
+    return exec_claude(argv, new, {**rec, "action": "start", "label": d["account"],
+                                   "dir": set_env.get("CLAUDE_CONFIG_DIR") or "default",
+                                   "pin": d.get("pin"), "reason": d.get("reason")}, launcher())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

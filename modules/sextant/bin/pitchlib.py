@@ -124,6 +124,13 @@ DEFAULTS = {
         "images": "none",           # the image route: one of IMAGE_ROUTES
         "asset_host": "",           # a host a memo may also load from, when uploads come back absolute
     },
+    "review": {                     # the captain review (renders-plan S1)
+        # The cutover to the plan-first template: a review dated on or after it, or holding `## The plan`
+        # at any date, is held to the five plan-first sections and the plan rules; an older one, or one
+        # with no readable date, checks as before. By default a date after S1's landing (late November
+        # 2026), so no review an adopter wrote in the older template before it lands turns red.
+        "plan_from": "2026-12-01",
+    },
     "memo": {                       # `pitch memo`'s page: light colours from `layout`, these for dark
         "dark": {"ink": "#F2F2F2", "muted": "#B4B4B4", "accent": "#8AB4F8", "paper": "#151515",
                  "raised": "#232323"},
@@ -193,12 +200,17 @@ class Config:
         self.captain, self.furniture, self.naming = d["captain"], d["furniture"], d["naming"]
         self.claims, self.builder, self.layout = _claims(d["claims"]), d["builder"], d["layout"]
         self.memo = d["memo"]
+        self.plan_from = _plan_from(d["review"])
         self.publish = _publish(d["publish"])
         suffix = self.naming.get("sidecar_suffix")
         if not (isinstance(suffix, str) and suffix.endswith(".json") and len(suffix) > len(".json")):
             raise ConfigError(f"naming.sidecar_suffix is {suffix!r}: text ending .json, longer than .json")
-        self.verbs = VERBS | {w.lower() for w in a["extra_verbs"]}
-        self.finite = AUXILIARIES | _inflected(self.verbs)
+        extra = {w.lower() for w in a["extra_verbs"]}
+        # the plan verbs count in their base form only (renders-plan S2); a verb named in extra_verbs
+        # gets its -s and past forms, as it always has
+        self.extra_verbs = extra
+        self.verbs = VERBS | PLAN_VERBS | extra
+        self.finite = AUXILIARIES | _inflected(VERBS | extra)
 
     def commodore_view(self):
         """This config as the commodore's rules read it: its own limits and `commodore.*` rule ids,
@@ -284,6 +296,20 @@ def _publish(p):
     if p["asset_host"] and not re.fullmatch(r"[A-Za-z0-9.-]+(?::\d+)?", p["asset_host"]):
         raise ConfigError(f"publish.asset_host is {p['asset_host']!r}: a host name alone, no scheme or path")
     return p
+
+
+def _plan_from(r):
+    """`review.plan_from` as a date: an ISO date, refused otherwise, since a cutover that does not read
+    would leave every review on one side of it without a word."""
+    if not isinstance(r, dict):
+        raise ConfigError(f"review is {r!r}, not an object")
+    v = r.get("plan_from")
+    try:
+        if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            return datetime.date.fromisoformat(v)
+    except ValueError:
+        pass
+    raise ConfigError(f"review.plan_from is {v!r}, not a date written yyyy-mm-dd")
 
 
 def _commodore(c):
@@ -741,6 +767,8 @@ def slide_links(slide):
 
 WH = {"what", "where", "when", "why", "how", "who", "which", "whose"}
 SUBJECTS = {"i", "we", "you", "they", "nobody", "everyone", "everybody", "nothing", "everything", "people"}
+# a subject that is also a noun: `People review cycle` is a label, `People review the cycle` a message
+NOUN_SUBJECTS = {"nobody", "everyone", "everybody", "nothing", "everything", "people"}
 OBJECTS = {"it", "us", "them", "me", "him", "everything", "nothing", "what"}
 DETERMINERS = {"the", "a", "an", "this", "that", "these", "those", "our", "your", "their", "its", "my",
                "his", "her", "one", "no", "each", "every", "any", "some"}
@@ -798,34 +826,183 @@ def _inflected(verbs):
     return out - verbs
 
 
+# The plan verbs (renders-plan S2): a plan's steps open with them ("Book the hall", "Approve the cap").
+# They count in their base form only. Their -s forms are as often plural nouns ("Budget totals by
+# region", "Release notes"), and a label read as a message is the one mistake this rule may not make;
+# a sentence that needs one ("The board approves $6,400") adds it through extra_verbs. Many are nouns
+# too ("Sales review by region", "Q4 sales plan"), so after a plural word one counts only when an object
+# follows it (`_object_of`): "Two steps close the gap" passes, "Next steps plan", "Ops plan for Q3" and
+# "Sales review this week" stay labels.
+PLAN_VERBS = {
+    "align", "approve", "automate", "backfill", "book", "cap", "close", "complete", "confirm", "count",
+    "cut", "deploy", "double", "eliminate", "enable", "enforce", "expand", "extract", "fix", "fund",
+    "gate", "halve", "hire", "host", "implement", "install", "launch", "limit", "link", "lock", "lower",
+    "merge", "migrate", "monitor", "open", "pair", "patch", "pause", "pin", "plan", "publish", "raise",
+    "reduce", "release", "remove", "render", "rent", "replace", "replay", "restore", "retire", "retry",
+    "review", "roll", "route", "schedule", "scope", "serve", "set", "settle", "shrink", "sign",
+    "simplify", "slice", "split", "staff", "stage", "store", "switch", "target", "total", "track",
+    "train", "trim", "unblock", "update", "upgrade", "validate", "verify", "wire",
+} - VERBS
+NUMBER_WORDS = {"two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                "twenty", "thirty", "forty", "fifty", "hundred"}
+# What may follow a verb read on a plan's shape, its object: a determiner or a pronoun ("close the gap");
+# where a noun is as likely (a plan verb after a plural word: "Sales review by region"), nothing else.
+# Otherwise also a number, a date or money, a short adverb, or a preposition that a determiner, a number
+# or money follows ("ship by 14 March", never "cost by region"). A determiner before a time word opens a
+# time phrase, not an object ("Sales review this week").
+PREPOSITIONS = {"by", "on", "in", "at", "to", "for", "from", "under", "within", "before", "after", "across",
+                "over", "with", "into"}
+ADVERBS = {"first", "next", "together", "less", "more", "late", "early"}
+TIME_DETERMINERS = {"this", "next", "last", "each", "every", "that"}
+TIME_WORDS = {"week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "day", "days", "weekend",
+              "morning", "evening", "night", "sprint", "season", "spring", "summer", "autumn", "fall", "winter",
+              "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+# a number ends on a digit: `May 12.` and `May 12, 2027` give `12`, never `12.` or `12,`
+TITLE_TOKEN = re.compile(r"\d{4}-\d{2}(?:-\d{2})?\b|\$?\d(?:[\d,.]*\d)?[KMBkmb%]?|[A-Za-z][A-Za-z’'-]*")
+MONEY_TOKEN = re.compile(r"\$.*|\d.*[KMBkmb]")
+MONEY_WORD = "#money"                   # money stands as a word in a title, as main read `$3.6K`'s K
+DAY = re.compile(r"(?:[1-9]|[12]\d|3[01])")
+YEAR = re.compile(r"(?:19|20)\d\d")
+KICKER_SEP = re.compile(r"\s*(?::|[—–]|(?<=\s)-(?=\s))\s*")   # what sets a kicker apart
+
+
+def _is_number(raw):
+    return raw[0] in "$0123456789" or raw.lower() in NUMBER_WORDS
+
+
+# the words a date follows (`on 12 May`, `by 12 May`): a number after one is a day, never a label's number
+DATE_WORDS = {"on", "by", "from", "until", "till", "before", "after", "since", "to", "through", "in", "for", "and", "or"}
+
+
+def _month_may(raws, k, verbs=()):
+    """Whether raws[k], a `May`, is the month: capitalised, after a day (`12 May`) or before one in a
+    title's body (`from May 12`). `Step 3 may slip a week` keeps its auxiliary, and so does a Title Case
+    `Step 3 May Slip a Week`: after a label's number (no date word before it), a `May` a verb or a
+    capitalised word follows is the auxiliary; `Launch on 12 May Ahead of the Fair` keeps its month."""
+    if raws[k] != "May":
+        return False
+    before = raws[k - 1] if k else ""
+    after = raws[k + 1] if k + 1 < len(raws) else ""
+    if DAY.fullmatch(before):
+        label = k >= 2 and raws[k - 2].lower() not in DATE_WORDS
+        return not (label and after and (after.lower() in verbs or after[:1].isupper()))
+    return bool(k and DAY.fullmatch(after))
+
+
+def _object_of(raws, k, strict=False):
+    """Whether what follows raws[k] is the object a verb takes, not a noun after a noun (above)."""
+    if k + 1 >= len(raws):
+        return False
+    nxt, after = raws[k + 1], (raws[k + 2] if k + 2 < len(raws) else "")
+    low = nxt.lower()
+    if low in DETERMINERS:
+        return not (low in TIME_DETERMINERS and after.lower() in TIME_WORDS)
+    if low in OBJECTS | SUBJECTS:
+        return True
+    if strict:
+        return False
+    rest = raws[k + 2:]
+    # a closing year, a month with no day, and a time phrase are no object: `Phases 1 and 2 cost 2026`,
+    # `Weeks 1 and 2 plan March 2027` and `Sprints 3 and 4 plan next week` are labels, as `… this week` is
+    if re.fullmatch(r"(?:19|20)\d\d(?:-\d{2})?", nxt) and all(re.fullmatch(r"(?:19|20)\d\d(?:-\d{2})?", r) for r in rest):
+        return False
+    if nxt in MONTHS:
+        return bool(DAY.fullmatch(after))
+    if low in ADVERBS:
+        return not (low in TIME_DETERMINERS and (not after or after.lower() in TIME_WORDS))
+    if _is_number(nxt):
+        return True
+    if low in PREPOSITIONS and after:
+        return (after[0] in "$0123456789"
+                or (after in MONTHS and k + 3 < len(raws) and bool(DAY.fullmatch(raws[k + 3])))
+                or (after.lower() in DETERMINERS and _object_of(raws, k + 1)))
+    return False
+
+
+def _numbered(raws, k, verbs):
+    """Whether raws[k], a base verb, follows a plural head and its numbers (`Steps 1 and 2 ship`) and
+    is followed by what a verb takes, not by a noun (`Phases 1 and 2 cost summary` is a label)."""
+    if raws[k].lower() not in verbs or k < 2 or k + 1 >= len(raws):
+        return False
+    j, numbers = k - 1, 0
+    while j >= 0 and (_is_number(raws[j]) or raws[j].lower() in CONJUNCTIONS):
+        numbers += _is_number(raws[j])
+        j -= 1
+    head = raws[j].lower() if j >= 0 else ""
+    if not (numbers and len(head) > 1 and head.endswith("s") and not head.endswith(NOT_PLURAL)
+            and head not in DETERMINERS | AUXILIARIES):
+        return False
+    return _object_of(raws, k)
+
+
 _DEFAULT_LEXICON = None
+_PLAN_FORMS = None                      # the plan verbs' -s and past forms, for a kicker's head
 
 
-def headline_problem(headline, cfg=None):
+def headline_problem(headline, cfg=None, _head=0):
     """None when the headline reads as a message; else why it reads as a topic."""
     global _DEFAULT_LEXICON
     if cfg is None:
-        _DEFAULT_LEXICON = _DEFAULT_LEXICON or (VERBS, AUXILIARIES | _inflected(VERBS))
+        _DEFAULT_LEXICON = _DEFAULT_LEXICON or (VERBS | PLAN_VERBS, AUXILIARIES | _inflected(VERBS))
         verbs, finite = _DEFAULT_LEXICON
+        nouny = PLAN_VERBS
     else:
         verbs, finite = cfg.verbs, cfg.finite
-    # A hyphenated compound is one word: "to-do" and "must-have" are not "do" and "have".
-    tokens = [t.lower().strip("-") for t in re.findall(r"[A-Za-z][A-Za-z’'-]*", headline)]
-    tokens = [t.replace("’", "'") for t in tokens]
-    if not tokens:
+        nouny = PLAN_VERBS - getattr(cfg, "extra_verbs", set())   # a verb the config names is a verb
+    # A hyphenated compound is one word: "to-do" and "must-have" are not "do" and "have". Numbers and
+    # money are tokens of their own for the numbered subject and the month; the rules below read words.
+    raws = [r.strip("-").replace("’", "'") for r in TITLE_TOKEN.findall(headline) if r.strip("-")]
+    at = [k for k, r in enumerate(raws) if r[0].isalpha() or MONEY_TOKEN.fullmatch(r)]
+    tokens = [raws[k].lower() if raws[k][0].isalpha() else MONEY_WORD for k in at]
+    if not [t for t in tokens if t != MONEY_WORD]:
         return "no headline"
+    # A short head before a colon is a kicker, not the sentence ("Plan: the next three months", "Plan A:
+    # the booking page"): the title is judged by what follows it, which must state the message itself.
+    # A colon or a dash, spaced or not ("Plan—the next three months"; a hyphen only between spaces, as
+    # "to-do" is one word), sets it apart, unless a digit stands on both sides ("8:30" is a time, "Release
+    # 1 - 2" a range). Only a head that names a plan word the config does not call a verb, and is no clause
+    # of its own, a verb form after its subject: "Members left: 12 of 40", "Plan held: 3 of 4" and "Revenue
+    # grew: $3.6K" are sentences, as on main, while "Costs review:" ends on its plan word and is a kicker.
+    global _PLAN_FORMS
+    _PLAN_FORMS = _PLAN_FORMS or _inflected(PLAN_VERBS)
+    kicker = next((m for m in KICKER_SEP.finditer(headline) if headline[m.end():]
+                   and not (headline[:m.start()][-1:].isdigit() and headline[m.end()].isdigit())), None)
+    head, rest = (headline[:kicker.start()], headline[kicker.end():]) if kicker else (headline, "")
+    head_list = [w.lower().replace("’", "'") for w in re.findall(r"[A-Za-z][A-Za-z’'-]*", head)]
+    head_words = set(head_list)
+    clause = len(head_list) == 2 and head_list[-1] in (finite | _PLAN_FORMS | AUXILIARIES) and head_list[-1] not in nouny
+    clause = clause or bool(head_words & AUXILIARIES)       # `Can't launch: no hall until April`
+    # a pronoun and its verb are a clause, a plan verb's base form included: `We launch — on 12 May`
+    clause = clause or (len(head_list) == 2 and head_list[0] in SUBJECTS - NOUN_SUBJECTS)
+    if kicker and len(head_words) <= 2 and head_words & nouny and not clause:
+        why = headline_problem(rest.strip(), cfg, len(head_list))
+        if why == "no headline":
+            why = f"“{rest.strip()}” has no verb, so it names a topic: state the message"
+        return why and why.replace(f"“{rest.strip()}”", f"“{headline}”", 1)
     question = headline.rstrip().endswith("?")
     # Two words with no auxiliary are a label however they parse: "Rent costs", "Test runs",
     # "Money left". A message title is a sentence, and a sentence that short needs its "is".
-    short = len(tokens) < 3
+    short = len(tokens) + _head < 3
+    known = None                        # the first verb the lexicon knows, for the refusal's message
     for i, t in enumerate(tokens):
         prev = tokens[i - 1] if i else None
+        if prev == "may" and _month_may(raws, at[i - 1], verbs):
+            prev = MONEY_WORD           # `12 May review`: the month is no modal before the noun
         nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-        last = nxt is None
+        # a closing figure is no end ("Late returns reached 26"), but a closing year is: "Venue costs 2026"
+        # is a chart's label
+        after = raws[at[i] + 1:]
+        last = not after or all(re.fullmatch(r"(?:19|20)\d\d(?:-\d{2}){0,2}", r) for r in after)
         if t in WH and not question:
             return f"“{headline}” is a wh-label, a topic: say what is true about it"
+        if t == "may" and _month_may(raws, at[i], verbs):
+            continue                    # `12 May` is a date, not the auxiliary
         if t in AUXILIARIES:
             return None
+        if (t in verbs or (t in finite and i)) and t not in AUXILIARIES and prev not in DETERMINERS:
+            # after `the` it is a noun ("The plan slipped"), not a misplaced verb; an -s or -ed form
+            # first is a noun too ("Costs rose $3,600"), so the refusal names no verb there
+            known = known or (t, i)
         if short:
             continue
         # An -s or -ed form after a word, not after a determiner or "and", and not closing the
@@ -833,12 +1010,51 @@ def headline_problem(headline, cfg=None):
         if t in finite and i and not last and prev not in DETERMINERS | CONJUNCTIONS:
             return None
         if t in verbs and (
-            (i == 0 and (nxt in DETERMINERS or nxt in OBJECTS))
-            or (i and (prev in SUBJECTS or prev in MODALS
+            (i == 0 and (nxt in DETERMINERS or nxt in OBJECTS)
+             and (t not in nouny or _object_of(raws, at[i], strict=True)))
+            or (i and ((prev in SUBJECTS and (prev not in NOUN_SUBJECTS or t not in nouny
+                                              or _object_of(raws, at[i], strict=True)))
+                       or prev in MODALS
                        or (prev.endswith("s") and not prev.endswith(NOT_PLURAL)
-                           and prev not in DETERMINERS | AUXILIARIES)))
+                           and prev not in DETERMINERS | AUXILIARIES
+                           and (t not in nouny or (len(prev) > 1 and _object_of(raws, at[i], strict=True))))))
+            or _numbered(raws, at[i], verbs)
         ):
             return None
+    if short:
+        return (f"“{headline}” is a label: a title that short needs its verb and an “is” or a subject and "
+                "an object; state the message as a sentence")
+    if known:
+        # renders S7 (a): the verb is known, so extra_verbs changes nothing; say where it must sit
+        known, at_i = known
+        if known in verbs and at_i == 0:
+            return (f"“{headline}” names a topic: it opens with “{known}”, which reads as a label unless "
+                    f"“the”, “a”, “our” or a pronoun follows it; say who does it (“We {known} …”), "
+                    f"or write “{known.capitalize()} the …”"
+                    + ("; or, if another word is the verb, add it to admiral.extra_verbs"
+                       if known in nouny else ""))   # `Store sales rose 12%`: the noun reading stands
+        example = f"“We {known} …”, " if known in verbs else ""
+        before = raws[at[at_i] - 1].lower() if at[at_i] else ""
+        j = at[at_i] - 1
+        while j >= 0 and (_is_number(raws[j]) or raws[j].lower() in CONJUNCTIONS):
+            j -= 1
+        if j >= 0 and j < at[at_i] - 1 and len(raws[j]) == 1:
+            return (f"“{headline}” names a topic: “{raws[j]}{raws[j + 1]}” names a step, not who does it; say who "
+                    f"does it (“Step {raws[j + 1]} …”, “We {known} …”)")
+        if (before and _is_number(before)) or (before.endswith("s") and not before.endswith(NOT_PLURAL)
+                                  and before not in DETERMINERS | AUXILIARIES | CONJUNCTIONS):
+            # a subject stands before it (`Steps 1 and 2 ship in March`): what follows is no object
+            extra = (f"; or, if “{known}” is the verb here, add it to admiral.extra_verbs"
+                     if known in nouny else "")
+            what = "a pronoun, a number or a day and month" if _is_number(before) else "“our” or a pronoun"
+            return (f"“{headline}” names a topic: what follows “{known}” does not read as what it acts on; "
+                    f"follow it with “the”, “a”, {what} (“… {known} the …”){extra}")
+        if at[at_i] == len(raws) - 1 and before and before not in DETERMINERS and known in finite:
+            return (f"“{headline}” names a topic: “{known}” ends the title, where it reads as a plural noun or a "
+                    f"participle; give it what follows (“{headline} at …”, “{headline} until …”)")
+        return (f"“{headline}” names a topic: “{known}” is a verb this rule knows, with no subject before it; "
+                f"say who does it ({example}“The board …”, “Steps 1 and 2 …”), or, if another word is the verb, "
+                "add it to admiral.extra_verbs")
     return (f"“{headline}” has no verb, so it names a topic: state the message "
             "(if it does, add its verb to admiral.extra_verbs in the config)")
 
@@ -1186,6 +1402,10 @@ RULES = (
     "commodore.type-floor", "commodore.palette", "commodore.contrast", "commodore.fit.overfull",
     "commodore.fit.lines", "commodore.fit.dangling", "commodore.fit.width", "commodore.title",
     "commodore.slide-count", "commodore.invented-number", "commodore.links",
+    # renders-plan S1: the plan first, its dates and costs, and the captain page's colours
+    "plan.block", "plan.dated", "captain.contrast",
+    # renders-plan S2: the decks carry the plan
+    "plan.carried",
 )
 
 # ------------------------------------------------------------------------------------------------
@@ -1572,10 +1792,35 @@ def _code_of(text):
     return "\n".join([body for _, body in parts] + re.findall(r"<[^>]+>", text))
 
 
+def captain_contrast(path, md, cfg):
+    """`captain.contrast` (renders-plan S1): on the page of a review the cutover holds,
+    the text pairs the generated page paints, ink, muted and accent on paper and ink on a code block's
+    raised ground, at 4.5:1 (WCAG 2.1 SC 1.4.3) in both themes. An older review's page keeps today's
+    verdict (R4)."""
+    if MEMO_MARK not in path.read_text(encoding="utf-8"):
+        return []                       # a page written by hand paints its own colours, not the config's
+    text = md.read_text(encoding="utf-8")
+    if not (is_review(text) and plan_first(text, cfg.plan_from)):
+        return []
+    out = []
+    for theme, c in (("light", cfg.layout), ("dark", cfg.memo["dark"])):
+        for fg, bg in (("ink", "paper"), ("muted", "paper"), ("accent", "paper"), ("ink", "raised")):
+            a, b = (parse_colour(v) if isinstance(v, str) else None for v in (c.get(fg), c.get(bg)))
+            if not (a and b):
+                out.append(("captain.contrast", f"{path.name}: {fg} on {bg} in the {theme} theme, {c.get(fg)!r} on "
+                                                f"{c.get(bg)!r}: a colour this check cannot read (#rgb, #rrggbb, rgb())"))
+                continue
+            ratio = contrast(a, b)
+            if ratio < 4.5:
+                out.append(("captain.contrast", f"{path.name}: {fg} on {bg} in the {theme} theme, {c.get(fg)} on "
+                                                f"{c.get(bg)}, is {ratio:.2f}:1; text needs 4.5:1"))
+    return out
+
+
 def check_memo(path, cfg, md=None):
     out = captain_floor(path, cfg) + contract_problems(path, cfg)
     if md is not None:
-        out += memo_drift(md, path, cfg)
+        out += memo_drift(md, path, cfg) + captain_contrast(path, md, cfg)
     text = path.read_text(encoding="utf-8")
     hosts = _load_hosts(cfg)
     bad = [u for u in MEMO_LOAD.findall(text)
@@ -1709,6 +1954,15 @@ def check_claims(root, cfg, only=None):
         name = tables.get(kind, "must_appear")
         phrases = pins[name].get(md.stem)
         if not phrases:
+            # a plan's deck carries its four anchors, which plan.carried compares from the fence: they stand
+            # as its pins, where the fence builds this deck (a deck from slides.json is read by nothing else)
+            text = md.read_text(encoding="utf-8")
+            fence, want = fence_slides(text, cfg)
+            # a review's missing anchor is plan.dated's finding; any other document's plan excuses only whole
+            anchors = plan_anchors(text)
+            if kind in tables and fence is not None and want.get(kind) and anchors \
+                    and (is_review(text) or len(anchors) == 4):
+                continue
             if cfg.claims["require_pins"]:
                 out.append(("claims.table", f"{path.name}: no {name} entry for {md.stem}, so nothing is compared"))
             continue
@@ -2190,7 +2444,7 @@ def chrome(page_html, cfg, budget_ms=15000, shot=None):
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "page.html"
         page.write_text(page_html, encoding="utf-8")
-        args = [binary, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+        args = [binary, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--use-mock-keychain",
                 f"--virtual-time-budget={budget_ms}", f"--window-size={cfg.canvas_w},{cfg.canvas_h}"]
         args += [f"--screenshot={shot}"] if shot else ["--dump-dom"]
         # Headless Chrome occasionally hangs on exit; a hung run is retried once, never in a loop.
@@ -2454,27 +2708,39 @@ def deck_index(md, ids, cfg):
     return index
 
 
+def fence_slides(text, cfg):
+    """(slides, {kind: wanted}) of a document's deck fence; (None, {}) with no fence, and slides None
+    with the kinds an empty fence wants when its JSON does not parse (the builder names that). A fence builds
+    the admiral unless every slide is the commodore's alone, and the commodore once any slide carries
+    what only it shows: words in the fence that no deck shows are the stale-render trap waiting for its
+    first correction."""
+    found = deck_fences(text, cfg)
+    if not found:
+        return None, {}
+    try:
+        slides = json.loads(found[0][1])
+    except ValueError:
+        slides = None                   # the builder's own refusal names it, at `pitch build`
+    shown = slides if isinstance(slides, list) else []
+    return (shown if isinstance(slides, list) else None), {
+        "admiral": admiral_wanted(shown),
+        "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False)
+                         for x in shown)}
+
+
 def check_documents(root, cfg, only=None):
     """What a document owes on its own: a captain review its template's shape, a deck fence a deck."""
     out = []
     for md in documents(root, cfg, only):
         text = md.read_text(encoding="utf-8")
         if is_review(text):
-            out += review_problems(text, md.name)
-        found = deck_fences(text, cfg)
-        if not found:
+            out += review_problems(text, md.name, cfg.plan_from)
+        slides, want = fence_slides(text, cfg)
+        if not want:
             continue
-        try:
-            slides = json.loads(found[0][1])
-        except ValueError:
-            slides = None                   # the builder's own refusal names it, at `pitch build`
-        slides = slides if isinstance(slides, list) else []
-        # A fence builds the admiral unless every slide is the commodore's alone, and the commodore
-        # once any slide carries what only it shows: words in the fence that no deck shows are the
-        # stale-render trap waiting for its first correction.
-        want = {"admiral": admiral_wanted(slides),
-                "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False)
-                                 for x in slides)}
+        if slides is not None:          # a fence that does not parse is the builder's refusal, not a plan's
+            out += plan_carried(text, md.name, slides, [k for k, wanted in want.items() if wanted],
+                                cfg.naming["deck_fence"])
         for kind, wanted in want.items():
             deck = md.with_name(md.stem + cfg.naming[f"{kind}_suffix"])
             if wanted and not (deck / "project" / "deck.json").exists():
@@ -2692,6 +2958,7 @@ def _starts_block(line):
 def _blocks(rows, cfg, unplaced):
     """HTML for a list of (line number, text) rows, recursively for quotes and list items."""
     out, i = [], 0
+    section, planned = None, False      # the `## ` heading above, and whether the plan's table is placed
     while i < len(rows):
         n, line = rows[i]
         s = line.strip()
@@ -2723,6 +2990,7 @@ def _blocks(rows, cfg, unplaced):
             if IMAGE.search(line):
                 unplaced.append((n, "an image in a heading: upload it and place it by hand"))
             level = len(h.group(1))
+            section = h.group(2).strip() if level == 2 else section
             out.append(f"<h{level}>{_inline(h.group(2))}</h{level}>")
             i += 1
             continue
@@ -2740,7 +3008,12 @@ def _blocks(rows, cfg, unplaced):
                     unplaced.append((rows[j][0], "an image in a table: upload it and place it by hand"))
                 body.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in _cells(rows[j][1])) + "</tr>")
                 j += 1
-            out.append(f"<table>\n<thead><tr>{head}</tr></thead>\n<tbody>\n" + "\n".join(body) + "\n</tbody>\n</table>")
+            # The steps table under `## The plan` takes the class PLAN_CSS styles, its labels the steps' own
+            # (Done when, By); no other table does, a table of another header under that heading included.
+            steps = [c.replace(NBSP, " ").lower() for c in _cells(line)] == PLAN_HEADER
+            mark = ' class="plan"' if section == "The plan" and steps and not planned else ""
+            planned = planned or bool(mark)
+            out.append(f"<table{mark}>\n<thead><tr>{head}</tr></thead>\n<tbody>\n" + "\n".join(body) + "\n</tbody>\n</table>")
             i = j
             continue
         if s.startswith(">"):
@@ -2842,6 +3115,25 @@ def _list(rows, i, cfg, unplaced):
     return f"<{tag}{attr}>\n" + "\n".join(f"<li>{h}</li>" for h in items) + f"\n</{tag}>", i
 
 
+# The plan's steps table (renders-plan S1, R7): its date and cost columns never break, and under 560 px
+# each step stacks as a block, so a phone reads a step whole: there a long cost wraps, the date never. Written only into a page whose document
+# holds `## The plan`, so every other page stays byte for byte what it was.
+PLAN_CSS = """table.plan th:nth-child(n+3), table.plan td:nth-child(n+3) { white-space: nowrap; }
+@media (max-width: 560px) {
+  table.plan, table.plan tbody { display: block; }
+  table.plan thead { display: none; }
+  table.plan tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--muted); }
+  table.plan td { display: inline; border: 0; padding: 0; }
+  table.plan td:nth-child(1) { display: block; font-weight: 600; }
+  table.plan td:nth-child(2) { display: block; color: var(--muted); }
+  table.plan td:nth-child(2)::before { content: "Done when "; }
+  table.plan td:nth-child(3)::before { content: "By "; }
+  table.plan td:nth-child(4)::before { content: " \\00b7  "; }
+  table.plan td:nth-child(4) { white-space: normal; }
+}
+"""
+
+
 def memo_page(md, cfg):
     """(html, unplaced): the captain page for a document, or the blocks it could not place, as
     [(line, what)]; the page is None when any block could not be placed."""
@@ -2864,6 +3156,7 @@ def memo_page(md, cfg):
     def px(n):                          # a raised floor raises every size under it, or the page fails its own check
         return f"{max(n, floor)}px"
     face = f'<link rel="stylesheet" href="{cfg.face_href}">\n' if cfg.face_href else ""
+    plan_css = PLAN_CSS if '<table class="plan">' in body else ""
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -2890,7 +3183,7 @@ th, td {{ text-align: left; vertical-align: top; padding: 8px; border-bottom: 1p
 pre {{ background: var(--raised); padding: 12px 16px; overflow-x: auto; }}
 code {{ font-family: ui-monospace, Menlo, monospace; font-size: {px(16)}; }}
 hr {{ border: 0; border-top: 1px solid var(--muted); margin: 32px 0; }}
-</style>
+{plan_css}</style>
 </head>
 <body>
 <main>
@@ -2924,11 +3217,19 @@ def memo_drift(md, path, cfg):
 # The template is skills/captain/TEMPLATE.md; its headings are the names below, word for word, so
 # this check and the reader find the same parts. Checked, and why: the title names the kind and the
 # date (the deck's cover reads it); a `For:` line names the reader, whom the plain-words test needs;
-# the five sections in order, the answer first; each option's four lines, of which the one most
-# often dropped asks something of the captain; the best three, ranked; a D-list in the repo's
-# shape. Whether the words are plain is the reader's test, never a lint.
+# the five sections in order, the answer first; a D-list in the repo's shape. Whether the words are
+# plain is the reader's test, never a lint.
+#
+# Two templates, by the cutover (renders-plan S1, D1-A): a review dated on or after `review.plan_from`,
+# or holding `## The plan` at any date, is plan first (PLAN_SECTIONS): its plan held by `plan.block` and
+# `plan.dated`, each other way a bullet under `Why not another way`. An older review, or one whose title
+# date does not read (`review.title` says so), checks as it always did (REVIEW_SECTIONS): each option's
+# four lines, of which the one most often dropped asks something of the captain, and the best three,
+# ranked. A landing must not turn an adopter's older review red; a date that does not read is never
+# today's, so a check gives the same verdict on any day.
 
 REVIEW_SECTIONS = ("The answer", "Where things stand", "The options", "The best three", "Decisions")
+PLAN_SECTIONS = ("The answer", "The plan", "Where things stand", "Why not another way", "Decisions")
 OPTION_LINES = ("You get at the end", "It costs", "It needs from you", "The one risk")
 REVIEW_KIND = re.compile(r"\((?:captain|executive) review\b", re.I)
 REVIEW_TITLE = re.compile(r"^# .*\((?:captain|executive) review,\s*(\d{4}-\d{2}-\d{2})\)\s*$", re.I)
@@ -2960,7 +3261,38 @@ def is_review(text):
     return bool(REVIEW_KIND.search(title))
 
 
-def review_problems(text, name):
+def _sections(lines):
+    """({heading: [(line number, line)]}, [headings in order]) of a document's `## ` sections."""
+    sections, order, cur = {}, [], None
+    for n, raw in lines:
+        h = HEADING.match(raw)
+        if h and len(h.group(1)) == 2:  # as the memo's renderer reads it: `## The plan ##` is the plan
+            cur = h.group(2).strip()
+            order.append(cur)
+            sections[cur] = []
+        elif cur is not None:
+            sections[cur].append((n, raw))
+    return sections, order
+
+
+def review_date(text):
+    """The date a review's title names, or None when it names none the calendar has."""
+    title = next((raw for _, raw in body_lines(text) if raw.startswith("# ")), "")
+    m = REVIEW_TITLE.match(title)
+    return datetime.date.fromisoformat(m.group(1)) if m and _date(m.group(1)) else None
+
+
+def plan_first(text, plan_from=None):
+    """Whether a review is held to the plan-first template: it holds `## The plan`, or its title's date
+    is on or after the cutover. A date that does not read is before it."""
+    _, order = _sections(body_lines(text))
+    if "The plan" in order:
+        return True
+    at = review_date(text)
+    return bool(at and at >= (plan_from or datetime.date.fromisoformat(DEFAULTS["review"]["plan_from"])))
+
+
+def review_problems(text, name, plan_from=None):
     lines = body_lines(text)
     out = []
     title = next((raw for _, raw in lines if raw.startswith("# ")), "")
@@ -2970,21 +3302,28 @@ def review_problems(text, name):
                                     "`(executive review, <yyyy-mm-dd>)`"))
     if not any(re.match(r"^For:\s*\S", raw) for _, raw in lines):
         out.append(("review.title", f"{name}: no `For:` line naming the reader"))
-    sections, order, cur = {}, [], None
-    for n, raw in lines:
-        if raw.startswith("## "):
-            cur = raw[3:].strip()
-            order.append(cur)
-            sections[cur] = []
-        elif cur is not None:
-            sections[cur].append((n, raw))
-    for s in REVIEW_SECTIONS:
-        if s not in sections:
+    sections, order = _sections(lines)
+    plan = plan_first(text, plan_from)
+    want = PLAN_SECTIONS if plan else REVIEW_SECTIONS
+    for s in want:
+        if s not in sections and s != "The plan":   # a missing plan is plan.block's, with its reason
             out.append(("review.sections", f"{name}: no `## {s}`"))
-    present = [h for h in order if h in REVIEW_SECTIONS]
-    if present != [s for s in REVIEW_SECTIONS if s in present]:
+    present = [h for h in order if h in want]
+    if present != [s for s in want if s in present]:
         out.append(("review.sections", f"{name}: sections out of order: {', '.join(present)}"))
-    options = []
+    if plan:
+        out += [("review.options", f"{name}{msg}") for msg in _other_ways(sections.get("Why not another way"))]
+        out += plan_problems(text, name, plan_from)
+    else:
+        out += _options(sections, name)
+    if "Decisions" in sections:
+        out += [("review.decisions", f"{name}: {msg}") for msg in _d_list(sections["Decisions"])]
+    return out
+
+
+def _options(sections, name):
+    """The older template's options: each with its four lines, and the best three ranked."""
+    out, options = [], []
     for n, raw in sections.get("The options", []):
         if raw.startswith("### "):
             options.append((raw[4:].strip(), n, []))
@@ -3002,10 +3341,514 @@ def review_problems(text, name):
         want = min(3, len(options)) if options else 3
         if len(ranked) != want:
             out.append(("review.options", f"{name}: The best three holds {len(ranked)} numbered items, want {want}"))
-    if "Decisions" in sections:
-        out += [("review.decisions", f"{name}: {msg}") for msg in _d_list(sections["Decisions"])]
     return out
 
+
+OTHER_WAY = re.compile(r"^[-*+]\s+\*\*[^*]+:\*\*\s*\S")
+
+
+def _other_ways(rows):
+    """`Why not another way` (R5): each other way a top-level bullet, `- **<the way>:** <what it costs>`;
+    a real choice among them is a D-item, not a ranking. Messages start after the document's name."""
+    if rows is None:
+        return []                       # the missing section is review.sections'
+    bullets = [(n, raw) for n, raw in rows if re.match(r"^[-*+]\s", raw) and not RULE_LINE.match(raw)]
+    if not bullets:
+        return [": Why not another way holds no other way (`- **Change nothing:** <what it costs>`)"]
+    return [f":{n}: an other way is a bullet `- **<the way>:** <what it costs>`, not {raw.strip()[:40]!r}"
+            for n, raw in bullets if not OTHER_WAY.match(raw)]
+
+
+# ------------------------------------------------------------------------------------------------
+# The plan (renders-plan S1): its seven parts, and its dates and costs
+# ------------------------------------------------------------------------------------------------
+#
+# Ported from the renders-plan design's scripts/plan_check.py, less its fallback to today's date: a
+# review whose title date does not read gets `review.title`, and the plan rules that need a date to
+# count from (a day and month as a date, the steps in order) wait for it. Standard library only (R14).
+
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+PLAN_DATE = re.compile(r"\b(\d{1,2}) (%s)\b|\b(\d{4})-(\d{2})-(\d{2})\b" % "|".join(MONTHS))
+# a step's `By` cell may also be `March 14` (groups 6-7), whole: in running prose a month then a number is as
+# often a count ("26 in February, 14 since") as a date
+# a month-first or ordinal date, which the plan's anchors do not read: `March 9`, `9th March`, `the 9th of March`;
+# a month then a count is no date (`the April 12-hour shift`, `May 3 of you`)
+PLAN_DATE_ODD = re.compile(r"\b(?:%s) \d{1,2}(?:st|nd|rd|th)?\b(?![-\w]|\s+of\b)|\b\d{1,2}(?:st|nd|rd|th)(?: of)? (?:%s)\b"
+                           % ("|".join(MONTHS), "|".join(MONTHS)))
+PLAN_BY_DATE = re.compile(PLAN_DATE.pattern + r"|^\s*(%s) (\d{1,2})\s*$" % "|".join(MONTHS))
+# `$1.2M` and `$1.2 million` are one figure, as numbers() reads them
+PLAN_MONEY = re.compile(r"([$€£])\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:thousand|million|billion|bn)\b|[KMBkmb]?\b)", re.I)
+PLAN_SCALE = {"": 1, "k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9, "bn": 1e9}
+# a range of days or money, whose first end the plain patterns miss: `6–20 June`, `$1.3–1.7K`, `$1,300-$1,700`
+PLAN_DATE_RANGE = re.compile(r"\b(\d{1,2})\s?[–-]\s?(\d{1,2}) (%s)\b" % "|".join(MONTHS))
+PLAN_MONEY_RANGE = re.compile(r"([$€£])\s?(\d[\d,]*(?:\.\d+)?)\s?[–-]\s?[$€£]?\s?(\d[\d,]*(?:\.\d+)?)"
+                              r"(\s?(?:thousand|million|billion|bn)\b|[KMBkmb]?\b)", re.I)
+PLAN_NUMBER = re.compile(r"\b\d[\d,.]*\b")
+PLAN_LABEL = re.compile(r"^\*\*(We build|It costs|We need from you|We will know[^:*]*|If it fails|Not in this plan):\*\*\s*(.*)$")
+PLAN_PARTS = ("We build", "It costs", "We need from you", "We will know", "If it fails", "Not in this plan")
+PLAN_HEADER = ["who does what", "done when", "by", "cost"]
+PLAN_FREE = {"nothing", "none", "0", "$0", "free"}
+PLAN_VAGUE = re.compile(r"\b(tbd|tbc|unknown)\b|\?", re.I)
+# time written in words is a cost too: `four Saturdays`, `two evenings`, `a weekend`
+# the words between a count and its time word describe it (`four volunteer Saturdays`); a preposition or
+# a determiner there starts another phrase (`two quotes by Friday`, `an answer next month`), never time spent
+PLAN_TIME_GAP = r"(?:(?!(?:by|next|this|per|until|before|after|in|on|at|of|for|from|to|a|an|the|every|each)\s)[a-z'-]+\s+)"
+PLAN_TIME_WORDS = re.compile((r"\b(?:a|an|one|%s)\s+" + PLAN_TIME_GAP + r"{0,2}?"
+                              r"(?:hours?|evenings?|weekends?|afternoons?|fortnights?|shifts?|%s)\b")
+                             % ("|".join(sorted(NUMBER_WORDS)), "|".join(sorted(TIME_WORDS | {w + "s" for w in TIME_WORDS}))),
+                             re.I)
+
+
+def _amount(m):
+    return float(m.group(2).replace(",", "")) * PLAN_SCALE[m.group(3).strip().lower()]
+
+
+def _money_text(v):
+    """An amount as a reader writes it: 1200000 is `1,200,000`, 2.5 is `2.5`."""
+    return f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
+def _when(m, ref):
+    """A matched date as a date: a day and month with no year is its first occurrence from a month before
+    the review on (a plan runs forward from its review), so `20 May` in a review of 2 November is next May.
+    Raises ValueError on a date the calendar lacks (`31 April`)."""
+    if m.group(3):
+        return datetime.date(int(m.group(3)), int(m.group(4)), int(m.group(5)))
+    month, day = (m.group(6), m.group(7)) if m.re is PLAN_BY_DATE and m.group(6) else (m.group(2), m.group(1))
+    year = re.match(r",?\s+(\d{4})\b", m.string[m.end():])   # `10 March 2027` says its year
+    if year and ref.year - 1 <= int(year.group(1)) <= ref.year + 5:   # `20 December, 2000 visitors` does not
+        return datetime.date(int(year.group(1)), MONTHS.index(month) + 1, int(day))
+    floor = ref - datetime.timedelta(days=31)
+    for year in (floor.year, floor.year + 1, floor.year + 2):   # two years on: 29 February
+        try:
+            d = datetime.date(year, MONTHS.index(month) + 1, int(day))
+        except ValueError:
+            if not (month == "February" and day == "29"):
+                raise
+            continue
+        if d >= floor:
+            return d
+    raise ValueError(f"{m.group(0)} is no date")
+
+
+def plan_parts(rows):
+    """({part: (label as written, text)}, [step rows as cell lists], header cells) of a plan section's
+    (line number, line) rows."""
+    parts, tables, cur, table, sep = {}, [], None, None, False
+    for _, raw in rows:
+        raw = raw.replace(NBSP, " ")    # a no-break space in a cell or a label reads as a space
+        m = PLAN_LABEL.match(raw.strip())
+        if m:
+            cur = next(p for p in PLAN_PARTS if m.group(1).startswith(p))
+            parts[cur] = (m.group(1), m.group(2))
+            continue
+        if raw.lstrip().startswith("|"):
+            cur = None
+            cells = _cells(raw)         # an escaped pipe or one in a code span is no cell edge
+            if table is None:
+                table, sep = (cells, []), True
+                tables.append(table)
+            elif sep and TABLE_SEP.match(raw.strip()):
+                sep = False             # the separator is the whole row after the header: a step
+            else:                       # whose first cell is `-` (no owner yet) is still a step
+                sep = False
+                table[1].append(cells)
+            continue
+        table = None
+        if not raw.strip():
+            cur = None
+        elif cur:
+            parts[cur] = (parts[cur][0], parts[cur][1] + " " + raw.strip())
+    # the steps are the table headed as the template heads it, as the memo's page reads them (another
+    # table may stand before it); with none so headed, the first table, for plan.block to name
+    header, steps = next((t for t in tables if [h.lower() for h in t[0]] == PLAN_HEADER),
+                         tables[0] if tables else (None, []))
+    return parts, steps, header
+
+
+# what names a figure in `It costs` as money the plan leaves alone: `none of the $9K grant`
+PLAN_UNTOUCHED = re.compile(r"\b(?:none|nothing|no part|no money|not)\s+(?:of|from|out of)(?:\s+(?:the|our|its))?\s*$", re.I)
+PLAN_RATE_AFTER = re.compile(r"\s*(?:/|an? (?:hour|day|night|week|month|year)\b|per\b|each\b|a head)")
+# a count right before `at`: `40 hours at $60`, `12 at $5`, `ten nights at £80`
+PLAN_RATE_COUNT = re.compile(r"\b(?:\d[\d,.]*|%s)(?:\s+(?:hours?|days?|nights?|weeks?|months?|years?|evenings?|shifts?|sessions?))?\s+at\s*$"
+                             % "|".join(sorted(NUMBER_WORDS)), re.I)
+
+
+# a count times a figure (`2 × $1.2K`, `2x $600`, `$1.2K x 2`, `$1.2 million × 2`): the figure is one unit's
+PLAN_TIMES = re.compile(r"(?:\d|\b(?:%s))\s*(?:×|\*|(?<![a-z])x(?![a-z]))\s*[$€£]"
+                        r"|[$€£]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|bn)\b|[KMBkmb])?\s*(?:×|\*|(?<![a-z])x(?![a-z]))\s*\d"
+                        % "|".join(sorted(NUMBER_WORDS)), re.I)
+
+
+def _close(a, b):
+    return abs(a - b) <= 0.005 * max(a, b, 1)
+
+
+def _step_money(steps, rates=None):
+    """{currency: the steps' money}: every figure in each Cost cell (`$0.8K tags + $0.4K printer`) but one that
+    explains another (below). A cell that names only a rate (`40 hours at $60`, `$60/hour`) names no amount:
+    its step goes to RATES, when a list is given, and adds nothing."""
+    sums = {}
+    for r in steps:
+        # what explains the cost is not more of it: a figure in parentheses, a rate (`at $60`, `$60/hour`,
+        # `$60 an hour`, `$60 each`) beside the amount, and the parts after a first figure set apart as their
+        # total (`$2.4K: $1.8K …, $0.6K …`, `$1.2K, of which $0.8K …`); figures joined by `+` all count
+        cell = re.sub(r"\([^)]*\)", " ", (r + [""] * 4)[3])
+        every = list(PLAN_MONEY.finditer(cell))
+        found = [m for m in every
+                 if not re.search(r"\bat\s*$", cell[:m.start()]) and not PLAN_RATE_AFTER.match(cell[m.end():])]
+        if every and PLAN_TIMES.search(cell):
+            after_eq = [m for m in every if re.search(r"=\s*$", cell[:m.start()])]
+            # the amount first, set apart before its product: `$1.2K: 2 × $0.6K`, `$1.2K = 2 × $0.6K`
+            first = [m for m in every[:1] if re.match(r"\s*[:=—–]", cell[m.end():]) and PLAN_TIMES.search(cell[m.end():])]
+            after_eq = after_eq or first
+            if not after_eq:
+                if rates is not None:
+                    rates.append(r)
+                continue
+            found = after_eq[-1:]
+        if every and not found:
+            # `Developer at $2.4K` and `Phase 2 developer at $2.4K for 30 hours` are their amount; a rate is a
+            # figure with its unit (`$60/hour`) or after a count (`40 hours at $60`), and never joined by `+`
+            if "+" not in cell and any(PLAN_RATE_AFTER.match(cell[m.end():])
+                                       or PLAN_RATE_COUNT.search(cell[:m.start()]) for m in every):
+                if rates is not None:
+                    rates.append(r)
+                continue
+            found = every
+        # the parts, then their total set apart (`$1.8K page + $0.6K tablet = $2.4K`): the total alone
+        if len(found) > 2 and all(x.group(1) == found[0].group(1) for x in found) \
+                and re.search(r"[:=]\s*$", cell[found[-2].end():found[-1].start()]) \
+                and _close(_amount(found[-1]), sum(_amount(x) for x in found[:-1])):
+            found = found[-1:]
+        if len(found) > 1 and "+" not in cell and all(x.group(1) == found[0].group(1) for x in found):
+            apart = cell[found[0].end():]
+            if re.match(r"\s*,?\s*of which\b", apart) or (
+                    re.match(r"\s*(?:[:=—–]|-\s)", apart)
+                    and _close(_amount(found[0]), sum(_amount(x) for x in found[1:]))):
+                found = found[:1]
+        for m in found:
+            sums[m.group(1)] = sums.get(m.group(1), 0.0) + _amount(m)
+    return sums
+
+
+def _plan_total(costs_text, total, currency=None):
+    """The money figure in `It costs` that is the total: of the figures spent (never what the money is
+    drawn on), the one equal to the steps' sum (in their currency, when one is given), else the first
+    (`$3.6K of the $9K grant` reads $3.6K); behind a label colon, the rules below. With steps that
+    cost no money, the first figure not named as untouched: `14 volunteer hours, and none of the $9K grant`
+    names no total, and `$3.6K of the $9K grant` names $3.6K, which the steps do not add up to."""
+    found = list(PLAN_MONEY.finditer(costs_text))
+    if not total:
+        # with no step money, a figure is spent only where it opens `It costs` or is taken of or from
+        # (`$3,600 of the grant`); not in parentheses, nor what time is worth or what someone lends
+        bare = re.sub(r"\([^)]*\)", lambda x: " " * len(x.group(0)), costs_text)
+        return next((m for m in found if not _amount(m) or (
+            bare[m.start()] != " " and not PLAN_UNTOUCHED.search(costs_text[:m.start()])
+            and not re.search(r"\b(?:worth|lends?|lent)\b(?:\s+(?:the|a|an|our|its|their))?\s*$", costs_text[:m.start()], re.I)
+            and (not costs_text[:m.start()].strip() or re.match(r"\s+(?:of|from)\b", costs_text[m.end():], re.I)))), None)
+    def equal(ms):
+        return next((m for m in ms if (currency is None or m.group(1) == currency)
+                     and abs(_amount(m) - total) <= 0.005 * max(_amount(m), 1)), None)
+    # what the money is drawn on is no total: `Within the $9K grant: $3.6K`, `$3.6K of the $9K grant`; a bare
+    # `of`, `from` or `in` is the spend's own (`A spend of $3.6K:`, `We put in $3.6K:`), so those need a
+    # determiner before the pool, while `within` and `out of` need none; nor is a rate (`at $60`, `$60 an hour`)
+    spent = [m for m in found if not re.search(
+        r"\b(?:(?:within|out of)(?:\s+(?:the|our|its|a|an|their))?|(?:of|from|in)\s+(?:the|our|its|a|an|their))\s*$",
+        costs_text[:m.start()], re.I)
+        and not re.search(r"\bat\s*$", costs_text[:m.start()]) and not PLAN_RATE_AFTER.match(costs_text[m.end():])]
+    # the parts, then their total (`$1.2K for tags, $2.4K for the page. Total: $3.6K`, `$1.2K + $2.4K = $3.6K`):
+    # the total, wherever a colon stands
+    if len(spent) > 2 and _close(_amount(spent[-1]), sum(_amount(x) for x in spent[:-1])):
+        return spent[-1]
+    head = re.search(r":\s", costs_text)
+    after = [m for m in spent if head and m.start() > head.start()]
+    # a figure labelled the total after the colon (`… for the page. Total: $3.6K`, `…: $3.6K in all`) is the
+    # total; a pool's "total" behind a label (`Grant total: $9K. We spend $3.6K.`) reads as one, and is refused
+    named = [m for m in after if re.search(r"\btotal\b\s*[:=,-]?\s*(?:of\s+)?$", costs_text[:m.start()], re.I)
+             or re.match(r"\s+in all\b", costs_text[m.end():], re.I)]
+    if named:
+        return equal(named) or named[0]
+    # the total stands before its breakdown (`$3.6K of the grant, once: $1.2K for tags, $2.4K for the page`):
+    # a part after the first colon that happens to equal the steps' sum is no total
+    before = [m for m in spent if head and m.start() < head.start()]
+    if before:
+        return equal(before) or before[0]
+    if after:
+        # a label first (`The grant: $9K, of which we spend $3.6K`): the figure a spend word names, else the
+        # first, so parts behind a label with no total (`Tags and page: $1.2K and $2.4K`) are refused
+        used = [m for m in after if re.search(r"\b(?:spend|spends|spending|use|uses|using|of which)\s*$",
+                                              costs_text[:m.start()], re.I)
+                or re.match(r"\s+(?:spent|used)\b", costs_text[m.end():], re.I)]
+        return (used or after)[0]
+    # never a pool the steps happen to equal: `$3.6K of the $9K grant` with steps at $9K says $3.6K
+    return equal(spent) or (spent or found or [None])[0]
+
+
+def plan_problems(text, name, plan_from=None):
+    """plan.block and plan.dated for a captain review held to the plan-first template (`plan_first`)."""
+    if not plan_first(text, plan_from):
+        return []
+    sections, order = _sections(body_lines(text))
+    if "The plan" not in sections:
+        return [("plan.block", f"{name}: no `## The plan`: the review says what to decide and never what is built, "
+                               "in what order, by when, or how we will know")]
+    out = []
+    if "The answer" not in order or order.index("The plan") != order.index("The answer") + 1:
+        out.append(("plan.block", f"{name}: `## The plan` does not sit straight after `## The answer`"))
+    parts, steps, header = plan_parts(sections["The plan"])
+    for p in PLAN_PARTS:
+        if p not in parts or not parts[p][1].strip():
+            label = "We will know by <date>" if p == "We will know" else p   # the template's label
+            out.append(("plan.block", f"{name}: the plan has no `**{label}:**` line"))
+    if [h.lower() for h in header or []] != PLAN_HEADER:
+        out.append(("plan.block", f"{name}: the plan's steps are a table headed Who does what, Done when, By, Cost"))
+        return out
+    if not 1 <= len(steps) <= 7:
+        out.append(("plan.block", f"{name}: {len(steps)} steps; a plan a reader can hold has one to seven"))
+    ref = review_date(text)             # None: review.title's finding; no date to count a day and month from
+    last = None
+    for r in steps:
+        r = (r + [""] * 4)[:4]
+        if not r[1]:
+            out.append(("plan.dated", f"{name}: step {r[0]!r} has no `Done when`"))
+        d = PLAN_BY_DATE.search(r[2])
+        if not d:
+            out.append(("plan.dated", f"{name}: step {r[0]!r} has no date under `By` ({r[2]!r})"))
+        elif ref:
+            try:
+                at = _when(d, ref)
+            except ValueError:
+                out.append(("plan.dated", f"{name}: step {r[0]!r} is done by {d.group(0)}, which is no date"))
+                at = None
+            if at and last and at < last:
+                out.append(("plan.dated", f"{name}: step {r[0]!r} is done by {d.group(0)}, before the step above it"))
+            last = at or last
+        if not PLAN_MONEY.search(r[3]) and r[3].strip().rstrip(".").lower() not in PLAN_FREE and (
+                PLAN_VAGUE.search(r[3]) or not (PLAN_NUMBER.search(r[3]) or PLAN_TIME_WORDS.search(r[3]))):
+            out.append(("plan.dated", f"{name}: step {r[0]!r} names no cost ({r[3]!r}); write money, time, or `nothing`"))
+    rates = []
+    sums = _step_money(steps, rates)
+    for r in rates:
+        out.append(("plan.dated", f"{name}: step {r[0]!r}'s cost names a rate and no amount ({r[3]!r}); "
+                                  "write what the step comes to"))
+    if len(sums) > 1:
+        out.append(("plan.dated", f"{name}: the steps cost in {len(sums)} currencies ({', '.join(sorted(sums))}); "
+                                  "one plan adds up in one"))
+    currency, total = next(iter(sums.items())) if len(sums) == 1 else (None, sum(sums.values()))
+    costs_text = parts.get("It costs", ("", ""))[1]
+    costs = _plan_total(costs_text, total, currency)
+    # `It costs: nothing.`, `nothing from the grant, and …`, `six Saturdays and a weekend`: no money, stated
+    words = costs_text.strip().rstrip(".").lower()
+    # a leading free word stands alone, before `of`/`from`/`at all`, or before its reason after a comma, colon,
+    # dash, full stop or parenthesis (`nothing; the shelf is donated`, `nothing. The shelf is donated`); `nothing known yet` says the cost is unknown
+    lead = bool(re.match(r"(?:nothing|none|free|\$?0)(?:\s*[,;:—–(]|\.\s|\s+-\s|\s+(?:of|from)\b|\s+at all\b|$)", words))
+    free = not total and not PLAN_VAGUE.search(costs_text) and (
+        words in PLAN_FREE or lead or bool(PLAN_TIME_WORDS.search(costs_text)))
+    if "It costs" in parts and not costs and not free and (total or not PLAN_NUMBER.search(costs_text)):
+        out.append(("plan.dated", f"{name}: `It costs` names no figure"))
+    elif costs and currency and costs.group(1) != currency:
+        out.append(("plan.dated", f"{name}: `It costs` says {costs.group(0)}, and the steps cost in {currency}"))
+    elif costs and len(sums) < 2 and abs(_amount(costs) - total) > 0.005 * max(_amount(costs), 1):
+        out.append(("plan.dated", f"{name}: the steps' money adds up to {_money_text(total)}, and `It costs` says {costs.group(0)}"))
+    need = parts.get("We need from you", ("", ""))[1]
+    know_label, know_text = parts.get("We will know", ("", ""))
+    # the anchors read day-first or ISO only: a month-first or ordinal date there would leave another
+    # date as the anchor (`a yes by March 9` answered by the 14 March it also names), so it is refused
+    for key, part, said in (("We need from you", "We need from you", need),
+                            ("We will know", "We will know by <date>", know_label)):
+        odd = PLAN_DATE_ODD.search(said) if key in parts else None
+        if odd:
+            out.append(("plan.dated", f"{name}: `{part}` writes {odd.group(0).strip()}; write the day first "
+                                      "(`9 March`) or an ISO date, as the steps' dates are read"))
+    if "We need from you" in parts and not PLAN_DATE.search(need) and not PLAN_DATE_ODD.search(need):
+        out.append(("plan.dated", f"{name}: `We need from you` names no date to answer by"))
+    if "We will know" in parts and not PLAN_DATE.search(know_label) and not PLAN_DATE_ODD.search(know_label):
+        out.append(("plan.dated", f"{name}: `We will know by <date>` names no date"))
+    if "We will know" in parts and not PLAN_NUMBER.search(PLAN_DATE_ODD.sub(" ", PLAN_DATE.sub(" ", know_text))):   # a day is no measure
+        out.append(("plan.dated", f"{name}: `We will know` names no number to read on that date"))
+    return out
+
+
+
+# ------------------------------------------------------------------------------------------------
+# The plan on the decks (renders-plan S2): its four anchors on screen, and no figure the body lacks
+# ------------------------------------------------------------------------------------------------
+#
+# The number rules compare bare numbers, so `28 March` on a slide passes while the body says `4 April`
+# and still holds a 28 somewhere. plan.carried compares whole figures: a date (`14 March`, ISO, or
+# `March 14` where it ends its clause) and a money figure (`$3.6K`, read as its amount, so `$3,600` is
+# the same figure). A deck of a document with `## The plan` shows the plan's four anchors on screen
+# (the total, the first step's date, the date to answer by, the date we will know by), and no slide,
+# its notes included, holds a whole date or money figure the document's body does not state. The
+# anchors stand as the deck's pins: a plan's deck owes no `*_must_appear` entry (`claims.table`).
+
+# a month-first date only where it ends its clause (`by March 14.`): `February 26 late returns` is a count
+PLAN_MONTH_FIRST = re.compile(r"\b(%s) (\d{1,2})(?=\s*(?:[.,;:)!?|]|$|\s+\d{4}\b))" % "|".join(MONTHS), re.M)
+
+
+def _figure_key(m):
+    """A matched date or money figure as what it means: (day, month), an ISO date, or (currency, amount)."""
+    if m.re is PLAN_MONEY:
+        return (m.group(1), round(_amount(m), 2))
+    if m.re is PLAN_MONTH_FIRST or m.re is PLAN_MONTH_FIRST_ANYWHERE:
+        return (int(m.group(2)), m.group(1))
+    if m.re is PLAN_BY_DATE and m.group(6):
+        return (int(m.group(7)), m.group(6))
+    if m.group(3):                      # ISO: the same day as `14 March`, which a slide may spell
+        month = int(m.group(4))
+        return (int(m.group(5)), MONTHS[month - 1]) if 1 <= month <= 12 else m.group(0)
+    return (int(m.group(1)), m.group(2))
+
+
+PLAN_ORDINAL = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)(?: of)? (%s)\b" % "|".join(MONTHS))
+# a month written in capitals or lower case, read as written in the calendar's case; `May`/`may` stays as
+# written, since in lower case or capitals it is as often the auxiliary (`STEP 4 MAY SLIP`)
+MONTH_CASE = re.compile(r"\b(?!May\b)(?:%s)\b" % "|".join(m for m in MONTHS if m != "May"), re.I)
+PLAN_MONTH_FIRST_ANYWHERE = re.compile(r"\b(%s) (\d{1,2})\b" % "|".join(MONTHS))
+
+
+# the owner's feedback marker as keel reads it (keel's FEEDBACK_LEAD_RE and FEEDBACK_HEAD_RE, copied: a module
+# loads no peer): the template's line, `Open feedback:`, a bare `Open feedback`, `**Open feedback.**`, a heading
+_FB = r"open feedback(?: goes below this line)?"
+FEEDBACK_LEAD = re.compile(r"^(?:(\*\*|__|\*|_)%s[.:]?\1[.:]?(?:\s|$)|%s(?:[.:]?\s*$|:\s))" % (_FB, _FB), re.I)
+FEEDBACK_HEAD = re.compile(r"^ {0,3}#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*open feedback\b", re.I)
+
+
+def plan_figures(text, loose=False):
+    """{meaning: as written} of every whole date and money figure in a text: `$40` is not found in
+    `$400`, nor `2 April` in `12 April`. LOOSE reads the body, the side that states: a line break is a
+    space (Markdown wraps), and a month-first date counts anywhere (`by March 12 at the hall`)."""
+    # a tag is dropped, not spaced (`<b>21</b> March`), and a run of spaces is one: a date split by
+    # either is still that date
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
+    text = re.sub(r"[ \t\n]+" if loose else r"[ \t]+", " ", html.unescape(TAG.sub("", text)).replace(NBSP, " "))
+    text = MONTH_CASE.sub(lambda m: m.group(0).capitalize(), text)
+    found = {}
+    for pattern in (PLAN_DATE, PLAN_MONTH_FIRST_ANYWHERE if loose else PLAN_MONTH_FIRST, PLAN_MONEY):
+        for m in pattern.finditer(text):
+            found.setdefault(_figure_key(m), m.group(0).strip())
+    # the body may say `the 4th of April`, and the slide's `4 April` is stated; a slide's `29th March` is a date too
+    for m in PLAN_ORDINAL.finditer(text):
+        found.setdefault((int(m.group(1)), m.group(2)), m.group(0).strip())
+    # a range states both its ends: `6–20 June` states 6 June, `$1.3–1.7K` $1.3K (the first end takes the
+    # second's scale) and $1.7K
+    for m in PLAN_DATE_RANGE.finditer(text):
+        found.setdefault((int(m.group(1)), m.group(3)), f"{m.group(1)} {m.group(3)}")
+    for m in PLAN_MONEY_RANGE.finditer(text):
+        scale = PLAN_SCALE.get(m.group(4).strip().lower(), 1)
+        for end in (m.group(2), m.group(3)):
+            amount = float(end.replace(",", "")) * scale
+            found.setdefault((m.group(1), round(amount, 2)), f"{m.group(1)}{end}{m.group(4)}")
+    return found
+
+
+def _answer_by(need, ref):
+    """The date to answer by: the earliest date the need names (the yes comes before the work it asks
+    for: `two of you on 14 March, and a yes by 9 March` answers by 9 March). With no review date to count a
+    day and month from (a document that is no review), they count from an ISO date the need names, else
+    from its first date. A date before the review is what the need refers to, never when to answer (`a yes
+    by 9 March on the grant awarded 2 February` answers by 9 March), unless the need names no other."""
+    found = list(PLAN_DATE.finditer(need))
+    if len(found) < 2:
+        return found[0] if found else None
+    review = ref
+    if not ref:
+        iso = [m for m in found if m.group(3)]
+        try:
+            ref = (_when(iso[0], None) if iso
+                   else datetime.date(2000, MONTHS.index(found[0].group(2)) + 1, int(found[0].group(1))))
+        except ValueError:
+            return found[0]
+    dated = []
+    for m in found:
+        try:
+            dated.append((_when(m, ref), m))
+        except ValueError:
+            pass
+    dated = [d for d in dated if review and d[0] >= review] or dated
+    return min(dated, key=lambda d: d[0])[1] if dated else found[0]
+
+
+def plan_anchors(text):
+    """[(what, meaning, as written)] of a document's plan: the total, the first step's date, the date
+    to answer by, the date we will know by; [] when it holds no `## The plan`. An anchor the plan does
+    not state is left out: plan.dated names it."""
+    sections, _ = _sections(body_lines(text))
+    if "The plan" not in sections:
+        return []
+    parts, steps, header = plan_parts(sections["The plan"])
+    if [h.lower() for h in header or []] != PLAN_HEADER:
+        steps = []                      # another table is no steps: a phase or budget table states no step
+    sums = _step_money(steps)
+    currency, total = next(iter(sums.items())) if len(sums) == 1 else (None, sum(sums.values()))
+    # the total only where the steps carry money: with none, `It costs` has no sum to name (plan.dated says so)
+    found = [("the total", _plan_total(parts.get("It costs", ("", ""))[1], total, currency) if sums else None),
+             ("the first step's date", PLAN_BY_DATE.search((steps[0] + [""] * 3)[2]) if steps else None),
+             ("the date to answer by", _answer_by(parts.get("We need from you", ("", ""))[1], review_date(text))),
+             ("the date we will know by", PLAN_DATE.search(parts.get("We will know", ("", ""))[0]))]
+    return [(what, _figure_key(m), m.group(0).strip()) for what, m in found if m]
+
+
+def _screen(s, kind):
+    """What a slide shows: its title and statements, and on the commodore its detail and link texts."""
+    def listed(key):                    # a malformed slide is the builder's refusal, never a crash here
+        v = s.get(key)
+        return v if isinstance(v, list) else []
+    shown = [s.get("headline", "")] + listed("statements")
+    if kind == "commodore":
+        shown += listed("detail") + [x.get("text", "") for x in listed("links") if isinstance(x, dict)]
+    # a line each: a month-first date that ends a title (`by March 9`) still ends its clause
+    return "\n".join(t for t in shown if isinstance(t, str))
+
+
+def plan_carried(text, name, slides, kinds, deck_fence="deck"):
+    """plan.carried for a document's deck fence: SLIDES as parsed, KINDS the decks it builds. The body
+    is read as the number rule reads it (document_body): only the deck fence is blanked, so a figure
+    stated in another fence (a quoted budget line) is stated; an HTML comment, which no reader sees,
+    states nothing."""
+    anchors = plan_anchors(text)
+    if not anchors:
+        return []
+    slides = [x for x in slides if isinstance(x, dict) and isinstance(x.get("id"), str)]
+    lines = text.split("\n")
+    for a, b, info in fences(lines):
+        if info == deck_fence:
+            lines[a:b + 1] = [""] * (b + 1 - a)
+    # the cut and the comments as body_lines reads them: an `Open feedback` line inside another fence is
+    # no cut, and a comment, which no reader sees, states nothing; other fences' text stays stated
+    shown = {n for n, _ in body_lines(text)}
+    fenced = {i + 1 for a, b, _ in fences(text.split("\n")) for i in range(a, b + 1)}
+    stated = []
+    # the marker after the last D-item, as keel's feedback_section reads it: a marker-shaped prose line above
+    # the decisions is no cut. A paraphrased lead (`Open feedback (…) goes below.`) after the last D-item is pitch's
+    # own addition, which keel reads as no marker; with no D-item it is prose
+    last_d = max((n for n, raw in body_lines(text) if D_ITEM.match(raw)), default=0)
+    for n, raw in enumerate(lines, 1):
+        if n not in shown and n not in fenced:
+            continue                    # an HTML comment's line
+        if n in shown and n >= last_d and (FEEDBACK_LEAD.match(raw) or FEEDBACK_HEAD.match(raw)
+                                           or (last_d and re.match(r"Open feedback\b.*\bbelow\b", raw))):
+            break                       # the owner's feedback below it states nothing of the plan; a wrapped
+                                        # line that merely opens with the words (`Open feedback folder …`) is prose
+        stated.append(raw)
+    body = plan_figures("\n".join(stated), loose=True)
+    out = []
+    for kind in kinds:
+        deck = slides if kind == "commodore" else [x for x in slides if x.get("admiral") is not False]
+        shown = plan_figures("\n".join(_screen(x, kind) for x in deck))
+        for what, key, written in anchors:
+            if key not in shown:
+                out.append(("plan.carried", f"{name}: the {kind} deck never shows {what}, {written}, on screen; "
+                                            "a deck of a plan carries its total and its three dates"))
+        for x in deck:
+            note = x.get("note") if isinstance(x.get("note"), str) else ""
+            said = plan_figures(_screen(x, kind) + "\n" + note)
+            for key in sorted(set(said) - set(body), key=str):
+                out.append(("plan.carried", f"{name}: the {kind} deck's slide `{x['id']}` holds {said[key]}, which "
+                                            "the document's body does not state"))
+    return out
 
 def _d_list(lines):
     """Each D-item's block runs to the next item or the open-feedback line."""

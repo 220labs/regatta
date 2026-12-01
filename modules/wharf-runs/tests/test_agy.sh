@@ -30,6 +30,10 @@ export HARNESS_AGY="$T/bin/agy" STUB_AGY_CALLS="$T/agy.calls" STUB_AGY_PIDS="$T/
        HARNESS_DISPATCH="$T/dispatch" HARNESS_ACCOUNT="$T/account" STUB_ACCOUNT_CALLS="$T/account.calls" \
        HARNESS_START_WAIT=10 HARNESS_AGY_INIT_WAIT=5 HARNESS_AGY_WHO_WAIT=2 DISPATCH_RC_VENDORS=1
 mkdir -p "$T/bin"
+# Linux: an agy run starts only as a builder user walled off from its owner (D1-B; the adapter's builder_wall, the
+# harness road's since agy-linux-host). This uid stands as one: its receipt names `nobody`, another uid whose home it
+# cannot reach. Kept off the shared config dir, where a receipt would make dispatch-rc read this host as a builder's.
+printf '{"owner": "nobody"}\n' > "$T/receipt"; export HARNESS_AGY_RECEIPT="$T/receipt"
 
 # agy, as the branch's probes saw 1.4.2: every flag the adapter passes, each value checked; anything else is
 # agy's usage error (exit 2). The prompt arrives on stdin as one `user` event, after `init`.
@@ -41,11 +45,27 @@ open(os.environ["STUB_AGY_CALLS"], "a").write(json.dumps({"argv": a, "cwd": os.g
     "env": {k: os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "PLAN_HARNESS",
                                            "REGATTA_UNATTENDED", "HARNESS_DISPATCHED")}}) + "\n")
 if a == ["--help"]:
-    print("Usage: agy [options]\n  --input-format\n  --output-format\n  --mode\n  --log-file\n  --model\n  --effort\n  --conversation"
+    print("Usage: agy [options]\n  --input-format\n  --output-format\n  --mode\n  --log-file\n  --add-dir\n  --model\n  --effort\n  --conversation"
           + ("" if os.environ.get("STUB_AGY_NOSANDBOX") else "\n  --sandbox") + "\n  -p, --print")
     sys.exit(0)
+if (len(a) == 6 and a[0] == "--log-file" and a[2:] == ["-p", "/quota", "--output-format", "json"]) \
+        or a == ["-p", "/quota", "--output-format", "json"]:
+    if a[0] == "--log-file":
+        who = os.environ.get("STUB_AGY_EMAIL", "acct-a")
+        fmt = 'Headless auth: authenticated as "%s"\n' if os.environ.get("STUB_AGY_AUTH_HEADLESS") else "OAuth: authenticated successfully as %s\n"
+        open(a[1], "a").write(fmt % who)
+    rfw = float(os.environ.get("STUB_AGY_WEEK_RF") or 0.85)
+    print(json.dumps({"status": "completed", "command": {"name": "quota", "data": {
+        "description": "Google AI Ultra",
+        "groups": [{"name": "Gemini Models", "buckets": [
+            {"id": "g5", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False,
+             "remaining_fraction": 0.9, "reset_time": "2036-01-01T05:00:00Z"},
+            {"id": "gw", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False,
+             "remaining_fraction": rfw, "reset_time": "2036-01-05T00:00:00Z"}]}]}}}))
+    sys.exit(0)
 VALUED = {"--input-format": ("stream-json",), "--output-format": ("stream-json",), "--mode": ("accept-edits", "auto"),
-          "--log-file": None, "--model": None, "--effort": None, "--conversation": None}
+          "--log-file": None, "--add-dir": None, "--model": None, "--effort": None, "--conversation": None,
+          "--print-timeout": ("0",)}
 seen, log, i = set(), None, 0
 while i < len(a):
     f = a[i]
@@ -53,20 +73,32 @@ while i < len(a):
         if i != len(a) - 1:
             print("usage: -p= must come last here", file=sys.stderr); sys.exit(2)
         seen.add(f); break
-    if f == "--sandbox":
+    if f in ("--sandbox", "--dangerously-skip-permissions"):
         seen.add(f); i += 1; continue
     if f not in VALUED or i + 1 >= len(a) or (VALUED[f] and a[i + 1] not in VALUED[f]):
         print("usage: unknown or malformed flag %r" % f, file=sys.stderr); sys.exit(2)
+    if f == "--add-dir" and not os.path.isdir(a[i + 1]):
+        print("Failed to resolve add-dir path %r" % a[i + 1], file=sys.stderr); sys.exit(2)
     if f == "--log-file":
         log = a[i + 1]
     seen.add(f); i += 2
-for need in ("--input-format", "--output-format", "--mode", "--sandbox", "--log-file", "-p="):
+for need in ("--input-format", "--output-format", "--sandbox", "--log-file", "-p="):
     if need not in seen:
         print("usage: %s missing" % need, file=sys.stderr); sys.exit(2)
 open(os.environ["STUB_AGY_PIDS"], "a").write("%d\n" % os.getpid())
-open(log, "a").write("OAuth: authenticated successfully as %s\n" % os.environ.get("STUB_AGY_EMAIL", "acct-a"))
+who = os.environ.get("STUB_AGY_EMAIL", "acct-a")
+fmt = 'Headless auth: authenticated as "%s"\n' if os.environ.get("STUB_AGY_AUTH_HEADLESS") else "OAuth: authenticated successfully as %s\n"
+open(log, "a").write(fmt % who)
+open(log, "a").write(("Terminal sandbox unavailable: AppArmor restricts unprivileged user namespaces\n"
+                      if os.environ.get("STUB_AGY_UNAVAILABLE") else "")
+                     + "Print mode: enabling terminal sandbox for this session\n")
 def out(e):
     print(json.dumps(e), flush=True)
+if "--mode" not in seen:   # the empty-stdin Linux sandbox pre-flight, no model request
+    assert "--dangerously-skip-permissions" in seen and "--print-timeout" in seen
+    out({"event":"init","conversation_id":"probe"})
+    assert not sys.stdin.read()
+    sys.exit(0)
 if os.environ.get("STUB_AGY_NOINIT"):
     time.sleep(30); sys.exit(0)
 conv = os.environ.get("STUB_AGY_CONV", "conv-0001abcd")
@@ -114,12 +146,19 @@ print(json.dumps(d))
 PY
 chmod +x "$T/account"
 printf '#!/bin/sh\n[ "$1" = --slots ] && { echo "${STUB_SLOTS:-0 4}"; exit 0; }\nexit 2\n' > "$T/dispatch"; chmod +x "$T/dispatch"
-# the hook the entry names is there (a stand-in): the adapter refuses an entry whose vendor_hook.py is gone
-mkdir -p "$T/m/lighthouse/hooks"; : > "$T/m/lighthouse/hooks/vendor_hook.py"
-guards() {   # vendor-hooks' entry (plan_ag's shape), enabled unless $1 is off; $1 gone names a hook not there
-  local vh="$T/m/lighthouse/hooks/vendor_hook.py"; [ "${1:-}" = gone ] && vh="$T/gone/lighthouse/hooks/vendor_hook.py"
-  printf '{"regatta": {"enabled": %s, "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -c x %s antigravity guards", "timeout": 30}]}]}}\n' \
-    "$([ "${1:-}" = off ] && echo false || echo true)" "$vh" > "$HD/.gemini/config/hooks.json"
+# vendor-hooks' real plan_ag entry: agybuild.guards() and dispatch-queue's agy_here() require exact equality
+guards() {   # enabled unless $1 is off; $1 gone names a hook not there
+  python3 - "$B/../../lighthouse/bin/vendor-hooks" "$HD/.gemini/config/hooks.json" "${1:-}" "$T/gone/lighthouse/hooks/vendor_hook.py" <<'PY'
+import importlib.machinery, json, sys
+vh = importlib.machinery.SourceFileLoader("vh", sys.argv[1]).load_module()
+cfg = vh.plan_ag({})[0]
+if sys.argv[3] == "off":
+    cfg["regatta"]["enabled"] = False
+elif sys.argv[3] == "gone":
+    h = cfg["regatta"]["PreToolUse"][0]["hooks"][0]
+    h["command"] = h["command"].replace(str(vh.adapter()), sys.argv[4])
+open(sys.argv[2], "w").write(json.dumps(cfg) + "\n")
+PY
 }
 guards
 mkrepo() {   # DIR CONTRACT: a repo, and its worktree DIR/.claude/worktrees/w on a claude/* branch
@@ -138,7 +177,7 @@ for k in sys.argv[2].split("."):
     d = d.get(k) if isinstance(d, dict) else None
 print(d)' "$@"; }
 
-mkrepo "$T/projects/site" "- physical: none"
+mkrepo "$T/projects/site" "# Test repository"
 WT="$T/projects/site/.claude/worktrees/w"
 echo "read the brief at $WT/docs/handoff/x.md and do what it says" > "$T/prompt"
 
@@ -156,9 +195,11 @@ python3 - "$STUB_AGY_CALLS" "$WT" > "$T/argv" <<'PY'
 import json, sys
 calls = [json.loads(l) for l in open(sys.argv[1])]
 run = [c for c in calls if c["argv"] != ["--help"]][-1]
-print(" ".join(run["argv"][:7]), run["argv"][-1], run["cwd"] == sys.argv[2], json.dumps(run["env"], sort_keys=True))
+a = run["argv"]
+adds = [a[i + 1] for i in range(len(a) - 1) if a[i] == "--add-dir"]
+print(" ".join(a[:7]), a[-1], run["cwd"] == sys.argv[2], adds == [], json.dumps(run["env"], sort_keys=True))
 PY
-has "$T/argv" "--input-format stream-json --output-format stream-json --mode accept-edits --sandbox -p= True" "  argv: stream-json both ways, accept-edits, --sandbox, -p= last, in the worktree"
+has "$T/argv" "--input-format stream-json --output-format stream-json --mode accept-edits --sandbox -p= True True" "  argv: stream-json both ways, accept-edits, --sandbox, no --add-dir, -p= last, in the worktree"
 has "$T/argv" '"CLAUDECODE": null, "CLAUDE_CODE_SESSION_ID": null, "CLAUDE_CONFIG_DIR": null' "  no Claude Code variable reaches agy"
 has "$T/argv" '"PLAN_HARNESS": "agy"' "  PLAN_HARNESS says agy"
 has "$STUB_ACCOUNT_CALLS" "pick --provider antigravity --repo $T/projects/site --json" "  the login is account pick's, provider antigravity, for the checkout the fence judged"
@@ -179,6 +220,56 @@ check "$(grep -c 'content' "$STUB_AGY_CALLS.prompt" 2>/dev/null || true)/$(grep 
 STUB_PICK_EMAIL=acct-a H run --harness agy --cwd "$WT" --prompt x --name t4 > /dev/null 2>&1; check "$?" 0 "  the same login: the run starts"
 ended t4 > /dev/null
 
+echo "effort: a model whose name fixes its level is never sent a higher --effort (agy 1.5.5 refuses it)"
+: > "$STUB_AGY_CALLS"
+STUB_AGY_CONV=conv-0004eff H run --harness agy --cwd "$WT" --prompt x --name t4e --model gemini-4-argon-high --effort xhigh > /dev/null 2>"$T/err"
+check "$?" 0 "a run asked xhigh on gemini-4-argon-high starts"
+ended t4e > /dev/null
+python3 -c 'import json, sys
+run = [json.loads(l)["argv"] for l in open(sys.argv[1]) if "--model" in l][-1]
+print(run[run.index("--model") + 1], run[run.index("--effort") + 1])' "$STUB_AGY_CALLS" > "$T/argv"
+has "$T/argv" "gemini-4-argon-high high" "  sent --effort high, the name's own level"
+check "$(jget "$(rec_of t4e)" effort)/$(jget "$(rec_of t4e)" effort_run)" "xhigh/high" "  its record: xhigh asked, high run"
+H status t4e --harness agy --json 2>/dev/null | python3 -c 'import json, sys; d = json.load(sys.stdin)
+print("%s/%s" % (d.get("effort"), d["native"].get("requested_effort")))' > "$T/st"
+has "$T/st" "high/xhigh" "  harness status says high run, xhigh asked (native)"
+R4a=$(rec_of t4e)
+# bounded (macOS has no timeout(1)): a resume that hangs fails this case, never the suite's job
+STUB_AGY_CONV=conv-0004eff python3 -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit("resume hung")' python3 "$B/harness" resume conv-0004eff --harness agy --prompt y > /dev/null 2>"$T/err"
+check "$?" 0 "  a resume of it with no --effort starts"
+for _ in $(seq 1 100); do [ "$(ls "$T/hruns"/agy-*-t4e-*.json 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done
+R4=$(ls "$T/hruns"/agy-*-t4e-*.json | grep -vxF "$R4a" | head -1)
+for _ in $(seq 1 100); do [ "$(jget "$R4" ended)" != None ] && break; sleep 0.1; done
+check "$(jget "$R4" effort)/$(jget "$R4" effort_run)" "xhigh/high" "  the resumed run keeps the asked xhigh, run high (never the run effort read as asked)"
+
+echo "effort: on Neon and Hydrogen an asked xhigh picks the -xhigh id (google-models S3, G4), never -high beside --effort xhigh"
+: > "$STUB_AGY_CALLS"
+STUB_AGY_CONV=conv-0004neo H run --harness agy --cwd "$WT" --prompt x --name t4n --model gemini-4-neon-high --effort xhigh > /dev/null 2>"$T/err"
+check "$?" 0 "a run asked xhigh on gemini-4-neon-high starts"
+ended t4n > /dev/null
+python3 -c 'import json, sys
+run = [json.loads(l)["argv"] for l in open(sys.argv[1]) if "--model" in l][-1]
+print(run[run.index("--model") + 1], run[run.index("--effort") + 1])' "$STUB_AGY_CALLS" > "$T/argv"
+has "$T/argv" "gemini-4-neon-xhigh xhigh" "  sent gemini-4-neon-xhigh at --effort xhigh: the level the gate planned"
+check "$(jget "$(rec_of t4n)" effort)/$(jget "$(rec_of t4n)" effort_run)" "xhigh/xhigh" "  its record: xhigh asked, xhigh run"
+
+echo "effort: the hydrogen-xhigh arm's -xhigh id runs at --effort xhigh, whatever effort its turn asks (hydrogen-xhigh)"
+for asked in xhigh high; do
+  : > "$STUB_AGY_CALLS"
+  STUB_AGY_CONV=conv-0004hx$asked H run --harness agy --cwd "$WT" --prompt x --name t4x$asked --model gemini-4-hydrogen-xhigh --effort $asked > /dev/null 2>"$T/err"
+  check "$?" 0 "a run asked $asked on gemini-4-hydrogen-xhigh starts"
+  ended t4x$asked > /dev/null
+  python3 -c 'import json, sys
+run = [json.loads(l)["argv"] for l in open(sys.argv[1]) if "--model" in l][-1]
+print(run[run.index("--model") + 1], run[run.index("--effort") + 1])' "$STUB_AGY_CALLS" > "$T/argv"
+  check "$(cat "$T/argv")" "gemini-4-hydrogen-xhigh xhigh" "  sent gemini-4-hydrogen-xhigh at --effort xhigh, never high beside it"
+  check "$(jget "$(rec_of t4x$asked)" effort_run)" "xhigh" "  its record: run xhigh"
+done
+
 echo "refused before agy runs (exit 2)"
 : > "$STUB_AGY_CALLS"
 H run --harness agy --cwd "$T/projects/site" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "the primary checkout: refused"
@@ -191,6 +282,27 @@ has "$T/err" "disabled" "  saying so"
 rm -f "$HD/.gemini/config/hooks.json"
 H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "no hooks.json: refused"
 has "$T/err" "vendor-hooks apply" "  naming the fix"
+guards
+# the harness road's wall on Linux (agy-linux-host): the vendor road's rule, before any login is asked or agy started
+if [ "$(uname -s)" = Linux ]; then
+  : > "$STUB_AGY_CALLS"
+  HARNESS_AGY_RECEIPT="$T/no-receipt" H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"
+  check "$?" 2 "Linux: no builder receipt here (the node's own user): refused"
+  has "$T/err" "no agy builder user here: on Linux an agy build runs only as a builder user" "  naming D1-B's wall"
+  printf '{"owner": "%s"}\n' "$(id -un)" > "$T/receipt-me"
+  HARNESS_AGY_RECEIPT="$T/receipt-me" H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"
+  check "$?" 2 "Linux: a receipt naming this user itself: refused"; has "$T/err" "never a builder (D1-B)" "  saying so"
+  if [ -n "$(getent passwd bin 2>/dev/null)" ] && [ -r "$(getent passwd bin | cut -d: -f6)" ]; then
+    printf '{"owner": "bin"}\n' > "$T/receipt-open"
+    HARNESS_AGY_RECEIPT="$T/receipt-open" H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"
+    check "$?" 2 "Linux: an owner whose home this uid reads: refused"; has "$T/err" "can read its owner bin's home" "  saying so"
+  else
+    echo "  skip an owner home this uid reads: no readable bin home here"
+  fi
+  check "$(wc -l < "$STUB_AGY_CALLS" | tr -d ' ')" 0 "  agy never started by a refused run"
+else
+  echo "  skip the harness road's Linux wall: this host is $(uname -s) (a Mac's builder is its own host's make)"
+fi
 guards gone
 : > "$STUB_AGY_CALLS"
 H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "an entry naming a vendor_hook.py that is gone: refused (vendor-hooks' launcher would allow every call)"
@@ -214,8 +326,6 @@ echo site > "$T/config/wharf-runs/public-repos"
 H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "a public repo: refused"
 has "$T/err" "agy does not run in" "  in the public-repo rule's words"
 rm -f "$T/config/wharf-runs/public-repos"
-mkrepo "$T/live" "- physical: a sweep"
-H run --harness agy --cwd "$T/live/.claude/worktrees/w" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "a repo not physical: none: refused"
 STUB_SLOTS="4 4" H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "the run cap full: refused"
 STUB_PICK_NONE=1 H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "no Antigravity login may run it: refused"
 has "$T/err" "agy-x: denied repo" "  with the pick's reason"
@@ -236,7 +346,7 @@ STUB_SLOTS="4 4" HARNESS_SLOTS="0 1" H run --harness agy --cwd "$WT" --prompt x 
 check "$?" 2 "  HARNESS_SLOTS without HARNESS_DISPATCHED is no count: --slots decides"
 
 echo "the vendor fence: a confidential repo only on a login its tenant owns"
-mkrepo "$T/projects/conf" "- physical: none"
+mkrepo "$T/projects/conf" "# Test repository"
 printf '{"repos": {}, "scopes": {"all": {"repos": ["*"]}, "conf": {"confidential": true, "repos": ["%s"]}}}\n' "$T/projects/conf" > "$T/conf.json"
 export CLAUDE_REPOS_JSON="$T/conf.json"; : > "$STUB_ACCOUNT_CALLS"; : > "$STUB_AGY_CALLS"
 REGATTA_ACCOUNT="$T/account" H run --harness agy --cwd "$T/projects/conf/.claude/worktrees/w" --prompt x > /dev/null 2>"$T/err"
@@ -293,6 +403,11 @@ print("peer-line:", q.eligibility(e, "buildbox", feats={"buildbox": {"agy"}}))
 LB = os.path.join(os.environ["HOME"], ".local", "bin")
 os.makedirs(LB, exist_ok=True)
 os.symlink(T + "/bin/agy", os.path.join(LB, "agy")); q._AGY.clear()   # agy_here reads once per process
+# Linux: agy_here holds the builder's wall too (agy-linux-host): with no receipt this uid is a node's own user; with one
+# naming another uid it cannot reach, a walled builder (the receipt only for this block: dispatch-rc reads it as well)
+SRC = os.path.join(os.environ["REGATTA_CONFIG"], "wharf-runs", "builder-source")
+print("unwalled:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}})); q._AGY.clear()
+os.makedirs(os.path.dirname(SRC), exist_ok=True); open(SRC, "w").write('{"owner": "nobody"}\n')
 print("local-bin:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}}))
 print("installed-no-line:", q.eligibility(e, "laptop", feats={}))
 print("installed-finish-line:", q.eligibility(e, "laptop", feats={"laptop": {"finish-queue"}}))
@@ -300,12 +415,15 @@ q._AGY.clear(); HJ = os.path.join(os.environ["HOME"], ".gemini", "config", "hook
 os.rename(HJ, T + "/hooks.away")
 print("no-guards:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}}))
 os.rename(T + "/hooks.away", HJ); q._AGY.clear()
-good = open(HJ).read(); open(HJ, "w").write(good.replace("/m/lighthouse/", "/gone/lighthouse/"))
+good = open(HJ).read(); open(HJ, "w").write(good.replace("/modules/lighthouse/hooks/vendor_hook.py", T + "/gone/lighthouse/hooks/vendor_hook.py"))
 print("gone-guards:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}}))
 open(HJ, "w").write(good); q._AGY.clear()
 import json as _j
 c = _j.loads(good); c["regatta"]["PreToolUse"][0]["matcher"] = "run_command"; open(HJ, "w").write(_j.dumps(c))
 print("narrow-matcher:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}}))
+open(HJ, "w").write(good); q._AGY.clear()
+c = _j.loads(good); c["regatta"]["PreToolUse"][0]["hooks"][0]["timeout"] = 5; open(HJ, "w").write(_j.dumps(c))
+print("drifted-timeout:", q.eligibility(e, "laptop", feats={"laptop": {"agy"}}))
 open(HJ, "w").write(good); q._AGY.clear()
 ld2 = importlib.machinery.SourceFileLoader("ag", os.path.join(os.path.dirname(sys.argv[1]), "harness_adapters", "agy.py"))
 ag = importlib.util.module_from_spec(importlib.util.spec_from_loader("ag", ld2)); ld2.exec_module(ag)
@@ -315,17 +433,25 @@ print("bad-none:", q.bad_args(e))
 print("bad-noneed:", q.bad_args(dict(e, needs=[], args=["--harness", "agy"])))
 print("bad-claude:", q.bad_args(dict(e, args=["--needs", "agy", "--harness", "claude"])))
 print("finish:", q.builtin_met(q.FINISH_NEED, "laptop") == (sys.platform == "darwin"), q.builtin_met(q.FINISH_NEED, "buildbox"))
+os.unlink(SRC)
 PY
 has "$T/q" "no-agy: laptop has no feature line, so lacks agy" "a host without agy never claims the entry"
 has "$T/q" "peer: buildbox has no feature line, so lacks agy" "  a peer meets it only by its feature line (a builder host's; the owner's D1)"
 has "$T/q" "line-noagy: laptop declares agy, but no agy here the adapter would run" "  a line naming agy on a host with no agy meets none"
 has "$T/q" "peer-line: None" "  a peer's line naming agy meets it (its own agy judged on its own claim)"
 has "$T/q" "local-bin: None" "  a line and an agy in the home folder's .local/bin meet it (Linux's install path)"
+if [ "$(uname -s)" = Linux ]; then
+  has "$T/q" "unwalled: laptop declares agy, but no agy here the adapter would run" "  …on Linux only behind the builder's wall: a node's own user meets none"
+else
+  has "$T/q" "unwalled: None" "  …a Mac's has no Linux wall (its builder is its own host's make)"
+fi
+check "$([ -e "$T/config/wharf-runs/builder-source" ] && echo left || echo gone)" gone "  …the block's receipt removed"
 has "$T/q" "installed-no-line: laptop has no feature line, so lacks agy" "  an agy installed with no line meets none: the owner's Macs run agy for the council, never a build (D1)"
 has "$T/q" "installed-finish-line: laptop lacks agy" "  nor a line that names other features"
 has "$T/q" "no-guards: laptop declares agy, but no agy here" "  an agy the adapter would refuse (no guards entry) meets none"
 has "$T/q" "gone-guards: laptop declares agy, but no agy here" "  nor one whose guards entry names a vendor_hook.py that is gone"
 has "$T/q" "narrow-matcher: laptop declares agy, but no agy here" "  nor one whose guards group's matcher narrows it to some tools (the finish review)"
+has "$T/q" "drifted-timeout: laptop declares agy, but no agy here" "  nor one whose hooks.json drifted from vendor-hooks' plan_ag (agybuild.guards)"
 has "$T/q" "blank-ps: True" "  a live pid whose start ps does not print reads as agy still (dispatch-rc's rule)"
 has "$T/q" "bad-none: None" "  --harness agy with the need: a flag an entry may carry"
 has "$T/q" "bad-noneed: --harness agy without the agy need" "  without the need: refused"
@@ -339,15 +465,21 @@ D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness bogus --dry-run
 has "$T/err" "--harness takes claude or agy" "  naming the two"
 D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy --harness agy --dry-run > /dev/null 2>&1; check "$?" 2 "--harness twice: refused"
 D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness claude --harness agy --dry-run > /dev/null 2>&1; check "$?" 2 "  claude, then agy: refused too"
+# a repo with an origin: site has none, so it reads forge none, whose vendor refusal comes first (github-optional S4);
+# each agy refusal is judged here, by its own words, so a case never passes on forge none's exit 2 (the finish's narrow round)
+mkrepo "$T/projects/site-o" "# Test repository"; git init -q --bare "$T/site-o.git"; git -C "$T/projects/site-o" remote add origin "$T/site-o.git"
 for f in --yolo --headless --probe --if-room; do
-  D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy $f --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy $f: refused"
+  D claude/laptop/2026-11-04-w --repo "$T/projects/site-o" --harness agy $f --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy $f: refused"
+  case "$f" in --if-room) w="takes no --if-room";; *) w="builds a seeded branch: no --start, --probe, --headless or --yolo";; esac
+  has "$T/err" "$w" "  by agy's own refusal ($f)"
 done
-D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy --account acct-b --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --account LABEL: refused"
+D claude/laptop/2026-11-04-w --repo "$T/projects/site-o" --harness agy --account acct-b --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --account LABEL: refused"
 has "$T/err" "agy's login is account pick --provider antigravity's" "  saying whose login it is"
 DISPATCH_MODE=dnd DISPATCH_LABEL=org.example.claude.dispatch.site.w D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy --dry-run > "$T/out" 2>"$T/err"
 has "$T/out" "DRY RUN: would" "an agy job carrying a dnd (a dnd run's --next, its plist): its dry run reads"
 hasnt "$T/out" "mode dnd" "an inherited dnd (a dnd run's --next) never rides on an agy entry: no landing follows (the finish review)"
-D claude/laptop/2026-11-04-w --repo "$T/projects/site" --harness agy --mode dnd --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --mode dnd: refused (no landing follows an agy build)"
+D claude/laptop/2026-11-04-w --repo "$T/projects/site-o" --harness agy --mode dnd --dry-run > /dev/null 2>"$T/err"; check "$?" 2 "--harness agy --mode dnd: refused (no landing follows an agy build)"
+has "$T/err" "takes no --mode dnd" "  by agy's own refusal (--mode dnd)"
 
 # Dispatched builds now use run-vendor; test_vendor.sh covers build/review/fix,
 # the cap, timeouts, identity, and every typed/coin fire through the vendor fence.
@@ -457,7 +589,55 @@ H list --harness agy --json > "$T/al" 2>/dev/null; has "$T/al" "conv-0012list" "
 H stop conv-0012list --harness agy > /dev/null 2>&1
 
 if [ -f "$B/../../lighthouse/bin/account" ]; then
-  echo "agy-pick-orca: with HARNESS_ACCOUNT unset, agy.py's _pick runs lighthouse's bin/account against Orca's card"
+  echo "real bin/account (no HARNESS_ACCOUNT stand-in): open guarded repo in confine, quota ceilings, and native login check"
+  mkrepo "$HD/projects/regatta" "- physical: none"
+  mkrepo "$HD/projects/vault" "- physical: none"
+  # the row's home is the one an agy run here uses: GEMINI_CLI_HOME's on a Mac, HOME's .gemini on Linux, where agy
+  # ignores the variable and account's run_home with it (agy-linux)
+  AGA="$T/gemini-acct"; [ "$(uname)" != Linux ] || AGA="$HD/.gemini"
+  mkdir -p "$AGA/config" "$T/claude-acct" "$T/config/regatta"
+  [ "$AGA" = "$HD/.gemini" ] || cp "$HD/.gemini/config/hooks.json" "$AGA/config/hooks.json"
+  printf 'regatta\nvault\n' > "$T/config/regatta/guarded"
+  cat > "$T/real-accounts.json" <<EOF
+{"accounts": [
+  {"label": "acct-main", "provider": "claude", "home": "$T/claude-acct", "primary": true},
+  {"label": "acct-agy", "provider": "antigravity", "home": "$AGA",
+   "rules": {"week_max": 70, "window_max": 50}}]}
+EOF
+  cat > "$T/real-tenants.json" <<'EOF'
+{"owner": {"repos": ["vault"], "logins": ["acct-main"], "confined": {"acct-agy": ["regatta"]}}}
+EOF
+  cat > "$T/real-logins.json" <<'EOF'
+{"logins": {"acct-agy": {"email": "acct-a"}}}
+EOF
+  HR() {
+    env -u HARNESS_ACCOUNT -u REGATTA_ACCOUNT \
+      ACCOUNT_AGY="$T/bin/agy" ACCOUNT_ORCA="$T/no-orca" GEMINI_CLI_HOME="$AGA" \
+      ACCOUNTS_FILE="$T/real-accounts.json" TENANTS_FILE="$T/real-tenants.json" \
+      ACCOUNT_LOGINS="$T/real-logins.json" ACCOUNT_ORCA_FILE="$T/no-orca.json" python3 "$B/harness" "$@"
+  }
+  # Cold cache (no usage-probe.json yet) + Headless auth log line: vendor_fence passes, live pick probes agy, login matches
+  STUB_AGY_AUTH_HEADLESS=1 HR run --harness agy --cwd "$HD/projects/regatta/.claude/worktrees/w" --prompt x --name tr1 --json > "$T/out" 2>"$T/err"
+  check "$?" 0 "cold cache on guarded open repo in confine: starts through real bin/account without a stand-in"
+  check "$(jget "$T/out" account)" "acct-agy" "  picked acct-agy"
+  check "$(ended tr1)" "completed" "  completed (Headless auth quoted login matched logins.json)"
+  check "$(test -s "$AGA/usage-probe.json"; echo $?)" 0 "  live pick populated usage-probe.json"
+  # Native login differs from logins.json's acct-a: refused before sending prompt
+  STUB_AGY_AUTH_HEADLESS=1 STUB_AGY_EMAIL=acct-b HR run --harness agy --cwd "$HD/projects/regatta/.claude/worktrees/w" --prompt x --name tr2 > /dev/null 2>"$T/err"
+  check "$?" 2 "native agy login differs from logins.json email: refused"
+  has "$T/err" "the native agy login is acct-b, not acct-a, the login account pick named: nothing sent" "  refusal names both logins"
+  # Vault repo outside confine: refused by vendor fence
+  HR run --harness agy --cwd "$HD/projects/vault/.claude/worktrees/w" --prompt x > /dev/null 2>"$T/err"
+  check "$?" 2 "tenant's guarded vault outside confine: refused"
+  has "$T/err" "acct-agy is confined to regatta of owner's repos" "  refusal names the confine"
+  # Quota over week_max (week 80% >= 70%): refused
+  rm -f "$AGA/usage-probe.json"
+  STUB_AGY_WEEK_RF=0.20 HR run --harness agy --cwd "$HD/projects/regatta/.claude/worktrees/w" --prompt x > /dev/null 2>"$T/err"
+  check "$?" 2 "Antigravity week 80% >= week_max 70%: refused"
+  has "$T/err" "week 80% ≥ 70% (week ceiling)" "  judged against week_max"
+  rm -f "$T/config/regatta/guarded" "$AGA/usage-probe.json"
+
+  echo "agy-pick-orca: with HARNESS_ACCOUNT unset and no agy probe, agy.py's _pick runs lighthouse's bin/account against Orca's card"
   cat > "$T/orca-real" <<'SH'
 #!/bin/sh
 if [ "$#" -ne 3 ] || [ "$1" != account ] || [ "$2" != list ] || [ "$3" != --json ]; then
@@ -482,21 +662,23 @@ for path, wk in ((sys.argv[1], 26), (sys.argv[2], 95)):
         open(path, "w"))
 PY
   : > "$STUB_AGY_CALLS"
+  rm -f "$T/orca-real.seen"
   (unset HARNESS_ACCOUNT; ACCOUNTS_FILE="$T/accts-real.json" TENANTS_FILE="$T/tenants-real.json" \
-    ACCOUNT_ORCA="$T/orca-real" ACCOUNT_ORCA_SEEN="$T/orca-real.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
+    ACCOUNT_AGY="$T/no-agy" ACCOUNT_ORCA="$T/orca-real" ACCOUNT_ORCA_SEEN="$T/orca-real.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
     ORCA_REAL_JSON="$T/orca-real-ok.json" H run --harness agy --cwd "$WT" --prompt x --name t13orca --json > "$T/out" 2>"$T/err")
   check "$?" 0 "with HARNESS_ACCOUNT unset and a fresh Orca card under ceiling: harness run --harness agy starts"
   check "$(jget "$T/out" harness)/$(jget "$T/out" account)" "agy/agy-orca" "  picked agy-orca through lighthouse's bin/account"
   check "$(ended t13orca)" "completed" "  and ended completed"
   : > "$STUB_AGY_CALLS"
+  rm -f "$T/orca-real.seen"
   (unset HARNESS_ACCOUNT; ACCOUNTS_FILE="$T/accts-real.json" TENANTS_FILE="$T/tenants-real.json" \
-    ACCOUNT_ORCA="$T/orca-real" ACCOUNT_ORCA_SEEN="$T/orca-real.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
+    ACCOUNT_AGY="$T/no-agy" ACCOUNT_ORCA="$T/orca-real" ACCOUNT_ORCA_SEEN="$T/orca-real.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
     ORCA_REAL_JSON="$T/orca-real-over.json" H run --harness agy --cwd "$WT" --prompt x > /dev/null 2>"$T/err")
   check "$?" 2 "with HARNESS_ACCOUNT unset and Orca's card over ceiling: refused before agy starts"
   has "$T/err" "agy-orca: week 95% ≥ 90% (week ceiling)" "  carrying bin/account's ceiling refusal"
   check "$(grep -vc '"--help"' "$STUB_AGY_CALLS")" "0" "  agy itself never ran"
 else
-  echo "  skip agy-pick-orca: no lighthouse/bin/account beside wharf-runs"
+  echo "  skip real bin/account cases: no lighthouse/bin/account beside wharf-runs"
 fi
 
 echo

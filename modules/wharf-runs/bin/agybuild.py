@@ -1,17 +1,18 @@
 """Antigravity on the vendor launcher's road; the harness adapter owns its argv.
 
 A private per-run home keeps the builder's conversation between turns, and
-holds only its vendor sign-in and Regatta guards. No model call at pre-flight.
+holds only its vendor sign-in, Regatta guards and, where sheep gate wrote them, its reporting
+entries. No model call at pre-flight.
 """
 import contextlib
 import hashlib
-import importlib.machinery
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import queue
-import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -19,8 +20,10 @@ import time
 
 from harness_adapters import agy, codex
 import common
+import renderrelay
+import vendorbox   # the core's launcher (its hooks/ folder, beside common): one box for every vendor turn
 
-MODEL = "gemini-4-argon-high"
+MODEL = "gemini-4-neon-high"   # a typed agy build and the cross-vendor Antigravity review: Antigravity's own default (google-models S3)
 MESSAGE_CAP = 64 * 1024
 RESULT_GRACE = 10   # s: after the result event, how long the turn waits for agy's stdout to close
 
@@ -34,101 +37,469 @@ class Held(Error):
     launcher runs no more git in that worktree (vendorlib.Tainted: no push, no review record)."""
 
 
-def guards():
+class LimitsHeld(Error):
+    """Antigravity row is over its 5-hour or weekly ceiling, or has no fresh quota reading (fail-closed)."""
+
+
+def _sheep():
+    tool = common.tool("sheep")
+    if not tool:
+        raise Error("sheep is absent")
+    return common.load_source("builder_sheep", str(tool))
+
+
+def builder_hooks_ok(cli, cfg, guards):
+    """Only our guards and, optionally, the exact entries keel's sheep gate writes.
+
+    Loading the writer also resolves its installed gate and sessionpipe seed. No
+    substring command match grants trust to a wrapper or another hook in a group.
+    A missing or older keel keeps the guards-only road.
+    """
+    if cfg == guards:
+        return True
+    try:
+        want = _sheep().builder_hooks(cli)
+    except Exception:   # an absent API, unreadable seed or refused shape never widens trust
+        return False
+    if cli == "antigravity":
+        return cfg == dict(guards, **want)
+    own = guards["hooks"]["PreToolUse"]
+    groups = want["hooks"]["PreToolUse"]
+    # vendor-hooks apply and sheep gate may run in either order, each appending its own group.
+    return any(cfg == {"hooks": dict(want["hooks"], PreToolUse=order)}
+               for order in (own + groups, groups + own))
+
+
+GUARD_RETRIES = (0.05, 0.1, 0.2, 0.4)   # s: a sweep's fast-forward and its vendor-hooks apply
+
+
+def _guards_once():
     why = agy._guards_why()
     if why:
         raise Error(why)
-    cfg = json.loads((Path(agy._gemini()) / "config/hooks.json").read_text())
+    try:
+        cfg = json.loads((Path(agy._gemini()) / "config/hooks.json").read_text())
+    except (OSError, ValueError) as ex:
+        raise Error("agy builder guards do not read (vendor-hooks apply)") from ex
     tool = common.tool("vendor-hooks")
     if not tool:
         raise Error("vendor-hooks is absent")
-    vh = importlib.machinery.SourceFileLoader("agy_builder_vendor_hooks", str(tool)).load_module()
-    if cfg != vh.plan_ag({})[0]:
-        raise Error("agy builder needs regatta's guards alone (vendor-hooks apply)")
+    vh = common.load_source("agy_builder_vendor_hooks", str(tool))
+    if not builder_hooks_ok("antigravity", cfg, vh.plan_ag({})[0]):
+        raise Error("agy builder needs regatta's guards alone or with sheep gate reporting (vendor-hooks apply, then sheep gate)")
     return cfg
+
+
+def owner_of(name):
+    """NAME's passwd entry (pw_uid, pw_dir); a test stands in for it."""
+    return pwd.getpwnam(name)
+
+
+def builder_wall(cli="agy"):
+    """Linux: None where this uid is a builder user walled off from its owner, else why (the Argon design's D1,
+    answered B for Linux nodes on 2026-11-07). An agy build never runs as a node's own user, which holds the owner's
+    knowledge repos, the Claude logins, its .codex and the gh token: the wall is the kernel's, not a guard's word, so a
+    builder that can list or search its owner's home is refused before any turn. The owner is the make receipt's
+    (`wharf-runs/builder-source`, builder-host's; dispatch-rc's builder_state reads the same file). The rule is the
+    harness adapter's (agy.builder_wall), which the harness road meets too: one wall for both agy roads. CLI names the
+    vendor in the reasons: the vendor road's Codex pre-flight asks it as "codex" (vendorlib.preflight, since
+    linux-builder-host); the Codex harness road does not ask it yet (TODO.md [agy-linux-host])."""
+    return agy.builder_wall(owner_of=lambda name: owner_of(name),
+                            linux=codex._fence().sys.platform.startswith("linux"), cli=cli)
+
+
+def guards():
+    for delay in (*GUARD_RETRIES, None):
+        try:
+            return _guards_once()
+        except Error as ex:
+            if delay is None or "vendor-hooks apply" not in str(ex):
+                raise
+            time.sleep(delay)
+
+
+def _reporting(cfg):
+    """Reporting must keep the builder's policy home, sink, outbox and lasting privacy denials,
+    rather than resolving their HOME defaults inside the disposable login box."""
+    if "sessionpipe" not in cfg:
+        return {}
+    sheep = None
+    try:
+        sheep = _sheep()
+        return sheep.reporting_env()
+    except Error:
+        raise
+    except Exception as ex:   # a link loop, a half-moved keel: a clean refusal, never a traceback
+        if sheep is not None and isinstance(ex, sheep.Refused):
+            raise Error(str(ex)) from ex
+        raise Error("sheep gate reporting does not resolve: %s" % ex) from ex
 
 
 @contextlib.contextmanager
 def home(wt):
     cfg = guards()
+    reporting = _reporting(cfg)
     f = codex._fence()
-    # Never use agy_secret's fallback to the owner's login keychain.
-    if not (Path.home() / f.BUILDER_KC).is_file():
-        raise Error("agy builder keychain is absent")
-    box = tempfile.mkdtemp(prefix="agy-build.")
+    # Never use agy_secret's fallback to the owner's login keychain. macOS: the builder's own sign-in file, else its
+    # keychain. Linux reads only the builder user's own native file (builder_signin_read checks its ownership and
+    # modes), and only behind the wall (builder_wall).
+    if f.sys.platform == "darwin" and not f.builder_signin_file() and not (Path.home() / f.BUILDER_KC).is_file():
+        raise Error("agy builder sign-in is absent: neither its own %s nor the builder keychain" % f.AGY_SIGNIN_FILE)
+    why = builder_wall()
+    if why:
+        raise Error(why)
     try:
-        env, _, _ = f._home_agy(box)
-        h = Path(env["HOME"])
-        gemini = h / ".gemini"
-        (gemini / "config/hooks.json").write_text(json.dumps(cfg))
-        (gemini / "GEMINI.md").write_text("Read %s/AGENTS.md and its Traps before editing.\n" % wt)
-        # the guards inside the turn read the launcher's config dir and registry, never the box's empty HOME's
-        env.update(REGATTA_CONFIG=str(common.CONFIG))
-        if os.environ.get("CLAUDE_REPOS_JSON"):
-            env["CLAUDE_REPOS_JSON"] = os.environ["CLAUDE_REPOS_JSON"]
-        env.update(GEMINI_CLI_HOME=str(gemini),
-                   GIT_CONFIG_GLOBAL=os.environ.get("GIT_CONFIG_GLOBAL") or str(Path.home() / ".gitconfig"))
-        yield env
+        # the home outlives one turn (the conversation between turns): vendorbox makes its folder and hands it to the
+        # fence's drop_box at the end, the fence the codex adapter loads (a suite stands in for it there)
+        with vendorbox.home("agy-build.", f.drop_box) as box:
+            env, _, _ = f._home_agy(box)
+            h = Path(env["HOME"])
+            gemini = h / ".gemini"
+            hooks_text = json.dumps(cfg)
+            (gemini / "config/hooks.json").write_text(hooks_text)
+            (gemini / "GEMINI.md").write_text("Read AGENTS.md and its Traps before editing.\n")
+            # the guards inside the turn read the launcher's config dir and registry, never the box's empty HOME's
+            env.update(reporting)
+            # No PYTHONNOUSERSITE here: child_env passes every key to the turn, whose python3 needs the builder's user
+            # site (PyYAML, turn()'s PYTHONUSERBASE). The gate's own interpreter is TODO.md [sheep-builders] (3).
+            env.update(GEMINI_CLI_HOME=str(gemini),
+                       GIT_CONFIG_GLOBAL=os.environ.get("GIT_CONFIG_GLOBAL") or str(Path.home() / ".gitconfig"),
+                       REGATTA_CONFIG=os.environ.get("REGATTA_CONFIG") or str(common.CONFIG),
+                       _hooks_json=hooks_text)
+            if os.environ.get("CLAUDE_REPOS_JSON"):
+                env["CLAUDE_REPOS_JSON"] = os.environ["CLAUDE_REPOS_JSON"]
+            yield env
     except f.FenceError as ex:
         raise Error(str(ex)) from ex
-    finally:
-        f.drop_box(box)
+
+
+def user_base():
+    """The builder's own Python user base, read with its real HOME (the python3 its PATH runs first, as the turn's
+    tools do; this launcher's own when none answers)."""
+    try:
+        r = subprocess.run(["python3", "-c", "import site; print(site.getuserbase())"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+        got = r.stdout.strip().splitlines()
+        if r.returncode == 0 and got:
+            return got[-1].strip()   # the last line, as builder-host reads it
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    import site
+    return site.getuserbase()
 
 
 def child_env(home):
-    env = agy._child_env()
-    for key in list(env):
-        # the depth _child_env just raised stays: harness and dispatch stop a chain by it
-        if (key.startswith("DISPATCH_") and key not in ("DISPATCH_DEPTH", "DISPATCH_MAX_DEPTH")) or key == "CODEX_HOME":
-            env.pop(key, None)
-    env.update(home, REGATTA_UNATTENDED="vendor-build", CLAUDE_UNATTENDED="vendor-build")
-    return env
+    # the depth _child_env just raised stays (vendorbox.turn_env keeps DEPTH_KEYS): harness and dispatch stop a chain
+    # by it; the per-run home's own keys (no `_` ones: the launcher's) over the adapter's, then the unattended marker
+    return vendorbox.turn_env(agy._child_env(), drop=("CODEX_HOME",),
+                              add={k: val for k, val in home.items() if not k.startswith("_")})
+
+
+SLOT_BYTES = 64 << 10
+SLOT_FRESH = 1200
+
+
+def _slot_json(path, uid):
+    import stat
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode) or fs.st_uid != uid or fs.st_size > SLOT_BYTES:
+            raise ValueError("slot-share file owner or type differs")
+        data = json.loads(os.read(fd, SLOT_BYTES + 1).decode())
+        if not isinstance(data, dict):
+            raise ValueError("slot-share is no object")
+        return data
+    finally:
+        os.close(fd)
+
+
+def _builder_fence_gate(wt):
+    """The owner's fresh routing permission, never the owner's quota or exhaustion records."""
+    import math
+    import pwd
+    import stat
+    _, torn = common.read_registry()
+    if torn:
+        raise LimitsHeld("owner's fence: limits unknown (scope registry unreadable)")
+    key = common.repo_key((common._checkout_of(wt) if wt else None) or wt)
+    if not key:
+        raise LimitsHeld("owner's fence: limits unknown (worktree repo key unknown)")
+    try:
+        marker = common.CONFIG / "wharf-runs/builder-source"
+        if not os.path.lexists(marker):
+            raise ValueError("no accounts registry here and no builder-source receipt")
+        source = _slot_json(marker, marker.parent.stat().st_uid)
+        share_raw = (common.config_line("wharf-runs/slot-share") or "").strip()
+        share = os.path.expanduser(share_raw) if share_raw.startswith(("/", "~")) else None
+        owner_name = source.get("owner")
+        if not share or not isinstance(owner_name, str) or owner_name in ("", ".", "..") or "/" in owner_name:
+            raise ValueError("invalid owner slot-share configuration")
+        uid = pwd.getpwnam(owner_name).pw_uid
+        st = os.lstat(os.path.join(share, owner_name))
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+            raise ValueError("slot-share directory owner differs")
+        owner = _slot_json(os.path.join(share, owner_name, "runs.json"), uid)
+        if type(owner.get("at")) is not int or not (0 <= time.time() - owner["at"] <= SLOT_FRESH):
+            raise ValueError("owner publication missing or stale")
+        if type(owner.get("cap")) is not int or not (1 <= owner["cap"] <= 999):
+            raise ValueError("owner publication missing or stale")
+    except Exception as ex:   # noqa: BLE001 — fail closed on missing/stale/torn builder state
+        raise LimitsHeld("owner's fence: limits unknown (%s)" % ex) from ex
+    ag = owner.get("antigravity")
+    if not isinstance(ag, dict):
+        raise LimitsHeld("owner's fence: limits unknown (no owner slot-share Antigravity publication)")
+    at = ag.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= time.time() - at <= SLOT_FRESH):
+        raise LimitsHeld("owner's fence: limits unknown (owner slot-share Antigravity publication is stale or missing timestamp)")
+    fence = ag.get("fence")
+    if not isinstance(fence, dict) and ag.get("eligible") is False and ag.get("repos") == {} and ag.get("why"):
+        # The publisher's early returns (no enabled row, a torn registry, no account tool) carry their reason in
+        # `why` and no fence: say that reason, never "stale". Nothing here grants; a legacy publication with
+        # repo verdicts still holds below as missing.
+        why = str(ag["why"])
+        raise LimitsHeld("owner's fence: %s" % (why if why.startswith("limits unknown") else "limits unknown (%s)" % why))
+    at = fence.get("at") if isinstance(fence, dict) else None
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= time.time() - at <= SLOT_FRESH):
+        raise LimitsHeld("owner's fence: limits unknown (routing verdict is stale or missing)")
+    repos = fence.get("repos")
+    rv = repos.get(key) if isinstance(repos, dict) else None
+    if not isinstance(rv, dict):
+        raise LimitsHeld("owner's fence: limits unknown (owner slot-share has no routing verdict for %s)" % key)
+    if rv.get("eligible") is not True:
+        raise LimitsHeld("owner's fence: %s" % (rv.get("why") or "limits unknown (routing verdict refused)"))
+
+
+def _builder_own_limits_gate():
+    """Probe the builder's native agy home and judge its own cache and exhaustion with lighthouse's rules.
+
+    No synthetic accounts.json, owner row, Orca card or sign-in file read. agy alone
+    reads the native sign-in. A failed probe can use this home's reading for at most
+    SLOT_FRESH, the same freshness bound as the owner's publication.
+    """
+    try:
+        tool = common.tool("account")
+        if not tool:
+            raise ValueError("account tool missing")
+        acct = common.load_source("agy_builder_account", str(tool))
+        a = {"label": "builder-agy", "provider": "antigravity", "home": acct.run_home("antigravity"), "rules": {}}
+        if not a["home"].is_dir():
+            raise ValueError("native agy home missing")
+        c = acct.read_cache(a)
+        # A re-login's log invalidates a cached reading of another login, even inside CACHE_S.
+        email, email_at = acct.agy_email_at(a["home"])
+        if (c and email and (email_at is None or email_at >= c["at"])
+                and str(c["limits"].get("email") or "").lower() != email.lower()):
+            c = None
+        fresh = c and 0 <= acct.now() - c["at"] < acct.CACHE_S
+        lim, at = (acct.rolled(c["limits"]), c["at"]) if fresh else acct.agy_read(a)
+        if lim is None and c and 0 <= acct.now() - c["at"] <= SLOT_FRESH:
+            lim, at = acct.rolled(c["limits"]), c["at"]
+        if lim is None:
+            raise ValueError("no own agy probe answered, none fresh cached")
+        # A fresh native probe vouches for its sign-in even when a previous run's log names an older one.
+        a["email"] = lim.get("email") or email
+        ok, why = acct.judge(a, lim, acct.now(), at=at)
+    except Exception as ex:   # noqa: BLE001 — a missing peer or unreadable builder state never grants a build
+        raise LimitsHeld("own login: limits unknown (%s)" % ex) from ex
+    if not ok:
+        raise LimitsHeld("own login: %s" % why)
+
+
+def _builder_limits_gate(wt):
+    """Both halves of the builder pre-flight, with the owner's fence checked before an own-login probe."""
+    _builder_fence_gate(wt)
+    _builder_own_limits_gate()
 
 
 def identity(wt):
-    """The tenant's pick (its refusal is the fence's) and the domain agy must be signed in to. `account pick`
-    prints no e-mail, so the address is read from agy itself (signed_in), never from the pick (the landing review)."""
-    class Context:
-        def fail(self, why, code):
-            raise Error(why)
-    # an open repo needs no pick: vendorlib.fence already ran vendor_refusal, and a builder host keeps no accounts
-    # registry (builder-host's KEYS), where the pick exits 4; a fenced repo's text still goes only to a login its
-    # tenant owns (agy._pick's rule)
-    account = agy._pick(Context(), {"repo": str(wt)}, str(wt))[0] if agy._fenced_why(str(wt)) else None
+    """The Antigravity row's ceiling/ownership verdict and the domain/email agy must be signed in to.
+    Judges 5-hour and weekly ceilings via `account pick --provider antigravity` where `accounts.json`
+    exists. On a builder (exit 4 on an open repo), the owner's `slot-share` decides routing
+    and the builder's native agy probe/cache and exhaustion decide limits via `judge()`."""
     domain = "".join(agy._config_first("wharf-runs/agy-domain").split()).lower()
     if not domain:
         raise Error("wharf-runs/agy-domain is not set")
-    return account, domain
+    fenced = agy._fenced_why(str(wt))
+    class Context:
+        def fail(self, why, code):
+            raise Error(why)
+    acct = agy._account_tool(Context())
+    if not acct:
+        if fenced:
+            raise Error("bin/account is not here to name an Antigravity login: nothing started")
+        _builder_limits_gate(wt)
+        return None, domain, None
+    try:
+        r = subprocess.run([acct, "pick", "--provider", "antigravity", "--repo", str(wt), "--json"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        raise LimitsHeld("limits unknown (account pick --provider antigravity failed: %s)" % type(ex).__name__) from ex
+    if r.returncode == 4 and not fenced:
+        _builder_limits_gate(wt)
+        return None, domain, None
+    try:
+        d = json.loads(r.stdout) if r.stdout.strip() else None
+    except ValueError as ex:
+        raise LimitsHeld("limits unknown (account pick --provider antigravity returned unreadable JSON)") from ex
+    if not isinstance(d, dict) or not d.get("account"):
+        skipped = (d or {}).get("skipped") if isinstance(d, dict) else None
+        why = "; ".join("%s: %s" % tuple(x[:2]) for x in skipped or [] if isinstance(x, list) and len(x) >= 2) \
+            or (r.stderr or "").strip()[:300] or ("limits unknown (account pick exit %d)" % r.returncode)
+        raise LimitsHeld(why)
+    if d.get("provider") not in (None, "antigravity"):
+        raise Error("account pick gave %s, a %s login, not an Antigravity one" % (d["account"], d.get("provider")))
+    if fenced and d.get("owns") is not True:
+        raise Error("%s: its text goes only to a login its tenant owns, and the live pick names %s, not one: nothing started"
+                    % (fenced, d["account"]))
+    raw_email = d.get("email") if isinstance(d.get("email"), str) else ""
+    return d["account"], domain, raw_email.strip().lower() or None
 
 
-def signed_in(who, domain):
-    return bool(who) and who.rpartition("@")[2].lower() == domain
+def signed_in(who, domain, email=None):
+    if not isinstance(who, str):
+        return False
+    w = who.strip().rstrip(".")
+    return bool(w) and w.rpartition("@")[2].lower() == domain and (not email or w.lower() == email.strip().lower())
 
 
-def git_trust(wt):
-    """What the launcher's unsandboxed git runs from: the common dir's config and hooks/, and the worktree's own
-    config. --add-dir grants the sandboxed turn writes there, so a change is held before any launcher git runs."""
+def git_trust(wt, review=False):
+    """What the launcher's unsandboxed git and check scope trust: static configs, hooks/, info/, objects/info
+    alternates, and this worktree's own gitfile, gitdir/commondir links and HEAD symref target. Shared refs,
+    packed-refs and pack/graph metadata move on normal commits, gc and host sweeps, so they are not hashed."""
     def rp(*args):
         return subprocess.run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", *args],
                               capture_output=True, text=True, check=True).stdout.strip()
     try:
-        common_dir, own = Path(rp("--git-common-dir")), Path(rp("--absolute-git-dir"))
+        common_dir = os.path.realpath(os.fsencode(rp("--git-common-dir")))
+        own = os.path.realpath(os.fsencode(rp("--absolute-git-dir")))
     except (subprocess.CalledProcessError, OSError) as ex:
         raise Error("the worktree's git dir does not read: %s" % ex) from ex
-    paths = [common_dir / "config", own / "config", own / "config.worktree"]
-    hooks = common_dir / "hooks"
-    if hooks.is_dir():
-        paths += sorted(x for x in hooks.rglob("*"))
     h = hashlib.sha256()
-    for x in paths:
-        h.update(str(x).encode() + b"\0")
-        if x.is_symlink():
-            h.update(b"L" + os.readlink(x).encode())
-        elif x.is_file():
-            h.update(b"F%o" % (x.stat().st_mode & 0o7777) + x.read_bytes())
-        elif x.exists():
-            h.update(b"D")
-        h.update(b"\0")
+
+    def add_entry(tag, b_path):
+        h.update(tag + b"\0" + b_path + b"\0")
+        try:
+            st = os.lstat(b_path)
+        except FileNotFoundError:
+            h.update(b"-\0")
+            return
+        mode = st.st_mode
+        if stat.S_ISLNK(mode):
+            target = os.readlink(b_path)
+            h.update((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
+        elif stat.S_ISREG(mode):
+            with open(b_path, "rb") as fh:
+                data = fh.read()
+            h.update((b"F%o:%d:" % (mode & 0o7777, len(data))) + data + b"\0")
+        elif stat.S_ISDIR(mode):
+            h.update(b"D%o\0" % (mode & 0o7777))
+        else:
+            h.update(b"O%o\0" % mode)
+
+    def add_head(tag, b_path):
+        h.update(tag + b"\0" + b_path + b"\0")
+        try:
+            st = os.lstat(b_path)
+        except FileNotFoundError:
+            h.update(b"-\0")
+            return
+        mode = st.st_mode
+        if stat.S_ISLNK(mode):
+            target = os.readlink(b_path)
+            h.update((b"L%o:%d:" % (mode & 0o7777, len(target))) + target + b"\0")
+        elif stat.S_ISREG(mode):
+            with open(b_path, "rb") as fh:
+                data = fh.read(1024)
+            stripped = data.strip()
+            if stripped.startswith(b"ref:"):
+                ref = stripped[4:].strip()
+                h.update((b"S:%d:" % len(ref)) + ref + b"\0")
+            else:
+                h.update((b"H:%d:" % len(stripped)) + stripped + b"\0")
+        elif stat.S_ISDIR(mode):
+            h.update(b"D%o\0" % (mode & 0o7777))
+        else:
+            h.update(b"O%o\0" % mode)
+
+    def add_link_only(tag, b_path):
+        h.update(tag + b"\0" + b_path + b"\0")
+        try:
+            st = os.lstat(b_path)
+        except FileNotFoundError:
+            h.update(b"-\0")
+            return
+        if stat.S_ISLNK(st.st_mode):
+            target = os.readlink(b_path)
+            h.update((b"L%o:%d:" % (st.st_mode & 0o7777, len(target))) + target + b"\0")
+        elif stat.S_ISDIR(st.st_mode):
+            h.update(b"-\0")
+        else:
+            h.update(b"O%o\0" % st.st_mode)
+
+    def add_tree(tag, root, skip_root_reg=(), fold_empty_dir=False):
+        h.update(b"T:" + tag + b"\0" + root + b"\0")
+        try:
+            st = os.lstat(root)
+        except FileNotFoundError:
+            h.update(b"-\0")
+            return
+        if not stat.S_ISDIR(st.st_mode):
+            add_entry(b"T-leaf:" + tag, root)
+            return
+
+        def collect(cur, is_root):
+            cst = os.lstat(cur)
+            items = []
+            for name in sorted(os.listdir(cur)):
+                child = os.path.join(cur, name)
+                try:
+                    chst = os.lstat(child)
+                except FileNotFoundError:
+                    if name.endswith(b".lock"):
+                        continue
+                    raise
+                if name.endswith(b".lock") and stat.S_ISREG(chst.st_mode):
+                    continue
+                if is_root and name in skip_root_reg and stat.S_ISREG(chst.st_mode):
+                    continue
+                if stat.S_ISDIR(chst.st_mode):
+                    items.append((b"D", child, collect(child, False)))
+                else:
+                    items.append((b"E", child, None))
+            return cst.st_mode & 0o7777, items
+
+        root_mode, root_items = collect(root, True)
+        if fold_empty_dir and not root_items:
+            h.update(b"-\0")
+            return
+
+        def emit(cur, mode_bits, items):
+            h.update(b"dir:" + cur + (b":%o:%d\0" % (mode_bits, len(items))))
+            for kind, child, sub in items:
+                if kind == b"D":
+                    emit(child, sub[0], sub[1])
+                else:
+                    add_entry(b"tree:" + tag, child)
+
+        emit(root, root_mode, root_items)
+
+    add_entry(b"wt-git", os.path.join(os.fsencode(os.path.abspath(str(wt))), b".git"))
+    # a review turn leaves the common config's content out (a host sweep may write it while a reviewer reads); its
+    # path, the gitfile and every other entry still hold a reviewer that redirects `wt/.git` (the landing review)
+    if not review:
+        add_entry(b"common-config", os.path.join(common_dir, b"config"))
+    add_head(b"own-head", os.path.join(own, b"HEAD"))
+    for tag, name in ((b"own-config", b"config"), (b"own-config-wt", b"config.worktree"),
+                      (b"own-commondir", b"commondir"), (b"own-gitdir", b"gitdir")):
+        add_entry(tag, os.path.join(own, name))
+    for prefix, base in (((b"common", common_dir),) + (((b"own", own),) if own != common_dir else ())):
+        add_tree(prefix + b"-hooks", os.path.join(base, b"hooks"))
+        add_tree(prefix + b"-info", os.path.join(base, b"info"), skip_root_reg=(b"refs",), fold_empty_dir=True)
+        add_link_only(prefix + b"-objects", os.path.join(base, b"objects"))
+        add_link_only(prefix + b"-obj-info", os.path.join(base, b"objects", b"info"))
+        add_entry(prefix + b"-alt", os.path.join(base, b"objects", b"info", b"alternates"))
+        add_entry(prefix + b"-http-alt", os.path.join(base, b"objects", b"info", b"http-alternates"))
     return h.hexdigest()
 
 
@@ -141,49 +512,111 @@ def preflight(wt, model):
     if not model.startswith("gemini-"):
         return "agy builder requires a Gemini model"
     try:
-        why = agy.sandbox_flag()
+        why = builder_wall() or agy.sandbox_flag()
         if why:
             return why
-        _, domain = identity(wt)
+        _, domain, email = identity(wt)
         with home(wt) as env, tempfile.TemporaryDirectory(prefix="agy-models.") as tmp:
+            why = agy.sandbox_probe(child_env(env), cwd=wt)
+            if why:
+                return why
             log = str(Path(tmp) / "models.log")
             r = subprocess.run([agy.exe(), "--log-file", log, "models"], env=child_env(env),
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-            if r.returncode or model not in re.findall(r"[\w.-]+", r.stdout):
+            # every id a turn on MODEL can send: on Neon or Hydrogen a planned xhigh sends the -xhigh id (agy.model_for),
+            # so a catalog lacking it falls back here, never fails at that turn as a vendor failure (google-models S3)
+            catalog = re.findall(r"[\w.-]+", r.stdout)
+            if r.returncode or any(m not in catalog for m in (model, agy.model_for(model, "xhigh"))):
                 return "agy requested model is absent from its catalog"
-            # refused on an address of another domain; `models` writing no address at all is not on record either
-            # way, so then the turn's init check (proven in print mode) decides, before anything is sent
+            # refused on an address of another domain or seat; `models` writing no address at all is not on record
+            # either way, so then the turn's init check (proven in print mode) decides, before anything is sent
             who = agy._who(log, 5)
-            if who and not signed_in(who, domain):
-                return "agy native sign-in does not match wharf-runs/agy-domain"
+            if who and not signed_in(who, domain, email):
+                return ("agy native sign-in does not match wharf-runs/agy-domain"
+                        if who.strip().rstrip(".").rpartition("@")[2].lower() != domain
+                        else "agy native sign-in (%s) does not match picked login %s" % (who.strip().rstrip("."), email))
     except (Error, OSError, ValueError, subprocess.TimeoutExpired) as ex:
         return "agy pre-flight: %s" % ex
     return None
 
 
-def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on_usage, timeout, review=False):
+def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on_usage, timeout, review=False,
+         _identity=None):
     message = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n"
     if len(message.encode("utf-8")) > MESSAGE_CAP:
         raise Error("agy message exceeds 64 KB: nothing sent")
     cfg = guards()  # repeated: the builder's hooks may have changed since pre-flight
     installed = Path(home["GEMINI_CLI_HOME"]) / "config/hooks.json"
-    if json.loads(installed.read_text()) != cfg:
+    try:
+        if installed.is_symlink():
+            raise OSError("hooks.json is a symlink")
+        installed_cfg = json.loads(installed.read_text())
+        expected_cfg = json.loads(home["_hooks_json"]) if "_hooks_json" in home else cfg
+    except (OSError, ValueError) as ex:
+        raise Error("agy per-run guards changed: nothing sent") from ex
+    if installed_cfg != expected_cfg:
         raise Error("agy per-run guards changed: nothing sent")
-    _, domain = identity(wt)
+    if installed_cfg != cfg:
+        # sheep gate may have run since home() was made guards-only: its entries need the reporting env too,
+        # or the gate reads the box as its policy home and the rest of the build reports nothing.
+        if "SHEEP_POLICY_HOME" not in home:
+            home.update(_reporting(cfg))
+        hooks_text = json.dumps(cfg)
+        fd, tmp_hooks = tempfile.mkstemp(prefix=".hooks.", dir=str(installed.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(hooks_text)
+            os.replace(tmp_hooks, installed)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_hooks)
+            raise
+        home["_hooks_json"] = hooks_text
+    else:
+        home.setdefault("_hooks_json", json.dumps(cfg))
+    _, domain, email = _identity if _identity is not None else identity(wt)
     env = child_env(home)
     env["REGATTA_WORKTREE"] = str(wt)
     with tempfile.TemporaryDirectory(prefix="agy-turn.") as tmp:
         log = str(Path(tmp) / "agy.log")
-        gd = subprocess.run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            capture_output=True, text=True, check=True).stdout.strip()
         # a reviewer gets no git dir to write (the landing review): it reads the worktree, and a write it makes
-        # anyway is held below; the builder's commits in a linked worktree need the common dir
-        argv = agy._argv({"model": model, "effort": effort}, log, None, conversation, add_dirs=[] if review else [gd])
-        trust, before = git_trust(wt), tree_state(wt) if review else None
-        with tempfile.TemporaryFile(mode="w+") as err:
-            p = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=err, text=True, encoding="utf-8", errors="replace",
-                                 start_new_session=True)
+        # anyway is held below; the builder's commits in a linked worktree need `--git-dir` and `--git-common-dir`
+        add_dirs = [] if review else agy.git_dirs(str(wt))
+        if not review and not add_dirs and (wt / ".git").is_file():
+            raise Error("the worktree's git dir does not read")
+        argv = agy._argv({"model": model, "effort": effort}, log, None, conversation, add_dirs=add_dirs)
+        trust = git_trust(wt, review)
+        before = tree_state(wt) if review else None
+        # headless Chrome will not start inside the seatbelt: a builder turn's KEEL_CHROME and CHROME name the relay,
+        # whose broker runs the real one outside it, narrowed (renderrelay's header). Its folder is in the turn's own
+        # temp folder, which no other turn is handed: never under the git dir, whose --add-dir is the clone's whole
+        # common dir, so a sibling turn of the same clone could drive this one's broker (the build review). The broker
+        # refuses its own folder as a page or an output, though it sits in a root; a reviewer, which writes nothing,
+        # gets none
+        # A builder turn's temp folder is its own (TMPDIR), Chrome or not, and the relay's second root: never the
+        # launcher's whole one, which holds this run's agy home and log (the build review). On a builder login (the
+        # receipt builder-host make writes) its Python user site is the builder's real one (PYTHONUSERBASE), where
+        # make installs PyYAML: the turn's HOME is the scratch box, and a user site follows HOME. Never the owner's:
+        # a launcher run as the owner's login keeps the box's empty site (its .pth files, pip --user; the build review)
+        binary = None if review else renderrelay.broker_chrome()   # None on Linux until wharf-runs/linux-relay
+        # the turn's box (vendorbox): a reviewer's has no temp folder of its own and no relay; a builder's its own
+        # TMPDIR (agy-tmp.) and, where a Chrome is here, the broker in a regatta-render. folder inside it
+        box = vendorbox.Box(vendorbox.Spec(
+            "agy", str(wt), review=review, temp=None if review else "agy-tmp.",
+            broker=(lambda folder, roots: renderrelay.Broker(folder, roots, binary)) if binary else None))
+        if not review:
+            try:
+                box.__enter__()
+                env["TMPDIR"] = box.temp
+                if agy._config_first("wharf-runs/builder-source"):
+                    env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or user_base()
+                env.update(box.render(roots=renderrelay.turn_roots(wt, box.temp)))
+            except (OSError, ValueError, subprocess.CalledProcessError) as ex:
+                box.close()
+                raise Error("the builder turn's temp folder or render relay did not start: %s" % ex) from ex
+        with contextlib.closing(box), tempfile.TemporaryFile(mode="w+") as err:
+            p = box.run(argv, env=env, group=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                        text=True, encoding="utf-8", errors="replace")
             try:
                 if on_pid:
                     on_pid(p.pid)
@@ -199,6 +632,11 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
                 until = time.monotonic() + (timeout() if callable(timeout) else timeout)
                 init_until = min(until, time.monotonic() + agy._init_wait())
                 sent, thread, answer, result = False, None, "", None
+                # vendor-foreground: each `tool` step's last state by its index; one still ACTIVE when the stream ends
+                # (the result plus RESULT_GRACE) is a tool the turn left running (run-vendor's own_wait reads it first).
+                # agy 1.4.2's step_update states (ACTIVE, DONE, ERROR: the adapter's probes); unproven on a background
+                # command, which no recorded agy stream holds
+                tools = {}
                 while True:
                     left = (until if sent else init_until) - time.monotonic()
                     if left <= 0 and result is not None:
@@ -220,16 +658,30 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
                     if not isinstance(event, dict):
                         continue
                     if event.get("event") == "init" and not sent:
+                        why = agy.sandbox_log_why(log, os.pread(err.fileno(), 65536, 0).decode("utf-8", "replace")) \
+                            if agy.sys.platform.startswith("linux") else None
+                        if why:
+                            raise Error(why)
                         thread = event.get("conversation_id")
                         if not thread or (conversation and thread != conversation):
                             raise Error("agy conversation changed on resume")
-                        if not signed_in(agy._who(log, min(5, max(0, left))), domain):
-                            raise Error("agy native sign-in does not match wharf-runs/agy-domain: nothing sent")
+                        who = agy._who(log, min(5, max(0, left)))
+                        if not signed_in(who, domain, email):
+                            why = ("wharf-runs/agy-domain"
+                                   if not who or who.strip().rstrip(".").rpartition("@")[2].lower() != domain
+                                   else "picked login %s (got %s)" % (email, who.strip().rstrip(".")))
+                            raise Error("agy native sign-in does not match %s: nothing sent" % why)
                         if on_thread:
                             on_thread(thread)
                         p.stdin.write(message)
                         p.stdin.close()
                         sent = True
+                    elif event.get("event") == "step_update" and isinstance(event.get("step_update"), dict):
+                        step = event["step_update"]
+                        if step.get("step_type") == "tool":
+                            at = step.get("step_index")
+                            tools[at if isinstance(at, int) else ("no index", str(step.get("tool_name")))] = (
+                                str(step.get("tool_name") or "?"), step.get("state"))
                     elif event.get("event") == "result":
                         result = event.get("result") or {}
                         if not isinstance(result, dict):
@@ -253,18 +705,16 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
                     detail = str((result or {}).get("error") or stderr).strip()
                     raise Error("agy turn ended without a successful result (exit %s)%s"
                                 % (p.returncode, ": " + detail[-300:] if detail else ""))
-                return {"conversation": thread, "last_answer": answer, "cost": cost, "turns": 1}
+                # the effort agy was sent (its adapter's _argv lowers one above the model name's level): a receipt
+                # says the one run beside the one asked for, never the asked one alone
+                return {"conversation": thread, "last_answer": answer, "cost": cost, "turns": 1,
+                        "effort": agy.effort_for(model, effort),
+                        "running": ["agy tool step still ACTIVE: " + name
+                                    for name, state in tools.values() if state == "ACTIVE"]}
             finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(p.pid, signal.SIGTERM)
-                if p.poll() is None:
-                    try:
-                        p.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(p.pid, signal.SIGKILL); p.wait()
-                # A tool may outlive an exited CLI and still hold stdout open.
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(p.pid, signal.SIGKILL)
+                # the group TERMed, 10 s, KILLed, and KILLed once more: a tool may outlive an exited CLI and still
+                # hold stdout open (vendorbox's Box.stop)
+                box.stop(p)
                 if p.stdin and not p.stdin.closed:
                     p.stdin.close()
                 if 'reader' in locals():
@@ -273,8 +723,18 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
                 # lock until that holder exits: then the daemon thread keeps the pipe (the landing review's probe)
                 if 'reader' not in locals() or not reader.is_alive():
                     p.stdout.close()
+                # the broker stopped, its renders killed and its folder gone before the git reads below: a late
+                # copy-out would read as the builder's uncommitted work
+                try:
+                    box.close()
+                except Exception:   # noqa: BLE001 — the git checks below run whatever the relay's end raised
+                    pass
                 # after the process group is gone and before any launcher git: a held turn overrides its own result
-                if git_trust(wt) != trust:
+                try:
+                    after = git_trust(wt, review)
+                except Exception as ex:
+                    raise Held("held: the git dir's config or hooks became unreadable after an agy turn") from ex
+                if after != trust:
                     raise Held("held: an agy turn changed the git dir's config or hooks")
                 if review and tree_state(wt) != before:
                     raise Held("held: an agy reviewer changed the worktree")

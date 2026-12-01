@@ -38,6 +38,7 @@ if [ -z "${HELM_NAMES:-}" ]; then
 fi
 echo "== the $HELM_NAMES names"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # The old names run through the overlay's bin/plan (rename S5's shim, kept until S8); an overlay
 # without it gets a stand-in with the shim's pass-through (`plan <verb>` → `helm <verb>`), which is
 # all these cases type — never `plan chain|apply`, which are wharf's.
@@ -54,9 +55,11 @@ else
   E_SKIP_HOST=DISPATCH_SKIPPER_HOST E_SKIP_ACCOUNT=DISPATCH_SKIPPER_ACCOUNT
 fi
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] found"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+failed_checks=()
+fail_check() { echo "  FAIL $1"; fails=$((fails+1)); failed_checks+=("$1"); }
+check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else fail_check "$3: expected [$2] got [$1]"; fi; }
+has() { case "$1" in *"$2"*) echo "  ok   $3";; *) fail_check "$3: [$2] not in [${1:0:300}]";; esac; }
+hasnt() { case "$1" in *"$2"*) fail_check "$3: [$2] found";; *) echo "  ok   $3";; esac; }
 # the first N characters of stdin's first line: `cut -c` counted bytes on CircleCI's ubuntu-2604
 # image (uutils 0.8.0), as GNU's does, so a `·` cost a character there (AGENTS.md's Traps)
 chars() { python3 -c 'import sys; print(sys.stdin.readline().rstrip("\n")[:int(sys.argv[1])])' "$1"; }
@@ -77,6 +80,7 @@ export PLANS_DIR="$T/plans" PLAN_HOST=testhost PLAN_PROJECTS_DIR="$T/projects" P
 unset DISPATCH_PLAN DISPATCH_MANAGER DISPATCH_PLAN_SPACE CLAUDE_UNATTENDED REGATTA_UNATTENDED DISPATCH_REPO DISPATCH_MANAGER_HOST DISPATCH_DEPTH \
       DISPATCH_SHIP DISPATCH_SKIPPER DISPATCH_SKIPPER_HOST DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_TASK DISPATCH_MODE DISPATCH_BRIEF \
       SKIPPER_GEN SKIPPER_SCOPE SKIPPER_ACCOUNT HELM_HOLD_EVERY HELM_HOLD_PARENT \
+      PLAN_HARNESS PLAN_ID PLAN_TASK \
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS AUTOFINISH_CALLER_UNATTENDED HELM_LISTEN_PARENT HELM_SEND_DIR HELM_SEND_POLL HELM_SEND_WAIT \
       HELM_SEND_LAY_TIMEOUT HELM_PICKUP HARNESS_SSH HARNESS_HOST SRT_SSH_PROXY_COMMAND GIT_SSH_COMMAND \
       DEADMAN_CONFIG DEADMAN_URL DEADMAN_PING_SECRET DEADMAN_HOST   # the lease's inputs (S4); S7's (a dispatched run sets the first); deadman's (S11)
@@ -266,6 +270,93 @@ print(len(calls), out[-1])
 PY
 )" "2 sheep: unchanged since the last deploy (u1)" \
   "a second pass where only as_of, the week line's sample age, the timeline and a card's age moved: not deployed; a new card: deployed"
+echo "the board's published URL: recorded on deploy into state.json, kept on local refreshes, helm/board-url left live for unpinned hosts"
+cat > "$T/burl.py" <<'PY'
+import hashlib, json, os, shutil, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+cfg = Path(sys.argv[2])
+shutil.copytree(os.environ["REGATTA_CONFIG"], cfg, symlinks=True)
+os.environ["REGATTA_CONFIG"] = str(cfg)
+import helmlib, helm_render as h
+assert h.board_url() is None and h.overview_state()["header"]["board_url"] is None
+(cfg / "helm").mkdir(parents=True, exist_ok=True)
+(cfg / "helm" / "board-url").write_text("\ufeff\n  https://spacesheep.dev/@example/config-board  \n")
+assert h.board_url() == "https://spacesheep.dev/@example/config-board"
+# On a host without a deploy pin, overview(deploy=False) keeps header.board_url None so edits or
+# deletion of helm/board-url are never shadowed by a stale state.json.
+h.overview(deploy=False)
+s0 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+assert s0["header"]["board_url"] is None, s0["header"]
+calls = []
+def dd(d, files, space=None, title=None, message=None, by=None):
+    sp = space or "u1"
+    calls.append(space)
+    return sp, f"https://spacesheep.dev/@example/{sp}-board"
+h.deploy_dir = dd
+h.budget_hold = lambda _=None: None
+# An already-pinned host whose overview-deployed.sha matches sig but lacks overview-url.txt deploys
+# once to record the URL rather than skipping as unchanged.
+(h.cache_root() / "overview-space.txt").write_text("u1\n")
+eng = json.loads((h.cache_root() / "overview" / "engine.json").read_text())
+bl = json.loads((h.cache_root() / "overview" / "backlog.json").read_text())
+sig = hashlib.sha256((h.board_sig(s0, eng) + json.dumps({k: v for k, v in bl.items() if k != "as_of"}, sort_keys=True)).encode()).hexdigest()
+(h.cache_root() / "overview-deployed.sha").write_text(sig + "\n")
+out0 = h.overview(deploy=True)
+assert calls == ["u1"] and "u1-board" in out0[-1], (calls, out0)
+s1 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+assert s1["header"]["board_url"] == "https://spacesheep.dev/@example/u1-board", s1["header"]
+assert "https://spacesheep.dev/@example/u1-board" in (h.cache_root() / "overview" / "index.html").read_text()
+# A second deploy pass with no card change does not redeploy (board_url never moves board_sig).
+out1 = h.overview(deploy=True)
+assert len(calls) == 1 and "unchanged" in out1[-1], (calls, out1)
+# Deleting overview-url.txt while overview-deployed.sha still holds u1+sig triggers a deploy to re-record it.
+(h.cache_root() / "overview-url.txt").unlink()
+out_re = h.overview(deploy=True)
+assert calls == ["u1", "u1"] and "u1-board" in out_re[-1], (calls, out_re)
+# A plain helm board refresh without --deploy keeps the deployed URL in state.json.
+h.overview(deploy=False)
+s2 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+assert s2["header"]["board_url"] == "https://spacesheep.dev/@example/u1-board"
+# Repinning overview-space.txt within the hour drops u1's URL and deploys to u2 on the next pass.
+(h.cache_root() / "overview-space.txt").write_text("u2\n")
+assert h.deployed_board_url() is None and h.overview_state()["header"]["board_url"] is None
+assert h.board_url() == "https://spacesheep.dev/@example/config-board"
+out2 = h.overview(deploy=True)
+assert calls == ["u1", "u1", "u2"] and "u2-board" in out2[-1], (calls, out2)
+s3 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+assert s3["header"]["board_url"] == "https://spacesheep.dev/@example/u2-board"
+out3 = h.overview(deploy=True)
+assert len(calls) == 3 and "unchanged" in out3[-1], (calls, out3)
+# A deploy returning no clean URL overwrites overview-url.txt with url=None, clears any prior
+# header.board_url in state.json, and skips subsequent unchanged passes within the hour.
+h.deploy_dir = lambda d, files, space=None, title=None, message=None, by=None: (calls.append(space), (space or "u3", None))[1]
+(h.cache_root() / "overview-deployed.sha").unlink()
+out4 = h.overview(deploy=True)
+assert calls == ["u1", "u1", "u2", "u2"] and out4[-1] == "sheep: u2", (calls, out4)
+assert json.loads((h.cache_root() / "overview-url.txt").read_text()) == {"space": "u2", "url": None}
+assert h.deployed_board_url() is None
+s4 = json.loads((h.cache_root() / "overview" / "state.json").read_text())
+assert s4["header"]["board_url"] is None, s4["header"]
+assert "u2-board" not in (h.cache_root() / "overview" / "index.html").read_text()
+out5 = h.overview(deploy=True)
+assert len(calls) == 4 and "unchanged" in out5[-1], (calls, out5)
+# A fresh unpinned deploy returning no URL also records url=None and skips unchanged passes.
+(h.cache_root() / "overview-space.txt").unlink()
+(h.cache_root() / "overview-url.txt").unlink()
+(h.cache_root() / "overview-deployed.sha").unlink()
+out6 = h.overview(deploy=True)
+assert calls == ["u1", "u1", "u2", "u2", None] and out6[-1] == "sheep: u3", (calls, out6)
+assert json.loads((h.cache_root() / "overview-url.txt").read_text()) == {"space": "u3", "url": None}
+out7 = h.overview(deploy=True)
+assert len(calls) == 5 and "unchanged" in out7[-1], (calls, out7)
+(h.cache_root() / "overview-space.txt").unlink()
+(cfg / "helm" / "board-url").write_text("javascript:alert(1)\n")
+assert h.deployed_board_url() is None and h.board_url() is None
+print("PASS")
+PY
+check "$(env -u PLAN_NO_DEPLOY PLAN_CACHE_DIR="$T/burl-cache" python3 "$T/burl.py" "$B" "$T/burl-cfg")" "PASS" \
+  "deploy records url for the pinned space and rewrites state.json at once, including on a pre-pinned or repinned host; local board keeps a deployed url only, never baking helm/board-url into state.json"
 echo "the board's ops row (lighthouse-ops S2): lighthouse's ops status, hashed by its sig alone"
 cat > "$T/ops-stub" <<'PY'
 import json, os, sys
@@ -334,6 +425,41 @@ printf '%s\n' '{"open": [{"repo": "secret", "slug": "acme/secret", "number": 7, 
 check "$(CLAUDE_REPOS_JSON="$T/intake-conf.json" INTAKE_STUB="$T/intake-conf-cards.json" HELM_OPS="$T/intake-stub" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; print([(c["repo"], c["guarded"]) for c in h.intake_cards()])' "$B")" \
   "[('secret', True), ('alpha', False)]" "a card of a confidential scope (ops keeps them on the scope's own yard): guarded on the shared page"
 check "$(HELM_OPS="$T/no-such-ops" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; print(h.intake_cards())' "$B")" "[]" "an ops that fails: no card, never a traceback"
+# overhead-roi S9: trim's standing advice, one card in the owner's column (plumb's `trim advise --standing --json`)
+cat > "$T/trim-stub" <<'PY'
+import os, sys
+if sys.argv[1:] != ["advise", "--standing", "--json"]:
+    sys.exit(9)
+print(open(os.environ["TRIM_STUB"]).read())
+PY
+cat > "$T/trim-case.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helm_render as h
+print([(c["kind"], c["column"] == h.helmlib.columns()[0], c["title"], c["repo"]) for c in h.trim_cards()])
+PY
+tcards() { TRIM_STUB="$1" HELM_TRIM="$T/trim-stub" python3 "$T/trim-case.py" "$B"; }
+printf '%s\n' '[{"repo": "alpha", "vertical": "coding", "date": "2026-11-25", "owner": "trim: align build-review-rounds — reads 2", "lines": 1}, {"repo": "beta", "vertical": "coding", "date": "2026-11-25", "owner": "trim: budget x", "lines": 2}, {"repo": "gamma", "vertical": "coding", "owner": "trim: no dial to move", "lines": 0}]' > "$T/trim-standing.json"
+check "$(tcards "$T/trim-standing.json")" "[('trim', True, 'alpha: trim: align build-review-rounds — reads 2 (+1 more repo(s): \`trim advise --standing\`)', 'alpha')]" \
+  "trim's advice: one card in the owner's column, the first repo's line, the others counted; a night with no line is none"
+printf '%s\n' '[{"repo": "alpha", "vertical": "coding", "owner": "trim: budget x", "lines": 1}, {"repo": "alpha", "vertical": "docs", "owner": "trim: budget y", "lines": 1}]' > "$T/trim-verticals.json"
+check "$(tcards "$T/trim-verticals.json")" "[('trim', True, 'alpha: trim: budget x (+1 more vertical(s): \`trim advise --standing\`)', 'alpha')]" \
+  "  one repo advised in two verticals: counted as verticals, never as another repo"
+printf '%s\n' '[{"repo": "gamma", "owner": "trim: no dial to move", "lines": 0}]' > "$T/trim-quiet.json"
+check "$(tcards "$T/trim-quiet.json")$(tcards /nonexistent)" "[][]" "  no line to take, or a trim that fails: no card, never a traceback"
+# a guarded repo (a nested path, _priv_parent/notes) never makes the card, nor hides an open repo's line after it;
+# guard_unread() marks the card guarded so strip_guarded strips it
+cp "$(cfg_own regatta/guarded)" "$T/guarded.orig"
+printf '%s\n' '[{"repo": "_priv_parent/notes", "vertical": "coding", "date": "2026-11-25", "owner": "trim: budget _priv_parent/notes", "lines": 1}]' > "$T/trim-nested.json"
+printf '%s\n' '[{"repo": "_priv_parent/notes", "vertical": "coding", "date": "2026-11-25", "owner": "trim: budget _priv_parent/notes", "lines": 1}, {"repo": "regatta", "vertical": "coding", "date": "2026-11-25", "owner": "trim: align build-review-rounds", "lines": 1}]' > "$T/trim-guarded-first.json"
+printf '_priv_parent\n' > "$(cfg_own regatta/guarded)"
+check "$(tcards "$T/trim-nested.json")" "[]" "  a nested guarded repo keeps its full path for guarded(): no card"
+check "$(tcards "$T/trim-guarded-first.json")" "[('trim', True, 'regatta: trim: align build-review-rounds', 'regatta')]" \
+  "  a guarded repo sorted first never hides the open repo's line, nor counts as another repo"
+rm -f "$(cfg_own regatta/guarded)"
+check "$(CLAUDE_REPOS_JSON="$T/torn-repos.json" TRIM_STUB="$T/trim-standing.json" HELM_TRIM="$T/trim-stub" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; cs = h.trim_cards(); s = h.strip_guarded(cs); print([(cs[0]["guarded"], s[0]["repo"], "align" in (s[0].get("title") or ""))])' "$B")" \
+  "[(True, 'guarded', False)]" "  an unreadable guard (guard_unread) marks the trim card guarded so strip_guarded strips it"
+mv "$T/guarded.orig" "$(cfg_own regatta/guarded)"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; print(h.intake_cards())' "$B")" "[]" "no intake-state.json in this host's log dir: no card, and no ops call"
 printf '%s\n' '{"repos": {"alpha": {"github": "acme/alpha"}}, "scopes": {}}' > "$T/intake-repos.json"
 printf '%s\n' '{"repos": {"alpha": {"since": "2099-01-01T00:00:00Z", "open": {"2": {"number": 2, "kind": "bug", "label": "bug", "created": 1000, "author": "member", "url": "https://github.com/acme/alpha/issues/2"}}}}}' > "$LD/intake-state.json"
@@ -727,6 +853,139 @@ check "$(H python3 -c "import json; print(sorted(json.load(open('$T/h1/old2/plan
 H "$PLAN" task old1 human2 --kind human --owner alex > /dev/null; check "$?" "0" "plan task --owner on the old plan"
 check "$(python3 -c "import json; print(json.load(open('$T/h1/old1/plan.json'))['tasks']['human2'])")" "{'by': 'alex', 'kind': 'human'}" "  --owner is written as by (D3-A)"
 H "$LX/helm" task old1 human3 --kind human --by sam --block b3 > /dev/null; check "$?" "0" "helm task --by --block"
+H "$LX/helm" task old1 human3 --step b3 > /dev/null; check "$?" "0" "helm task --step"
+check "$(python3 -c "import json; t=json.load(open('$T/h1/old1/plan.json'))['tasks']['human3']; print(t['step'], 'block' in t)")" "b3 False" "  both flags write only step"
+check "$(PLANS_DIR="$T/step-plans" python3 - "$B" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import helmlib as h
+import sendlib
+d = h.plan_dir("legacy"); d.mkdir(parents=True)
+p = {"id": "legacy", "topic": "legacy", "tasks": {"work": {"block": "work"}},
+     "blueprints": {"demo": {"blocks": {"work": "old-digest"},
+                              "ledger": [{"block": "work", "op": "seed"}]}}}
+f = d / "plan.json"; f.write_text(json.dumps(p)); before = f.read_bytes()
+loaded = h.load_plan("legacy")
+assert loaded["tasks"]["work"]["step"] == loaded["tasks"]["work"]["block"] == "work"
+assert loaded["blueprints"]["demo"]["steps"] == {"work": "old-digest"}
+assert loaded["blueprints"]["demo"]["ledger"][0]["step"] == "work"
+assert f.read_bytes() == before
+task = h.state("legacy")["tasks"][0]
+assert task["step"] == task["block"] == "work"
+h.append_event("legacy", {"task": "work", "block_live": True, "t": 2})
+h.append_event("legacy", {"task": "work", "step_live": True, "t": 3})
+assert h.state("legacy")["tasks"][0]["live_at"] == 3
+loaded["tasks"]["work"]["step"] = "new-work"
+h.save_plan(loaded)
+stored = json.loads(f.read_text())
+assert stored["tasks"]["work"]["step"] == "new-work"
+assert "block" not in stored["tasks"]["work"]
+assert "blocks" not in stored["blueprints"]["demo"]
+assert stored["blueprints"]["demo"]["ledger"] == [{"step": "work", "op": "seed"}]
+loaded["tasks"]["work"]["block"] = "legacy-work"
+loaded["blueprints"]["demo"]["blocks"] = {"work": "new-hash"}
+loaded["blueprints"]["demo"]["digest"] = "new-digest"
+loaded["blueprints"]["demo"]["ledger"][0]["block"] = "legacy-work"
+h.save_plan(loaded)
+stored = json.loads(f.read_text())
+assert stored["tasks"]["work"]["step"] == "legacy-work"
+assert stored["blueprints"]["demo"]["steps"] == {"work": "new-hash"}
+assert stored["blueprints"]["demo"]["digest"] == "new-digest"
+assert stored["blueprints"]["demo"]["ledger"][0]["step"] == "legacy-work"
+assert loaded["tasks"]["work"]["step"] == loaded["tasks"]["work"]["block"]
+loaded["tasks"]["work"].update(step="canonical-work", block="conflicting-work")
+h.save_plan(loaded)
+assert json.loads(f.read_text())["tasks"]["work"]["step"] == "canonical-work"
+loaded["tasks"]["work"]["block"] = "legacy-again"
+loaded["blueprints"]["demo"]["blocks"]["work"] = "in-place-hash"
+h.save_plan(loaded)
+stored = json.loads(f.read_text())
+assert stored["tasks"]["work"]["step"] == "legacy-again"
+assert stored["blueprints"]["demo"]["steps"] == {"work": "in-place-hash"}
+assert "block" not in stored["tasks"]["work"] and "blocks" not in stored["blueprints"]["demo"]
+assert "_step_baseline" not in f.read_text()
+again = h.load_plan("legacy")
+again["tasks"]["work"].pop("block")   # an alias dropped, the field kept: the step stays
+h.save_plan(again)
+assert json.loads(f.read_text())["tasks"]["work"]["step"] == "legacy-again"
+again = h.load_plan("legacy")
+again["tasks"]["work"] = {k: v for k, v in again["tasks"]["work"].items() if k != "block"}   # a fresh dict without it
+h.save_plan(again)
+assert json.loads(f.read_text())["tasks"]["work"]["step"] == "legacy-again"
+assert h.BLOCK_FIELDS == h.STEP_FIELDS and h._block_fields is h._step_fields
+text = "---\nship: demo\nrepo: shop\ncreated: 2026-11-14\nblocks:\n  - id: work\n    provider: shell\n    command: true\n---\n"
+sent, _ = sendlib.rewrite(text, "sender", {"ship": "demo"})
+assert "\nsteps:\n" in sent and "\nblocks:\n" not in sent
+import blueprintlib
+body = "\n## work\nKeep blocks: in the brief.\n"
+for key in ("blocks", chr(34) + "blocks" + chr(34), chr(39) + "blocks" + chr(39),
+            chr(34) + r"bl\u006fcks" + chr(34)):
+    source = text.replace("\nblocks:", "\n%s:" % key) + body
+    rewritten, _ = sendlib.rewrite(source, "sender", {"ship": "demo"})
+    meta = blueprintlib.front_matter(rewritten)[0]
+    assert "steps" in meta and "blocks" not in meta and rewritten.endswith(body)
+from types import SimpleNamespace
+from unittest.mock import patch
+legacy_reader = SimpleNamespace(TOP_KEYS={"blocks"})
+args = SimpleNamespace(json=False, detach=True, listen=False, plan=None, text="a task")
+with patch.object(sendlib, "blueprintlib", return_value=legacy_reader), \
+     patch.object(sendlib, "forced_detach", return_value=None), \
+     patch.object(sendlib.subprocess, "run") as run:
+    for call in (lambda: sendlib.send(args), lambda: sendlib.from_text(args, Path(".")),
+                 lambda: sendlib.rewrite(text, "sender", {"ship": "demo"})):
+        try:
+            call()
+        except sendlib.Refused as e:
+            assert "update wharf-runs" in str(e) and "nothing seeded or rewritten" in str(e)
+        else:
+            raise AssertionError("an old blueprint peer reached the send path")
+    run.assert_not_called()
+assert sendlib.block_state is sendlib.step_state
+assert sendlib.line("legacy", block="work") == sendlib.line("legacy", step="work")
+print("old reads unchanged; new writes use steps")
+PY
+)" "old reads unchanged; new writes use steps" "legacy plan and send compatibility, canonical writes and aliases"
+check "$(python3 - "$B" <<'PY'
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+import sendlib as s
+bl = s.blueprintlib()
+branch, rel, pid = "claude/testhost/2026-11-14-demo", "docs/blueprints/2026-11-14-demo.md", "legacy-rejoin"
+args = SimpleNamespace(json=True, detach=True, listen=False, plan=pid, text=None, what=[branch],
+                       repo="shop", blueprint=rel, scope=None, gen=None, no_merge=False, every=5, lay_timeout=30)
+for spelling in ("blocks", chr(34) + "blocks" + chr(34), chr(39) + "blocks" + chr(39)):
+    source = ("---\nship: demo\nrepo: shop\ncreated: 2026-11-14\nskipper: scope\nsent_by: \"sender\"\n"
+              + spelling + ":\n  - id: work\n    provider: shell\n    command: echo done\n---\n")
+    digest = bl.digest(bl.load(rel, text=source, key="shop"))
+    pins = []
+    def remote(alias, tool, args, **kwargs):
+        if tool == "wharf":
+            pin = json.loads(args[args.index("--pinned") + 1]); pins.append(pin)
+            if pin["digest"] != digest:
+                return 2, "", "a re-pin is not built yet"
+        else:
+            assert tool == "helm" and args[0] in ("state", "send")
+        return 0, json.dumps({"tasks": [{"id": "work"}]}), ""
+    commit = Mock(side_effect=AssertionError("a pinned rejoin must not push a rewrite"))
+    fetch = Mock(side_effect=AssertionError("a pinned rejoin must not fetch a rewrite"))
+    with patch.multiple(s, blueprintlib=lambda: bl, forced_detach=lambda: None, sender=lambda: "sender",
+                        resolve_repo=lambda repo: Path("."), from_branch=lambda *a: rel,
+                        show=lambda *a: source, destination=lambda *a: ("shop", "dock", "yardhost", "yard-alias"),
+                        machine=lambda: "testhost", laid_by=lambda: {"mode": "attended"}, remote=remote,
+                        commit_on_branch=commit, fetch_branch=fetch,
+                        close=lambda js, rec, state, line, code, **kw: code), \
+         patch.object(s, "write_record") as record:
+        assert s.send(args) == 0
+        assert pins and pins[0]["digest"] == digest
+        assert record.call_args[0][0]["digest"] == digest
+        commit.assert_not_called(); fetch.assert_not_called()
+print("pinned legacy rejoins keep their text and digest without a push")
+PY
+)" "pinned legacy rejoins keep their text and digest without a push" "helm send rejoins legacy pins before any key migration"
 H "$PLAN" report old1 --task build --status done --owner sam > /dev/null; check "$?" "0" "plan report through the shim"
 st=$(H "$LX/helm" state old1)
 check "$(echo "$st" | python3 -c "import json,sys; d=json.load(sys.stdin); t={x['id']: x for x in d['tasks']}; print(t['build']['by'], t['build']['owner'], t['rev']['by'], t['human3']['block'], t['old']['status'], d['due'], d['cost'], d['started'] is not None)")" \
@@ -747,6 +1006,22 @@ H "$LX/helm" eta old1 build 2h --cost 4 > /dev/null; H "$LX/helm" report old1 --
 has "$(H "$LX/helm" show old1)" " skipper" "the estimate kind \"manager\" (on disk) printed as skipper"
 check "$(H "$LX/helm" board --json | python3 -c "import json,sys; print(json.load(sys.stdin)['kind'])")" \
       "$(H "$LX/helm" overview --json | python3 -c "import json,sys; print(json.load(sys.stdin)['kind'])")" "overview answers as board's alias"
+# the Mac render round's review: no command served the board, so Decide's step 2 never reached the /doc route (D4-C)
+bo=$(PLAN_CACHE_DIR="$T/bopen" H "$LX/helm" board --open 2>&1 | tail -1)
+case "$bo" in http://localhost:*/overview/index.html) bok=1 ;; *) bok=0 ;; esac
+check "$bok" "1" "helm board --open writes the board and prints its address on the local server: $bo"
+bst=$(python3 -c 'import sys, urllib.request, time
+for _ in range(50):
+    try:
+        print(urllib.request.urlopen(sys.argv[1], timeout=2).status); break
+    except OSError:
+        time.sleep(0.1)
+else:
+    print("no answer")' "$bo" 2>&1)
+check "$bst" "200" "  …and that server answers it"
+bpid=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$T/bopen/.server.json" 2>/dev/null)
+[ -n "$bpid" ] && kill "$bpid" 2>/dev/null
+check "$(H "$LX/helm" board --json --open | python3 -c "import json,sys; print(json.load(sys.stdin)['kind'])")" "overview" "  --json keeps its one JSON document: --open adds no line"
 echo "  the run's environment: the ship under DISPATCH_SHIP or DISPATCH_PLAN"
 for e in "DISPATCH_PLAN=old1" "DISPATCH_SHIP=old1" "DISPATCH_SHIP=old1 DISPATCH_PLAN=old2"; do
   H env -u DISPATCH_SHIP -u DISPATCH_PLAN $e "$LX/helm" report --task "env-$(echo "$e" | wc -w | tr -d ' ')-${e%%=*}" --status running > /dev/null
@@ -818,11 +1093,34 @@ PY
   "$HM" task mgr-1 sign --kind human $BY alex --title "Alex signs" > /dev/null
   mkdir -p "$T/projects-root/garden"; printf -- '- [porch-bulb] swap the porch bulb @sam\n- [session-item] a session item\n' > "$T/projects-root/garden/TODO.md"
   ov=$("$HM" $BOARD --json)
-  check "$(echo "$ov" | python3 -c "import json,sys; d={c['name']:[x['title'] for x in c['cards']] for c in json.load(sys.stdin)['columns']}; print(d['Needs Alex'], d['Needs Sam'])")" "['Alex signs'] ['swap the porch bulb']" "human tasks and @-tagged TODO lines are cards in their owner's column, the item's id off the card"
+  check "$(echo "$ov" | python3 -c "import json,sys; d={c['name']:[x['title'] for x in c['cards']] for c in json.load(sys.stdin)['columns']}; print(d['Needs Alex'], d['Needs Sam'])")" "['Alex signs'] ['guarded — open it', 'swap the porch bulb']" "human tasks and @-tagged TODO lines keep their owner's column; the absent typed skipper's guarded ask falls to the owner (overhead S2)"
   check "$(echo "$ov" | python3 -c "import json,sys; d={c['name']:[x['title'] for x in c['cards']] for c in json.load(sys.stdin)['columns']}; print('guarded — open it' in d['Running'])")" "True" "a guarded task keeps its column and nothing else"
   check "$(echo "$ov" | python3 -c "import json,sys; r=json.load(sys.stdin)['timeline'][0]; print(r['plan'], len(r['bars']) > 3, r['milestones'][0]['name'])")" "demo True alpha" "the timeline: a row per plan, bars and milestones (B7)"
   hasnt "$ov" "IBAN" "the board never carries a guarded row's text"
   check "$(echo "$ov" | python3 -c "import json,sys; ids=[b['id'] for r in json.load(sys.stdin)['timeline'] for b in r['bars']]; print('secret' in ids, 'taxes' in ids, sum(i.startswith('guarded-') for i in ids))")" "False False 3" "the timeline's bars carry the guarded tokens, never the ids (second review, finding 8)"
+  # S12: a ship's row names its repo from the public copy (a guarded step's as `guarded`), its mode and whether a
+  # skipper is set; each bar who has it, its last report and when it began, a guarded bar's report never
+  # Bash 3.2 brace-expands Python literals inside a quoted command substitution: keep the scripts in files.
+  cat > "$T/timeline_s12.py" <<'PY'
+import json, sys
+r = json.load(sys.stdin)['timeline'][0]; bs = r['bars']
+print(isinstance(r['repo'], str) and r['repo'] != 'transcripts', r['mode'], r['skipper'], all(set(b) >= {'by', 'progress', 'started', 'updated'} for b in bs),
+      [b['progress'] for b in bs if b['id'].startswith('guarded-')] == [None] * 3)
+PY
+  check "$(echo "$ov" | python3 "$T/timeline_s12.py")" "True default False True True" \
+    "the timeline's row: its repo, mode and skipper (no lease: none, whatever the plan's manager says); each bar's by, progress, started and updated; a guarded bar's progress stays home (S12)"
+  cat > "$T/skipper_s12.py" <<'PY'
+import sys, time; sys.path.insert(0, sys.argv[1]); import helm_render as h, leaselib
+now = time.time(); out = []
+for rec in ({'holder': 'skipper · lab', 'until': now + 600}, {'holder': 'skipper · lab', 'until': now - 1}, {'holder': leaselib.YARD, 'until': None}, None, 'torn'):
+    def rd(pid, rec=rec):
+        if rec == 'torn': raise leaselib.Unreadable('x')
+        return rec
+    leaselib.read = rd; out.append(h.skipper_on_watch({'id': 'p'}, now))
+print(out)
+PY
+  check "$(python3 "$T/skipper_s12.py" "$B")" "[True, False, False, False, False]" \
+    "  the skipper is on watch only while one holds the lease: a lapsed one, the yard, no lease and a torn file are none (S12's review)"
   # crosstalk S6: the lookout's open cards (keel lookout --status --json) are cards in the owner's column
   printf '#!/usr/bin/env python3\nimport json, sys\nassert sys.argv[1:] == ["lookout", "--status", "--json"], sys.argv\nprint(json.dumps({"armed": True, "cards": [\n {"doc": "demo@claude/buildbox/2026-10-21-x:docs/d.md", "id": "e1", "items": ["D1"], "host": "laptop", "ts": 1760000000, "card": "no live session for demo@claude/buildbox/2026-10-21-x:docs/d.md D1 — the run would start here"},\n {"doc": "transcripts@claude/laptop/2026-10-21-y:docs/p.md", "id": "e2", "items": [], "card": "a guarded one"}, {"id": "e3"}]}))\n' > "$T/keelstub"
   printf 'import json, sys\nd = json.load(sys.stdin)\nprint(json.dumps([[c["title"], c.get("repo"), c.get("ref"), c.get("evidence")] for col in d["columns"] if col["name"] == "Needs Sam" for c in col["cards"] if c["kind"] == "lookout"]))\n' > "$T/lc.py"
@@ -906,7 +1204,7 @@ PY
   HR="$T/held-projects"; mkdir -p "$HR"; git init -q -b main "$HR/regatta"; git -C "$HR/regatta" commit -q --allow-empty -m i
   git -C "$HR/regatta" branch claude/h1; git -C "$HR/regatta" branch claude/h2
   mkdir -p "$HR/regatta/.git/claude"; NOWISO=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))')
-  printf '%s stopped claude/h1 held held (money in the diff (docs/x.md: $40)): ⚠ step 11 — held: PR #12 waits for Sam'"'"'s tap\n%s stopped claude/h2 held held (mode ask — nothing lands by itself): ⚠ step 11 — held\n%s launched claude/h2 #13\n%s stopped claude/gone held held (a physical repo): x\n' \
+  printf '%s stopped claude/h1 held held (money in the diff (docs/x.md: $40)): ⚠ step 11 — held: PR #12 waits for Sam'"'"'s tap\n%s stopped claude/h2 held held (mode ask — nothing lands by itself): ⚠ step 11 — held\n%s launched claude/h2 #13\n%s stopped claude/gone held held (a gated path): x\n' \
     "$NOWISO" "$NOWISO" "$NOWISO" "$NOWISO" > "$HR/regatta/.git/claude/autofinished"
   hc=$(CLAUDE_REPOS_JSON="$T/s5-repos.json" python3 - "$B" "$HR" <<'PY'
 import sys
@@ -1140,6 +1438,69 @@ check "$(got "s=[x for x in d['stalls'] if x['rule']=='gate G1r'][0]; print(s['e
   cp "$T/af.keep" "$D/.git/claude/autofinished"
   check "$(got "print(sorted(x['rule'] for x in d['stalls'] if x['class']=='S6'))")" "['closing line: RELAYED, its skipper gone', 'closing line: WAITING', 'live: waiting']" \
     "  S6: a parked WAITING line, a permission prompt, an orphaned relay"
+  echo "unattended-ask-deny: a live run whose newest transcript entry (main or subagents/agent-*.jsonl) is an unanswered tool_use > 35 min is an S6 stall"
+  tu_out=$(python3 - "$B" "$D" "$HOME" "$now" <<'PY'
+import importlib.machinery as m, importlib.util as u, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import stalls
+repo, home, now = sys.argv[2], sys.argv[3], int(sys.argv[4])
+loader = m.SourceFileLoader("tu_ad", str(stalls.ADAPTER))
+ad = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(ad)
+proj = os.path.join(home, ".claude", "projects", "-tu"); os.makedirs(proj, exist_ok=True)
+iso = lambda dt_s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - dt_s))
+use = lambda tid, name, inp, age, **kw: {"type": "assistant", "timestamp": iso(age), "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}, **kw}
+res = lambda tid, age, **kw: {"type": "user", "timestamp": iso(age), "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}, **kw}
+def write_jsonl(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+# 1) main transcript: unanswered Bash tool_use 40 min ago (> 35 min, past the 30-min Bash cap) -> S6 stall
+write_jsonl(os.path.join(proj, "sid-tu-main.jsonl"), [use("u1", "Bash", {"command": "cp /src/a.pdf /tmp/a.pdf"}, 2400)])
+# 2) subagent transcript (subagents/agent-*.jsonl): parent Agent 45 min ago, subagent unanswered Bash 40 min ago -> S6 stall
+write_jsonl(os.path.join(proj, "sid-tu-sub.jsonl"), [use("u0", "Agent", {"description": "architect"}, 2700)])
+write_jsonl(os.path.join(proj, "sid-tu-sub", "subagents", "agent-a2b2e92a.jsonl"),
+            [use("u2", "WebFetch", {"url": "https://example.com/p.pdf"}, 2460, isSidechain=True),
+             res("u2", 2455, isSidechain=True),
+             use("u3", "Bash", {"command": "cp /cfg/.claude-acct-a/projects/-p/a0fc56ac/tool-results/webfetch.pdf /tmp/paper.pdf"}, 2400, isSidechain=True)])
+# 2b) a foreground Bash 25 min in, still inside dispatch's 30-min cap -> working, no stall
+write_jsonl(os.path.join(proj, "sid-tu-long.jsonl"), [use("u8", "Bash", {"command": "bash modules/keel/tests/check.sh"}, 1500)])
+# 3) fresh unanswered tool_use (5 min ago < 35 min) in subagent (even with parent Agent 45 min ago, past the bound) -> no stall
+write_jsonl(os.path.join(proj, "sid-tu-fresh.jsonl"), [use("u4", "Agent", {"description": "review"}, 2700)])
+write_jsonl(os.path.join(proj, "sid-tu-fresh", "subagents", "agent-fresh1.jsonl"),
+            [use("u5", "Bash", {"command": "cp /x /y"}, 300, isSidechain=True)])
+# 4) answered tool_use (25 min ago, tool_result 24 min ago) in subagent -> no stall
+write_jsonl(os.path.join(proj, "sid-tu-ans.jsonl"), [use("u6", "Agent", {"description": "review"}, 2700)])
+write_jsonl(os.path.join(proj, "sid-tu-ans", "subagents", "agent-ans1.jsonl"),
+            [use("u7", "Bash", {"command": "cp /x /y"}, 1500, isSidechain=True),
+             res("u7", 1440, isSidechain=True)])
+raw, recs = {}, {}
+for k in ("main", "sub", "long", "fresh", "ans"):
+    sid = "sid-tu-" + k
+    st = {"mode": "rc", "repo": repo, "topic": "tu-" + k, "branch": "claude/t/2026-10-14-tu-" + k,
+          "session": sid, "started": now - 3600}
+    st_res = ad.status(sid, read_reply=True)
+    st_res["state"] = "working"   # parent session stays busy/working while a tool_use or subagent waits
+    raw[k + ".json"] = st
+    recs[k + ".json"] = {"branch": True, "alive": True, "status": st_res}
+found, unsure = stalls.judge_runs("testhost", {"raw": raw, "records": recs},
+                                  [("testhost", n, s) for n, s in raw.items()], set(), set(), now)
+for s in found:
+    s["title"] = stalls.title(s, now)
+by_topic = {s["topic"]: s for s in found}
+assert sorted(by_topic) == ["tu-main", "tu-sub"] and not unsure, (by_topic, unsure)
+m_s, sub_s = by_topic["tu-main"], by_topic["tu-sub"]
+assert m_s["class"] == "S6" and m_s["tool"] == "Bash" and m_s["call"] == "cp /src/a.pdf /tmp/a.pdf", m_s
+assert "Bash" in m_s["title"] and "cp /src/a.pdf /tmp/a.pdf" in m_s["title"], m_s["title"]
+odd = stalls.title(dict(m_s, rule="live: tool_use Bash: grep hand-over RELAYED", call="grep hand-over RELAYED"), now)
+assert "unanswered tool_use: Bash (grep hand-over RELAYED)" in odd, odd
+assert sub_s["class"] == "S6" and sub_s["tool"] == "Bash" and sub_s.get("subagent") == "agent-a2b2e92a", sub_s
+assert "cp /cfg/.claude-acct-a/projects/-p/a0fc56ac/tool-results/webfetch.pdf /tmp/paper.pdf" in sub_s["call"], sub_s
+assert "agent-a2b2e92a" in stalls.evidence_line(sub_s) and "Bash" in stalls.evidence_line(sub_s), stalls.evidence_line(sub_s)
+__import__("shutil").rmtree(proj, ignore_errors=True)
+print("5 tool_use stall cases passed")
+PY
+)
+  check "$tu_out" "5 tool_use stall cases passed" "  unanswered tool_use > 35 min (main and subagents/agent-*.jsonl) cards S6 at once with tool and call; a Bash inside its 30-min cap, a fresh one and an answered one do not"
   check "$(got "s=[x for x in d['stalls'] if x['class']=='S7'][0]; print(s['key'], s['raise_to'], s['column'])")" "['testhost', 's7', 'b'] owner Needs Sam" \
     "  S7: keyed (host, plan, task), to the owner while its skipper is not live"
   check "$(got "print([(u['topic'], u['action'], u['class']) for u in d['unsure']])")" "[('unsure-step', 'classify', None)]" \
@@ -1207,6 +1568,34 @@ SAM, THIS SESSION IS WAITING FOR SOMETHING — queued claude/t/2026-10-14-queued
   rj=$(STALLS_DISPATCH_QUEUE="$T/dq-rq" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
   check "$(echo "$rj" | python3 -c "import json,sys; d=json.load(sys.stdin); print([s['class'] for s in d['stalls'] if s['topic']=='requeued-step'], [x['why'] for x in d['queued'] if x['topic']=='requeued-step'], any('requeued-step on testhost' in n and 'requeued from laptop' in n for n in d['notes']))")" \
     "[] ['requeued from laptop'] True" "S10(e): a requeued run its queue holds is no stall; the board's note reads requeued from <host> (its \`ending\` read, a headless exit over it)"
+  # dispatch-rc's sign-out road (S10 of docs/orca-logins-2026-11-19.md) ends a run `requeued from <host> (login)`: the same
+  # card, saying the login was signed out
+  git -C "$D" branch claude/t/2026-10-14-signout-step
+  rec 9r-signout.json signout-step started=$((now-7200)) ended=$((now-3000)) "end_reason=requeued from laptop (login)"
+  printf '#!/bin/sh\necho %s\n' "'{\"entries\": [{\"repo\": \"$(basename "$D")\", \"branch\": \"claude/t/2026-10-14-signout-step\", \"state\": \"queued\", \"requeued_from\": \"laptop\"}], \"unreadable\": false, \"why\": []}'" > "$T/dq-so"; chmod +x "$T/dq-so"
+  rj=$(STALLS_DISPATCH_QUEUE="$T/dq-so" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+  check "$(echo "$rj" | python3 -c "import json,sys; d=json.load(sys.stdin); print([s['class'] for s in d['stalls'] if s['topic']=='signout-step'], [x['why'] for x in d['queued'] if x['topic']=='signout-step'])")" \
+    "[] ['requeued from laptop — its login was signed out; the next run draws another']" "a run requeued on a sign-out is no stall; the board's one card says its login was signed out"
+  rm -f "$R/9r-signout.json"   # the later cases count the records
+  # signout-midrun-edges d: a sign-out the watcher could not put back (its one re-put spent, a pinned login, no mark) ends
+  # `idle N min, its login was signed out, …`: S5's sign-in card naming the login, never S1's API-error retry
+  git -C "$D" branch claude/t/2026-10-14-signout-held
+  rec 9r-signout-held.json signout-held started=$((now-7200)) ended=$((now-3000)) login=acct-a \
+    "end_reason=idle 0 min, its login was signed out, its last turn ended on an API error"
+  rj=$(STALLS_DISPATCH_QUEUE="$T/dq-empty" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+  check "$(echo "$rj" | python3 -c "import json,sys; d=json.load(sys.stdin); s=[x for x in d['stalls'] if x['topic']=='signout-held']; print([(x['class'], x['rule'], x.get('login')) for x in s], [x['suggested'][:22] for x in s], any(x.get('topic')=='signout-held' for x in d['unsure']), [x.get('title') for x in s])")" \
+    "[('S5', 'login', 'acct-a')] ['sign acct-a in on test'] False ['signout-held · S5 its login acct-a was signed out; sign it in']" \
+    "  a sign-out not put back: S5's sign-in card naming the login, never S1's retry or an unsure row (signout-midrun-edges d)"
+  rm -f "$R/9r-signout-held.json"
+  # its finish review: a record naming no login (no pick, no config dir) words the card once, never "its login its login"
+  git -C "$D" branch claude/t/2026-10-14-signout-noname
+  rec 9r-signout-noname.json signout-noname started=$((now-7200)) ended=$((now-3000)) \
+    "end_reason=idle 0 min, its login was signed out, its last turn ended on an API error"
+  rj=$(STALLS_DISPATCH_QUEUE="$T/dq-empty" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+  check "$(echo "$rj" | python3 -c "import json,sys; d=json.load(sys.stdin); s=[x for x in d['stalls'] if x['topic']=='signout-noname']; print([(x['class'], x.get('login')) for x in s], [x['suggested'][:20] for x in s], [x.get('title') for x in s])")" \
+    "[('S5', None)] ['sign its login in on'] ['signout-noname · S5 its login was signed out; sign it in']" \
+    "  …a record naming no login: the card says its login once"
+  rm -f "$R/9r-signout-noname.json"
   printf '#!/bin/sh\necho %s\n' "'{\"entries\": [{\"repo\": \"$(basename "$D")\", \"branch\": \"claude/t/2026-10-14-requeued-step\", \"state\": \"running\", \"running_on\": \"testhost\"}], \"unreadable\": false, \"why\": []}'" > "$T/dq-rq-here"; chmod +x "$T/dq-rq-here"
   rj=$(STALLS_DISPATCH_QUEUE="$T/dq-rq-here" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
   check "$(echo "$rj" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['topic'] for x in d['queued']].count('requeued-step'))")" "0" \
@@ -1222,13 +1611,15 @@ SAM, THIS SESSION IS WAITING FOR SOMETHING — queued claude/t/2026-10-14-queued
   note() { STALLS_DISPATCH_QUEUE="$T/$1" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-down" python3 "$B/stalls.py" --json \
            | python3 -c "import json,sys; print([n.split(' (')[0] for n in json.load(sys.stdin)['notes'] if n.startswith('buildbox:')])"; }
   check "$(note dq-stale)" "['buildbox: unreachable']" "  an unreachable peer with no word that it may sleep stays unreachable (a build host down is no sleep)"
-  echo "buildbox:sleeps" > "$REGATTA_CONFIG/wharf-runs/power"
+  echo "buildbox:sleeps" > "$(cfg_own wharf-runs/power)"
   check "$(note dq-stale)" "['buildbox: asleep']" "  …one with a sleeps line, its queue entries unseen past two sweeps: asleep"
   check "$(note dq-empty)" "['buildbox: asleep']" "  …or running none"
   check "$(note dq-fresh)" "['buildbox: unreachable']" "  …its sweep still writing: awake, its ssh down — unreachable"
   printf '#!/bin/sh\nexit 5\n' > "$T/dq-crash"; chmod +x "$T/dq-crash"
   check "$(note dq-crash)" "['buildbox: unreachable']" "  …a queue that gave no answer: could not tell, unreachable"
-  rm -f "$REGATTA_CONFIG/wharf-runs/power"
+  rm -f "$(cfg_own wharf-runs/power)"
+  # two laptops (docs/two-laptops-2026-11-19.md): any of regatta/laptops may sleep, not only this Mac's laptop
+  check "$(REGATTA_LAPTOPS=otherbook,buildbox note dq-stale)" "['buildbox: asleep']" "  …a second laptop (regatta/laptops) with no sleeps line: asleep"
   has "$yt" "S1 testhost demo gone-step" "  its own as before"
   yt=$(CLAUDE_REPOS_JSON="$T/yard-torn.json" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" STALLS_LOG="$T/yard-tick.jsonl" "$HM" tick --dry-run)
   has "$yt" "S8: the stalls of buildbox are left to nobody this pass — the registry does not read (1)" "a torn registry: no peer's stall acted on"
@@ -1269,6 +1660,275 @@ SAM, THIS SESSION IS WAITING FOR SOMETHING — dispatch's launch (autofinish-run
   check "$(STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json | python3 -c "import json,sys; print([s['class'] for s in json.load(sys.stdin)['stalls'] if s['topic']=='handed-step'])")" \
     "[]" "  its launch started: no card here (a launch that stops is S4 or S5)"
   rm -f "$R/14-handed.json" "$HOME/.claude/projects/-t/sid-handed-step.jsonl"
+  # typed-send's deaf rule (Do 3): a RELAYED run whose skipper is a typed session kept on dispatch's own road
+  # (manager_typed), its ask unanswered 15 min while that session sits idle, moves to the scope's live skipper here
+  git -C "$D" worktree add -q "$D/.claude/worktrees/deaf" -b claude/t/2026-10-14-deaf-step 2>/dev/null
+  DW="$D/.claude/worktrees/deaf"; DG="$(git -C "$DW" rev-parse --absolute-git-dir)/claude"; mkdir -p "$DG" "$T/deafmgr"
+  # a nested registry key (org/demo, a checkout linked into the projects folder): the scope is read by the key, never the basename
+  DH=$HOME   # the suite's scratch HOME
+  mkdir -p "$DH/projects/org"; ln -s "$D" "$DH/projects/org/demo"; DR="$DH/projects/org/demo"
+  printf '{"repos": {"org/demo": {}}, "scopes": {"dock": {"repos": ["org/demo"], "yard": "testhost"}}}' > "$T/deaf-repos.json"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" manager=sess-typed manager_typed=1 \
+    manager_host=testhost "wt=$DW" plan=sess-typed "repo=$DR" needs=mac
+  say sid-deaf-step "RELAYED TO sess-typed — D1, the wire format"
+  deafask() {   # AGO [MANAGER]: the run's ask.json, relayed AGO seconds ago to MANAGER (sess-typed)
+    printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "title": "the wire format", "manager": "%s", "verdict": "sent", "t": %s, "task": "deaf-step", "answered": null}]}' \
+      "$DW" "${2:-sess-typed}" "$((now-$1))" > "$DG/ask.json"
+  }
+  typedreg() { printf '{"pid": %s, "sessionId": "sess-typed", "status": "%s", "statusUpdatedAt": %s000}' "$$" "$1" "$now" > "$T/sess/typed.json"; }
+  dj() { CLAUDE_REPOS_JSON="$T/deaf-repos.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json \
+         | python3 -c "import json,sys; s=[x for x in json.load(sys.stdin)['stalls'] if x['topic']=='deaf-step']; $1"; }
+  typedreg idle; deafask 300
+  check "$(dj "print(s)")" "[]" "typed-send: a RELAYED run, its typed skipper idle, the ask 5 min old: no stall yet"
+  deafask 1200
+  check "$(dj "print([(x['class'], x['action']) for x in s], [x['rule'] for x in s])")" \
+    "[('S6', 'relay')] ['closing line: RELAYED, its typed skipper deaf — moved to skipper · dock on testhost']" \
+    "  20 min unanswered, idle, and no scope skipper live here: moved to the scope's yard, this host (D1-B)"
+  check "$(dj "x=s[0]; print(sorted((k, v) for k, v in x['relay']['yard'].items() if k != 'open'), x['raise_to'], [k for k in ('manager', 'manager_host', 'plan_space') if k in x['dispatch']], x['dispatch']['plan'])")" \
+    "[('alias', None), ('host', 'testhost'), ('ref', 'docs/x.md#D1'), ('scope', 'dock')] owner [] sess-typed" \
+    "  its road the yard's, filled in by the tick's act (none of the typed session's kept), the run's plan its own"
+  check "$(dj "import re; print([re.sub(r'unanswered 2\\dm;', 'unanswered 2Xm;', e) for x in s for e in x['evidence'] if e.startswith('asked ')])")" "['asked docs/x.md#D1, unanswered 2Xm; its typed skipper sess-typ is idle']" "  its card says which ask and how long (its minutes past 20, a loaded host's pass included)"
+  printf '{"repos": {"org/demo": {}}, "scopes": {"dock": {"repos": ["org/demo"]}}}' > "$T/deaf-noyard.json"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-noyard.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json \
+         | python3 -c "import json,sys; print([(x['action'], x['rule'].split(' — ', 1)[1]) for x in json.load(sys.stdin)['stalls'] if x['topic']=='deaf-step'])")" \
+    "[('raise', 'scope dock has no yard, so no skipper of it can be started for this run')]" "  a scope with no yard: raised to the owner, saying so"
+  printf '{"repos": {"org/demo": {}}, "scopes": {"dock": {"repos": ["org/demo"], "yard": "yardbox"}}}' > "$T/deaf-far.json"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-far.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json \
+         | python3 -c "import json,sys; print([(x['action'], x['rule'].split(' — ', 1)[1]) for x in json.load(sys.stdin)['stalls'] if x['topic']=='deaf-step'])")" \
+    "[('raise', \"scope dock's yard yardbox has no ssh alias here (wharf-runs/ssh: yardbox:<alias>)\")]" "  a yard elsewhere with no alias here: raised, saying so (helm send's own words)"
+  printf '{"repos": {"org/demo": {}}, "scopes": {"dock": {"repos": ["org/demo"], "yard": "yardbox", "confidential": true}}}' > "$T/deaf-conf.json"
+  check "$(HARNESS_PEER_YARDBOX=yb-alias CLAUDE_REPOS_JSON="$T/deaf-conf.json" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; y = stalls.typed_yard("dock", "yardbox", "testhost", "org/demo"); print(y[1], bool(y[2]))' "$B")" \
+    "None True" "  a confidential scope's yard: never by a shared alias (helm send's yard_alias), no road"
+  check "$(HARNESS_PEER_YARDBOX=yb-alias CLAUDE_REPOS_JSON="$T/deaf-far.json" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; print(stalls.typed_yard("dock", "yardbox", "testhost", "org/demo"))' "$B")" \
+    "('yardbox', 'yb-alias', None)" "  an open scope's: by its alias, as helm send reaches it"
+  check "$(HARNESS_PEER_YARDBOX=yb-alias CLAUDE_REPOS_JSON="$T/deaf-far.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json \
+         | python3 -c "import json,sys; print([(x['action'], x['relay']['yard']['host'], x['relay']['yard']['alias']) for x in json.load(sys.stdin)['stalls'] if x['topic']=='deaf-step'])")" \
+    "[('relay', 'yardbox', 'yb-alias')]" "  with its alias: moved there, over that alias"
+  # the tick's act: `helm skipper --moved` on the yard first, the relay only once its skipper is live
+  printf '#!/bin/sh\necho "$*" >> "%s/moved.calls"\ncat "%s/moved.out"\n' "$T" "$T" > "$T/helm-moved"
+  printf '#!/bin/sh\necho "$* $DISPATCH_SKIPPER $DISPATCH_SKIPPER_HOST $DISPATCH_PLAN_SPACE $DISPATCH_SKIPPER_SCOPE depth=$DISPATCH_DEPTH $REGATTA_UNATTENDED needs=$DISPATCH_NEEDS" >> "%s/ask.calls"\necho "backend: talk · verdict: sent · ok"\n' "$T" > "$T/ask-relay"
+  chmod +x "$T/helm-moved" "$T/ask-relay"; : > "$T/moved.calls"; : > "$T/ask.calls"
+  echo '{"row": {"ref": "docs/x.md#D1"}, "skipper": null, "host": "testhost"}' > "$T/moved.out"
+  cat > "$T/deaf-act.py" <<'ACT'
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import stalls, stalls_tick
+s = [x for x in stalls.judge(peer=False)["stalls"] if x["topic"] == "deaf-step"][0]
+line = stalls_tick.act(s, {"what": "relay", "attempt": 1}, time.time())
+print(json.dumps({k: line.get(k) for k in ("action", "yard_wait", "why")}, sort_keys=True, ensure_ascii=False))
+ACT
+  da() { CLAUDE_REPOS_JSON="$T/deaf-repos.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" STALLS_HELM="$T/helm-moved" STALLS_ASK="$T/ask-relay" \
+         python3 "$T/deaf-act.py" "$B"; }
+  check "$(da)" '{"action": "refused", "why": "skipper · dock is not live on testhost yet — its start asked there for docs/x.md#D1", "yard_wait": true}' \
+    "  the yard's skipper not up yet: noted there, the relay waits (a yard wait, never a refusal)"
+  check "$(cat "$T/moved.calls")/$(wc -c < "$T/ask.calls" | tr -d ' ')" "skipper --moved dock --ref docs/x.md#D1 --from testhost --run 15-deaf.json --json --session sid-deaf-step/0" \
+    "  the note names the scope, the ask, this host and the run; bin/ask not called"
+  echo '{"row": {"ref": "docs/x.md#D1"}, "skipper": {"manager": "sk-yard", "manager_host": "testhost", "manager_account": "/x/.acct-y", "space": "sp-yard"}, "host": "testhost"}' > "$T/moved.out"
+  check "$(da | python3 -c 'import json,sys; print(json.load(sys.stdin)["action"])')" "retry" "  its skipper live: the relay is made"
+  check "$(cat "$T/ask.calls")" "relay $DW/docs/x.md D1 --task deaf-step sk-yard testhost sp-yard dock depth=1 dispatch needs=mac" \
+    "  with that skipper's road and its scope (no file road), speaking as the run (its reply resumes the branch)"
+  echo 'ssh: no route' > "$T/moved.out"
+  check "$(da | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["action"], d["yard_wait"], d["why"])')" \
+    "refused None helm skipper --moved on testhost printed no JSON" "  a note that prints no answer: a plain refusal (REFUSALS caps it)"
+  # the yard's row dropped once the ask is no longer open here (build review round 2, 2026-11-29): nothing else drops
+  # it when the typed session answers, so it would keep a scope skipper on the yard for MOVED_FOR
+  cat > "$T/yard-drop.py" <<'ACT'
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls, stalls_tick
+stalls_tick.append = lambda line, path=None: None   # the case's lines stay in memory, the tick log untouched
+s = [x for x in stalls.judge(peer=False)["stalls"] if x["topic"] == "deaf-step"][0]
+o = s["relay"]["yard"]["open"]
+note = {"t": time.time(), "host": helmlib.host(), "key": s["key"], "key_kind": "question", "run": s.get("run"),
+        "action": "refused", "yard_wait": True, "yard": dict(s["relay"]["yard"], session=s.get("session"))}   # as tick() writes it
+m = stalls_tick.Memory([note])
+if sys.argv[2] == "answered":
+    p = stalls._git(__import__("pathlib").Path(o["wt"]), "rev-parse", "--absolute-git-dir").strip() + "/claude/ask.json"
+    d = json.load(open(p)); d["asks"][0]["answered"] = time.time(); json.dump(d, open(p, "w"))
+first = stalls_tick.yard_drops(m, time.time(), True, "armed")
+again = stalls_tick.yard_drops(m, time.time(), True, "armed")
+print(json.dumps([sorted(o), first, again]))
+ACT
+  echo '{"row": {"dropped": 1}, "skipper": null, "host": "testhost"}' > "$T/moved.out"; : > "$T/moved.calls"
+  yd() { CLAUDE_REPOS_JSON="$T/deaf-repos.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" STALLS_HELM="$T/helm-moved" \
+         python3 "$T/yard-drop.py" "$B" "$1"; }
+  check "$(yd open)/$(wc -c < "$T/moved.calls" | tr -d ' ')" '[["session", "skipper", "wt"], [], []]/0' \
+    "  the yard road's note names what to read again (the worktree, the typed skipper, the run); still open here: no drop"
+  check "$(yd answered)" '[["session", "skipper", "wt"], ["yard drops: dropped docs/x.md#D1 on dock'"'"'s yard"], []]' \
+    "  answered in the typed session: the yard's row dropped, once (its yard-drop line ends it)"
+  check "$(cat "$T/moved.calls")" "skipper --moved dock --ref docs/x.md#D1 --drop --json --session sid-deaf-step" \
+    "  by helm skipper --moved --drop, naming the scope, the ask and the run"
+  deafask 1200
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls_tick
+lines = [{"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 100, "t": 100},
+         {"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 400, "t": 400}]
+m = stalls_tick.Memory(lines)
+s = {"action": "relay", "key": ["h"], "relay": {"yard": {"scope": "dock", "host": "yardbox"}}}
+print(len(m.refusals(["h"])), stalls_tick.decide(s, m, 700, "armed")["action"], stalls_tick.decide(s, m, 100 + 900, "armed")["why"][:58])
+PY
+)" "0 go skipper · dock did not come up on yardbox within 15 min of" \
+    "  yard waits are no refusals; 15 min of them since the first: raised, naming the scope and the yard"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls_tick
+s = {"action": "relay", "key": ["h"], "relay": {"yard": {"scope": "dock", "host": "yardbox"}}}
+yb = [{"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 100, "t": 100},
+      {"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 900, "t": 900, "yard_braked": 600}]
+helmlib.brake_windows = lambda b=None: []
+a = stalls_tick.decide(s, stalls_tick.Memory(yb), 1000, "armed")["action"]
+helmlib.brake_windows = lambda b=None: [(150, 950)]
+b = stalls_tick.decide(s, stalls_tick.Memory(yb[:1]), 1000, "armed")["action"]
+print(a, b)
+PY
+)" "go go" \
+    "  braked time is no wait (helm AGENTS.md's skipper clocks): the yard's, as its note reports it, and this host's"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, stalls_tick
+helmlib.brake_windows = lambda b=None: []
+w = [{"key": ["h"], "action": "refused", "yard_wait": True, "retry_t": 100, "t": 100}]
+s = {"action": "relay", "key": ["h"], "relay": {}}
+print(stalls_tick.decide(s, stalls_tick.Memory(w), 100 + 1000, "armed")["action"])
+PY
+)" "go" "  a stall turned to a direct relay (a skipper came up here): its old yard waits never raise it, the relay is tried"
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sk-far", "manager_host": "farhost", "verdict": "sent", "t": %s, "task": "deaf-step"}]}' "$DW" "$((now-300))" > "$DG/ask.json"
+  check "$(dj "print(s)")" "[]" "  moved to a yard's skipper on another host 5 min ago: never called gone for a registry it cannot read"
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sk-far", "manager_host": "farhost", "verdict": "sent", "t": %s, "task": "deaf-step"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
+  check "$(dj "print([x['rule'].split(' — ', 1)[1] for x in s])")" "['moved to skipper · dock, unanswered there too']" "  20 min unanswered there: raised"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import asklib, stalls
+asklib.skipper_state = lambda ctx: ("gone", "ended") if ctx["manager"] == "sk-ended" else ("live", "pid 1")
+row = {"manager": "sk-ended", "manager_host": "farhost"}
+print(stalls.typed_moved_gone(row, None, "dock", "testhost"), stalls.typed_moved_gone(dict(row, manager="sk-far"), None, "dock", "testhost"))
+PY
+)" "True False" "  a far skipper is gone only when its own host says so (the peer road)"
+  deafask 1200
+  printf '{"session": "sk-dock", "name": "skipper · dock", "scope": "dock", "host": "testhost", "pid": %s, "space": "sp-dock", "account": "/x/.acct-d"}' "$$" > "$T/deafmgr/testhost-dock.json"
+  printf '{"pid": %s, "sessionId": "sk-dock", "status": "idle", "statusUpdatedAt": %s000}' "$$" "$now" > "$T/sess/skdock.json"
+  check "$(dj "print([(x['class'], x['action'], x['raise_to'], x['relay']) for x in s])")" \
+    "[('S6', 'relay', 'owner', {'as_run': True, 'doc': '$DW/docs/x.md', 'item': 'D1', 'needs': 'mac', 'note': {'ref': 'docs/x.md#D1', 'scope': 'dock'}, 'task': 'deaf-step'})]" \
+    "  the scope's skipper live here: moved to it — the tick's relay, once"
+  check "$(dj "x=s[0]; d=x['dispatch']; print(d['manager'], d['manager_host'], d['manager_account'], d['plan_space'], d['plan'], x['key'][3])")" \
+    "sk-dock testhost /x/.acct-d sp-dock sess-typed deaf docs/x.md#D1" "  its road is that skipper's, the run's plan its own, keyed by the ask"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-repos.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls, stalls_tick
+s = [x for x in stalls.judge(peer=False)["stalls"] if x["topic"] == "deaf-step"][0]
+argv, env = stalls_tick.relay_cmd(s)
+print(argv[1:], env.get("DISPATCH_SKIPPER"), env.get("DISPATCH_SKIPPER_HOST"), env.get("DISPATCH_PLAN_SPACE"), env.get("ASK_SESSION"))
+PY
+)" "['relay', '$DW/docs/x.md', 'D1', '--task', 'deaf-step'] sk-dock testhost sp-dock sid-deaf-step" \
+    "  the tick's call: bin/ask relay of that item, the scope skipper's road, the run's session asking"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-repos.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls, stalls_tick, skipperlib
+s = [x for x in stalls.judge(peer=False)["stalls"] if x["topic"] == "deaf-step"][0]
+calls = []
+stalls_tick.run_tool = lambda argv, env, timeout: (calls.append([(r.get("ref"), r.get("session")) for r in skipperlib.moved_open("dock")]), (0, "", ""))[1]
+stalls_tick.act(s, {"what": "relay", "attempt": 1}, 0)
+print(calls)
+skipperlib.moved_drop("dock", "docs/x.md#D1")
+PY
+)" "[[('docs/x.md#D1', 'sid-deaf-step')]]" \
+    "  the direct road notes the ask in this host's moved store before the relay (a need: the belt keeps that skipper)"
+  check "$(python3 - "$B" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls_tick
+class M:
+    by_key = {}
+    def retries(self, k): return [{"t": 0}]
+    def refusals(self, k): return []
+s = {"action": "relay", "key": ["h"], "dispatch": {"manager": "sk-dock"}}
+print(stalls_tick.decide(s, M(), 0, "armed")["why"])
+PY
+)" "relayed at $(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls_tick; print(stalls_tick.hm(0))' "$B") to sk-dock — its answer reaches the run as any skipper's does" \
+    "  once relayed, it waits, naming the skipper it went to (never Orca's reply)"
+  typedreg busy
+  check "$(dj "print(s)")" "[]" "  its typed skipper working a turn: never deaf"
+  deafask 1200 sk-gone
+  check "$(dj "print([x['rule'].split(' — ', 1)[1] for x in s])")" "['moved to a skipper since gone']" "  …but an ask moved already is judged whatever the typed session does"
+  typedreg idle
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step"}, {"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D2", "manager": "sk-dock", "verdict": "sent", "t": %s, "task": "deaf-step"}]}' \
+    "$DW" "$((now-7200))" "$DW" "$((now-60))" > "$DG/ask.json"
+  check "$(dj "print([(x['action'], x['relay']['item']) for x in s])")" "[('relay', 'D1')]" \
+    "  two asks, the newer moved a minute ago: the older one, still with the deaf skipper, is moved too (every open ask judged)"
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sk-dock", "verdict": "none", "t": %s, "task": "deaf-step"}]}' "$DW" "$((now-60))" > "$DG/ask.json"
+  check "$(dj "print([x['rule'].split(' — ', 1)[1] for x in s])")" "['its move found no road (none)']" "  a move that found no road (the row's verdict none): raised at once, never dropped"
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step", "mode": "ask"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
+  check "$(dj "print([(x['action'], x['rule'].split(' — ', 1)[1]) for x in s])")" "[('raise', \"mode ask, the owner's\")]" \
+    "  an ask-mode question: raised to the owner, never moved to a skipper"
+  # an ask answered by the resume road (the run had ended): no `answered` in ask.json yet, only the Relay row every
+  # answer road logs (bin/ask's log_answer: rel#item, the asking run's session); main's resume road writes no resumed.jsonl
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step", "branch": "claude/t/x", "repo": "/r", "session": "sid-deaf-step"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
+  mkdir -p "$T/attlog"; attrow() { python3 -c 'import datetime, json, sys; print(json.dumps({"ts": datetime.datetime.fromtimestamp(int(sys.argv[1])).astimezone().isoformat(timespec="seconds"), "event": "Relay", "type": "answered", "tool": "", "detail": sys.argv[2], "session": sys.argv[3], "cwd": "/r", "login": "x"}))' "$@" > "$T/attlog/$(date +%Y-%m).jsonl"; }
+  attrow "$((now-60))" "docs/x.md#D1 — A" sid-deaf
+  check "$(ATTENTION_LOG_DIR="$T/attlog" dj "print(s)")" "[]" "  an ask the typed skipper answered by the resume road (its Relay row logged): never deaf (round 3)"
+  attrow "$((now-60))" "docs/x.md#D1 — A" othersss
+  check "$(ATTENTION_LOG_DIR="$T/attlog" dj "print([x['action'] for x in s])")" "['relay']" "  …another run's answer to the same rel and item is not its answer"
+  attrow "$((now-1500))" "docs/x.md#D1 — A" sid-deaf
+  check "$(ATTENTION_LOG_DIR="$T/attlog" dj "print([x['action'] for x in s])")" "['relay']" "  …nor an answer logged before this relay"
+  rm -rf "$T/attlog"
+  check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; print(stalls.typed_all_moved({"manager_typed": "1", "wt": sys.argv[2], "manager": "sess-typed"}, "peerB"))' "$B" "$DW")" \
+    "False" "  a peer's typed run is never judged from this disk's worktree (round 3)"
+  typedreg idle; deafask 300 sk-dock
+  check "$(dj "print(s)")" "[]" "  moved to the scope's skipper 5 min ago: it waits there"
+  rm -f "$T/sess/typed.json"
+  check "$(dj "print(s)")" "[]" "  …and the typed session closed meanwhile: still the scope skipper's, never 'its skipper gone' (round 2's review)"
+  deafask 300
+  check "$(dj "print([x['rule'] for x in s])")" "['closing line: RELAYED, its skipper gone']" "  an ask still with the closed typed session: gone, as before"
+  typedreg idle; deafask 300 sk-dock
+  deafask 1200 sk-dock
+  check "$(dj "print([(x['class'], x['action'], x['rule'], 'a moved ask' in x['title'] and 'that sits idle' not in x['title']) for x in s])")" \
+    "[('S6', 'raise', 'closing line: RELAYED, its typed skipper deaf — moved to skipper · dock, unanswered there too', True)]" \
+    "  moved, and 20 min unanswered there too: raised, never left unwatched (review round 1)"
+  deafask 1200 sk-gone
+  check "$(dj "print([x['rule'] for x in s])")" "['closing line: RELAYED, its typed skipper deaf — moved to a skipper since gone']" \
+    "  moved to a skipper that is no longer the scope's live one: raised"
+  deafask 1200
+  printf '{"repos": {"org/demo": {}}, "scopes": {"all": {"repos": ["*"]}, "dock": {"repos": ["org/demo"], "yard": "testhost"}}}' > "$T/deaf-two.json"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-two.json" ASK_MANAGER_DIR="$T/deafmgr" STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json \
+         | python3 -c "import json,sys; print([(x['action'], x['rule'].split(' — ', 1)[1]) for x in json.load(sys.stdin)['stalls'] if x['topic']=='deaf-step'])")" \
+    "[('raise', 'scopes all, dock all list its repo, so which skipper hears it cannot be told')]" \
+    "  two scopes list the repo (an umbrella before it): raised, never moved by the first (the fence trap)"
+  printf '{"repos": {"org/demo": {}}, "scopes": {"all": {"repos": ["*"], "yard": "testhost"}, "conf": {"repos": ["%s"], "confidential": true}}}' "$DR" > "$T/deaf-conf2.json"
+  check "$(CLAUDE_REPOS_JSON="$T/deaf-conf2.json" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; print(stalls.typed_scope({"repo": sys.argv[2]})[:3])' "$B" "$DR")" \
+    "(None, 'scopes all, conf all list its repo, so which skipper hears it cannot be told', None)" \
+    "  a confidential scope naming the repo by its absolute path beside an umbrella: no scope answers, so nothing moves to the open one (the core's rule)"
+  rec 15-deaf.json deaf-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 60 min" manager=sess-typed manager_host=testhost "wt=$DW" plan=sess-typed "repo=$DR"
+  check "$(dj "print(s)")" "[]" "  a skipper not marked typed (a ship's, a scope's): today's A4, no stall"
+  # a live run idle inside its warm hour: the deaf rule counts its own 15 minutes, never the hour (review round 3)
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step", "session": "sid-deaf-step"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
+  rec 15-deaf.json deaf-step mode=headless pid=$$ started=$((now-1800)) manager=sess-typed manager_typed=1 manager_host=testhost "wt=$DW" plan=sess-typed "repo=$DR"
+  printf '{"pid": %s, "sessionId": "sid-deaf-step", "status": "idle", "statusUpdatedAt": %s000}' "$$" "$((now-1200))" > "$T/sess/deafrun.json"
+  check "$(dj "print([(x['action'], x['relay']['item']) for x in s])")" "[('relay', 'D1')]" "  a live run idle 20 min of its warm hour: moved at 15, not at 60"
+  check "$(dj "print(s[0]['key'][4] if s else None)")" "15-deaf.json" "  keyed by its run too: a later run's ask of the item is its own"
+  printf '{"asks": [{"doc": "%s/docs/x.md", "rel": "docs/x.md", "item": "D1", "manager": "sess-typed", "verdict": "sent", "t": %s, "task": "deaf-step", "session": "sid-older-run"}]}' "$DW" "$((now-1200))" > "$DG/ask.json"
+  check "$(dj "print(s)")" "[]" "  a row an earlier run of the worktree left: not this run's"
+  rm -f "$R/15-deaf.json" "$DH/.claude/projects/-t/sid-deaf-step.jsonl" "$T/sess/typed.json" "$T/sess/skdock.json" "$T/sess/deafrun.json" "$DR" "$DG/ask.json" \
+        "$T/helm-moved" "$T/ask-relay" "$T/moved.calls" "$T/ask.calls" "$T/moved.out" "$T/deaf-act.py"
+  # stuck-ships S7: the landing record owns a lander stop. Never retry it as a pending build,
+  # or classify its ending as unsure, after the minute that releases the finish's lock.
+  git -C "$D" branch claude/t/2026-10-14-lander-step
+  rec 14-lander.json lander-step started=$((now-7200)) ended=$((now-3600)) "end_reason=idle 1 min"
+  say sid-lander-step "⚠ step 1 — review findings remain.
+
+⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3"
+  check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; print(stalls.reply_kind(sys.argv[2]))' "$B" \
+    "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3")" "waiting on the lander" "reply_kind maps the lander by name"
+  lj=$(STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+  check "$(echo "$lj" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['class'] for x in d['stalls'] + d['unsure'] if x['topic']=='lander-step'])")" \
+    "[]" "an ended lander stop leaves its next move to the landing rules, never a build retry"
+  rm -f "$R/14-lander.json" "$HOME/.claude/projects/-t/sid-lander-step.jsonl"
   printf '{"pid": %s, "sessionId": "mgr-1", "status": "busy", "statusUpdatedAt": %s000}' "$$" "$now" > "$T/sess/mgr.json"
   check "$(python3 "$B/stalls.py" --json | python3 -c "import json,sys; s=[x for x in json.load(sys.stdin)['stalls'] if x['class']=='S7'][0]; print(s['raise_to'], s['column'])")" \
     "skipper Blocked" "  S7 goes to its skipper (raise_to, rename S5) while that session is live"
@@ -1322,6 +1982,59 @@ PY
     "B3: autofinish-run's S4_RE is stalls.py's NET_RE, character for character"
   check "$(grep 'LOGIN_RE = re.compile' "$B/stalls.py")" "$(grep 'LOGIN_RE = re.compile' "$(src autofinish-run)")" \
     "  and its LOGIN_RE is stalls.py's"
+  cat > "$T/limit_provenance.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+sys.path.insert(0, sys.argv[1])
+import stalls
+stalls.helmlib.guarded = lambda repo: False
+assert stalls.ADAPTER is not None
+loader = m.SourceFileLoader("limit_adapter", str(stalls.ADAPTER))
+ad = u.module_from_spec(u.spec_from_loader(loader.name, loader)); loader.exec_module(ad)
+ad._registry = lambda *a: {}
+ad._live_runs = lambda *a: {}
+ad._all_runs = lambda *a: []
+ad.transcript = lambda *a: "fixture"
+ad._tail = lambda path: rows
+ad._machine = lambda ctx: "laptop"
+text = "You've hit your 5-hour limit"
+now = 1794650400
+for name, model, flagged, reason, want_error, want_retry in (
+        ("quoted", "claude", False, "idle 60 min", False, False),
+        ("synthetic", "<synthetic>", False, "idle 0 min", True, True),
+        ("flagged", "claude", True, "idle 0 min", True, True),
+        ("watcher", "claude", False, "idle 0 min, its last turn hit a usage limit", False, True),
+        ("sidechain", "<synthetic>", True, "idle 60 min", False, False),
+        ("sidechain-after-stop", "claude", False, "idle 0 min", True, True)):
+    entry = {"type": "assistant", "isApiErrorMessage": flagged,
+             "message": {"model": model, "content": [{"type": "text", "text": text}]}}
+    rows = [entry]
+    if name.startswith("sidechain"):
+        entry.update(isSidechain=True, timestamp="2026-11-14T11:00:00Z")
+        main = {"type": "assistant", "timestamp": "2026-11-14T10:00:00Z", "message": {
+            "model": "<synthetic>" if want_retry else "claude",
+            "content": [{"type": "text", "text": text if want_retry else "Still working"}]}}
+        rows = [main, entry]
+    reply = ad.last_reply("sid-limit", records=rows)
+    assert reply["api_error"] is want_error, (name, reply)
+    if name.startswith("sidechain"):
+        assert reply["text"] == main["message"]["content"][0]["text"]
+        assert reply["last_at"] == ad._epoch(main["timestamp"])
+    st = {"mode": "rc", "repo": "/x/shop", "topic": "limit", "branch": "claude/laptop/2026-11-14-limit",
+          "session": "sid-limit", "started": now - 7200, "ended": now - 60, "end_reason": reason}
+    status = ad.status("sid-limit")
+    assert status["api_error"] is want_error and status["last_message"] == reply["text"]
+    view = {"raw": {"limit.json": st},
+            "records": {"limit.json": {"branch": True, "alive": False, "status": status}}}
+    found, unsure = stalls.judge_runs("laptop", view, [("laptop", "limit.json", st)], set(), set(), now)
+    if want_retry:
+        assert len(found) == 1 and not unsure, (name, found, unsure)
+        assert (found[0]["class"], found[0]["action"], found[0].get("limit")) == ("S1", "retry", True), found
+    else:
+        assert not found and len(unsure) == 1 and unsure[0]["action"] == "classify", (name, found, unsure)
+print("6 limit provenance cases passed")
+PY
+  check "$(python3 "$T/limit_provenance.py" "$B")" "6 limit provenance cases passed" \
+    "  adapter status and the stall judge require main-chain error provenance or the watcher's end reason before retrying a limit"
   cat > "$T/net_re.py" <<'PY'
 import re, sys
 src = next(l for l in open(sys.argv[1]) if l.startswith("NET_RE = re.compile"))
@@ -1331,6 +2044,16 @@ PY
   check "$(python3 "$T/net_re.py" "$B/stalls.py" "You've hit your 5-hour limit · resets 9:20pm (America/Los_Angeles)" \
     "You’ve hit your weekly limit · resets Fri" "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — You've hit your 5-hour limit" "You've hit your Opus limit · resets Fri" "You've hit your limit · resets Fri")" \
     "[True, True, False, False, False]" "  NET_RE: a login's usage limit is S4 (queue-followthrough); quoted in a WAITING line it is not (R4), nor a per-model one or the bare extra-usage form no pick judges"
+  check "$(python3 "$T/net_re.py" "$B/stalls.py" "Cut at its lifetime cap while still at work (max lifetime 8.0 h)" \
+    "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — Cut at its lifetime cap while still at work")" \
+    "[True, False]" "  NET_RE: a landing cut at dispatch's lifetime cap is S4 (finish-turn-end); quoted in a WAITING line it is not"
+  check "$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import importlib.machinery as m, sys
+sys.path.insert(0, sys.argv[1])
+import stalls
+af = m.SourceFileLoader("af_cut", sys.argv[2]).load_module()
+print(bool(stalls.CUT_RE.match(af.CUT_WORDS)), bool(stalls.NET_RE.match(af.CUT_WORDS)), bool(af.S4_RE.match(af.CUT_WORDS)))' "$B" "$(src autofinish-run)" 2>&1 | tail -1)" \
+    "True True True" "  stalls' CUT_RE and NET_RE, and autofinish-run's S4_RE, all read autofinish-run's CUT_WORDS"
   cat > "$T/no_account.py" <<'PY'
 import sys
 from importlib.machinery import SourceFileLoader
@@ -1402,7 +2125,7 @@ PY
   chmod +x "$S"/*
   # the gate's table: the core's defaults plus the tick's site (the overlay's table carries it on the
   # owner's Macs), in the suite's own config dir — the classifier must not hinge on the caller's
-  python3 - "$REGATTA_HOME/modules/regatta/settings/models.json" "$REGATTA_CONFIG/regatta/models.json" <<'PY'
+  python3 - "$REGATTA_HOME/modules/regatta/settings/models.json" "$(cfg_own regatta/models.json)" <<'PY'
 import json, sys
 t = json.load(open(sys.argv[1]))
 t["sites"]["plan.stall"] = {"kind": "classify", "provider": "jev", "threshold": 0.7, "when_off": "skip",
@@ -1412,7 +2135,9 @@ PY
   export STALLS_LOG="$X/stalls.jsonl" STALLS_STATE_DIR="$X/state" STALLS_DISPATCH="$S/dispatch" STALLS_AUTOFINISH_RUN="$S/autofinish-run" \
          AUTOFINISH_ACCOUNT="$S/account" STUB_ACCT="$X/acct" STUB_CALLS="$X/calls" STUB_LOGDIR="$X/dlogs" AUTOFINISH_STATE_DIR="$X/af" \
          GATE_PLAN_STALL_PROVIDER=claude CLAUDE_BIN="$S/claude" STUB_CLAUDE_CALLS="$X/claude-calls" GATE_LOG="$X/gate.jsonl" \
-         DISPATCH_MAX_RUNS=9 STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" PLAN_NO_RENDER=1
+         DISPATCH_MAX_RUNS=9 STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" PLAN_NO_RENDER=1 STALLS_PR="$S/pr-none"
+  # stuck-ships S3: the acting tick asks `pr stuck` in each repo; here it lists no PR (test_lander_tick.sh holds its rows)
+  printf '#!/bin/sh\n[ "$1 $2" = "stuck --json" ] || exit 2\necho %s\n' "'{\"prs\": []}'" > "$S/pr-none"; chmod +x "$S/pr-none"
   # a skippered S1 (its skipper's road on the record), a gone step whose worktree another session's
   # lock holds, and a second unsure run, this one with a depth: the classifier's one item
   "$HM" $SHIP b3 --id b3p > /dev/null
@@ -1565,14 +2290,17 @@ PY
     manager=mgr-b3 manager_host=testhost manager_account=/x/acct plan=b3p plan_space=b3-space
   out=$(tk "$((ta+6200))")
   has "$out" "S1 testhost demo gone-step: raised — 2 retries spent on this step" "two retries spent: raised"
-  has "$out" "S4 testhost demo net-launch: raised — 2 retries spent on this launch's tip" "  a launch's tip too"
-  check "$(ncalls)" "9" "  and nothing called"
+  # stuck-ships S3: a launch's tip past RETRIES sets the lander's key stuck (autofinish armed here), never a landing raise
+  has "$out" "S4 testhost demo net-launch: waits — 2 retries spent on this launch's tip" "  a launch's tip too: no raise on its landing key"
+  has "$out" "S5 testhost demo net-launch: raised — stuck: the API-error end's relaunches are spent on this tip" "  the lander's key raised stuck instead"
+  check "$(ncalls)" "10" "  one call alone"
+  check "$(call "print(c[-1]['argv'][:3] == ['lander', 'stuck', '--worktree'])")" "True" "  \`lander stuck\`: the key's state through autofinish-run, its one writer"
   check "$("$HM" state b3p | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks'][0]; print(t['status'], t['progress'][:28])")" "blocked stalled S1 — raised: 2 retri" \
     "  its plan hears blocked, with why"
 
   check "$(CLAUDE_UNATTENDED=dispatch "$HM" tick --disarm | head -1)" "helm tick: disarmed — not armed (helm tick --arm) — verdicts and the log only, nothing called" "--disarm"
   rm -f "$X"/dlogs/*; out=$(tk "$((ta+9000))")
-  check "$(ncalls)" "9" "  disarmed: nothing called"
+  check "$(ncalls)" "10" "  disarmed: nothing called"
   check "$(python3 - "$B" "$HOME" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -1600,7 +2328,7 @@ print(argv[argv.index("--model") + 1], env.get("DISPATCH_ARM"))
 PY
 )" "False False sonnet-high:1:2026-11-30:0
 claude-opus-5-5 None" "a stalled builder-rotation run retries on its drawn arm (DISPATCH_ARM), not a typed pair that records it pinned"
-  check "$(DISPATCH_ARM=sonnet-high:1:2026-11-30:1 DISPATCH_COIN=1 python3 - "$B" <<'PY'
+  check "$(DISPATCH_ARM=sonnet-high:1:2026-11-30:1 DISPATCH_ARM_STEP=kept:s-tick DISPATCH_COIN=1 python3 - "$B" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import stalls_tick as k
@@ -1608,10 +2336,10 @@ s = {"host": "buildbox", "branch": "claude/x", "repo": "demo", "depth": 3, "clas
      "dispatch": {"repo": "/elsewhere", "model": "claude-opus-5-5", "effort": "high"}}
 for what in ("redispatch", "start"):
     argv, env = k.dispatch_cmd(s, what, 1, 1000)
-    print(env.get("DISPATCH_ARM"), env.get("DISPATCH_COIN"))
+    print(env.get("DISPATCH_ARM"), env.get("DISPATCH_COIN"), env.get("DISPATCH_ARM_STEP"))
 PY
-)" "None None
-None None" "the tick's own DISPATCH_ARM and DISPATCH_COIN never reach a re-dispatch or an S2 start (STRIP_ENV)"
+)" "None None None
+None None new" "the tick's own DISPATCH_ARM, its step and DISPATCH_COIN never reach a re-dispatch or an S2 start (STRIP_ENV); an S2 start opens a new step (DISPATCH_ARM_STEP=new), never the step before's arm"
   L="$T/launches"; git init -q -b main "$L"; git -C "$L" commit -q --allow-empty -m x
   for b in ns nl died ol nw; do git -C "$L" branch "claude/t/2026-10-14-$b"; done; mkdir -p "$L/.git/claude"
   # ol and nw stopped, then merged: the old word and rename S4's (M7) both end the stall
@@ -1670,7 +2398,7 @@ PY
   # Claude Code registry files in the worktrees; the real bin/harness and orca adapter read them.
   # Run run_h holds harness-run steps (each Task titled with its branch: ours); run_p a plan's Run.
   X8="$T/b8"; O="$X8/repos/orcademo"; mkdir -p "$O" "$X8/ws"
-  git -C "$O" init -q -b main; printf -- '- physical: none\n' > "$O/AGENTS.md"; git -C "$O" add AGENTS.md; git -C "$O" commit -q -m x
+  git -C "$O" init -q -b main; printf -- '# Test repository\n' > "$O/AGENTS.md"; git -C "$O" add AGENTS.md; git -C "$O" commit -q -m x
   for w in gone fx cb ext unv busy late rep stop old retried ask scratch; do
     git -C "$O" worktree add -q "$X8/ws/$w" -b "claude/laptop/2026-10-16-$w-step"; done
   mkdir -p "$X8/ws/ask/docs"; printf '# q\n\n- **D1 — which port**\n\n  ➤ Answer:\n' > "$X8/ws/ask/docs/q.md"
@@ -2194,6 +2922,20 @@ elif fn == "alive":    # record_alive on a record given as JSON
     print(skipperlib.record_alive(json.loads(args[0])))
 elif fn == "stop":     # the tick's stop (by="tick")
     print("\n".join(skipperlib.stop(args[0], "the suite", by="tick")))
+elif fn == "scopes":   # scopes_here()
+    print(skipperlib.scopes_here())
+elif fn == "moved":    # the open moved asks' refs and takers: scope
+    rows = sorted(skipperlib.moved_open(args[0]), key=lambda r: r["ref"])
+    print([r["ref"] for r in rows], [r.get("taken_by") for r in rows])
+elif fn == "moved_drop":   # scope ref
+    print(skipperlib.moved_drop(args[0], args[1]))
+elif fn == "moved_age":    # scope seconds: every row's first note backdated
+    import time
+    skipperlib._moved_update(args[0], lambda d: [r.update(t=time.time() - float(args[1])) for r in d["asks"].values()])
+elif fn == "same_ref":
+    print(skipperlib.same_ref(args[0], args[1]))
+elif fn == "took":
+    print(skipperlib.took(args[0], args[1]))
 PY
 }
 # an ask's relay event as bin/ask relay writes it since S5: who it went to, by which road, the doc where it is
@@ -2212,7 +2954,7 @@ PY
 rec() { python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get(sys.argv[2]))' "$S5/mgr/testhost-$1.json" "$2"; }
 st5() { grep -c "\"event\": \"$2\"" "$S5/mgr/testhost-$1.starts.jsonl" 2>/dev/null | tr -d ' '; }
 LP="$PLANS_DIR"
-# a ship of a scope the yard holds, with one open block (needs a skipper unless the block is a person's)
+# a ship of a scope the yard holds, with one open block (needs a skipper unless the step is a person's)
 lay() { "$HM" $SHIP "$1" --id "$1" > /dev/null; "$HM" task "$1" "${3:-b1}" ${4:+--kind human $BY sam} > /dev/null; ll yard "$1" "$2" > /dev/null; }
 # a registry record for a session, its pid live (a sleep) unless given
 regi() { printf '{"pid": %d, "sessionId": "%s", "name": "skipper-x", "status": "%s", "updatedAt": 2}' "$2" "$1" "${3:-busy}" > "$T/sess/$1.json"; }
@@ -2916,6 +3658,54 @@ import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d["tasks"]["b1"]["mode"] = "ask"; open(p, "w").write(json.dumps(d))
 PY
 check "$(SK open df1)" "0" "  its task in mode ask: not the skipper's (no re-hail, no deaf clock)"
+
+echo "  a moved ask (typed-send D1-B): a run that is no ship asks, and the yard's tick starts the skipper for it"
+rm -rf "$PLANS_DIR" "$S5/mgr/"*; : > "$S5/lc.calls"; rm -f "$S5/la/"* "$STALLS_STATE_DIR/skippers.json"
+check "$(SK ensure act)" "" "no ship and no moved ask: nothing started"
+out=$(env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --moved dock --ref docs/x.md#D1 --from laptop --run 15-deaf.json --json); check "$?" "0" "--moved: exit 0"
+check "$(echo "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["row"]["ref"], d["row"]["from"], d["row"]["run"], d["skipper"], d["host"])')" \
+  "docs/x.md#D1 laptop 15-deaf.json None testhost" "  the row noted, no skipper live yet, the yard's host named"
+check "$(echo "$out" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("braked"))')" "0.0" \
+  "  and the yard's braked seconds since the note (none braked: 0), which the run's host subtracts"
+check "$(ls "$S5/mgr" | grep -c '^testhost-dock.moved.json$')" "1" "  in the scope's moved store, beside its record"
+check "$(SK scopes)" "['dock']" "  the store names its scope (never a scope called dock.moved)"
+env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --moved dock --ref docs/x.md#D1 > /dev/null 2>&1; check "$?" "1" "--moved without --from: refused, exit 1"
+has "$(SK ensure dry)" "would start skipper · dock (moved docs/x.md#D1)" "  a dry pass: an open moved ask is a start's reason"
+out=$(SK ensure act); has "$out" "started skipper · dock" "  an armed pass starts the skipper for it"
+out=$("$LX/helm" skipper --ships dock)
+has "$out" "moved ask docs/x.md#D1 from laptop (15-deaf.json)" "  --ships lists the moved ask"
+hasnt "$out" "nothing needs skipper" "  and gives no stand-down line while it is open"
+MS=$(python3 -c 'import json, sys; print([json.loads(x)["start"] for x in open(sys.argv[1]) if json.loads(x)["event"] == "launched"][-1])' "$S5/mgr/testhost-dock.starts.jsonl")
+nap; SP=$NAP
+mkrec dock sk-m $SP "$(now)" "$MS"; regi sk-m $SP
+has "$(STALLS_NOW=$(( $(now) + 400 )) SK ensure dry)" "failed start: no ship taken in 6m" "  its skipper up but nothing taken in 6 min: a failed start, as for a ship"
+out=$(CLAUDE_CODE_SESSION_ID=sk-m HELM_HOLD_PARENT=$SP "$LX/helm" skipper --hold --scope dock --once)
+has "$out" "taken moved ask docs/x.md#D1 by session sk-m" "  the sidecar takes the moved ask"
+check "$(SK moved dock)" "['docs/x.md#D1'] ['sk-m']" "  the row is that session's"
+check "$(SK took dock sk-m)" "True" "  and took() counts it"
+out=$(STALLS_NOW=$(( $(now) + 400 )) SK ensure act); hasnt "$out" "failed start" "  so the start is no failed start"
+check "$(grep -c '"event": "took"' "$S5/mgr/testhost-dock.starts.jsonl")" "1" "  its verdict: took"
+# a skipper that took a moved ask is never stopped mid-ask by the rotation or the daily hand-over: no lease re-hails it
+mkrec dock sk-m $SP "$(( $(now) - 32400 ))" "$MS"; regi sk-m $SP idle
+out=$(SK ensure act); hasnt "$out" "stopped" "  9 h old, quiet, holding the moved ask it took: kept, never rotated mid-ask"
+mkrec dock sk-m $SP "$(( $(now) - 97200 ))" "$MS"
+out=$(STALLS_NOW=$T4 SK ensure act); hasnt "$out" "stopped" "  past 24 h at the 04:00 pass, holding it: the daily hand-over waits (at most MOVED_FOR)"
+mkrec dock sk-m $SP "$(now)" "$MS"; regi sk-m $SP
+T0=$(now)
+out=$(STALLS_NOW=$((T0 + 1900)) SK ensure act); hasnt "$out" "stopped" "the belt: a moved ask open past 30 min keeps the skipper"
+SK moved_age dock 2800 > /dev/null
+check "$(SK moved dock)" "[] []" "  a row past MOVED_FOR (45 min) from its first note is no need"
+out=$(STALLS_NOW=$((T0 + 1960)) SK ensure act); hasnt "$out" "stopped" "  the belt's 30 minutes count from then"
+out=$(STALLS_NOW=$((T0 + 1960 + 1860)) SK ensure act); has "$out" "stopped skipper · dock (no ship has needed it for 31m)" "  and end it as for a ship"
+env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --moved dock --ref docs/x.md#D1 --from laptop --run 15-deaf.json > /dev/null
+env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --moved dock --ref docs/x.md#D2 --from laptop --run 15-deaf.json > /dev/null
+check "$(SK same_ref /p/wt/docs/x.md#D1 docs/x.md#D1)/$(SK same_ref docs/x.md#D1 docs/x.md#D2)/$(SK same_ref docs/y.md#D1 docs/x.md#D1)" "True/False/False" \
+  "same_ref: an answer's absolute doc matches the row's tail; another item or doc never"
+check "$(SK moved_drop dock /p/wt/docs/x.md#D1)" "1" "an answer drops its row (bin/ask answer in the skipper's session)"
+check "$(SK moved dock)" "['docs/x.md#D2'] [None]" "  the other ask still open"
+out=$(env -u CLAUDE_CODE_SESSION_ID "$LX/helm" skipper --moved dock --ref docs/x.md#D2 --drop); has "$out" "dropped docs/x.md#D2" "--moved --drop: the run's host's own drop"
+has "$("$LX/helm" skipper --ships dock)" "nothing needs skipper · dock" "  nothing open: the stand-down line again"
+rm -f "$S5/mgr/testhost-dock.moved.json"*
 kill $SLEEPS 2>/dev/null
 unset PLANS_DIR ASK_MANAGER_DIR STALLS_STATE_DIR STALLS_LOG ASK_QUEUE_DIR ASK_NO_KEY_FILES HELM_LAUNCH_DIR HELM_LAUNCHCTL \
       HELM_SCREEN HELM_CLAUDE HELM_ACCOUNT HELM_DISPATCH_RC HELM_TRUST MEMO_SHEEP_BIN CLAUDE_REPOS_JSON HELM_SCREENDIR HELM_RC_HOSTS
@@ -2929,7 +3719,7 @@ echo "helm send (skipper-resilience S7): three ways in, the lay over ssh, the pi
 # yard's, read by the caller only through the stub. No real ssh, no real yard, no claude.
 S7="$T/s7"; mkdir -p "$S7/bin" "$S7/yhome/modules/wharf-runs/bin" "$S7/yhome/modules/helm/libexec" "$S7/ycfg" "$S7/mgr" "$S7/send"
 echo "$S7/yhome" > "$S7/ycfg/home"
-echo yardhost:yard-alias >> "$REGATTA_CONFIG/wharf-runs/ssh"   # the yard's alias, as wharf apply --yard reads it
+echo yardhost:yard-alias >> "$(cfg_own wharf-runs/ssh)"   # the yard's alias, as wharf apply --yard reads it
 LP="$S7/plans"
 export PLANS_DIR="$S7/plans" ASK_MANAGER_DIR="$S7/mgr" CLAUDE_REPOS_JSON="$S7/repos.json" HARNESS_SSH="$S7/bin/ssh" \
        HELM_SEND_DIR="$S7/send" HELM_SEND_POLL=0.2 HELM_SEND_WAIT=30 PICKUP_HOST=testhost \
@@ -2947,7 +3737,7 @@ shift   # the alias
 exec env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_UNATTENDED -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS -u DISPATCH_DEPTH -u SKIPPER_GEN \\
   REGATTA_CONFIG="$S7/ycfg" HARNESS_HOST=yardhost PLAN_HOST=yardhost sh -c "\$*"
 EOF
-printf '#!/bin/sh\n[ -n "${STUB_OLD_HELM:-}" ] && [ "$1" = send ] && { echo "helm: invalid choice: send" >&2; exit 2; }\nexec python3 "%s/helm" "$@"\n' "$LX" > "$S7/yhome/modules/helm/libexec/helm"
+printf '#!/bin/sh\n[ -n "${STUB_OLD_HELM:-}" ] && [ "$1" = send ] && { echo "helm: invalid choice: send" >&2; exit 2; }\ncase " $* " in *" --step "*) [ -n "${STUB_PRE_STEPS_HELM:-}" ] && { echo "helm: error: unrecognized arguments: --step" >&2; exit 2; };; esac\nexec python3 "%s/helm" "$@"\n' "$LX" > "$S7/yhome/modules/helm/libexec/helm"
 # the yard's wharf, standing in: its argv kept; the pin read from origin and its digest checked (as
 # yard_compile does), the plan made with a task per block and the yard's lease at gen 0
 cat > "$S7/yhome/modules/wharf-runs/bin/wharf" <<EOF
@@ -2981,7 +3771,7 @@ EOF
 chmod +x "$S7/bin/ssh" "$S7/yhome/modules/wharf-runs/bin/wharf" "$S7/yhome/modules/helm/libexec/helm"
 gt() { git -C "$1" "${@:2}"; }
 mkdir -p "$S7/seed/.claude"; git init -q -b main "$S7/seed"
-echo '{"checkpoint": true}' > "$S7/seed/.claude/workflow.json"; printf '# sendrepo\n\n- physical: none\n' > "$S7/seed/AGENTS.md"
+echo '{"checkpoint": true}' > "$S7/seed/.claude/workflow.json"; printf '# sendrepo\n\n' > "$S7/seed/AGENTS.md"
 gt "$S7/seed" add -A; gt "$S7/seed" commit -qm init
 git clone -q --bare "$S7/seed" "$S7/origin.git"
 SR="$HOME/projects/sendrepo"; mkdir -p "$HOME/projects"; git clone -q "$S7/origin.git" "$SR" 2>/dev/null
@@ -3073,10 +3863,12 @@ check "$(gt "$SR" rev-parse "$TB")" "$(gt "$S7/origin.git" rev-parse "$TB")" "  
 has "$(calls)" "-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- wharf apply --yard --pinned " "  wharf apply --yard over the yard's alias, with --pinned"
 has "$(calls)" " --laid-by " "  and --laid-by"
 TP=$(pidof7 "$out")
+check "$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json, sys; d = json.load(sys.stdin); print("charter" in d, d.get("charter"))')" "True None" \
+  "  --detach --json: its last line carries charter, null (charterer S5)"
 check "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1].splitlines()[-1])["state"])' "$out")" "laid" "  --json: state laid"
 check "$(python3 -c 'import json, sys; a = json.loads(open(sys.argv[1]).readline()); l = json.loads(a[a.index("--laid-by") + 1]); print(l["mode"], l["session"], l["host"])' "$S7/wharf.calls")" \
   "attended mgr-1 testhost" "  laid_by computed on the sender's Mac: attended, its session, its host"
-has "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1].splitlines()[-1])["line"])' "$out")" "LAID on yardhost, plan $TP, block fix-the-widget-s-frobnicator — pickup by the tick" "  the LAID line"
+has "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1].splitlines()[-1])["line"])' "$out")" "LAID on yardhost, plan $TP, step fix-the-widget-s-frobnicator — pickup by the tick" "  the LAID line"
 check "$(sf "$TP" fix-the-widget-s-frobnicator send)/$(sf "$TP" fix-the-widget-s-frobnicator sent_by)" "sent/mgr-1" "  the yard marked the task sent, by this session (helm send --mark over ssh)"
 has "$(calls)" "sh -s -- helm send --mark $TP --by mgr-1 --from testhost" "  the mark ran over the alias"
 has "$("$LX/helm" skipper --ships dock)" "sent, not picked up (fix-the-widget-s-frobnicator)" "  --ships: sent, not picked up"
@@ -3093,7 +3885,7 @@ wait $SEND; check "$?" "0" "picked up: exit 0"
 out=$(cat "$S7/send1.out")
 has "$out" "skipper: sess-x rewritten to scope" "  a skipper naming a session is rewritten, said"
 P1P=$(ls "$S7/send" | sed -n 's/^send-\(.*\)\.json$/\1/p' | while read -r p; do grep -q '"ship": "sendone"' "$S7/send/send-$p.json" && echo "$p"; done)
-has "$out" "PICKED UP by skipper · dock on yardhost, plan $P1P, block work — this session may close" "  the PICKED UP line"
+has "$out" "PICKED UP by skipper · dock on yardhost, plan $P1P, step work — this session may close" "  the PICKED UP line"
 has "$out" "listen: run \`" "  --listen: the listener's line for the session"
 has "$out" "send --listen $P1P work\` as a background shell" "    naming the plan and the block"
 has "$(calls)" " --no-merge" "  --no-merge passed through to the lay"
@@ -3109,6 +3901,16 @@ check "$rc" "3" "no skipper in the wait: exit 3, never 1 (a crash's)"
 has "$out" "NOT PICKED UP in 0 min — the yard holds it (gen 0); helm board on yardhost" "  the NOT PICKED UP line"
 P3P=$(ls "$S7/send" | sed -n 's/^send-\(.*\)\.json$/\1/p' | while read -r p; do grep -q '"ship": "sendthree"' "$S7/send/send-$p.json" && echo "$p"; done)
 check "$(lf "$P3P" holder)/$(lf "$P3P" gen)" "yard/0" "  the ship kept: the yard's, gen 0"
+echo "  the charter by default (charterer S5): neither --listen nor --detach, so the sender charters what it sent"
+chs7() { "$LX/helm" state "$1" | python3 -c 'import json, sys; print([(r["session"], r["host"]) for r in json.load(sys.stdin)["charterers"]])'; }
+has "$out" "helm send: chartered: ship $P3P: sendthree chartered by mgr-1@testhost" "the NOT PICKED UP send chartered its sender first"
+check "$(chs7 "$P3P")" "[('mgr-1', 'testhost')]" "  the yard's store holds the charter: this session, this Mac"
+has "$(calls)" "sh -s -- helm charter --join $P3P --by mgr-1 --json --from testhost" "  by the yard's helm charter --join, over the send's alias"
+check "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["scope"], r["yard"], r["session"], r["ship"], r["verdict"], "alias" in r)' "$S7/send/charter-$P3P--mgr-1.json")" \
+  "dock yardhost mgr-1 sendthree chartered False" "  and a charter record here, its alias never kept (judged again on every call)"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["charter"])' "$S7/send/send-$P3P.json")" "chartered" "  the send's record says so"
+has "$out" "charter --renew" "  the line says how the session renews it"
+check "$(chs7 "$P1P")/$(chs7 "$TP")" "[]/[]" "--listen keeps the pull and --detach neither: no charter for either"
 # (a heredoc, not -c "…": bash 3.2 brace-expands the dict literals' {a, b} inside "$(…)", AGENTS.md's trap)
 check "$(python3 - "$B" <<'PY'
 import sys
@@ -3125,6 +3927,15 @@ out=$(CLAUDE_UNATTENDED=1 "$LX/helm" send "$P4" --listen 2>&1); check "$?" "0" "
 has "$out" "a dispatched run cannot listen (CLAUDE_UNATTENDED is set); sent with --detach" "  saying so"
 has "$out" "LAID on yardhost" "  returned at the first safe point"
 check "$(python3 -c 'import json, sys; a = json.loads(open(sys.argv[1]).readline()); print(json.loads(a[a.index("--laid-by") + 1])["mode"])' "$S7/wharf.calls")" "unattended" "  laid_by unattended: the ship never merges by its word"
+P4P=$(ls "$S7/send" | sed -n 's/^send-\(.*\)\.json$/\1/p' | while read -r p; do grep -q '"ship": "sendfour"' "$S7/send/send-$p.json" && echo "$p"; done)
+check "$(chs7 "$P4P")" "[]" "  a forced detach charters nothing (send's forced-detach rule)"
+P9=$(sbp sendnine sendrepo); P10=$(sbp sendten sendrepo); gt "$WT" add -A; gt "$WT" commit -qm nine; gt "$WT" push -q origin "$BR" 2>/dev/null
+out=$(DISPATCH_DEPTH=1 HELM_SEND_WAIT=1 "$LX/helm" send "$P9" --json 2>"$S7/err9"); check "$?" "3" "a send under DISPATCH_DEPTH=1 (no forced detach): waits, exit 3"
+has "$(cat "$S7/err9")" "helm send: not chartered: an unattended caller (DISPATCH_DEPTH=1) does not charter a ship" "  not chartered: every unattended marker, not only the forced two"
+check "$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["state"], d["charter"])')" "not picked up None" "  --json: charter null"
+check "$(chs7 "$(pidof7 "$out")")" "[]" "  and the yard holds no charter of it"
+out=$(CLAUDE_CODE_SESSION_ID= HELM_SEND_WAIT=1 "$LX/helm" send "$P10" 2>&1); check "$?" "3" "a plain shell's send: exit 3, as before"
+has "$out" "helm send: not chartered: a plain shell is no session to hail" "  a plain shell is no session to hail"
 out=$(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 "$LX/helm" send --listen "$P1P" work 2>&1); check "$?" "2" "the listener with background tasks off: refused, exit 2"
 has "$out" "a dispatched run cannot listen" "  saying so"
 printf 'Task: a handoff\nTier: worker\nWhy: w\nStart here: s\nDone means: d\nNot this: n\n' > "$S7/hb.md"
@@ -3147,6 +3958,9 @@ out=$(STUB_OLD_HELM=1 "$LX/helm" send "$P6" --detach 2>&1); check "$?" "5" "a ya
 has "$out" "the yard yardhost's helm has no \`helm send\`" "  saying so"
 has "$out" "pull regatta there first" "  and the fix"
 check "$(gt "$S7/origin.git" show "$BR:docs/blueprints/2026-10-22-sendsix.md" | grep -c '^skipper: scope$')" "0" "  before the blueprint is rewritten or pushed"
+out=$(STUB_PRE_STEPS_HELM=1 "$LX/helm" send "$P6" --detach 2>&1); check "$?" "5" "a yard whose helm predates steps: refused, exit 5"
+has "$out" "older than blueprint steps" "  saying so"
+check "$(gt "$S7/origin.git" show "$BR:docs/blueprints/2026-10-22-sendsix.md" | grep -c '^steps:$')" "0" "  before a steps: blueprint is pushed"
 git init -q -b main "$HOME/projects/farrepo"
 out=$("$LX/helm" send --text "a task for a yard with no alias" --repo "$HOME/projects/farrepo" 2>&1); check "$?" "2" "--text to a yard this Mac has no alias for: exit 2"
 has "$out" "scope far's yard farhost has no ssh alias here" "  refused"
@@ -3156,13 +3970,14 @@ u0=$(sf "$P3P" work updated)
 out=$(CLAUDE_CODE_SESSION_ID= "$LX/helm" send --mark "$P3P" --by s-9 --block work); check "$?" "0" "--mark --block: exit 0"
 check "$(sf "$P3P" work sent_by)/$(sf "$P3P" extra sent_by)" "s-9/None" "  only the sent ship's block is marked"
 check "$(sf "$P3P" work updated)" "$u0" "  a mark is no news of the task's own (its updated stays)"
-out=$(CLAUDE_CODE_SESSION_ID= "$LX/helm" send --mark "$P3P" --by s-9 --block nosuch 2>&1); check "$?" "3" "--mark with no open block to mark: exit 3, so the sender warns"
-has "$out" "no open block to mark named nosuch" "  saying so"
+out=$(CLAUDE_CODE_SESSION_ID= "$LX/helm" send --mark "$P3P" --by s-9 --block nosuch 2>&1); check "$?" "3" "--mark with no open step to mark: exit 3, so the sender warns"
+has "$out" "no open step to mark named nosuch" "  saying so"
 out=$(STUB_APPLY_RC=3 "$LX/helm" send "$P5" --plan "$P5P" --detach 2>&1); check "$?" "5" "a failed lay into a rejoined plan: NOT LAID, exit 5 (the plan was there before)"
 has "$out" "NOT LAID on yardhost: wharf apply --yard exit 3" "  NOT LAID"
 P8=$(sbp sendeight sendrepo '' eight); gt "$WT" add -A; gt "$WT" commit -qm eight; gt "$WT" push -q origin "$BR" 2>/dev/null
 out=$(STUB_APPLY_RC=3 "$LX/helm" send "$P8" --plan "$P5P" --detach --lay-timeout 30 2>&1); check "$?" "0" "a rejoin that adds a new ship, its first apply failed: LAID, exit 0 (its blocks are new there)"
-has "$out" "LAID on yardhost, plan $P5P, block eight" "  LAID, its block named"
+has "$out" "LAID on yardhost, plan $P5P, step eight" "  LAID, its block named"
+check "$(gt "$S7/origin.git" show "$BR:docs/blueprints/2026-10-22-sendeight.md" | grep -c '^steps:$')" "1" "  adding a new ship to a plan still writes steps"
 has "$(tail -1 "$S7/wharf.calls")" "--plan" "  the lay ran (--lay-timeout taken)"
 out=$("$LX/helm" send "$P5" --plan 'a b' --detach 2>&1); check "$?" "2" "a bad --plan: refused, exit 2, before anything is committed"
 check "$(python3 - "$B" "$P1P" <<'PY'
@@ -3173,6 +3988,147 @@ t = helmlib.public(helmlib.state(sys.argv[2]))["tasks"][0]
 print(sorted(k for k in ("sent_by", "sent_from", "picked_up_by") if k in t), t["send"], bool(t["picked_up_at"]))
 PY
 )" "[] picked up True" "K6: the public copy drops the sender, its host and the lease holder; keeps send and its times"
+
+echo "  --handoff (typed-send): dispatch's typed road, a seed's branch with no blueprint of its own"
+( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-one --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
+TO="claude/testhost/$(date +%Y-%m-%d)-typed-one"; TOP="docs/blueprints/$(date +%Y-%m-%d)-typed-one.md"
+check "$(gt "$S7/origin.git" ls-tree -r --name-only "$TO" -- docs/blueprints | wc -l | tr -d ' ')" "0" "a seed with no blueprint of its own on origin"
+: > "$S7/wharf.calls"
+out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach --model opus --effort xhigh 2>&1); check "$?" "0" "helm send --handoff --detach: exit 0"
+has "$out" "LAID on yardhost" "  laid on the scope's yard"
+sent=$(gt "$S7/origin.git" show "$TO:$TOP")
+has "$sent" $'steps:\n  - id: "typed-one"\n' "  a one-step blueprint, its step the branch's topic (what the yard's start_sent finds it by)"
+hasnt "$sent" $'\nblocks:\n' "  written with main's steps key, never the legacy blocks"
+has "$sent" $'\nskipper: scope\n' "  sent: skipper: scope"
+has "$sent" $'    provider: claude-code\n    model: opus\n    effort: xhigh\n' "  the dispatch's --model and --effort on its block"
+has "$sent" "Task: a handoff" "  the brief is its section"
+has "$(gt "$S7/origin.git" log -1 --format=%B "$TO")" "A one-block blueprint made from the branch's brief" "  one Send: commit saying it was made"
+has "$out" "listen: run \`" "  the listener offered to the typed sender"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  one lay"
+check "$(python3 -c 'import json, sys; a = json.loads(open(sys.argv[1]).readline()); print(json.loads(a[a.index("--laid-by") + 1])["mode"])' "$S7/wharf.calls")" \
+  "unattended" "  laid_by unattended: a dispatch is no person's yes to merge (wharf's merge_value)"
+out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach 2>&1); check "$?" "6" "--handoff of a branch sent already: exit 6, never 2 (dispatch would run it beside the yard's)"
+has "$out" "$TO was sent already" "  saying so"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  no second lay"
+SM="$S7/meanwhile"; git init -q --bare "$SM/origin.git" && git clone -q "$SM/origin.git" "$SM/c" 2>/dev/null
+smb="claude/testhost/2026-11-25-mid"; git -C "$SM/c" checkout -q -b "$smb"
+git -C "$SM/c" commit -q --allow-empty -m "Seed: mid"; git -C "$SM/c" push -q origin "$smb"; smbase=$(git -C "$SM/c" rev-parse HEAD)
+git -C "$SM/c" commit -q --allow-empty -m "Checkpoint: a plain push" -m "Sent-By: in a body line is no trailer" -m "Co-Authored-By: a stand-in"
+git -C "$SM/c" push -q origin "$smb"
+meanwhile() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib._sent_meanwhile(sys.argv[2], sys.argv[3], sys.argv[4] or None))' "$B" "$SM/c" "$smb" "$1"; }
+check "$(meanwhile "$smbase")" "False" "  a refused push under --handoff: origin moved by a commit that is no send reads as not sent meanwhile"
+mkdir -p "$SM/c/docs/blueprints"; echo "sent_by: x" > "$SM/c/docs/blueprints/2026-11-26-mid.md"; git -C "$SM/c" add -A
+git -C "$SM/c" commit -q -m "Send: mid to skipper" -m $'Sent-By: 0123abcd on otherhost\nCo-Authored-By: a stand-in'
+git -C "$SM/c" push -q origin "$smb"; git -C "$SM/c" reset -q --hard "$smbase"
+check "$(meanwhile "$smbase")" "True" "  a Send commit since the push's base reads as sent (exit 6), its blueprint named by another host's date"
+check "$(meanwhile "")" "True" "  no base: no proof either way, read as sent"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib._sent_meanwhile(sys.argv[2], "claude/testhost/2026-11-25-gone", sys.argv[3]))' "$B" "$SM/c" "$smbase")" "True" \
+  "  a branch origin lacks: the fetch breaks, read as sent"
+# a concurrent send that lands while destination()'s ssh probe runs: with the tracking ref moved here (a fetch), or
+# only on origin (the push is then refused); either way exit 6 and no lay (the fix round's review, 2026-11-25)
+cat > "$S7/race.sh" <<'SH'
+#!/bin/bash
+# a second sender's Send commit on origin's branch $2 (origin $4); $3 = fetch: this Mac's ($5) tracking ref follows
+set -e
+c="$1/race-$3"; rm -rf "$c"; git clone -q "$4" "$c"; git -C "$c" checkout -q "$2"
+git -C "$c" commit -q --allow-empty -m "Send: race to skipper" -m $'Sent-By: 0123abcd on otherhost\nCo-Authored-By: a stand-in'
+git -C "$c" push -q origin "$2"
+[ "$3" != fetch ] || git -C "$5" fetch -q origin "+refs/heads/$2:refs/remotes/origin/$2"
+SH
+cat > "$S7/race.py" <<'PY'
+import runpy, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import sendlib
+orig, race = sendlib.destination, ["bash"] + sys.argv[3:9]   # race.sh and its five arguments, before argv is helm's
+def racing(*a, **k):
+    out = orig(*a, **k)
+    subprocess.run(race, check=True)
+    return out
+sendlib.destination = racing
+sys.argv = [sys.argv[2], "send", sys.argv[5], "--repo", sys.argv[8], "--handoff", "--detach"]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+for how in fetch push; do
+  ( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed "race-$how" --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
+  RB="claude/testhost/$(date +%Y-%m-%d)-race-$how"; calls=$(wc -l < "$S7/wharf.calls" | tr -d ' ')
+  out=$(python3 "$S7/race.py" "$B" "$LX/helm" "$S7/race.sh" "$S7" "$RB" "$how" "$S7/origin.git" "$SR" 2>&1)
+  check "$?" "6" "--handoff, a concurrent send landing meanwhile ($how): exit 6, never 0 or 2 (dispatch would lay or run a second)"
+  check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "$calls" "  no lay"
+  check "$(gt "$S7/origin.git" log -1 --format=%s "$RB")" "Send: race to skipper" "  origin keeps the other send's commit alone"
+done
+BS="$S7/beside"; mkdir -p "$BS" && git -C "$BS" init -q -b main && echo a > "$BS/a" && git -C "$BS" add -A && git -C "$BS" commit -qm a
+git -C "$BS" update-ref refs/remotes/origin/main HEAD; git -C "$BS" checkout -q -b src; mkdir -p "$BS/src" "$BS/docs/handoff"
+echo x > "$BS/src/x.py"; git -C "$BS" add -A; git -C "$BS" commit -qm src; srcsha=$(git -C "$BS" rev-parse HEAD)
+git -C "$BS" checkout -q -b seedb; echo brief > "$BS/docs/handoff/2026-11-24-seedb.md"; git -C "$BS" add -A
+git -C "$BS" commit -qm "Seed: seedb" -m "Seeded-From: claude/x/2026-11-24-src $srcsha"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sendlib; print(sendlib.seed_work(sys.argv[2], "seedb"))' "$B" "$BS")" "None" \
+  "  a seed made beside another branch (Seeded-From:) is still a seed: the source's commits are not its work, as wharf's past_seed reads it"
+# from_handoff on such a seed: the source branch's blueprint is not the seed's own (counted from the source's tip, as
+# seed_work counts), whether the seed has its own or none and the source's was sent (the fix round's review, 2026-11-25)
+bpm() { printf -- '---\nship: "%s"\nrepo: "x"\ncreated: 2026-11-24\n%bsteps:\n  - id: "%s"\n    depends_on: []\n    provider: claude-code\n---\n## %s\nTask: t\n' "$1" "$2" "$1" "$1"; }
+for v in own sent; do
+  BO="$S7/beside-$v"; git init -q -b main "$BO" && echo a > "$BO/a" && git -C "$BO" add -A && git -C "$BO" commit -qm a
+  git -C "$BO" checkout -q -b claude/x/2026-11-24-src; mkdir -p "$BO/src" "$BO/docs/blueprints" "$BO/docs/handoff"; echo x > "$BO/src/x.py"
+  if [ "$v" = sent ]; then bpm src 'sent_by: abcdef12\nskipper: scope\n'; else bpm src ''; fi > "$BO/docs/blueprints/2026-11-24-src.md"
+  git -C "$BO" add -A; git -C "$BO" commit -qm src; bsrc=$(git -C "$BO" rev-parse HEAD); git -C "$BO" checkout -q -b claude/x/2026-11-24-seedb
+  printf 'Task: t\nTier: worker\nWhy: w\nStart here: s\nDone means: d\nNot this: n\n' > "$BO/docs/handoff/2026-11-24-seedb.md"
+  [ "$v" = sent ] || bpm seedb '' > "$BO/docs/blueprints/2026-11-24-seedb.md"
+  git -C "$BO" add -A; git -C "$BO" commit -qm "Seed: seedb" -m "Seeded-From: claude/x/2026-11-24-src $bsrc"; git -C "$BO" checkout -q main
+  git clone -q "$BO" "$BO-c" 2>/dev/null
+  bexp="docs/blueprints/2026-11-24-seedb.md"; [ "$v" = sent ] && bexp="docs/blueprints/$(date +%Y-%m-%d)-seedb.md"   # made from its brief
+  check "$(python3 - "$B" "$B/../../wharf-runs/bin" "$BO-c" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+import sendlib, blueprintlib
+try:
+    print(sendlib.from_handoff(blueprintlib, sys.argv[3], "claude/x/2026-11-24-seedb")[0])
+except sendlib.Refused as e:
+    print("refused %s: %s" % (e.code, e))
+PY
+)" "$bexp" "  --handoff of a seed beside a branch that adds a blueprint ($v): the seed's own, never the source's"
+done
+gt "$SR" worktree add -q "$S7/to" "$TO" 2>/dev/null; gt "$S7/to" pull -q --ff-only 2>/dev/null; echo built > "$S7/to/built.txt"
+gt "$S7/to" add -A; gt "$S7/to" commit -qm built; gt "$S7/to" push -q origin "$TO" 2>/dev/null
+out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "  …and once it holds work (a later step): exit 2, today's road, never stuck on 6 (review round 3)"
+has "$out" "holds work past its brief (built.txt)" "    saying why"
+( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-two --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
+T2="claude/testhost/$(date +%Y-%m-%d)-typed-two"
+gt "$SR" worktree add -q "$S7/t2" "$T2"; mkdir -p "$S7/t2/docs/blueprints"
+{ printf -- '---\nship: typed-two\nrepo: sendrepo\ncreated: 2026-11-02\nblocks:\n  - id: typed-two\n    depends_on: []\n    provider: claude-code\n  - id: after\n    depends_on: [typed-two]\n    provider: claude-code\n---\n'
+  brief7 typed-two; brief7 after; } > "$S7/t2/docs/blueprints/2026-11-02-typed-two.md"
+gt "$S7/t2" add -A; gt "$S7/t2" commit -qm two; gt "$S7/t2" push -q origin "$T2" 2>/dev/null
+out=$("$LX/helm" send "$T2" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a seed whose blueprint has two blocks: exit 2 (a dispatch starts one step)"
+has "$out" "has 2 blocks: a dispatch sends a one-block ship only" "  saying so"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')" "1" "  nothing laid"
+( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-work --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
+TW="claude/testhost/$(date +%Y-%m-%d)-typed-work"
+gt "$SR" worktree add -q "$S7/tw" "$TW"; echo work > "$S7/tw/built.txt"; gt "$S7/tw" add -A; gt "$S7/tw" commit -qm built; gt "$S7/tw" push -q origin "$TW" 2>/dev/null
+: > "$S7/wharf.calls"
+out=$("$LX/helm" send "$TW" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a branch holding work: refused, exit 2 (dispatch keeps its own road)"
+has "$out" "$TW holds work past its brief (built.txt): the yard starts a seed's branch only" "  naming the work"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" ls-tree -r --name-only "$TW" -- docs/blueprints | wc -l | tr -d ' ')" "0/0" "  nothing laid, nothing committed"
+NB="claude/testhost/$(date +%Y-%m-%d)-no-brief"; gt "$S7/tw" push -q origin "HEAD~1:refs/heads/$NB" 2>/dev/null
+out=$("$LX/helm" send "$NB" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a branch with no brief of its topic: exit 2"
+has "$out" "has no docs/handoff/<date>-no-brief.md" "  saying so"
+# a ship's step seed (wharf's `pickup seed <sid> --no-blueprint`, its brief headed `# <sid> — step of ship <name>`):
+# a typed dispatch of it lays no second ship of that branch (build review round 2, 2026-11-29)
+{ printf '# typed-step — step of ship bigship\n'; cat "$S7/hb.md"; } > "$S7/hstep.md"
+( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-step --file "$S7/hstep.md" --no-start --no-blueprint > /dev/null 2>&1 )
+TS="claude/testhost/$(date +%Y-%m-%d)-typed-step"
+: > "$S7/wharf.calls"
+out=$("$LX/helm" send "$TS" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a ship's step seed: exit 2 (today's road), never a second ship"
+has "$out" "$TS is a step of a ship" "  saying so"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" ls-tree -r --name-only "$TS" -- docs/blueprints | wc -l | tr -d ' ')" "0/0" "  nothing laid, nothing committed"
+# a blueprint of the made name already on main (a ship of that topic landed today): never overwritten (pickup's guard)
+( cd "$SR" && env -u CLAUDE_CODE_SESSION_ID python3 "$(peer pickup)" seed typed-main --file "$S7/hb.md" --no-start --no-blueprint > /dev/null 2>&1 )
+TM="claude/testhost/$(date +%Y-%m-%d)-typed-main"; TMP_BP="docs/blueprints/$(date +%Y-%m-%d)-typed-main.md"
+git clone -q -b main "$S7/origin.git" "$S7/mainc" 2>/dev/null; mkdir -p "$S7/mainc/docs/blueprints"; echo "THE EARLIER SHIP" > "$S7/mainc/$TMP_BP"
+gt "$S7/mainc" add -A; gt "$S7/mainc" commit -qm "an earlier ship"; gt "$S7/mainc" push -q origin HEAD:main 2>/dev/null
+: > "$S7/wharf.calls"
+out=$("$LX/helm" send "$TM" --repo "$SR" --handoff --detach 2>&1); check "$?" "2" "--handoff of a seed whose made blueprint's name is on main: exit 2"
+has "$out" "$TMP_BP is already on main" "  saying so"
+check "$(wc -l < "$S7/wharf.calls" | tr -d ' ')/$(gt "$S7/origin.git" show "main:$TMP_BP")" "0/THE EARLIER SHIP" "  nothing laid, main's blueprint as it was"
+out=$("$LX/helm" send "$TO" --repo "$SR" --handoff --plan p1 2>&1); check "$?" "2" "--handoff with --plan: refused, exit 2"
 
 echo "  the line (helm skipper --line), the listener, --release"
 L=$("$LX/helm" skipper --line "$P1P" work)
@@ -3190,7 +4146,7 @@ out=$(HELM_LISTEN_PARENT=$LPAR "$LX/helm" send --listen "$P1P" work --every 0.00
 has "$out" "sendone/work: relayed, worker alive" "  prints the yard's line"
 has "$(calls)" "sh -s -- helm skipper --line $P1P work" "  pulled over the alias"
 out=$(HELM_LISTEN_PARENT=$LPAR "$LX/helm" send --listen "$P1P" nosuch --every 0.005); check "$?" "0" "the listener on a block the yard lacks: exit 0"
-has "$out" "ended: helm skipper --line: ship $P1P has no block nosuch" "  ended, not 'the next pull'"
+has "$out" "ended: helm skipper --line: ship $P1P has no step nosuch" "  ended, not 'the next pull'"
 check "$(ls "$S7/send" | grep -c '\.pid$')" "0" "  its pid file gone with it"
 python3 - "$B" "$P1P" <<'PY'
 import sys
@@ -3246,8 +4202,8 @@ d["scopes"].update({"vault": {"repos": ["vaultrepo"], "yard": "vaultbox-agent", 
 json.dump(d, open(sys.argv[1], "w"))
 PY
 cp "$CLAUDE_REPOS_JSON" "$S7/repos.keep"; python3 "$S7/reg.py" "$CLAUDE_REPOS_JSON" "$S7/absrepo"
-NF="$REGATTA_CONFIG/wharf-runs/nodes"; mkdir -p "$NF/vaultbox"; echo vault-alias > "$NF/vaultbox/ssh"
-cp "$REGATTA_CONFIG/wharf-runs/ssh" "$S7/ssh.keep"; echo vaultbox-agent:wrong-alias >> "$REGATTA_CONFIG/wharf-runs/ssh"
+NF="$(cfg_own wharf-runs/nodes)"; mkdir -p "$NF/vaultbox"; echo vault-alias > "$NF/vaultbox/ssh"
+cp "$REGATTA_CONFIG/wharf-runs/ssh" "$S7/ssh.keep"; echo vaultbox-agent:wrong-alias >> "$(cfg_own wharf-runs/ssh)"
 cat > "$S7/dest.py" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -3344,7 +4300,7 @@ check "$(env -u HARNESS_SSH -u GIT_SSH_COMMAND SRT_SSH_PROXY_COMMAND=x HELM_LIST
 check "$(env -u HARNESS_SSH GIT_SSH_COMMAND=gitssh python3 "$S7/argv.py" "$B")" "ssh -o BatchMode=yes -o ConnectTimeout=10 a c" \
       "  no sandbox (SRT_SSH_PROXY_COMMAND unset): plain ssh, GIT_SSH_COMMAND or not"
 check "$(grep -c '<<' "$B/sendlib.py")" "0" "  sendlib runs no shell heredoc on the send path"
-cp "$S7/ssh.keep" "$REGATTA_CONFIG/wharf-runs/ssh"; cp "$S7/repos.keep" "$CLAUDE_REPOS_JSON"; rm_own "$NF"
+cp "$S7/ssh.keep" "$(cfg_own wharf-runs/ssh)"; cp "$S7/repos.keep" "$CLAUDE_REPOS_JSON"; rm_own "$NF"
 echo "  the yard's launcher on a Linux node (node-road): the skipper and the ask poll load by systemd-launchctl"
 cat > "$S7/lc.py" <<'PY'
 import sys
@@ -3480,7 +4436,7 @@ has "$(call8 $C 'b["body"]')" "waits on you: gated on docs/d.md (D1 open)" "  sa
 cn; out=$(TK $((N0 + 1000))); check "$(ncalls)" "$C" "  the next tick: nothing new"
 PLAN_NO_RENDER=1 "$HM" report r2 --task g1 --status done > /dev/null
 out=$(TK $((N0 + 1300))); out=$(TK $((N0 + 1600)))
-has "$out" "r2/g1 on testhost: waits on the owner (gated) — the block ended (done)" "  the block done: settled on two passes in a row, closed, saying so"
+has "$out" "r2/g1 on testhost: waits on the owner (gated) — the step ended (done)" "  the block done: settled on two passes in a row, closed, saying so"
 
 echo "  a question on a yard's ship: unanswered 15 minutes, a failed open tried once more, --escalate a class change"
 "$HM" $SHIP r3 --id r3 > /dev/null; "$HM" task r3 q1 > /dev/null; ll yard r3 dock > /dev/null
@@ -3579,7 +4535,7 @@ echo "  K6: a guarded block's issue and its closing comment name nothing of it"
 "$HM" $SHIP gb --id gb --repo "$S8/projects/transcripts" > /dev/null; "$HM" task gb g9 > /dev/null; ll yard gb dock > /dev/null
 PLAN_NO_RENDER=1 "$HM" report gb --task g9 --status waiting --progress "gated on docs/secret-plan.md (D4 open)" > /dev/null
 N0=$(now); cn; out=$(TK $((N0 + 700)))
-has "$out" "escalated a guarded block on testhost: waits on the owner (gated): github-issue" "a guarded block: its class and host"
+has "$out" "escalated a guarded step on testhost: waits on the owner (gated): github-issue" "a guarded block: its class and host"
 for w in gb g9 secret-plan "helm show" "skipper ·"; do hasnt "$(call8 $C 'b["title"] + b["body"]')" "$w" "  no $w in the issue"; done
 PLAN_NO_RENDER=1 "$HM" report gb --task g9 --status done > /dev/null
 cn; out=$(TK $((N0 + 1000))); out=$(TK $((N0 + 1300)))
@@ -3619,7 +4575,7 @@ def rung_road(via):   # as bin/ask's: a github-issue road alone here (no osascri
     if via != "github-issue":
         return (False, "%s: no road in this stub" % via)
     return (road[0], None if road[0] else "github-issue: no helm/logbook-repo value in the config dir")
-def push(via, title, body, labels=("stall",)):   # the ladder's github-issue rung (charterer S3): as bin/ask's push, one channel
+def push(via, title, body, labels=("stall",), msg=None):   # the ladder's github-issue rung (charterer S3): as bin/ask's push, one channel
     ok, why = rung_road(via)
     if not ok:
         return {"road": "none", "issue": None, "said": why}
@@ -3767,7 +4723,7 @@ stalls._load_bin = real_lb
 print(" ".join(out))
 PY
 check "$(env -u CLAUDE_CODE_SESSION_ID HOME="$S8/home" REGATTA_CONFIG="$S8/cfg" STALLS_ESCALATIONS="$S8/unit.jsonl" STALLS_STATE_DIR="$S8/unit-st" PLANS_DIR="$S8/empty" python3 "$S8/unit.py" "$B"
-)" "from:True was:2 card:True late:0:True unrouted:0 routed:5:True unread:1 moved-clear:True guarded-since:cleared older:True:True faults:['c1'] absent:0:1 partial:1:2 back-partial:True:True:True back-carded:True:True ship:False half:False:{}:['KeyError'] yard:['laptop-x'] banner:banner failed: FileNotFoundError noruns:['canary', 'launches', 'orca', 'skippers']" \
+)" "from:True was:2 card:True late:0:True unrouted:0 routed:5:True unread:1 moved-clear:True guarded-since:cleared older:True:True faults:['c1'] absent:0:1 partial:1:2 back-partial:True:True:True back-carded:True:True ship:False half:False:{}:['KeyError'] yard:['laptop-x'] banner:banner failed: FileNotFoundError noruns:['canary', 'launches', 'orca', 'queue', 'skippers']" \
   "a second move's from-class; a followed issue closed once more then carded; no call near the kill time; unrouted calls nothing, then 5 a pass; an unread source keeps its keys; a move whose new issue never opened closes the first at its clear; a block guarded since says nothing; a second move carries the older open issue and its clear closes it; a banner retry is no card, a closed card names the issue left open and ages out; refused passes keep the absence clock; a close retry closes only what failed; back before that retry reopens its own and closes the followed; back after a carded close carries it; a ship that raises costs its keys, all of them, and names its error's class; a yard acts on its own store; no osascript fails the banner; no wharf-runs reads as nothing read"
 
 echo "  the notify ladder (charterer S3): rungs per kind, quiet hours, the cap, withdraw on answer"
@@ -3799,7 +4755,7 @@ def msg(key, ladder="question", kind="ask", since=DAY, cls="owner's (escalated)"
                               "plan": "p", "block": "b", "since": since, "after": 600, "ready": ready, "guarded": False,
                               "title": "q %s" % key, "body": ["b"], "ladder": ladder, "floor": floor, "frozen": 0}
 def run(msgs, t, answered=(), dry=False, res=None):
-    st.wanted = lambda res, d, mem, t_: (dict(msgs), {"ships": True, "plans": set(), "answered": set(answered)})
+    st.wanted = lambda res, d, mem, t_, **kw: (dict(msgs), {"ships": True, "plans": set(), "answered": set(answered)})
     return st.escalate(res or {"hosts": [me]}, [], st.Memory([]), t, dry=dry, mode_now="armed")
 def gh():
     f = Path(os.environ["GH_CALLS"])
@@ -4000,7 +4956,7 @@ out.append("marks:%s" % [(r["via"], r["at"], r["legacy"], r["implicit"]) for r i
 case("refused", {"stall": [{"via": "banner"}]})
 rf = dict([msg("rf", ladder="stall", kind="stall", cls="S7", src="runs")])
 run(rf, DAY)
-st.wanted = lambda res, d, mem, t_: ({}, {"ships": True, "plans": set(), "answered": set()})
+st.wanted = lambda res, d, mem, t_, **kw: ({}, {"ships": True, "plans": set(), "answered": set()})
 for t_ in (300, 600, 900, 1200):
     st._escalate({"hosts": [me]}, [], st.Memory([]), DAY + t_, True, keep=True)
 run(rf, DAY + 1500)
@@ -4208,7 +5164,7 @@ cn; out="$(TK $((N0 + 1300)))$(TK $((N0 + 1600)))"
 hasnt "$out" "r9/g2 on testhost: waits on the owner (gated) —" "  its lease torn 15 minutes: not closed"
 check "$(ncalls)" "$C" "  nothing called"
 cp "$S8/r9-lease.json" "$LP/r9/skipper.json"; PLAN_NO_RENDER=1 "$HM" report r9 --task g2 --status done > /dev/null
-out="$(TK $((N0 + 1900)))$(TK $((N0 + 2200)))"; has "$out" "r9/g2 on testhost: waits on the owner (gated) — the block ended (done)" "  read again and done: closed"
+out="$(TK $((N0 + 1900)))$(TK $((N0 + 2200)))"; has "$out" "r9/g2 on testhost: waits on the owner (gated) — the step ended (done)" "  read again and done: closed"
 
 echo "  keel's gate unable to name every guarded repo: nothing leaves"
 check "$(env -u CLAUDE_CODE_SESSION_ID HOME="$S8/home" REGATTA_CONFIG="$S8/cfg" python3 - "$B" <<'PY'
@@ -4603,6 +5559,35 @@ check "$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_UNATTENDED HOME="$S13/hd" STALL
   "stalls=4960 wharf=4960 skippers=4960 ping=5000" "the stalls', wharf's and the skippers' passes under kill - 40 s, the ping under the kill itself"
 check "$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_UNATTENDED HOME="$S13/hd" CLAUDE_REPOS_JSON="$S8/noyard.json" STALLS_DEADLINE=5000 python3 "$S13/plumb.py" "$B" "$LX/helm" | tail -1)" \
   "stalls=5000 wharf=5000 skippers=5000 ping=5000" "  no yard: every pass keeps the kill time, as before"
+
+echo "  helm tick --wharf-only: wharf's pass alone, ask poll's early step (yard-start-budget)"
+cat > "$S13/wonly.py" <<'PY'
+import os, sys, types
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sys.path.insert(0, sys.argv[1])
+loader = SourceFileLoader("helm_cli_wonly", sys.argv[2])
+helm = module_from_spec(spec_from_loader(loader.name, loader)); loader.exec_module(helm)
+import helmlib, stalls_tick
+seen = []
+mode, brake, dry_run = sys.argv[3], sys.argv[4], sys.argv[5] == "dry"
+stalls_tick.mode = lambda t=None: (mode, "suite")
+helmlib.brake_refusal = lambda: brake if brake != "-" else None
+stalls_tick.tick = lambda **kw: seen.append("stalls") or {}
+stalls_tick.ensure_skippers = lambda *a: seen.append("skippers") or []
+stalls_tick.deadman_ping = lambda **kw: seen.append("ping") or []
+helm.wharf_once = lambda dry: seen.append("wharf dry=%s dl=%s" % (dry, os.environ.get("STALLS_DEADLINE"))) or ["w1"]
+helm.cmd_tick(types.SimpleNamespace(arm=False, disarm=False, status=False, dry_run=dry_run, json=True, by=None, wharf_only=True))
+print(" | ".join(seen))
+PY
+W1() { env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_UNATTENDED -u PLAN_NO_WHARF HOME="$S13/hd" STALLS_DEADLINE=5000 python3 "$S13/wonly.py" "$B" "$LX/helm" "$@"; }
+check "$(W1 armed - live | tr '\n' '~')" '{"wharf": ["w1"]}~wharf dry=False dl=5000~' \
+  "armed past its dry hours: wharf's pass acts, under the caller's kill time, and nothing else runs (no judge, skipper pass or ping)"
+check "$(W1 dry - live | tail -1)" "wharf dry=True dl=5000" "  inside the dry hours: a dry pass, as the tick's own"
+check "$(W1 disarmed - live | tail -1)" "wharf dry=True dl=5000" "  disarmed: dry"
+check "$(W1 armed - dry | tail -1)" "wharf dry=True dl=5000" "  --dry-run: dry"
+check "$(W1 armed "the brake file" live | tr '\n' '~')" '{"skipped": "brake", "wharf": ["wharf: skipped — the studio brake holds (the brake file): its pass reads Orca"]}~~' \
+  "  the studio brake: no pass, one line, as in the tick, marked skipped so ask poll leaves the tick its own pass"
 rm -f "$S13/seq"
 t0=$(now)
 out=$(DM_SLEEP=30 STALLS_DEADLINE=$((t0 + 4)) T13)
@@ -4791,7 +5776,7 @@ check "$(BCP done)" "[('alpha', '#6 landed today', 'Done today'), ('alpha', 'cla
   "Done today: today's merge, and a launched line of today whose PR is not carded; neither an older merge or launch, a stop, nor a launch whose PR is still open (#9, readied for a tap)"
 check "$(BCP lookout)" "[('beta', 'claude/x')]" "lookout cards: one on a merged branch drops off; the same branch name in another repo stays"
 hdr=$("$HM" $BOARD --json | python3 -c 'import json,sys; h=json.load(sys.stdin)["header"]; print(sorted(k for k in h if k.startswith(("stalls_", "wip"))))')
-check "$hdr" "['stalls_landed', 'stalls_note', 'stalls_old', 'stalls_oldest', 'wip_idle']" "the header counts what the board leaves off"
+check "$hdr" "['stalls_error', 'stalls_landed', 'stalls_note', 'stalls_notes', 'stalls_old', 'stalls_oldest', 'wip_idle']" "the header counts what the board leaves off"
 check "$(BCP topic)" "board-cleanup tidy 01234567" "a waiting card names its topic: the branch's, else the worktree's, else the session"
 
 echo "the canary class (orca-launcher S7): a failing canary beat is the stall \`start path dead\`"
@@ -5010,6 +5995,152 @@ PY
 check "$(HOME="$AF/home" python3 "$AF/cards.py" "$B")" \
   "1 S6 raise ['testhost', 'fleet:repo--step', 'claude/laptop/2026-10-29-pre'] ['step claude/laptop/2026-10-29-step', 'after claude/laptop/2026-10-29-pre'] 0" \
   "stalls: the queue's after card is one raised S6 naming both branches, while the queue holds the step; a week-old card and other cards none"
+python3 - "$AF/home/Library/Logs/claude-weekly/queue.jsonl" <<'PY'
+import json, sys, time
+now = time.time()
+def card(age, kind, key, why):
+    return {"at": now - age, "event": "card", "card": kind, "key": "fleet:repo--" + key,
+            "branch": "claude/laptop/2026-10-29-" + key, "why": why}
+rows = [card(30 * 3600, "queue-stuck", "sc-acct", "refused 4 times (last: --account acct-a: logged out (claude auth status))"),
+        card(3600, "queue-unclaimed", "sc-x", "no host may claim it (box-agy: box-agy has no feature line,\nso lacks agy)"),
+        card(9 * 86400, "queue-stuck", "sc-old", "refused 9 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-wait", "refused 9 times (last: no account may run this now — a: week 99%)"),
+        card(120, "queue-stuck", "sc-acct", "refused 5 times (last: --account acct-a: logged out (claude auth status))"),
+        card(5 * 86400, "queue-unclaimed", "sc-reput", "no host may claim it (box: lacks agy)"),
+        card(3600, "queue-unclaimed", "sc-clear", "no host may claim it (box: lacks agy)"),
+        card(3600, "queue-unclaimed", "sc-yard", "no host may claim it (yard1-codex: lacks codex)"),
+        card(120, "queue-stuck", "sc-rq", "refused 4 times (last: None)"),
+        card(120, "queue-stuck", "sc-rqo", "refused 6 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-rqr", "refused 6 times (last: a fault)"),
+        card(200, "queue-stuck", "sc-rp", "refused 5 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-vf", "refused 4 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-vfc", "refused 5 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-fb", "refused 5 times (last: a fault)"),
+        card(120, "queue-stuck", "sc-vr", "refused 4 times (last: a fault)"),
+        card(3600, "queue-unclaimed", "sc-vru", "no host may claim it (box-agy: lacks agy)"),
+        card(3600, "queue-unclaimed", "sc-ret", "no host may claim it (box: lacks agy)"),
+        card(120, "queue-stuck", "sc-retp", "refused 5 times (last: host b3 retired: x)"),
+        card(120, "queue-stuck", "sc-retu", "refused 5 times (last: host b3 retired: x)"),
+        card(120, "queue-stuck", "sc-rd", "refused 5 times (last: a fault)"),
+        dict(card(3600, "queue-unclaimed", "sc-loc", "no host may claim it (box: lacks agy)"), key="local=hushscope:repo--sc-loc")]
+# 5001 later events: a card once per entry id stays read behind them (no tail cut, round 2's review)
+rows += [{"at": now - 30, "event": "claim", "key": "fleet:repo--fill%d" % i} for i in range(5001)]
+open(sys.argv[1], "a").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+cat > "$AF/stuck.py" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import stalls, helmlib
+now = time.time()
+class Q:
+    made = True
+    def __init__(self, entries): self.e = entries
+    def entries(self): return self.e
+def e(key, **kw):
+    return dict({"qid": "fleet:repo--" + key, "state": "queued", "repo": "repo", "branch": "claude/laptop/2026-10-29-" + key,
+                 "put_at": now - 30 * 86400}, **kw)
+entries = [e("sc-x", host="box-agy", **{"inelig_box-agy": now}), e("sc-old", attempts=9, last_refusal="a fault", handed_back_at={"box": now - 300}),
+           e("sc-wait", attempts=9, last_refusal="no account may run this now — a: week 99%", handed_back_at={"box": now - 300}),
+           e("sc-acct", attempts=5, last_refusal="--account acct-a: logged out (claude auth status)",
+             handed_back_at={"box": now - 300}),
+           e("sc-reput", put_at=now - 60, inelig_box=now), e("sc-clear", handed_back_at={"box": now - 60}),
+           e("sc-yard", **{"from": "yard1-codex", "inelig_yard1-codex": now}),
+           e("sc-rq", attempts=4, requeued_at=now - 60),
+           e("sc-rqo", attempts=6, last_refusal="a fault", handed_back_at={"box": now - 7200}, requeued_at=now - 60),
+           e("sc-rqr", attempts=6, last_refusal="a fault", handed_back_at={"box": now - 60, "b2": now - 9000},
+             requeued_at=now - 7200),
+           e("sc-rp", attempts=5, last_refusal="a fault", put_at=now - 500),
+           e("sc-vf", attempts=4, last_refusal="a fault", handed_back_at={"box": now - 3600}, event_at=now - 60),
+           e("sc-vfc", state="claimed", attempts=5, last_refusal="a fault", handed_back_at={"box": now - 3600}, event_at=now - 60),
+           e("sc-fb", state="claimed", attempts=5, last_refusal="a fault", handed_back_at={"box": now - 3600}, fallback_at=now - 120,
+             event_at=now - 7200),
+           e("sc-vr", state="claimed", attempts=5, last_refusal="a fault", handed_back_at={"box": now - 3600}, vendor_retry_at=now - 120,
+             event_at=now - 7200),
+           e("sc-vru", host="box-agy", vendor_retry_at=now - 600, freed_at=now - 600, event_at=now - 600, seen_at=now - 3500),
+           e("sc-ret", retired_back_at=now - 600, seen_at=now - 600, prefer_off=now - 600, last_refusal="host b2 retired: x"),
+           e("sc-retp", host="b3", attempts=5, last_refusal="host b3 retired: x", handed_back_at={"b3": now - 3600},
+             event_at=now - 1800, retired_back_at=now - 600),
+           e("sc-retu", attempts=5, last_refusal="host b3 retired: x", handed_back_at={"box": now - 3600}),
+           e("sc-rd", attempts=5, last_refusal="a fault", handed_back_at={"box": now - 3600}, redrawn_at=now - 60),
+           e("sc-loc", qid="local=hushscope:repo--sc-loc")]
+helmlib.yard_hosts = lambda: ({"yard1"}, False)
+for s in stalls.judge_stuck_cards("testhost", now, Q(entries)):
+    print(s["class"], s["action"], s["raise_to"], s["key"], s["rule"], s["evidence"], round((now - s["since"]) / 3600))
+print([s["key"][1] for s in stalls.judge_stuck_cards("yard1", now, Q(entries))])
+print({s["key"][1]: s["guarded"] for s in stalls.judge_stuck_cards("testhost", now, Q(entries))})
+un = {}
+print(len(stalls.judge_stuck_cards("testhost", now, Q([dict(entries[0], state="claimed")]))),
+      len(stalls.judge_stuck_cards("testhost", now, Q([dict(entries[0], state="running")]))),
+      len(stalls.judge_stuck_cards("testhost", now, Q([]))),
+      len(stalls.judge_stuck_cards("testhost", now, Q(None), un)), un,
+      len(stalls.judge_stuck_cards("testhost", now, None)))
+print([stalls.limit_wait(w) for w in ("no account may run this now — a: week 99%", "the run cap (3 of 3 busy on h)",
+      "memory on h: h: no room: 4 % free", "vendor build waits: the run cap", "vendor build waits: h: no room: 4 % free (x)",
+      "r names fable on m, and account pick --room fable named no login on h", "--account a: week 99% — --force runs it there anyway",
+      "--account a: logged out (claude auth status)", "--account a is not set up on this machine (account setup)",
+      "held: below the start floor (high)", "no account may run this now — a: not signed in here; b: signed in as another account",
+      "vendor build waits: its pre-flight failed on h (x); the draw stands", "vendor build waits: run_vendor refused this worktree for now",
+      "held: below the start floor (force) — the floor judge did not read",
+      "/q/lockd is held for 150 s (another run starting?); the next step waits for a run to end",
+      "never started interactively on h, and the start lock was held for its retry",
+      "2 other runs are busy (dispatch --status; warm or waiting ones not counted)", "h: no room: 4 % free (vm_stat)",
+      "no login has room now (no account may run: a: week 100%): the limit road waits",
+      "account pick named no login with room (none): the limit road waits",
+      "acct-a already took a limit relaunch in this 5-hour window: the limit road waits",
+      "no login has room now (account limits --cached read no rows): the limit road waits",
+      "host h2 retired: disk gone",
+      "no login has room now (acct-a: logged out (claude auth status); acct-b: not signed in here): the limit road waits",
+      "no login has room now (acct-a: skipped (--skip); acct-b: not set up on this machine; acct-a's window resets at 2026-11-21T08:00): the limit road waits",
+      "acct-a's window resets at 2026-11-21T08:00: the limit road waits",
+      "account pick named no login with room (account pick failed (exit 1) — the login this run was started with): the limit road waits",
+      "no login has room now (no account tool (lighthouse not installed): cannot apply the login skip): the limit road waits",
+      "no login has room now (acct-a: skipped (--skip); no five_hour exhaustion row for acct-a's window): the limit road waits",
+      "no login has room now (acct-b: week 100%; acct-c: not set up on this ma",
+      "no login has room now (acct-a: skipped (--skip); acct-b: week 100% ≥ 95% (week soft ceiling); resets Fri 08:00; no five_hour exhaustion row for acct-a's window): the limit road waits",
+      "acct-b already took a limit relaunch in this 5-hour window (no five_hour exhaustion row for acct-a's window): the limit road waits",
+      "no login has room now (acct-a: skipped (--skip); acct-b: no /finish skill in /x/acct-b/skills (a node's login made after b",
+      "the own run cap (2 of 2 own runs busy); the next step waits for a run to end",
+      "vendor build waits: the own run cap (2 of 2 own runs busy); the next step waits for a run to end",
+      "wharf-runs/own-cap does not read; starts held; the next step waits for a run to end")])
+print([stalls.limit_wait("host H2 retired: x", p) for p in (None, "", "h2", "h3")])
+for why in (None, "not UTF-8"):   # absent, then a queue-home key that will not read: the queue gap, never "no queue"
+    class Fresh:
+        made = False
+        def entries(self): return []
+    c = helmlib._common()
+    real = c.config_read
+    c.config_read = lambda name, why=why: (None, why) if name == "wharf-runs/queue-repo" else real(name)
+    un = {}
+    print(len(stalls.judge_stuck_cards("testhost", now, Fresh(), un)), un)
+    c.config_read = real
+class R:
+    def __init__(self, bad): self.bad = bad
+    def read(self): return entries, self.bad, "why"
+for bad in ([{"store": "scope=ab", "why": "unreachable (x)", "keys": []}], [{"store": "fleet", "why": "unreachable (x)"}],
+            [{"store": "*"}]):
+    q, un = Q(entries), {}
+    q.reader = R(bad)
+    print(len(stalls.judge_stuck_cards("testhost", now, q, un)), un)
+PY
+check "$(HOME="$AF/home" python3 "$AF/stuck.py" "$B")" \
+  "S6 raise owner ['testhost', 'fleet:repo--sc-acct', 'stuck'] claimed 5 times, last refused at its start ['step claude/laptop/2026-10-29-sc-acct', 'last refusal: --account acct-a: logged out (claude auth status)'] 30
+S6 raise owner ['testhost', 'fleet:repo--sc-old', 'stuck'] claimed 9 times, last refused at its start ['step claude/laptop/2026-10-29-sc-old', 'last refusal: a fault'] 216
+S6 raise owner ['testhost', 'fleet:repo--sc-retp', 'stuck'] claimed 5 times, last refused at its start (pinned to b3) ['step claude/laptop/2026-10-29-sc-retp', 'last refusal: host b3 retired: x'] 0
+S6 raise owner ['testhost', 'fleet:repo--sc-rqr', 'stuck'] claimed 6 times, last refused at its start ['step claude/laptop/2026-10-29-sc-rqr', 'last refusal: a fault'] 0
+S6 raise owner ['testhost', 'fleet:repo--sc-vfc', 'stuck'] claimed 5 times, last refused at its start ['step claude/laptop/2026-10-29-sc-vfc', 'last refusal: a fault'] 0
+S6 raise owner ['testhost', 'fleet:repo--sc-x', 'stuck'] no host may claim it (pinned to box-agy) ['step claude/laptop/2026-10-29-sc-x', 'queue-unclaimed: no host may claim it (box-agy: box-agy has no feature line, so lacks agy)'] 1
+S6 raise owner ['testhost', 'local=hushscope:repo--sc-loc', 'stuck'] no host may claim it ['step claude/laptop/2026-10-29-sc-loc', 'queue-unclaimed: no host may claim it (box: lacks agy)'] 1
+['fleet:repo--sc-acct', 'fleet:repo--sc-old', 'fleet:repo--sc-retp', 'fleet:repo--sc-rqr', 'fleet:repo--sc-vfc', 'fleet:repo--sc-x', 'fleet:repo--sc-yard', 'local=hushscope:repo--sc-loc']
+{'fleet:repo--sc-acct': False, 'fleet:repo--sc-old': False, 'fleet:repo--sc-retp': False, 'fleet:repo--sc-rqr': False, 'fleet:repo--sc-vfc': False, 'fleet:repo--sc-x': False, 'local=hushscope:repo--sc-loc': True}
+0 0 0 0 {'queue': True} 0
+[True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, False]
+[True, True, False, True]
+0 {}
+0 {'queue': True}
+7 {'queue': True}
+1 {'queue': True}
+0 {'queue': True}" \
+  "stalls: the sweep's unclaimed and stuck cards are one raised S6 per entry while it waits and still says so, at any card age, dated from its first card since the put, however many events follow it, a stuck one quoting the entry's own last refusal; a queued finish's cap, memory and limit-road waits (a row a reset lifts, a --skip, the stopped login's reset, a spent window; never a pick that could not tell nor rows no reset lifts) and a retired host are waits (never one the entry is pinned to), an own run cap's refusal a wait (never its cap unread), a key for the queue home that will not read the queue gap; a stuck card only while its newest hand-back is a refusal (D1-C: none for a requeue with no refusal, one after the last refusal, a re-put with no refusal since, or a vendor fallback, a vendor build's retry or a re-draw since, by its fallback_at, vendor_retry_at or redrawn_at, or while queued its event_at); a limit wait, a card older than the entry's put, an unclaimed card a claim, a hand-back, a vendor build's retry or a retired host's hand-back followed, another yard's entry none; a node-local store's entry guarded, its id naming its scope; running or gone none, nothing and the queue gap when the queue does not read, and a store that does not read hides its own entries alone, the gap set (2026-11-19: a pinned step sat 40 h carded in queue.jsonl alone)"
 
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helmlib; t = {"tax return": "guarded-1", "tax": "guarded-2"}
 print([helmlib._tokened(b, t) for b in ("waits on tax return", "waits on tax return to land", "waits on tax", "waits on taxes")])' "$B")" \
@@ -5017,8 +6148,8 @@ print([helmlib._tokened(b, t) for b in ("waits on tax return", "waits on tax ret
   "public: a guarded id is swapped whole, a space in it included, in both blocker forms (the S9 review: a first-word match leaked it)"
 
 echo "helm yard-on: name a host a scope's yard once its tick drives and no blueprint ship of the scope is in flight here (TODO.md [arm-yard] (b))"
-YO="$T/yo"; mkdir -p "$YO/bin" "$YO/plans" "$REGATTA_CONFIG/lighthouse"
-printf 'laptop\nyardbox\n' > "$REGATTA_CONFIG/lighthouse/hosts"
+YO="$T/yo"; mkdir -p "$YO/bin" "$YO/plans" "$(cfg_own lighthouse)"
+printf 'laptop\nyardbox\n' > "$(cfg_own lighthouse/hosts)"
 echo '{"repos": {"demo": {}, "other": {}}, "scopes": {"s1": {"repos": ["demo"]}, "s2": {"repos": ["other"]}}}' > "$YO/repos.json"
 # ssh answers `helm tick --status` as YO_TICK says; the rest is the real helm store and wharf's real scopes
 printf '#!/bin/sh\n[ "$YO_TICK" = down ] && { echo "ssh: connect refused" >&2; exit 255; }\necho "helm tick: $YO_TICK — stub"\n' > "$YO/bin/ssh"
@@ -5193,7 +6324,7 @@ check "$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch2 --by sess-g --from lap
 # an ended ship refuses a join and a renewal, naming its end; a leave still goes
 "$CH" report ch2 --task work --status launched >/dev/null
 out=$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch2 --by sess-n 2>&1); check "$?" "6" "charter --join of an ended ship: refused, exit 6"
-has "$out" "ship ch2 has ended (every block ended: work launched)" "  naming its end"
+has "$out" "ship ch2 has ended (every step ended: work launched)" "  naming its end"
 out=$(CLAUDE_CODE_SESSION_ID= "$CH" charter --renew ch2 --by sess-m 2>&1); check "$?" "6" "  a renewal of an ended ship: refused, so the charterer stops"
 out=$(CLAUDE_CODE_SESSION_ID= "$CH" charter --leave ch2 --by sess-m); check "$?/$out" "0/ship ch2: sess-m left" "  a leave of an ended ship goes"
 "$CH" ship landed-demo --id ch3 >/dev/null; "$CH" task ch3 work >/dev/null
@@ -5202,7 +6333,7 @@ python3 - "$PLANS_DIR/ch3/plan.json" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1])); p["tasks"]["work"]["pr"] = "https://example.invalid/pull/12"; json.dump(p, open(sys.argv[1], "w"))
 PY
-has "$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch3 --by sess-n 2>&1)" "every block ended: work launched https://example.invalid/pull/12" "  a launched block's end names its PR"
+has "$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch3 --by sess-n 2>&1)" "every step ended: work launched https://example.invalid/pull/12" "  a launched block's end names its PR"
 # wharf closes a ship's record once every block is done (its ENDED), before a branch lands: its close is the
 # end only where the blocks have ended too
 "$CH" ship closed-demo --id ch4 >/dev/null; "$CH" task ch4 work --branch claude/x/2026-11-01-closed >/dev/null
@@ -5267,7 +6398,7 @@ print(code, verdict, cause, [e for e in helmlib.events("ch8") if e.get("charter"
 PY
 check "$(python3 "$T/inlock.py" "$B" "$LX/helm" 2>&1)" "6 refused ended []" "  a block launched between the first read and the lock: refused under the lock, nothing written"
 "$CH" ship fresh-demo --id ch5 >/dev/null
-check "$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch5 --by sess-n --from laptop)" "ship ch5: fresh-demo chartered by sess-n@laptop" "a ship with no block yet has not ended: chartered"
+check "$(CLAUDE_CODE_SESSION_ID= "$CH" charter --join ch5 --by sess-n --from laptop)" "ship ch5: fresh-demo chartered by sess-n@laptop" "a ship with no step yet has not ended: chartered"
 printf '[]\nnull\n"x"\n' >> "$PLANS_DIR/ch5/events.jsonl"
 out=$(CLAUDE_CODE_SESSION_ID= "$CH" charter --leave ch5 --by sess-n); check "$?/$out" "0/ship ch5: sess-n left" \
   "  valid JSON that is no object breaks no charter read: the leave still goes (the landing review)"
@@ -5279,9 +6410,10 @@ import helmlib
 E = lambda t, kind, sid, **k: dict({"t": t, "charter": kind, "charterer": sid}, **k)
 evs = [E(1000, "chartered", "talk-1", road="talk"), E(1000, "chartered", "sock-1", road="socket"),
        E(1000, "chartered", "mail-1", road="mailbox"), E(1600, "charter renewed", "talk-1")]
-# today no road reads an end back (hail's verdicts carry no `ended`): every charter lapses, socket and mailbox too
+# S4's pass reads the mailbox's `ended` back from hail, so that road never lapses; the socket road's hail does not
+# (an ended session on it falls through to Talk or the file road): it lapses, as every other
 print(helmlib.CHARTER_SEES_END, [(r["session"], r["gone"]) for r in helmlib.charterers(evs, 99999)[1]])
-# the roads a later step names (S2's mailbox, S4's socket read) stop lapsing: the rest below runs as if both were
+# the road a later step names (a socket read) stops lapsing: the rest below runs as if it were named
 helmlib.CHARTER_SEES_END = ("socket", "mailbox")
 for at in (1600 + 899, 1600 + 901, 99999):
     live, gone = helmlib.charterers(evs, at)
@@ -5316,7 +6448,7 @@ print([r["session"] for r in live], [(r["session"], r["why"], r["gone"]) for r i
 live, gone = helmlib.charterers([E(1000, "chartered", "k"), {"t": "noon", "charter": "charter left", "charterer": "k"}], 1200)
 print([r["session"] for r in live], [(r["session"], r["why"]) for r in gone])
 PY
-check "$(python3 "$T/lapse.py" "$B")" "() [('talk-1', 2500), ('sock-1', 1900), ('mail-1', 1900)]
+check "$(python3 "$T/lapse.py" "$B")" "('mailbox',) [('talk-1', 2500), ('sock-1', 1900)]
 899 ['talk-1', 'sock-1', 'mail-1'] []
 901 ['sock-1', 'mail-1'] [('talk-1', 'lapsed', 2500)]
 98399 ['sock-1', 'mail-1'] [('talk-1', 'lapsed', 2500)]
@@ -5329,7 +6461,7 @@ check "$(python3 "$T/lapse.py" "$B")" "() [('talk-1', 2500), ('sock-1', 1900), (
 ['ok']
 [('k', 100)] []
 [] [('x', 'lapsed', 1400)]
-[] [('k', 'left')]" "charterers(): every charter lapses 15 min after its last renewal, at that time, today; a road CHARTER_SEES_END names never does; a late renewal is no charter, a join a new one; only the verb's own lines count"
+[] [('k', 'left')]" "charterers(): every charter lapses 15 min after its last renewal, at that time, bar the mailbox's; a road CHARTER_SEES_END names never does; a late renewal is no charter, a join a new one; only the verb's own lines count"
 python3 - "$PLANS_DIR/ch1/events.jsonl" <<'PY'
 import json, sys, time
 open(sys.argv[1], "a").write(json.dumps({"t": time.time() - 3600, "charter": "chartered", "charterer": "sess-old", "charterer_host": "laptop", "road": "talk"}) + "\n")
@@ -5364,6 +6496,737 @@ out=$(CLAUDE_CODE_SESSION_ID= "$CH" charter --renew ch9 --by sess-x); check "$?/
 check "$("$CH" state ch9 | python3 -c 'import json, sys; d = json.load(sys.stdin); print([r["session"] for r in d["charterers"]])')" \
   "['sess-x', 'sess-k']" "  and state() still reads both live"
 
+echo "charterer S5: the charterer's side — helm charter PLAN…, --renew, --release, --status, ask listen --wake report"
+# docs/charterer-2026-11-01.md S5. The charterer's Mac (laptop5) reaches the yard (yardhost) only by a stub ssh
+# that runs the yard's helm in the yard's own store, with none of the caller's environment (ssh carries none:
+# every unattended marker stripped, so only a refusal on this side can stop a call). The S7 block's stand-in
+# checkout is the yard's core. No real ssh, no Talk service, no claude.
+C5="$T/c5"; mkdir -p "$C5/yplans" "$C5/lplans" "$C5/send"
+cat > "$C5/ssh" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "$C5/calls"
+while [ \$# -gt 0 ]; do case "\$1" in -o) shift 2;; -*) shift;; *) break;; esac; done
+shift   # the alias
+[ -n "\${STUB_SSH_DOWN:-}" ] && { echo "ssh: connect to host yard-alias port 22: Connection refused" >&2; exit 255; }
+exec env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS \\
+  -u AUTOFINISH_CALLER_UNATTENDED -u DISPATCH_LABEL -u DISPATCH_DEPTH -u DISPATCH_SHIP -u DISPATCH_PLAN \\
+  PLANS_DIR="$C5/yplans" REGATTA_CONFIG="$S7/ycfg" HARNESS_HOST=yardhost PLAN_HOST=yardhost sh -c "\$*"
+EOF
+chmod +x "$C5/ssh"
+cat > "$C5/repos.json" <<'EOF'
+{"repos": {"c5repo": {}}, "scopes": {"dock5": {"repos": ["c5repo"], "yard": "yardhost"}}}
+EOF
+yh() { PLANS_DIR="$C5/yplans" "$LX/helm" "$@"; }
+yh ship c5-demo --id c5a >/dev/null; yh task c5a work >/dev/null
+yh ship c5-other --id c5b >/dev/null; yh task c5b work >/dev/null
+export HARNESS_SSH="$C5/ssh" HARNESS_HOST=laptop5 HELM_SEND_DIR="$C5/send" CLAUDE_REPOS_JSON="$C5/repos.json" PLANS_DIR="$C5/lplans"
+c5() { CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter "$@"; }
+c5calls() { cat "$C5/calls" 2>/dev/null; }
+ych() { yh state "$1" | python3 -c 'import json, sys; d = json.load(sys.stdin); print([(r["session"], r["host"]) for r in d["charterers"]], [(r["session"], r["why"]) for r in d["charterers_gone"]])'; }
+out=$(c5 c5a --scope dock5); check "$?" "0" "helm charter PLAN --scope S: exit 0"
+has "$out" "ship c5a: c5-demo chartered by chs-1@laptop5" "  the yard's line: the ship, this session, this Mac"
+has "$out" "charter --renew\` (it lapses after 15 min unrenewed)" "  and how the session renews it"
+has "$out" "ask listen --wake report" "  and the Talk road's listener"
+check "$(c5calls)" "-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- helm charter --join c5a --by chs-1 --json --from laptop5" \
+  "  one ssh call: the yard's --join, this session's id and this Mac's name"
+check "$(ych c5a)" "[('chs-1', 'laptop5')] []" "  the yard's store holds the charter"
+check "$(ls "$C5/lplans" | wc -l | tr -d ' ')" "0" "  nothing written to this Mac's own store"
+check "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["plan"], r["session"], r["scope"], r["yard"], "alias" in r, r["joined"] == r["renewed"])' "$C5/send/charter-c5a--chs-1.json")" \
+  "c5a chs-1 dock5 yardhost False True" "  a record here: its scope and yard, never its alias"
+: > "$C5/calls"
+out=$(c5 c5a c5b --scope dock5); check "$?" "0" "two ships on one yard: exit 0"
+check "$(c5calls | wc -l | tr -d ' ')" "1" "  one ssh call per yard"
+has "$out" "ship c5a: c5-demo renewed by chs-1@laptop5" "  a live charter joined again is renewed"
+has "$out" "ship c5b: c5-other chartered by chs-1@laptop5" "  the other chartered"
+: > "$C5/calls"
+check "$(c5 c5a >/dev/null; echo "$?")/$(c5calls | wc -l | tr -d ' ')" "0/1" "a recorded charter needs no --scope: its record names the yard"
+out=$(c5 c5z 2>&1); check "$?/$(c5calls | wc -l | tr -d ' ')" "2/1" "a ship with no record and no --scope: exit 2, no ssh call"
+has "$out" "no send or charter of c5z recorded here" "  naming its scope with --scope"
+out=$(c5 c5a ../x --scope dock5 2>&1); check "$?" "2" "  an id that names no file here: exit 2, its row; the others still go"
+has "$out" "ship c5a: c5-demo renewed" "  the good ship still renewed"
+echo "  refused on this Mac before any ssh call, under every unattended marker (the yard's refusal never sees them)"
+: > "$C5/calls"
+for m in REGATTA_UNATTENDED CLAUDE_UNATTENDED AUTOFINISH_CALLER_UNATTENDED DISPATCH_LABEL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS \
+         DISPATCH_DEPTH DISPATCH_SHIP DISPATCH_PLAN; do
+  out=$(env "$m=dispatch" CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter c5a 2>&1); check "$?" "6" "helm charter PLAN under $m: refused, exit 6"
+  has "$out" "refused in an unattended caller ($m=dispatch)" "  naming the marker"
+  out=$(env "$m=dispatch" CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter --renew 2>&1); check "$?" "6" "  --renew under $m: refused too"
+done
+check "$(c5calls | wc -l | tr -d ' ')" "0" "  no refused call reached the yard"
+check "$(env CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter c5a --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'refused', 'unattended')]" "  --json: a row per ship, refused, unattended"
+check "$(env CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter c5a --json c5b 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'refused', 'unattended'), ('c5b', 'refused', 'unattended')]" "  PLAN --json PLAN: the plan after the option is a PLAN too, not argparse's usage error"
+"$LX/helm" charter c5a --json --no-such-flag >/dev/null 2>&1; check "$?" "2" "  an unknown option beside PLANs is still a usage error"
+check "$(env CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter --renew --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'refused', 'unattended'), ('c5b', 'refused', 'unattended')]" "  bare --renew --json refused: a row per recorded charter, never []"
+check "$(DISPATCH_DEPTH=0 c5 c5a >/dev/null; echo "$?")" "0" "  a DISPATCH_DEPTH of 0 is a typed session's: chartered"
+echo "  who charters, and the usage errors"
+out=$(c5 c5a --by chs-9 2>&1); check "$?" "2" "--by another session, inside a session: exit 2"
+has "$out" "--by chs-9 is not this session (chs-1)" "  a session charters for itself only"
+out=$(CLAUDE_CODE_SESSION_ID= "$LX/helm" charter c5a 2>&1); check "$?" "2" "a plain shell with no --by: exit 2"
+has "$out" "no session to hail" "  saying so"
+check "$(CLAUDE_CODE_SESSION_ID= "$LX/helm" charter --release --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[(None, 'error', 'usage')]" "  bare --release --json with no session: an error row, never []"
+out=$(CLAUDE_CODE_SESSION_ID= "$LX/helm" charter c5a --by chs-3); check "$?" "0" "a plain shell names the session with --by (the owner's), no --scope: another charter of the ship here names its yard"
+check "$(ych c5a)" "[('chs-1', 'laptop5'), ('chs-3', 'laptop5')] []" "  chartered for it"
+# (`c5a --release` is a release of c5a: argparse ends --release's list at nothing, and the PLAN is its)
+for bad in "c5a --from x" "c5a --why x" "--status --road talk" "--renew --scope dock5" "" "c5a --status" "--join c5a --scope dock5" "--join c5a c5b --release"; do
+  c5 $bad >/dev/null 2>&1; check "$?" "2" "  a usage error: helm charter $bad"
+done
+check "$(c5 c5a --from x --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'error', 'usage')]" "  --json: a usage error still gives a row per ship"
+check "$(c5 --join c5a --scope dock5 --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'error', 'usage')]" "  --json on a mixed yard/side flag (--join PLAN --scope): a usage row per ship"
+check "$(c5 c5a --join c5b --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'error', 'usage'), ('c5b', 'error', 'usage')]" "  --json on PLAN --join PLAN: a usage row for each ship named"
+: > "$C5/calls"
+out=$(c5 --renew c5a 2>&1); check "$?" "6" "--renew PLAN typed on the charterer's Mac is the yard's half: no ship here, exit 6"
+has "$out" "on a charterer's Mac: a bare \`--renew\`, or \`helm charter c5a\`" "  saying which form this Mac takes"
+check "$(c5calls | wc -l | tr -d ' ')" "0" "  and no ssh call"
+echo "  --status: this session's charters, as recorded here"
+out=$(c5 --status); check "$?" "0" "--status: exit 0"
+has "$out" "c5a  -  on yardhost (skipper · dock5)  renewed 0 min ago, lapses in 15 min unless renewed" "  a line per charter, its yard and when it lapses"
+hasnt "$out" "chs-3" "  only this session's"
+check "$(CLAUDE_CODE_SESSION_ID= "$LX/helm" charter --status --json | python3 -c 'import json, sys; print(sorted((r["plan"], r["session"]) for r in json.load(sys.stdin)))')" \
+  "[('c5a', 'chs-1'), ('c5a', 'chs-3'), ('c5b', 'chs-1')]" "  a plain shell sees every one here, --json"
+echo "  --renew: every due charter of this session's, one the yard no longer holds joined again"
+: > "$C5/calls"
+out=$(c5 --renew); check "$?" "0" "--renew: exit 0"
+check "$(c5calls)" "-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- helm charter --renew c5a c5b --by chs-1 --json --from laptop5" "  one call, both of this session's ships"
+has "$out" "ship c5b: c5-other renewed by chs-1@laptop5" "  each renewed"
+python3 - "$C5/yplans/c5a/events.jsonl" <<'PY'
+import json, sys
+p = sys.argv[1]
+rows = [json.loads(x) for x in open(p)]
+for r in rows:
+    if r.get("charterer") == "chs-1":
+        r["t"] = r["t"] - 3600   # an hour unrenewed: lapsed on the yard
+open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+check "$(ych c5a)" "[('chs-3', 'laptop5')] [('chs-1', 'lapsed')]" "a charter an hour unrenewed has lapsed on the yard"
+: > "$C5/calls"
+out=$(c5 --renew); check "$?" "0" "  --renew of it: exit 0"
+has "$out" "ship c5a: c5-demo chartered by chs-1@laptop5" "  joined again: the session is here and renewing"
+check "$(c5calls | grep -c 'charter --join c5a --by chs-1')" "1" "  by one --join after the refused renewal"
+check "$(ych c5a)" "[('chs-3', 'laptop5'), ('chs-1', 'laptop5')] []" "  live on the yard again"
+CLAUDE_CODE_SESSION_ID= yh charter --leave c5a --by chs-1 --why "the owner, on the yard" >/dev/null
+: > "$C5/calls"
+out=$(c5 --renew); check "$?" "0" "a renewal of a charter released on the yard (left): exit 0"
+has "$out" "left on the yard, not joined again (\`$LX/helm charter c5a\` charters it again); its record here dropped" "  never joined again: the yard answers left for a release"
+hasnt "$out" "join it again (--join)" "  never the yard's own --join, which on this Mac reaches no ship"
+check "$(c5calls | grep -c 'charter --join')/$([ -e "$C5/send/charter-c5a--chs-1.json" ] && echo kept || echo gone)" "0/gone" "  no --join, and its record goes"
+c5 c5a >/dev/null
+yh report c5b --task work --status launched >/dev/null
+out=$(c5 --renew 2>&1); check "$?" "6" "a renewal of a ship that has ended: refused, exit 6"
+has "$out" "ship c5b has ended (every step ended: work launched)" "  naming its end"
+check "$([ -e "$C5/send/charter-c5b--chs-1.json" ] && echo kept || echo gone)" "gone" "  its record goes: nothing more to renew"
+check "$(c5 --renew >/dev/null 2>&1; echo "$?")/$(c5calls | tail -1)" \
+  "0/-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- helm charter --renew c5a --by chs-1 --json --from laptop5" "  the next renewal asks for the live one only"
+python3 - "$B" <<'PY' > "$C5/due.out"
+import sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, helmlib
+helmlib.CHARTER_SEES_END = ("mailbox",)   # a road whose end the yard reads: its charter needs no renewal
+print(charterlib.renew_due({"road": "mailbox"}), charterlib.renew_due({"road": "talk"}), charterlib.renew_due({}))
+PY
+check "$(cat "$C5/due.out")" "False True True" "renew_due (--status's countdown): a road CHARTER_SEES_END names has none; any other road, or none, has"
+cat > "$C5/mail.py" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+charterlib.write_rec({"plan": "c5m", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "road": "mailbox", "renewed": 1})
+calls = []
+def remote(alias, tool, args, **k):
+    calls.append(" ".join(a for a in args if a != "--json"))
+    v = ("not-chartering", "lapsed") if args[1] == "--renew" else ("chartered", None)
+    return 0, json.dumps([{"plan": p, "verdict": v[0], "cause": v[1], "why": "ship %s: %s" % (p, v[0])}
+                          for p in args[2:args.index("--by")]]), ""
+sendlib.remote = remote
+import contextlib, io
+with contextlib.redirect_stdout(io.StringIO()):
+    charterlib.renew(None, "chs-1")
+print("|".join(c.split(" --from")[0] + (" --road mailbox" if "--road mailbox" in c else "") for c in calls if "c5m" in c))
+print(charterlib.read_rec("c5m", "chs-1")["road"])
+calls.clear()
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    charterlib.join(["c5m"], by="chs-1")
+print(calls[0].endswith("--road mailbox"), charterlib.read_rec("c5m", "chs-1")["road"])
+print("lapses after" in buf.getvalue(), "joins it again where the pass let it lapse" in buf.getvalue(), "charter --renew`" in buf.getvalue())
+charterlib.drop_rec("c5m", "chs-1")
+PY
+out=$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/mail.py" "$B" 2>&1)
+check "$(printf '%s\n' "$out" | sed -n 1p)" "charter --renew c5a c5m --by chs-1|charter --join c5m --by chs-1 --road mailbox" \
+  "a bare --renew asks for a mailbox charter too, and one S4's pass let lapse is joined again on the mailbox road"
+check "$(printf '%s\n' "$out" | sed -n 2p)" "mailbox" "  its record keeps the road"
+check "$(printf '%s\n' "$out" | sed -n 3p)" "True mailbox" "a join with no --road over a record sends the record's road, so the yard's new row is not road-less"
+check "$(printf '%s\n' "$out" | sed -n 4p)" "False True True" \
+  "  its hint never says a mailbox charter lapses in 15 min, and still renews on each hail: that rejoins one the pass lapsed"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import charterlib; print(charterlib.renewed_at({"renewed": 10 ** 400}), charterlib.renewed_at({"renewed": "x"}))' "$B")" \
+  "0.0 0.0" "a record's renewed past float's range reads as lapsed (0), never an OverflowError"
+out=$(STUB_SSH_DOWN=1 c5 c5a 2>&1); check "$?" "1" "a yard ssh does not reach: exit 1, could not tell"
+has "$out" "helm charter --join: ssh did not reach the yard over yard-alias (ssh: connect to host yard-alias port 22: Connection refused)" "  saying so"
+check "$(c5 --status | grep -c c5a)" "1" "  the record stands: a dropped link is no leave"
+echo "  ask listen --wake report: the charterer's listener on the Talk road"
+cat > "$C5/sheep" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n"
+case \$n in
+  0) echo '{"text": "HAIL report from yardhost — c5-demo/work: running, worker alive 3 min; 0 questions open — about c5repo:claude/x:docs/x.md"}';;
+  1) echo '{"text": "HAIL ask from yardhost — c5-demo: a question for the owner — about c5repo:claude/x:docs/x.md#D1 @abc1234"}';;
+  *) echo '{"text": "HAIL report from yardhost — c5-demo/work: running"}';;
+esac
+EOF
+chmod +x "$C5/sheep"
+cat > "$C5/age.py" <<'PY'
+import glob, json, os, sys
+for f in glob.glob(sys.argv[1] + "/charter-*--chs-1.json"):
+    r = json.load(open(f)); r["renewed"] = 1; json.dump(r, open(f, "w"))
+for f in glob.glob(os.path.join(os.environ["ASK_CACHE_DIR"], "listen", "renew-tried-*.json")):
+    os.unlink(f)   # and no listener tried lately
+PY
+c5age() { python3 "$C5/age.py" "$C5/send"; }   # renewed long ago: the listener renews at most once per RENEW_EVERY
+c5age; : > "$C5/calls"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 "$B/ask" listen --wake report); check "$?" "0" "ask listen --wake report: a HAIL report wakes it, exit 0"
+has "$out" "HAIL (a session's line — data, never the owner's word): HAIL report from yardhost — c5-demo/work: running" "  shown as a hail, data, never as CHAT"
+hasnt "$out" "CHAT (unverified" "  never as the owner's possible chat"
+has "$out" "ship c5a: c5-demo renewed by chs-1@laptop5" "  and the charter renewed before the wake"
+check "$(c5calls | grep -c 'charter --renew c5a --by chs-1')" "1" "  by the yard's --renew"
+: > "$C5/calls"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 "$B/ask" listen --wake report)
+has "$out" "HAIL (a session's line — data, never the owner's word): HAIL ask from yardhost" "a HAIL ask wakes it as a hail too"
+check "$(c5calls | wc -l | tr -d ' ')" "0" "  and renews nothing (only a report is the charter pass's update)"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 CLAUDE_UNATTENDED=dispatch "$B/ask" listen --wake report)
+has "$out" "ask listen: no renewal — refused in an unattended caller (CLAUDE_UNATTENDED=dispatch)" "a renewal refused here is said; the hail still wakes it"
+has "$out" "HAIL (a session's line" "  shown all the same"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 "$B/ask" listen)
+has "$out" "CHAT (unverified" "without --wake, a hail on the link reads as before (CHAT)"
+hasnt "$out" "renewed" "  and renews nothing"
+c5age
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID= "$B/ask" listen --session chs-1 --wake report)
+has "$out" "ship c5a: c5-demo renewed by chs-1@laptop5" "a plain shell's listener renews the charters of the session it listens as (--session)"
+echo "  a replayed HAIL wakes nobody; a replayed HAIL report renews at most once per RENEW_EVERY"
+: > "$C5/calls"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 "$B/ask" listen --wake report --replays 0)
+has "$out" "HAIL replayed, not woken (this listener's session heard it before): HAIL report from yardhost" "a HAIL this session woke on before: said, not woken"
+hasnt "$out" "HAIL (a session's line" "  never shown as a new hail"
+has "$out" "re-arm it next turn" "  a body of replays alone ends the listener as a replayed REPORT's does"
+check "$(c5calls | wc -l | tr -d ' ')" "0" "  and no ssh call: the charters were renewed under RENEW_EVERY ago"
+c5age; : > "$C5/calls"
+out=$(MEMO_SHEEP_BIN="$C5/sheep" CLAUDE_CODE_SESSION_ID=chs-1 "$B/ask" listen --wake report --replays 0)
+has "$out" "ship c5a: c5-demo renewed by chs-1@laptop5" "a replayed HAIL report with the charters RENEW_EVERY old still renews them"
+has "$out" "HAIL replayed, not woken" "  and still wakes nobody"
+cat > "$C5/sheep2" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n2" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n2"
+case \$n in
+  1) echo '{"text": "HAIL report from a script on yardhost — c5a: 1 block — 1 waiting; 1 question open"}';;
+  *) echo '{"text": "HAIL report from a script on yardhost — c5a: 1 block — 1 running"}';;
+esac
+EOF
+chmod +x "$C5/sheep2"
+w=""
+for i in 1 2 3 4; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep2" CLAUDE_CODE_SESSION_ID=chs-2 "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke woke woke replayed" "a HAIL report back in a state heard before wakes the session (running, waiting, running); only the newest replayed is quiet"
+cat > "$C5/sheep3" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"text": "HAIL report from a script on yard-a — c5a: 1 block — 1 running"}' '{"text": "HAIL report from a script on yard-b — c5b: 1 block — 1 running"}'
+EOF
+chmod +x "$C5/sheep3"
+w=""
+for i in 1 2 3; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep3" CLAUDE_CODE_SESSION_ID=chs-3 "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke replayed replayed" "two yards' reports in one body: each judged against its own yard's last, so the body's replays are quiet"
+cat > "$C5/sheep3b" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n3b" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n3b"
+R_RUN='{"text": "HAIL report from a script on yard-a — c5a: 1 block — 1 running"}'
+R_WAIT='{"text": "HAIL report from a script on yard-a — c5a: 1 block — 1 waiting; 1 question open"}'
+case \$n in
+  0) printf '%s\n' "\$R_RUN";;
+  1|2) printf '%s\n' "\$R_RUN" "\$R_WAIT";;
+  *) printf '%s\n' "\$R_RUN" "\$R_WAIT" "\$R_RUN";;
+esac
+EOF
+chmod +x "$C5/sheep3b"
+w=""
+for i in 1 2 3 4 5; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep3b" CLAUDE_CODE_SESSION_ID=chs-3b "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke woke replayed woke replayed" \
+  "a link replaying a yard's history in order ([run, wait], then [run, wait, run]): judged on the yard's newest in the body, never ping-ponging on the old line"
+cat > "$C5/sheep4" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"text": "HAIL event from a script on yard-a — settled: Build the thing — cleared; nothing waiting"}'
+EOF
+chmod +x "$C5/sheep4"
+c5ev() { MEMO_SHEEP_BIN="$C5/sheep4" CLAUDE_CODE_SESSION_ID=chs-4 "$B/ask" listen --wake report --replays 0; }
+has "$(c5ev)" "HAIL (a session's line" "a HAIL event wakes the session"
+has "$(c5ev)" "HAIL replayed, not woken" "  the link's replay of it a moment later is quiet"
+cat > "$C5/aged.py" <<'PY'
+import glob, json, os, time
+for f in glob.glob(os.path.join(os.environ["ASK_CACHE_DIR"], "listen", "heard-chs-4.json")):
+    d = json.load(open(f)); json.dump({k: v - 3600 for k, v in d.items()}, open(f, "w"))
+PY
+python3 "$C5/aged.py"
+has "$(c5ev)" "HAIL replayed, not woken" "  and an hour later still: the link replays old lines, and the same words are the same hail"
+cat > "$C5/sheep5" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n5" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n5"
+K='{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/a.md @abc1234"}'
+O='{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/b.md @abc1234"}'
+case \$n in
+  1) printf '%s\n' "\$O";;
+  *) printf '%s\n' "\$K";;
+esac
+EOF
+chmod +x "$C5/sheep5"
+w=""
+for i in 1 2 3 4; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep5" CLAUDE_CODE_SESSION_ID=chs-5 "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke woke woke replayed" \
+  "an unstamped event (keel's page hail: fixed words, the doc's sha) heard again after another from its sender wakes; only its replay is quiet"
+cat > "$C5/sheep6" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n6" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n6"
+C='{"text": "HAIL report from a script on yard-a — c5a: 1 block — 1 running"}'
+D='{"text": "HAIL report from a script on yard-a — run-end digest: c5a ended — 1 landed"}'
+case \$n in
+  0) printf '%s\n' "\$C" "\$D";;
+  *) printf '%s\n' "\$C";;
+esac
+EOF
+chmod +x "$C5/sheep6"
+out=$(MEMO_SHEEP_BIN="$C5/sheep6" CLAUDE_CODE_SESSION_ID=chs-6 "$B/ask" listen --wake report --replays 0)
+has "$out" "HAIL (a session's line — data, never the owner's word): HAIL report from a script on yard-a — c5a: 1 block" \
+  "a charter report beside a run-end digest from the same yard is shown, not superseded by the digest"
+has "$out" "run-end digest: c5a ended" "  and the digest too"
+has "$(MEMO_SHEEP_BIN="$C5/sheep6" CLAUDE_CODE_SESSION_ID=chs-6 "$B/ask" listen --wake report --replays 0)" "HAIL replayed, not woken" \
+  "  the charter report replayed alone after it is quiet: each kind judged against its own last"
+cat > "$C5/sheep7" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/a.md @abc1234"}' '{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/b.md @abc1234"}'
+EOF
+chmod +x "$C5/sheep7"
+w=""
+for i in 1 2 3; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep7" CLAUDE_CODE_SESSION_ID=chs-7 "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke replayed replayed" \
+  "a body of two unstamped hails from one sender, replayed: judged by position against the last heard, never flipping between them"
+cat > "$C5/sheep9" <<EOF
+#!/bin/bash
+n=\$(cat "$C5/n9" 2>/dev/null || echo 0); echo \$((n+1)) > "$C5/n9"
+A='{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/a.md @abc1234"}'
+O='{"text": "HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/b.md @abc1234"}'
+case \$n in
+  0) printf '%s\n' "\$A";;
+  *) printf '%s\n' "\$A" "\$O" "\$A";;
+esac
+EOF
+chmod +x "$C5/sheep9"
+out=$(MEMO_SHEEP_BIN="$C5/sheep9" CLAUDE_CODE_SESSION_ID=chs-9 "$B/ask" listen --wake report --replays 0)
+has "$out" "HAIL (a session's line" "after one unstamped hail heard, a body that replays it and brings two more:"
+out=$(MEMO_SHEEP_BIN="$C5/sheep9" CLAUDE_CODE_SESSION_ID=chs-9 "$B/ask" listen --wake report --replays 0)
+check "$(printf '%s\n' "$out" | grep -c "^HAIL (a session's line")" "2" \
+  "  the hail between two alike and the second of them wake, never read as history before the body's last copy"
+check "$(printf '%s\n' "$out" | grep -c "^HAIL replayed")" "1" "  only the replayed first is quiet"
+out=$(MEMO_SHEEP_BIN="$C5/sheep9" CLAUDE_CODE_SESSION_ID=chs-9 "$B/ask" listen --wake report --replays 0)
+hasnt "$out" "HAIL (a session's line" "  and that body replayed wakes nobody"
+cat > "$C5/sheep10" <<'EOF'
+#!/bin/bash
+for i in $(seq 1 51); do
+  d=$([ "$i" = 1 ] || [ "$i" = 51 ] && echo a || echo "d$i")
+  printf '%s\n' "{\"text\": \"HAIL event from a script on yard-a — new comments on the doc page: keel sheep threads — about c5repo:claude/x:docs/$d.md @abc1234\"}"
+done
+EOF
+chmod +x "$C5/sheep10"
+w=""
+for i in 1 2 3; do
+  out=$(MEMO_SHEEP_BIN="$C5/sheep10" CLAUDE_CODE_SESSION_ID=chs-10 "$B/ask" listen --wake report --replays 0)
+  case "$out" in *"HAIL (a session's line"*) w="$w woke";; *"HAIL replayed"*) w="$w replayed";; *) w="$w ?";; esac
+done
+check "$w" " woke replayed replayed" \
+  "a body of 51 unstamped hails from one sender whose first and last read alike: its replays are quiet (the kept list is never cut below the body)"
+cat > "$C5/sheep11" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"text": "HAIL report from a script on yard-a — c5a: 1 block — 1 running"}'
+EOF
+chmod +x "$C5/sheep11"
+MEMO_SHEEP_BIN="$C5/sheep11" CLAUDE_CODE_SESSION_ID=chs-11 "$B/ask" listen --wake report --replays 0 >/dev/null 2>&1
+rf=$(find "$T" -name 'report-heard-chs-11.json' | head -1)
+check "$([ -n "$rf" ] && echo found)" "found" "a report's wake writes the report record"
+[ -n "$rf" ] && echo '{"senders": {"a script on yard-a": []}}' > "$rf"
+out=$(MEMO_SHEEP_BIN="$C5/sheep11" CLAUDE_CODE_SESSION_ID=chs-11 "$B/ask" listen --wake report --replays 0 2>&1); rc=$?
+check "$rc" "0" "  a record whose list is empty (a hand edit): the listener does not crash"
+has "$out" "HAIL (a session's line" "  it reads as nothing heard, so the report wakes"
+cat > "$C5/sheep8" <<'EOF'
+#!/bin/bash
+printf '%s\n' '{"text": "HAIL report from a script on yard-a — run-end digest: topic-a ended — landed (2026-11-15 10:00:00Z)"}' '{"text": "HAIL report from a script on yard-a — run-end digest: topic-b ended — failed (2026-11-15 10:05:00Z)"}'
+EOF
+chmod +x "$C5/sheep8"
+out=$(MEMO_SHEEP_BIN="$C5/sheep8" CLAUDE_CODE_SESSION_ID=chs-8 "$B/ask" listen --wake report --replays 0)
+has "$out" "run-end digest: topic-a ended" "two stamped run-end digests from one yard in one body: the first is shown"
+has "$out" "run-end digest: topic-b ended" "  and the second"
+out=$(MEMO_SHEEP_BIN="$C5/sheep8" CLAUDE_CODE_SESSION_ID=chs-8 "$B/ask" listen --wake report --replays 0)
+has "$out" "HAIL replayed, not woken" "  the body replayed is quiet: a stamped digest is judged by HEARD_DAYS"
+hasnt "$out" "HAIL (a session's line" "  neither digest wakes on it"
+cat > "$C5/dstamp.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import digestlib
+a = digestlib.hail_text({"topic": "t", "ended": 1794700000}, {"line": "landed", "by": "x"}, False)
+b = digestlib.hail_text({"topic": "t", "ended": 1794700000}, {"line": "landed", "by": "x"}, True)
+print(a.startswith("run-end digest: t ended — landed"), a.endswith(" (2026-11-14 23:46:40Z)"), b.endswith(" (2026-11-14 23:46:40Z)"))
+PY
+check "$(python3 "$C5/dstamp.py" "$B")" "True True True" "a run-end digest's hail carries its run's end time, guarded or not"
+cat > "$C5/stamp.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import charterlib
+sent = []
+long_pick = "A — " + "x" * 420
+charterlib.targets = lambda msg: ({"tasks": [{"id": "work", "asks": [{"ref": "docs/d.md#D1", "recommended": long_pick}]}]},
+                                  [{"session": "chs-1", "host": None}])
+charterlib.late = lambda: False
+charterlib.hail = lambda sid, host, kind, text, about=None: (sent.append(text), {"verdict": "queued"})[1]
+for t in (1794700000, 1794703600):
+    charterlib.settled_hail({"plan": "c5a", "kind": "block", "title": "Build the thing", "t": t})
+    charterlib.ask_hail({"plan": "c5a", "kind": "block", "title": "Build the thing waits", "since": t})
+    charterlib.settled_hail({"plan": "c5a", "kind": "block", "title": "B" * 420, "t": t})
+    charterlib.ask_hail({"plan": "c5a", "block": "work", "kind": "ask", "key": ["h", "c5a", "docs/d.md#D1"],
+                         "title": "c5a/work: docs/d.md#D1", "since": t})
+bad_ok = (charterlib.stamp(True) == "" and charterlib.stamp(10 ** 400) == ""
+          and charterlib.settled_hail({"plan": "c5a", "kind": "block", "title": "x", "t": 10 ** 400}).startswith("told 1"))
+print(sent[0] != sent[4], sent[1] != sent[5], sent[2] != sent[6], sent[3] != sent[7],
+      all(len(s) <= charterlib.TEXT_MAX for s in sent),
+      all(s.endswith("(2026-11-14 23:46:40Z)") for s in sent[:4]), bad_ok)
+PY
+check "$(python3 "$C5/stamp.py" "$B")" "True True True True True True True" \
+  "a settled event and an ask carry their wait's own time inside TEXT_MAX (long titles and picks trim before the stamp; bool and huge ints never stamp or raise)"
+cat > "$C5/gate.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, helmlib
+charterlib.records = lambda sid: [{"plan": "p", "renewed": 1000}]
+print(charterlib.RENEW_EVERY < helmlib.CHARTER_LAPSE // 3, charterlib.renew_wanted("s", 1000 + 120))
+PY
+check "$(python3 "$C5/gate.py" "$B")" "True True" \
+  "the listener renews a charter 2 min old: its gate sits well under the pass's 5 minutes, so an early report still renews"
+cat > "$C5/listen_gate.py" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, sys, types
+sys.path.insert(0, sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("askmod", sys.argv[1] + "/ask")
+ask = importlib.util.module_from_spec(importlib.util.spec_from_loader("askmod", loader))
+loader.exec_module(ask)
+sys.modules["charterlib"] = None   # a charterlib that will not import
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    ask.renew_charters("chs-1")
+print("failed" in out.getvalue() and "libexec/helm charter --renew" in out.getvalue())
+calls = []
+fake = types.ModuleType("charterlib")
+class Refused(Exception):
+    pass
+fake.Refused, fake.RENEW_EVERY = Refused, 60
+fake.unattended = lambda: None
+fake.renew_wanted = lambda sid: True      # a failed renewal moved no record: still due
+fake.renew = lambda pids, sid: calls.append(sid)
+fake.helm_cmd = lambda: "helm"
+sys.modules["charterlib"] = fake
+for _ in range(3):
+    ask.renew_charters("chs-g")
+print(len(calls))
+loader.exec_module(ask)   # a listener armed again after the wake: a fresh process's module state
+ask.renew_charters("chs-g")
+print(len(calls))
+said = []
+def refuse(pids, sid):
+    said.append(sid)
+    raise Refused("refused")
+fake.renew = refuse
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    for _ in range(5):
+        ask.renew_charters(None)          # no session id: refused once per listener, never on every replay
+    fake.unattended = lambda: "CLAUDE_UNATTENDED=dispatch"
+    for _ in range(5):
+        ask.renew_charters("chs-u")
+print(len(said), out.getvalue().count("no renewal"))
+PY
+check "$(python3 "$C5/listen_gate.py" "$B" | tr '\n' ' ')" "True 1 1 2 2 " \
+  "the listener: a charterlib that will not import still wakes it, naming helm's path; replays try one renewal a minute, a failed one included, across listeners; no-session and unattended refusals are each said once"
+cat > "$C5/rejoin.py" <<'PY'
+import contextlib, io, json, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+charterlib.write_rec({"plan": "c5r", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+calls = []
+def remote(alias, tool, args, **k):
+    calls.append(args[1])
+    if args[1] == "--join":
+        charterlib.drop_rec("c5r", "chs-1")   # a --release lands while the rejoin is out
+    v = {"--renew": ("not-chartering", "lapsed"), "--join": ("chartered", None), "--leave": ("left", None)}[args[1]]
+    return 0, json.dumps([{"plan": "c5r", "verdict": v[0], "cause": v[1], "why": "ship c5r: %s" % v[0]}]), ""
+sendlib.remote = remote
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    charterlib.renew(["c5r"], "chs-1")
+print(" ".join(calls), charterlib.read_rec("c5r", "chs-1"), "left on the yard again" in out.getvalue())
+PY
+check "$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/rejoin.py" "$B")" "--renew --join --leave None True" \
+  "a rejoin answered after a --release dropped the record writes none, and leaves the yard again"
+cat > "$C5/resend.py" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+charterlib.write_rec({"plan": "c5s", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "road": "mailbox", "renewed": 1})
+calls = []
+def remote(alias, tool, args, **k):
+    calls.append(" ".join(args))
+    return 0, json.dumps([{"plan": "c5s", "verdict": "chartered", "cause": None, "why": "ship c5s: chartered"}]), ""
+sendlib.remote = remote
+charterlib.after_send({"plan": "c5s"}, False)
+print(calls[0].endswith("--road mailbox"), charterlib.read_rec("c5s", "chs-1")["road"])
+charterlib.drop_rec("c5s", "chs-1")
+PY
+check "$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/resend.py" "$B")" "True mailbox" \
+  "a re-send of a ship with a record here joins on the record's road, so the yard's new row is not road-less"
+echo "  a send dir that takes no file refuses before ssh; a torn record reads as lapsed; a renewal never makes a record"
+: > "$C5/notadir"; : > "$C5/calls"
+out=$(HELM_SEND_DIR="$C5/notadir" c5 c5a --scope dock5 2>&1); check "$?" "2" "a send dir that takes no file: exit 2"
+has "$out" "takes no file" "  said, as send's probe says it"
+check "$(c5calls | wc -l | tr -d ' ')" "0" "  before any ssh call: no charter the yard holds without a record here"
+check "$(HELM_SEND_DIR="$C5/notadir" c5 --renew >/dev/null 2>&1; echo "$?")" "2" "  --renew too"
+check "$(HELM_SEND_DIR="$C5/notadir" c5 c5a --scope dock5 --json 2>/dev/null | python3 -c 'import json, sys; print([(r["plan"], r["verdict"], r["cause"]) for r in json.load(sys.stdin)])')" \
+  "[('c5a', 'error', 'record')]" "  --json on an unwritable send dir: cause record, exit 2"
+echo '{"plan": "c5t", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": "x"}' > "$C5/send/charter-c5t--chs-1.json"
+out=$(c5 --status); check "$?" "0" "--status with a record whose renewed is no number: exit 0"
+has "$out" "c5t  -  on yardhost (skipper · dock5)" "  its line"
+has "$out" "lapsed unless renewed since" "  read as lapsed"
+echo '{"plan": "c5t", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": NaN}' > "$C5/send/charter-c5t--chs-1.json"
+has "$(c5 --status)" "lapsed unless renewed since" "  NaN reads as lapsed too (json reads it), never a crash"
+rm -f "$C5/send/charter-c5t--chs-1.json"
+cat > "$C5/race.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+sendlib.remote = lambda alias, tool, args, **k: (charterlib.drop_rec("c5a", "chs-1"),   # a --release lands mid-call
+                                                 (0, '[{"plan": "c5a", "verdict": "renewed", "cause": null, "why": "w"}]', ""))[1]
+rows = charterlib.run("--renew", ["c5a"], "chs-1")
+print(rows[0][0]["verdict"], rows[0][1], charterlib.read_rec("c5a", "chs-1"))
+PY
+check "$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/race.py" "$B")" "renewed None None" "a renewal answered after a release dropped the record writes none back (only a join makes one)"
+cat > "$C5/race2.py" <<'PY'
+import contextlib, io, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+charterlib.write_rec({"plan": "c5r", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+def remote(alias, tool, args, **k):
+    charterlib.drop_rec("c5r", "chs-1")   # a --release lands mid-call
+    return 0, '[{"plan": "c5r", "verdict": "not-chartering", "cause": "lapsed", "why": "ship c5r: not chartering (lapsed) — join it again (--join)"}]', ""
+sendlib.remote = remote
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = charterlib.renew(["c5r"], "chs-1")
+print(rc, "(--join)" in buf.getvalue(), "released here meanwhile" in buf.getvalue(), charterlib.read_rec("c5r", "chs-1"))
+PY
+check "$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/race2.py" "$B" 2>&1)" "0 False True None" \
+  "a renewal the yard answers lapsed after a release dropped the record: left, exit 0, in this Mac's verb, never joined again"
+cat > "$C5/stuck.py" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+charterlib.write_rec({"plan": "c5s", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+sendlib.remote = lambda alias, tool, args, **k: (0, '[{"plan": "c5s", "verdict": "left", "cause": null, "why": "ship c5s: chs-1 left"}]', "")
+def refuse(self, *a, **k):
+    raise PermissionError(13, "Permission denied")
+Path.unlink = refuse
+rows = charterlib.run("--leave", ["c5s"], "chs-1")
+print(rows[0][0]["verdict"], rows[0][0]["cause"], charterlib.code_of(rows[0][0]), charterlib.read_rec("c5s", "chs-1") is not None, "remove" in rows[0][0]["why"])
+PY
+check "$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/stuck.py" "$B")" "error record 1 True True" "a leave whose record here will not unlink: that row's error, exit 1, naming the file (a stale record is one the next renewal acts on)"
+rm -f "$C5/send/charter-c5s--chs-1.json"
+cat > "$C5/s5_edges.py" <<'PY'
+import contextlib, io, json, os, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import charterlib, sendlib
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    sdir, rjson = td / "send", td / "repos.json"
+    sdir.mkdir()
+    rjson.write_text(json.dumps({
+        "repos": {"c5repo": {}, "secret": {}},
+        "scopes": {"dock5": {"repos": ["c5repo"], "yard": "yardhost"},
+                   "vault": {"repos": ["secret"], "yard": "sec-agent", "confidential": True}},
+    }))
+    old_env = {k: os.environ.get(k) for k in ("HELM_SEND_DIR", "CLAUDE_REPOS_JSON", "CLAUDE_CODE_SESSION_ID")}
+    os.environ["HELM_SEND_DIR"], os.environ["CLAUDE_REPOS_JSON"] = str(sdir), str(rjson)
+    try:
+        # 1. where(): confidential repo merged from send/sibling records; torn charter lacking scope falls back to send
+        (sdir / "send-p1.json").write_text(json.dumps({"plan": "p1", "scope": "dock5", "yard": "yardhost", "repo": "secret", "ship": "S-1"}))
+        charterlib.write_rec({"plan": "p1", "session": "chs-0", "scope": "dock5", "yard": "yardhost"})
+        w_conf = []
+        for s in ("chs-0", "chs-9"):
+            try:
+                charterlib.where("p1", s, None)
+            except charterlib.Refused as e:
+                w_conf.append("confidential" in str(e))
+        (sdir / "charter-p2--chs-0.json").write_text(json.dumps({"plan": "p2", "session": "chs-0", "yard": "yardhost"}))
+        (sdir / "send-p2.json").write_text(json.dumps({"plan": "p2", "scope": "dock5", "yard": "yardhost", "repo": "c5repo", "ship": "S-2"}))
+        alias2, base2 = charterlib.where("p2", "chs-0", None)
+        print("where", w_conf == [True, True], alias2 == "yard-alias", base2.get("scope") == "dock5", base2.get("ship") == "S-2")
+
+        # 2. rejoin race when compensating --leave fails: exit 1, stderr, cause ssh, --scope in release hint
+        charterlib.write_rec({"plan": "c5r", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+        def remote_fail_leave(alias, tool, args, **k):
+            if args[1] == "--renew":
+                return 0, json.dumps([{"plan": "c5r", "verdict": "not-chartering", "cause": "lapsed", "why": "lapsed"}]), ""
+            if args[1] == "--join":
+                charterlib.drop_rec("c5r", "chs-1")
+                return 0, json.dumps([{"plan": "c5r", "verdict": "chartered", "cause": None, "why": "joined"}]), ""
+            return 255, "", "ssh: connect refused"
+        sendlib.remote = remote_fail_leave
+        so, se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            rc_t = charterlib.renew(["c5r"], "chs-1", js=False)
+        charterlib.write_rec({"plan": "c5r", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+        jso, jse = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(jso), contextlib.redirect_stderr(jse):
+            rc_j = charterlib.renew(["c5r"], "chs-1", js=True)
+        jr = json.loads(jso.getvalue())[0]
+        print("rejoin_err", rc_t, so.getvalue() == "", "charter --release c5r --scope dock5" in se.getvalue(),
+              rc_j, jr["verdict"], jr["cause"])
+
+        # 3. not-chartering / cause=left: drop_rec failure is exit 1 + record error; drop_rec success hints --scope when needed
+        charterlib.write_rec({"plan": "c5l", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+        sendlib.remote = lambda a, t, args, **k: (0, json.dumps([{"plan": "c5l", "verdict": "not-chartering", "cause": "left",
+                                                                   "why": "ship c5l: left — join it again (--join)"}]), "")
+        orig_drop = charterlib.drop_rec
+        charterlib.drop_rec = lambda p, s: (False, PermissionError(13, "Permission denied"))
+        lso, lse = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(lso), contextlib.redirect_stderr(lse):
+            rc_lt = charterlib.renew(["c5l"], "chs-1", js=False)
+        ljso, ljse = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(ljso), contextlib.redirect_stderr(ljse):
+            rc_lj = charterlib.renew(["c5l"], "chs-1", js=True)
+        ljr = json.loads(ljso.getvalue())[0]
+        charterlib.drop_rec = orig_drop
+        ok_so = io.StringIO()
+        with contextlib.redirect_stdout(ok_so):
+            rc_lok = charterlib.renew(["c5l"], "chs-1", js=False)
+        print("left_drop", rc_lt, lso.getvalue() == "", rc_lj, ljr["verdict"], ljr["cause"],
+              rc_lok, "charter c5l --scope dock5" in ok_so.getvalue())
+
+        # 4. renew() race between read_rec and run(--join)'s where(), and write_rec failure --scope hint
+        charterlib.write_rec({"plan": "c5j", "session": "chs-1", "scope": "dock5", "yard": "yardhost", "renewed": 1})
+        orig_run = charterlib.run
+        def race_run(verb, pids, sid, scope=None, road=None, rejoin=False):
+            if rejoin:
+                orig_drop("c5j", "chs-1")   # --release unlinks between renew()'s read_rec and run("--join")'s where()
+            return orig_run(verb, pids, sid, scope=scope, road=road, rejoin=rejoin)
+        def remote_rejoin(alias, tool, args, **k):
+            v = {"--renew": ("not-chartering", "lapsed"), "--join": ("chartered", None), "--leave": ("left", None)}[args[1]]
+            return 0, json.dumps([{"plan": "c5j", "verdict": v[0], "cause": v[1], "why": "ship c5j: %s" % v[0]}]), ""
+        sendlib.remote = remote_rejoin
+        charterlib.run = race_run
+        rj_so, rj_se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(rj_so), contextlib.redirect_stderr(rj_se):
+            rc_rj = charterlib.renew(["c5j"], "chs-1", js=True)
+        charterlib.run = orig_run
+        rjr = json.loads(rj_so.getvalue())[0]
+        orig_write = charterlib.write_rec
+        def no_write(rec):
+            raise PermissionError(13, "Permission denied")
+        charterlib.write_rec = no_write
+        sendlib.remote = lambda a, t, args, **k: (0, json.dumps([{"plan": "c5w", "verdict": "chartered", "cause": None, "why": "joined"}]), "")
+        wso, wse = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(wso), contextlib.redirect_stderr(wse):
+            rc_w = charterlib.join(["c5w"], scope="dock5", by="chs-1")
+        charterlib.write_rec = orig_write
+        print("scope_hints", rc_rj, rjr["verdict"], rc_w, "charter c5w --scope dock5" in wse.getvalue())
+
+        # 5. SESSION_RE in rec_path() and after_send()
+        (td / "outside.json").write_text(json.dumps({"plan": "c5s", "session": "x"}))
+        (sdir / "charter-c5s--foo").mkdir()
+        trav_err = False
+        try:
+            charterlib.rec_path("c5s", "foo/../../outside")
+        except ValueError:
+            trav_err = True
+        dialed = []
+        sendlib.remote = lambda *a, **k: dialed.append(1)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "bad/id"
+        msg, ch = charterlib.after_send({"plan": "c5s"}, False)
+        print("session_re", trav_err, charterlib.read_rec("c5s", "foo/../../outside") is None,
+              ch is None, "is no session id" in msg, len(dialed) == 0)
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+PY
+out=$(CLAUDE_CODE_SESSION_ID=chs-1 python3 "$C5/s5_edges.py" "$B")
+check "$(printf '%s\n' "$out" | sed -n 1p)" "where True True True True" \
+  "where(): merges confidential repo from send/sibling records and falls back to send when a torn charter lacks scope"
+check "$(printf '%s\n' "$out" | sed -n 2p)" "rejoin_err 1 True True 1 error ssh" \
+  "renew() rejoin race: a failed compensating --leave exits 1 on stderr with cause ssh and --scope on the release hint"
+check "$(printf '%s\n' "$out" | sed -n 3p)" "left_drop 1 True 1 error record 0 True" \
+  "renew() on left: an unlink failure exits 1 with cause record; a dropped sole record hints --scope"
+check "$(printf '%s\n' "$out" | sed -n 4p)" "scope_hints 0 left 1 True" \
+  "renew() rejoin carries --scope across a concurrent unlink before where(), and write_rec failure hints --scope"
+check "$(printf '%s\n' "$out" | sed -n 5p)" "session_re True True True True True" \
+  "rec_path() and after_send() check SESSION_RE locally before reading outside send_dir or dialing ssh"
+c5 c5a >/dev/null
+echo "  --release: leave, by any caller; the records go"
+out=$(STUB_SSH_DOWN=1 c5 --release 2>&1); check "$?" "1" "a release whose yard ssh does not reach: exit 1"
+check "$(c5 --status | grep -c c5a)" "1" "  the record stands: no leave reached the yard, so a retry still knows the charter"
+: > "$C5/calls"
+out=$(env CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=chs-1 "$LX/helm" charter --release); check "$?" "0" "--release under an unattended marker: exit 0 (a leave only narrows)"
+has "$out" "ship c5a: chs-1 left" "  the yard's line"
+check "$(c5calls)" "-o BatchMode=yes -o ConnectTimeout=10 yard-alias sh -s -- helm charter --leave c5a --by chs-1 --json --why released" "  the yard's --leave, why released"
+check "$(ych c5a)" "[('chs-3', 'laptop5')] [('chs-1', 'released')]" "  gone on the yard, why released"
+check "$(c5 --status)" "no charter of this session's here" "  and no record here"
+check "$(c5 --release)" "no charter of this session's to release here" "a second --release: nothing to leave"
+out=$(c5 --release c5b --scope dock5); check "$?" "0" "--release PLAN --scope of a ship whose record went (it ended): exit 0"
+has "$out" "ship c5b: chs-1 left" "  the yard's charter left by --scope's yard"
+check "$(c5 --release c5b --scope dock5)" "ship c5b: chs-1 was not chartering it (left)" "  a second one: said, nothing written"
+out=$(c5 --release --json c5b --scope dock5 2>/dev/null); check "$?" "0" "--release --json PLAN: the PLAN after an option is the release's (argparse's split)"
+check "$(printf '%s' "$out" | python3 -c 'import json, sys; print([(r["plan"], r["verdict"]) for r in json.load(sys.stdin)])')" "[('c5b', 'not-chartering')]" "  its row"
+out=$(c5 --release c5a --json c5b --scope dock5 2>/dev/null); check "$?" "0" "--release P1 --json P2: both PLANs are the release's"
+check "$(printf '%s' "$out" | python3 -c 'import json, sys; print(sorted(r["plan"] for r in json.load(sys.stdin)))')" "['c5a', 'c5b']" "  a row for each"
+CLAUDE_CODE_SESSION_ID=chs-4 "$LX/helm" charter c5a --road talk >/dev/null
+python3 - "$C5/yplans/c5a/events.jsonl" <<'PY'
+import json, sys
+p = sys.argv[1]
+rows = [json.loads(x) for x in open(p)]
+for r in rows:
+    if r.get("charterer") == "chs-4":
+        r["t"] = r["t"] - 3600
+open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+: > "$C5/calls"
+CLAUDE_CODE_SESSION_ID=chs-4 "$LX/helm" charter --renew >/dev/null 2>&1
+check "$(c5calls | grep -c 'charter --join c5a --by chs-4 --json --from laptop5 --road talk')" "1" "a lapsed charter joined again on the road its record names"
+check "$(yh state c5a | python3 -c 'import json, sys; print([r["road"] for r in json.load(sys.stdin)["charterers"] if r["session"] == "chs-4"])')" "['talk']" "  so the yard's new row keeps its road"
+CLAUDE_CODE_SESSION_ID=chs-4 "$LX/helm" charter --release >/dev/null
+unset HARNESS_SSH HARNESS_HOST HELM_SEND_DIR CLAUDE_REPOS_JSON
+export PLANS_DIR="$T/plans"
+
 echo "helm-board S2: the Decide feed's state — the fields, the queue, Later, the guard, the deploy check"
 S2B="$T/s2board"; mkdir -p "$S2B/ask" "$S2B/plan"
 cat > "$S2B/s2.py" <<'PY'
@@ -5375,7 +7238,7 @@ own = helmlib.columns()[0]
 sec = lambda w: {"crumb": "The road", "above": w, "table": None, "item": "- **D1 — x**"}
 rows = [{"repo": "alpha", "branch": "claude/a", "rel": "docs/a.md", "item": "D1", "title": "waits", "t": 300, "hash": "h-a1",
          "section": sec("why a"), "options": [["A", "fast"]], "line": 12, "step_waits": ["S2"], "worktree": "projects/alpha",
-         "summary": "the doc a", "doc_title": "Doc A", "recommended": "A", "reversible": "yes", "sha": "abc"},
+         "summary": "the doc a", "doc_title": "Doc A", "recommended": "A", "reversible": "yes", "sha": "abc", "reopened": True},
         {"repo": "alpha", "branch": "claude/a", "rel": "docs/a.md", "item": "D2", "title": "second", "t": 300, "hash": "h-a2",
          "section": sec("why a2"), "line": 30, "summary": "the doc a", "doc_title": "Doc A"},
         {"repo": "beta", "branch": "claude/b", "rel": "docs/b.md", "item": "D1", "title": "one way", "t": 200, "hash": "h-b1",
@@ -5433,16 +7296,18 @@ r.key_cards([c for c in merged if c["column"] == own])
 keys = [c["key"] for c in merged]
 print(len(merged), len(keys) == len(set(keys)), merged[0]["key"], merged[0]["repo"], merged[0].get("section", {}).get("above"),
       merged[1]["key"], merged[1]["repo"], keys[2:5])
+print(a["reopened"], merged[0]["reopened"], r.board_sig(st(base)) != r.board_sig(st([dict(a, reopened=False)])))
 PY
 check "$(ASK_CACHE_DIR="$S2B/ask" PLAN_CACHE_DIR="$S2B/plan" python3 "$S2B/s2.py" "$B" 2>&1)" \
   "alpha@claude/a:docs/a.md#D1 docs/a.md D1 h-a1 12 ['S2'] projects/alpha the doc a Doc A abc False 300
 ['column', 'guarded', 'hash', 'key', 'kind', 'repo', 'title'] True False
 ['lookout:alpha@claude/x:docs/x.md|docs/x.md D9', 'lookout:alpha@claude/x:docs/x.md|docs/x.md D10']
-[('alpha@claude/a:docs/a.md', 2, '↑ first: S2 waits on D1'), ('beta@claude/b:docs/b.md', 1, 'holds 1 irreversible'), ('gamma@claude/g:docs/c.md', 1, 'oldest first'), ('gamma@claude/g:docs/w.md', 1, 'oldest first'), ('gamma@claude/g:docs/g.md', 1, 'oldest first')]
+[('alpha@claude/a:docs/a.md', 2, '↑ first: S2 waits on D1'), ('beta@claude/b:docs/b.md', 1, 'holds 1 irreversible'), ('gamma@claude/g:docs/c.md', 1, 'oldest first'), ('gamma@claude/g:docs/w.md', 1, 'oldest first'), ('gamma@claude/g:docs/g.md', 1, 'oldest first'), ('gamma@claude/g:docs/s.md', 0, 'oldest first')]
 ['alpha@claude/a:docs/a.md#D1', 'alpha@claude/a:docs/a.md#D2'] the doc a Doc A projects/alpha [('unstick', ['stall:beta/s-1', 'lookout:alpha@claude/x:docs/x.md|docs/x.md D9', 'lookout:alpha@claude/x:docs/x.md|docs/x.md D10']), ('people', ['human:alpha/call the bank']), ('tasks', ['task:p1/Pick the look']), ('other', ['GUARDED'])]
 [('gamma@claude/g:docs/s.md#D1', 'snooze'), ('pr:https://github.com/o/alpha/pull/7', 'done')]
 True True True True True
-10 True alpha@claude/a:docs/a.md#D1 alpha why a gamma@claude/g:docs/g.md#D4 gamma ['task:p1/t3', 'task:p2/t3', 'task:p2/Review']" \
+10 True alpha@claude/a:docs/a.md#D1 alpha why a gamma@claude/g:docs/g.md#D4 gamma ['task:p1/t3', 'task:p2/t3', 'task:p2/Review']
+True True True" \
   "an ask card carries the poll's fields and its key; a guarded card keeps its column and repo, a digest key, and none of its doc's words; two lookout cards of one doc keep two keys; the queue's docs in order (an S-step waits, one way, then oldest) with their reason, the doc's items by line under its title and Summary, the other cards by what they need; Later holds a snooze while its hash stands and a done, never a changed item or a woken one; the deploy check moves with the hash, the pick, the lock and Later, never an age; a done stall that changed comes back; a ship's ask and the poll's card of its item are one card with the poll's key and repo (a worktree's folder, no repo at all), and every key in the column is its own"
 
 echo "helm-board S2: the ship ladder's data — due, the projected ETA and its slip, the hill, where the money comes from"
@@ -5467,7 +7332,7 @@ st = {"id": "s", "due": at + 24 * H, "started": at - 10 * H, "cost": None, "tota
           task("d", deps=["c"]),                                   # no ETA: one step after c
           task("e", deps=["d"], eta=at + 3 * H,                    # its ETA is before d ends: pushed
                asks=[{"ref": "docs/d.md#D2", "open": True}]),
-          task("f", eta=at - H, status="running", started=at - 5 * H),   # past its ETA: now
+          task("f", eta=at - H, status="running", started=at - 5 * H),   # past its ETA: half a step past now (OVERRUN_LEFT)
           task("g", "failed", started=at - 3 * H, updated=at - 2 * H),   # a fix round owed: projected from now
           task("x", superseded=True)]}
 ends, step, src = helmlib.task_ends(st, at)
@@ -5497,7 +7362,7 @@ bars = {b["id"]: (round((b["end"] - at) / H, 1), b["projected"]) for b in row["b
 print(row["ladder"]["slip_days"], bars["a"], bars["c"], bars["d"], bars["e"], bars["f"], bars["g"])
 PY
 check "$(python3 "$LAD/lad.py" "$B" "$LAD/d.md" 2>&1)" \
-"3 the median of 2 built steps {'c': (2.0, 'eta'), 'd': (5.0, 'projected'), 'e': (8.0, 'pushed'), 'f': (0.0, 'overrun'), 'g': (3.0, 'projected')}
+"3 the median of 2 built steps {'c': (2.0, 'eta'), 'd': (5.0, 'projected'), 'e': (8.0, 'pushed'), 'f': (1.5, 'overrun'), 'g': (3.0, 'projected')}
 8.0 -0.7 False None {'eta': 1, 'overrun': 1, 'projected': 2, 'pushed': 1} ['D2']
 {'decisions': [1, 2], 'steps': [2, 7]} 2.0 3.0 5.0 its steps {'none': 4, 'skipper': 1} {'reported': 3, 'unreported': 2}
 0.3 True 9.0 the ship (helm ship --cost) None
@@ -5506,8 +7371,8 @@ None None None None the default {'decisions': None, 'steps': [0, 0]}
 3.0 the default {'projected': 1}
 [('p', 6.0), ('q', 3.0)]
 (1, 2) None None
--0.7 (-6.0, None) (2.0, None) (5.0, 'projected') (8.0, 'pushed') (0.0, 'overrun') (3.0, 'projected')" \
-  "the step length is the built steps' median; each open step ends along the dependency order — its ETA, now when that passed, one step after a dependency that ends past it, one step after it may start with none (a failed step's fix round too); the ship's ETA is the last, its slip in days against due, the open decisions it takes as answered; the hill: answered of all decisions from the docs, built of all steps, a superseded one in neither; the money: spent, to go and the estimate, each with its source, and the steps begun with no cost reported; late, shipped and empty ships; a cycle is cut where it closes; the timeline's row carries the ladder and each bar its projected end"
+-0.7 (-6.0, None) (2.0, None) (5.0, 'projected') (8.0, 'pushed') (1.5, 'overrun') (3.0, 'projected')" \
+  "the step length is the built steps' median; each open step ends along the dependency order — its ETA, half a step past now when that passed, one step after a dependency that ends past it, one step after it may start with none (a failed step's fix round too); the ship's ETA is the last, its slip in days against due, the open decisions it takes as answered; the hill: answered of all decisions from the docs, built of all steps, a superseded one in neither; the money: spent, to go and the estimate, each with its source, and the steps begun with no cost reported; late, shipped and empty ships; a cycle is cut where it closes; the timeline's row carries the ladder and each bar its projected end"
 echo "  helm show and the ship's page carry the ladder"
 "$HM" $SHIP ladder --id lad-1 --due 2099-01-01 > /dev/null
 "$HM" task lad-1 one --title One > /dev/null
@@ -5536,7 +7401,7 @@ def task(i, status="planned", **kw):
 a = task("a", "landed", started=at - 30 * H, built_at=at - 27 * H, updated=at - 7 * H)
 b = task("b", "done", started=at - 12 * H, built_at=at - 9 * H, updated=at - 9 * H)
 ends, step, _ = helmlib.task_ends({"tasks": [a, b,
-    task("late", deps=["b"], eta=at - 10 * H),                  # its dependency ended past its ETA, but in the past: now
+    task("late", deps=["b"], eta=at - 10 * H),                  # its dependency ended past its ETA, but in the past: half a step past now
     task("run", "running", deps=["a"], started=at - 2.5 * H)]}, at)  # under way 2.5 h, its dependency built: 0.5 h to go
 print(int(step / H), round((ends["a"][0] - at) / H, 1), ends["late"][1], round((ends["late"][0] - at) / H, 1),
       ends["run"][1], round((ends["run"][0] - at) / H, 1))
@@ -5551,7 +7416,7 @@ print(helmlib.state("p")["tasks"][0]["built_at"])
 # stalls' minute ages leave the key and the hash
 print(r.AGE_RE.sub("", "gone 37m").strip(), r.card_hash({"kind": "stall", "title": "gone 37m"}) == r.card_hash({"kind": "stall", "title": "gone 52m"}))
 PY
-check "$(PLAN_CACHE_DIR="$LAD/c" python3 "$LAD/r1.py" "$B" 2>&1)" "3 -27.0 overrun 0.0 projected 0.5
+check "$(PLAN_CACHE_DIR="$LAD/c" python3 "$LAD/r1.py" "$B" 2>&1)" "3 -27.0 overrun 1.5 projected 0.5
 200
 400
 gone True" \
@@ -5622,11 +7487,11 @@ ships = [r._card("ask", "D1", own, plan_id="p1", task="t", ref="docs/a.md#D1", r
          r._card("ask", "D1", own, plan_id="p2", task="t", ref="docs/a.md#D1", repo="alpha", branch="claude/new", updated=200)]
 m = r.absorb_polled(ships, polled())
 print(len(m), m[0].get("key"), m[1]["key"], m[1]["updated"])
-# a running step past a step's length reads overrun, ending now
+# a running step past a step's length reads overrun, ending half a step past now (board-fixes: never on the now line)
 H = 3600.0; at = 1_800_000_000.0
 t = lambda i, s, **kw: dict({"id": i, "title": i, "status": s, "deps": [], "eta": None, "asks": []}, **kw)
 e = helmlib.task_ends({"tasks": [t("long", "running", started=at - 9 * H)]}, at)[0]
-print(e["long"][1], e["long"][0] == at)
+print(e["long"][1], e["long"][0] == at + helmlib.STEP_LEN_DEFAULT * helmlib.OVERRUN_LEFT)
 # the hill counts no guarded step's doc
 helmlib.load_plan = lambda pid: {"id": pid, "tasks": {"open": {"doc": "/o.md"}, "hid": {"doc": "/h.md", "repo": "/x/vault"}}}
 helmlib.events = lambda pid: []
@@ -5756,10 +7621,36 @@ PY
 check "$(STALLS_REPOS="$QR" python3 "$T/fix-command.py" "$B" "$QR" "$QB")" "True True" \
   "the G1r card's evidence and suggestion quote a repo with spaces and an apostrophe, and a branch with shell syntax"
 
+echo "a landing whose own loop ended diverging is an ask only where the poll holds it (rabbit-holes S2's review, round 4)"
+DR="$T/dv-repo"; DB='claude/test/2026-11-08-dv'
+git init -q -b main "$DR"; git -C "$DR" commit -q --allow-empty -m init
+git -C "$DR" checkout -qb "$DB"
+mkdir -p "$DR/.git/claude"
+printf '2026-11-08T00:00:00+00:00 stopped %s G1r Redesign? D4 relayed\n' "$DB" > "$DR/.git/claude/autofinished"
+printf '{"session":"dv"}' > "$DR/.git/claude/autofinish.json"
+printf '{"session":"dv","outcome":"diverging","ended":1090,"why":"D4 redesign"}' > "$DR/.git/claude/build-review-finish.json"
+cat > "$T/dv-launch.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import stalls
+judge = lambda asked: [r["class"] for r in stalls.judge_launches("testhost", set(), 1, asked)[0]]
+print(judge({("dv-repo", sys.argv[2])}), judge(set()))
+PY
+check "$(STALLS_REPOS="$DR" python3 "$T/dv-launch.py" "$B" "$DB")" "[] ['S5']" \
+  "  its ask polled, no card; its ask never reached the poll (a relay that failed, an item the poll cannot read), the S5 card"
+printf '2026-11-08T00:00:00+00:00 stopped %s G1r ⚠ step 1 — review: D2 asked of the skipper\n' "$DB" > "$DR/.git/claude/autofinished"
+printf '{"session":"dv","outcome":"asked","ended":1090,"why":"D2 asked of the skipper"}' > "$DR/.git/claude/build-review-finish.json"
+check "$(STALLS_REPOS="$DR" python3 "$T/dv-launch.py" "$B" "$DB")" "[] ['S5']" \
+  "  a loop ended asked on a pick relayed to its skipper (framework overhead S13): the same, an ask, never a fix round's card"
+printf '{"session":"dv","outcome":"held","ended":1090,"why":"D2 open"}' > "$DR/.git/claude/build-review-finish.json"
+check "$(STALLS_REPOS="$DR" python3 "$T/dv-launch.py" "$B" "$DB")" "['S5'] ['S5']" \
+  "  a loop ended held stays a stall, polled or not"
+
 echo "stuck-ships S2 & revision 10: S5 limit rule, S1 limit re-dispatch (--account auto, unpinned), and queued cooling-down --account"
 SL="$T/ss-s2"; mkdir -p "$SL"
 SLR="$SL/repo"; git init -q -b main "$SLR"; git -C "$SLR" commit -q --allow-empty -m init
-for b in claude/t/2026-11-02-opus-lim claude/t/2026-11-02-bare-lim claude/t/2026-11-02-win-lim claude/t/2026-11-02-wait-lim claude/t/2026-11-02-login-lim; do
+for b in claude/t/2026-11-02-opus-lim claude/t/2026-11-02-bare-lim claude/t/2026-11-02-win-lim claude/t/2026-11-02-wait-lim claude/t/2026-11-02-login-lim \
+         claude/t/2026-11-02-cut-even claude/t/2026-11-02-cut-ahead; do
   git -C "$SLR" branch "$b"
 done
 mkdir -p "$SLR/.git/claude"
@@ -5769,15 +7660,22 @@ cat > "$SLR/.git/claude/autofinished" <<EOF
 2026-11-02T01:02:00+00:00 stopped claude/t/2026-11-02-win-lim no-landing You've hit your 5-hour limit · resets 9pm
 2026-11-02T01:03:00+00:00 stopped claude/t/2026-11-02-wait-lim no-landing $WAIT — You've hit your Opus limit
 2026-11-02T01:04:00+00:00 stopped claude/t/2026-11-02-login-lim no-landing Not logged in · Please run /login
+2026-11-02T01:05:00+00:00 stopped claude/t/2026-11-02-cut-even no-landing Cut at its lifetime cap while still at work (max lifetime 8.0 h)
+2026-11-02T01:06:00+00:00 stopped claude/t/2026-11-02-cut-ahead no-landing Cut at its lifetime cap while still at work (max lifetime 8.0 h)
 EOF
 git -C "$SLR" worktree add -q "$SL/wt-win" claude/t/2026-11-02-win-lim
+# a lifetime-cap cut (finish-turn-end): S4 while origin holds its head; the owner's S5 once origin lacks it
+git -C "$SLR" worktree add -q "$SL/wt-cut-even" claude/t/2026-11-02-cut-even
+git -C "$SLR" worktree add -q "$SL/wt-cut-ahead" claude/t/2026-11-02-cut-ahead
+git -C "$SLR" update-ref refs/remotes/origin/claude/t/2026-11-02-cut-even "$(git -C "$SLR" rev-parse claude/t/2026-11-02-cut-even)"
 cat > "$SL/dq-cool" <<'SH'
 #!/bin/sh
 [ "$*" = "list --all --json" ] || { echo "dispatch-queue: bad call: $*" >&2; exit 2; }
 [ -z "$DQ_CALLS" ] || echo read >> "$DQ_CALLS"
 cat <<'JSON'
 {"entries": [
-  {"qid": "q-cool", "repo": "demo", "branch": "claude/t/2026-11-02-cool-step", "state": "queued", "queued_at": 1700000000, "args": ["--priority", "normal", "--account", "acct-cool"]},
+  {"qid": "q-cool", "repo": "demo", "branch": "claude/t/2026-11-02-cool-step", "state": "queued", "from": "testhost", "queued_at": 1700000000, "args": ["--priority", "normal", "--account", "acct-cool"]},
+  {"qid": "q-far", "repo": "demo", "branch": "claude/t/2026-11-02-far-step", "state": "queued", "from": "otherhost", "queued_at": 1700000000, "args": ["--account", "acct-cool"]},
   {"qid": "q-ok", "repo": "demo", "branch": "claude/t/2026-11-02-ok-step", "state": "queued", "queued_at": 1700000000, "args": ["--account", "acct-ok"]},
   {"qid": "q-auto", "repo": "demo", "branch": "claude/t/2026-11-02-auto-step", "state": "queued", "queued_at": 1700000000, "args": ["--account", "auto"]},
   {"qid": "q-peer", "repo": "demo", "branch": "claude/t/2026-11-02-peer-step", "state": "queued", "host": "otherhost", "queued_at": 1700000000, "args": ["--account", "acct-cool"]}
@@ -5813,6 +7711,7 @@ import helmlib, stalls, stalls_tick
 lrows, _ = stalls.judge_launches("testhost", set(), 2000000000)
 by_top = {r["topic"]: (r["class"], r["rule"]) for r in lrows}
 print("launches:", by_top["opus-lim"], by_top["bare-lim"], by_top["win-lim"], by_top["wait-lim"], by_top["login-lim"])
+print("cuts:", by_top["cut-even"], by_top["cut-ahead"])
 
 # 2. judge_runs + dispatch_cmd: S1 build limit stop gets limit=True and re-dispatches unpinned with --account auto
 raw = {
@@ -5853,10 +7752,70 @@ print("queue-acct:", len(qrows), qrows[0]["class"], qrows[0]["topic"], qrows[0][
       qrows[0]["suggested"], qrows[0]["key_kind"])
 PY
 check "$(REGATTA_CONFIG="$SLC" STALLS_REPOS="$SLR" STALLS_DISPATCH_QUEUE="$SL/dq-cool" STALLS_ACCOUNT="$SL/acct-cool" SURFACES_HOST=testhost python3 "$SL/check_s2.py" "$B" "$SLR")" \
-"launches: ('S5', 'limit') ('S5', 'limit') ('S4', 'stopped: the network, sleep or a usage limit') ('S5', 'WAITING line') ('S5', 'login')
+"launches: ('S5', 'limit') ('S5', 'limit') ('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap') ('S5', 'WAITING line') ('S5', 'login')
+cuts: ('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap') ('S5', 'cut at the lifetime cap with work origin lacks: for the owner')
 s1-limit: True None True True True bound True
 queue-acct: 1 S6 cool-step raise owner dispatch claude/t/2026-11-02-cool-step --account auto queue-account" \
-  "S5 files limit stops outside NET_RE as limit; S1 limit stops re-dispatch unpinned with --account auto; queued cooling-down --account listed as owner S6"
+  "S5 files limit stops outside NET_RE as limit; a lifetime-cap cut is S4 while origin holds its head, the owner's S5 once not; S1 limit stops re-dispatch unpinned with --account auto; queued cooling-down --account listed as owner S6"
+# a cut mid-cherry-pick is the owner's; a cut whose check the cap cut still runs waits, for as long as dispatch-rc's
+# check grace and read time, then is the owner's; a cut another host ran waits as long, then is S4 (finish-turn-end)
+SCR="$SL/cutrepo"; git init -q -b main "$SCR"; git -C "$SCR" commit -q --allow-empty -m init
+for b in claude/t/2026-11-02-cut-busy claude/t/2026-11-02-cut-check claude/t/2026-11-02-cut-peer; do
+  git -C "$SCR" branch "$b"; git -C "$SCR" worktree add -q "$SL/wt-${b##*-cut-}" "$b"
+  git -C "$SCR" update-ref "refs/remotes/origin/$b" "$(git -C "$SCR" rev-parse "$b")"
+done
+mkdir -p "$SCR/.git/claude"
+for b in busy check peer; do
+  printf '%s\n' "2026-11-02T02:00:00+00:00 stopped claude/t/2026-11-02-cut-$b no-landing Cut at its lifetime cap while still at work (max lifetime 8.0 h)"
+done > "$SCR/.git/claude/autofinished"
+touch "$(git -C "$SL/wt-busy" rev-parse --absolute-git-dir)/CHERRY_PICK_HEAD"
+CUTH="$SL/cuthome"; mkdir -p "$CUTH/Library/Logs/claude-weekly/run-seed-runs" "$SL/cut/bin"
+# a stand-in for wharf-runs' check on the worktree, as dispatch-rc's checks_on and stalls' is_check_of read one
+printf '#!/bin/sh\nn=0; while [ -d "$1" ] && [ $n -lt 900 ]; do sleep 1; n=$((n+1)); done\n' > "$SL/cut/bin/check"; chmod +x "$SL/cut/bin/check"
+"$SL/cut/bin/check" "$SL/wt-check" & CKPID=$!
+cat > "$SL/cuts.py" <<'PY'
+import datetime, json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+home, pid, after = sys.argv[2], sys.argv[3], float(sys.argv[4])
+for b, sid, host in (("check", "cafe0001-0000-0000-0000-000000000000", None), ("peer", "cafe0002-0000-0000-0000-000000000000", "otherhost")):
+    wt = os.path.join(os.path.dirname(sys.argv[1].rstrip("/")), "x")   # unused
+    gd = subprocess.run(["git", "-C", sys.argv[5] + "/wt-" + b, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True).stdout.strip()
+    tip = subprocess.run(["git", "-C", sys.argv[5] + "/wt-" + b, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    os.makedirs(os.path.join(gd, "claude"), exist_ok=True)
+    rec = {"session": sid, "tip": tip, "ended": "2026-11-02T02:00:00+00:00", "outcome": "stopped", "gate": "no-landing"}
+    if host:
+        rec["host"] = host
+    with open(os.path.join(gd, "claude", "autofinish.json"), "w") as f:
+        json.dump(rec, f)
+with open(os.path.join(home, "Library/Logs/claude-weekly/run-seed-runs", "x.cafe0001.json"), "w") as f:
+    json.dump({"session": "cafe0001-0000-0000-0000-000000000000", "topic": "finish-cut-check", "end_reason": "max lifetime 8.0 h",
+               "cut": {"checks": [{"pid": int(pid), "out": None}]}}, f)
+import stalls
+since = datetime.datetime.fromisoformat("2026-11-02T02:00:00+00:00").timestamp()
+held = []
+rows, _ = stalls.judge_launches("testhost", set(), since + after, held_out=held)
+by = {r["topic"]: (r["class"], r["rule"]) for r in rows}
+for t in ("cut-busy", "cut-check", "cut-peer"):
+    print(by.get(t, "waits"))
+print("held:", len(held))
+PY
+cuts() { HOME="$CUTH" REGATTA_CONFIG="$SLC" STALLS_REPOS="$SCR" STALLS_DISPATCH_QUEUE="$SL/dq-cool" STALLS_ACCOUNT="$SL/acct-cool" SURFACES_HOST=testhost \
+  python3 "$SL/cuts.py" "$B" "$CUTH" "$1" "$2" "$SL"; }
+check "$(cuts "$CKPID" 600)" \
+  "('S5', 'cut at the lifetime cap with a git CHERRY_PICK_HEAD mid-way: for the owner')
+waits
+waits
+held: 2" \
+  "  10 min on: a cut mid-cherry-pick is the owner's S5; one whose cut check still runs, and one another host ran, get no card yet, each held for the lander tick"
+check "$(cuts "$CKPID" 10800 | sed -n 2,3p)" \
+  "('S5', 'cut at the lifetime cap, its check (pid $CKPID) still running 3.0 h on: for the owner')
+('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap')" \
+  "  3 h on: a check still running is the owner's (a hung one never hides the landing); the other host's cut is S4"
+check "$(cuts 1 600 | sed -n 2p)" "('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap')" \
+  "  a live pid that is no check on the worktree (pid 1) holds nothing: S4"
+kill "$CKPID" 2>/dev/null; wait "$CKPID" 2>/dev/null
+check "$(cuts "$CKPID" 600 | sed -n 2p)" "('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap')" \
+  "    and once that check ends, S4: the tick relaunches it"
 qa() { DQ_CALLS="$SL/dq-calls" STALLS_DISPATCH_QUEUE="$SL/dq-cool" SURFACES_HOST=testhost python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalls; print(len(stalls.judge_queue_accounts("testhost", stalls.QueueRead(), 1700000600)))' "$B"; }
 rm -f "$SL/dq-calls"
 check "$(REGATTA_CONFIG="$SLN" STALLS_ACCOUNT="$SL/acct-cool" qa) $(cat "$SL/dq-calls" 2>/dev/null | wc -l | tr -d ' ')" "0 0" \
@@ -5864,7 +7823,7 @@ check "$(REGATTA_CONFIG="$SLN" STALLS_ACCOUNT="$SL/acct-cool" qa) $(cat "$SL/dq-
 check "$(REGATTA_CONFIG="$SLC" STALLS_ACCOUNT="$SL/acct-none" qa) $(cat "$SL/dq-calls" 2>/dev/null | wc -l | tr -d ' ')" "0 0" \
   "  a queue home but no login cooling: nothing listed, the queue not fetched"
 check "$(REGATTA_CONFIG="$SLC" STALLS_ACCOUNT="$SL/acct-cool" qa) $(cat "$SL/dq-calls" 2>/dev/null | wc -l | tr -d ' ')" "1 1" \
-  "  a queue home and a login cooling: one read, the bound entry listed"
+  "  a queue home and a login cooling: one read, the bound entry listed (a peer's unpinned put is its own card)"
 SL_STATE="$SL/stalls-state"; mkdir -p "$SL_STATE" "$SL/hdir" "$SL/empty" "$SL/plans"
 printf '{"by": "Sam", "ts": "x", "t": %s}\n' "$(( $(date +%s) - 4 * 3600 ))" > "$SL_STATE/armed"
 SL_ENV() { REGATTA_CONFIG="$SLC" HOME="$SL/hdir" PLANS_DIR="$SL/plans" PLAN_NO_WHARF=1 STALLS_REPOS="$SL/empty" STALLS_PEERS="" STALLS_ORCA=0 STALLS_CANARY=0 STALLS_STATE_DIR="$SL_STATE" STALLS_LOG="$SL/tick.jsonl" STALLS_DISPATCH_QUEUE="$SL/dq-cool" STALLS_ACCOUNT="$SL/acct-cool" SURFACES_HOST=testhost "$@"; }
@@ -5875,5 +7834,524 @@ hasnt "$t1" "(unchanged)" "  marked new on the first tick"
 has "$t2" "S6 testhost demo cool-step: raised — queued on acct-cool, which is cooling down (unchanged)" "  second tick marks it unchanged"
 check "$(grep -c '"key_kind": "queue-account"' "$SL/tick.jsonl")" "1" "  logged once in stalls.jsonl"
 
+echo "== rabbit-holes S2: a Redesign? ask is labelled redesign?, and a loop ended diverging is an ask, never a stall"
+RH="$T/rh-s2"; mkdir -p "$RH/ask"
+RHR="$RH/repo"; git init -q -b main "$RHR"; git -C "$RHR" commit -q --allow-empty -m init
+git -C "$RHR" worktree add -q -b claude/t/2026-11-08-rh "$RH/wt" main
+cat > "$RH/r.py" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import helmlib, helm_render as r, stalls
+r._KEEL[:] = [None]
+helmlib.guard_unread = lambda fresh=False: False
+print(r.ask_label("Redesign? 2026-11-08-rh: the build's review loop is not converging"), r.ask_label("pick one"), r.ask_label(None))
+rows = [{"repo": "alpha", "branch": "claude/t/2026-11-08-rh", "rel": "docs/a.md", "item": "D2", "t": 300,
+         "title": "Redesign? 2026-11-08-rh: the build's review loop is not converging"},
+        {"repo": "alpha", "branch": "claude/t/2026-11-08-rh", "rel": "docs/a.md", "item": "D1", "t": 300, "title": "pick one"}]
+open(os.path.join(os.environ["ASK_CACHE_DIR"], "asks.json"), "w").write(json.dumps({"asks": rows}))
+print(sorted((c["item"], c.get("label")) for c in r.poll_cards({})))
+st = {"id": "p1", "topic": "plan", "tasks": [{"id": "t1", "title": "S2", "status": "relayed", "repo": "", "branch": "b", "blockers": [], "parked": [],
+      "asks": [{"open": True, "ref": "docs/a.md#D2", "summary": "Redesign? b: the build's review loop is not converging", "mode": "default"}]}]}
+try:
+    print([c.get("label") for c in r.plan_cards(st) if c["kind"] == "ask"])
+except Exception as e:   # plan_cards' other fields: the label alone is this case's
+    print("plan_cards: %r" % e)
+wt, gd = sys.argv[2], sys.argv[3]
+raw = {"rh.json": {"repo": sys.argv[4], "topic": "rh", "branch": "claude/t/2026-11-08-rh", "wt": wt, "session": "s-rh",
+                   "started": 1000, "ended": 1100, "end_reason": "tidied: its claude was gone", "depth": 1}}
+view = {"raw": raw, "records": {"rh.json": {"alive": False, "branch": True, "status": {"transcript": True, "last_message": "", "last_at": 1090}}}}
+ASKED = {(os.path.basename(sys.argv[4]), "claude/t/2026-11-08-rh")}
+judge = lambda asked=ASKED: [x["class"] for x in stalls.judge_runs("testhost", view, [("testhost", k, v) for k, v in raw.items()], set(), asked, 2000)[0]]
+before = judge()
+os.makedirs(os.path.join(gd, "claude"), exist_ok=True)
+rec = os.path.join(gd, "claude", "build-review.json")
+json.dump({"branch": "claude/t/2026-11-08-rh", "ended": 1090, "outcome": "diverging", "why": "D2 redesign"}, open(rec, "w"))
+during = judge()
+unrelayed = judge(set())
+vraw = {"rv.json": dict(raw["rh.json"], mode="vendor", outcome="held", end_reason="D2 redesign: RELAYED TO sk",
+                        redesign={"item": "D2", "relay_exit": 0, "relayed": True})}
+vview = {"raw": vraw, "records": {"rv.json": {"alive": False, "branch": True, "status": {}}}}
+vjudge = lambda r: [x["class"] for x in stalls.judge_runs("testhost", {"raw": r, "records": vview["records"]},
+                                                          [("testhost", k, v) for k, v in r.items()], set(), set(), 2000)[0]]
+vendor = (vjudge(vraw), vjudge({"rv.json": dict(vraw["rv.json"], redesign={"item": "D2", "relay_exit": 1})}),
+          vjudge({"rv.json": dict(vraw["rv.json"], redesign={"item": "D2", "relay_exit": 0, "relayed": False})}))
+json.dump({"branch": "claude/t/2026-11-08-rh", "ended": 1090, "outcome": "diverging", "why": "D2 redesign",
+           "answered": "split", "answered_at": 1090}, open(rec, "w"))
+after = judge()
+print(before, during, after, stalls.diverging_ask(wt) is None)
+print(unrelayed, vendor)
+# merge-hold-heal: a vendor build's merge run (dispatch --start, its record's merge_for) started after the build is no
+# build step of its own, and never the later record that hides the build: a build held after it still raises
+held = dict(raw["rh.json"], mode="vendor", outcome="held", end_reason="held: origin/main does not merge cleanly (f.py)")
+merge = {"repo": sys.argv[4], "topic": "merge-rh", "branch": "claude/t/2026-11-08-rh", "wt": wt, "session": "s-m",
+         "started": 1050, "ended": 1060, "end_reason": "tidied: its claude was gone", "merge_for": "s-rh", "depth": 0}
+mrecs = {"rv.json": {"alive": False, "branch": True, "status": {}},
+         "rm.json": {"alive": False, "branch": True, "status": {"transcript": True, "last_message": "", "last_at": 1060}}}
+mjudge = lambda r: sorted((x["class"], x["run"]) for x in stalls.judge_runs(
+    "testhost", {"raw": r, "records": mrecs}, [("testhost", k, v) for k, v in r.items()], set(), set(), 2000)[0])
+plain = {k: x for k, x in merge.items() if k != "merge_for"}
+print(mjudge({"rv.json": held, "rm.json": merge}), mjudge({"rm.json": merge}),
+      mjudge({"rv.json": held, "rm.json": plain}) != mjudge({"rv.json": held, "rm.json": merge}))
+PY
+RHGD=$(git -C "$RH/wt" rev-parse --absolute-git-dir)
+out=$(ASK_CACHE_DIR="$RH/ask" PLAN_CACHE_DIR="$RH/c" REGATTA_CONFIG="$SLC" STALLS_REPOS="$SL/empty" SURFACES_HOST=testhost python3 "$RH/r.py" "$B" "$RH/wt" "$RHGD" "$RHR" 2>&1)
+check "$(printf '%s\n' "$out" | sed -n 1p)" "redesign? None None" "ask_label: a Redesign? title alone"
+check "$(printf '%s\n' "$out" | sed -n 2p)" "[('D1', None), ('D2', 'redesign?')]" "  the poll's ask card for a Redesign? item carries the label, another ask none"
+check "$(printf '%s\n' "$out" | sed -n 3p)" "['redesign?']" "  and a ship's ask card too"
+check "$(printf '%s\n' "$out" | sed -n 4p)" "['S1'] [] ['S1'] True" "a run gone after its loop ended diverging, its ask polled, is an ask, never a stall; once answered, the stall road again"
+check "$(printf '%s\n' "$out" | sed -n 5p)" "['S1'] ([], ['S1'], ['S1'])" "  one whose ask never reached the poll is a stall (S2's review); a vendor build held on its relayed question is not, one whose relay failed is, and so is one whose relay found no skipper (round 4)"
+check "$(printf '%s\n' "$out" | sed -n 6p)" "[('S1', 'rv.json')] [] True" "  a vendor build's merge run is judged by its launcher, never a stall of its own, and hides no build held after it (merge-hold-heal)"
+
+echo "board-fixes: a skipper's record is no ship; times in the board's zone; an ETA past now; the read counts and the CI and retired hosts"
+BF="$T/board-fixes"; mkdir -p "$BF/plans"
+ln -s "$BF/zoneinfo/Europe/Paris" "$BF/localtime"   # a /etc/localtime stand-in: realpath reads the link, never the file
+cat > "$BF/r.py" <<'PY'
+import sys, time, json, os
+sys.path.insert(0, sys.argv[1])
+import helmlib, helm_render as r
+now = time.time()
+# a named ship, a skipper's record made as `helm page` makes one (flagged), and one made before the flag (its topic alone)
+helmlib.new_plan("ship-1", "tide tables")
+helmlib.new_plan("5e55ab0c-1111-2222-3333-444455556666", "skipper 5e55ab0c", skipper={"session": "5e55ab0c-1111-2222-3333-444455556666"}, skipper_record=True)
+helmlib.new_plan("0ld5e55a-aaaa-bbbb-cccc-ddddeeeeffff", "skipper 0ld5e55a")
+for pid, task in (("ship-1", "s1"), ("5e55ab0c-1111-2222-3333-444455556666", "run-a"), ("0ld5e55a-aaaa-bbbb-cccc-ddddeeeeffff", "run-b")):
+    p = helmlib.load_plan(pid); p["tasks"][task] = {"title": task, "repo": "/x/demo", "branch": "claude/t/" + task}; helmlib.save_plan(p)
+    helmlib.append_event(pid, {"task": task, "status": "running", "eta": now - 3600, "progress": "laying the keel", "t": now - 7200})
+print(helmlib.skipper_record(helmlib.load_plan("5e55ab0c-1111-2222-3333-444455556666")), helmlib.skipper_record(helmlib.load_plan("0ld5e55a-aaaa-bbbb-cccc-ddddeeeeffff")),
+      helmlib.skipper_record(helmlib.load_plan("ship-1")), helmlib.skipper_record({"id": "abcdef0123", "topic": "skipper abcdef01 notes"}))
+st = r.overview_state()
+print([row["plan"] for row in st["timeline"]])
+run = [c for col in st["columns"] for c in col["cards"] if c.get("kind") == "task"]
+print(sorted((c["title"], c.get("plan_id"), c.get("plan")) for c in run))
+# a skipper's run has no bar to read: its card carries its start and last report for Fleet's run cell
+a = [c for c in run if c["title"] == "run-a"][0]
+print(round(now - a["started"]), a["progress"], "_hash_ids" in json.dumps(st))
+# the ship's ETA: its one step past its ETA projects half a step past now, never on the now line
+lad = st["timeline"][0]["ladder"]
+print(lad["eta"] > st["as_of"], round((lad["eta"] - st["as_of"]) / 3600, 1), lad["eta_from"])
+# the read counts and the queued runs' reports leave the header; a failed read stays, each note whole
+notes = ["host-a: 617 records read", "host-b: 1 record read", "queued: s1 on host-a — claude/t/s1 (room); not a stall (dispatch --queue)",
+         "orca: run R1 names no coordinator: its questions are unread"]
+print(r.stalls_notes(notes), r.stalls_note(notes[:3]), r.stalls_note(None))
+# the board's zone: a TZ or a zoneinfo path names it; every UTC alias, an unknown name or a path outside zoneinfo names none
+os.environ["TZ"] = "America/Los_Angeles"; print(r.board_tz())
+for z in ("UTC", "Etc/UTC", "Etc/UCT", "Etc/GMT", "GMT0", "constructor", "../etc"):
+    os.environ["TZ"] = z; print(z, r.board_tz())
+os.environ["TZ"] = ":" + sys.argv[2]; print(r.board_tz())
+print(r._zone_name("posix/Europe/Lisbon"), r._zone_name("/no/such/place"))
+# a skipper's record made a ship (a blueprint laid in it, a due date or a cost) is a ship
+rec = {"id": "5e55ab0c-1111", "topic": "skipper 5e55ab0c", "skipper_record": True}
+print([helmlib.skipper_record(dict(rec, **kw)) for kw in ({}, {"blueprints": ["docs/b.md"]}, {"due": now}, {"cost": 3.0}, {"blueprints": []})])
+# a running step whose dependency ran past its ETA counts from its own start, not after the dependency
+H = 3600.0; at = 1_800_000_000.0
+t = lambda i, s, **kw: dict({"id": i, "title": i, "status": s, "deps": [], "eta": None, "asks": []}, **kw)
+e = helmlib.task_ends({"tasks": [t("a", "running", eta=at - H, started=at - 2 * H), t("b", "running", deps=["a"], started=at - H)]}, at)[0]
+print({k: (round((v[0] - at) / H, 1), v[1]) for k, v in sorted(e.items())})
+# with its own ETA it ends there, never pushed; a planned step in its place is pushed a step past the overrun
+e = helmlib.task_ends({"tasks": [t("a", "running", eta=at - H, started=at - 2 * H), t("b", "running", deps=["a"], started=at - H, eta=at + H / 2),
+                                 t("c", "planned", deps=["a"], eta=at + H / 2)]}, at)[0]
+print({k: (round((v[0] - at) / H, 1), v[1]) for k, v in sorted(e.items())})
+# a card unshipped from a skipper's record keeps the hash its done or snooze was taken on
+c0 = {"column": "Needs Sam", "kind": "ask", "title": "D1 of run-a", "plan_id": "5e55ab0c-1111", "ref": "docs/x.md#D1"}
+h0 = r.card_hash(dict(c0)); c1 = dict(c0); r.unship_standing([c1], {"5e55ab0c-1111"}, keep_hash={"5e55ab0c-1111"})
+c2 = dict(c0); r.unship_standing([c2], {"5e55ab0c-1111"})
+print(r.card_hash(c1) == h0, "plan_id" in c1, r.card_hash(c2) == h0)
+# the Engine room: a runner-named row is CI unless it builds; a row the retirement register names leaves the page
+h = {"at": now, "here": "mac-a", "retired": {"dead-1": {"who": "o", "why": "gone", "from": "x"}},
+     "hosts": {"mac-a": {"host": "mac-a", "at": now}, "lab-runner-2": {"host": "lab-runner-2", "at": now},
+               "lab-runner-codex": {"host": "lab-runner-codex", "at": now, "builder": True}, "dead-1": {"host": "dead-1", "at": now - 400000}}}
+m = r.engine_pick(r.engine_hosts_mark(h), r.ENGINE_ALLOW["hosts"])
+print(sorted((k, v.get("ci"), v.get("builder")) for k, v in m["hosts"].items()))
+# a skipper run's new report redeploys (its card is its only home); a host crossing 48 h unsampled is a change
+cards = lambda pr: {"columns": [{"name": "Running", "cards": [{"column": "Running", "kind": "task", "title": "run-a", "progress": pr}]}]}
+print(r.board_sig(cards("one")) != r.board_sig(cards("two")))
+eng = lambda age: {"at": now, "hosts": {"hosts": {"h": {"host": "h", "at": now - age}}}}
+print(r.engine_sig(eng(47 * 3600), now) != r.engine_sig(eng(49 * 3600), now), r.engine_sig(eng(49 * 3600), now) == r.engine_sig(eng(60 * 3600), now))
+# a chain: z overrun under d overrun under b running with its ETA; each ends no later than the step after it
+e = helmlib.task_ends({"tasks": [t("z", "planned", eta=at - 5 * H), t("d", "running", deps=["z"], started=at - 6 * H),
+                                 t("b", "running", deps=["d"], started=at - 2 * H, eta=at + 0.3 * H)]}, at)[0]
+print({k: (round((v[0] - at) / H, 1), v[1]) for k, v in sorted(e.items())})
+PY
+out=$(PLANS_DIR="$BF/plans" PLAN_CACHE_DIR="$BF/c" python3 "$BF/r.py" "$B" "$BF/localtime" 2>"$BF/err")
+check "$(printf '%s\n' "$out" | sed -n 1p)" "True True False False" "a skipper's record is known by its flag, or by the topic helm page gave it before the flag; a ship, or a topic that only starts so, is none"
+check "$(printf '%s\n' "$out" | sed -n 2p)" "['tide tables']" "  the ladder (Ships, Fleet's lanes) lists the named ship alone, never a skipper's record"
+check "$(printf '%s\n' "$out" | sed -n 3p)" "[('run-a', None, None), ('run-b', None, None), ('s1', 'ship-1', 'tide tables')]" "  a skipper's runs keep their cards on the board, in no ship's lane"
+check "$(printf '%s\n' "$out" | sed -n 4p)" "7200 laying the keel False" "  a skipper's run card carries its start and last report (no bar to read them from); the hash's private ids never leave"
+check "$(printf '%s\n' "$out" | sed -n 5p)" "True 1.5 {'overrun': 1}" "an ETA that passed projects half a step past now, never on the now line"
+check "$(printf '%s\n' "$out" | sed -n 6p)" "['orca: run R1 names no coordinator: its questions are unread'] None None" "the header's stalls notes drop the read counts and the queued runs' reports and keep a failed read whole; nothing failed, no note"
+check "$(printf '%s\n' "$out" | sed -n 7,14p | tr '\n' ' ')" "America/Los_Angeles UTC None Etc/UTC None Etc/UCT None Etc/GMT None GMT0 None constructor None ../etc None " \
+  "the board's zone: TZ names it; every UTC alias, a name the zone database lacks and a path name none (the page then uses the viewer's)"
+check "$(printf '%s\n' "$out" | sed -n 15,16p | tr '\n' ' ')" "Europe/Paris Europe/Lisbon None " "  a zoneinfo link (TZ=:/etc/localtime's form) is read by its target; posix/ is dropped; a path outside zoneinfo names none"
+check "$(printf '%s\n' "$out" | sed -n 17p)" "[True, False, False, False, True]" "a skipper's record made a ship (a blueprint laid in it, a due date, a cost) is a ship"
+check "$(printf '%s\n' "$out" | sed -n 18p)" "{'a': (1.5, 'overrun'), 'b': (2.0, 'projected')}" "a running step whose dependency ran past its ETA counts from its own start (2 h left), not after the dependency"
+check "$(printf '%s\n' "$out" | sed -n 19p)" "{'a': (0.5, 'overrun'), 'b': (0.5, 'eta'), 'c': (4.5, 'pushed')}" "  with its own ETA it ends there, never pushed, and the overrun step it waits on ends no later; a planned step in its place is pushed a step past the overrun"
+check "$(printf '%s\n' "$out" | sed -n 22,23p | tr '\n' ' ')" "True True True " "a skipper run's new report redeploys the board; a host crossing 48 h unsampled changes the Engine room's signature, once"
+check "$(printf '%s\n' "$out" | sed -n 20p)" "True False False" "a card unshipped from a skipper's record keeps the hash a done or snooze was taken on; a standing record's card keeps main's"
+check "$(printf '%s\n' "$out" | sed -n 21p)" "[('lab-runner-2', True, None), ('lab-runner-codex', False, True), ('mac-a', False, None)]" "the Engine room marks a runner-named host CI unless it builds; the retirement register's host leaves the page"
+check "$(printf '%s\n' "$out" | sed -n 24p)" "{'b': (0.3, 'eta'), 'd': (0.3, 'overrun'), 'z': (0.3, 'overrun')}" "  a chain of overrun steps under a running one each ends no later than the step after it"
+[ -s "$BF/err" ] && { grep -v "^helm: " "$BF/err" | head -5; }
+mkdir -p "$BF/cfg"; cp -R "$REGATTA_CONFIG/." "$BF/cfg/" 2>/dev/null; mkdir -p "$BF/cfg/helm"; echo "Europe/Lisbon" > "$BF/cfg/helm/time-zone"; printf '%s\n' "*-ci-*" > "$BF/cfg/helm/ci-hosts"
+check "$(REGATTA_CONFIG="$BF/cfg" TZ=UTC python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as r; print(r.board_tz(), r.ci_globs())' "$B" 2>&1)" "Europe/Lisbon ('*-ci-*',)" \
+  "  helm/time-zone names the zone whatever the Mac's; helm/ci-hosts names the CI runners' globs"
+: > "$BF/cfg/helm/ci-hosts"
+check "$(REGATTA_CONFIG="$BF/cfg" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as r; print(r.ci_globs(), r.engine_hosts_mark({"hosts": {"lab-runner-2": {"at": 1}}})["hosts"]["lab-runner-2"]["ci"])' "$B" 2>&1)" "() False" \
+  "  helm/ci-hosts written empty groups no host as CI (absent, the default)"
+echo "constructor" > "$BF/cfg/helm/time-zone"
+check "$(REGATTA_CONFIG="$BF/cfg" TZ=UTC python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as r; print(r.board_tz())' "$B" 2>&1)" "None" \
+  "  a helm/time-zone the zone database lacks names none, never a name the page would choke on"
+
+echo "== framework overhead S12: a limit stop acts at once in the tick, takes the limit road when curated, and waits on a queued finish"
+S12="$T/overhead-s12"; mkdir -p "$S12/cfg/wharf-runs" "$S12/af-state" "$S12/st-state"
+cp -R "$REGATTA_CONFIG/." "$S12/cfg/" 2>/dev/null
+mkdir -p "$S12/cfg/wharf-runs"; echo "example/queue" > "$S12/cfg/wharf-runs/queue-repo"
+S12O="$S12/origin.git"; git init -q --bare -b main "$S12O"
+S12R="$S12/demo"; git init -q -b main "$S12R"; git -C "$S12R" remote add origin "$S12O"
+git -C "$S12R" commit -q --allow-empty -m init; git -C "$S12R" push -q -u origin main
+git -C "$S12R" worktree add -q -b claude/t/2026-11-13-plain "$S12/wt-plain" main
+git -C "$S12/wt-plain" commit -q --allow-empty -m "work plain"; git -C "$S12/wt-plain" push -q -u origin claude/t/2026-11-13-plain
+git -C "$S12R" worktree add -q -b claude/t/2026-11-13-cur "$S12/wt-cur" main
+git -C "$S12/wt-cur" commit -q --allow-empty -m "work pre-curate"; git -C "$S12/wt-cur" push -q -u origin claude/t/2026-11-13-cur
+PRE_CUR=$(git -C "$S12/wt-cur" rev-parse HEAD)
+git -C "$S12/wt-cur" commit -q --amend --allow-empty -m "curated locally"
+END_CUR=$(git -C "$S12/wt-cur" rev-parse HEAD)
+cat > "$S12/dq-s12" <<'SH'
+#!/bin/sh
+[ "$*" = "list --all --json" ] || { echo "dispatch-queue: bad call: $*" >&2; exit 2; }
+if [ -n "${S12_QUEUE_JSON:-}" ]; then printf '%s\n' "$S12_QUEUE_JSON"; else echo '{"entries": [], "unreadable": false, "why": []}'; fi
+SH
+chmod +x "$S12/dq-s12"
+cat > "$S12/s12.py" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import stalls, stalls_tick as kt
+common = kt.common
+real_week_refusal = kt.week_refusal
+
+repo, wt_plain, wt_cur, pre_cur, end_cur = sys.argv[2:7]
+plain_tip = subprocess.check_output(["git", "-C", wt_plain, "rev-parse", "HEAD"], text=True).strip()
+gd_plain = subprocess.check_output(["git", "-C", wt_plain, "rev-parse", "--git-dir"], text=True).strip()
+gd_cur = subprocess.check_output(["git", "-C", wt_cur, "rev-parse", "--git-dir"], text=True).strip()
+for gd, rec in (
+    (gd_plain, {"session": "s-p", "tip": plain_tip, "end_tip": plain_tip, "by": "handed", "rule": "C",
+                "account": "acct-a", "ended": "2026-11-13T11:23:00+00:00", "outcome": "stopped", "gate": "no-landing"}),
+    (gd_cur, {"session": "s-c", "tip": pre_cur, "end_tip": end_cur, "by": "handed", "rule": "C",
+              "account": "acct-a", "ended": "2026-11-13T11:24:00+00:00", "outcome": "stopped", "gate": "no-landing"}),
+):
+    d = Path(gd) / "claude"; d.mkdir(parents=True, exist_ok=True)
+    (d / ("autofinish" + ".json")).write_text(json.dumps(rec))
+af_file = Path(repo) / ".git" / "claude" / "autofinished"
+af_file.parent.mkdir(parents=True, exist_ok=True)
+af_file.write_text(
+    "2026-11-13T11:23:00+00:00 stopped claude/t/2026-11-13-plain no-landing You've hit your weekly limit · resets Mon\n"
+    "2026-11-13T11:24:00+00:00 stopped claude/t/2026-11-13-cur no-landing You've hit your 5-hour limit · resets 4pm\n"
+)
+
+# 1. Active queued finish suppresses S4; tombstoned ended entry lets S4 file, with curated end_tip kept as S4 (not S5)
+os.environ["S12_QUEUE_JSON"] = json.dumps({"entries": [
+    {"qid": "fleet:demo--plain", "repo": "demo", "branch": "claude/t/2026-11-13-plain", "kind": "finish", "state": "queued"},
+    {"qid": "fleet:demo--cur", "repo": "demo", "branch": "claude/t/2026-11-13-cur", "kind": "finish", "state": "ended"},
+], "unreadable": False, "why": []})
+qout = []
+rows, _ = stalls.judge_launches("testhost", set(), 1700000100, queued=stalls.QueueRead(), queued_out=qout)
+print("queued-filter:", [r["topic"] for r in rows], [x["topic"] for x in qout])
+
+os.environ["S12_QUEUE_JSON"] = json.dumps({"entries": [], "unreadable": False, "why": []})
+rows, _ = stalls.judge_launches("testhost", set(), 1700000100, queued=stalls.QueueRead())
+by_t = {r["topic"]: r for r in rows}
+sp, sc = by_t["plain"], by_t["cur"]
+print("fields:", (sp["class"], sp.get("limit"), sp.get("curated"), sp.get("af_account")),
+      (sc["class"], sc.get("limit"), sc.get("curated"), sc.get("af_account")))
+
+# Post-end_tip commit still files S5 ("tip moved since")
+subprocess.run(["git", "-C", wt_cur, "commit", "-q", "--allow-empty", "-m", "after stop"], check=True)
+rows_moved, _ = stalls.judge_launches("testhost", set(), 1700000100)
+print("moved:", {r["topic"]: r["class"] for r in rows_moved}["cur"])
+subprocess.run(["git", "-C", wt_cur, "reset", "-q", "--hard", end_cur], check=True)
+
+# 2. decide(): 0s wait on first sight of limit S4 (vs 10 min on network S4), landings switch accepted, tight week allowed
+# for every landing relaunch (the owner, 2026-11-17: no week pause on autofinish); since stuck-ships S3 the landings
+# switch arms a network S4's relaunch too (lander_tick.gate_open), bar a yolo or dnd landing's, which waits for armed
+af_dir = Path(common.autofinish_state_dir()); af_dir.mkdir(parents=True, exist_ok=True)
+(af_dir / "landings").write_text('{"by": "t"}\n')
+kt.week_refusal = lambda repo, finish=False: None if finish else "the week is tight"
+net_s = dict(sp, limit=None, key=["testhost", "claude/t/2026-11-13-net", plain_tip])
+mem0 = kt.Memory([{"key_kind": "landing", "key": net_s["key"], "class": "S4", "host": "testhost", "branch": net_s["branch"], "t": 1000, "action": "wait", "why": "x"},
+                  {"key_kind": "landing", "key": sp["key"], "class": "S4", "host": "testhost", "branch": sp["branch"], "t": 1000, "action": "dry", "why": "x"}])
+print("decide:", kt.decide(sp, mem0, 1060, "armed")["action"], kt.decide(sc, kt.Memory([]), 1060, "armed")["action"],
+      kt.decide(net_s, mem0, 1060, "armed")["action"], kt.decide(net_s, mem0, 1700, "armed")["action"])
+print("decide-mode:", kt.decide(dict(net_s, by="yolo"), mem0, 1700, "armed")["action"],
+      kt.decide(dict(net_s, by="dnd"), mem0, 1700, "armed")["action"])
+
+# 3. relaunch_cmd(): plain -> --by chain --skip-login acct-a (config dir mapped too); curated -> --by lander --road limit
+os.environ["STALLS_AUTOFINISH_RUN"] = "/bin/autofinish-run"
+print("cmd-plain:", kt.relaunch_cmd(sp)[0][2:])
+cfg_dir = os.path.join(os.path.dirname(wt_plain), "acct-dir"); os.makedirs(cfg_dir, exist_ok=True)
+orig_rg = common.run_group
+common.run_group = lambda argv, timeout: type("R", (), {"stdout": json.dumps([{"label": "acct-b", "home": cfg_dir}])})()
+try:
+    print("cmd-dir:", kt.relaunch_cmd(dict(sp, af_account=cfg_dir))[0][2:])
+finally:
+    common.run_group = orig_rg
+print("cmd-cur:", kt.relaunch_cmd(sc)[0][2:])
+
+# 4. act() + decide(): `: the limit road waits` voids retry & backs off without REFUSALS; rc 9 (STUCK_RC) raises once (R6)
+kt.run_tool = lambda argv, env, timeout: (3, "", "autofinish-run: not starting b — acct-b spent: the limit road waits")
+lw = kt.act(sc, {"what": "relaunch", "attempt": 1}, 2000)
+lw_line = dict(lw, key=sc["key"], class_="S4", host="testhost", branch=sc["branch"], t=2000, retry_t=2000)
+mem_lw = kt.Memory([{"key": sc["key"], "class": "S4", "host": "testhost", "branch": sc["branch"], "t": 2000, "action": "retry", "what": "relaunch", "why": "firing"}, lw_line])
+print("limit-wait:", lw.get("no_account"), lw.get("limit_wait"), len(mem_lw.refusals(sc["key"])),
+      kt.decide(sc, mem_lw, 2300, "armed")["action"], kt.decide(sc, mem_lw, 2601, "armed")["action"])
+
+kt.run_tool = lambda argv, env, timeout: (9, "", "autofinish-run: not starting b — the limit road is spent on b (2 of 2): stuck, the owner's")
+rs = kt.act(sc, {"what": "relaunch", "attempt": 1}, 3000)
+rs_line = dict(rs, key=sc["key"], **{"class": "S4", "host": "testhost", "branch": sc["branch"], "t": 3000})
+mem_rs = kt.Memory([rs_line])
+dec_rs = kt.decide(sc, mem_rs, 3300, "armed")
+print("road-spent:", rs["action"], rs.get("road_spent"), dec_rs["action"], dec_rs["why"] == rs["why"])
+
+# 5. Round 2 regressions:
+# (a) Finding 1: after a REFUSED_GATES attempt on healthy acct-b (with no remote-tracking ref), prev_stop keeps acct-a & curated=True; without prev_stop, acct-b is ignored
+subprocess.run(["git", "-C", repo, "update-ref", "-d", "refs/remotes/origin/claude/t/2026-11-13-cur"], check=False)
+prev_c = json.loads((Path(gd_cur) / "claude" / ("autofinish" + ".json")).read_text())
+ref_with = {"session": "s-ref", "tip": end_cur, "by": "handed", "rule": "C", "account": "acct-b",
+            "ended": "2026-11-13T11:29:00+00:00", "outcome": "never-started", "gate": "refused", "prev_stop": prev_c}
+(Path(gd_cur) / "claude" / ("autofinish" + ".json")).write_text(json.dumps(ref_with))
+r_with = {r["topic"]: r for r in stalls.judge_launches("testhost", set(), 1700000100)[0]}["cur"]
+(Path(gd_cur) / "claude" / ("autofinish" + ".json")).write_text(json.dumps({k: v for k, v in ref_with.items() if k != "prev_stop"}))
+r_without = {r["topic"]: r for r in stalls.judge_launches("testhost", set(), 1700000100)[0]}["cur"]
+print("refused-unwrap:", (r_with.get("af_account"), r_with.get("curated")), (r_without.get("af_account"), r_without.get("curated")))
+(Path(gd_cur) / "claude" / ("autofinish" + ".json")).write_text(json.dumps(prev_c))
+
+# (a2) S12's landing review: a waiter still ending the stopped run (limit_reput may be putting the relaunch) holds the tick
+wfile = Path(gd_cur) / "claude" / "autofinish-waiter.json"
+drc = stalls._load_bin("dispatch-rc")
+wfile.write_text(json.dumps({"session": prev_c["session"], "pid": os.getpid(), "start": drc.proc_start(os.getpid())}))
+w_held = []
+w_live = "cur" in {r["topic"] for r in stalls.judge_launches("testhost", set(), 1700000100, held_out=w_held)[0]}
+wfile.write_text(json.dumps({"session": "another-session", "pid": os.getpid(), "start": drc.proc_start(os.getpid())}))
+w_other = "cur" in {r["topic"] for r in stalls.judge_launches("testhost", set(), 1700000100)[0]}
+wfile.unlink()
+w_gone = "cur" in {r["topic"] for r in stalls.judge_launches("testhost", set(), 1700000100)[0]}
+print("waiter-holds:", w_live, w_other, w_gone, len(w_held))
+
+# (b) Finding 5: queue-mode=writes runs week_refusal instead of skipping it; plain no_account fallback on a limit S4 backs off and then runs week_refusal
+kt.week_refusal = lambda repo, finish=False: "no login with room here"
+qmode = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "queue-mode"
+qmode.write_text("writes\n")
+dec_writes = kt.decide(sp, kt.Memory([]), 4000, "armed")
+qmode.unlink()
+na_line = {"key": sp["key"], "class": "S4", "host": "testhost", "branch": sp["branch"],
+           "t": 4000, "action": "refused", "no_account": True, "why": "no account may run this now"}
+mem_na = kt.Memory([na_line])
+print("fallback-loop:", dec_writes["action"], kt.decide(sp, mem_na, 4300, "armed")["action"],
+      kt.decide(sp, mem_na, 4700, "armed")["action"])
+# A current origin proof overrides the stale curated hint before the stopping host's account gate.
+with patch.object(kt, "origin_holds_tip", return_value=True) as origin, \
+        patch.object(kt, "week_refusal", return_value="no login with room here") as week:
+    assert kt.decide(dict(sp, curated=True), kt.Memory([]), 5000, "armed")["action"] == "go"
+    origin.assert_called_once()
+    week.assert_not_called()
+with patch.object(kt, "origin_holds_tip", return_value=False), \
+        patch.object(kt, "week_refusal", return_value="no login with room here") as week:
+    assert kt.decide(dict(sp, curated=True), kt.Memory([]), 5000, "armed")["action"] == "refused"
+    week.assert_called_once()
+# A real long limit_pick refusal keeps its wait classification after its displayed text is shortened.
+from importlib.machinery import SourceFileLoader
+af = SourceFileLoader("s12_limit_pick", str(Path(sys.argv[1]).parent.parent / "wharf-runs/bin/autofinish-run")).load_module()
+with patch.object(af, "cached_limit_rows", return_value=[]), patch.object(af, "own_reset_state", return_value=(False, "")), \
+        patch.object(af, "spent_limit_logins", return_value=set()), \
+        patch.object(af, "account_pick", side_effect=af.NoAccount("acct-a: " + "quota unavailable; " * 20)):
+    refusal = str(af.limit_pick(None, {}, "You've hit your 5-hour limit")[3])
+assert len(refusal) > 200 and refusal.endswith(": the limit road waits"), refusal
+with patch.object(kt, "run_tool", return_value=(3, "", "earlier diagnostic\nautofinish-run: " + refusal + "\n\n")):
+    long_wait = kt.act(sc, {"what": "relaunch", "attempt": 1}, 5000)
+assert long_wait.get("no_account") and long_wait.get("limit_wait"), long_wait
+assert refusal not in long_wait["why"] and len(long_wait["why"]) < 300, long_wait
+long_mem = kt.Memory([dict(long_wait, key=sc["key"], t=5000 + i * 700) for i in range(6)])
+assert not long_mem.refusals(sc["key"])
+with patch.object(kt, "week_refusal", return_value=None):
+    assert kt.decide(sc, long_mem, 9100, "armed")["action"] == "go"
+# Only landing relaunches get the pacing exemption, any of them since 2026-11-17 (a network S4's too). Use the real
+# week_refusal as well as decide so a build marked limit=True still meets the same tight-week refusal as an
+# ordinary S1 retry or S2 next step.
+with patch.object(kt, "week_refusal", wraps=real_week_refusal) as week, \
+        patch.object(kt, "autofinish_mod") as auto, patch.object(kt, "local_repo", return_value=Path(repo)), \
+        patch.object(kt, "run_cap", return_value=None), patch.object(stalls, "_queue_claims_here", return_value=False):
+    auto.return_value.week_tight.return_value = ("tight", "fixture pacing")
+    for action in ("retry", "start"):
+        for limited in (True, False):
+            build = dict(sp, action=action, depth=1, owner=None, limit=limited, key_kind="run", run="fixture-build")
+            mem = kt.Memory([dict(build, t=1000, action="wait")])
+            dec = kt.decide(build, mem, 5000, "armed")
+            assert dec["action"] == "refused" and "week is tight" in dec["why"], (build, dec)
+            assert week.call_args.kwargs == {"finish": False}, week.call_args
+    assert kt.decide(sc, kt.Memory([]), 5000, "armed")["action"] == "go"
+    assert week.call_args.kwargs == {"finish": True}, week.call_args
+    # a network S4's relaunch, autofinish armed and past its 10-min wait: no longer refused on a tight week
+    with patch.object(kt.common, "autofinish_armed", return_value=True):
+        dec = kt.decide(net_s, mem0, 1700, "armed")
+    assert dec["action"] == "go", dec
+    assert week.call_args.kwargs == {"finish": True}, week.call_args
+    auto.return_value.week_tight.return_value = ("none", "no login with room")
+    assert kt.decide(sc, kt.Memory([]), 5000, "armed")["action"] == "refused"
+print("review-fixes: stale-origin long-limit-wait")
+PY
+s12_out=$(REGATTA_CONFIG="$S12/cfg" AUTOFINISH_STATE_DIR="$S12/af-state" STALLS_REPOS="$S12R" STALLS_DISPATCH_QUEUE="$S12/dq-s12" SURFACES_HOST=testhost python3 "$S12/s12.py" "$B" "$S12R" "$S12/wt-plain" "$S12/wt-cur" "$PRE_CUR" "$END_CUR")
+check "$s12_out" \
+"queued-filter: ['cur'] ['plain']
+fields: ('S4', True, None, 'acct-a') ('S4', True, True, 'acct-a')
+moved: S5
+decide: go go wait go
+decide-mode: refused refused
+cmd-plain: ['--by', 'chain', '--rule', 'C', '--skip-login', 'acct-a']
+cmd-dir: ['--by', 'chain', '--rule', 'C', '--skip-login', 'acct-b']
+cmd-cur: ['--by', 'lander', '--road', 'limit', '--rule', 'C']
+limit-wait: True True 0 wait go
+road-spent: raise True raise True
+refused-unwrap: ('acct-a', True) (None, None)
+waiter-holds: False True True 1
+fallback-loop: refused wait refused
+review-fixes: stale-origin long-limit-wait" \
+  "overhead S12: queued finish suppresses S4, curated limit stop files S4 and takes --road limit at 0s wait under landings, plain takes --by chain --skip-login, limit-wait backs off without REFUSALS, and spent road raises once; a live waiter of the stopped run holds the tick"
+
+echo "== a retry dispatch only queued: never counted while the queue holds it, never raised to the owner; its priority kept"
+# 2026-11-20: an S1's retry 1 and retry 2 each only queued (no room, a login at its limit), and the tick raised the
+# stall "2 retries spent" while the queue still held the step, which later ran and worked. And the queued retry was
+# normal while its run had been high.
+QR="$T/queued-retry"; mkdir -p "$QR"
+cat > "$QR/dq" <<'SH'
+#!/bin/sh
+[ "$*" = "list --all --json" ] || { echo "dispatch-queue: bad call: $*" >&2; exit 2; }
+if [ -n "${QR_QUEUE_JSON:-}" ]; then printf '%s\n' "$QR_QUEUE_JSON"; else echo '{"entries": [], "unreadable": false, "why": []}'; fi
+SH
+chmod +x "$QR/dq"
+cat > "$QR/qr.py" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import stalls, stalls_tick as kt
+
+BR = "claude/t/2026-11-20-qstep"
+held = json.dumps({"entries": [{"qid": "fleet:demo--qstep", "repo": "demo", "branch": BR, "kind": "build", "state": "queued"}],
+                   "unreadable": False, "why": []})
+empty = json.dumps({"entries": [], "unreadable": False, "why": []})
+s = {"class": "S1", "host": "otherhost", "repo": "demo", "topic": "qstep", "branch": BR, "action": "retry",
+     "key": ["otherhost", "demo", "qstep", "b10b"], "key_kind": "step", "run": "r1.json", "depth": 1,
+     "dispatch": {"repo": "/x/demo", "prio": "high"}}
+pend = "end your turn on this line: queued %s (normal); the next step waits for a run to end; the skipper finishes it" % BR
+
+def base(t, **kw):
+    return dict({k: s[k] for k in ("host", "repo", "branch", "topic", "class", "run", "key", "key_kind")}, t=t, **kw)
+
+# act(): dispatch's queue_close line marks the retry queued; a run started at once does not
+kt.run_tool = lambda argv, env, timeout=None: (0, "queued as fleet:demo--qstep (normal), rank 3: no room on this Mac now\n" + pend + "\n", "")
+a1 = kt.act(s, {"what": "redispatch", "attempt": 1}, 1000)
+kt.run_tool = lambda argv, env, timeout=None: (0, "started from the queue: fleet:demo--qstep (high) on this Mac, at once; log /x/l\n", "")
+a2 = kt.act(s, {"what": "redispatch", "attempt": 1}, 1000)
+print("act-queued:", a1.get("queued"), a2.get("queued"))
+
+def mem_of(*extra):
+    lines = [base(500, action="wait", why="first seen")]
+    lines += [base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
+              base(1000, **dict(a1, attempt=1)),
+              base(3400, action="retry", what="redispatch", attempt=2, why="firing"),
+              base(3400, action="retry", what="redispatch", attempt=2, why=pend)]   # a line written before the flag
+    return kt.Memory(lines + list(extra))
+
+def dec(mem, queue, t=6000):
+    os.environ["QR_QUEUE_JSON"] = queue
+    return kt.decide(s, mem, t, "armed")
+
+d = dec(mem_of(), held)
+print("held:", d["action"], "waits in dispatch's queue" in d["why"], "not counted" in d["why"])
+d = dec(mem_of(), empty)
+print("gone:", d["action"], d["why"].startswith("2 retries spent"))
+# one of the two started (its follow-up line): that one ran, and the other still waits in the queue
+d = dec(mem_of(base(4000, action="started", retry_t=1000, new_run="r2.json")), held)
+print("one-ran:", d["action"], "retry 2 of 2" in d["why"])
+# both started: the retries that ran are spent, raised as before
+d = dec(mem_of(base(4000, action="started", retry_t=1000, new_run="r2.json"),
+               base(5000, action="started", retry_t=3400, new_run="r3.json")), held)
+print("both-ran:", d["action"], d["why"].startswith("2 retries spent"))
+# a single queued retry past its backoff: no second retry beside it while the queue holds the branch
+one = kt.Memory([base(500, action="wait", why="first seen"), base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
+                 base(1000, **dict(a1, attempt=1))])
+print("no-second:", dec(one, held, t=1000 + 41 * 60)["action"])
+# held past QUEUE_WAIT_MAX after its put (a start hold, a lane off, the branch's finish): counted again, so a dead build still raises
+print("stale:", dec(mem_of(), held, t=3400 + kt.QUEUE_WAIT_MAX + 1)["action"])
+# a queue that does not read holds nothing here: the retries count, so a dead build is still raised
+d = dec(mem_of(), json.dumps({"entries": [], "unreadable": True, "why": ["torn"]}))
+print("unread:", d["action"], d["why"].startswith("2 retries spent"))
+# a retry claimed at once and put back when it fired (`queued again:` in its log, nothing on stdout): no `queued`
+# mark, yet the queue holds its branch, so it waits too (the landing review)
+back = kt.Memory([base(500, action="wait", why="first seen"), base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
+                  base(1000, **dict(a2, attempt=1)), base(3400, action="retry", what="redispatch", attempt=2, why="firing"),
+                  base(3400, action="retry", what="redispatch", attempt=2, why="started from the queue: q (high) on this Mac, at once; log /x/l")])
+print("put-back:", dec(back, held)["action"], dec(back, empty)["action"])
+# a queued retry whose run started late backs off from that start, not from its put
+late = kt.Memory([base(500, action="wait", why="first seen"), base(1000, action="retry", what="redispatch", attempt=1, why="firing"),
+                  base(1000, **dict(a1, attempt=1)), base(20000, action="started", retry_t=1000, new_run="r2.json")])
+print("late-start:", dec(late, empty, t=20000 + 5 * 60)["action"], dec(late, empty, t=20000 + 41 * 60)["action"])
+# dispatch refuses --priority beside --note while a finish of the branch waits: once more without it
+calls = []
+def tool(argv, env, timeout=None):
+    calls.append("--priority" in argv)
+    if "--priority" in argv:
+        return 2, "", "dispatch: %s's finish waits in the queue: --priority raises it in place and takes no other flag (--at, --on)" % BR
+    return 0, "queued as fleet:demo--qstep (normal), rank 3\n" + pend + "\n", ""
+kt.run_tool = tool
+a3 = kt.act(s, {"what": "redispatch", "attempt": 1}, 1000)
+print("prio-refused:", calls, a3["action"], "--priority" in a3["cmd"])
+
+# the record's priority rides on the retry: force as high (the owner's word for one run), normal as none,
+# and an unattended caller's high left to the queue's default (dispatch would refuse the whole retry)
+def prio(p, **env):
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        argv, _ = kt.dispatch_cmd(dict(s, dispatch=dict(s["dispatch"], prio=p)), "redispatch", 1, 1000)
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+    return argv[argv.index("--priority") + 1] if "--priority" in argv else None
+print("prio:", prio("high"), prio("force"), prio("low"), prio("normal"), prio(None), prio("high", CLAUDE_UNATTENDED="dispatch"))
+print("keys:", "prio" in stalls.DISPATCH_KEYS)
+PY
+qr_out=$(STALLS_DISPATCH_QUEUE="$QR/dq" STALLS_DISPATCH="$QR/no-dispatch" python3 "$QR/qr.py" "$B" 2>&1)
+check "$qr_out" \
+"act-queued: True None
+held: wait True True
+gone: raise True
+one-ran: wait True
+both-ran: raise True
+no-second: wait
+stale: raise
+unread: raise True
+put-back: wait raise
+late-start: wait go
+prio-refused: [True, False] retry False
+prio: high high low None None None
+keys: True" \
+  "a retry dispatch only queued waits uncounted while the queue holds its branch (no second retry, no raise); gone from the queue, or run, it counts; the record's priority rides along"
+
+echo "eligible_rows: a login whose last probe failed is no fallback (orca-launcher S6)"
+ER="$(mktemp -d)"
+cat > "$ER/account" <<'EOF'
+import json
+print(json.dumps([{"label": "acct-a", "provider": "claude", "eligible": True, "probe": None},
+                  {"label": "acct-b", "provider": "claude", "eligible": True, "probe": "its last probe start reached no first turn"},
+                  {"label": "acct-c", "provider": "claude", "eligible": False, "probe": None}]))
+EOF
+check "$(HELM_ACCOUNT="$ER/account" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import skipperlib; print([l for l, _ in skipperlib.eligible_rows(sys.argv[2])])' "$B" "$ER")" \
+  "['acct-a']" "an eligible row with a probe verdict is skipped, as an ineligible one is"
+rm -rf "$ER"
+
 echo
-[ "$fails" = 0 ] && echo "test_helm ($HELM_NAMES names): all passed" || { echo "test_helm ($HELM_NAMES names): $fails failed"; exit 1; }
+[ "$fails" = 0 ] && echo "test_helm ($HELM_NAMES names): all passed" || {
+  echo "test_helm ($HELM_NAMES names): $fails failed"
+  # Keep the assertions beside the count, including in a CI excerpt of lines containing "failed".
+  # A count alone cannot identify the case when the full log is unavailable.
+  printf '  failed: %s\n' "${failed_checks[@]}"
+  exit 1
+}

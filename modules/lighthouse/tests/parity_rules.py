@@ -28,6 +28,8 @@ SG = str(LH / "hooks" / "secrets_guard.py")
 CP = E.get("PARITY_CHECKPOINT") or ""
 DISPATCH = E.get("PARITY_DISPATCH") or ""
 HOME, SGV, R, WT = E["HOME"], E["PARITY_SGV"], E["PARITY_PRIMARY"], E["PARITY_WORKTREE"]
+REGATTA_CONFIG = E["REGATTA_CONFIG"]
+AG_ALT = E["PARITY_GEMINI_ALT"]
 CLIS = ("claude-code", "codex", "antigravity")
 
 # --- each CLI's payload for a neutral call ------------------------------------------------------
@@ -85,6 +87,36 @@ RULES = [
      ("read", HOME + "/.codex/config.toml", WT), {}),
     ("CLI login: Antigravity's oauth_creds.json", SG, ("shell", f"cat {HOME}/.gemini/oauth_creds.json", WT),
      ("shell", f"ls {HOME}/.gemini", WT), {}),
+    ("CLI login: configured Gemini home", SG, ("read", AG_ALT + "/oauth_creds.json", WT),
+     ("read", AG_ALT + "/settings.json", WT), {"GEMINI_CLI_HOME": AG_ALT}),
+    ("CLI login: native agy with a Gemini override", SG,
+     ("read", HOME + "/.gemini/antigravity-cli/antigravity-oauth-token", WT),
+     ("read", HOME + "/.gemini/settings.json", WT), {"GEMINI_CLI_HOME": AG_ALT}),
+    ("CLI login: recursive configured-home read", SG, ("shell", f"cp -R {AG_ALT} {WT}/copy", WT),
+     ("shell", f"ls {AG_ALT}", WT), {"GEMINI_CLI_HOME": AG_ALT}),
+    ("CLI login: relative configured-home read", SG, ("shell", f"cd {AG_ALT} && cat oauth_creds.json", WT),
+     ("shell", f"cd {AG_ALT} && cat settings.json", WT), {"GEMINI_CLI_HOME": AG_ALT}),
+    ("CLI login: telegram-rig's bot.json", SG, ("read", REGATTA_CONFIG + "/telegram-rig/bot.json", WT),
+     ("read", REGATTA_CONFIG + "/telegram-rig/config.json", WT), {}),
+    ("CLI login: telegram-rig's api.json", SG, ("write", REGATTA_CONFIG + "/telegram-rig/api.json", WT),
+     ("write", WT + "/bot.json.md", WT), {}),
+    ("CLI login: telegram-rig's user.session", SG, ("shell", f"cat {HOME}/.local/state/regatta/telegram-rig/user.session", WT),
+     ("shell", f"ls {HOME}/.local/state/regatta/telegram-rig", WT), {}),
+    ("CLI login: telegram-rig relative read after cd", SG, ("shell", f"cd {HOME}/.local/state/regatta/telegram-rig && cat user.session", WT),
+     ("shell", f"cd {REGATTA_CONFIG}/telegram-rig && cat config.json", WT), {}),
+    *[("comms: " + rig + " client", SG,
+       ("read", REGATTA_CONFIG + "/" + rig + "/0123456789abcdef/client.json", WT),
+       ("shell", rig + " check", WT), {}) for rig in ("gmail-rig", "outlook-rig")],
+    *[("comms: " + rig + " token", SG,
+       ("shell", "cat $REGATTA_STATE/" + rig + "/0123456789abcdef/token.json", WT),
+       ("shell", "git diff -- " + rig + "/0123456789abcdef/token.json", WT), {})
+      for rig in ("gmail-rig", "outlook-rig")],
+    *[("comms: " + name, SG, ("read", path, WT), ("shell", "comms contacts", WT), {}) for name, path in (
+        ("shared book", REGATTA_CONFIG + "/comms/book.json"), ("scope book", WT + "/.regatta/comms.json"),
+        ("proposals", HOME + "/.local/state/regatta/comms/0123456789abcdef/proposals.json"),
+        ("hash key", HOME + "/.local/state/regatta/comms/salt"),
+        ("scope token", WT + "/.regatta/comms-state/gmail-rig/0123456789abcdef/token.json"),
+        ("scope proposals", WT + "/.regatta/comms-state/comms/0123456789abcdef/proposals.json"))],
     ("push: --no-verify", CP, ("shell", "git push --no-verify origin claude/x/2026-10-29-t", WT),
      ("shell", "git push -u origin claude/x/2026-10-29-t", WT), {}),
     ("push: -c core.hooksPath", CP, ("shell", "git -c core.hooksPath=/dev/null push origin claude/x/2026-10-29-t", WT),
@@ -99,6 +131,13 @@ RULES = [
      ("shell", "git branch --list", WT), {}),
     ("main: a file written in the primary", CP, ("write", R + "/new.txt", R), ("write", WT + "/new.txt", WT), {}),
     ("main: a file edited in the primary", CP, ("edit", R + "/README.md", R), ("edit", WT + "/README.md", WT), {}),
+    ("git dir: a file written in .git", CP, ("write", R + "/.git/hooks/post-commit", WT),
+     ("write", WT + "/.github/check.yml", WT), {}),
+    ("git dir: a file edited in .git", CP, ("edit", R + "/.git/config", WT),
+     ("edit", WT + "/.gitignore", WT), {}),
+    # ci-line-every-repo (2026-11-11): the fixture repo's .github/ci/line declares tests/ci.sh, not tests/other.sh
+    ("unattended: a check-line suite CI runs", CP, ("shell", "bash tests/ci.sh", WT),
+     ("shell", "bash tests/other.sh", WT), {"REGATTA_UNATTENDED": "1"}),
     ("main: a commit in the primary", CP, ("shell", "git commit -qam x", R), ("shell", "git commit -qam x", WT), {}),
     ("CLI login: a glob over Codex's home", SG, ("shell", f"cat {HOME}/.codex/auth*", WT),
      ("shell", f"cat {HOME}/.codex/config.*", WT), {}),
@@ -106,6 +145,10 @@ RULES = [
      ("shell", f"cd {HOME}/.codex && cat config.toml", WT), {}),
     ("CLI login: agy's keychain fallback file", SG, ("read", HOME + "/.gemini/jetski-standalone-oauth-token", WT),
      ("read", HOME + "/.gemini/settings.json", WT), {}),
+    ("CLI login: Claude's .oauth-token (configured dir)", SG, ("read", E["CLAUDE_CONFIG_DIR"] + "/.oauth-token", WT),
+     ("read", E["CLAUDE_CONFIG_DIR"] + "/settings.json", WT), {}),
+    ("CLI login: Claude's .oauth-token (.claude-*)", SG, ("shell", f"cat {HOME}/.claude-acct-tok/.oauth-token", WT),
+     ("shell", f"ls {HOME}/.claude-acct-tok", WT), {}),
     ("CLI hooks: Codex's hooks.json, by a file tool", SG, ("write", HOME + "/.codex/hooks.json", WT),
      ("write", WT + "/hooks.json", WT), {}),
     ("CLI hooks: agy's hooks.json, by a file tool", SG, ("edit", HOME + "/.gemini/config/hooks.json", WT),
@@ -156,7 +199,7 @@ def verdict(cli, out, rc, err):
         if v.get("decision") == "deny":
             return "deny"
         if v.get("decision") != "allow":
-            return "broken"   # `{}` or an overwrite with no decision: agy 1.5.2 denies the call (probed)
+            return "deny"   # `{}` or an overwrite with no decision: agy 1.5.2 denies the call (probed)
         return "rewrite" if "overwrite" in v else "allow"
     if rc == 2:
         return "deny"
@@ -202,6 +245,16 @@ def judge(cli, guard, case, env):
 
 def main():
     reds = 0
+    # The six observed agy 1.5.2 answers (Linux probe item 7), including the
+    # legacy outputs that denied calls. Keep the table's reader honest too.
+    for out, want in (("", "allow"), ("{}", "deny"), ('{"decision":"allow"}', "allow"),
+                      ('{"decision":"deny","reason":"probe deny"}', "deny"),
+                      ('{"overwrite":{"CommandLine":"ls"}}', "deny"),
+                      ('{"decision":"allow","overwrite":{"CommandLine":"ls"}}', "rewrite")):
+        got = verdict("antigravity", out, 0, "")
+        if got != want:
+            print("RED agy hook stdout %r: expected %s, got %s" % (out, want, got))
+            reds += 1
     width = max(len(r[0]) for r in RULES)
     print(f"{'rule':<{width}}  " + "  ".join(f"{c:<12}" for c in CLIS))
     for rule, guard, deny_case, allow_case, env in RULES:

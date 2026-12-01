@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Without GitHub (github-optional S3, 2026-10-24): on a private repo whose forge is `none`, `check` at
+  its default ref and `publish` refuse in one line naming `check --ref HEAD`; `publish --pr` says it
+  needs GitHub when the twin is elsewhere.
+- `.helloworld/words`: a repo's own private words, read from the reviewed ref and joined to the shared
+  list in the tree, replay, PR, history and message scans and every mask, case-blind. Once the file
+  was in a ref's history, a ref without it or with no entry in it is refused, naming the file; a repo
+  that never had one scans as before. `check-message --repo` reads it for one message too.
+- The replay and `check-message` drop `Marked-By:` beside `Deployed:` and `Stood-By:` (stuck-ships S6).
 - `helloworld nightly` (twin-nightly, 2026-10-31): `publish --pr` of each checkout the config dir's
   `helloworld/nightly-repos` names, and where the repo's `.helloworld/nightly` says `mode: on-green`,
   a rebase merge pinned to the pushed head once the twin PR's checks and each `main-check:` on the

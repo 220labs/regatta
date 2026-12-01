@@ -4,12 +4,14 @@
     dispatch-rc window STATE   open a Terminal window on the run's screen, titled "run · <topic>",
                                on the claude desktop, where yabai tiles it (laptop only; bin/tiling)
     dispatch-rc watch STATE    wait for the session to finish, then end it: once idle a minute on
-                               its closing line (done, WAITING, RELAYED, the hand-over: its work is
-                               over and its slot goes back; WAITING FOR SOMETHING excepted), else
+                               its closing line (done, WAITING, RELAYED, the hand-over, the lander's
+                               line: its work is over and its slot goes back; any other WAITING FOR
+                               SOMETHING excepted), else
                                idle DISPATCH_IDLE (the prompt cache's hour) after it was first busy
                                -> close the window, SIGTERM the claude process, quit the screen, log
                                the session id. Never ends a busy session — bar one DISPATCH_MAX_H old (default
-                               8; up to DISPATCH_CHECK_GRACE_H, 2, more while its own check runs and
+                               8; a landing's, the record's `life` finish, DISPATCH_FINISH_MAX_H, 16: the record's
+                               `max_h` as dispatch wrote it; up to DISPATCH_CHECK_GRACE_H, 2, more while its own check runs and
                                its last turn hit no usage limit; what the cap cut goes in the record's
                                `cut`). A session idle a minute on a turn that ended on an API error
                                (a server_error) is sent one post first, once a turn and twice a run
@@ -41,6 +43,10 @@
     dispatch-rc unfinished REPO TOPIC
                                how many of REPO's TOPIC runs are not yet ended (after()'s view): a run
                                the queue claimed gives its slot back while it waits (dispatch-queue waiting)
+    dispatch-rc own-cap        configured own-cap on this host, or none; the live-limit trial reader
+    dispatch-rc own-room REPO TOPIC HELD
+                               refuse at the owner's own ceiling (exit 3, waiting words), excluding TOPIC's
+                               earlier run and adding HELD reservations; peers count only against the total
     dispatch-rc reap           end every idle orphan (what live and status do on the way)
     dispatch-rc tidy [--dry-run]
                                close the Terminal windows nothing is behind any more: a run whose
@@ -69,6 +75,10 @@
                                stop a run (watch's here, the headless watchdog in bin/dispatch) as
                                `push --end`: an unheld ready PR is not pushed (a half-done head); exit 3
                                when it did not push
+    dispatch-rc stop-checks STATE
+                               a headless run's end: stop the checks its session started that still run
+                               (their --out in its own scratch folder; stop_session_checks, which every
+                               visible run's end runs in finish())
     dispatch-rc arrange        even out the tiles on the claude desktop (yabai's --balance)
     dispatch-rc kick-listen install|remove|status [--shared DIR]
                                the sheep road's listener on this host (S8 of docs/dispatch-queue-2026-10-25.md;
@@ -88,9 +98,23 @@
     dispatch-rc status         every run of the last 7 days: running/ended, last activity, session id,
                                the VS Code link (what `dispatch --status` prints); ends an orphan
                                (its watcher gone, claude still there) that is idle
+    dispatch-rc builder-refresh [--dry-run]
+                               as a builder user: re-copy the owner's published scope registry when the
+                               make receipt no longer matches the owner's publication (builder_refresh;
+                               the sweep runs it before its claims); exit 3 when it refused, the old
+                               copy kept
+    dispatch-rc publish        republish this user's runs to the slot share (after a headless run's record), and
+                               start a detached refresh when the Antigravity block is due
+    dispatch-rc refresh [--force]
+                               as an owner: probe the Antigravity login's limits and routing verdicts and republish
+                               them, once the published block is AG_REFRESH old (--force: now); the sweep, a
+                               watcher's start and `publish` start it detached, outside every lock
     dispatch-rc trusted REPO [--config-dir DIR]   exit 0 if REPO's workspace trust is accepted in DIR
                                (default ~/.claude; rc-hosts' trusted(), work-account E5):
                                an interactive session in an untrusted one stops at the trust dialog
+    dispatch-rc chrome-onboard [--config-dir DIR]   mark Claude in Chrome's one-time intro done in DIR's
+                               .claude.json (default: the default login, whose file sits in the home folder), for a run whose
+                               needs name chrome only (chrome_onboard); exit 0 marked or already, 3 not
 
 bin/dispatch starts the run (the owner, 2026-10-04: "How can I see these runs?", option C, "place it on
 another desktop in a grid with others"): an interactive `claude --remote-control` inside a
@@ -134,12 +158,15 @@ A record whose claude is gone without an end is
 ignored: not live, not counted, shown as gone.
 """
 import calendar
+import contextlib
 import datetime
 import fcntl
 import glob
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import plistlib
 import re
@@ -182,6 +209,9 @@ PREV_WAIT = float(os.environ.get("DISPATCH_PREV_WAIT", "7200"))  # checkpoint.py
 # 2026-10-05: nothing ended one). Sleep is no longer held until then: hold_awake() drops caffeinate
 # the moment the session reads idle, so the warm hour above costs no wakefulness.
 MAX_S = float(os.environ.get("DISPATCH_MAX_H", "8")) * 3600
+# A run's own cap is its record's `max_h`, the hours dispatch ended it by on the headless road too: 16 for a landing
+# (`--start --life finish`, D3-B of docs/finish-stops-2026-11-30.md), 8 for the rest; MAX_S serves a record from
+# before 2026-12-01, which has none. One number per run, written once: the watcher never re-derives a finish's life.
 # past MAX_S, a run whose own check still runs on its worktree is spared up to this much longer: a
 # check waiting on a slot read as "not idle", and the cap ended send-road-start with its check 7/7
 # a few minutes on and no session to read it (the node, 2026-11-02). Not when its last turn hit a
@@ -190,9 +220,16 @@ CHECK_GRACE = float(os.environ.get("DISPATCH_CHECK_GRACE_H", "2")) * 3600
 # once the check it was spared for exits, the session is still busy polling its summary: kept this
 # long more (inside CHECK_GRACE) to read it, or the next poll ends it before it reads the verdict
 CHECK_READ = float(os.environ.get("DISPATCH_CHECK_READ_S", "900"))
-# a login's usage limit as Claude Code says it: a wider form of helm stalls' NET_RE's last branch
-# (the window word optional, so any limit)
-LIMIT_RE = re.compile(r"^You(?:'|’)ve hit your (?:5-hour |weekly |session )?limit\b")
+# a login's usage limit as Claude Code says it: helm stalls' NET_RE's usage-limit branch and autofinish-run's LIMIT_RE
+# (the login windows `account pick` judges; an Opus/Sonnet or bare extra-usage limit stays out)
+LIMIT_RE = re.compile(r"^You(?:'|’)ve hit your (?:5-hour |weekly |session )limit\b", re.I)
+# a login that cannot run another turn: Claude Code's sign-out line ("Not logged in · Please run /login"), the line
+# of a login whose end date came ("Login reached its time limit", v2.1.318+) or a token it refused. Read as the
+# limit's turn is, on a flagged or synthetic entry only: a model quoting it is no stop (signout-midrun, S10 of
+# docs/orca-logins-2026-11-19.md). helm stalls' and autofinish-run's LOGIN_RE (a landing's) read the first, second
+# and last of these, not the time-limit line; widening them is a change of its own (test_helm compares them).
+LOGIN_STOP_RE = re.compile(r"Not logged in|Please run /login|reached its time limit|OAuth token (?:has )?(?:expired|been revoked)", re.I)
+SAME_RESET = 300   # seconds, matching lighthouse's account.SAME_RESET for exhaustion records
 # a session that handed its work to another machine (common.HANDOFFS) is done once it goes idle
 # within this long of the hand-off: that is the turn that did it. Idle later, it was used again since.
 HANDOFF_TURN = float(os.environ.get("DISPATCH_HANDOFF_TURN", "600"))
@@ -200,7 +237,16 @@ HANDOFF_TURN = float(os.environ.get("DISPATCH_HANDOFF_TURN", "600"))
 MAX_PARKED = int(os.environ.get("DISPATCH_MAX_PARKED", "6"))
 # a subagent or background task file written within this: work still runs under a "waiting" session
 QUIET_S = 30  # pickup's QUIET_S
-SCRATCH = os.environ.get("DISPATCH_SCRATCH_ROOT") or "/private/tmp/claude-%d" % os.getuid()
+# Claude Code's own root: CLAUDE_CODE_TMPDIR, else /tmp, resolved, then claude-<uid> (as lighthouse's
+# secrets_guard reads it). A Mac's /tmp resolves to /private/tmp; a Linux node has no /private.
+# A sandboxed Bash hands its children CLAUDE_CODE_TMPDIR already ending claude-<uid>: taken as it is, never nested.
+def _scratch_root():
+    root = os.path.realpath(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp")
+    tail = "claude-%d" % os.getuid()
+    return root if os.path.basename(root) == tail else os.path.join(root, tail)
+
+
+SCRATCH = os.environ.get("DISPATCH_SCRATCH_ROOT") or _scratch_root()
 NEVER_STARTED, MAX_AGE = 3, 4   # watch()'s exit codes dispatch acts on
 # A turn that ends on an API error (a dropped connection, a 5xx) leaves the session idle with its work
 # half done: an unattended /finish polling its check ended on "API Error: Connection dropped
@@ -213,6 +259,11 @@ NUDGE_MAX = int(os.environ.get("DISPATCH_NUDGE_MAX", "2"))
 # invalid_request (the model's safeguards flagged the turn: a person's call) — the review of 2026-10-22
 # counted all four kinds in the transcripts. An allow-list, so a kind not yet seen is never pushed past.
 NUDGE_KINDS = ("server_error",)
+# The error kinds a per-login probe reads as "this login's start is dead" (S6): a rejected credential.
+# A rate_limit, a server_error or invalid_request reached the API, so the start took its first turn; read
+# as dead, a login spent at 04:30 or an outage at the wake shut every login out until the next day's
+# probe (S6's finish review, 2026-10-27). A deny-list: a kind not yet seen still beats (TODO.md [orca-s6-canary] (o)).
+PROBE_DEAD_KINDS = ("authentication_failed",)
 # What the session is told, once, in one place (a post from the receiver's side carries no sender: the
 # frame says who and why). %s: the error's kind and the first 60 characters of its text. Probed
 # 2026-10-22 on a dispatch --start run (rc, auto permission mode, unattended): delivered and acted on.
@@ -234,6 +285,14 @@ def rc_hosts():
 
 
 RC = rc_hosts()
+
+
+def jobguard():
+    """bin/jobguard.py, the real-launcher rule tidy_soon's bootstrap asks first (launchd-home-guard)."""
+    loader = importlib.machinery.SourceFileLoader("jobguard", os.path.join(HERE, "jobguard.py"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("jobguard", loader))
+    loader.exec_module(mod)
+    return mod
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import core_path  # noqa: E402 — finds the regatta core (C2); add() only: a missing core is the guard below
 core_path.add()
@@ -320,7 +379,7 @@ def yabai(*args):
 # were. A dict in, the same dict out: bin/helm_render reads records itself, and a record read over
 # ssh is JSON text, not a path load() takes (chain-manager launch review, E0).
 # bin/dispatch's record() keeps the same list: change both together.
-INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed")
+INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at")
 
 
 def typed(st):
@@ -590,12 +649,14 @@ def idle_limit(path, st):
     # a run whose caller waits for its watcher names its own, shorter idle (dispatch's --start):
     # the warm hour is for a run a person may come back to
     base = float(st.get("idle") or IDLE)
+    rec = session_record(st)
+    if limit_stop(st, rec) or login_stop(st, rec):
+        return 0.0
     # the next run of this branch waits for this one (after()): its turn is over, so sooner; and a
     # probe has said its "ok" once it is idle: no reason to keep it at all
     if os.path.exists(path + ".next") or st.get("probe"):
         return min(base, NEXT_IDLE)
     # its work went to another machine in its last turn: nothing to come back to here
-    rec = session_record(st)
     if left_behind(rec):
         return min(base, NEXT_IDLE)
     # a run idle on its closing line has said its outcome: a minute, not the hour. First for a run nobody
@@ -629,7 +690,7 @@ def used_again(st):
     hand-back (no origin, or their own kinds; round 3), nor the watcher's nudge (NUDGE_FRAME) or a hail
     (`HAIL …`), which ride the human road. False when it cannot tell (no session, no transcript): the
     minute then holds, as the rule's own default."""
-    path = transcript(st.get("session")) if st.get("session") else None
+    path = transcript(st.get("session"), st) if st.get("session") else None
     try:
         size = os.path.getsize(path) if path else None
     except OSError:
@@ -682,7 +743,7 @@ def last_kind(st, rec):
     has no closing line, or cannot be read (a reader's fault is no end)."""
     if common is None or not rec or rec.get("status") != "idle" or not st.get("session"):
         return None
-    path = transcript(st["session"])
+    path = transcript(st["session"], st)
     try:
         size = os.path.getsize(path) if path else None
     except OSError:
@@ -691,7 +752,7 @@ def last_kind(st, rec):
         return None
     if _ENDS.get(path, (None,))[0] != size:
         try:
-            _ENDS[path] = (size, common.ending(last_answer(st["session"]))[0])
+            _ENDS[path] = (size, common.ending(last_answer(st["session"], st))[0])
         except Exception:  # noqa: BLE001 — a reader's fault keeps the ten minutes, never ends a run
             _ENDS[path] = (size, None)
     return _ENDS[path][1]
@@ -705,10 +766,362 @@ def said_its_end(st, rec):
     line is one since 2026-10-31: it waited for its skipper's answer until then (a --yolo build,
     review 2026-10-19), and now the answer starts a fresh run of the branch when the asker is gone
     (bin/ask answer's resume road), so the slot goes back. The hand-over line (the core's `handed`
-    kind) is an end: dispatch's launch waits for this watcher. So is WAITING FOR NOTHING (`idle`,
+    kind) is an end: dispatch's launch waits for this watcher. The `lander` kind is too: the tick
+    takes the stopped finish's next move after this run releases its lock (stuck-ships S7).
+    So is WAITING FOR NOTHING (`idle`,
     2026-10-29): nothing goes on and nothing is owed. A mark before any of them changes nothing
     (common.ending reads past it). False whenever it cannot tell."""
-    return last_kind(st, rec) not in (None, "pending")
+    return last_kind(st, rec) in ("done", "waiting", "relayed", "handed", "lander", "idle")
+
+
+_LIMITS = {}   # transcript path → (file stamp, usage-limit turn or None): asked every POLL while idle
+_LOGINS = {}   # the same for the sign-out turn
+
+
+def _last_limit_turn(path, stop_re=None):
+    """Claude Code's usage-limit stop (STOP_RE: LIMIT_RE; the sign-out's is LOGIN_STOP_RE) on the main chain's current turn, or None. A model quoting the
+    message is no stop; a later prompt or assistant activity makes a real stop the past. Keep the entry's
+    timestamp and UUID with its text so reset parsing and the requeue both judge the original turn."""
+    text = None
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if '"user"' not in line and '"assistant"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("isSidechain"):
+                    continue
+                kind = entry.get("type")
+                if kind == "user":
+                    if (not entry.get("toolUseResult") and '"tool_result"' not in line
+                            and not entry.get("isMeta")):
+                        text = None
+                    continue
+                if kind != "assistant":
+                    continue
+                msg = entry.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                content = msg.get("content")
+                said = " ".join(c["text"] for c in content if isinstance(c, dict)
+                                and c.get("type") == "text" and isinstance(c.get("text"), str)).strip() \
+                    if isinstance(content, list) else ""
+                synthetic = msg.get("model") == "<synthetic>"
+                flagged = entry.get("isApiErrorMessage")
+                if synthetic and not flagged and said == "No response requested.":
+                    continue
+                text = {"text": said, "at": entry.get("timestamp"), "uuid": entry.get("uuid")} \
+                    if (synthetic or flagged) and (stop_re or LIMIT_RE).search(said) else None
+    except (OSError, TypeError):
+        return None
+    return text
+
+
+def _last_limit_text(path):
+    turn = _last_limit_turn(path)
+    return turn["text"] if turn else None
+
+
+def _stop_turn(st, rec, cache, stop_re):
+    rec = session_record(st) if rec is None else rec
+    if not rec or rec.get("status") != "idle" or not st.get("session"):
+        return None
+    path = transcript(st["session"], st)
+    try:
+        stat = os.stat(path) if path else None
+        stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size) if stat else None
+    except OSError:
+        stamp = None
+    if stamp is None:
+        return None
+    if cache.get(path, (None,))[0] != stamp:
+        cache[path] = (stamp, _last_limit_turn(path, stop_re))
+    return cache[path][1]
+
+
+def limit_turn(st, rec=None):
+    """The usage-limit turn ({text, at, uuid}) the run ended on while its session is
+    idle, else None. Unlike a done reply (NEXT_IDLE, 60 s) or an ordinary idle turn (IDLE, 60 min), a
+    session stopped by a usage limit cannot do another turn on this login: the watcher ends and re-queues
+    it at once (0 s), and warm() never counts it as a warm cache."""
+    return _stop_turn(st, rec, _LIMITS, LIMIT_RE)
+
+
+def login_turn(st, rec=None):
+    """The sign-out turn ({text, at, uuid}) the run ended on while its session is idle, else None: a login
+    that is out or past its end date cannot do another turn either, so it is read as a usage limit is."""
+    return _stop_turn(st, rec, _LOGINS, LOGIN_STOP_RE)
+
+
+def limit_stop(st, rec=None):
+    turn = limit_turn(st, rec)
+    return turn["text"] if turn else None
+
+
+def login_stop(st, rec=None):
+    turn = login_turn(st, rec)
+    return turn["text"] if turn else None
+
+
+def limit_fallback_state(path, st, stopped, turn_of=None):
+    """Fresh (run, registry record) only while the same session is still idle on STOPPED. A refused
+    or timed-out requeue grants no permission to end a resumed, replaced or unreadable run."""
+    try:
+        cur = load(path)
+        if (not isinstance(cur, dict) or cur.get("ended") or cur.get("ending")
+                or any(cur.get(k) != st.get(k) for k in ("session", "pid", "proc_start"))):
+            return None
+        rec = session_record(cur)
+        if not stopped or not rec or (turn_of or limit_turn)(cur, rec) != stopped:
+            return None
+        return cur, rec
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+           "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_WEEKDAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+
+def limit_resets_at(text, now_s=None):
+    """Epoch when the usage limit in TEXT (`… · resets 3pm (America/Los_Angeles)`, `… · resets Nov 18, 9am`,
+    `… · resets Mon 9am`, `… · resets Fri`) resets, relative to the stop's timestamp NOW_S. An explicit
+    expired reset stays expired; only an unreadable reset falls back (5 h, or 24 h for a weekly limit)."""
+    now_s = time.time() if now_s is None else float(now_s)
+    fallback = int(now_s) + (86400 if "weekly" in (text or "").lower() else 5 * 3600)
+    m = re.search(r"\bresets\s+(.+?)\s*$", text or "", re.I)
+    if not m:
+        return round(fallback / 60) * 60
+    raw = m.group(1).strip()
+    tz = datetime.datetime.fromtimestamp(now_s).astimezone().tzinfo
+    tzm = re.search(r"\(([^()]+)\)\s*$", raw)
+    if tzm:
+        tzname = tzm.group(1).strip()
+        raw = raw[:tzm.start()].strip()
+        if tzname.upper() == "UTC":
+            tz = datetime.timezone.utc
+        else:
+            try:
+                import zoneinfo
+                tz = zoneinfo.ZoneInfo(tzname)
+            except Exception:  # noqa: BLE001
+                pass
+    raw = raw.rstrip(".").strip()
+    ts = None
+    if raw.isdigit():
+        ts = int(raw)
+    else:
+        try:
+            ts = int(datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            pass
+    if ts is None:
+        now_dt = datetime.datetime.fromtimestamp(now_s, tz=tz)
+        wm = re.match(
+            r"^([A-Za-z]{3,9})\.?(?:(?:,?\s+at\s+|,?\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$",
+            raw, re.I)
+        if wm and wm.group(1)[:3].lower() in _WEEKDAYS:
+            wd_s, hr_s, mi_s, ampm = wm.groups()
+            wd = _WEEKDAYS[wd_s[:3].lower()]
+            hr, mi = (int(hr_s), int(mi_s or 0)) if hr_s else (0, 0)
+            if ampm:
+                ampm = ampm.lower()
+                if ampm == "pm" and hr < 12:
+                    hr += 12
+                elif ampm == "am" and hr == 12:
+                    hr = 0
+            if 0 <= hr <= 23 and 0 <= mi <= 59:
+                days = (wd - now_dt.weekday()) % 7
+                dt = datetime.datetime(now_dt.year, now_dt.month, now_dt.day, hr, mi, tzinfo=tz) + datetime.timedelta(days=days)
+                if dt.timestamp() <= now_s:
+                    dt += datetime.timedelta(days=7)
+                ts = int(dt.timestamp())
+        else:
+            dm = re.match(
+                r"^(?:(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?(?:,?\s+at\s+|,?\s+))?"
+                r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$",
+                raw, re.I)
+            if dm:
+                mon_s, day_s, yr_s, hr_s, mi_s, ampm = dm.groups()
+                hr, mi = int(hr_s), int(mi_s or 0)
+                if ampm:
+                    ampm = ampm.lower()
+                    if ampm == "pm" and hr < 12:
+                        hr += 12
+                    elif ampm == "am" and hr == 12:
+                        hr = 0
+                try:
+                    if mon_s and day_s:
+                        mo = _MONTHS.get(mon_s[:3].lower())
+                        if mo:
+                            yr = int(yr_s) if yr_s else now_dt.year
+                            dt = datetime.datetime(yr, mo, int(day_s), hr, mi, tzinfo=tz)
+                            if not yr_s and dt.timestamp() <= now_s and now_s - dt.timestamp() > 180 * 86400:
+                                dt = datetime.datetime(yr + 1, mo, int(day_s), hr, mi, tzinfo=tz)
+                            ts = int(dt.timestamp())
+                    elif not mon_s and 0 <= hr <= 23 and 0 <= mi <= 59:
+                        dt = datetime.datetime(now_dt.year, now_dt.month, now_dt.day, hr, mi, tzinfo=tz)
+                        if dt.timestamp() <= now_s:
+                            dt += datetime.timedelta(days=1)
+                        ts = int(dt.timestamp())
+                except ValueError:
+                    ts = None
+    if ts is None:
+        ts = fallback
+    return round(ts / 60) * 60
+
+
+def _id_prefix(v):
+    return v[:8] if isinstance(v, str) and v else None
+
+
+def _login_ids(cj):
+    try:
+        with open(cj, errors="replace") as f:
+            o = (json.load(f) or {}).get("oauthAccount")
+        if isinstance(o, dict):
+            return _id_prefix(o.get("accountUuid")), _id_prefix(o.get("organizationUuid"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None, None
+
+
+def _token_seat(home):
+    """The `t…` seat of the home's `.oauth-token` (a setup-token login), as lighthouse's account derives it
+    (token_seat_id): None unless the file is a regular file of this uid, mode 0600 and one token line. A token
+    home's .claude.json holds no oauthAccount, so without this its stop on the limit recorded nothing and pick
+    kept choosing the spent login (the token-login landing review). Never logs the token."""
+    if os.path.islink(home):
+        return None
+    p = os.path.join(home, ".oauth-token")
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+            or not 0 < st.st_size <= 16384):
+        return None
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            tok = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not tok or any(c.isspace() or ord(c) < 32 for c in tok):
+        return None
+    return "t" + hashlib.sha256(("claude-oauth-token:" + tok).encode("utf-8")).hexdigest()[:7]
+
+
+def _parses_as_object(cj):
+    try:
+        with open(cj, errors="replace") as f:
+            return isinstance(json.load(f), dict)
+    except (OSError, ValueError):
+        return False
+
+
+def _num_or_epoch(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            try:
+                return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+    return None
+
+
+def _reopened(home, window, r_at, acct, org):
+    """Whether the home's cached usage reading (usage-probe.json) outdates a record written at R_AT, as lighthouse's
+    account judges it (outdates): a reading of the seat (acct, org), begun after the record (`from`) and not sampled
+    in the future, that reads WINDOW under 100 % and not locked. Such a record is no lock of now's (an early refresh
+    reopened the window), so a stop on the limit after it is recorded again (claude-lock-reread, 2026-11-24)."""
+    def fin(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        with open(os.path.join(home, "usage-probe.json"), errors="replace") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        return False
+    lim = c.get("limits") if isinstance(c, dict) else None
+    if not isinstance(lim, dict) or not acct or _id_prefix(c.get("account")) != acct:
+        return False
+    co = _id_prefix(c.get("org"))
+    if org and co and co != org:
+        return False
+    begun, at = c.get("from"), c.get("at")
+    if not (fin(r_at) and fin(begun) and fin(at) and r_at < begun <= at <= time.time()):
+        return False
+    v, locked = lim.get(window), lim.get("locked")
+    return fin(v) and v < 100 and isinstance(locked, list) and window not in locked
+
+
+def record_limit_exhaustion(st, text, now_s=None):
+    """Write the run's login exhaustion to `<config_dir>/exhaustion.jsonl` when a turn stops on `You've hit
+    your … limit`, so `account pick` skips the exhausted login on the re-queued run's next claim even when
+    Claude Code's statusline never ran at 100%."""
+    now_s = int(time.time() if now_s is None else now_s)
+    cfg = st.get("config_dir") if isinstance(st, dict) else None
+    home = os.path.expanduser(cfg or os.path.join(HOME, ".claude"))
+    window = "seven_day" if "weekly" in (text or "").lower() else "five_hour"
+    sid = st.get("session") if isinstance(st, dict) else None
+    turn = limit_turn(st) if sid else None
+    anchor = _num_or_epoch(turn.get("at")) if turn and turn["text"] == text else None
+    if anchor is None:
+        anchor = _num_or_epoch(st.get("started"))
+    resets_at = limit_resets_at(text, now_s=now_s if anchor is None else anchor)
+    default_home = os.path.abspath(os.path.join(HOME, ".claude"))
+    cj = os.path.join(HOME, ".claude.json") if os.path.abspath(home) == default_home else os.path.join(home, ".claude.json")
+    acct, org = _login_ids(cj)
+    if not acct and os.path.isfile(cj):
+        time.sleep(0 if os.environ.get("ACCOUNT_SETTLE") == "0" else 0.3)
+        acct, org = _login_ids(cj)
+        # signed out or a token home: the token file's seat, as account's login_ids; torn (not JSON): unknown
+        if not acct and _parses_as_object(cj):
+            acct = _token_seat(home)
+        if not acct:
+            return False
+    elif not acct:
+        acct = _token_seat(home)
+    log = os.path.join(home, "exhaustion.jsonl")
+    try:
+        with open(log, errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict) or r.get("window") != window:
+                    continue
+                ra, ro = _id_prefix(r.get("account")), _id_prefix(r.get("org"))
+                same_seat = (not acct or (ra == acct and (not (org and ro) or ro == org)) if ra else True)
+                r_res = _num_or_epoch(r.get("resets_at"))
+                if (same_seat and r_res is not None and (r_res > now_s or resets_at <= now_s)
+                        and abs(r_res - resets_at) < SAME_RESET
+                        and not _reopened(home, window, _num_or_epoch(r.get("at")), acct, org)):
+                    return False
+    except OSError:
+        pass
+    rec = {"at": now_s, "window": window, "used": 100, "resets_at": resets_at, "session": sid, "account": acct}
+    if org:
+        rec["org"] = org
+    try:
+        os.makedirs(home, exist_ok=True)
+        with open(log, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        return True
+    except OSError as e:
+        say("exhaustion log %s did not write (%s)" % (log, e))
+        return False
 
 
 def left_behind(rec):
@@ -759,13 +1172,13 @@ def claude_code_adapter():
     return _CLAUDE_CODE[0]
 
 
-def api_error_turn(sid):
+def api_error_turn(sid, st=None):
     """The adapter's _error_turn of session SID's transcript — {"at", "text", "kind", "flagged"} when
     its last reply ended on an API error (the flag or the <synthetic> model: Claude Code's stand-in
     for a failed call; a text alone is no mark) — else None, also whenever it cannot tell. A prompt
     typed or a nudge delivered after it makes it the past. Cached by the file's size: asked every POLL
     while a session sits idle."""
-    path = transcript(sid) if sid else None
+    path = transcript(sid, st) if sid else None
     try:
         size = os.path.getsize(path) if path else None
     except OSError:
@@ -797,7 +1210,7 @@ def nudge_api_error(path, st, rec):
     sid = st.get("session")
     if len(st.get("nudges") or []) >= NUDGE_MAX:   # spent: no transcript lookup every POLL to the limit
         return False
-    turn = api_error_turn(sid) if sid else None   # the cached test next (its lookup is a glob)
+    turn = api_error_turn(sid, st) if sid else None   # the cached test next (its lookup is a glob)
     if not turn or turn["kind"] not in NUDGE_KINDS or not isinstance(st.get("pid"), int):
         return False
     if st.get("probe") or left_behind(rec):
@@ -811,7 +1224,8 @@ def nudge_api_error(path, st, rec):
         return False
     mod = claude_code_adapter()
     # the run's registry is where its record was found: an Orca login's own sessions/ (registry_dirs)
-    mod.sessions_dir = lambda d=_REC_DIR.get(sid, str(RC.SESSIONS)): d
+    reg = _REC_DIR.get(sid, str(RC.SESSIONS))
+    mod.sessions_dir = lambda d=reg: d
     frame = NUDGE_FRAME % (turn["kind"], " ".join(turn["text"].split())[:60])
     target = {"session_id": sid, "pid": st["pid"]}
     try:
@@ -846,9 +1260,45 @@ def reap_orphan(path, st):
     limit = idle_limit(path, st)
     # the watcher looked up once more: ending a watched run would take it from its watcher
     if rec and rec.get("status") == "idle" and idle_s >= limit and watcher_gone(st):
+        stopped = limit_turn(st, rec)
+        lim = stopped["text"] if stopped else None
+        if lim:
+            record_limit_exhaustion(st, lim)
+            requeued = requeue_limit(path, st, lim)
+            if requeued is None:
+                return False   # another requeue holds the lock: retain this run for the next reap
+            if requeued:
+                if not st.get("probe"):
+                    queue_claim("its run ended with no watcher (%s)" % (load(path).get("end_reason") or "requeued (limit)"),
+                                int(time.time()))
+                return True
+            fallback = limit_fallback_state(path, st, stopped)
+            if fallback is None:
+                return False
+            st, rec = fallback
+            idle_s = RC.idle_hours(rec) * 3600
+        out = None if lim else login_turn(st, rec)
+        if out:   # a sign-out: the login marked, the run put back (login_stop_end), as the watcher would have
+            requeued = login_stop_end(path, st, out)
+            if requeued is None:
+                return False
+            if requeued:
+                if not st.get("probe"):
+                    queue_claim("its run ended with no watcher (%s)" % (load(path).get("end_reason") or "requeued (login)"),
+                                int(time.time()))
+                return True
+            fallback = limit_fallback_state(path, st, out, login_turn)
+            if fallback is None:
+                return False
+            st, rec = fallback
+            idle_s = RC.idle_hours(rec) * 3600
+        # the closing line's kind before the process ends: last_kind needs the session's idle registry record,
+        # gone once claude exits (ask-resume-road S1: a RELAYED run keeps its queue entry `relayed`)
+        kind = last_kind(st, rec)
         close_window(st)   # before the process: see close_window
         if end_session(st):
-            finish(path, st, "orphaned: its watcher was gone; idle %d min" % (idle_s // 60))
+            lim_note = ", its last turn hit a usage limit" if lim else ", its login was signed out, " + API_ERROR_END if out else ""
+            finish(path, st, "orphaned: its watcher was gone; idle %d min%s" % (idle_s // 60, lim_note), closing=kind)
             return True
     return False
 
@@ -859,7 +1309,7 @@ def warm(st):
     course it shouldn't count"). The cap is against load and spend, which come from busy sessions.
     The minute: a run that has just started may read idle before its first prompt is taken."""
     rec = session_record(st)
-    return bool(rec) and rec.get("status") == "idle" and RC.idle_hours(rec) * 3600 >= 60
+    return bool(rec) and rec.get("status") == "idle" and RC.idle_hours(rec) * 3600 >= 60 and not limit_stop(st, rec) and not login_stop(st, rec)
 
 
 def working_under(sid):
@@ -948,14 +1398,15 @@ def counted(runs):
 BUSY_STATES = ("submitted", "working")   # a vendor run that waits (input-required, idle) is parked, as a Claude one is
 
 
-def vendor_slots():
+def vendor_slots(except_worker=None):
     """The slots the runs of other CLIs hold here (vendor-fence, F6 of docs/codex-agy-gaps-2026-10-29.md): the
     harness's own Codex and agy runs (each adapter's harness_live; an agy run dispatch started is its own run
     record's, agy.py's `dispatched`) and Orca's non-Claude workers that the orca
     adapter started (its ledger, vendor_live: no Orca call while it is empty), each busy one a slot. The
     adapters are bin/harness's, loaded through it. DISPATCH_RC_VENDORS=0 counts none (a suite's switch). A
     read that fails counts none, said on stderr: the cap is against load, and a count that cannot read
-    never stops a Claude run."""
+    never stops a Claude run. EXCEPT_WORKER is an (adapter, session_id) whose already-busy slot is
+    reused by a resume; match it in this same snapshot, never subtract a parked worker's slot."""
     if os.environ.get("DISPATCH_RC_VENDORS", "1") in ("0", "", "off"):
         return 0
     try:
@@ -972,7 +1423,8 @@ def vendor_slots():
                 if mod is not None and hasattr(mod, verb):
                     # a research-mode run is counted() already, by research_live (round 1: each was counted twice)
                     n += len([r for r in getattr(mod, verb)(ctx) if r.get("state") in BUSY_STATES
-                              and ((r.get("native") or {}).get("mode") or r.get("mode")) != "research"])
+                              and ((r.get("native") or {}).get("mode") or r.get("mode")) != "research"
+                              and (name, r.get("session_id")) != except_worker])
             except Exception as e:   # noqa: BLE001
                 print("dispatch-rc: %s's runs were not counted (%s: %s)" % (name, type(e).__name__, str(e)[:120]), file=sys.stderr)
         return n
@@ -1003,13 +1455,17 @@ def _me():
     return os.environ.get("DISPATCH_RC_ME") or pwd.getpwuid(os.getuid()).pw_name   # the suite's stand-in name
 
 
+def _cap_words(rows):
+    return re.sub(r"\s*:", ": ", " ".join(re.split("[#(]", l, maxsplit=1)[0] for l in rows)).split()
+
+
 def parse_run_cap(host, rows):
     """(raw value, cap) of the first active host row; cap is None for a missing or invalid row."""
     host = re.sub(r"[^a-z0-9-]", "-", host.lower()).strip("-")
-    words = re.sub(r"\s*:", ": ", " ".join(re.split("[#(]", l, maxsplit=1)[0] for l in rows)).split()
-    for i, w in enumerate(words[:-1]):
+    words = _cap_words(rows)
+    for i, w in enumerate(words):
         if w.endswith(":") and re.sub(r"[^a-z0-9-]", "-", w[:-1].lower()).strip("-") == host:
-            v = words[i + 1]
+            v = words[i + 1] if i + 1 < len(words) else ""
             return v, int(v) if re.fullmatch(r"[1-9][0-9]{0,2}", v) else None
     return None, None
 
@@ -1019,6 +1475,115 @@ def run_cap(host=None, default=3):
     host = host or os.environ.get("DISPATCH_HOST") or common.host_name()
     _, cap = parse_run_cap(host, common.config_lines("wharf-runs/run-cap") or [])
     return cap if cap is not None else default
+
+
+_VALUE = r"[1-9][0-9]{0,2}"
+
+
+def _ends_note(rows, i):
+    """True when rows[i] opens an entry: a host word with any value on the same line (judged later, so
+    `buildbox:bad` after a note is malformed, never note text: a narrowing that swallowed a typo'd row would
+    fail open), bar a URL's `//` tail, or a bare `host:` whose next line is a cap. A note split one word per
+    line may hold a time (`12:12`), a date or a timestamp (`2026-11-11:`, `2026-11-11T10:00`) or a label
+    followed by a word on the next line (`why:` `builders`); none of them ends it. `ref:abc` on one line of a
+    note does: it reads malformed, and starts are held with a stderr line (own-cap's fix round, D1-A). So does
+    a time with a letter followed by a cap on the next line (`10am:` `2`), which reads as `2studio:` `4` would:
+    malformed, or a row naming no host. The split shape of a typo (`laptop:` then `four` on the next line) stays
+    note text, as `why:` `builders` must: once split, the two cannot be told apart."""
+    # the host word: letter-led, `*` (malformed later: names no host), or digits, one optional `-_.`, then a letter
+    # (`2studio`, `2-studio`, `2_studio`, `2studio.lab`), never a time, a date or a timestamp
+    m = re.match(r"^([A-Za-z][^\s:#(]*|\*|[0-9]+[-_.]?[A-Za-z][^\s:#(]*)\s*:\s*([^\s#(]*)", rows[i])
+    if not m:
+        return False
+    if m.group(2):
+        return not m.group(2).startswith("//")
+    nxt = rows[i + 1].split() if i + 1 < len(rows) else []
+    return bool(nxt) and bool(re.fullmatch(_VALUE, nxt[0]))
+
+
+def _own_cap_rows(rows):
+    """Canonical entries from a layer, including notes split into one word per line by config writers."""
+    words, note = [], None
+    for i, line in enumerate(rows):
+        # A split note runs on to the next entry (or its closing parenthesis). Only an entry at
+        # the start of a new line ends a # note; a host mentioned inline in a note is still prose.
+        if note and not _ends_note(rows, i):
+            if note == "(" and ")" in line:
+                note = None
+            continue
+        note = None
+        head = re.split(r"([#(])", line, maxsplit=1)
+        words.extend(_cap_words([head[0]]))
+        if len(head) > 1 and (head[1] == "#" or ")" not in head[2]):
+            note = head[1]
+    if len(words) % 2 or any(not re.fullmatch(r"[^\s:#(]+:", words[i])
+                             # a host word that normalises to nothing (`*:`, `---:`) names no host: a narrowing
+                             # that reads as none would fail open, so it is malformed
+                             or not re.sub(r"[^a-z0-9-]", "-", words[i][:-1].lower()).strip("-")
+                             or not re.fullmatch(_VALUE, words[i + 1])
+                             for i in range(0, len(words), 2)):
+        raise ValueError("expected host:1-999")
+    return [words[i] + words[i + 1] for i in range(0, len(words), 2)]
+
+
+def own_cap(host=None):
+    """This user's optional cap, read live. Builders keep their shared machine cap instead."""
+    cfg = common.CONFIG if common is not None else Path(
+        os.environ.get("REGATTA_CONFIG") or Path.home() / ".config" / "regatta").expanduser()
+    # config_read tolerates a broken live layer. This optional narrowing must distinguish no file
+    # from an existing layer that cannot be read, including a dangling link (is_file hides it).
+    layers = []
+    for path in (cfg / "wharf-runs/own-cap", cfg / "live/wharf-runs/own-cap"):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            layers.append(None)
+            continue
+        except OSError as e:
+            say_once("dispatch-rc: wharf-runs/own-cap does not read (%s): %s" % (path, e))
+            return 0
+        if common is None:
+            say_once("dispatch-rc: the core is unavailable and wharf-runs/own-cap is present (%s); starts held" % path)
+            return 0   # without the core, only proven absence of both layers grants the old fallback
+        try:
+            rows = [l.strip() for l in path.read_text(encoding="utf-8-sig").splitlines() if l.strip()]
+        except (OSError, UnicodeError) as e:
+            say_once("dispatch-rc: wharf-runs/own-cap does not read (%s): %s" % (path, e))
+            return 0
+        try:
+            rows = _own_cap_rows(rows)
+        except ValueError:
+            say_once("dispatch-rc: wharf-runs/own-cap has malformed entries (%s); expected host:1-999" % path)
+            return 0
+        layers.append(rows)
+    if common is None:
+        return None
+    host = host or os.environ.get("DISPATCH_HOST") or common.host_name()
+    rows = common.live_merge(layers[1], layers[0])
+    raw, cap = parse_run_cap(host, rows or [])
+    if raw is not None and cap is None:
+        say_once("dispatch-rc: wharf-runs/own-cap %r is no cap (a whole number, 1 to 999)" % raw)
+        return 0   # a present narrowing that cannot be read never grants extra starts
+    return cap
+
+
+def own_refusal(n, cap=None):
+    """Own slots include reservations and vendor runs, never peer slots. Total room is judged separately."""
+    cap = own_cap() if cap is None else cap
+    if cap is None:
+        return None
+    if common is not None:
+        try:
+            source, _ = builder_state()
+            if source is not None:
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
+            pass   # unreadable identity grants no exemption; the existing shared-cap/registry checks also refuse it
+    if cap == 0:
+        return "wharf-runs/own-cap does not read; starts held; the next step waits for a run to end"
+    if n >= cap:
+        return "the own run cap (%d of %d own runs busy); the next step waits for a run to end" % (n, cap)
+    return None
 
 
 def read_peer(d, name):
@@ -1103,8 +1668,239 @@ def builder_refusal():
         if not owner.get("registry_sha256") or source["registry_sha256"] != owner["registry_sha256"] or source["copy_sha256"] != copied:
             raise ValueError("registry differs from the owner's publication")
     except (OSError, ValueError, KeyError, TypeError):
-        return "builder registry or owner publication differs; run builder-host make"
+        return ("builder registry or owner publication differs; the builder's sweep refreshes its copy from the "
+                "owner's publication, else run builder-host make")
     return None
+
+
+# ---- the registry a builder reads, refreshed by its own sweep (builder-registry-refresh, 2026-11-11) -----------------
+#
+# A builder user's config dir holds a copy of the owner's scope registry (wharf/repos.json, its owner's home rewritten to
+# the builder's), and builder_refusal() refuses every claim while the owner's published digest differs from the one the
+# copy was made from. Until 2026-11-11 only `sudo builder-host make` re-copied it, so each registry change stopped every
+# builder's claims until the owner typed two sudo lines per Mac (twice that day). Now:
+#   * the owner's publish_slots() also writes the registry's raw bytes, the ones whose digest runs.json carries, as
+#     `<share>/<owner>/for-<builder>/registry.json` (REGISTRY_DROP), in each drop folder make made there: root's
+#     `builder-host make` makes it the owner's, its group the builder's own, 02750, so the file (0640, the folder's
+#     group on both systems: BSD gives a new file its folder's group, Linux's setgid bit does) reads for the owner and
+#     that builder alone, never for the Mac's other logins (the share is 0755, and runs.json is world-readable);
+#   * the builder's sweep (dispatch-queue's _sweep, before any claim) runs builder_refresh(): when its receipt's
+#     digests no longer match the owner's fresh publication, it reads the drop file and replaces its copy and then its
+#     receipt (each a temp file renamed into place), so builder_refusal passes again with no sudo.
+# Whole bytes, not a slice: the copy must be what make writes (builder-host check compares the two byte for byte), and
+# every reader on a builder reads the same file — the confidential-scope fence (scope_registry, rotation_fence, keel's
+# gate), `guarded`, the hosts and berths a claim is judged by — so a slice would have to know every reader, and a key
+# it left out reads as "none" (a fence that fails open). The digest binds the bytes to the publication the claim
+# compares with. The drop folder confines them to the one user that already holds a copy.
+# Trust, each a refusal that keeps the old copy (and so refuses claims, as before): the drop folder is the owner's and
+# no link; the file is a regular file (O_NOFOLLOW, never a FIFO), the owner's uid, not group- or other-writable, under
+# REGISTRY_BYTES, its sha256 the fresh runs.json's registry_sha256 (a torn or older file differs) and a JSON object as
+# a whole; the receipt names the two homes make rewrote (a receipt from before 2026-11-11 has none: make again once).
+# The fence and the claim read one file: the copy, written whole before the receipt that vouches for it, so a reader
+# between the two finds the copy newer than its receipt and refuses (fail closed) until the receipt follows.
+REGISTRY_DROP = "registry.json"
+REGISTRY_BYTES = 4 << 20
+
+
+def drop_dir(share, owner, builder):
+    return os.path.join(share, owner, "for-" + builder)
+
+
+def builder_copy(raw, owner_home, builder_home):
+    """The builder's copy of the owner's registry RAW: every string under OWNER_HOME/ moved to BUILDER_HOME/, written as
+    make writes it (builder-host's `paths` key). ValueError when RAW is no JSON object."""
+    reg = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    if not isinstance(reg, dict):
+        raise ValueError("the registry is no JSON object")
+    old, new = str(owner_home).rstrip("/") + "/", str(builder_home).rstrip("/") + "/"
+
+    def walk(v):
+        if isinstance(v, str):
+            return new + v[len(old):] if v.startswith(old) else v
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+    return (json.dumps(walk(reg), indent=2, sort_keys=True) + "\n").encode()
+
+
+def published_registry(share, owner, uid, builder, digest):
+    """The owner's published registry bytes for BUILDER, judged as the docstring above says; ValueError naming why not."""
+    d = drop_dir(share, owner, builder)
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        raise ValueError("no drop folder %s (builder-host make makes it)" % d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+        raise ValueError("%s is no folder of the owner's" % d)
+    try:
+        fd = os.open(os.path.join(d, REGISTRY_DROP), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except OSError as e:
+        raise ValueError("%s/%s does not read: %s" % (d, REGISTRY_DROP, e.strerror or type(e).__name__))
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode):
+            raise ValueError("the published registry is no regular file")
+        if fs.st_uid != uid:
+            raise ValueError("the published registry is not the owner's")
+        if fs.st_mode & 0o022:
+            raise ValueError("the published registry is group- or other-writable")
+        if fs.st_size > REGISTRY_BYTES:
+            raise ValueError("the published registry is over %d bytes" % REGISTRY_BYTES)
+        raw = b""
+        while len(raw) <= REGISTRY_BYTES:
+            chunk = os.read(fd, REGISTRY_BYTES + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+    finally:
+        os.close(fd)
+    if len(raw) > REGISTRY_BYTES:
+        raise ValueError("the published registry is over %d bytes" % REGISTRY_BYTES)
+    import hashlib
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("the published registry is not the one the owner's runs.json names (torn, or published since)")
+    return raw
+
+
+def _own_copy_digest(path):
+    """sha256 of PATH when it is a regular file under REGISTRY_BYTES whose last component is no link, else None."""
+    import hashlib
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode) or fs.st_size > REGISTRY_BYTES:
+            return None
+        data = b""
+        while len(data) <= REGISTRY_BYTES:
+            chunk = os.read(fd, REGISTRY_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return hashlib.sha256(data).hexdigest() if len(data) <= REGISTRY_BYTES else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _replace(path, data):
+    """PATH holding DATA (0600), through a temp file beside it renamed into place: a reader sees the old or the new."""
+    fd, tmp = tempfile.mkstemp(prefix=".refresh.", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def builder_refresh(cfg=None, share=None, me=None, dry=False):
+    """As a builder (its sweep, before claims): re-copy the owner's published registry when the receipt no longer matches
+    the owner's fresh publication. (word, text): ("ok", …) nothing owed; ("made", …) the copy and the receipt
+    replaced; ("would", …) under DRY; ("refused", why) the copy kept, claims still refused; None on a host that is no
+    builder. Never raises."""
+    if common is None:
+        return None
+    import hashlib
+    cfg = Path(cfg) if cfg is not None else common.CONFIG
+    try:
+        source, owner = builder_state(cfg, share)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return ("refused", "owner publication missing or stale (%s)" % e)
+    if source is None:
+        return None
+    try:
+        reg = cfg / "wharf/repos.json"
+        # read as root reads a builder's file (builder-host check calls this as root): no link followed, no FIFO
+        # opened to block, bounded; anything but a small regular file reads as no copy, which the refresh replaces
+        copied = _own_copy_digest(str(reg))
+        digest = owner.get("registry_sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return ("refused", "the owner's publication names no registry digest")
+        if copied is not None and source.get("registry_sha256") == digest and source.get("copy_sha256") == copied:
+            return ("ok", "the registry copy matches the owner's publication")
+        oname = source.get("owner")
+        homes = source.get("owner_home"), source.get("builder_home")
+        if not all(isinstance(x, str) and x.startswith("/") for x in homes):
+            return ("refused", "the make receipt names no homes (made before the sweep refreshed it): builder-host make "
+                               "once")
+        share = share or slot_share()
+        uid, _ = read_peer(share, oname)
+        raw = published_registry(share, oname, uid, me or _me(), digest)
+        copy = builder_copy(raw, *homes)
+        if dry:
+            return ("would", "the registry copy refreshed from the owner's publication (%s…)" % digest[:12])
+        receipt = dict(source, registry_sha256=digest, copy_sha256=hashlib.sha256(copy).hexdigest())
+        # the copy first, then the receipt that vouches for it: between the two a claim finds them unmatched and refuses
+        _replace(str(reg), copy)
+        _replace(str(cfg / "wharf-runs/builder-source"),
+                 (json.dumps(receipt, sort_keys=True) + "\n").encode())
+        return ("made", "the registry copy refreshed from the owner's publication (%s…)" % digest[:12])
+    except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
+        return ("refused", "the registry copy kept: %s" % e)
+
+
+def _publish_registry(mine, raw):
+    """The owner's side: RAW (the registry bytes runs.json's digest is of) into each drop folder in MINE that make made,
+    when it differs. A drop folder that is no folder of this user's, or a file that would not take the folder's group,
+    is skipped and said: the builder then keeps its copy and refuses claims, as before."""
+    if raw is None:
+        return
+    try:
+        if not isinstance(json.loads(raw.decode("utf-8")), dict):
+            return
+    except (ValueError, UnicodeDecodeError):
+        return   # a registry torn mid-write is never handed on; the digest in runs.json then matches no drop file
+    for name in sorted(os.listdir(mine)):
+        if not name.startswith("for-"):
+            continue
+        d = os.path.join(mine, name)
+        try:
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                raise ValueError("%s is no folder of this user's" % d)
+            p = os.path.join(d, REGISTRY_DROP)
+            try:
+                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+                try:
+                    fs = os.fstat(fd)
+                    same = (stat.S_ISREG(fs.st_mode) and fs.st_gid == st.st_gid and fs.st_mode & 0o7777 == 0o640
+                            and os.read(fd, len(raw) + 1) == raw)
+                finally:
+                    os.close(fd)
+                if same:
+                    continue
+            except OSError:
+                pass
+            fd, tmp = tempfile.mkstemp(prefix=".registry.", dir=d)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(raw)
+                    os.fchmod(f.fileno(), 0o640)
+                    if os.fstat(f.fileno()).st_gid != st.st_gid:
+                        raise ValueError("a new file in %s does not take its group (no setgid bit: builder-host make "
+                                         "again)" % d)
+                os.replace(tmp, p)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except (OSError, ValueError) as e:
+            say_once("dispatch-rc: the registry not published for %s (%s)" % (name[4:], e))
 
 
 def shared_cap(cap):
@@ -1118,29 +1914,429 @@ def shared_cap(cap):
         return 0   # the claim also gives the repair command; missing data never widens a builder
 
 
-def publish_slots(runs=None, held=None):
+# every phrase account's judge() writes for an Antigravity row, labels and paths aside: main's soft/hard ceilings
+# (week and window pairs, the pace lift, a reserve capped by a live line) beside the legacy forms; a phrase this does
+# not match publishes as "owner account check refused" (the build review after the soft/hard merge, 2026-11-08)
+_AGY_WEEK_WHY = (
+    r"(?:week (?:hard )?ceiling(?:, live|, budgets\.json)?|finish ceiling|"
+    # a reserve day keeps the owner's spelling (account matches it in any case); only weekday letters match
+    r"(?:(?i:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) reserve|last [\d.]+ h of the week)"
+    r"(?:, capped by (?:budgets\.json|lighthouse/week-max|lighthouse/week-soft-max))?)"
+)
+_AGY_SAFE_WHY_RE = re.compile(
+    r"^(?:"
+    r"week [\d.]+% (?:(?:<|≥) [\d.]+% \(" + _AGY_WEEK_WHY + r"\)"
+    r"|under pace [\d.]+% \(soft [\d.]+% " + _AGY_WEEK_WHY + r"(?:, hard [\d.]+%)?\))"
+    r"(?:; no 5-hour window|; resets [A-Za-z0-9 ?:+-]+|"
+    r", 5h [\d.]+% (?:≤ [\d.]+%|< [\d.]+%|under [\d.]+% \(runs whatever the pace\)|"
+    r"under pace [\d.]+% \([\d.]+ points headroom\)|under pace [\d.]+% \(soft [\d.]+%, hard [\d.]+%\)))?"
+    r"|5h [\d.]+% (?:>|≥) [\d.]+%(?: \(window hard ceiling(?:; under pace [\d.]+%)?\))?"
+    r"(?:, [\d.]+ points of margin after an exhaustion)?"
+    r"(?:; under pace [\d.]+%, but [\d.]+ points left < [\d.]+ of headroom|, over pace [\d.]+%)?; resets [A-Za-z0-9 ?:+-]+"
+    r"|cooling down until [A-Za-z0-9 ?:+-]+ \(a window locked\)"
+    r"|locked by Antigravity \([A-Za-z0-9_, ]+\); resets [A-Za-z0-9 ?:+-]+"
+    r"|extra usage on: work here may bill past the plan \(account pick --allow-overage, attended only\)"
+    r"|limits unknown(?: \((?:no probe answered, none cached|no window figures|"
+    r"no Orca antigravity reading cached|no antigravity card in Orca|"
+    r"Orca listed no agent's reading: headless or not ready)\))?"
+    r")$"
+)
+_AGY_LEND_BAR_RE = re.compile(
+    r"^(week [\d.]+% ≥ [\d.]+% )\(lend bar(?:, budgets\.json)?: past it, .+? work only\)(; resets [A-Za-z0-9 ?:+-]+)$"
+)
+
+
+def _sanitize_antigravity_why(why):
+    """Strip labels, emails, tenant/scope names, paths and raw stderr before writing 0o644 runs.json."""
+    if not isinstance(why, str) or not why.strip():
+        return "limits unknown"
+    s = why.strip()
+    m = _AGY_LEND_BAR_RE.fullmatch(s)
+    if m:
+        return "%s(lend bar: past it, own work only)%s" % (m.group(1), m.group(2))
+    if _AGY_SAFE_WHY_RE.fullmatch(s):
+        return s
+    # before the substring checks below: the owner's bad value is quoted and may hold any of their words
+    if s.startswith("rules.") and " is not a number " in s:
+        return "a ceiling rule does not read (the row is refused)"
+    if s.startswith("agy is signed in as "):
+        return "antigravity signed-in account does not match configured row"
+    if "not set up on this machine (" in s or "the one an antigravity run here uses" in s:
+        return "antigravity home is not set up for runs on this host"
+    if ("antigravity rows enabled for " in s or "another antigravity row is enabled for " in s
+            or "parked antigravity rows share " in s):
+        return "multiple antigravity rows share this host's home"
+    if s.startswith("parked (enabled: false"):
+        return "antigravity row is parked"
+    if s.startswith("same login as "):
+        return "antigravity row shares another row's login"
+    if " is confined to " in s:
+        return "antigravity row is confined out of this repo"
+    if "(tenants)" in s or "tenancy does not read" in s:
+        return "repo is denied on this antigravity row by tenancy"
+    if s.startswith("scope ") and " runs on " in s:
+        return "repo runs on another scope login"
+    if ("cannot be read outside claude-host" in s or "has no valid .logins.json.last" in s
+            or s.startswith("logins.json ")):
+        return "limits unknown (owner logins metadata unreadable)"
+    if s.startswith("limits unknown"):
+        return "limits unknown"
+    return "limits unknown (owner account check refused)"
+
+
+def _limits_repo(acct, label, key, env, memo):
+    """`account limits LABEL --repo <KEY's checkout> --cached --json` once per publication: (returncode, stdout), read
+    once and kept in MEMO for the fence and the eligibility loop alike (each asked the same until publish-lock-convoy,
+    2N calls a publication: about 5 min at load 15 on an owner Mac). `--cached` never probes, so neither reader's
+    answer depends on when the other asked, after the label's own probe. Raises as subprocess.run does."""
+    k = (label, key)
+    if k not in memo:
+        try:
+            r = subprocess.run([acct, "limits", label, "--repo", str(common.PROJECTS / key), "--cached", "--json"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, env=env)
+            memo[k] = (r.returncode, r.stdout)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            memo[k] = e
+    if isinstance(memo[k], BaseException):
+        raise memo[k]
+    return memo[k]
+
+
+def _antigravity_fences(acct, labels, keys, now_s, memo=None, env=None):
+    """Fresh routing verdicts even when the owner's probe is cooling down or backed off.
+
+    Old account tools without the separate field grant nothing. Never infer a fence
+    from free text: quota refusals and routing refusals can have the same eligible bit.
+    """
+    memo = {} if memo is None else memo
+    repos = {k: {"eligible": False, "why": "owner routing verdict unavailable"} for k in keys}
+    for label in labels:
+        for key in keys:
+            if repos[key]["eligible"]:
+                continue
+            try:
+                code, out = _limits_repo(acct, label, key, env, memo)
+                rows = json.loads(out) if code == 0 else None
+                row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
+                fence = row.get("fence") if row.get("provider") == "antigravity" and row.get("label") == label else None
+                if isinstance(fence, dict) and type(fence.get("eligible")) is bool:
+                    repos[key] = {"eligible": fence["eligible"],
+                                  "why": "allowed" if fence["eligible"] else _sanitize_antigravity_why(fence.get("why"))}
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return {"at": now_s, "repos": repos}
+
+
+def _publish_antigravity(mine):
+    """Owner's Antigravity ceiling/reading verdict for a builder host (`slot-share`), or None when this
+    user is a builder or has no Antigravity row configured. Publishes `{at, probed_at, eligible, why, repos, fence}` —
+    never login labels, emails, tenant names or paths."""
+    if common is None:
+        return None
+    if os.path.lexists(common.CONFIG / "wharf-runs/builder-source") or common.config_line("wharf-runs/only"):
+        return None
+    acct_env = os.environ.get("HARNESS_ACCOUNT") or os.environ.get("REGATTA_ACCOUNT")
+    acct_file = Path(os.environ.get("ACCOUNTS_FILE") or (common.CONFIG / "lighthouse/accounts.json"))
+    if not os.path.lexists(acct_file):
+        return None
+    now_s = int(time.time())
+    try:
+        raw = json.loads(acct_file.read_text())
+    except (OSError, ValueError):
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "limits unknown (owner accounts.json unreadable)", "repos": {}}
+    rows = raw.get("accounts") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return None
+    if not any(isinstance(r, dict) and r.get("provider") == "antigravity" for r in rows):
+        return None
+    labels = [r["label"] for r in rows if isinstance(r, dict) and r.get("provider") == "antigravity"
+              and r.get("enabled", True) is not False and isinstance(r.get("label"), str) and r["label"].strip()]
+    if not labels:
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "no enabled antigravity row in owner accounts.json", "repos": {}}
+    acct = acct_env or str(common.tool("account") or "")
+    if not acct or not os.path.isfile(acct):
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "limits unknown (owner account tool missing)", "repos": {}}
+    reg, torn = common.read_registry()
+    if torn:
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "limits unknown (owner repos.json unreadable)", "repos": {}}
+    q_lines, q_why = common.config_read("wharf-runs/queue-repos")
+    if q_why:
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "limits unknown (owner queue-repos unreadable)", "repos": {}}
+    q_keys = []
+    if q_lines is not None:
+        last = None
+        for words in (l.split() for l in q_lines):
+            if words == ["pinned"] and last:
+                continue
+            if words:
+                last = words[0]
+                q_keys.append(last)
+    else:
+        q_keys = ["regatta"]
+    reg_repos = (reg or {}).get("repos") or {}
+    cand_keys = []
+    for k in [*(reg_repos.keys() if isinstance(reg_repos, dict) else ()), *q_keys, "regatta"]:
+        if not isinstance(k, str):
+            continue
+        k = k.strip()
+        if not k or k in (".", "..") or k.startswith("/") or ".." in Path(k).parts or k in cand_keys:
+            continue
+        cand_keys.append(k)
+    open_keys = []
+    try:
+        for k in cand_keys:
+            if not common.fenced_scopes(k, reg or {}) and not common.fenced_scopes(str(common.PROJECTS / k), reg or {}):
+                open_keys.append(k)
+    except Exception:   # noqa: BLE001 — fail closed if registry does not walk
+        return {"at": now_s, "probed_at": now_s, "eligible": False,
+                "why": "limits unknown (owner scope registry unreadable)", "repos": {}}
+    probe_env = dict(os.environ, ACCOUNT_PROBE_TIMEOUT="8", ACCOUNT_PROBE_TRIES="1", ACCOUNT_ORCA_TIMEOUT="8")
+    memo = {}
+    prev = None
+    try:
+        prev = json.loads(Path(mine, "runs.json").read_text()).get("antigravity")
+    except (OSError, ValueError, AttributeError):
+        prev = None
+    if (isinstance(prev, dict) and prev.get("eligible") is False and not prev.get("probe_ok")
+            and isinstance(prev.get("probed_at"), int) and not isinstance(prev.get("probed_at"), bool)
+            and 0 <= now_s - prev["probed_at"] < 300):
+        prev_why = _sanitize_antigravity_why(prev.get("why"))
+        prev_repos = prev.get("repos") if isinstance(prev.get("repos"), dict) else {}
+        repos_out = {}
+        for k in open_keys:
+            pr = prev_repos.get(k) if isinstance(prev_repos.get(k), dict) else None
+            repos_out[k] = {"eligible": False,
+                            "why": _sanitize_antigravity_why(pr.get("why")) if pr else prev_why}
+        return {"at": now_s, "probed_at": prev["probed_at"], "eligible": False,
+                "probe_ok": False, "why": prev_why, "repos": repos_out,
+                "fence": _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env)}
+    whys = []
+    probe_ok = False
+    repos_out = {k: {"eligible": False, "why": "limits unknown"} for k in open_keys}
+    repo_whys = {k: [] for k in open_keys}
+    for label in labels:
+        try:
+            r = subprocess.run([acct, "limits", label, "--json"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, env=probe_env)
+            arr = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            whys.append("limits unknown")
+            for k in open_keys:
+                repo_whys[k].append("limits unknown")
+            continue
+        row_o = arr[0] if isinstance(arr, list) and arr and isinstance(arr[0], dict) else None
+        base_why = _sanitize_antigravity_why(
+            (row_o or {}).get("why") if isinstance(row_o, dict) and row_o.get("why")
+            else ("limits unknown (owner account check refused)" if r.returncode != 0 else "limits unknown")
+        )
+        if not isinstance(row_o, dict) or not isinstance(row_o.get("limits"), dict):
+            whys.append(base_why)
+            for k in open_keys:
+                repo_whys[k].append(base_why)
+            continue
+        probe_ok = True
+        row_any_ok = False
+        for k in open_keys:
+            if repos_out[k]["eligible"] is True:
+                continue
+            try:
+                code_k, out_k = _limits_repo(acct, label, k, probe_env, memo)
+                arr_k = json.loads(out_k) if code_k == 0 and out_k.strip() else None
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                repo_whys[k].append("limits unknown")
+                continue
+            ro_k = arr_k[0] if isinstance(arr_k, list) and arr_k and isinstance(arr_k[0], dict) else None
+            why_k = _sanitize_antigravity_why(
+                (ro_k or {}).get("why") if isinstance(ro_k, dict) and ro_k.get("why")
+                else ("limits unknown (owner account check refused)" if code_k != 0 else "limits unknown")
+            )
+            if row_o.get("eligible") is True and isinstance(ro_k, dict) and ro_k.get("eligible") is True:
+                repos_out[k] = {"eligible": True, "why": why_k}
+                row_any_ok = True
+            else:
+                repo_whys[k].append(base_why if isinstance(ro_k, dict) and ro_k.get("eligible") is True else why_k)
+        whys.append(base_why if row_any_ok else (repo_whys[open_keys[0]][-1] if open_keys and repo_whys[open_keys[0]] else base_why))
+    for k in open_keys:
+        if repos_out[k]["eligible"] is not True:
+            repos_out[k] = {"eligible": False, "why": "; ".join(repo_whys[k]) or "limits unknown"}
+    # after each label's probe (the routing verdict reads the same --cached answer the eligibility loop just read)
+    fence = _antigravity_fences(acct, labels, open_keys, now_s, memo, probe_env)
+    if any(v.get("eligible") is True for v in repos_out.values()):
+        ok_why = next((v["why"] for v in repos_out.values() if v.get("eligible") is True and v.get("why")), "eligible")
+        return {"at": now_s, "probed_at": now_s, "eligible": True, "probe_ok": True, "why": ok_why, "repos": repos_out,
+                "fence": fence}
+    top_why = "; ".join(whys) if whys else ("no non-fenced open repos configured" if not open_keys else "limits unknown")
+    return {"at": now_s, "probed_at": now_s, "eligible": False, "probe_ok": probe_ok, "why": top_why, "repos": repos_out,
+            "fence": fence}
+
+
+# ---- the publication's two locks (publish-lock-convoy, 2026-11-25) ------------------------------------------------
+# A count (the `live` verb dispatch's start runs under its start lock, busy() in a claim and the poll's claim) published
+# through publish_slots, which until then probed the owner's Antigravity row inside the publish flock: per open repo,
+# two `account limits --repo` calls, 2-4 s each at load 15, so one publication held the flock for minutes and every
+# count behind it held dispatch's start lock as long (an owner Mac, 2026-11-25: 122 of 141 queue no-room events "the start
+# lock is held"; one cProfile, 105 of 118 s in flock). Now:
+#   * a count never probes: it carries the last runs.json's `antigravity` block, its `at` and `fence.at` as they are, so
+#     a stale block still reads stale at the builder (agybuild's SLOT_FRESH), and it waits COUNT_WAIT at most for the
+#     flock, then counts without publishing (the peers are still read);
+#   * only the unlocked publications refresh the block: the `refresh` verb, which the sweep (dispatch-queue's _sweep),
+#     the watcher's start and the `publish` verb start detached (refresh_soon) once the block is AG_REFRESH old; it
+#     probes BEFORE the flock, under `.antigravity.lock` taken non-blocking, so two refreshers never both probe, and
+#     the flock is held only for the count and the write.
+# The block's age at a builder's read is at most AG_REFRESH + the sweep's interval + one probe's time (the `at` is
+# stamped as the probe starts): 300 + 600 + the probe, inside SLOT_FRESH (1200) while a probe takes under 300 s.
+AG_REFRESH = 300
+COUNT_WAIT = 3       # a count's wait for the publish flock: the hold is a count and a write, seconds at most
+UNLOCKED_WAIT = 60   # a publication no start lock waits on (the watcher's, the publish and refresh verbs)
+AG_PROBED = False    # set once this process's publish_slots probed the Antigravity block (`refresh --force` reads it)
+_CARRY = object()
+
+
+def _flock_within(fd, wait):
+    """FD's exclusive flock within WAIT seconds (LOCK_NB, retried every 0.1 s): True, or False when still held."""
+    end = time.monotonic() + max(0.0, wait)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
+
+
+def _own_lock(mine, name):
+    """An fd on MINE/NAME, this user's regular file (no link followed), for flock; raises when it is anything else."""
+    fd = os.open(os.path.join(mine, name), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode) or fs.st_uid != os.getuid():
+            raise ValueError("slot publication lock %s is not this user's regular file" % name)
+    except BaseException:   # cq: broad-except closes then re-raises
+        os.close(fd)
+        raise
+    return fd
+
+
+def _own_folder():
+    """`<share>/<me>`, this user's folder and no link, or None with no slot share; raises OSError otherwise."""
+    d = slot_share()
+    if not d:
+        return None
+    mine = os.path.join(d, _me())
+    st = os.lstat(mine)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise OSError("%s is not this user's folder" % mine)
+    return mine
+
+
+def _published_ag(mine):
+    """The `antigravity` block of this user's runs.json as published, or None."""
+    try:
+        ag = json.loads(Path(mine, "runs.json").read_text()).get("antigravity")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return ag if isinstance(ag, dict) else None
+
+
+def _ag_publisher():
+    """True where this user publishes an Antigravity block at all: an owner (no builder receipt, no `only`) whose
+    accounts registry holds an antigravity row, or does not read (_publish_antigravity then publishes a block that
+    holds). Cheap: one file read, no account call. An owner with no such row is no publisher: its block never exists,
+    so ag_due would read it due for good and every trigger would start a refresh (the build review, round 1)."""
+    if common is None:
+        return False
+    if os.path.lexists(common.CONFIG / "wharf-runs/builder-source") or common.config_line("wharf-runs/only"):
+        return False
+    path = os.environ.get("ACCOUNTS_FILE") or (common.CONFIG / "lighthouse/accounts.json")
+    if not os.path.lexists(path):
+        return False
+    try:
+        raw = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return True
+    # _publish_antigravity's own shape tests: a registry that parses into another shape publishes no block, so it
+    # is no publisher either, or ag_due would read it due for good (the landing review)
+    rows = raw.get("accounts") if isinstance(raw, dict) else None
+    return isinstance(rows, list) and any(isinstance(r, dict) and r.get("provider") == "antigravity" for r in rows)
+
+
+def ag_due(mine, now=None):
+    """True when MINE's published Antigravity block (or its routing verdict) is AG_REFRESH old, from the future, or
+    missing, so a refresh probes again."""
+    ag = _published_ag(mine)
+    now = time.time() if now is None else now
+    if ag is None:
+        return True
+    fence = ag.get("fence")
+    ats = [ag.get("at")] + ([fence.get("at")] if isinstance(fence, dict) else [])
+    for at in ats:
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= now - at < AG_REFRESH:
+            return True
+    return False
+
+
+def refresh_soon():
+    """Start `dispatch-rc refresh` detached when this user's Antigravity block is due (ag_due), else nothing: the
+    sweep's, the watcher's start and the `publish` verb's road to a fresh block, so none of them waits on the probe.
+    Never raises, never waits; the child's `.antigravity.lock` stops a second prober."""
+    try:
+        if not _ag_publisher():
+            return None
+        mine = _own_folder()
+        if not mine or not ag_due(mine):
+            return None
+        fd = _own_lock(mine, ".antigravity.lock")
+        try:
+            if not _flock_within(fd, 0):
+                return None   # a refresh is probing now: another child would only carry and publish again
+        finally:
+            os.close(fd)   # released before the child takes it
+        return subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                cwd=mine)
+    except Exception as e:   # noqa: BLE001  # cq: broad-except a refresh never stops its caller
+        say_once("dispatch-rc: the Antigravity refresh did not start (%s: %s)" % (type(e).__name__, e))
+        return None
+
+
+def publish_slots(runs=None, held=None, refresh=True, wait=UNLOCKED_WAIT):
     """This user's live runs not parked (RUNS, live()'s states, else read now) into `<share>/<me>/runs.json`: a fresh
     temp (mkstemp: O_EXCL, never a planted link) renamed into place, in a folder that is this user's and no link.
     HELD: the claim reservations the caller counted (busy()), so a claim is seen before its run starts; when omitted,
     read the queue's current held() count, so a periodic publication drops spent reservations even with no new claims.
-    Called at each count, at each run's watcher start and after a headless run's record, so a run just started is seen by the other
+    REFRESH: True probes the owner's Antigravity block now, "due" only when ag_due says so (read again under the
+    lock), False carries the published block as it is (a count's: the section above). The probe runs before the
+    publish flock, under `.antigravity.lock` taken non-blocking: held by another refresher, this one carries. WAIT: the
+    seconds the publish flock is waited for (COUNT_WAIT under a start lock); past it nothing is written.
+    Called at each count but the pending poll's room check (peer_slots publish=False), at each run's watcher start and after a headless run's record, so a run just started is seen by the other
     user's next count. Each user's start lock is its own, so two counts in the same seconds can still both take the
     last slot: the cap is against load, and a cross-user lock would let either user stall the other. Never raises; a
-    share that will not take it is said once."""
-    d = slot_share()
-    if not d:
-        return
-    lock = None
+    share that will not take it is said once. True when runs.json was written."""
+    lock = ag_lock = None
     try:
-        mine = os.path.join(d, _me())
-        st = os.lstat(mine)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-            raise OSError("%s is not this user's folder" % mine)
-        import fcntl
-        lock = os.open(os.path.join(mine, ".publish.lock"), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        if not stat.S_ISREG(os.fstat(lock).st_mode) or os.fstat(lock).st_uid != os.getuid():
-            raise ValueError("slot publication lock is not this user's regular file")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine = _own_folder()
+        if not mine:
+            return False
+        ag = _CARRY
+        if refresh and _ag_publisher():
+            ag_lock = _own_lock(mine, ".antigravity.lock")
+            # a forced refresh (refresh=True: `refresh --force`, a person's "now") waits out a probe going on rather
+            # than carry the block it set out to replace; the due road never waits (the landing review, round 2)
+            if _flock_within(ag_lock, UNLOCKED_WAIT if refresh is True else 0) and (refresh is True or ag_due(mine)):
+                global AG_PROBED
+                ag = _publish_antigravity(mine)
+                AG_PROBED = True
+        lock = _own_lock(mine, ".publish.lock")
+        if not _flock_within(lock, wait):
+            say_once("dispatch-rc: the slot publication waited %ss for another's lock; %s" % (
+                wait, "nothing published" if ag is _CARRY else "the Antigravity probe made was not published"))
+            return False
         runs = [st for _, st in live(reap=False)] if runs is None else runs
         rows = [{"pid": x["pid"], "proc_start": x.get("proc_start") or ""}
                 for x in runs if not parked(x) and isinstance(x.get("pid"), int)]
@@ -1155,21 +2351,39 @@ def publish_slots(runs=None, held=None):
         slots = counted([(None, x) for x in runs]) + vendor_slots() + held
         import hashlib
         try:
-            digest = hashlib.sha256((common.CONFIG / "wharf/repos.json").read_bytes()).hexdigest()
+            raw = (common.CONFIG / "wharf/repos.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
         except OSError:
-            digest = None
+            raw = digest = None
+        # the bytes before the runs.json that names their digest: a builder that reads a fresh digest finds them there
+        # (or newer ones, which it refuses until the next publication). A builder publishes no registry of its own
+        if not (os.path.lexists(common.CONFIG / "wharf-runs/builder-source") or common.config_line("wharf-runs/only")):
+            try:
+                _publish_registry(mine, raw)
+            except Exception as e:   # noqa: BLE001 — the drop never costs the runs.json the cap reads
+                say_once("dispatch-rc: the registry not published (%s: %s)" % (type(e).__name__, e))
         cap = int(os.environ.get("DISPATCH_MAX_RUNS") or run_cap())
+        payload = {"at": int(time.time()), "runs": rows, "slots": slots, "held": held,
+                   "registry_sha256": digest, "cap": cap}
+        if ag is _CARRY:
+            # read under the flock: the block the last writer left, its `at` and `fence.at` unchanged. A builder (or a
+            # host whose agy rows went) carries none: its block would stand for an owner verdict it no longer makes
+            ag = _published_ag(mine) if _ag_publisher() else None
+        if ag is not None:
+            payload["antigravity"] = ag
         fd, tmp = tempfile.mkstemp(prefix=".runs.", dir=mine)
         with os.fdopen(fd, "w") as f:
-            json.dump({"at": int(time.time()), "runs": rows, "slots": slots, "held": held,
-                       "registry_sha256": digest, "cap": cap}, f)
+            json.dump(payload, f)
         os.chmod(tmp, 0o644)
         os.replace(tmp, os.path.join(mine, "runs.json"))
+        return True
     except Exception as e:   # noqa: BLE001 — the count goes on without it
         say_once("dispatch-rc: wharf-runs/slot-share did not take this user's runs (%s: %s)" % (type(e).__name__, e))
+        return False
     finally:
-        if lock is not None:
-            os.close(lock)
+        for fd in (lock, ag_lock):
+            if fd is not None:
+                os.close(fd)
 
 
 def _ps_uid_start(pid):
@@ -1233,15 +2447,18 @@ def peer_runs(d, name):
     return min(PEER_MAX, peer_cap(name), n + extra)
 
 
-def peer_slots(runs=None, held=None):
+def peer_slots(runs=None, held=None, publish=True):
     """The slots the other users' runs hold on this Mac (peer_runs, each other user's folder in the share), this
     user's own published first (publish_slots, from RUNS when the caller has them). No share counts 0, as does a
     peer whose file does not read, said once on stderr: the cap is against load, and a count that cannot read never
-    stops a run (as vendor_slots)."""
+    stops a run (as vendor_slots). PUBLISH False reads the peers only: the pending poll's minute room check
+    (dispatch-queue's poll_tend), which must not rewrite runs.json each idle minute (poll-always's D1-A; no
+    publication probes account limits since publish-lock-convoy: only `dispatch-rc refresh` does); the sweep's sampler, claims and watchers keep this user's publication fresh (PEER_FRESH)."""
     d = slot_share()
     if not d:
         return 0
-    publish_slots(runs, held)
+    if publish:
+        publish_slots(runs, held, refresh=False, wait=COUNT_WAIT)   # a count: no probe, a short wait (the section above)
     me, n = _me(), 0
     try:
         names = sorted(os.listdir(d))
@@ -1307,24 +2524,41 @@ def unfinished(repo, topic, reap=True):
     return [(p, st) for p, st in sorted(out.items()) if st.get("topic") == topic and same_repo(st.get("repo"), repo)]
 
 
-def transcript(sid):
+def transcript(sid, st=None):
     # every login's dir, as last_prompt: a login whose projects/ is not linked to ~/.claude's
     # would otherwise hide its answer from the start test (review 2026-10-15)
-    hits = glob.glob(os.path.join(HOME, ".claude*", "projects", "*", sid + ".jsonl"))
-    return hits[0] if hits else None
+    dirs = []
+    if isinstance(st, dict):
+        dirs.append(os.path.expanduser(st.get("config_dir") or os.path.join(HOME, ".claude")))
+    if sid in _REC_DIR:
+        dirs.append(os.path.dirname(_REC_DIR[sid]))
+    if not isinstance(st, dict) and os.environ.get("CLAUDE_CONFIG_DIR"):
+        dirs.append(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]))
+    dirs += [os.path.dirname(d) for d in registry_dirs(st)]
+    dirs += sorted(glob.glob(os.path.join(HOME, ".claude*")))
+    seen = set()
+    for d in dirs:
+        d = os.path.abspath(d)
+        if d in seen:
+            continue
+        seen.add(d)
+        hits = glob.glob(os.path.join(d, "projects", "*", sid + ".jsonl"))
+        if hits:
+            return hits[0]
+    return None
 
 
-def last_prompt(sid):
+def last_prompt(sid, st=None):
     """Epoch of the last prompt typed into session `sid` (a user entry that is no tool result), in
     any login's config dir; 0 when it has none, None when no transcript is found."""
-    hits = glob.glob(os.path.join(HOME, ".claude*", "projects", "*", sid + ".jsonl"))
-    if not hits:
+    t = transcript(sid, st)
+    if not t:
         return None
     last = None
     try:
         # errors="replace": a multibyte character half-written at the end of the file would
         # otherwise raise out of the watcher, and a dead watcher frees no slot (review 2026-10-15)
-        with open(hits[0], errors="replace") as f:
+        with open(t, errors="replace") as f:
             for line in f:
                 if '"type":"user"' not in line or '"toolUseResult"' in line or '"tool_result"' in line:
                     continue
@@ -1342,21 +2576,57 @@ def last_prompt(sid):
         return 0
 
 
-def replied(sid):
-    """The transcript holds an answer: the session was busy, whether or not a poll caught it."""
-    t = transcript(sid)
+def replied(sid, st=None, since=None):
+    """The transcript holds an answer: the session was busy, whether or not a poll caught it. `since` (epoch
+    seconds): only an answer stamped then or later counts — a continued run's transcript holds its earlier
+    answers (resumed_since)."""
+    t = transcript(sid, st)
     try:
         with open(t, errors="replace") as f:
-            return any('"type":"assistant"' in line for line in f)
+            for line in f:
+                if '"type":"assistant"' not in line:
+                    continue
+                if since is None:
+                    return True
+                at = entry_time(line)
+                if at is not None and at >= since:
+                    return True
     except (OSError, TypeError):
         return False
+    return False
 
 
-def last_turn(sid):
+def entry_time(line):
+    """A transcript entry's own `timestamp` as epoch seconds, or None when it has none that reads."""
+    try:
+        ts = json.loads(line).get("timestamp")
+        return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+# a run's `started` is whole seconds, stamped once dispatch has read claude's pid (seconds of polling under load), so
+# its prompt row may come a little before it; its first answer comes after its first request, later still
+RESUME_SLACK = 2
+
+
+def resumed_since(st):
+    """For a continued run (dispatch --start --resume, its record's `resumed_from`, a fork included): the time its
+    own entries begin, so the start test reads this run's turn and never the session's earlier ones (lookout-realtime
+    S6: such a run was never "never busy" and was ended idle after 10 minutes instead). None for any other run."""
+    if not st.get("resumed_from"):
+        return None
+    try:
+        return float(st.get("started")) - RESUME_SLACK
+    except (TypeError, ValueError):
+        return None
+
+
+def last_turn(sid, st=None):
     """When the session last said or heard something: the transcript's last user or assistant
     entry. Not its mtime, which the shutdown rewrites (probed 2026-10-04: "0 min ago" for a run
     idle 10 min)."""
-    t, last = transcript(sid), None
+    t, last = transcript(sid, st), None
     try:
         with open(t) as f:
             for line in f:
@@ -1730,7 +3000,7 @@ def drop_end_held(st):
 
 
 def push_run(st, timeout=120, wait=None):
-    """Push the run's branch before its end (DISPATCH_MAX_H, `dispatch --end`), and log what happened: an unattended run
+    """Push the run's branch before its end (the lifetime cap, `dispatch --end`), and log what happened: an unattended run
     is one turn, so the checkpoint hook's Stop push never came, and the S6 run of 2026-11-01 was ended
     with 22 commits GitHub never saw (run-push-midturn; the wharf-runs CHANGELOG entry). The hook's own push
     verb: publish(), never --force, never a branch that landed; a refused push (a rebased branch, a
@@ -1738,6 +3008,11 @@ def push_run(st, timeout=120, wait=None):
     stop gives `dispatch --end` 120 s). True when the verb exited 0 (pushed, nothing to push, or it stepped
     back for another push of the checkout)."""
     wt, branch = st.get("wt"), st.get("branch") or "?"
+    if st.get("no_push"):
+        # a vendor build's merge run (dispatch's no_push, merge-hold-heal): its launcher alone publishes the merge it
+        # proved, so no end of the run pushes what the run concluded by itself; nothing to push is a success
+        say("not pushing %s before its end: a vendor build's merge run, which its launcher publishes" % branch)
+        return True
     if not wt or not os.path.isdir(wt):
         say("not pushing %s before its end: no worktree on the record" % branch)
         return False
@@ -1894,11 +3169,11 @@ def queue_home_set():
 
 # a fired job's own words, which a claim from inside its run must not carry: dispatch reads DISPATCH_LABEL
 # as "I am a launchd job", and the rest name that job's log, year and queue claim
-JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PREFER")
+JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_PUT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PIN_WHY", "DISPATCH_HOST_PREFER", "DISPATCH_QUEUE_HERE")
 
 
 # False in the queue's own process (dispatch-queue's rc_mod()): a run its claim or sweep ends there is ended
-# under dispatch's start lock, and a claim from finish() would wait 150 s on the lock its own parent holds,
+# under dispatch's start lock, and a claim from finish() would wait on the lock its own parent holds,
 # then give up while a job fired meanwhile dropped the entry (S2a's landing review, item 1). The queue's own
 # pass claims what that end freed; nothing else needs to
 CLAIM_AT_END = True
@@ -1932,12 +3207,48 @@ def lands_after(st, rec=None):
     return st.get("yolo") == 1 or st.get("task_mode") in ("yolo", "dnd") or handed_said(st, rec)
 
 
-def finish(path, st, reason):
+@contextlib.contextmanager
+def record_lock(path):
+    """The record's writers that read, judge and save it (finish, the watcher's poll, end_run's `ending`)
+    hold this, so none saves a copy it read before another's end record. A separate inode: save() replaces
+    the record, so locking the record itself would let a later opener pass the lock. Keep this file;
+    unlinking it would create the same race. A lock file that cannot be made (a folder this login may not write)
+    leaves the writer as it was before the lock: unserialized, never refused."""
+    try:
+        lock = open(path + ".finish.lock", "a")
+    except OSError:
+        yield
+        return
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def finish(path, st, reason, closing=None):
     """After the claude process: the screen, the window, the lock, the record. Once: a run
-    ended by `--end` or an orphan reaper is not re-ended by its watcher."""
+    ended by `--end` or an orphan reaper is not re-ended by its watcher. CLOSING, the kind of the run's last reply
+    (last_kind, read by the caller before the process ended), goes into the record's own `closing` key, never into
+    `end_reason`, which the harness adapter, yolo_launch, helm's stalls and the queue's sweep judge by prefix:
+    dispatch's queue_ended and the sweep read it, and a `relayed` one keeps the build's queue entry for its
+    skipper's answer (ask-resume-road S1)."""
+    with record_lock(path):
+        if not _finish_once(path, st, reason, closing):
+            return
+    # every caller calls this once claude is gone, so the session's own checks have no reader left; outside the
+    # record's lock, as it waits up to CHECK_STOP_WAIT for them to go
+    stop_session_checks(st)
+    # no fire path behind a run whose watcher is gone (an orphan a reap, tidy or after() ended): its slot is
+    # free and nothing else claims it (S2). A watched run's fire path claims at its end, after its launch
+    # a requeued run (S10) hands its slot to nobody here: its Mac is about to sleep, or its owner said so by hand
+    if watcher_gone(st) and not st.get("probe") and not str(reason).startswith("requeued"):
+        queue_claim("its run ended with no watcher (%s)" % reason, st["ended"])
+
+
+def _finish_once(path, st, reason, closing):
+    """Cleanup and the end record, under finish's per-record lock; False when already ended."""
     try:
         if load(path).get("ended"):
-            return
+            return False
     except (OSError, ValueError):
         pass
     if st.get("screen"):
@@ -1963,27 +3274,53 @@ def finish(path, st, reason):
     if guard:   # recorded once, at the end, for --status and the overview's Blocked column
         st["ask_guard"] = guard
     st.update(ended=int(time.time()), end_reason=reason)
+    if closing:
+        st["closing"] = closing
     save(path, st)
-    say("ended session %s (%s)" % (st["session"], reason))
-    # no fire path behind a run whose watcher is gone (an orphan a reap, tidy or after() ended): its slot is
-    # free and nothing else claims it (S2). A watched run's fire path claims at its end, after its launch
-    # a requeued run (S10) hands its slot to nobody here: its Mac is about to sleep, or its owner said so by hand
-    if watcher_gone(st) and not st.get("probe") and not str(reason).startswith("requeued"):
-        queue_claim("its run ended with no watcher (%s)" % reason, st["ended"])
+    say("ended session %s (%s%s)" % (st["session"], reason, "; closing " + closing if closing else ""))
+    return True
 
 
-def checks_on(wt):
+def probe_beat(st, answered):
+    """The per-login probe's beat (S6, orca-launcher design): `clock canary beat probe --login L`,
+    written when the probe's session answered, which is the first turn of an interactive start of
+    that login. A probe with no recorded login (no registry here) beats nothing; one with no answer
+    beats nothing either, so its start file (dispatch wrote it) stays the proof it failed."""
+    login = st.get("probe_login")
+    if not login:
+        return
+    if not answered:
+        say("probe: %s's session gave no answer, so no first turn: no beat" % login)
+        return
+    clock = os.environ.get("DISPATCH_CLOCK") or os.path.join(HERE, "clock")
+    try:
+        r = subprocess.run([clock, "canary", "beat", "probe", "--login", login, "--every", "1440"],
+                           capture_output=True, text=True, timeout=30)
+        out = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+        say("probe beat: %s" % (out[0] if out else "exit %d" % r.returncode) if r.returncode == 0
+            else "probe: the beat for %s failed (exit %d): %s" % (login, r.returncode, out[0] if out else ""))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say("probe: the beat for %s failed: %s" % (login, e))
+
+
+def checks_on(wt, strict=False):
     """wharf-runs' `check` processes running on worktree WT: [{"pid", "out"}], out its --out folder or
     None. Read from ps, not check's slots: a check waiting for a slot holds none (the cut of
-    2026-11-02 waited). A path with a space splits and is missed: a missed check is the old end."""
+    2026-11-02 waited). A path with a space splits and is missed: a missed check is the old end.
+    STRICT raises when ps does not answer, for a reader that must tell "no check" from "unread"
+    (autofinish-run's cut_checks_alive, finish-turn-end's landing review)."""
     if not wt:
         return []
     want = os.path.realpath(wt)
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True,
-                             timeout=10).stdout
+        r = subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
+        if strict:
+            raise
         return []
+    out = r.stdout
+    if strict and r.returncode != 0 and not out.strip():
+        raise OSError("ps exited %d with nothing read" % r.returncode)   # as stalls' is_check_of reads it: unread
     found = []
     for line in out.splitlines():
         parts = line.split()
@@ -2001,6 +3338,108 @@ def checks_on(wt):
     return found
 
 
+def run_max_s(st: dict) -> float:
+    """The run's lifetime cap in seconds: its record's `max_h` (dispatch's chain_record), else MAX_S. A value that does
+    not read as a finite number of hours, 0 or more, is MAX_S: a torn word must never make a run immortal."""
+    try:
+        h = float(str(st.get("max_h")))
+    except (TypeError, ValueError):
+        return MAX_S
+    return h * 3600 if math.isfinite(h) and h >= 0 else MAX_S
+
+
+def cap_key(st: dict) -> str:
+    """The variable that set this run's cap, for its log lines."""
+    return "DISPATCH_FINISH_MAX_H" if st.get("life") == "finish" else "DISPATCH_MAX_H"
+
+
+# How long stop_session_checks waits for a TERMed check to go: its traps end it at once in a `wait`, and within its
+# slot poll (CHECK_SLOT_POLL, 5 s) while it queues; a check still there past this is named, never sent SIGKILL (a
+# killed check leaves its suite's process group running while the next waiter takes over its slot)
+CHECK_STOP_WAIT = float(os.environ.get("DISPATCH_CHECK_STOP_S", "15"))
+
+
+def in_own_scratch(out: "str | None", sid: "str | None") -> bool:
+    """True when OUT, a check's --out, lies in session SID's own scratch folder: SCRATCH/<project>/<SID>/…, where Claude
+    Code keeps a session's scratch folder and tasks (as working_under reads them) and the finish skill's unattended
+    `nohup check … --out <dir under the scratch folder>` writes. Real paths both, as /tmp is /private/tmp; a relative
+    --out, or none (check's default, under the home folder's caches), names no session and reads False."""
+    if not out or not sid or not os.path.isabs(out):
+        return False
+    rel = os.path.relpath(os.path.realpath(out), os.path.realpath(SCRATCH))
+    parts = rel.split(os.sep)
+    return not rel.startswith("..") and len(parts) >= 3 and parts[1] == str(sid)
+
+
+def session_live_elsewhere(sid: str, st: "dict | None" = None) -> bool:
+    """Another run, not ended and its claude alive, carries this session id: a plain `--resume` keeps the id, so a
+    stale record tidy ends late shares its scratch folder with the live run that resumed it (the finish review).
+    Or any live claude does, dispatched or not: a person's own `claude --resume <sid>` has no record in RUNS, only
+    a session record in some login's registry (registry_dirs, every one of them: AGENTS.md's trap, a session registry
+    is not one folder), so a record there with this id and a live pid counts too (finish-cap-16h's landing review).
+    A dead run's pid reused by another process reads live: the safe side, its checks are left running."""
+    for path in glob.glob(os.path.join(RUNS, "*.json")):
+        try:
+            o = load(path)
+        except (OSError, ValueError):
+            continue
+        if o.get("session") == sid and not o.get("ended") and same(o):
+            return True
+    for d in registry_dirs(st):
+        for path in glob.glob(os.path.join(d, "*.json")):
+            try:
+                with open(path) as f:
+                    rec = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("sessionId") == sid and alive(rec.get("pid")):
+                return True
+    return False
+
+
+def stop_session_checks(st: dict) -> list:
+    """At a session's end, stop the wharf-runs checks it started that still run: a check on the run's worktree
+    (checks_on) whose --out lies in this session's own scratch folder (in_own_scratch). The finish skill's unattended
+    check is nohup'd, so it outlives claude, and nobody is left to read its verdict: one ran from 05:15 to past 16:00
+    on 2026-11-24, holding one of that Mac's two check slots (orphan-check-slot, 2026-12-01). Stopped here, at the end, rather
+    than by check's slot wait judging a holder's session: the end is the one place that knows which session ended
+    and when, while a waiter would have to stop another session's process, from a session that never started it.
+    Never by a folder name (`pkill -f`: AGENTS.md's trap; every scratch folder holds folders named alike): by pid, read
+    from ps with the worktree and this session's own scratch folder both in its command line, and SIGTERM alone, which
+    check's traps turn into INTERRUPTED in its summary, its suite's process group ended and its slot given back.
+    A PR's CI is untouched: the next check of the same tree reads that verdict. A vendor run has no session
+    scratch folder, so nothing of it is stopped. Returns the pids stopped."""
+    sid = st.get("session")
+    if not sid or st.get("mode") == "vendor":
+        return []
+    if session_live_elsewhere(sid, st):
+        say("its session %s lives on in another run or a resumed claude: its checks are that session's, left running" % sid)
+        return []
+    own = [c for c in checks_on(st.get("wt")) if in_own_scratch(c.get("out"), sid)]
+    sent = []
+    for c in own:
+        try:
+            os.kill(c["pid"], signal.SIGTERM)
+            sent.append(c)
+        except (ProcessLookupError, PermissionError) as e:
+            say("its check pid %s was not stopped (%s)" % (c["pid"], type(e).__name__))
+    deadline = time.time() + CHECK_STOP_WAIT
+    left = sent
+    while left and time.time() < deadline:
+        time.sleep(0.5)
+        # read as checks_on reads them: a pid that is gone, a zombie, or one the system gave another process is no check
+        # strict: a ps that does not answer is no proof the checks are gone; keep them as left
+        try:
+            live = {c["pid"] for c in checks_on(st.get("wt"), strict=True)}
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        left = [c for c in left if c["pid"] in live]
+    for c in sent:
+        say("%s its check pid %s at the session's end (out %s)"
+            % ("could not stop" if c in left else "stopped", c["pid"], c["out"]))
+    return [c["pid"] for c in sent if c not in left]
+
+
 def cut_at_cap(st):
     """What ending this run at the lifetime cap would cut: its checks in flight, and the usage-limit
     line its last turn ended on. {} when neither."""
@@ -2008,7 +3447,7 @@ def cut_at_cap(st):
     checks = checks_on(st.get("wt"))
     if checks:
         cut["checks"] = checks
-    text = last_answer(st["session"]) if st.get("session") else ""
+    text = last_answer(st["session"], st) if st.get("session") else ""
     if LIMIT_RE.match(text):
         cut["limit"] = text[:120]
     return cut
@@ -2024,29 +3463,63 @@ def cut_line(cut):
     return "; ".join(bits)
 
 
-def last_answer(sid):
+def probe_verdict(st, turn, signed_out=False, limited=False):
+    """Log what the probe's session said and beat when it took its first turn: a real (not
+    `<synthetic>`) answer, or an API error of a kind that reached the API (not PROBE_DEAD_KINDS). A
+    `<synthetic>` stand-in with no flag, or an adapter that cannot tell, is no first turn: fail closed.
+    signed_out: the watcher read the turn as a sign-out (login_turn), whatever its error kind: no beat.
+    limited: the watcher read the turn as a usage-limit stop (limit_turn), which only the API sends, flagged
+    or not (an unflagged `<synthetic>` one included): the start reached the API, a first turn."""
+    answer = last_answer(st["session"], st)[:200]
+    say("probe answered: %s" % (answer or "(nothing)"))
+    reached = bool(limited or (turn and turn["flagged"] and turn.get("kind") not in PROBE_DEAD_KINDS))
+    if turn and turn["flagged"] and not reached:
+        say("probe: the reply was an API error (%s): no beat" % turn.get("kind"))
+    elif signed_out:
+        say("probe: its login was signed out: no beat")
+    probe_beat(st, not signed_out and (bool(last_answer(st["session"], st, real=True)) or reached))
+
+
+def last_answer(sid, record=None, real=False):
     """The session's last assistant text, for a probe's log line. Claude Code's own `<synthetic>` entry is
     no reply of the run's, as in yolo_launch's reader, so the watcher and the launch read the same last reply
     (AGENTS.md's trap; task-shape S3 review): an unflagged "No response requested." is read past, and any
     other (an API error, a limit) is the text — that turn ended on no reply, so the turn before's closing line
     (a hand-over, a done line) is not its end, and common.ending reads no closing line in the error. ask_guard,
-    the probe's log line and dispatch-queue's requeue quote read it too, and keep the error's words."""
+    the probe's log line and dispatch-queue's requeue quote read it too, and keep the error's words.
+    real: skip every `<synthetic>` entry, flagged or not (a probe's first turn is a reply that reached it, S6)."""
+    # The launcher owns vendor replies. Its session has no Claude transcript,
+    # and an empty reply must not borrow an older turn's closing line.
+    if record is None:
+        matches = []
+        for path in glob.glob(os.path.join(RUNS, "*.json")):
+            try:
+                st = load(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(st, dict) and st.get("session") == sid:
+                matches.append(st)
+        record = max(matches, key=lambda s: int(s.get("started") or 0)) if matches else None
+    if isinstance(record, dict) and ("last_answer" in record or record.get("mode") == "vendor"):
+        return record.get("last_answer") if isinstance(record.get("last_answer"), str) else ""
     text = ""
     try:
         # errors="replace": the cap reads this while the session is busy, mid-append of a multibyte
         # character, and a UnicodeDecodeError (a ValueError) would end the watcher (as last_prompt)
-        with open(transcript(sid), errors="replace") as f:
+        with open(transcript(sid, record if isinstance(record, dict) else None), errors="replace") as f:
             for line in f:
-                if '"type":"assistant"' not in line:
+                if '"assistant"' not in line:
                     continue
                 try:
                     entry = json.loads(line)
-                    msg = entry.get("message", {})
+                    msg = entry.get("message", {}) if isinstance(entry, dict) and entry.get("type") == "assistant" else None
                 except (ValueError, AttributeError):
                     continue
                 if not isinstance(msg, dict):
                     continue
                 if msg.get("model") == "<synthetic>":
+                    if real:
+                        continue
                     said = msg.get("content")
                     said = " ".join((c.get("text") or "") for c in said if isinstance(c, dict)) if isinstance(said, list) else ""
                     if entry.get("isApiErrorMessage") or said.strip() != "No response requested.":
@@ -2069,7 +3542,7 @@ def ask_guard(st):
     the record is the guard. None when the run is fine or has no skipper."""
     if not st.get("manager") or not st.get("session"):
         return None
-    text = last_answer(st["session"])
+    text = last_answer(st["session"], st)
     if not text:
         return None
     try:
@@ -2096,6 +3569,64 @@ def ask_guard(st):
     return "failed: ended on %s with skipper %s live and no bin/ask relay" % (what, st["manager"][:8])
 
 
+# Claude in Chrome's one-time intro ("… Enter to continue"): claude's interactive setup shows it before the first turn
+# when the session has the extension on and the login's global config lacks `hasCompletedClaudeInChromeOnboarding`
+# (2.1.329's setup screens, read from the bundled source: `if(!v||me().hasCompletedClaudeInChromeOnboarding)return
+# null`, me() the login's .claude.json). A visible run sat at it until its start wait (chrome-run-gaps, 2026-11-19:
+# three of five logins on one Mac lacked it). dispatch marks it for the login it picked, only for a run whose needs
+# name chrome (never a login's file for any other run), on the headless road too: that road never shows the screen,
+# but the login's next visible chrome run would. Written as bin/trust-projects writes trust: the file re-read, a
+# temp file swapped in, read back after CHROME_SETTLE and written once more if a Claude Code save took it, never in
+# a loop. A file that is missing or does not read is left alone (3): claude's own first-run setup owns it.
+CHROME_KEY = "hasCompletedClaudeInChromeOnboarding"
+CHROME_SETTLE = "DISPATCH_CHROME_SETTLE"   # seconds before the read-back (2); parsed in chrome_onboard, so a bad value
+                                          # fails no other verb
+
+
+def chrome_onboard(cdir):
+    """(0 marked or already, 3 not) and one line, for the login whose config dir is CDIR (None, or the default
+    login's dir: its .claude.json in the home folder, as the `trusted` verb reads it)."""
+    home = os.path.expanduser("~")
+    d = os.path.abspath(os.path.expanduser(cdir)) if cdir else None
+    target = Path(home) / ".claude.json" if d is None or d == os.path.join(home, ".claude") else Path(d) / ".claude.json"
+
+    def read():
+        cfg = json.loads(target.read_text())
+        if not isinstance(cfg, dict):
+            raise ValueError("not an object")
+        return cfg
+
+    def write():
+        cfg = read()
+        cfg[CHROME_KEY] = True
+        real = target.resolve()
+        tmp = real.with_name("%s.chrome-%d" % (real.name, os.getpid()))
+        try:
+            tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+            os.chmod(tmp, stat.S_IMODE(real.stat().st_mode))
+            json.loads(tmp.read_text())   # never swap in a file claude cannot parse
+            os.replace(tmp, real)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+
+    try:
+        settle = float(os.environ.get(CHROME_SETTLE) or 2)
+    except ValueError:
+        settle = 2.0
+    try:
+        if read().get(CHROME_KEY) is True:
+            return 0, "Claude in Chrome's intro: done already in %s" % target
+        for _ in range(2):
+            write()
+            time.sleep(settle)
+            if read().get(CHROME_KEY) is True:
+                return 0, "Claude in Chrome's intro: marked done in %s, so the run does not stop at it" % target
+        return 3, "Claude in Chrome's intro: a Claude Code save overwrote the mark in %s twice — the run may stop at it" % target
+    except (OSError, ValueError) as x:
+        return 3, "Claude in Chrome's intro: %s not marked (%s) — the run may stop at it" % (target, type(x).__name__)
+
+
 def store_ask_guard(path):
     """`dispatch-rc ask-guard STATE`: a headless run ends in bin/dispatch's run_headless, not in
     finish(), so its guard result is stored here, on its record (finding 10). Prints it."""
@@ -2111,6 +3642,26 @@ def store_ask_guard(path):
 _AWAKE = []   # the one caffeinate, held while the session is busy
 
 
+def _powerlib():
+    """powerlib for power_start, or None where it will not load (any exception: it is read from the main checkout,
+    which a fast-forward may rewrite under a live watcher, and a watcher that dies leaves its run unwatched).
+    HERE goes first on sys.path, as it always did: the powerlib beside this file wins."""
+    try:
+        if not sys.path or sys.path[0] != HERE:
+            sys.path.insert(0, HERE)
+        import powerlib
+        return powerlib
+    except Exception as e:  # cq: broad-except a watcher that dies leaves its run unwatched
+        say("power: powerlib does not load (%s: %s)" % (type(e).__name__, e))
+        return None
+
+
+def _on_macos():
+    """hold_awake's OS question, with no import to fail: powerlib.on_macos() reads the same two things.
+    DISPATCH_POWER_OS is the suites' stand-in for sys.platform."""
+    return (os.environ.get("DISPATCH_POWER_OS") or sys.platform).lower().startswith("darwin")
+
+
 def hold_awake(want):
     """Hold off the Mac's idle sleep only while the session is busy. A session kept warm for the
     cache's hour (IDLE) has no work for this machine to stay awake for — the cache is Anthropic's,
@@ -2121,15 +3672,21 @@ def hold_awake(want):
     every stream to /dev/null: one that inherits the caller's stdout holds that pipe open until it
     exits, and a reader of it then waits for the caffeinate rather than the run — bin/test_dispatch
     hung on exactly that, 2026-10-06. Kept in a module-level list, not passed around: the watcher's
-    `finally` has to stop the caffeinate that is live now, not the one it started with. A host with no
-    caffeinate (Linux: a node that never sleeps) holds nothing, and says so once, not at every poll."""
+    `finally` has to stop the caffeinate that is live now, not the one it started with. Off macOS (a Linux node)
+    nothing is held, whatever `caffeinate` is on PATH; a Mac without one holds nothing either. Each says so once,
+    not at every poll."""
     if want:
         if _AWAKE == [None]:
             return
-        if not _AWAKE and not shutil.which("caffeinate"):
-            say("caffeinate: none on this host; nothing holds sleep off (a host that sleeps may pause the run)")
-            _AWAKE[:] = [None]
-            return
+        if not _AWAKE:
+            if not _on_macos():   # asked before `which`: another tool named caffeinate (Linux's caffeine package) is not this one
+                say("caffeinate: not used off macOS")
+                _AWAKE[:] = [None]
+                return
+            if not shutil.which("caffeinate"):
+                say("caffeinate: none on this host; nothing holds sleep off (a host that sleeps may pause the run)")
+                _AWAKE[:] = [None]
+                return
         if not _AWAKE or _AWAKE[0].poll() is not None:
             try:
                 _AWAKE[:] = [subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
@@ -2201,13 +3758,175 @@ def power_start():
     to hand a run, and a sleep freezes it as before. A stop callable, or None."""
     if os.environ.get("DISPATCH_POWER") == "off" or not queue_home_set():
         return None
-    try:
-        sys.path.insert(0, HERE)
-        import powerlib
-    except ImportError as e:
-        say("power: powerlib does not load (%s)" % e)
+    powerlib = _powerlib()
+    if powerlib is None:
         return None
     return powerlib.listen(on_will_sleep, say)
+
+
+def requeue_limit(path, st, lim, why="limit"):
+    """End and re-queue a build run whose last turn hit a usage limit (`dispatch --requeue <topic> --repo <repo>
+    --why limit`), keeping its priority so another login or host can take it. WHY "login" is the same for a login
+    signed out or past its end date (login_stop_end). True when it re-queued and ended the
+    run; None while another requeue holds the host lock or the stop cleared (re-read next pass); False for a probe, a landing
+    (`finish-…`) or `--start` run (no `brief`), or when no queue home is set."""
+    topic, repo = st.get("topic") or "", st.get("repo") or ""
+    if (not st.get("brief") or st.get("probe") or not topic or not repo
+            or str(topic).startswith("finish-") or st.get("mode") == "agy" or st.get("harness") == "agy"
+            or not queue_home_set()):
+        return False
+    env = {k: v for k, v in os.environ.items()
+           if k not in JOB_ENV + ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")}
+    argv = [os.environ.get("DISPATCH_REQUEUE_BIN") or os.path.join(HERE, "dispatch"),
+            "--requeue", str(topic), "--repo", str(repo), "--why", why]
+    say("session %s %s (%s): %s" % (st["session"], "hit a usage limit" if why == "limit" else "ended on a sign-out",
+                                    lim[:80], " ".join(argv[1:])))
+    try:
+        r = subprocess.run(argv, env=env, cwd=HOME, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say("%s requeue did not finish (%s); checking the current stop before fallback" % (why, e))
+        return False
+    for line in (r.stdout or "").splitlines() + (r.stderr or "").splitlines():
+        if line.strip():
+            say("requeue: %s" % line.strip())
+    if r.returncode == 4:
+        say("%s requeue pending: another requeue holds the host lock; retrying next pass" % why)
+        return None
+    if r.returncode == 5:   # dispatch-queue's LIMIT_STOP_CLEARED: no end or requeue was permitted
+        say("%s stop cleared during requeue; watching the session's current turn" % why)
+        if why == "login":
+            probe_signed_out(st)   # the mark written before it would park a login that is working again
+            # the probe may have cleared that mark: a later pass on the same turn marks it again, never re-puts unmarked
+            _SIGNED.difference_update({k for k in _SIGNED if k[0] == st.get("session")})
+        return None
+    try:
+        return bool(load(path).get("ended"))
+    except (OSError, ValueError):
+        return False
+
+
+_SIGNED = set()   # (session, the turn's uuid) a sign-out was marked for: once a turn, not every POLL
+
+
+def account_tool():
+    """bin/account, as dispatch calls it (DISPATCH_ACCOUNT names a stand-in); None when it cannot be found."""
+    return os.environ.get("DISPATCH_ACCOUNT") or (str(common.tool("account") or "") if common else "") or None
+
+
+def mark_signed_out(st, turn):
+    """The run's login marked signed out (`account logged-out --set`: logged-out.json under the home's lock, which
+    `account pick` skips until a probe finds it signed in again, and bin/health posts once), so the re-put run
+    draws another. The login is the record's own (`login`, the pick's label; else its config dir's path, which
+    `--set` reads as well). True when the mark is written, or was this turn; False when it could not be (no login on
+    the record, no account tool, a refusal): then nothing is re-put, as the pick would draw the same login again and
+    the same sign-out would end the next run too (never a loop). Once a turn."""
+    key = (st.get("session"), turn.get("uuid") or turn.get("at") or turn.get("text"))
+    if key in _SIGNED:
+        return True
+    who = st.get("login") or st.get("config_dir")
+    tool = account_tool()
+    if not who or not tool:
+        say("sign-out not marked: %s" % ("the run's record names no login" if not who else "no account tool here"))
+        return False
+    try:
+        r = subprocess.run([tool, "logged-out", "--set", str(who)], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, cwd=HOME)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say("sign-out not marked (%s): account logged-out --set %s" % (e.__class__.__name__, who))
+        return False
+    if r.returncode != 0:
+        why = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[0][:120]
+        say("sign-out not marked (exit %d%s): account logged-out --set %s" % (r.returncode, ": " + why if why else "", who))
+        return False
+    _SIGNED.add(key)
+    say("login %s marked signed out (its last turn: %s); the next run draws another" % (who, turn["text"][:60]))
+    return True
+
+
+def probe_signed_out(st):
+    """The run's login probed (`account logged-out --probe --label L`: one `claude auth status` under the home's lock,
+    clearing logged-out.json on loggedIn) after a requeue found its sign-out stop cleared: the run went on, so the mark
+    mark_signed_out wrote just before would park a login that works, until some later pick's drain probed it. A
+    record with no login label probes every marked home (`--label` names a row by its label alone). True when the
+    probe ran; what it found is the account tool's (signout-midrun-edges c). The log line names this record's
+    login alone: a probe of every marked home lists other logins still marked, which say nothing of this one
+    (signout-midrun-edges-2 b)."""
+    tool = account_tool()
+    if not tool or not (st.get("login") or st.get("config_dir")):
+        return False
+    argv = [tool, "logged-out", "--probe", "--json"] + (["--label", str(st["login"])] if st.get("login") else [])
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, cwd=HOME)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say("sign-out mark not probed (%s): %s" % (e.__class__.__name__, " ".join(argv[1:])))
+        return False
+    say("sign-out mark probed (%s): %s" % (" ".join(argv[1:]), mark_verdict(st, r)))
+    return r.returncode == 0
+
+
+def mark_verdict(st, r):
+    """What `account logged-out --probe --json` (R) says of this record's login: "still marked: <label>" when a row
+    left marked is the record's own (by label, else by its config dir's home), "cleared" when none is, "exit N" on a
+    failed call, "unread" when its answer does not parse."""
+    if r.returncode != 0:
+        return "exit %d" % r.returncode
+    try:
+        rows = json.loads(r.stdout or "[]")
+    except ValueError:
+        return "unread"
+    if not isinstance(rows, list):
+        return "unread"
+    mine = os.path.realpath(str(st["config_dir"])) if st.get("config_dir") else None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (st.get("login") and row.get("label") == st.get("login")) or (
+                mine and row.get("home") and os.path.realpath(str(row["home"])) == mine):
+            return "still marked: %s" % row.get("label")
+    return "cleared"
+
+
+def login_stop_end(path, st, turn):
+    """The watcher's end for a run whose last turn is a sign-out (login_turn): the login marked, then the run ended
+    and put back in the queue (`requeue_limit … --why login`, which keeps its priority and its place for another login
+    or host). Like the usage limit's road: True when it re-queued and ended the run; None to look again next pass
+    (another requeue holds the lock, or the stop cleared); False when nothing was re-put (no mark, a probe, a
+    landing or `--start` run, a pinned login, no queue home): the caller ends the run as an idle one, with
+    the sign-out in its reason. A run is re-put once: the second is a new run, on a login the first marked."""
+    if not mark_signed_out(st, turn):
+        return False
+    return requeue_limit(path, st, turn["text"], why="login")
+
+
+def coin_row(path, st, started):
+    """The builder rotation's row of a coin run (buildercoin.py's), written here once the start is known: STARTED when
+    the run turned busy, else at its never-started end (the start wait passed, or claude ended first), marked so —
+    never at the start, where every run that then sat at a first-run dialog wrote a row as if it ran (coin-fixes,
+    2026-11-05: agy-road's four Sonnet draws). Once a run: the record keeps `coin_row`. Never raises; a row that cannot
+    be written costs the row alone."""
+    try:
+        with record_lock(path):   # the mark's read and save, as the record's other writers (record_lock); never the row's call
+            cur = load(path)
+            if cur.get("coin_row") or not isinstance(cur.get("arm"), dict) or cur.get("probe"):
+                return
+            # marked first: a watcher that dies inside the row's call leaves no second row to a later watcher (a row
+            # lost costs that row alone; two would count one run twice)
+            cur["coin_row"] = "started" if started else "never"
+            save(path, cur)
+        st["coin_row"] = cur["coin_row"]
+        a = cur["arm"]
+        word = "%s:%s:%s:%d" % (a.get("name"), a.get("coin"), a.get("until"), bool(a.get("forced")))
+        cmd = [sys.executable, os.path.join(HERE, "buildercoin.py"), "row", word, "--repo", str(cur.get("repo") or ""),
+               "--branch", str(cur.get("branch") or ""), "--topic", str(cur.get("topic") or ""),
+               "--session", str(cur.get("session") or ""), "--account", str(cur.get("login") or ""),
+               "--queue", str(cur.get("queue") or ""), "--brief", str(cur.get("arm_brief") or ""),
+               "--started", "1" if started else "0", "--step", str(cur.get("arm_step") or "")]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        if r.returncode != 0 or r.stderr.strip():
+            say("builder coin row: %s" % ((r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]))
+    except Exception as e:  # noqa: BLE001  # cq: broad-except the watcher outlives a row it could not write
+        say("builder coin row not written (%s: %s)" % (type(e).__name__, e))
 
 
 def watch(path):
@@ -2218,7 +3937,8 @@ def watch(path):
     st = load(path)
     st.update(watcher=os.getpid(), watcher_start=ws)
     save(path, st)
-    publish_slots()   # the shared run cap: the other user's next count sees this run (no-op without slot-share)
+    publish_slots(refresh=False)   # the shared run cap: the other user's next count sees this run (no-op without slot-share)
+    refresh_soon()   # the owner's Antigravity block, detached: the watch loop never waits on its probe
     start, busy = time.time(), False
     started = st.get("started") or start
     hold_awake(True)
@@ -2241,7 +3961,8 @@ def watch_loop(path, st, start, busy, started):
     awake0, before = time.monotonic(), max(0.0, start - started)
     seen = {"t": time.time(), "lines": [], "at": 0.0}   # the last screen a not-busy run showed (SNAP_EVERY)
     claimed = False   # this parked stretch has claimed (the queue's watcher claim, S2)
-    spared = False    # said once: past MAX_S, kept for its check (CHECK_GRACE)
+    spared = False    # said once: past its cap (run_max_s), kept for its check (CHECK_GRACE)
+    cap, key = run_max_s(st), cap_key(st)
     last_check = None  # (checks, when last seen) while spared: CHECK_READ runs from there
     while True:
         if not same(st):
@@ -2249,22 +3970,29 @@ def watch_loop(path, st, start, busy, started):
                 # a claude that died with its window before it started: its last screen is the evidence
                 say("claude ended before it was busy; its last screen, %d s ago:\n  %s"
                     % (time.time() - seen["at"], "\n  ".join(seen["lines"][-15:])))
+            if not busy:
+                # a run whose answer no poll caught still started; one with none never did: a row marked so, which no
+                # step keeps and trim drops
+                coin_row(path, st, replied(st["session"]) or bool(last_prompt(st["session"])))
+            if busy and st.get("probe"):
+                # a probe that answered and ended inside the idle minute took its first turn all the same
+                probe_verdict(st, api_error_turn(st["session"], st))
             # `dispatch --end` marks the record `ending` before its SIGTERM: its reason, not ours
             return finish(path, st, load(path).get("ending") or "claude exited by itself") or 0
         age = before + time.monotonic() - awake0
-        if age >= MAX_S:
+        if age >= cap:
             cut = cut_at_cap(st)
             if cut.get("checks"):
                 last_check = (cut["checks"], time.time())
             reading = (last_check is not None and not cut.get("checks")
                        and time.time() - last_check[1] < CHECK_READ)
-            if (cut.get("checks") or reading) and not cut.get("limit") and age < MAX_S + CHECK_GRACE:
+            if (cut.get("checks") or reading) and not cut.get("limit") and age < cap + CHECK_GRACE:
                 if not spared:
                     spared = True
-                    say("past DISPATCH_MAX_H, spared while its check runs (pid %s), up to %.1f h more"
-                        % (cut["checks"][0]["pid"], CHECK_GRACE / 3600))
+                    say("past %s, spared while its check runs (pid %s), up to %.1f h more"
+                        % (key, cut["checks"][0]["pid"], CHECK_GRACE / 3600))
             else:
-                say("ending session %s: still not idle after %.1f h (DISPATCH_MAX_H)" % (st["session"], age / 3600))
+                say("ending session %s: still not idle after %.1f h (%s)" % (st["session"], age / 3600, key))
                 if last_check is not None and not cut.get("checks"):
                     cut["checks_done"] = last_check[0]   # the check it was spared for, its verdict unread
                 if cut:
@@ -2273,7 +4001,7 @@ def watch_loop(path, st, start, busy, started):
                 push_run(st)   # while the session lives: a one-turn run never reached its Stop push
                 close_window(st)   # before the process: see close_window
                 end_session(st)
-                finish(path, st, "max lifetime %.1f h" % (MAX_S / 3600))
+                finish(path, st, "max lifetime %.1f h" % (cap / 3600))
                 return MAX_AGE
         rec = session_record(st)
         status = (rec or {}).get("status")
@@ -2281,9 +4009,14 @@ def watch_loop(path, st, start, busy, started):
         # with no prompt in its transcript, and was held as a live run for DISPATCH_MAX_H — three on
         # the build Mac, 2026-10-15, at "running UserPromptSubmit hooks 7/8", and nothing fell back to
         # the laptop (the overlay's dispatch-hang record of that day). The prompt's entry is the start.
-        if not busy and (replied(st["session"]) or (status == "busy" and last_prompt(st["session"]))):
+        # a continued run's transcript holds its earlier turns: only an entry of its own counts (resumed_since)
+        # read only before busy, as main did: a resumed run's transcript is re-parsed up to its resume on each read
+        since = resumed_since(st) if not busy else None
+        answered = not busy and (replied(st["session"]) if since is None else replied(st["session"], since=since))
+        if not busy and (answered or (status == "busy" and (last_prompt(st["session"]) or 0) >= (since or 1))):
             busy = True
             say("session %s busy" % st["session"])
+            coin_row(path, st, True)   # the run started: its coin row now, never at the start (coin_row)
             try:
                 os.unlink(path + ".screen.txt")   # the rolling snapshot below is for a run that never starts
             except OSError:
@@ -2308,21 +4041,57 @@ def watch_loop(path, st, start, busy, started):
         # an API error ends the turn at once, and the warm cache is worth keeping: a minute idle
         # (NEXT_IDLE), not the idle limit. The nudge is re-read before the post (send), and when it
         # took the session is busy again: watch on. When it did not, the end below applies as before.
-        if busy and status == "idle" and idle_s >= NEXT_IDLE and nudge_api_error(path, st, rec):
+        if busy and status == "idle" and idle_s >= NEXT_IDLE and not limit_stop(st, rec) and nudge_api_error(path, st, rec):
             time.sleep(POLL)
             continue
         if busy and status == "idle" and idle_s >= limit:
             rec = session_record(st)   # re-read: a session that woke since is left alone
             if rec and rec.get("status") == "idle" and RC.idle_hours(rec) * 3600 >= limit:
-                if st.get("probe"):
-                    say("probe answered: %s" % (last_answer(st["session"])[:200] or "(nothing)"))
+                stopped = limit_turn(st, rec)
+                lim = stopped["text"] if stopped else None
+                if lim:
+                    record_limit_exhaustion(st, lim)
+                    requeued = requeue_limit(path, st, lim)
+                    if requeued is None:
+                        time.sleep(POLL)
+                        continue
+                    if requeued:
+                        return 0
+                    fallback = limit_fallback_state(path, st, stopped)
+                    if fallback is None:
+                        time.sleep(POLL)
+                        continue
+                    st, rec = fallback
+                    idle_s = RC.idle_hours(rec) * 3600
+                out = None if lim else login_turn(st, rec)
+                if out:
+                    requeued = login_stop_end(path, st, out)
+                    if requeued is None:
+                        time.sleep(POLL)
+                        continue
+                    if requeued:
+                        return 0
+                    fallback = limit_fallback_state(path, st, out, login_turn)
+                    if fallback is None:
+                        time.sleep(POLL)
+                        continue
+                    st, rec = fallback
+                    idle_s = RC.idle_hours(rec) * 3600
                 # read before the process ends: its shutdown writes to the transcript. A run ended on an
                 # API error stopped halfway; the reason says so (API_ERROR_END)
-                turn = api_error_turn(st["session"])
-                errored = ", " + API_ERROR_END if turn and turn["flagged"] else ""
+                turn = api_error_turn(st["session"], st)
+                if st.get("probe"):
+                    probe_verdict(st, turn, signed_out=bool(out), limited=bool(lim))
+                errored = (", its last turn hit a usage limit" if lim
+                           else ", its login was signed out, " + API_ERROR_END if out   # the API-error clause stays: the harness and yolo_launch read a half-done run by it
+                           else ", " + API_ERROR_END if turn and turn["flagged"] else "")
+                # the closing line's kind, before the process ends (its idle registry record goes with it): the
+                # record's `closing`, which keeps a RELAYED run's queue entry (ask-resume-road S1)
+                kind = last_kind(st, rec)
                 close_window(st)   # before the process: see close_window
                 end_session(st)
-                return finish(path, st, "idle %d min%s%s" % (idle_s // 60, ", the next run waiting" if waited else "", errored)) or 0
+                return finish(path, st, "idle %d min%s%s" % (idle_s // 60, ", the next run waiting" if waited else "", errored),
+                              closing=kind) or 0
         # a run not busy yet is snapshotted as it goes (the file keeps the last screen it showed): a
         # window that closes before START_WAIT takes its screen along, and the end below would read nothing
         if not busy and time.time() - start < START_WAIT and time.time() - seen["t"] >= SNAP_EVERY:
@@ -2348,16 +4117,27 @@ def watch_loop(path, st, start, busy, started):
             say("FAILED: never busy in %d s (no prompt in its transcript; registry: %s); the screen showed:"
                 "\n  %s\n  processes under claude:\n  %s"
                 % (START_WAIT, status or "no record", "\n  ".join(shown[-15:]), "\n  ".join(tree) or "(none)"))
+            if st.get("probe") and st.get("probe_login"):
+                say("probe: %s reached no first turn: no beat; its start file stays, and `account pick` skips it" % st["probe_login"])
             close_window(st)   # before the process: see close_window
             end_session(st)
+            coin_row(path, st, False)   # before finish: the record still open, its arm read as the run had it
             finish(path, st, "never started")
             return NEVER_STARTED
-        # merged into the record on disk: `--end` may have written to it since this loop read it
-        cur = load(path)
-        if cur.get("ended"):
+        # merged into the record on disk: `--end` may have written to it since this loop read it; under the
+        # record's lock, so this save never puts back a copy read before another caller's end record
+        with record_lock(path):
+            cur = load(path)
+            ended = bool(cur.get("ended"))
+            if not ended:
+                cur["last_status"] = st["last_status"] = status or "no record"
+                save(path, cur)
+        if ended:
+            if not busy:
+                # ended by `--end` between this pass's checks: its row all the same, or a --next's `new` would go unsaid;
+                # outside the lock, as the row's call may take its whole timeout
+                coin_row(path, st, replied(st["session"]) or bool(last_prompt(st["session"])))
             return 0
-        cur["last_status"] = st["last_status"] = status or "no record"
-        save(path, cur)
         time.sleep(POLL)
 
 
@@ -2483,6 +4263,13 @@ def tidy_soon():
     prog = " ".join("'%s'" % w for w in RC.through([primary_bin("dispatch-rc")]))
     waits = (int(NEXT_IDLE) + 30, 120, 240)
     log = os.path.join(os.path.dirname(RUNS), "tidy.log")
+    try:   # a temp HOME's job never reaches the real launchd (launchd-home-guard); a guard that cannot judge refuses
+        why = jobguard().refusal(lc, plist)
+    except Exception as x:
+        why = "refused: launchctl bootstrap of %s — the launcher guard could not judge it: %s: %s" % (plist, type(x).__name__, x)
+    if why:
+        say("tidy-soon: " + why)
+        return 1
     os.makedirs(os.path.dirname(plist), exist_ok=True)
     os.makedirs(os.path.dirname(RUNS), exist_ok=True)
     subprocess.run([lc, "bootout", label], capture_output=True)
@@ -2806,7 +4593,8 @@ def status():
     return 0
 
 
-SETTLE_AGE_H = 24.0    # hours: a /finish sent to the peer lived DISPATCH_MAX_H (8) there at most, and the old peer road
+SETTLE_AGE_H = 24.0    # hours: a /finish sent to the peer lived DISPATCH_FINISH_MAX_H (16, and 2 of check grace) there at
+                       # most (DISPATCH_MAX_H, 8, until 2026-12-01), and the old peer road
                        # buried one silent PEER_WAIT_S (9 h); a record this old with no end is no run's
 SETTLE_FLOOR_H = 9.0   # the old PEER_WAIT_S: younger, a run sent just before finish-as-task reached this host may still go
 WAITER_FILE = "autofinish-waiter.json"   # autofinish-run's WAITER, beside its state (common.AUTOFINISH_RUN)
@@ -3005,16 +4793,26 @@ def end_run(path, st, reason, push=False):
     requeue pushes the branch itself and may have a sleeping lid's seconds."""
     if push:   # before `ending`, so a caller's timeout during the push leaves no reason to misname a later exit
         push_run(st, timeout=60, wait=5)   # the verb's worst case is about 55 s (api 15 + landed 5 + lock 5 + push 30); under harness stop's 120 s
-    cur = load(path)
-    cur["ending"] = reason   # the watcher sees claude go and finishes first, with this reason
-    save(path, cur)
+    with record_lock(path):
+        cur = load(path)
+        ended = cur.get("ended")   # it ended its own way meanwhile (a finish this lock waited on): no `ending` on its record
+        if not ended:
+            cur["ending"] = reason   # the watcher sees claude go and finishes first, with this reason
+            save(path, cur)
+    if ended:
+        say("session %s already ended (%s): nothing to end" % (cur.get("session"), cur.get("end_reason")))
+        if push:   # the hold this end's own `push --end` wrote must not outlive it, as on the failure path below
+            drop_end_held(st)
+        return 1
     close_window(st)   # before the process: see close_window
     if not end_session(st):
         # not ended: the reason must not outlive the attempt, or a later exit of its own reads as it; nor the
         # hold `push --end` wrote, or the live run's own Stop refuses its finished work as "ended half-done"
-        cur = load(path)
-        cur.pop("ending", None)
-        save(path, cur)
+        with record_lock(path):
+            cur = load(path)
+            if cur.get("ending") == reason:
+                cur.pop("ending")
+                save(path, cur)
         if push:
             drop_end_held(st)
         return 1
@@ -3059,10 +4857,13 @@ if __name__ == "__main__":
             sys.stdout = out
         print(n)
         sys.exit(0)
-    if verb == "unfinished" and len(sys.argv) == 4:   # dispatch's question before after(): does a claim wait?
+    if verb == "unfinished" and len(sys.argv) in (4, 5) and (len(sys.argv) == 4 or sys.argv[2] == "--no-reap"):
+        # dispatch's question before after(): does a claim wait? --no-reap (typed-send's send road, a dry run's
+        # too): count only, never end an orphan
+        reap = len(sys.argv) == 4
         out, sys.stdout = sys.stdout, sys.stderr
         try:
-            n = len(unfinished(sys.argv[2], sys.argv[3]))
+            n = len(unfinished(sys.argv[-2], sys.argv[-1], reap=reap))
         finally:
             sys.stdout = out
         print(n)
@@ -3070,9 +4871,47 @@ if __name__ == "__main__":
     if verb == "shared-cap" and len(sys.argv) == 3:
         print(shared_cap(int(sys.argv[2])))
         sys.exit(0)
-    if verb == "publish" and len(sys.argv) == 2:   # after a headless run's record: no watcher publishes it
-        publish_slots()
+    if verb == "own-cap" and len(sys.argv) == 2:
+        cap = own_cap()
+        if cap == 0:   # a present layer that does not read: refuse as limit's readers do, never answer a value
+            print("dispatch-rc: wharf-runs/own-cap does not read as a cap; starts are held", file=sys.stderr)
+            sys.exit(2)
+        print(cap if cap is not None else "none")
         sys.exit(0)
+    if verb == "own-room" and len(sys.argv) == 5:
+        # dispatch supplies the same reservation count (bar its own claim) used in its total count.
+        why = None
+        cap = own_cap()
+        if cap is not None:
+            out, sys.stdout = sys.stdout, sys.stderr
+            try:
+                why = own_refusal(counted(live(sys.argv[2], sys.argv[3], False)) + vendor_slots() + int(sys.argv[4]), cap)
+            finally:
+                sys.stdout = out
+        if why:
+            print(why)
+            sys.exit(3)
+        sys.exit(0)
+    if verb == "publish" and len(sys.argv) == 2:   # after a headless run's record: no watcher publishes it
+        publish_slots(refresh=False)
+        refresh_soon()
+        sys.exit(0)
+    if verb == "refresh" and len(sys.argv) in (2, 3) and set(sys.argv[2:]) <= {"--force"}:
+        # the owner's Antigravity block probed and published, when due (--force: whatever its age); refresh_soon's child
+        force = "--force" in sys.argv
+        publish_slots(refresh=True if force else "due")
+        if force and _ag_publisher() and not AG_PROBED:
+            # --force promises "now": a probe still going on past UNLOCKED_WAIT, or no lock to take, is said, never a
+            # silent carry of the old block (the landing review, round 2)
+            print("dispatch-rc refresh --force: a refresh is probing now (its .antigravity.lock held past %ss); its "
+                  "block lands when it ends" % UNLOCKED_WAIT, file=sys.stderr)
+            sys.exit(3)
+        sys.exit(0)
+    if verb == "builder-refresh" and len(sys.argv) in (2, 3) and set(sys.argv[2:]) <= {"--dry-run"}:
+        said = builder_refresh(dry="--dry-run" in sys.argv)
+        if said is not None:
+            print("%-8s %s" % said)
+        sys.exit(3 if said is not None and said[0] == "refused" else 0)   # 3, never 1: a crash exits 1
     if verb == "reap" and len(sys.argv) == 2:
         live()
         sys.exit(0)
@@ -3090,8 +4929,15 @@ if __name__ == "__main__":
         d = os.path.abspath(os.path.expanduser(sys.argv[4])) if len(sys.argv) == 5 and sys.argv[4] else None
         cj = None if d is None or d == os.path.join(os.path.expanduser("~"), ".claude") else os.path.join(d, ".claude.json")
         sys.exit(0 if RC.trusted(sys.argv[2], cj) else 1)
+    if verb == "chrome-onboard" and len(sys.argv) in (2, 4) and (len(sys.argv) == 2 or sys.argv[2] == "--config-dir"):
+        rc, line = chrome_onboard(sys.argv[3] if len(sys.argv) == 4 and sys.argv[3] else None)
+        print(line)
+        sys.exit(rc)
     if verb == "ask-guard" and len(sys.argv) == 3:
         sys.exit(store_ask_guard(sys.argv[2]))
+    if verb == "stop-checks" and len(sys.argv) == 3:   # the headless road's end: its session's own checks (finish() here)
+        stop_session_checks(load(sys.argv[2]))
+        sys.exit(0)
     if verb == "push" and len(sys.argv) == 3:   # the headless watchdog's push before its end (push_run)
         sys.exit(0 if push_run(load(sys.argv[2])) else 3)   # 3: not pushed; 1 stays a crash's
     if verb == "kick-listen" and len(sys.argv) in (3, 5) and sys.argv[2] in ("install", "remove", "status") \

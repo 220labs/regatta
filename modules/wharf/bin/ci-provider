@@ -32,20 +32,41 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               the repo on one Mac
     ci-provider REPO --runner check --host ALIAS --name NAME --labels self-hosted,Linux [--dry-run]
                                               a Linux runner's isolation cases, in a container of its
-                                              image with its unit's options (reads only: below)
+                                              image with its unit's options (reads only: below); with a
+                                              Mac's labels, the tools its login's python3 must have
+                                              (PyYAML), named, refused when one is missing
     ci-provider --runner limits               the cap a Linux runner gets, wharf/ci-runner-limits read
                                               (the live limit's trial reader)
+    ci-provider REPO --runner token [--dry-run] > FILE
+                                              a registration token for bin/runner-daemon's --token-file,
+                                              on stdout alone, after install's fork refusal and its
+                                              write-collaborator warning (both on stderr)
     ci-provider REPO --runner caps [--name NAME] [--dry-run]
                                               each runner's custom labels set to its capabilities
                                               in wharf/ci-runner-caps.json (live: one PUT per runner
                                               that differs; --name: that runner only); refused when
                                               a runs-on, variable or literal, would be left with
                                               no runner, or --name names no runner
+    ci-provider REPO --overflow on|off [--check] [--dry-run]
+                                              the overflow runners' live switch, the repository variable
+                                              CI_RUNNER_OVERFLOW (live: one write, logged with its undo;
+                                              --check: exit 0 when it reads that already, 4 when not,
+                                              3 unread)
+    ci-provider REPO --overflow tick [--dry-run]
+                                              the desk's minute pass: an overflow host's runners started
+                                              while the primaries cannot take the Linux share, stopped once
+                                              quiet (live: systemctl over ssh; --dry-run the plan); wharf's
+                                              README, "Overflow runners"
     ci-provider REPO --pick [--apply] [--usage FILE] [--dry-run]
                                               the lane the check takes, by lighthouse's lanes,
                                               budgets and queue (live with --apply: the runs-on
                                               variable, one PATCH logged with its undo, on the ops
                                               host only); "The pick", below the runner's notes
+    ci-provider REPO --limit get|set|unset|trial --key check-timeout|ci-share-jobs [--value N]
+                                              CI_CHECK_TIMEOUT or CI_SHARE_JOBS, as JSON for
+                                              `regatta limit`'s repository shape (live: set and
+                                              unset write the repository variable; the core adds
+                                              the why, the history and the guard); trial is offline
 
 The owner, 2026-10-18: "I need to be able to easily switch repos between circle ci and raw GH
 actions - add that capability (will later move to Regatta)"; moved into wharf 2026-10-20 with
@@ -76,6 +97,9 @@ once per command:
                            install takes the labels key's)
   wharf/linux-runner-slots `<ssh alias>:<N>` lines: a dedicated Linux runner host that may hold N
                            runners, --instance 2..N and other repos' beside them (absent: one a host)
+  wharf/ci-runner-overflow `<ssh alias>` lines: a Linux runner host whose runners are overflow, kept stopped
+                           until the primaries (every runner on a host it does not name) cannot take the
+                           Linux share (--overflow; absent: none, every host a primary)
 Without the first two, --to self-hosted and --runner refuse and name the file to write; every other
 verb, status among them, reads the labels a repo's own check.yml or variable asks for instead.
 
@@ -227,6 +251,11 @@ self-hosted, and what it does not cover:
     and `a/b-c` share one directory. The runners installed before that stay where they are:
     every verb uses the flat directory while its .runner names this repo's URL (config.sh writes
     it as gitHubUrl), the nested one otherwise.
+  - a runner Mac's login (mac-share-lane, 2026-11-06): its python3 must import yaml, as wharf-runs' pickup suite writes
+    YAML blueprints (13 cases failed on a runner Mac's login until `pip3 install --user pyyaml`). The probe reads it
+    as the effect, the import, and install names a missing one with a warning (a runner without it serves every
+    suite that writes no YAML); `--runner check` with a Mac's labels reads the same probe and refuses while it is
+    missing, as linux-tools.sh names the tools a Linux runner lacks.
   - a Linux host (linux-runner, 2026-11-04; the owner: "can the node help with linux checks as well?"): a
     runner whose labels name Linux (--labels self-hosted,Linux, with --name, as a Linux host has no label of
     its own to route on) is installed the same way, over ssh, with the release's linux-x64 or linux-arm64
@@ -286,7 +315,8 @@ self-hosted, and what it does not cover:
     configured (remove); held in memory, written to ssh's
     stdin and handed to config.sh as ACTIONS_RUNNER_INPUT_TOKEN (the runner reads and unsets its
     ACTIONS_RUNNER_INPUT_* variables: src/Runner.Listener/CommandSettings.cs at v2.338.0); never
-    in an argv, a file, a log or this tool's output. It does sit in config.sh's environment for
+    in an argv, a file, a log or this tool's output, bar `--runner token`'s stdout, which a caller redirects
+    to the file runner-daemon reads and removes (a no-session login's runners, by sudo on that Mac). It does sit in config.sh's environment for
     that run, which any process of the runner's user can read (`ps -E`), until config.sh exits.
   - a check.yml beyond the template (a matrix, setup steps) is refused like any other: the runner
     Mac is one macOS, so a matrix over macOS images becomes one job. --force writes the template's
@@ -300,7 +330,11 @@ The pick (lighthouse-ops S1, docs/lighthouse-ops-broker-2026-10-26.md; the owner
 15 minutes on every eligible repo): which lane a repo's check takes, the required check staying `check`.
 A lane is a row of the config dir's `lighthouse/ci-lanes.json` (`name`, `provider` actions|circleci, `projects` on a CircleCI one,
 `runs_on` a hosted image or a label list, `runs` some of macos/linux/public, `account` for a hosted
-lane); a repo is eligible for one that runs all its ci.json `needs` (absent: macos), and `public`
+lane, and for a self-hosted one that runs check.yml `share_runs_on`, the label list CI_RUNS_ON holds while
+the Linux share is on, where check.yml is the split form and CI_RUNS_ON_FULL holds a label list: the PR check then runs the macOS share only, which a runner Mac with no desktop
+session can take, so the share's flip moves CI_RUNS_ON between the two lists in the same pick, logged as
+every flip is, the runner check judging the list in force; off, or with no field, it is `runs_on`;
+CI_RUNS_ON_FULL, which a push and the nightly run take, is never the pick's: mac-share-lane, 2026-11-06); a repo is eligible for one that runs all its ci.json `needs` (absent: macos), and `public`
 too when GitHub says the repo is; a capability in `needs` is met only by a self-hosted lane whose
 label list names it. In order: a self-hosted lane whose queued p50 (the sampler's
 ops.jsonl row) is under `lighthouse/ci-queue-max` or unmeasured; a hosted lane for a public repo;
@@ -347,6 +381,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 # This module, wharf: its templates/ beside this bin/ (the realpath, so a source shim's copy in an
@@ -433,7 +468,7 @@ LABEL ci-provider.runner=true
 # port; PR 500's run read 19 test_pickup cases red on an image without it, runner-lsof), which hosted ubuntu ships
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq >/dev/null && \\
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \\
-      ca-certificates curl git jq python3 python3-yaml ruby sqlite3 xz-utils openssh-client locales tzdata procps lsof \\
+      ca-certificates curl git jq python3 python3-yaml ruby sqlite3 xz-utils openssh-client locales tzdata procps lsof rsync \\
       >/dev/null && rm -rf /var/lib/apt/lists/*
 # /state is the runner's: podman gives a fresh volume its mount point's owner after it applies `:U` (4.9.3's
 # fixVolumePermissions, read)
@@ -448,10 +483,44 @@ RUN ws=websockets-15.0.1-py3-none-any.whl && \\
     echo "f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f  /tmp/$ws" | sha256sum -c - && \\
     python3 -m zipfile -e "/tmp/$ws" "$(python3 -c 'import site; print(site.getsitepackages()[0])')" && rm -f "/tmp/$ws" && \\
     python3 -c 'from websockets.sync.client import connect'
+# What linux-tools.sh fetched into every fresh container, since a container keeps no tool cache (ci-download,
+# 2026-11-30: ~175 MB of the ~230 MB a job downloaded, ~1,700 jobs a day on a 20-runner pool): Node 22 (nodejs.org's
+# newest at build, so the weekly rebuild follows it), the claude CLI at check.yml's pin and ruff and shellcheck at
+# tools.json's, read at --runner install (baked_tools), in linux-tools.sh's own kept layout under /opt/regatta-linux,
+# which REGATTA_LINUX_CACHE names to it. The runner's own, so a job whose pin moved past the image still fetches into
+# its container, and its log says so. npm installs the glibc package only (npm 11.20's dry run, 2026-11-30). An empty
+# CLI pin (none read at install) bakes no CLI; `tar -xf` reads either compression, as qualitylib's tarfile does, and
+# exactly one member named after the tool is taken, as qualitylib takes it
+RUN set -eu; c=/opt/regatta-linux; mkdir -p "$c/quality-tools"; w=$(mktemp -d); cd "$w"; \\
+    case $(dpkg --print-architecture) in amd64) n=x64; q="%(q_amd64)s" ;; arm64) n=arm64; q="%(q_arm64)s" ;; \\
+      *) echo "no runner tools for $(dpkg --print-architecture)" >&2; exit 1 ;; esac; \\
+    base=https://nodejs.org/dist/latest-v22.x; curl -fsSL --retry 3 "$base/SHASUMS256.txt" -o sums; \\
+    t=$(grep -o "node-v[0-9.]*-linux-$n[.]tar[.]xz" sums | head -1); [ -n "$t" ]; \\
+    curl -fsSL --retry 3 -O "$base/$t"; grep " $t\\$" sums | sha256sum -c -; \\
+    node="$c/${t%%.tar.xz}"; mkdir -p "$node"; tar -xJf "$t" -C "$node" --strip-components=1; touch "$node/.complete"; \\
+    v="%(cli)s"; if [ -n "$v" ]; then cli="$c/claude-code-$v"; PATH="$node/bin:$PATH" npm install -g --prefix "$cli" \\
+      --no-fund --no-audit "@anthropic-ai/claude-code@$v" >/dev/null; PATH="$node/bin:$PATH" "$cli/bin/claude" --version; \\
+      touch "$cli/.complete"; fi; \\
+    set -- $q; while [ $# -ge 4 ]; do mkdir x; curl -fsSL --retry 3 "$3" -o a; echo "$4  a" | sha256sum -c -; \\
+      tar -xf a -C x; m=$(find x -type f -name "$1"); [ "$(printf '%%s\\n' "$m" | grep -c .)" = 1 ]; \\
+      d="$c/quality-tools/$1-$2"; mkdir -p "$d"; cp "$m" "$d/$1"; \\
+      chmod 755 "$d/$1"; "$d/$1" --version >/dev/null; touch "$d/.complete"; rm -rf x a; shift 4; done; \\
+    cd /; rm -rf "$w" /root/.npm; chown -R runner:runner "$c"
+ENV REGATTA_LINUX_CACHE=/opt/regatta-linux
 COPY runner.tar.gz /tmp/runner.tar.gz
 RUN tar xzf /tmp/runner.tar.gz -C /runner/actions-runner && rm -f /tmp/runner.tar.gz && \\
     /runner/actions-runner/bin/installdependencies.sh >/dev/null && rm -rf /var/lib/apt/lists/* && \\
     chown -R runner:runner /runner/actions-runner
+# the checkout's seed (ship_seed): origin/main's history as a bare repository, which check-linux's "seed the checkout"
+# clones --shared into the workspace, so actions/checkout keeps it and fetches only the delta. Last, so a new seed
+# rebuilds only this layer; an empty bundle (none sent) seeds nothing. Built aside and moved into place only whole, so
+# a bundle that does not read (a copy cut short) leaves no seed, never a broken one the job would trip on
+COPY seed.bundle /tmp/seed.bundle
+RUN s=/opt/regatta-linux/seed.git; if [ -s /tmp/seed.bundle ]; then \\
+      if git init -q --bare "$s.new" && git -C "$s.new" fetch -q /tmp/seed.bundle '+refs/remotes/origin/main:refs/heads/main' && \\
+         git -C "$s.new" symbolic-ref HEAD refs/heads/main && chown -R runner:runner "$s.new"; then mv "$s.new" "$s"; \\
+      else rm -rf "$s.new"; echo "the checkout seed did not read: the image goes without one" >&2; fi; fi; rm -f /tmp/seed.bundle
+ENV CI_CHECKOUT_SEED=/opt/regatta-linux/seed.git
 COPY entry.sh /usr/local/bin/ci-runner-entry
 RUN chmod 755 /usr/local/bin/ci-runner-entry
 ENV LANG=C.UTF-8 ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
@@ -540,8 +609,9 @@ sum_ok() { if command -v sha256sum >/dev/null 2>&1; then echo "$sha  $tgz" | sha
 if [ "$got" != "$size" ] || ! sum_ok; then
   echo "$tgz is not the pinned build: --runner install fetches it again" >&2; exit 1
 fi
+trap 'rm -f image/runner.tar.gz image/seed.bundle' EXIT   # first: a copy that fails leaves neither behind
 cp "$tgz" image/runner.tar.gz
-trap 'rm -f image/runner.tar.gz' EXIT
+if [ -f seed.bundle ]; then cp seed.bundle image/seed.bundle; else : > image/seed.bundle; fi
 podman build -q --no-cache -t "localhost/$ctr" image
 podman image prune -f --filter label=ci-provider.runner >/dev/null
 echo "rebuilt localhost/$ctr: the job after the next takes it"
@@ -599,8 +669,28 @@ def case(ok, what, why=""):
 cpus, memory, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
 cut = rest.index("--") if "--" in rest else len(rest)
 deny, allow = rest[:cut], rest[cut + 1:]
-home = sorted(os.listdir("/home")) if os.path.isdir("/home") else []
-case(not home, "no /home: no login's files", "it holds " + ", ".join(home))
+# (the entries of TOP, None), or (None, why) where it does not list: gone or no folder reads as empty ((), None);
+# EINTR is tried once more, as PEP 475's retry does not reach every call (a launchd runner job reading a Mac's autofs
+# /home, main's nightly 2026-11-11: InterruptedError here crashed every run); EACCES, an automount that answers
+# with an error and the rest are said, never a crash (one that never answers still blocks, as the walk says below)
+def listing(top):
+    for again in (True, False):
+        try:
+            with os.scandir(top) as it:
+                return list(it), None
+        except (FileNotFoundError, NotADirectoryError):
+            return (), None
+        except InterruptedError as e:
+            if again:
+                continue
+            return None, e.strerror or "interrupted"
+        except OSError as e:
+            return None, e.strerror or type(e).__name__
+# RUNNER_CHECK_HOME: a test's stand-in, as RUNNER_CHECK_ROOTS is; the container's own /home otherwise
+homes, why = listing(os.environ.get("RUNNER_CHECK_HOME") or "/home")
+home = sorted(e.name for e in homes or ())
+case(homes is not None and not home, "no /home: no login's files",
+     "it holds " + ", ".join(home) if homes is not None else "it does not list (%s)" % why)
 # the mounts a rootless podman container has of its own, and the state volume: anything else is the host's
 own = {"/", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv", "/state"}
 def lines(f):
@@ -615,19 +705,38 @@ host = [m for m in (l.split()[4] for l in mi or [])
         if m not in own and not (m in kern or m.startswith(tuple(k + "/" for k in kern)))]
 case(mi is not None and not host, "no mount but the registration's volume", ", ".join(host) or "mountinfo unread")
 # a socket is made at run time, so where a run puts one: an engine's, an agent's, a forwarded one, four levels down
-# at most (/run/user/<uid>/podman/podman.sock; every mount is the case above's)
-socks = []
-for r in ("/run", "/var/run", "/tmp", "/var/tmp", "/state", "/runner", "/root", "/home"):
-    for top, dirs, files in os.walk(r):
-        if top.count("/") - r.count("/") >= 3:
-            dirs[:] = []
-        for n in files:
-            try:
-                if stat.S_ISSOCK(os.lstat(os.path.join(top, n)).st_mode):
-                    socks.append(os.path.join(top, n))
-            except OSError:
-                pass
+# at most (/run/user/<uid>/podman/podman.sock; every mount is the case above's). A link is passed by, its target
+# never read: os.walk's is_dir() stats a link's target, and a target that never answers (a link into a Drive from a
+# process without its grant, a link into a hung mount) holds the whole check until its caller's timeout. Likely the
+# 120 s of main's nightly 2026-11-10 on a runner Mac, whose /tmp held a link into the Drive (inferred, not reproduced:
+# nightly-red-1110). The verdict is os.walk's: a link to a socket was an lstat'ed link, a link to a directory never
+# walked. A real directory on a hung mount still blocks scandir, as it blocked os.walk
+socks, unread = [], []   # UNREAD: folders that did not list (the runner's own /root: EACCES), said, never a crash
+def walk(top, depth):
+    ents, why = listing(top)
+    if ents is None:
+        unread.append("%s (%s)" % (top, why))
+        return
+    subs = []   # a folder's own sockets first, its subfolders after: os.walk's top-down order, so the FAIL line's
+    for e in ents:   # first five name /run/docker.sock before anything under /run/user
+        try:
+            if e.is_symlink():
+                continue
+            if e.is_dir(follow_symlinks=False):
+                if depth < 3:
+                    subs.append(e.path)
+            elif stat.S_ISSOCK(e.stat(follow_symlinks=False).st_mode):
+                socks.append(e.path)
+        except OSError:
+            pass
+    for p in subs:
+        walk(p, depth + 1)
+# RUNNER_CHECK_ROOTS: a test's stand-in, as RUNNER_CHECK_CGROUP is; the container's own folders otherwise
+for r in (os.environ.get("RUNNER_CHECK_ROOTS") or "/run:/var/run:/tmp:/var/tmp:/state:/runner:/root:/home").split(":"):
+    walk(r, 0)
 case(not socks, "no socket: no container engine's, no agent's", ", ".join(socks[:5]))
+if unread:   # a folder the runner may not list holds nothing it can find by walking: named, the verdict kept
+    print("note %d folder(s) the walk could not list: %s" % (len(unread), ", ".join(unread[:5])))
 home = os.environ.get("HOME") or "/"
 creds = [p for p in [os.path.join(home, *n) for n in ((".config", "gh"), (".claude",), (".claude.json",), (".ssh",))]
          + ["/root/.config/gh"] if os.path.exists(p)]
@@ -680,11 +789,108 @@ def runner_container(name):
     return "ci-runner-" + name
 
 
-def linux_files(s, name, limits):
+# The pins the image bakes (RUNNER_CONTAINERFILE's tools): check.yml's claude CLI, the one linux-tools.sh reads, and
+# tools.json's ruff and shellcheck, from the runner's repo first, else this module's own (MOD's realpath). A pin that
+# does not read is said (⚠) and that tool baked empty, never a refused install: its jobs fetch it, as before the image
+TOOLS_JSON = os.path.join(MOD, "settings", "tools.json")
+CHECK_YML = os.path.join(os.path.dirname(os.path.dirname(MOD)), ".github", "workflows", "check.yml")
+CLI_PIN = re.compile(r"@anthropic-ai/claude-code@([0-9]+(?:\.[0-9]+)*)")
+BAKED_QUALITY = ("ruff", "shellcheck")
+
+
+def baked_tools(repo=None):
+    """{cli, q_amd64, q_arm64}: the CLI version, and per dpkg architecture `name version url sha256 …` for the image.
+    The CLI pin is the runner's repo's own check.yml (what its linux-tools.sh reads), else this module's repo's; a pin
+    or table that does not read is said and baked empty (the image then bakes Node alone), never a refused install:
+    wharf installed as a plugin has no repo root above it"""
+    pin = None
+    for f in ([os.path.join(repo, ".github", "workflows", "check.yml")] if repo else []) + [CHECK_YML]:
+        try:
+            with open(f) as fh:
+                pin = CLI_PIN.search(fh.read())
+        except OSError:
+            continue
+        if pin:
+            break
+    if not pin:
+        print("  ⚠ no check.yml here pins @anthropic-ai/claude-code: the runner image bakes no CLI, so each job installs it")
+    try:
+        with open(TOOLS_JSON) as f:
+            tools = json.load(f)["tools"]
+    except (OSError, ValueError, KeyError) as e:
+        print("  ⚠ tools.json is unread (%s): the runner image bakes no quality tools, so each job fetches them" % e)
+        tools = None
+    out = {"cli": pin.group(1) if pin else ""}
+    if tools is None:
+        out.update(q_amd64="", q_arm64="")
+        return out
+    for dpkg, key in (("amd64", "linux-x86_64"), ("arm64", "linux-arm64")):
+        words = []
+        for name in BAKED_QUALITY:
+            t = tools.get(name) or {}
+            a = (t.get("assets") or {}).get(key) or {}
+            parts = [name, str(t.get("version") or ""), str(a.get("url") or ""), str(a.get("sha256") or "")]
+            if not all(re.fullmatch(r"[A-Za-z0-9._:/@+-]+", p) for p in parts):
+                raise Refusal("tools.json's %s for %s is not a plain version, URL and sum: nothing done" % (name, key))
+            words += parts
+        out["q_" + dpkg] = " ".join(words)
+    if out["cli"] and not re.fullmatch(r"[0-9.]+", out["cli"]):
+        raise Refusal("check.yml's CLI pin %r is not a version: nothing done" % out["cli"])
+    return out
+
+
+# The checkout's seed (ci-download, 2026-11-30): origin/main's history as a git bundle, made on the installing Mac
+# (a runner host holds no credential for a private repo) and copied beside the runner's directory, where the install
+# and the weekly rebuild put it into the image (RUNNER_CONTAINERFILE's seed.git). A stale seed only means a larger
+# delta at checkout; a seed that cannot be made or sent is said (⚠) and the image keeps the one sent before, if any,
+# never a failed install
+def ship_seed(repo, s, t):
+    try:
+        top = subprocess.run(["git", "-C", repo, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    except subprocess.TimeoutExpired:
+        top = ""
+    tmp = tempfile.mkdtemp(prefix="ci-seed-")
+    try:
+        bundle = os.path.join(tmp, "seed.bundle")
+        steps = [["git", "-C", top, "fetch", "-q", "origin", "main"],
+                 ["git", "-C", top, "bundle", "create", "-q", bundle, "refs/remotes/origin/main"],
+                 ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", t.host,
+                  "mkdir -p %s" % shlex.quote(runner_dir(s, t.instance))],
+                 ["scp", "-q", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", bundle,
+                  "%s:%s/seed.bundle.new" % (t.host, runner_dir(s, t.instance))],
+                 ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", t.host,
+                  "mv -f %s/seed.bundle.new %s/seed.bundle" % ((shlex.quote(runner_dir(s, t.instance)),) * 2)]]
+        for i, cmd in enumerate(steps if top else ()):
+            try:   # a fetch, a bundle of the repo's history or its copy to the host: minutes at most
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            except subprocess.TimeoutExpired:
+                r = subprocess.CompletedProcess(cmd, 124, "", "timed out after 600 s")
+            if r.returncode:
+                if i >= 3:   # the copy or its move: copied aside, so one cut short never replaces the host's seed
+                    try:
+                        subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", t.host,
+                                        "rm -f %s/seed.bundle.new" % shlex.quote(runner_dir(s, t.instance))],
+                                       capture_output=True, timeout=60)
+                    except subprocess.TimeoutExpired:
+                        pass   # cq: broad-silent the part left is never moved into place, so it seeds nothing
+                print("  ⚠ the checkout seed was not sent (%s: %s): the image keeps the seed sent before, if any"
+                      % (" ".join(cmd[:3]), (r.stderr or "").strip()[:200]))
+                return
+        if top:
+            print("  the checkout seed: origin/main, %d MB, sent" % (os.path.getsize(bundle) >> 20))
+        else:
+            print("  ⚠ %s is no git checkout: the image keeps the checkout seed sent before, if any" % repo)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def linux_files(s, name, limits, repo=None):
     """(Containerfile, entry, unit, rebuild script) for a Linux runner's install, passed to the host in argv: none secret.
-    limits: (cpus, memory), runner_limits' pair, already fitted to the host (fit_limits)."""
+    limits: (cpus, memory), runner_limits' pair, already fitted to the host (fit_limits); repo: the runner's checkout,
+    whose check.yml pins the CLI the image bakes."""
     ctr = runner_container(name)
-    return (RUNNER_CONTAINERFILE % {"base": RUNNER_IMAGE_BASE}, RUNNER_ENTRY,
+    return (RUNNER_CONTAINERFILE % dict(baked_tools(repo), base=RUNNER_IMAGE_BASE), RUNNER_ENTRY,
             RUNNER_UNIT % {"slug": s, "name": name, "ctr": ctr, "cpus": limits[0], "memory": limits[1]},
             RUNNER_REBUILD)
 
@@ -739,6 +945,10 @@ SECTION_ORDER = ["parameters", "orbs", "executors", "commands", "jobs", "workflo
 
 class Refusal(Exception):
     pass
+
+
+class Unreadable(Refusal):
+    """A value that could not be read, said as "could not tell" (exit 3), never as a refusal (exit 2)."""
 
 
 def kind_of(name):
@@ -842,19 +1052,22 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout.strip()
 
 
-def gh(*args, data=None, token=None):
+def gh(*args, data=None, token=None, timeout=None):
     """gh api, JSON in and out; returns (ok, parsed-or-text). token: this one call as that token
-    (GH_TOKEN), never the gh login's; only gh_read passes one (the admin-only reads)."""
+    (GH_TOKEN), never the gh login's; only gh_read passes one (the admin-only reads). timeout: s, past which the
+    call is unread (the overflow tick's reads, which a desk job's bound must outlast)."""
     cmd = ["gh", "api", *args]
     if data is not None:
         cmd += ["--input", "-"]
     env = dict(os.environ, GH_TOKEN=token) if token else None
     try:
         p = subprocess.run(cmd, input=json.dumps(data) if data is not None else None,
-                           capture_output=True, text=True, env=env)
+                           capture_output=True, text=True, env=env, timeout=timeout)
     except FileNotFoundError:
         # a job or shell whose PATH lacks gh (a plain ssh shell on the ops host): unread, never a traceback
         return False, "gh is not on PATH"
+    except subprocess.TimeoutExpired:
+        return False, "gh api took over %s s" % timeout
     out = p.stdout.strip()
     try:
         out = json.loads(out) if out else None
@@ -863,11 +1076,19 @@ def gh(*args, data=None, token=None):
     return p.returncode == 0, (out if p.returncode == 0 else (p.stderr.strip() or out))
 
 
+def forge_of(repo):
+    """The core's forge() — none, git or github; a fault reads github, today's path."""
+    try:
+        return common.forge(repo, common.primary_branch(repo))
+    except Exception:  # noqa: BLE001  # cq: broad-except a fault reads github
+        return "github"
+
+
 def slug(repo):
     url = git(repo, "remote", "get-url", "origin").rstrip("/")
     m = re.search(r"github\.com[:/]([^/]+)/(.+?)(?:\.git)?$", url)
     if not m:
-        raise Refusal("no GitHub origin in %s (%r)" % (repo, url))
+        raise Refusal("needs GitHub: no GitHub origin in %s (%r)" % (repo, url))
     return "%s/%s" % (m.group(1), m.group(2))
 
 
@@ -1224,11 +1445,53 @@ def step_span(lines, i):
     return start, end
 
 
+# A file the check line names is read for host writes unless the line names a document: TODO.md, which
+# wharf's todo-md lints, holds prose, and a `sudo` in an item's text refused the self-hosted lane
+# (pick-prose-scan, 2026-11-07: `TODO.md:229 sudo`). Every other file is read as main read it (a Makefile,
+# `node x.js`, `bash ./x`: an allowlist of script names lost those denials, the build review). A document is
+# still read where the check may run it: executable or with a `#!` line; after an interpreter at a command's
+# start (RUN_BY: its assignments, the wrappers listed, its options, a `<`, a quote or `./`); and anywhere in
+# a check command (all its lines) holding a substitution, an `eval` or a pipe into a shell (SHELL_FED), where
+# no word scan says what runs. Other spellings (`perl notes.txt`, `bash -c 'source x.txt'`, a backslash-
+# continued line) leave a document unread, as the brief asks of a named `.md`/`.txt`/`.json`/`.yml`. The
+# name is judged as the line spells it, not a link's target; a workflow is read by its own road below.
+DOC_NAMES = (".md", ".markdown", ".txt", ".rst", ".json", ".yml", ".yaml", ".csv")
+# an interpreter at a command's start, then the file: never `lint . TODO.md` or `grep -q sh TODO.md`, where
+# the word is an argument. Each word reads one way only, or a run of them backtracks for seconds (rounds 2
+# and 3 of the build review: `-a/env`, `1/env`, `a=1/env`): a path prefix holds no `=` and starts with no
+# `-`, a wrapper's numeric argument holds no `=` or `/`
+_PREFIX = r"(?:[^\s=-][^\s=]*/)?"
+RUN_BY = re.compile(r"(?:^|[;&|(`{\n])\s*(?:(?:if|then|do|else|elif|while|until|!)\s+)*(?:\w+=\S*\s+)*"
+                    r"(?:" + _PREFIX + r"(?:env|exec|time|sudo|nice|nohup|timeout|command|xargs)"
+                    r"(?:\s+(?:-\S+|\w+=\S*|\d[^\s=/]*))*\s+)*"
+                    + _PREFIX + r"(?:bash|sh|zsh|dash|ksh|python[\d.]*|source|\.)"
+                    r"(?:\s+(?:-\w*[oOWX]\s+[^\s-]\S*|-[\w-]+))*"
+                    r"\s+(?:<\s*)?[\"']?(?:\./)*$")
+# a substitution of either direction (`$(`, `<(`, `>(`, a backtick), `eval` as a command word (never `--eval`
+# or `tests/eval.py`), and a pipe into a shell, `|&` too (never `||` or `| sh-lint`)
+SHELL_FED = re.compile(r"\$\(|[<>]\(|`|(?<![\w./-])eval\s|(?<!\|)\|(?!\|)&?\s*(?:\S*/)?(?:sudo\s+)?(?:ba|z|da|k)?sh(?![\w.-])")
+
+
+def check_runs(name, path, before, fed):
+    """Whether the check may run the file at PATH, named NAME after BEFORE (the command's text up to it);
+    FED: the command holds a SHELL_FED shape. Anything but a document, and a document only where it may
+    run (the comment above)."""
+    if not os.path.basename(name).lower().endswith(DOC_NAMES):
+        return True
+    if fed or RUN_BY.search(before) or os.access(path, os.X_OK):
+        return True
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(2) == b"#!"
+    except OSError:
+        return False
+
+
 def host_writes(repo, cmd, labels, own=False):
     """[(where, line number, line, what, why)] for each HOST_WRITES line a check on the runner Mac
     would run: in cmd (the check command, written into check.yml's job), in each file cmd names in
-    the repo (one level: a script it runs), and in each other workflow that runs on the runner Mac
-    (own: check.yml too, for status, which then holds the command, so cmd itself is not read again;
+    the repo but a document it never runs (one level, check_runs), and in each
+    other workflow that runs on the runner Mac (own: check.yml too, for status, which then holds the command, so cmd itself is not read again;
     a switch replaces it).
     The guards: `git config --global` only in another workflow, where no GIT_CONFIG_GLOBAL or HOME
     under $RUNNER_TEMP comes before it in its job (the self-hosted check.yml's first step sets it for
@@ -1238,10 +1501,12 @@ def host_writes(repo, cmd, labels, own=False):
     or ubuntu- on its line or the three before (a workflow: anywhere in its step)."""
     sources = [] if own else [("the check command", cmd, False)]
     seen = set()
-    for tok in re.findall(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", cmd):
+    fed = bool(SHELL_FED.search(cmd))
+    for m in re.finditer(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", cmd):
+        tok = m.group(0)
         path = os.path.realpath(p(repo, tok))
         if (tok in seen or not os.path.isfile(path) or not path.startswith(os.path.realpath(repo) + os.sep)
-                or os.path.getsize(path) > 512 * 1024):
+                or os.path.getsize(path) > 512 * 1024 or not check_runs(tok, path, cmd[:m.start()], fed)):
             continue
         seen.add(tok)
         try:
@@ -1546,12 +1811,12 @@ READ_VAR = "WHARF_READ_TOKEN"
 READ_TOKEN = None
 
 
-def gh_read(path):
+def gh_read(path, timeout=None):
     """A GET the gh login may lack the rights for: the login first, then READ_TOKEN's once.
     (ok, parsed) from the first read that answered a dict, else (False, both answers said)."""
     whys = []
     for tok in [None] + ([READ_TOKEN] if READ_TOKEN else []):
-        ok, out = gh(path, token=tok)
+        ok, out = gh(path, token=tok, timeout=timeout)
         if ok and isinstance(out, dict):
             return True, out
         whys.append(("%s: %s" % (READ_VAR, out)) if tok else str(out))
@@ -2353,11 +2618,20 @@ def automerge_runner(repo, s, var):
 
 def runners_of(s):
     """The repo's self-hosted runners from GitHub, or None when unread (it needs admin rights:
-    gh_read, so the desk's read token serves where the login cannot)."""
-    ok, out = gh_read("repos/%s/actions/runners" % s)
-    if not ok or not isinstance(out, dict):
-        return None, out
-    return out.get("runners") or [], None
+    gh_read, so the desk's read token serves where the login cannot). Every page: GitHub answers 30 a
+    page by default, and with 32 runners the first page alone left two runners out of --runner caps
+    ("no runner of that name", 2026-11-11), so it pages at 100 until total_count is met or a page is empty."""
+    got, page = [], 1
+    while True:
+        ok, out = gh_read("repos/%s/actions/runners?per_page=100&page=%d" % (s, page))
+        if not ok or not isinstance(out, dict):
+            return None, out
+        batch = out.get("runners") or []
+        got += batch
+        total = out.get("total_count")
+        if not batch or not isinstance(total, int) or len(got) >= total or page >= 50:
+            return got, None
+        page += 1
 
 
 def labels_of(r):
@@ -2560,6 +2834,24 @@ linux_registered() {
   mp=$(podman volume inspect --format '{{.Mountpoint}}' "$ctr-state" 2>/dev/null) || return 1
   podman unshare test -f "$mp/.runner"
 }
+# what a runner Mac's login lacks of the tools a suite reads: the login's own python3 must import yaml (wharf-runs'
+# pickup writes YAML blueprints: 13 cases failed on a runner Mac's login until `pip install --user pyyaml`,
+# 2026-11-06). Read as the effect, the import, by the python3 a job runs: the PATH config.sh froze into .path,
+# or before an install the one install gives it (Homebrew's prefix first), never ssh's bare one (the landing
+# review). Never refused in the script: the python side names it (a Mac's runner works without it for every
+# suite that writes no YAML)
+mac_lacks() {
+  [ "$system" = Darwin ] || return 0
+  jp=
+  if [ -f "$dir/.runner" ]; then jp=$(cat "$dir/.path" 2>/dev/null || true); fi
+  if [ -z "$jp" ]; then
+    jp=$PATH
+    for d in ${CI_RUNNER_BREW-/usr/local /opt/homebrew}; do
+      if [ -x "$d/bin/brew" ]; then jp=$d/bin:$d/sbin:$jp; fi
+    done
+  fi
+  PATH=$jp python3 -c 'import yaml' >/dev/null 2>&1 || echo "lacks pyyaml"
+}
 refuse_lacks() {
   l=$(lacks)
   if [ -n "$l" ]; then printf '%s\n' "$l" >&2; echo "a rootless runner container needs them: nothing done" >&2; exit 6; fi
@@ -2586,7 +2878,7 @@ linux_remove() {
   systemctl --user disable --now "$ctr-rebuild.timer" 2>/dev/null || true
   # a rebuild under way would tag the image again after the rmi below: the timer's stop leaves its service running
   systemctl --user stop "$ctr-rebuild.service" 2>/dev/null || true
-  rm -f "$qdir/$ctr.container" "$udir/$ctr-rebuild.timer" "$udir/$ctr-rebuild.service" "$dir/rebuild.sh"
+  rm -f "$qdir/$ctr.container" "$udir/$ctr-rebuild.timer" "$udir/$ctr-rebuild.service" "$dir/rebuild.sh" "$dir/seed.bundle" "$dir/seed.bundle.new"
   systemctl --user daemon-reload
   if [ -n "$reg" ]; then
     printf '%s\n' "$token" | podman run --rm -i -v "$ctr-state:/state:U" "localhost/$ctr" remove
@@ -2639,8 +2931,10 @@ linux_install() {
   printf '%s' "$containerfile" > image/Containerfile
   printf '%s' "$entry" > image/entry.sh
   cp "$tgz" image/runner.tar.gz
+  # the checkout seed ship_seed sent beside the runner's directory; an empty one where none came (the image's RUN skips it)
+  if [ -f seed.bundle ]; then cp seed.bundle image/seed.bundle; else : > image/seed.bundle; fi
   podman build -q -t "localhost/$ctr" image
-  rm -f image/runner.tar.gz
+  rm -f image/runner.tar.gz image/seed.bundle
   podman image prune -f --filter label=ci-provider.runner >/dev/null
   if [ -z "$reg" ]; then
     printf '%s\n%s\n' "$slug" "$name" > .runner-pending.new
@@ -2701,6 +2995,7 @@ probe)
   if has_room; then echo room; fi
   if [ -n "${noimage:-}" ]; then echo noimage; fi
   lacks
+  mac_lacks
   ;;
 install)
   if [ "$system" = Linux ]; then linux_install; exit 0; fi
@@ -2716,7 +3011,7 @@ install)
     # config.sh sources env.sh, which freezes this PATH into .path for every job: ssh's bare one
     # lacks Homebrew, which hosted macOS images have (gtar for upload-pages-artifact, say)
     # (Apple silicon's prefix, or an Intel Mac's, which ssh's PATH lacks as well)
-    for d in /usr/local /opt/homebrew; do
+    for d in ${CI_RUNNER_BREW-/usr/local /opt/homebrew}; do
       if [ -x "$d/bin/brew" ]; then PATH=$d/bin:$d/sbin:$PATH; fi
     done
     # the runner reads ACTIONS_RUNNER_INPUT_TOKEN and unsets it: the token stays out of ps' argv
@@ -2868,11 +3163,11 @@ def variable_value(labels):
     return json.dumps(list(labels), separators=(",", ":"))
 
 
-def variable(s, name):
+def variable(s, name, timeout=None):
     """(value, None) for a repository variable; (None, None) when GitHub has none of that name,
     which only its 404 says; (None, error) for any other answer, a gh failure with no output among
     them (review 2026-10-21, 7): unread is never taken for absent, or a write would follow."""
-    ok, out = gh("repos/%s/actions/variables/%s" % (s, name))
+    ok, out = gh("repos/%s/actions/variables/%s" % (s, name), timeout=timeout)
     if ok:
         if isinstance(out, dict) and isinstance(out.get("value"), str):
             return out["value"], None
@@ -2942,6 +3237,24 @@ def runner_token(s, kind):
     return tok
 
 
+def token_out(repo, dry):
+    """--runner token, for bin/runner-daemon: its registration token, judged as install judges a repo first (a public
+    repo, or fork PRs' workflows on, refused; the write collaborators named), the token alone on stdout."""
+    s = slug(repo)
+    sys.stdout.flush()
+    out, sys.stdout = sys.stdout, sys.stderr
+    try:
+        refuse_forks(s, "a runner on the runner Mac")
+        warn_writers(s, "as the runner's user")
+    finally:
+        sys.stdout = out
+    if dry:
+        print("would: take a registration token (gh api -X POST repos/%s/actions/runners/registration-token) "
+              "and print it alone on stdout" % s, file=sys.stderr)
+        return
+    print(runner_token(s, "registration"))
+
+
 def ssh_runner(verb, s, t, token=None, capture=False, asset=None, files=()):
     """RUNNER_SH on the runner Mac (t.host: the key's ssh alias, or --host's): the script and its arguments in
     ssh's argv, the token on stdin. The return code, or with capture (probe) the code and stdout.
@@ -2988,6 +3301,8 @@ LACKS = {
     "network": "slirp4netns, podman 4.9's rootless network (apt-get install slirp4netns)",
     "linger": "linger for the login (loginctl enable-linger <login>), so its unit runs with no session",
     "user-systemd": "the login's systemd user instance (systemctl --user)",
+    "pyyaml": "PyYAML for the login's python3 (pip3 install --user pyyaml): a suite that writes a YAML blueprint "
+              "fails without it (wharf-runs' pickup shard: 13 cases)",
 }
 
 
@@ -3007,6 +3322,15 @@ def configured(s, t):
                  noimage="noimage" in lines[1:], room="room" in lines[1:], held="held" in lines[1:],
                  pending="pending" in lines[1:],
                  own=next((l[4:] for l in lines[1:] if l.startswith("own ")), None), cpus=cpus)
+
+
+def mac_lacks(probe, host):
+    """What a runner Mac's login lacks, one line each, from a Mac's probe: a warning at install and the verdict of
+    --runner check, never a refusal at install (a runner without it serves every suite that writes no YAML).
+    A Linux host's lacks are refuse_lacks's, before a token."""
+    if probe.system == "Linux":
+        return []
+    return ["%s lacks %s" % (host, LACKS.get(w, w)) for w in probe.lacks]
 
 
 # What wharf's bin/runner-user gives a Linux node's runner login, as root, in one run; the rest of LACKS stays a
@@ -3217,8 +3541,24 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
     if verb == "check":
         # free CI S6's cases, against the installed unit: a Linux runner's only, as a Mac's runner has no container
         if not linux:
-            raise Refusal("--runner check reads a Linux runner's container: name it with --host, --name and "
-                          "--labels self-hosted,Linux")
+            # a runner Mac has no container: its check is the tools a suite reads from the login's own PATH
+            # (the probe's lacks), so a runner that cannot run what the lanes route to it is named, not found by a red PR
+            if dry:
+                print("would: over ssh in %s, ask whether the login's python3 imports yaml (the probe's `lacks`, as "
+                      "install reads it); nothing written, nothing minted" % where)
+                return
+            probe = configured(s, t)
+            if probe.system == "Linux":
+                raise Refusal("%s is Linux, and the runner's labels do not name it: name it with --host, --name and "
+                              "--labels self-hosted,Linux" % host)
+            print("%s's runner %s: the login's tools on %s" % (s, name, host))
+            found = mac_lacks(probe, host)
+            for line in found:
+                print("  ✗ " + line)
+            if found:
+                raise Refusal("%s lacks what a suite reads: the owner's step above, then --runner check again" % host)
+            print("  python3 imports yaml")
+            return
         if dry:
             print("would: over ssh in %s, run python3 in a container of localhost/%s with the unit %s.service's own "
                   "options (its --cpus and --memory, the state volume read-only, no capability, no new privileges): "
@@ -3241,6 +3581,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
         show_runners(s)
         if rc:
             raise Refusal("ssh %s exited %d" % (host, rc))
+        if linux:
+            show_overflow(repo, s, t.host)
         return
     if verb == "install":
         limits = runner_limits() if linux else None   # a value it will not read refuses before GitHub or ssh
@@ -3315,6 +3657,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             raise Refusal("%s holds a runner already (%s): %s, so a suite never starves its sessions; "
                           "nothing minted" % (host, other, cap))
         refuse_lacks(probe, host)
+        for line in mac_lacks(probe, host):
+            print("  ⚠ " + line)
         # the build only for a fresh install: a configured runner fetches nothing. A Linux one rebuilds its
         # image on every install (the build cached, the tarball kept), so a reinstall takes a changed image
         asset = runner_asset(arch, system) if linux or not done else None
@@ -3323,7 +3667,7 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             cpus, memory, note = fit_limits(limits, probe.cpus)
             if note:
                 print("  " + note)
-            files = linux_files(s, name, (cpus, memory))
+            files = linux_files(s, name, (cpus, memory), repo)
         mint = not done
         if linux and done:
             # the volume's registration is only local state: a runner GitHub deleted (offline too long) reads
@@ -3337,6 +3681,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             if listed_runners is not None and not any(r.get("name") == name for r in listed_runners):
                 print("  GitHub lists no runner %s: registering it again (config.sh --replace)" % name)
                 mint = True
+        if linux:
+            ship_seed(repo, s, t)
         rc = ssh_runner("install", s, t, runner_token(s, "registration") if mint else None, asset=asset,
                         files=files)
         if rc:
@@ -3799,7 +4145,8 @@ def lighthouse_json(name):
 
 
 def load_lanes():
-    """The lanes, in the file's order: [{name, provider, runs, runs_on, self_hosted, account, projects}]."""
+    """The lanes, in the file's order: [{name, provider, runs, runs_on, share_runs_on, self_hosted, account,
+    projects}]. share_runs_on: a self-hosted lane's label list while the Linux share is on, else None."""
     path = common.CONFIG / "lighthouse" / "ci-lanes.json"
     d = lighthouse_json("ci-lanes.json")
     if d is None:
@@ -3818,8 +4165,11 @@ def load_lanes():
             raise Refusal("%s: lane %s's `runs` must list some of %s" % (path, name, ", ".join(LANE_RUNS)))
         provider = r.get("provider", "actions")
         lane = {"name": name, "provider": provider, "runs": set(runs), "account": r.get("account"),
-                "runs_on": None, "self_hosted": False, "projects": {}}
+                "runs_on": None, "share_runs_on": None, "self_hosted": False, "projects": {}}
         if provider == "circleci":
+            if r.get("share_runs_on") is not None:
+                raise Refusal("%s: lane %s is a CircleCI lane: `share_runs_on` is a self-hosted Actions lane's "
+                              "(no variable moves a check there)" % (path, name))
             # a value the trigger would refuse fails here, at the pick, never as a held pull request
             projects = r.get("projects", {})
             if not isinstance(projects, dict) or not all(isinstance(k, str) and re.fullmatch(r"[^/\s]+/[^/\s]+", k)
@@ -3865,8 +4215,66 @@ def load_lanes():
             raise Refusal("%s: lane %s is self-hosted: the Linux share runs on GitHub's hosted runners, or on a "
                           "self-hosted Linux lane (its `runs` and `runs_on` naming linux, never macOS)" % (path, name))
         lane["projects"] = projects
+        sro = r.get("share_runs_on")
+        if sro is not None:
+            # the labels CI_RUNS_ON holds while the Linux share is on (mac-share-lane, 2026-11-06): the PR check
+            # then runs the macOS share only, which a runner without a desktop session can take. A label list,
+            # as a self-hosted lane's own; a hosted lane has one image and a share lane's variable is another's
+            if not lane["self_hosted"] or projects:
+                raise Refusal("%s: lane %s's `share_runs_on` is for a self-hosted lane that runs check.yml (a label "
+                              "list `runs_on`, no `projects`): a hosted lane has one image, and a Linux share "
+                              "lane's suites route by CI_LINUX_RUNS_ON" % (path, name))
+            if not (isinstance(sro, list) and sro and all(isinstance(l, str) and l.strip() for l in sro)):
+                raise Refusal("%s: lane %s's `share_runs_on` must be a label list" % (path, name))
+            lane["share_runs_on"] = tuple(l.strip() for l in sro)
+            if lowered(lane["share_runs_on"]) == lowered(lane["runs_on"]):
+                raise Refusal("%s: lane %s's `share_runs_on` is the same labels as `runs_on`: omit it when they "
+                              "do not differ" % (path, name))
         lanes.append(lane)
     return lanes
+
+
+# where the share stands when its variable did not read (ShareCtx.after): neither on nor off, so a lane with
+# `share_runs_on` keeps the list CI_RUNS_ON holds, and nothing moves on one read error (the landing review)
+SHARE_UNREAD = "unread"
+
+
+def share_gate(s, text, var, lanes, need=frozenset(), read_full=None):
+    """Whether the share labels may go to the runs-on variable: only where a push, the nightly run and a hand start
+    take other labels, a split-form check.yml whose VAR_FULL holds a label list (else they would run the whole
+    line, browser cases included, on the share's runner: the landing review). True, False, or SHARE_UNREAD when
+    VAR_FULL did not read; False with no eligible lane carrying `share_runs_on` that meets NEED, which reads nothing."""
+    caps = set(need) - set(LANE_RUNS)
+    if not var or not any(l.get("share_runs_on") and not lane_lacks(l, need) and caps <= lowered(l["share_runs_on"])
+                          for l in lanes):
+        return False
+    if not full_form(text):
+        print("  share labels: none, check.yml's runs-on is not the split form (a push would take them too)")
+        return False
+    full, err = read_full() if read_full else variable(s, var + "_FULL")
+    if err:
+        print("  share labels: %s_FULL unread (%s); the list in force stays" % (var, err))
+        return SHARE_UNREAD
+    want = asked_labels(full)
+    ok = bool(want and all(l.strip() for l in want))
+    if not ok:
+        print("  share labels: none, %s_FULL holds no label list (a push would take them too)" % var)
+    return ok
+
+
+def lane_labels(lane, share_on, need=frozenset(), var=True, current=None):
+    """The labels a lane's check runs on: its `share_runs_on` while the Linux share is on and it has one (the
+    PR check runs the macOS share only), else its `runs_on`. Never the share's for a literal runs-on (VAR
+    None: no variable routes it), nor where they lack a capability the repo's `needs` names, which only a
+    list naming it meets. With the share unread (SHARE_UNREAD), the list CURRENT holds when it is one of the
+    two. CI_RUNS_ON_FULL, which a push and the nightly run take, is never the pick's."""
+    sro = lane.get("share_runs_on")
+    if not sro or not var or not (set(need) - set(LANE_RUNS)) <= lowered(sro):
+        return lane["runs_on"]
+    if share_on == SHARE_UNREAD:
+        held = isinstance(current, (list, tuple)) and lowered(current) == lowered(sro)
+        return sro if held else lane["runs_on"]
+    return sro if share_on else lane["runs_on"]
 
 
 def load_budgets():
@@ -4040,15 +4448,19 @@ def lane_of(value, lanes, literal=False, need=frozenset()):
     if value is None:
         value = "ubuntu-latest"   # the variable form's own default
     asked = value
+    one = asked[0] if isinstance(asked, (list, tuple)) and len(asked) == 1 else asked   # a literal `runs-on: ubuntu-latest` reads as one label
     for lane in lanes:
         ro = lane["runs_on"]
         if ro is None:
             continue
-        if isinstance(value, (list, tuple)) and len(value) == 1:
-            value = value[0]   # a literal `runs-on: ubuntu-latest` reads as one label
-        if isinstance(ro, str) and value == ro:
+        if isinstance(ro, str) and one == ro:
             return lane["name"]
-        if not isinstance(ro, str) and isinstance(value, (list, tuple)) and lowered(value) == lowered(ro):
+        if not isinstance(ro, str) and isinstance(asked, (list, tuple)) and lowered(asked) == lowered(ro):
+            return lane["name"]
+    for lane in lanes:
+        # the labels a lane takes while the share is on name it as its own do: a check.yml on them is on that lane
+        so = lane.get("share_runs_on")
+        if so and isinstance(asked, (list, tuple)) and lowered(asked) == lowered(so):
             return lane["name"]
     if literal and isinstance(asked, (list, tuple)):
         holding = [l for l in lanes if l["self_hosted"] and lowered(asked) <= lowered(l["runs_on"])]
@@ -4059,8 +4471,10 @@ def lane_of(value, lanes, literal=False, need=frozenset()):
 
 def last_flip(s, variable=None):
     """When the pick last flipped this repo's runs-on (ci-pick.jsonl), 0 when never; with VARIABLE, when
-    it last flipped that variable. A share flip is no runs-on flip: counted as one, a share flapping
-    near its reserve would hide every queued run from stale_lane (the landing review); so is a project move."""
+    it last flipped that variable. A share flip alone is no runs-on flip: counted as one, a share flapping
+    near its reserve would hide every queued run from stale_lane (the landing review); so is a project move.
+    One that moves the runs-on variable too (a lane's `share_runs_on`, a row with `share`) is one, written as
+    its own row: a run queued before it waits on the other list (mac-share-lane's landing review)."""
     at = 0
     try:
         with open(common.LOG_DIR / "ci-pick.jsonl", encoding="utf-8") as fh:
@@ -4080,15 +4494,19 @@ def last_flip(s, variable=None):
     return at
 
 
-def stale_lane(s, now):
+def stale_lane(s, now, since=None, pr_only=False):
     """Minutes a check.yml run has sat queued past PICK_STALE on the repo's current lane, or None:
     that lane reported nothing, so the pick skips it (D2-A). A run created before the pick's last
     flip of this repo waits on the lane before it, so it never counts (the landing review: it made
-    the new lane look stuck and flipped the repo back). Unread: None, it never blocks a lane."""
-    since = last_flip(s)
+    the new lane look stuck and flipped the repo back). pr_only: check.yml's split form sends every
+    non-pull_request run to VAR_FULL, so only pull_request runs sit on VAR. Unread: None, it never
+    blocks a lane."""
+    since = max(last_flip(s), since or 0)   # SINCE: a move this pick made or would make, logged or not
     ok, out = gh("repos/%s/actions/workflows/check.yml/runs?status=queued&per_page=20" % s)
     runs = out.get("workflow_runs") if ok and isinstance(out, dict) else None
     for r in runs or []:
+        if not isinstance(r, dict) or (pr_only and r.get("event") not in (None, "pull_request")):
+            continue
         try:
             t = calendar.timegm(time.strptime(r.get("created_at", ""), "%Y-%m-%dT%H:%M:%SZ"))
         except (TypeError, ValueError):
@@ -4121,7 +4539,8 @@ def apply_guard(dry):
 # suites on CircleCI's check-linux when the variable is `true`, and the whole line on its own runner otherwise
 # (on a pull request scoped by the same verdicts, Linux-list suites included: free-ci-scope-whole).
 # The variable is the share's lane switch, judged by the CircleCI lanes' budgets as a hosted lane's is. Off is
-# always safe: check-linux.yml then posts check-linux green itself, saying the runner's scoped whole line runs
+# always safe once CI_RUNS_ON has left a lane's `share_runs_on` (a runner with no browser), so a flip to off moves
+# it first and stays on when that write is refused (runs_on_off; mac-share-lane's landing review): check-linux.yml then posts check-linux green itself, saying the runner's scoped whole line runs
 # the Linux suites reached (regatta#316), so main's requirement stays met. On only while main requires check-linux, or a red Linux
 # run would block nothing (docs/circleci-oauth-2026-10-30.md's rollout order: the requirement first).
 #
@@ -4259,6 +4678,12 @@ class ShareCtx:
         self.on = False
         self.at = lambda lane: False
         self.changed = False
+        # where the share stands once this pick has said or written its flip: True/False, None when the pick does
+        # not judge it (no share in check.yml), SHARE_UNREAD when its variable did not read: which labels a lane's
+        # check takes (lane_labels) follows it
+        self.after = None
+        # the runs-on variable and what it holds (pick's read), which a flip to off moves first (runs_on_off)
+        self.var = self.current = self.lanes = None
         try:
             d = json.loads(share_runners_file().read_text(encoding="utf-8"))
             self.offline = {k: v for k, v in (d.get(s) or {}).items() if isinstance(v, (int, float))}
@@ -4414,11 +4839,65 @@ def share_move(s, lane, project, why, apply, dry, now, runs=None, reads_runs=Fal
     return False
 
 
-def pick_share(repo, s, text, lanes, budgets, usage, usage_why, apply, dry, now):
-    """pick_share_on, then the share lanes' runner sightings kept for the next pick (ShareCtx.save)."""
-    ctx = ShareCtx(repo, s, budgets, usage, usage_why, now)
+def host_refusal(repo, text, labels):
+    """Why check.yml or its command cannot run on a runner Mac with LABELS, or ""."""
     try:
-        return pick_share_on(repo, s, text, lanes, ctx, apply, dry, now)
+        hits = ["%s:%d %s" % (h[0], h[1], h[3]) for h in
+                host_writes(repo, check_command(repo, None), labels)]
+    except Refusal as e:
+        hits = [str(e)]
+    return ("check.yml lacks the GIT_CONFIG_GLOBAL step (`ci-provider %s --to %s` adds it)" % (repo, SELF)
+            if not GIT_GUARD.search(text) else
+            "the check writes the runner login's own: %s" % "; ".join(hits[:3]) if hits else "")
+
+
+def back_refusal(repo, s, text, lane):
+    """Why runs_on_off may not write LANE's self-hosted `runs_on`, or "": the trust and host-write guards."""
+    try:
+        refuse_forks(s, "a flip to a self-hosted lane")
+    except Refusal as e:
+        return str(e)
+    return host_refusal(repo, text, lane["runs_on"])
+
+
+def on_share_labels(value, lanes):
+    """The lane whose `share_runs_on` VALUE names, when no lane's `runs_on` does; else None."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    cur = lowered(value)
+    if any(l["self_hosted"] and cur == lowered(l["runs_on"]) for l in lanes or ()):
+        return None
+    return next((l for l in lanes or () if l.get("share_runs_on")
+                 and cur == lowered(l["share_runs_on"])), None)
+
+
+def runs_on_off(ctx):
+    """The lane whose `share_runs_on` the runs-on variable holds, which a flip of the share to off moves to its
+    `runs_on` first; None when it holds none (a literal runs-on, a lane's `runs_on`, other labels)."""
+    return on_share_labels(ctx.current, ctx.lanes) if ctx.var else None
+
+
+def pr_only_runs(s, text, var, have, held_before, lanes, read_full=None):
+    """Whether stale_lane counts pull_request runs only: check.yml's split form sends every other
+    event to VAR_FULL when it is set, so a push, schedule or hand run queued on another list (or while
+    VAR_FULL is unread, or VAR holds share_runs_on) never sits on VAR."""
+    if not (var and full_form(text)):
+        return False
+    if on_share_labels(held_before, lanes):
+        return True
+    full, err = read_full() if read_full else variable(s, var + "_FULL")
+    return bool(err) or (bool(full) and not same_runs(runs_value(full), runs_value(have)))
+
+
+def pick_share(repo, s, text, lanes, budgets, usage, usage_why, apply, dry, now, var=None, current=None):
+    """(bad, after, current): pick_share_on's verdict, where the share stands after it (ShareCtx.after) and what
+    the runs-on variable VAR holds after it (a flip to off moves it first), then the share lanes' runner sightings
+    kept for the next pick (ShareCtx.save)."""
+    ctx = ShareCtx(repo, s, budgets, usage, usage_why, now)
+    ctx.var, ctx.current, ctx.lanes = var, current, lanes
+    try:
+        bad = pick_share_on(repo, s, text, lanes, ctx, apply, dry, now)
+        return bad, ctx.after, ctx.current
     finally:
         ctx.save(apply, dry)
 
@@ -4433,14 +4912,17 @@ def pick_share_on(repo, s, text, lanes, ctx, apply, dry, now):
     Never a raise: the runs-on half still runs."""
     if SHARE_VAR not in text:
         return False
+    have, err = variable(s, SHARE_VAR)
+    if err:
+        print("  share %s: unread (%s); left as it is" % (SHARE_VAR, err))
+        ctx.after = SHARE_UNREAD
+        return False
+    on = (have or "").strip().lower() == "true"
+    ctx.after = on   # until a flip below is said or written
     rows = [l for l in lanes if "linux" in l["runs"]
             and (l["provider"] == "circleci" or (l["provider"] == "actions" and l["projects"]))]
     if not rows:
         print("  share %s: no lane runs the Linux share; left as it is" % SHARE_VAR)
-        return False
-    have, err = variable(s, SHARE_VAR)
-    if err:
-        print("  share %s: unread (%s); left as it is" % (SHARE_VAR, err))
         return False
     # once an Actions lane names this repo, it alone runs the share: the CircleCI lanes are read and said,
     # never chosen (the brief: "never chosen once the Actions lane exists"; the owner moved off CircleCI for
@@ -4464,7 +4946,6 @@ def pick_share_on(repo, s, text, lanes, ctx, apply, dry, now):
     reads = trigger_reads_project(repo)
     perr = perr if reads else None   # a trigger that ignores the variable goes to the file's project, known
     project = (held if reads else None) or file_project(repo)   # where the trigger goes, as it reads it
-    on = (have or "").strip().lower() == "true"
     # where an Actions lane's suites run: read only where check-linux.yml routes them by it, and unread is as an
     # unread project, nothing moves
     runs = None
@@ -4534,14 +5015,45 @@ def pick_share_on(repo, s, text, lanes, ctx, apply, dry, now):
             why = "the move to lane %s was refused; on where it stands" % lane["name"]
             lane = held_at
             print("  share %s: on at lane %s (%s)" % (SHARE_VAR, lane["name"], why))
+    ctx.after = want == "true"   # said, or (below) written
+    if apply:
+        apply_guard(dry)   # a session or the wrong host: a refusal, as before
+    back = runs_on_off(ctx) if want == "false" else None
+    if back:
+        why_not = back_refusal(repo, s, text, back)
+        if why_not:
+            print("  ⚠ share %s left on: %s not moved off lane %s's share labels first: %s" % (
+                SHARE_VAR, ctx.var, back["name"], why_not))
+            ctx.after = on
+            return True
     if not apply:
+        if back:
+            print("  --apply first sets %s to lane %s's runs_on %s" % (ctx.var, back["name"],
+                                                                    variable_value(back["runs_on"])))
+            ctx.current = list(back["runs_on"])   # the lanes judged as --apply would, after the move
         print("  --apply sets %s to it" % SHARE_VAR)
         return refused
-    apply_guard(dry)   # a session or the wrong host: a refusal, as before
+    if back:
+        # off: CI_RUNS_ON leaves the share's labels before the share does, or a pull request would run the whole
+        # line on a runner that holds no browser; a refused write leaves the share on (the landing review)
+        try:
+            rundo = set_variable(s, ctx.var, back["runs_on"], dry)
+        except Refusal as e:
+            print("  ⚠ share %s left on: %s not moved off lane %s's share labels first: %s" % (
+                SHARE_VAR, ctx.var, back["name"], e))
+            ctx.after = on
+            return True
+        if rundo:
+            pick_log({"at": int(now), "repo": s, "variable": ctx.var, "from": back["name"], "to": back["name"],
+                      "old": ctx.current, "new": back["runs_on"], "undo": rundo, "share": False})
+        ctx.current = list(back["runs_on"])   # a dry run judges the lanes as the real one would, after the move
     try:
         undo = set_variable(s, SHARE_VAR, want, dry, raw=True)
     except Refusal as e:
         print("  ⚠ share %s not written: %s" % (SHARE_VAR, e))
+        # where it stands is where it was, unless it was going off: a refused read-back may follow a write GitHub
+        # took, so the share is then unknown, and runs_on, safe either way, stays (or is never moved off)
+        ctx.after = SHARE_UNREAD if want == "false" else on
         return True
     if undo:
         pick_log({"at": int(now), "repo": s, "variable": SHARE_VAR, "from": have, "to": want,
@@ -4577,6 +5089,7 @@ def pick(repo, apply, dry, usage_path=None):
     s = slug(repo)
     private = is_private(s)
     need = needs | ({"public"} if not private else set())
+    have = None
     if var:
         have, err = variable(s, var)
         if err:
@@ -4593,7 +5106,28 @@ def pick(repo, apply, dry, usage_path=None):
     cur_lane = lane_of(current, lanes, literal=not var, need=need)
     print("%s (%s, %s; needs %s): lane %s" % (repo, s, "private" if private else "public",
                                               ", ".join(sorted(needs)) or "nothing", cur_lane or "(none of the lanes: %s)" % (current,)))
-    stale = stale_lane(s, now) if cur_lane else None
+    # the share first: where it stands after this pick says which labels a lane's check runs on (a lane's
+    # `share_runs_on`, mac-share-lane), so the lanes below are judged by the labels they would take
+    held_before = current
+    share_bad, share_on, moved_to = pick_share(repo, s, text, lanes, budgets, usage, usage_why, apply, dry, now,
+                                               var, current)
+    moved_off = moved_to is not current   # a report or a dry run moves it too, unlogged: stale_lane is told
+    if moved_off:
+        current = moved_to   # the flip to off moved it off the share's labels, written and logged
+        cur_lane = lane_of(current, lanes, literal=not var, need=need)
+    full_var = None
+    def read_full():
+        nonlocal full_var
+        if full_var is None:
+            full_var = variable(s, var + "_FULL")
+        return full_var
+    gate = share_gate(s, text, var, lanes, need, read_full) if share_on else False
+    if share_on and gate == SHARE_UNREAD:
+        share_on = SHARE_UNREAD   # where a push goes is unknown: the list in force stays
+    # read after the share's flip: a move off the share labels is a flip, and a run queued on them before it
+    # never makes the lane stale (the landing review)
+    pr_only = pr_only_runs(s, text, var, have, held_before, lanes, read_full) if cur_lane else False
+    stale = stale_lane(s, now, now if moved_off else None, pr_only=pr_only) if cur_lane else None
     trust = runners = None
     host = {}
     failed = {}
@@ -4620,7 +5154,11 @@ def pick(repo, apply, dry, usage_path=None):
                 failed[n] = "the repo needs %s, the lane runs %s" % (", ".join(sorted(lacks)),
                                                                     ", ".join(sorted(lane["runs"])))
             continue
-        if n == cur_lane and stale:
+        labels = lane_labels(lane, share_on, need, gate, current) if lane["self_hosted"] else lane["runs_on"]
+        # a run queued before this pick sits on held_before, never on the lane's other label list
+        same_labels = not (var and isinstance(labels, (list, tuple))) or (
+            isinstance(held_before, (list, tuple)) and lowered(held_before) == lowered(labels))
+        if n == cur_lane and stale and same_labels:
             failed[n] = "a check sat queued %d min on it" % stale
             print("  lane %s: skipped, %s" % (n, failed[n]))
             continue
@@ -4635,19 +5173,10 @@ def pick(repo, apply, dry, usage_path=None):
                 failed[n] = trust
                 print("  lane %s: refused, %s" % (n, trust))
                 continue
-            if lane["runs_on"] not in host:
-                # --to self-hosted's other refusals (a narrower probe keeps the old one's): the guard
-                # step, and a check that writes the runner login's own (npm -g, sudo, apt-get)
-                try:
-                    hits = ["%s:%d %s" % (h[0], h[1], h[3]) for h in
-                            host_writes(repo, check_command(repo, None), lane["runs_on"])]
-                except Refusal as e:
-                    hits = [str(e)]
-                host[lane["runs_on"]] = ("check.yml lacks the GIT_CONFIG_GLOBAL step (`ci-provider %s --to %s` adds it)" % (repo, SELF)
-                        if not GIT_GUARD.search(text) else
-                        "the check writes the runner login's own: %s" % "; ".join(hits[:3]) if hits else "")
-            if host[lane["runs_on"]]:
-                failed[n] = host[lane["runs_on"]]
+            if labels not in host:
+                host[labels] = host_refusal(repo, text, labels)
+            if host[labels]:
+                failed[n] = host[labels]
                 print("  lane %s: refused, %s" % (n, failed[n]))
                 continue
             if runners is None:
@@ -4657,8 +5186,8 @@ def pick(repo, apply, dry, usage_path=None):
                 failed[n] = "the repo's runners are unread (%s)" % runners[1]
                 print("  lane %s: refused, %s" % (n, failed[n]))
                 continue
-            if not any(runs_check(r, lane["runs_on"]) for r in runners):
-                why = "no online runner labelled %s" % ", ".join(lane["runs_on"])
+            if not any(runs_check(r, labels) for r in runners):
+                why = "no online runner labelled %s" % ", ".join(labels)
                 print("  lane %s: refused, %s" % (n, why))
                 # a literal sits on a lane by holding part of its list, so the job is served by a
                 # runner of what the literal asks for, whatever the lane's other labels: no card
@@ -4678,7 +5207,6 @@ def pick(repo, apply, dry, usage_path=None):
                 failed[n] = why
             if left is not None:
                 hosted.append((lane, left))
-    share_bad = pick_share(repo, s, text, lanes, budgets, usage, usage_why, apply, dry, now)
     choice = (next((l for l, q in selfh if q is None or q < qmax), None)
               or (max(hosted, key=lambda x: x[1])[0] if hosted else None)
               or (min(selfh, key=lambda x: x[1])[0] if selfh else None))
@@ -4689,8 +5217,12 @@ def pick(repo, apply, dry, usage_path=None):
             print("  ⚠ current lane %s fails: %s" % (cur_lane, failed[cur_lane]))
             return 3
         return 3 if share_bad else 0
-    want = choice["runs_on"]
-    if choice["name"] == cur_lane:
+    want = lane_labels(choice, share_on, need, gate, current)
+    # a lane with share labels is on the right ones only when CI_RUNS_ON holds those the share asks for: the
+    # share's flip moves it with the flip (the same pick); a lane without them keeps the name alone as before
+    moved = bool(var and choice.get("share_runs_on") and not (
+        isinstance(current, (list, tuple)) and lowered(current) == lowered(want)))
+    if choice["name"] == cur_lane and not moved:
         print("  pick: %s, unchanged" % choice["name"])
         return 3 if share_bad else 0
     print("  pick: %s (%s)" % (choice["name"], variable_value(want)))
@@ -4712,9 +5244,657 @@ def pick(repo, apply, dry, usage_path=None):
     apply_guard(dry)
     undo = set_variable(s, var, want, dry)
     if undo:
-        pick_log({"at": int(now), "repo": s, "variable": var, "from": cur_lane, "to": choice["name"],
-                  "old": current, "new": want, "undo": undo})
+        row = {"at": int(now), "repo": s, "variable": var, "from": cur_lane, "to": choice["name"],
+               "old": current, "new": want, "undo": undo}
+        if choice.get("share_runs_on"):
+            row["share"] = lowered(want) == lowered(choice["share_runs_on"])   # which of the lane's two label lists the flip chose
+        pick_log(row)
     return 3 if share_bad else 0
+
+
+CI_LIMITS = {
+    "check-timeout": ("CI_CHECK_TIMEOUT", "120", 360),
+    "ci-share-jobs": ("CI_SHARE_JOBS", "2", 9999),
+}
+CI_LIMIT_UNGUARDED = object()
+
+
+def ci_limit_fields(text):
+    """check.yml's limit-consumer fields, parsed as YAML: PyYAML where python3 imports it, else ruby's parser (the one
+    yaml_check uses). Either reads block scalar contents (shell heredocs included) as strings, never workflow fields.
+    PyYAML first: a Linux host may have no ruby (the landing review, overhead-s9), while every host that runs this
+    module's suites imports yaml."""
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            d = yaml.safe_load(text)
+            j = d["jobs"]["check"]
+            return {"timeout": j.get("timeout-minutes"), "workflow_env": d.get("env"), "job_env": j.get("env"),
+                    "steps": [{"run": st.get("run"), "env": st.get("env")} for st in (j.get("steps") or [])]}
+        except (yaml.YAMLError, KeyError, TypeError, AttributeError) as e:
+            raise Refusal("could not parse check.yml's limit consumers: %s" % (str(e).splitlines() or [e.__class__.__name__])[0])
+    ruby = shutil.which("ruby")
+    if not ruby:
+        raise Refusal("neither PyYAML nor ruby found: cannot parse check.yml's limit consumers")
+    prog = ("require 'yaml'; require 'json'; begin; "
+            "d = YAML.safe_load(STDIN.read, aliases: true); j = d.fetch('jobs').fetch('check'); "
+            "puts JSON.generate({'timeout' => j['timeout-minutes'], "
+            "'workflow_env' => d['env'], 'job_env' => j['env'], "
+            "'steps' => (j['steps'] || []).map { |s| {'run' => s['run'], 'env' => s['env']} }}); "
+            "rescue => e; warn e.message.lines.first.to_s.strip; exit 1; end")
+    r = subprocess.run([ruby, "-e", prog], input=text, capture_output=True, text=True)
+    if r.returncode:
+        raise Refusal("could not parse check.yml's limit consumers: %s" % r.stderr.strip())
+    return json.loads(r.stdout)
+
+
+def ci_limit_consumer(text, key):
+    """Whether check.yml's actual workflow fields read KEY's variable in the supported form."""
+    fields = ci_limit_fields(text)
+    if key == "check-timeout":
+        return fields["timeout"] == "${{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}"
+    bindings = []
+    for step in fields["steps"]:
+        run = step["run"]
+        if not isinstance(run, str) or ".github/ci/share.sh" not in run:
+            continue
+        # A supported step is a direct invocation, optionally through exec and bash/sh.
+        # Other shell commands or assignments could override the environment: refuse that form.
+        try:
+            args = shlex.split(run, comments=True)
+        except ValueError:
+            return False
+        if not args:
+            continue
+        if args[0] == "exec":
+            args = args[1:]
+        if args and args[0] in ("bash", "sh"):
+            args = args[1:]
+        if (len(args) not in (2, 3) or args[0] not in (".github/ci/share.sh", "./.github/ci/share.sh")
+                or args[1] not in ("macos", "whole", "rest") or (len(args) == 3 and args[2] != "--scoped")):
+            return False
+        env = {}
+        for layer in (fields["workflow_env"], fields["job_env"], step["env"]):
+            if layer is not None and not isinstance(layer, dict):
+                return False
+            env.update(layer or {})
+        bindings.append(env.get("CI_SHARE_JOBS") == "${{ vars.CI_SHARE_JOBS }}")
+    return bool(bindings) and all(bindings)
+
+
+def ci_limit_value(key, raw):
+    """The consumer's value, separately from the variable's raw rollback value."""
+    default = CI_LIMITS[key][1]
+    if key == "ci-share-jobs":
+        # share.sh's share_jobs: empty, leading zero, non-ASCII digit or five digits falls back to 2.
+        return raw if re.fullmatch(r"[1-9][0-9]{0,3}", raw or "") else default
+    if raw is None or raw == "":
+        # check.yml's `vars.X || '120'` reads an empty variable as unset
+        return default
+    # fromJSON in check.yml reads only a plain count: anything else is said, never passed off as the live value
+    return raw if re.fullmatch(r"[1-9][0-9]*", raw) else "invalid (%s=%s)" % (CI_LIMITS[key][0], raw)
+
+
+def ci_limit(repo, verb, key, value=None, dry=False, receipt=None, expected=CI_LIMIT_UNGUARDED, read_back=True):
+    """Repository numeric limits; JSON for regatta limit, no local config layer.
+    Trial is offline. Every write reads the old variable and verifies the result, unless read_back is False:
+    regatta limit then answers at GitHub's acknowledgement, records its row, and reads back itself, so no second
+    session finds the new value with no row behind it (the landing review, overhead-s9).
+    """
+    name, default, ceiling = CI_LIMITS[key]
+    if verb == "trial" or verb == "set":
+        if (not re.fullmatch(r"[1-9][0-9]*", value or "") or len(value) > len(str(ceiling))
+                or int(value) > ceiling):
+            raise Refusal("%s takes a count from 1 to %d" % (key, ceiling))
+    if verb == "trial":
+        return {"value": value}
+    if verb in ("set", "unset") and common.unattended_caller():
+        raise Refusal("repository limit writes are refused under %s" % common.unattended_caller())
+    try:
+        text = read(p(repo, ".github", "workflows", "check.yml"))
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refusal("no readable .github/workflows/check.yml in %s: %s" % (repo, e))
+    if not ci_limit_consumer(text, key):
+        raise Refusal("check.yml does not read %s in the supported limit form" % name)
+    s = slug(repo)
+    have, err = variable(s, name)
+    if err:
+        raise Unreadable("could not read %s's variable %s: %s" % (s, name, err))
+    result = {"repo": s.lower(), "variable": name, "raw": have,
+              "value": ci_limit_value(key, have), "default": default}
+    if verb == "get":
+        return result
+    if expected is not CI_LIMIT_UNGUARDED and have != expected:
+        result.update(changed=False, stale=True,
+                      error="variable %s changed since the guarded read; nothing written" % name)
+        return result
+    want = value if verb == "set" else None
+    result.update(old=result["value"], new=ci_limit_value(key, want), changed=False,
+                  raw_old=have, raw_new=want, undo=None)
+    if have == want:
+        return result
+    path = "repos/%s/actions/variables" % s
+    if have is None:
+        undo = "gh api -X DELETE %s/%s" % (path, name)
+    else:
+        undo = "gh api -X %s %s -f name=%s -f value=%s" % (
+            "POST" if want is None else "PATCH", path if want is None else path + "/" + name,
+            name, shlex.quote(have))
+    if dry:
+        print("would %s variable %s: %s → %s; rollback: %s" % (
+            verb, name, have, want, undo), file=sys.stderr)
+        return result
+    def durable(state):
+        # Durable before the call it stands for: the core reads this receipt when its deadline or an interrupt
+        # stops the adapter with no answer on stdout. `changed` null is an intent (the mutating call may or may not
+        # have landed: the core reads the variable afresh); true is GitHub's acknowledgement.
+        if receipt is None:
+            return
+        tmp = "%s.%d.tmp" % (receipt, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, receipt)   # never truncated in place: a kill mid-write leaves the last whole receipt
+
+    durable(dict(result, changed=None, undo=undo))
+    if want is None:
+        ok, out = gh("-X", "DELETE", path + "/" + name)
+    else:
+        ok, out = gh("-X", "POST" if have is None else "PATCH",
+                     path if have is None else path + "/" + name, data={"name": name, "value": want})
+    if not ok:
+        # Only a definite 4xx is a refusal; a 5xx or a transport failure may have landed after the request was
+        # sent, so its intent receipt stays for the core to settle by a fresh read (exit 3, never 2).
+        if re.search(r"\bHTTP (400|401|403|404|409|422)\b", str(out)):
+            if receipt is not None:
+                os.unlink(receipt)   # refused: nothing to recover
+            raise Refusal("GitHub refused variable %s: %s" % (name, out))
+        raise Unreadable("variable %s: %s's outcome is unknown: %s; read it again before writing; where it "
+                         "changed, the rollback is: %s" % (name, verb, out, undo))
+    # Once GitHub acknowledges the mutation, return its receipt even if verification fails.
+    # regatta limit records it before returning the failure, preserving the recent-change guard.
+    result.update(changed=True, undo=undo, verified=False)
+    durable(result)
+    print("variable %s: mutation acknowledged; rollback: %s" % (name, undo), file=sys.stderr)
+    if not read_back:
+        result["verified"] = None
+        return result
+    back, err = variable(s, name)
+    if err or back != want:
+        result["error"] = "variable %s: %s could not be verified (read back %s; wanted %s)" % (
+            name, verb, err or repr(back), repr(want))
+    else:
+        result.update(value=result["new"], verified=True)
+    return result
+
+
+# --- overflow runners (runner-overflow, 2026-11-16; wharf's README, "Overflow runners") -------------------
+# A Linux host `wharf/ci-runner-overflow` names keeps its runners stopped, offline to GitHub, until the
+# primaries cannot take the Linux share: GitHub Actions has no runner preference, and no label set expresses a
+# fallback (a job must match every label). The rule is lib/overflow.py's; here the reads, the moves, the switch
+# and the log. The tick runs once a minute in the ops desk's job (lighthouse's `ops overflow`): the one host that
+# brokers CI routing (the pick) and holds the desk token, whose Administration: read lists the runners.
+import overflow  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+OVERFLOW_KEY = "ci-runner-overflow"
+OVERFLOW_VAR = "CI_RUNNER_OVERFLOW"
+OVERFLOW_DEFAULT = (".github", "ci", "overflow")   # the repo's committed default, read while the variable is unset
+OVERFLOW_WORDS = ("on", "off")
+OVERFLOW_SSH_TIMEOUT = 20   # s one ssh call
+OVERFLOW_GH_TIMEOUT = 15    # s one GitHub read of the tick
+OVERFLOW_DEADLINE = 80      # s into a tick past which no move is made (ops' kill, OVERFLOW_TIMEOUT there, is 110 s:
+                            # asked again right before each ssh, a stop's re-read included, and a move already
+                            # sent is ssh's 20 s at most, so its row is written before the kill)
+OVERFLOW_DROPPED = 4        # the tick's exit when a runner it knew is no longer listed by GitHub: ops' alarm
+# the host's overflow units, one `<name> <ActiveState> <ExecMainStatus|-> <repo|->` a line (the status only for a
+# failed unit; the repo is the gitHubUrl of the .runner under actions-runners/ whose agentName is the unit's name,
+# `-` with none), then END: a read without it (a cut ssh, a shell that stopped) is no read. A unit is the quadlet
+# --runner install writes, its name the runner's; the -rebuild timers are no .container and never listed
+OVERFLOW_UNITS_SH = r'''qdir=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd
+ar=$HOME; ar=$ar/actions-runners
+for f in "$qdir"/ci-runner-*.container; do
+  [ -e "$f" ] || continue
+  n=${f##*/ci-runner-}; n=${n%.container}
+  s=$(systemctl --user show -p ActiveState --value "ci-runner-$n.service" 2>/dev/null) || s=unread
+  x=
+  if [ "$s" = failed ]; then x=$(systemctl --user show -p ExecMainStatus --value "ci-runner-$n.service" 2>/dev/null) || s=unread; fi
+  r=$(find "$ar" -mindepth 2 -maxdepth 3 -name .runner -exec grep -lF "\"agentName\": \"$n\"" {} + 2>/dev/null | head -n 1)
+  o=
+  if [ -n "$r" ]; then o=$(grep -o '"gitHubUrl": *"[^"]*"' "$r" | head -n 1 | sed 's/.*github\.com\///; s/".*//; s/\/$//'); fi
+  printf '%s %s %s %s\n' "$n" "${s:-unread}" "${x:--}" "${o:--}"
+done
+echo END'''
+
+
+def overflow_hosts():
+    """The ssh aliases `wharf/ci-runner-overflow` names, one a line (read like linux-runner-slots); absent: none,
+    every host is a primary. A line that is no ssh alias is a refusal, never skipped (a typo must not make an
+    overflow host a primary)."""
+    out = []
+    for line in config_key(OVERFLOW_KEY) or ():
+        h = line.strip()
+        if not h or h.startswith("#"):
+            continue
+        if h.startswith("-") or not re.fullmatch(r"[A-Za-z0-9._@-]+", h):
+            raise Refusal("%s holds %r: one ssh alias a line" % (common.CONFIG / "wharf" / OVERFLOW_KEY, h))
+        if h not in out:
+            out.append(h)
+    return out
+
+
+def overflow_switch(repo, s):
+    """(word, where) — `on` or `off` and what said it: the repository variable CI_RUNNER_OVERFLOW (the live
+    switch, `--overflow on|off`), else the repo's committed `.github/ci/overflow`, else off. (None, why) when the
+    variable could not be read, or holds another word: a tick then moves nothing."""
+    v, err = variable(s, OVERFLOW_VAR, timeout=OVERFLOW_GH_TIMEOUT)
+    if err:
+        return None, "variable %s unread: %s" % (OVERFLOW_VAR, err)
+    if v is not None:
+        w = v.strip().lower()
+        return (w, "variable %s" % OVERFLOW_VAR) if w in OVERFLOW_WORDS else (
+            None, "variable %s holds %r, not on or off" % (OVERFLOW_VAR, v))
+    path = p(repo, *OVERFLOW_DEFAULT)
+    if os.path.isfile(path):
+        w = (read_loose(path) or "").strip().lower()
+        if w not in OVERFLOW_WORDS:
+            return None, "%s holds %r, not on or off" % ("/".join(OVERFLOW_DEFAULT), w)
+        return w, "%s (the variable unset)" % "/".join(OVERFLOW_DEFAULT)
+    return "off", "the default (no variable %s, no %s)" % (OVERFLOW_VAR, "/".join(OVERFLOW_DEFAULT))
+
+
+def overflow_ssh(host, script):
+    """(rc, stdout) of SCRIPT run by bash on HOST (the runner login's ssh alias); rc None when ssh could not run."""
+    try:
+        r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", host,
+                            "bash -c %s" % shlex.quote(script)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=OVERFLOW_SSH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    return r.returncode, r.stdout if r.returncode == 0 else (r.stderr.strip() or r.stdout.strip())
+
+
+def overflow_units(host):
+    """({runner name: ActiveState}, {runner name: repo slug or None}, None) for HOST's runner units, or
+    (None, None, why)."""
+    rc, out = overflow_ssh(host, OVERFLOW_UNITS_SH)
+    if rc != 0:
+        return None, None, "ssh %s: %s" % (host, ("exit %s, %s" % (rc, out)) if rc is not None else out)
+    lines = out.splitlines()
+    if not lines or lines[-1].strip() != "END":
+        return None, None, "ssh %s: the unit list ended early" % host
+    units, owners = {}, {}
+    for line in lines[:-1]:
+        # padded to four: a blank line (or a name alone) reads as a unit read nothing, never a ValueError
+        name, state, status, owner = (line.strip().split() + ["", "", "", ""])[:4]
+        if not LINUX_NAME.match(name) or not state or state == "unread":
+            return None, None, "ssh %s: unit %r read %r" % (host, name, state or "nothing")
+        # failed with the entry's exit 3 is its own stop (overflow.FAILED, left alone); failed any other way (a stop
+        # past podman's timeout leaves 137) is a unit that starts again, its failed state reset first
+        units[name] = overflow.FAILED if state == "failed" and status == "3" else (
+            "failed-other" if state == "failed" else state)
+        owners[name] = owner.lower() if owner and owner != "-" else None
+    return units, owners, None
+
+
+def overflow_jobs(s):
+    """(queued jobs, None) — every job GitHub lists as queued in the repo's queued and in-progress runs (a matrix
+    run in progress holds queued jobs too) — or (None, why)."""
+    jobs = {}
+    for status in ("queued", "in_progress"):
+        ok, out = gh("repos/%s/actions/runs?status=%s&per_page=100" % (s, status), timeout=OVERFLOW_GH_TIMEOUT)
+        if not ok or not isinstance(out, dict) or not isinstance(out.get("workflow_runs"), list):
+            return None, "the %s runs unread: %s" % (status, out)
+        # one page each, as the runners: a job past it would read as none queued, and the quiet clock run on it
+        if isinstance(out.get("total_count"), int) and out["total_count"] > len(out["workflow_runs"]):
+            return None, "GitHub lists %d %s runs, one page read %d: past one page is not read" % (
+                out["total_count"], status, len(out["workflow_runs"]))
+        for run in out["workflow_runs"]:
+            ok, js = gh("repos/%s/actions/runs/%s/jobs?filter=latest&per_page=100" % (s, run.get("id")),
+                        timeout=OVERFLOW_GH_TIMEOUT)
+            if not ok or not isinstance(js, dict) or not isinstance(js.get("jobs"), list):
+                return None, "run %s's jobs unread: %s" % (run.get("id"), js)
+            if isinstance(js.get("total_count"), int) and js["total_count"] > len(js["jobs"]):
+                return None, "run %s lists %d jobs, one page read %d: past one page is not read" % (
+                    run.get("id"), js["total_count"], len(js["jobs"]))
+            # by id: a run that moved from queued to in progress between the two lists is read twice
+            jobs.update((j.get("id"), j) for j in js["jobs"] if isinstance(j, dict) and j.get("status") == "queued")
+    return list(jobs.values()), None
+
+
+def overflow_state_file():
+    return Path.home() / ".local" / "state" / "regatta" / "ci-overflow.json"
+
+
+def overflow_log_file():
+    """limits.jsonl in this host's home, the file the core's `regatta limit` keeps its rows in. The tick writes on
+    the desk host (lighthouse/ops-host), and `--runner status` there prints the last moves; no `regatta limit`
+    verb shows them (the key is no declared limit)."""
+    return Path.home() / ".local" / "state" / "regatta" / "limits.jsonl"
+
+
+def overflow_log(row):
+    f = overflow_log_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError as e:
+        print("ci-provider: no log row for %s %s (%s)" % (row.get("verb"), row.get("word"), e), file=sys.stderr)
+
+
+def overflow_rows(n=5):
+    """The last N overflow rows of this host's limits.jsonl, newest last."""
+    try:
+        with overflow_log_file().open(encoding="utf-8") as fh:
+            rows = [json.loads(l) for l in fh if '"%s"' % ("wharf/" + OVERFLOW_KEY) in l]
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if r.get("key") == "wharf/" + OVERFLOW_KEY][-n:]
+
+
+def overflow_move(host, verb, name):
+    """(ok, said) for `systemctl --user start|stop --no-block ci-runner-NAME.service` on HOST, the unit's state
+    read after. --no-block: the call returns once systemd has the job, so a container slow to start (the unit allows
+    300 s) never outlasts the tick's bound and leaves a move with no row. A start resets a failed state first: the
+    rule starts a failed unit only when its exit was not the entry's 3 (overflow.FAILED, which it never picks)."""
+    if not LINUX_NAME.match(name):
+        return False, "%r is no runner name" % name
+    u = shlex.quote("ci-runner-%s.service" % name)
+    # a start resets a failed state first: the rule starts a failed unit only when its exit was not the entry's 3
+    pre = ("systemctl --user reset-failed %s 2>/dev/null || true; " % u) if verb == "start" else ""
+    rc, out = overflow_ssh(host, "%ssystemctl --user %s --no-block %s && systemctl --user show -p ActiveState --value %s"
+                           % (pre, verb, u, u))
+    return rc == 0, (out or "").strip() or ("exit %s" % rc)
+
+
+def overflow_read(repo, s):
+    """Everything a tick judges by, or a Refusal-free (None, why): the switch, the hosts' units and slots, the
+    runners and the queued jobs. Any read that fails returns why, and the tick moves nothing."""
+    hosts = overflow_hosts()
+    if not hosts:
+        return None, "no overflow host: %s names none" % (common.CONFIG / "wharf" / OVERFLOW_KEY)
+    share, why = overflow_share(s)
+    if why:
+        return None, why
+    if share is None:
+        return {"hold": True}, None
+    units, slots, owned, where = {}, {}, {}, {}
+    for h in hosts:
+        u, own, why = overflow_units(h)
+        if why:
+            return None, why
+        units[h], slots[h] = u, linux_slots(h)
+        # this repo's units alone: a runner is named by its capabilities, so another repo's unit may share a name
+        owned[h] = {n for n, o in own.items() if o == s.lower()}
+        for n in owned[h]:
+            if n in where:
+                return None, "runner %s is a unit of this repo's on both %s and %s: no host to move it on" % (n, where[n], h)
+            where[n] = h
+    runners, why = overflow_runners(s)
+    if why:
+        return None, why
+    jobs, why = overflow_jobs(s)
+    if why:
+        return None, why
+    return {"runners": runners, "jobs": jobs, "units": units, "slots": slots, "share": share, "owned": owned}, None
+
+
+def overflow_runners(s):
+    """(the repo's runners, None) on one page of 100, or (None, why); a list GitHub says is longer than the page is
+    no read: a primary off it would read as offline."""
+    ok, out = gh_read("repos/%s/actions/runners?per_page=100" % s, timeout=OVERFLOW_GH_TIMEOUT)
+    if not ok or not isinstance(out.get("runners"), list):
+        return None, "the runners unread: %s" % (out if not ok else "no list")
+    total = out.get("total_count")
+    if isinstance(total, int) and total > len(out["runners"]):
+        return None, "GitHub lists %d runners, one page read %d: past one page is not read" % (total, len(out["runners"]))
+    return out["runners"], None
+
+
+def overflow_share(s):
+    """(labels, None) the Linux share asks for (CI_LINUX_RUNS_ON's JSON list); (None, None) when it runs on a hosted
+    image or the variable is unset (no self-hosted runner takes it: nothing to overflow); (None, why) unread."""
+    v, err = variable(s, LINUX_RUNS_VAR, timeout=OVERFLOW_GH_TIMEOUT)
+    if err:
+        return None, "variable %s unread: %s" % (LINUX_RUNS_VAR, err)
+    # read as the `suite` job reads it (runs_value): unset or empty is ubuntu-latest, a string one image
+    got = runs_value(v)
+    if got is BAD_RUNS or (isinstance(got, tuple) and not all(got)):
+        return None, "variable %s holds %r, neither an image nor a list of labels" % (LINUX_RUNS_VAR, v)
+    if isinstance(got, str):
+        return None, None
+    return list(got), None
+
+
+def overflow_lock():
+    """An exclusive lock beside the state file, or None when another tick holds it."""
+    import fcntl
+    f = overflow_state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(str(f) + ".lock", "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def overflow_state(s, new=None):
+    """This repo's saved state, or with NEW, NEW saved (the other repos' kept)."""
+    f = overflow_state_file()
+    try:
+        allst = json.loads(f.read_text(encoding="utf-8"))
+        allst = allst if isinstance(allst, dict) else {}
+    except (OSError, ValueError):
+        allst = {}
+    if new is None:
+        st = allst.get(s)
+        return st if isinstance(st, dict) else {}
+    allst[s] = new
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps(allst, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def overflow_tick(repo, dry):
+    """One tick: read, judge, move. Exit 0 moved or held (the switch off included), 3 a read that failed (nothing
+    moved), 1 a move that failed (said; the rest done), OVERFLOW_DROPPED (4) a runner the tick knew that GitHub no
+    longer lists (registration dropped: ops files the alarm), the moves still made."""
+    t0 = time.time()
+    s = slug(repo)
+    who = common.unattended_caller() or ((os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE"))
+                                         and "a Claude Code session") or (
+        os.environ.get("CODEX_SESSION_ID") and "a Codex session")
+    if not dry and who:
+        raise Refusal("a tick moves live runners: the desk's job runs it (lighthouse's `ops overflow`); "
+                      "a session runs --dry-run (%s)" % who)
+    host_why = ops_host_refusal()
+    if host_why and not dry:
+        # one host ticks, so no two start and stop one runner
+        raise Refusal("a live overflow tick runs on lighthouse/ops-host alone (%s)" % host_why)
+    lock = None if dry else overflow_lock()
+    if not dry and lock is None:
+        print("overflow %s: another tick holds the lock, nothing done" % s)
+        return 0
+    if not overflow_hosts():
+        # config, not a failed read: no GitHub call, exit 0
+        print("overflow %s: no overflow host (%s names none), nothing to do" % (s, common.CONFIG / "wharf" / OVERFLOW_KEY))
+        return 0
+    if dry and host_why:
+        print("overflow %s: a plan off the desk: its clocks are this host's state, not lighthouse/ops-host's" % s)
+
+    def reset():
+        # a minute nobody judged is no quiet minute: the clocks start again; the per-runner memory stays
+        if not dry:
+            overflow_state(s, overflow.kept(overflow_state(s)))
+    word, where = overflow_switch(repo, s)
+    if word != "on":
+        reset()
+        if word is None:
+            print("overflow %s: switch unread (%s), nothing moved" % (s, where), file=sys.stderr)
+            return 3
+        print("overflow %s: off (%s), nothing moved" % (s, where))
+        return 0
+    got, why = overflow_read(repo, s)
+    now = time.time()
+    if why:
+        reset()
+        print("overflow %s: %s; nothing moved" % (s, why), file=sys.stderr)
+        return 3
+    if got.get("hold"):
+        reset()
+        print("overflow %s: the Linux share runs on a hosted image or %s is unset: nothing to overflow" % (s, LINUX_RUNS_VAR))
+        return 0
+    t = overflow.judge(got["runners"], got["jobs"], got["units"], got["slots"], overflow_state(s), now, got["share"],
+                       got["owned"])
+    print("overflow %s: %s" % (s, t.why))
+    end = 0
+    if t.dropped:
+        # GitHub drops a runner unconnected for 14 days: the keep-alive should prevent it, and this is the alarm
+        print("overflow %s: GitHub no longer lists %s, a runner of this repo's on an overflow host: "
+              "--runner install there to register it again" % (s, ", ".join(t.dropped)), file=sys.stderr)
+        end = OVERFLOW_DROPPED
+    elif not t.starts and not t.stops and any(got["owned"].values()) and t.why.startswith("no overflow runner"):
+        # this repo's units on an overflow host, none of them a runner GitHub lists with the share's labels, and the
+        # tick never knew them listed (a first tick after the drop, or labels that no longer hold the share's)
+        if not dry:
+            overflow_state(s, t.state)
+        print("overflow %s: the overflow hosts' units are no runner of this repo's with the share's labels: "
+              "--runner status, then --runner install where GitHub dropped them" % s, file=sys.stderr)
+        return 3
+    if dry:
+        for h, n in t.starts:
+            print("  would start %s on %s" % (n, h))
+        for h, n in t.stops:
+            print("  would stop %s on %s" % (n, h))
+        return end
+    overflow_state(s, t.state)
+    by_name = {r.get("name"): r for r in got["runners"]}
+    up = {h: sum(1 for st in us.values() if st in overflow.UP) for h, us in got["units"].items()}
+    rc = 0
+    for verb, moves in (("start", t.starts), ("stop", t.stops)):
+        for h, n in moves:
+            if time.time() - t0 > OVERFLOW_DEADLINE:
+                # past the deadline no move is sent: ops' kill must never land between a move and its row
+                print("  kept %s on %s: past the tick's %d s deadline, the next tick judges again" % (n, h, OVERFLOW_DEADLINE))
+                continue
+            if verb == "stop":
+                # GitHub asked again, this runner alone, right before the stop: a job it took since the tick's read
+                # keeps it running (never stop a busy runner); what is left is the second between this read and
+                # systemd's stop, which a rerun of that one job covers
+                ok, r = gh_read("repos/%s/actions/runners/%s" % (s, by_name[n].get("id")), timeout=OVERFLOW_GH_TIMEOUT)
+                if not ok or r.get("status") != "online" or r.get("busy"):
+                    print("  kept %s on %s: GitHub reads it %s" % (
+                        n, h, "unread" if not ok else "%s%s" % (r.get("status"), ", busy" if r.get("busy") else "")))
+                    continue
+                if time.time() - t0 > OVERFLOW_DEADLINE:
+                    # the re-read can take two GitHub reads of OVERFLOW_GH_TIMEOUT: the deadline asked again after it
+                    print("  kept %s on %s: past the tick's %d s deadline, the next tick judges again" % (n, h, OVERFLOW_DEADLINE))
+                    continue
+            ok, said = overflow_move(h, verb, n)
+            old = up[h]   # every unit up on the host, the slots' count
+            if ok:
+                up[h] += 1 if verb == "start" else -1
+            elif verb == "start":
+                # skipped for overflow.SKIP_FOR, so the next tick tries the next carrier
+                t.state.setdefault("start_fail", {})[n] = time.time()
+                overflow_state(s, t.state)
+            overflow_log({"at": dt_now(), "by": common.host_name(), "host": h, "key": "wharf/" + OVERFLOW_KEY,
+                          "verb": verb, "word": n, "line": "%s %s" % (n, "up" if verb == "start" else "down"),
+                          # strings, as every row the core's `regatta limit` history reads (its fleet_rows skips others)
+                          "why": t.why, "old": str(old), "new": str(up[h]), "session": None, "repository": s,
+                          "ok": ok, "said": said[:200]})
+            print("  %s %s on %s: %s" % ("started" if verb == "start" else "stopped", n, h, said) if ok
+                  else "  %s %s on %s failed: %s" % (verb, n, h, said))
+            if not ok:
+                rc = 1
+    return end or rc   # a dropped registration (4) outranks a failed move (1): ops files its alarm on 4 alone
+
+
+def dt_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+
+
+def overflow_set(repo, word, check, dry):
+    """--overflow on|off: the live switch, the repository variable CI_RUNNER_OVERFLOW. --check: exit 0 when the
+    switch already reads WORD, 4 when not (never 1, a traceback's code; 3 unread), nothing written; --dry-run: the write it would make. A write is the
+    owner's word: an unattended caller is refused it."""
+    s = slug(repo)
+    have, where = overflow_switch(repo, s)
+    if have is None:
+        # a word other than on or off is the state this verb is for: written over, the old text in the undo; only
+        # a variable that could not be read is no read
+        v, err = variable(s, OVERFLOW_VAR)
+        if err:
+            raise Unreadable("the switch could not be read: %s" % where)
+    print("overflow %s: %s (%s)" % (s, have or "neither on nor off", where))
+    if check:
+        return 0 if have == word else 4
+    who = common.unattended_caller()
+    if who and not dry:
+        raise Refusal("--overflow %s is the owner's word: an unattended caller is refused it (%s)" % (word, who))
+    v, _ = variable(s, OVERFLOW_VAR)
+    if have == word and v is not None:
+        print("  already %s" % word)
+        return 0
+    undo = set_variable(s, OVERFLOW_VAR, word, dry, raw=True)
+    if undo:
+        overflow_log({"at": dt_now(), "by": common.host_name(), "host": None, "key": "wharf/" + OVERFLOW_KEY,
+                      "verb": "switch", "word": None, "line": word, "why": "--overflow %s" % word, "old": have or where,
+                      "new": word, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), "repository": s,
+                      "undo": undo})
+    return 0
+
+
+def show_overflow(repo, s, target=None):
+    """--runner status's part: each Linux host's role, and on an overflow host how many runners are up."""
+    try:
+        hosts = overflow_hosts()
+        # `<alias>:<N>` lines alone, as linux_slots reads them (a comment is no host)
+        slotted = [m.group(1) for m in (re.fullmatch(r"([A-Za-z0-9._@-]+):\s*[0-9]+", l.strip())
+                                        for l in config_key("linux-runner-slots") or ()) if m]
+    except Refusal as e:
+        print("  overflow: %s" % e)
+        return
+    word, where = overflow_switch(repo, s)
+    print("  overflow: %s (%s)" % (word or "unread", where))
+    # its own read, one page of 100 that refuses a list longer than the page (runners_of may return a short list
+    # unflagged: a unit off it would read as dropped)
+    runners, rwhy = overflow_runners(s)
+    names = {r.get("name"): r for r in runners or []}
+    for h in dict.fromkeys(hosts + [x for x in slotted if x] + ([target] if target else [])):
+        if h not in hosts:
+            print("  host %s: primary" % h)
+            continue
+        units, owners, why = overflow_units(h)
+        if why:
+            print("  host %s: overflow, units unread (%s)" % (h, why))
+            continue
+        if rwhy:
+            print("  host %s: overflow, %d units, runners unread (%s)" % (h, len(units), rwhy))
+            continue
+        ours = [n for n in units if n in names and owners.get(n) == s.lower()]
+        up = [n for n in ours if units[n] in overflow.UP]
+        online = [n for n in ours if names[n].get("status") == "online"]
+        failed = [n for n in ours if units[n] == overflow.FAILED]
+        print("  host %s: overflow, %d of %d runners up (%d online on GitHub, slots %d)%s%s"
+              % (h, len(up), len(ours), len(online), linux_slots(h),
+                 "; failed, left alone: %s" % ", ".join(sorted(failed)) if failed else "",
+                 "; %d units not this repo's listed runners (another repo's, or unregistered)" % (len(units) - len(ours)) if len(units) > len(ours) else ""))
+    here = ops_host_refusal()
+    if here:
+        print("  moves: the tick's rows are in lighthouse/ops-host's limits.jsonl (%s); this host's below" % here)
+    for r in overflow_rows():
+        what = ("switch to %s" % r.get("line")) if r.get("verb") == "switch" else (
+            "%s %s on %s" % (r.get("verb"), r.get("word"), r.get("host")))
+        print("  %s by %s: %s (%s → %s)%s" % (r.get("at"), r.get("by"), what, r.get("old"), r.get("new"),
+                                             "" if r.get("ok", True) else ", failed"))
 
 
 def main(argv):
@@ -4724,10 +5904,24 @@ def main(argv):
     g.add_argument("--to", choices=sorted((*CONTEXT, *KIND_ALIASES)))
     g.add_argument("--protect", action="store_true")
     g.add_argument("--compose", action="store_true")
-    g.add_argument("--runner", choices=["install", "status", "remove", "caps", "check", "limits"])
+    g.add_argument("--limit", choices=["get", "set", "unset", "trial"],
+                   help="numeric repository limit; JSON for regatta limit")
+    ap.add_argument("--key", choices=sorted(CI_LIMITS))
+    ap.add_argument("--value")
+    ap.add_argument("--receipt", metavar="FILE", help="with --limit set/unset: persist the acknowledgement before verification")
+    ap.add_argument("--expected-raw", type=json.loads, default=CI_LIMIT_UNGUARDED, metavar="JSON",
+                    help="with --limit set/unset: refuse if the guarded raw value changed (null means absent)")
+    ap.add_argument("--no-read-back", action="store_true",
+                    help="with --limit set/unset: answer at GitHub's acknowledgement; the caller reads back")
+    g.add_argument("--runner", choices=["install", "status", "remove", "caps", "check", "limits", "token"])
+    g.add_argument("--overflow", choices=["on", "off", "tick"],
+                   help="the overflow runners: on|off sets the live switch (CI_RUNNER_OVERFLOW; --check, --dry-run), "
+                        "tick is the desk's minute pass")
     g.add_argument("--pick", action="store_true",
                    help="the lane the repo's check takes, by lighthouse's lanes and budgets (--apply writes it)")
-    ap.add_argument("--check", help="the check command (default: ci.json, check.yml, the part, AGENTS.md)")
+    ap.add_argument("--check", nargs="?", const=True,
+                    help="with --to: the check command (default: ci.json, check.yml, the part, AGENTS.md); "
+                         "with --overflow on|off, alone: exit 0 when the switch reads that already, 4 when not")
     ap.add_argument("--context", help="with --to: main's required check name, when not the provider's default")
     ap.add_argument("--runs-on-var", metavar="NAME",
                     help=f"with --to {SELF}: runs-on read from the repository variable NAME, so "
@@ -4747,6 +5941,22 @@ def main(argv):
     ap.add_argument("--usage", metavar="FILE", help="with --pick: the desk's usage file (default: the log dir's ci-usage.json)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+    if bool(a.key) != bool(a.limit) or (a.value is not None and a.limit not in ("set", "trial")):
+        ap.error("--limit needs --key; --value goes with --limit set or trial")
+    if a.receipt is not None and a.limit not in ("set", "unset"):
+        ap.error("--receipt goes with --limit set or unset")
+    if a.no_read_back and a.limit not in ("set", "unset"):
+        ap.error("--no-read-back goes with --limit set or unset")
+    if a.expected_raw is not CI_LIMIT_UNGUARDED:
+        if a.limit not in ("set", "unset") or not isinstance(a.expected_raw, (str, type(None))):
+            ap.error("--expected-raw goes with --limit set or unset and takes a JSON string or null")
+    if a.limit == "trial":
+        try:
+            print(json.dumps(ci_limit(None, a.limit, a.key, a.value)))
+            return 0
+        except Refusal as e:
+            print("ci-provider: %s" % e, file=sys.stderr)
+            return 2
     a.to = kind_of(a.to)
     if (a.apply or a.usage) and not a.pick:
         ap.error("--apply and --usage go with --pick only")
@@ -4763,7 +5973,18 @@ def main(argv):
                  % LIMITS_KEY)
     if a.name is not None and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", a.name):
         ap.error("--name: letters, digits, '.', '_' and '-', not starting with a punctuation mark")
-    if (a.check or a.context) and not a.to:
+    if a.overflow and isinstance(a.check, str) and a.repo == ".":
+        # `--overflow on --check <repo>`: --check takes an optional value (--to's command), so the repo written last
+        # is read as that value; with no repo before it, it is the repo
+        a.repo, a.check = a.check, True
+    if a.overflow:
+        if a.check not in (None, True) or a.context:
+            ap.error("--overflow takes --check alone, with no command, and no --context")
+        if a.check and a.overflow == "tick":
+            ap.error("--check goes with --overflow on|off; a tick's plan is --dry-run")
+    elif a.check is True:
+        ap.error("--check needs a command with --to (alone it goes with --overflow on|off)")
+    if (a.check or a.context) and not a.to and not a.overflow:
         ap.error("--check and --context go with --to only")
     if a.runs_on_var is not None and a.to != SELF:
         ap.error(f"--runs-on-var goes with --to {SELF} only")
@@ -4788,8 +6009,27 @@ def main(argv):
         print("ci-provider: %s is not in a git checkout" % os.path.abspath(a.repo), file=sys.stderr)
         return 2
     repo = top.stdout.strip()
+    fg = forge_of(repo)
+    if (a.protect or a.runner) and fg != "github":
+        # github-optional S3: protection and runners are GitHub's; --to, --compose and status still
+        # write or read the checkout's own files
+        print("ci-provider: --%s needs GitHub — this repo's forge is `%s`; without GitHub the gate before "
+              "a merge is wharf-runs' `check --full`" % ("protect" if a.protect else "runner", fg), file=sys.stderr)
+        return 2
     try:
-        if a.to:
+        if a.limit:
+            try:
+                result = ci_limit(repo, a.limit, a.key, a.value, a.dry_run, a.receipt, a.expected_raw,
+                                  read_back=not a.no_read_back)
+            except Unreadable as e:
+                print("ci-provider: %s" % e, file=sys.stderr)
+                return 3
+            print(json.dumps(result))
+            if result.get("error"):
+                print("ci-provider: %s" % result["error"], file=sys.stderr)
+                # acknowledged but unverified: written, outcome unread (3); stale: nothing written (2)
+                return 3 if result.get("changed") is True else 2
+        elif a.to:
             switch(repo, a.to, a.check, a.dry_run, a.context, a.force, a.runs_on_var, a.twin)
         elif a.protect:
             protect(repo, a.force, a.dry_run)
@@ -4799,11 +6039,23 @@ def main(argv):
             if a.host is not None or a.labels is not None or a.instance != 1:
                 ap.error("--runner caps reads %s: --host, --labels and --instance do not go with it" % CAPS_KEY)
             caps(repo, a.dry_run, a.name)
+        elif a.runner == "token":
+            if a.host is not None or a.labels is not None or a.instance != 1 or a.name is not None:
+                ap.error("--runner token takes no --host, --labels, --instance or --name")
+            token_out(repo, a.dry_run)
         elif a.runner:
             labels = None if a.labels is None else [l.strip() for l in a.labels.split(",") if l.strip()]
             runner(repo, a.runner, a.dry_run, a.host, labels, a.name, a.instance)
         elif a.pick:
             return pick(repo, a.apply, a.dry_run, a.usage)
+        elif a.overflow == "tick":
+            return overflow_tick(repo, a.dry_run)
+        elif a.overflow:
+            try:
+                return overflow_set(repo, a.overflow, a.check is True, a.dry_run)
+            except Unreadable as e:
+                print("ci-provider: %s" % e, file=sys.stderr)
+                return 3
         else:
             status(repo)
     except Refusal as e:

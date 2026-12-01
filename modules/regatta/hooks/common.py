@@ -11,6 +11,7 @@ import base64
 import collections
 import contextlib
 import errno
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -20,7 +21,9 @@ import re
 import socket
 import stat
 import subprocess
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -127,6 +130,28 @@ def config_entries(lines):
     return [(w, v.strip()) for w, v in out]
 
 
+def config_project_entries(lines):
+    """config_entries for a project-shaped key: a run of bare tokens is one `*` value, as a plain reader joined it
+    (`xhigh=400, one=50` on one line, or one word per line as the overlay writes it), never one `*` entry a token, of
+    which a reader keeps the first (the S5 build review). A note ends the run: a plain reader stops at its `#`, so
+    bare tokens after a note (its words, split one per line) are dropped until the next word's entry."""
+    out, noted = [], False
+    for l in lines or []:
+        head, note = _split_note(l)
+        for w, v in config_entries([" ".join(head)]) if head else []:
+            if w is None and noted:
+                continue
+            if w is not None:
+                noted = False
+            if w is None and out:   # a bare run, or a worded entry's value going on, as config_entries reads it
+                out[-1][1] = (out[-1][1] + " " + v).strip()
+            else:
+                out.append([w or "*", v])
+        if note:
+            noted = True
+    return [(w, v) for w, v in out]
+
+
 def config_read(name):
     """(lines, why) for `<config>/<name>`: its non-blank lines, stripped, a UTF-8 BOM dropped, and
     None; (None, None) when there is no such file (ENOENT, nothing else); (None, why) when it
@@ -148,6 +173,28 @@ def config_read(name):
             # the base's own trouble stays said (a Drive link not downloaded): a reader that raises on it still does
             return live_merge(layer, lines), why
     return lines, why
+
+
+def config_read_project(name):
+    """(entries, why) of a project-shaped key (regatta limit's `project` shape, overhead-roi S5): config_read's lines,
+    each file's own entries taken first, a value no word stands before being `*` there (a line written while the key was
+    plain), then the layer's over the base's, as the core's limit verb merges them (target_lines). Taken per file because
+    merged lines would read a bare line after a project line as that entry's continuation. `why` as config_read gives
+    it; entries [] where there is no value. Select with limit_values.project_value."""
+    lines, why = config_read(name)
+    if why or not lines:
+        return [], why
+    try:
+        has_layer = "/" in name and (CONFIG / LIVE / name).is_file() and name in live_keys()
+    except OSError:
+        has_layer = False
+    layer, lwhy = _config_file(CONFIG / LIVE / name) if has_layer else (None, None)
+    base, _ = _config_file(CONFIG / name)
+
+    def norm(ls):
+        return ["%s:%s" % (w, v) for w, v in config_project_entries(ls)] if ls else ls
+    merged = live_merge(norm(layer), norm(base)) if layer and not lwhy else norm(base) if base else norm(lines)
+    return [(w, v) for w, v in config_entries(merged or [])], None
 
 
 _LIVE_KEYS = None
@@ -496,6 +543,35 @@ def module_path(name):
     return None
 
 
+def load_source(name, path):
+    """What `SourceFileLoader(name, path)`'s load_module() did, without load_module(), which Python 3.15 removed:
+    the module is sys.modules[name]; a second load re-runs the file into the same object, re-bound to the new path; a
+    failed first load leaves no entry behind (docs/code-quality-2026-11-09.md S4, its probe the 3.9/3.14/3.15 proof).
+    The one loader of a peer's file; a file that runs without this core keeps a copy, `_load_source`, held equal to
+    this by the core's check (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
+
+
 def repos_json():
     """The registry of repos: `CLAUDE_REPOS_JSON`, else `<config>/wharf/repos.json` (a dangling link
     to it included: its read fails, never "no registry"), else None. The one reader every caller
@@ -562,6 +638,64 @@ def registry_unreadable(path=None):
     return read_registry(path)[1]
 
 
+def repo_host_policy(repo, reg, me=None):
+    """(ordered hosts or None, deciding scope, clone hosts).
+
+    Missing lists inherit; present lists only narrow, including []. Every matching scope
+    counts, so an open umbrella cannot hide a confidential scope. None with no deciding scope
+    is the whole fleet; None with a deciding scope is a confidential scope without berths,
+    which never inherits the fleet: placement stays on the judging host alone (its node-local
+    queue, as before berths existed) and nothing clones by inheritance. ME, the judging host
+    (berth's placement), narrows that fallback by the open scopes' berths too: [me] where they
+    admit it, [] where not; without ME the fallback stays None (clones judge no host here). The
+    caller supplies one readable registry.
+    """
+    key = repo_key(repo)
+    spec = (reg.get("repos") or {}).get(key) or {}
+    hosts = spec.get("hosts") if isinstance(spec, dict) else None
+    order, deciding, local = None, None, None
+    secret, secret_by = None, None   # the order confidential scopes' berths alone give
+    opened = None   # the hosts every open scope's berths allow (lower-cased), or None where none has berths
+    for name, sc in (reg.get("scopes") or {}).items():
+        if not isinstance(sc, dict) or scope_of_repo(repo, reg={"scopes": {name: sc}})[0] != name:
+            continue
+        if "berths" not in sc:
+            if sc.get("confidential") is True and local is None:
+                local = name
+            continue
+        values = sc.get("berths")
+        values = [h for h in values if isinstance(h, str) and h.strip()] if isinstance(values, list) else []
+        if order is None:
+            order, deciding = values, name
+        else:
+            allowed = {h.lower() for h in values}
+            order = [h for h in order if h.lower() in allowed]
+        if sc.get("confidential") is True:
+            secret, secret_by = (values, name) if secret is None else \
+                ([h for h in secret if h.lower() in {v.lower() for v in values}], secret_by)
+        else:
+            mine = {h.lower() for h in values}
+            opened = mine if opened is None else opened & mine
+    if local is not None:
+        # a confidential scope with no berths inherits no open scope's berths (an umbrella's included): another
+        # confidential scope's give the order, else the judging host alone and nothing cloned by inheritance. An open
+        # scope's berths still narrow what a list gives (present lists only narrow), the judging-host fallback (ME) too.
+        order, deciding = (secret, secret_by) if secret is not None else (None, local)
+        if order is not None and opened is not None:
+            order = [h for h in order if h.lower() in opened]
+    if isinstance(spec, dict) and "hosts" in spec:
+        values = [h for h in hosts if isinstance(h, str)] if isinstance(hosts, list) else []
+        allowed = {h.lower() for h in values}
+        if order is None and local is not None and opened is not None:
+            values = [h for h in values if h.lower() in opened]
+        order = values if order is None else [h for h in order if h.lower() in allowed]
+    if order is None and local is not None and opened is not None and me:
+        # the judging-host fallback, narrowed as every present list is: an open scope's berths that leave ME out give
+        # no host (main placed such a repo on those berths; the fallback must not widen past them)
+        order = [me.lower()] if me.lower() in opened else []
+    return order, deciding, hosts
+
+
 def is_glob(m):
     return any(c in m for c in "*?[")
 
@@ -589,6 +723,17 @@ def confidential_scopes(path=None, reg=None):
     registry read_registry() parsed already, so a gate judges the tear and the scopes from one read."""
     scopes = (reg.get("scopes") or {}) if isinstance(reg, dict) else scope_registry(path)[1]
     return {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True} if isinstance(scopes, dict) else {}
+
+
+def scope_fence(sc):
+    """What keeps confidential scope SC's runs in: "logins" when its registry entry says `"fence": "logins"`, else
+    "hosts" (an open scope too). Hosts, the default: its shared store (wharf-runs' `queue_repo`) is claimed by its
+    berths alone. Logins (an owner's word of 2026-11-11, on a scope of their own: limited to its listed accounts, its
+    infrastructure anywhere): a berth claims an entry of the scope's own repo only where lighthouse's `account tenancy`
+    finds a login of the tenant holding that repo set up there, so the run's pick stays on those logins; and a shared
+    yard node whose host the berths name may carry its repos (yard-node). The scope stays confidential to every text
+    fence, its entries in its own store. Only the exact string widens: any other value reads "hosts", the narrower."""
+    return "logins" if isinstance(sc, dict) and sc.get("confidential") is True and sc.get("fence") == "logins" else "hosts"
 
 
 SCOPE_MARK = "confidential:"
@@ -637,7 +782,8 @@ def scope_of_marker(marker, path=None, reg=None):
 #
 # The `.review` is unsigned JSON: a guard against accidents, not intent — whoever can commit to the open
 # branch can write one (the review left this for the owner, 2026-10-30; a signature by config agents
-# cannot touch is S6b's, later).
+# cannot touch was S6b's; it waits for sessions run as their own user, and meanwhile every `override: owner`
+# pass is named to the owner: override_notice below, override-intent D1-E).
 
 REVIEW_DIR = "docs/handoff/"
 BLUEPRINT_DIR = "docs/blueprints/"
@@ -650,15 +796,50 @@ def branch_topic(branch):
     return t or None
 
 
-def _git_out(repo, *a, binary=False):
-    """git's stdout in REPO (bytes with BINARY, else stripped text), or None on any failure. Never raises."""
+def _git_clean_env():
+    """The process's environment without GIT_*, so git judges the folder -C names rather than a hook's repo."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _git_out(repo, *a, binary=False, env=None):
+    """git's stdout in REPO (bytes with BINARY, else stripped text), or None on any failure. ENV: the
+    process's environment by default. Never raises."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, timeout=30)
+        r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, timeout=30, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode:
         return None
     return r.stdout if binary else r.stdout.decode("utf-8", "replace").strip()
+
+
+class GitUnread(Exception):
+    """git could not answer a read the spawn gate needs, twice: it timed out, could not start, was killed, or
+    exited with a code that is not its answer. The gate refuses for now on it, never for good and never open."""
+
+
+def _git_req(repo, *a, binary=False, answers=(), tries=2):
+    """_git_out for a judge that must not guess: git's stdout on exit 0, None on an exit code in ANSWERS (git's
+    own no, as `rev-parse --verify --quiet`'s 1), and GitUnread once TRIES runs gave neither. _git_out reads
+    every failure as None, which the spawn gate read as "no review here" or "not a review": a timeout on a
+    loaded Mac refused a sound seed for good (cr-s2-node's claim, 2026-11-14), and an open caller's run of a
+    confidential spawn would have gone out open (spawn-gate-lstree)."""
+    last = ""
+    for _ in range(max(1, tries)):
+        try:
+            r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            last = "timed out"
+            continue
+        except (OSError, subprocess.SubprocessError) as x:
+            last = "could not start (%s)" % x.__class__.__name__
+            continue
+        if r.returncode == 0:
+            return r.stdout if binary else r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode in answers:
+            return None
+        last = "exit %d" % r.returncode
+    raise GitUnread("git %s %s" % (a[0] if a else "", last))
 
 
 def _handoff_re(topic, ext):
@@ -670,33 +851,41 @@ def _handoff_re(topic, ext):
     return re.compile(r"%s%s%s\.%s" % (re.escape(REVIEW_DIR), date if ext == "md" else "(?:%s)?" % date, re.escape(topic), ext))
 
 
-def spawn_reviews(repo, commit, topic=None):
+def spawn_reviews(repo, commit, topic=None, strict=False):
     """[path] of each REVIEW_DIR/*.review in COMMIT's tree (directly in it, as pickup writes them; TOPIC's
-    alone when given), or None when COMMIT does not read as a commit in REPO."""
-    sha = _git_out(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit) if commit else None
+    alone when given), or None when COMMIT does not read as a commit in REPO. STRICT (the spawn gate's): a
+    read git could not answer raises GitUnread, where it reads as no commit or no review otherwise."""
+    if strict:
+        sha = _git_req(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit, answers=(1,)) if commit else None
+    else:
+        sha = _git_out(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit) if commit else None
     if not sha:
         return None
     pat = _handoff_re(topic, "review")
-    names = _git_out(repo, "ls-tree", "--name-only", sha, "--", REVIEW_DIR) or ""
+    names = (_git_req if strict else _git_out)(repo, "ls-tree", "--full-tree", "--name-only", sha, "--", REVIEW_DIR) or ""
     return [n for n in names.splitlines() if pat.fullmatch(n)]
 
 
-def newest_brief(repo, commit, topic=None):
+def newest_brief(repo, commit, topic=None, strict=False):
     """The brief dispatch hands a run of COMMIT: the last by name of REVIEW_DIR/<date>-<TOPIC>.md in its
-    tree (dispatch's brief_re, `sort | tail -1`), or None."""
+    tree (dispatch's brief_re, `sort | tail -1`), or None. STRICT: as spawn_reviews'."""
     pat = _handoff_re(topic, "md") if topic else re.compile(r"%s[0-9]{4}-[0-9]{2}-[0-9]{2}-[^/]+\.md" % re.escape(REVIEW_DIR))
-    names = _git_out(repo, "ls-tree", "--name-only", commit, "--", REVIEW_DIR) or ""
+    names = (_git_req if strict else _git_out)(repo, "ls-tree", "--full-tree", "--name-only", commit, "--", REVIEW_DIR) or ""
     hits = sorted(n for n in names.splitlines() if pat.fullmatch(n))
     return hits[-1] if hits else None
 
 
-def seed_commit(repo, commit, topic=None):
+def seed_commit(repo, commit, topic=None, strict=False):
     """The commit that brought the oldest of COMMIT's reviews (TOPIC's), by path and with no rename read as
-    a carry: the seed whose brief was reviewed on its way out. None when COMMIT carries no review."""
-    revs = spawn_reviews(repo, commit, topic)
+    a carry: the seed whose brief was reviewed on its way out. None when COMMIT carries no review. STRICT: as
+    spawn_reviews'."""
+    revs = spawn_reviews(repo, commit, topic, strict=strict)
     if not revs:
         return None
-    out = _git_out(repo, "log", "--no-renames", "--diff-filter=A", "--format=%H", "--reverse", commit, "--", *revs)
+    # `:(top)`: the listing is root-relative (--full-tree), and a log's pathspec resolves against the folder git
+    # runs in, so a REPO named by a subfolder found no add and took the tip for the seed (the landing review)
+    out = (_git_req if strict else _git_out)(repo, "log", "--no-renames", "--diff-filter=A", "--format=%H", "--reverse",
+                                             commit, "--", *(":(top)" + r for r in revs))
     return (out or "").split("\n")[0] or None
 
 
@@ -733,46 +922,88 @@ def unpushed_beyond(repo, commit, topic, also=()):
     return sorted({p for p in out.splitlines() if p and not (topic and any(r.fullmatch(p) for r in own))})
 
 
+def _git_blob(repo, sha, path, tries=2):
+    """(bytes, absent, why): PATH's blob in commit SHA. On a failed read, ABSENT says whether git answered that
+    SHA's tree holds no blob at PATH (True) or could not answer at all (False), and WHY says what git did (timed
+    out, could not start, an exit code: 128 for a listed blob this clone lacks). A read that fails is tried again
+    once, TRIES in all. Why the split: on a loaded Mac a `cat-file` past _git_out's 30 s bound read as "no
+    review", and a seed whose review was sound was refused for good (cr-s2-node's claim, 2026-11-14 21:41; the
+    laptop's load average runs past 150). Never raises."""
+    why = ""
+    for _ in range(max(1, tries)):
+        try:
+            return _git_req(repo, "cat-file", "blob", "%s:%s" % (sha, path), binary=True, tries=1), False, ""
+        except GitUnread as x:
+            why = str(x)
+        # the tree's own word on the path, read from its root as cat-file's `sha:path` is (--full-tree): listed
+        # and a blob is a read that failed, never an absence
+        try:
+            listing = _git_req(repo, "ls-tree", "--full-tree", "-z", str(sha), "--", path, binary=True, tries=1)
+        except GitUnread:
+            continue
+        ent = listing.split(b"\0")[0]
+        if not ent or ent.split(b"\t", 1)[0].split(b" ")[1:2] != [b"blob"]:
+            return None, True, ""
+    return None, False, why
+
+
 def _review_verdict(repo, sha, revs, origin, reg, here_only=False):
-    """(ok, why, marker, final) for reviews REVS in commit SHA: each beside its brief (<same name>.md) with
+    """(ok, why, marker, final, override) for reviews REVS in commit SHA: each beside its brief (<same name>.md) with
     that brief's sha256, `scan` and `judge` clean, one confidential `origin` marker for all, equal to ORIGIN
     when given, read back by REG. FINAL: no wait fixes it — every refusal but a marker this host's registry
     does not know (another host's may), which is final too with HERE_ONLY: a host-local queue's entry no
-    other host can claim (the fourth landing review)."""
-    marks = set()
+    other host can claim (the fourth landing review), and a review or brief git could not read here (a
+    timeout on a loaded host: _git_blob), which a later pass reads. OVERRIDE, on a pass: the code
+    (override_code) of the first review saying `override: owner`, or None — every such pass is named to the
+    owner by its caller (override_notice; override-intent S1, D1-E), as no wall stands behind the word; every such
+    review's code, as a list, where a seed carries more than one."""
+    marks, ov = set(), None
     for rp in revs:
+        raw, absent, gwhy = _git_blob(repo, sha, rp)
+        if raw is None and not absent:
+            return False, "git could not read %s here (%s, twice), so its review cannot be judged yet" \
+                          % (rp, gwhy), None, False, None
         try:
-            rec = json.loads((_git_out(repo, "cat-file", "blob", "%s:%s" % (sha, rp), binary=True) or b"null").decode("utf-8"))
+            rec = json.loads((raw or b"null").decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             rec = None
         if not isinstance(rec, dict):
-            return False, "%s does not read as a review" % rp, None, True
+            return False, "%s does not read as a review" % rp, None, True, None
         brief = rp[:-len(".review")] + ".md"
-        body = _git_out(repo, "cat-file", "blob", "%s:%s" % (sha, brief), binary=True)
+        body, absent, gwhy = _git_blob(repo, sha, brief)
+        if body is None and not absent:
+            return False, "git could not read %s here (%s, twice), so whether %s vouches for it cannot be " \
+                          "judged yet" % (brief, gwhy, rp), None, False, None
         if body is None:
-            return False, "%s vouches for %s, which the seed does not carry" % (rp, brief), None, True
+            return False, "%s vouches for %s, which the seed does not carry" % (rp, brief), None, True, None
         if rec.get("sha256") != hashlib.sha256(body).hexdigest():
-            return False, "%s is not the text %s reviewed (its sha256 differs)" % (brief, rp), None, True
-        if rec.get("scan") != "clean" or rec.get("judge") != "clean":
-            return False, "%s does not say clean by both the scan and the judge" % rp, None, True
+            return False, "%s is not the text %s reviewed (its sha256 differs)" % (brief, rp), None, True, None
+        # the judge's leak passes beside `override: owner` alone, which pickup writes only on the owner's own word
+        # that turn (scope-judge-override, 2026-11-19); the scan is never overruled
+        if rec.get("scan") != "clean" or not (rec.get("judge") == "clean"
+                                              or (rec.get("judge") == "leak" and rec.get("override") == "owner")):
+            return False, "%s does not say clean by both the scan and the judge (or the owner's override of the judge)" % rp, None, True, None
+        if rec.get("override") == "owner":
+            ov = (ov or []) + [override_key(rec, raw)]
         m = rec.get("origin")
         if not (isinstance(m, str) and m.startswith(SCOPE_MARK)):
-            return False, "%s names no confidential origin" % rp, None, True
+            return False, "%s names no confidential origin" % rp, None, True, None
         marks.add(m)
     if len(marks) != 1:
-        return False, "its reviews name more than one origin", None, True
+        return False, "its reviews name more than one origin", None, True, None
     m = marks.pop()
     if origin and origin != m:
-        return False, "its review's origin %s is not the origin given (%s)" % (m, origin), None, True
+        return False, "its review's origin %s is not the origin given (%s)" % (m, origin), None, True, None
     if not scope_of_marker(m, reg=reg):
-        return False, "its origin %s names no confidential scope in this host's registry" % m, None, bool(here_only)
-    return True, "", m, False
+        return False, "its origin %s names no confidential scope in this host's registry" % m, None, bool(here_only), None
+    return True, "", m, False, ov
 
 
-def spawn_review_ok(seed_commit, repo=".", origin=None, path=None, reg=None, topic=None):
+def spawn_review_ok(seed_commit, repo=".", origin=None, path=None, reg=None, topic=None, strict=False):
     """(ok, why, marker): does SEED_COMMIT in REPO carry a review that vouches for the brief it carries?
     Every docs/handoff/*.review in its tree (TOPIC's alone when given) must: sit beside a brief (<same
-    name>.md) whose sha256 is its `sha256`, say `scan` and `judge` clean, and name an `origin` marker; one
+    name>.md) whose sha256 is its `sha256`, say `scan` clean and `judge` clean (or `leak` with `override:
+    owner`, the owner's word pickup records), and name an `origin` marker; one
     marker for all of them, equal to ORIGIN when given, which this host's registry reads back to a
     confidential scope. WHY says what failed (never a scope's name: a refusal is pushed with a fleet
     entry); MARKER is the origin on ok. The registry is read once (REG: a read_registry() parse already
@@ -781,12 +1012,20 @@ def spawn_review_ok(seed_commit, repo=".", origin=None, path=None, reg=None, top
         reg, torn = read_registry(path)
         if torn:
             return False, "the scope registry cannot be read here, so no origin can be read back (fails closed)", None
-    revs = spawn_reviews(repo, seed_commit, topic)
+    return _spawn_review_full(seed_commit, repo, origin, reg, topic, strict)[:3]
+
+
+def _spawn_review_full(seed_commit, repo, origin, reg, topic, strict):
+    """spawn_review_ok's (ok, why, marker) with a FINAL and an OVERRIDE: _review_verdict's own where it judged, None for a
+    refusal before it (the caller says how final). spawn_gate's no-seed road read every refusal as final, a
+    review git could not read included (review-read's landing review)."""
+    revs = spawn_reviews(repo, seed_commit, topic, strict=strict)
     if revs is None:
-        return False, "no seed commit to judge here (%s)" % (seed_commit or "none named"), None
+        return False, "no seed commit to judge here (%s)" % (seed_commit or "none named"), None, None, None
     if not revs:
-        return False, "its seed carries no %s*.review of its own topic: the brief was never reviewed on its way out" % REVIEW_DIR, None
-    return _review_verdict(repo, _git_out(repo, "rev-parse", "%s^{commit}" % seed_commit), revs, origin, reg)[:3]
+        return False, "its seed carries no %s*.review of its own topic: the brief was never reviewed on its way out" % REVIEW_DIR, None, None, None
+    sha = (_git_req if strict else _git_out)(repo, "rev-parse", "%s^{commit}" % seed_commit)
+    return _review_verdict(repo, sha, revs, origin, reg)
 
 
 def entry_takes(entry, key):
@@ -820,10 +1059,12 @@ def registry_malformed(reg):
     return False
 
 
-def git_checkout(p):
+def git_checkout(p, env=None):
     """The main checkout git names for path P — its common dir's folder: a worktree's is its repo's, a
-    clone's its own — or None outside git or in a bare repo. Never raises."""
-    g = _git_out(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    clone's its own — or None outside git or in a bare repo. ENV as _git_out's (GIT_* stripped by
+    default, so a hook's GIT_DIR never names its own repo for another folder). Never raises."""
+    g = _git_out(p, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                 env=_git_clean_env() if env is None else env)
     return str(Path(g).parent) if g and g.endswith("/.git") else None
 
 
@@ -1002,15 +1243,31 @@ def caller_and_target(at, cwds, repo):
     return cs, inside, rs, split
 
 
-Spawn = collections.namedtuple("Spawn", "why mark scope final caller", defaults=(None, None, None, False, None))
-Spawn.__doc__ = """spawn_gate's verdict: (why, mark, scope, final, caller). WHY None lets the run start; MARK is the
+Spawn = collections.namedtuple("Spawn", "why mark scope final caller override", defaults=(None, None, None, False, None, None))
+Spawn.__doc__ = """spawn_gate's verdict: (why, mark, scope, final, caller, override). WHY None lets the run start; MARK is the
 origin it carries (None for an open run), SCOPE that origin's name by this host's registry (local state, never
 pushed); FINAL says no wait fixes the refusal, so a queue drops the entry rather than retry it; CALLER, on a
-start, the first caller's directory inside a confidential scope (None: an open caller), for the queue's route."""
+start, the first caller's directory inside a confidential scope (None: an open caller), for the queue's route;
+OVERRIDE, on a start whose review says `override: owner`, {"code": override_code, "seed": the commit judged}, which
+the start site hands override_notice (override-intent S1), else None."""
 
 
 def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None, note=False, start=False, here_only=False):
-    """Spawn(why, mark, scope, final): why a run of COMMIT in REPO, asked from CWD (the caller's directory,
+    """_spawn_gate's verdict, its git reads strict: a read git could not answer twice (GitUnread: a timeout on a
+    loaded host) refuses for now, never for good, and never as an open run where this host knows a confidential scope
+    (with none, the open shortcut stands as main's and harness's do) (spawn-gate-lstree). Never raises."""
+    try:
+        return _spawn_gate(repo, commit, cwd, origin, path, topic, node, note, start, here_only)
+    except GitUnread as x:
+        return Spawn(_unread_why(x))
+
+
+def _unread_why(x):
+    return "git could not read the branch here (%s, twice), so whether it carries a review cannot be judged yet" % x
+
+
+def _spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None, note=False, start=False, here_only=False):
+    """Spawn(why, mark, scope, final, caller, override): why a run of COMMIT in REPO, asked from CWD (the caller's directory,
     or several: a shell's and its session's start folder, any one inside a scope placing the caller there)
     or from the queue of confidential scope NODE (its folder's name), may not start — or None — and the
     origin it carries. A run is a spawn when ORIGIN (a marker) is given, when its tree carries a review
@@ -1032,19 +1289,26 @@ def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None,
             if c and os.path.realpath(str(c)) != "/"]
     reg, torn = read_registry(path)   # torn includes a confidential scope whose `repos` is no list
     reg = reg or {}   # no registry file: judged as no scopes from this one read, never re-read (the fourth review)
-    revs = spawn_reviews(repo, commit, topic) if commit else None
+    unread = None
+    try:
+        revs = spawn_reviews(repo, commit, topic, strict=True) if commit else None
+    except GitUnread as x:   # no listing is no "no review": it may hold one (spawn-gate-lstree)
+        revs, unread = None, _unread_why(x)
     if torn:
-        if origin or revs or node or not all(_same_repo(c, repo) for c in cwds):
+        if origin or revs or unread or node or not all(_same_repo(c, repo) for c in cwds):
             return Spawn("the scope registry cannot be read here, so whether this run leaves a confidential scope "
                          "cannot be told (fails closed)")
         return Spawn()
     scopes = confidential_scopes(reg=reg)
     if not scopes and not origin and not revs and not node:
         return Spawn()   # nothing confidential here, nothing claimed: an open run (a node queue's entry is judged below)
+    if unread:
+        return Spawn(unread)   # a review this host could not list may make it a spawn: judged again later
     at = scope_resolver(reg)
     cs, inside, rs, split = caller_and_target(at, cwds, repo)
     if not cs and node:
-        cs = frozenset(n for n in scopes if re.sub(r"[^A-Za-z0-9._-]", "_", n) == node)
+        # a node-local folder's name, or a shared store's marker (dispatch-queue's scope=<marker hex>, scope-queue)
+        cs = frozenset(n for n in scopes if re.sub(r"[^A-Za-z0-9._-]", "_", n) == node or scope_marker(n) == node)
         if not cs:
             # a node queue's entry was asked from inside that scope; one this host's registry no longer names as
             # confidential (renamed, opened) cannot say which scope it left, and judged as an open caller it went
@@ -1059,7 +1323,7 @@ def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None,
         # one is a spawn out of the other, refused below as main's confined_refusal refused it (the fifth
         # landing review, item 2; AGENTS.md's narrowed-guard trap)
         return Spawn(caller=inside)
-    sha = _git_out(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit) if commit else None
+    sha = _git_req(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit, answers=(1,)) if commit else None
     if rs:
         return Spawn("its repo is in a confidential scope: a spawn out of one goes to an open repo, and no bridge "
                      "waives that", final=True)
@@ -1069,19 +1333,19 @@ def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None,
             return Spawn("a --start from inside a confidential scope hands the run a prompt no review read", final=True)
         if note:
             return Spawn("a --note from inside a confidential scope rides with the run, and no review read it", final=True)
-        here = spawn_reviews(repo, sha, topic) if sha else None
+        here = spawn_reviews(repo, sha, topic, strict=True) if sha else None
         if here is None:   # a branch this host has not fetched yet: waited out, never final
             return Spawn("no seed commit to judge here (%s)" % (commit or "none named"))
         if not here:
             return Spawn("its seed carries no %s*.review of its own topic: the brief was never reviewed on its way out" % REVIEW_DIR, final=True)
-        brief = newest_brief(repo, sha, topic)
+        brief = newest_brief(repo, sha, topic, strict=True)
         if not brief:
             return Spawn("no brief of its own beside its review, for the review to vouch for", final=True)
         rev = brief[:-len(".md")] + ".review"
         if rev not in here:
             return Spawn("its newest brief %s carries no %s beside it: a brief written after the seed's review "
                          "was never reviewed on its way out" % (brief, rev.rsplit("/", 1)[-1]), final=True)
-        ok, why, mark, final = _review_verdict(repo, sha, [rev], origin, reg, here_only)
+        ok, why, mark, final, ov = _review_verdict(repo, sha, [rev], origin, reg, here_only)
         if ok and {scope_of_marker(mark, reg=reg)} != set(cs):
             # a brief reviewed out of another scope: the run would record that scope as its origin. And a caller in
             # two scopes (a repo they share, a shell in one and its session folder in another) with a review out of
@@ -1111,7 +1375,7 @@ def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None,
                                 "" if mine else "; they are all this repo's local %s, ahead of origin: the owner pushes it, or resets it to "
                                 "origin's, then dispatches it again" % prim[len("refs/heads/"):]), final=True)
     else:
-        seed = seed_commit(repo, sha, topic) if sha else None
+        seed = seed_commit(repo, sha, topic, strict=True) if sha else None
         if not seed and sha and revs:
             # the tip carries the topic's review, yet no commit adds it by path (a merge brought it, which a
             # plain log does not show as an add): the tip is the seed, judged with the newest-brief rule
@@ -1119,20 +1383,636 @@ def spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None,
             seed = sha
         if not seed:
             # no review of its topic on it (or no commit here): spawn_review_ok says which, and never passes
-            ok, why, mark = spawn_review_ok(commit, repo, origin=origin, reg=reg, topic=topic)
-            final = bool(sha)
+            ok, why, mark, final, ov = _spawn_review_full(commit, repo, origin, reg, topic, True)
+            final = bool(sha) if final is None else final
         else:
-            sha = _git_out(repo, "rev-parse", "%s^{commit}" % seed)
-            here = spawn_reviews(repo, sha, topic)
-            ok, why, mark, final = _review_verdict(repo, sha, here, origin, reg, here_only)
+            sha = _git_req(repo, "rev-parse", "%s^{commit}" % seed)
+            here = spawn_reviews(repo, sha, topic, strict=True)
+            if not here:   # the seed log found its review, and this listing has none: no verdict to read (TypeError, or "more than one origin")
+                return Spawn("its seed's review was not listed again here, so it cannot be judged yet")
+            ok, why, mark, final, ov = _review_verdict(repo, sha, here, origin, reg, here_only)
             # the brief dispatch hands a run is the newest: the seed's must be the reviewed one (item 3)
-            brief = newest_brief(repo, sha, topic) if ok else None
+            brief = newest_brief(repo, sha, topic, strict=True) if ok else None
             if brief and brief[:-len(".md")] + ".review" not in here:
                 return Spawn("its seed carries %s, newer than the brief its review vouches for, which no review read: "
                              "dispatch would hand the run that one" % brief, final=True)
     if not ok:
         return Spawn(why, final=final)
-    return Spawn(None, mark, scope_of_marker(mark, reg=reg), caller=inside)
+    return Spawn(None, mark, scope_of_marker(mark, reg=reg), caller=inside,
+                 override={"code": ov[0], "codes": ov, "seed": sha} if ov else None)
+
+
+# The override notice (override-intent S1, the owner's D1-E, docs/override-intent-2026-11-20.md): an owner override
+# of the brief judge rests on a typed word and files any session can write, so no wall stands behind it; instead every
+# review saying `override: owner` reaches the owner once, as a logbook mention through helm's issue_open (label
+# `override`), keyed by the code of the hash the judge read. Two roads file it, one helper for both: every start site
+# whose spawn gate passed one (dispatch's direct road, the queue's claim, harness, wharf's council: Spawn.override),
+# and lighthouse's daily health read of every open repo's refs, which names an override no gate saw. A notice is
+# looked up before it is filed (the local record, then the logbook's open and closed issues), under one lock per host
+# and one memo per process (council's arms judge at once), so a closed one is never filed again. It names the open
+# repo, the branch and the code, never the judge's reason or the brief (R14); a guarded repo (helm's guarded(), or a
+# guard list that did not read: guard_unread(missing_ok=True), so a host with no guard list at all, where nothing is
+# guarded by name, names its repo) is named by its code and host alone, as the stall road's issues name it. A dry run
+# files nothing. An agent that hides (a hand-written `judge: clean`, an edited gate, a ref deleted before the read)
+# shows nothing: limit 4.
+OVERRIDE_LABEL = "override"
+OVERRIDE_PAGES = 5           # the lookup reads up to 500 of the logbook's override issues
+OVERRIDE_READ_CALLS = 2000   # the daily read's API calls a run; refs not reached are read the next day
+OVERRIDE_LOCK_WAIT = 60      # seconds a notice waits for another one being filed on this host
+_HELM_ASK = []
+_OV_MEMO, _OV_MEMO_LOCK = {}, threading.Lock()
+
+
+def override_code(h):
+    """The notice's key for a judged hash H: its first 8 hex as `7f3a-91c2`, or None for no hash."""
+    h = str(h or "").lower()
+    return "%s-%s" % (h[:4], h[4:8]) if re.fullmatch(r"[0-9a-f]{8,64}", h) else None
+
+
+def override_key(rec, raw=b""):
+    """REC's (a review's JSON) notice code: its judged hash's, else its brief's hash's, else one of the review's own
+    bytes RAW, so two reviews whose hashes will not read never share one notice."""
+    return (override_code(rec.get("judged_sha256")) or override_code(rec.get("sha256"))
+            or override_code(hashlib.sha256(raw or json.dumps(rec, sort_keys=True).encode("utf-8")).hexdigest()))
+
+
+def _helm_ask():
+    """(helm's bin/ask as a module, None) or (None, why): the logbook road is its own (logbook, issue_open, gh_api),
+    never a copy of its config keys here (a key copied into a peer goes stale)."""
+    if _HELM_ASK:
+        return _HELM_ASK[0], None
+    path = tool("ask")
+    if not path:
+        return None, "helm's ask is not installed: no logbook road"
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    try:
+        loader = SourceFileLoader("ask_for_override", str(path))
+        mod = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+    except Exception as e:   # noqa: BLE001 — a broken peer is no road, said
+        return None, "helm's ask did not load (%s)" % type(e).__name__
+    _HELM_ASK.append(mod)
+    return mod, None
+
+
+def _override_record():
+    return LOG_DIR / "override-notices.json"
+
+
+def _ov_read_json(p):
+    try:
+        d = json.loads(Path(p).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ov_write_json(p, d):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name("%s.%d.%d.tmp" % (p.name, os.getpid(), threading.get_ident()))
+    tmp.write_text(json.dumps(d, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _ov_guarded(ask, *names):
+    """True when a notice must not name its repo: helm's guarded() names any of NAMES, or its list did not read."""
+    hl = getattr(ask, "helmlib", None)
+    if hl is None:
+        return True   # no guard list to ask: fail closed, as the stall road does
+    try:
+        return bool(hl.guard_unread(missing_ok=True) or any(n and hl.guarded(str(n)) for n in names))
+    except Exception:   # noqa: BLE001
+        return True
+
+
+def override_notice(repo, override, branch=None, site="a start", dry=False, names=()):
+    """One line saying what became of the notice for OVERRIDE (Spawn.override: {"code", "seed"}) of a run in REPO (a
+    checkout, or an `owner/name`) on BRANCH, seen by SITE: named already, filed as a logbook issue, or not filed and
+    owed (this host's owed list, which the daily read files again where it runs, lighthouse health's host; a start
+    retries none: the branch may be gone by then, deleted on merge). NAMES: more names the guard list is asked about (the daily read's registry keys for the
+    slug). DRY: says what it would do, writes and sends nothing. One answer per code per process (the first caller's;
+    council's arms judge in threads). Prints nothing, never raises: a start is never refused by its notice."""
+    override = override or {}
+    codes = [c for c in (override.get("codes") or [override.get("code")]) if c]
+    if len(codes) > 1:   # a seed carrying more than one override review: a notice for each
+        return "; ".join(override_notice(repo, dict(override, code=c, codes=[c]), branch, site, dry, names) for c in codes)
+    code = codes[0] if codes else None
+    try:
+        if dry:
+            return "override notice %s: a dry run files nothing (a real start names it to the owner once)" % code
+        with _OV_MEMO_LOCK:   # one thread files, the others wait for its answer, a failure included: one try a run
+            if code in _OV_MEMO:
+                return _OV_MEMO[code]
+            line = _override_notice(repo, override, branch, site, names)
+            if code:
+                _OV_MEMO[code] = line
+            return line   # owed notices wait for the daily read: a start never waits on another code's notice
+    except Exception as e:   # noqa: BLE001
+        return "override notice %s: not filed (%s)" % (code, type(e).__name__)
+
+
+def _ov_owed_path():
+    return LOG_DIR / "override-owed.json"
+
+
+def _ov_owe(code, slug, branch, names, line):
+    """CODE's notice not filed: kept owed (its slug, branch and guard names, never a checkout path's text beyond the
+    names) until a later call files or finds it; filed or found, dropped. Never raises."""
+    try:
+        p = _ov_owed_path()
+        with _ov_lock(p.with_suffix(".lock"), 10) as held:   # a read-modify-write two processes may make at once
+            if not held:
+                return
+            owed = _ov_read_json(p)
+            if "not filed" in line:
+                was = owed.get(code) if isinstance(owed.get(code), dict) else None
+                if was:
+                    was["branch"] = was.get("branch") or branch or ""
+                    was["names"] = sorted(set(was.get("names") or []) | {str(n) for n in names if n})
+                else:
+                    owed[code] = {"repo": slug, "branch": branch or "", "names": [str(n) for n in names if n],
+                                  "at": int(time.time())}
+            elif code in owed:
+                del owed[code]
+            else:
+                return
+            _ov_write_json(p, owed)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _ov_retry_owed(limit):
+    """Lines: up to LIMIT owed notices (oldest first) filed again by their slug, whether or not their branch is left."""
+    owed = _ov_read_json(_ov_owed_path())
+    out = []
+    def at(kv):
+        try:
+            return int(kv[1].get("at") or 0) if isinstance(kv[1], dict) else 0
+        except (TypeError, ValueError):
+            return 0
+    for code, e in sorted(owed.items(), key=at):
+        if not isinstance(e, dict):
+            continue
+        if len(out) >= limit:
+            break
+        r = str(e.get("repo") or "")
+        if not (_ov_slugish(r) or (os.path.isabs(r) and os.path.isdir(r))):   # nothing a retry could ever file by
+            _ov_owe(code, r, "", (), "dropped")
+            out.append("override notice %s: owed by %r, no GitHub repo and no checkout here: dropped, never filable"
+                       % (code, r))
+            continue
+        out.append(_override_notice(e.get("repo") or "", {"code": code}, e.get("branch") or None, "an owed notice",
+                                    e.get("names") or ()))
+    return out
+
+
+@contextlib.contextmanager
+def _ov_lock(p=None, wait=None):
+    """This host's notice lock (P, by default the log dir's override-notices.lock, flock): yields True once held, False
+    when another process held it WAIT seconds (OVERRIDE_LOCK_WAIT). The kernel lets go however the holder ends."""
+    p = Path(p) if p else _override_record().with_suffix(".lock")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a+") as f:
+        end = time.time() + (OVERRIDE_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() > end:
+                    yield False
+                    return
+                time.sleep(0.2)
+        try:
+            yield True
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _override_notice(repo, ov, branch, site, names=()):
+    code, seed = ov.get("code"), ov.get("seed")
+    if not code:
+        return "override notice: no code to file"
+    repo = str(repo or "")
+    # a checkout (an absolute folder, or a relative one no `owner/name` reads as) or a GitHub slug; anything else names
+    # nothing a notice or the guard list could read: `.` is the caller's folder, never a repo called "."
+    slugish = _ov_slugish(repo)
+    local = os.path.isdir(repo) and (os.path.isabs(repo) or not slugish)
+    if local:
+        repo = os.path.abspath(repo)
+    elif not slugish:
+        return "override notice %s: not filed (no repo to name)" % code
+    slug = (repo_slug(_git_out(repo, "remote", "get-url", "origin") or "") if local else repo) \
+        or os.path.basename(str(git_checkout(repo) or repo).rstrip("/"))
+    if not branch and local and seed:   # the one branch holding the seed: its tip may have moved past it since
+        heads = (_git_out(repo, "for-each-ref", "--contains", seed, "--format=%(refname:short)", "refs/heads") or "").split()
+        heads = [h for h in heads if h != primary_branch(repo)]
+        branch = heads[0] if len(heads) == 1 else ""
+    names = tuple(names) + ((str(git_checkout(repo) or repo),) if local else ())
+    try:
+        line = _ov_file(repo, code, seed, slug, branch, site, names, local)
+    except Exception as e:   # noqa: BLE001 — a notice that raised is owed like one the road refused
+        line = "override notice %s: not filed (%s); owed, filed again later" % (code, type(e).__name__)
+    # owed by what a retry can read back: the GitHub slug, else (a checkout with no GitHub origin) the checkout's path
+    _ov_owe(code, slug if _ov_slugish(slug) or not local else repo, branch, names, line)
+    return line
+
+
+def _ov_slugish(s):
+    """True when S reads as a GitHub `owner/name` (no `.` or `..` part, which a relative path has)."""
+    s = str(s or "")
+    return bool(REPO_RE_SLUG.match(s)) and not any(part in (".", "..") for part in s.split("/"))
+
+
+def _ov_file(repo, code, seed, slug, branch, site, names, local):
+    with _ov_lock() as held:
+        if not held:
+            return "override notice %s: not filed (another notice held this host's lock); owed, filed again later" % code
+        rec_path = _override_record()
+        rec = _ov_read_json(rec_path)
+        if code in rec:   # read before the keys: a code filed already is never owed again for a key gone since
+            was = rec[code] if isinstance(rec[code], dict) else {}
+            return "override notice %s: named already (%s)" % (code, was.get("issue") or "on record")
+        ask, why = _helm_ask()
+        if not ask:
+            return "override notice %s: not filed (%s); owed, filed again later" % (code, why)
+        lb, why = ask.logbook()
+        if not lb:
+            return "override notice %s: not filed (%s); owed, filed again later" % (code, why)
+        if not ask.config_value(ask.MENTION_KEY):   # filed bare, it would push nothing and count as named for good
+            return ("override notice %s: not filed (no %s value: a notice with no mention pushes nothing); owed, filed "
+                    "again later" % (code, ask.MENTION_KEY))
+        head = "override %s:" % code   # the title's start, which the 200-character cut never reaches
+        for page in range(1, OVERRIDE_PAGES + 1):
+            st, data, why = ask.gh_api("GET", "/repos/%s/issues?state=all&labels=%s&per_page=100&page=%d" % (lb, OVERRIDE_LABEL, page))
+            if why or not isinstance(data, list):
+                return "override notice %s: not filed, the lookup failed (%s); owed, filed again later" % (code, why or "no list")
+            hit = next((i for i in data if isinstance(i, dict) and str(i.get("title") or "").startswith(head)), None)
+            if hit:
+                rec[code] = {"issue": "#%s" % hit.get("number"), "at": int(time.time())}
+                _ov_write_json(rec_path, rec)
+                return "override notice %s: named already (#%s)" % (code, hit.get("number"))
+            if len(data) < 100:
+                break
+        when = _git_out(repo, "log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d %H:%M", seed,
+                        env=dict(os.environ, TZ="UTC")) if local and seed else None
+        seeded = ", seeded %s UTC" % when if when else ""
+        if _ov_guarded(ask, slug, *names):
+            what = "a guarded repo on %s" % host_name()
+            title = "%s passed on the owner's word in %s" % (head, what)
+            body = ("override passed on your word in %s, code %s%s. Not yours: the branch is on origin. A guarded repo "
+                    "is named by its code and host alone, as the stall road names it." % (what, code, seeded))
+        else:
+            title = "%s passed on the owner's word — %s %s" % (head, slug, branch or "(no branch)")
+            body = ("override passed on your word — %s %s, code %s%s. Not yours: the branch is on origin."
+                    % (slug, branch or "(no branch)", code, seeded))
+        body += ("\n\nSeen by %s on %s. This notice names no reason and no brief (override-intent R14): the review on "
+                 "the branch holds the judge's reason. One notice per code: closing it never brings it back."
+                 % (site, host_name()))
+        n, why = ask.issue_open(title, body, labels=(OVERRIDE_LABEL,))
+        if not n:
+            return "override notice %s: not filed (%s); owed, filed again later" % (code, why)
+        try:
+            rec[code] = {"issue": "#%d" % n, "at": int(time.time())}
+            _ov_write_json(rec_path, rec)
+        except OSError as e:
+            return "override notice %s: filed, logbook issue #%d (its local record not written: %s)" % (code, n, type(e).__name__)
+        return "override notice %s: filed, logbook issue #%d" % (code, n)
+
+
+REPO_RE_SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def open_slugs(reg):
+    """Sorted `owner/name` of every registry repo no confidential scope takes (entry_takes, every scope walked): a
+    slug any confidential key carries is left out whatever other key names it too."""
+    conf = [s.get("repos") for s in confidential_scopes(reg=reg).values()]
+    shut, out = set(), set()
+    for key, entry in ((reg or {}).get("repos") or {}).items():
+        slug = entry.get("github") if isinstance(entry, dict) else None
+        if not (isinstance(slug, str) and REPO_RE_SLUG.match(slug)):
+            continue
+        if any(entry_takes(e, k) for k in {key, repo_key(key)} for rs in conf if isinstance(rs, list) for e in rs):
+            shut.add(slug.lower())
+        else:
+            out.add(slug)
+    return sorted(s for s in out if s.lower() not in shut)
+
+
+def override_read():
+    """The daily read (lighthouse's health): every branch of every open repo, by the GitHub API, its topic's
+    REVIEW_DIR review read where the ref moved since the last read, and override_notice for each saying `override:
+    owner`. Lines for the log, the last a summary starting `overrides:`; a ref whose read failed is read again
+    next time. Never raises."""
+    try:
+        return _override_read()
+    except Exception as e:   # noqa: BLE001
+        return ["overrides: not read (%s)" % type(e).__name__]
+
+
+def _override_read():
+    ask, why = _helm_ask()
+    if not ask:
+        return ["overrides: not read (%s)" % why]
+    reg, torn = read_registry()
+    if torn:
+        return ["overrides: not read (the scope registry is torn, so which repos are open cannot be told)"]
+    state_p = LOG_DIR / "override-read.json"
+    seen = _ov_read_json(state_p)
+    lines, calls, refs, found, failed, cut = [], [0], 0, 0, 0, False
+    slugs = open_slugs(reg)
+    keys = {}   # slug → the registry keys naming it: the guard list names repos by key, not by GitHub name
+    for key, entry in ((reg or {}).get("repos") or {}).items():
+        if isinstance(entry, dict) and isinstance(entry.get("github"), str):
+            keys.setdefault(entry["github"].lower(), []).append(key)
+    with _OV_MEMO_LOCK:
+        lines += _ov_retry_owed(OVERRIDE_PAGES * 20)
+
+    def get(path):
+        """(data, "ok" | "absent" | "failed"): a 404 is absent on either road (helm's ASK_GH_API program says it
+        in its why, never as a status)."""
+        calls[0] += 1
+        st, data, why = ask.gh_api("GET", path)
+        if st == 404 or re.search(r"HTTP 404|Not Found", str(why or "")):
+            return None, "absent"
+        return (None, "failed") if why else (data, "ok")
+
+    for slug in slugs:
+        if calls[0] >= OVERRIDE_READ_CALLS:
+            cut = True
+            break
+        old = seen.get(slug) if isinstance(seen.get(slug), dict) else {}
+        now = {}
+        # one call: matching-refs answers every ref and reads no per_page or page (probed: page 2 repeats page 1)
+        data, how = get("/repos/%s/git/matching-refs/heads" % slug)
+        if how != "ok" or not isinstance(data, list):
+            lines.append("overrides: %s's refs could not be listed (%s)" % (
+                slug, "not found or not visible to the token" if how == "absent" else "no answer"))
+            failed += 1
+            continue
+        heads = {}
+        for h in data:
+            if not isinstance(h, dict):
+                continue
+            obj = h.get("object") if isinstance(h.get("object"), dict) else {}
+            name = str(h.get("ref") or "")[len("refs/heads/"):]
+            sha = str(obj.get("sha") or "")
+            if name and re.fullmatch(r"[0-9a-f]{40}", sha) and branch_topic(name):
+                heads[name] = sha
+        now = {n: s for n, s in heads.items() if old.get(n) == s}   # a cut drops only the moved refs it never read
+        for name, sha in sorted(heads.items()):
+            if old.get(name) == sha:
+                continue
+            if calls[0] >= OVERRIDE_READ_CALLS:
+                cut = True
+                break
+            refs += 1
+            listing, how = get("/repos/%s/contents/%s?ref=%s" % (slug, REVIEW_DIR.rstrip("/"), sha))
+            pat, done = _handoff_re(branch_topic(name), "review"), how != "failed"
+            for f in listing if how == "ok" and isinstance(listing, list) else []:
+                p = str(f.get("path") or "") if isinstance(f, dict) else ""
+                if not pat.fullmatch(p):
+                    continue
+                blob, bhow = get("/repos/%s/contents/%s?ref=%s" % (slug, urllib.parse.quote(p), sha))
+                try:
+                    raw = base64.b64decode(blob.get("content") or "") if bhow == "ok" and isinstance(blob, dict) else b""
+                    r = json.loads(raw) if raw else None
+                except (ValueError, TypeError):
+                    r = None
+                done = done and bhow == "ok"
+                if isinstance(r, dict) and r.get("override") == "owner":
+                    found += 1
+                    line = override_notice(slug, {"code": override_key(r, raw), "seed": sha}, name, "the daily read",
+                                           names=keys.get(slug.lower(), ()))
+                    lines.append(line)
+                    done = done and "not filed" not in line
+            if done:
+                now[name] = sha
+            else:
+                failed += 1
+        seen[slug] = now
+        if cut:
+            break
+    _ov_write_json(state_p, seen)
+    lines.append("overrides: %d ref(s) read in %d open repo(s), %d override review(s) seen, %d read(s) failed%s"
+                 % (refs, len(slugs), found, failed, "; the call cap stopped it, the rest tomorrow" if cut else ""))
+    return lines
+
+
+def override_notice_gaps():
+    """What this host lacks to file a notice (`health --check`): helm's logbook key, its mention key, a token — []
+    when it has all three, or the one line saying helm's ask is missing."""
+    ask, why = _helm_ask()
+    if not ask:
+        return [why]
+    lb, why = ask.logbook()   # helm's own judgement of the key: a value that is not owner/name files nothing
+    gaps = ([ask.LOGBOOK_KEY if not ask.config_value(ask.LOGBOOK_KEY) else why] if not lb else []) \
+        + ([ask.MENTION_KEY] if not ask.config_value(ask.MENTION_KEY) else [])
+    if not (os.environ.get("ASK_GH_API") or token()):
+        gaps.append("a GitHub token")
+    return gaps
+
+
+def _fold(s):
+    """S normalized as a case-folding Unicode filesystem compares names (NFD, then casefold)."""
+    return unicodedata.normalize("NFD", str(s)).casefold()
+
+
+def guarded_raw(reg=None, lines=None):
+    """[str] — the guarded names as written: the registry's `guarded` list, the config dir's
+    `regatta/guarded` (LINES when the caller read it already) and the transcript archive. The union,
+    wider than sheep_gate's PRIVATE_REPOS (no registry list) and helmlib's fallback (no transcripts)."""
+    g = (reg or {}).get("guarded")
+    names = [x for x in (g if isinstance(g, list) else []) if isinstance(x, str)]
+    names += list((config_lines("regatta/guarded") if lines is None else lines) or []) + ["transcripts"]
+    # Order kept, a name both lists hold once: scopes check printed its note twice (finish review, 2026-11-09).
+    return list(dict.fromkeys(x.strip() for x in names if x.strip()))
+
+
+def guarded_names(reg=None, lines=None):
+    """{str} — guarded_raw's names, case-folded (APFS); fenced_scopes reads it."""
+    return {x.casefold() for x in guarded_raw(reg, lines)}
+
+
+# The council's allowlist (the owner, 2026-11-16, revising the principal tier's D2-B): a confidential scope's
+# `council` key in the registry, {provider: login}, written by wharf's `scopes set SCOPE --council-arm P=LOGIN`,
+# names the vendors whose council arm may read that scope's text and the one login each must run on (bin/jev's
+# council_scope judges it for wharf's council and harness's research mode). Only these providers are named; the
+# Claude arm is Anthropic, as the session is, and needs no entry.
+COUNCIL_PROVIDERS = ("codex", "antigravity")
+
+
+def council_key(scope):
+    """{provider: login} of a scope's `council` key, or None when it is absent or does not read: a non-empty
+    object whose keys are COUNCIL_PROVIDERS and whose values are labels (no space). It only widens, so a key that
+    does not read widens nothing (AGENTS.md's narrowing trap, the other way round): the scope stays refused whole."""
+    c = scope.get("council") if isinstance(scope, dict) else None
+    if not isinstance(c, dict) or not c:
+        return None
+    if not all(p in COUNCIL_PROVIDERS and isinstance(l, str) and l and not any(x.isspace() for x in l)
+               for p, l in c.items()):
+        return None
+    return dict(c)
+
+
+def guarded_scope_problem(name, scope):
+    """Why scope NAME may not be what it is, or None: a confidential scope named `guarded` reads as the guarded
+    list's mark, the word fenced_scopes writes for a repo the guarded list names (and every reader of that list,
+    harness's agy adapter among them, prints so), so the two could not be told apart. wharf's `scopes set` refuses
+    the name and `scopes check` says it; while one stands, bin/jev's council_scope refuses a source the word meets, and
+    vendor_refusal refuses a council arm (login=) on a path it meets (guarded_scope_named)."""
+    if name == "guarded" and isinstance(scope, dict) and scope.get("confidential") is True:
+        return ("a confidential scope may not be named guarded: the vendor fence writes that word for the guarded "
+                "list, so the two would read as one; give the scope another name")
+    return None
+
+
+def guarded_scope_named(reg):
+    """True when REG (one read_registry() parse) holds a confidential scope named `guarded` (guarded_scope_problem)."""
+    return guarded_scope_problem("guarded", ((reg or {}).get("scopes") or {}).get("guarded")) is not None
+
+
+def council_problem(scope):
+    """Why a scope's `council` key is wrong, or None (absent, or it reads on a confidential scope): wharf's
+    `scopes check` and `scopes set` say it; the readers only refuse (council_key)."""
+    if not isinstance(scope, dict) or "council" not in scope:
+        return None
+    if council_key(scope) is None:
+        return ("council is %r, not an object of %s naming a login each"
+                % (scope.get("council"), " and ".join(COUNCIL_PROVIDERS)))
+    if scope.get("confidential") is not True:
+        return "council allowlists arms of a confidential scope, and this one is open (an open scope's arms need none)"
+    return None
+
+
+SHEEP_PUBLISH = ("pages", "status", "all")   # a scope's sheep.publish values (scope_sessions reads them)
+
+
+def scope_sheep_problem(scope):
+    """Why a scope's sheep block is invalid, or None (an absent block is valid: no Team, sessions send status)."""
+    if not isinstance(scope, dict) or "sheep" not in scope:
+        return None
+    if scope.get("confidential") is not True:
+        return "sheep requires a confidential scope"
+    sheep = scope["sheep"]
+    if not isinstance(sheep, dict):
+        return "sheep must be an object with publish and team"
+    if sheep.get("publish") not in SHEEP_PUBLISH:
+        return "sheep.publish must be pages, status or all"
+    team = sheep.get("team")
+    if not isinstance(team, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", team):
+        return "sheep.team must be a nonempty team slug"
+    return None
+
+
+def _under(p, folder):
+    """True when real path P is FOLDER (a real path) or lies below it, compared as a case-folding Unicode
+    disk compares names (_fold): realpath keeps a caller's case on APFS, so an exact compare let GFILMS/x
+    past a guarded gfilms (the build review, 2026-11-08). On a case-sensitive disk it over-fences: the safe
+    side. scope_sheep's guarded fences and wharf's `scopes check` share it."""
+    p, folder = _fold(p), _fold(folder)
+    return p == folder or p.startswith(folder.rstrip("/") + "/")
+
+
+def scope_sheep(path, reg=None):
+    """The sheep block (publish, team) of the one confidential scope whose registered repository holds
+    PATH, else None: no page is written to spacesheep, as before the block existed (sessions: scope_sessions).
+
+    The owner's rule (2026-11-07): a Team is a value set by hand on a confidential scope (`scopes set
+    <scope> --sheep-team …`); a session in a repository that is part of that scope may publish to it,
+    and anything else does not write to spacesheep. So no Team is inferred from how a path is spelt on
+    disk. Git names the main checkout of the file the OS opens; the registry's keys whose folder is that
+    checkout are the repository; the core's one membership rule (entry_takes, every scope walked) judges
+    those configured keys. No disk glob and no folder walk; membership compares realpaths exactly, and
+    paths are folded (case, Unicode) only in the guarded compare, the safe side. What is left is
+    configuration, which `scopes check` reads (docs/sheep-scope-rule-2026-11-07.md, its spec).
+
+    None for: a torn or malformed registry (one read_registry snapshot; REG may supply it), a missing
+    path, a guarded list that does not read (the registry's `guarded` no list of names included), a path outside git (a bare repo, a submodule), a checkout no
+    key names, a guarded name in a key or a checkout or file at or under a guarded folder, a toplevel
+    that is none of the checkout's worktrees (a `.git` link or `gitdir:` file elsewhere), a hard-linked
+    file, keys the scopes place differently, no confidential taker or two, a taker of the checkout's own
+    key or of the file's path as given that is not the grant's scope, and an invalid block. Never raises.
+    """
+    if reg is None:
+        reg, torn = read_registry()
+        if torn or reg is None:
+            return None
+    if (not isinstance(reg, dict)
+            or (reg.get("scopes") is not None and not isinstance(reg.get("scopes"), dict))
+            or (reg.get("repos") is not None and not isinstance(reg.get("repos"), dict))
+            or (reg.get("guarded") is not None and not (isinstance(reg.get("guarded"), list)
+                                                      and all(isinstance(x, str) for x in reg["guarded"])))
+            or registry_malformed(reg)):
+        return None   # a `guarded` that is no list of names narrows everything (build review round 2)
+    if not path or not isinstance(path, (str, bytes, os.PathLike)):
+        return None
+    try:
+        raw = os.fsdecode(path)
+        if not raw:
+            return None
+        # the file the OS opens (keel publishes the resolved file); a relative spelling is the cwd's file
+        given = os.path.abspath(raw)
+        p = os.path.realpath(raw)
+        if not os.path.exists(p):
+            return None
+        st = os.stat(p)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            return None   # 6c: a second name for a file is no proof whose content it is
+        glines, gwhy = config_read("regatta/guarded")
+        if gwhy or (glines is None and overlay_installed()):
+            return None   # the guarded list does not read, or is gone on an overlay host (sheep_gate's PRIVATE_UNREAD)
+        guarded = guarded_raw(reg, glines)
+        gfolders = [os.path.realpath(PROJECTS / g) for g in guarded]
+        if any(_under(p, g) for g in gfolders):
+            return None   # 6a: the file itself lies in a guarded folder, whatever git calls its repo
+        folder = p if os.path.isdir(p) else os.path.dirname(p)
+        env = _git_clean_env()   # a hook's GIT_DIR names no repo for another folder
+        # git's bytes as printed, only the last newline dropped: a strip ate a folder's trailing space, and a
+        # path holding a newline must not split into two (the build review, 2026-11-08)
+        out = _git_out(folder, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel",
+                       binary=True, env=env)
+        lines = os.fsdecode(out or b"\n")[:-1].split("\n")
+        if len(lines) != 2 or not lines[0].endswith("/.git"):
+            return None   # outside git, a bare repo, a submodule
+        own, top = os.path.realpath(lines[0][:-len("/.git")]), os.path.realpath(lines[1])
+        listed = os.fsdecode(_git_out(own, "worktree", "list", "--porcelain", "-z", binary=True, env=env) or b"")
+        if top not in {os.path.realpath(x[len("worktree "):]) for x in listed.split("\0") if x.startswith("worktree ")}:
+            return None   # 6a: a .git link or gitdir: file to a member's .git makes no folder that member
+        if any(_under(own, g) for g in gfolders):
+            return None   # the checkout is, or lies in, a guarded folder (the list's spelling, resolved)
+        conf = confidential_scopes(reg=reg)
+        repos = reg.get("repos") or {}
+        literal = {e for sc in conf.values() for e in (sc.get("repos") or []) if isinstance(e, str) and e and not is_glob(e)}
+        keys = {k for k in set(repos) | literal if isinstance(k, str) and k
+                and os.path.realpath(k if k.startswith("/") else str(PROJECTS / k)) == own}
+        if not keys:
+            return None   # a repository the registry does not name is nobody's
+        fold = {_fold(g) for g in guarded}
+        if any(_fold(part) in fold for k in keys for part in k.split("/") if part):
+            return None   # a guarded name in a key
+
+        def takers(key):
+            return frozenset(n for n, sc in conf.items() if scope_of_repo(key, reg={"scopes": {n: sc}})[0])
+
+        verdicts = {takers(k) for k in keys}
+        if len(verdicts) != 1:
+            return None   # two keys name one folder and the scopes place them differently
+        mine = next(iter(verdicts))
+        if len(mine) != 1:
+            return None   # no confidential scope, or two
+        # 6b: a scope that takes the checkout by its own key or the file's path as given (repo_key of the
+        # file, not of a linked folder's name), though no registered key names it, fences; it never grants
+        if any(takers(k) - mine for k in {repo_key(own), repo_key(given)} if k):
+            return None
+        sc = conf[next(iter(mine))]
+        if scope_sheep_problem(sc) or not isinstance(sc.get("sheep"), dict):
+            return None
+        return dict(sc["sheep"])
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None   # an unreadable folder, a path that is no path: doubt reads None
 
 
 def scope_login(name, path=None):
@@ -1296,11 +2176,50 @@ def scope_yard_hosts(scope, reg=None, confidential=None, me=None):
     return hosts, nodes, why or (None if nodes else held.get(scope))
 
 
-def confidential_roots(path=None):
+def scope_sessions(scope):
+    """What a confidential scope's sessions send to spacesheep: "all" (a valid publish=all block), "status"
+    (no block, or a valid pages or status block: tier-0 state, never a transcript; the owner, 2026-11-23:
+    "spacesheep is secure enough that we can actually share the real value for these fields") or "none" (an
+    invalid block: the policy does not read, so nothing leaves). keel's sheep_gate applies it."""
+    if scope_sheep_problem(scope):
+        return "none"
+    publish = (scope.get("sheep") or {}).get("publish") if isinstance(scope, dict) else None
+    return "all" if publish == "all" else "status"
+
+
+def _sessions_open(scope, sessions):
+    """True when a session reader at level SESSIONS passes SCOPE's repos: False (pages, the board) passes
+    none; True (the sessions road: control folders, Talk, the gate's closed verdict) the "all" scopes;
+    "dark" (the gate's full-drop verdict, forget-private, audit) the "status" ones too. A core before
+    "dark" reads it as True, so an older core fences a status scope whole: the safe side."""
+    if not sessions:
+        return False
+    kind = scope_sessions(scope)
+    return kind == "all" or (sessions == "dark" and kind == "status")
+
+
+def confidential_entries(path=None, *, sessions=False, reg=None):
+    """The closed scopes' literal entries and globs, including entries for unregistered repos.
+    SESSIONS omits the scopes a reader at that level passes (_sessions_open); REG is one read_registry snapshot."""
+    if reg is None:
+        repos, scopes = scope_registry(path)
+        reg = {"repos": repos, "scopes": scopes}
+    return [entry for s in confidential_scopes(reg=reg).values()
+            if not _sessions_open(s, sessions)
+            for entry in s.get("repos") or [] if isinstance(entry, str) and entry]
+
+
+def confidential_roots(path=None, *, sessions=False, reg=None):
     """[Path] — the checkout of every repo in a confidential scope, under PROJECTS. A worktree sits
-    inside its checkout, so a prefix test covers it; no git call, for hooks."""
-    repos, _ = scope_registry(path)
-    return [PROJECTS / k for s in confidential_scopes(path).values() for k in scope_members(s, repos) if k in repos]
+    inside its checkout, so a prefix test covers it; no git call, for hooks. SESSIONS omits the scopes
+    a reader at that level passes (_sessions_open). A repo another closed scope takes stays fenced. REG lets
+    a gate judge the policy and roots from one read_registry snapshot; pages keep the default."""
+    if reg is None:
+        repos, scopes = scope_registry(path)
+        reg = {"repos": repos, "scopes": scopes}
+    repos = reg.get("repos") or {}
+    entries = confidential_entries(sessions=sessions, reg=reg)
+    return [PROJECTS / k for k in repos if any(entry_takes(entry, k) for entry in entries)]
 
 
 def login_dirs(home=None):
@@ -1362,7 +2281,7 @@ def scope_paths(name, path=None, home=None, reg=None):
         trees = [top]
         try:
             r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10, env=_git_clean_env())
             trees += [Path(l[len("worktree "):]) for l in r.stdout.splitlines() if l.startswith("worktree ")] if r.returncode == 0 else []
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1399,7 +2318,7 @@ def scope_match(name, path=None, home=None, reg=None):
     return match
 
 
-def gather_fence(scope=None, path=None, home=None):
+def gather_fence(scope=None, path=None, home=None, reg=None):
     """What a Gather reader (week-digest, interruptions, knowledge-numbers, `repos --branches`) may do
     with an item, judged by the paths it came from (knowledge-layers S4: "nothing reads down into a
     confidential node; only generalised knowledge flows upstream"). Returns fence(*paths) ->
@@ -1410,15 +2329,18 @@ def gather_fence(scope=None, path=None, home=None):
     with no path is fenced, or outside under `scope`: unknown is never quoted (quoted only where no
     scope is confidential). An unreadable
     registry fences everything (a fence fails closed, regatta AGENTS.md's Traps). ValueError: a
-    scope the registry lacks, or any scope asked of a registry that cannot be read."""
-    if registry_unreadable(path):
+    scope the registry lacks, or any scope asked of a registry that cannot be read. REG: one
+    read_registry() parse the caller judged already; the fence is then built from it alone, never
+    from reads of its own, so a tear between them cannot leave a confidential scope without a
+    matcher (trim-node-usage's landing: the export judged the tear on one read and fenced on others)."""
+    if reg is None and registry_unreadable(path):
         if scope:
             raise ValueError("the registry %s cannot be read, so no scope can be" % (path or repos_json()))
         return lambda *paths: "fenced"
-    if scope and scope not in scope_registry(path)[1]:
+    if scope and scope not in (scope_registry(path)[1] if reg is None else (reg.get("scopes") or {})):
         raise ValueError("no scope %r in the registry" % scope)
-    others = [scope_match(n, path, home) for n in confidential_scopes(path) if n != scope]
-    own = scope_match(scope, path, home) if scope else None
+    others = [scope_match(n, path, home, reg) for n in confidential_scopes(path, reg) if n != scope]
+    own = scope_match(scope, path, home, reg) if scope else None
 
     def fence(*paths):
         ps = [p for p in paths if p]
@@ -1430,6 +2352,208 @@ def gather_fence(scope=None, path=None, home=None):
             return "outside"
         return "quote"
     return fence
+
+
+# ---- the transcript mirror (transcript-mirror, embark 2026-11-02 D6) ----------------------------
+# wharf's `tend --mirror` pulls each host `wharf/transcript-mirror` names into MIRROR_DIR/<host>/: that host's
+# projects/transcripts/<repo>/*.jsonl and .claude*/projects/<slug>/*.jsonl, laid out as they are under its home;
+# aurora's week-digest reads the folder as a second source, labelled by host. A confidential scope's folders are
+# never copied (mirror_filters) and never quoted if one is there anyway (mirror_fence): one rule, judged on a
+# folder's name alone, since the other host's home is not this one's and scope_match's slugs are this host's. The
+# rule assumes the other host keeps its checkouts in a folder named `projects`, as the approved text's archive
+# folder does: a live folder whose name holds no `-projects-` is neither copied nor quoted. A checkout nested
+# deeper there (`…-projects-fleet-<repo>`) is matched by its key's slug only, so that layout is not fenced.
+MIRROR_DIR = CONFIG / "wharf" / "transcripts"
+MIRROR_LIVE_AT = "-projects-"   # what a live folder's name must hold to be copied and read: <home slug>-projects-<key>
+
+
+def _mirror_class(body, slug):
+    """A `[…]` class's BODY for _mirror_glob, never narrower than fnmatch reads it (the fence's safe side): each
+    ASCII letter in both cases, a range's own `-` kept. Only a leading `!` negates (fnmatch's rule; rsync's wildmatch
+    also reads `^` so: a class led by either is `*`, as case-doubling its letters or moving the `^` would narrow it,
+    a range from `^` included, and the one character it takes may be one the other host spells in two). A class
+    holding a non-ASCII member is `*`: the other host may spell that member in more than one character (NFD, or a
+    slug's surrogate pair). A range spanning a letter is `?`: doubling its ends alone misses the other case's middle. Under SLUG so is a class holding a member,
+    or a range spanning a character, that is no letter or digit: the slug writes it `-`, which the class as written
+    would not take."""
+    if any(not c.isascii() for c in body) or body[:1] in ("!", "^"):
+        return "*"
+    rest = body
+    for n, c in enumerate(rest):   # a range over letters, case-doubled at its ends alone, would miss the other case
+        if c == "-" and 0 < n < len(rest) - 1 and any(chr(o).isascii() and chr(o).isalpha()
+                                                      for o in range(ord(rest[n - 1]), ord(rest[n + 1]) + 1)):
+            return "?"
+    if slug:
+        for n, c in enumerate(rest):
+            if c == "-" and 0 < n < len(rest) - 1:
+                lo, hi = rest[n - 1], rest[n + 1]
+                if any(not (chr(o).isascii() and chr(o).isalnum()) for o in range(ord(lo), ord(hi) + 1)):
+                    return "?"
+            elif not (c.isascii() and c.isalnum()):
+                return "?"
+    out = []
+    for c in rest:
+        out.append(c.lower() + c.upper() if c.isascii() and c.isalpha() else c)
+    return "[" + "".join(out) + "]"
+
+
+def _mirror_glob(text, slug):
+    """TEXT, a repo entry of a scope (or its last part), as a glob over one folder name: each ASCII letter both
+    cases (a Mac's disk ignores case, and so may the spelling a session was started from), the entry's own `*` and
+    `?` both `*`, a closed `[…]` kept as a glob (_mirror_class), a `\\` read as `?` (the wider side). SLUG: every other
+    character that is no letter or digit as Claude Code's slug writes it, `-`, an unclosed `[` included; else as it
+    is (a checkout folder's own name). A non-ASCII character is `*` either way, the wider side."""
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c == "[":
+            j = i + 1   # the class closes where fnmatch closes it: a `]` right after `[` or `[!` is a member
+            if text[j:j + 1] == "!":
+                j += 1
+            if text[j:j + 1] == "]":
+                j += 1
+            j = text.find("]", j)
+            if j != -1:
+                out.append(_mirror_class(text[i + 1:j], slug))
+                i = j + 1
+                continue
+        if c in "*?":
+            out.append("*")   # `?` too: the one character it takes may be one the other host spells in two (NFD)
+        elif c == "\\":
+            out.append("?")
+        elif c == "[":
+            out.append("-" if slug else "[[]")   # an unclosed `[`, a literal: the slug writes it `-`
+        elif c.isascii() and c.isalpha():
+            out.append("[%s%s]" % (c.lower(), c.upper()))
+        elif c.isascii() and c.isdigit():
+            out.append(c)
+        elif not c.isascii():
+            out.append("*")   # NFC or NFD, one slug `-` or two (UTF-16): any spelling the other host has
+        else:
+            out.append("-" if slug else c)
+        i += 1
+    return "".join(out)
+
+
+def mirror_patterns(name, reg):
+    """(archive, live): globs over a mirrored host's folder names that are scope NAME's, by REG (read_registry's
+    dict). ARCHIVE over projects/transcripts/<folder>: each entry's last part, as scope_paths names an archive
+    folder (a last part holding a wildcard, which may take a `/`: any name ending in its literal tail). LIVE over .claude*/projects/<folder>: an entry's slug after `-projects-`, alone or followed by `-`
+    (a worktree, or a repo `<name>-x`, which over-reaches: for a fence that is the safe side, as scope_match's
+    prefix is); an absolute entry's whole slug, alone or followed by `-`. Each entry as it is written, a glob
+    included, so a glob over a key only the other host clones still matches; and beside it each registry key the
+    entry takes (entry_takes, the core's one rule): a glob's nested key keeps its own archive folder (`clients*`
+    takes `clients/acme`, archived as `acme`), and an absolute entry under the projects folder is its key on every
+    host, whatever that host's home. [] for a scope REG lacks."""
+    sc = ((reg or {}).get("scopes") or {}).get(name)
+    ms = sc.get("repos") if isinstance(sc, dict) else None
+    keys = [k for k in ((reg or {}).get("repos") or {}) if isinstance(k, str) and k]
+    archive, live = [], []
+
+    def add(entry, literal):
+        e = _glob_escape(entry) if literal else entry
+        s = _mirror_glob(e, True)
+        last = e.rsplit("/", 1)[-1]
+        w = max(last.rfind("*"), last.rfind("?"), last.rfind("]") if "[" in last else -1)
+        # a wildcard in the last part may take a `/` (fnmatch's), so the archive folder, a key's last part, is any
+        # name ending in the literal tail after the last wildcard (`clients*` takes clients/newco, archived `newco`)
+        a = "*" + _mirror_glob(last[w + 1:], False) if w >= 0 else _mirror_glob(last, False)
+        # a session started inside the repo's archive folder (<projects>/transcripts/<last part>), which
+        # scope_paths fences on this host too, for an absolute entry as for a relative one
+        t = MIRROR_LIVE_AT + "transcripts-" + _mirror_glob(e.rsplit("/", 1)[-1], True)
+        if entry.startswith("/"):
+            new = [s, s + "-*", "*" + t, "*" + t + "-*"]
+        else:
+            new = ["*" + MIRROR_LIVE_AT + s, "*" + MIRROR_LIVE_AT + s + "-*", "*" + t, "*" + t + "-*"]
+        live.extend(p for p in new if p not in live)
+        if a not in archive:
+            archive.append(a)
+    for m in ms if isinstance(ms, list) else []:
+        if not isinstance(m, str) or not m.strip("/ "):
+            continue
+        m = m.strip().rstrip("/")
+        add(m, False)
+        for k in keys:   # every key the entry takes, itself included, as a literal: never re-read as a glob
+            if entry_takes(m, k):
+                add(k.rstrip("/"), True)
+        if m.startswith("/"):
+            # an absolute entry under the projects folder, a glob included, is a relative one on every host
+            for base in {str(PROJECTS), str(PROJECTS.resolve())}:
+                if m.startswith(base.rstrip("/") + "/") and m[len(base.rstrip("/")) + 1:]:
+                    add(m[len(base.rstrip("/")) + 1:], False)
+            if not is_glob(m):
+                k = repo_key(m)
+                if k and not k.startswith("/"):
+                    add(k, True)
+    return archive, live
+
+
+def _glob_escape(text):
+    """TEXT with fnmatch's and rsync's wildcard characters made literal (`[*]`), for a key read as a name."""
+    return "".join("[%s]" % c if c in "*?[" else c for c in text)
+
+
+def mirror_filters(reg):
+    """rsync's filter arguments for one host's pull, relative to its home: every confidential scope's folders
+    excluded first (rsync takes the first rule that matches), then only what week-digest reads —
+    projects/transcripts/<repo>/*.jsonl and .claude*/projects/<…-projects-…>/*.jsonl — and nothing else. REG:
+    read_registry's dict, its tear judged by the caller (a torn registry mirrors nothing)."""
+    ex = []
+    for n in confidential_scopes(reg=reg or {}):
+        archive, live = mirror_patterns(n, reg)
+        ex += ["--exclude=/projects/transcripts/%s/" % p for p in archive]
+        ex += ["--exclude=/.claude*/projects/%s/" % p for p in live]
+    return ex + ["--include=/projects/", "--include=/projects/transcripts/", "--include=/projects/transcripts/*/",
+                 "--include=/projects/transcripts/*/*.jsonl", "--include=/.claude*/", "--include=/.claude*/projects/",
+                 "--include=/.claude*/projects/*%s*/" % MIRROR_LIVE_AT,
+                 "--include=/.claude*/projects/*%s*/*.jsonl" % MIRROR_LIVE_AT, "--exclude=*"]
+
+
+def mirror_fence(scope=None, path=None, reg=None):
+    """gather_fence's verdicts for a file of the mirror, judged by REL, its path under its host's folder
+    (MIRROR_DIR/<host>/): fence(rel) -> "quote", "fenced" or "outside", the same rules — without `scope` a
+    confidential scope's folder is fenced, the rest quoted; with `scope` that scope's is quoted unless another
+    confidential scope's rule also takes it, the rest outside — or "unknown" for a path that is no
+    <archive>/<repo>/<file> or <login>/projects/<…-projects-…>/<file>: never quoted, and no scope's to count
+    (the pull never copies one; tend's prune removes one). Anything but "quote" is never read. Every
+    confidential scope is walked; an unreadable registry fences everything (`scope` asked of it: ValueError, as a
+    scope the registry lacks). REG: a read_registry() dict already judged untorn, so a caller that filtered the
+    copy and judges it reads one registry."""
+    if reg is None:
+        reg, torn = read_registry(path)
+        if torn:
+            if scope:
+                raise ValueError("the registry %s cannot be read, so no scope can be" % (path or repos_json()))
+            return lambda rel: "fenced"
+        reg = reg or {}
+    if scope and scope not in (reg.get("scopes") or {}):
+        raise ValueError("no scope %r in the registry" % scope)
+    others = [n for n in confidential_scopes(reg=reg) if n != scope]
+    pats = {n: mirror_patterns(n, reg) for n in others + ([scope] if scope else [])}
+
+    def folder(rel):
+        parts = Path(rel).parts
+        if len(parts) == 4 and parts[:2] == ("projects", "transcripts"):
+            return 0, parts[2]
+        if len(parts) == 4 and parts[0].startswith(".claude") and parts[1] == "projects" and MIRROR_LIVE_AT in parts[2]:
+            return 1, parts[2]
+        return None, None
+
+    def fence(rel):
+        try:
+            kind, name = folder(rel)
+        except (TypeError, ValueError):
+            kind = None
+        if kind is None:
+            return "unknown"
+        taken = lambda n: any(fnmatch.fnmatchcase(name, p) for p in pats[n][kind])
+        if any(taken(n) for n in others):
+            return "fenced"
+        if scope and not taken(scope):
+            return "outside"
+        return "quote"
+    return fence
+
 
 def repo_key(repo):
     """REPO as a registry key: a path under PROJECTS made relative to it (a worktree's path is its
@@ -1595,12 +2719,7 @@ def fenced_scopes(repo, reg):
         if isinstance(sc, dict) and sc.get("confidential") is True and any(
                 scope_of_repo(f, reg={"scopes": {n: sc}})[0] for f in forms):
             out.append(n)
-    # the guarded names every other guard reads (sheep_gate's PRIVATE_REPOS, helmlib's fallback): the
-    # registry's list, the config dir's `regatta/guarded` and the transcript archive, case-folded (APFS)
-    g = (reg or {}).get("guarded")
-    names = [x for x in (g if isinstance(g, list) else []) if isinstance(x, str)]
-    names += list(config_lines("regatta/guarded") or []) + ["transcripts"]
-    folded = {x.strip().casefold() for x in names if x.strip()}
+    folded = guarded_names(reg)
     if any(k.casefold() in folded or os.path.basename(k).casefold() in folded for k in keys):
         out.append("guarded")
     return out
@@ -1609,7 +2728,17 @@ def fenced_scopes(repo, reg):
 VENDORS_UNFENCED = ("claude",)   # the providers whose runs this check leaves to their own rules
 
 
-def vendor_refusal(repo, provider, account=None, timeout=120):
+def file_checkout(path):
+    """The checkout a file sits in: the nearest folder above it holding .git (a worktree's own), or None."""
+    p = os.path.dirname(os.path.realpath(str(path)))
+    while p != os.path.dirname(p):
+        if os.path.exists(os.path.join(p, ".git")):
+            return p
+        p = os.path.dirname(p)
+    return None
+
+
+def vendor_refusal(repo, provider, account=None, timeout=120, login=None, pin_unfenced=False):
     """Why a run of PROVIDER's CLI may not open REPO, or None: the start check every vendor's road asks
     (docs/codex-agy-gaps-2026-10-29.md, D2-A and "Differences that stay" 1). A confidential or guarded repo's
     text goes only to a login its tenant owns. `gate` states it as "every vendor but Anthropic", because the
@@ -1618,20 +2747,49 @@ def vendor_refusal(repo, provider, account=None, timeout=120):
     bin/account's `pick --provider P --repo R --json --cached` names the login the run would take and says
     whether it `owns` the repo (its scope's login, or a login of the tenant whose repos
     cover it). Fails closed: a torn registry refuses first, then a pick that does not read, names no
-    login, or names one the repo's tenant does not own. ACCOUNT: bin/account's path (a suite's stand-in)."""
+    login, or names one the repo's tenant does not own. ACCOUNT: bin/account's path (a suite's stand-in). LOGIN:
+    the one login the run may take (a council arm's, from its scope's allowlist: bin/jev's council_scope); a pick
+    that names another refuses, even one the tenant owns. The pin holds on every path this fence names (a
+    confidential scope's or the guarded list's); PIN_UNFENCED: on this path too where the fence names nothing,
+    because the caller's own rule (bin/jev's council_scope: a repo held by its name, a brief by its repo) says an
+    allowlisted scope holds it. A path neither names (a box, a brief in a temp folder) is judged as before."""
     if not provider or provider in VENDORS_UNFENCED:
         return None
     reg, torn = read_registry()
     if torn:
         return "the scope registry does not read: no %s run opens a repo until it does" % provider
+    shown = repo
     try:
         fenced = fenced_scopes(repo, reg or {})
+        if not fenced and login is not None and pin_unfenced:
+            # a path an allowlisted scope holds that the fence names nothing for: a brief or draft file (fenced_scopes
+            # resolves a directory alone), or a checkout below a scope member (a nested repo, a repo or file in a plain
+            # group folder: entry_takes never takes a key below a literal entry). Judge (fence and pick) the nearest
+            # ancestor the fence names, else the file's checkout, so the tenant-owns rule and each scope's allowlist
+            # apply as to the home; main refused all of these at F1 (the landing review's two rounds)
+            p = os.path.realpath(str(repo))
+            p = p if os.path.isdir(p) else os.path.dirname(p)
+            while p != os.path.dirname(p):
+                got = fenced_scopes(p, reg or {})
+                if got:
+                    repo, fenced = p, got
+                    break
+                p = os.path.dirname(p)
+            else:
+                top = None if os.path.isdir(str(repo)) else file_checkout(repo)
+                if top:
+                    repo = top
     except Exception as e:  # noqa: BLE001 — a registry it cannot walk is never known open
         return "the scope registry does not walk (%s): no %s run opens a repo until it does" % (type(e).__name__, provider)
-    if not fenced:
+    if not fenced and not (login is not None and pin_unfenced):
         return None
-    where = "%s is %s" % (repo_key(repo), " and ".join("guarded" if n == "guarded" else "in confidential scope " + n
-                                                        for n in fenced))
+    scopes_ = (reg or {}).get("scopes") or {}
+    where = "%s is %s" % (repo_key(shown), " and ".join("guarded" if n == "guarded" else "in confidential scope " + n
+                                                        for n in fenced) or "held by its council allowlist's scope")
+    if login is not None and "guarded" in fenced and guarded_scope_named(reg):
+        # the mark and a scope of that name read alike: neither is judged for the other (guarded_scope_problem)
+        return "%s, and %s; until it has, no council arm on %s reads it" % (
+            where, guarded_scope_problem("guarded", scopes_.get("guarded")), login)
     exe = account or os.environ.get("REGATTA_ACCOUNT") or tool("account")
     if not exe:
         return "%s, and bin/account is not here to name a %s login its tenant owns" % (where, provider)
@@ -1646,9 +2804,26 @@ def vendor_refusal(repo, provider, account=None, timeout=120):
             if isinstance(d, dict) else ""
         return "%s, and no %s login may run it (%s)" % (where, provider, skipped or (r.stderr or "").strip()[:200]
                                                          or "account pick exit %d" % r.returncode)
-    if d.get("owns") is not True:
+    if fenced and d.get("owns") is not True:
         return ("%s: its text goes only to a login its tenant owns, and the %s login account pick names, %s, is not "
                 "one (a tenant gets %s by adding its own login: account tenant set)" % (where, provider, d["account"], provider))
+    if login is not None:
+        # every confidential scope this fence names, from its own parse (entry_takes walks each, globs over unlisted keys
+        # and absolute entries included), must allowlist PROVIDER on LOGIN: a caller's allowlist read from another scope
+        # set (bin/jev's basename and listed-key rule) never stands for a scope only this fence sees (the build review)
+        # A path fenced only by the guarded list, or not at all (PIN_UNFENCED), has no scope to ask: the pin below holds.
+        for n in fenced:
+            if n == "guarded":
+                continue
+            key = council_key(scopes_.get(n))
+            named = (key or {}).get(provider)
+            if named != login:
+                said = ("names %s for %s" % (named, provider) if named else "names no %s arm" % provider) if key \
+                    else "is not there or does not read"
+                return "%s: scope %s's council allowlist %s, so a %s run on %s does not read it" % (where, n, said, provider, login)
+        if d["account"] != login:
+            return ("%s: its council allowlist names %s for %s, and account pick names %s, so this run would not be on the "
+                    "login the owner named" % (where, login, provider, d["account"]))
     return None
 
 
@@ -1926,6 +3101,122 @@ def workflow_overlay(repo, repos_json=None):
     return None
 
 
+# The forge: where a repo's branches and main go (github-optional S1, docs/github-optional-2026-10-24.md).
+# `none` — no remote; `git` — any plain git remote, main pushed by /finish (A1, A2); `github` — pull
+# requests, CI and REST, as before. One reader for every piece; nothing else asks the remote's URL
+# to decide this.
+FORGES = ("none", "git", "github")
+_GITHUB_URL_RE = re.compile(r"(?:^|[@/.])github\.com\.?(?::|/|$)", re.I)   # ssh.github.com and `github.com.` too
+_SSH_URL_RE = re.compile(r"^(?:(?:git\+)?ssh(?:\+git)?://(?:[^@/]+@)?(\[[^]]+\]|[^/:]+)|(?:[^@/:]+@)?([^/:]+):(?!//))")
+
+
+def _origin_urls(repo):
+    """Every fetch and push URL origin has, insteadOf applied (`remote get-url` expands it); [] with
+    no origin; None when git could not tell (not a repo, git missing)."""
+    def run(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, timeout=10)
+    try:
+        r = run("remote")
+        if r.returncode:
+            return None
+        if "origin" not in r.stdout.split():
+            return []
+        urls = []
+        for extra in ((), ("--push",)):
+            u = run("remote", "get-url", "--all", *extra, "origin")
+            if u.returncode:
+                return None
+            urls += [x.strip() for x in u.stdout.splitlines() if x.strip()]
+        return urls
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _on_github(repo, url):
+    """True when URL reaches github.com, None when it could not tell. An ssh URL's host may be an
+    alias (`Host gh-work` in the ssh config): `ssh -G` resolves it offline, through the command git
+    itself would run (GIT_SSH_COMMAND, else core.sshCommand, else GIT_SSH as one program, else ssh) —
+    read as `git`, an alias would open A2's main push onto GitHub, where the owner's login bypasses
+    branch protection."""
+    if _GITHUB_URL_RE.search(url):
+        return True
+    m = _SSH_URL_RE.match(url)
+    if not m:
+        return False
+    host = (m.group(1) or m.group(2)).strip("[]")
+    import shlex
+    try:
+        cmd = os.environ.get("GIT_SSH_COMMAND") or subprocess.run(
+            ["git", "-C", str(repo), "config", "core.sshCommand"], capture_output=True, text=True, timeout=10).stdout.strip()
+        argv = shlex.split(cmd) or [os.environ.get("GIT_SSH") or "ssh"]   # git runs GIT_SSH unsplit, a program
+        r = subprocess.run([*argv, "-G", host], capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    names = [l.split(None, 1)[1].strip() for l in r.stdout.splitlines() if l.lower().startswith("hostname ")]
+    if r.returncode or not names:
+        return None
+    return bool(_GITHUB_URL_RE.search("@" + names[0] + ":"))
+
+
+def forge_read(repo, main="main", path=None):
+    """(forge, source) for REPO, a checkout or any of its worktrees. Sources, first that answers:
+    `github-url` — an origin fetch or push URL on github.com, an ssh alias resolved (_on_github):
+    `github` whatever a setting says (an explicit value never takes a GitHub repo off its guards); `workflow` — the `"forge"` key of
+    .claude/workflow.json as MAIN's commit holds it (`git show`, never the working tree: a branch
+    cannot grant itself main's push, A2); `registry` — the repos.json entry's `forge`, by repo_key;
+    `detected` — no origin → `none`, any other → `git`. An unknown value is no answer.
+    `unreadable` — the registry is torn (registry_unreadable) or main's copy does not parse before a
+    value is found, or git could not list the remotes or ssh resolve a host: `github`, the strictest reading, so a guard
+    keyed on `git` stays shut (the fence trap in AGENTS.md); no origin still reads `none` there, as
+    nothing can be pushed. PATH: the registry file, as read_registry takes it. Never raises."""
+    urls = _origin_urls(repo)
+    if urls is None:
+        return "github", "unreadable"
+    hits = [_on_github(repo, u) for u in urls]
+    if True in hits:
+        return "github", "github-url"
+    if None in hits:
+        return "github", "unreadable"
+    strict = "github" if urls else "none"   # what a tear reads as: nothing to push to is `none` anyway
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "show", f"refs/heads/{main}:.claude/workflow.json"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return strict, "unreadable"
+    if not r.returncode:
+        try:
+            v = json.loads(r.stdout).get("forge")
+        except (ValueError, AttributeError):
+            return strict, "unreadable"
+        if v in FORGES:
+            return v, "workflow"
+    reg, bad = read_registry(path)
+    if bad:
+        return strict, "unreadable"
+    key = repo_key(_main_checkout(repo) or repo)
+    entry = ((reg or {}).get("repos") or {}).get(key) if key else None
+    v = entry.get("forge") if isinstance(entry, dict) else None
+    if v in FORGES:
+        return v, "registry"
+    return ("git" if urls else "none"), "detected"
+
+
+def _main_checkout(repo):
+    """The main checkout a worktree belongs to (the common dir's parent), or None."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    d = r.stdout.strip()
+    return str(Path(d).parent) if not r.returncode and d.endswith("/.git") else None
+
+
+def forge(repo, main="main", path=None):
+    """`none`, `git` or `github` for REPO: forge_read's value."""
+    return forge_read(repo, main, path)[0]
+
+
 def token():
     """The token git already has, so nothing new is provisioned: GH_TOKEN/GITHUB_TOKEN, then
     the credential file git's `store` helper reads (a machine account's lives there),
@@ -1953,7 +3244,9 @@ def token():
 # One merge method for every repo (the owner, 2026-09-26: all PRs merge with the rebase option): a
 # rebase merge keeps main linear and is what bin/pr merge asks for; delete-on-merge lets GitHub
 # drop a merged PR's head, which sync.py's prune_gone follows. bin/repos --github checks it;
-# bin/github-repo sets it on every repo it creates.
+# bin/github-repo sets it on every repo it creates. pr merge follows a repo whose owner chose merge
+# commits only (merge_method reads its settings at each merge); `repos --github --apply` still sets
+# this policy on every registry repo bar a twin (TODO.md [foreign-org-repos] (1)).
 MERGE_POLICY = {"allow_merge_commit": False, "allow_squash_merge": False,
                 "allow_rebase_merge": True, "delete_branch_on_merge": True}
 
@@ -2032,6 +3325,10 @@ HOLD_NOTE = ("GitHub refused this pull request as a draft (HTTP 422), so it was 
 CI_HOLD_NOTE = ("Build CI labelled this pull request `hold` to keep automerge off. "
                 "`bin/pr ready` takes this label off after curation.")
 HOLD_NOTES = (HOLD_NOTE, CI_HOLD_NOTE)
+# The keel's no on the PR itself (helm-board-ux S5): `pr ready` writes it for a launch the keel held (`merge: no`) and
+# carries it through every later `pr ready`, so a board land from any worktree on any host reads it and refuses, where
+# the launch's own record sits in one worktree's git dir. An HTML comment: GitHub shows the body without it.
+KEEL_NO_NOTE = "<!-- regatta: the keel said merge: no; a board land never merges this PR -->"
 
 
 def open_pr(slug, branch, base, title, body, tok=None):
@@ -2102,10 +3399,89 @@ def edit_pr(slug, number, tok=None, **fields):
     return pr if st == 200 else None
 
 
-def merge_pr(slug, number, tok=None):
-    """Rebase-merge, the one method the repos allow (D9). Returns (ok, message)."""
-    st, res = api("PUT", f"/repos/{slug}/pulls/{number}/merge", {"merge_method": "rebase"}, tok=tok)
-    return st == 200, (res or {}).get("message", f"HTTP {st}")
+HEAD_MOVED = "the PR's head moved after the check"   # merge_pr's 409 line; bin/pr merge reads its start
+
+
+def merge_method(slug, tok=None):
+    """(method, None): the merge method merge_pr asks GitHub for, read from the repo's own settings; or
+    (None, why) when the repo allows neither method pr merge uses.
+
+    Rebase first, the one method MERGE_POLICY sets (D9), and the call is unchanged wherever rebase is
+    allowed. A repo whose owner turned rebase off and merge commits on gets "merge": a squash there had
+    cut every branch off main's grafted root (2026-11-26), and an unattended /finish stopped at
+    "merge refused" on the rebase PUT. Squash is never chosen, whatever the repo allows, and no setting
+    is changed. Settings that will not read (no token, a 404, a token GitHub hides the fields from:
+    whether a token without admin sees them was not probed) read as rebase, the old call, so GitHub's
+    own refusal still speaks; a rebase known off with merge commits not known on refuses here.
+
+    REST may leave the fields out for a token without admin (a push-only collaborator: the machine account,
+    an org repo the owner does not administer, TODO.md [foreign-org-repos] (2); recollection, not probed), so
+    a field REST leaves out is read from GraphQL's rebaseMergeAllowed / mergeCommitAllowed /
+    squashMergeAllowed, which read access sees."""
+    st, repo = api("GET", f"/repos/{slug}", tok=tok)
+    repo = dict(repo) if st == 200 and isinstance(repo, dict) else {}
+    keys = {"allow_rebase_merge": "rebaseMergeAllowed", "allow_merge_commit": "mergeCommitAllowed",
+            "allow_squash_merge": "squashMergeAllowed"}
+    if any(not isinstance(repo.get(k), bool) for k in keys):
+        owner, _, name = slug.partition("/")
+        gst, res = api("POST", "/graphql", {
+            "query": "query($o: String!, $n: String!) { repository(owner: $o, name: $n)"
+                     " { rebaseMergeAllowed mergeCommitAllowed squashMergeAllowed } }",
+            "variables": {"o": owner, "n": name}}, tok=tok)
+        try:
+            gql = res["data"]["repository"] if gst == 200 else {}
+        except (KeyError, TypeError):
+            gql = {}
+        for k, g in keys.items():
+            if not isinstance(repo.get(k), bool) and isinstance((gql or {}).get(g), bool):
+                repo[k] = gql[g]
+    if repo.get("allow_rebase_merge") is not False:
+        return "rebase", None
+    if repo.get("allow_merge_commit") is True:
+        return "merge", None
+    names = (("allow_rebase_merge", "rebase"), ("allow_merge_commit", "merge commits"),
+             ("allow_squash_merge", "squash"))
+    allowed = [name for key, name in names if repo.get(key) is True]
+    unread = [name for key, name in names if not isinstance(repo.get(key), bool)]
+    says = "allows " + (", ".join(allowed) + " only" if allowed else "no merge method")
+    if unread:
+        says = "has rebase off" + (f", allows {', '.join(allowed)}" if allowed else "") + \
+            f", {' and '.join(unread)} unreadable"
+    return None, (f"{slug} {says}; pr merge rebases or makes a merge commit and never squashes "
+                  f"— nothing merged, the repo's settings left as they are")
+
+
+def merge_pr(slug, number, tok=None, sha=None, method=None):
+    """Merge by `method`, or by merge_method's pick from the repo's settings when none is given
+    (rebase wherever it is allowed, D9; merge commits where only they are). Returns (ok, message);
+    a repo that allows neither is refused with merge_method's line, nothing PUT.
+
+    With `sha` (the head the check judged) GitHub merges that head or nothing: a push after the
+    check answers 409, returned as a HEAD_MOVED line that stops the landing, never a retry
+    (docs/queue-no-eat-2026-11-16.md R11: a host back after losing its claim must not get its
+    older head merged, nor a newer one merged unchecked)."""
+    if not method:
+        method, why = merge_method(slug, tok)
+        if not method:
+            return False, why
+    body = {"merge_method": method}
+    if sha:
+        body["sha"] = sha
+    st, res = api("PUT", f"/repos/{slug}/pulls/{number}/merge", body, tok=tok)
+    msg = (res if isinstance(res, dict) else {}).get("message", f"HTTP {st}")
+    if st == 409 and sha:
+        # A 409 is read back, never assumed: GitHub answers 409 for more than a moved head (a merge
+        # already under way, a base modified meanwhile). Merged → merged; HEAD_MOVED only when the
+        # PR's head is no longer `sha`; anything else is an ordinary refusal the caller reads back.
+        gst, cur = api("GET", f"/repos/{slug}/pulls/{number}", tok=tok)
+        cur = cur if gst == 200 and isinstance(cur, dict) else {}
+        if cur.get("merged_at"):
+            return True, f"merged (read back after HTTP 409: {msg})"
+        now = (cur.get("head") or {}).get("sha")
+        if now and now != sha:
+            return False, (f"{HEAD_MOVED}: GitHub refused to merge {sha[:8]}, the head is now {now[:8]} "
+                           f"(HTTP 409: {msg}); the landing stops here, nothing merged")
+    return st == 200, msg
 
 
 AUTOMERGE_WAIT = 180  # s: a `check` takes about a minute; three is a slow runner, not a stuck one
@@ -2156,8 +3532,74 @@ def commit_status(slug, sha, ctx, tok=None):
     return next((s.get("state") for s in statuses if isinstance(s, dict) and s.get("context") == ctx), None)
 
 
+def _refused_wait(slug, number, tok, refused, waited, wait, poll, sleep):
+    """merge_pr_waiting's road for a repo that allows neither rebase nor merge commits: nothing is PUT,
+    the PR is read until it merges (the owner's own method) or reads as not armed, up to `wait` s.
+
+    Its own budget, as the PUT road's read-back has: a check that passed on the check loop's last poll
+    leaves `waited` at `wait`, and an armed auto-merge needs a poll to land. Only a read that answered
+    says "not armed"; a failed one (a timeout, a 5xx) polls again. Returns (ok, message)."""
+    polled = 0
+    while True:
+        st, cur = api("GET", f"/repos/{slug}/pulls/{number}", tok=tok)
+        read = st == 200 and isinstance(cur, dict)
+        cur = cur if read else {}
+        if cur.get("merged_at"):
+            how = "by its auto-merge" if cur.get("auto_merge") or waited or polled else "(read back)"
+            return True, f"merged {how}; {refused.split(';')[0]}"
+        if (read and not cur.get("auto_merge")) or polled >= wait:
+            return False, refused
+        sleep(poll)
+        polled += poll
+
+
+# GitHub's words on a hosted job it never gave a runner. 2026-11-28 17:56 PT, every hosted job on the account:
+# "The job was not started because recent account payments have failed or your spending limit needs to be increased".
+NOT_STARTED_RE = re.compile(r"job was not started|account payments have failed|spending limit needs", re.I)
+QUEUED = ("queued", "waiting", "pending", "requested")
+HOSTED_LABEL_RE = re.compile(r"^(ubuntu|macos|windows)-[\w.-]+$", re.I)
+
+
+def job_not_started(job, annotations=(), queue_bound=None, now=None):
+    """Why an Actions job (the jobs API's object) never ran on a runner, or "" when it ran, runs, or may yet run.
+
+    A completed `failure` with no steps is one GitHub never started when it has no runner or carries GitHub's
+    not-started annotation: a billing stop concludes `failure`, so every reader of its check run saw a red no
+    test made (hosted-ci-never-blocks, 2026-11-29). A job that ran has its "Set up job" step at least, so a red
+    with steps stays red. With `queue_bound` (seconds), a job still queued that long, no runner on it, on labels
+    that all name a GitHub-hosted image (`ubuntu-latest`), is one too: GitHub's hosted pool gives a job a runner in seconds, while a
+    self-hosted queue is our own runners' capacity and is waited for."""
+    if not isinstance(job, dict):
+        return ""
+    runner = job.get("runner_name") or job.get("runner_id")
+    if job.get("status") == "completed":
+        if job.get("conclusion") not in ("failure", "startup_failure") or job.get("steps"):
+            return ""
+        said = next((str(a.get("message") or "").strip() for a in annotations or ()
+                     if isinstance(a, dict) and NOT_STARTED_RE.search(str(a.get("message") or ""))), "")
+        if said:
+            return said.splitlines()[0][:200]
+        return "" if runner else "the job has no steps and no runner"
+    if queue_bound is None or job.get("status") not in QUEUED or runner:
+        return ""
+    # hosted only when every label names a GitHub-hosted image, ci-provider's HOSTED_IMAGE: a label list without
+    # `self-hosted` (`[macOS, box]`) is a runner Mac's lane there, and its queue is waited for (the finish review)
+    labels = [str(x) for x in job.get("labels") or []]
+    if not labels or not all(HOSTED_LABEL_RE.match(x) for x in labels):
+        return ""
+    import datetime
+    try:
+        made = datetime.datetime.fromisoformat(str(job.get("created_at")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return ""
+    waited = (time.time() if now is None else now) - made
+    if waited < queue_bound:
+        return ""
+    return "queued %d min with no runner taking it" % (waited // 60)
+
+
 def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAIT, poll=10, sleep=None,
-                     head=None, contexts=None):
+                     head=None, contexts=None, before_put=None):
     """merge_pr, with a refusal read back before it counts — bin/pr merge's and sparks'.
 
     With `head` (the PR's head sha) and `contexts` (required_contexts of the base), nothing is merged
@@ -2178,9 +3620,21 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
     after 5 s — GitHub computes mergeability lazily (sparks' old retry: verify, then retry
     once). A PR that is not armed and cannot be — a draft, `mergeable` False or
     `mergeable_state` "dirty" (a conflict), or labelled `hold` — ends the wait at the first
-    read, retry and grace skipped; a `hold` that disarms an armed PR ends it too. Returns
-    (ok, message), the message on a failure being the first refusal's."""
+    read, retry and grace skipped; a `hold` that disarms an armed PR ends it too. With `head`, every
+    merge PUT passes it as `sha`, so a push between the check and the merge is GitHub's 409, which
+    ends the wait at once with merge_pr's HEAD_MOVED line (R11). Returns (ok, message), the message on
+    a failure being the first refusal's. The merge method is merge_method's, read once before any wait.
+    `before_put`, when given, is called once the wait ends, just before the PUT: a non-empty line it returns refuses
+    the merge with that line (pr merge's local road re-reads the check runs its posted pass stands in for, which the
+    wait cannot watch: hosted-ci-never-blocks' landing review, round 2).
+
+    A repo that allows neither rebase nor merge commits is never PUT to: the PR lands only by its owner's
+    own method, so a merge read back counts (the old refused PUT read it back too), an armed auto-merge is
+    waited for as above (the owner's `--auto --squash`, about to land), and a PR neither merged nor armed
+    is refused at once with merge_method's line, never a "still running" one that promises automerge. A
+    failed read of the PR is no "not armed": it polls again, inside its wait."""
     sleep = sleep or time.sleep
+    method, refused = merge_method(slug, tok)
     waited = 0
     if head and contexts:
         while True:
@@ -2190,17 +3644,28 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
             if state == "failure":
                 return False, why
             st, cur = api("GET", f"/repos/{slug}/pulls/{number}", tok=tok)
-            cur = cur if st == 200 and isinstance(cur, dict) else {}
+            read = st == 200 and isinstance(cur, dict)
+            cur = cur if read else {}
             if cur.get("merged_at"):
                 return True, "merged by automerge once its check passed"
+            if refused and read and not cur.get("auto_merge"):
+                return False, refused   # a failed read is no "not armed": poll again
             if waited >= wait:
+                if refused and not read:
+                    return False, refused   # the last read failed: never the line that promises automerge
                 armed = "armed" if cur.get("auto_merge") else "not armed"
                 return False, f"{why} after {waited} s; automerge ({armed}) lands it when the check passes"
             sleep(poll)
             waited += poll
-    ok, msg = merge_pr(slug, number, tok)
-    if ok:
-        return ok, msg
+    if refused:
+        return _refused_wait(slug, number, tok, refused, waited, wait, poll, sleep)
+    if before_put is not None:
+        why = before_put()
+        if why:
+            return False, why
+    ok, msg = merge_pr(slug, number, tok, sha=head, method=method)
+    if ok or msg.startswith(HEAD_MOVED):
+        return ok, msg   # a 409: the head the check judged is gone, so no read-back, no retry
     first, waited, retried, armed = msg, 0, False, False
     while True:
         st, cur = api("GET", f"/repos/{slug}/pulls/{number}", tok=tok)
@@ -2222,8 +3687,8 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
             if not retried:
                 sleep(5)
                 waited, retried = waited + 5, True
-                ok, msg = merge_pr(slug, number, tok)
-                if ok:
+                ok, msg = merge_pr(slug, number, tok, sha=head, method=method)
+                if ok or msg.startswith(HEAD_MOVED):
                     return ok, msg
                 continue
             if armed or not automerge or waited >= AUTOMERGE_GRACE:
@@ -2253,12 +3718,26 @@ def contents_reader(slug, ref, tok=None):
     def read(path):
         st, res = api("GET", f"/repos/{slug}/contents/{urllib.parse.quote(path)}"
                              f"?ref={urllib.parse.quote(ref, safe='')}", tok=tok)
+        read.status = st  # writes_main_in_place tells an absent file (404) from an unreadable one
         if st != 200 or not isinstance(res, dict) or res.get("encoding") != "base64":
             return None
         try:
             return base64.b64decode(res.get("content") or "").decode()
         except (ValueError, UnicodeDecodeError):
             return None
+
+    def tree(entry):
+        """The files `ref` tracks at or under `entry`, from one recursive trees read, or None when it does not
+        read (any status but 200, a truncated listing): in_place_ignored's judge of a .gitignore with a negation."""
+        if "t" not in seen:
+            st, res = api("GET", f"/repos/{slug}/git/trees/{urllib.parse.quote(ref, safe='')}?recursive=1", tok=tok)
+            ok = st == 200 and isinstance(res, dict) and not res.get("truncated") and isinstance(res.get("tree"), list)
+            seen["t"] = [t.get("path") for t in res["tree"] if isinstance(t, dict) and t.get("type") != "tree"
+                         and isinstance(t.get("path"), str)] if ok else None
+        e = entry.strip("/")
+        return None if seen["t"] is None else [f for f in seen["t"] if f == e or f.startswith(e + "/")]
+    seen = {}
+    read.tree = tree
     return read
 
 
@@ -2387,6 +3866,220 @@ def ci_settings(slug, read, tok=None, apply=False, knowledge=False, repo=None):
     return len(hazard) + len(off) + len(failed), _ci_text(off, failed, done, hazard)
 
 
+# What every repo's main gets when nothing else protects it (the owner, 2026-11-17: main protected
+# by default, not only where automerge/CI is). A pull request is required but no review and no
+# check, so a repo without CI can still land its own PRs; admins are not enforced (the owner's
+# bypass stays, as everywhere); no force-push, no deletion.
+BASELINE_PROTECTION = {
+    "required_status_checks": None,
+    "enforce_admins": False,
+    "required_pull_request_reviews": {"required_approving_review_count": 0},
+    "restrictions": None,
+    "allow_force_pushes": False,
+    "allow_deletions": False,
+}
+
+
+def _baseline_holds(prot):
+    """A GET .../protection answer that has the baseline's three guards: a PR required, and
+    force-push and deletion off (GitHub spells those two `{"enabled": false}`)."""
+    if not isinstance(prot, dict) or not prot.get("required_pull_request_reviews"):
+        return False
+    return not any((prot.get(k) or {}).get("enabled") for k in ("allow_force_pushes", "allow_deletions"))
+
+
+def in_place_verdict(conf):
+    """Whether a workflow object (main's .claude/workflow.json, or a registry entry's `workflow`
+    overlay) lists `in_place` paths, read as every other reader reads them (checkpoint's
+    in_place_entries: a list of non-empty strings, "/" stripped). True or False, or None when the
+    key is there but does not read: not a list, or a non-empty list of which nothing survives. A
+    malformed opt-in is neither side's, so it is reported and fixed rather than guessed."""
+    if not isinstance(conf, dict):
+        return None
+    if "in_place" not in conf:
+        return False
+    entries = conf["in_place"]
+    if not isinstance(entries, list):
+        return None
+    kept = [e.strip("/") for e in entries
+            if isinstance(e, str) and e.strip("/") and e.strip("/") not in (".", "..")]
+    return True if kept else (False if not entries else None)
+
+
+def writes_main_in_place(read):
+    """Whether main's .claude/workflow.json lists `in_place` paths: a repo whose records are written
+    and pushed on main itself (a knowledge repo's records, 2026-11-17), where a protected main would
+    refuse the pushing account unless it is an admin. True or False, or None when it cannot be told:
+    a read that failed (a reader's `status` other than 404, as contents_reader records it), a file
+    that does not parse, or an `in_place` that does not read (in_place_verdict). A reader with no
+    `status` is trusted that None means absent; github-repo's reader of the main it just pushed sets one.
+    None never reads as False: it narrows what --apply may do, so it fails closed. Entries main's
+    root .gitignore ignores do not count (in_place_ignored); a .gitignore that does not read is None."""
+    return main_in_place(read)[0]
+
+
+def main_in_place(read, overlay=None):
+    """writes_main_in_place's verdict and where it came from: (verdict, "workflow.json") from main's
+    tracked file, or (verdict, "repos.json") from the registry's `workflow` overlay, which sync.py
+    writes into clones untracked (so GitHub's main never shows it) only where it applies it:
+    `checkpoint: true`, no workflow.json tracked on main and no .claude/no-workflow there
+    (sync.py's overlay_workflow). One read of each file, every failed one None (never False), and
+    the overlay's entries judged against main's .gitignore as the tracked file's are."""
+    src = "workflow.json"
+    text = read(".claude/workflow.json")
+    if text is None:
+        if getattr(read, "status", 404) != 404:
+            return None, src
+        if not (isinstance(overlay, dict) and overlay.get("checkpoint") is True):
+            return False, src
+        src = "repos.json"
+        if read(".claude/no-workflow") is not None:
+            return False, src
+        if getattr(read, "status", 404) != 404:
+            return None, src
+        conf = overlay
+    else:
+        try:
+            conf = json.loads(text)
+        except ValueError:
+            return None, src
+    return _in_place_judged(read, conf), src
+
+
+def _in_place_judged(read, conf):
+    verdict = in_place_verdict(conf)
+    if verdict is not True:
+        return verdict
+    # An entry main's own root .gitignore ignores is never committed on main: a scope's knowledge
+    # home keeps memory/ and dreams/ in place but ignored and runs the plain PR workflow (the owner,
+    # 2026-10-31; `pr route` judges it the same way), so its main is protected like any other.
+    ignore = read(".gitignore")
+    if ignore is None and getattr(read, "status", 404) != 404:
+        return None
+    entries = [e.strip("/") for e in conf["in_place"]
+               if isinstance(e, str) and e.strip("/") and e.strip("/") not in (".", "..")]
+    return bool(entries) and not set(entries) <= in_place_ignored(ignore or "", entries,
+                                                                  tree=getattr(read, "tree", None))
+
+
+def in_place_ignored(gitignore, entries, tree=None):
+    """The entries a root .gitignore's text ignores, judged by git in a scratch repo that holds
+    only that file (never a checkout's info/exclude or a global excludes file), by paths under
+    each entry as `pr`'s base_ignores judges an entry with nothing tracked. An entry counts as
+    ignored only when every probe is (a file `x`, a dotted name, a nested file): a pattern that
+    happens to match one probe's name (`x`, `?`, `*.md`) is no ignored entry. A .gitignore with a
+    negation rule could keep a record committed on main that no probe names, so there the entry
+    is judged against the tree as `pr`'s base_ignores judges it: `tree(entry)` (a reader's
+    `tree`: the files main tracks under it, None when that does not read) must list only files
+    the .gitignore ignores (220labs' `!.env.example`, evolve-in-place-followups 2026-11-29: it had
+    read every such home as writing main in place). With a negation and no tree, or a tree that
+    does not read, the entry is not ignored. Any failure of git ignores none."""
+    if not gitignore.strip():
+        return set()
+    negated = any(ln.lstrip().startswith("!") for ln in gitignore.splitlines())
+    if negated and tree is None:
+        return set()
+    listed = {}
+    if negated:
+        for e in entries:
+            try:
+                files = tree(e)
+            except Exception:  # noqa: BLE001  # cq: broad-except a reader that fails lists nothing
+                files = None
+            if isinstance(files, list) and all(isinstance(f, str) and f for f in files):
+                listed[e] = files
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "--template=", d], capture_output=True, timeout=30, check=True)
+            Path(d, ".gitignore").write_text(gitignore)
+            paths = [e + p for e in entries for p in IN_PLACE_PROBES] + [f for fs in listed.values() for f in fs]
+            got = set(subprocess.run(["git", "-C", d, "-c", "core.excludesFile=/dev/null", "check-ignore",
+                                      "--no-index", "--stdin", "-z"], input="\0".join(paths) + "\0",
+                                     capture_output=True, text=True, timeout=30).stdout.split("\0"))
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {e for e in entries if all(e + p in got for p in IN_PLACE_PROBES)
+            and (not negated or (e in listed and all(f in got for f in listed[e])))}
+
+
+# in_place_ignored's probe names under an entry: distinct enough that no one pattern for a file
+# name matches them all, while an ignored folder (`memory/`, `memory`, `/memory/*`) ignores each
+IN_PLACE_PROBES = ("/x", "/regatta-probe.md", "/regatta-probe/f.json")
+
+
+def baseline_protection(slug, branch="main", tok=None, apply=False, knowledge=False, in_place=False,
+                        in_place_from="workflow.json"):
+    """Every repo's default branch protected, whatever CI it has. Returns (bad, text): 0 and "" for
+    a branch that already has protection, else how it stands, for the caller's line.
+
+    Never overwrites or loosens: protection that exists (HTTP 200) is left as it is, so the
+    automerge path's required `check` (ci_settings, which runs first) survives. Only an
+    unprotected branch (404) is touched, and only with `apply`:
+      - a knowledge repo is reported, never applied, and not counted bad (D2, as ci_settings: a
+        knowledge repo pushes its own main), whatever the protection read answered;
+      - so is a repo that writes main in place (`in_place` in its workflow.json, writes_main_in_place);
+        `in_place=None` (its workflow.json unreadable) is reported, never applied, and counted bad;
+        `in_place_from` names the source the line says (main_in_place's: workflow.json or repos.json);
+      - a 404 is checked against the branch itself: a token without admin rights gets 404 for a
+        protected branch too, and so does a branch a repository ruleset alone protects (both read
+        as protected, not counted bad, never applied), and so does a missing branch;
+      - a 403 (an org's private repo on GitHub Free refuses protection, 2026-10-18) is reported
+        in the text, not raised, and counts as bad: the pre-push guard is main's only protection;
+      - the PUT is read back, and the text says what failed rather than that it was sent."""
+    quoted = urllib.parse.quote(branch, safe='')
+    path = f"/repos/{slug}/branches/{quoted}/protection"
+    st, cur = api("GET", path, tok=tok)
+    if st == 200:
+        return 0, ""
+    bst, bres = None, None
+    if st == 404:
+        # A 404 is also what a token without admin rights gets for a protected branch (ci-provider's
+        # logbook #6), what a branch that does not exist gets, and what a branch protected by a
+        # repository ruleset alone gets: the branch's own `protected` field, which any reader may
+        # see, says which. A ruleset sets it, and leaves `protection.enabled` false (probed
+        # unauthenticated 2026-11-25 on three large public repos: each read
+        # `protected: true`, `protection.enabled: false`, and a `pull_request` rule in
+        # /rules/branches/<default>), so such a main is left as it stands, never given classic
+        # protection on top. Read before the exempt return, so an exempt repo is not called
+        # unprotected from the 404 alone.
+        bst, bres = api("GET", f"/repos/{slug}/branches/{quoted}", tok=tok)
+        if bst == 200 and isinstance(bres, dict) and bres.get("protected"):
+            if (bres.get("protection") or {}).get("enabled") is False:
+                return 0, f"{branch} protected by a ruleset (no branch protection rule; the baseline adds none)"
+            return 0, f"{branch} protected (its rules need an admin token to read)"
+    branch_read = bst == 200 and isinstance(bres, dict)
+    # The exempt repos are never written and never counted bad, whatever the read said.
+    if knowledge or in_place:
+        why = "knowledge repo, D2" if knowledge else f"writes main in place ({in_place_from} in_place)"
+        state = ("unprotected" if branch_read else "not found on GitHub" if bst == 404 else
+                 f"protection unread (HTTP {st})" if bst is None else
+                 f"protection unread (HTTP 404; the branch reads HTTP {bst})")
+        return 0, f"{branch} {state} — {why}: not applied"
+    if st == 403:
+        return 1, (f"{branch} protection refused (HTTP 403: " +
+                   f"{(cur or {}).get('message') or 'plan does not allow it'}) — the pre-push guard is its only protection")
+    if st != 404:
+        return 1, f"{branch} protection unreadable (HTTP {st})"
+    if bst == 404:
+        return 1, f"{branch} not found on GitHub (HTTP 404) — nothing to protect"
+    if not branch_read:
+        return 1, f"{branch} protection unreadable (HTTP 404; the branch reads HTTP {bst})"
+    if in_place is None:
+        return 1, f"{branch} unprotected — {in_place_from} unreadable, in_place unknown: not applied"
+    if not apply:
+        return 1, f"{branch} unprotected — repos --github --apply"
+    st, res = api("PUT", path, BASELINE_PROTECTION, tok=tok)
+    if st not in (200, 201):
+        return 1, f"{branch} NOT protected (HTTP {st}: {(res or {}).get('message') or 'refused'})"
+    st, cur = api("GET", path, tok=tok)
+    if st != 200 or not _baseline_holds(cur):
+        back = ("still unprotected (HTTP 404)" if st == 404 else
+                f"unreadable (HTTP {st})" if st != 200 else "without the baseline")
+        return 1, f"{branch} NOT protected: PUT accepted but protection reads back {back}"
+    return 0, f"{branch} protected (baseline: PR required, no force-push/deletion)"
+
+
 def _job_names(text):
     """The job keys and job `name:` values in a workflow's text — what a required context can
     be. Stdlib only, so not a YAML parser: jobs at two spaces under a top-level `jobs:`, their
@@ -2434,6 +4127,7 @@ def _ci_text(off, failed, done, hazard=()):
 # (epoch), and `handover` (epoch) once `pickup next` handed the worktree to a fresh tab.
 # branches.py reads OWNER_TTL from here; sync.py keeps a copy (it imports this module lazily).
 OWNER_FILE = "owner.json"
+OWNER_HEAD_FILE = "owner-head.json"   # the last owner's HEAD before release, bound to its session and branch
 OWNER_TTL = 2 * 3600  # an owner idle this long has gone; the next writer takes over
 
 
@@ -2446,20 +4140,83 @@ def read_owner(state):
     return lock if isinstance(lock, dict) else None
 
 
-def write_owner(state, session, branch, handover=None):
-    """Take the lock for `session`, seen now; `handover` keeps or sets the hand-over mark.
+def write_owner(state, session, branch, handover=None, seen=None, handover_by=None):
+    """Take the lock for `session`, seen now (or at `seen`); `handover` keeps or sets the hand-over mark, and
+    `handover_by` who made it (`dispatch`: a typed dispatch handed the worktree to its run, which no prompt there
+    takes back for OWNER_TTL from the hand-over: checkpoint).
     Through a temp file and a rename, so a reader never sees a half-written lock (read as none,
     that would let claim() overwrite it). The one helper here that raises: a lock that could not
     be written must not pass for taken."""
     import time
-    lock = {"session": session, "branch": branch, "seen": time.time()}
+    lock = {"session": session, "branch": branch, "seen": time.time() if seen is None else seen}
     if handover:
         lock["handover"] = handover
+        if handover_by:
+            lock["handover_by"] = handover_by
     Path(state).mkdir(parents=True, exist_ok=True)
     tmp = Path(state) / f".{OWNER_FILE}.{os.getpid()}"
     tmp.write_text(json.dumps(lock))
     os.replace(tmp, Path(state) / OWNER_FILE)
     return lock
+
+
+def hand_over_lock(state, session, branch=None):
+    """Mark the lock in STATE handed over when it names SESSION and carries no mark yet, as `pickup next`
+    marks it for the tab it opens: a put of a branch whose worktree this session holds (dispatch's every road,
+    helm's `ask answer`) hands it to the run that starts there, whose first write takes it (checkpoint's
+    held_by_other). SESSION's own later writes keep the mark; a prompt typed there withdraws it (checkpoint's
+    claim). A lock naming another session, one marked already, or none: untouched, None. Else the lock written.
+    Its `seen` is kept, as take_back_lock keeps it: a mark and its undo leave a stale lock stale, so a refused put
+    never turns a lock that held nobody out into a fresh one that holds every run out for OWNER_TTL (round 2's review).
+    Raises as write_owner does: a mark that could not be written must not pass for made."""
+    import time
+    lock = read_owner(state) if session else None
+    if not lock or lock.get("session") != session or lock.get("handover"):
+        return None
+    return write_owner(state, session, lock.get("branch") or branch, handover=time.time(), seen=lock.get("seen"))
+
+
+def take_back_lock(state, session, branch=None):
+    """Undo hand_over_lock after a put that was refused: no run comes, and the worktree stays SESSION's.
+    Only a lock still naming SESSION with a mark is rewritten; one another session took meanwhile is left.
+    True when it took it back. Never raises: a mark left on a refused put costs SESSION nothing, as its own
+    writes keep the lock."""
+    try:
+        lock = read_owner(state) if session else None
+        if lock and lock.get("session") == session and lock.get("handover"):
+            write_owner(state, session, lock.get("branch") or branch, seen=lock.get("seen"))
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def save_owner_head(state, session, branch, head):
+    """Keep HEAD while this session still owns the branch. A failed capture leaves no new proof."""
+    owner = read_owner(state)
+    if (not owner or owner.get("session") != session or owner.get("branch") != branch
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head)):
+        return False
+    try:
+        path = Path(state) / OWNER_HEAD_FILE
+        tmp = path.with_name(".%s.%d" % (OWNER_HEAD_FILE, os.getpid()))
+        tmp.write_text(json.dumps({"session": session, "branch": branch, "head": head}))
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def read_owner_head(state, session, branch):
+    """The HEAD captured under this session's ownership, else unknown. Never sample today's HEAD here."""
+    try:
+        row = json.loads((Path(state) / OWNER_HEAD_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(row, dict) and row.get("session") == session and row.get("branch") == branch
+            and isinstance(row.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", row["head"])):
+        return row["head"]
+    return None
 
 
 # ---- the /move marker (docs/record/teleport-design-2026-10-02.md, E4) ----------------------------
@@ -2510,6 +4267,45 @@ def moved_line(m, when=None):
 LAPTOP = os.environ.get("REGATTA_LAPTOP") or config_line("regatta/laptop") or "laptop"
 
 
+def _laptops():
+    """Every laptop, lower-case, the primary first (docs/two-laptops-2026-11-19.md): `REGATTA_LAPTOPS`
+    (comma-separated; empty reads as unset, as REGATTA_LAPTOP's), else `<config>/regatta/laptops`, one per
+    line; LAPTOP is always one of them, last when the list lacks it. Without either, (LAPTOP,): one laptop,
+    as before the key."""
+    global LAPTOPS_UNREAD
+    env = os.environ.get("REGATTA_LAPTOPS") or None
+    if env is not None:
+        names = env.split(",")
+    else:
+        lines, why = config_read("regatta/laptops")
+        LAPTOPS_UNREAD = bool(why)   # there, but it does not read: primary_laptop() names nobody
+        names = lines or []
+    out = []
+    for n in [*names, LAPTOP]:
+        n = n.strip().lower()
+        if n and n not in out:
+            out.append(n)
+    return tuple(out)
+
+
+LAPTOPS_UNREAD = False
+# `regatta/laptop` is this Mac's laptop (its own name on a laptop); LAPTOPS is the set another Mac asks
+# "is that host a laptop?" of, and its first the one owner where only one laptop may act.
+LAPTOPS = _laptops()
+
+
+def is_laptop(host):
+    """HOST is one of the owner's laptops (any case)."""
+    return bool(host) and str(host).strip().lower() in LAPTOPS
+
+
+def primary_laptop():
+    """The laptop that acts where exactly one may (`pr stuck`'s owner of a repo in no yard). None when
+    `regatta/laptops` is there but does not read: each laptop would name itself, so nobody acts (the
+    narrowing-key trap: a key present but unread narrows to nothing)."""
+    return LAPTOPS[0] if LAPTOPS and not LAPTOPS_UNREAD else None
+
+
 def moved_reason(m, branch=None):
     """The one line a marked worktree answers every write and every prompt with. It names the
     way back (R7 of the design), typed where it can run: the laptop starts both directions
@@ -2521,11 +4317,11 @@ def moved_reason(m, branch=None):
     sid = str(m.get("session") or "")[:8]
     here = host_name()
     if m.get("pending"):
-        step = (f"On {to}: /move --from-{here} '{topic}'" if to == LAPTOP else
+        step = (f"On {to}: /move --from-{here} '{topic}'" if is_laptop(to) and not is_laptop(here) else
                 f"Once {to} answers: /move --to-{to} here")
         return f"⇢ this branch is waiting to move to {to}: committed and pushed at {when}. {step}. Writes here are refused."
-    back = (f"or /move --from-{to} '{topic}' to bring it back" if to == "cloud" or here == LAPTOP else
-            f"or on {LAPTOP}: /move --to-home sends it back")
+    back = (f"or /move --from-{to} '{topic}' to bring it back" if to == "cloud" or is_laptop(here) else
+            f"or on {to if is_laptop(to) else LAPTOP}: /move --to-home sends it back")
     return (f"⇢ this branch moved to {to} at {when}" + (f" (session {sid})" if sid else "")
             + f". Work there, {back}. Writes here are refused.")
 
@@ -2593,11 +4389,11 @@ def handoff(sid):
 # below starts with _TO.
 # Before the address, one mark per state, so a panel of sessions reads at a glance (the owner,
 # 2026-10-29): ✅ closeable — a done line or WAITING FOR NOTHING; ⏳ work goes on without the owner —
-# WAITING FOR SOMETHING, the hand-over, RELAYED; 🛑 the owner owes the next move — WAITING FOR YOU.
+# WAITING FOR SOMETHING, the hand-over, the lander, RELAYED; 🛑 the owner owes the next move — WAITING FOR YOU.
 # The constants and CLOSING stay unmarked: bare() drops a leading mark, so every reader compares as
 # before, and keel's Stop lint (mark_findings) holds a reply to the mark its kind names. A producer
 # that prints a line for a session to end on prints `marked(kind, line)`.
-MARKS = {"done": "✅", "idle": "✅", "pending": "⏳", "handed": "⏳", "relayed": "⏳", "waiting": "🛑"}
+MARKS = {"done": "✅", "idle": "✅", "pending": "⏳", "handed": "⏳", "lander": "⏳", "relayed": "⏳", "waiting": "🛑"}
 # Any leading pictograph run, and the space after it — not only MARKS, so a wrong mark is read as one, and
 # a missing space still strips (the lint names it): without it the line read as no closing line at all.
 _MARK_RE = re.compile("^([\u2190-\u2bff\U0001F000-\U0001FAFF\ufe0f\u200d]+)([*_`]*[ \t]*)")   # "**🛑** " too
@@ -2630,6 +4426,11 @@ IDLE_PREFIX = ADDRESS + "THIS SESSION IS WAITING FOR NOTHING — "
 HANDOVER_LINE = PENDING_PREFIX + "dispatch's launch (autofinish-run)"
 HANDED_WHAT = (r"(?:[Dd]ispatch's (?:(?:yolo|dnd) )?launch\b|[Dd]ispatch to start the (?:(?:yolo|dnd) )?launch\b"
                r"|autofinish-run\b).*")
+# A stopped finish's next move belongs to the lander, not to work this session watches.
+# The finish uses this only after `autofinish-run lander armed` succeeds (stuck-ships S7).
+# Anchor at the what's start, as handed does: "the reviewers, then the lander's ..." stays pending; and "road: " after
+# it, so a plain wait on "the lander's suite, then the reviewers" stays pending too (S7's landing review).
+LANDER_PREFIX = PENDING_PREFIX + "the lander's road: "
 # /autofinish (autofinish design E6, D7): the session is done and the launcher takes the branch.
 # Allowed only when the session's own dry run says `start` — checkpoint.py's Stop checks it
 # (autofinish_at_stop) and blocks the reply once otherwise; bin/autofinish lets it skip rule C's
@@ -2655,6 +4456,7 @@ CLOSING = (
     ("waiting", _TO + r"THIS SESSION WAITS TO MOVE TO \S+ — .+"),                   # /move, peer away
     ("waiting", re.escape(WAITING_PREFIX) + r"\S.*"),                               # A1: any ask
     ("handed", re.escape(PENDING_PREFIX) + HANDED_WHAT),                            # before pending: its landing is dispatch's
+    ("lander", re.escape(LANDER_PREFIX) + r"\S.*"),                                # before pending: the tick owns the next move
     ("pending", re.escape(PENDING_PREFIX) + r"\S.*"),                               # no ask: it carries on by itself
     ("idle", re.escape(IDLE_PREFIX) + r"\S.*"),                                     # no ask, nothing going on: a plain answer
     # session-asks R4: a dispatched run that relayed its ask waits on its skipper, not on the owner
@@ -2735,7 +4537,7 @@ def mark_of(line):
 
 
 def closing_kind(line):
-    """'done', 'waiting', 'handed', 'pending', 'idle', 'relayed' or None for one line of a reply. Markup around it doesn't change what
+    """'done', 'waiting', 'handed', 'lander', 'pending', 'idle', 'relayed' or None for one line of a reply. Markup around it doesn't change what
     it says, so it doesn't change the answer."""
     line = bare(line)
     for kind, rx in _CLOSING_RE:
@@ -2908,6 +4710,9 @@ LAUNCHED_OUTCOMES = ("launched", "landed")
 REFUSED = "refused"
 NOT_LAUNCHED = "not-launched"
 REFUSED_GATES = (REFUSED, NOT_LAUNCHED)
+# autofinish-run's origin-gate refusal (finish-stale-tip): nothing ran, and cold_prompt blocks on it
+# rather than let a typed /finish run in its tab on a tip origin moved past.
+ORIGIN_RC = 6
 
 
 # Rule L (the owner, 2026-10-13: "If the code is deployed already, it should be landed ASAP"): a commit
@@ -2983,6 +4788,8 @@ SESSION_VERBS = {
     "see": "a read-only look: a review, a watch, an audit",
     "sound": "a sounding: an idea weighed before anything is built",
     "evolve": "the Evolve loop's pass over the owner's answers",
+    "merge": "a vendor build's merge run: main merged into its branch where it conflicted (run-vendor's merge_run)",
+    "fix": "a bug's fix: a brief with an Issue: line (the issue loop's S6), its topic bl-bug-<n>-<slug>",
 }
 # len("Regatta: arm yard remaining"), the owner's yardstick: about what a phone's session list and VS
 # Code's panel show without cutting. <config>/regatta/session-name-max overrides it.
@@ -3172,6 +4979,203 @@ def cost_text(list_usd, provider="anthropic"):
     return f"{usd(list_usd)} ({usd(list_usd * ratio)} effective)"
 
 
+# Each vendor's host key: `in=<$/M> out=<$/M>` and an optional `cache=<$/M>`, one line or split lines. Absent, the
+# default table in settings/prices.json prices it; present, it wins whole and has no date, and one that does not
+# parse prices nothing, never the default (a host that wrote a price meant that price, not the table's).
+# Each key is per model family (price_key): Argon, Carbon, Neon and Hydrogen each have their own, never standing in
+# for each other. Google's default rows are per family and dated (`since`, `until`), as sextant's rate table keeps
+# them, so tokens are priced at the rate of the day they were spent (Carbon and Argon double on 2026-12-01; Neon and
+# Hydrogen keep one row); OpenAI's row prices the model it names alone, gpt-6.1-sol (the Codex arm), so a Codex run
+# on another GPT model reads `tokens only` rather than a fifth of its list (GPT-6 Astra reads $10 / $50 in
+# docs/principal-tier-2026-10-26.md).
+PRICED = ("google", "openai")
+PRICES = Path(__file__).resolve().parent.parent / "settings" / "prices.json"
+
+
+def _price_number(x):
+    """A count or a rate that reads: a finite non-negative number under 1e15, never a bool (a forged row's 10**400
+    is no number, never a crash)."""
+    import math
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return False
+    try:
+        return math.isfinite(x) and 0 <= x < 1e15
+    except OverflowError:
+        return False
+
+
+GOOGLE_FAMILIES = ("argon", "carbon", "neon", "hydrogen")
+
+
+def google_family(model):
+    """The Gemini 4 family a Google model id belongs to ('gemini-4-neon-xhigh' → 'neon'), or None."""
+    m = str(model or "").strip().lower()
+    return next((f for f in GOOGLE_FAMILIES if m.startswith(("gemini-4-" + f, f))), None)
+
+
+def google_price_key(model):
+    """The config key pricing a Google model's tokens, or None: no two families share a key."""
+    f = google_family(model)
+    return f"wharf-runs/{f}-price" if f else None
+
+
+def openai_price_key(model):
+    """The config key pricing an OpenAI model's tokens, or None: the `openai` row and its key are gpt-6.1-sol's."""
+    m = str(model or "").strip().lower()
+    # the id itself, or with an effort suffix: never a variant id (a `-mini` would read the row's rate)
+    return "wharf-runs/openai-price" if re.fullmatch(r"gpt-6\.1-sol(-(minimal|low|medium|high|xhigh))?", m) else None
+
+
+def price_key(provider, model=None):
+    """The host key that prices PROVIDER's MODEL's tokens, or None when nothing may price them."""
+    provider = (provider or "").lower()
+    return {"google": google_price_key, "openai": openai_price_key}.get(provider, lambda m: None)(model)
+
+
+def price_ratio_key(provider):
+    """The cost-ratio entry PROVIDER's priced tokens are bought through: its default row's `ratio` (OpenAI's tokens
+    through the Codex plan, `codex`; Google's through Antigravity's Gemini bag, `agy-gemini`, as sextant's portfolio
+    reads them), else the provider itself. A host key's price is the same tokens, so the same bag."""
+    provider = (provider or "").lower()
+    try:
+        key = json.loads(PRICES.read_text(encoding="utf-8"))["providers"][provider]["ratio"]
+        return key.lower() if isinstance(key, str) and key.strip() else provider
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return provider
+
+
+def price_day(at=None):
+    """AT as the ISO day ('2026-12-01') a dated price row is picked by: a date, a datetime (its UTC day when it
+    carries a zone), or a string starting YYYY-MM-DD; today (UTC) for None; None for anything else, a datetime whose
+    UTC day falls outside the calendar included."""
+    import datetime as _dt
+    if at is None:
+        return _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    if isinstance(at, _dt.datetime):
+        try:   # a zone that moves the time past year 1 or 9999 (a malformed fleet row) is no day, never a crash
+            return (at.astimezone(_dt.timezone.utc) if at.tzinfo else at).date().isoformat()
+        except (OverflowError, ValueError):
+            return None
+    if isinstance(at, _dt.date):
+        return at.isoformat()
+    if isinstance(at, str) and re.match(r"\d{4}-\d{2}-\d{2}(?![\d])", at.strip()):
+        try:
+            return _dt.date.fromisoformat(at.strip()[:10]).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _dated_row(rows, day):
+    """The row of ROWS (dicts with `since`, optional `until`, inclusive) covering DAY, or None."""
+    if not isinstance(rows, list):
+        return None
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("since"), str):
+            continue
+        until = r.get("until")
+        if r["since"][:10] <= day and (until is None or (isinstance(until, str) and day <= until[:10])):
+            return r
+    return None
+
+
+def token_rate(provider, model=None, at=None):
+    """(rate, origin) for PROVIDER's MODEL's tokens spent on day AT (price_day: today when None): rate
+    {"in", "out"[, "cache"]} in dollars per million, origin the host key's name or the default table's path;
+    (None, why) when nothing prices it. Google's default rows are per family (Argon, Carbon, Neon, Hydrogen) and
+    dated, so AT picks the row; a host key has no date and wins whole. Never invents a price: a model no row names,
+    or a day no row covers, has none."""
+    provider = (provider or "").lower()
+    key = price_key(provider, model)
+    if not key:
+        return None, ({"google": "no Argon, Carbon, Neon or Hydrogen model named",
+                       "openai": "no gpt-6.1-sol model named"}.get(provider)
+                      or "no price key for " + (provider or "this provider"))
+    lines, bad = config_read(key)
+    if bad:
+        return None, f"{key} does not read: {bad}"
+    if lines is not None:
+        fields = " ".join(lines).split()
+        try:
+            rates = dict(x.split("=", 1) for x in fields)
+            rate = {k: float(v) for k, v in rates.items()}
+        except ValueError:
+            return None, f"{key} does not parse"
+        origin = key
+    else:
+        try:
+            row = json.loads(PRICES.read_text(encoding="utf-8"))["providers"][provider]
+            if "models" in row:
+                # only a dated row reads AT: an undated row (OpenAI's) prices whatever day is given
+                day = price_day(at)
+                if day is None:
+                    return None, f"{at!r} is no day"
+                family = "gemini-4-" + google_family(model) if provider == "google" else None
+                row = _dated_row(row["models"].get(family), day)
+                if row is None:
+                    return None, f"no {family} row in {PRICES.name} covers {day}"
+            fields = [k for k in row if k in ("in", "out", "cache")]
+            rate = {k: row[k] for k in fields}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None, f"no {key} and no default in {PRICES.name}"
+        origin = str(PRICES)
+    if len(fields) != len(rate) or not {"in", "out"} <= set(rate) <= {"in", "out", "cache"} \
+            or not all(_price_number(v) for v in rate.values()):
+        return None, f"{origin} does not parse"
+    return rate, origin
+
+
+def token_cost(usage, provider="google", model=None, at=None):
+    """List dollars from a vendor end row, or None (tokens only). Never invent a price.
+
+    Google and OpenAI (Codex) are priced per model (MODEL, else the usage's own `model`) by token_rate, at the rate
+    of day AT (the day the tokens were spent; today when None): the host key, else the default table. Argon by
+    wharf-runs/argon-price, Carbon by wharf-runs/carbon-price, Neon by wharf-runs/neon-price, Hydrogen by
+    wharf-runs/hydrogen-price, no key standing in for another, and each by its family's dated rows in the table's
+    `google` entry when its key is absent; gpt-6.1-sol by wharf-runs/openai-price, else the `openai` row; any other
+    model reads None. Other
+    providers can carry measured list_usd/cost_usd, as Jev does. Explicit zero tokens prove zero spend; an empty
+    usage object proves nothing.
+    """
+    if not isinstance(usage, dict):
+        return None
+    for k in ("list_usd", "cost_usd"):
+        if k in usage:
+            return float(usage[k]) if _price_number(usage[k]) else None
+    counts = [v for k, v in usage.items() if k.endswith("_tokens")]
+    if not counts or not all(_price_number(x) for x in counts):
+        return None
+    if not any(counts):
+        return 0.0
+    provider = (provider or "").lower()
+    if provider not in PRICED or not all(k in usage for k in ("input_tokens", "output_tokens")):
+        return None
+    if model is None:
+        model = usage.get("model")
+    rate, _ = token_rate(provider, model, at)
+    if not rate:
+        return None
+    if provider == "google":
+        # agy's usage counts thinking inside output_tokens (input + output = total), so thinking is
+        # never added again; cache reads are counted apart from input (agy-p-result.json: cache_read
+        # 13489 > input 12830), so they are priced at the cache rate, and with none the amount is
+        # unknown rather than short.
+        fresh, cached = usage["input_tokens"], usage.get("cache_read_tokens") or 0
+    else:
+        # Codex's turn.completed usage (`codex exec --json`, summed by codex._add_usage) counts cached input INSIDE
+        # input_tokens: every recorded turn has cached_input_tokens <= input_tokens (34684 of which 30336 cached,
+        # docs/principal-council-isolation-2026-10-29/probes/), so the cached share is priced in place, at the cache
+        # rate, never on top. reasoning_output_tokens sit inside output_tokens the same way (59 of which 29), never
+        # added again. cache_write_input_tokens has read 0 on every turn seen: a write we never saw priced is unknown.
+        cached = usage.get("cached_input_tokens") or 0
+        if cached > usage["input_tokens"] or usage.get("cache_write_input_tokens"):
+            return None
+        fresh = usage["input_tokens"] - cached
+    if cached and "cache" not in rate:
+        return None
+    return (fresh * rate["in"] + usage["output_tokens"] * rate["out"] + cached * rate.get("cache", 0)) / 1e6
+
+
 def extra_usage(xu):
     """A usage answer's `extra_usage` object (paid overage past the plan's windows) → the fields a
     reader keeps: {"enabled", "user_disabled", "spend_limit_reached", "used_credits", "monthly_limit",
@@ -3331,8 +5335,8 @@ def run_group(cmd, timeout, env=None, pass_fds=()):
 # to Free or none; use Pro and Max to the full when paid). Facts, spacesheep.dev/plans and the CLI
 # 1.31.0's source, read 2026-10-24: Free deploys pages with comments and versions, 400 publishes per
 # 24 h; Pro adds session hooks, Talk and 2,000 publishes; Max adds Streams. `spacesheep talk status`
-# (the MCP's talk_settings) is the one cheap read that says anything about the plan: `pro` and
-# `enabled`; `whoami --json` carries no plan, and nothing tells Pro from Max, so Max reads as Pro.
+# (the MCP's talk_settings) is the one cheap read that says anything about the plan: `pro` (since
+# CLI 1.38, `allowed`) and `enabled`; `whoami --json` carries no plan, and nothing tells Pro from Max, so Max reads as Pro.
 #
 # The count is per Mac, the cap per account: keel's pages and helm's board and ship pages append to
 # this Mac's log, and nothing here sees another Mac's deploys, or one made from a browser or another
@@ -3370,8 +5374,14 @@ def sheep_dir():
 
 
 def _sheep_plan_from(status):
-    """talk status's JSON as {"pro", "talk"}: either None when the answer did not say."""
+    """talk status's JSON as {"pro", "talk"}: either None when the answer did not say. The CLI prints the
+    server's answer as it comes: on 2026-10-24 (CLI 1.31) it said `pro`; on 2026-11-20 (CLI 1.38) it says
+    `allowed` (whether the plan includes Talk) and no `pro`, which read as "unknown" and budgeted a Pro
+    account as Free. Talk is a Pro feature (spacesheep.dev/plans), so `allowed` stands in for `pro` when
+    `pro` is absent; Pro, Max and Team share the 2,000 cap, so reading Max as Pro costs nothing."""
     pro = status.get("pro") if isinstance(status.get("pro"), bool) else None
+    if pro is None and isinstance(status.get("allowed"), bool):
+        pro = status["allowed"]
     on = status.get("enabled") if isinstance(status.get("enabled"), bool) else None
     return {"pro": pro, "talk": None if pro is None else pro and on is not False}
 

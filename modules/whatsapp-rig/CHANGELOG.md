@@ -1,0 +1,36 @@
+# Changelog — whatsapp-rig
+
+## Unreleased
+
+- Both installer modes refuse a relative `ideas.inbox` with a clear diagnostic before any
+  job or cursor is written, so accepted inboxes work from the scheduled job's working directory.
+- The own id reads where Python cannot parse the app's preferences (2026-11-25): the first Mac's file
+  holds a date in year 0, which `plistlib` refuses whole, so `check` said "no number" and `send --self`
+  refused. The rig now falls back to `plutil -extract`, one key at a time (`WHATSAPP_RIG_PLUTIL`, the test
+  seam); with no plutil (Linux) the own id stays unknown, as before. The README names a split Sparks
+  config as an inbox that takes the rig's notes.
+- Dictionary intent probes classify both own ids as self. Installation refuses logbooks with
+  issues disabled and resolves launchd log paths when the state folder is configured relatively.
+- Installation initializes a missing intake cursor and verifies logbook access and its `bug`
+  label using the saved job environment. Readiness refusals still return `check --json`'s
+  object and send counts. The S1 intent probe requires an expected chat and rejects misrouting.
+- A daily standing ideas agent via `install --schedule [--check]`, with read-only readiness checks,
+  main-checkout paths and logbook failure notices. `ideas` and `check` refuse a stopped app or a
+  stale/empty store (`ideas.stale_days`, default 7). `sends.jsonl` records outcome metadata for each
+  real send attempt; `check [--json]` reports 30-day counts. Skipped proof exits 3, and keystroke
+  diagnostics no longer echo command output that could hold message text.
+- First release (2026-11-14): `whatsapp-rig check|chats|read|send|ideas` over WhatsApp
+  Desktop's own store on the Mac, read-only. `send` goes through the app's `whatsapp://send` link and a
+  Return keystroke, proved only once the message shows in the store as the owner's own. `ideas` files the
+  owner's own messages (the chat with yourself, or any chat with a prefix) into a Sparks inbox, with a
+  cursor. No number is ever printed.
+- The first live send (2026-11-14): Return is keyed only once WhatsApp is in front with exactly the
+  text in its focused message box, else the send refuses with nothing typed. A self send is proved under
+  every own id, since the app made the chat with yourself under the private one.
+- A name that is the number itself (a chat or a group sender WhatsApp has no name for) shows as
+  `(number hidden)`. An ideas cursor past the store's newest message refuses (the owner's pick on the fix round, 2026-11-15).
+- The landing's second review: `ideas` reads every chat with yourself (the number's and the private
+  id's); the rig's own sends are skipped by their row once proved, else by text in their own chat and
+  window, and the record is pruned by the cursor (a 5,000-record cap guards only the file's size); `--backfill` below 0 and `chats
+  --limit` below 1 refuse, a broadcast chat refuses as one, and the proof's wait counts from the Return. A send is proved only by a row made after it began, and
+  `--to` the chat with yourself takes `--self`'s road.

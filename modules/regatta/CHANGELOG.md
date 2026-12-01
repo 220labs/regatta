@@ -2,6 +2,282 @@
 
 ## Unreleased
 
+- `tests/limit.sh`: trial-read, live-layer, unreadable-base, unset and refusal cases for `wharf/bug-file-max` (the issue
+  loop's S4).
+
+- `hooks/fence.py`: a `chmod +a` refusal names chmod's reason ahead of the path (`_acl_reason`), where a 200-character
+  cut of a long box path had dropped it, and `_acl` runs a failed batch once more, said on stderr, before the
+  FenceError refuses the arm (a council's codex arm, 2026-11-30, refused once and passed on the next run).
+- `in_place_ignored` judges a .gitignore with a negation rule against main's tree (evolve-in-place-followups): an entry counts as ignored when every probe and every file main tracks under it is ignored, as `pr`'s base_ignores judges it; a reader's `tree(entry)` lists those files (contents_reader through one recursive trees read, None on a truncated one), and a negation with no tree, or a tree that does not read, still ignores none. A knowledge home beside `!.env.example` (220labs) had read as writing main in place, so `repos --github --apply` left its main unprotected.
+- `common.repo_host_policy` shares scope inheritance for berths and clones: missing lists inherit,
+  explicit lists narrow (`berths: []` admits nobody), and a confidential scope never inherits the fleet:
+  without berths it stays on the judging host alone and clones nothing by inheritance, an open umbrella's
+  berths included.
+- one-sandbox S4: council's arms enter `hooks/vendorbox.py`. A Spec's copy tree (the caller's git-made copy), seatbelt,
+  proxy and withdrawn login are built (`NOT_BUILT` is empty), a Claude or agy arm off the seatbelt is refused, and any arm's copy needs the proxy and a withdrawn login (R4); `Box.seatbelt()` raises an arm's wall in council's old order (the box shared
+  to the arm's user and the CLI staged, the proxy, the profile, the start probe failing closed, the arm's environment),
+  `Box.wrap()` puts the CLI's argv under it and `Box.net()` reads the proxy's decisions; `vendorbox.listing()` is an
+  arm's no-model CLI start. `hooks/fence.py`: the start probe gains an exec case, a script outside the reads refused at
+  exec (its interpreter `/bin/echo`, so only the exec rule refuses it), walled on the user road; `mcp_servers()` reads
+  `claude mcp list`'s text apart from starting it.
+- `SESSION_VERBS` gains `fix`: a bug's run, whose brief carries an `Issue:` line, is named `fix-<topic>` by dispatch
+  (the issue loop's S6; its topic `bl-bug-<n>-<slug>`).
+- `common.job_not_started(job, annotations=(), queue_bound=None, now=None)` (hosted-ci-never-blocks): why an Actions job never got a
+  runner, from the jobs API's object and its check run's annotations (`NOT_STARTED_RE`: GitHub's billing-stop words), or
+  "" when it ran or may yet; its queue bound applies only where every label names a GitHub-hosted image
+  (`HOSTED_LABEL_RE`, ci-provider's HOSTED_IMAGE). check_ci and `pr merge` both judge by it.
+- `merge_pr_waiting(…, before_put=None)` (hosted-ci-never-blocks): a callable run once the wait ends, just before the
+  PUT; a line it returns refuses the merge with that line (`pr merge`'s local road re-reads the check runs its posted
+  pass stands in for, which the wait cannot watch).
+- overhead-roi S8: the overhead presets write seven keys, the audit share `wharf-runs/landing-audit` added (lean and
+  standard 20, thorough 100). limit.sh: a real lean preset now passes every reader's trial (landing-road reads bands),
+  writes a row a key it changed under the one why, keeps every key on a second run, and is unset again.
+- `common.load_source(name, path)` (code-quality S4): the one loader of a peer's file, doing what a `SourceFileLoader`'s load_module() did, which Python 3.15 removed (the same sys.modules entry, a reload into the same object re-bound to its path, no entry left by a failed first load). A file that runs without the core keeps a `_load_source` copy, held to its body by the new `tests/load_source.py`, which also probes it against load_module where the interpreter still has it and fails any code outside the suites that calls load_module. `bin/gate` loads jev through its copy, `vendorbox` the fence, `fence` agy's hook through the core; `path_classes` reads `load_source(` as it read `SourceFileLoader(` (the judge and leak walks unchanged). A module calling it needs a core at this version or later; review-gate, council and sparks, which load the gate at import, fall back to the loader's own steps on an older core (`_core_load`), and `tests/gate_sites.py` reads that spelling too.
+- `write_owner(..., handover_by=)`: the lock's hand-over can say who made it; `dispatch` for a typed dispatch's
+  (typed-send Do 4), which checkpoint does not withdraw on a prompt for OWNER_TTL (2 h) from the hand-over.
+
+- The gate's table has a `tidy.todo` row (classify, Claude Sonnet 5.5, `when_off: skip`): `regatta tidy --apply`'s
+  sort of TODO.md items into the backlog's candidates (tidy-pass S7).
+- overhead-roi S5: a project-shaped key's bare line (a value written while the key was plain, such as a live round cap)
+  reads as `*:` everywhere: `limit_values.project_value`, `regatta limit`'s writer, drift and `get`, and the new
+  `common.config_read_project`; a run of bare tokens (one line, or one word per line) is one `*:` value
+  (`common.config_project_entries`). A key that takes the project shape keeps its live value and its `word: null` history
+  guard. limit.sh: a real overhead preset's preflight refuses, nothing written, while landing-road reads no band (S8's).
+  `path_classes`: `import X` reaches a package `X/__init__.py` and its folder too, so a package that shadows a judge's
+  module is a judge's path.
+
+- `regatta limit list --group overhead` prints trim's standing advice as its `ADVICE` lines (plumb's `trim advise
+  --standing`), or one line saying it was not read; the core still stores no advice (overhead-roi S9).
+- `merge_pr` and `merge_pr_waiting` take the merge method from the repo's settings (`merge_method`): rebase
+  wherever it is allowed, as before; a merge commit where rebase is off and merge commits on; a refusal naming
+  the allowed methods otherwise, read once before any wait and with nothing PUT (a PR merged meanwhile reads back
+  as merged, and an armed auto-merge of the owner's is waited for). A field REST leaves out (a push-only token) is read from GraphQL. Squash is never chosen, no setting
+  is changed, and settings that do not read keep the old rebase call.
+- `regatta limit`: group and bounds declarations, a group list with drift, size bands, project overrides
+  and preflighted flat presets (`lean`, `standard`, `thorough`). Preset changes carry the recipe and why in
+  ordinary history rows; `--all` names builder logins with no road (naming only: a repository write's guard reads lighthouse's hosts as before). A scalar and its banded spelling compare equal, and `preset --project` refuses a recipe key that would reach every project. A repository `unset` whose adapter
+  cannot launch now exits 2, since nothing was written, even when the failed call was its initial read.
+- The core's fixture-ownership case honors `TMPDIR` for its outside-root fixture, so a sandbox with a
+  writable temp directory under a read-only temp parent can run the same ownership checks.
+- `regatta limit get` and `list` read back local values through the home checkout's module, so a stale worktree
+  no longer reports a false refusal. A missing or unreadable home or absent module falls back to the running
+  checkout with a note; post-write read-back follows the same road, while set's trial keeps the running reader.
+  Local read-back also checks that checkout's `limits` file and key declaration (its first token, indented or not, as
+  the table reads it) before probing with that declaration's own probe, reporting an
+  older checkout like a peer instead of mistaking an unsupported command for a config refusal.
+- `regatta flare`: a send or a `--web` link goes only to a repo GitHub says is private unless `--public` is given
+  (an unreadable answer counts as public); the dry run's `seen:` line and the receipt's `visibility` say which. A
+  scan refusal on a private repo no longer calls the issue public. Signed out or without `gh`, a repo's privacy
+  does not read, so a send asks for `gh auth login` (the link fallback needs `--public`), and any other failed read
+  quotes gh's error; the issue calls name `github.com/OWNER/NAME`, as the read does; any unattended caller
+  (`common.unattended_caller()`) is refused `--public`.
+- `scope_fence(sc)`: a confidential scope whose registry entry says `"fence": "logins"` is held to the logins of the
+  tenant that holds its repos rather than to its own hosts (scope-anywhere, an owner's word of 2026-11-11 on one of
+  their scopes: its accounts limited, its infrastructure anywhere). Any other value reads as hosts, the narrower; the
+  scope stays confidential to every text fence and its entries in its own store.
+- `hooks/common.py`: `forge_read(repo)` / `forge(repo)` (github-optional S1-S4) — `none`, `git` or `github`, one
+  reader: a GitHub origin URL (any case, ssh.github.com, the fully qualified `github.com.`, an ssh alias resolved),
+  else main's committed `.claude/workflow.json` `"forge"`, else the registry, else detection; a tear reads `github`.
+- `tests/vendorbox_cases.py`: the terminal interrupt case reads with a 10 s bound, so a missed INT fails in
+  seconds rather than at the job's cap, and on Linux skips with the group's signal masks for TODO.md
+  [terminal-int-linux].
+- `tests/vendorbox_cases.py`: the terminal's interrupt case writes its stand-in's answer with `os.write`, so an INT
+  that lands mid-flush no longer kills the stand-in with a reentrant `print` (red on a self-hosted Linux runner,
+  2026-11-24).
+- `regatta/board-keys` (README's table): the passkeys a board land is verified against, one `<credential id>.<public
+  key>` word per enrolled browser, read as the overlay commits it (helm-board-ux S5; wharf-runs' `boardsign.py` reads it).
+- `hooks/common.py`: `sheep.publish` takes `status` too (`SHEEP_PUBLISH`), and `scope_sessions(scope)` says what a
+  confidential scope's sessions send: `all`, `status` (no block, `pages` or `status`: keel's gate sends their state,
+  never a transcript) or `none` (an invalid block). `confidential_entries`/`confidential_roots` take
+  `sessions="dark"`, the full-drop reader that passes status scopes too; `True` still fences every scope but `all`
+  (sheep-status-only, 2026-11-24).
+- one-sandbox S3: `Box.command()` supervises a terminal's CLI and keeps its scratch until exit, including failed
+  exec and HUP, INT or TERM. `disown()` hands cleanup to a detached wrapper or an accepted terminal; a failed
+  registration still closes the caller's box. Specs accept a scratch parent, and harness environments can keep
+  their existing dispatch keys and markers.
+- `hooks/fence.py`: agy 1.5.14's bare `checkpoint` step (its context checkpoint, carrying only `usage`) is talk, not an
+  unjudged tool, in F5 and F7; a checkpoint carrying any key no bare step was seen with (a tool's field) still fails the arm.
+- one-sandbox S2: `hooks/vendorbox.py`, the one launcher a vendor turn's box is composed in. `Spec` says what a turn's
+  box is made of (CLI, tree, user, wall, door, login, review, the caller's relay broker, the temp folder's prefix) and
+  its refusal table refuses a Claude turn on a worktree, the seatbelt off macOS, a relay on the runner's road, in a
+  review or with no temp folder, and a withdrawn login with no proxy (a user given to `run()` meets it too); a part only a later step builds (a git-made copy, the seatbelt, the
+  proxy) is refused as not built yet. `Box` makes the turn's temp folder, its environment (`turn_env`: no dispatch
+  identity but the depth, the unattended marker, the worktree), starts the caller's broker inside it, runs the CLI
+  (`run(user=)`: sudo and a group of its own for a user of its own) and stops it (`stop`: the group TERMed, then
+  KILLed as that user first, or the process alone), and takes the broker down before the folder, which rmtree's
+  own walk removes with no mode or flag changed and nothing raised: a folder the turn shut stays, and no link it
+  left (symbolic or hard) carries a change outside the box. `home()` is a home
+  that outlives one turn. Its own suite: `tests/vendorbox_cases.py`, run by the core's check.
+- common: the transcript mirror's one scope rule (transcript-mirror). `MIRROR_DIR` is the config dir's
+  `wharf/transcripts`. `mirror_patterns` gives a scope's folder-name globs: each entry as written and case-folded,
+  plus every registry key it takes (entry_takes), so a glob's nested key and an absolute entry's key are matched on
+  any host's home. `mirror_filters` gives rsync's arguments, with every confidential scope excluded before the
+  includes. `mirror_fence` gives gather_fence's verdicts for a mirrored path; an unknown layout is `unknown`, never
+  quoted or counted, and a torn registry fences everything. wharf's tend filters with it and aurora's week-digest
+  judges with it.
+
+- `hooks/fence.py`'s seatbelt allows `process-exec` only under the arm's read roots (fence-exec): a principal
+  sounding's Codex arm ran a probe that started `/Applications/Google Chrome`, which the open exec rule let start and
+  the read rule then killed in dyld, four macOS crash reports and a "quit unexpectedly" dialog in one second. Refused
+  at exec, the call fails with "Operation not permitted" and nothing is filed. fence.sh's case: a copy of `/bin/echo`
+  outside the reads refused, a box script and `/usr` still run.
+- tests: `overlay_refs.py`, a lint over every module, its own command on the check line and a case in the core's
+  suite: each reference a module makes into the overlay's checkout (its folder name in the text or a link's path; a
+  mention of `overlay_root`, or a call of a module's own `overlay()`/`_overlay()` wrapper; the `regatta/overlay` marker
+  spelt out) is counted per file against `tests/overlay_refs.txt`, 44 lines each with its reason (40 at the branch's fork, four main added before it landed), and a count
+  above or below its line fails, so a new dependency on the overlay is a reviewed line, never a quiet one. The name is
+  read from the caller's marker, never spelt (a private word): CI has none, so wharf-runs' check runs the command on the
+  Mac beside CI, and the suite's CI run judges the other kinds. A marker or list that does not read exits 2, never a
+  pass. Both files are on `autofinish_exclude`. Its other half, the overlay's `bootstrap.sh --check` refusing a new
+  `settings/` link a module reads, is the overlay's own branch, coding-deps-settings, which landed on 2026-11-22 (coding-deps-test).
+- `hand_over_lock` and `take_back_lock` beside `write_owner`: mark a worktree's lock handed over when it names the
+  caller's session and carries no mark, and undo it after a refused put; dispatch's every put and helm's `ask answer`
+  share them (seed-lock-handover, 2026-11-22).
+- queue-no-eat S9 (R11): `merge_pr` takes `sha`, the head the check judged, and passes it in the merge PUT; a 409 reads the PR once: merged is merged, a head other than `sha` returns a `HEAD_MOVED` line, on which `merge_pr_waiting` (which passes its `head`) ends at once, no retry, and any other 409 is an ordinary refusal it reads back.
+- override-intent S1 (the owner's D1-E): `spawn_gate`'s verdict carries `override` ({code, seed}) when the review it passed says `override: owner`, and `override_notice` files one logbook mention per code (the judged hash's first 8 hex) through helm's `issue_open`, label `override`, looked up first in a local record and the logbook's open and closed issues; it names the open repo, the branch and the code, never the reason or the brief. A notice not filed is owed (`override-owed.json`) and filed again by the daily read where it runs (a start retries none); a host with no `helm/mention` files nothing and owes it; a guarded repo is named by code and host alone, asked by its slug and registry keys. `override_read` is lighthouse's daily read of every open repo's refs; `override_notice_gaps` its `health --check`. A relative checkout path is read as that checkout (an `owner/name` stays a slug; anything else names nothing), the branch is the one holding the seed though its tip moved, and a code on this host's record answers named already before any key is read. A checkout with no GitHub origin is owed by its path; an owed entry nothing could file by is dropped with one line.
+- `hooks/fence.py`'s `CODEX_FEATURES` judges codex-cli 0.171.0's ten new stable features (a laptop's
+  `council fences` refused the Codex arm on nine of them), all ten kept, one line each quoting codex's own source at
+  rust-v0.171.0; the three it removed stay pinned for 0.166.0.
+- council-macs: the council's Claude arm takes, of its login's keychain item and `.credentials.json`, the sign-in with
+  an access token that expires last (one naming no expiry as never expiring; the item on a tie), and an expiry refusal
+  names the store it read, what else was tried, and the date of a time past or not today. `security`'s exit 36 is named
+  a locked keychain or an access list that would ask, never a missing item.
+- The gate's `classify(..., reason=True)` asks the Claude adapter for `{label, reason}` per item and returns each
+  item's `reason`, one line why; a bare-label reply still reads (reason None), and Jev gives none. The core's
+  `spawn_review_ok` takes a `.review` whose judge said `leak` beside `override: owner`, never a scan hit
+  (scope-judge-override).
+- google-models S2: `settings/prices.json`'s `google` row is a `models` map of dated rows per Gemini 4 family
+  (`gemini-4-argon`, `-carbon`, `-neon`, `-hydrogen`; `since`, `until`, `source`), read from Google's page on 2026-11-20:
+  Argon and Carbon step from $2 / $10 / $0.10 to $4 / $20 / $0.20 on 2026-12-01, Neon $3 / $15 / $0.15, Hydrogen
+  $1.50 / $7.50 / $0.075. `common.token_rate` and `token_cost` take `at`, the day the tokens were spent (today when
+  absent), and a day no row covers prices nothing; `google_family` and the new keys `wharf-runs/neon-price` and
+  `wharf-runs/hydrogen-price` beside Argon's and Carbon's. `cost tokens --at YYYY-MM-DD`, and its Google default is
+  `gemini-4-neon-high`, the typed agy build's.
+- Two laptops: `regatta/laptops` lists every laptop, the primary first (`REGATTA_LAPTOPS` over it, comma-separated;
+  absent, `regatta/laptop` alone). The core reads it as `LAPTOPS`, `is_laptop()` and `primary_laptop()`; `regatta/laptop`
+  keeps its meaning, this Mac's laptop; a `regatta/laptops` that is there but does not read names no primary. `moved_reason` names a move to or from any laptop as the laptop's road
+  (docs/two-laptops-2026-11-19.md).
+- `spawn_gate`'s NODE may be a scope's marker as well as its folder name: dispatch-queue's shared scope store
+  (scope-queue) names a scope by its marker, never its name, and the claim and the fired dispatch judge its entries
+  as that node's.
+- council-arms-whole: agy's hook allows its native `write_file` and `edit_file` beside `write_to_file` (the seatbelt, not
+  the list, decides where an agy write lands), and F5 reads agy's `error_message` step as a note, not an unknown step: an
+  upstream error agy got past no longer fails the arm, and `upstream` in the record says where it stood.
+- The confidential-root reader accepts a sessions switch and a registry snapshot. Valid
+  `sheep.publish: all` scopes open sessions; default readers keep every confidential scope fenced.
+
+- spawn-gate-lstree: the spawn gate's own git reads are strict (`_git_req`, `GitUnread`): the listing of a
+  branch's `docs/handoff/`, its history and its commit lookups are tried again once, and a read git could not
+  answer twice refuses for now. Before, a timeout read as "no review here": from inside a node a refusal for
+  good, and from an open caller an open run of a confidential spawn, without its origin marker.
+  `spawn_reviews`, `newest_brief`, `seed_commit` and `spawn_review_ok` take `strict`; their other callers read
+  as before. With it, review-read's landing review: the no-seed road keeps `_review_verdict`'s for-now refusal
+  (it was read as final); a seed whose review is not listed again refuses for now (it raised TypeError, or read
+  as "more than one origin"); the listings read from the tree's root (`--full-tree`), so a REPO named by a
+  subfolder no longer lists no review and runs open; and `_git_blob` names git's own failure (exit 128 for a
+  blob the clone lacks, never "timed out"). Cases in wharf-runs' `test_seed_from.sh`.
+
+- council-allowlist: the core's `council_key`/`council_problem` read a confidential scope's `council` key; bin/jev's
+  `confidential_holders` names the scopes a source may hold (confidential() keeps its verdicts) and `council_scope` judges a
+  council run's sources against their allowlists from one read; bin/gate's `vet(..., allowlisted=True)` takes that
+  allowlist for the confidential part alone (a guarded source keeps its quote); `vendor_refusal(..., login=)` refuses a
+  pick that names another login than the one allowlisted; under `pin_unfenced` a path the fence names nothing for (a brief, a draft,
+  a checkout below a scope member) is judged by the nearest ancestor the fence names, else its checkout (`file_checkout`), so
+  the tenant-owns rule holds for it as for the home.
+- The fence's arm-user fixtures pin their runner identity and exercise both vendor-named runners, so the core
+  check judges the same behavior when it runs under a `codex` login (2026-11-16).
+- review-read: the spawn gate's review read (`_review_verdict`) tells a read git could not answer from a review that is
+  not one. `_git_blob` tries a failed `cat-file` once more and asks the tree whether the path is there; a review or
+  brief git could not read on the seed's road refuses for now, so the queue hands the entry back, where a timeout on a loaded Mac had
+  refused a sound seed for good, "does not read as a review" (cr-s2-node's claim, 2026-11-14). Cases in wharf-runs'
+  `test_seed_from.sh`.
+
+- `SESSION_VERBS` gains `merge`: a vendor build's merge run, `merge-<topic>` (wharf-runs' run-vendor, merge-hold-heal).
+- `common.ORIGIN_RC` (6): one home for `autofinish-run`'s origin-gate exit and `cold_prompt`'s block on it
+  (finish-stale-tip (g)).
+
+- Worktree ownership can keep a HEAD snapshot bound to its session and branch before release. The shared
+  writer refuses a non-owner; the reader leaves absent, malformed or mismatched snapshots unknown. Cases in
+  `tests/check.sh` support the landing waiter's stop proof.
+
+- council-arm-users: every council arm may run as a macOS user of its own, not the Gemini arm alone. `fence.arm_user` reads a key per CLI (`regatta/council-claude-user`, `regatta/council-codex-user`, and `regatta/council-agy-user` as before), with `<host>:-` for the runner's road. With no line for a host, it takes the CLI's builder user where the Mac has one (`claude`, `codex`). An arm may run as its own CLI's builder user, never another vendor's, and two arms never share one user. `pipe_argv` hands Claude's login across sudo on stdin, then onto a pipe. Codex's `auth.json` stays removable by the arm's user. F7's scan skips a link before `realpath`: agy 1.5's `cli.log` is a link its user made, `readlink` refused it, and the arm crashed (principal-s7's lost Gemini paper).
+- `path_classes` follows a sibling a script names by its own folder (`$(dirname "$0")/x`) and a path joined from
+  the repo root by parts, so `check_scope.py` and `check_ci.py` are judges (S6's landing review).
+
+- `gather_fence` takes `reg=`, one `read_registry()` parse the caller judged already, and builds the fence from
+  it alone, so a torn read between the caller's judgement and the fence's own reads cannot leave a confidential
+  scope without a matcher (plumb's node export, trim-node-usage).
+- limit: the `repository` shape (framework overhead S9) changes CI's check timeout and share pool, GitHub
+  repository variables, through wharf's `ci-provider`: `--repo CHECKOUT`, validation, read-back, history keyed by
+  repository and copied to every reachable peer, and the recent-undo guard, which also holds a write while a peer's
+  history is unread or a known host has no road (named beside any undo, and recorded as `blind` rather than `over` on a
+  blind-only override); a write whose snapshot changed meanwhile refreshes and is judged again. Its row is written at
+  GitHub's acknowledgement, before the read-back, which exits 3 with the rollback where it fails or stalls past the
+  deadline; a write cut with no answer (a deadline, an interrupt, SIGTERM or SIGHUP, a 5xx) is settled by a fresh
+  read even on a hung-up terminal or a closed stderr (a SIGTERM, SIGHUP or SIGINT outside the adapter's wait is held
+  until the row, SIGINT exiting 130 after it, peer copies run in their own session, and `nohup`'s ignore is kept), the adapter's whole process group stopped, and an interrupted read stops at once (exit 130). A get or list
+  whose adapter dies, or whose value the workflow cannot read, exits 3, and list goes on past a key a checkout
+  refuses. Unset restores the workflow's defaults. Cases in wharf's `tests/test_ci_provider.sh --limits`.
+
+- `path_classes` shares the class 1/2 import and exec walk between `classes.sh` and review planning;
+  the small review lane uses the same judges, leak gates and data tables (framework overhead S6).
+
+- cost: `common.token_cost` and `cost tokens [--model M]` price Google tokens per model (`gemini-4-argon*` from
+  `wharf-runs/argon-price`, `gemini-4-carbon*` from `wharf-runs/carbon-price`, defaulting `--model` to
+  `gemini-4-carbon-high`; carbon-arm, 2026-11-10), never one model's key for the other; since vendor-prices (below)
+  both fall back to `settings/prices.json`'s `google` row while their key is unset.
+
+- G4 audits isolated Python workers as well as their parent hooks, keeping their isolated mode and
+  attributing actual Drive opens to the worker's launch site.
+- fence: probe()'s outside run bounds each read case at `OUTSIDE_READ_S` (4 s, `bounded_read`), so one stalled read
+  no longer costs the whole run its 20 s; a read killed at its bound (`KILLED`) is still judged inside (`MADE_OUTSIDE`),
+  so a seatbelt that lets it through is named as before; writes and renames stay unbounded. On a runner Mac (a launchd job, likely with no Full Disk Access) `ls
+  /var/db/CoreDuet` sometimes stalled the whole 20 s run, so every Codex research start failed closed and
+  wharf-runs' test_harness lost its 34 research cases in the macOS share (main-red-harness, 2026-11-11).
+
+- cost: `cost ratio`'s Anthropic line names how many weeks the ratio rests on and the first, where the entry lists
+  them, so a plan that just started (Ultra, from 2026-11-02) reads as one week's figure (cost-ratios-ultra-sol).
+- fence: a probe run that does not end within its time says where its time ran out (`ProbeTimeout: the run's 20 s
+  ran out at read <path>, 2 of its 18 cases answered before it`), read from the run's partial output, rather than the
+  whole script, which a caller's 400-character cut left nameless. The time is the whole run's: the case named was
+  running at its end, not alone the slow one. It still refuses.
+
+- fence: `read_arm_file`, the one road by which the runner reads a file a council arm left: its own read first, never a
+  link nor a FIFO as the file itself, and where the OS refuses it on the user road, the same read as the arm's own user
+  (`read_as`: `sudo -n`, `env -i`, our hook's interpreter, no shell). F7's scan reads through it, so a 0600 file the
+  arm's user wrote (agy's `cli.log`) is judged rather than skipped, a folder the runner may not list is listed as that
+  user, and a file or folder that does not read even as that user fails the arm (`files_unread`); a file gone reads as
+  missing, never a crash (council-agy-log).
+- fence: a builder's own agy sign-in file (`.gemini/antigravity-cli/antigravity-oauth-token` in its home, agy 1.5.3 signed in
+  as the builder over ssh) is copied into each run's box, 0600, with the per-run keychain left empty, since agy reads
+  a keychain item before the file; F7 withdraws it as before. The owner's own arm keeps its login item
+  (agy-builder-signin; probes in docs/agy-builder-signin-2026-11-08/).
+- `settings/prices.json`: default list prices for vendor tokens, each with its read date and source: Google $2 in /
+  $10 out / $0.10 cache per million for both Argon and Carbon (Google's page, read 2026-11-14, which steps both to
+  $4 / $20 / $0.20 on 2026-12-01; Carbon at that row is the owner's word of 2026-11-14, so Carbon no longer reads
+  `tokens only` while `wharf-runs/carbon-price` is unset), and OpenAI (Codex) $2 / $10 / $0.10 (OpenAI's page, read
+  2026-11-14). `common.token_cost` and `cost tokens` price OpenAI too, from the new `wharf-runs/openai-price` key or
+  the default (cached input priced in place, as Codex counts it inside `input_tokens`); a host key overrides the
+  default whole (Argon's and Carbon's keys still never stand in for each other), and one that does not parse prices
+  nothing. A Google model neither Argon nor Carbon, and an OpenAI model other than gpt-6.1-sol, has no price. `common.token_rate(provider, model)` says which
+  price applies and where it came from.
+  Each row names the cost-ratio entry its tokens are bought through (`codex`, `agy-gemini`), which
+  `common.price_ratio_key` gives `cost tokens` and trim for the effective figure.
+
+- `cost tokens --provider google --input N --output N [--cache N]` and `common.token_cost` read the optional
+  `wharf-runs/argon-price` key (`in`, `out`, and `cache` for cache reads, which agy counts apart from input;
+  cache reads with no `cache` rate read `tokens only`). Amounts use the provider's effective ratio; malformed prices
+  read `tokens only`, never zero (a missing key reads the default table since, above). Vendor end rows may also carry measured list spend by provider.
+
+- `regatta limit` supports lighthouse's five account limit pair keys (`week-soft-max`, `week-hard-max`,
+  `week-finish-hard-max`, `window-soft-max`, `window-hard-max`), marks `# alias:` keys as aliases in `regatta limit list`
+  (`week-max`, `week-max-finish`, `overdraw-max`), and detects peer checkouts whose `limits` file predates a newly added key.
+- Limits can declare a `provider` shape: `agy` and `antigravity` share one target for sets, unsets, base-layer precedence and history guards. Existing live lines under either spelling are replaced or removed together; login names retain their own identity.
+
+- Copy Linux agy's native sign-in into a private per-run home; validate file ownership, permissions and shape without a keychain fallback.
+
+- Closing lines have a `lander` kind with ⏳ for a stopped finish whose next move belongs to the
+  armed lander, distinct from work the session watches itself (stuck-ships S7).
 - `regatta limit` supports lighthouse's `overdraw-max` login limit and notes its overdraw-only effect.
 - `ready_pr` releases build CI's owned hold as well as the draft fallback's, spending either
   ownership note once so later manual holds remain in place.
@@ -15,6 +291,17 @@
   rotates when some scope lists it and every scope that lists it, each judged alone, has no `rotation` key or `rotation: true`;
   `rotation: false`, a `rotation` that is no bool, no scope or a registry it cannot walk fences. `confidential` alone no
   longer fences. `rotation_problem` names a `rotation` that does not read, and `regatta check` lists it as a finding.
+
+- `scope_sheep(path, reg=None)` reads the publishing policy and Team the owner set by hand on a confidential scope,
+  or None (nothing written to spacesheep). No Team is inferred from a path's spelling (the owner, 2026-11-07;
+  docs/sheep-scope-rule-2026-11-07.md): git names the main checkout of the file the OS opens, the registry's keys
+  whose folder is that checkout are the repository, and `entry_takes` over every scope judges those configured
+  keys, globs included, never a folder on disk. Fenced: no key, keys placed differently, two confidential takers,
+  another scope taking the checkout's own key or the file's path as given, a toplevel `git worktree list` does not name,
+  a guarded name in a key or a guarded folder holding the file or checkout (`transcripts` always), a guarded list
+  that does not read or is gone on an overlay host (a registry `guarded` that is no list of names too), a hard-linked file, a missing path, a submodule, a path outside
+  git, an invalid block and a torn registry (one snapshot). `guarded_names` is shared with `fenced_scopes`; `GIT_*`
+  is ignored across `scope_sheep`, `git_checkout` and `scope_paths`. It never raises, and returns a copy of the block.
 
 - `launchd_session_keys()` supplies Background session keys beside `launchd_domain()` for jobs bootstrapped into a user domain.
 - `hooks/transcript.py`: `machine_start(text)`, the one rule for a user prompt a launcher typed (dispatch's brief,
@@ -36,6 +323,23 @@
   24 h old from another session unless `--over`; `get` and `list` show each value's last change on its line.
   The guard judges another session's newest change past this session's own, holds a host whose history will not
   read, and reads the overlay's upstream too (the finish review).
+
+- `hooks/fence.py` (agy-own-user): the council's Gemini arm may run as a dedicated macOS user of its own, named per host
+  by `regatta/council-agy-user` (`<host>:<user>` lines; no line for this host, or no key, is off). A key that does not
+  read (a line that is not `<host>:<user>`, two users for this host, a link to nothing) or a user that will not hold
+  (none such, root, the runner, a builder host's user by `BUILDER_USERS` (antigravity, codex), `regatta/fleet-ssh` (one
+  that does not read refuses) or a builder's keychain, codex login or gh login in its home, a user in wheel, admin, sudo
+  or root, no `sudo -n` to it, asked once per process) refuses the arm, never runs it as the runner. `arm_user`, `builder_why`,
+  `share_box` (the box shared by ACL, inherited, the hook and configs read-only and held in place at the OS too, the
+  way to it search only and never through a home; `box-user` written beside it before anything is shared),
+  `open_way`/`close_way`, `stage_install` (install_of's files cloned beside the arm's dir, out of F7's scan),
+  `wrap_as` (sudo, the environment from nothing), `user_holders`, `kill_as`. `probe` runs inside as the user, the
+  walled cases (tagged where they are made) with no seatbelt as the user and under the profile as the runner, and
+  removes the launchd case's job as the user too. `drop_box` takes the road from `box-user` (a file there that does
+  not read leaves the box as it is), never raises, and removes the staged CLI; the withdrawal runs as the user. The
+  Claude and Codex arms stay the runner's. F7's trigger is per CLI: agy's is every vendor host but its flag host
+  (`NO_TRIGGER`), which agy 1.4.10 asks before it reads its keychain (probe U3, both roads). REGATTA_FENCE_SUDO stands
+  in for sudo in an attended suite.
 
 - `scope_yard_hosts(scope)` and `nodes_here(reg)` (scopes-node-yard): the hosts a scope may name as its yard —
   `lighthouse/hosts`, the fleet's Macs, plus, for a confidential scope, its own node: the peer of a

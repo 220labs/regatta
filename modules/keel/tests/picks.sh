@@ -4,10 +4,13 @@
 # `status --json`, and the hold `keel held` reads from git — released only by the owner's new Answer or a
 # `Design-pass:` commit, never a builder's reply. The classifier's cases are the hand-check's set
 # (docs/rabbit-holes-2026-11-02/out/answers-handcheck.md): its 5 true no-picks and its false positives, each
-# answer's words kept, names and hosts made generic. Scratch repos only; no network.
+# answer's words kept, names and hosts made generic. And S8's hold: a land and split's step waits on a fresh
+# architect's design pass of its `## Split from S<n> into S<m>` section (keel held, the Course card). Scratch repos only;
+# no network.
 #   bash modules/keel/tests/picks.sh
 set -u
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
@@ -28,6 +31,7 @@ sys.argv = ["keel"]
 k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
 ab = [("A", "one road"), ("B", "another road")]
 abc = ab + [("C", "a third way")]
+nine = abc + [(x, "road " + x) for x in "DEFGHI"]
 cache = [("A", "keep the cache layer"), ("B", "drop the cache entirely")]
 five = abc + [("D", "a fourth"), ("E", "a fifth")]
 node = [("A", "run it on the node"), ("B", "rent a cloud VM"), ("C", "keep the cache layer")]
@@ -50,14 +54,15 @@ cases = [
     # the hand-check's false positives: picks
     ("recommended", [("A", "type /finish in this branch's session now"), ("B", "hold it: review the list edit first")],
      "land everything, you're a manager, please finish this build for me."),
-    ("letter", [("A", "S7 writes the viewer key into the config"), ("B", "leave it unset until the joint test")],
+    # S6: a chat relay picks what its quote picks, the whole line a closed shape ("— applied" at most after it): none here
+    ("none", [("A", "S7 writes the viewer key into the config"), ("B", "leave it unset until the joint test")],
      'Sam, in the managing session\'s chat, 2026-10-21: "Every save taken in, just record who made it." — so the key stays unset'),
-    ("letter", [("A", "the managing session runs /finish now"), ("B", "hold it until S6 is ready")],
+    ("none", [("A", "the managing session runs /finish now"), ("B", "hold it until S6 is ready")],
      'Sam, in the managing session\'s chat, 2026-10-21: "can you dispatch those finishes to the other Mac?" — applied'),
-    ("letter", [("A", "carry them to S6 and S7"), ("B", "fix them on this branch first")],
+    ("none", [("A", "carry them to S6 and S7"), ("B", "fix them on this branch first")],
      'Sam, in the managing session\'s chat, 2026-10-22, picked "Land now, fix before arming": this branch lands now'),
     # the basics
-    ("letter", ab, "B"), ("letter", ab, "**A**"), ("letter", ab, "Option B — with a twist of my own"),
+    ("letter", ab, "B"), ("letter", ab, "**A**"), ("none", ab, "Option B — with a twist of my own"),
     ("letter", ab, "go with B, but later"), ("letter", ab, "another road, please"),
     ("letter", ab, "Taken unattended (Sam's yolo, 2026-10-30): A — one road"),
     ("letter", ab, "Taken in chat (Sam, 2026-10-19T10:00Z): B — another road"),
@@ -71,21 +76,21 @@ cases = [
     ("none", abc, "the recommendation misses the point"), ("none", abc, "not another road, something else"),
     ("none", abc, "As I said in the chat, none of these"), ("none", abc, "ok no, do something else"),
     ("none", abc, "Yes, I don’t like it though"),
-    ("letter", abc, "A is fine for now, let's revisit later"), ("letter", abc, "D1: B, with a note"),
-    ("letter", abc, "go with A for now"), ("recommended", abc, "as recommended — the build's manager took it"),
+    ("none", abc, "A is fine for now, let's revisit later"), ("none", abc, "D1: B, with a note"),
+    ("letter", abc, "go with A for now"), ("none", abc, "as recommended — the build's manager took it"),
     ("recommended", abc, "Taken unattended (Sam's yolo, 2026-11-03): the one that keeps the cache"),
     # round 2's: the article before any word, a refusal of every option beats a leading letter, more refusal words
     ("none", abc, "A UI-only fix, none of these"), ("none", abc, "A 4th option: rewrite"),
     ("none", abc, "A, but none of these really"), ("none", cache, "I don't want to keep the cache layer"),
     ("none", cache, "Never drop the cache entirely"), ("letter", abc, "A it is"),
-    ("letter", abc, "B, I don't like the dependency on the laptop, but it is the simplest"),
+    ("none", abc, "B, I don't like the dependency on the laptop, but it is the simplest"),
     # round 3's (the landing review): a letter refused beside the one picked, the recommendation with a clause,
     # a lowercase letter; a go-ahead that names the owner's own option is none
     ("letter", abc, "A over B"), ("letter", abc, "Prefer A over C"), ("letter", abc, "Let's do B, not C"),
-    ("letter", abc, "Go with B but skip the docs part"), ("letter", abc, "A rather than B"),
-    ("letter", abc, "I don't like A, go with B"),
-    ("letter", abc, "b"), ("letter", abc, "a, with the tweak"),
-    ("recommended", abc, "Recommended, with a test too"), ("recommended", abc, "the recommended one"),
+    ("none", abc, "Go with B but skip the docs part"), ("letter", abc, "A rather than B"),
+    ("none", abc, "I don't like A, go with B"),
+    ("letter", abc, "b"), ("none", abc, "a, with the tweak"),
+    ("none", abc, "Recommended, with a test too"), ("recommended", abc, "the recommended one"),
     ("recommended", abc, "+1"), ("none", abc, "Recommended is wrong"), ("none", abc, "I don't want to pick A or B"),
     ("none", abc, "Go with the rented VM I already have"), ("none", abc, "Do it on the rented VM"),
     ("none", abc, "OK, use the rented VM"), ("none", abc, "Fine, put it in the core"),
@@ -94,9 +99,9 @@ cases = [
     # round 4's: words right after a letter that refuse it, a recommendation that refuses every option, the
     # owner's own mention of a chat (a relay has a name and its comma first)
     ("none", abc, "C is too complex, I'd rather do something simpler"), ("none", abc, "B misses the point"),
-    ("none", abc, "A is wrong"), ("none", abc, "Option B is wrong"), ("letter", abc, "B is out; go with A"),
+    ("none", abc, "A is wrong"), ("none", abc, "Option B is wrong"), ("none", abc, "B is out; go with A"),
     ("none", abc, "Recommendation: none of these work"), ("none", abc, "Recommended, but none of these work"),
-    ("none", abc, "Recommendation: neither"), ("recommended", abc, "Recommended, but skip the docs"),
+    ("none", abc, "Recommendation: neither"), ("none", abc, "Recommended, but skip the docs"),
     ("none", abc, "As I said in the chat: a cron job on the node"),
     ("none", abc, "Per our discussion in chat: use the rented VM"),
     ("none", abc, "As discussed in a chat with Sam: drop it entirely"),
@@ -127,7 +132,7 @@ cases = [
     ("none", abc, "C sounds expensive. Let's talk"), ("none", abc, "Hold on, B worries me"),
     ("none", abc, "Hmm. Let me think about B"), ("none", abc, "I'm not sure, B maybe"),
     # item 3: a lead-in that refuses nothing
-    ("letter", abc, "No preference — B"), ("letter", abc, "No strong opinion, B"), ("letter", abc, "No, B"),
+    ("letter", abc, "No preference — B"), ("letter", abc, "No strong opinion, B"), ("none", abc, "No, B"),
     ("none", abc, "No, B is wrong"), ("none", abc, "No B"),
     # item 4: the recommendation taken by a verb, and light's "Other — " off before the rules
     ("recommended", abc, "Go with the recommendation"), ("recommended", abc, "go with recommended"),
@@ -140,17 +145,17 @@ cases = [
     # item 6 (Reversible: yes, its recommendation): a delegation is the recommendation
     ("recommended", abc, "your call"), ("recommended", abc, "you have the authority to decide."),
     ("recommended", abc, "You decide"), ("recommended", abc, "Use your judgement"), ("none", abc, "your call, but none of these"),
-    # the S1: a tap's chip label after its letter is the option's own words, whatever they start with
-    ("letter", [("A", "no extra round take"), ("B", "a round")], "Taken in chat (Sam, 2026-11-05 06:00Z): A — no extra round (Recommended)"),
-    ("letter", [("A", "no extra round take"), ("B", "a round")], "Relayed from skipper-1 (skipper, 2026-11-02): A — no extra round. The check is green."),
+    # the S1: a tap reads its letter only for the whole generated label; a partial label reads none (R10)
+    ("none", [("A", "no extra round take"), ("B", "a round")], "Taken in chat (Sam, 2026-11-05 06:00Z): A — no extra round (Recommended)"),
+    ("none", [("A", "no extra round take"), ("B", "a round")], "Relayed from skipper-1 (skipper, 2026-11-02): A — no extra round. The check is green."),
     ("letter", [("A", "No — keep it as it is"), ("B", "a round")], "A — No (Recommended)"),
     ("letter", [("A", "none (Recommended)"), ("B", "a round")], "A — none (Recommended)"),
     ("none", [("A", "a road"), ("B", "a round")], "A — no, a cron job"),
     # the real answers' sweep (docs/rabbit-holes-2026-11-02.md S3): shapes the allowlist keeps as picks
-    ("letter", abc, "B to start, and then we'll configure a yard host"), ("letter", abc, 'A ("finish it", in chat)'),
-    ("letter", abc, "B + open locally, then widened"), ("none", abc, "B+C+add video production"),
-    ("letter", abc, "C if Orca is installed, B otherwise"), ("letter", abc, "C **Applied (D1-C, at the landing).**"),
-    ("letter", abc, "A (it's skipper, not manager - right?)"),
+    ("none", abc, "B to start, and then we'll configure a yard host"), ("none", abc, 'A ("finish it", in chat)'),
+    ("none", abc, "B + open locally, then widened"), ("none", abc, "B+C+add video production"),
+    ("none", abc, "C if Orca is installed, B otherwise"), ("none", abc, "C **Applied (D1-C, at the landing).**"),
+    ("none", abc, "A (it's skipper, not manager - right?)"),
     # round 1 of the second fix round's review loop: a question, a doubt, a retraction or a refusal after a pick,
     # a combination, a delegation of a detail beside the owner's own option, the owner's own dated chat mention: none
     ("none", node, 'A — would that scale?'),
@@ -199,9 +204,9 @@ cases = [
     ("none", node, 'A third road: a cron job. Up to you how to schedule it.'),
     ("none", node, 'Use the rented VM I have. I trust you with the details.'),
     ("none", node, 'As I said, in the chat, 2026-11-01: a cron job on the node'),
-    ("letter", node, "A — sounds good"), ("letter", abc, "A is fine for now, especially given the rented VM. Have you considered CI?"),
+    ("letter", node, "A — sounds good"), ("none", abc, "A is fine for now, especially given the rented VM. Have you considered CI?"),
     ("recommended", abc, "Your call."), ("recommended", abc, "up to you"),
-    ("recommended", abc, 'Delegated in chat, 2026-10-29: "get them to do it. you have the authority to decide."'),
+    ("none", abc, 'Delegated in chat, 2026-10-29: "get them to do it. you have the authority to decide."'),
     # round 2 of the review loop: the recommendation, delegation and go-ahead roads take the same withdrawal test,
     # a combination on every road, more refusals and doubts after a pick, a go-ahead naming a letter: none
     ("none", abc, 'recommended?'),
@@ -248,7 +253,7 @@ cases = [
     ("none", abc, 'ok A'),
     ("none", abc, 'yes A'),
     ("none", node, "rent a cloud VM, I hate it"), ("none", node, "rent a cloud VM and a cron job on the node"),
-    ("recommended", abc, "Recommended, but skip the docs part"), ("letter", abc, "B — hell yes"),
+    ("none", abc, "Recommended, but skip the docs part"), ("letter", abc, "B — hell yes"),
     # round 3 of the review loop: another letter chosen after the pick, a but-clause or an aside that takes it back,
     # `;` `!` before a refusal, `-` `+` inside a word, a relay or a delegation record of words that refuse or doubt: none
     ("none", abc, "A works, but I'd prefer B"),
@@ -306,11 +311,11 @@ cases = [
     ("none", cv, "B. It's a bad idea."), ("none", cv, "A, but honestly C"), ("none", cv, "B. Actually C."),
     ("none", cv, "B, But it would break the node"), ("none", cv, "B — However it wont work"),
     # …the pronoun "I" and the article "A" name no letter
-    ("letter", cv, "B, but I'd add a test"), ("letter", cv, "B, and I'd like tests too"),
-    ("letter", cv, "Go with B, and I will review it"), ("letter", cv, "B — but I want the tests first"),
-    ("recommended", cv, "as recommended, but I'd add a test"), ("recommended", cv, "Recommended, and I'd add a test"),
-    ("recommended", cv, 'Delegated in chat, 2026-10-29: "you have the authority to decide. A quick note: keep it small."'),
-    ("letter", land, "Relayed from f00dcafe (skipper, 2026-11-05): A — land through /finish, but it does not skip the review "
+    ("none", cv, "B, but I'd add a test"), ("none", cv, "B, and I'd like tests too"),
+    ("none", cv, "Go with B, and I will review it"), ("none", cv, "B — but I want the tests first"),
+    ("none", cv, "as recommended, but I'd add a test"), ("none", cv, "Recommended, and I'd add a test"),
+    ("none", cv, 'Delegated in chat, 2026-10-29: "you have the authority to decide. A quick note: keep it small."'),
+    ("none", land, "Relayed from f00dcafe (skipper, 2026-11-05): A — land through /finish, but it does not skip the review "
      "(taken by the skipper, f00dcafe: Reversible: yes with a recommendation)"),
     # …a verdict on the pick
     ("none", cv, "B — rejected"), ("none", cv, "B (rejected)"), ("none", cv, "B, rejected"), ("none", cv, "B — veto"),
@@ -326,16 +331,16 @@ cases = [
     ("letter", echoed, "C — neither: a design pass first"), ("letter", echoed, "C, neither: a design pass first"),
     ("none", cv, "A — rent a cloud VM is out; B"),
     # …a condition on the pick stays a pick (round 3 refused each; the owner's real "B, but I don't understand …")
-    ("letter", cv, "B, but I don't understand why Opus needs so much time. Use it anyway."),
-    ("letter", cv, "B, but don't touch the docs"), ("letter", cv, "B, but not on Fridays"),
-    ("letter", cv, "B, but no new dependencies"), ("letter", cv, "B, if it doesn't slow the check"),
-    ("letter", cv, "B is better than A"), ("letter", cv, "B is the one we want"), ("letter", cv, "B is best for now"),
-    ("letter", cv, "B -- simpler"), ("letter", cv, "B, with tests, run against main"), ("letter", cv, "B): the cron"),
-    ("letter", cv, "B, since A won't work on the node"),
-    ("letter", cv, "A, but let's list what B would have deleted, in case we need to reconsider."),
-    ("letter", cv, 'A — answered by the session as skipper (Reversible: yes; Sam, 2026-10-23: "make it finish, don\'t wait '
+    ("none", cv, "B, but I don't understand why Opus needs so much time. Use it anyway."),
+    ("none", cv, "B, but don't touch the docs"), ("none", cv, "B, but not on Fridays"),
+    ("none", cv, "B, but no new dependencies"), ("none", cv, "B, if it doesn't slow the check"),
+    ("letter", cv, "B is better than A"), ("none", cv, "B is the one we want"), ("letter", cv, "B is best for now"),
+    ("none", cv, "B -- simpler"), ("none", cv, "B, with tests, run against main"), ("none", cv, "B): the cron"),
+    ("none", cv, "B, since A won't work on the node"),
+    ("none", cv, "A, but let's list what B would have deleted, in case we need to reconsider."),
+    ("none", cv, 'A — answered by the session as skipper (Reversible: yes; Sam, 2026-10-23: "make it finish, don\'t wait '
      'for me"). Revisit B if it posts more than once a month.'),
-    ("letter", cv, "Relayed from skipper (manager, 2026-10-21): A — Taken by the skipper on Sam's words: \"run it\". S1 "
+    ("none", cv, "Relayed from skipper (manager, 2026-10-21): A — Taken by the skipper on Sam's words: \"run it\". S1 "
      "starts now; S3b and S8 wait for the rebase fix."),
     # round 2 of this build's loop: a but-clause that refuses (its S1), the letter after a joining word, whole shapes
     # after "is the one", a later sentence's verdict about something else, a switch to another letter, a fallback
@@ -372,15 +377,15 @@ cases = [
     ("none", cv, "B is best for nobody"),
     ("none", cv, "B is better than A, but neither works"),
     ("none", cv, "B is better for the tests than for us; skip it"),
-    ("letter", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Wait for CI first."),
-    ("letter", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Rejected: B, as it repeats the loop."),
-    ("letter", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Not yet merged; the skipper starts /finish."),
-    ("letter", cv, "Relayed from skipper (skipper, 2026-11-05): A. Reconsider B after S5."),
-    ("letter", cv, "Relayed from skipper (skipper, 2026-11-05): A, the cap is met. Talk to me if the landing stops."),
-    ("letter", cv, "B. Reject A."),
-    ("letter", cv, "B. Rethink the docs later."),
-    ("letter", cv, "B. Show me more of the logs after."),
-    ("letter", cv, "B. It's not right to keep A."),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Wait for CI first."),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Rejected: B, as it repeats the loop."),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-05): A — land it. Not yet merged; the skipper starts /finish."),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-05): A. Reconsider B after S5."),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-05): A, the cap is met. Talk to me if the landing stops."),
+    ("none", cv, "B. Reject A."),
+    ("none", cv, "B. Rethink the docs later."),
+    ("none", cv, "B. Show me more of the logs after."),
+    ("none", cv, "B. It's not right to keep A."),
     ("none", cv, "b, a"),
     ("none", cv, "b, a."),
     ("none", cv, "b, a, c"),
@@ -400,10 +405,10 @@ cases = [
     ("none", cv, "I'd build a webhook. If you must, pick B"),
     ("none", cv, "I'd take B if you twisted my arm, but none really work"),
     ("letter", cv, "A Approved"),
-    ("letter", cv, "B seems to be the simplest, just don't bother with macOS banner"),
-    ("letter", cv, "B — hold. A second reviewer pass would repeat it."),
-    ("recommended", cv, "Delegated in chat, 2026-10-29: \"you have the authority to decide. A quick note: keep it small.\""),
-    ("letter", cv, "B, but I want the session to open in the scoped window even if it's not targeting the first folder"),
+    ("none", cv, "B seems to be the simplest, just don't bother with macOS banner"),
+    ("none", cv, "B — hold. A second reviewer pass would repeat it."),
+    ("none", cv, "Delegated in chat, 2026-10-29: \"you have the authority to decide. A quick note: keep it small.\""),
+    ("none", cv, "B, but I want the session to open in the scoped window even if it's not targeting the first folder"),
     ("letter", longo, "Rent a cloud VM for the node"), ("letter", longo, "A cron job on the Mac"),
     ("letter", longo, "Hold the step in dispatch until the owner answers again"),
     # round 3 of this build's loop: a later refusal sentence with words after it (its S1), a but-clause without a comma,
@@ -452,9 +457,444 @@ cases = [
     ("none", cv, "B with a totally different design"),
     ("none", cv, "B, but rethink it"),
     ("none", cv, "B looks good but it won't scale"),
-    ("letter", cv, "Go with B but skip the docs part"),
-    ("letter", topic, "name it by `<topic>` alone, as the branch does"),
+    ("none", cv, "Go with B but skip the docs part"),
+    ("none", topic, "name it by `<topic>` alone, as the branch does"),
+    # rabbit-holes S6 (D6-B): the closed classifier. Every road accepts only a listed shape; the picks above that now
+    # read none (a free tail: "B, but don't touch the docs", "Go with B but skip the docs part") are the closed
+    # design's, and keel's README lists the real ones. TODO.md [rabbit-holes-d6b]'s phrases, each as the item reads it:
+    # refusals and hedges behind a condition carve-out or after the open lead: none
+    ("none", cv, "B, but I want to scrap it"), ("none", cv, "B, but don't actually do it"), ("none", cv, "B. Do not build it."),
+    ("none", cv, "B, but not in this form"), ("none", cv, "B — or neither"), ("none", cv, "B, I object"),
+    ("none", cv, "B. Redesign."), ("none", cv, "B — redesign it"), ("none", cv, "B. Back to the drawing board."),
+    ("none", cv, "B, of course not"), ("none", cv, "B definitely not"), ("none", cv, "B vs C: neither"),
+    ("none", cv, "go with B. On reflection no."), ("none", cv, "I'd take B if forced, but I want a new design"),
+    ("none", cv, "B with a different twist entirely"), ("none", cv, "B sounds good but is a trap"), ("none", cv, "B (lol no)"),
+    ("none", cv, "B please — kidding"), ("none", cv, "B, then scrap it"), ("none", cv, "A it is not"),
+    ("none", cv, "recommended and then no"), ("none", cv, "B, and then reconsider"),
+    # …the plain picks S3 read as none: picks
+    ("letter", cv, "B, though not urgent"), ("letter", cv, "B, but no rush"), ("letter", cv, "B — no new config keys please"),
+    # …_withdrawn's later-sentence switch, closed by construction
+    ("none", cv, "B. Or don't."), ("none", cv, "B — sorry, I misread, C"),
+    # the trap's probe set: more refusals, descriptions, and the feature's own nouns: none
+    ("none", cv, "B, no thanks"), ("none", cv, "B? no"), ("none", cv, "B, not now"), ("none", cv, "B, absolutely not"),
+    ("none", cv, "B, but later?"), ("none", cv, "B, please?"), ("none", cv, "B for now, then C"), ("none", cv, "B — not yet"),
+    ("none", cv, "B — no new config keys, scrap it"), ("none", cv, "B — no new anything, not even B"),
+    ("none", cv, "B adds a road"), ("none", cv, "B is what the doc calls the closed lead"), ("none", cv, "B: the closed classifier"),
+    ("none", cv, "B would mean a new config key"), ("none", cv, "the recommended pick is B"), ("none", cv, "the pick"),
+    ("none", cv, "a pick"), ("none", cv, "letter"), ("none", cv, "recommended pick: none"), ("none", cv, "no pick"),
+    ("none", cv, "Picked."), ("none", cv, "Reopened."), ("none", cv, "a design pass"), ("none", cv, "the classifier"),
+    ("none", cv, "keel held"), ("none", cv, "B — the pick class"), ("none", cv, "none"), ("none", cv, "Recommended: none"),
+    ("none", cv, "B — the skipper should not do it"), ("none", cv, "B — Sam says no"), ("none", cv, "B (the owner disagrees)"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): B, but the owner says no"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): Not yet: B, then A"),
+    ("letter", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "B"'),
+    ("none", cv, "Note: B"), ("none", cv, "B? Note: it is the simplest"), ("none", cv, "B vs C"), ("none", cv, "B versus C"),
+    ("none", cv, "B — Monday, in the morning, 2026-11-10: drop it"),
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "no" — so nothing changes'),
+    ("none", [(x, "option " + x) for x in "ABCDEFGHI"], "I agree with none of these"),
+    ("none", [(x, "option " + x) for x in "ABCDEFGHI"], "I agree"),   # with an option I listed, the go-ahead names a letter: none
+    # the closed shapes: picks
+    ("letter", cv, "B, please"), ("letter", cv, "B for now"), ("letter", cv, "B — thanks"), ("letter", cv, "A it is"),
+    ("letter", cv, "A, not B"), ("letter", cv, "A over B or C"), ("letter", cv, "B is better than A"), ("letter", cv, "go with B"),
+    ("letter", cv, "I'd take C"), ("letter", cv, "Let's do B, not C"), ("letter", cv, "B — sounds good, no rush"),
+    ("none", cv, "B, but no new dependencies please"), ("letter", cv, "(B)"), ("letter", cv, "**B**."), ("letter", cv, "Option B"),
+    ("letter", cv, "B — a cron job on the node"), ("letter", cv, "B — a cron job on the node, for now"),
+    ("letter", cv, "a cron job on the node, please"),
+    ("none", cv, "B — the build manager (session 3a2e5ff8, 2026-10-22, Reversible: yes)."),
+    ("none", cv, 'A (the owner in chat, 2026-11-06: "rounder A").'),
+    ("none", cv, 'B — "I\'m ok to add a credit card" (Sam, in chat, 2026-11-04)'),
+    ("none", cv, "B — Sam, in the managing session's chat, 2026-10-23: \"Land now, fix helm after\""),
+    ("none", cv, "B. Note: keep the old flag for a week."), ("none", cv, "B — N.B. run it on the node first"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): A — land it, though it may need a second round"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): A: land as it is"),
+    ("letter", cv, "Relayed from skipper (skipper, 2026-11-09): A, for now"),
+    ("recommended", cv, "as recommended, no rush"), ("recommended", cv, "Recommended — thanks"),
+    ("recommended", cv, "Go with the recommendation, please"), ("recommended", cv, "your call, thanks"),
+    # round 1 of S6's review loop, each confirmed input: none. An attribution is a span the tail is judged past
+    ("none", cv, "B — picked by mistake on 2026-11-10, I meant C"), ("none", cv, "B — Hold 2026-11-14 for the review; maybe C"),
+    ("none", cv, "A (the owner, 2026-11-10: none of these work)"), ("none", cv, "B (skipper's pick, 2026-11-10). I disagree: none of these."),
+    ("none", cv, "B, the owner's pick? Not really; session pending"), ("none", cv, "B (the owner, 2026-11-10) — no, scrap it, none of these"),
+    ("none", cv, "B — the owner wants none of these; see the 2026-11-10 note"), ("none", cv, "B — Sam, 2026-11-10: no, redesign"),
+    ("none", cv, "B. Rejected, 2026-11-10."), ("none", cv, 'B — "drop it, none of these" — 2026-11-10'),
+    ("none", cv, "B — skipper, don't land this; I'll pick again after the 2026-11-12 review"),
+    ("none", cv, "B. Talk in the chat first, 2026-11-11."), ("none", cv, "B — landed in the wrong session; redo it"),
+    ("none", cv, 'B — "B is a trap" — the reviewer, 2026-11-10'),
+    # …a relay, someone else's take, a chat relay and a delegation record judged by the same shapes
+    ("none", cv, "Relayed from x (Sam, Session tab (signed), 2026-11-09): B — but don't build it"),
+    ("none", cv, "Relayed from x (Sam's form, 2026-11-09): B — wait, actually neither"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): A — the owner says no, none of these"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): A: no wait, redesign"),
+    ("none", cv, "Taken in chat (Bob, 2026-11-03): B — I hate it"), ("none", cv, "Taken unattended (Bob's yolo, 2026-11-03): A — but I hate it"),
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "none of these, redesign" — applied'),
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "no" — done'),
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-11-09, picked "none": nothing'),
+    ("none", cv, 'Delegated in chat, 2026-11-08: "your call — don\'t build it"'), ("none", cv, 'Delegated in chat, 2026-11-08: "I trust you, neither of these"'),
+    ("none", cv, 'Delegated in chat, 2026-10-29: "your call — actually no, do nothing, I hate all of these"'),
+    # …filler alone, a note, a halt, a trailing joiner, a partial echo with a word after it, a letter beside a delegation
+    ("none", cv, "is it"), ("none", cv, "so"), ("none", cv, "then"), ("none", cv, "just"), ("none", cv, "now"), ("none", cv, "thanks"),
+    ("none", cv, "thank you"), ("none", cv, "that"), ("none", cv, "the branch"), ("none", cv, "all of this"), ("none", cv, "for me"),
+    ("none", cv, "B. Note: scrap it, do none of these"), ("none", cv, "B — note-taking aside, neither"),
+    ("none", cv, "B — no more building on this"), ("none", cv, "B — no more of this nonsense"), ("none", cv, "B, no more work on this"),
+    ("none", cv, "B — no new C"), ("none", cv, "B, but..."), ("none", cv, "B, though."), ("none", cv, "B and"), ("none", cv, "B, also..."),
+    ("none", cv, "B, but first"), ("none", cv, "I'd take B, though..."), ("none", cv, "recommended, but..."), ("none", cv, "B so"),
+    ("none", [("A", "Keep it as it is"), ("B", "Rewrite the parser in Rust")], "Rewrite the parser in Go"),
+    ("none", [("A", "Keep it as it is"), ("B", "Rewrite the parser in Rust")], "B — rewrite the parser in Go"),
+    ("none", cv, "Your call, A"), ("none", cv, "up to you A"),
+    # the S6 landing review: a refusal after "no new" is no closed noun; a head two options share picks neither; a
+    # sentence-initial "A" in a delegation names option A
+    ("none", cv, "B — no new changes whatsoever"), ("none", cv, "B, no new code ever"), ("none", cv, "B — no new runs ever"),
+    ("none", cv, "B — no new attempts"), ("none", cv, "B — no extra rounds ever"), ("none", cv, "B — no new builds"),
+    ("none", cv, "B, no extra effort"), ("none", cv, "B, no new budget"), ("none", cv, "B — no new code please"),
+    ("none", cv, "B, no new changes"), ("none", cv, "B, no new commits at all"), ("none", cv, "B — no new builds before review"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): B — no new changes whatsoever"),
+    ("none", cv, "B, no new files"), ("none", cv, "B — no extra flags please"),
+    ("none", [("A", "run it on the node daily"), ("B", "run it on the node weekly")], "run it on the node"),
+    ("letter", [("A", "run it on the node daily"), ("B", "run it on the node weekly")], "run it on the node weekly"),
+    ("none", cv, "Your call. A is fine"), ("none", cv, "I trust you. A is fine"), ("none", cv, "Up to you. A is it"),
+    ("none", cv, 'Delegated in chat, 2026-11-08: "your call. A is fine"'),
+    ("recommended", cv, "Your call"),
+    # round 3 of the landing review: "I recommended" takes nothing; a delegation or chat header holds nothing between its
+    # words and its date; a chip maps to its option, never the recommendation; "A-OK" is no letter; "no new" names only
+    # config keys
+    ("none", cv, "I recommended"), ("none", cv, "We recommended, thanks"), ("none", cv, "Yes, I recommended"),
+    ("recommended", cv, "I'd go with the recommendation"), ("recommended", cv, "Yes, as recommended"),
+    ("none", cv, 'Delegated in chat, not by the owner, 2026-11-09: "your call"'),
+    ("none", cv, 'Delegated in chat, never, 2026-11-09: "your call"'),
+    ("none", cv, 'Delegated in chat (none of these, so no), 2026-11-09: "your call"'),
+    ("none", cv, 'Delegated in chat? no, 2026-11-09: "your call"'),
+    ("none", cv, 'Delegated in chat, but he said wait, 2026-11-09: "your call"'),
+    ("recommended", cv, 'Delegated in chat, 2026-11-09 10:00: "your call"'),
+    ("none", cv, 'Sam, in the withdrawn not this chat, 2026-11-09: "B"'),
+    ("letter", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "B"'),
+    ("letter", [("A", "Land now — fix before arming"), ("B", "Hold — fix first")], 'Sam, in the managing session\'s chat, 2026-10-22, picked "Land now":'),
+    ("letter", [("A", "Land now — fix before arming"), ("B", "Hold — fix first")], 'Sam, in the managing session\'s chat, 2026-10-22, picked "B":'),
+    ("none", [("A", "Land now — fix before arming"), ("B", "Hold — fix first")], 'Sam, in the managing session\'s chat, 2026-10-22, picked "go":'),
+    ("none", cv, "A-OK"), ("none", cv, "A-fine"), ("letter", cv, "A - OK"), ("letter", cv, "A, ok"),
+    # round 2 of the landing review: keel held's own advice ("B, confirmed") picks; "launch" opens no go-ahead, as on
+    # main; "no new <noun>" refuses an option that adds that noun
+    ("letter", cv, "B, confirmed"), ("letter", cv, "B (confirmed)"), ("none", cv, "launch"), ("none", cv, "launch it"),
+    ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "A — no new config keys please"), ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "I'd take A, no new keys"),
+    ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "go with B, no new files"), ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "B — no new files please"),
+    ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "add a config key for it, no new config keys"),
+    ("letter", [("A", "add a config key for it"), ("B", "add a new file per module")], "B — no new config keys"), ("none", [("A", "add a config key for it"), ("B", "add a new file per module")], "A, no new files"),
+    ("none", [("A", "x"), ("B", "y (Recommended)"), ("C", "z")], "As recommended, not B"),
+    ("none", [("A", "x"), ("B", "y (Recommended)"), ("C", "z")], "Recommended, rather than B"),
+    ("recommended", [("A", "x"), ("B", "y (Recommended)"), ("C", "z")], "As recommended, not C"),
+    ("recommended", [("A", "Run it on the Mac"), ("B", "a cron job on the node (Recommended)")],
+     "Taken unattended (Sam's yolo, 2026-11-03): A cron job on the node"),
+    ("letter", [("A", "Run it on the Mac"), ("B", "a cron job on the node (Recommended)")],
+     "Taken unattended (Sam's yolo, 2026-11-03): B — a cron job on the node"),
+    # …and the shapes the fixes keep: picks
+    ("letter", cv, "Relayed from skipper (skipper, 2026-11-09): A"), ("letter", cv, "Relayed from skipper (skipper, 2026-11-09): A — land it"),
+    ("none", cv, "Relayed from skipper (skipper, 2026-11-09): A — the skipper (session 07f82117, 2026-11-07; Reversible: yes)."),
+    ("none", cv, "B — the manager, 2026-10-28 (Reversible: yes)"), ("none", cv, "B — taken by the skipper (07f82117, 2026-11-07 22:25 PST)"),
+    ("none", cv, "A (the owner, in chat, 2026-11-04)"), ("none", cv, "B — Sam in chat, 2026-10-05."),
+    ("letter", cv, 'Sam, in the managing session\'s chat, 2026-11-09: "go with B" — applied'),
+    ("recommended", cv, 'Delegated in chat, 2026-11-08: "your call, go ahead"'), ("recommended", cv, "yes"), ("recommended", cv, "ok, go"),
+    ("letter", cv, "Rent a cloud VM"), ("letter", cv, "rent a cloud VM, please"),
+    # round 2 of S6's review loop, each confirmed input: none. The attribution road and the bold reply run are gone
+    ("none", cv, "B — Neither in chat, 2026-11-04"), ("none", cv, "B — None in a chat, 2026-11-04"),
+    ("none", cv, "B, the owner, 2026-11-04 (no wait, scrap B, 2026-11-04)"),
+    ("none", cv, "B — the skipper's pick (Reversible: yes; actually the owner said none of these)"),
+    ("none", cv, "B — the owner (2026-11-04; picked by mistake, I meant C)"), ("none", cv, "B — the owner, 2026-11-04 10:00 nope"),
+    ("none", cv, "B — the skipper (session 3a2e5ff8: the owner refused it, redesign)"),
+    ("none", [("A", "split and redo"), ("B", "continue"), ("C", "land as is")], "C — the owner (in chat, 2026-11-10: not before the split)"),
+    # …a go-ahead opens with a go word, and asks nothing
+    ("none", cv, "is it ok now"), ("none", cv, "do I merge"), ("none", cv, "is that a go"), ("none", cv, "do you approve"),
+    ("none", cv, "the build is fine"), ("none", cv, "this build"), ("none", cv, "the build"), ("none", cv, "great"), ("none", cv, "+1?"),
+    ("none", cv, "is it fine"), ("none", cv, "is that good"), ("none", cv, "so is this ok"), ("none", cv, "thanks, is that fine"),
+    ("none", cv, "B, is it ok"), ("recommended", cv, "+1!"), ("recommended", cv, "go ahead"), ("recommended", cv, "Recommended, go ahead"),
+    ("letter", cv, "B, go ahead"), ("letter", cv, "B — go for it"),
+    # …a chat relay and a delegation record: the owner's name, the quote, a closed note at most
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-11-04: "B" — then withdrew it: neither'),
+    ("none", cv, 'Sam, in the chat, 2026-11-04 (he said "B" and then "no"): not this'),
+    ("none", cv, 'Delegated in chat, 2026-11-04: "your call" — withdrawn the next day: wait for the redesign'),
+    ("none", cv, 'Not Sam, in the chat, 2026-11-04: "B"'),
+    ("none", cv, 'Sam, in the managing session\'s chat, 2026-10-28, picked "B": "no wait, none of these"'),
+    ("none", [("A", "split and redo"), ("B", "continue"), ("C", "land as is")], 'Sam, in the managing session\'s chat, 2026-11-04: "C" — an hour later: "no, split it"'),
+    ("letter", cv, 'Sam, in the managing session\'s chat, 2026-10-28, picked "B":'), ("letter", cv, 'Sam, in the chat, 2026-11-04: "B" — done'),
+    # …a builder's bold reply run into the box picks nothing
+    ("none", cv, "B **Picked.** no, actually none"), ("none", cv, "C **Applied (D1-C).** no wait, I meant A"), ("none", cv, "C **Done.**"),
+    # keel-sentence-pick (D2-A): the stated pick, the last road. The owner's reports of 2026-11-09 and 2026-11-19 read as B, in the
+    # two whole shapes, one letter, the pick the last sentence, the statements before it bounded; then the none cases, one per leak
+    # a review round found
+    ("letter", abc, "the keel is broken. The choice is B."), ("letter", abc, "The choice is B."), ("letter", abc, "B is the choice."), ("letter", abc, "the keel is broken. B is the choice"), ("letter", abc, "my pick: B"), ("letter", abc, "My pick: C, please."), ("letter", abc, "The keel is slow. The choice is B, for now."), ("letter", abc, "The decision is **B**."), ("letter", abc, "So, my answer is option C"), ("letter", abc, "The keel is broken.\n\nB is the choice."), ("letter", abc, "Details are in the doc.\n\nThe choice is C."), ("letter", abc, "A is the choice."), ("letter", abc, "The choice is B, no rush."), ("letter", abc, "**The choice is B.**"), ("letter", abc, "Option A is my pick."), ("letter", abc, "Relayed from skipper (manager, 2026-11-20): the choice is B"),
+    ("none", abc, "The choice is B or A."),
+    ("none", abc, "The choice is B and C."),
+    ("none", abc, "A. The choice is B."),
+    ("none", abc, "B was one road. The choice is B."),
+    ("letter", abc, "The choice is B, but later."),
+    ("none", abc, "The choice is B. Rejected by the team."),
+    ("none", abc, "The choice is not B."),
+    ("none", abc, "Not B. The choice is C."),
+    ("none", abc, "The choice is B, I think."),
+    ("none", abc, "I think the choice is B."),
+    ("none", abc, "The choice would be B."),
+    ("none", abc, "The choice might be B."),
+    ("none", abc, "The choice is B?"),
+    ("none", abc, "Is the choice B? The choice is B."),
+    ("none", abc, "He said \"the choice is B\"."),
+    ("none", abc, "Scrap that. The choice is B."),
+    ("none", abc, "Wrong, the choice is B."),
+    ("none", abc, "The choice is A quick one."),
+    ("none", abc, "The choice is B and the build is slow."),
+    ("none", abc, "The choice is B. C is wrong."),
+    ("none", abc, "The choice is D."),
+    ("none", abc, "Overkill. B."),
+    ("none", abc, "the keel is broken. B."),
+    ("none", abc, "Rejected by the team. C."),
+    ("none", abc, "The choice is B. The choice is C."),
+    ("none", abc, "The a is b. The c is d. The e is f. The g is h. The choice is B."),
+    ("none", abc, "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word. The choice is B."),
+    ("none", abc, "Dont build it yet. The choice is B."),
+    ("none", abc, "Park it. The choice is B."),
+    ("none", abc, "Shelve it. The choice is B."),
+    ("none", abc, "Defer the build. The choice is B."),
+    ("none", abc, "Postpone it. The choice is B."),
+    ("none", abc, "Halt. The choice is B."),
+    ("none", abc, "Freeze the branch. The choice is B."),
+    ("none", abc, "Cant decide. The choice is B."),
+    ("none", abc, "Yet to decide. The choice is B."),
+    ("none", abc, "Still deciding. The choice is B."),
+    ("none", abc, "TBD. The choice is B."),
+    ("none", abc, "Pending Sam's review. The choice is B."),
+    ("none", abc, "Draft answer. The choice is B."),
+    ("none", abc, "Suppose we had twice the budget. The choice is B."),
+    ("none", abc, "Assuming the budget holds. The choice is B."),
+    ("none", abc, "As long as it stays cheap. The choice is B."),
+    ("none", abc, "Provided it stays cheap. My pick: B."),
+    ("none", abc, "Hypothetically. The choice is B."),
+    ("none", abc, "Imagine we had a team. The choice is B."),
+    ("none", abc, "Say we had more time. The choice is B."),
+    ("none", abc, "Possibly. The choice is B."),
+    ("none", abc, "Dunno. The choice is B."),
+    ("none", abc, "Nah. The choice is B."),
+    ("none", abc, "Slow today. The choice is B."),
+    ("none", abc, "A quick note. The choice is B."),
+    ("none", abc, "A is fine. B is the choice."),
+    ("none", abc, "A sounds good. The choice is B."),
+    ("none", abc, "A please. The choice is B."),
+    ("none", abc, "A it is. The choice is B."),
+    ("none", abc, "A seems best. The choice is B."),
+    ("none", abc, "A is better. The choice is B."),
+    ("none", abc, "Which one is the riskiest. The answer is C."),
+    ("none", abc, "What breaks first. B is the answer."),
+    ("none", abc, "Who wins on cost. The answer is A."),
+    ("none", abc, "Rewrite the parser in Go. The choice is B."),
+    ("none", abc, "Place it on the other Mac. My pick: A."),
+    ("none", abc, "Add a config key for the timeout. The choice is B."),
+    ("none", abc, "Go with c. The choice is B."),
+    ("none", abc, "c is cheaper. The choice is B."),
+    ("none", abc, "I prefer option-C. The choice is B."),
+    ("none", abc, "A third way is best. The choice is B."),
+    ("none", abc, "Something cheap would do, e.g.\nB."),
+    ("none", abc, "It should be Dr.\nC."),
+    ("none", abc, "Details are in App. B."),
+    ("none", abc, "Read it in Pt. B."),
+    ("none", abc, "Rev. B."),
+    ("none", abc, "Look at pg. B."),
+    ("none", abc, "See fig. B is the choice."),
+    ("none", abc, "Ask Dr. C is the choice."),
+    ("none", abc, "Rev. B is the choice."),
+    ("none", abc, "Details are in App.\nB is the choice."),
+    ("none", abc, "See Exh. B is the choice."),
+    ("none", abc, "See Ref. B is the choice."),
+    ("none", abc, "Per Art. B is the choice."),
+    ("none", abc, "See vol. B is the choice."),
+    ("none", abc, "See Annex. B is the choice."),
+    ("none", abc, "Talk to Sr. B is the choice."),
+    ("none", abc, "Ask Dr.\n\nB is the choice."),
+    ("none", abc, "Everything is paused. The choice is B."),
+    ("none", abc, "The build is stopped. The choice is B."),
+    ("none", abc, "The work is halted. The choice is B."),
+    ("none", abc, "The branch is held. The choice is B."),
+    ("none", abc, "The plan is cancelled. The choice is B."),
+    ("none", abc, "Everything is reverted. The choice is B."),
+    ("none", abc, "This idea was scrapped. The choice is B."),
+    ("none", abc, "The previous answer is dropped. The choice is B."),
+    ("none", abc, "The plan is skipped. The choice is B."),
+    ("none", abc, "The fix is blocked. The choice is B."),
+    ("none", abc, "The build is abandoned. The choice is B."),
+    ("none", abc, "The old pick is void. The choice is B."),
+    ("none", abc, "This was mistaken. The choice is B."),
+    ("none", abc, "The idea is bad. The choice is B."),
+    ("none", abc, "Rewrite the parser in Go. I think it is slow. The choice is B."),
+    ("none", abc, "Place it on the other Mac. I see the keel is slow. My pick: A."),
+    ("none", abc, "Run it in CI. I think it is safe. The choice is B."),
+    ("none", abc, "Keep things as they are. The choice is B."),
+    ("none", abc, "Leave it as is. The choice is B."),
+    ("none", abc, "a is better. The choice is B."),
+    ("none", abc, "The other two are better. The choice is B."),
+    ("none", abc, "The first one is better. The choice is B."),
+    ("none", abc, "Recommended is fine. The choice is B."),
+    ("none", abc, "Some answers are misread, e.g. the choice is B."),
+    ("none", abc, "Some shapes are missing, e.g. my pick: B."),
+    ("none", abc, "Is it the riskiest. The answer is C."),
+    ("none", abc, "Are we sure about this. The choice is B."),
+    ("none", abc, "This is provisional. The choice is B."),
+    ("none", abc, "It is doubtful. The choice is B."),
+    ("none", abc, "Nobody is convinced. The choice is B."),
+    ("none", [("A", "Postgres"), ("B", "SQLite"), ("C", "neither")], "Postgres is better. The choice is B."),
+    ("none", [("A", "merge"), ("B", "split"), ("C", "wait")], "Merge is better. The choice is B."),
+    ("none", abc, "The keel is broken. The choice is B, not C."), ("none", abc, "The keel is broken. The answer is B, not C."),
+    ("letter", abc, "This keel seems broken. B is the choice."), ("letter", abc, "The keel is broken. My answer is C."),
+    # D3-A's fresh review: a halt or withdrawal in the front is no permission; single quotes are quotations too
+    ("none", abc, "The plan is on ice. The choice is B."),
+    ("none", abc, "The plan is on standby. The choice is B."),
+    ("none", abc, "The plan is unapproved. The choice is B."),
+    ("none", abc, "The plan is rescinded. The choice is B."),
+    ("none", abc, "The plan is stalled. The choice is B."),
+    ("none", abc, "The text is 'the keel is broken'. The choice is B."),
+    ("none", abc, "The text is ’the keel is broken’. The choice is B."),
+    ("none", abc, "The text is `the keel is broken`. The choice is B."),
+    ("letter", abc, "The parser's output is broken. The choice is B."),
+    ("letter", abc, "The parser’s output is broken. The choice is B."),
+    ("letter", abc, "The users' parser is broken. The choice is B."),
+    ("letter", abc, "The users’ parser is broken. The choice is B."),
+    ("none", abc, "c’s cost is lower. The choice is B."),
+    ("none", abc, "c's cost is lower. The choice is B."),
+    ("none", abc, "The C-based approach is cheaper. The choice is B."),
+    ("none", abc, "The b-based approach is cheaper. The choice is B."),
+    ("none", abc + [("I", "last road")], "i is better. The choice is B."),
+    ("none", abc, "a IS better. The choice is B."),
+    ("none", [("A", "yes"), ("B", "no")], "Yes is better. The choice is B."),
+    ("none", [("A", "Go"), ("B", "Rust")], "Go is better. The choice is B."),
+    # Confirmed S2 findings: discourse before questions, withdrawals, and option subjects mistaken for prose.
+    ("none", abc, "So is it safe. The choice is B."),
+    ("none", abc, "Then are we agreed. The choice is B."),
+    ("none", abc, "Is it safe. The choice is B."),
+    ("letter", abc, "So the keel is broken. The choice is B."),
+    ("letter", abc, "Then the keel is broken. The choice is B."),
+    ("none", abc, "The plan is revoked. The choice is B."),
+    ("none", abc, "The plan is awaiting approval. The choice is B."),
+    ("none", abc, "a costs less and is faster. The choice is B."),
+    ("none", abc, "a has lower cost and is simpler. The choice is B."),
+    ("letter", abc, "a simple tool is enough. The choice is B."),
+    ("letter", abc, "a lower cost is useful. The choice is B."),
+    ("none", nine, "I looks good. The choice is B."),
+    ("letter", nine, "I think the keel is broken. The choice is B."),
+    ("letter", nine, "I was testing the keel. The choice is B."),
+    ("letter", nine, "I feel the keel is broken. The choice is B."),
+    # Confirmed S2 findings: discourse before a question still asks; option A's predicates are not articles.
+    ("letter", abc, "OK, the keel is broken. The choice is B."),
+    ("letter", abc, "Well, the keel is broken. The choice is B."),
+    ("none", abc, "a runs faster and is cheaper. The choice is B."),
+    ("none", abc, "a takes less space and is simpler. The choice is B."),
+    ("letter", abc, "a run is cheaper. The choice is B."),
+    ("letter", abc, "a smaller tool takes less space and is simpler. The choice is B."),
+    ("none", nine, "I is the choice, not B."),
+    ("none", nine, "Option I is my pick, not C."),
+    ("letter", abc, "The keel is slow. The parser is old. The output is broken. The choice is B."),
+    ("none", abc, "The keel is slow. The parser is old. The output is broken. The page is empty. The choice is B."),
+    # Confirmed S2 findings: further question openings, refusal words, halt inflections and option-A predicates.
+    ("none", abc, "Am I right that it is safe. The choice is B."),
+    ("none", abc, "Please, is it safe. The choice is B."),
+    ("none", abc, "To confirm, is it safe. The choice is B."),
+    ("none", abc, "May we say it is safe. The choice is B."),
+    ("none", abc, "The plan is declined. The choice is B."),
+    ("none", abc, "The plan is unacceptable. The choice is B."),
+    ("none", abc, "a uses less memory and is simpler. The choice is B."),
+    ("none", abc, "a will run faster and is cheaper. The choice is B."),
+    ("none", abc, "The plan is pausing. The choice is B."),
+    ("none", abc, "The plan is shelving. The choice is B."),
+    ("none", abc, "The plan is postponing. The choice is B."),
+    ("letter", abc, "a small tool uses less memory and is simpler. The choice is B."),
+    ("letter", abc, "a small tool will run faster and is cheaper. The choice is B."),
+    ("letter", abc, "To confirm, the keel is broken. The choice is B."),
+    # Confirmed S2 findings: repeated discourse prefixes, stop phrases, and lowercase option-A constructions.
+    ("none", abc, "Thanks, is it safe. The choice is B."),
+    ("none", abc, "Also, is it safe. The choice is B."),
+    ("none", abc, "Just to check, is it safe. The choice is B."),
+    ("none", abc, "Thanks, also, is it safe. The choice is B."),
+    ("none", abc, "Also, just to check, is it safe. The choice is B."),
+    ("none", abc, "The plan is overruled. The choice is B."),
+    ("none", abc, "The plan is ditched. The choice is B."),
+    ("none", abc, "The plan is uncertain. The choice is B."),
+    ("none", abc, "The plan is unconfirmed. The choice is B."),
+    ("none", abc, "We prefer a because it is cheaper. The choice is B."),
+    ("none", abc, "a delivers better performance and is cheaper. The choice is B."),
+    ("none", abc, "a works well and is cheaper. The choice is B."),
+    ("none", abc, "The plan is on the back burner. The choice is B."),
+    ("none", abc, "The plan is at a standstill. The choice is B."),
+    ("letter", abc, "Thanks, the keel is broken. The choice is B."),
+    ("letter", abc, "Also, the keel is broken. The choice is B."),
+    ("letter", abc, "Just to check, the keel is broken. The choice is B."),
+    ("letter", abc, "We prefer a small tool because it is cheaper. The choice is B."),
+    ("letter", abc, "a small tool delivers better performance and is cheaper. The choice is B."),
+    ("letter", abc, "a small tool works well and is cheaper. The choice is B."),
 ]
+# Parse real option lines: a recommendation marker must not hide the option's own name in the front.
+for tag in ("", k.RECOMMENDED_TAG):
+    _, parsed, _ = k.parse("# Storage\n\n- **D1 — storage**\n  - A — Postgres%s\n  - B — SQLite\n"
+                           "  - C — neither\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n" % tag)
+    opts = parsed[0]["options"]
+    if tag:
+        assert tag.strip() in opts[0][1], opts
+    cases.append(("none", opts, "Postgres is better. The choice is B."))
+    cases.append(("letter", opts, "the keel is broken. The choice is B."))
+for prefix in ("OK,", "Okay,", "Well,", "Well, OK,"):
+    for question in ("is it safe", "are we agreed"):
+        cases.append(("none", abc, "%s %s. The choice is B." % (prefix, question)))
+# The reverse shape captures I as an option, although the general reference reader treats "I is" as a pronoun.
+stated_i = ("I is the choice.", "Option I is my pick.", "Option I is the choice.", "The choice is I.",
+            "The keel is broken. Option I is my pick.")
+cases.extend(("letter", nine, answer) for answer in stated_i)
+print("stated option I:", all(k.pick_of(answer, nine) == ("letter", "I") for answer in stated_i))
+# The same front policy applies to synonyms and contractions, including a condition expressed as a statement.
+for phrase in ("denied", "vetoed", "disallowed", "forbidden", "disapproved", "off", "conditional",
+               "contingent on approval", "subject to review", "dependent on approval"):
+    cases.append(("none", abc, "The plan is %s. The choice is B." % phrase))
+for contraction in ("wasnt", "werent", "havent", "hasnt", "hadnt", "mustnt", "neednt", "shant"):
+    cases.append(("none", abc, "This is something we %s approved. The choice is B." % contraction))
+# D1's listed abbreviations join across a single wrapped line; only a blank line overrides them. Exercise a
+# whole stated pick after each, since the bare-letter road's absence can hide a splitter that cut a reference.
+for abbrev in ("rev", "pt", "pg", "app", "para", "sect", "ex", "co", "inc"):
+    for name in (abbrev, abbrev.upper(), abbrev.title()):
+        for gap in (" ", "\n", "\r\n", "\t", "\n  \n"):
+            want = "letter" if gap == "\n  \n" else "none"
+            for pick in ("B is the choice.", "The choice is B."):
+                cases.append((want, abc, "Details are in %s.%s%s" % (name, gap, pick)))
+# The fresh loop's round 1 (2026-11-21), each confirmed false pick a case: stop-list siblings, a front that sets up the
+# question "The answer is B" answers, positions and numbers, open verbs after a lone a or I, lead-ins and tags of a
+# question, an instruction joined across an abbreviation, a line or a relative clause, emphasis and hyphen around a
+# letter, and another option's label.
+for front in ("This is just a test.", "This is an example.", "This is preliminary.", "The plan is under review.",
+              "The plan is in limbo.", "The plan is killed.", "The plan is axed.", "The plan is terminated.",
+              "It is fine so long as it stays cheap.", "It is fine whenever the budget is approved.", "It is up to Sam.",
+              "This is Sam's call.", "It is Sam's decision.", "The build is aborted.", "The plan is invalid.",
+              "The plan is nixed.", "The plan is incorrect.", "The plan is moot.", "The plan is superseded.",
+              "The plan is reversed.", "The plan is rolled back.", "The plan is set aside.", "The plan is a non-starter.",
+              "The plan is up in the air.", "Had we known it was slow.", "This is a joke.", "This is a placeholder.",
+              "The last one is better.", "The middle one is best.", "Option 1 is better.", "Option 3 is cheaper.",
+              "Option three is cheaper.", "The 1st one is better.", "The suggested one is fine.", "a wins and is cheaper.",
+              "a beats the rest and is cheaper.", "a can run faster and is cheaper.", "Now, is it safe.",
+              "Honestly, is it safe.", "Quick check, is it safe.", "It is safe, right.", "It is safe, correct.",
+              "Rewrite it as a web app. The keel is broken.", "Move it all into the app. The parser is slow.",
+              "Pay the ex. The keel is broken.", "Rewrite the parser in Go\nThe keel is broken.",
+              "- rewrite the parser in Go\n- the keel is broken.\n", "_C_ is cheaper.", "__C__ is cheaper.", "_c_ is cheaper.",
+              "The plan-C road is cheaper.", "Delete the branch that is stale.", "Rewrite the parser that is slow.",
+              "Ship whatever is ready."):
+    cases.append(("none", abc, front + ("" if front.endswith("\n") else " ") + "The choice is B."))
+for answer in ("One of these options is broken. B is the one.", "The culprit is clear. The answer is B.",
+               "The risky choice is obvious. B is the choice."):
+    cases.append(("none", abc, answer))
+cases.append(("none", [("G", "road G"), ("H", "road H"), ("I", "road I")], "I wins and is cheaper. The choice is H."))
+# The build loop's round 1 (2026-11-24): halt, trial, condition and hedge siblings, and the rules no case could fail.
+for front in ("We are waiting on legal.", "This is tabled.", "This item is out of scope.", "Everything here is deprioritised.",
+              "This is a dry run.", "This is a trial.", "This is up for debate.", "Depending on the cost, this is fine.",
+              "It is fine in theory.", "I hope it is safe.", "It is far from ready.", "The call is Sam's.",
+              "It is for Sam to settle.", "It is fine barring surprises.", "The build is deprecated."):
+    cases.append(("none", abc, front + " The choice is B."))
+for answer in ("The keel is broken. The answer is B.", "The keel is broken. B is the one.",
+               "The details are in Fig. B is the choice.", "The 2nd road is cheaper. The choice is B.",
+               " ".join(["The keel is broken."] * 3) + " " + " ".join(["it is"] * 30) + ". The choice is B."):
+    cases.append(("none", abc, answer))
+cases.append(("letter", abc, "The keel is broken. The plan is sound. The choice is B."))
+pg_opts = [("A", "Postgres — a managed server"), ("B", "SQLite — a file beside the app"), ("C", "neither")]
+cases.append(("none", pg_opts, "Postgres is better. The choice is B."))
+cases.append(("letter", pg_opts, "the keel is broken. The choice is B."))
+for answer in ("The answer is B.", "B is the one.", "The keel is\nbroken. The choice is B."):
+    cases.append(("letter", abc, answer))
 for want, opts, answer in cases:
     got = k.pick_of(answer, opts)[0]
     print("%s %s %s" % ("ok  " if got == want else "FAIL", want, answer[:60]))
@@ -467,7 +907,7 @@ for _, opts, _ in cases:
         if got != ("letter", l):
             print("FAIL tap %s — %s read %s" % (l, lab, got))
 print("taps misread: %d of %d" % (bad, taps))
-print("letter of a chat quote:", k.pick_of(cases[6][2], cases[6][1])[1])
+print("letter of a chat quote:", k.pick_of('Sam, in the managing session\'s chat, 2026-11-09: "B, please" — applied', abc))
 print("letter of go with B:", k.pick_of("go with B, but later", ab)[1])
 print("letter of A over B:", k.pick_of("A over B", abc)[1], k.pick_of("Prefer A over C", abc)[1], k.pick_of("b", abc)[1],
       k.pick_of("B is out; go with A", abc)[1])
@@ -476,6 +916,28 @@ print("whole option text:", k.pick_of("merge", [("A", "merge"), ("B", "keep them
       k.pick_of("No.", [("A", "yes"), ("B", "no")]))
 import time
 t0 = time.time(); k.pick_of("B. " + "-" * 60, ab); print("dash run fast:", time.time() - t0 < 0.5)
+# The build loop's round 1: the yes/no test's lead-ins are atomic; "so ok, " ×26 backtracked for hours before.
+t0 = time.process_time(); r = k.pick_of("so ok, " * 26 + "the keel is broken. The choice is B.", abc)
+print("lead-in run fast:", time.process_time() - t0 < 0.5, r)
+# A fourfold input increase stays below an eightfold CPU increase (plus timer noise). The old splitter
+# retried at every period: 2,000 to 8,000 periods took roughly sixteen times as long. CPU time avoids load waits.
+punct_times, punct_none = [], True
+for n in (2000, 8000):
+    t0 = time.process_time()
+    for _ in range(3):
+        punct_none = k.pick_of("text " + "." * n + "end", ab) == ("none", None) and punct_none
+    punct_times.append((time.process_time() - t0) / 3)
+print("punctuation runs scale:", punct_none and punct_times[1] <= 8 * punct_times[0] + 0.01)
+# Spaced periods used to copy the remaining answer at every boundary before rejecting the sentence count.
+spaced_times, spaced_none = [], True
+for n in (16000, 64000, 256000):
+    answer = "text " + ". " * n + "end"
+    t0 = time.process_time()
+    for _ in range(3):
+        spaced_none = k.pick_of(answer, ab) == ("none", None) and spaced_none
+    spaced_times.append((time.process_time() - t0) / 3)
+print("spaced punctuation scales:", spaced_none and all(b <= 8 * a + 0.01 for a, b in zip(spaced_times, spaced_times[1:])))
+print("spaced punctuation bounded:", len(k._sentences(". " * 100, [l for l, _ in ab])) == 5)
 mg, yn = [("A", "merge"), ("B", "keep them separate")], [("A", "yes"), ("B", "no")]
 print("a question of an option's words:", k.pick_of("Merge?", mg), k.pick_of("Yes?", yn), k.pick_of("another road?", ab))
 print("a conjunction kept before a refusal:", k.pick_of("recommended and no", ab), k.pick_of("recommended then reconsider", ab),
@@ -487,13 +949,17 @@ print("but without a comma:", k.pick_of("recommended but overkill", ab), k.pick_
       k.pick_of("recommended with tests", ab))
 PY
 KEEL="$B/keel" python3 "$T/classes.py" > "$T/classes.out" 2>&1
-check "$(grep -c "^ok  " "$T/classes.out")" "487" "every classifier case as the hand-check and the review rounds read it"
+check "$(grep -c "^ok  " "$T/classes.out")" "1356" "every classifier case as the hand-check and the review rounds read it"
 lacks "$T/classes.out" "FAIL" "…none misread"
 grep '^FAIL' "$T/classes.out" | sed 's/^/         | /'
 has "$T/classes.out" "taps misread: 0 of" "every fixture option, tapped in chat as light_write writes it, reads as its own letter (the S1)"
-has "$T/classes.out" "letter of a chat quote: None" "a chat relay is a pick whose letter is unread"
+has "$T/classes.out" "punctuation runs scale: True" "punctuation runs without whitespace are none and scale below quadratic time"
+has "$T/classes.out" "spaced punctuation scales: True" "spaced punctuation stays none and scales below quadratic time"
+has "$T/classes.out" "spaced punctuation bounded: True" "sentence splitting stops when the four-sentence limit is exceeded"
+has "$T/classes.out" "stated option I: True" "both stated-pick forms select exactly option I, including after a front"
+has "$T/classes.out" "letter of a chat quote: ('letter', 'B')" "a chat relay picks what its quote picks (S6)"
 has "$T/classes.out" "letter of go with B: B" "a letter in the first words is the pick"
-has "$T/classes.out" "letter of A over B: A A B A" "the letter picked, never the one refused beside it; a lowercase letter upper-cased"
+has "$T/classes.out" "letter of A over B: A A B None" "the letter picked, never the one refused beside it; a lowercase letter upper-cased; a choice verb after a refusal no pick (S6)"
 
 # a Course doc: D1 with two options and an empty box, S1 after D1, S2 after S1 — written by an agent
 R="$T/repo"; git init -q "$R"; mkdir -p "$R/docs"
@@ -539,6 +1005,118 @@ open(p, "w").write(s)
 PY
 }
 held() { k held docs/d.md "$@" > "$T/held.out" 2>&1; echo $?; }
+
+echo "answer shapes: exact page markers, whole chat labels, and a fixed legacy corpus"
+cat > "$T/shapes.py" <<'PY'
+import contextlib, hashlib, io, json, os, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from unittest.mock import patch
+sys.argv = ["keel"]
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+options = [("A", "one road"), ("B", "another road"), ("C", "a third way")]
+tap = k.CHAT_ANSWER % ("2026-11-25 10:00Z", "%s")
+for body, want in [
+    ("A — one road", ("letter", "A")),
+    ("B — another road (Recommended)", ("letter", "B")),
+    ("A — one road, C — a third way", ("none", None)),
+    ("A — one road, but no", ("none", None)),
+    ("A — one road\nNo, C instead", ("none", None)),
+    ("B — another road\n\n**Sam, 2026-11-25:** cap it at 20 minutes", ("letter", "B")),
+    ("B — another road, but no\n\n**Sam, 2026-11-25:** a note", ("none", None)),
+    ("B — another road\n\nNo, C instead", ("none", None)),
+    ("B — another road\n\n**Other, 2026-11-25:** a note", ("none", None)),
+    ("B — another road **Sam, 2026-11-25:** a note", ("none", None)),
+    ("A — one", ("none", None)), ("A — another road", ("none", None)),
+    ("A — please", ("none", None)), ("D — one road", ("none", None)),
+    ("Other — as recommended", ("recommended", None)),
+]:
+    assert k.pick_of(tap % body, options) == want, body
+assert k.pick_of(tap % "B — another road **Sam, 2026-11-25:** a note", options, "old") == ("letter", "B")
+assert k.pick_of(tap % "B — another road **Sam, 2026-11-25:** a note", options, "new") == ("none", None)
+assert k.pick_of(tap % "B — another road, extra **Sam, 2026-11-25:** a note", options, "old") == ("none", None)
+assert k.pick_of(tap % "B — another road **Other, 2026-11-25:** a note", options, "old") == ("none", None)
+for opts in [options, [("A", "same: first road"), ("B", "same: second road")],
+             [("A", "one two three four five six"), ("B", "No — do nothing")]]:
+    for letter, label, _ in k.light_options({"options": opts, "recommended": "B"}):
+        assert k.pick_of(tap % (letter + " — " + label), opts) == ("letter", letter), label
+        assert k.light_letter(label + ", another chip", opts) is None
+        assert k.pick_of(tap % (letter + " — " + label + ", another chip"), opts) == ("none", None)
+doc = """# Fixture
+
+## Decisions
+
+- **D1 — Choose a road.**
+  - A — one road
+  - B — another road
+  - C — a third way
+
+  Reversible: yes
+
+  ➤ Recommended: B
+
+  ➤ Answer:
+  %s
+
+---
+"""
+# Exercise the real writer, merge and no-pick intake; only transcript retrieval is supplied in memory.
+annotated = doc.replace("one road", "Voice Memos").replace("another road", "Files") % ""
+for old in (False, True):
+    fixture = annotated.replace("  ➤ Recommended: B\n\n", "") if old else annotated
+    chip = "Files" if old else "Files (Recommended)"
+    question = k.light_question(k.parse(fixture)[1][0])
+    for number, note in enumerate(("cap it at 20 minutes", "Keep the note.\n\nA second paragraph.")):
+        memo = Path(os.environ["T"]) / ("annotated-%s-%d.md" % ("old" if old else "new", number))
+        memo.write_text(fixture)
+        uses = {"tap": (1795600800, {"questions": [{"question": question}]})}
+        results = {"tap": (1795600840, {"answers": {question: chip},
+                                      "annotations": {question: {"notes": note}}})}
+        with patch.object(k, "light_transcripts", return_value=["fixture"]), \
+                patch.object(k, "light_records", return_value=(uses, results)), contextlib.redirect_stdout(io.StringIO()):
+            assert k.light_write(memo, "annotation regression", review="light-ok", session="fixture") == 0
+        lines, items, _ = k.parse(memo.read_text())
+        it = items[0]
+        assert k.pick_of(it["answer"], it["options"], it["shape"]) == ("letter", "B")
+        assert k.answered(it, lines) and k.yolo_settled(it, lines) and not k.nopick_marked(it, lines)
+        assert " ".join(note.split()) in " ".join(it["answer"].split())
+for marker in ("= recommended", "= recommended (accept all)", "= RECOMMENDED (accept all)"):
+    new, report = k.merge(doc % "", {"items": {"D1": marker}}, today="2026-11-25")
+    lines, items, _ = k.parse(new)
+    it = items[0]
+    assert k.pick_of(it["answer"], it["options"], it["shape"]) == ("recommended", None)
+    assert not report["reopened"] and k.answered(it, lines) and k.yolo_settled(it, lines)
+    assert k.pick_letter(it) == "B"
+for bad in ("= recommended (accept all), but no", "= recommended (accept all)\nNo",
+            "= recommended (accept any)", "= recommended (accept all) please",
+            tap % "A — one road, C — a third way"):
+    new, report = k.merge(doc % "", {"items": {"D1": bad}}, today="2026-11-25")
+    assert report["reopened"] == ["D1"], bad
+    assert k.item_pick(k.parse(new)[1][0]) == "none", bad
+# Frozen synthetic answers, independent of repository docs or an overlay. The digest was read with
+# origin/main's classifier; intentional repairs above stay outside this compatibility corpus.
+corpus = ["", "A", "B", "C", "as recommended", "yes", "your call", "another road",
+          "A, not C", "A + C", "A, C", "none", "B, but change it", "B?", "= recommended",
+          tap % "B — another road", tap % "Other — as recommended"]
+digest = hashlib.sha256()
+for old in (False, True):
+    for answer in corpus:
+        text = doc % answer
+        if old:
+            text = text.replace("  ➤ Recommended: B\n\n", "")
+        lines, items, fb = k.parse(text)
+        it = items[0]
+        reading = [items, fb, k.pick_of(it["answer"], it["options"], it["shape"]),
+                   k.answered(it, lines), k.yolo_settled(it, lines), k.reopened(it, lines),
+                   k.pick_letter(it), k.decision_tier(it, lines), k.lint(text),
+                   k.decision_html(it, {"lines": lines, "anchors": {}})]
+        digest.update(json.dumps(reading, ensure_ascii=False, sort_keys=True).encode())
+assert digest.hexdigest() == "f4ae80a2e8fe06870ec5fbdc441c31c309f2e0c950f33604f16d3b4906ac5851", digest.hexdigest()
+print("whole labels, marker intake and 34 legacy readings passed")
+PY
+KEEL="$B/keel" T="$T" python3 "$T/shapes.py" > "$T/shapes.out" 2>&1
+check "$?" "0" "answer shapes and fixed compatibility corpus"
+cat "$T/shapes.out"
 
 echo "the owner's no-pick answer holds the step after it"
 answer "I don't like any of these options, the finish should be like any other task"
@@ -723,6 +1301,17 @@ git -C "$R" commit -qam "Answer: docs/d.md D1 relayed from skipper" -m "Ask-Answ
 check "$(held S1)" "3" "…and the hold stands"
 k parse docs/d.md > "$T/parse.json"
 check "$(python3 -c 'import json,sys; i=json.load(open(sys.argv[1]))["items"][0]; print(i["reopened"])' "$T/parse.json")" "True" "…the text stays reopened under a relayed letter"
+# S6: a relay is judged closed, so a skipper's record with reasons reads none, and intake reopens it as it reopens any
+# none (round 2 of its review: an exemption for a letter-led record dropped holds main had)
+git -C "$R" checkout -q -b relay-record "$BASE"
+printf '{"items": {"D1": "Relayed from skipper (manager, 2026-11-10): A — land it, though it may need a second round"}}\n' > "$T/r.json"
+k merge docs/d.md "$T/r.json" --write > "$T/merge.out" 2>&1
+has "$R/docs/d.md" "no listed option picked —" "a skipper's record of a letter, its reasons read none: reopened, as any none (S6 round 2)"
+git -C "$R" checkout -q -- docs/d.md
+printf '{"items": {"D1": "Relayed from skipper (manager, 2026-11-10): Neither A nor B: a cron job"}}\n' > "$T/r.json"
+k merge docs/d.md "$T/r.json" --write > "$T/merge.out" 2>&1
+has "$R/docs/d.md" "no listed option picked —" "…a skipper's relay that leads with no letter: reopened, as on main"
+git -C "$R" checkout -q -- docs/d.md
 git -C "$R" checkout -q -b design-bare save
 reply "Design pass." "I did it"
 git -C "$R" commit -qam "Docs: a design pass, no trailer" -m "$AGENT"
@@ -753,7 +1342,7 @@ answer "B"; git -C "$R" commit -qam "Keel: docs/d.md — 1 Save from the page, t
 $PLUMB"
 check "$(held S1)" "0" "with keel/owner-viewers unset, any plumbed Save is the owner's (round 4's rule): released"
 # the owner's page names (the review loop's item 3: the owner's real Saves carry a short name, never regatta/owner)
-mkdir -p "$REGATTA_CONFIG/keel"; printf 'sam\nsammy\n' > "$REGATTA_CONFIG/keel/owner-viewers"
+mkdir -p "$(cfg_own keel)"; printf 'sam\nsammy\n' > "$(cfg_own keel/owner-viewers)"
 git -C "$R" checkout -q -b viewer2 "$NOPICKED"
 answer "B"; git -C "$R" commit -qam "Keel: docs/d.md — 1 Save from the page, taken in by the lookout" -m "Saved-By: Sammy
 $PLUMB"
@@ -786,7 +1375,7 @@ print("Picked" in out, rep["reopened"])
 PY2
 git -C "$R" checkout -q save
 check "$(KEEL="$B/keel" DOC="$R/docs/d.md" python3 "$T/mk.py" 2>&1 | tail -4)" "False []" "a collaborator's Save of a letter through merge: no Picked. naming the owner (item 13)"
-rm -f "$REGATTA_CONFIG/keel/owner-viewers"
+rm -f "$(cfg_own keel/owner-viewers)"
 git -C "$R" checkout -q -b boxed2 save
 answer "B"; git -C "$R" commit -qam "builder: the box" -m "$AGENT"
 k parse docs/d.md > "$T/parse.json"
@@ -895,11 +1484,11 @@ git -C "$G" add -A; git -C "$G" commit -qm "the owner's no-pick"; echo y > "$G/o
 first_tree=$(git -C "$G" rev-parse HEAD~1^{tree}); rm -f "$G/.git/objects/${first_tree:0:2}/${first_tree:2}"
 (cd "$G" && python3 "$B/keel" held docs/d.md S1) > "$T/held.out" 2>&1; check "$?" "4" "a history git cannot read: could not judge, never not held (round 2)"
 # a comments-only plumbed take-in, with the owner's page names set: no Saved-By, the owner's comments (round 2)
-mkdir -p "$REGATTA_CONFIG/keel"; printf 'sam\n' > "$REGATTA_CONFIG/keel/owner-viewers"
+mkdir -p "$(cfg_own keel)"; printf 'sam\n' > "$(cfg_own keel/owner-viewers)"
 git -C "$R" checkout -q -b comments "$NOPICKED"
 answer "B"; git -C "$R" commit -qam "Keel: docs/d.md — 1 thread, taken in by the lookout" -m "$PLUMB"
 check "$(held S1)" "0" "a plumbed take-in of the owner's page comments (no Saved-By): the owner's, released"
-rm -f "$REGATTA_CONFIG/keel/owner-viewers"
+rm -f "$(cfg_own keel/owner-viewers)"
 # round 3 of the review loop (its S1): a seed off main whose design doc lives only on its own branch is judged there
 git -C "$R" checkout -q -b seedbase "$BASE"
 git -C "$R" checkout -q -b design-only "$BASE"
@@ -1177,13 +1766,24 @@ git -C "$W" pull -q --ff-only origin claude/t/2026-11-03-roads 2>/dev/null
 python3 - "$W/docs/d.md" <<'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
-open(p, "w").write(s.replace("  neither, a third road\n", "  B\n", 1))
+open(p, "w").write(s.replace("  neither, a third road\n", "  the keel is broken. The choice is B.\n", 1))
 PY
 GIT_COMMITTER_NAME=GitHub git -C "$W" commit -qam "Update d.md"; git -C "$W" push -q origin claude/t/2026-11-03-roads 2>/dev/null
 k pull docs/d.md > "$T/pull.out" 2>&1
-has "$T/pull.out" "D1 → B (pick: letter B)" "the owner's new Answer through pull: a letter"
+has "$T/pull.out" "D1 → the keel is broken. The choice is B. (pick: letter B)" "the owner's new Answer through pull, a pick stated as a later sentence (keel-sentence-pick): a letter"
 lacks "$T/pull.out" "reopened:" "…which reopens nothing"
 check "$(held S1)" "0" "…and releases the step"
+git -C "$R" commit -qam "checkpoint" -m "$AGENT"; git -C "$R" push -q origin claude/t/2026-11-03-roads 2>/dev/null
+git -C "$W" pull -q --ff-only origin claude/t/2026-11-03-roads 2>/dev/null
+python3 - "$W/docs/d.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("  the keel is broken. The choice is B.\n", "  B\n", 1))
+PY
+GIT_COMMITTER_NAME=GitHub git -C "$W" commit -qam "Update d.md"; git -C "$W" push -q origin claude/t/2026-11-03-roads 2>/dev/null
+k pull docs/d.md > "$T/pull.out" 2>&1
+has "$T/pull.out" "D1 → B (pick: letter B)" "the owner's plain letter through pull, beside the stated pick: a letter"
+check "$(held S1)" "0" "…and the step stays released"
 git -C "$R" commit -qam "checkpoint" -m "$AGENT"; git -C "$R" push -q origin claude/t/2026-11-03-roads 2>/dev/null
 git -C "$W" pull -q --ff-only origin claude/t/2026-11-03-roads 2>/dev/null
 python3 - "$W/docs/d.md" <<'PY'
@@ -1207,11 +1807,12 @@ git -C "$R" commit -qam "checkpoint" -m "$AGENT"
 check "$(held S1)" "3" "…and the step stays held"
 has "$T/classes.out" "whole option text: ('letter', 'A') ('letter', 'B')" "an answer that is one option's whole text picks it (#504's review round)"
 has "$T/classes.out" "a question of an option's words: ('none', None) ('none', None) ('none', None)" "a question made of an option's words is no pick (round 2)"
-has "$T/classes.out" "but without a comma: ('none', None) ('none', None) ('recommended', None)" "a recommendation's but-clause read without a comma (round 2)"
+has "$T/classes.out" "but without a comma: ('none', None) ('none', None) ('none', None)" "a recommendation's but-clause read without a comma (round 2)"
 has "$T/classes.out" "a conjunction kept before a refusal: ('none', None) ('none', None) ('none', None) ('none', None) ('recommended', None)" "a recommendation's and/then/but clause that refuses: none (round 3)"
 has "$T/classes.out" "go words around an option's text: ('letter', 'A') ('letter', 'A') ('recommended', None)" "go words around one option's own text pick it, never the recommendation (round 3)"
 has "$T/classes.out" "a negated keel step by its path: [] [] [('docs/x.md', 'S1')]" "a negated keel step named by its path names no step (round 3)"
 has "$T/classes.out" "dash run fast: True" "a long dash run after a letter reads in time (#504's review round: the combo regex backtracked)"
+has "$T/classes.out" "lead-in run fast: True ('letter', 'B')" "a long run of comma lead-ins before a stated pick reads in time (the build loop's round 1: the yes/no test backtracked exponentially)"
 
 echo "#504's review round: the hold across a move, a stale archive ref, changed options; lint's words"
 git -C "$R" checkout -q -b moved "$NOPICKED"
@@ -1232,7 +1833,7 @@ git -C "$R" checkout -q -b optmoved "$NOPICKED"
 python3 - "$R/docs/d.md" <<'PY2'
 import sys
 p = sys.argv[1]; s = open(p).read()
-open(p, "w").write(s.replace("  - B — another road\n", "  - B — another road\n  - C — I don't like any of these options\n", 1))
+open(p, "w").write(s.replace("  - B — another road\n", "  - B — another road\n  - C — I don't like any of these options, the finish should be like any other task\n", 1))
 PY2
 git -C "$R" commit -qam "builder: a third option" -m "$AGENT"
 check "$(held S1)" "3" "a builder's new option the owner's words now read as: still held"
@@ -1269,19 +1870,21 @@ check "$(held S1)" "3" "a session commit of a builder's B with the reopen: held"
 lacks "$T/held.out" "only because the options changed" "…never said to be the options' doing"
 has "$T/held.out" '"B, confirmed"' "…the owner asked to write it again"
 # round 2: status --json holds what keel held holds where a builder deleted the options
-git -C "$R" checkout -q -b noopts "$NOPICKED"
+git -C "$R" checkout -q -b claude/noopts "$NOPICKED"
+# Model the doc's published answer lines locally, so an empty box reaches the hold verdict.
+git -C "$R" update-ref refs/remotes/origin/claude/noopts HEAD
 sed -i.bak -e '/^  - A — one road$/d' -e '/^  - B — another road$/d' "$R/docs/d.md" && rm -f "$R/docs/d.md.bak"
 git -C "$R" commit -qam "builder: the options dropped" -m "$AGENT"
-check "$(held S1) $(k status docs/d.md --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("held"))')" "3 ['D1']" "options a builder deleted: keel held and status --json agree"
+check "$(held S1) $(k status docs/d.md --json --no-fetch | python3 -c 'import json,sys; print(json.load(sys.stdin).get("held"))')" "3 ['D1']" "options a builder deleted: keel held and status --json agree"
 answer ""; git -C "$R" commit -qam "builder: the box emptied" -m "$AGENT"
-check "$(held S1) $(k status docs/d.md --json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("held"))')" "3 ['D1']" "…and with the box emptied too (round 3)"
+check "$(held S1) $(k status docs/d.md --json --no-fetch | python3 -c 'import json,sys; print(json.load(sys.stdin).get("held"))')" "3 ['D1']" "…and with the box emptied too (round 3)"
 # round 3: a moved doc's hint reads the box at the hold's start on the old path
 git -C "$R" checkout -q -b optmoved2 "$NOPICKED"
 mkdir -p "$R/docs/x"; git -C "$R" mv docs/d.md docs/x/d.md; git -C "$R" commit -qm "builder: move the doc" -m "$AGENT"
 python3 - "$R/docs/x/d.md" <<'PY2'
 import sys
 p = sys.argv[1]; s = open(p).read()
-open(p, "w").write(s.replace("  - B — another road\n", "  - B — another road\n  - C — I don't like any of these options\n", 1))
+open(p, "w").write(s.replace("  - B — another road\n", "  - B — another road\n  - C — I don't like any of these options, the finish should be like any other task\n", 1))
 PY2
 git -C "$R" commit -qam "builder: a third option" -m "$AGENT"
 k held docs/x/d.md S1 > "$T/held.out" 2>&1; check "$?" "3" "a moved doc whose options changed under the owner's words: held"
@@ -1294,7 +1897,7 @@ p = sys.argv[1]; s = open(p).read()
 open(p, "w").write(s.replace("## Action plan", "- **D1 — a second one**\n  - A — x\n  - B — y\n\n  ➤ Answer:\n\n## Action plan", 1))
 PY2
 git -C "$R" commit -qam "builder: a D-id twice" -m "$AGENT"
-answer $'B\n\n  And keep the old flag for a week.'; git -C "$R" commit -qam "the owner's answer"
+answer $'B\n\n  Thanks, for now.'; git -C "$R" commit -qam "the owner's answer"
 sed -i.bak 's/^- \*\*D1 — a second one\*\*/- **D2 — a second one**/' "$R/docs/d.md" && rm -f "$R/docs/d.md.bak"
 git -C "$R" commit -qam "builder: the D-id fixed" -m "$AGENT"
 check "$(held S1)" "0" "the owner's two-paragraph B in a gap: the owner's pick, not held"
@@ -1330,6 +1933,301 @@ git -C "$R" checkout -q --detach "$NOPICKED"
 k lint --strict docs/d.md > "$T/lint.out" 2>&1
 has "$T/lint.out" "only git's history can hold the step after it" "lint --strict on a no-pick that never met intake: never says nothing holds it"
 
+# rabbit-holes S5: handing keel held a Save (--save and a Seed: commit's .save)
+printf 'Task: build S1\nSteps: S1 of docs/d.md\n' > "$T/bs5.md"
+cat > "$T/sv-pick.json" <<'JSON'
+{"rel": "docs/d.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "acct-owner", "data": {"items": {"D1": "B"}}}]}
+JSON
+cat > "$T/sv-none.json" <<'JSON'
+{"rel": "docs/d.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "acct-owner", "data": {"items": {"D1": "neither road"}}}]}
+JSON
+cat > "$T/sv-collab.json" <<'JSON'
+{"rel": "docs/d.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "collab-viewer", "data": {"items": {"D1": "B"}}}]}
+JSON
+k held --brief "$T/bs5.md" --ref "$NOPICKED" > "$T/held.out" 2>&1; check "$?" "3" "S5: without a Save, the ref's no-pick holds"
+k held --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-pick.json" > "$T/held.out" 2>&1; check "$?" "0" "S5: handed a Save that picks B, keel held releases"
+k held --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-none.json" > "$T/held.out" 2>&1; check "$?" "3" "S5: handed a Save that picks none, keel held still holds"
+python3 - "$T" <<'PY2'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+payload = json.loads((root / "sv-pick.json").read_text())
+for n, seq in enumerate(["2", 2.0, True, [], {}, None, -1]):
+    bad = dict(payload["saves"][0], seq=seq)
+    (root / ("sv-bad-%d.json" % n)).write_text(json.dumps(dict(payload, saves=payload["saves"] + [bad])))
+PY2
+for bad in "$T"/sv-bad-*.json; do
+  k held --brief "$T/bs5.md" --ref "$NOPICKED" --save "$bad" > "$T/held.out" 2>&1
+  check "$?" "4" "S5: a malformed Save sequence is unjudged, never a crashed or passing hold ($bad)"
+  has "$T/held.out" 'invalid `seq`' "  …the invalid sequence is named"
+done
+mkdir -p "$T/ovcfg/keel"; printf 'acct-owner\n' > "$T/ovcfg/keel/owner-viewers"
+REGATTA_CONFIG="$T/ovcfg" "$B/keel" held --repo "$R" --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-collab.json" > "$T/held.out" 2>&1
+check "$?" "3" "S5: a collaborator's Save under keel/owner-viewers does not release the hold"
+REGATTA_CONFIG="$T/ovcfg" "$B/keel" held --repo "$R" --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-pick.json" > "$T/held.out" 2>&1
+check "$?" "0" "S5: the owner's Save under keel/owner-viewers releases the hold"
+CLAUDE_UNATTENDED=1 "$B/keel" held --repo "$R" --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-pick.json" > "$T/held.out" 2>&1
+check "$?" "4" "S5: CLAUDE_UNATTENDED refuses --save (exit 4)"
+REGATTA_UNATTENDED=1 "$B/keel" held --repo "$R" --brief "$T/bs5.md" --ref "$NOPICKED" --save "$T/sv-pick.json" > "$T/held.out" 2>&1
+check "$?" "4" "S5: REGATTA_UNATTENDED refuses --save (exit 4)"
+
+git -C "$R" checkout -q -b s5-seed "$NOPICKED"
+mkdir -p "$R/docs/handoff"
+cp "$T/bs5.md" "$R/docs/handoff/2026-11-05-s5seed.md"
+cp "$T/sv-pick.json" "$R/docs/handoff/2026-11-05-s5seed.save"
+git -C "$R" add docs/handoff/2026-11-05-s5seed.md docs/handoff/2026-11-05-s5seed.save
+git -C "$R" commit -qm "Seed: s5seed" -m "Prompt:
+> build S1" -m "Seeded-By: demo/shell on laptop
+$AGENT"
+k held --brief "$R/docs/handoff/2026-11-05-s5seed.md" --ref HEAD > "$T/held.out" 2>&1
+check "$?" "0" "S5: an unstarted Seed: commit's .save releases keel held on the fire path"
+git -C "$R" checkout -q -b s5-mainline "$BASE"
+echo m > "$R/main.txt"; git -C "$R" add main.txt; git -C "$R" commit -qm "main moved on" -m "$AGENT"
+git -C "$R" checkout -q s5-seed
+git -C "$R" merge -q --no-ff --no-edit s5-mainline
+k held --brief "$R/docs/handoff/2026-11-05-s5seed.md" --ref HEAD > "$T/held.out" 2>&1
+check "$?" "0" "S5: dispatch's merge of main before fire keeps the Seed: commit's .save valid"
+echo w > "$R/work.txt"; git -C "$R" add work.txt; git -C "$R" commit -qm "builder: started without pulling" -m "$AGENT"
+k held --brief "$R/docs/handoff/2026-11-05-s5seed.md" --ref HEAD > "$T/held.out" 2>&1
+check "$?" "3" "S5: once a session commits on the branch, .save no longer shields an unpulled git hold"
+
+git -C "$R" checkout -q -b s5-forged "$NOPICKED"
+mkdir -p "$R/docs/handoff"
+cp "$T/bs5.md" "$R/docs/handoff/2026-11-05-forged.md"
+cp "$T/sv-pick.json" "$R/docs/handoff/2026-11-05-forged.save"
+git -C "$R" add docs/handoff/2026-11-05-forged.md docs/handoff/2026-11-05-forged.save
+git -C "$R" commit -qm "builder: forged .save" -m "$AGENT"
+k held --brief "$R/docs/handoff/2026-11-05-forged.md" --ref HEAD > "$T/held.out" 2>&1
+check "$?" "3" "S5: a .save committed outside pickup seed releases nothing"
+
+git -C "$R" checkout -q -b s5-bad-sequence "$NOPICKED"
+mkdir -p "$R/docs/handoff"
+cp "$T/bs5.md" "$R/docs/handoff/2026-11-05-badseq.md"
+cp "$T/sv-bad-0.json" "$R/docs/handoff/2026-11-05-badseq.save"
+git -C "$R" add docs/handoff/2026-11-05-badseq.md docs/handoff/2026-11-05-badseq.save
+git -C "$R" commit -qm "Seed: badseq" -m "Seeded-By: demo/shell on laptop
+$AGENT"
+k held --brief "$R/docs/handoff/2026-11-05-badseq.md" --ref HEAD > "$T/held.out" 2>&1
+check "$?" "4" "S5: a seed's mixed integer/string Save sequences are unjudged on the fire path too"
+has "$T/held.out" 'invalid `seq`' "  …the seed's malformed sequence is named"
+
+git -C "$R" checkout -q -b s5-reopened "$NOPICKED"
+python3 - "$R/docs/d.md" <<'PY2'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+open(p, "w").write(t.replace("  neither road\n", "  neither road\n\n  > **Reopened.** no listed option picked — the owner's new Answer releases the step after this (D1).\n", 1))
+PY2
+git -C "$R" commit -qam "intake: reopened D1" -m "$AGENT"
+REOPEN_TIP=$(git -C "$R" rev-parse HEAD)
+k held --brief "$T/bs5.md" --ref "$REOPEN_TIP" > "$T/held.out" 2>&1; check "$?" "3" "S5: an intake-reopened ref holds without a Save"
+k held --brief "$T/bs5.md" --ref "$REOPEN_TIP" --save "$T/sv-none.json" > "$T/held.out" 2>&1; check "$?" "3" "S5: an intake-reopened ref handed a none Save still holds"
+k held --brief "$T/bs5.md" --ref "$REOPEN_TIP" --save "$T/sv-pick.json" > "$T/held.out" 2>&1; check "$?" "0" "S5: an intake-reopened ref handed a picked Save releases"
+
+echo "relay-letter (2026-11-24): a skipper's --pick is read as its letter, in a new-shape item"
+cat > "$T/relay.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+sys.argv = ["keel"]
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+cv = [("A", "rent a cloud VM"), ("B", "a cron job on the node"), ("C", "do nothing for now")]
+sk = "Relayed from sk (skipper, 2026-11-24): "
+for want, answer in [
+        ("letter B", sk + "B — session 7c5cda81-8607-4585"),
+        ("letter B", sk + "B — session 7c5cda81"),
+        # words after the session are someone else's (the owner's same-line correction on a page Save; the landing
+        # review): the skipper's reason goes to the ask log, never the box, so the closed shapes judge them
+        ("none", sk + "B — session 7c5cda81: the cron job is enough — no, C instead: keep it off the node"),
+        ("none", sk + "D — session 7c5cda81: a letter the item does not list"),
+        ("none", sk + "B — taken by the skipper (reversible, the recommended pick): words"),   # 2026-11-23's shape
+        ("none", sk + "B — session: words"), ("none", sk + "B—session x: words"),
+        ("none", "B — session 7c5cda81: words"),   # no relay head: the owner's words, by S6's shapes
+        ("none", "Relayed from x (Sam's form, 2026-11-24): B — session 7c5cda81: but do not build it"),   # the owner's
+        ("letter B", "Relayed from x (Sam's form, 2026-11-24): B"),
+        ("none", sk + "B — session 7c5cda81 but the owner said no"),   # words with no colon: not the shape
+        # a second line in the box is someone else's (the build review's round 1): the closed shapes judge it
+        ("none", sk + "B — session 7c5cda81: the cron job is enough\nNo — A, I want the VM; do not build B")]:
+    pk, l = k.pick_of(answer, cv)
+    got = pk + (" " + l if l else "")
+    print("%s %s | %s" % ("ok  " if got == want else "FAIL", want, answer[:70]))
+doc = """# T
+
+## Decisions
+
+- **D1 — where the job runs**
+  - A — rent a cloud VM
+  - B — a cron job on the node
+
+  Reversible: %s
+
+  ➤ Recommended: B
+
+  ➤ Answer:
+  %s
+%s"""
+cases = [
+    ("yes", sk + "B — session 7c5cda81", "", "settled True reopened [] pick letter"),
+    # a relay in a Reversible: no box reads as main read it: helm's ask keeps new ones out, and judging old ones here
+    # reopened decisions already carried out (the build review's round 2)
+    ("no", sk + "B", "", "settled True reopened [] pick letter"),
+    ("no", "Relayed from x (Sam's form, 2026-11-24): B", "", "settled True reopened [] pick letter"),
+    # a builder's own reply under a skipper's free text: the reopen stands, and nothing settles it
+    ("yes", sk + "B — taken by the skipper: the cron job is enough",
+     "\n  > **Revised.** went with B\n", "settled False reopened ['D1'] pick none"),
+]
+for rev, ans, tail, want in cases:
+    t, reo, _ = k.mark_nopicks(doc % (rev, ans, tail))
+    lines, items, _ = k.parse(t)
+    it = items[0]
+    got = "settled %s reopened %s pick %s" % (k.yolo_settled(it, lines), reo, k.item_pick(it))
+    print("%s %s | %s %s" % ("ok  " if got == want else "FAIL: " + got + " /", want, rev, ans[:50]))
+# an old-shape item (no ➤ Recommended:) joins its box's lines: the shape is never read there (round 2)
+old = """# T
+
+## Decisions
+
+- **D1 — where the job runs**
+  - A — rent a cloud VM
+  - B — a cron job on the node
+
+  ➤ Answer: %s
+  No — A, I want the VM; do not build B
+""" % (sk + "B — session x1: the cron job is enough")
+it = k.parse(old)[1][0]
+got = "%s %s" % (it["shape"], k.item_pick(it))
+print("%s old-shape box with the owner's line under it: %s" % ("ok  " if got == "old none" else "FAIL: " + got + " /", "old none"))
+PY
+KEEL="$B/keel" T="$T" python3 "$T/relay.py" > "$T/relay.out" 2>&1
+sed 's/^/  /' "$T/relay.out"
+check "$(grep -c '^ok  ' "$T/relay.out")" "17" "relay-letter: every case as written"
+lacks "$T/relay.out" "FAIL" "  …and none failed"
+
+echo "a land and split's step owes a fresh architect's design pass (rabbit-holes S8, D11-B)"
+# the doc build-review's `split` leaves: S1 done, S2 the rest, its `## Split from S1 into S2` section with the findings
+RS="$T/split"; git init -q "$RS"; mkdir -p "$RS/docs"
+cat > "$RS/docs/s.md" <<'EOF'
+# Split — a build that tripped twice (design, 2026-11-26)
+
+Status: building — 0 of 0 decisions answered · action plan: 1 of 3 steps done
+
+## Action plan — the steps
+
+- **S1 — build it** — the work · session `worker` · status: done 2026-11-26 claude/x
+- **S2 — the rest of S1, split at its review loop's trip** — S1's open findings ("Split from S1 into S2" below), which owe a fresh architect's design pass before this step's build · session `worker` · after: S1 · status: not started
+- **S3 — measure** — later · session `worker` · after: S1 · status: not started
+
+## Split from S1 into S2 (2026-11-26, the trip at abcdef123)
+
+Written by `build-review split`.
+
+```text
+    | a.py:1 — [S2] a defect
+    | verdict: WRONG
+```
+
+```text
+## Split from S1 into S3 (a heading inside a fence is no split)
+```
+
+## Open feedback
+EOF
+git -C "$RS" add -A; git -C "$RS" commit -qm "Docs: split S1's open findings into S2 (D11-B)" -m "$AGENT"
+SPLIT=$(git -C "$RS" rev-parse HEAD)
+ks() { (cd "$RS" && python3 "$B/keel" "$@"); }
+sheld() { ks held docs/s.md "$@" > "$T/sheld.out" 2>&1; echo $?; }
+check "$(sheld S2)" "3" "the split's step is held until its design pass"
+has "$T/sheld.out" "held: docs/s.md S2 waits on a fresh architect's design pass of its \`Split from … into S2\` section" "  saying what it waits on"
+lacks "$T/sheld.out" "Design-pass:" "  never the recipe a builder could follow"
+check "$(sheld S1)" "0" "the step it split from, done: not held"
+check "$(sheld S3)" "0" "a step no split section names (a heading inside a fence): not held"
+printf 'Task: build the rest\nSteps: S2 of docs/s.md\n' > "$T/bs.md"
+(cd "$RS" && python3 "$B/keel" held --brief - < "$T/bs.md") > "$T/sheld.out" 2>&1; check "$?" "3" "a brief naming the split's step: held, as dispatch and pickup read it"
+cat > "$T/card.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+sys.argv = ["keel"]
+k = SourceFileLoader("keel", os.environ["KEEL"]).load_module()
+lines = open(os.environ["DOC"]).read().split("\n")
+plan = k.plan_context(lines, k.parse("\n".join(lines))[1])
+s2 = plan["steps"]["S2"]
+card = k.step_card_html(dict(k.step_card(lines[s2["line"]]), id="S2", date="", branch="", note="", human_why=""), plan, "", "")
+print(k.step_state(s2, plan), k.step_state(plan["steps"]["S3"], plan), ">design pass</span>" in card, "waits on a design pass" in card)
+PY
+check "$(KEEL="$B/keel" DOC="$RS/docs/s.md" python3 "$T/card.py")" "waiting ready True True" "the Course card: S2 waits on its design pass, S3 ready"
+git -C "$RS" checkout -q -b line "$SPLIT"
+python3 - "$RS/docs/s.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("Written by `build-review split`.\n", "Written by `build-review split`.\n\n> **Design pass.** the remainder redesigned: two steps below\n", 1))
+PY
+git -C "$RS" commit -qam "Docs: the design pass" -m "$AGENT"
+check "$(sheld S2)" "0" "a \`> **Design pass.**\` line in its section: released, the line alone (curation keeps it)"
+check "$(KEEL="$B/keel" DOC="$RS/docs/s.md" python3 "$T/card.py")" "ready ready False False" "  and the card reads it ready"
+git -C "$RS" checkout -q -b redesign "$SPLIT"
+python3 - "$RS/docs/s.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("## Open feedback", "### Redesign? — the landing's loop (D12)\n\n- **D12 — redesign?**\n\n  > **Design pass.** D12's options revised\n\n## Open feedback", 1))
+PY
+git -C "$RS" commit -qam "Docs: a later Redesign? item, passed" -m "$AGENT"
+check "$(sheld S2)" "3" "a design pass under a later \`### Redesign?\` after the split section: S2 still held (S8's landing review, round 2's review)"
+git -C "$RS" checkout -q -b trailer "$SPLIT"
+printf '\n' >> "$RS/docs/s.md"; git -C "$RS" commit -qam "Docs: the design pass" -m "Design-pass: docs/s.md S2" -m "$AGENT"
+check "$(sheld S2)" "0" "a commit carrying Design-pass: docs/s.md S2: released"
+sed -i.bak 's/· after: S1 · status: not started/· after: S1 · status: done 2026-11-28/' "$RS/docs/s.md" && rm -f "$RS/docs/s.md.bak"
+check "$(KEEL="$B/keel" DOC="$RS/docs/s.md" python3 "$T/card.py" | cut -d' ' -f1,3,4)" "done False False" "  built after the trailer's release: its card shows no open design pass (the landing review)"
+git -C "$RS" checkout -q -- docs/s.md
+git -C "$RS" checkout -q -b other "$SPLIT"
+printf '\n' >> "$RS/docs/s.md"; git -C "$RS" commit -qam "Docs: another" -m "Design-pass: docs/record/s.md S2" -m "$AGENT"
+check "$(sheld S2)" "3" "  one naming another doc releases nothing"
+git -C "$RS" checkout -q -b item "$SPLIT"
+printf '\n' >> "$RS/docs/s.md"; git -C "$RS" commit -qam "Docs: another" -m "Design-pass: docs/s.md D2" -m "$AGENT"
+check "$(sheld S2)" "3" "  nor one naming a D-item of the same number"
+git -C "$RS" checkout -q -b reply "$SPLIT"
+python3 - "$RS/docs/s.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("Written by `build-review split`.\n", "Written by `build-review split`.\n\n> **Revised.** the builder's own reading\n", 1))
+PY
+git -C "$RS" commit -qam "Docs: a reply" -m "$AGENT"
+check "$(sheld S2)" "3" "  nor a builder's reply in the section"
+
+# the doc absent at the ref (a seed's base): each tip that touched it is judged, and a tip holding the split's start
+# and its design pass releases it (S8's landing review: the item's spaces read it as a path and "pass", never released)
+RA="$T/split-absent"; git init -q "$RA"; git -C "$RA" commit -q --allow-empty -m "base"
+git -C "$RA" branch -q base
+git -C "$RA" checkout -q -b x
+mkdir -p "$RA/docs"; git -C "$RS" show "$SPLIT:docs/s.md" > "$RA/docs/s.md"
+git -C "$RA" add -A; git -C "$RA" commit -qm "Docs: split S1's open findings into S2 (D11-B)" -m "$AGENT"
+ka() { (cd "$RA" && python3 "$B/keel" held docs/s.md S2 --ref base) > "$T/sheld.out" 2>&1; echo $?; }
+check "$(ka)" "3" "the doc absent at the ref, one tip with the split and no pass: held"
+git -C "$RA" checkout -q -b y
+python3 - "$RA/docs/s.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("Written by `build-review split`.\n", "Written by `build-review split`.\n\n> **Design pass.** the remainder redesigned\n", 1))
+PY
+git -C "$RA" commit -qam "Docs: the design pass" -m "$AGENT"
+git -C "$RA" checkout -q base
+check "$(ka)" "0" "  a later tip holding that start and its design pass: released"
+# a seed's brief beside the architect's design worktree: the hold starts at the split's own commit, so the design pass
+# there releases it as it releases a D-item's (S8's landing review, round 2: it started at the seed tip and never released)
+RD="$T/split-seed"; git init -q "$RD"; mkdir -p "$RD/docs"; git -C "$RS" show "$SPLIT:docs/s.md" > "$RD/docs/s.md"
+git -C "$RD" add -A; git -C "$RD" commit -qm "Docs: split S1's open findings into S2 (D11-B)" -m "$AGENT"
+RDS=$(git -C "$RD" rev-parse HEAD)
+git -C "$RD" worktree add -q -b design "$T/split-design" "$RDS"
+python3 - "$T/split-design/docs/s.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("Written by `build-review split`.\n", "Written by `build-review split`.\n\n> **Design pass.** redesigned\n", 1))
+PY
+git -C "$T/split-design" commit -qam "Docs: the design pass" -m "$AGENT"
+git -C "$RD" checkout -q -b seed "$RDS"; mkdir -p "$RD/docs/handoff"
+printf 'Task: build S2\nSteps: S2 of %s/docs/s.md\n' "$T/split-design" > "$RD/docs/handoff/2026-11-28-s2.md"
+git -C "$RD" add -A; git -C "$RD" commit -qm "Docs: seed" -m "$AGENT"
+(cd "$RD" && python3 "$B/keel" held --brief docs/handoff/2026-11-28-s2.md) > "$T/sheld.out" 2>&1
+check "$?" "0" "a seed's brief naming the design worktree's doc, its design pass made there: released"
 echo
 [ $fails -eq 0 ] && echo "picks: all passed" || echo "picks: $fails failed"
 exit $((fails > 0))

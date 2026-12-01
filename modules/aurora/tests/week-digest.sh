@@ -9,6 +9,7 @@ set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 W="$D/bin/week-digest"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json"
@@ -17,7 +18,7 @@ check() {
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 P="$T/u/projects"; L="$T/u/.claude/projects"
-mkdir -p "$REGATTA_CONFIG" "$P/sec/docs" "$P/open/docs" "$P/transcripts/sec" "$P/transcripts/open"
+mkdir -p "$(cfg_own)" "$P/sec/docs" "$P/open/docs" "$P/transcripts/sec" "$P/transcripts/open"
 printf '{"repos": {"sec": {}, "open": {}},\n "scopes": {"node": {"file": "n", "repos": ["sec"], "confidential": true},\n  "pub": {"file": "p", "repos": ["open"]}}}\n' > "$CLAUDE_REPOS_JSON"
 slug() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 NOW=$(python3 -c 'import datetime as d; print(d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
@@ -191,6 +192,58 @@ import json, sys
 d = json.load(sys.stdin)
 print(d["machine"]["by"].get("weekly"), [s["session"] for s in d["sessions"] if s["session"].startswith("wk-")])')" "2 []" \
   "  weekly-run's /aurora and sextant-run's /sextant are a launcher's, as asks' sieve reads them"
+
+echo "transcript-mirror: another host's transcripts, pulled into the config dir, a second source labelled by host"
+MT="$(cfg_own wharf/transcripts)"; MR="$MT/peer-a"
+session "$MR/projects/transcripts/open/r1.jsonl" mir-arch-1 "MIRRORWORD archived on the other host"
+session "$MR/.claude-f/projects/-Users-z-projects-open--claude-worktrees-t/r2.jsonl" mir-live-2 "MIRRORWORD live on the other host"
+session "$MR/.claude/projects/-Users-z-projects-Sec/r3.jsonl" mir-sec-3 "PLUMWORD mirrored by mistake"
+session "$MR/projects/transcripts/sec/r4.jsonl" mir-sec-4 "PLUMWORD archived there"
+session "$MR/.claude/projects/-Users-z-work-q/r5.jsonl" mir-odd-5 "ODDWORD in no projects folder"
+date +%s > "$MT/peer-a.at"
+out=$("$W" --days 7); check $? 0 "exit 0"
+check "$(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c ODDWORD)" "2 0 0" \
+  "the mirror's open sessions quoted; a confidential scope's folder (in another case) and an unknown layout never"
+check "$(echo "$out" | grep -c '^### .* · mir-[a-z]* · from peer-a$')" 2 "  each mirrored session labelled by its host"
+check "$(echo "$out" | grep -o '^_2 sessions from peer-a.s mirror (pulled 0 min ago)._$')" "_2 sessions from peer-a's mirror (pulled 0 min ago)._" \
+  "  one line counts them by host, with the last whole pull"
+check "$(echo "$out" | grep -o '^_5 sessions of a confidential')" "_5 sessions of a confidential" \
+  "  the mirror's fenced files counted by name with this host's; the unknown layout's not counted as a scope's"
+check "$("$W" --days 7 --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(sorted((s["session"], s["host"]) for s in d["sessions"] if s["host"]), sum(1 for s in d["sessions"] if s["host"] is None) > 0)')" \
+  "[('mir-arch-1', 'peer-a'), ('mir-live-2', 'peer-a')] True" "--json: host, null for this host's sessions"
+out=$("$W" --days 7 --scope pub)
+check "$(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c ODDWORD)" "2 0 0" "--scope pub: its mirrored sessions, nothing else"
+out=$("$W" --days 7 --scope node)
+check "$(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c PLUMWORD)" "0 5" "--scope node: the scope's own pass reads its mirrored folders too"
+out=$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7)
+check "$(echo "$out" | grep -c 'MIRRORWORD\|PLUMWORD') $(echo "$out" | grep -c 'from peer-a')" "0 0" "a torn registry: no mirrored line quoted either"
+session "$T/elsewhere/projects/transcripts/open/l1.jsonl" link-1 "LINKWORD through a link"
+ln -s "$T/elsewhere" "$MT/linked"
+check "$("$W" --days 7 | grep -c 'LINKWORD\|from linked')" 0 "a host folder that is a link is never read"
+rm -f "$MT/linked"
+mkdir -p "$MT/peer-c/.claude-l" "$MT/peer-d/.claude"
+ln -s "$T/elsewhere/projects" "$MT/peer-c/projects"   # a layer below the host folder: its archive
+session "$T/elsewhere/live/-Users-z-projects-open/l2.jsonl" link-2 "LINKWORD live through a link"
+ln -s "$T/elsewhere/live" "$MT/peer-c/.claude-l/projects"   # a login's projects/
+ln -s "$T/elsewhere/live/-Users-z-projects-open" "$MT/peer-d/.claude/projects"   # a repo folder (one level in)
+mkdir -p "$MT/peer-d/.claude/x"; rm -f "$MT/peer-d/.claude/projects"; mkdir -p "$MT/peer-d/.claude/projects"
+ln -s "$T/elsewhere/live/-Users-z-projects-open" "$MT/peer-d/.claude/projects/-Users-z-projects-open"
+check "$("$W" --days 7 | grep -c 'LINKWORD\|from peer-c\|from peer-d')" 0 "  nor a layer below it, a login's projects/ or a repo folder that is one"
+rm -rf "$MT/peer-c" "$MT/peer-d"
+mkdir -p "$MT/peer-e/.claude/projects/-Users-z-projects-open"
+ln -s "$T/nowhere.jsonl" "$MT/peer-e/.claude/projects/-Users-z-projects-open/gone.jsonl"   # a dangling link
+out=$("$W" --days 7 2>&1); rc=$?
+check "$rc $(echo "$out" | grep -c 'Traceback\|from peer-e')" "0 0" "  a dangling link in the mirror: skipped, never a crash"
+rm -rf "$MT/peer-e"
+mkdir -p "$T/old2/modules"; cp -R "$D/../regatta" "$T/old2/modules/regatta"; cp -R "$D" "$T/old2/modules/aurora"
+sed -i.bak 's/^def mirror_fence(/def mirror_fence_gone(/' "$T/old2/modules/regatta/hooks/common.py" && rm -f "$T/old2/modules/regatta/hooks/common.py.bak"
+out=$("$T/old2/modules/aurora/bin/week-digest" --days 7 2>&1)
+check "$? $(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c '^_the transcript mirror not read: the regatta core predates mirror_fence')" "0 0 1" \
+  "a core without the mirror's fence: the mirror not read, said in one line"
+rm -rf "$MT"
 
 echo "an older core (no transcript.machine_start): the read refuses in one line, --promote-tags still runs"
 mkdir -p "$T/old/modules"; cp -R "$D/../regatta" "$T/old/modules/regatta"; cp -R "$D" "$T/old/modules/aurora"

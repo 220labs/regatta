@@ -12,12 +12,13 @@ set -u
 MOD="$(cd "$(dirname "$0")/.." && pwd)"   # the wharf module ($M is a fixture repo further down)
 HOOK="$MOD/hooks/checkpoint.py"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # The config dir, before any case moves HOME: the caller's when it names one (an overlay's private
 # values, and its `legacy` checkout where keel and autofinish are found until they move), else a
 # scratch one with an owner of its own, so the closing lines have someone to address. The core is
 # the one beside this module (lib/core_path.py).
 if [ -z "${REGATTA_CONFIG:-}" ]; then
-  export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$REGATTA_CONFIG/regatta"; echo Ada > "$REGATTA_CONFIG/regatta/owner"
+  export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own regatta)"; echo Ada > "$(cfg_own regatta/owner)"
 fi
 export REGATTA_CONFIG
 unset REGATTA_HOME REGATTA_LEGACY   # the config dir decides, as for a hook
@@ -66,6 +67,8 @@ export CLAUDE_HOOK_NO_AUTOFINISH=1
 # Nor the mid-turn push (midturn_push): a detached push behind every Bash case would race the
 # push cases. Its own cases below lift it and wait for the child (CLAUDE_HOOK_MIDTURN_WAIT).
 export CLAUDE_HOOK_NO_MIDTURN_PUSH=1
+export USAGE_DATA="$T/udata" USAGE_HOST="testhost" USAGE_CONFIG="$T/no-usage.json"
+export CLAUDE_HOOK_NO_BRANCH_LOG=1
 R=$(pwd -P)
 WA="$R/.claude/worktrees/a"
 WB="$R/.claude/worktrees/b"
@@ -150,6 +153,12 @@ ok "  without -u too" \
   '[ "$(tool A Bash "{\"command\":\"git push origin claude/x\"}")" = allow ]'
 ok "  --force-with-lease on claude/* (/finish rewrites)" \
   '[ "$(tool A Bash "{\"command\":\"git push --force-with-lease origin claude/x\"}")" = allow ]'
+ok "  a lease that names its head, /finish step 11.2's shape (queue-no-eat S9)" \
+  '[ "$(tool A Bash "{\"command\":\"git push --force-with-lease=refs/heads/claude/x:0123456789abcdef0123456789abcdef01234567 -u origin claude/x\"}")" = allow ]'
+ok "  and its empty form, the branch not on origin" \
+  '[ "$(tool A Bash "{\"command\":\"git push --force-with-lease=refs/heads/claude/x: -u origin claude/x\"}")" = allow ]'
+ok "  but a tip read inside the push is no one word: denied (the skill writes the sha)" \
+  '[ "$(tool A Bash "{\"command\":\"git push --force-with-lease=refs/heads/claude/x:\$(git rev-parse origin/claude/x) -u origin claude/x\"}")" = deny ]'
 ok "  a fully-qualified ref" \
   '[ "$(tool A Bash "{\"command\":\"git push origin HEAD:refs/heads/claude/x\"}")" = allow ]'
 ok "bare git push: denied even on a claude/* branch" \
@@ -354,6 +363,7 @@ os.environ.pop("CLAUDE_HOOK_NO_GITHUB", None); os.environ.pop("CLAUDE_HOOK_NO_PU
 cp.ROOT, cp.MAIN = repo, "main"
 common.repo_slug = lambda url: "o/r"
 common.token = lambda: "tok"
+common.forge = lambda *a, **k: "github"   # the origin is a local bare repo; GitHub is what is faked here
 
 MERGED = {"number": 169, "state": "closed", "merged_at": "2026-10-25T01:00:00Z",
           "html_url": "https://github.com/o/r/pull/169", "head": {"sha": "0" * 40}}
@@ -673,8 +683,13 @@ ev A Stop "" "$WA" >/dev/null; git -C "$WA" switch -q "$ahome"
 jq '.seen -= 7300' "$GA/owner.json" > "$T/o" && mv "$T/o" "$GA/owner.json"
 ok "owner idle > 2 h: next writer takes over" \
   '[ "$(tool B Edit "{\"file_path\":\"$WA/b\"}" "$WA")" = allow ] && jq -e ".session==\"sessB-0000\"" "$GA/owner.json" >/dev/null'
+owner_head_before=$(cat "$GA/owner-head.json" 2>/dev/null)
 ev A SessionEnd "" "$WA"; ok "SessionEnd of a non-owner keeps the lock" '[ -e "$GA/owner.json" ]'
+ok "  a non-owner cannot replace the owned HEAD snapshot" '[ "$(cat "$GA/owner-head.json" 2>/dev/null)" = "$owner_head_before" ]'
+owner_tip=$(git -C "$WA" rev-parse HEAD); owner_branch=$(git -C "$WA" branch --show-current)
 ev B SessionEnd "" "$WA"; ok "SessionEnd of the owner frees it" '[ ! -e "$GA/owner.json" ]'
+ok "  captures HEAD bound to that session and branch before releasing it" \
+  'jq -e --arg head "$owner_tip" --arg branch "$owner_branch" ".session==\"sessB-0000\" and .branch==\$branch and .head==\$head" "$GA/owner-head.json" >/dev/null'
 ok "no lock: inline python3/node/perl allowed, and they claim no lock" \
   '[ "$(bashc B "$HD" "$WA")" = allow ] && [ "$(bashc B "node -e 1; perl -e 1" "$WA")" = allow ] && [ ! -e "$GA/owner.json" ]'
 
@@ -700,10 +715,26 @@ ok "the new tab's first write by Bash (git commit) takes a marked lock" \
 echo d > "$WA/d"; ev A Stop "" "$WA" >/dev/null
 ok "  the old session's Stop then commits nothing and leaves the lock with the tab" \
   '[ -n "$(git -C "$WA" status --porcelain)" ] && jq -e ".session==\"sessB-0000\"" "$GA/owner.json" >/dev/null'
+git -C "$WA" add -A >/dev/null; git -C "$WA" commit -qm d >/dev/null; ev B SessionEnd "" "$WA"
+echo "hand-over by dispatch (typed-send Do 4: a typed dispatch hands the worktree to its run)"
+tool A Edit "{\"file_path\":\"$WA/a\"}" "$WA" >/dev/null
+jq ".handover = $(date +%s) | .handover_by = \"dispatch\"" "$GA/owner.json" > "$T/o" && mv "$T/o" "$GA/owner.json"
+ok "a new prompt in the sending session keeps a dispatch's hand-over, and its tag" \
+  '! ev A UserPromptSubmit "one more thing" "$WA" | grep -q "hand-over withdrawn" && jq -e ".session==\"sessA-0000\" and .handover and .handover_by==\"dispatch\"" "$GA/owner.json" >/dev/null'
+ok "  its own write keeps them too" \
+  '[ "$(tool A Edit "{\"file_path\":\"$WA/a\"}" "$WA")" = allow ] && jq -e ".handover and .handover_by==\"dispatch\"" "$GA/owner.json" >/dev/null'
+ok "  the run's first write takes the lock, unmarked" \
+  '[ "$(tool B Edit "{\"file_path\":\"$WA/b\"}" "$WA")" = allow ] && jq -e ".session==\"sessB-0000\" and (.handover|not) and (.handover_by|not)" "$GA/owner.json" >/dev/null'
+ok "  and the sending session is held out then" '[ "$(tool A Edit "{\"file_path\":\"$WA/a\"}" "$WA")" = deny ]'
 ok "claim() never writes over another session's fresh lock (taken while a hook ran), and says so" \
   '[ "$(python3 -c "import sys;sys.path.insert(0,sys.argv[1]);import checkpoint as c;from pathlib import Path;print(c.claim(Path(sys.argv[2]),\"sessA-0000\",\"x\"))" "$(dirname "$HOOK")" "$GA")" = False ] && jq -e ".session==\"sessB-0000\"" "$GA/owner.json" >/dev/null'
 git -C "$WA" add -A; git -C "$WA" commit -qm d
 ev B SessionEnd "" "$WA"; ev A SessionEnd "" "$WA"
+tool A Edit "{\"file_path\":\"$WA/a\"}" "$WA" >/dev/null
+jq ".handover = ($(date +%s) - 3*3600) | .handover_by = \"dispatch\"" "$GA/owner.json" > "$T/o" && mv "$T/o" "$GA/owner.json"
+ok "a dispatch's hand-over older than OWNER_TTL is withdrawn by a typed prompt (a run that never came)" \
+  'ev A UserPromptSubmit "still here" "$WA" | grep -q "hand-over withdrawn" && jq -e ".session==\"sessA-0000\" and (.handover|not)" "$GA/owner.json" >/dev/null'
+git -C "$WA" add -A; git -C "$WA" commit -qm d 2>/dev/null; ev A SessionEnd "" "$WA"
 
 echo "worktree independence (A's and B's own, separate worktrees)"
 tool A Edit "{\"file_path\":\"$WA/a\"}" "$WA" >/dev/null   # A re-claims its own worktree
@@ -1312,6 +1343,33 @@ ok "  a turn adding an answer line is pushed at once, inside the push spacing" \
   '[ "$(fotip)" = "$(git -C "$WD" rev-parse HEAD)" ]'
 ok "  ...and its reply is blocked once for the hand-over line, naming keel line" \
   '[ "$(echo "$out" | jq -r .decision)" = block ] && echo "$out" | jq -r .reason | grep -qF "keel line $WD/docs/m.md"'
+ok "  ...and sheep wait when the lookout is disarmed" \
+  'echo "$out" | jq -r .reason | grep -qF "sheep wait <doc>"'
+mkdir -p "$T/lk-armed" && printf 'armed\n' > "$T/lk-armed/lookout-armed"
+out_first=$(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'print(checkpoint.answer_link_block("claude/fb", ["docs/m.md"], {"last_assistant_message": "Wrote the memo."}) or "")')
+ok "  ...and sheep wait while the armed lookout has not read the doc's page yet" \
+  'echo "$out_first" | grep -qF "sheep wait <doc>" && ! echo "$out_first" | grep -qF "the lookout'\''s pass"'
+export ASK_CACHE_DIR="$T/lk-askc"; mkdir -p "$ASK_CACHE_DIR"
+(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'import json, os; m = checkpoint._memo_module(); p = m.line_plan(os.path.abspath("docs/m.md")); (m.state_dir() / m.LOOKOUT_STATE).write_text(json.dumps({"comments": {"%s@%s:%s" % (p["repo"], p["branch"], p["rel"]): {}}})); (m.ask_cache() / "asks.json").write_text(json.dumps({"asks": [{"repo": p["repo"], "branch": p["branch"], "rel": p["rel"], "item": "D1"}]}))')
+out_armed=$(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'print(checkpoint.answer_link_block("claude/fb", ["docs/m.md"], {"last_assistant_message": "Wrote the memo."}) or "")')
+ok "  ...and when the lookout is armed, says the lookout's pass hails this session with no sheep wait" \
+  'echo "$out_armed" | grep -qF "the lookout'\''s pass (every 15 min from helm'\''s ask poll) hails this session on a Save, a GitHub answer or new comments, so no wait is needed" && ! echo "$out_armed" | grep -qF "sheep wait"'
+# lookout-realtime S4: where the watch's heartbeat is fresh and it reads Spacesheep, the line says what `keel line` says
+# wbeat AGE HELD: the watch's heartbeat, AGE seconds old, the doc's page among its holds when HELD is 1 (its key keel's own)
+wbeat() { (cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'import json, os, sys, time; m = checkpoint._memo_module(); p = m.line_plan(os.path.abspath("docs/m.md")); k = "%s@%s:%s" % (p["repo"], p["branch"], p["rel"]); (m.state_dir() / m.WATCH_HB).write_text(json.dumps({"ts": time.time() - '"$1"', "pid": 1, "host": "watchhost", "sheep": True, "held": [k] if '"$2"' else []}))'); }
+wbeat 0 1
+out_watch=$(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'print(checkpoint.answer_link_block("claude/fb", ["docs/m.md"], {"last_assistant_message": "Wrote the memo."}) or "")')
+ok "  ...and when the lookout's watch holds the page, says the watch hails this session within a minute, no sheep wait" \
+  'echo "$out_watch" | grep -qF "the lookout'\''s watch on watchhost hails this session within a minute of a Save, a GitHub answer or new comments, so no wait is needed" && ! echo "$out_watch" | grep -qF "sheep wait"'
+wbeat 0 0
+out_swept=$(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'print(checkpoint.answer_link_block("claude/fb", ["docs/m.md"], {"last_assistant_message": "Wrote the memo."}) or "")')
+ok "  ...a page the watch sweeps rather than holds: the watch's words, with no minute promised" \
+  'echo "$out_swept" | grep -qF "the lookout'\''s watch on watchhost reads this page in its sweep" && ! echo "$out_swept" | grep -qF "within a minute"'
+python3 -c 'import json, sys, time; open(sys.argv[1], "w").write(json.dumps({"ts": time.time() - 600, "pid": 1, "host": "watchhost", "sheep": True}))' "$T/lk-armed/lookout-watch.json"
+out_stale=$(cd "$WD" && MEMO_STATE_DIR="$T/lk-armed" core 'print(checkpoint.answer_link_block("claude/fb", ["docs/m.md"], {"last_assistant_message": "Wrote the memo."}) or "")')
+ok "  ...a heartbeat 10 minutes old: the pass's words again" \
+  'echo "$out_stale" | grep -qF "the lookout'\''s pass (every 15 min" && ! echo "$out_stale" | grep -qF "watch on"'
+rm -rf "$T/lk-armed" "$T/lk-askc"; unset ASK_CACHE_DIR
 ok "  ...and what the line lacks" 'echo "$out" | jq -r .reason | grep -qF "no line ends with the file link [m.md]($WD/docs/m.md#L1)"'
 FM=$(form "$WD/docs/m.md")
 printf -- '- **D2 — And this?**\n  ➤ Answer: no.\n' >> "$WD/docs/m.md"
@@ -1510,6 +1568,29 @@ ok "  git commit on that main: still denied" \
 out=$(ev A UserPromptSubmit "dream" "$V")
 ok "  the prompt note names the in-place records, not a bare 'writes here are denied'" \
   'echo "$out" | jq -r .hookSpecificOutput.additionalContext | grep -qF "in-place records (memory, dreams, log.md)"'
+ok "  ...and, its records tracked (pr route: vault), knowledge-commit's recipe" \
+  'echo "$out" | jq -r .hookSpecificOutput.additionalContext | grep -qF "committed by the hooks or \`knowledge-commit notes -m"'
+# a scope's knowledge home: in_place git-ignored, a plain PR repo by `pr route`, where knowledge-commit
+# exits 2 (evolve-in-place-followups, 2026-11-29: the note sent every anchor's session to it)
+KH="$T/acme-knowledge"; mkdir -p "$KH/.claude" "$KH/dreams" "$KH/evolve"
+printf '.claude/worktrees/\ndreams/\nevolve/\n!.env.example\n' > "$KH/.gitignore"
+printf '{"checkpoint": true, "main": "main", "in_place": ["dreams/", "evolve/"]}\n' > "$KH/.claude/workflow.json"
+git -C "$KH" init -q -b main && git -C "$KH" add -A && git -C "$KH" commit -qm base
+echo d > "$KH/dreams/2026-11-29.md"
+out=$(ev A UserPromptSubmit "dream" "$KH")
+ok "a knowledge home on main (in_place git-ignored): the note says nothing commits them, never knowledge-commit" \
+  'c=$(echo "$out" | jq -r .hookSpecificOutput.additionalContext); echo "$c" | grep -qF "in-place records (dreams, evolve)" && echo "$c" | grep -qF "nothing commits them" && ! echo "$c" | grep -qF "committed by the hooks or"'
+ok "  ...and still a worktree for anything else" \
+  'echo "$out" | jq -r .hookSpecificOutput.additionalContext | grep -qF "git worktree add .claude/worktrees/<topic>"'
+# the note judges the records it names (this checkout's workflow.json, sync.py's untracked overlay included), never
+# only main's tracked file: an overlay's in_place over records main tracks is the vault's note (round 1's finding)
+KO="$T/overlay-records"; mkdir -p "$KO/memory/p" && echo m > "$KO/memory/p/a.md"
+git -C "$KO" init -q -b main && git -C "$KO" add -A && git -C "$KO" commit -qm base
+mkdir -p "$KO/.claude"; echo .claude/workflow.json >> "$KO/.git/info/exclude"
+printf '{"checkpoint": true, "main": "main", "in_place": ["memory/"]}\n' > "$KO/.claude/workflow.json"
+out=$(ev A UserPromptSubmit "note" "$KO")
+ok "an overlay's in_place over records main tracks: the vault's note, never 'git ignores them'" \
+  'c=$(echo "$out" | jq -r .hookSpecificOutput.additionalContext); echo "$c" | grep -qF "committed by the hooks or" && ! echo "$c" | grep -qF "nothing commits them"'
 echo more >> "$V/log.md"; echo d > "$V/dreams/x.md"
 out=$(ev A Stop "" "$V")
 ok "  Stop with only in-place dirt on main: no 'slipped past' warning" '! echo "$out" | grep -q "slipped past"'
@@ -1566,6 +1647,18 @@ ok "  a prompt in a fresh spawn before any write: no false checkpoints-OFF nag" 
   '! ev C UserPromptSubmit "hi" "$R/.claude/worktrees/bridge-r6" | grep -q "checkpoints are OFF"'
 ok "    but a prompt where it has commits of its own still gets it" \
   'ev C UserPromptSubmit "hi" "$R/.claude/worktrees/bridge-r5" | grep -q "checkpoints are OFF"'
+# With the branch-sessions log on (trim-builder-join's review): the recorder records only, so the
+# adoption is judge_bash's own: the 🌿 note, the lock on the claude/* name, a quiet next prompt.
+spawn bridge-r7
+out=$(jq -nc --arg c "$R/.claude/worktrees/bridge-r7" \
+  '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:"git commit --allow-empty -m x"},session_id:"sessC-0000",cwd:$c}' \
+  | env -u CLAUDE_HOOK_NO_BRANCH_LOG CHECKPOINT_BRANCH_LOG_WAIT=1 python3 "$HOOK")
+ok "  with the branch log on, a Bash git write's adoption says 🌿 and no false could-not-rename" \
+  'echo "$out" | grep -q "🌿" && ! echo "$out" | grep -q "could not rename"'
+ok "    the lock records the claude/* name" \
+  'case "$(jq -r .branch "$(git -C "$R/.claude/worktrees/bridge-r7" rev-parse --absolute-git-dir)/claude/owner.json")" in claude/*-bridge-r7) true ;; *) false ;; esac'
+ok "    and the next prompt says nothing of a branch changed under it" \
+  '! ev C UserPromptSubmit "hi" "$R/.claude/worktrees/bridge-r7" | grep -q "branch changed under"'
 
 echo "the /move marker: a worktree whose branch went on elsewhere takes no writes (teleport design E4)"
 WM="$R/.claude/worktrees/mv"; git -C "$R" worktree add -q "$WM" -b claude/laptop/2026-10-02-mv main
@@ -1576,7 +1669,8 @@ printf '{"to": "buildbox", "session": "65046969-aaaa", "from_session": "sessA-00
   "$(date +%s)" > "$GM/teleported.json"
 HM=$(core 'print(common.host_name())')
 LAPTOP=$(core 'print(common.LAPTOP)')   # the config's laptop, the host that types every leg (a word without one)
-if [ "$HM" = "$LAPTOP" ]; then back="/move --from-buildbox 'mv' to bring it back"; else back="on $LAPTOP: /move --to-home sends it back"; fi
+HLAP=$(core 'print(common.is_laptop(common.host_name()))')   # this host one of the laptops (regatta/laptops), as moved_reason judges
+if [ "$HLAP" = True ]; then back="/move --from-buildbox 'mv' to bring it back"; else back="on $LAPTOP: /move --to-home sends it back"; fi
 ok "Edit there, even by the lock's owner: denied, the reason says where it went and the way back" \
   'toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qF "moved to buildbox at" \
    && toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qF "$back"'
@@ -1617,14 +1711,67 @@ ok "a marker whose time is out of range (ns, say) still denies — never a crash
   'toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qF "moved to buildbox at ?"'
 printf '{"to": "%s", "session": null, "at": %s, "branch": "claude/laptop/2026-10-02-mv", "pending": true}\n' \
   "$LAPTOP" "$(date +%s)" > "$GM/teleported.json"
+# from a laptop no pull road leads to a laptop (docs/two-laptops-2026-11-19.md): a caller's live config on one
+if [ "$HLAP" = True ]; then pend="Once $LAPTOP answers: /move --to-$LAPTOP here"; else pend="On $LAPTOP: /move --from-"; fi
 ok "a pending marker: the reason names the target and the line to type there" \
   'toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qF "waiting to move to $LAPTOP" \
-   && toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qE "On $LAPTOP: /move --from-[a-z0-9-]+ '"'"'mv'"'"'"'
+   && toolreason A Edit "{\"file_path\":\"$WM/a\"}" "$WM" | grep -qF "$pend"'
 printf 'not json' > "$GM/teleported.json"
 ok "an unreadable marker blocks nothing (never a stuck worktree over a bad file)" \
   '[ "$(tool A Edit "{\"file_path\":\"$WM/a\"}" "$WM")" = allow ]'
 rm "$GM/teleported.json"
 ok "the marker gone (the work came back): writes allowed again" '[ "$(tool A Edit "{\"file_path\":\"$WM/a\"}" "$WM")" = allow ]'
+echo "  the push guard reads the marker three ways (code-quality S1): a marker it cannot read refuses the push"
+mvpush='{"command":"git push -u origin claude/laptop/2026-10-02-mv"}'
+printf 'not json' > "$GM/teleported.json"
+ok "  a malformed marker: the push denied, the error in the reason" \
+  'toolreason A Bash "$mvpush" "$WM" | grep -qF "teleported.json is not JSON"'
+ok "    …and through -C from the primary" \
+  'toolreason B Bash "{\"command\":\"git -C $WM push -u origin claude/laptop/2026-10-02-mv\"}" "$R" | grep -qF "teleported.json is not JSON"'
+printf '[1]\n' > "$GM/teleported.json"
+ok "  a marker that is JSON but no object: denied" 'toolreason A Bash "$mvpush" "$WM" | grep -qF "holds no JSON object"'
+rm "$GM/teleported.json"; mkdir "$GM/teleported.json"
+ok "  an unreadable marker (a folder in its place): the push denied with the error" \
+  'toolreason A Bash "$mvpush" "$WM" | grep -qF "cannot be read (IsADirectoryError"'
+ok "    while an Edit there is still allowed: the write guard reads it as before" \
+  '[ "$(tool A Edit "{\"file_path\":\"$WM/a\"}" "$WM")" = allow ]'
+rmdir "$GM/teleported.json"
+# a Target.state that raises (a git that times out, say) cannot be staged through the hook's stdin: run main() in-process
+cat > "$T/state_raises.py" <<'PYSTATE'
+import io, json, os, sys
+for k in [k for k in os.environ if k.startswith(("DISPATCH_", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"))]:
+    del os.environ[k]
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+if sys.argv[4] == "state":
+    def boom(self):
+        raise OSError("probe: the git dir")
+    checkpoint.Target.state = property(boom)
+else:   # resolve_dir: Path.is_dir() raises PermissionError under a folder it may not read, before Python 3.14
+    def boom(*a):
+        raise PermissionError(13, "probe: Permission denied")
+    checkpoint.resolve_dir = boom
+sys.stdin = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "sessA-0000",
+                                    "cwd": sys.argv[2], "tool_input": {"command": sys.argv[3]}}))
+checkpoint.main()
+PYSTATE
+ok "  a Target.state that raises: the push denied with the error in the reason" \
+  'python3 "$T/state_raises.py" "$MOD/hooks" "$WM" "git push -u origin claude/laptop/2026-10-02-mv" state \
+   | jq -r ".hookSpecificOutput.permissionDecisionReason // empty" | grep -F "could not be judged (OSError: probe: the git dir)" | grep -qF "No marker file is involved"'
+ok "  a -C whose folder raises as it resolves: denied with the error, never a crash past main's later denials" \
+  'python3 "$T/state_raises.py" "$MOD/hooks" "$R" "git -C $WM push -u origin claude/laptop/2026-10-02-mv" resolve \
+   | jq -r ".hookSpecificOutput.permissionDecisionReason // empty" | grep -F "could not be judged (PermissionError" | grep -qF "No marker file is involved"'
+python3 -c 'import sys; sys.stdout.write("[" * 200000)' > "$GM/teleported.json"
+ok "  a marker nested past the JSON decoder's depth: denied, never a crash that lets the push through" \
+  'toolreason A Bash "$mvpush" "$WM" | grep -qF "teleported.json is not JSON ("'
+rm "$GM/teleported.json"
+ok "  no marker: the push allowed, as on main" '[ "$(tool A Bash "$mvpush" "$WM")" = allow ]'
+mkdir -p "$T/plainpush"
+ok "  a push through -C naming a plain folder (no git dir, so no marker): allowed, as on main" \
+  '[ "$(tool B Bash "{\"command\":\"git -C $T/plainpush push -u origin claude/laptop/2026-10-02-mv\"}" "$R")" = allow ]'
+mkdir -p "$T/lostwt"; printf 'gitdir: %s\n' "$T/no-such-gitdir" > "$T/lostwt/.git"
+ok "  a push through -C naming a worktree whose git dir is gone: allowed, as on main (git refuses it), never the marker's text" \
+  '[ "$(tool B Bash "{\"command\":\"git -C $T/lostwt push -u origin claude/laptop/2026-10-02-mv\"}" "$R")" = allow ]'
 
 echo "session titles (A4): Stop names the session <repo>: <topic> from its branch, once"
 WT="$R/.claude/worktrees/titles"; git -C "$R" worktree add -q "$WT" -b claude/laptop/2026-10-04-title-demo main
@@ -1695,10 +1842,57 @@ ok "unattended: the repo's unattended_deny_regex is denied" '[ "$(ut "python3 sc
 ok "  attended, the same call is allowed" \
   '[ "$(tool A Bash "{\"command\":\"python3 scripts/ha.py call light.turn_on\"}" "$UW")" = allow ]'
 ok "unattended: a reading ha.py is allowed" '[ "$(ut "python3 scripts/ha.py state light.kitchen")" = allow ]'
+ok "a number before a redirect stays a word every guard reads, the fd of 2>&1 too (ci-line-every-repo's review round 2)" \
+  '[ "$(cd "$MOD/hooks" && python3 -c "import checkpoint as c; print([w for w, _, _ in c.simple_commands(\"t.py --tier 2 > o 2>&1\")])")" = "[['"'"'t.py'"'"', '"'"'--tier'"'"', '"'"'2'"'"', '"'"'2'"'"']]" ]'
 ok "unattended: any --live-ok or --estate-ok is denied — nobody gave that yes" \
   '[ "$(ut "python3 scripts/other.py --live-ok")" = deny ] && [ "$(ut "bin/x --estate-ok")" = deny ]'
 ok "unattended: ordinary work (tests, git status) is allowed" \
   '[ "$(ut "bash scripts/test.sh && git status")" = allow ]'
+
+echo "an unattended run starts no check-line suite the PR's CI runs (ci-line-every-repo)"
+# a repo whose .github/ci/line declares two of its check line's three commands; origin/main holds it
+C="$T/ciline"; mkdir -p "$C/.claude" "$C/tests" "$C/tools" "$C/.github/ci" && git -C "$C" init -q -b main \
+  && printf '{"checkpoint": true, "main": "main"}' > "$C/.claude/workflow.json" \
+  && printf '%s\n' '- check: `bash tests/check.sh && bash tests/other.sh && ./tools/lint.sh`' > "$C/AGENTS.md" \
+  && printf '%s\n' '# what check.yml runs' 'bash tests/check.sh' '' './tools/lint.sh' > "$C/.github/ci/line" \
+  && for f in tests/check.sh tests/other.sh tests/test_one.sh tools/lint.sh; do printf 'true\n' > "$C/$f"; done \
+  && chmod +x "$C/tools/lint.sh" && printf '.claude/worktrees/\n' > "$C/.gitignore" \
+  && git -C "$C" add -A && git -C "$C" commit -q -m base && git -C "$C" update-ref refs/remotes/origin/main HEAD
+C=$(cd "$C" && pwd -P); CW="$C/.claude/worktrees/c"
+git -C "$C" worktree add -q "$CW" -b claude/test-ciline main
+ct() { CLAUDE_UNATTENDED=dispatch tool A Bash "$(jq -nc --arg c "$1" '{command:$c}')" "$CW"; }
+ok "unattended: a suite CI's declared line runs, started by hand, is denied" '[ "$(ct "bash tests/check.sh")" = deny ]'
+ok "  by any spelling: a direct exec, an absolute path, after a cd, under timeout or nohup, in bash -c" \
+  '[ "$(ct "./tools/lint.sh")" = deny ] && [ "$(ct "bash $CW/tests/check.sh")" = deny ] && [ "$(ct "cd tests && bash check.sh")" = deny ] && [ "$(ct "timeout 600 bash -x tests/check.sh")" = deny ] && [ "$(ct "nohup bash tests/check.sh > o 2>&1 &")" = deny ] && [ "$(ct "bash -c \"bash tests/check.sh\"")" = deny ]'
+ok "  and the reason says to run it through check --ci" \
+  'CLAUDE_UNATTENDED=dispatch toolreason A Bash "{\"command\":\"bash tests/check.sh\"}" "$CW" | grep -q "bin/check $CW --ci --out"'
+ok "unattended: a check-line command CI does not run (check's UNRUN line) is allowed" '[ "$(ct "bash tests/other.sh")" = allow ]'
+ok "unattended: a single case file, a parse and a read are allowed" \
+  '[ "$(ct "bash tests/test_one.sh")" = allow ] && [ "$(ct "bash -n tests/check.sh")" = allow ] && [ "$(ct "cat tests/check.sh")" = allow ]'
+ok "attended: the same suite is allowed" '[ "$(tool A Bash "{\"command\":\"bash tests/check.sh\"}" "$CW")" = allow ]'
+ok "unattended: the same script with other arguments is another command (a branch's --strict, a --list-shards), allowed" \
+  '[ "$(ct "bash tests/check.sh --strict")" = allow ] && [ "$(ct "bash tests/check.sh --list-shards")" = allow ]'
+ok "unattended: a long option holding a c is no -c cluster: bash --noexec is a parse, allowed" \
+  '[ "$(ct "bash --noexec tests/check.sh")" = allow ] && [ "$(ct "bash --norc tests/check.sh")" = deny ]'
+ok "  and a cluster holding n (bash -xn) is a parse too, while the script's own -n is an argument" \
+  '[ "$(ct "bash -xn tests/check.sh")" = allow ] && [ "$(ct "bash tests/check.sh -n")" = allow ]'
+ok "  a digit cluster too (zsh -1n), and a lint that names a script is no run of it" \
+  '[ "$(ct "zsh -1n tests/check.sh")" = allow ] && [ "$(cd "$MOD/hooks" && python3 -c "import checkpoint as c; print(c.script_at([\"shellcheck\", \"x.sh\"]), c.script_at([\"bash\", \"-x\", \"x.sh\"]))")" = "None 2" ]'
+ok "unattended: under 2>&1, a pipe to tee or 2>/dev/null the suite is still the suite" \
+  '[ "$(ct "bash tests/check.sh 2>&1 | tee log")" = deny ] && [ "$(ct "bash tests/check.sh 2>/dev/null")" = deny ]'
+ok "unattended: another repo's suite is no check of this run's branch, allowed" \
+  '[ "$(CLAUDE_UNATTENDED=dispatch tool A Bash "{\"command\":\"bash $CW/tests/check.sh\"}" "$UW")" = allow ]'
+printf 'bash tests/other.sh\n' >> "$CW/.github/ci/line"
+ok "unattended: the branch's own declaration widens nothing (origin/main's is read, as check reads it)" \
+  '[ "$(ct "bash tests/other.sh")" = allow ]'
+git -C "$CW" checkout -q -- .github/ci/line
+printf '[ "$1" = line ] && echo "{ [ ! -f x ] || bash tests/other.sh; }"\n' > "$CW/.github/ci/share.sh"
+ok "unattended: with a share.sh its line is CI's: what it holds is denied, the declaration is not read" \
+  '[ "$(ct "bash tests/other.sh")" = deny ] && [ "$(ct "bash tests/check.sh")" = allow ]'
+printf 'exit 1\n' > "$CW/.github/ci/share.sh"
+ok "unattended: a share.sh that fails denies nothing (never fallback_bash's deny of every .sh)" \
+  '[ "$(ct "bash tests/other.sh")" = allow ] && [ "$(ct "bash tests/check.sh")" = allow ]'
+rm -f "$CW/.github/ci/share.sh"
 shed=$(cd "$MOD/hooks" && CLAUDE_UNATTENDED=dispatch python3 - <<'PYSHED'
 import importlib.util as u
 s = u.spec_from_file_location("cp_shed", "checkpoint.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
@@ -1808,6 +2002,26 @@ mkdir -p "$T/rh/Library/Caches/run-seed/force"
 FJ=$(jq -nc --arg p "$T/rh/Library/Caches/run-seed/force/s1" '{file_path:$p,content:"x"}')
 ok "  …and by the Write tool, attended or not" \
   '[ "$(HOME="$T/rh" tool A Write "$FJ" "$UW")" = deny ] && [ "$(HOME="$T/rh" CLAUDE_UNATTENDED=dispatch tool A Write "$FJ" "$UW")" = deny ]'
+om=$(cd "$MOD/hooks" && env -u CLAUDE_UNATTENDED HOME="$T/rh" python3 - <<'PYOVER'
+import importlib.util as u
+s = u.spec_from_file_location("cp_over", "checkpoint.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
+home = m.os.environ["HOME"]
+OR = "/Library/Caches/run-seed/overrule"   # each home spelled in two halves: the publish gate reads a typed home path
+T, H, HB = "~", "$" + "HOME", "$" + "{HOME}"
+deny = ["touch " + T + OR + "/s1", "echo x > " + H + OR + "/s1", "mkdir -p " + HB + OR, "cp /tmp/m " + home + OR + "/s1"]
+allow = ["ls " + T + OR, "cat " + T + OR + "/s1"]
+why = lambda c: str((m.handle_bash(c, m.Path("/tmp"), None) or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason"))
+both = "ls " + T + OR + " && touch " + T + "/Library/Caches/run-seed/force/s1"   # the force write is what it denies
+print([c for c in deny if not m.record_write(c, m.force_re())], [c for c in allow if m.record_write(c, m.force_re())],
+      [c for c in deny if "the overrule mark" not in why(c)] + ([both] if "the force mark" not in why(both) else []))
+PYOVER
+)
+ok "every session: a hand write of the overrule mark by Bash is denied, naming that mark; a read is not (scope-judge-override)" \
+  '[ "$om" = "[] [] []" ]'
+mkdir -p "$T/rh/Library/Caches/run-seed/overrule"
+OJ=$(jq -nc --arg p "$T/rh/Library/Caches/run-seed/overrule/s1" '{file_path:$p,content:"x"}')
+ok "  …and by the Write tool, attended or not" \
+  '[ "$(HOME="$T/rh" tool A Write "$OJ" "$UW")" = deny ] && [ "$(HOME="$T/rh" CLAUDE_UNATTENDED=dispatch tool A Write "$OJ" "$UW")" = deny ]'
 mkdir -p "$T/rh/Library/Logs/claude-weekly/plans/s1"
 RJ=$(jq -nc --arg p "$T/rh/Library/Logs/claude-weekly/plans/s1/plan.json" '{file_path:$p,content:"{}"}')
 ok "  …and by the Write tool, unattended only" \
@@ -2027,8 +2241,17 @@ out=$(nct Bash '{"command":"git push -u origin claude/laptop/2026-10-18-x"}' "$R
 ok "  even the allowed shape: no core, no check of the /move marker" '[ "$(dec "$out")" = deny ]'
 out=$(nct Bash '{"command":"cd /x && git commit -qm x"}' "$P")
 ok "a git verb that writes: denied" '[ "$(dec "$out")" = deny ]'
-out=$(nct Edit "{\"file_path\":\"$P/y.txt\"}" "$P")
+# No file is written by nct. A synthetic path below / stays outside any checkout
+# around TMPDIR; that parent checkout correctly makes the missing-core guard deny $P.
+out=$(nct Edit '{"file_path":"/checkpoint-no-git-fixture/y.txt"}' /)
 ok "an Edit outside any git work tree: passes, said once" '[ "$out" = rc=0 ] && [ "$(grep -cF "$LINE" "$T/nc.err")" = 1 ]'
+mkdir "$P/.git"
+out=$(nct Edit "{\"file_path\":\"$P/y.txt\"}" "$P")
+ok "an empty .git directory (a sandbox mount point): still no checkout" '[ "$out" = rc=0 ]'
+: > "$P/.git/HEAD"
+out=$(nct Edit "{\"file_path\":\"$P/y.txt\"}" "$P")
+ok "a populated .git directory with incomplete metadata: still refused" '[ "$(dec "$out")" = deny ]'
+rm "$P/.git/HEAD"; rmdir "$P/.git"
 out=$(nct Bash '{"command":"bash ~/projects/layer/bootstrap.sh --config"}' "$R")
 ok "  the fix itself, and a read: pass" '[ "$out" = rc=0 ] && [ "$(nct Bash "{\"command\":\"git status\"}" "$R")" = rc=0 ]'
 # B1 finish review: the floor is fallback_bash()'s, bar LIVEISH_RE, and a stale core can be pulled
@@ -2091,6 +2314,10 @@ ok "a Codex write in a free worktree: allowed, and no lock written" \
   '[ "$(vtool codex Write "{\"file_path\":\"$VW/v.txt\"}" "$VW")" = allow ] && [ ! -e "$VG/owner.json" ]'
 ok "  nor by a git write in Bash" \
   '[ "$(vtool codex Bash "{\"command\":\"git commit -qam x\"}" "$VW")" = allow ] && [ ! -e "$VG/owner.json" ]'
+ok "a Codex unattended run is denied a check-line suite CI runs, as a Claude run is (ci-line-every-repo)" \
+  '[ "$(vtool codex Bash "{\"command\":\"bash tests/check.sh\"}" "$CW" REGATTA_UNATTENDED=1)" = deny ] && [ "$(vtool codex Bash "{\"command\":\"bash tests/other.sh\"}" "$CW" REGATTA_UNATTENDED=1)" = allow ]'
+ok "zsh -1c is a -c cluster, as on main: a Codex unattended push of main and an attended ready --undo in it are denied" \
+  '[ "$(vtool codex Bash "{\"command\":\"zsh -1c \\\"git push origin HEAD:main\\\"\"}" "$CW" REGATTA_UNATTENDED=1)" = deny ] && [ "$(tool A Bash "{\"command\":\"zsh -1c \\\"gh pr ready 5 --undo\\\"\"}" "$CW")" = deny ]'
 ok "a Claude session takes it as before" \
   '[ "$(tool A Edit "{\"file_path\":\"$VW/v.txt\"}" "$VW")" = allow ] && jq -e ".session==\"sessA-0000\"" "$VG/owner.json" >/dev/null'
 ok "  and an Antigravity write beside it is not locked out, nor takes it over" \
@@ -2141,5 +2368,283 @@ ok "  attended, \`gh api\`: allowed (the list is the unattended run's)" \
   '[ "$(vtool codex Bash "{\"command\":\"gh api user\"}" "$VW")" = allow ]'
 ok "a Codex write into another checkout remembers no claim (remember_claim, VENDOR)" \
   '[ "$(vtool codex Write "{\"file_path\":\"$VW/r.txt\"}" "$R")" = allow ] && ! ls "$(git -C "$R" rev-parse --absolute-git-dir)/claude/" 2>/dev/null | grep -q "^claimed-codex"'
+
+echo ".git directory writes: refused for Claude and vendor file tools alike"
+ok "Write into <primary>/.git/config: denied" \
+  '[ "$(tool A Write "{\"file_path\":\"$R/.git/config\"}" "$VW")" = deny ]'
+ok "  and <primary>/.git/hooks/post-commit by an Antigravity payload: denied" \
+  '[ "$(vtool antigravity Write "{\"file_path\":\"$R/.git/hooks/post-commit\"}" "$VW")" = deny ]'
+ok "  Edit of the worktree .git file itself: denied" \
+  '[ "$(tool A Edit "{\"file_path\":\"$VW/.git\"}" "$VW")" = deny ]'
+ok "  MultiEdit of a relative .git/config path: denied" \
+  '[ "$(tool A MultiEdit "{\"file_path\":\".git/config\"}" "$R")" = deny ]'
+ln -s "$R/.git" "$T/git-dir-link"
+ok "  Write through a symlink into .git: denied" \
+  '[ "$(tool A Write "{\"file_path\":\"$T/git-dir-link/hooks/pre-push\"}" "$VW")" = deny ]'
+git init -q --separate-git-dir="$T/sep-git" "$T/sep-wt"
+ok "  Write into a --separate-git-dir without .git in its path: denied" \
+  '[ "$(tool A Write "{\"file_path\":\"$T/sep-git/hooks/post-commit\"}" "$VW")" = deny ]'
+ok "  while .github and .gitignore inside the worktree stay allowed" \
+  '[ "$(tool A Write "{\"file_path\":\"$VW/.github/x.yml\"}" "$VW")" = allow ] && [ "$(tool A Edit "{\"file_path\":\"$VW/.gitignore\"}" "$VW")" = allow ]'
+
+echo "worktree_allow.py: worktrees never ask, and an unattended run refuses every other permission prompt (unattended-ask-deny)"
+WA_HOOK="$MOD/hooks/worktree_allow.py"
+wa_req() { jq -nc --arg t "$1" --argjson i "$2" --arg c "${3:-$VW}" \
+  '{hook_event_name:"PermissionRequest",tool_name:$t,tool_input:$i,session_id:"sessA-0000",agent_id:"a2b2e92a",agent_type:"principal-architect",cwd:$c}' \
+  | env "${@:4}" python3 "$WA_HOOK"; }
+ok "install.sh --hooks wires worktree_allow.py on PermissionRequest with no matcher (reaches Bash and every tool)" \
+  'sh "$MOD/install.sh" --hooks | jq -e ".hooks.PermissionRequest == [{\"hooks\": [{\"type\": \"command\", \"command\": (\"python3 \\\"\" + .hooks.PermissionRequest[0].hooks[0].command[9:-1] + \"\\\"\")}]}] and (.hooks.PermissionRequest[0].hooks[0].command | endswith(\"/hooks/worktree_allow.py\\\"\"))" >/dev/null'
+ok "EnterWorktree into a worktree under .claude/worktrees/: allowed, attended and unattended alike" \
+  '[ "$(wa_req EnterWorktree "{\"path\":\"$VW\"}" "$R" | jq -r .hookSpecificOutput.decision.behavior)" = allow ] \
+   && [ "$(wa_req EnterWorktree "{\"path\":\"$VW\"}" "$R" CLAUDE_UNATTENDED=dispatch | jq -r .hookSpecificOutput.decision.behavior)" = allow ]'
+ok "attended: a subagent Bash cp from .claude-acct-a/.../tool-results/ gets no hook decision (the session keeps its ask)" \
+  '[ -z "$(wa_req Bash "{\"command\":\"cp /cfg/.claude-acct-a/projects/-p/s/tool-results/webfetch.pdf /tmp/paper.pdf\"}" "$VW")" ]'
+for m in CLAUDE_UNATTENDED REGATTA_UNATTENDED; do
+  out=$(wa_req Bash '{"command":"cp /cfg/.claude-acct-a/projects/-p/s/tool-results/webfetch.pdf /tmp/paper.pdf"}' "$VW" "$m=dispatch")
+  ok "unattended ($m): a subagent Bash cp from tool-results/ is denied at once with the unattended reason" \
+    '[ "$(echo "$out" | jq -r .hookSpecificOutput.decision.behavior)" = deny ] \
+     && [ "$(echo "$out" | jq -r .hookSpecificOutput.decision.message)" = "refused: unattended run, no one to approve; take another road" ]'
+done
+EW_DISC='{"action":"remove","discard_changes":true}'
+ok "unattended: ExitWorktree with discard_changes is denied with the unattended reason; attended keeps its ask" \
+  '[ "$(wa_req ExitWorktree "$EW_DISC" "$VW" CLAUDE_UNATTENDED=dispatch | jq -r .hookSpecificOutput.decision.behavior)" = deny ] \
+   && [ -z "$(wa_req ExitWorktree "$EW_DISC" "$VW")" ]'
+
+echo "branch-sessions.jsonl (trim-builder-join): (session, repo, branch, ts) recorded across worktrees, adopted subagents, and git -C"
+if [ -f "$(dirname "$MOD")/plumb/bin/usage-report" ]; then
+  unset CLAUDE_HOOK_NO_BRANCH_LOG
+  export CHECKPOINT_BRANCH_LOG_WAIT=1
+  BS_DIR="$T/bs-proj"
+  mkdir -p "$BS_DIR/harbor/.claude" "$T/bs-outside" "$T/bs-origin.git"
+  git -C "$T/bs-origin.git" init -q --bare
+  git -C "$BS_DIR/harbor" init -q -b main
+  printf '.claude/worktrees/\n' > "$BS_DIR/harbor/.gitignore"
+  printf '{"checkpoint": true, "main": "main"}\n' > "$BS_DIR/harbor/.claude/workflow.json"
+  git -C "$BS_DIR/harbor" add .gitignore .claude/workflow.json && git -C "$BS_DIR/harbor" commit -q -m base
+  git -C "$BS_DIR/harbor" remote add origin "$T/bs-origin.git" && git -C "$BS_DIR/harbor" push -q origin main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/sub" -b worktree-sub main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/cross" -b claude/testhost/2026-11-24-cross main
+  BS_LOG="$USAGE_DATA/$USAGE_HOST/branch-sessions.jsonl"
+  rm -f "$BS_LOG"
+  (
+    export HOME="$T/bs-home"
+    mkdir -p "$HOME"
+    export REGATTA_CONFIG="$T/bs-regcfg"
+    mkdir -p "$(cfg_own regatta)"
+    printf '%s\n' "$BS_DIR" > "$(cfg_own regatta/projects)"
+    printf 'Test\n' > "$(cfg_own regatta/owner)"
+    # 1. Subagent spawned worktree adopted via PreToolUse -> claude/... branch logged once; Stop dedupes
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/sub/a.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/sub" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"x"},session_id:"sess-bs-1",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    printf 'x\n' > "$BS_DIR/harbor/.claude/worktrees/sub/a.txt"
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/sub" \
+      '{hook_event_name:"Stop",session_id:"sess-bs-1",cwd:$c,last_assistant_message:"done"}' \
+      | python3 "$HOOK" >/dev/null
+    # 2. Session started outside repo running git -C commit -> records repo key + branch once
+    jq -nc --arg cmd "git -C $BS_DIR/harbor/.claude/worktrees/cross commit --allow-empty -m hi" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-bs-2",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    jq -nc --arg cmd "git -C $BS_DIR/harbor/.claude/worktrees/cross commit --allow-empty -m second" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-bs-2",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    # 3. Cross-worktree Write from outside repo -> records repo key + branch
+    git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/editwt" -b claude/testhost/2026-11-24-edit main
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/editwt/b.txt" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"y"},session_id:"sess-bs-3",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+  )
+  cat > "$T/bs_check.py" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == 3, rows
+assert rows[0]["session"] == "sess-bs-1" and rows[0]["repo"] == "harbor" and rows[0]["branch"].startswith("claude/") and rows[0]["ts"].endswith("Z"), rows[0]
+assert rows[1]["session"] == "sess-bs-2" and rows[1]["repo"] == "harbor" and rows[1]["branch"] == "claude/testhost/2026-11-24-cross", rows[1]
+assert rows[2]["session"] == "sess-bs-3" and rows[2]["repo"] == "harbor" and rows[2]["branch"] == "claude/testhost/2026-11-24-edit", rows[2]
+print("ok")
+PY
+  ok "  adopted subagent worktree, git -C, and cross-worktree Write append (session, repo, branch, ts) once per (session, branch)" \
+    '[ "$(python3 "$T/bs_check.py" "$BS_LOG" 2>/dev/null)" = "ok" ]'
+  # 4. Read-only Stop/SessionEnd visitors and "unknown" session_id never record; owner SessionEnd does, before unlinking
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/ro" -b claude/testhost/2026-11-24-ro main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/ro2" -b claude/testhost/2026-11-24-ro2 main
+  (
+    export HOME="$T/bs-home"
+    export REGATTA_CONFIG="$T/bs-regcfg"
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro" '{hook_event_name:"Stop",session_id:"sess-ro-stop",cwd:$c,last_assistant_message:"read"}' | python3 "$HOOK" >/dev/null
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro" '{hook_event_name:"SessionEnd",session_id:"sess-ro-end",cwd:$c}' | python3 "$HOOK" >/dev/null
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro" '{hook_event_name:"Stop",cwd:$c,last_assistant_message:"unknown"}' | python3 "$HOOK" >/dev/null
+    # Simulate an unrecorded session that claimed owner via an edit, then verify visitor SessionEnd is skipped while owner SessionEnd logs once
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/ro2/x.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/ro2" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"z"},session_id:"sess-bs-4",cwd:$c}' \
+      | env CLAUDE_HOOK_NO_BRANCH_LOG=1 python3 "$HOOK" >/dev/null
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro2" '{hook_event_name:"SessionEnd",session_id:"sess-ro-visitor",cwd:$c}' | python3 "$HOOK" >/dev/null
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro2" '{hook_event_name:"SessionEnd",session_id:"sess-bs-4",cwd:$c}' | python3 "$HOOK" >/dev/null
+    jq -nc --arg c "$BS_DIR/harbor/.claude/worktrees/ro2" '{hook_event_name:"SessionEnd",session_id:"sess-ro-after",cwd:$c}' | python3 "$HOOK" >/dev/null
+  )
+  ok "  read-only Stop/SessionEnd visitors and unknown sessions do not record; SessionEnd records matching owner before unlock" \
+    '[ "$(python3 -c '\''import json,sys; rows=[json.loads(l) for l in open(sys.argv[1])]; print([r["session"] for r in rows])'\'' "$BS_LOG")" = "['\''sess-bs-1'\'', '\''sess-bs-2'\'', '\''sess-bs-3'\'', '\''sess-bs-4'\'']" ]'
+  # 5. A transient write failure leaves no marker, so the next turn records cleanly
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/retry" -b claude/testhost/2026-11-24-retry main
+  mv "$BS_LOG" "$BS_LOG.bak" && mkdir -p "$BS_LOG"
+  (
+    export HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg"
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/retry/r.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/retry" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"r"},session_id:"sess-bs-retry",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+  )
+  rmdir "$BS_LOG" && mv "$BS_LOG.bak" "$BS_LOG"
+  (
+    export HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg"
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/retry/r.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/retry" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"r"},session_id:"sess-bs-retry",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+  )
+  ok "  a failed append leaves no marker, so the next turn records once the path is writable" \
+    '[ "$(python3 -c '\''import json,sys; rows=[json.loads(l) for l in open(sys.argv[1])]; print(rows[-1]["session"])'\'' "$BS_LOG")" = "sess-bs-retry" ]'
+  # 6. Round-2 fixes: linked worktree outside .claude/worktrees/, symlinked PROJECTS repo, branch -m, git push,
+  # compound & heredoc git -C commits, cross-checkout Write into spawned worktree-*, and shadow csv.py in cwd
+  mkdir -p "$BS_DIR/acme/secret-api/.claude" "$T/bs-ext-sym/.claude" "$T/bs-shadow"
+  printf 'raise RuntimeError("shadow csv imported")\n' > "$T/bs-shadow/csv.py"
+  git -C "$BS_DIR/acme/secret-api" init -q -b main
+  printf '{"checkpoint": true, "main": "main"}\n' > "$BS_DIR/acme/secret-api/.claude/workflow.json"
+  git -C "$BS_DIR/acme/secret-api" add .claude/workflow.json && git -C "$BS_DIR/acme/secret-api" commit -q -m base
+  git -C "$BS_DIR/acme/secret-api" worktree add -q "$BS_DIR/scratch-wt" -b claude/testhost/2026-11-24-linked main
+  git -C "$T/bs-ext-sym" init -q -b main
+  printf '{"checkpoint": true, "main": "main"}\n' > "$T/bs-ext-sym/.claude/workflow.json"
+  git -C "$T/bs-ext-sym" add .claude/workflow.json && git -C "$T/bs-ext-sym" commit -q -m base
+  git -C "$T/bs-ext-sym" checkout -q -b claude/testhost/2026-11-24-sym
+  ln -s "$T/bs-ext-sym" "$BS_DIR/sym-repo"
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/ren" -b worktree-ren main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/comp" -b claude/testhost/2026-11-24-comp main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/hdoc" -b claude/testhost/2026-11-24-hdoc main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/subc" -b worktree-subc main
+  rm -f "$BS_LOG"
+  (
+    export HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg"
+    # Linked worktree outside .claude/worktrees/ records main checkout key ("acme/secret-api"), with shadow csv.py in cwd
+    (cd "$T/bs-shadow" && jq -nc --arg f "$BS_DIR/scratch-wt/s.txt" --arg c "$T/bs-shadow" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"s"},session_id:"sess-p6-wt",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null)
+    # Symlinked PROJECTS repo records symlink key ("sym-repo"), not external target path
+    jq -nc --arg f "$BS_DIR/sym-repo/s.txt" --arg c "$BS_DIR/sym-repo" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"s"},session_id:"sess-p6-sym",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    # git -C <wt> branch -m claude/... + git -C <wt> push -u origin claude/...
+    jq -nc --arg cmd "git -C $BS_DIR/harbor/.claude/worktrees/ren branch -m claude/testhost/2026-11-24-renamed" --arg c "$BS_DIR/harbor" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-p12-brm",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    git -C "$BS_DIR/harbor/.claude/worktrees/ren" branch -m claude/testhost/2026-11-24-renamed
+    jq -nc --arg cmd "git -C $BS_DIR/harbor/.claude/worktrees/ren push -u origin claude/testhost/2026-11-24-pushed" --arg c "$BS_DIR/harbor" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-p12-push",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    # Compound git -C add && git -C commit, and heredoc git -C commit from outside repo
+    jq -nc --arg cmd "git -C $BS_DIR/harbor/.claude/worktrees/comp add -A && git -C $BS_DIR/harbor/.claude/worktrees/comp commit -m msg" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-p12-comp",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    hcmd=$(printf 'git -C %s commit -F - <<'\''EOF'\''\nmsg\nEOF' "$BS_DIR/harbor/.claude/worktrees/hdoc")
+    jq -nc --arg cmd "$hcmd" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-p12-hdoc",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+    # Cross-checkout Write into another session's spawned worktree-* neither adopts nor claims it (main's way)
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/subc/w.txt" --arg c "$T/bs-outside" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"w"},session_id:"sess-p12-subc",cwd:$c}' \
+      | python3 "$HOOK" >/dev/null
+  )
+  cat > "$T/bs_r2_check.py" <<'PY'
+import json, subprocess, sys
+rows = [(r["session"], r["repo"], r["branch"]) for r in (json.loads(l) for l in open(sys.argv[1]))]
+assert ("sess-p6-wt", "acme/secret-api", "claude/testhost/2026-11-24-linked") in rows, rows
+assert ("sess-p6-sym", "sym-repo", "claude/testhost/2026-11-24-sym") in rows, rows
+assert ("sess-p12-brm", "harbor", "claude/testhost/2026-11-24-renamed") in rows, rows
+assert ("sess-p12-push", "harbor", "claude/testhost/2026-11-24-pushed") in rows, rows
+assert ("sess-p12-comp", "harbor", "claude/testhost/2026-11-24-comp") in rows, rows
+assert ("sess-p12-hdoc", "harbor", "claude/testhost/2026-11-24-hdoc") in rows, rows
+subc_br = subprocess.check_output(["git", "-C", sys.argv[2], "symbolic-ref", "--short", "HEAD"], text=True).strip()
+assert subc_br == "worktree-subc" and not [r for r in rows if r[0] == "sess-p12-subc"], (subc_br, rows)
+print("r2_ok")
+PY
+  ok "  linked worktree & symlinked repo keys, branch -m, push, compound/heredoc git -C, no cross-write adoption, and cwd shadow isolation" \
+    '[ "$(python3 "$T/bs_r2_check.py" "$BS_LOG" "$BS_DIR/harbor/.claude/worktrees/subc" 2>&1)" = "r2_ok" ]'
+  # 7. A recording that fails never turns an allowed write into a deny (a .git it cannot write)
+  mkdir -p "$T/bs-ro"
+  git -C "$T/bs-ro" init -q -b main && git -C "$T/bs-ro" commit -q --allow-empty -m base \
+    && git -C "$T/bs-ro" checkout -q -b claude/testhost/2026-11-24-ro
+  chmod 555 "$T/bs-ro/.git"
+  ro_out=$(cd "$T/bs-outside" && jq -nc --arg cmd "git -C $T/bs-ro commit --allow-empty -m x" --arg c "$T/bs-outside" \
+    '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-bs-ro",cwd:$c}' \
+    | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" python3 "$HOOK")
+  chmod 755 "$T/bs-ro/.git"
+  ok "  a recording that fails (an unwritable .git) leaves the write allowed" \
+    '! echo "$ro_out" | grep -q "\"deny\""'
+  # 8. A data file whose open blocks (a stale mount; a FIFO here) holds at most one child: the rest exit at the lock
+  unset CHECKPOINT_BRANCH_LOG_WAIT
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/fifo" -b claude/testhost/2026-11-24-fifo main
+  FIFO_MARK="$(git -C "$BS_DIR/harbor/.claude/worktrees/fifo" rev-parse --absolute-git-dir)/claude/branch-sessions-recorded"
+  mv "$BS_LOG" "$BS_LOG.bak" && mkfifo "$BS_LOG"
+  for n in 1 2 3 4; do
+    jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/fifo/f$n.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/fifo" \
+      '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"f"},session_id:"sess-bs-fifo",cwd:$c}' \
+      | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" python3 "$HOOK" >/dev/null
+    sleep 1
+  done
+  fifo_kids=$(pgrep -f "$FIFO_MARK" | wc -l | tr -d ' ')
+  for kid in $(pgrep -f "$FIFO_MARK"); do kill "$kid" 2>/dev/null; done; sleep 1
+  rm -f "$BS_LOG" && mv "$BS_LOG.bak" "$BS_LOG"
+  ok "  four writes over a blocked data file leave at most one waiting child (got $fifo_kids)" '[ "$fifo_kids" -le 1 ]'
+  # 9. A second key while another child holds the marker's lock waits for it and is written (a checkout -b then a
+  #    branch -m in one Bash call): it exited at once before, and the row was lost for good
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/lockwt" -b claude/testhost/2026-11-25-lockwt main
+  LOCK_MARK="$(git -C "$BS_DIR/harbor/.claude/worktrees/lockwt" rev-parse --absolute-git-dir)/claude/branch-sessions-recorded"
+  mkdir -p "$(dirname "$LOCK_MARK")" && : > "$LOCK_MARK"
+  python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w").close(); time.sleep(3)' \
+    "$LOCK_MARK" "$T/bs-lock-held" &
+  lock_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/bs-lock-held" ] && break; sleep 0.2; done
+  jq -nc --arg f "$BS_DIR/harbor/.claude/worktrees/lockwt/l.txt" --arg c "$BS_DIR/harbor/.claude/worktrees/lockwt" \
+    '{hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:$f,content:"l"},session_id:"sess-bs-lock",cwd:$c}' \
+    | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" CHECKPOINT_BRANCH_LOG_WAIT=1 python3 "$HOOK" >/dev/null
+  wait "$lock_pid" 2>/dev/null
+  ok "  a key whose marker another child holds is written once the lock frees" \
+    'grep -q "\"sess-bs-lock\"" "$BS_LOG" && grep -qx "sess-bs-lock	claude/testhost/2026-11-25-lockwt" "$LOCK_MARK"'
+  # 10. The landing review (2026-11-26): a repo off the workflow (.claude/no-workflow) on a claude/* branch gets no
+  #     .git/claude/ and no row from a Bash git step
+  mkdir -p "$BS_DIR/plainrepo/.claude"
+  git -C "$BS_DIR/plainrepo" init -q -b claude/testhost/2026-11-26-plain
+  printf 'not on the workflow: a fixture\n' > "$BS_DIR/plainrepo/.claude/no-workflow"
+  git -C "$BS_DIR/plainrepo" add .claude/no-workflow && git -C "$BS_DIR/plainrepo" commit -q -m base
+  jq -nc --arg cmd "git -C $BS_DIR/plainrepo commit --allow-empty -m hi" --arg c "$T/bs-outside" \
+    '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-bs-plain",cwd:$c}' \
+    | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" CHECKPOINT_BRANCH_LOG_WAIT=1 python3 "$HOOK" >/dev/null
+  ok "  a repo off the workflow: no row and no .git/claude/ from a git step" \
+    '! grep -q "\"sess-bs-plain\"" "$BS_LOG" && [ ! -e "$BS_DIR/plainrepo/.git/claude/branch-sessions-recorded" ]'
+  # 11. `cd -P <worktree> && git commit` records the branch it moved into, never the one it left
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/cdfrom" -b claude/testhost/2026-11-26-cdfrom main
+  git -C "$BS_DIR/harbor" worktree add -q "$BS_DIR/harbor/.claude/worktrees/cdto" -b claude/testhost/2026-11-26-cdto main
+  jq -nc --arg cmd "cd -P $BS_DIR/harbor/.claude/worktrees/cdto && git commit --allow-empty -m hi" \
+    --arg c "$BS_DIR/harbor/.claude/worktrees/cdfrom" \
+    '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:"sess-bs-cdp",cwd:$c}' \
+    | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" CHECKPOINT_BRANCH_LOG_WAIT=1 python3 "$HOOK" >/dev/null
+  ok "  cd -P into a worktree records that worktree's branch, never the folder left" \
+    'grep "\"sess-bs-cdp\"" "$BS_LOG" | grep -q "2026-11-26-cdto" && ! grep "\"sess-bs-cdp\"" "$BS_LOG" | grep -q "2026-11-26-cdfrom"'
+  # 12. The second landing review (2026-11-26): a cd judge_bash's shape does not read (`;`, a trailing `&& echo`)
+  #     records the folder moved into, never the one left
+  #     (fresh worktrees per shape: case 11's session holds cdto's lock)
+  for shp in semi tail; do
+    wt="$BS_DIR/harbor/.claude/worktrees"
+    git -C "$BS_DIR/harbor" worktree add -q "$wt/from-$shp" -b "claude/testhost/2026-11-26-from-$shp" main
+    git -C "$BS_DIR/harbor" worktree add -q "$wt/to-$shp" -b "claude/testhost/2026-11-26-to-$shp" main
+    case "$shp" in
+      semi) cmd="cd $wt/to-$shp; git commit --allow-empty -m hi" ;;
+      tail) cmd="cd $wt/to-$shp && git commit --allow-empty -m hi && echo done" ;;
+    esac
+    jq -nc --arg cmd "$cmd" --arg c "$wt/from-$shp" --arg s "sess-bs-cd-$shp" \
+      '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$cmd},session_id:$s,cwd:$c}' \
+      | env HOME="$T/bs-home" REGATTA_CONFIG="$T/bs-regcfg" CHECKPOINT_BRANCH_LOG_WAIT=1 python3 "$HOOK" >/dev/null
+    ok "  a $shp-shaped cd records the worktree moved into, never the folder left" \
+      'grep "\"sess-bs-cd-$shp\"" "$BS_LOG" | grep -q "2026-11-26-to-$shp" && ! grep "\"sess-bs-cd-$shp\"" "$BS_LOG" | grep -q "2026-11-26-from-$shp"'
+  done
+  export CLAUDE_HOOK_NO_BRANCH_LOG=1
+fi
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

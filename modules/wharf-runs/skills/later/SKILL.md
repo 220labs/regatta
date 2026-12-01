@@ -37,9 +37,10 @@ Real unanswered decisions and unfinished work still hold. `/pickup` opens the br
 - **Where:** the dispatch host by default since 2026-10-13 (`wharf-runs/dispatch-host` in the
   regatta config dir, else the first host `wharf-runs/ssh` names) — dispatch adds `--on <it>
   --fallback here` when no host is named, and this Mac takes it only when that host does not
-  answer; `--pin HOST` names another host the ssh key lists, `--pin here` when the owner says this
-  Mac — the owner's choice of host is a pin; `--on` is only a preference another host may take once
-  that host is full or silent a sweep (dispatch-queue S12). A named clock time stays here (ambiguous across hosts): give `@EPOCH` for a peer. Say which
+  answer; `--pin HOST --why '…'` names a host only when the run can only happen there, `--pin here
+  --why '…'` when only this Mac can run it — every typed `--pin` carries `--why`; `--on` is a
+  preference another host may take once that host is full or silent a sweep (dispatch-queue S12),
+  and omitting both sends it to the fleet. A named clock time stays here (ambiguous across hosts): give `@EPOCH` for a peer. Say which
   you chose.
 - **Never a repo with a live system** (one that drives a house: a repo whose contract says `live:`
   something). The run is unattended and its `python3`/`bash` are not fenced from `scripts/*.py`
@@ -63,13 +64,11 @@ Stop and ask when one of these holds:
   that time (a benchmark week still running), schedule the part that can be done and pass the
   rest as `--note "Do only X; Y waits for <date>, leave it and say so"`. The run decides from
   the brief alone and does not ask.
-- The week is very tight and the work is Fable-sized: say what it will cost against the new
-  week, once, and let the owner choose.
 
 ## 3. Schedule it, then prove it
 
 ```
-dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here] [--model opus --effort high] [--note '…']
+dispatch '<branch>' --at reset --priority low [--repo ~/projects/<repo>] [--pin HOST|here --why '…'] [--model opus --effort high] [--note '…']
 ```
 
 `--repo` is required for a branch outside the default repo (the overlay's checkout where one is

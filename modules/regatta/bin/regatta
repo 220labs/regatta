@@ -336,7 +336,7 @@ def listener_row():
     # overlay writes a value one word per line), notes after `#` or `(` cut, a host's first line wins
     text, last = {}, None
     for ln in common.config_lines("wharf-runs/kick-roads") or []:
-        ln = re.split(r"[#(]", ln, 1)[0].strip()
+        ln = re.split(r"[#(]", ln, maxsplit=1)[0].strip()
         if not ln:
             continue
         name, sep, rest = ln.partition(":")

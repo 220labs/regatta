@@ -85,8 +85,8 @@ confidential scope with no word list is not ready: an empty file (comments only)
 deliberate "none". An open scope is read whole by the global dream anyway, so check passes it. An
 unreadable registry fails closed (exit 2).
 
-**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge, no person's
-yes): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
+**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge; the owner's yes
+over the judge's leak since scope-judge-override, 2026-11-19, given in `pickup seed --from`, never here): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
 caller). The scan is the one above; a confidential scope with no word list exits 2 here too, as
 `where` calls it not ready, since a scan without the node's names passes them. `--judge` then asks the
 core's gate, site `scope.brief` (kind classify, provider `claude`: any other vendor needs the owner's
@@ -94,11 +94,16 @@ quote, bin/jev's confidential()), whether the text carries anything of the node 
 client's city, a domain, a figure; probe 4 of the design caught one Sonnet the scan passed. Only a
 clean scan reaches it: a hit is a refusal already, and the judge never sees what the scan refused.
 A missing row, an `off` one, a refused vendor or a bad reply is exit 2, never a pass. `--json`
-prints {file (its base name), sha256, scope, scan, hits, judge, site, provider, model, cost_usd, time, error} — the
+prints {file (its base name), sha256, scope, scan, hits, judge, reason, site, provider, model, cost_usd, time, error} — the
 sha256 of the bytes judged, so a caller proves it recorded the text it sends. The object names no
 term, the scope's own name included (`scope` is the core's scope_marker() of a confidential one): the
 caller writes it into an open repo; the lines naming each hit go to stderr. Under --judge the scan
 refuses the scope's own name too, which the pass's draft may carry (its heading does).
+The judge gives a one-line `reason` with its label (scope-judge-override, 2026-11-19), said on stderr and
+in the JSON; a reason the scan refuses is withheld from the JSON. The brief judge's context names the
+owner's own fleet (fleet_names: wharf-runs/ssh, this host, the registry's `hosts` and `berths`, each name
+the scan passes) as clean, beside private addresses and OS and tool errors in its question. A `leak` may be
+overruled by the owner's own word, in `pickup seed --from --override` (its caller), never here.
 
 **record** is the export gate (Evolve S2, docs/self-improvement-scope-pass-2026-10-30.md): fence
 before open (resolve() reads the registry once, fails closed), scan, judge, exact-byte receipt.
@@ -188,10 +193,22 @@ JUDGE_ASK = (
     "engineering task, counts of the agent sessions, transcripts and tool calls that made this text and "
     "of the scan's or the fence's own refusals or hits, how long those sessions' steps took and when they "
     "ran, a decision's letter, the names of public tools and of their public settings, a public library "
-    "or standard, a file path in the open repository and made-up example values are clean; the client's "
+    "or standard, a file path in the open repository and made-up example values are clean; so is the "
+    "owner's own fleet and home infrastructure: the owner's machines by the host names the context lists "
+    "and the agents and runners on them, private network addresses (10.x, 172.16-31.x, 192.168.x, "
+    "100.64-127.x, localhost), and the kind and wording of an operating-system or tool error (permission "
+    "denied, connection refused), never the data such an error quotes; the client's "
     "own figures, timings, dates and settings (their revenue, prices, count of users, accounts, customers "
     "or patients, their traffic, their schedules, their system's internals) are not, however the text "
     "frames them.")
+# The owner's own fleet, named to the brief judge (scope-judge-override, 2026-11-19): a confidential session's
+# seed of plain fleet work (one laptop added to some `berths` lists) was judged `leak` twice with no reason, as
+# the judge could not tell the owner's host names from a client's. The names come from the overlay, never from
+# this public file: wharf-runs/ssh's peers and aliases, this host's name, and every `hosts` and `berths` list
+# in the registry. A name the node's own scan would refuse never reaches the list (fleet_names): a host named
+# after a client stays the scan's, and the judge is never told it is clean.
+FLEET_CONTEXT = (" The owner's own machines, which are fleet and home infrastructure and never the "
+                 "confidential project's, go by these host names: {names}.")
 JUDGE_LABELS = {
     "clean": "nothing in it identifies or describes the confidential project, its clients, people or data",
     "leak": "it carries something specific to the confidential project, its clients, people or data",
@@ -611,21 +628,66 @@ def judge(info, text, site=SITE, context=JUDGE_CONTEXT, ask=JUDGE_ASK):
     record): "clean" | "leak" | "error" (with its reason). Loaded from the core's bin/gate (one reader of
     the table); any failure is "error", never a pass."""
     gate_bin = Path(find_core.hooks()).parent / "bin" / "gate"
-    d = {"site": site, "provider": None, "model": None, "cost_usd": None}
+    d = {"site": site, "provider": None, "model": None, "cost_usd": None, "reason": None}
     try:
-        from importlib.machinery import SourceFileLoader
-        gate = SourceFileLoader("gate", str(gate_bin)).load_module()
-        r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, context=context,
-                          source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        gate = common.load_source("gate", str(gate_bin))
+        kw = dict(context=context, source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        try:
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, reason=True, **kw)
+        except TypeError:   # a core gate from before `reason` (a module ahead of its core): judge without one
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, **kw)
     except Exception as e:   # GateError (a missing or off row, a refused vendor, a bad reply), or a missing core
         return "error", {**d, "error": str(e)[:300]}
     if r is None:   # off + skip: no judgment is no pass
         return "error", {**d, "error": f"the gate's {site} row is off (when_off: skip) — no judge, no pass"}
     d.update(provider=r.get("provider"), model=r.get("model"), cost_usd=r.get("cost_usd"))
-    label = ((r.get("items") or {}).get("text") or {}).get("label")
+    item = (r.get("items") or {}).get("text") or {}
+    label = item.get("label")
     if label not in JUDGE_LABELS:
         return "error", {**d, "error": f"the judge gave no listed label ({label!r})"}
+    d["reason"] = item.get("reason")   # one line why (the gate's reason=True); None from an older gate or reply
     return label, d
+
+
+def fleet_names(info):
+    """The owner's own host names for the brief judge's context: wharf-runs/ssh's lines (`<peer>:<alias>`,
+    both halves), this host's name, and the `hosts` and `berths` lists of every open scope and of every repo
+    no confidential scope takes. A list under a confidential scope or its repos is never read, so a host only a
+    confidential scope names (a client's own VM) is never called the owner's (the landing review). Sorted, each
+    a plain host word; a name the node's scan refuses (a host named after a client, the scope's own name) is
+    dropped too. A list that will not read is skipped: the context is a help to the judge, never a pass."""
+    names = set()
+    for line in common.config_lines("wharf-runs/ssh") or []:
+        names.update(x.strip() for x in str(line).split(":"))
+    try:
+        names.add(common.host_name())
+    except Exception:   # noqa: BLE001  no host name is no name, never a stop
+        pass
+    reg, torn = common.read_registry()
+    if not torn and isinstance(reg, dict):
+        repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+        scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+        conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+        # a repo a confidential scope takes, by the core's own rule (entry_takes: a key, a glob, an absolute path);
+        # scope_members reads an absolute entry as no key, so it would leave that repo's hosts in (the trap)
+        entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+                   if isinstance(m, str)]
+        ents = [s for n, s in scopes.items() if n not in conf] + [
+            e for k, e in repos.items() if not any(common.entry_takes(m, k) for m in entries)]
+        for ent in ents:
+            for k in ("hosts", "berths"):
+                lst = ent.get(k) if isinstance(ent, dict) else None
+                if isinstance(lst, list):
+                    names.update(x for x in lst if isinstance(x, str))
+    names = sorted(n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", n or ""))
+    if not names:
+        return []
+    try:
+        bad = {n for n, _, _ in hits_in(info, "\n".join(names), own_name=True)}
+    except WordsError:
+        return []   # a list the scan cannot read is a list the judge is not told
+    return [x for i, x in enumerate(names, 1) if i not in bad]
+
 
 
 def cmd_check(info, path, judged=False, as_json=False, day=None):
@@ -642,8 +704,10 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     say = (lambda m: print(m, file=sys.stderr)) if as_json else print
     v = {"file": p.name, "sha256": hashlib.sha256(raw).hexdigest(),
          "scope": common.scope_marker(info["scope"]) if info["confidential"] else info["scope"], "scan": None,
-         "hits": 0, "judge": None, "site": None, "provider": None, "model": None, "cost_usd": None,
+         "hits": 0, "judge": None, "reason": None, "site": None, "provider": None, "model": None, "cost_usd": None,
          "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "error": None}
+
+    fleet = []   # the names the brief judge was given (fleet_names), filled once it is asked
 
     def done(rc):
         if as_json:
@@ -652,6 +716,18 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
             if v["error"] and info["confidential"]:
                 for t in sorted({info["scope"], info["anchor-name"] or "", *info["members"]} - {""}, key=len, reverse=True):
                     v["error"] = re.sub(r"(?<![A-Za-z0-9])" + re.escape(t) + r"(?![A-Za-z0-9])", v["scope"], v["error"], flags=re.I)
+            # the reason goes into an open repo too (a seed's .review): one the node's scan refuses is withheld
+            # there and said on stderr alone (scope-judge-override)
+            if v["reason"] and info["confidential"]:
+                try:
+                    named = bool(hits_in(info, v["reason"], own_name=True))
+                except WordsError:
+                    named = True
+                # nor a fleet name the judge's context gave and the text never held (the landing review)
+                said = lambda n, t: re.search(r"(?<![A-Za-z0-9])" + re.escape(n) + r"(?![A-Za-z0-9])", t, re.I)
+                named = named or any(said(n, v["reason"]) and not said(n, text) for n in fleet)
+                if named:
+                    v["reason"] = "withheld: the judge's reason names the node (said on stderr, inside it)"
             print(json.dumps(v))
         return rc
     if not info["confidential"]:
@@ -681,12 +757,15 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     if not judged:
         return done(0)
     # the draft is judged as record judges it (the gate's scope.upstream row); another file, as a brief
-    verdict, d = judge(info, text, SITE_UP, UP_CONTEXT, UP_ASK) if draft else judge(info, text)
+    fleet[:] = [] if draft else fleet_names(info)
+    verdict, d = (judge(info, text, SITE_UP, UP_CONTEXT, UP_ASK) if draft else
+                  judge(info, text, context=JUDGE_CONTEXT + (FLEET_CONTEXT.format(names=", ".join(fleet)) if fleet else "")))
     v.update(judge=verdict, **d)
     if verdict == "error":
         say(f"{PROG} check: the judge could not tell ({d['error']}) — no pass")
         return done(2)
-    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}")
+    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}"
+        + (f" — {d['reason']}" if d.get("reason") else " (it gave no reason)"))
     return done(0 if verdict == "clean" else 1)
 
 
@@ -930,7 +1009,7 @@ def cycle_of(day):
 
 def judge_rev():
     """The judge's revision: what it was asked, by what row — a change to any of it is a new revision."""
-    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS, "reason"], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def receipt(info, day, raw, word, v):
@@ -1078,12 +1157,14 @@ def cmd_record(info, why, day):
             if verdict == "leak":
                 rrel = write_receipt(info, day, receipt(info, day, raw, "held", v))
                 code, held, ok = hold(info, day, text, "The judge (the gate's scope.upstream row) found something specific "
-                                      "to this scope that its word list misses", [], rrel)
+                                      "to this scope that its word list misses"
+                                      + (f" ({d['reason']})" if d.get("reason") else ""), [], rrel)
                 if code == 4:
                     return 4
                 log_line(info, day, "held")
                 vault_commit(info, day, ["log.md"], "the log line")
-                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft; its "
+                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft"
+                    + (f" ({d['reason']})" if d.get("reason") else "") + "; its "
                     f"text is in {held}{'' if ok else ' (not yet committed or pushed: the next record retries)'}, nothing went upstream", 3)
     if not rc:
         rc = receipt(info, day, raw, "complete", v)

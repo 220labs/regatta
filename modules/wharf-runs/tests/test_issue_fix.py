@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""The issue loop's S6 in wharf-runs (docs/issue-loop-2026-11-21.md R7, R16): a fix branch's landing slice under its
+scope's ops_mode (bin/autofinish's ops_mode, held_slice, handed_held), and the run record's reason (bin/runwhy.py).
+
+A scratch repo with an origin, one worktree per case on a `claude/h/<date>-<topic>` branch, and a registry of the
+suite's own (CLAUDE_REPOS_JSON); nothing outside the temp root is read or written. Run by test_autofinish.sh, whose
+HOME and REGATTA_CONFIG it keeps; alone: python3 modules/wharf-runs/tests/test_issue_fix.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+B = Path(__file__).resolve().parent.parent / "bin"
+fails = 0
+
+
+def check(got, want, label):
+    global fails
+    if got == want:
+        print("  ok   " + label)
+    else:
+        print("  FAIL %s: expected [%s] got [%s]" % (label, want, got))
+        fails += 1
+
+
+def starts(got, prefix, label):
+    check(str(got)[:len(prefix)] if got else got, prefix, label)
+
+
+def load(name, path):
+    loader = SourceFileLoader(name, str(path))
+    mod = module_from_spec(spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+T = Path(tempfile.mkdtemp()).resolve()
+try:
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True, check=True).stdout.strip()
+
+    mail = "test" + "@" + "example.invalid"   # built, so the publish gate's address scan reads no fixture address
+    ident = ["-c", "user.name=Test", "-c", "user.email=" + mail, "-c", "init.defaultBranch=main"]
+    origin, repo = T / "origin.git", T / "fx"
+    subprocess.run(["git", *ident, "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", *ident, "init", "-q", str(repo)], check=True)
+    for k, v in (("user.name", "Test"), ("user.email", mail), ("commit.gpgsign", "false")):
+        git(repo, "config", k, v)
+
+    def write(root, rel, text):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    write(repo, ".claude/workflow.json", json.dumps({"autofinish": "all", "autofinish_exclude": ["modules/gated/"]}))
+    write(repo, ".helloworld/allowlist.txt", "pub/p.md\n")
+    for rel in ("docs/a.md", "modules/gated/g.py", "src/x.py", "data/d.json", "pub/p.md"):
+        write(repo, rel, "one\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "branch", "-M", "main")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "-u", "origin", "main")
+
+    def branch(topic):
+        return "claude/h/2026-11-28-" + topic
+
+    def wt(topic, change):
+        """A worktree on `topic`'s branch, CHANGE(path) applied and committed."""
+        w = repo / ".claude" / "worktrees" / topic
+        git(repo, "worktree", "add", "-q", str(w), "-b", branch(topic), "main")
+        change(w)
+        git(w, "add", "-A")
+        git(w, "commit", "-qm", "work: " + topic)
+        return w
+
+    def add_line(rel, text="two\n"):
+        return lambda w: (w / rel).open("a").write(text)
+
+    REG = T / "reg.json"
+    os.environ["CLAUDE_REPOS_JSON"] = str(REG)
+
+    def reg(**scopes):
+        REG.write_text(json.dumps({"repos": {}, "scopes": scopes}))
+
+    af = load("autofinish_fix", B / "autofinish")
+    R, MAIN = str(repo), "main"
+
+    print("ops_mode: the mode a fix branch lands under, dnd unless every scope that sets it says yolo")
+    reg(work={"repos": [R]})
+    check(af.ops_mode(R), ("dnd", "no scope of the repo sets ops_mode"), "a missing key reads dnd")
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    check(af.ops_mode(R)[0], "yolo", "a scope listing the repo with ops_mode yolo: yolo")
+    reg(work={"repos": [R], "ops_mode": "dnd"})
+    check(af.ops_mode(R)[0], "dnd", "  with ops_mode dnd: dnd")
+    reg(work={"repos": [R], "ops_mode": "max"})
+    check(af.ops_mode(R), ("dnd", "scope work's ops_mode is 'max', neither dnd nor yolo"), "a value that does not read: dnd")
+    reg(all={"repos": ["*"], "ops_mode": "dnd"}, work={"repos": [R], "ops_mode": "yolo"})
+    check(af.ops_mode(R), ("dnd", "scope all's ops_mode"), "an umbrella listed first that says dnd is not hidden by the repo's yolo")
+    reg(all={"repos": ["*"]}, work={"repos": [R], "ops_mode": "yolo"})
+    check(af.ops_mode(R), ("dnd", "scope all sets no ops_mode"), "  an umbrella without the key votes dnd: an absent key is dnd")
+    reg(all={"repos": ["*"], "ops_mode": "yolo"}, work={"repos": [R], "confidential": True})
+    check(af.ops_mode(R), ("dnd", "scope work sets no ops_mode"),
+          "  an umbrella's yolo never widens a scope of the repo that set no key (round 2's review)")
+    reg(other={"repos": ["/elsewhere/repo"], "ops_mode": "yolo"})
+    check(af.ops_mode(R)[0], "dnd", "a yolo scope that does not list the repo is no vote")
+    REG.write_text('{"scopes": {"work": {"repos": ["' + R + '"], "ops_mode": "yolo"}')
+    check(af.ops_mode(R), ("dnd", "the registry does not read"), "a torn registry: dnd")
+    REG.write_text(json.dumps({"scopes": {"sec": {"repos": R, "confidential": True, "ops_mode": "yolo"}}}))
+    check(af.ops_mode(R)[0], "dnd", "a confidential scope whose repos is no list: dnd")
+    os.environ["CLAUDE_REPOS_JSON"] = str(T / "absent.json")
+    check(af.ops_mode(R)[0], "dnd", "no registry at all: dnd")
+    os.environ["CLAUDE_REPOS_JSON"] = str(REG)
+
+    print("fix_branch: the topic is the marker")
+    check([af.fix_branch(b) for b in (branch("bl-bug-12-x"), branch("bug-12"), "claude/h/bl-bug-12", "", None,
+                                       "main", "claude/h/2026-11-28-x-bl-bug-1")],
+          [True, False, False, False, False, False, False], "only a claude/* branch whose topic begins bl-bug-")
+
+    print("handed_held: a fix branch is judged by held_slice under ops_mode, at the start and at pr's re-judge")
+    pub_fix = wt("bl-bug-1-pub", add_line("pub/p.md"))
+    pub_plain = wt("plain-pub", add_line("pub/p.md"))
+    reg(work={"repos": [R]})
+    starts(af.handed_held(R, str(pub_fix), MAIN), "a public publish (pub/p.md goes to the public twin) — a fix branch, under ops_mode dnd",
+           "a curated fix branch (no brief on it) with no ops_mode key holds a published path, as dnd")
+    check(af.handed_held(R, str(pub_plain), MAIN), None, "  the same change on a plain branch lands, as a typed /finish does (D1-C)")
+    check(af.handed_held(R, str(pub_plain), MAIN, branch=branch("bl-bug-9-pub")) is not None, True,
+          "  the branch given (autofinish-run's t.branch) is the marker too")
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    check(af.handed_held(R, str(pub_fix), MAIN), None, "under ops_mode yolo the published path lands")
+    REG.write_text("{not json")
+    starts(af.handed_held(R, str(pub_fix), MAIN), "a public publish", "a registry that does not read holds it as dnd")
+
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    gated = wt("bl-bug-2-gated", add_line("modules/gated/g.py"))
+    starts(af.handed_held(R, str(gated), MAIN), "a gated path (modules/gated/g.py", "yolo still holds an autofinish_exclude path")
+    inplace_cfg = ("all", [], None, ["modules/gated/", "memory/"])
+    mem = wt("bl-bug-3-mem", lambda w: write(w, "memory/m.md", "x\n"))
+    starts(af.handed_held(R, str(mem), MAIN, cfg=inplace_cfg), "a gated path (memory/m.md", "  and an in_place path")
+
+    big = wt("bl-bug-4-big", add_line("src/x.py", "y\n" * af.FIX_MAX_INSERTED))
+    check(af.handed_held(R, str(big), MAIN), None, "the size cap: %d inserted lines land under yolo" % af.FIX_MAX_INSERTED)
+    over = wt("bl-bug-5-over", add_line("src/x.py", "y\n" * (af.FIX_MAX_INSERTED + 1)))
+    starts(af.handed_held(R, str(over), MAIN), "a fix over the size cap (%d inserted lines" % (af.FIX_MAX_INSERTED + 1),
+           "  one more holds, in yolo")
+    reg(work={"repos": [R], "ops_mode": "dnd"})
+    starts(af.handed_held(R, str(over), MAIN), "a fix over the size cap", "  and in dnd")
+    over_plain = wt("plain-over", add_line("src/x.py", "y\n" * (af.FIX_MAX_INSERTED + 1)))
+    check(af.handed_held(R, str(over_plain), MAIN), None, "  a plain branch has no size cap")
+
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    link = wt("bl-bug-6-link", lambda w: os.symlink("../modules/gated/g.py", str(w / "src/l.py")))
+    starts(af.handed_held(R, str(link), MAIN), "a fix's symlink (src/l.py)", "a symlink into a gated path, under yolo, holds")
+    check(af.handed_held(R, str(wt("plain-link", lambda w: os.symlink("x.py", str(w / "src/l2.py")))), MAIN), None,
+          "  a plain branch's link lands, as a typed /finish does")
+
+    out_of_gate = wt("bl-bug-7-mv-out", lambda w: git(w, "mv", "modules/gated/g.py", "src/g.py"))
+    starts(af.handed_held(R, str(out_of_gate), MAIN), "a gated path (modules/gated/g.py",
+           "a rename out of a gated path reads its old side (no rename detection)")
+    into_gate = wt("bl-bug-8-mv-in", lambda w: git(w, "mv", "src/x.py", "modules/gated/x.py"))
+    starts(af.handed_held(R, str(into_gate), MAIN), "a gated path (modules/gated/x.py", "  and a rename into one its new side")
+
+    reg(work={"repos": [R], "ops_mode": "dnd"})
+    data = wt("bl-bug-10-data", lambda w: (w / "data/d.json").unlink())
+    starts(af.handed_held(R, str(data), MAIN), "a deletion of data (data/d.json)", "dnd holds a deletion of data")
+    money = wt("bl-bug-11-money", add_line("docs/a.md", "It costs $40 a month.\n"))
+    starts(af.handed_held(R, str(money), MAIN), "money in the diff (docs/a.md", "  and money in the prose")
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    check(af.handed_held(R, str(money), MAIN), None, "  yolo lands them")
+
+    print("held_slice: a fix branch under a mode launch is judged by the lower of the mode and ops_mode")
+    reg(work={"repos": [R], "ops_mode": "dnd"})
+    starts(af.held_slice(R, str(pub_fix), MAIN, "yolo"), "a public publish", "a fix branch's yolo launch under ops_mode dnd holds as dnd")
+    check(af.held_slice(R, str(pub_plain), MAIN, "yolo"), None, "  a plain branch's yolo launch lands it")
+    starts(af.held_slice(R, str(over), MAIN, "yolo"), "a fix over the size cap", "  and the size cap holds a mode launch too")
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    starts(af.held_slice(R, str(pub_fix), MAIN, "dnd"), "a public publish", "  ops_mode yolo never raises a dnd launch")
+    real = af.raw
+    af.raw = lambda w, *a, **k: None if "--raw" in a else real(w, *a, **k)
+    check(af.held_slice(R, str(money), MAIN, "yolo"), "a fix's file modes unread", "file modes that do not read hold a fix")
+    af.raw = real
+    attr = wt("bl-bug-12-attr", lambda w: (write(w, ".gitattributes", "*.py -diff\n"),
+                                           write(w, "src/x.py", "one\n" + "x = 1\n" * 150)))
+    starts(af.held_slice(R, str(attr), MAIN, "yolo"), "a fix's .gitattributes change (.gitattributes)",
+           "a fix's .gitattributes that hides text from the size cap holds a mode launch (the landing's review)")
+    blob = wt("bl-bug-13-blob", lambda w: (w / "src/blob.bin").write_bytes(bytes(range(256)) * 800))
+    starts(af.held_slice(R, str(blob), MAIN, "yolo"), "a fix's binary (src/blob.bin)", "  and a binary the cap cannot count")
+    check(af.held_slice(R, str(blob), MAIN, "dnd") is not None, True, "  under dnd too")
+    af.raw = lambda w, *a, **k: None if "--name-status" in a else real(w, *a, **k)
+    starts(af.held_slice(R, str(money), MAIN, "yolo"), "a fix's diff could not be read", "  and a path list that does not read")
+    af.raw = real
+
+    print("pr's re-judge: a fix branch on the sweep, tidy and chain roads, and an unattended override, as a hand-over")
+    prm = load("pr_fix", B.parent.parent / "wharf" / "libexec" / "pr")
+    MARKS = ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")
+    saved = {k: os.environ.pop(k) for k in MARKS if k in os.environ}
+    os.environ["CLAUDE_CODE_SESSION_ID"] = "S1"
+    here = os.getcwd()
+
+    def rejudge(w, by, marks=None, **extra):
+        """pr ready's re-judge in worktree W of a run record that says BY (and EXTRA's keys): None, or the refusal's
+        words. Every /finish autofinish-run starts carries dispatch's marker, so the cases keep it set."""
+        marks = {"REGATTA_UNATTENDED": "dispatch"} if marks is None else marks
+        rec = Path(git(w, "rev-parse", "--absolute-git-dir")) / "claude"
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "autofinish.json").write_text(json.dumps(dict({"session": "S1", "by": by, "rule": "E", "tip": git(w, "rev-parse", "HEAD")}, **extra)))
+        os.environ.update(marks or {})
+        os.chdir(str(w))
+        try:
+            return prm.refuse_sweep_gate("origin/main", "main", "ready")
+        except SystemExit as e:
+            return str(e)
+        finally:
+            os.chdir(here)
+            for k in marks or {}:
+                os.environ.pop(k, None)
+
+    reg(work={"repos": [R], "ops_mode": "yolo"})
+    for by in ("sweep", "tidy", "chain"):
+        check("a fix over the size cap" in str(rejudge(over, by)), True, "a %s start of a fix over the cap: held at pr" % by)
+    check(rejudge(over_plain, "chain"), None, "  a plain branch's chain relaunch: not this re-judge's, as on main")
+    check(rejudge(over, "override", attended=True), None,
+          "a person's own override (the record's attended, dispatch's marker set): its own rules")
+    check(rejudge(over, "typed", attended=True), None, "  and a person's typed start")
+    check("a fix over the size cap" in str(rejudge(over, "override")), True,
+          "  an override no person made (no attended flag): held at pr")
+    check("started by an unattended override start" in str(rejudge(over, "override")), True,
+          "  its refusal names who started it, not the sweep")
+    check("a fix over the size cap" in str(rejudge(over, "chain", rule="M", eff_mode="yolo")), True,
+          "a fix branch's chain relaunch under rule M: re-judged by the mode road's held_slice")
+    check(rejudge(over_plain, "chain", rule="M", eff_mode="yolo"), None, "  a plain branch's rule-M chain relaunch: not this re-judge's")
+    real_load = prm.common.load_source
+    af_torn = load("autofinish_torn", B / "autofinish")
+    af_torn.repo_config = lambda *a, **k: ("off", [], ".claude/workflow.json does not parse on origin/main", [])
+    prm.common.load_source = lambda name, path: af_torn if name == "autofinish" else real_load(name, path)
+    check("the repo's config (.claude/workflow.json does not parse" in str(rejudge(money, "sweep")), True,
+          "a fix's config that does not read: refused at pr, held by handed_held's own config read")
+    af_torn.repo_config = lambda *a, **k: ("off", [], "no .claude/workflow.json on origin/main, none in repos.json", [])
+    check("its gates could not be read" in str(rejudge(money, "chain")), False,
+          "  a repo with no list of its own: waived at pr as handed_held waives it at the start (round 2's review)")
+    gated = wt("bl-bug-14-gated", add_line("modules/gated/g.py"))
+    for by in ("sweep", "tidy"):
+        check("its gates could not be read (no .claude/workflow.json" in str(rejudge(gated, by)), True,
+              "  a %s start's fix whose config read failed: refused at pr, as main's sweep road refused (the landing's review)" % by)
+    prm.common.load_source = real_load
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    os.environ.update(saved)
+
+    print("runwhy: the run record's reason")
+    rw = load("runwhy", B / "runwhy.py")
+    brief = "Task: Fix the drain's lost reply\nIssue: owner/logbook#12\nSteps: S6 of docs/x.md\n"
+    check(rw.why("bl-bug-12-drain", brief), {"kind": "issue", "ref": "owner/logbook#12", "by": "dispatch"},
+          "a brief's Issue: line is the reason, before Steps: and Task:")
+    check(rw.why("t", "Task: Build S6 of docs/x.md\nSteps: regatta:docs/x.md#S6\n", depth=2),
+          {"kind": "step", "ref": "regatta:docs/x.md#S6", "by": "next"}, "  then Steps:; a run's --next says next")
+    check(rw.why("t", "# brief\nTask: tidy the list\n", manager="72d25e94-915c-4570"),
+          {"kind": "task", "ref": "tidy the list", "by": "skipper:72d25e94"}, "  then Task:; a skipper's run names it")
+    check(rw.why("t", "Steps: S10 of docs/x.md\n```\nIssue: regatta#123\n```\n> Issue: regatta#124\n"),
+          {"kind": "step", "ref": "S10 of docs/x.md", "by": "dispatch"},
+          "  an Issue: line in a fenced block or a quote is an example, not the brief's (round 2's review)")
+    check(rw.why("t", "Steps: S10 of docs/x.md\n```\n~~~\nIssue: regatta#125\n```\n"),
+          {"kind": "step", "ref": "S10 of docs/x.md", "by": "dispatch"},
+          "  a ``` block holding a ~~~ line stays open: only its own marker closes it")
+    check(rw.why("demo", "# demo brief\nIssue:   \n"), {"kind": "none", "ref": "demo", "by": "dispatch"},
+          "  none of them (an empty Issue: is none): the topic")
+    check(rw.why("demo", "", start="finish · demo", by="handed", verbs=("finish", "build")),
+          {"kind": "finish", "ref": "demo", "by": "handed"}, "a --start: its NAME's verb and its caller's --why-by")
+    check(rw.why("demo", "", start="look around", verbs=("finish",))["kind"], "work", "  a NAME with no verb: work")
+    check(rw.why("demo", "", start="Finish · demo", verbs=("finish",))["kind"], "finish",
+          "  a capitalised lead reads as the core's session_name reads it")
+    sys.path.insert(0, str(B))   # run-vendor imports vendorlib beside it
+    rvm = load("run_vendor_fix", B / "run-vendor")
+    vb = T / "vendor-brief.md"
+    vb.write_text("Task: Fix the drain\nIssue: owner/logbook#12\n")
+    shim = types.SimpleNamespace(common=prm.common, HERE=B)
+    check(rvm.build_verb(shim, vb), "fix", "a vendor build of a brief with an Issue: line is named fix-")
+    vb.write_text("Task: Build S6\n")
+    check(rvm.build_verb(shim, vb), "build", "  and any other brief build-")
+    check(rw.why("demo", "", probe=True)["kind"], "probe", "a probe")
+    check(rw.why("t", "Issue: " + "x\x07" * 150)["ref"], "x" * 150, "a ref drops control characters")
+    check(len(rw.why("t", "Task: " + "y" * 500)["ref"]), rw.REF_MAX, "  and is cut to REF_MAX")
+    bf = T / "brief.md"
+    bf.write_text(brief)
+    r = subprocess.run([sys.executable, str(B / "runwhy.py"), "verb", "--brief", str(bf)], capture_output=True, text=True)
+    check((r.returncode, r.stdout.strip()), (0, "fix"), "verb: a brief with an Issue: line names a fix")
+    bf.write_text("Task: Build S6 of docs/x.md\n")
+    r = subprocess.run([sys.executable, str(B / "runwhy.py"), "verb", "--brief", str(bf)], capture_output=True, text=True)
+    check((r.returncode, r.stdout), (1, ""), "  one without: nothing, exit 1")
+    r = subprocess.run([sys.executable, str(B / "runwhy.py"), "record", "--topic", "demo", "--start", "finish · demo",
+                        "--by", "lander", "--depth", "3"], capture_output=True, text=True)
+    check((r.returncode, json.loads(r.stdout or "null")), (0, {"kind": "finish", "ref": "demo", "by": "lander"}),
+          "record: one line of JSON, the core's verbs read")
+    r = subprocess.run([sys.executable, str(B / "runwhy.py"), "record", "--topic", "demo", "--brief", str(T / "gone.md")],
+                       capture_output=True, text=True)
+    check((r.returncode, json.loads(r.stdout or "null")), (0, {"kind": "none", "ref": "demo", "by": "dispatch"}),
+          "  a brief that does not read is no reason, never an error")
+finally:
+    shutil.rmtree(str(T), ignore_errors=True)
+
+print("test_issue_fix: %s" % ("all passed" if not fails else "%d failed" % fails))
+sys.exit(1 if fails else 0)

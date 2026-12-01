@@ -288,12 +288,20 @@ def validate(kind, rec, outcome_classes=None):
 
 def id_holds_cycle(fid, cycle, day):
     """Does the id carry the finding's own cycle (`2026-W45`, `w45`) or its own day (`2026-11-08`,
-    `20261108`)? Only its own: `w64` or an 8-digit build number elsewhere is no cycle (round 4)."""
+    `20261108`)? Only its own: `w64` or an 8-digit build number elsewhere is no cycle (round 4). The day's own
+    ISO week counts too: a Sunday pass carries the next week's cycle (evolve's `cycle_for_day`), and an id naming
+    the Sunday's calendar week would key next week's retry as a new action (S6's third landing, round 2)."""
     low, marks = fid.lower(), []
     if isinstance(cycle, str) and re.fullmatch(CYCLE, cycle):
         marks += [cycle.lower(), "w" + cycle[-2:]]
     if isinstance(day, str) and re.fullmatch(DAY, day):
         marks += [day, day.replace("-", "")]
+        try:
+            own = dt.date.fromisoformat(day).strftime("%G-w%V")
+        except ValueError:
+            own = None
+        if own and own not in marks:
+            marks += [own, own[-3:]]
     return any(re.search(r"(?<![a-z0-9])%s(?![0-9])" % re.escape(m), low) for m in marks)
 
 

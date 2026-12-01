@@ -12,6 +12,8 @@ check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expec
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED TURN_RELEASE
 # A hand run of check.sh may set this flag; nested fixtures select their own share.
 unset WHARF_RUNS_SKIP_LINUX_OK
+# PyYAML, installed per user on the Macs (the workflow cases read check.yml with it): keep its site when HOME moves
+export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home" REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/claude"
 mkdir -p "$HOME"
 export CHECK_SLOT_DIR="$T/slots" CHECK_LOGS="$T/logs" CHECK_SLOT_POLL=0.2 CHECK_SLOTS=1 CHECK_PASS_TTL=0   # the memory off; its own cases turn it on
@@ -239,6 +241,16 @@ cp "$P/AGENTS.md" "$T/wtx/AGENTS.md"
 HOME="$H" CLAUDE_UNATTENDED=dispatch "$B/check" --local "$T/wtx" --out "$T/u8" > /dev/null 2>&1; rc=$?
 check "$rc:$(tail -1 "$T/u8/summary")" "0:DONE 2/2" "a HOME-variable path behind an assignment: run and counted"
 check "$(cat "$T/outside2.ran" 2>/dev/null)" "outside" "…the script under \$HOME ran"
+# main's AGENTS.md a symlink (-> CLAUDE.md): the line comes from the file it names
+printf -- '- check: `bash ok.sh`\n' > "$P/CLAUDE.md"; rm "$P/AGENTS.md"; ln -s CLAUDE.md "$P/AGENTS.md"
+( cd "$P" && git add -A && git -c user.name=t -c user.email=t@t commit -qm link ) > /dev/null 2>&1
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$T/wtx" --out "$T/u9" > "$T/u9.out" 2>&1; rc=$?
+check "$(grep -c 'no `- check:`' "$T/u9.out")" "0" "unattended, main's AGENTS.md a symlink: its target's line read, not refused"
+check "$(sed -n 1p "$T/u9/summary" | cut -d' ' -f4-)" "bash ok.sh" "…and run"
+rm "$P/AGENTS.md"; ln -s ../CLAUDE.md "$P/AGENTS.md"
+( cd "$P" && git add -A && git -c user.name=t -c user.email=t@t commit -qm uplink ) > /dev/null 2>&1
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$T/wtx" --out "$T/u10" > "$T/u10.out" 2>&1; rc=$?
+check "$rc:$(grep -c 'links outside its tree' "$T/u10.out")" "2:1" "…a link out of the tree: refused"
 
 echo "the scope: a module's suite runs when its module, or one it uses, changed since main"
 R="$T/scoped"
@@ -333,6 +345,140 @@ echo x > "$T/wtu/modules/p/new"
 check "$(ran "$T/s12")" "bash modules/core/tests/check.sh|bash modules/p/tests/check.sh|bash gate.sh --ref HEAD|" "a module every other module declares (the core) runs on any change under modules/: its suite checks them all"
 check "$(grep -c 'modules/core checks every module' "$T/s12.out")" "0" "…said in the summary's reason, not the scope line"
 
+echo "the scope map: .claude/check-scope.json, for a line that is not one suite per module (check-scope-repos, 2026-11-24; regatta#159's cases)"
+V="$T/mapped"; mkdir -p "$V/hooks" "$V/bin" "$V/lib" "$V/docs" "$V/.claude"
+printf 'echo lint\n' > "$V/lint.sh"; printf 'echo hooks\n' > "$V/hooks/test_hooks.sh"; printf 'echo tool\n' > "$V/bin/test_tool.sh"
+printf 'h\n' > "$V/hooks/h.py"; printf 't\n' > "$V/bin/tool"; printf 'l\n' > "$V/lib/a.py"; printf 'd\n' > "$V/docs/d.md"
+printf -- '- check: `bash lint.sh && bash hooks/test_hooks.sh && bash bin/test_tool.sh`\n' > "$V/AGENTS.md"
+cat > "$V/.claude/check-scope.json" <<'J'
+{"commands": {"hooks/test_hooks.sh": ["hooks/"], "test_tool": ["bin/tool*", "lib/*.py"]},
+ "untested": ["docs/", "*.md"]}
+J
+( cd "$V" && git init -q && git checkout -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm init \
+  && git worktree add -q -b claude/v "$T/wtv" main ) > /dev/null 2>&1
+W="$T/wtv"
+vback() { ( cd "$W" && git reset -q --hard main && git clean -fdq ) > /dev/null 2>&1; }
+"$B/check" --local "$W" --out "$T/v0" > "$T/v0.out"
+check "$(tail -1 "$T/v0/summary"):$(grep '^check: scope' "$T/v0.out")" "DONE 3/3:check: scope — the whole line: nothing changed since main" "a map, nothing changed: the whole line"
+echo x >> "$W/hooks/h.py"
+"$B/check" --local "$W" --out "$T/v1" > "$T/v1.out"
+check "$(ran "$T/v1")" "bash lint.sh|bash hooks/test_hooks.sh|" "a path a command's glob claims (a trailing /: the folder): that command, and every command the map does not name"
+check "$(grep '^SKIP' "$T/v1/summary")" "SKIP bash bin/test_tool.sh — no change in what .claude/check-scope.json gives it since main" "…the other named one skipped, with why"
+check "$(grep '^check: scope' "$T/v1.out")" "check: scope — 2 of 3 script(s): hooks/h.py changed since main" "…the scope line names the path"
+vback; echo x >> "$W/lib/a.py"; echo y >> "$W/bin/tool"
+"$B/check" --local "$W" --out "$T/v2" > "$T/v2.out"
+check "$(ran "$T/v2")" "bash lint.sh|bash bin/test_tool.sh|" "a key by basename without .sh; a * glob"
+check "$(grep '^check: scope' "$T/v2.out")" "check: scope — 2 of 3 script(s): bin/tool and 1 more changed since main" "…more than one path: the first and a count"
+vback; echo x >> "$W/docs/d.md"; echo x >> "$W/AGENTS.md"
+"$B/check" --local "$W" --out "$T/v3" > /dev/null
+check "$(ran "$T/v3"):$(tail -1 "$T/v3/summary")" "bash lint.sh|:DONE 1/1" "paths the untested globs match: only the commands the map does not name"
+vback; echo x > "$W/stray.txt"; echo x >> "$W/hooks/h.py"
+"$B/check" --local "$W" --out "$T/v4" > "$T/v4.out"
+check "$(tail -1 "$T/v4/summary")" "DONE 3/3" "a path no glob claims: the whole line (a wrong map fails safe)"
+check "$(grep '^check: scope' "$T/v4.out")" "check: scope — the whole line: stray.txt changed, which no command in .claude/check-scope.json claims" "…naming it"
+vback; printf '{"commands": {"gone.sh": ["x/"], "test_tool": ["bin/"]}}\n' > "$W/.claude/check-scope.json"
+"$B/check" --local "$W" --out "$T/v5" > "$T/v5.out"
+check "$(tail -1 "$T/v5/summary")" "DONE 3/3" "the map itself changed, unclaimed: the whole line"
+check "$(grep '^check: note' "$T/v5.out")" "check: note — .claude/check-scope.json names gone.sh, which the check line has not" "a key that names no command of the line: said"
+vback; printf '{"commands": [' > "$W/.claude/check-scope.json"
+"$B/check" --local "$W" --out "$T/v6" > "$T/v6.out"; rc=$?
+check "$rc:$(tail -1 "$T/v6/summary")" "0:DONE 3/3" "a map that cannot be read: the whole line, and the check still runs"
+check "$(grep -c '^check: scope — the whole line: .claude/check-scope.json could not be read' "$T/v6.out")" "1" "…said"
+vback; printf '{"commands": {"test_tool": "bin/"}}\n' > "$W/.claude/check-scope.json"
+"$B/check" --local "$W" --out "$T/v6b" > "$T/v6b.out"
+check "$(grep -c 'could not be read (not {' "$T/v6b.out")" "1" "a map of the wrong shape (a glob not in a list): the same"
+vback; rm "$W/.claude/check-scope.json"; echo x >> "$W/hooks/h.py"
+"$B/check" --local "$W" --out "$T/v7" > "$T/v7.out"
+check "$(tail -1 "$T/v7/summary"):$(grep -c '^check: scope' "$T/v7.out")" "DONE 3/3:0" "no map and no modules/: the whole line, no scope said"
+vback; printf '{"commands": {"test_tool": ["bin/"]}, "untested": [".claude/", "stray.txt"]}\n' > "$W/.claude/check-scope.json"; echo x > "$W/stray.txt"
+"$B/check" --local "$W" --out "$T/v8" > /dev/null
+check "$(ran "$T/v8")" "bash lint.sh|bash hooks/test_hooks.sh|" "attended: the branch's own map (it places its own change and stray.txt)"
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/v9" > "$T/v9.out"
+check "$(tail -1 "$T/v9/summary")" "DONE 3/3" "unattended: main's map, never the branch's: a branch cannot widen its own skips"
+check "$(grep '^check: scope' "$T/v9.out")" "check: scope — the whole line: .claude/check-scope.json changed, which no command in main:.claude/check-scope.json claims" "…said with the ref"
+vback; mkdir -p "$W/modules/x/.claude-plugin"; echo '{"name":"x"}' > "$W/modules/x/.claude-plugin/plugin.json"; echo x >> "$W/hooks/h.py"
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/v9b" > "$T/v9b.out"
+check "$(tail -1 "$T/v9b/summary")" "DONE 3/3" "unattended: a modules/ folder the branch made (plugin.json and all) is no module: main's map must place it, so the whole line"
+check "$(grep '^check: scope' "$T/v9b.out")" "check: scope — the whole line: modules/x/.claude-plugin/plugin.json changed, which no command in main:.claude/check-scope.json claims" "…said"
+vback; printf '{"commands": {"hooks/test_hooks.sh": ["hooks/"], "gone\\nmore": ["y/"]}, "untested": [".claude/"]}\n' > "$W/.claude/check-scope.json"; echo x >> "$W/hooks/h.py"
+"$B/check" --local "$W" --out "$T/v9c" > "$T/v9c.out" 2>&1; rc=$?
+check "$rc:$(ran "$T/v9c")" "0:bash lint.sh|bash hooks/test_hooks.sh|bash bin/test_tool.sh|" "a map key holding a line break: no crash, its verdicts read as before"
+check "$(grep '^check: note' "$T/v9c.out")" "check: note — .claude/check-scope.json names gone more, which the check line has not" "…its note on one line"
+# a map that is a link: unattended, read through it, one level, as attended `cat` reads it
+vback; ( cd "$V" && git mv .claude/check-scope.json scope.json && ln -s ../scope.json .claude/check-scope.json && git add -A \
+  && git -c user.name=t -c user.email=t@t commit -qm link ) > /dev/null 2>&1; vback; echo x >> "$W/hooks/h.py"
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/v9d" > /dev/null
+check "$(ran "$T/v9d")" "bash lint.sh|bash hooks/test_hooks.sh|" "unattended, main's map a link: the file it names is read"
+( cd "$V" && rm .claude/check-scope.json && ln -s ../../elsewhere.json .claude/check-scope.json && git add -A \
+  && git -c user.name=t -c user.email=t@t commit -qm uplink ) > /dev/null 2>&1; vback; echo x >> "$W/hooks/h.py"
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/v9e" > "$T/v9e.out"
+check "$(tail -1 "$T/v9e/summary"):$(grep -c 'main:.claude/check-scope.json (a link out of its tree) could not be read' "$T/v9e.out")" "DONE 3/3:1" "…a link out of the tree: the whole line, said"
+( cd "$V" && git reset -q --hard HEAD~2 ) > /dev/null 2>&1
+vback; ln -sf nowhere.json "$W/.claude/check-scope.json"; echo x >> "$W/hooks/h.py"
+"$B/check" --local "$W" --out "$T/v9f" > "$T/v9f.out"
+check "$(tail -1 "$T/v9f/summary"):$(grep -c '^check: scope — the whole line: .claude/check-scope.json could not be read' "$T/v9f.out")" "DONE 3/3:1" "attended, a map that is a dangling link: a map that cannot be read, the whole line, said"
+# .claude itself a link on the ref: unattended, followed one level to its folder in the tree
+( cd "$V" && git mv .claude conf && ln -s conf .claude && git add -A && git -c user.name=t -c user.email=t@t commit -qm dirlink ) > /dev/null 2>&1
+vback; echo x >> "$W/hooks/h.py"
+CLAUDE_UNATTENDED=dispatch "$B/check" --local "$W" --out "$T/v9g" > /dev/null
+check "$(ran "$T/v9g")" "bash lint.sh|bash hooks/test_hooks.sh|" "unattended, main's .claude a link: the map in the folder it names is read"
+( cd "$V" && git reset -q --hard HEAD~1 ) > /dev/null 2>&1
+vback
+# with modules/: the module rule and the map add up
+mkdir -p "$R/tools" && printf 't\n' > "$R/tools/t.sh"
+printf '{"commands": {"modules/c/tests/check.sh": ["tools/"]}}\n' > "$R/.claude-scope.tmp"; mkdir -p "$R/.claude"; mv "$R/.claude-scope.tmp" "$R/.claude/check-scope.json"
+( cd "$R" && git add -A && git -c user.name=t -c user.email=t@t commit -qm map ) > /dev/null 2>&1
+back; echo x >> "$S/tools/t.sh"
+"$B/check" --local "$S" --out "$T/v10" > "$T/v10.out"
+check "$(ran "$T/v10")" "bash always.sh|bash modules/c/tests/check.sh|" "modules/ and a map: a path outside modules/ the map gives a module's suite runs that suite alone"
+back; echo x >> "$S/tools/t.sh"; echo x > "$S/modules/a/new"
+"$B/check" --local "$S" --out "$T/v11" > /dev/null
+check "$(ran "$T/v11")" "bash always.sh|bash modules/a/tests/check.sh|bash modules/b/tests/check.sh|bash modules/c/tests/check.sh|" "…beside the module rule's own: either runs a suite"
+back; printf 'more\n' >> "$S/docs/one.md"
+"$B/check" --local "$S" --out "$T/v12" > "$T/v12.out"
+check "$(tail -1 "$T/v12/summary"):$(grep '^check: scope' "$T/v12.out")" "DONE 5/5:check: scope — the whole line: docs/one.md changed, which no command in .claude/check-scope.json claims" "…with a map, the module rule's docs/ leniency is the map's to give: unplaced, the whole line"
+back; printf 'more\n' >> "$S/docs/one.md"; printf '{"commands": {"modules/c/tests/check.sh": ["tools/"]}, "untested": ["docs/", ".claude/"]}\n' > "$S/.claude/check-scope.json"
+"$B/check" --local "$S" --out "$T/v12b" > /dev/null
+check "$(ran "$T/v12b")" "bash always.sh|" "…placed by its untested, as the module rule alone placed it"
+back; printf 'x\n' > "$S/stray.txt"
+"$B/check" --local "$S" --out "$T/v13" > "$T/v13.out"
+check "$(tail -1 "$T/v13/summary"):$(grep '^check: scope' "$T/v13.out")" "DONE 5/5:check: scope — the whole line: stray.txt changed, which no command in .claude/check-scope.json claims" "…and a path neither places runs the whole line"
+# check_scope.py itself: no CHECK_MAP_SRC, no map, whatever the checkout holds (share.sh's road: regatta's PR CI
+# judges by the module rule alone, unchanged)
+sc() { CHECK_CMDS="$(printf '%s\n' "bash always.sh" "bash modules/c/tests/check.sh")" python3 "$B/check_scope.py" "$R" main "$@"; }
+check "$(sc tools/t.sh | head -1)" "SCOPE	the whole line: tools/t.sh changed, outside modules/" "check_scope.py with no CHECK_MAP_SRC: the module rule alone, the checkout's map unread"
+check "$(CHECK_MAP_SRC=m CHECK_MAP="$(cat "$R/.claude/check-scope.json")" sc tools/t.sh | tr '\n' '|')" \
+  "SCOPE	2 of 2 script(s): tools/t.sh changed since main|RUN	not a module's suite: runs every time|RUN	tools/t.sh changed, which m gives it|" "…given the map, its verdicts"
+# keys: a command led by an assignment names its script; the whole command names it too
+N="$T/nomods"; mkdir -p "$N/docs"
+nc() { CHECK_CMDS="$(printf '%s\n' "V=1 bash x/one.sh --fast" "python3 two.py check ." "bash three.sh")" CHECK_MAP_SRC=m CHECK_MAP="$1" \
+  python3 "$B/check_scope.py" "$N" main "$2" | sed 1d | cut -f1 | tr '\n' ' '; }
+check "$(nc '{"commands": {"one": ["a/"], "python3 two.py check .": ["b/"], "three.sh": ["c/"]}}' a/f)" "RUN SKIP SKIP " "a key by basename past a NAME=value word; one by the whole command"
+check "$(nc '{"commands": {"one": ["a/"], "python3 two.py check .": ["b/"], "three.sh": ["c/"]}}' b/f)" "SKIP RUN SKIP " "…the whole command's globs"
+check "$(nc '{"commands": {"one": ["a/"]}}' docs/d.md)" "RUN RUN RUN " "no modules/: docs/ is no exception, a path the map leaves unplaced runs the whole line"
+check "$(nc '{"commands": {"one": ["a/"]}, "untested": ["docs/"]}' docs/d.md)" "SKIP RUN RUN " "…placed by untested: only the commands the map does not name run"
+check "$(nc '[]' a/f)" "RUN RUN RUN " "a map that is no JSON object: the whole line"
+mkdir -p "$N/modules/vpc"; printf 'x\n' > "$N/modules/vpc/main.tf"
+check "$(nc '{"commands": {"one": ["a/"]}}' modules/vpc/main.tf)" "RUN RUN RUN " "a plain modules/ folder (no plugin.json): no module rule, the map must place its paths"
+check "$(CHECK_MAP_REF=no-such-ref nc '{"commands": {"one": ["a/"]}}' a/f)" "RUN RUN RUN " "the modules of an unreadable ref: the whole line"
+# a plugin module whose suite the line lacks (a line that is one runner): the map must place its paths
+mkdir -p "$N/modules/p/.claude-plugin" "$N/modules/p/bin"; echo '{"name":"p"}' > "$N/modules/p/.claude-plugin/plugin.json"
+all3='"python3 two.py check .": ["b/"], "three.sh": ["c/"]'
+# the JSON is made outside "$(…)": macOS bash 3.2 brace-expands a {a, b} there (AGENTS.md's Traps)
+j1="{\"commands\": {\"one\": [\"a/\"], $all3}}"; j2="{\"commands\": {\"one\": [\"a/\", \"modules/p/\"], $all3}}"
+check "$(nc "$j1" modules/p/bin/tool)" "RUN RUN RUN " "a plugin module with no suite on the line: the module rule leaves its path unplaced, so the whole line"
+check "$(nc "$j2" modules/p/bin/tool)" "RUN SKIP SKIP " "…placed by the map: the command its glob names"
+check "$(CHECK_CMDS="bash x/one.sh" CHECK_MAP_SRC=m CHECK_MAP='{"commands": []}' python3 "$B/check_scope.py" "$N" main a/f | head -1)" \
+  'SCOPE	the whole line: m could not be read (not {"commands": {name: [glob, …]}, "untested": [glob, …]})' "a falsy value of the wrong shape: a map that cannot be read, not an empty one"
+rm -rf "$N/modules/p"
+# a key in the ~ spelling of a command led by HOME, as --only takes it; a ~ command matches its expanded path
+tl="~"
+hk() { HOME="$T/hm" CHECK_CMDS="$1" CHECK_MAP_SRC=m CHECK_MAP="{\"commands\": {\"$2\": [\"a/\"]}, \"untested\": [\"b/\"]}" \
+  python3 "$B/check_scope.py" "$N" main b/f | sed 1d | cut -f1 | tr '\n' ' '; }
+check "$(hk "bash $T/hm/x/lint.sh" "$tl/x/lint.sh")" "SKIP " "a key in the ~ spelling names a command led by HOME's path"
+check "$(hk "bash $tl/x/lint.sh" "$T/hm/x/lint.sh")" "SKIP " "…and a key of the expanded path names a ~ command"
+( cd "$R" && git rm -rq .claude tools && git -c user.name=t -c user.email=t@t commit -qm unmap ) > /dev/null 2>&1; back
+
 echo "the pass memory: a script that passed on this exact tree is not run again"
 export CHECK_PASS_TTL=3600
 "$B/check" --local "$T/wtu" --out "$T/u1" > /dev/null; ( cd "$T/wtu" && git add -A && git -c user.name=t -c user.email=t@t commit -qm p ) > /dev/null 2>&1
@@ -405,7 +551,7 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/ci/share.sh | head -1)" \
     "$(printf 'SCOPE\tthe whole line: .github/ci/share.sh changed, outside modules/')" "…and the session's check: the whole line, as under .circleci/"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/ISSUE_TEMPLATE/bug.yml | grep -c '^RUN')" \
-    "2" "…another .github/ file still reaches no module suite (plugin and the line's own command run)"
+    "3" "…another .github/ file still reaches no module suite (plugin and the line's own commands, todo-md and quality, run)"
   check "$(CHECK_CMDS="$(bash "$T/sc/.github/ci/share.sh" line "$T/sc")" python3 "$B/check_scope.py" "$T/sc" "$at" .github/workflows/check.yml | grep -c '^RUN.*modules/wharf changed')" \
     "1" "…check.yml reaches wharf's suite, which reads it (its roads and trigger cases)"
   ( cd "$T/sc" && git reset -q --hard HEAD~1 ) > /dev/null 2>&1
@@ -415,6 +561,11 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   commit stray-scope-case.txt
   check "$(bash "$T/sc/.github/ci/share.sh" scope "$at")" "RUN the whole line: stray-scope-case.txt changed, outside modules/" "a change outside modules/: the whole line, RUN"
   check "$(bash "$T/sc/.github/ci/share.sh" scope no-such-base > /dev/null 2>&1; echo $?)" "2" "a base it cannot read: exit 2 (the trigger runs)"
+  # the list check-linux.yml's carry judges by (`pr carry --scope`, ci-linux-scope S2): the Linux list's module suites
+  bash "$T/sc/.github/ci/share.sh" linux-cmds > "$T/lxc.out" 2>&1; check "$?" "0" "share.sh linux-cmds: exit 0"
+  check "$(grep -c 'plugin validate' "$T/lxc.out")" "0" "…no \`plugin\` (no module's suite, left out as \`scope\` leaves it)"
+  check "$(grep -cx 'bash modules/regatta/tests/check.sh' "$T/lxc.out")" "1" "…the core's suite, one command a line"
+  check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -c '^wharf-runs-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
   echo "the Macs' PR job is scoped: share.sh macos --scoped (free-ci S3)"
   # A fixture repo: three module suites that each leave a `ran-<name>` file, a on the Linux list, c declaring
   # nothing, so the macOS share holds b and c. A pull request's checkout is a merge commit: HEAD^1 the base.
@@ -449,6 +600,18 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   check "$(mac --scoped | grep -E '^(SKIP|PASS|FAIL|===)' | sed -E 's/ [0-9]+s//' | grep 'SKIP b')" "SKIP b: no change under modules/b or what it uses since the pull request's base" "…the line names the suite and why"
   check "$(cd "$T/mac" && bash .github/ci/share.sh macos-scope 2>/dev/null | grep -v '^SCOPE' | cut -f1,2 | tr '\t' ' ' | tr '\n' ',')" "a SKIP,b SKIP,c SKIP," "macos-scope says it, runs nothing (a, on Linux, is judged too)"
   check "$(ranof)" "" "…and ran nothing"
+  # a command outside any module's suite is a `line-<n>` id, as wharf's quality and todo-md are: it runs on every
+  # change, a docs-only one included (code-quality S2; the design's risk that the Mac share's line id had no fixture)
+  mk
+  printf 'jobs:\n  check:\n    steps:\n      - name: check\n        run: |\n          bash modules/a/tests/check.sh && bash modules/b/tests/check.sh && bash modules/c/tests/check.sh && python3 gate.py . --base auto\n' \
+    > "$T/mac/.github/workflows/check.yml"
+  printf 'import sys\nassert sys.argv[1:] == [".", "--base", "auto"]\nopen("ran-line", "w").close()\n' > "$T/mac/gate.py"
+  ( cd "$T/mac" && git add -A && git -c user.name=t -c user.email=t@t commit -qm gate ) > /dev/null 2>&1
+  pr docs/note.md
+  mac --scoped > "$T/mac.out"
+  check "$(ranof)" "line" "a docs-only head: the line's own command (line-4) runs, every suite says SKIP"
+  check "$(cd "$T/mac" && bash .github/ci/share.sh macos-scope 2>/dev/null | grep '^line-4' | cut -f2,3 | tr '\t' ' ')" \
+    "RUN not a module's suite: runs every time" "…macos-scope gives it its line id and says why it runs"
   mk; pr modules/c/bin/tool
   mac --scoped > "$T/mac.out"
   check "$(ranof)" "c" "a one-module head: that module's suite runs, the other is left out"
@@ -498,7 +661,7 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
 import json, re, subprocess, sys
 workflow, fixture, payload = sys.argv[1:]
 context = json.load(open(payload))
-carry = context["steps"]["carry"]["outputs"]["carry"]
+carry = context["needs"]["carry"]["outputs"]["carry"]
 def value(match):
     v = context
     for key in match[0].split("."): v = v[key]
@@ -508,7 +671,7 @@ for block in re.split(r"(?m)^      - name: ", open(workflow).read())[1:]:
     name = block.splitlines()[0]
     if name not in ("check", "check, the rest", "check, the macOS share", "check, the scoped whole line"): continue
     cond = re.search(r"(?m)^        if: (.*)$", block)[1].replace("${{", "").replace("}}", "")
-    cond = re.sub(r"\b(?:github|vars|steps)\.[\w.]+", value, cond)
+    cond = re.sub(r"\b(?:github|vars|needs)\.[\w.]+", value, cond)
     cond = re.sub(r"!(?!=)", " not ", cond).replace("&&", " and ").replace("||", " or ")
     if not eval(cond, {"__builtins__": {}}): continue
     cmd = re.search(r"(?m)^        run: (.*)$", block)[1]
@@ -517,15 +680,16 @@ for block in re.split(r"(?m)^      - name: ", open(workflow).read())[1:]:
         cmd = subprocess.check_output(["bash", ".github/ci/share.sh", "line", fixture], cwd=fixture, text=True)
         cmd = " && ".join(cmd.splitlines())
     selected.append((name, cmd))
-# main's nightly run (schedule, a runner variable) runs its `nightly <id>` steps instead of these four
-nightly = context["github"]["event_name"] == "schedule" and (context["vars"]["CI_RUNS_ON"] or context["vars"]["CI_RUNS_ON_FULL"])
+# main's nightly run and a hand start (schedule or workflow_dispatch, a runner variable; a hand start is a night since
+# night-dispatch, 2026-11-23) run their `nightly <id>` steps instead of these four
+nightly = context["github"]["event_name"] in ("schedule", "workflow_dispatch") and (context["vars"]["CI_RUNS_ON"] or context["vars"]["CI_RUNS_ON_FULL"])
 assert len(selected) == (0 if carry == "true" or nightly else 1), selected
 for name, cmd in selected:
     print("selected: " + name, flush=True)
     subprocess.run(["bash", "-e", "-c", cmd], cwd=fixture, check=True)
 PYEVENT
   event() {
-    printf '{"github":{"event_name":"%s","event":{"pull_request":{"draft":false}}},"vars":{"CI_LINUX_ELSEWHERE":"%s","CI_RUNS_ON":"%s","CI_RUNS_ON_FULL":""},"steps":{"carry":{"outputs":{"carry":"%s"}}}}\n' \
+    printf '{"github":{"event_name":"%s","event":{"pull_request":{"draft":false}}},"vars":{"CI_LINUX_ELSEWHERE":"%s","CI_RUNS_ON":"%s","CI_RUNS_ON_FULL":""},"needs":{"carry":{"outputs":{"carry":"%s"}}}}\n' \
       "$1" "${2-false}" "${4-mac}" "${3-}" > "$T/event.json"
     python3 "$T/event.py" "$ROOT/.github/workflows/check.yml" "$T/mac" "$T/event.json" > "$T/mac.out" 2>&1
   }
@@ -544,10 +708,12 @@ PYEVENT
     event pull_request
     check "$(ranof)" "a b c" "share off, $path changed: the whole line runs"
   done
-  mk; pr docs/note.md
-  event schedule
-  check "$?:$(ranof):$(grep -c '^selected:' "$T/mac.out")" "0::0" "schedule with a runner variable: none of the four, the nightly steps stand in"
-  for event_name in push workflow_dispatch; do
+  for event_name in schedule workflow_dispatch; do
+    mk; pr docs/note.md
+    event "$event_name"
+    check "$?:$(ranof):$(grep -c '^selected:' "$T/mac.out")" "0::0" "$event_name with a runner variable: none of the four, the nightly steps stand in"
+  done
+  for event_name in push; do
     mk; pr docs/note.md
     event "$event_name"
     check "$(ranof):$(grep -c '^SKIP ' "$T/mac.out")" "a b c:0" "$event_name keeps the whole line even for docs only"
@@ -563,6 +729,9 @@ PYEVENT
   check "$(ranof):$(grep -c '^selected:' "$T/mac.out")" ":0" "a carried green skips every check step"
   event pull_request false '' ''
   check "$(ranof):$(grep -c '^selected: check, the rest$' "$T/mac.out")" "b c:1" "without runner variables, the twin keeps its rest job"
+  mk; pr docs/note.md
+  event pull_request false true ''
+  check "$(ranof):$(grep -c '^selected:' "$T/mac.out")" ":0" "the twin's rest job yields to a carried green too"
   # whole must run a Linux-list id here too, all its scripts, without the share-only flag.
   mk
   mkdir -p "$T/mac/modules/wharf-runs/tests" "$T/mac/modules/wharf-runs/.claude-plugin"
@@ -606,10 +775,145 @@ PYLINE
     done
   done
   # -B4: the step's `env:` (CI_SHARE_JOBS, mac-share-speed) sits between its `if:` and its `run:`
-  check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "steps.carry.outputs.carry != 'true'")" "1" "check.yml's macOS step yields to a carried green"
+  check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "needs.carry.outputs.carry != 'true'")" "1" "check.yml's macOS step yields to a carried green"
   check "$(grep -c -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml")" "1" "check.yml's macOS step asks for the scope"
   check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "github.event_name == 'pull_request'")" "1" "…on a pull_request event only"
   check "$(grep -c "fetch-depth: \${{ github.event_name == 'pull_request' && 2 || 1 }}" "$ROOT/.github/workflows/check.yml")" "1" "…its checkout holds both parents of the merge commit"
+  echo "the carry is a job of its own on the automerge lane (carry-quick-lane)"
+  # The real workflow's jobs, judged as GitHub does: a job whose needed job did not succeed is skipped
+  # unless its `if` holds a status function; a skipped job is not evaluated and reports its name's text;
+  # `&&` and `||` return an operand (Python's and/or do too). Every event, road and carry verdict: exactly
+  # one live job reports `check` (none on a draft), a carried head's on the automerge lane, any other's
+  # where check.yml ran it before the carry moved.
+  cat > "$T/jobs.py" <<'PYJOBS'
+import itertools, json, re, sys
+import yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+def ev(expr, ctx):
+    e = " ".join(str(expr).split())
+    if "${{" not in e and not e.startswith(("(", "!", "github", "vars", "needs", "matrix", "inputs")): return e   # a literal name or label
+    if e.startswith("${{"): e = e[3:-2]
+    def value(m):
+        v = ctx
+        for k in m[0].split("."): v = v.get(k, "") if isinstance(v, dict) else ""
+        return repr(v)
+    e = re.sub(r"\b(?:github|vars|needs|matrix|inputs)\.[\w.]+", value, e)
+    e = e.replace("!cancelled()", "True").replace("fromJSON", "json.loads").replace("format(", "fmt(")
+    e = re.sub(r"!(?!=)", " not ", e).replace("&&", " and ").replace("||", " or ")
+    return eval(e, {"__builtins__": {}, "json": json, "True": True, "fmt": lambda f, *a: f.format(*a)})
+def matrix_of(job, ctx):
+    """The first entry of a job's matrix, as GitHub expands it (check.yml's nightly parts: `matrix.part` in the name),
+    or {} where the matrix is a list or reads from a job's outputs this model leaves empty"""
+    m = (job.get("strategy") or {}).get("matrix")
+    try:
+        m = ev(m, ctx) if isinstance(m, str) else m
+    except Exception:
+        return {}
+    inc = m.get("include") if isinstance(m, dict) else None
+    return dict(inc[0]) if inc else {}
+def needs_of(job):
+    n = job.get("needs", [])
+    return [n] if isinstance(n, str) else n
+ordered, left = [], dict(jobs)   # GitHub runs a job after its needs, whatever the file's order
+while left:
+    ready = [j for j in left if all(n not in left for n in needs_of(left[j]))]
+    assert ready, "a needs cycle"
+    ordered += [(j, left.pop(j)) for j in ready]
+STATUS = re.compile(r"\b(?:cancelled|always|success|failure)\(\)")
+bad = judged = 0
+roads = {"runner": {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": "", "CI_RUNS_ON_AUTOMERGE": '["quick"]'},
+         "runner, no automerge lane": {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": "", "CI_RUNS_ON_AUTOMERGE": ""},
+         "twin": {"CI_RUNS_ON": "", "CI_RUNS_ON_FULL": "", "CI_RUNS_ON_AUTOMERGE": ""}}
+events = [("pull_request", "synchronize", False), ("pull_request", "synchronize", True), ("pull_request", "opened", False),
+          ("pull_request", "ready_for_review", False), ("pull_request", "closed", False), ("push", "", False), ("schedule", "", False)]
+# a carry that judged CARRY, one that judged anything else, and one whose job failed (its runner gone): the
+# last two must run the check as before
+for (road, vs), (name, action, draft), verdict in itertools.product(roads.items(), events, ("carried", "not carried", "carry failed")):
+    carried = verdict == "carried"
+    vs = dict(vs, CI_SKIP_MAIN_PUSH="", CI_LINUX_ELSEWHERE="")
+    ctx = {"github": {"event_name": name, "event": {"action": action, "before": "b",
+           "pull_request": {"draft": draft}, "repository": {"private": road != "twin"}}}, "vars": vs, "needs": {}}
+    results, live, skipped_check = {}, [], []
+    for jid, job in ordered:
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        ctx["needs"] = {n: {"result": results[n], "outputs": {"carry": "true" if n == "carry" and carried and results[n] == "success" else ""}} for n in needs}
+        ctx["matrix"] = matrix_of(job, ctx)
+        cond = str(job.get("if", "true"))
+        gate = STATUS.search(cond) or all(results[n] == "success" for n in needs)
+        runs = bool(gate and ev(cond, ctx))
+        results[jid] = ("failure" if jid == "carry" and verdict == "carry failed" else "success") if runs else "skipped"
+        # a skipped job was seen to report its name's text; were it evaluated, it must still not be `check`
+        if not runs and ev(job.get("name", jid), ctx) == "check": skipped_check.append(jid)
+        if runs: live.append((ev(job.get("name", jid), ctx), jid, ev(job["runs-on"], ctx)))
+    if results.get("carry") not in ("success", "failure") and verdict != "not carried": continue   # no carry judged: the not-carried row covers it
+    if carried and road != "twin": judged += 1
+    said = "%s, %s %s%s, %s" % (road, name, action, " draft" if draft else "", verdict)
+    named = [l for l in live if l[0] == "check"]
+    # a scheduled run on the runners is the nightly's three parts (nightly-split, 2026-11-08), each `check (nightly
+    # N/3)`: the check job runs, and no job reports `check`, which only a pull request's head needs
+    nightly = name == "schedule" and road != "twin"
+    if nightly and not any(l[1] == "check" and str(l[0]).startswith("check (nightly ") for l in live):
+        print("  FAIL %s: the nightly ran no part: %s" % (said, live)); bad += 1
+    want = 0 if draft or action == "closed" or nightly else 1
+    # on a head that wants its check (main's draft and closed shapes rest on the seen raw text, as before)
+    if want and skipped_check:
+        print("  FAIL %s: a skipped job would read as check, were its name evaluated: %s" % (said, skipped_check)); bad += 1
+    if len(named) != want:
+        print("  FAIL %s: %d live jobs named check %s" % (said, len(named), named)); bad += 1; continue
+    if not named: continue
+    _, jid, on = named[0]
+    if road == "twin": expect = ("gather", "ubuntu-latest")
+    elif carried and name == "pull_request" and action == "synchronize": expect = ("carried", ["quick"] if vs["CI_RUNS_ON_AUTOMERGE"] else ["mac"])
+    else: expect = ("check", ["mac"])
+    if (jid, on) != expect:
+        print("  FAIL %s: check from %s on %s, not %s on %s" % ((said, jid, on) + expect)); bad += 1
+    if carried and results["carry"] == "success" and road != "twin" and results["check"] != "skipped":
+        print("  FAIL %s: the Mac job ran on a carried head" % said); bad += 1
+    if not carried and results["check"] == "skipped" and want:
+        print("  FAIL %s: the check job did not run" % said); bad += 1
+if judged != 2:   # each runner road's synchronize, carried
+    print("  FAIL %d carried heads judged on the runner roads, not 2: no carry job of its own?" % judged); bad += 1
+# mac-light (2026-11-22): with the Linux share on, a weekday night is the Mac's macOS share plus the Linux list on Linux
+# runners; Sunday's cron, a night without the share, and one whose share is on CircleCI (the nightly's Linux jobs run on
+# Actions only) keep the whole line's parts on the Mac and no Linux job
+# A hand start is a night too (night-dispatch, 2026-11-23): the weekday split by default, `whole` the Macs' whole line
+for event, cron, whole, elsewhere, target, want_mac, want_linux in (
+        ("schedule", "17 9 * * 1-6", None, "true", "actions", "check (nightly the macOS share)", True),
+        ("schedule", "17 9 * * 0", None, "true", "actions", "check (nightly 1/3)", False),
+        ("schedule", "17 9 * * 1-6", None, "", "actions", "check (nightly 1/3)", False),
+        ("schedule", "17 9 * * 1-6", None, "true", "acct/proj", "check (nightly 1/3)", False),
+        ("workflow_dispatch", "", False, "true", "actions", "check (nightly the macOS share)", True),
+        ("workflow_dispatch", "", True, "true", "actions", "check (nightly 1/3)", False),
+        ("workflow_dispatch", "", False, "", "actions", "check (nightly 1/3)", False)):
+    vs = {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": '["full"]', "CI_RUNS_ON_AUTOMERGE": '["quick"]', "CI_SKIP_MAIN_PUSH": "",
+          "CI_LINUX_ELSEWHERE": elsewhere, "CI_LINUX_TARGET": target, "CI_LINUX_RUNS_ON": '["lx"]'}
+    ctx = {"github": {"event_name": event, "event": {"schedule": cron, "repository": {"private": True}}}, "vars": vs, "needs": {},
+           "inputs": {} if whole is None else {"whole": whole}}
+    results, live = {}, []
+    for jid, job in ordered:
+        ctx["needs"] = {n: {"result": results[n], "outputs": {}} for n in needs_of(job)}
+        ctx["matrix"] = matrix_of(job, ctx)
+        cond = str(job.get("if", "true"))
+        runs = bool((STATUS.search(cond) or all(results[n] == "success" for n in needs_of(job))) and ev(cond, ctx))
+        results[jid] = "success" if runs else "skipped"
+        if runs: live.append((ev(job.get("name", jid), ctx), jid, ev(job["runs-on"], ctx)))
+    said = "a night, %s cron %s whole %s, share %s, target %s" % (event, cron, whole, elsewhere or "off", target)
+    mac = [l for l in live if l[1] == "check"]
+    if mac != [(want_mac, "check", ["full"])]:
+        print("  FAIL %s: the Mac job %s, not %s on full" % (said, mac, want_mac)); bad += 1
+    lx = [l for l in live if l[1] in ("nightly-plan", "nightly-linux")]
+    if lx != ([("nightly-plan", "nightly-plan", ["quick"]), ("nightly-linux", "nightly-linux", ["lx"])] if want_linux else []):
+        print("  FAIL %s: the Linux jobs %s" % (said, lx)); bad += 1
+print("bad=%d" % bad)
+PYJOBS
+  python3 "$T/jobs.py" "$ROOT/.github/workflows/check.yml" > "$T/jobs.out" 2>&1
+  grep '  FAIL' "$T/jobs.out"
+  check "$(tail -1 "$T/jobs.out")" "bad=0" "every event, road and carry verdict: one live check, the carried one on the automerge lane"
+  check "$(python3 -c 'import sys, yaml; j = yaml.safe_load(open(sys.argv[1]))["jobs"]; print(j["carry"]["runs-on"] == j["carried"]["runs-on"], j["check"]["needs"], any(s.get("id") == "carry" for s in j["carry"]["steps"]))' "$ROOT/.github/workflows/check.yml")" \
+    "True carry True" "the carry job and its carried check share one lane, and check waits for the carry"
+  check "$(python3 -c 'import sys, yaml; j = yaml.safe_load(open(sys.argv[1]))["jobs"]; print([s.get("id") for s in j["check"]["steps"] if s.get("id") == "carry"])' "$ROOT/.github/workflows/check.yml")" \
+    "[]" "the carry is no step of the Mac job any more"
 else
   echo "  --   skipped: no .github/ci/share.sh or not a git checkout"
 fi

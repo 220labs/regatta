@@ -10,6 +10,167 @@ rotates (the core's `scope_rotates`: no `"rotation": false`) is collected namele
 that opts out is refused, as every confidential scope was before scope-rotation (2026-11-04).
 Aurora's night runs it weekly with `--night`, its ledger under usage-report's data folder and host name, and usage-report's daily report
 carries the verdict's state in one `Trim:` line.
+`day-report` is the daily report of sessions (the issue loop's S5): the owner's own beside the ones a launcher started,
+each with its reason, cost (list and effective), outcome and pull request, from usage-report's day CSVs, dispatch's run
+records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read
+says unread, a confidential scope is counted and never named. usage-report's daily render runs it and deploys the page
+(`lib/day-report.html`) to one stable space; its header says the rest.
+
+Collection has a 600-second deadline (`--timeout SECONDS` overrides it): a source that
+does not answer leaves the ledger untouched and exits 4, while an unexpected worker
+crash exits 1. The worker and its git/ssh children are stopped at the deadline. Night
+collections refresh from fourteen days before the ledger's newest UTC landing that
+already carries `overhead` (or is fenced), capped at the earliest in-window landing
+still lacking `overhead`, retaining history, backfilling pre-overhead weeks from the
+vertical's `since`, and catching up after missed nights. Use
+`--since YYYY-MM-DD` for an explicit backfill. `collect --dry-run --json` prints the
+collected rows as JSON without internal merge markers; diagnostics go to stderr.
+Transcript reads memoize directory checks, byte-prefilter `tool_result` lines without
+decoding them, and index branch evidence once per collection.
+
+Trim's `builders` sources can include `fleet`: collect reads `builder-rotation.jsonl` over each
+`regatta/fleet-ssh` alias (else `wharf-runs/ssh`), including builder users on the same machine.
+These reads write nothing on a peer; an unavailable peer leaves collect unanswered (exit 4).
+A confidential scope's own node is never read, whether a line's label or its alias names it (a node
+folder's peer or `ssh`, or the scope's `yard`); a registry or node folder that will not read, or such a
+folder with no `ssh`, leaves collect unanswered too. A builder user's file (`<user>@localhost`) speaks
+only for that user's own agent's runs, never a fallback, and never for a session the owner's own rows
+or Claude usage name: vendor code runs as that user.
+Local files and synced copies can be listed beside it. Rows are joined by session, with an end
+winning over a start even after the run record expires. Failed vendor attempts count as failed
+builder outcomes alongside landings, in the rates but never the cost median (their spend is build
+only); a later landing of that same failed attempt adds no second trial. A run stopped by a person,
+the queue or a signal (`stopped` on its end row) is no outcome for its arm, nor is a `failed` end row
+written before that flag (it cannot tell a stop); a `cap` one still counts if it ended before 2026-11-09 04:46:50 UTC,
+as until then only a loop that ran out wrote one (after it, a stop during the narrow round past the cap kept `cap`). Pre-flight fallbacks
+leave every arm's sample.
+
+The end's `cost` maps provider names to token counts or measured `list_usd`/`cost_usd`.
+Google's and OpenAI's tokens are priced by the core's `token_cost`, per model: a host's
+`wharf-runs/argon-price` (Argon), `wharf-runs/carbon-price` (Carbon), `wharf-runs/neon-price` (Neon),
+`wharf-runs/hydrogen-price` (Hydrogen) or `wharf-runs/openai-price` key, `in=<dollars per million> out=<dollars per
+million>` and `cache=<dollars per million>` for cache reads (one line or split lines), no Google key standing in for
+another; without its key, the core's default table (`settings/prices.json`), whose `google` entry holds dated rows per
+Gemini 4 family, read at the build's own day (its coin row's start), so a November landing keeps November's rate after
+Carbon's and Argon's step on 2026-12-01. Cross-vendor
+reviews price by the end row's `review_model`: Antigravity's on Codex builds, Codex's on Gemini builds. A key that does not parse, a Google model
+of no Gemini 4 family, a day before its family's first row, an OpenAI model other than gpt-6.1-sol (the one its key and row price), or cache reads with no `cache` rate leaves spend unknown: `tokens only`. Such a vendor
+landing still counts in the Size table and G4's wall, its money cells reading `tokens only` (beside the priced
+landings' median as `+ N tokens only`); a vendor build that recorded no token count at all is unmeasured, not tokens
+only, and stays out, as does a row collected before vendor-prices, which cannot tell the two apart. A vendor end row carries its run's `started`, so its wall is known once
+the run's record has expired.
+The build vendor-share column (Argon G4, list spend) adds the end's provider spend, including
+TypeSafe for Jev, to Claude CSV spend joined to the build session; finish spend stays outside
+that denominator. Effective amounts apply each provider's own ratio, a vendor's tokens that of the bag they are bought through
+(`codex`, `agy-gemini`: the core's `price_ratio_key`). Confidential rows keep
+only fixed provider names and numbers and never appear in this share column. A builder job's
+`era_since` adds two incumbent cuts to the report, all rows and since that date; this repo uses
+2026-10-30, when the build review loop began. Re-collect after seven days to make censored
+rework readings known, including pinned incumbent rows.
+
+`trim report` also prints framework overhead weekly for dispatched landings,
+with typed-only landings and moves apart. Cost overhead is
+`100 * (total cost / initial cost - 1)`, aggregated by sums, against a 500% target.
+Wall runs from the first queue put to merge: median hours, with its overhead
+ratio beside it. Initial work ends at the first reviewer spawn (a plan/show call
+does not cut it); a run without a reviewer ends at its last real call. A short
+run under ten minutes with no reviewer is a retry when a later build exists.
+Ratios exclude initial spans under five minutes. Slot-hours are the union of
+initial build, review tail, retries and finish spans; queue and CI waits do not
+hold a run slot. Wall buckets partition the put-to-merge span by that priority,
+then typed activity, CI and idle waits. Providers use their own prices; an
+unpriced provider, missing cut or missing put stays unknown, with counts beside
+each figure. The study's skipper remainder is split over all branches managed
+by that session, including branches not yet landed.
+
+`trim advise` (overhead-roi S9) turns the kinds table into advice on the owner's
+overhead dials, spending no tokens and setting nothing: at most `max` lines a
+night, each one dial and one step with its evidence and n, the command that takes
+it and what will judge it, then every rule it considered and why it printed no
+line, then the one line the embark memo and the board's card carry. Its budget,
+rails and rules are plumb's three live limits (`limits`: `plumb/overhead-target`,
+`plumb/overhead-rails`, `plumb/advise`), changed with `regatta limit set`. An
+align brings a host back to the value the owner set elsewhere; a crossed rail
+tightens first; a band over its budget gets one loosening only while every rail
+reads and holds, the dial is out of its window and none is in flight. A
+project-shaped dial (the round cap, the narrow round) is read at this repo's own
+line, else `*:`, and advised as `<project>:<value>`. `--take N --run DATE`, in an
+attended session, runs line N of the run filed on DATE (the memo's `take trim N of
+DATE`) through `regatta limit set`; `--filed` prints that newest run whole. The
+night's step runs `--night --write`, which files the run in `advice.jsonl` beside
+the night ledger, never a night whose live values went unread. A confidential
+scope's repo is refused, and its rows, nodes and project lines (by registry key or
+folder name) never reach a line.
+
+The put is the earliest any road gives at or before the first build's start: this
+login's queue log, or a build run's record (dispatch's `put_at`, read only on the
+host that ran it; a claimed finish's put, or a retry's, is never the landing's, a
+merge of two hosts' rows included). `trim report`'s kinds table (overhead-roi S3) splits
+each dispatched landing's overhead by kind, in points of its initial build: the
+first build's review rounds (round 1, round 2, round 3 and later, the narrow
+round, from build-review's loop records in the usage data folder and each host's
+copy, by the time each round was recorded; a vendor loop's spend stays unsplit),
+retries, the skipper, the landing's main thread apart from its gate, and typed
+work. Beside each reviewing kind it prints its rounds and their class-A a round;
+then the same split by band (trim's own, from the code lines), builder and judge's
+path (the rounds' stamps), with dollars a landing and per 1,000 code lines; a
+cut's loop column prices the whole loop, an unsplit one included, and a finish
+priced by its rotation row or its CSV share alone, or never read as a finish here
+(typed in a fresh session, run on a peer), or typed branch spend past a finish's
+end, reads its gate and its main thread unknown. Check runs are read from
+the transcripts (a command whose word is `wharf-runs/bin/check`, never a quoted or
+heredoc mention nor a read of the file such as `bash -n`, to the first tool result
+showing its summary's last line: DONE or INTERRUPTED with counts, FAILED or REFUSED
+beside check's own rows, or last in a call that read the summary or ran check; the
+end its own call printed or read from its `--out` folder first, so two runs at
+once keep their own; else its next check on any branch or round within 180 minutes; a summary read past six hours, no end), and the union of their
+spans inside the put-to-merge wall; a landing with a run whose end reads nothing
+stays out of the minutes and the share, and one with a session whose transcript
+no collect read (a peer's finish, a CSV share alone, a row collected before S3)
+reads its checks unknown; a skipper's allocated share, its work on main, is no
+such session. The
+put's reach prints a merge week. The escape line counts, over the last four merge
+weeks, the confirmed S1 and S2 the loops' verifiers sent back as already on main
+and the Traps added or re-dated on main, per 10 landings; rework within 7 days
+is printed apart.
+
+The vertical's `sources.queue` lists queue event logs, alongside `runs`,
+`dispatch_logs`, `transcripts`, `usage` and `builders`; synced copies can be
+listed too. Raw transcripts supply the time cut and costs before it, deduped by
+request across streams, archives and forks after inherited records are removed,
+with subagents included. For synced transcripts whose original checkout path
+differs, the vertical's `transcript_roots` maps explicitly trusted absolute roots
+to repository keys, outside `sources`: for example,
+`"transcript_roots": {"/srv/peer/checkout": "team/project"}`. Only roots mapped to
+the collected repository are accepted; a more specific foreign mapping remains
+foreign. No mapping is inferred from a checkout's basename.
+Queue events must identify the full repository key and
+branch: old topic-only
+events cannot prove which dated branch was put and leave wall time unknown.
+Vendor end rows
+carry their start and initial-cost snapshot; older rows without these remain
+unmeasured where a cut is needed. `usage-report numbers` reads night ledgers
+beside their verdicts under its data folder and the core log dir, dedupes peers
+by outcome, fences each repo first, and reports the preceding seven complete
+days by merge date. Weeks use trim's UTC ISO-week boundary. Re-collect to backfill
+old ledgers; a later collect with fewer logs retains the richer measurement.
+Peer joins retain request identities, so a partial read adds new calls without
+erasing calls already measured. The earliest qualifying build across peers owns
+the denominator; later builds are retries. A measured reviewer cut takes priority
+over an inferred last-call cut for that same build. Rotation costs fill in a
+finish session only when neither raw calls nor CSVs price it; either missing
+rotation component leaves its cost unknown. Re-collect older ledgers to gain
+this request and build evidence.
+CSV coverage remains a cost floor even when only some raw calls are available.
+Beside raw calls, CSV and raw are compared over the whole session (every branch,
+main included), and the landing's branch takes only its raw share of the deficit
+as `unallocated` (under $0.001 reads as the CSV's 4-place rounding); if that
+remainder belongs to the initial build, its pre-cut cost is unknown. A host with
+no build record retains its partial observation, including finish costs and the
+put, until joined peer evidence establishes the dispatched cohort and denominator.
+
+`knowledge-numbers` counts blueprint steps from either `steps` or legacy `blocks` in a
+ship's plan record, with `steps` taking precedence.
 
 ## crew-report
 
@@ -161,7 +322,48 @@ read `(confidential #n)`, numbered so each keeps its own row, and a session that
 `(confidential)` among the first prompts. A registry that cannot be read fences every project; `?`
 names nothing and stays. usage-report keeps the same rule for its daily report, adds a count per scope
 (a confidential one by its place, `(confidential scope N)`), and writes each confidential scope's own,
-named report into its node, `<anchor>/reports/usage/` (usage-report's docstring).
+named report into its node, `<anchor>/reports/usage/` (usage-report's docstring). A host's push sends its
+day CSVs and its loop, gate and dial records (`build-review.jsonl`, `review-gate.jsonl` and the core's dial log
+as `limit-changes.jsonl`; overhead-roi S2) under the same rule: a confidential scope's row or line stays on the
+host, and a registry that cannot be read sends nothing. A pull fetches the two logs, and from a host it reaches over
+ssh the dial log too, raw, as it fetches the CSVs. Embedded paths and confidential GitHub names in record text
+are fenced too, including unregistered bare names a top-level pattern matches, Markdown emphasis, `file:line[:column]` and `file#L12-L15`
+references; an unencodable record
+stays on its host without stopping the other lines. Relative references are also judged against the record's
+repo and worktree. Validated confidential record paths fence their whole session across CSVs and every record
+file before export, with that taint retained in the pushed session state. The hourly push repeats the fence even without changed
+CSVs, so newer Codex rollouts and thread stores can remove a newly confidential session. Verified session taint (a
+record's, a Codex transcript's, or one saved from those) can send header-only days and empty records to remove the
+prior export; an unreadable registry still sends nothing, and a push whose every row is dropped on the CSV fence's own
+verdict is refused, the target keeping its copy, as that taint is saved apart (`csv_hot`) and vouches for no empty
+export; where some of those rows are a verified session's, the records still go (`calls/` excluded, so the target's
+days stay as they were) to remove that session's earlier lines. A path in a record is also judged by its part after
+any `projects` folder, whatever stands before it (the home variable, `~user`, another root), and a cached clean verdict holds
+only while the confidential scopes' checkouts and worktrees on this disk are unchanged. Saved taint never shrinks: after a registry that fenced too much is fixed, `rm <data>/<host>/.pushed-sessions`
+is the reset. A record that will not read keeps its old copy only at a target already sent; a cleanup mirror removes it.
+Colon-prefixed relative references are judged too. When session taint expands, each target loses protection for
+pruned historical days until its cleanup transfer succeeds; a failed cleanup remains pending on the next push. Taint
+survives a fence change; a session state file that will not read refuses the push. Each record line's path verdict is
+kept under the fence print, so an hourly push judges only new lines. A day CSV row is judged as the render judges it:
+the outside-projects rule is for record lines only.
+
+A node's `tick --export` writes its fenced copy under `<data>/export/<host>/`, including `build-review.jsonl`
+beside the gate and rotation logs. Loop rows retain their rounds and findings only when their repo, text and
+session pass the export fence; a confidential loop also fences that session's calls and other records. The night
+pull reads this export alone, with deletion, so a loop log removed by a newer fence leaves its night copy too.
+Its embedded-path verdicts are kept beside the held list, outside the pulled folder, under the fence and disk
+prints, so an unchanged line is judged once.
+
+A pull preserves records inside the requested host folder. Parent and home logs fill missing records only
+when a remote source's SSH hostname matches that folder; a local source supplies its in-folder records only. A relay or an unreadable hostname supplies only its in-folder records; a different `USAGE_HOST`
+override grants no parent-log ownership. The check is read-only and bounded at 15 seconds.
+The staged merge compares checksums, so filtered contents replace old records even when size and mtime match.
+
+Each host's `pull` list in `plumb/usage.json` takes source strings, whose CSV folder must answer. A source that
+supplies records alone must be declared explicitly, for example
+`{"source": "me@node:logs/node1/", "records_only": true}`. Only literal `true` permits a missing CSV folder,
+and only when that source has never supplied CSVs and at least one record answers. A readable dial log never
+stands in for a CSV-producing peer's missing spend or permits a partial weekly ratio to be committed.
 
 **Publishing.** `publish` is `""` (the default: the report stays on this Mac), `"vault"` or `"data"`,
 the scope of lighthouse's `publish` tool. With `--write --publish` (the weekly job's flags) and a
@@ -237,7 +439,7 @@ writes them. Each keeps the environment override it had; an override is never ex
 
 | Key | What | Read by | Override | Absent |
 | --- | --- | --- | --- | --- |
-| `plumb/usage.json` | usage-report's settings: per host the renderer, its pulls and pushes, the notifier, the data folder; the NAS share, the reports folder, the plan (a link) | `usage-report` | `USAGE_CONFIG` | every host collects, none renders, pulls, pushes or sends; where the overlay is installed, one line on stderr |
+| `plumb/usage.json` | usage-report's settings: per host the renderer, its pulls and pushes, the notifier, the data folder; the NAS share, the reports folder, the plan, the watched projects ("shares") (a link) | `usage-report` | `USAGE_CONFIG` | every host collects, none renders, pulls, pushes or sends; where the overlay is installed, one line on stderr |
 | `plumb/dispatch-host` | `<host>:<ssh alias>`, the Mac dispatch runs on, whose logs G3 reads | `knowledge-numbers` | — | the first line of `wharf-runs/ssh`, said on stderr; neither: G3 not measured |
 | `plumb/widget-hide` | labels whose card the limits widget leaves out, one a line: a login's label or an Orca agent's name (`cursor`); a hidden registry login is not probed, so its cached reading ages for every `--cached` reader (pick probes for itself); a line `<agent>:<family>` (`antigravity:Claude/GPT`) drops one bucket family of that card from the widget's call (account's `--hide`), its 5h and week taken from the rest; nothing else passes it | `widgets/claude-limits.jsx` (passed as `account limits --hide`) | — | every card shown |
 | `plumb/tier-rules` | where the tier table lives, as the tier hint names it (its words, one per line) | `tier_check.py` | — | "your model-routing rules" |
@@ -264,3 +466,8 @@ of the `crew-report` it was installed from: run the script from the main checkou
 plugin, never from a worktree that will be removed. `PLUMB_LAUNCH_DIR` (default
 `~/Library/LaunchAgents`) and `PLUMB_LAUNCHCTL` move the plist and the launchctl it calls; the tests
 use both and never touch the real ones. Nothing runs the job until someone runs `--schedule`.
+
+## Without GitHub
+
+`crew-report` reads transcripts, git and the config dir without GitHub. `day-report` also reads pull requests
+and the logbook through `gh`; `--no-gh` skips those reads and marks both sources unread while writing the report.

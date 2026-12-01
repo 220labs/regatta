@@ -23,15 +23,45 @@ reader decides what counts: NOTICE_TYPES below, the ones that ask the owner for 
 2.1.296 emits 14 types (strings in the binary, review 2026-10-11); agent_completed,
 elicitation_complete/_response and auth_success are reports or repeats, not asks. The trust dialog fires nothing — it shows before any hook can run.
 
-**Never prints** as a hook: a PermissionRequest hook's stdout is a decision, and an empty one
-leaves the dialog to the owner. Never exits non-zero: exit 2 there would deny the tool. Python 3.9,
-stdlib only.
+**Never prints** as a hook in an attended session: a PermissionRequest hook's stdout is a decision,
+and an empty one leaves the dialog to the owner. In an unattended session (`CLAUDE_UNATTENDED` /
+`REGATTA_UNATTENDED`), where `attention.py` is wired on every PermissionRequest (with no matcher),
+any non-worktree PermissionRequest is refused with `UNATTENDED_DENY` so neither the run nor any
+`Agent`-spawned subagent hangs waiting on an interactive permission dialog. Never exits non-zero:
+exit 2 there would deny the tool. Python 3.9, stdlib only.
 """
 import datetime as dt
 import json
 import os
 import sys
 from pathlib import Path
+
+UNATTENDED_DENY = "refused: unattended run, no one to approve; take another road"
+
+
+def unattended():
+    return bool(os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"))
+
+
+def _worktree_approvable(data):
+    """True when wharf's worktree_allow.py approves this PermissionRequest: attention.py runs beside
+    it on every PermissionRequest, so an unattended run's valid EnterWorktree/ExitWorktree stays
+    allowed while every other prompt is refused."""
+    tool = data.get("tool_name")
+    if tool not in ("EnterWorktree", "ExitWorktree"):
+        return False
+    try:
+        wa = Path(__file__).resolve().parents[2] / "wharf" / "hooks" / "worktree_allow.py"
+        if wa.is_file():
+            import importlib.util as u
+            sp = u.spec_from_file_location("worktree_allow", str(wa))
+            mod = u.module_from_spec(sp)
+            sp.loader.exec_module(mod)
+            return bool(mod.approvable(tool, data.get("tool_input"), data.get("cwd")))
+    except Exception:
+        pass
+    inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    return not (tool == "ExitWorktree" and inp.get("action") == "remove" and inp.get("discard_changes"))
 
 
 
@@ -111,9 +141,15 @@ def main():
     except ValueError:
         return
     if isinstance(data, dict):
-        record(data.get("hook_event_name") or "", data.get("notification_type"), data.get("tool_name"),
+        ev = data.get("hook_event_name") or ""
+        record(ev, data.get("notification_type"), data.get("tool_name"),
                detail(data.get("tool_input")) or data.get("message") or "", data.get("session_id") or "",
                data.get("cwd"))
+        if ev == "PermissionRequest" and unattended() and not _worktree_approvable(data):
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "deny", "message": UNATTENDED_DENY},
+            }}))
 
 
 if __name__ == "__main__":

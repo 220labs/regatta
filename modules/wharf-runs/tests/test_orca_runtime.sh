@@ -3,8 +3,9 @@
 # _bin, _app_up and not_running_hint; docs/yard-orca-serve-2026-11-05.md). On a Mac the app's process by pgrep;
 # on Linux a process table read for `orca-ide` (the app, or its headless `serve`) and the CLI `orca-ide` alone.
 # Each road through the adapter (its refusals' whole words: harness run's through run(), wharf apply's through
-# not_running_hint("apply"), which apply prints), then through bin/wharf's own gate (`status --orphans`, whose
-# `_app_up()` the apply's gate shares). test_harness.sh holds the argv shapes (the app, the server, a CLI call in flight, the
+# not_running_hint("apply"), which apply prints), then through bin/wharf's own callers, each in its whole words:
+# `status --orphans`, whose `_app_up()` the apply's gate shares, the tick's per-pass reads (`orca_reads`) and
+# `wharf apply` on a one-block blueprint (orca-hint-rest, 2026-11-09). test_harness.sh holds the argv shapes (the app, the server, a CLI call in flight, the
 # launcher's bash step, GNOME's orca) and runs on a Mac only; this suite runs on Linux too. Stand-ins for pgrep,
 # orca, orca-ide and /proc (HARNESS_ORCA_PROC); HARNESS_ORCA_PLATFORM stands in for sys.platform. Scratch HOME
 # and config dir; no Orca, no network.
@@ -125,22 +126,57 @@ done
 echo "== bin/wharf's gate on each road (status --orphans: the read the apply's gate shares)"
 export PLANS_DIR="$T/plans" PLAN_HOST=testhost PLAN_NO_RENDER=1; mkdir -p "$PLANS_DIR"
 export CLAUDE_REPOS_JSON="$T/repos.json"; echo '{"repos": {}}' > "$CLAUDE_REPOS_JSON"
+export HARNESS_HOST=testhost   # bin/wharf names its host by harness's machine(), as the apply's gate does
 wh() { : > "$STUB_CALLS"; env HARNESS_ORCA_PLATFORM="$1" HARNESS_ORCA_PROC="$2" PATH="$P" ELECTRON_RUN_AS_NODE=1 "$PY" "$B/wharf" status --orphans --json 2>&1; }   # $PY: PYTHONUSERBASE's own
+MAC_READS="the app's runtime answers the CLI"
 out=$(wh linux "$UP"); rc=$?
 check "$rc" "0" "Linux, orca-ide serve running: the gate passes"
 check "$out" '{"repos": [], "runs": []}' "  and Orca's lists are read"
 has "$(calls)" "orca-ide orchestration run-list --limit 100 --json ERAN=unset" "  through orca-ide, ELECTRON_RUN_AS_NODE dropped"
 out=$(wh linux "$DOWN"); rc=$?
 check "$rc" "3" "Linux, no server: refused"
-has "$out" "Orca is not running here" "  with the gate's words"
+check "$out" "wharf status: Orca is not running here ($LINUX_HINT_TESTHOST)" "  naming the headless server and its host, never the Mac's app (orca-hint-rest)"
 check "$(calls)" "" "  and no CLI call"
 export STUB_PGREP_RC=1
 out=$(wh darwin "$UP"); rc=$?
 check "$rc" "3" "a Mac with no app process: refused"
+check "$out" "wharf status: Orca is not running here ($MAC_READS)" "  in the Mac's words, as before"
 export STUB_PGREP_RC=0
 out=$(wh darwin "$DOWN"); rc=$?
 check "$rc" "0" "a Mac with the app: the gate passes"
 has "$(calls)" "orca orchestration run-list" "  through orca"
+unset STUB_PGREP_RC
+
+echo "== the tick's per-pass reads (orca_reads), Orca down"
+# reads <platform> <proc>: bin/wharf loaded as a module, orca_reads' answer printed (a file of its own, as runfail's)
+cat > "$T/reads.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("wharf_case", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("wharf_case", ld)); ld.exec_module(m)
+res, why = m.orca_reads("run_x")
+print("%s | %s" % (res, why))
+PY
+reads() { : > "$STUB_CALLS"; env HARNESS_ORCA_PLATFORM="$1" HARNESS_ORCA_PROC="$2" PATH="$P" ELECTRON_RUN_AS_NODE=1 "$PY" "$T/reads.py" "$B/wharf" 2>&1; }
+check "$(reads linux "$DOWN")" "None | Orca is not running here ($LINUX_HINT_TESTHOST)" "Linux, no server: the reads name the headless server and the host"
+check "$(calls)" "" "  and make no CLI call"
+export STUB_PGREP_RC=1
+check "$(reads darwin "$UP")" "None | Orca is not running here ($MAC_READS)" "a Mac with no app: the Mac's words, as before"
+unset STUB_PGREP_RC
+
+echo "== wharf apply's gate, Orca down (no suite ran its line before; the finish review, 2026-11-06)"
+AR="$T/arepo"; mkdir -p "$AR/docs/blueprints"
+printf -- '---\nship: solo\nrepo: %s\ncreated: 2026-11-09\nblocks:\n  - id: solo\n    provider: shell\n    command: "true"\n---\n' "$AR" > "$AR/docs/blueprints/2026-11-09-solo.md"
+git -C "$AR" init -q -b main && git -C "$AR" add -A && git -C "$AR" -c user.name=t -c user.email=t@t commit -qm init
+mkdir -p "$PLANS_DIR/ap"; echo '{"id": "ap", "tasks": {}}' > "$PLANS_DIR/ap/plan.json"   # the ship, as test_wharf.sh writes one
+ap() { : > "$STUB_CALLS"; env HARNESS_ORCA_PLATFORM="$1" HARNESS_ORCA_PROC="$2" PATH="$P" ELECTRON_RUN_AS_NODE=1 "$PY" "$B/wharf" apply "$AR/docs/blueprints/2026-11-09-solo.md" --plan ap 2>&1; }
+out=$(ap linux "$DOWN"); rc=$?
+check "$rc" "3" "Linux, no server: wharf apply refused"
+has "$out" "wharf apply: Orca is not running here ($LINUX_HINT_TESTHOST)" "  naming the headless server and its host"
+check "$(calls)" "" "  and no CLI call"
+export STUB_PGREP_RC=1
+out=$(ap darwin "$UP"); rc=$?
+check "$rc" "3" "a Mac with no app: wharf apply refused"
+has "$out" "wharf apply: Orca is not running here (open the app; a session in VS Code clears ELECTRON_RUN_AS_NODE)" "  in the Mac's words, as before"
 unset STUB_PGREP_RC
 
 [ "$fails" = 0 ] && echo "  all passed" || echo "  $fails failed"

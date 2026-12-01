@@ -21,7 +21,7 @@ export INTERRUPTIONS_OUTBOX="$T/outbox"
 export INTERRUPTIONS_RUNS="$T/runs"   # bin/dispatch's run records: one names seed-run-0002
 mkdir -p "$T/runs"; echo '{"session": "seed-run-0002"}' > "$T/runs/r.json"; echo 'not json' > "$T/runs/bad.json"
 export INTERRUPTIONS_LOGINS=""      # the default login only: $HOME/.claude.json
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR CLAUDE_UNATTENDED REGATTA_UNATTENDED
 mkdir -p "$P/transcripts/harbor" "$T/live/-x" "$T/outbox"
 NOW=$(python3 -c 'import datetime as d; print(d.datetime.now(d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
 OLD=2020-01-01T00:00:00.000Z
@@ -34,6 +34,22 @@ echo "the hook"
 out=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make deploy"},"session_id":"s3ss10n-id","cwd":"'"$P"'/harbor"}' \
   | python3 "$B/../hooks/attention.py"); rc=$?
 check "$out|$rc" "|0" "PermissionRequest: prints nothing (stdout would answer the dialog), exits 0"
+uout=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cp /cfg/.claude-acct-a/projects/x/tool-results/f.pdf /tmp/f.pdf"},"session_id":"u-sess","agent_id":"a2b2e92a","agent_type":"principal-architect","cwd":"'"$P"'/harbor"}' \
+  | CLAUDE_UNATTENDED=dispatch python3 "$B/../hooks/attention.py"); urc=$?
+check "$(echo "$uout" | j 'd["hookSpecificOutput"]["hookEventName"], d["hookSpecificOutput"]["decision"]["behavior"], d["hookSpecificOutput"]["decision"]["message"]')|$urc" \
+  "PermissionRequest deny refused: unattended run, no one to approve; take another road|0" \
+  "PermissionRequest in an unattended run (subagent included): denied with the unattended reason, exits 0"
+uout2=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cp /a /b"},"session_id":"u-sess","cwd":"'"$P"'/harbor"}' \
+  | REGATTA_UNATTENDED=dispatch python3 "$B/../hooks/attention.py")
+check "$(echo "$uout2" | j 'd["hookSpecificOutput"]["decision"]["behavior"], d["hookSpecificOutput"]["decision"]["message"]')" \
+  "deny refused: unattended run, no one to approve; take another road" \
+  "  REGATTA_UNATTENDED alone: denied the same way"
+wout=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"EnterWorktree","tool_input":{},"session_id":"u-sess","cwd":"'"$P"'/harbor"}' \
+  | CLAUDE_UNATTENDED=dispatch python3 "$B/../hooks/attention.py")
+check "$wout" "" "  unattended EnterWorktree with no path: silent in attention.py so worktree_allow.py's allow stands"
+rm -f "$ATTENTION_LOG_DIR"/*.jsonl
+out=$(echo '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"make deploy"},"session_id":"s3ss10n-id","cwd":"'"$P"'/harbor"}' \
+  | python3 "$B/../hooks/attention.py")
 echo 'not json' | python3 "$B/../hooks/attention.py"; check "$?" "0" "garbage on stdin: still exit 0"
 L=$(cat "$ATTENTION_LOG_DIR"/*.jsonl)
 check "$(echo "$L" | wc -l | tr -d ' ')" "1" "one line logged, none for the garbage"
@@ -220,6 +236,26 @@ open(p, "w").write(s)
 EOF
 g commit -qam answers
 check "$("$B/interruptions" --days 0 --json | j 'd["channels"]["memo"]["n"], d["channels"]["memo"]["kinds"].get("recommended"), d["channels"]["memo"]["kinds"].get("overruled")')" "2 1 1" "bakery's D1 took the pick, D2 overruled it"
+
+# a relay reads as the pick it carries, not as free text (embark 2026-11-02 D3-A, landing-rest): its own projects
+# folder, so the counts the cases below read stay the bakery's
+RP="$T/relayproj"; R="$RP/cannery"; mkdir -p "$R/docs"
+g init -q
+D="$R/docs/y-2026-11-09.md"
+printf '# Fixture\n\n' > "$D"
+for n in 1 2 3; do printf -- '- **D%s — Pick.**\n  A — this\n  B — that\n  ➤ Recommended: B\n  ➤ Answer:\n\n' "$n" >> "$D"; done
+g add -A; g commit -qm doc
+python3 - "$D" <<'EOF'
+import sys
+p = sys.argv[1]; parts = open(p).read().split("  ➤ Answer:\n")
+answers = ["  Relayed from the skipper (skipper, 2026-11-09): B — the recommended pick, on the owner's standing word\n",
+           "  Relayed from the skipper (skipper, 2026-11-09): A — not the pick\n",
+           "  Taken unattended (Sam's yolo, 2026-11-09): B\n"]
+open(p, "w").write(parts[0] + "".join("  ➤ Answer:\n" + a + rest for a, rest in zip(answers, parts[1:])))
+EOF
+g commit -qam answers
+check "$(INTERRUPTIONS_PROJECTS="$RP" "$B/interruptions" --days 0 --json | j 'd["channels"]["memo"]["n"], d["channels"]["memo"]["kinds"].get("recommended"), d["channels"]["memo"]["kinds"].get("overruled")')" "3 2 1" \
+  "a relay's B and a take's B read as the pick, a relay's A as overruled"
 fi
 
 echo "the fence: a confidential scope's rows counted, never quoted (knowledge-layers S4)"

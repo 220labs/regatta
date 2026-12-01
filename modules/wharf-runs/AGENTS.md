@@ -30,6 +30,14 @@ Read `README.md` first: it is the chart. For an agent:
   installed, else this module in the main checkout — never a worktree's copy.
 - An embedded Python heredoc inside `"$(…)"` in a bash file holds no apostrophe, not even in a
   comment: bash 3.2 parses quotes there and the whole substitution goes wrong.
+- A missing index stage with a glob in its path can make `git show :2:<path>` exit 0 with empty
+  output (merge-hold-heal's modify/delete fixture, Linux). Test stage presence with
+  `git cat-file blob :2:<path>` instead; an empty blob and an absent stage are different states.
+- A finish's missing origin branch is final only on git's explicit `couldn't find remote ref`, read under
+  `LC_ALL=C`, and only where the put's rights say origin held its tip (`origin_has_tip`: a failed push may leave the
+  entry unpinned); other fetch failures hand it back. A landed proof must hold the queued tip: pass `required_tip`
+  to `landed.judge`, since an older local branch's content proof can stand for less work, and `seen` alone
+  supplies no content candidate. prose: a branch's local and queued tips can differ across hosts.
 - `hail` reaches live sessions: in a session, `--dry-run` only, unless the owner asked for the hail.
   Its socket road posts only to a session idle 60 s or more, re-read just before the post (a post
   mid-turn lands at the receiver's next tool boundary), and `delivered` is read back from the
@@ -43,6 +51,11 @@ Read `README.md` first: it is the chart. For an agent:
   nothing of Incus (its suite greps for it): the same file boots a cloud instance. All four files and
   `tests/node.sh` are off `.helloworld/allowlist.txt` until listed (root AGENTS.md, Rules) and
   written as if public; the suite replays both word scans on them (N6).
+- A node's owner tenancy must stand before its clone list expands (`tests/scope_hosts.py`): an unowned
+  repo is open to every login in `account`, including an employer's seat. The owner tenant travels in the one
+  tenancy handover (`TENANTS_HANDOVER`, opaque, on stdin), never a second road beside it: two copies of one tenant
+  holding the same repos close each other. node-up's step_expand writes the plan only once that handover holds every
+  clone it adds, and refuses unread, linked or node-own tenancy.
 - `clock` (knowledge-layers S7) changes a live scheduler with `schedule` and `fire`: in a session,
   `list`, `check`, `board` and `--dry-run` only, unless the owner asked for the job. Like `yard-node`
   it is off the allowlist until listed and written as if public: hosts, labels, the workspace and the
@@ -64,3 +77,6 @@ Read `README.md` first: it is the chart. For an agent:
   (answered A: the cleanup is not held off; revisit if `--broken` posts monthly): the private repo's
   `docs/rc-hosts-versions-2026-10-23.md`.
 - check: `bash modules/wharf-runs/tests/check.sh`.
+- Fleet pinning reads canonical and rotated pending-answer batches in every worktree. A row's recorded branch
+  owns its intake even after a checkout switches branches; file presence on the currently checked-out branch alone
+  cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.

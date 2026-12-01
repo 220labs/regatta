@@ -1,0 +1,658 @@
+"""Offline primary-checkout and alarm regression cases (run by health_ff.sh)."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import health_ff as ff
+
+
+def cmd(*args):
+    return subprocess.check_output(["git", *map(str, args)], stderr=subprocess.DEVNULL, text=True).strip()
+
+
+class Checkout(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.up, self.repo = self.root / "up", self.root / "project"
+        self.remote = self.root / "origin.git"
+        cmd("init", "-q", "--bare", self.remote)
+        cmd("init", "-q", "-b", "main", self.up)
+        cmd("-C", self.up, "config", "user.name", "Test")
+        cmd("-C", self.up, "config", "user.email", "t@t")
+        (self.up / "file").write_text("one\n")
+        cmd("-C", self.up, "add", "file")
+        cmd("-C", self.up, "commit", "-qm", "one")
+        cmd("-C", self.up, "remote", "add", "origin", self.remote)
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        cmd("clone", "-q", "--branch", "main", self.remote, self.repo)
+        cmd("-C", self.repo, "config", "user.name", "Test")
+        cmd("-C", self.repo, "config", "user.email", "t@t")
+        (self.up / "file").write_text("two\n")
+        cmd("-C", self.up, "commit", "-qam", "two")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        self.before = cmd("-C", self.repo, "rev-parse", "HEAD")
+        self.now = 100000
+        idle = patch.object(ff, "git_idle", return_value=True)
+        self.idle = idle.start()
+        self.addCleanup(idle.stop)
+
+    def inspect(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ff.inspect(self.repo, self.now)
+
+    def lock(self, name, age):
+        p = self.repo / ".git" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.touch()
+        os.utime(p, (self.now - age, self.now - age))
+        return p
+
+    def unchanged(self):
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), self.before)
+
+    def test_clean_main_moves_without_merge_commit(self):
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), cmd("-C", self.up, "rev-parse", "HEAD"))
+        self.assertEqual(self.inspect()[2], "current")
+
+    def test_tracked_and_untracked_dirt_left_with_distance(self):
+        for name in ("file", "untracked"):
+            with self.subTest(name=name):
+                p = self.repo / name
+                p.write_text("dirt\n")
+                self.assertEqual(self.inspect()[:2], ("uncommitted changes", 1))
+                self.unchanged()
+                if name == "file":
+                    p.write_text("one\n")
+                else:
+                    p.unlink()
+
+    def test_an_ignored_in_place_draft_is_never_overwritten_by_the_landed_copy(self):
+        # a scope's knowledge home: dreams/ in place and git-ignored, its same-day draft here while origin's main gained
+        # the landed dream (scope-pass lands it past the ignore line): the pass refuses and names it, never overwrites
+        # (evolve-in-place-followups, 2026-11-29); with wharf's sync.py and without it.
+        (self.up / ".gitignore").write_text("dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.before = cmd("-C", self.repo, "rev-parse", "HEAD")
+        (self.up / "dreams").mkdir()
+        (self.up / "dreams" / "d.md").write_text("landed\n")
+        cmd("-C", self.up, "add", "-f", "dreams/d.md")
+        cmd("-C", self.up, "commit", "-qm", "dream")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        (self.repo / "dreams").mkdir()
+        (self.repo / "dreams" / "d.md").write_text("draft\n")
+        for sync in (True, False):
+            with self.subTest(sync=sync):
+                ff._SYNC.clear()
+                with (contextlib.nullcontext() if sync else patch.object(ff.common, "tool", return_value=None)):
+                    cause, behind, detail = self.inspect()
+                self.assertEqual((cause, behind), ("fast-forward failed", 1))
+                self.assertIn("dreams/d.md", detail)
+                self.assertEqual((self.repo / "dreams" / "d.md").read_text(), "draft\n")
+                self.unchanged()
+
+    def test_an_ignored_file_outside_in_place_or_the_same_bytes_never_holds_main(self):
+        # the landing review's pick A: only an in_place path origin adds with other bytes holds main; an ignored file
+        # outside in_place (an info/exclude'd overlay origin starts tracking) and a byte-identical draft go by git's
+        # default; without sync.py a repo naming no in_place takes git's default too
+        (self.up / ".gitignore").write_text("dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        (self.up / "dreams").mkdir()
+        (self.up / "dreams" / "d.md").write_text("same\n")
+        (self.up / ".vscode").mkdir()
+        (self.up / ".vscode" / "settings.json").write_text("{}\n")
+        cmd("-C", self.up, "add", "-f", "dreams/d.md", ".vscode/settings.json")
+        cmd("-C", self.up, "commit", "-qm", "dream")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        (self.repo / "dreams").mkdir()
+        (self.repo / "dreams" / "d.md").write_text("same\n")
+        (self.repo / ".vscode").mkdir()
+        (self.repo / ".vscode" / "settings.json").write_text('{"mine": 1}\n')
+        with (self.repo / ".git" / "info" / "exclude").open("a") as f:
+            f.write(".vscode/\n")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), cmd("-C", self.up, "rev-parse", "HEAD"))
+        self.assertEqual(ff.in_place_blockers(self.repo, "origin/main"), [])
+        with patch.object(ff, "_SYNC", {}):
+            self.assertIsNone(ff.in_place_blockers(self.repo, "origin/main"))   # in_place named, no sync: keep all
+
+    def test_an_ignored_file_where_origin_adds_a_folder_holds_main(self):
+        # this landing's review: dreams/sub a draft file here while origin adds dreams/sub/f.md
+        (self.up / ".gitignore").write_text("dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        (self.up / "dreams" / "sub").mkdir(parents=True)
+        (self.up / "dreams" / "sub" / "f.md").write_text("landed\n")
+        cmd("-C", self.up, "add", "-f", "dreams/sub/f.md")
+        cmd("-C", self.up, "commit", "-qm", "dream")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        (self.repo / "dreams").mkdir()
+        (self.repo / "dreams" / "sub").write_text("draft\n")
+        ff._SYNC.clear()
+        cause, behind, detail = self.inspect()
+        self.assertEqual((cause, behind), ("fast-forward failed", 1))
+        self.assertIn("dreams/sub", detail)
+        self.assertEqual((self.repo / "dreams" / "sub").read_text(), "draft\n")
+
+    def test_only_the_untracked_files_refusal_names_files(self):
+        mine = ("error: The following untracked working tree files would be overwritten by merge:\n\tdreams/d.md\n"
+                "Please move or remove them before you merge.\nAborting\n")
+        local = ("error: Your local changes to the following files would be overwritten by merge:\n\tmemory/m.md\n"
+                 "Please commit your changes or stash them before you merge.\nAborting\n")
+        self.assertEqual((ff.in_the_way(mine), ff.in_the_way(local)), (["dreams/d.md"], []))
+
+    def test_in_place_record_dirt_rides_along_as_sync_rules(self):
+        # sync.py's gated_dirt (the owner's D3): dirt under in_place does not stop the fast-forward;
+        # without wharf's sync.py any dirt still does.
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["memory/"]}')
+        with (self.repo / ".git" / "info" / "exclude").open("a") as f:
+            f.write(".claude/\n")
+        (self.repo / "memory").mkdir()
+        (self.repo / "memory" / "note.md").write_text("a record\n")
+        with patch.object(ff.common, "tool", return_value=None):
+            self.assertEqual(self.inspect()[:2], ("uncommitted changes", 1))
+        self.unchanged()
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), cmd("-C", self.up, "rev-parse", "HEAD"))
+        self.assertTrue((self.repo / "memory" / "note.md").exists())
+        (self.repo / "untracked").write_text("dirt\n")
+        self.assertEqual(self.inspect()[0], "uncommitted changes")
+
+    def test_dirt_check_takes_no_index_lock_and_a_failed_status_is_unknown(self):
+        index = self.repo / ".git" / "index"
+        (self.repo / "file").touch()   # stat-dirty, same content: a locking status rewrites the index
+        os.utime(index, (1, 1))
+        self.assertEqual(ff.gated_dirt(self.repo), [])
+        self.assertEqual(index.stat().st_mtime, 1)
+        failed = subprocess.CompletedProcess([], 128, "", "fatal")
+        with patch.object(ff, "git", return_value=failed):
+            self.assertIsNone(ff.gated_dirt(self.repo))
+
+    def test_a_non_utf8_path_reads_as_dirt_never_raises(self):
+        try:
+            (Path(os.fsdecode(bytes(self.repo) + b"/caf\xe9"))).write_text("dirt\n")
+        except OSError:
+            self.skipTest("this filesystem refuses a non-UTF-8 name")
+        self.assertEqual(self.inspect()[:2], ("uncommitted changes", 1))
+        self.unchanged()
+
+    def test_off_main_left(self):
+        cmd("-C", self.repo, "checkout", "-qb", "topic")
+        self.assertEqual(self.inspect()[:2], ("not on main", 1))
+        self.unchanged()
+
+    def test_divergence_left(self):
+        cmd("-C", self.repo, "commit", "-q", "--allow-empty", "-m", "local")
+        self.before = cmd("-C", self.repo, "rev-parse", "HEAD")
+        self.assertEqual(self.inspect()[:2], ("diverged", 1))
+        self.unchanged()
+
+    def test_old_index_head_and_ref_locks_removed_and_logged(self):
+        paths = [self.lock(n, 7200) for n in ("index.lock", "HEAD.lock", "refs/heads/main.lock", "refs/remotes/origin/main.lock")]
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            self.assertEqual(ff.inspect(self.repo, self.now)[:2], (None, 0))
+        self.assertTrue(all(not p.exists() for p in paths))
+        self.assertEqual(log.getvalue().count("removed stale git lock"), 4)
+
+    def test_fresh_locks_left(self):
+        for age in (0, 3599, 3600, -10):
+            with self.subTest(age=age):
+                p = self.lock("index.lock", age)
+                self.assertEqual(self.inspect()[0], "git lock")
+                self.assertTrue(p.exists())
+                self.unchanged()
+
+    def test_live_or_unknown_git_leaves_old_lock(self):
+        self.idle.return_value = False
+        p = self.lock("index.lock", 7200)
+        self.assertEqual(self.inspect()[0], "git lock")
+        self.assertTrue(p.exists())
+        self.unchanged()
+
+    def test_git_operation_left(self):
+        (self.repo / ".git" / "rebase-merge").mkdir()
+        self.assertEqual(self.inspect()[0], "git busy")
+        self.unchanged()
+
+    def test_linked_worktree_and_gitdir_link_never_written(self):
+        wt = self.root / "linked"
+        cmd("-C", self.repo, "worktree", "add", "-qb", "topic", wt)
+        self.assertEqual(ff.inspect(wt, self.now)[0], "not a primary repo")
+        primary = self.root / "alias"
+        primary.mkdir()
+        (primary / ".git").symlink_to(self.repo / ".git")
+        self.assertEqual(ff.inspect(primary, self.now)[0], "not a primary repo")
+        self.unchanged()
+
+    def test_fetch_failure_and_distance_unknown(self):
+        cmd("-C", self.repo, "remote", "set-url", "origin", self.root / "missing")
+        self.assertEqual(self.inspect()[0], "fetch failed")
+        self.unchanged()
+
+    def test_primary_branch_from_workflow_or_origin_head(self):
+        for ref in ("trunk",):
+            cmd("-C", self.up, "checkout", "-qb", ref)
+            (self.up / "file").write_text("three\n")
+            cmd("-C", self.up, "commit", "-qam", "three")
+            cmd("-C", self.up, "push", "-q", "origin", ref)
+        cmd("-C", self.repo, "fetch", "-q", "origin", "trunk:refs/remotes/origin/trunk")
+        cmd("-C", self.repo, "checkout", "-q", "-b", "trunk", "origin/main")
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "workflow.json").write_text('{"main": "trunk"}')
+        cmd("-C", self.repo, "update-index", "--add", "--cacheinfo", "100644,%s,.claude/workflow.json" % cmd(
+            "-C", self.repo, "hash-object", "-w", self.repo / ".claude" / "workflow.json"))
+        cmd("-C", self.repo, "-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "wf")
+        # the local commit diverges from origin's trunk: judged against trunk, not main, and never "fetch failed"
+        self.assertEqual(self.inspect()[0], "diverged")
+        (self.repo / ".claude" / "workflow.json").unlink()
+        cmd("-C", self.repo, "reset", "-q", "--hard", "origin/trunk")
+        cmd("-C", self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        cmd("-C", self.up, "commit", "-q", "--allow-empty", "-m", "four")
+        cmd("-C", self.up, "push", "-q", "origin", "trunk")
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), cmd("-C", self.up, "rev-parse", "HEAD"))
+
+    def test_no_origin_or_no_primary_on_origin_is_quiet(self):
+        cmd("-C", self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+        self.assertEqual(self.inspect()[:2], ("no primary on origin", None))
+        cmd("-C", self.repo, "remote", "remove", "origin")
+        self.assertEqual(self.inspect()[:2], ("no primary on origin", None))
+        self.unchanged()
+
+    def test_environment_cannot_redirect_git_into_another_checkout(self):
+        with patch.dict(os.environ, {"GIT_DIR": str(self.up / ".git"), "GIT_WORK_TREE": str(self.up)}):
+            self.assertEqual(ff.git(self.repo, "rev-parse", "HEAD").stdout.strip(), self.before)
+
+
+class Alarm(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path("/projects/example")
+        self.ask = Mock()
+        self.ask.logbook.return_value = ("example/logbook", None)
+        self.ask.gh_api.return_value = (200, [], None)
+        # Detail reads reconcile a known close receipt; list reads find alarms.
+        self.ask.gh_api.side_effect = lambda method, path: (
+            (200, {"state": "open"}, None) if "/issues/" in path else self.ask.gh_api.return_value)
+        self.ask.issue_open.return_value = (7, None)
+        self.ask.issue_state.return_value = (True, None)
+        self.factory = lambda: self.ask
+        self.guard = patch.object(ff, "guarded", return_value=False)
+        self.guarded = self.guard.start()
+        self.addCleanup(self.guard.stop)
+        self.output = contextlib.redirect_stdout(io.StringIO())
+        self.output.__enter__()
+        self.addCleanup(self.output.__exit__, None, None, None)
+
+    def track(self, st, when, cause="uncommitted changes", behind=3):
+        return ff.track(self.repo, (cause, behind, "left"), st, when, "buildbox", self.factory)
+
+    def test_two_hours_once_per_cause_and_recovery(self):
+        st = self.track({}, 10)
+        st = self.track(st, 7210)
+        self.ask.issue_open.assert_not_called()
+        st = self.track(st, 7211)
+        st = self.track(st, 8000)
+        self.ask.issue_open.assert_called_once()
+        title, body = self.ask.issue_open.call_args.args
+        self.assertIn("buildbox", title)
+        self.assertIn(str(self.repo), body)
+        self.assertIn("3 commits behind", body)
+        st = self.track(st, 9000, "diverged")
+        st = self.track(st, 16201, "diverged")
+        self.assertEqual(self.ask.issue_open.call_count, 2)
+        self.assertEqual(self.track(st, 17000, None, 0), {})
+        self.assertEqual(self.ask.issue_state.call_count, 2)
+
+    def test_guarded_repo_alarm_names_host_and_cause_alone(self):
+        # helm's K6: a guarded repo (or a guarded list that does not read) never leaves the host by name.
+        self.guarded.return_value = True
+        detail = "refs/heads/claude/buildbox/2026-01-01-secret-topic.lock"
+        st = ff.track(self.repo, ("git lock", None, detail), {}, 10, "buildbox", self.factory)
+        st = ff.track(self.repo, ("git lock", None, detail), st, 7211, "buildbox", self.factory)
+        title, body = self.ask.issue_open.call_args.args
+        self.assertEqual(title, ff.alarm_title(self.repo, "buildbox", "git lock", True))
+        self.assertIn("in a guarded repo", title)
+        for text in (title, body):
+            self.assertNotIn(self.repo.name, text)
+            self.assertNotIn(detail, text)
+        self.assertEqual(self.track(st, 8000, None, 0), {})
+        self.assertNotIn(self.repo.name, self.ask.issue_state.call_args.args[2])
+
+    def test_guard_that_cannot_judge_reads_as_guarded(self):
+        self.guard.stop()
+        try:
+            with patch.object(ff.common, "tool", return_value=None), patch.dict(ff._HELMLIB, clear=True):
+                self.assertTrue(ff.guarded(self.repo))
+        finally:
+            self.guarded = self.guard.start()
+
+    def test_failed_filing_retries_and_adopts_after_lost_receipt(self):
+        self.ask.issue_open.return_value = (None, "offline")
+        st = self.track({}, 10)
+        st = self.track(st, 7211)
+        self.assertEqual(st["issues"], {})
+        title = self.ask.issue_open.call_args.args[0]
+        self.ask.gh_api.return_value = (200, [{"number": 9, "title": title}], None)
+        st = self.track(st, 8000)
+        self.assertEqual(st["issues"], {"uncommitted changes": 9})
+        self.ask.issue_open.assert_called_once()
+
+    def test_failed_close_is_retained_and_retried(self):
+        st = self.track(self.track({}, 10), 7211)
+        self.ask.issue_state.return_value = (False, "offline")
+        st = self.track(st, 8000, None, 0)
+        self.assertEqual(st, {"issues": {}, "closing": {"uncommitted changes": 7}})
+        self.ask.issue_state.return_value = (True, None)
+        self.assertEqual(self.track(st, 9000, None, 0), {})
+
+    def test_lost_close_response_does_not_suppress_a_recurring_failure(self):
+        title = ff.alarm_title(self.repo, "buildbox", "uncommitted changes")
+        remote = {}
+        def api(method, path):
+            if "/issues/" in path:
+                return 200, {"state": remote[int(path.rsplit("/", 1)[1])]}, None
+            return 200, [{"number": n, "title": title} for n, state in remote.items() if state == "open"], None
+        def close(number, state, comment):
+            remote[number] = state
+            return False, "response lost"
+        def opened(title, body, labels):
+            number = 7 + len(remote)
+            remote[number] = "open"
+            return number, None
+        self.ask.gh_api.side_effect = api
+        self.ask.issue_state.side_effect = close
+        self.ask.issue_open.side_effect = opened
+        st = self.track(self.track({}, 10), 7211)
+        st = self.track(st, 8000, None, 0)
+        self.assertEqual(remote, {7: "closed"})
+        # The receipt survives a restart, but GitHub's closed state retires it.
+        st = self.track(json.loads(json.dumps(st)), 8100)
+        self.assertNotIn("closing", st)
+        st = self.track(st, 15300)
+        self.ask.issue_open.assert_called_once()
+        st = self.track(st, 15301)
+        self.assertEqual(st["issues"], {"uncommitted changes": 8})
+        st = self.track(st, 1000000)
+        self.assertEqual(self.ask.issue_open.call_count, 2)
+        self.ask.issue_state.assert_called_once()
+
+    def test_failed_close_can_readopt_an_alarm_confirmed_still_open(self):
+        st = self.track(self.track({}, 10), 7211)
+        self.ask.issue_state.return_value = (False, "offline")
+        st = self.track(st, 8000, None, 0)
+        st = self.track(st, 8100)
+        self.assertNotIn("closing", st)
+        self.assertEqual(st["issues"], {"uncommitted changes": 7})
+        self.track(st, 1000000)
+        self.ask.issue_open.assert_called_once()
+        self.ask.issue_state.assert_called_once()
+
+    def test_legacy_close_receipt_and_unknown_state_are_reconciled(self):
+        st = {"issues": {"uncommitted changes": 7}}
+        self.ask.gh_api.side_effect = lambda *args: (0, None, "offline")
+        st = self.track(st, 8100)
+        self.assertEqual(st["issues"], {})
+        self.assertEqual(st["closing"], {"uncommitted changes": 7})
+        st = self.track(st, 1000000)
+        self.ask.issue_open.assert_not_called()
+        self.ask.gh_api.side_effect = lambda method, path: (
+            (200, {"state": "closed"}, None) if "/issues/" in path else (200, [], None))
+        self.ask.issue_open.return_value = (8, None)
+        st = self.track(st, 1000001)
+        self.assertNotIn("closing", st)
+        self.assertEqual(st["issues"], {"uncommitted changes": 8})
+        self.ask.issue_open.assert_called_once()
+
+    def test_recovery_closes_alarm_after_creation_response_was_lost(self):
+        self.ask.issue_open.return_value = (None, "response lost")
+        st = self.track(self.track({}, 10), 7211)
+        title = self.ask.issue_open.call_args.args[0]
+        self.ask.gh_api.return_value = (200, [{"number": 17, "title": title}], None)
+        self.assertEqual(self.track(st, 8000, None, 0), {})
+        self.ask.issue_state.assert_called_once_with(17, "closed", unittest.mock.ANY)
+        self.ask.issue_open.assert_called_once()
+
+    def test_recovery_closes_alarm_after_local_receipt_was_lost(self):
+        st = self.track({}, 10)
+        saved = json.loads(json.dumps(st))
+        self.track(st, 7211)
+        title = self.ask.issue_open.call_args.args[0]
+        self.ask.gh_api.return_value = (200, [{"number": 17, "title": title}], None)
+        self.assertEqual(self.track(saved, 8000, None, 0), {})
+        self.ask.issue_state.assert_called_once_with(17, "closed", unittest.mock.ANY)
+
+    def test_recovery_lookup_and_close_failures_keep_retry_state(self):
+        st = self.track({}, 10)
+        self.ask.gh_api.return_value = (0, None, "offline")
+        st = self.track(st, 8000, None, 0)
+        self.assertEqual(st, {"issues": {}, "pending": ["uncommitted changes"]})
+        self.ask.issue_state.assert_not_called()
+        title = ff.alarm_title(self.repo, "buildbox", "uncommitted changes")
+        self.ask.gh_api.return_value = (200, [{"number": 17, "title": title}], None)
+        self.ask.issue_state.return_value = (False, "close refused")
+        st = self.track(st, 9000, None, 0)
+        self.assertEqual(st, {"issues": {}, "closing": {"uncommitted changes": 17}})
+        self.ask.issue_state.return_value = (True, None)
+        self.assertEqual(self.track(st, 10000, None, 0), {})
+
+    def test_recovery_finds_no_alarm_without_opening_one(self):
+        self.assertEqual(self.track(self.track({}, 10), 8000, None, 0), {})
+        self.ask.gh_api.assert_called_once()
+        self.ask.issue_open.assert_not_called()
+        self.ask.issue_state.assert_not_called()
+
+    def test_unrecorded_alarm_survives_a_change_of_blocking_cause(self):
+        saved = self.track({}, 10)
+        self.track(saved, 7211)
+        title = self.ask.issue_open.call_args.args[0]
+        st = self.track(saved, 8000, "diverged")
+        self.assertIn("uncommitted changes", st["pending"])
+        self.ask.gh_api.return_value = (200, [{"number": 17, "title": title}], None)
+        self.assertEqual(self.track(st, 8100, None, 0), {})
+        self.ask.issue_state.assert_called_once_with(17, "closed", unittest.mock.ANY)
+
+    def test_quiet_cause_never_alarms(self):
+        st = self.track({}, 10, "no primary on origin", None)
+        self.track(st, 90000, "no primary on origin", None)
+        self.ask.issue_open.assert_not_called()
+
+    def test_recovery_with_no_logbook_drops_the_pending_receipt(self):
+        st = self.track({}, 10)
+        self.ask.issue_open.return_value = (None, "offline")
+        st = self.track(st, 7211)
+        self.assertIn("uncommitted changes", st.get("pending", []))
+        self.ask.logbook.return_value = (None, "no helm/logbook-repo")
+        self.assertEqual(self.track(st, 8000, None, 0), {})
+
+    def test_no_alarm_when_not_behind_but_fetch_failure_still_alarms(self):
+        st = self.track({}, 10, behind=0)
+        st = self.track(st, 7211, behind=0)
+        self.ask.issue_open.assert_not_called()
+        st = self.track(st, 8000, "fetch failed", 0)
+        self.track(st, 15201, "fetch failed", 0)
+        self.ask.issue_open.assert_called_once()
+
+    def test_current_dirt_does_not_spend_the_two_hour_behind_window(self):
+        st = self.track({}, 10, behind=0)
+        st = self.track(st, 90000, behind=1)
+        self.ask.issue_open.assert_not_called()
+        self.track(st, 97201, behind=1)
+        self.ask.issue_open.assert_called_once()
+
+
+class Discovery(unittest.TestCase):
+    def test_manifest_only_confidential_clone_fences_aliases_before_it(self):
+        projects = Path("/example/projects")
+        closed, target = projects / "closed-one", Path("/example/storage/checkout")
+        reg = {"repos": {}, "scopes": {"closed": {"confidential": True, "repos": ["closed-*"]}}}
+        def realpath(value, **kw):
+            value = str(value)
+            return str(target) + value[len(str(closed)):] if (
+                value == str(closed) or value.startswith(str(closed) + os.sep)) else value
+        def lines(key):
+            return {"lighthouse/ff": [str(target), str(target / "nested")],
+                    "wharf-runs/node/clones": ["closed-one example/repo"]}.get(key, [])
+        with patch.object(ff.common, "read_registry", return_value=(reg, False)), \
+                patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
+                patch.object(ff.common, "regatta_root", return_value=target), \
+                patch.object(ff.common, "overlay_root", return_value=target / "nested"), \
+                patch.object(ff.os.path, "realpath", side_effect=realpath), \
+                patch.object(ff.common, "scope_match", side_effect=AssertionError("must not enumerate confidential worktrees")), \
+                patch.object(ff, "git", side_effect=AssertionError("must not open confidential git")), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(ff.candidates(), [])
+            self.assertEqual(log.getvalue(), "")
+
+    def test_confidential_glob_fences_resolved_alias_and_descendants(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            projects, storage = root / "projects", root / "storage"
+            projects.mkdir()
+            storage.mkdir()
+            (storage / "checkout" / "nested").mkdir(parents=True)
+            (projects / "closed-one").symlink_to(storage / "checkout")
+            reg = {"repos": {"closed-one": {}}, "scopes": {
+                "closed": {"confidential": True, "repos": ["closed-*"]}}}
+            def lines(k):
+                return {"lighthouse/ff": [str(storage / "checkout"), str(storage / "checkout" / "nested")],
+                        "wharf-runs/node/clones": [str(storage / "checkout") + " example/repo"]}.get(k, [])
+            with patch.object(ff.common, "read_registry", return_value=(reg, False)), \
+                    patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
+                    patch.object(ff.common, "regatta_root", return_value=storage / "checkout"), \
+                    patch.object(ff.common, "overlay_root", return_value=storage / "checkout" / "nested"), \
+                    patch.object(ff, "git", side_effect=AssertionError("must not open confidential git")), \
+                    contextlib.redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(ff.candidates(), [])
+                self.assertEqual(log.getvalue(), "")
+
+    def test_timeout_stops_helpers_that_inherit_the_output_pipe(self):
+        start = time.monotonic()
+        program = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)']); time.sleep(5)"
+        result = ff.run([sys.executable, "-c", program], timeout=0.2)
+        self.assertEqual(result.returncode, 124)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_registry_manifest_overlay_dedup_and_confidential_fence(self):
+        projects = Path("/projects")
+        reg = {"repos": {"open": {}, "privy": {}, "hidden-one": {}}, "scopes": {
+            "umbrella": {"repos": ["*"]}, "closed": {"confidential": True, "repos": ["privy", "hidden-*"]}}}
+        def lines(k):
+            return {"lighthouse/ff": ["/projects/open", "/projects/hidden-other"],
+                    "wharf-runs/node/clones": ["payload example/payload"]}.get(k, [])
+        with patch.object(ff.common, "read_registry", return_value=(reg, False)), \
+                patch.object(ff.common, "scope_match", side_effect=AssertionError("must not enumerate confidential worktrees")), \
+                patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
+                patch.object(ff.common, "regatta_root", return_value=projects / "core"), \
+                patch.object(ff.common, "overlay_root", return_value=projects / "overlay"):
+            self.assertEqual(ff.candidates(), [projects / x for x in ("open", "payload", "core", "overlay")])
+
+    def test_scope_node_without_registry_leaves_its_manifest_unopened(self):
+        projects = Path("/projects")
+        def lines(k):
+            return {"lighthouse/ff": ["/projects/listed"], "wharf-runs/node/clones": ["closed-one example/closed"]}.get(k, [])
+        for scope, want in (((["closed"], None), [projects / x for x in ("listed", "core")]),
+                            ((None, "unreadable"), [projects / x for x in ("listed", "core")]),
+                            ((None, None), [projects / x for x in ("listed", "closed-one", "core")])):
+            with self.subTest(scope=scope), patch.object(ff.common, "read_registry", return_value=(None, False)), \
+                    patch.object(ff.common, "_node_key", return_value=scope), \
+                    patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
+                    patch.object(ff.common, "regatta_root", return_value=projects / "core"), \
+                    patch.object(ff.common, "overlay_root", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ff.candidates(), want)
+
+    def test_torn_registry_opens_nothing(self):
+        with patch.object(ff.common, "read_registry", return_value=(None, True)), \
+                patch.object(ff.common, "config_lines", side_effect=AssertionError("must not enumerate")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ff.candidates(), [])
+
+    def test_process_census_unknown_is_not_idle(self):
+        for rc, output, want in ((1, "", False), (0, "  01:00 /usr/bin/git\n", False),
+                                  (0, "  01:00 git-remote-https\n", False), (0, "  01:00 python3\n", True)):
+            with self.subTest(rc=rc, output=output), patch.object(ff, "run", return_value=subprocess.CompletedProcess([], rc, output, "")):
+                self.assertEqual(ff.git_idle(Path("/projects/open")), want)
+
+    def test_a_git_younger_than_the_lock_cannot_hold_it(self):
+        # An owner Mac always runs some git; only one started before the lock may own it.
+        wall = 1_000_000.0
+        since = wall - 7200   # a lock written two hours ago
+        for output, want in (("  10:00 /usr/bin/git\n 1-00:00:00 python3\n", True),
+                             ("  01:59:00 git\n", True),
+                             ("  02:00:03 git\n", False),
+                             ("  03:00:00 git-remote-https\n  05:00 git\n", False),
+                             ("  bogus git\n", False)):
+            with self.subTest(output=output), patch.object(ff.time, "time", return_value=wall), \
+                    patch.object(ff, "run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+                self.assertEqual(ff.git_idle(Path("/projects/open"), since), want)
+        self.assertEqual(ff.etime_seconds("2-03:04:05"), 2 * 86400 + 3 * 3600 + 4 * 60 + 5)
+        self.assertIsNone(ff.etime_seconds("12"))
+
+    def test_scheduled_pass_is_bounded_and_previous_pass_excluded(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"HEALTH_LOG_DIR": temp}), \
+                patch.object(ff, "candidates", return_value=[Path("/projects/open")]), \
+                patch.object(ff, "inspect", return_value=(None, 0, "current")) as inspect, \
+                patch.object(ff.common, "host_name", return_value="buildbox"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ff.main(scheduled=True), 0)
+            self.assertEqual(ff.main(scheduled=True), 0)
+            inspect.assert_called_once()
+            with (Path(temp) / "health-ff.lock").open("a") as lock:
+                ff.fcntl.flock(lock, ff.fcntl.LOCK_EX | ff.fcntl.LOCK_NB)
+                self.assertEqual(ff.main(), 0)
+            inspect.assert_called_once()
+
+    def test_one_repo_raising_leaves_the_rest_checked(self):
+        def inspect(repo, now):
+            if repo.name == "bad":
+                raise ValueError("undecodable")
+            return (None, 0, "current")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"HEALTH_LOG_DIR": temp}), \
+                patch.object(ff, "candidates", return_value=[Path("/projects/bad"), Path("/projects/open")]), \
+                patch.object(ff, "inspect", side_effect=inspect) as called, \
+                patch.object(ff.common, "host_name", return_value="buildbox"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            (Path(temp) / "health-ff.json").write_text('{"/projects/bad": null}\n')
+            self.assertEqual(ff.main(), 0)
+            self.assertEqual(called.call_count, 2)
+            self.assertIn("ff bad: ValueError: undecodable — left", out.getvalue())
+            state = json.loads((Path(temp) / "health-ff.json").read_text())
+            self.assertIn("at", state)
+            self.assertEqual(state["/projects/bad"]["cause"], "checkout unreadable")
+
+
+if __name__ == "__main__":
+    unittest.main()

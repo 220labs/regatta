@@ -9,13 +9,14 @@ set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(EVOLVE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset ACCOUNTS_FILE ASKS_STATE
 CP="$T/h/.claude/projects"   # the login dir's transcripts (HOME moved here)
 export HOME="$T/h" REGATTA_CONFIG="$T/config" GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-P="$T/projects"; L="$T/log"; C="$REGATTA_CONFIG"
+P="$T/projects"; L="$T/log"; C="$(cfg_own)"
 mkdir -p "$CP" "$C/regatta" "$C/aurora/scopes" "$C/sextant" "$C/helm" "$P" "$L"
 printf '%s\n' "$P" > "$C/regatta/projects"; printf '%s\n' "$L" > "$C/regatta/log-dir"
 export EVOLVE_STATE="$L/aurora/evolve" CLAUDE_REPOS_JSON="$C/repos.json"
@@ -345,7 +346,7 @@ check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" 
  rc=2" "  a source with no id: exit 2, named, never a crash"
 
 echo "conformance — rules against the transcripts' tool calls"
-cat > "$C/aurora/conformance.json" <<'J'
+cat > "$C/aurora/conformance.json" <<'J'  # cq: sed-i fixture data: the rule set's own breach example
 {"rules": [
   {"id": "no-bare-stash", "ref": "rules/git.md", "when": "git stash", "breach": "git stash( pop)?\\s*$"},
   {"id": "no-amend", "when": "git commit", "breach": "--amend"},
@@ -383,14 +384,14 @@ slug() { python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv
 S1="$CP/$(slug "$P/soft-app")"; S2="$CP/$(slug "$P/soft-knowledge")"
 V="$CP/$(slug "$P/vault-knowledge")"; H="$CP/$(slug "$P/house-ops")"
 mkdir -p "$S1/a/subagents" "$S2" "$V" "$H"
-tx "$S1/a.jsonl" a 0 "git stash push -m x=>ok" "git stash=>deny" "git stash pop=>perm" "git stash=>perm2" "git stash=>auto" "never-ran-x=>noverdict" "never-ran-x=>none" "git commit --amend -m y=>ok" "git commit --amend -m z=>okhook" "sed -i '' s/a/b/ f=>ok" "git push -u origin claude/x=>ok"
+tx "$S1/a.jsonl" a 0 "git stash push -m x=>ok" "git stash=>deny" "git stash pop=>perm" "git stash=>perm2" "git stash=>auto" "never-ran-x=>noverdict" "never-ran-x=>none" "git commit --amend -m y=>ok" "git commit --amend -m z=>okhook" "sed -i '' s/a/b/ f=>ok" "git push -u origin claude/x=>ok"  # cq: sed-i transcript text the case feeds, never run
 cp "$S1/a.jsonl" "$S1/a-resumed.jsonl"   # a resumed session's file carries the same calls, the same ids
 grep '"type": "assistant"' "$S1/a.jsonl" > "$S1/0-fork.jsonl"   # a fork that sorts first and holds the calls, not their results
 tx "$S2/b.jsonl" b 0 "never-ran-x=>noverdict"
 mkdir -p "$T/h/acct-two"; ln -s "$CP" "$T/h/acct-two/projects"   # a second login dir that links the same projects folder
 printf '{"accounts": [{"label": "acct-two", "home": "%s"}]}\n' "$T/h/acct-two" > "$T/accounts.json"; export ACCOUNTS_FILE="$T/accounts.json"
-tx "$S1/a/subagents/agent-1.jsonl" a 0 "sed -i '' s/c/d/ f=>ok"   # a worker's call: its session's subagent transcript
-tx "$S2/b.jsonl" b 0 "sed -i '' s/e/f/ g=>ok" "sed -i.bak s/e/f/ g=>ok" "echo deploy-house=>ok"
+tx "$S1/a/subagents/agent-1.jsonl" a 0 "sed -i '' s/c/d/ f=>ok"   # cq: sed-i transcript text, never run; a worker's call: its session's subagent transcript
+tx "$S2/b.jsonl" b 0 "sed -i '' s/e/f/ g=>ok" "sed -i.bak s/e/f/ g=>ok" "echo deploy-house=>ok"  # cq: sed-i transcript text the case feeds, never run
 tx "$S2/b.jsonl" b -30 "rm -rf /nowhere=>ok"
 tx "$V/c.jsonl" c 0 "git push=>ok" "never-said=>ok"
 out=$("$E" conformance --json); rc=$?
@@ -476,6 +477,7 @@ del bad["level"], bad["cooldown"]
 json.dump(bad, open(sys.argv[2] + "/bad.json", "w"))
 json.dump(dict(f, id="soft-w45-links", action_id=s.action_id("soft-w45-links", 1, "soft")), open(sys.argv[2] + "/cyc.json", "w"))
 json.dump(dict(f, id="2026-11-08-links", action_id=s.action_id("2026-11-08-links", 1, "soft")), open(sys.argv[2] + "/dated.json", "w"))
+json.dump(dict(f, id="soft-w45-links", cycle="2026-W46", action_id=s.action_id("soft-w45-links", 1, "soft")), open(sys.argv[2] + "/sunday.json", "w"))
 json.dump(dict(f, id="build-w64-installer-20251231", action_id=s.action_id("build-w64-installer-20251231", 1, "soft")), open(sys.argv[2] + "/w64.json", "w"))
 open(sys.argv[2] + "/nan.json", "w").write(json.dumps(dict(f, p_success=float("nan"), est_list_usd=float("inf"))))
 json.dump({"version": 1, "scope": "soft", "cycle": "2026-W45", "cutoff": "2026-11-08T21:00:00+00:00", "findings": [f] * 6},
@@ -493,6 +495,7 @@ done
 check "$("$E" validate findings "$T/six.json" | grep -c 'findings: length 6 above 5')" 1 "a pass proposes at most five findings"
 check "$("$E" validate finding "$T/cyc.json" | grep -c '^id: holds a cycle')" 1 "a finding id that names its cycle: refused (next week's retry would be a new action)"
 check "$("$E" validate finding "$T/dated.json" | grep -c '^id: holds a cycle')" 1 "  or its date"
+check "$("$E" validate finding "$T/sunday.json" | grep -c '^id: holds a cycle')" 1 "  or, on a Sunday pass named by the next week, the Sunday's own week"
 check "$("$E" validate finding "$T/w64.json" --quiet; echo "rc=$?")" "rc=0" "  another week's number or a build's 8 digits is no cycle"
 check "$("$E" validate finding "$T/nan.json" | grep -c 'is no num')" 2 "a NaN or an infinite number is no number"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d.update(also_found_by=5, outcome_class=["code"], est_list_usd=10 ** 400); json.dump(d, open(sys.argv[2], "w"))' "$T/good.json" "$T/odd.json"

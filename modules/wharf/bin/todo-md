@@ -13,8 +13,43 @@
   todo-md migrate [<repo>] [--ids FILE] [--dry-run]
                                          a numbered TODO.md (from before 2026-10-31) to ids: each item's
                                          head, every numbered citation in the repo, the .gitattributes line
+  todo-md route [<repo>] [--check] [--to logbook|owner/name|off]
+                                         where a confirmed defect of <repo> goes: `issues <owner/name>` (exit
+                                         0) or `todo <why>` (exit 1: today's TODO.md road); --check then reads
+                                         the destination once (private, Issues on, not archived, writable with
+                                         labels); --to stands for the registry's `issues` value, fences kept
+  todo-md file [<repo>] --json FILE|- [--loop ID] [--dry-run]
+                                         one finding (a JSON object) or a review loop's (a list) as quiet
+                                         logbook issues, class A first, the loop's cap at most (wharf/bug-file-max,
+                                         3), the rest one line each in one comment on its first; `todo <why>`
+                                         and exit 1, writing nothing, where route says the TODO.md road
+  todo-md drain [--all]                  the outbox's filings this session may send (fenced as it is), routed
+                                         again, then sent; --all (the ask poll's, no session) every one, naming
+                                         no destination
+  todo-md limit [wharf/bug-file-max]     the loop's cap as `file` reads it (`regatta limit`'s trial read)
 
-<repo> defaults to the current directory. Exit 0 ok, 1 a finding (lint) or nothing to act on, 2 usage.
+<repo> defaults to the current directory. Exit 0 ok, 1 a finding (lint) or nothing to act on, 2 usage. route and
+file: 1 is the TODO.md road alone, nothing written; 3 a part held (a key another defect holds, a check that failed,
+a drain's entries still waiting); 4 an error the tool did not expect, after which what was filed stays filed.
+
+Filing (the issue loop's S2, docs/issue-loop-2026-11-21.md R1–R5): a repo's registry row, or the scopes that hold
+it, carries `issues`: `logbook` (the config dir's helm/logbook-repo), a private `owner/name`, or `off`. Absent is
+off, so a repo nobody switched keeps the TODO.md road byte for byte, and so is everything that does not read: no
+registry, a torn one, a key of another shape, scopes that disagree, no logbook value. A guarded repo or session
+files nothing; a repo, or a session whose folder, start folder (its transcript's, so a `cd` moves nothing) or
+project is in a confidential scope, files only into the one repo every such scope names as its own `issues`, never
+the shared logbook; a session whose start folder does not read files nothing. A finding's fields (all text): finding (the
+title's one line), where, found, class (A or B: C and D are never filed), size (xs s m l), auto (`yes`, or `no` and
+why), reversible (yes no unknown), done_means, key (an id, as an item's, at most 24 characters), body (the
+evidence: the issue fits pickup's brief caps, 60 lines and 4,000 characters), and optional more (a first comment).
+The issue is titled `<repo>: <finding> [<key>]`, labelled `bug`, its head a field a line, and mentions nobody (helm's
+ask, issue_open's quiet road). A filing that did not go through waits in the outbox (the state folder's
+regatta/bug-outbox), never as a TODO.md line; its marker is written before the request, so a lost reply is settled
+by a read, never a second create, and one filer at a time holds the outbox (a filing that cannot take it is
+written to it unsent, exit 3). The loop's cap is this host's record of it: a loop whose rounds move to another host
+counts anew there. One defect is one operation (the destination, the repo, the key and the finding): another
+defect under a used key is refused, exit 3. Code cites a filed bug as `issue [<key>]`, which the lint judges for its
+form.
 
 The shape (wharf's /todo skill, "Shape of an item"): an item is a line at column 0 that opens a list
 item, and must read `- [<id>] <what> — <where the context lives>`, continuation lines indented. An id is
@@ -48,12 +83,17 @@ numbered citation as written: its number named the item the list held that day, 
 items were done, so today's id for it is often another item (the rollout, 2026-11-02). Any other file is
 live: its citations must name an item TODO.md has, and a numbered one fails, as the numbers are gone.
 
-Stdlib only; reads git's file list when <repo> is a git checkout, else walks it.
+Stdlib only for lint, list, check-id, done and migrate; route, file, drain and limit load the regatta core (the
+registry's one reader) and helm's ask. Reads git's file list when <repo> is a git checkout, else walks it.
 """
+import datetime as dt
+import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 # At least one letter (an all-digit id would read as the number `done` refuses, round 1's review) and two
 # characters (a task list's `- [x]` is a checkbox, not an id, round 2's).
@@ -68,6 +108,14 @@ _WS = r"(?:[ \t]+\n?[ \t]*|\n[ \t]*)"
 # A citation of an id. The character before must not be `/` or a word character: a path names another
 # repo's TODO.md, which this repo cannot judge. `TODO.md [text](link)` is a link, not a citation.
 CITE_RE = re.compile(r"(?<![/\w.])`?TODO\.md`?" + _WS + r"\[([^\]\s]+)\](?!\()")
+# A filed bug is cited `issue [<key>]` (the issue loop's S2): the form names no repository, so it is safe in a public
+# file, and the lint judges its form alone, offline.
+# Lower-case only, and a bracket followed by `(` or `[` is a link: prose such as "GitHub Issue [WIP]" or "the issue
+# [CVE-1][1]" is no citation (the build review, round 1: the scan runs in every repo the lint does).
+# A bracket holding anything but letters, digits and hyphens is prose or code ("the issue [v1.2] regression",
+# `issue ["title"]`), and one followed by `:` is a reference-link definition ("known issue" then `[foo]: https://…`
+# on the next line): neither is judged (the finish review, 2026-11-27: main's lint passed all three).
+ISSUE_CITE_RE = re.compile(r"(?<![/\w.])issue" + r"(?:[ \t]+\n?[ \t]*|\n[ \t]*)" + r"\[([^\]\s]+)\](?![(\[:])")
 # A numbered citation. A number takes no letter after it ("item 3a" is no item 3) and a range takes its
 # end ("items 1-2", read and left for a hand). A list goes on after `and` ("items 1, 2 and 4 are obsolete"),
 # but a number after a bare comma counts only where a citation ends (a bracket, a stop, `'s`, ` (`, ` and `,
@@ -451,7 +499,7 @@ def cmd_lint(repo, base=None):
     n_cites = 0
     for rel in repo_files(repo):
         text = read_text(os.path.join(repo, rel))
-        if not text or "TODO" not in text:
+        if not text or ("TODO" not in text and "ssue" not in text):
             continue
         # a record keeps a numbered citation as written: its number named the item the list held that day, and
         # lists renumbered as items were done, so today's id for that number is often another item (the rollout
@@ -461,6 +509,19 @@ def cmd_lint(repo, base=None):
                 continue  # [TODO 2](../other/TODO.md): another repo's number, not this lint's
             fails.append(f"{rel}:{line_of(text, m.start())}: a numbered citation ({' '.join(m.group(0).split())}); "
                          "cite an item as TODO.md [<id>] (todo-md list names them)")
+        for m in ([] if is_record(rel) else ISSUE_CITE_RE.finditer(text)):   # a record is kept as written
+            iid = m.group(1)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", iid):
+                continue  # quotes, dots, `#`, `/`, a placeholder: prose or code, no key (the finish review); an
+                # underscore stays judged, a mistyped key's likeliest slip (round 2's `Bad_Key`)
+            if iid[:1] in ("<", "{", "$", "%") or iid.isdigit() or "#" in iid or "/" in iid or not any(ch.islower() for ch in iid):
+                continue  # a placeholder, a GitHub number, ref or footnote ("issue [#12]", "[o/r#3]", "[3]"), or a word
+                # in capitals alone ("issue [CI]", "issue [WIP]"): prose, no key (round 2); mixed case is a mistyped key, failed
+            if not re.fullmatch(ID_RE, iid) or len(iid) > ID_MAX:
+                fails.append(f"{rel}:{line_of(text, m.start())}: issue [{iid}] is no key (lower-case words and digits "
+                             f"joined by hyphens, a letter among them, 2 to {ID_MAX} characters)")
+                continue
+            n_cites += 1   # its form alone: whether the logbook has the key is a read online, never this lint's
         for m in CITE_RE.finditer(text):
             iid = m.group(1)
             if iid[:1] in ("<", "{", "$"):
@@ -686,6 +747,986 @@ def cmd_migrate(repo, ids_file, dry):
     return 0 if changed.get("TODO.md") != orig or len(changed) > 1 else 1
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# route, file, drain — a confirmed defect as a quiet logbook issue (the issue loop's S2, docs/issue-loop-2026-11-21.md
+# R1–R5 and its folder's settled.md, "Filing"). These three load the regatta core (the registry's one reader, C3)
+# and helm's ask (the quiet writer and its outbox); lint, list, check-id, done and migrate stay stdlib alone.
+
+ISSUES_KEY = "issues"
+CAP_KEY, CAP_DEFAULT = "wharf/bug-file-max", 3
+BODY_LINES, BODY_CHARS = 60, 4000      # pickup's brief caps: an issue is a brief not yet seeded
+SIZES, REVERSIBLE = ("xs", "s", "m", "l"), ("yes", "no", "unknown")
+FIELDS = ("finding", "where", "found", "class", "size", "auto", "reversible", "done_means", "key", "body")
+_CORE, _ASK = [], []
+
+
+def core():
+    """The regatta core's common, or a stop (exit 2): route and file never guess a registry."""
+    if not _CORE:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))  # cq: path-load the core's finder, as every wharf tool
+        import core_path
+        core_path.require()
+        import common
+        _CORE.append(common)
+    return _CORE[0]
+
+
+def ask():
+    """(helm's ask as a module, None) or (None, why): the logbook writer is its own, never a copy here."""
+    if _ASK:
+        return _ASK[0], None
+    path = core().tool("ask")
+    if not path:
+        return None, "helm's ask is not installed here, so there is no logbook writer"
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    try:
+        loader = SourceFileLoader("ask_for_todo_md", str(path))
+        mod = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)  # cq: path-load helm's ask, a peer module by path
+    except Exception as e:   # cq: broad-except a broken peer is no writer, said
+        return None, "helm's ask did not load (%s)" % type(e).__name__
+    _ASK.append(mod)
+    return mod, None
+
+
+def slug_of(url):
+    m = re.search(r"github\.com[:/]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", (url or "").strip())
+    return m.group(1).lower() if m else ""
+
+
+def never_dests(repo):
+    """({slug: why}, None) of the destinations a bug never goes to, whatever a key says: the contacts inbox
+    (beacon's `sink.repo`: strangers' words) and the repo's public twin (helloworld's `.helloworld/remote`);
+    (None, why) when beacon's config is there and does not read, or names its inbox in no owner/name: a narrowing
+    that does not read narrows to nothing, so nothing is filed (AGENTS.md's Traps; the build review's fix round)."""
+    c = core()
+    out = {}
+    p = os.path.expanduser(os.environ.get("BEACON_CONFIG") or str(c.CONFIG / "beacon" / "config.json"))
+    try:
+        with open(p, encoding="utf-8-sig") as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            return None, "beacon's config, which names the contacts inbox, is no object"
+        sink = cfg.get("sink")
+        if sink is not None and not isinstance(sink, dict):
+            return None, "beacon's config names its contacts inbox in no owner/name"
+        repo_ = (sink or {}).get("repo")
+        if repo_ is not None:   # absent: no inbox set here, so none to keep a bug from
+            if not (isinstance(repo_, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_)):
+                return None, "beacon's config names its contacts inbox in no owner/name"
+            out[repo_.lower()] = "the contacts inbox"
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        return None, "beacon's config, which names the contacts inbox, does not read (%s)" % type(e).__name__
+    for line in (read_text(os.path.join(repo, ".helloworld", "remote")) or "").splitlines()[:1]:
+        if slug_of(line):
+            out[slug_of(line)] = "the public twin"
+    return out, None
+
+
+def issues_value(key, reg):
+    """(value, why): the `issues` key for registry key KEY — its row's own, else the scopes' that take it (every
+    scope walked, by the core's entry_takes); (None, why) when none sets it, or the scopes set two values."""
+    c = core()
+    row = (reg.get("repos") or {}).get(key)
+    if isinstance(row, dict) and ISSUES_KEY in row:
+        return row[ISSUES_KEY], None
+    vals = {}
+    for name, sc in sorted((reg.get("scopes") or {}).items()):
+        if isinstance(sc, dict) and ISSUES_KEY in sc and isinstance(sc.get("repos"), list) and any(
+                c.entry_takes(e, key) for e in sc["repos"]):
+            vals.setdefault(json_key(sc[ISSUES_KEY]), sc[ISSUES_KEY])
+    if len(vals) > 1:
+        return None, "the scopes that hold it set `issues` to %d different values" % len(vals)
+    return (next(iter(vals.values())), None) if vals else (None, "no `issues` key for it")
+
+
+def json_key(v):
+    return json.dumps(v, sort_keys=True)
+
+
+# A vendor session's marks (dispatch-queue's list, plus Antigravity/Gemini CLI session env): such a session's start
+# folder is no transcript this tool can read, so it is judged unknown, never by its shell's folder alone.
+VENDOR_MARKS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI", "AGY_SESSION_ID", "AGY_CLI", "GEMINI_SESSION_ID",
+                "GEMINI_CLI", "GEMINI_CLI_HOME")
+SESSION_MARKS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID") + VENDOR_MARKS
+
+
+def vendor_marks() -> list:
+    """Return active vendor session env keys (Codex, Antigravity, Gemini CLI)."""
+    marks = [v for v in VENDOR_MARKS if os.environ.get(v)]
+    ph = os.environ.get("PLAN_HARNESS")
+    if ph and ph != "claude":
+        marks.append("PLAN_HARNESS")
+    marks += [k for k in sorted(os.environ) if k.startswith("ANTIGRAVITY_") and os.environ.get(k)]
+    return marks
+
+
+def session_marks() -> list:
+    """Return all active session env keys (Claude Code plus any vendor or harness session)."""
+    marks = [v for v in SESSION_MARKS if os.environ.get(v)]
+    if os.environ.get("PLAN_HARNESS"):
+        marks.append("PLAN_HARNESS")
+    marks += [k for k in sorted(os.environ) if k.startswith("ANTIGRAVITY_") and os.environ.get(k)]
+    return marks
+
+
+def session_places(cwd=None):
+    """([dir], None): the folders the calling session is judged by — its shell's CWD, its record's and its start
+    folder (the core's caller_dirs: a session started in a confidential repo that `cd`s into an open one is still
+    inside it; the build review, round 1) and CLAUDE_PROJECT_DIR where set (a hook's; a Bash call has none). (None,
+    why) inside Claude Code (CLAUDECODE) when the session's start folder does not read, and in a Codex, Antigravity
+    or Gemini session (vendor_marks), whose start this tool cannot read: unknown is never open."""
+    vendor = vendor_marks()
+    if vendor:
+        return None, "a %s session's start folder is not read here, so its scope cannot be judged" % vendor[0]
+    c = core()
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    cwd = cwd or os.getcwd()
+    if os.environ.get("CLAUDECODE") and not (sid and c.session_start_dirs(sid)):
+        return None, "this session's start folder does not read (no transcript for its id), so its scope cannot be judged"
+    places = list(c.caller_dirs(cwd, sid)) + [os.environ.get("CLAUDE_PROJECT_DIR")]
+    return [p for p in dict.fromkeys(places) if p], None
+
+
+def norm_places(places: list, c: object = None) -> list:
+    """Normalize session PLACES with each path's git main checkout and realpath so removed worktrees stay fenced."""
+    c = c or core()
+    out = []
+    for p in places or ():
+        if not p:
+            continue
+        for cand in (c.git_checkout(p), os.path.realpath(p), p):
+            if cand and cand not in out:
+                out.append(cand)
+    return out
+
+
+def fence_of(places, reg):
+    """(guarded, {confidential scope}) of PLACES (repos or folders), every scope walked: by path (scope_resolver) and
+    by each place's checkout (fenced_scopes, by entry_takes), so an umbrella scope listed first hides none."""
+    c = core()
+    resolve = c.scope_resolver(reg)
+    conf, guarded = set(), False
+    for p in places:
+        conf |= set(resolve.scopes(p))
+        f = c.fenced_scopes(c.git_checkout(p) or p, reg)
+        conf |= {n for n in f if n != "guarded"}
+        guarded = guarded or "guarded" in f
+    return guarded, frozenset(conf)
+
+
+def route_of(repo, places, to=None):
+    """(slug, None) where a confirmed defect of REPO, filed from a session judged by PLACES (session_places), goes,
+    or (None, why) for the TODO.md road. Fails closed (R1, R3): no registry, a registry that does not read, a repo it
+    does not list, a key absent, `off` or not one of `logbook`, `owner/name`, `off`, no logbook value, a guarded repo
+    or session, and a repo or session inside a confidential scope unless every such scope names, as its own `issues`,
+    the one repo the key routes to (never the shared logbook). TO stands for the key's value (`route --check --to`,
+    before S3 writes it), every fence still judged."""
+    c = core()
+    if places is None:
+        return None, "filing is off: the session's scope cannot be judged"
+    reg, torn = c.read_registry()
+    if torn:
+        return None, "the registry does not read (torn, or a confidential scope's repos no list): nothing is filed"
+    if not isinstance(reg, dict):
+        return None, "there is no registry here"
+    top_ = c.git_checkout(repo) or repo
+    key = c.repo_key(top_)
+    if not key or key not in (reg.get("repos") or {}):
+        return None, "%s is not a registry repo" % (key or repo)
+    if to is not None:
+        val, why = to, None
+    else:
+        val, why = issues_value(key, reg)
+    if why:
+        return None, "filing is off: %s" % why
+    if val == "off":
+        return None, "filing is off: `issues` is off"
+    a, awhy = ask()
+    if not a:   # no writer: the TODO.md road, whatever the key names (round 2: an owner/name key crashed `file`)
+        return None, "filing is off: %s" % awhy
+    if val == "logbook":
+        dest, why = a.logbook()
+        if not dest:
+            return None, "filing is off: `issues` is logbook, and %s" % why
+    elif isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", val) and ".." not in val.split("/"):
+        dest = val
+    else:
+        return None, "filing is off: `issues` is %r, not logbook, owner/name or off" % (str(val)[:60],)
+    guarded, conf = fence_of([top_] + list(places), reg)
+    if guarded:
+        return None, "filing is off: a guarded repo, or a session in one, files nothing"
+    if conf:
+        scopes = reg.get("scopes") or {}
+        own = {json_key(scopes[n].get(ISSUES_KEY)) if isinstance(scopes.get(n), dict) else "null" for n in conf}
+        shared = (a.logbook()[0] or "").lower() if a else ""
+        mine = json.loads(next(iter(own))) if len(own) == 1 else None   # a list or an object is no logbook (round 2)
+        if not (isinstance(mine, str) and mine.lower() == dest.lower() and dest.lower() != shared):
+            return None, ("filing is off: the repo or the session is in a confidential scope, which files only into "
+                          "a logbook of its own that its `issues` names, and this route is not that")
+    never, why = never_dests(top_)
+    if never is None:
+        return None, "filing is off: %s" % why
+    why = never.get(dest.lower())
+    if why:
+        return None, "filing is off: %s is %s, never a bug's home" % (dest, why)
+    return dest, None
+
+
+def cmd_route(repo, check=False, to=None, cwd=None):
+    places, why = session_places(cwd)
+    dest, why = route_of(repo, places, to) if places is not None else (None, "filing is off: %s" % why)
+    if not dest:
+        print("todo %s" % why)
+        return 1
+    print("issues %s" % dest)
+    if not check:
+        return 0
+    return 0 if dest_check(dest) else 3
+
+
+def dest_check(dest):
+    """`route --check`: one read of the destination (GitHub's repository object): private, Issues on, not archived,
+    and writable with labels by the filing token: push, maintain or admin, as GitHub drops a new issue's labels
+    silently without push (its REST description). Every fact printed; True when all hold."""
+    a, why = ask()
+    if not a:
+        print("  FAIL %s" % why)
+        return False
+    st, data, why = a.gh_api("GET", "/repos/%s" % dest)
+    if why or not isinstance(data, dict):
+        print("  FAIL %s did not read: %s" % (dest, why or "no object"))
+        return False
+    perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+    facts = [("private", data.get("private") is True, "visibility %s" % data.get("visibility", "?")),
+             ("Issues on", data.get("has_issues") is True, "has_issues %s" % data.get("has_issues")),
+             ("not archived", data.get("archived") is False, "archived %s" % data.get("archived")),
+             ("writable with labels", any(perms.get(k) is True for k in ("push", "maintain", "admin")),
+              "permissions %s" % (",".join(sorted(k for k, v in perms.items() if v)) or "not read"))]
+    for name, ok, said in facts:
+        print("  %s %s: %s" % ("ok  " if ok else "FAIL", name, said))
+    return all(ok for _n, ok, _s in facts)
+
+
+_WORD_RE = re.compile(r"^[^\s:#(]+:")
+
+
+def cap():
+    """The loop's cap (`wharf/bug-file-max`, read here, never in config_problems: an optional key's error is its
+    reader's, AGENTS.md's Traps), CAP_DEFAULT when absent; a value that does not read as a count of 1 or more is
+    the default, said (a cap of 0 would leave the loop's one comment no issue to sit on)."""
+    try:
+        rows, why = core().config_read(CAP_KEY)
+    except Exception as e:   # cq: broad-except a core that does not import is the default, said
+        print("todo-md: %s not read (%s): the default, %d, used" % (CAP_KEY, type(e).__name__, CAP_DEFAULT),
+              file=sys.stderr)
+        return CAP_DEFAULT
+    toks, worded, in_word, noted = [], [], False, False
+    for line in rows or []:
+        parts = line.split()
+        cut = next((i for i, t in enumerate(parts) if t.startswith(("#", "("))), len(parts))
+        for t in parts[:cut]:
+            if _WORD_RE.match(t):
+                in_word, noted = True, False
+                worded.append(t)
+            elif in_word:
+                worded.append(t)
+            elif not noted:
+                toks.append(t)
+        # a `(` note left open on its line runs on to the line that closes it; one closed on its line ends there
+        opened = parts[cut].startswith("(") and not parts[-1].endswith(")") if cut < len(parts) else False
+        if cut < len(parts) and not in_word and (toks or opened or line == "#"):
+            noted = True
+    if len(toks) == 1 and re.fullmatch(r"[1-9]\d{0,2}", toks[0]):
+        return int(toks[0])
+    if not rows and not why:
+        return CAP_DEFAULT   # absent, or written empty: the default, unsaid
+    if toks or worded:
+        said = "is %r, not a count of 1 or more" % " ".join(toks or worded)[:20]
+    elif why:
+        said = "does not read (%s)" % why
+    else:
+        # lines held only a note, or a note before the count in the overlay's one-word-per-line form (`#`, `the`,
+        # `owner`, `4`), which cannot be told from `4`, `#`, `was`, `2`: never a silent default (the build review)
+        said = "holds no count outside its notes (%r)" % " ".join(rows)[:20]
+    print("todo-md: %s %s: the default, %d, used" % (CAP_KEY, said, CAP_DEFAULT), file=sys.stderr)
+    return CAP_DEFAULT
+
+
+def finding_problems(f, i):
+    where = "finding %d" % (i + 1)
+    if not isinstance(f, dict):
+        return ["%s: not an object" % where]
+    out = ["%s: no %s" % (where, k) for k in FIELDS if not (isinstance(f.get(k), str) and f[k].strip())]
+    if out:
+        return out
+    if set(f) - set(FIELDS) - {"more"}:
+        out.append("%s: unknown fields %s" % (where, ", ".join(sorted(set(f) - set(FIELDS) - {"more"}))))
+    # every head field is one line: a line break in one would forge another field the desk reads (round 1), judged by
+    # Python's own reading, which also breaks at \x1c-\x1e that a hand-written class missed (the finish review,
+    # 2026-11-27); the "x" makes a trailing break count, which splitlines() alone drops
+    out += ["%s: %s is one line" % (where, k) for k in FIELDS if k != "body" and len((f[k] + "x").splitlines()) > 1]
+    if f["class"] not in ("A", "B"):
+        out.append("%s: class %r is filed never: only A (met in normal use) and B (latent) are; C and D stay off "
+                   "the logbook" % (where, f["class"][:5]))
+    if f["size"] not in SIZES:
+        out.append("%s: size %r, not one of %s" % (where, f["size"][:5], " ".join(SIZES)))
+    if f["reversible"] not in REVERSIBLE:
+        out.append("%s: reversible %r, not one of %s" % (where, f["reversible"][:9], " ".join(REVERSIBLE)))
+    if not re.fullmatch(r"yes|no\b.*\S.*", f["auto"].strip()) or f["auto"].strip() == "no":
+        out.append("%s: auto is `yes`, or `no` and why" % where)
+    if not re.fullmatch(ID_RE, f["key"]) or len(f["key"]) > ID_MAX:
+        out.append("%s: key [%s] is no id (lower-case words and digits, a letter among them, 2 to %d characters)"
+                   % (where, f["key"][:30], ID_MAX))
+    if f.get("more") is not None and not isinstance(f["more"], str):
+        out.append("%s: more is text" % where)
+    return out
+
+
+TITLE_FINDING_MIN = 20   # the characters a title keeps for its finding, however long the repo's key (fix round)
+
+
+def issue_title(key, f, quiet=lambda t: t):
+    """`<repo>: <finding> [<key>]` within ask's 200-character cut, measured after QUIET (ask.quiet adds a character
+    a mention), so the cut never reaches the key the lookups read."""
+    tail = " [%s]" % f["key"]
+    head = quiet("%s: " % key)
+    if 200 - len(head) - len(tail) < TITLE_FINDING_MIN:   # a repo key too long to leave the finding its room: the
+        head = head[:max(0, 200 - len(tail) - TITLE_FINDING_MIN - 3)].rstrip(": ") + "…: "   # head is cut, never the key
+    room = 200 - len(head) - len(tail)
+    what = quiet(f["finding"].strip())
+    if len(what) > room:
+        what = what[:max(1, room - 1)].rstrip() + "…"
+    return head + what + tail
+
+
+def issue_body(key, f):
+    head = ["Repo: %s" % key, "Where: %s" % f["where"].strip(), "Found: %s" % f["found"].strip(),
+            "Class: %s" % f["class"], "Size: %s" % f["size"], "Auto: %s" % f["auto"].strip(),
+            "Reversible: %s" % f["reversible"], "Done means: %s" % f["done_means"].strip(), "Key: %s" % f["key"]]
+    return "\n".join(head) + "\n\n" + f["body"].strip() + "\n"
+
+
+def op_of(dest, key, f):
+    """One defect, one operation: the destination's, the repo's, the key's and the finding's, so filing the same
+    defect again is the same operation, settled by its marker, and another defect that reuses the key is not (R4;
+    the build review, round 1: a key alone let a second repo's defect read as filed)."""
+    raw = "\n".join((dest.lower(), key, f["key"], f["finding"].strip()))
+    return "bug-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def defect_of(dest, key, f):
+    """The defect whatever key names it: the destination's, the repo's and the finding's. A held entry of it is
+    released once the defect is filed or listed under any key (the build review's fix round)."""
+    raw = "\n".join((dest.lower(), key, f["finding"].strip()))
+    return "df-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def key_hits(a, dest, k, since):
+    """([(number, body)], None) of DEST's issues titled `… [K]`, or (None, why): GitHub's search for the key, read
+    whole, beside the list of what changed since SINCE (every page), which search lags. No label filter: a label
+    dropped (a token without push) or taken off by a person must not hide a filed key."""
+    found, why = a.issue_search(dest, k)
+    if found is None and "over" in str(why):
+        # a common word's search runs past its 1,000 results: the whole list, title by title, settles it (round 2)
+        found, why = a.issue_pages(dest, "state=all")
+    if found is None:
+        return None, "the key's search did not read (%s)" % why
+    recent, why = a.issue_pages(dest, "state=all&since=%s" % since)
+    if recent is None:
+        return None, "the recent issues did not read (%s)" % why
+    out = {}
+    for it in found + recent:
+        if (isinstance(it.get("number"), int) and "pull_request" not in it
+                and str(it.get("title") or "").endswith(" [%s]" % k)):
+            out[it["number"]] = str(it.get("body") or "")
+    return sorted(out.items()), None
+
+
+def loop_path(a, dest, key, loop):
+    """The loop's record on this host, by the destination, the repo and the loop id together: a loop id (a branch's
+    name) repeats across repos, and one record shared by two would post one repo's lines on the other's issue
+    (round 2). The record is this host's: a loop whose rounds move to another host counts its cap there anew."""
+    raw = "\n".join((dest.lower(), key, loop))
+    return a.state_dir() / "bug-loops" / ("%s.json" % hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20])
+
+
+def comment_op(dest, key, loop_id):
+    """The loop's one overflow comment's operation: its own, so a second loop whose first issue is the same defect
+    keeps a comment of its own, never replacing the first loop's list (round 2)."""
+    raw = "\n".join((dest.lower(), key, loop_id))
+    return "cm-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def read_json(p, default):
+    try:
+        with open(p, encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(p, v):
+    os.makedirs(os.path.dirname(str(p)), exist_ok=True)
+    tmp = "%s.%d.tmp" % (p, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(v, fh, sort_keys=True, indent=1)
+        fh.write("\n")
+    os.replace(tmp, str(p))
+
+
+class OutboxLock:
+    """One filer at a time on this host: `file` and `drain` (the poll's included) hold the outbox's lock across every
+    lookup and create, so two never send one entry twice (round 1: two drains made two issues of one marker). The
+    kernel lets go when the process ends."""
+
+    def __init__(self, a, wait=None):
+        # REGATTA_BUG_LOCK_WAIT shortens the wait (the suite's timeout case); 60 s otherwise
+        w = os.environ.get("REGATTA_BUG_LOCK_WAIT", "")
+        self.a, self.wait, self.fh = a, wait or (int(w) if w.isdigit() and int(w) > 0 else 60), None
+
+    def __enter__(self):
+        import fcntl
+        d = self.a.bug_outbox()
+        d.mkdir(parents=True, exist_ok=True)
+        self.fh = open(d / ".lock", "a+")
+        end = time.time() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() >= end:
+                    self.fh.close()
+                    raise TimeoutError("another filer has held the bug outbox for %d s" % self.wait)
+                time.sleep(0.2)
+
+    def __exit__(self, *exc):
+        self.fh.close()
+
+
+def overflow_text(lines):
+    return ("More defects this review loop met, past its cap of issues (one line each; each is "
+            "filed by a person or a later pass, never by a run):\n\n" + "\n".join(lines) + "\n")
+
+
+def loop_unhold(e):
+    """Take held entry E out of its loop's record: its key, its count and, when it was the loop's first, the first, so
+    the loop's next round judges it again (refused while its key is in use, filed once free) and the loop's next filed
+    issue carries its one comment (the build review's fix round: `filed already this loop` for a finding never filed)."""
+    lp = e.get("loop")
+    if not lp:
+        return
+    rec = read_json(lp, {})
+    ops = rec.get("ops") or {}
+    if ops.get(e.get("key")) != e.get("op"):
+        return
+    del ops[e["key"]]
+    (rec.get("nums") or {}).pop(e["op"], None)
+    rec["ops"], rec["filed"] = ops, max(0, int(rec.get("filed") or 0) - 1)
+    if rec.get("first_op") == e["op"]:
+        for k in ("first_op", "first_since", "first"):
+            rec.pop(k, None)
+    write_json(lp, rec)
+
+
+def loop_note(e, **kw):
+    """Write KW into the loop record entry E names (a comment or a filing made by a drain), so the loop's next round
+    reads what the drain did (round 1: a drained comment was posted again)."""
+    lp = e.get("loop")
+    if lp:
+        rec = read_json(lp, {})
+        rec.update({k: v for k, v in kw.items() if v is not None})
+        write_json(lp, rec)
+
+
+def file_one(a, e, found=None):
+    """Send outbox entry E, its lifecycle whole: (number, None) when it is done and its entry removed; (number, why)
+    when the issue exists and a part of it (its evidence comment) still waits; (None, why) when it waits. Kinds:
+    `bug` (looks for its marker after any earlier try, then creates; then its `more` as an evidence comment),
+    `more` (that comment alone) and `comment` (the loop's one overflow comment, found by its first issue's marker)."""
+    kind = e.get("kind")
+    if kind == "comment":
+        n = e.get("number")
+        if not isinstance(n, int) or isinstance(n, bool):
+            first = e.get("first_op") or ""   # none when a drain's hold took the loop's first out (fix round)
+            n, why = a.issue_by_op(e["dest"], first, e.get("since")) if first else (None, None)
+            anchor = first if n else None
+            # the first is not filed, and no drain will file it (held for a person, or its entry gone): another issue
+            # of the loop carries the list, its loop record's first now included, which a later round may have filed;
+            # a first that only waits is waited for (the build review's fix round)
+            fe = {"waits": 1} if n or why else read_json(a.bug_outbox() / ("%s.json" % first), {}) if first else {}
+            alt, rec = [], {}
+            if not fe or fe.get("held"):
+                rec = read_json(e["loop"], {}) if e.get("loop") else {}
+                alt = [o for o in [rec.get("first_op")] + list(e.get("alt_ops") or []) + list((rec.get("ops") or {}).values())
+                       if isinstance(o, str) and o and o != first]
+                alt = list(dict.fromkeys(alt))
+            nums = rec.get("nums") if isinstance(rec.get("nums"), dict) else {}
+            for o in alt:
+                # an op the loop recorded with its number (filed, or "filed already" on an issue older than `since`)
+                # anchors on that number: issue_by_op lists only issues updated since the loop began (the finish review)
+                k = nums.get(o)
+                if isinstance(k, int) and not isinstance(k, bool) and k > 0:
+                    n, why = k, None
+                else:
+                    n, why = a.issue_by_op(e["dest"], o, e.get("since"))
+                if n or why:
+                    if n:
+                        anchor = o
+                    break
+            if not n:
+                if not why and (not fe or fe.get("held")):
+                    return None, "its loop's first issue is held for a person: the list goes on the loop's next filed issue"
+                return None, why or "its first issue is not filed yet"
+            e["number"] = n
+            if anchor:
+                e["first_op"] = anchor
+        cid, why = a.issue_comment(e["dest"], n, overflow_text(e["lines"]), e.get("comment_id"), op=e["op"])
+        if not cid:
+            a.outbox_put(e)
+            return None, why
+        loop_note(e, first=n, comment=cid, first_op=e.get("first_op") or None)
+        a.outbox_done(e["op"])
+        return n, None
+    if kind == "bug":
+        if found:   # its marker read already (key_hits, unbounded by `since`): finished, never created again (round 2)
+            n = found
+        elif e.get("tried"):
+            n, why = a.issue_by_op(e["dest"], e["op"], e.get("since"))
+            if not n and why:
+                return None, "a try before may have reached GitHub, and the lookup did not read (%s)" % why
+        else:
+            n = None
+        if not n:
+            if e.get("tried"):
+                hits, why = key_hits(a, e["dest"], e.get("key") or "", e.get("since"))
+                if hits is None:
+                    return None, why
+                mine = [m for m, b in hits if a.has_op(b, e["op"])]
+                if mine:
+                    n = mine[0]
+                elif hits:
+                    e["held"] = "its key is held by #%d, another finding" % hits[0][0]
+                    a.outbox_put(e)
+                    loop_unhold(e)
+                    return None, ("for a person: [%s] is held by #%d, another finding (a person picks another key)"
+                                  % (e.get("key") or "", hits[0][0]))
+            if not n:
+                e["tried"] = True
+                a.outbox_put(e)   # the marker is on disk before the request (R5)
+                n, why = a.issue_open(e["title"], e["body"], labels=("bug",), mention=False, repo=e["dest"], op=e["op"],
+                                      since=e.get("since"))
+                if not n:
+                    return None, why
+        loop_note(e, first=n if e.get("first_of_loop") else None)
+        if not e.get("more"):
+            a.outbox_done(e["op"])
+            return n, None
+        e.update(kind="more", number=n)
+        a.outbox_put(e)
+        kind = "more"
+    if kind == "more":
+        cid, why = a.issue_comment(e["dest"], e["number"], e["more"], op="mr-" + e["op"][4:])
+        if not cid:
+            return e["number"], "its evidence comment waits (%s)" % why
+        a.outbox_done(e["op"])
+        return e["number"], None
+    return None, "an entry of kind %r, which no filer writes" % kind
+
+
+def cmd_file(repo, src, loop=None, dry=False):
+    try:
+        raw = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
+        data = json.loads(raw)
+    except (OSError, ValueError) as e:
+        die("--json %s: %s" % (src, e))
+    found = data if isinstance(data, list) else [data]
+    probs = [p for i, f in enumerate(found) for p in finding_problems(f, i)]
+    keys = [f["key"] for f in found if isinstance(f, dict) and isinstance(f.get("key"), str)]
+    probs += ["key [%s] is given twice" % k for k in sorted({k for k in keys if keys.count(k) > 1})]
+    if not found:
+        probs.append("no finding")
+    if probs:
+        for p in probs:
+            print("  FAIL %s" % p)
+        die("nothing filed: %d problem(s)" % len(probs))
+    places, why = session_places()
+    dest, why = route_of(repo, places) if places is not None else (None, "filing is off: %s" % why)
+    if not dest:
+        print("todo %s" % why)
+        return 1
+    c = core()
+    a, _why = ask()   # route_of loaded it
+    key = c.repo_key(c.git_checkout(repo) or repo)
+    found = sorted(found, key=lambda f: f["class"])   # class A first, stable: the loop's own order within a class
+    for f in found:
+        # measured as it is sent: quiet()'s character a mention, and the marker's two lines (round 1)
+        sent = a.unmark(a.quiet(issue_body(key, f))) + "\n\n" + a.OP_MARK % op_of(dest, key, f)
+        if sent.count("\n") + 1 > BODY_LINES or len(sent) > BODY_CHARS:
+            die("finding [%s]: the issue would be over %d lines or %d characters (pickup's brief caps): put the longer "
+                "evidence in `more`, which goes as its first comment" % (f["key"], BODY_LINES, BODY_CHARS))
+    n_max = cap()
+    lp = loop_path(a, dest, key, loop) if loop else None
+    if dry:
+        rec = read_json(lp, {}) if lp else {}
+        room, rc = max(0, n_max - int(rec.get("filed") or 0)), 0
+        print("dry run: the logbook is not read, so a key another defect holds, or an issue filed already, is not seen")
+        for f in found:
+            was = (rec.get("ops") or {}).get(f["key"])
+            # as the real run (file_job): a finding the loop's comment lists already stays listed (the finish review)
+            listed = bool(rec.get("ops")) and any(l.endswith(" [%s]" % f["key"]) for l in rec.get("lines") or [])
+            if was == op_of(dest, key, f):
+                print("filed already this loop: [%s]" % f["key"])
+            elif was:   # as the real run refuses it (file_job): the loop gave the key to another defect
+                print("would refuse [%s]: it names another defect this loop filed" % f["key"])
+                rc = 3
+            elif listed:
+                print("would keep listed in the loop's one comment: %s %s [%s]" % (f["class"], f["where"].strip(), f["key"]))
+            elif room:
+                room -= 1
+                print("would file %s: %s" % (dest, issue_title(key, f, a.quiet)))
+            else:
+                print("would list in the loop's one comment: %s %s [%s]" % (f["class"], f["where"].strip(), f["key"]))
+        return rc
+    # the marker lookup's lower bound: a day before this run. A bound too late reads a made issue as absent, and the
+    # drain would make it twice; a day covers any clock this host and GitHub's disagree by, and the pages bound the read
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    home = c.git_checkout(repo) or os.path.realpath(repo)   # the main checkout: a worktree may be gone by the drain
+    normed = norm_places(places, c)
+    ops = sorted(op_of(dest, key, f) for f in found)
+    # a call with no --loop is a loop of its own, named by its findings: the same call tried again finds its own
+    # overflow comment, never posting a second (the build review, round 1)
+    loop_id = loop or ("call-%s" % hashlib.sha256("\n".join(ops).encode("utf-8")).hexdigest()[:16])
+    job = {"kind": "defer", "dest": dest, "repo": home, "repo_key": key, "places": normed, "findings": found,
+           "loop": str(lp) if lp else None, "loop_id": loop_id, "since": since, "at": int(time.time()),
+           "op": "df-" + hashlib.sha256("\n".join([dest.lower(), key, loop_id] + ops).encode("utf-8")).hexdigest()[:20]}
+    try:
+        lock = OutboxLock(a).__enter__()
+    except TimeoutError as e:
+        # another filer holds the outbox: the whole call waits as one entry, which only a filer holding the lock
+        # files, through the same steps as below (file_job), so the loop's count, its key refusals and its one
+        # comment are judged under the lock, never written beside a holder that may be sending them (round 1)
+        a.outbox_put(job)
+        print("outbox %s: %d finding(s) wait for the next filer (%s)" % (job["op"], len(found), e))
+        return 3
+    try:
+        drain(a, places=places, quiet_ok=True)   # what waited goes first, routed again, if it is this session's to send
+        return file_job(a, job, n_max)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def file_job(a, job, n_max, shown=True, deferred=False, stats=None):  # cq: long-function one filing's steps in order, under the outbox lock
+    """File JOB's findings (cmd_file's, or a deferred call's from the outbox), the caller holding the outbox lock:
+    each finding as an issue up to the loop's cap, class A first, the rest in the loop's one comment; the loop's
+    record read and written here alone. 0, or 3 when a key is refused. SHOWN False names no destination (the
+    poll's drain). DEFERRED (a call that waited for the lock, filed by a drain): a refused finding has no caller left
+    to read its FAIL, so it stays in the outbox as an entry held for a person, never sent (round 2)."""
+    dest, key, home, since = job["dest"], job["repo_key"], job["repo"], job["since"]
+    places = norm_places(job.get("places"))
+    lp = job.get("loop") or None
+    where = dest if shown else "the logbook"
+    found = sorted(job["findings"], key=lambda f: f["class"])
+
+    def entry(f, op, first):
+        return {"kind": "bug", "op": op, "dest": dest, "repo": home, "places": places,
+                "title": issue_title(key, f, a.quiet), "body": issue_body(key, f), "more": f.get("more"),
+                "since": since, "at": int(time.time()), "key": f["key"], "tried": False, "defect": defect_of(dest, key, f),
+                "loop": str(lp) if lp else None, "first_of_loop": first}
+
+    def comment_entry(rec, lines):
+        return {"kind": "comment", "op": rec.setdefault("comment_op", comment_op(dest, key, job["loop_id"])),
+                "dest": dest, "first_op": rec.get("first_op") or "", "number": rec.get("first"),
+                "comment_id": rec.get("comment"), "alt_ops": [o for o in rec["ops"].values() if o != rec.get("first_op")],
+                "lines": lines, "since": rec.get("first_since") or since, "at": int(time.time()), "repo": home,
+                "places": places, "loop": str(lp) if lp else None}
+
+    def overflow(rec, rest):
+        done = set(rec.get("ops") or {})
+        lines = [l for l in rec.get("lines") or [] if not any(l.endswith(" [%s]" % k) for k in done)]
+        have = {l.rsplit(" [", 1)[-1] for l in lines}
+        lines += ["- %s %s: %s [%s]" % (f["class"], f["where"].strip(), f["finding"].strip(), f["key"])
+                  for f in rest if "%s]" % f["key"] not in have]
+        rec["lines"] = lines
+        return lines
+
+    rec = read_json(lp, {}) if lp else {}
+    rec.setdefault("ops", {})
+    rc, rest = 0, []
+    filed = waited = held = 0
+
+    def refused(f, op, why):
+        nonlocal held
+        if deferred:
+            a.outbox_put(dict(entry(f, op, False), held=why))
+            held += 1
+            print("outbox %s: [%s] held for a person: %s" % (op, f["key"], why))
+        elif a.bug_outbox().joinpath("%s.json" % op).exists():   # its caller reads the FAIL: an earlier try of it,
+            a.outbox_done(op)                                    # never sent, is the caller's to file again
+            print("outbox %s: [%s] dropped, never sent: its caller is told" % (op, f["key"]))
+
+    def release(f, keep=None):
+        """Drop the held entries of F's defect but KEEP's: it is filed, waits, or is listed now (fix round)."""
+        d = defect_of(dest, key, f)
+        for _p, he in a.outbox_entries():
+            if isinstance(he, dict) and he.get("held") and he.get("defect") == d and he.get("op") != keep:
+                a.outbox_done(he["op"])
+                print("outbox %s: [%s] held entry dropped: the defect is %s now" % (
+                    he["op"], he.get("key"), "in the loop's one comment" if keep is None else "[%s]'s" % f["key"]))
+
+    for f in found:
+        op = op_of(dest, key, f)
+        was = rec["ops"].get(f["key"])
+        if was == op:   # re-reported in a later round of this loop: neither counted nor listed again
+            print("filed already this loop: [%s]" % f["key"])
+            continue
+        if was:   # this loop gave the key to another defect: the same refusal as the logbook's (round 2)
+            print("  FAIL [%s] names another defect this loop filed: cite issue [%s] if it is this one, else pick "
+                  "another key" % (f["key"], f["key"]))
+            refused(f, op, "its key names another defect this loop filed")
+            rc = 3
+            continue
+        # a finding the loop's comment lists stays there, never filed into a slot a drain's hold freed, unless the
+        # loop has no filed issue left to carry the comment: then it is the first, its line dropped (fix round)
+        listed = bool(rec["ops"]) and any(l.endswith(" [%s]" % f["key"]) for l in rec.get("lines") or [])
+        if listed or int(rec.get("filed") or 0) >= n_max:
+            rest.append(f)
+            release(f)
+            continue
+        first = "first_op" not in rec and not (isinstance(rec.get("first"), int) and not isinstance(rec.get("first"), bool))
+        waiting = a.bug_outbox() / ("%s.json" % op)
+        prior = read_json(waiting, {}) if waiting.exists() else {}
+        # a try that may have reached GitHub is the drain's to settle by its marker; an entry never sent (held for a
+        # person, or waiting on a lookup that did not read) is judged again here: its key may be free, or taken
+        if prior and prior.get("tried") and not prior.get("held"):
+            waited += 1
+            print("outbox %s: [%s] waits there already, from an earlier try: the next drain files it" % (op, f["key"]))
+        else:
+            hits, why = key_hits(a, dest, f["key"], since)
+            mine = [n for n, b in hits or [] if a.has_op(b, op)]
+            if hits and not mine:
+                t = hits[0]
+                print("  FAIL [%s] is held by #%d in %s, another finding: cite issue [%s] if it is this defect, else "
+                      "pick another key" % (f["key"], t[0], where, f["key"]))
+                refused(f, op, "its key is held by #%d, another finding" % t[0])
+                rc = 3
+                continue
+            if mine:
+                if prior:
+                    a.outbox_done(op)
+                print("filed already: [%s] is #%d in %s" % (f["key"], mine[0], where))
+                rec.setdefault("nums", {})[op] = mine[0]   # an older issue `since` never lists: the comment anchors on it
+                if first:
+                    rec["first"] = mine[0]
+            else:
+                e = entry(f, op, first)
+                a.outbox_put(e)   # the filing is recorded before anything is sent (R5)
+                if hits is None:
+                    waited += 1
+                    print("outbox %s: [%s] waits (%s)" % (op, f["key"], why))
+                else:
+                    n, why = file_one(a, e)
+                    if not n:
+                        waited += 1
+                        print("outbox %s: [%s] waits, filed by the next drain (%s)" % (op, f["key"], why))
+                    else:
+                        filed += 1
+                        rec.setdefault("nums", {})[op] = n
+                        if why:
+                            waited += 1
+                        if first:
+                            rec["first"] = n
+                        print("filed %s#%d [%s]%s" % (where, n, f["key"], "; %s" % why if why else ""))
+        release(f, keep=op)
+        rec["ops"][f["key"]] = op
+        rec["filed"] = int(rec.get("filed") or 0) + 1
+        if first:
+            rec["first_op"], rec["first_since"] = op, since
+    # a round that filed a finding the comment listed rewrites the comment without its line, rest or none
+    stale = any(l.rsplit(" [", 1)[-1].rstrip("]") in rec["ops"] for l in rec.get("lines") or [])
+    if rest or stale:
+        lines = overflow(rec, rest)
+        if lines or rec.get("comment"):
+            ce = comment_entry(rec, lines)
+            a.outbox_put(ce)
+            if lp:
+                write_json(lp, rec)   # before the send: file_one writes the comment's id into this record
+            n, why = file_one(a, ce)
+            if lp:
+                rec = read_json(lp, rec)
+            if n:
+                filed += 1
+                print("listed %d more in the one comment on %s#%d" % (len(rest), where, n))
+            else:
+                waited += 1
+                print("outbox %s: %d more wait for the one comment (%s)" % (ce["op"], len(rest), why))
+        elif rec.get("comment_op"):
+            a.outbox_done(rec["comment_op"])
+    if stats is not None:
+        stats.update(filed=filed, waited=waited, held=held)
+    if lp:
+        write_json(lp, rec)
+    return rc
+
+
+def _defer_said(op: str, stats: dict) -> str:
+    """Format a drain summary line for one unpacked defer outbox entry."""
+    parts = ["%d filed" % stats["filed"]]
+    if stats["waited"]:
+        parts.append("%d waiting" % stats["waited"])
+    if stats["held"]:
+        parts.append("%d key refused, held for a person" % stats["held"])
+    return "todo-md drain: %s: %s" % (op, ", ".join(parts))
+
+
+def drain(a=None, places=None, everyone=False, quiet_ok=False, places_why=None):
+    """Every outbox entry, routed again by its own places (R1, R3: a key turned off or a fence since keeps it
+    waiting, said), then sent. A session's drain (`file`'s first step, or `drain` typed) sends only the entries
+    whose writing session's fence and repo's fence are its own: an entry written inside a confidential scope, or
+    naming a confidential repo, is never sent nor its logbook named by a session outside it, nor one written in the
+    open by a session inside a scope. EVERYONE (the ask poll's `drain --all`, no session) sends every entry and names
+    no destination. Returns the count left (every entry, when another filer holds the outbox), or -1 when ask, the
+    writer, is not here."""
+    if a is None:
+        a, why = ask()
+        if not a:
+            print("todo-md drain: %s" % why)
+            return -1
+    if not quiet_ok:   # `file` holds the lock already
+        try:
+            with OutboxLock(a):
+                return _drain_locked(a, places, everyone, quiet_ok=False, places_why=places_why)
+        except TimeoutError as e:   # held by another filer: the entries wait, which `drain` exits 3 for (fix round)
+            print("todo-md drain: %s; the entries wait" % e)
+            return max(1, len(a.outbox_entries()))
+    return _drain_locked(a, places, everyone, quiet_ok=True, places_why=places_why)
+
+
+def _drain_locked(a: object, places: object, everyone: bool, quiet_ok: bool = False,
+                  places_why: object = None) -> int:
+    entries = a.outbox_entries()
+    if not entries:
+        return _said(0, 0, 0, quiet_ok)
+    c = core()
+    reg, torn = c.read_registry()
+    if not everyone and not quiet_ok and (places is None or torn or not isinstance(reg, dict)):
+        why = (places_why or "the session's scope cannot be judged") if places is None else (
+            "the registry does not read (torn, or a confidential scope's repos no list)" if torn
+            else "there is no registry here")
+        print("todo-md drain: %s (%d waiting)" % (why, len(entries)))
+        return len(entries)
+    caller_fence = fence_of(list(places), reg) if (not everyone and places is not None and not torn
+                                                   and isinstance(reg, dict)) else None
+    sent = left = skipped = 0
+    for p, e in entries:
+        if e is not None:
+            # read again: a deferred call filed earlier in this pass may have sent or grown this entry, and a stale
+            # copy would undo it (round 2: an overflow comment PATCHed back to fewer lines)
+            try:
+                e = json.loads(p.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                e = None
+            e = e if isinstance(e, dict) else None
+        if e is None:
+            print("todo-md drain: %s does not read: left for a person" % p.name)
+            left += 1
+            continue
+        # the whole of one entry's handling is guarded: an entry of a shape this version never writes (a hand edit,
+        # another version's) is left for a person, never a stop of every later drain and `file` (the finish review)
+        try:
+            if not everyone:
+                # compare entry's places + repo against caller's places alone: repo stays off RHS so open cannot drain confidential
+                if caller_fence is None or not e.get("places") or not e.get("repo") or \
+                        fence_of(list(e["places"]) + [e["repo"]], reg) != caller_fence:
+                    skipped += 1
+                    continue
+            if e.get("held"):   # a refused finding of a deferred call: a person's, never sent; after the fence, so a
+                left += 1       # session outside the entry's scope never names it (the build review, round 3)
+                print("todo-md drain: %s waits for a person (%s)" % (e.get("op"), e["held"]))
+                continue
+            dest, why = route_of(e.get("repo") or "", e.get("places"))
+            if (dest or "").lower() != str(e.get("dest") or "").lower():   # GitHub's slugs ignore case, as op_of does
+                print("todo-md drain: %s waits: its route now reads %s" % (e.get("op"), ("another destination" if dest else why)))
+                left += 1
+                continue
+            if e.get("kind") == "defer":   # a call that waited for the lock: filed now through file's own steps
+                stats = {}
+                try:
+                    rc = file_job(a, e, cap(), shown=not everyone, deferred=True, stats=stats)
+                except Exception as x:   # cq: broad-except one entry that cannot be sent never stops the rest (round 2)
+                    left += 1
+                    print("todo-md drain: %s waits (%s: %s)" % (e.get("op"), type(x).__name__, x))
+                    continue
+                a.outbox_done(e["op"])   # what of it did not go through waits as entries of its own now
+                sent += stats.get("filed", 0)
+                left += stats.get("waited", 0) + stats.get("held", 0)
+                if rc and not (stats.get("waited", 0) + stats.get("held", 0)):
+                    left += 1
+                print(_defer_said(e["op"], stats))
+                continue
+            mine = None
+            if e.get("kind") == "bug" and not e.get("tried"):
+                # never sent: its key is judged as `file` judges one (filed already by this op, or held by another defect)
+                hits, why = key_hits(a, e["dest"], e.get("key") or "", e.get("since"))
+                if hits is None:
+                    left += 1
+                    print("todo-md drain: %s waits (%s)" % (e.get("op"), why))
+                    continue
+                mine = [n for n, b in hits if a.has_op(b, e["op"])]
+                if hits and not mine:   # held for a person, as a deferred call's refusal is: never searched again, and
+                    left += 1           # a later `file` of it is told (the build review's fix round)
+                    e["held"] = "its key is held by #%d, another finding" % hits[0][0]
+                    a.outbox_put(e)
+                    loop_unhold(e)
+                    print("todo-md drain: %s waits for a person: [%s] is in use by #%d, another defect (a person picks "
+                          "another key)" % (e.get("op"), e.get("key"), hits[0][0]))
+                    continue
+            try:
+                n, why = file_one(a, e, found=mine[0] if e.get("kind") == "bug" and not e.get("tried") and mine else None)
+            except Exception as x:   # cq: broad-except one entry that cannot be sent never stops the rest (round 2)
+                n, why = None, "%s: %s" % (type(x).__name__, x)
+            if not n or why:
+                left += 1
+                print("todo-md drain: %s waits (%s)" % (e.get("op"), why))
+                if not n:
+                    continue
+            else:
+                sent += 1
+            print("todo-md drain: %s %s" % (e.get("op"), ("filed as #%d" % n) if everyone else ("filed as %s#%d" % (e["dest"], n))))
+        except Exception as x:   # cq: broad-except one entry of an odd shape never stops the rest
+            left += 1
+            print("todo-md drain: %s does not read (%s: %s): left for a person" % (p.name, type(x).__name__, x))
+    return _said(sent, left, skipped, quiet_ok)
+
+
+def _said(sent, left, skipped=0, quiet_ok=False):
+    if sent or left or skipped or not quiet_ok:
+        print("todo-md drain: %d sent, %d waiting%s" % (sent, left, ", %d left to another session or the poll" % skipped if skipped else ""))
+    return left
+
+
+def guarded_run(fn, *args):
+    """FN's exit, or 4 on an error it did not expect: exit 1 is the TODO.md road alone (nothing written), which a
+    caller reads as "write the item", so Python's own exit 1 on a traceback must never reach it (AGENTS.md's Traps:
+    a probe's refuse exit must not be 1; round 1: a filing followed by a crash read as the TODO.md road)."""
+    try:
+        return fn(*args)
+    except SystemExit:
+        raise
+    except Exception as e:   # cq: broad-except said, with its own exit
+        print("todo-md: stopped on %s: %s (what it printed as filed is filed, and what it printed as waiting is in the "
+              "outbox; nothing else was recorded)" % (type(e).__name__, e),
+              file=sys.stderr)
+        return 4
+
+
 def top(path):
     """The checkout's root when <repo> is a folder inside one, so a lint from a subfolder judges the repo's
     TODO.md rather than finding none (round 4's review); the path itself otherwise. A path that is no folder
@@ -739,7 +1780,61 @@ def main(argv):
         if len(pos) > 1:
             die("migrate takes one repo")
         return cmd_migrate(top(pos[0] if pos else "."), ids, dry)
-    die(f"usage: todo-md lint|list [<repo>] | check-id <id> [<repo>] | done <id> [<repo>] | migrate [<repo>] [--ids FILE] [--dry-run]")
+    if verb == "route":
+        check, to, pos = False, None, []
+        it = iter(rest)
+        for a in it:
+            if a == "--check":
+                check = True
+            elif a == "--to":
+                to = next(it, None) or die("--to needs logbook, owner/name or off")
+            elif a.startswith("-"):
+                die(f"unknown flag {a}")
+            else:
+                pos.append(a)
+        if len(pos) > 1:
+            die("route takes one repo")
+        return guarded_run(lambda: cmd_route(top(pos[0] if pos else "."), check, to))   # top() inside the guard: a git it cannot run is exit 4, never 1 (the finish review)
+    if verb == "file":
+        src, loop, dry, pos = None, None, False, []
+        it = iter(rest)
+        for a in it:
+            if a == "--json":
+                src = next(it, None) or die("--json needs a file, or - for stdin")
+            elif a == "--loop":
+                loop = next(it, None) or die("--loop needs the review loop's id")
+            elif a == "--dry-run":
+                dry = True
+            elif a.startswith("-"):
+                die(f"unknown flag {a}")
+            else:
+                pos.append(a)
+        if len(pos) > 1 or not src:
+            die("usage: todo-md file [<repo>] --json FILE|- [--loop ID] [--dry-run]")
+        return guarded_run(lambda: cmd_file(top(pos[0] if pos else "."), src, loop, dry))
+    if verb == "drain" and rest in ([], ["--all"]):
+        if rest and session_marks():
+            die("drain --all is the ask poll's, which runs in no session: a session drains what its fence allows (drain)")
+
+        def run():
+            everyone = bool(rest)
+            places, places_why = (None, None) if everyone else session_places()
+            left = drain(places=places, everyone=everyone, places_why=places_why)
+            return 0 if left == 0 else 3 if left > 0 else 4
+        return guarded_run(run)
+    if verb == "limit":
+        if rest not in ([], [CAP_KEY], [CAP_KEY.split("/", 1)[1]]):
+            die("limit takes %s" % CAP_KEY)
+
+        def run():
+            # the core first, outside cap()'s fallback: `regatta limit`'s trial and read-back take exit 4 as "could
+            # not tell", where a core that does not import would otherwise print the default as this host's value
+            core()
+            print(cap())
+            return 0
+        return guarded_run(run)
+    die(f"usage: todo-md lint|list [<repo>] | check-id <id> [<repo>] | done <id> [<repo>] | migrate [<repo>] [--ids FILE] [--dry-run]"
+        " | route [<repo>] [--check] [--to D] | file [<repo>] --json FILE|- [--loop ID] [--dry-run] | drain [--all] | limit [wharf/bug-file-max]")
 
 
 if __name__ == "__main__":

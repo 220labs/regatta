@@ -4,7 +4,9 @@ an expect.json naming the rule and anything that must fire beside it; and <out>/
 shared config each root finds above itself (a root that changes one setting extends it). The rules
 that need a captain review, a generated page or a deck fence (renders S3) mutate a copy of review/
 instead, which carries its own config, into <out>/<name>/; so do the commodore's (renders S6), whose
-deck the review's fence builds beside its admiral deck.
+deck the review's fence builds beside its admiral deck. The plan's rules and the captain page's
+contrast (renders-plan S1) mutate a copy of plan/, a plan-first review with its own config, and so do
+the decks' plan rule's (renders-plan S2).
 
     python3 -I make_failing.py <out>          # tests/pitch.sh: <out> is a temp dir, never committed
 
@@ -27,6 +29,8 @@ PASSING = HERE / "passing"
 REVIEW = HERE / "review"
 STEM = "evening-hours-2026-01-12"
 REVIEW_STEM = "thursday-evenings-2026-02-02"
+PLAN = HERE / "plan"
+PLAN_STEM = "tool-library-2026-03-02"
 DRIFT = ["deck.generator-drift"]
 CFG = rf.Config.load(HERE / rf.CONFIG_NAME)
 
@@ -479,6 +483,114 @@ def m_fence_only_pin(r):
     regenerate(r)
 
 
+# --- on a copy of plan/: a plan-first review, its page, its admiral deck in a fence -----------------
+
+def plan_doc(r):
+    return r / f"{PLAN_STEM}.md"
+
+
+def plan_rebuilt(r):
+    """The page and the admiral deck written again after the mutation, as a careful person would: what
+    is left is the one thing the mutation broke."""
+    cfg = rf.Config.load(r / rf.CONFIG_NAME)
+    page, unplaced = rf.memo_page(plan_doc(r), cfg)
+    assert not unplaced, unplaced
+    (r / f"{PLAN_STEM}-memo.html").write_text(page, encoding="utf-8")
+    deck_dir = r / f"{PLAN_STEM}-admiral-deck"
+    for sid, html, _ in rf.build_all(deck_dir, cfg):
+        (deck_dir / "project" / "slides" / f"{sid}.html").write_text(html, encoding="utf-8")
+
+
+def p_no_stop(r):
+    text = plan_doc(r).read_text(encoding="utf-8")
+    stop = text[text.index("**If it fails:**"):text.index("**Not in this plan:**")]
+    edit(plan_doc(r), stop, "")
+    plan_rebuilt(r)
+
+
+def p_undated(r):
+    # one step's date vague, the total wrong, no date to know by: three plan.dated findings
+    edit(plan_doc(r), "| 28 March | $2.4K |", "| end of March | $2.4K |")
+    edit(plan_doc(r), "**It costs:** $3.6K of the $9K grant", "**It costs:** $3.4K of the $9K grant")
+    edit(plan_doc(r), "**We will know by 27 April:**", "**We will know:**")
+    plan_rebuilt(r)
+
+
+def p_backwards(r):
+    # the third step done before the second: the row and the deck's steps slide both move
+    edit(plan_doc(r), "25 April", "20 March", count=2)
+    plan_rebuilt(r)
+
+
+# A pitch's fence under a plan's body: the deck argues the options and never walks the plan. Admiral
+# slides alone, so the one deck the root builds is the one that fails.
+PITCH_FENCE = [
+    {"id": "cover", "headline": "Replace the paper ledger",
+     "statements": ["A booking page for the 140 tools members borrow most."],
+     "note": "The detail is in the review and its page, handed to the board."},
+    {"id": "standing", "headline": "The ledger loses tools",
+     "statements": ["26 late returns in February", "14 tools unaccounted for since October"],
+     "note": "The ledger says out, the shelf says nothing."},
+    {"id": "page", "headline": "A booking page ends both problems",
+     "statements": ["140 tools tagged and bookable", "$3.6K of the $9K grant"],
+     "note": "It needs a yes and two of you at the tagging day on 14 March."},
+    {"id": "software", "headline": "Lending software costs every year",
+     "statements": ["$1.9K a year, for all 412 tools", "Every member must make an account"],
+     "note": "It works. It needs a signature on a yearly contract."},
+    {"id": "close", "headline": "The board decides by 9 March",
+     "statements": ["Recommended: build the booking page"],
+     "note": "Recommended: A. It ends the late returns and costs the grant once."},
+]
+
+
+def p_mixed(r):
+    # a plan in the body, a pitch on the slides: the first step's date and the date we will know by
+    # are on no slide's screen (14 March is in a note only); the deck rebuilt from its new fence
+    text = plan_doc(r).read_text(encoding="utf-8")
+    a, b = text.index("```deck\n") + len("```deck\n"), text.rindex("```")
+    plan_doc(r).write_text(text[:a] + json.dumps(PITCH_FENCE, indent=1, ensure_ascii=False) + "\n" + text[b:],
+                           encoding="utf-8")
+    deck_dir = r / f"{PLAN_STEM}-admiral-deck"
+    for old in (deck_dir / "project" / "slides").glob("*.html"):
+        old.unlink()
+    index = deck_dir / "project" / "deck.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["order"] = [s["id"] for s in PITCH_FENCE]
+    index.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    plan_rebuilt(r)
+
+
+def p_stale(r):
+    # the second step moved from 28 March to 4 April in the body, the fence left as it was: the root trap
+    text = plan_doc(r).read_text(encoding="utf-8")
+    at = text.index("```deck\n")
+    assert text[:at].count("28 March") == 2 and "28 March" in text[at:]
+    plan_doc(r).write_text(text[:at].replace("28 March", "4 April") + text[at:], encoding="utf-8")
+    plan_rebuilt(r)
+
+
+def p_contrast(r):
+    # the dark theme's accent just under 4.5:1 on its paper; the deck never reads `memo.dark`
+    path = r / rf.CONFIG_NAME
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["memo"] = {"dark": dict(rf.DEFAULTS["memo"]["dark"], accent="#4A78C8")}
+    path.write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
+    plan_rebuilt(r)
+
+
+PLAN_CASES = [
+    # named as the design's S1 and S2 name them (`no-stop`, `undated`, `backwards`)
+    ("no-stop", "plan.block", p_no_stop, []),
+    # the total `It costs` names moves to $3.4K, which no slide shows: plan.carried's anchor
+    ("undated", "plan.dated", p_undated, ["plan.carried"]),
+    ("backwards", "plan.dated", p_backwards, []),
+    ("captain.contrast", "captain.contrast", p_contrast, []),
+    ("mixed", "plan.carried", p_mixed, []),
+    # the cover and steps slides still say 28, which today's number rule reads too
+    ("stale", "plan.carried", p_stale, ["admiral.invented-number"]),
+]
+
+
 REVIEW_CASES = [
     ("captain.generator-drift", "captain.generator-drift", m_memo_drift, []),
     ("captain.unplaced", "captain.unplaced", m_unplaced, []),
@@ -584,7 +696,12 @@ def main():
         shutil.copytree(REVIEW, root)
         mutate(root)
         (root / "expect.json").write_text(json.dumps({"rule": rule, "also": also}) + "\n", encoding="utf-8")
-    print(f"{len(CASES) + len(MORE_CASES) + len(REVIEW_CASES)} failing fixtures written under {out}")
+    for name, rule, mutate, also in PLAN_CASES:
+        root = out / name
+        shutil.copytree(PLAN, root)
+        mutate(root)
+        (root / "expect.json").write_text(json.dumps({"rule": rule, "also": also}) + "\n", encoding="utf-8")
+    print(f"{len(CASES) + len(MORE_CASES) + len(REVIEW_CASES) + len(PLAN_CASES)} failing fixtures written under {out}")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,16 @@
-"""check's --ci road; internal, never a second command. Exit 75 asks check to run locally.
+"""check's --ci road; internal, never a second command. Exit 75 asks check to run locally; the
+reason is written to <out>/ci-unavailable, and check says it (and asks headroom first).
+
+Under --builder (CHECK_CI_BUILDER, a vendor build's check; builder-ci-only, 2026-11-28) no road runs the local line
+once CI is this branch's road (the repo's PR workflow, gh, a claude/* branch, a GitHub origin and main's required
+checks all read): a CI that then gives no verdict (the --ci-wait window, a gh that stops answering, no PR) ends the
+summary `PENDING CI — <why>` and exits PENDING (76, which check turns into its own 75): no local line, never FAILED.
+Why: a vendor build's fallback to the local line took hours on a loaded node and failed on main's own reds
+(the issue loop's S2 and S5 builds, 2026-11-27). A repo with no CI road for this checkout (none of the above) still
+runs its local line, the only check it has. A refused gh read on the road is tried again (patient) before it reads
+PENDING. A local input that already failed on this tree is a red, FAILED, whatever CI then says. No "main's red" excuse: a red on a suite main's nightly fails too stays this branch's (TODO.md
+[builder-main-reds]: check-linux runs only the suites a change reaches, so "a suite the change does not reach" is
+never a red one).
 
 All subprocess output is captured: a refused remote may echo credentials. Only check names and
 failed CI log lines are printed. A CI green never populates the local pass memory (different hosts).
@@ -9,22 +21,101 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
+import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import core_path
+import planmerge
 
 MARK = "<!-- wharf-runs check --ci -->"
 PR_FIELDS = "number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels"
-# check owns this explicit list: CI has no private word list. Match contract commands exactly,
-# never infer local work from a filename. These cheap commands run beside CI, without a slot.
-LOCAL_COMMANDS = ("python3 modules/helloworld/bin/helloworld check . --ref HEAD",)
+# check owns this explicit list: CI has no private word list and no overlay marker. Match contract commands
+# exactly, never infer local work from a filename. These cheap commands run beside CI, without a slot: the
+# publish gate, the core's overlay_refs lint, whose name kind reads the caller's marker (coding-deps-test), and
+# 220labs.dev's private-word scan, which reads helloworld's word list (private-word-scan, 2026-11-27).
+LOCAL_COMMANDS = ("python3 modules/helloworld/bin/helloworld check . --ref HEAD",
+                  "python3 modules/regatta/tests/overlay_refs.py .",
+                  "python3 scripts/private_words.py")
+
+
+def _knob(name, default):
+    """Seconds from the environment (the suites' knob), the default on anything that does not read."""
+    try:
+        values = tuple(float(v) for v in (os.environ.get(name) or "").split())
+    except ValueError:
+        values = ()
+    return values if values and all(v >= 0 for v in values) else default
+
+
+# --builder's bound on each local-input command, from its start (builder-ci-only: the lint read as 25 to 90 min was
+# the CI wait it ran beside, as its time was stamped once that wait ended; it takes seconds). Past it the command is
+# stopped and the check is PENDING, never a red nor a pass.
+LOCAL_BOUND = _knob("CHECK_CI_LOCAL_BOUND", (1800.0,))[0] or 1800.0
+PENDING = 76   # check_ci's own: check says nothing more and exits 75 (EX_TEMPFAIL)
+REFUSED_TRIES = 3   # --builder: refused gh reads in a row tried again on the road (patient)
+
+
+# One call's timeout, and the pauses before a timed-out call is tried again (the last repeats).
+CALL_TIMEOUT = _knob("CHECK_CI_CALL_TIMEOUT", (60.0,))[0] or 60.0
+BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
+# A hosted job queued this long with no runner never started (hosted-ci-never-blocks): GitHub's pool gives one a
+# runner in seconds. A self-hosted queue is our runners' own load and is waited for (the core's job_not_started).
+QUEUE_BOUND = _knob("CHECK_CI_QUEUE_BOUND", (600.0,))[0]
+QUEUE_PROBE = 120.0   # s between reads of a pending required job's queue: a read per row, kept rare
+GREEN = ("success", "skipped", "neutral")
+PAGES = 10   # a history listing past 1,000 rows reads as not read: the red stands
+RUN_RE = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")
+
+
+WAIT_EXPIRED = "no CI verdict within --ci-wait"
 
 
 class Unavailable(Exception):
     pass
+
+
+class Timeout(Unavailable):
+    """A call that did not answer in time: the one transient failure (a swapping laptop's gh, #648's
+    landing, 2026-11-10). Refused commands, unreadable answers, auth errors and the rest stay final, bar
+    --builder's refused gh reads on the road, tried REFUSED_TRIES times in a row (patient)."""
+
+
+class Deadline(Unavailable):
+    """The --ci-wait window ended before a call started: propagated past non-fatal API catchers like Timeout."""
+
+
+def _transient_wait(e: Unavailable) -> bool:
+    return isinstance(e, (Timeout, Deadline)) or str(e) == WAIT_EXPIRED
+
+
+def call_words(args: tuple) -> str:
+    """The call a reason names: its program and first plain words (`gh pr create`, `gh api`, `git push`), never
+    an argument past them, so no URL, ref, sha, repository or token reaches ci-unavailable (ci-fallback-why,
+    2026-11-27: a bare "command refused" read the same for an outage and a bug). gh's verbs are two deep, git's one."""
+    prog = Path(str(args[0])).name if args else "?"
+    words = [prog]
+    for a in args[1:3 if prog == "gh" else 2]:
+        if not re.fullmatch(r"[a-z][a-z-]*", str(a)):
+            break
+        words.append(str(a))
+    return " ".join(words)
+
+
+def internal(e: BaseException) -> str:
+    """An exception check_ci did not expect, as its type and where it was raised (`KeyError at check_ci.py:<n> in
+    hold`), never its message, which may hold a remote URL. The innermost frame in this module's own files,
+    so a json or subprocess frame never stands for the line of ours that called it."""
+    frames = traceback.extract_tb(e.__traceback__)
+    root = Path(__file__).resolve().parents[1]
+    ours = [f for f in frames if root in Path(f.filename).resolve().parents]
+    f = (ours or frames or [None])[-1]
+    where = " at %s:%d in %s" % (Path(f.filename).name, f.lineno, f.name) if f else ""
+    return "internal error: %s%s" % (type(e).__name__, where)
 
 
 def wip_title(branch):
@@ -45,21 +136,72 @@ class CI:
         self.defer_failure = False
         self.failure = None
         self.existing_red = False
+        self.skip = [c for c in os.environ.get("CHECK_CI_SKIP", "").splitlines() if c.strip()]
+        self.started = time.monotonic()   # check() sets it again at its start
+        self.window_end = None   # wait()'s deadline, kept for the reads that confirm its verdict
+        self.common = None   # the core, from fence(); _core() loads it for a caller that skipped check()
+        self.queue_probed = None
+        self.builder = bool(os.environ.get("CHECK_CI_BUILDER"))
+        self.on_road = False   # CI is this branch's road: under --builder a no-answer from here on is PENDING
+        self.jobs = []   # complete()'s local inputs: a signal to this helper stops their groups too (main())
+        self.refused = 0   # --builder: refused gh reads tried again on the road (patient)
+        self.local_red = []   # complete()'s local inputs that exited non-zero by themselves within their bound: a red
 
-    def run(self, *args, ok=(0,), timeout=60, raw=False):
+    def run(self, *args, ok=(0,), timeout=None, raw=False):
+        timeout = CALL_TIMEOUT if timeout is None else timeout
         if self.deadline is not None:
             timeout = min(timeout, self.deadline - time.monotonic())
             if timeout <= 0:
-                raise Unavailable("no CI verdict within --ci-wait")
+                raise Deadline(WAIT_EXPIRED)
         try:
             p = subprocess.run(args, cwd=self.wt, capture_output=True, text=True,
                                timeout=timeout, stdin=subprocess.DEVNULL,
                                env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1"))
-        except (OSError, subprocess.TimeoutExpired):
-            raise Unavailable("command could not answer") from None
+        except subprocess.TimeoutExpired:
+            raise Timeout("command could not answer: %s (timed out)" % call_words(args)) from None
+        except OSError as e:
+            raise Unavailable("command could not answer: %s (%s)" % (call_words(args), type(e).__name__)) from None
         if p.returncode not in ok:
-            raise Unavailable("command refused")
+            # the call and its exit code only: its output stays captured (a refused remote may echo credentials)
+            raise Unavailable("command refused: %s (exit %d)" % (call_words(args), p.returncode))
         return p if raw else p.stdout.strip()
+
+    def patient(self, call, *args, **kwargs):
+        """call(*args) again after a timeout, pausing BACKOFF's 15, 30, then 60 s, while the --ci-wait
+        window lasts (wait()'s deadline, kept after it for the head check that confirms a green; else
+        --ci-wait from check's start); past it, the timeout stands
+        and check falls back as before. Only idempotent calls come here: reads (pr list, pr view,
+        pr checks, the protection API), fetch, and the push of this one head, never forced (a push that
+        landed before its timeout answers up to date). PR writes (label create, pr edit, pr create,
+        pr ready) are never tried again: one may have landed unseen, and gh's answer to a repeat is unread.
+        --local (reuse_only) only looks for a green to reuse: no wait there, the local line at once, as before."""
+        if self.reuse_only:
+            return call(*args, **kwargs)
+        tries = 0
+        while True:
+            try:
+                answer = call(*args, **kwargs)
+                self.refused = 0   # an answer ends the run of refusals: only refusals in a row end the road
+                return answer
+            except Unavailable as e:
+                # --builder on the road: a refused gh read (an HTTP 5xx) is tried again too, REFUSED_TRIES times in a
+                # row, so a blip never ends a vendor build PENDING; a timeout as before, while the window lasts
+                if not isinstance(e, Timeout) and not (
+                        self.builder and self.on_road and str(e).startswith("command refused: gh ")
+                        and self.refused < REFUSED_TRIES):
+                    raise
+                if not isinstance(e, Timeout):
+                    self.refused += 1
+                end = next(e for e in (self.deadline, self.window_end, self.started + self.minutes * 60)
+                           if e is not None)
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise
+                pause = min(BACKOFF[min(tries, len(BACKOFF) - 1)], left)
+                print("check: a CI call %s; trying again in %ds" % ("did not answer" if isinstance(e, Timeout)
+                                                                 else "was refused", round(pause)), flush=True)
+                time.sleep(pause)
+                tries += 1
 
     def git(self, *args, **kwargs):
         return self.run("git", *args, **kwargs)
@@ -71,9 +213,9 @@ class CI:
         try:
             return json.loads(self.gh(*args, **kwargs))
         except ValueError:
-            raise Unavailable("CI response did not read") from None
+            raise Unavailable("CI response did not read: " + call_words(("gh",) + args)) from None
 
-    def checks(self, number, timeout=60):
+    def checks(self, number, timeout=None):
         p = self.gh("pr", "checks", str(number), "--json", "name,bucket,link",
                     ok=(0, 1, 8), timeout=timeout, raw=True)
         # Before CI starts, gh exits 1 with this diagnostic and no JSON. Treat only that
@@ -81,13 +223,205 @@ class CI:
         if p.returncode == 1 and not p.stdout.strip() and re.fullmatch(
                 r"no checks reported on the '[^\r\n]+' branch", p.stderr.strip()):
             return []
+        if p.returncode == 1 and not p.stdout.strip():
+            # an auth or HTTP error: no answer, named as run() names a refusal, never as an unreadable one
+            raise Unavailable("command refused: gh pr checks (exit 1)")
         try:
             rows = json.loads(p.stdout)
         except ValueError:
-            raise Unavailable("CI response did not read") from None
+            raise Unavailable("CI response did not read: gh pr checks") from None
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise Unavailable("CI response did not read")
+            raise Unavailable("CI response did not read: gh pr checks")
         return rows
+
+    def _core(self):
+        if self.common is None and core_path.add():
+            import common
+            self.common = common
+        return self.common
+
+    def _api(self, path):
+        body = json.loads(self.patient(self.run, "gh", "api", path))
+        if not isinstance(body, dict):
+            raise ValueError()
+        return body
+
+    def never_started(self, row, queued=False):
+        """Why the Actions job behind a required row never started on a runner, or "" when it ran, runs, may yet
+        run, or the job cannot be read: a red whose job will not read stays a red, never a local fallback. A job
+        link is that job; a run link (a status a workflow posted) is every job of its run, and only when each
+        failed one never started. The judgement is the core's job_not_started (hosted-ci-never-blocks, 2026-11-29),
+        its shape alone (no steps, no runner) enough when the annotations are absent or do not read: this road only
+        runs the line locally and lands nothing, while pr merge's landing road needs GitHub's words (D1-A)."""
+        core = self._core()
+        m = RUN_RE.search(str(row.get("link") or ""))
+        if not m or not hasattr(core, "job_not_started"):
+            return ""
+        bound = QUEUE_BOUND if queued else None
+        try:
+            if m[2]:
+                jobs = [self._api("repos/%s/actions/jobs/%s" % (self.slug, m[2]))]
+            else:
+                # a run still going (one job rerun) is hosted CI answering: no fallback on its carried failures
+                if not queued and self._api("repos/%s/actions/runs/%s" % (self.slug, m[1])).get("status") != "completed":
+                    return ""
+                jobs = self._pages("repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, m[1]), "jobs")
+                # every job of the run that ended other than green: a cancel or a timeout ran (or was someone's
+                # choice), so job_not_started reads it "" and it keeps the red (the build review's round 1)
+                jobs = [j for j in jobs if isinstance(j, dict)
+                        and (j.get("status") != "completed" if queued
+                             else j.get("status") == "completed" and j.get("conclusion") not in GREEN)]
+            whys = []
+            for job in jobs:
+                notes = ()
+                if job.get("status") == "completed" and not job.get("steps") and job.get("id"):
+                    try:
+                        notes = json.loads(self.patient(self.run, "gh", "api",
+                                                        "repos/%s/check-runs/%s/annotations" % (self.slug, job["id"])))
+                    except Unavailable as e:
+                        if _transient_wait(e):
+                            raise
+                        notes = ()
+                    except ValueError:
+                        notes = ()
+                    notes = notes if isinstance(notes, list) else ()
+                why = core.job_not_started(job, notes, queue_bound=bound)
+                # a rerun GitHub never started clears no red an earlier attempt's test made (round 2, 2026-12-01)
+                if why and job.get("status") == "completed" and self.earlier_ran(job):
+                    why = ""
+                whys.append(why)
+        except Unavailable as e:
+            if _transient_wait(e):
+                raise
+            return ""
+        except (ValueError, TypeError, AttributeError):
+            return ""
+        if not whys:
+            return ""
+        if queued:
+            return next((w for w in whys if w), "")
+        return whys[0] if all(whys) else ""
+
+    def earlier_ran(self, job):
+        """True when an earlier attempt of this job (its run, its name) ran and ended other than green, or that history
+        will not read; False for a first attempt. The jobs API answers the newest attempt alone unless asked for all."""
+        try:
+            n = int(job.get("run_attempt") or 1)
+        except (TypeError, ValueError):
+            return True
+        if n <= 1:
+            return False
+        # every page: three whole runs of check-linux list past 100 jobs (the landing review's S1, 2026-12-01)
+        jobs = self._pages("repos/%s/actions/runs/%s/jobs?filter=all&per_page=100" % (self.slug, job.get("run_id")), "jobs")
+        return any(isinstance(j, dict) and j.get("name") == job.get("name") and int(j.get("run_attempt") or 1) < n
+                   and j.get("status") == "completed" and j.get("conclusion") not in GREEN
+                   and (j.get("steps") or j.get("runner_name") or j.get("runner_id")) for j in jobs)
+
+    def _pages(self, path, key):
+        """Every row of a paged listing (`path` asks per_page=100); ValueError when a page does not read or the rows
+        run past PAGES pages: a history read counts only when it is whole."""
+        rows = []
+        for page in range(1, PAGES + 1):
+            body = json.loads(self.patient(self.run, "gh", "api", "%s&page=%d" % (path, page)))
+            got = body.get(key) if isinstance(body, dict) and key else body if key is None else None
+            if not isinstance(got, list):
+                raise ValueError()
+            rows += got
+            total = body.get("total_count") if isinstance(body, dict) else None
+            if (isinstance(total, int) and len(rows) >= total) or len(got) < 100:
+                return rows
+        raise ValueError()
+
+    def history_ran(self, row, head):
+        """True when an earlier run of this required row's context on head ran and ended other than green, back to its
+        newest green, or that history will not read: a later run GitHub never started (a reopen, a draft toggle, a
+        push back to this sha) hides no red a test made (the landing review's S1, 2026-12-01). False with no head."""
+        m = RUN_RE.search(str(row.get("link") or ""))
+        if not head or not m:
+            return bool(head)
+        import urllib.parse
+        try:
+            if m[2]:
+                runs = self._pages("repos/%s/commits/%s/check-runs?check_name=%s&filter=all&per_page=100"
+                                   % (self.slug, head, urllib.parse.quote(str(row.get("name")), safe="")), "check_runs")
+                runs = sorted((r for r in runs if isinstance(r, dict) and r.get("conclusion") != "skipped"
+                               and str(r.get("id")) != m[2]), key=lambda r: r.get("id") or 0, reverse=True)
+                for r in runs:
+                    if r.get("status") != "completed":
+                        return True
+                    if r.get("conclusion") in GREEN:
+                        return False
+                    job = self._api("repos/%s/actions/jobs/%s" % (self.slug, r.get("id")))
+                    if job.get("steps") or job.get("runner_name") or job.get("runner_id"):
+                        return True
+                return False
+            judged = {m[1]}
+            for y in self._pages("repos/%s/commits/%s/statuses?per_page=100" % (self.slug, head), None):
+                if not isinstance(y, dict) or y.get("context") != row.get("name") or y.get("state") == "pending":
+                    continue
+                if y.get("state") == "success":
+                    return False
+                n = RUN_RE.search(str(y.get("target_url") or ""))
+                if not n or n[2]:
+                    return True
+                if n[1] in judged:
+                    continue
+                judged.add(n[1])
+                if self._api("repos/%s/actions/runs/%s" % (self.slug, n[1])).get("status") != "completed":
+                    return True
+                for j in self._pages("repos/%s/actions/runs/%s/jobs?per_page=100" % (self.slug, n[1]), "jobs"):
+                    if (isinstance(j, dict) and j.get("status") == "completed" and j.get("conclusion") not in GREEN
+                            and (j.get("steps") or j.get("runner_name") or j.get("runner_id"))):
+                        return True
+            return False
+        except Unavailable as e:
+            if _transient_wait(e):
+                raise
+            return True
+        except (ValueError, TypeError, AttributeError):
+            return True
+
+    def run_going(self, row):
+        """True when a red row links a whole run (a status a workflow posted) that is still going: check-linux's gather
+        posts its verdict seconds before its own job ends, and a job rerun by hand reopens the run. Such a red is no
+        verdict yet, read as pending until the run ends (the finish review's round 2). A read that fails says False."""
+        m = RUN_RE.search(str(row.get("link") or ""))
+        if not m or m[2]:
+            return False
+        try:
+            return self._api("repos/%s/actions/runs/%s" % (self.slug, m[1])).get("status") != "completed"
+        except Unavailable as e:
+            if _transient_wait(e):
+                raise
+            return False
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    def pend_going(self, rows):
+        """The rows, a failed row whose run is still going read as pending (run_going)."""
+        return [dict(r, bucket="pending") if r.get("bucket") == "fail" and self.run_going(r) else r for r in rows]
+
+    def not_started(self, rows, head=None):
+        """The reason when every failed required row is a job GitHub never started ("" when any ran and failed,
+        was cancelled or skipped: those stay red), and no earlier run of it on head ran and failed (history_ran)."""
+        whys = []
+        for row in rows:
+            why = self.never_started(row) if row.get("bucket") == "fail" else ""
+            if why and self.history_ran(row, head):
+                why = ""
+            if not why:
+                return ""
+            whys.append("%s — %s" % (row.get("name"), why))
+        return "; ".join(dict.fromkeys(whys))
+
+    def red_why(self, reds, head=None):
+        """not_started over required reds read on this tree: a lookup that runs out of time (a Timeout, the --ci-wait
+        Deadline) leaves the red standing, so main() says FAILED rather than fall back to a local line (round 2)."""
+        try:
+            return self.not_started(reds, head)
+        except Unavailable:
+            self.existing_red = True
+            raise
 
     def say(self, line):
         line = self.scrub(line)
@@ -118,11 +452,67 @@ class CI:
             reg, bad = common.read_registry()
             if bad:
                 raise Unavailable("scope registry does not read")
-            if common.fenced_scopes(str(self.wt), reg):
-                raise Unavailable("confidential scope")
-            return common
+            fenced = common.fenced_scopes(str(self.wt), reg)
         except (ImportError, OSError, ValueError, TypeError, AttributeError):
             raise Unavailable("scope registry could not be judged") from None
+        if not fenced:
+            return common
+        if "guarded" in fenced:
+            raise Unavailable("confidential scope")
+        # A confidential scope's repo whose code and PR CI are on GitHub either way (the owner, 2026-11-27: "ci
+        # yes"): CI where main says its PR CI runs the whole check line, as main_runs_line judges; else local.
+        why = self.main_runs_line()
+        if why:
+            raise Unavailable("confidential scope, and " + why)
+        if not self.reuse_only:
+            print("check: a confidential scope, and main's PR CI runs its whole check line (.github/ci/line): "
+                  "CI may answer", flush=True)
+        return common
+
+    def main_show(self, ref: str, path: str) -> "str | None":
+        """PATH's text at REF, a link followed one level inside the tree (check's AGENTS.md rule), else None."""
+        mode = self.git("ls-tree", ref, "--", path, ok=(0, 128)).split(" ", 1)[0]
+        if not mode:
+            return None
+        text = self.git("show", "%s:%s" % (ref, path), ok=(0, 128), raw=True)
+        if text.returncode:
+            return None
+        if mode != "120000":
+            return text.stdout
+        target = os.path.normpath(os.path.join(os.path.dirname(path), text.stdout.strip()))
+        if not text.stdout.strip() or os.path.isabs(text.stdout.strip()) or target == ".." or target.startswith("../"):
+            return None
+        linked = self.git("show", "%s:%s" % (ref, target), ok=(0, 128), raw=True)
+        return None if linked.returncode else linked.stdout
+
+    def main_runs_line(self) -> "str | None":
+        """None where main (origin/main, else main: what check reads unattended, never this branch, which may not
+        widen it) holds a pull_request workflow and a .github/ci/line declaring every command of its AGENTS.md check
+        line, each exactly (check's ci_declared rule); else what is missing, for the fallback's reason. Before any
+        fetch: the main this checkout last saw. Full ref names, read once to a sha, so a local branch or tag named
+        origin/main is never what is judged, and every read below is of one commit."""
+        for name in ("refs/remotes/origin/main", "refs/heads/main"):
+            ref = self.git("rev-parse", "-q", "--verify", name + "^{commit}", ok=(0, 1, 128))
+            if ref:
+                break
+        else:
+            return "no main to read"
+        agents = self.main_show(ref, "AGENTS.md") or ""
+        raw = next((l for l in agents.splitlines() if l.startswith("- check:")), "")
+        match = re.match(r"- check: *`([^`]+)`", raw)
+        commands = {c.strip() for c in match[1].split(" && ") if c.strip()} if match else set()
+        declared = {l.strip() for l in (self.main_show(ref, ".github/ci/line") or "").splitlines()
+                    if l.strip() and not l.strip().startswith("#")}
+        if not commands:
+            return "main's AGENTS.md has no check command line"
+        if not commands <= declared:
+            return "main's .github/ci/line does not cover its whole check line"
+        # -z: a name is printed whole, never quoted (core.quotePath) where it holds a non-ASCII byte
+        names = self.git("ls-tree", "-z", "--name-only", ref, "--", ".github/workflows/", ok=(0, 128), raw=True).stdout
+        if not any(n.endswith((".yml", ".yaml")) and self.pull_request_on(self.main_show(ref, n) or "")
+                   for n in names.split("\0")):
+            return "main holds no pull_request workflow"
+        return None
 
     def required(self):
         # Main's rule, never the branch's: a branch may not narrow what its green means.
@@ -132,7 +522,7 @@ class CI:
                 rule = json.loads(text)["required_status_checks"]
             else:
                 # gh api takes a repository in its endpoint, not a --repo option.
-                rule = json.loads(self.run("gh", "api", "repos/%s/branches/main/protection/required_status_checks" % self.slug))
+                rule = json.loads(self.patient(self.run, "gh", "api", "repos/%s/branches/main/protection/required_status_checks" % self.slug))
             names = list(dict.fromkeys([r["context"] for r in rule.get("checks", [])] + rule.get("contexts", [])))
             if not names:
                 raise Unavailable("no required checks")
@@ -142,63 +532,90 @@ class CI:
         except (OSError, ValueError, KeyError, TypeError):
             raise Unavailable("required checks do not read") from None
 
-    def workflow(self):
-        # Recognise the ordinary event block, scalar and flat list without a YAML dependency.
-        # An unfamiliar flow mapping is no answer; never mistake a nested branch name for an event.
+    @staticmethod
+    def pull_request_on(text: str) -> bool:
+        """Whether a workflow's text runs on pull_request.
+        Recognise the ordinary event block, scalar and flat list without a YAML dependency.
+        An unfamiliar flow mapping is no answer; never mistake a nested branch name for an event."""
+        block = False
+        indent = None
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].rstrip()
+            if not line.strip():
+                continue
+            on = re.fullmatch(r'''(?:on|'on'|"on"): *(.*)''', line)
+            if on:
+                value = on[1].strip()
+                if value.strip("'\"") == "pull_request":
+                    return True
+                if value.startswith("[") and value.endswith("]"):
+                    if "pull_request" in [v.strip().strip("'\"") for v in value[1:-1].split(",")]:
+                        return True
+                block = not value
+                continue
+            if block:
+                depth = len(line) - len(line.lstrip())
+                if depth == 0:
+                    block = False
+                else:
+                    if indent is None:
+                        indent = depth
+                    if depth == indent and re.fullmatch(r'''(?:pull_request|'pull_request'|"pull_request"):.*''', line.strip()):
+                        return True
+        return False
+
+    def workflow(self) -> None:
         try:
             for path in (self.wt / ".github/workflows").glob("*"):
-                if path.suffix not in {".yml", ".yaml"}:
-                    continue
-                block = False
-                indent = None
-                for line in path.read_text().splitlines():
-                    line = line.split("#", 1)[0].rstrip()
-                    if not line.strip():
-                        continue
-                    on = re.fullmatch(r'''(?:on|'on'|"on"): *(.*)''', line)
-                    if on:
-                        value = on[1].strip()
-                        if value.strip("'\"") == "pull_request":
-                            return
-                        if value.startswith("[") and value.endswith("]"):
-                            if "pull_request" in [v.strip().strip("'\"") for v in value[1:-1].split(",")]:
-                                return
-                        block = not value
-                        continue
-                    if block:
-                        depth = len(line) - len(line.lstrip())
-                        if depth == 0:
-                            block = False
-                        else:
-                            if indent is None:
-                                indent = depth
-                            if depth == indent and re.fullmatch(r'''(?:pull_request|'pull_request'|"pull_request"):.*''', line.strip()):
-                                return
+                if path.suffix in {".yml", ".yaml"} and self.pull_request_on(path.read_text()):
+                    return
         except (OSError, ValueError):
             raise Unavailable("PR workflow does not read") from None
         raise Unavailable("no PR workflow")
 
+    @staticmethod
+    def contract_commands(text):
+        """The LOCAL_COMMANDS a contract text's check line names, in its order."""
+        for line in text.splitlines():
+            if line.startswith("- check:"):
+                match = re.match(r"- check: `([^`]+)`", line)
+                if not match:
+                    raise Unavailable("check contract is not a command line")
+                return [c.strip() for c in match[1].split(" && ") if c.strip() in LOCAL_COMMANDS]
+        raise Unavailable("no check contract")
+
+    @staticmethod
+    def script_of(command):
+        """The relative script a command runs (check's script_of, for the words check_ci's list holds)."""
+        for w in shlex.split(command):
+            if ("/" in w or w.endswith((".py", ".sh"))) and not w.startswith(("/", "~", "$")):
+                return w
+        return None
+
     def local_commands(self):
-        texts = [(self.wt / "AGENTS.md").read_text()]
+        own = self.contract_commands((self.wt / "AGENTS.md").read_text())
+        commands = list(own)
         if os.environ.get("CLAUDE_UNATTENDED"):
             text = self.git("show", "origin/main:AGENTS.md", ok=(0, 128))
             if not text:
                 text = self.git("show", "main:AGENTS.md")
             # Keep main's obligations and include gates the branch adds. Only commands on
             # check's explicit list may run here; this never executes arbitrary branch text.
-            texts.insert(0, text)
-        commands = []
-        for text in texts:
-            for line in text.splitlines():
-                if line.startswith("- check:"):
-                    match = re.match(r"- check: `([^`]+)`", line)
-                    if not match:
-                        raise Unavailable("check contract is not a command line")
-                    commands.extend(c.strip() for c in match[1].split(" && ") if c.strip() in LOCAL_COMMANDS)
-                    break
-            else:
-                raise Unavailable("no check contract")
-        return list(dict.fromkeys(commands))
+            commands = self.contract_commands(text) + commands
+        kept, said = [], self.__dict__.setdefault("absent_said", set())
+        for c in dict.fromkeys(commands):
+            if c in self.skip:   # --builder's landing-only commands (check decides which): said SKIP, never run here
+                continue
+            s = self.script_of(c)
+            # A command only main's line names, whose script this branch predates, is ABSENT, as on check's
+            # local road (bin/check): python3 on a missing file exits 2, which would read as a failed gate.
+            if c not in own and s and not (self.wt / s).exists():
+                if c not in said:
+                    said.add(c)
+                    self.say("ABSENT %s — main's line names it, this branch has no %s" % (c, s))
+                continue
+            kept.append(c)
+        return kept
 
     def green(self, pr, names):
         """Read only: reuse a green on this exact tree, including a curated commit rewrite."""
@@ -210,29 +627,52 @@ class CI:
         tree = self.git("rev-parse", "HEAD^{tree}")
         if self.git("rev-parse", head + "^{tree}", ok=(0, 128)) != tree:
             return False
-        rows = self.checks(pr["number"])
+        rows = self.pend_going(self.patient(self.checks, pr["number"]))
         groups = [[r for r in rows if r.get("name") == n] for n in names]
         green = all(g and all(r.get("bucket") == "pass" for r in g) for g in groups)
-        red = any(r.get("bucket") in {"fail", "cancel", "skipping"} for g in groups for r in g)
-        if (green or red) and self.same_head(pr["number"], head):
+        reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
+        red = bool(reds)
+        why = self.red_why(reds, head) if red else ""
+        if why:
+            # hosted CI that never ran is no verdict on this tree: no red to keep, and the local line answers
+            self.existing_red = False
+            raise Unavailable("hosted CI did not start: " + why)
+        if (green or red) and self.patient(self.same_head, pr["number"], head):
             self.existing_red = red
             return green
         return False
 
     def complete(self, number, head, names, commands, reused=False):
-        jobs = []
+        jobs, ended, codes, unbounded = [], {}, {}, []
         self.defer_failure = True
         if self.reuse_only:
             print("logs: " + str(self.out), flush=True)
+        for command in self.skip:
+            self.say("SKIP %s — vendor builder: landing runs this command" % command)
+
+        def watch(p: subprocess.Popen, start: float, command: str) -> None:
+            # Enforce each bound while CI waits, and stamp the job's own end rather than CI's later answer.
+            codes[p.pid] = self.join_local(p, start, command, unbounded)
+            ended[p.pid] = time.monotonic()
         try:
             for i, command in enumerate(commands, 1):
-                log = (self.out / ("local-%02d-helloworld.log" % i)).open("w")
+                name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(self.script_of(command) or "local").stem)
+                log = (self.out / ("local-%02d-%s.log" % (i, name))).open("w")
                 try:
+                    # its own group, so a bound past its start stops what it started too
                     p = subprocess.Popen(shlex.split(command), cwd=self.wt, stdout=log, stderr=log,
-                                         stdin=subprocess.DEVNULL)
+                                         stdin=subprocess.DEVNULL, start_new_session=True)
                 finally:
                     log.close()
-                jobs.append((command, p, time.monotonic()))
+                start = time.monotonic()
+                self.jobs.append(p)
+                worker = threading.Thread(target=watch, args=(p, start, command), daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    worker = None
+                    watch(p, start, command)   # no thread available: enforce the bound before waiting on CI
+                jobs.append((command, p, start, worker))
             if reused:
                 self.ci_passed = len(names)
                 self.say("PASSED " + time.strftime("%Y-%m-%d %H:%M") + " CI")
@@ -242,31 +682,81 @@ class CI:
         finally:
             # Even an unavailable CI verdict must leave no private gate running in the background.
             local_passed = 0
-            for command, p, start in jobs:
-                code = p.wait()
+            for command, p, start, worker in jobs:
+                if worker is not None:
+                    worker.join()
+                code = codes[p.pid]
                 local_passed += code == 0
-                self.say(time.strftime("%H:%M") + " rc=%d %ds %s" % (code, time.monotonic() - start, command))
+                if code > 0 and command not in unbounded:
+                    # a code below 0 is a kill from outside (the low-memory killer), no verdict on the tree
+                    self.local_red.append(command)
+                took = ended[p.pid] - start
+                self.say(time.strftime("%H:%M") + " rc=%d %ds %s" % (code, took, command))
             self.defer_failure = False
             self.deadline = None
+        if unbounded:
+            bound = "a local input did not end within %ds: %s" % (LOCAL_BOUND, "; ".join(unbounded))
+            if rc or self.local_red:
+                # a red already read (CI's or another input's) stays that red, the unbounded input said beside it
+                return self.failed("%s; %s" % (self.failure or "a local input failed (%s)" % "; ".join(self.local_red),
+                                               bound))
+            # no verdict from a local input: PENDING (main()), as a CI with no answer, never a red nor a pass
+            raise Unavailable(bound)
         if rc:
             if commands:
                 return self.failed("%d/%d checks passed; %s" %
                                    (self.ci_passed + local_passed, len(names) + len(commands), self.failure))
             return self.failed(self.failure or "CI checks failed")
-        if not self.same_head(number, head) or self.git("status", "--porcelain"):
+        if not self.patient(self.same_head, number, head) or self.git("status", "--porcelain"):
             return self.failed("CI head moved or worktree changed; rerun check")
         passed, total = self.ci_passed + local_passed, len(names) + len(commands)
         if passed != total:
             return self.failed("%d/%d checks passed (local inputs included)" % (passed, total))
         unrun = list(dict.fromkeys(c for c in os.environ.get("CHECK_CI_UNRUN", "").splitlines()
-                                  if c.strip() and c not in commands))
+                                  if c.strip() and c not in commands and c not in self.skip
+                                  and c not in self.__dict__.get("absent_said", ())))
         for command in unrun:
             self.say("UNRUN " + command)
         self.say("DONE %d/%d" % (passed, total))
         return 3 if unrun else 0
 
+    def join_local(self, p: subprocess.Popen, start: float, command: str, unbounded: list) -> int:
+        """A local input's exit code; under --builder one still running LOCAL_BOUND past its start is stopped, its
+        group with it, and named in `unbounded` (its code then reads as no pass)."""
+        if not self.builder:
+            return p.wait()
+        try:
+            return p.wait(timeout=max(0.0, start + LOCAL_BOUND - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        unbounded.append(command)
+        return self.stop_local(p)
+
+    @staticmethod
+    def stop_local(p: subprocess.Popen) -> int:
+        """Stop the whole input group, including TERM-ignoring children whose parent exits first."""
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        # bounded too: from the signal handler, the main thread's own p.wait() below it may hold Popen's lock (the
+        # no-thread road), and an untimed wait would block on it for good; a timed one only polls
+        try:
+            return p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            return -signal.SIGKILL
+
     def find_pr(self, branch):
-        rows = self.data("pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS)
+        rows = self.patient(self.data, "pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS)
         rows = [r for r in rows if r.get("baseRefName") == "main" and r.get("isCrossRepository") is False]
         if len(rows) > 1:
             raise Unavailable("ambiguous PR")
@@ -298,7 +788,7 @@ class CI:
         self.gh(*args)
         pr.update(body=body, labels=[{"name": "hold"}])
 
-    def same_head(self, number, head, timeout=60):
+    def same_head(self, number, head, timeout=None):
         pr = self.data("pr", "view", str(number), "--json", "headRefOid,state", timeout=timeout)
         return (pr.get("state") == "OPEN" and pr.get("headRefOid") == head
                 and self.git("rev-parse", "HEAD") == (self.local_head or head))
@@ -323,22 +813,37 @@ class CI:
 
     def wait(self, number, head, names, finish=True):
         deadline = time.monotonic() + self.minutes * 60
-        self.deadline = deadline
+        self.deadline = self.window_end = deadline
         print("check: CI PR #%s, head %s; waiting up to %s min" % (number, head[:12], self.minutes), flush=True)
         while time.monotonic() < deadline:
-            budget = max(0.01, min(60, deadline - time.monotonic()))
-            if not self.same_head(number, head, budget):
+            # every call here is a read, tried again after a timeout (patient); run() keeps each
+            # call inside the deadline, and a red read is returned at once, never waited past
+            if not self.patient(self.same_head, number, head):
                 return self.failed("CI head moved or PR closed; rerun check for the current head")
             # gh returns 8 for pending checks and 1 for failures or no checks yet. Missing
             # required contexts wait; malformed output and command errors are unavailable.
-            rows = self.checks(number, timeout=budget)
+            rows = self.pend_going(self.patient(self.checks, number))
             groups = [[r for r in rows if r.get("name") == n] for n in names]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it via a local fallback.
-            failed = any(r.get("bucket") in {"fail", "cancel", "skipping"} for g in groups for r in g)
+            reds = [r for g in groups for r in g if r.get("bucket") in {"fail", "cancel", "skipping"}]
+            failed = bool(reds)
+            if failed:
+                # a red no test made (a job GitHub never started: a billing stop, 2026-11-28) is CI unavailable,
+                # never FAILED: check runs the local line; a job that ran and failed stays red (hosted-ci-never-blocks)
+                why = self.red_why(reds, head)
+                if why:
+                    # the newest read wins, as below: an earlier read that could not tell keeps no red (round 2)
+                    self.existing_red = False
+                    raise Unavailable("hosted CI did not start: " + why)
+            else:
+                self.queued_too_long(groups)
             terminal = {"pass", "fail", "cancel", "skipping"}
             if failed or all(g and all(r.get("bucket") in terminal for r in g) for g in groups):
-                if not failed and not self.same_head(number, head, budget):
+                # the newest verdict read is the one kept: a red stays red if CI goes quiet after
+                # it, and only a read verdict (a rerun read green) clears an earlier red, never pending
+                self.existing_red = failed
+                if not failed and not self.patient(self.same_head, number, head):
                     return self.failed("CI head moved or PR closed; rerun check for the current head")
                 passed = sum(bool(g) and all(r["bucket"] == "pass" for r in g) for g in groups)
                 self.ci_passed = passed
@@ -354,10 +859,25 @@ class CI:
                     self.say(time.strftime("%H:%M") + " rc=1 0s CI " + row["name"] + " — " + self.failure_lines(row, i))
                 return self.failed("%d/%d CI checks passed" % (passed, len(names)))
             time.sleep(min(15, max(0, deadline - time.monotonic())))
-        raise Unavailable("no CI verdict within --ci-wait")
+        raise Deadline(WAIT_EXPIRED)
+
+    def queued_too_long(self, groups):
+        """Unavailable when a pending required job has sat in GitHub's hosted queue past QUEUE_BOUND with no runner;
+        read every QUEUE_PROBE s at most. A job that is running, or queued for a self-hosted runner, is waited for:
+        slow CI is never a reason to leave it (hosted-ci-never-blocks)."""
+        now = time.monotonic()
+        if self.queue_probed is not None and now - self.queue_probed < QUEUE_PROBE:
+            return
+        self.queue_probed = now
+        for row in (r for g in groups for r in g if r.get("bucket") == "pending"):
+            why = self.never_started(row, queued=True)
+            if why:
+                # a red read on this tree earlier (green()) stands: a rerun still queued is no verdict (round 2)
+                raise Unavailable("hosted CI did not start: %s — %s" % (row.get("name"), why))
 
     def check(self):
-        common = self.fence()  # before gh, fetch, push or any PR mutation
+        self.started = time.monotonic()
+        common = self.common = self.fence()  # before gh, fetch, push or any PR mutation
         if not shutil.which("gh"):
             raise Unavailable("no gh")
         self.workflow()
@@ -370,6 +890,9 @@ class CI:
         if not self.slug:
             raise Unavailable("origin is not a GitHub repo")
         names = self.required()
+        # every gate a repo with no CI road for this checkout fails is above: under --builder no answer from here on
+        # is PENDING, never the local line
+        self.on_road = True
         commands = self.local_commands()
         self.local_head = self.git("rev-parse", "HEAD")
         pr = self.find_pr(branch)
@@ -379,11 +902,11 @@ class CI:
             raise Unavailable("no matching CI green")
         if self.existing_red:
             return self.complete(pr["number"], pr["headRefOid"], names, commands)
-        if not pr and self.data("pr", "list", "--head", branch, "--state", "merged", "--base", "main",
-                                "--json", "number"):
+        if not pr and self.patient(self.data, "pr", "list", "--head", branch, "--state", "merged", "--base", "main",
+                                   "--json", "number"):
             # A spent worktree must not recreate its deleted branch or open a stale PR.
             raise Unavailable("branch already landed")
-        self.git("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.patient(self.git, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
         names = self.required()
         base = self.git("merge-base", "origin/main", "HEAD")
         needs_merge = base != self.git("rev-parse", "origin/main")
@@ -408,18 +931,30 @@ class CI:
         if pr:
             self.hold(pr, common)  # before any push: an existing ready PR must not automerge
         if needs_merge:
+            before_merge = self.git("rev-parse", "HEAD")
+            merging = self.git("rev-parse", "origin/main")   # the sha merged, read once: a fetch may move the name
             try:
                 self.git("merge", "--no-edit", "origin/main")
             except Unavailable:
+                # Read before settle stages them: a commit refused after it still names the files (the landing's review)
                 files = self.git("diff", "--name-only", "--diff-filter=U").splitlines()
                 try:
-                    self.git("merge", "--abort")
+                    if not planmerge.settle(self.wt, common):
+                        raise
+                    # strip: MERGE_MSG's "# Conflicts:" lines never reach a settled merge's message
+                    self.git("commit", "--no-edit", "--cleanup=strip")
                 except Unavailable:
-                    return self.failed("merge of origin/main could not be aborted; inspect the worktree")
-                return self.failed("merge of origin/main conflicted: " + ", ".join(files))
+                    try:
+                        self.git("merge", "--abort")
+                    except Unavailable:
+                        return self.failed("merge of origin/main could not be aborted; inspect the worktree")
+                    return self.failed("merge of origin/main conflicted: " + ", ".join(files))
+            if not planmerge.recount(self.wt, common, before_merge, merging):
+                # "merge of origin/main" first: run-vendor reads that prefix as a hold, never a red check
+                return self.failed("merge of origin/main: its plan headers could not be recounted")
         head = self.local_head = self.git("rev-parse", "HEAD")
         commands = self.local_commands()  # a build merge may have changed the contract
-        self.git("push", "origin", "HEAD:refs/heads/" + branch)
+        self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)   # the head judged, never a later commit
         if not pr:
             body_file = self.out / "ci-pr.md"
             body_file.write_text("Build check through PR CI. `/finish` still curates and lands this branch.\n\n"
@@ -439,13 +974,56 @@ class CI:
 def main():
     merge = "never" if sys.argv[4] == "never" else sys.argv[4] == "1"
     ci = CI(sys.argv[1], sys.argv[2], int(sys.argv[3]), merge, len(sys.argv) > 5 and sys.argv[5] == "reuse")
+
+    def stop(sig, frame):
+        # each local input runs in a group of its own (complete()), which a kill of check's group no longer reaches:
+        # stop those groups here, then die of the signal as before. A second signal mid-cleanup (run-vendor's group
+        # TERM, then check's trap's own) is ignored: run again, the handler found the leader reaped and died before
+        # the first call's SIGKILL reached a TERM-ignoring child; and each group is stopped, its leader reaped or not
+        for other in caught:
+            signal.signal(other, signal.SIG_IGN)
+        for p in ci.jobs:
+            ci.stop_local(p)
+        signal.signal(sig, signal.SIG_DFL)
+        os.kill(os.getpid(), sig)
+    caught = []
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        # never one ignored at the start: nohup's SIGHUP, and SIGINT for a background job of bash, stay ignored, so a
+        # hangup never ends a helper bin/check (which cannot trap them either) would outlive and fall back from
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, stop)
+            caught.append(sig)
     try:
         return ci.check()
     except (Unavailable, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
-        # Do not echo arbitrary exception messages (subprocess errors may contain a remote URL).
-        why = str(e) if isinstance(e, Unavailable) else "CI response did not read"
-        if not ci.reuse_only:
-            print("check: CI unavailable (%s); falling back to local check" % why, flush=True)
+        # Do not echo arbitrary exception messages (subprocess errors may contain a remote URL): an Unavailable
+        # says its own reason, anything else its type and line, so a bug never reads as an outage (ci-fallback-why).
+        why = str(e) if isinstance(e, Unavailable) else internal(e)
+        if ci.reuse_only:
+            return 75
+        if ci.existing_red:
+            # A red already read on this exact tree stays red: CI going quiet after it (a timeout,
+            # an unreadable answer) must never turn it into a local green.
+            ci.defer_failure = False
+            return ci.failed("CI was red on this tree, then could not answer (%s)" % why)
+        if ci.builder and ci.local_red:
+            # a local input already failed on this tree: a red the build can fix, never a PENDING hold
+            ci.defer_failure = False
+            return ci.failed("a local input failed (%s), then CI could not answer (%s)" % ("; ".join(ci.local_red), why))
+        if ci.builder and (ci.on_road or why.startswith("a local input did not end")) \
+                and not why.startswith("hosted CI did not start"):
+            # --builder: CI is this branch's road and gave no verdict; no local line, never FAILED (the header).
+            # A job GitHub never started is no road at all: it keeps check's scoped local line, as on main
+            # (hosted-ci-never-blocks: hosted runners never block a build).
+            ci.defer_failure = False
+            ci.say("PENDING CI — %s: no verdict on this tree, and a vendor build runs no local line; the step is "
+                   "held until it is dispatched again" % why)
+            return PENDING
+        # check says the line (and asks headroom before any local fallback): one writer for it
+        try:
+            (ci.out / "ci-unavailable").write_text(why + "\n")
+        except OSError:
+            pass   # check says a generic reason
         return 75
 
 

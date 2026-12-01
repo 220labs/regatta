@@ -25,9 +25,11 @@ M="$(cd "$B/.." && pwd)"
 HB="$M/../wharf-runs/bin/harness"
 FENCE_PY="$M/../regatta/hooks/fence.py"
 T=$(mktemp -d "${TMPDIR:-/tmp}/council-test-XXXXXX"); T=$(cd "$T" && pwd -P)
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 : > "$T/holders-none"; export REGATTA_FENCE_HOLDERS="$T/holders-none"
 KC="$T/home"/Library/Keychains/login.keychain-db
-trap '[ -f "$KC" ] && /usr/bin/security delete-keychain "$KC" 2>/dev/null; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+UT=""   # the user-road block's run root, under /private/tmp (fence.open_way): the trap removes it too
+trap '[ -f "$KC" ] && /usr/bin/security delete-keychain "$KC" 2>/dev/null; [ -n "$UT" ] && rm -r -f "${UT:?}"; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
@@ -45,13 +47,13 @@ FENCE=""; [ "$(uname)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && FENCE=1
 export REGATTA_CONFIG="$T/config" HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig"
 HD="$T/home"   # the suite's HOME, by a name the publish gate reads as no home path (finding 6: never a bare HOME)
 BH=box/home   # an arm's scratch HOME under its run dir, likewise
-mkdir -p "$REGATTA_CONFIG/regatta" "$REGATTA_CONFIG/wharf-runs" "$HOME" "$T/bin" "$T/runs"
-(cd "$M/../.." && pwd -P) > "$REGATTA_CONFIG/home"
-echo Sam > "$REGATTA_CONFIG/regatta/owner"
-echo laptop > "$REGATTA_CONFIG/regatta/laptop"
-echo "$T/logs" > "$REGATTA_CONFIG/regatta/log-dir"
-echo "$T/projects" > "$REGATTA_CONFIG/regatta/projects"
-echo oss-thing > "$REGATTA_CONFIG/wharf-runs/public-repos"
+mkdir -p "$(cfg_own regatta)" "$(cfg_own wharf-runs)" "$HOME" "$T/bin" "$T/runs"
+(cd "$M/../.." && pwd -P) > "$(cfg_own home)"
+echo Sam > "$(cfg_own regatta/owner)"
+echo laptop > "$(cfg_own regatta/laptop)"
+echo "$T/logs" > "$(cfg_own regatta/log-dir)"
+echo "$T/projects" > "$(cfg_own regatta/projects)"
+echo oss-thing > "$(cfg_own wharf-runs/public-repos)"
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 export CLAUDE_REPOS_JSON="$T/repos.json"
 echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"]}}}' > "$CLAUDE_REPOS_JSON"
@@ -86,7 +88,7 @@ PY
 
 # the home repo: a contract, a named file, two commits on main and one on a branch
 H="$T/projects/site"; mkdir -p "$H/docs"
-printf '# site\n\n- physical: none\n' > "$H/AGENTS.md"
+printf '# site\n\n' > "$H/AGENTS.md"
 printf 'the design note\nsecond line\n' > "$H/docs/note.md"
 mkdir -p "$H/bin"; printf '#!/bin/sh\n' > "$H/bin/tool"; chmod +x "$H/bin/tool"
 git -C "$H" init -q -b main && git -C "$H" add -A && git -C "$H" commit -qm one
@@ -282,6 +284,9 @@ model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "g
 ev("init", {"model": model, "cwd": os.getcwd(),
             "tools": ["list_dir", "run_command", "call_mcp_tool"] + list(filter(None, os.environ.get("STUB_AGY_TOOLS", "").split(",")))})
 item = kc("gemini", "antigravity")
+# STUB_AGY_LOG=login: the item's value, read before the vendor request withdraws it, for agy's own log below
+raw = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+                     capture_output=True, text=True).stdout.strip() if os.environ.get("STUB_AGY_LOG") == "login" else ""
 if not os.environ.get("STUB_NO_VENDOR"):
     vendor()
 print(json.dumps({"type": "stub", "cwd": os.getcwd(), "argv": sys.argv[1:], "stdin": text, "home": h, "names": sorted(os.environ),
@@ -302,6 +307,11 @@ if os.environ.get("STUB_FENCES"):
 for i, (name, state, err) in enumerate(steps, 1):
     ev("step_update", {"step_index": i, "state": "ACTIVE", "step_type": "tool", "tool_name": name})
     ev("step_update", {"step_index": i, "state": state, "step_type": "tool", "tool_name": name, "tool_info": {"error": err} if err else {}})
+if os.environ.get("STUB_AGY_LOG"):
+    # agy's own log under its HOME, 0600 as agy writes it (the council-agy-log brief); "login": its sign-in in it
+    lg = os.path.join(h, ".gemini", "antigravity-cli", "cli.log")
+    with os.fdopen(os.open(lg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write("agy log\n" + raw)
 ev("result", {"conversation_id": "cv-1", "status": "SUCCESS", "response": "" if mode == "empty" else "PAPER from gemini",
               "duration_seconds": 1.0, "num_turns": 1, "usage": {"input_tokens": 80, "output_tokens": 20, "total_tokens": 100}})
 PY
@@ -310,13 +320,21 @@ cat > "$T/bin/account" <<'SH'
 # lighthouse's account: `which` names the login, `allowed PATH` is account_guard's question (STUB_DENY refuses)
 case "$1" in
   which) echo acct-sam;;
-  pick) # the vendor fence's question (common.vendor_refusal): STUB_PICK_FOREIGN names a login the tenant does not own
-        if [ -n "${STUB_PICK_FOREIGN:-}" ]; then echo '{"account": "acct-other", "owns": false}'; else echo '{"account": "acct-sam", "owns": true}'; fi;;
+  pick) # the vendor fence's question (common.vendor_refusal): STUB_PICK_FOREIGN names a login the tenant does not own,
+        # STUB_PICK_AS another login it owns (the council allowlist's login pin), STUB_PICK_FOR="PATH=LOGIN" that one for
+        # --repo PATH alone (a pick per repo, fix round 1), STUB_PICK_UNOWNED that login with owns false; each call is logged
+        echo "account $*" >> "${STUB_CALLS:-$CALLS}"
+        repo=; prev=; for a in "$@"; do [ "$prev" = --repo ] && repo=$a; prev=$a; done
+        as=${STUB_PICK_AS:-acct-sam}
+        if [ -n "${STUB_PICK_FOR:-}" ] && [ "$repo" = "${STUB_PICK_FOR%=*}" ]; then as=${STUB_PICK_FOR##*=}; fi
+        if [ -n "${STUB_PICK_FOREIGN:-}" ]; then echo '{"account": "acct-other", "owns": false}'
+        elif [ -n "${STUB_PICK_UNOWNED:-}" ]; then printf '{"account": "%s", "owns": false}\n' "$as"
+        else printf '{"account": "%s", "owns": true}\n' "$as"; fi;;
   allowed) echo "account allowed $2 cfg=${CLAUDE_CONFIG_DIR:-}" >> "${STUB_CALLS:-$CALLS}"
            [ -z "${STUB_DENY:-}" ] || { echo "$2 is off acct-sam (accounts.json deny list)"; exit 1; };;
 esac
 SH
-printf '#!/bin/sh\n[ "$1" = --cap ] && echo "${STUB_CAP:-6}"\n' > "$T/bin/dispatch"
+printf '#!/bin/sh\nif [ "$1" = --cap ]; then\n  [ -z "${STUB_CAP_SEEN:-}" ] || printf ".\\n" >> "$STUB_CAP_SEEN"\n  [ -n "${STUB_CAP_FILE:-}" ] && [ -f "$STUB_CAP_FILE" ] && cat "$STUB_CAP_FILE" || echo "${STUB_CAP:-6}"\nfi\n' > "$T/bin/dispatch"
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/no-account"
 # council fences' commands as each CLI's log shows them run (S5): canned outputs, so no case needs the network.
 # MODE ok: every case holds; bad: /private/tmp lists; loopback: the SSH port answers; short: five of nine run;
@@ -380,18 +398,42 @@ exec(sys.argv[2])
 PY
 }
 events_of() { jget "$1/arms/codex/raw.json" 'd["events"]'; }
+# the Claude and Codex arms pinned to the runner's road here (`<host>:-`): a Mac with a `claude` or `codex` user takes
+# it as that arm's by default (council-arm-users), and the cases below are the runner's road's but where they say not
+HN=$(council_py 'print(c.fence._common().host_name())')
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"; echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
+
+echo "an older core (no vendorbox, or one before S4): council loads, and the arm that needs the box is refused"
+check "$(council_py '
+import types
+sys.modules["vendorbox"] = None   # no vendorbox.py: the import raises ImportError
+try:
+    c._vendorbox(); print("loaded")
+except c.Refused as e:
+    print("refused", "predates one-sandbox S4" in str(e))
+print(c.codex_login(), c._vendorbox_refused() is c.Refused)
+sys.modules["vendorbox"] = types.SimpleNamespace(Refused=RuntimeError, Box=object)   # an S2 vendorbox: no listing, no seatbelt
+try:
+    c.arm_box("claude", "/nonexistent"); print("built")
+except c.Refused:
+    print("refused")
+print(c.codex_features_now(sys.argv[3]).get("why") == c.OLD_CORE, c._vendorbox_refused() is RuntimeError)' "$T/old-core-run")" \
+  "refused True
+unknown True
+refused
+True True" "  every road that needs S4's parts refuses or reads unknown, never a traceback"
 
 echo "the rows: wharf's own table, through the core's gate"
 check "$(python3 -c "
 import sys; from importlib.machinery import SourceFileLoader as L
 g = L('gate', '$M/../regatta/bin/gate').load_module(); t = g.module_table('wharf')
 print(t == '$M/settings/models.json', [g.resolve('council.' + a, table=t) and g.resolve('council.' + a, table=t)['provider'] for a in ('opus', 'codex', 'antigravity', 'antigravity-claude')], g.resolve('council.antigravity', table=t)['model'])")" \
-  "True ['claude', 'codex', 'antigravity', None] gemini-3.8-flash-high" "four rows in modules/wharf/settings/models.json; antigravity-claude off; Gemini 3.8 Flash High"
-mkdir -p "$REGATTA_CONFIG/wharf"; cp "$M/settings/models.json" "$REGATTA_CONFIG/wharf/models.json"
+  "True ['claude', 'codex', 'antigravity', None] gemini-4-carbon-high" "four rows in modules/wharf/settings/models.json; antigravity-claude off; Gemini 4 Carbon High"
+mkdir -p "$(cfg_own wharf)"; cp "$M/settings/models.json" "$(cfg_own wharf/models.json)"
 check "$(python3 -c "
 from importlib.machinery import SourceFileLoader as L
 print(L('gate', '$M/../regatta/bin/gate').load_module().module_table('wharf'))")" "$REGATTA_CONFIG/wharf/models.json" "  the config dir's wharf/models.json wins over the module's"
-rm -rf "$REGATTA_CONFIG/wharf"
+rm -rf "$(cfg_own wharf)"
 
 if [ -z "$FENCE" ]; then
   echo "off macOS: no seatbelt, every arm refused (the isolation design's S6 brings a guest)"
@@ -400,6 +442,8 @@ if [ -z "$FENCE" ]; then
   check "$(jget "$R/run.json" '[d["arms"][a]["state"] for a in ("opus", "codex", "antigravity", "antigravity-claude")]')" \
     "['refused', 'refused', 'refused', 'off']" "  each arm on refused, the off arm off"
   check "$(jget "$R/run.json" '"no seatbelt" in d["arms"]["opus"]["why"]')" "True" "  saying why"
+  n0=$(nruns); C run --check --home "$H" --brief "$T/brief.md" > "$T/check.txt" 2>&1; check "$?" 1 "  run --check: exit 1, no arm would start"
+  check "$(grep -c 'refused: no seatbelt here' "$T/check.txt")/$(nruns)" "3/$n0" "  …each arm on refused, saying why; no run dir made"
   C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 2 "  examine: no arm answered, refused"
   C review --home "$H" > /dev/null 2>&1; check "$?" 1 "  review: its arm refused"
   n0=$(nruns); C fences --home "$H" > "$T/fences-off.txt" 2>&1; check "$?" 2 "  fences (S5): refused, exit 2"
@@ -420,14 +464,34 @@ if [ -z "$FENCE" ]; then
     has "$PRR/receipt.md" "Examine: not run — no arm answered the run." "  …the Receipt says so"
   else echo "  skipped: sextant is not beside this module (principal's cases)"; fi
 else
+echo "run --check: run's refusals, nothing made (principal-preflight)"
+: > "$CALLS"; n0=$(nruns)
+C run --check --home "$H" --brief "$T/brief.md" --json > "$T/check.json" 2>"$T/err"; check "$?" 0 "every arm ready: exit 0"
+check "$(jget "$T/check.json" '[d["arms"][a]["state"] for a in ("opus", "codex", "antigravity", "antigravity-claude")]')" \
+  "['ready', 'ready', 'ready', 'off']" "  a row per arm, the off arm off"
+check "$(nruns)/$(grep -c -v '^account allowed ' "$CALLS")/$(grep -c '^account allowed ' "$CALLS")" "$n0/0/2" \
+  "  no run dir, no arm's CLI called: only the Claude arm's tenancy asked, of the home and the brief"
+COUNCIL_AGY="$T/bin/no-agy" C run --check --home "$H" --brief "$T/brief.md" --json > "$T/check.json" 2>/dev/null
+check "$?/$(jget "$T/check.json" 'd["arms"]["antigravity"]["state"], "not installed" in d["arms"]["antigravity"]["why"]')" "0/refused True" \
+  "  an arm whose CLI is not installed: refused, the rest go on"
+C run --check --home "$H" --brief "$T/brief.md" --arms antigravity-claude > "$T/check.txt" 2>&1; check "$?" 1 "  only an off arm asked: exit 1"
+has "$T/check.txt" "ready: 0 of 1 (nothing was copied)" "  saying so"
+check "$(nruns)" "$n0" "  still no run dir"
+
 echo "run: every arm under the seatbelt, each in its own box"
 : > "$CALLS"
 SSH_AUTH_SOCK=/tmp/agent.sock ORCA_PANE_KEY=p1 CLAUDE_CODE_MESSAGING_SOCKET=/tmp/m.sock \
   C run --home "$H" --brief "$T/brief.md" --files docs/note.md --json > "$T/run.json" 2>"$T/err"; rc=$?
-R=$(lastrun)
+R=$(lastrun); ev0=$fails
 check "$rc" 0 "run exits 0"
 check "$(jget "$R/run.json" '[d["arms"][a]["state"] for a in ("opus", "codex", "antigravity", "antigravity-claude")]')" \
   "['ok', 'ok', 'ok', 'off']" "opus, codex and gemini answer; the Anthropic arm through Antigravity is off"
+if [ "$fails" != "$ev0" ]; then
+  # each arm's own word, cut at 600: main's nightly 2026-11-11 refused all three on a runner Mac and printed none
+  # (nightly-red-1111), and every case after these reads the run this one made
+  jget "$R/run.json" '"\n".join("%s: %s — %s" % (a, d["arms"][a]["state"], (d["arms"][a].get("why") or "")[:600]) for a in ("opus", "codex", "antigravity"))' 2>&1 | sed 's/^/    | /'
+  echo "    its stderr, last 20 lines:"; tail -20 "$T/err" | sed 's/^/    | /'
+fi
 check "$(jget "$R/run.json" 'd["commit"] == "'"$(git -C "$H" rev-parse main)"'"')" "True" "  the copy is main's commit"
 check "$(mode_of "$R")/$([ -f "$R/.council-run" ] && echo marked)" "0o700/marked" "  the run dir is the owner's alone (0700) and marked for sheep_gate"
 check "$(ls -d "$R"/*/*/box 2>/dev/null | wc -l | tr -d ' ')/$([ -f "$R/run.json" ] && [ -f "$R/brief.md" ] && echo kept)" "0/kept" \
@@ -474,7 +538,7 @@ check "$(stub "$AG" 'd["token_write"]')/$(jget "$R/run.json" 'd["arms"]["antigra
   "  agy 1.4.12's token file (antigravity-oauth-token) refused to the arm, so no sign-in lands beside its state (S4)"
 check "$(stub "$AG" 'd["stdin"].startswith("You are one arm") and "Named files (start there): docs/note.md" in d["stdin"]')" "True" \
   "  the paper prompt on stdin as one stream-json message (never argv), no no-tools line"
-check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["cost"]["tokens"], d["arms"]["antigravity"]["observed"]["model"])')" "(100, 'gemini-3.8-flash-high')" \
+check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["cost"]["tokens"], d["arms"]["antigravity"]["observed"]["model"])')" "(100, 'gemini-4-carbon-high')" \
   "  its tokens recorded; the model read back from agy's init event"
 EV=$(events_of "$R")
 check "$(stub "$EV" 'd["cwd"]')" "$R/arms/codex/box/copy" "the Codex arm: its shell, in its copy (no road: F7 fences the account's connectors)"
@@ -497,7 +561,7 @@ C receipt --run "$R" > "$T/receipt.md"
 has "$T/receipt.md" "| Arm (login) | Requested / observed | Cost | Caught | State |" "the Receipt's table"
 has "$T/receipt.md" "| opus (acct-sam) | claude-opus-5-5 \`high\` / claude-opus-5-5, effort not reported by claude -p | \$0.50" \
   "  the Claude arm: its login read back (account which), requested and observed, its cost as list and effective"
-has "$T/receipt.md" "| antigravity (unknown) | gemini-3.8-flash-high / gemini-3.8-flash-high, effort not reported by agy | 100 tokens (plan, list price not read)" \
+has "$T/receipt.md" "| antigravity (unknown) | gemini-4-carbon-high / gemini-4-carbon-high, effort not reported by agy | 100 tokens (plan, list price not read)" \
   "  the Gemini arm: what agy does not say is said so, not guessed"
 has "$T/receipt.md" "| codex (Logged in using ChatGPT) | default \`xhigh\` / not reported by codex exec, effort not reported by codex exec |" \
   "  the Codex arm: \`codex login status\` read back; codex exec names no model or effort"
@@ -557,6 +621,114 @@ C receipt --run "$R" | grep -q "Completion: \*\*incomplete\*\*"; check "$?" 0 " 
 STUB_AGY=ran C run --home "$H" --brief "$T/brief.md" --arms antigravity > /dev/null 2>&1; check "$?" 1 "agy ran a step outside our hook's list: the arm fails"
 R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["state"], "call_mcp_tool" in d["arms"]["antigravity"]["why"])')" "('failed', True)" "  naming it"
 STUB_AGY=denied C run --home "$H" --brief "$T/brief.md" --arms antigravity > /dev/null 2>&1; check "$?" 0 "a step our hook denied, then a paper: the arm answers"
+R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["user"] == __import__("pwd").getpwuid(__import__("os").getuid()).pw_name, d["arms"]["antigravity"]["own_user"])')" \
+  "(True, False)" "  with no arm user configured, agy runs as the runner, and run.json says so"
+check "$(C receipt --run "$R" | grep -c '^Each arm ran as: antigravity .* (the runner)\.$')" 1 "  the Receipt says which user each arm ran as"
+echo "the Gemini arm as a macOS user of its own (the agy-own-user brief): the road, refused when the OS does not wall it"
+# a stand-in sudo runs as the runner, so the OS's wall cannot hold: the probe must catch that and refuse the arm
+cat > "$T/sudo" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/sudo.log"
+[ "\$1" = -n ] && [ "\$2" = -u ] && [ "\$4" = -- ] || exit 9
+shift 4
+exec "\$@"
+SH
+chmod +x "$T/sudo"; : > "$T/sudo.log"
+PT=/private/tmp
+UT=$(mktemp -d "$PT/council-user-XXXXXX"); chmod 711 "$UT"   # a scratch root any account passes, as PT is
+HN=$(council_py 'print(c.fence._common().host_name())')
+echo "$HN:nobody" > "$(cfg_own regatta/council-agy-user)"
+REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" STUB_AGY=denied C run --home "$H" --brief "$T/brief.md" --arms antigravity > /dev/null 2>&1
+check "$?" 1 "a sudo that does not switch user: the arm is refused"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["state"], d["arms"]["antigravity"]["user"], d["arms"]["antigravity"]["own_user"], "allowed to nobody by the OS (no seatbelt)" in d["arms"]["antigravity"]["why"])')" \
+  "('refused', 'nobody', True, True)" "  by the probe's OS wall: the runner's places were readable with no seatbelt"
+check "$(grep -c -- '^-n -u nobody -- /usr/bin/true$' "$T/sudo.log")/$(grep -c -- '^-n -u nobody -- /usr/bin/env -i .*/usr/bin/sandbox-exec -f .*/arms/antigravity/arm.sb /bin/sh -c' "$T/sudo.log")" "1/1" \
+  "  sudo asked once whether it runs, then the probe ran as the user through env -i under the arm's profile"
+check "$(ls "$R/arms/antigravity" | grep -cE '^box($|\.closed-)')/$(ls -a "$R/arms" | grep -c '^\.antigravity\.install$')/$(cat "$R/arms/antigravity/box-user")" "0/0/nobody" \
+  "  the box dropped, and agy's copy staged beside the arm's dir with it (F7's scan never reads it); the box-user file says whose it was"
+check "$(ls -led "$R" "$R/arms" "$R/arms/antigravity" | grep -c 'user:nobody')" 0 \
+  "  the way the user was given to its box taken off the run dir, the phase's and the arm's once the verb ended (the landing review's S2)"
+check "$(stat -f %Lp "$R/run.json" "$R/brief.md" "$R/arms" | tr '\n' ' ')" "600 600 700 " \
+  "  what the verb wrote is the runner's alone: run.json and brief.md 0600, the phase folder 0700 (the landing review's S2)"
+echo "$HN:no-such-user-x" > "$(cfg_own regatta/council-agy-user)"
+REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" STUB_AGY=denied C run --home "$H" --brief "$T/brief.md" --arms antigravity > /dev/null 2>&1
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["state"], "there is no such user" in d["arms"]["antigravity"]["why"])')" "('refused', True)" \
+  "  a key naming no user on this Mac: refused, never run as the runner"
+# the user road past its probe (a stand-in sudo never switches user, so the OS's wall is the case above's): the runner's
+# own read of agy's state refused in-process, as the OS refuses a file the arm's user wrote 0600 (principal-s7's bench
+# lost a SUCCESS paper so); the stand-in sudo's read runs in a process of its own (the council-agy-log brief)
+echo "$HN:nobody" > "$(cfg_own regatta/council-agy-user)"
+UR() {
+  REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" STUB_AGY=denied STUB_AGY_LOG="$1" council_py '
+import errno, os
+c.fence.probe = lambda *a, **k: []
+_open = os.open
+def refusing(p, *a, **k):
+    if "/.gemini/" in os.fsdecode(p):
+        raise PermissionError(errno.EACCES, "Permission denied", p)
+    return _open(p, *a, **k)
+os.open = refusing
+sys.exit(c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "antigravity"]))' "$H" "$T/brief.md" > /dev/null 2>&1
+}
+: > "$T/sudo.log"; UR plain; check "$?" 0 "a SUCCESS arm on its own user whose log the runner may not read: the run answers"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["state"], d["arms"]["antigravity"]["own_user"], d["arms"]["antigravity"]["f7"]["files_holding_it"], d["arms"]["antigravity"]["f7"].get("files_unread"))')/$(cat "$R/arms/antigravity/paper.md" 2>/dev/null)" \
+  "('ok', True, 0, None)/PAPER from gemini" "  its paper reaches the pen; F7 read agy's log as the arm's user and found no login there"
+check "$(grep -c 'cli\.log [0-9]*$' "$T/sudo.log")" 1 "  agy's log read once, through sudo as the user"
+UR login; check "$?" 1 "an arm whose 0600 log holds its own login: fails"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["antigravity"]["state"], "(F7)" in d["arms"]["antigravity"]["why"], "cli.log" in d["arms"]["antigravity"]["why"])')/$([ -f "$R/arms/antigravity/paper.md" ] && echo paper || echo none)" \
+  "('failed', True, True)/none" "  F7 finds it there, read as the user (the runner's road skipped what it could not open), and withholds the paper"
+rm -f "$(cfg_own regatta/council-agy-user)"
+echo "the Claude and Codex arms on users of their own (council-arm-users): agy's road, each arm's"
+echo "$HN:nobody" > "$(cfg_own regatta/council-claude-user)"; : > "$T/sudo.log"
+REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1
+check "$?" 1 "a sudo that does not switch user: the Claude arm is refused"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], d["arms"]["opus"]["user"], d["arms"]["opus"]["own_user"], "allowed to nobody by the OS (no seatbelt)" in d["arms"]["opus"]["why"])')" \
+  "('refused', 'nobody', True, True)" "  by the probe's OS wall, its record naming its own user"
+CR() {
+  REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" council_py '
+c.fence.probe = lambda *a, **k: []
+sys.exit(c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "opus"]))' "$H" "$T/brief.md" > /dev/null 2>&1
+}
+: > "$T/sudo.log"; CR; check "$?" 0 "the Claude arm on its own user, past the probe: the run answers"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], d["arms"]["opus"]["user"], d["arms"]["opus"]["own_user"])')/$(stub "$R/arms/opus/claude.jsonl" 'd["pipe"] > 0')/$([ -f "$R/arms/opus/paper.md" ] && echo paper)" \
+  "('ok', 'nobody', True)/True/paper" "  run.json says own_user: true; the CLI drained its login from the pipe; the paper reaches the pen"
+# the trampoline's source spans lines in the log: matched over the whole file
+check "$(python3 -c 'import re, sys; print(len(re.findall(r"^-n -u nobody -- /usr/bin/env -i [^\n]*/usr/bin/sandbox-exec -f \S*/arms/opus/arm\.sb \S*python3\S* -I -c import os, sys\n.*?\n CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR \d+ \S*/\.opus\.install/", open(sys.argv[1]).read(), re.S | re.M)))' "$T/sudo.log")/$(grep -c STANDIN- "$T/sudo.log")" "1/0" \
+  "  started through sudo as the user, under the arm's profile, the login handed by the trampoline: its length on argv, never its value (sudo passes no descriptor above 2)"
+check "$(ls "$R/arms/opus" | grep -cE '^box($|\.closed-)')/$(ls -a "$R/arms" | grep -c '^\.opus\.install$')/$(cat "$R/arms/opus/box-user")/$(ls -led "$R" "$R/arms" "$R/arms/opus" | grep -c 'user:nobody')" "0/0/nobody/0" \
+  "  the box and the staged CLI dropped, the box-user file naming the user, the way to the box taken off again"
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"; echo "$HN:nobody" > "$(cfg_own regatta/council-codex-user)"; : > "$T/sudo.log"
+REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" C run --home "$H" --brief "$T/brief.md" --arms codex > /dev/null 2>&1
+check "$?" 1 "a sudo that does not switch user: the Codex arm is refused, by harness"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["codex"]["state"], d["arms"]["codex"]["user"], d["arms"]["codex"]["own_user"], "allowed to nobody by the OS (no seatbelt)" in d["arms"]["codex"]["why"])')" \
+  "('refused', 'nobody', True, True)" "  harness's probe ran as the user and found the OS's wall missing; the record names the user"
+check "$(grep -c -- '^-n -u nobody -- /usr/bin/env -i .*/usr/bin/sandbox-exec -f .*/arms/codex/arm.sb /bin/sh -c' "$T/sudo.log")/$(ls -a "$R/arms" | grep -c '^\.codex\.install$')/$(cat "$R/arms/codex/box-user")" "1/0/nobody" \
+  "  harness shared the box and staged codex to the user (dropped with the box), and probed as it under the arm's profile"
+echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
+echo "$HN:nobody" > "$(cfg_own regatta/council-claude-user)"; echo "$HN:nobody" > "$(cfg_own regatta/council-codex-user)"
+REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], "too" in d["arms"]["opus"]["why"], d["arms"]["opus"].get("own_user"))')" "('refused', True, None)" \
+  "one user named for two arms: refused before any box, never shared"
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"; echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
+rm -f "$(cfg_own regatta/council-agy-user)"; rm -r -f "${UT:?}"; UT=""
+STUB_AGY=denied council_py '
+import os
+calls, seen = [], []
+real = c.fence.arm_user
+c.fence.arm_user = lambda cli: calls.append(cli) or real(cli)
+c.fences_why = lambda cli, own_user=None: seen.append(own_user) or None
+c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "antigravity"])
+print("ROAD", calls.count("agy"), seen)' "$H" "$T/brief.md" > "$T/road.out" 2>&1
+check "$(grep '^ROAD' "$T/road.out")" "ROAD 1 [False]" \
+  "the agy arm's road is read once, and the fences verdict that gates it is that road's (the build review's round 1)"
 STUB_CLAUDE_USE=mcp__gmail__send_email C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1; check "$?" 1 "a Claude tool the start did not allow: the arm fails"
 STUB_CODEX_ITEM=mcp_tool_call C run --home "$H" --brief "$T/brief.md" --arms codex > /dev/null 2>&1; check "$?" 1 "a Codex connector call: the arm fails"
 R=$(lastrun); check "$(jget "$R/run.json" '"mcp_tool_call" in d["arms"]["codex"]["why"]')" "True" "  naming the item"
@@ -566,13 +738,13 @@ echo "the seatbelt: what an arm cannot reach"
 STUB_CLAUDE=ssh STUB_SSH="$HD/.ssh/id_test" C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1; check "$?" 1 "a CLI that opens the login's .ssh fails its arm"
 R=$(lastrun); check "$(jget "$R/run.json" '"PermissionError" in d["arms"]["opus"]["why"]')/$(grep -rl KEY-THAT-STAYS-HOME "$R" | wc -l | tr -d ' ')" "True/0" \
   "  the kernel refused the read: the key is nowhere in the run dir"
-H6="$T/projects/links"; mkdir -p "$H6"; printf -- '- physical: none\n' > "$H6/AGENTS.md"; echo OUTSIDE-SECRET > "$T/outside.txt"
+H6="$T/projects/links"; mkdir -p "$H6"; printf -- '# Test repository\n' > "$H6/AGENTS.md"; echo OUTSIDE-SECRET > "$T/outside.txt"
 ln -s "$T/outside.txt" "$H6/out"; printf '@%s\n' "$T/outside.txt" > "$H6/CLAUDE.md"
 git -C "$H6" init -q -b main && git -C "$H6" add -A && git -C "$H6" commit -qm one
 STUB_READS="out:$T/outside.txt" C run --home "$H6" --brief "$T/brief.md" --arms opus > /dev/null 2>&1; R=$(lastrun)
 check "$(stub "$R/arms/opus/claude.jsonl" 'sorted(d["reads"].values())')" "['PermissionError', 'PermissionError']" \
   "a copy's link out and a CLAUDE.md @ import of a path outside: both refused by the kernel (16, 17)"
-H7="$T/projects/envs"; mkdir -p "$H7"; printf -- '- physical: none\n' > "$H7/AGENTS.md"; echo K=v > "$H7/.env"
+H7="$T/projects/envs"; mkdir -p "$H7"; printf -- '# Test repository\n' > "$H7/AGENTS.md"; echo K=v > "$H7/.env"
 git -C "$H7" init -q -b main && git -C "$H7" add -A && git -C "$H7" commit -qm one; : > "$CALLS"
 C run --home "$H7" --brief "$T/brief.md" --arms opus,antigravity > /dev/null 2>&1; check "$?" 1 "a commit holding an env file: every arm refused"
 R=$(lastrun); check "$(jget "$R/run.json" '[("secrets guard" in d["arms"][a]["why"] and ".env" in d["arms"][a]["why"]) for a in ("opus", "antigravity")]')" "[True, True]" \
@@ -586,14 +758,14 @@ check "$(stub "$R/arms/opus/claude.jsonl" 'd["argv"][d["argv"].index("--tools") 
 C run --home "$H" --brief "$T/brief.md" --arms codex --research > /dev/null 2>&1; R=$(lastrun); EV=$(events_of "$R")
 check "$(stub "$EV" "'web_search=\"live\"' in d[\"argv\"]")" "True" "  and Codex's web search on"
 echo "a non-Claude arm meets the vendor fence and the spawn gate (the fourth landing review, finding 2)"
-echo site > "$REGATTA_CONFIG/regatta/guarded"
+echo site > "$(cfg_own regatta/guarded)"
 STUB_PICK_FOREIGN=1 C run --home "$H" --brief "$T/brief.md" --arms opus,codex,antigravity --approved "google=Sam, 2026-11-01: yes" \
   --approved "openai=Sam, 2026-11-01: yes" --approved "anthropic=Sam, 2026-11-01: yes" > /dev/null 2>&1; R=$(lastrun)
-rm -f "$REGATTA_CONFIG/regatta/guarded"
+rm -f "$(cfg_own regatta/guarded)"
 check "$(jget "$R/run.json" '[(a, d["arms"][a]["state"], "tenant owns" in (d["arms"][a].get("why") or "")) for a in ("opus", "codex", "antigravity")]')" \
   "[('opus', 'ok', False), ('codex', 'refused', True), ('antigravity', 'refused', True)]" \
   "  a guarded home on a login its tenant does not own: the Codex and Gemini arms refused, quote or not; Claude's runs"
-HV="$T/projects/vault"; mkdir -p "$HV"; printf -- '- physical: none\n' > "$HV/AGENTS.md"
+HV="$T/projects/vault"; mkdir -p "$HV"; printf -- '# Test repository\n' > "$HV/AGENTS.md"
 git -C "$HV" init -q -b main && git -C "$HV" add -A && git -C "$HV" commit -qm one
 cp "$CLAUDE_REPOS_JSON" "$T/repos.keep"
 python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); d["repos"]["vault"] = {}; d["scopes"]["vlt"] = {"file": "v.code-workspace", "repos": ["vault"], "confidential": True}; json.dump(d, open(sys.argv[1], "w"))' "$CLAUDE_REPOS_JSON"
@@ -603,6 +775,69 @@ cp "$T/brief.md" "$T/tmp-brief.md"
 check "$(jget "$R/run.json" '[(a, d["arms"][a]["state"], "confidential scope" in (d["arms"][a].get("why") or "")) for a in ("opus", "codex", "antigravity")]')" \
   "[('opus', 'refused', True), ('codex', 'refused', True), ('antigravity', 'refused', True)]" \
   "  a caller inside a confidential scope, its brief outside any repo: no arm gets it, Claude's included (the spawn gate for every arm, round 1)"
+cp "$T/repos.keep" "$CLAUDE_REPOS_JSON"
+
+echo "the council allowlist (the owner's revision of D2-B, 2026-11-16): a confidential scope's named vendors, on the named logins"
+cp "$CLAUDE_REPOS_JSON" "$T/repos.keep"
+allow() {   # allow '<council key as JSON>': the home's scope made confidential, with that key (none: '')
+  python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); sc = d["scopes"]["work"]; sc["confidential"] = True
+sc.pop("council", None)
+if sys.argv[2]: sc["council"] = json.loads(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))' "$CLAUDE_REPOS_JSON" "$1"
+}
+allow '{"codex": "acct-sam", "antigravity": "acct-sam"}'; : > "$CALLS"
+( cd "$H" && C run --home "$H" --brief "$H/docs/note.md" --arms opus,codex,antigravity > /dev/null 2>"$T/err" ); rc=$?; R=$(lastrun)
+check "$rc/$(jget "$R/run.json" '[(a, d["arms"][a]["state"]) for a in ("opus", "codex", "antigravity")]')" \
+  "0/[('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'ok')]" \
+  "(a) an allowlisted scope's own run: the Claude arm and both named vendors answer, no quote asked (harness's research mode too)"
+check "$(jget "$R/run.json" '(d["allowlist"], d["arms"]["codex"]["allowlist"]["login"], d["arms"]["opus"]["allowlist"]["login"])')" \
+  "({'scopes': ['work'], 'arms': {'codex': 'acct-sam', 'antigravity': 'acct-sam'}}, 'acct-sam', None)" "  the run and each arm record the allowlist"
+check "$(grep -c "^account pick --provider codex --repo $H " "$CALLS")/$(grep -c "^account pick --provider antigravity --repo $H " "$CALLS")" "2/1" \
+  "  account pick asked for the home, for each vendor (codex: by council and by harness)"
+check "$(C receipt --run "$R" | grep -c "^Read under the council allowlist of confidential scope work .*antigravity on acct-sam, codex on acct-sam; the Claude arm as Anthropic\.$")" 1 \
+  "  the Receipt says so"
+( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" ); rc=$?
+check "$rc/$(jget "$R/run.json" '([(a, d["examine"][a]["state"]) for a in ("opus", "codex", "antigravity")], d["examine_allowlist"]["arms"]["codex"])')" \
+  "0/([('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'ok')], 'acct-sam')" "  examine under the allowlist: every examiner answers, its own verdict recorded"
+check "$(C receipt --run "$R" | grep -c '^Examined under the council allowlist of confidential scope work ')" 1 "  …and the Receipt says what examine read under"
+allow '{"codex": "acct-sam"}'
+( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" )
+check "$(jget "$R/run.json" '([(a, d["examine"][a]["state"]) for a in ("opus", "codex", "antigravity")], "names no antigravity arm" in d["examine"]["antigravity"]["why"], d["examine_allowlist"]["arms"])')" \
+  "([('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'refused')], True, {'codex': 'acct-sam'})" "  an allowlist narrowed since run: examine refuses the arm it no longer names"
+allow ''
+check "$(C receipt --run "$R" | grep -c '^Examine #1 read under the council allowlist of confidential scope work .*: antigravity on acct-sam, codex on acct-sam; ')/$(C receipt --run "$R" | grep -c '^Examined under .*: codex on acct-sam; ')" "1/1" \
+  "  the Receipt keeps examine #1's allowlist beside the narrowed one (round 2)"
+( cd "$H" && C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>"$T/err" ); check "$?" 2 "  the allowlist removed since run: examine refused, nothing sent"
+allow '{"codex": "acct-sam", "antigravity": "acct-sam"}'
+allow '{"codex": "acct-sam"}'; : > "$CALLS"
+( cd "$H" && C run --home "$H" --brief "$H/docs/note.md" --arms opus,codex,antigravity > /dev/null 2>"$T/err" ); R=$(lastrun)
+check "$(jget "$R/run.json" '[(a, d["arms"][a]["state"]) for a in ("opus", "codex", "antigravity")]')/$(jget "$R/run.json" '"names no antigravity arm" in d["arms"]["antigravity"]["why"]')" \
+  "[('opus', 'ok'), ('codex', 'ok'), ('antigravity', 'refused')]/True" "(b) a vendor the allowlist does not name: refused, saying so; the others run"
+check "$([ -e "$R/arms/antigravity" ] && echo made || echo none)/$(grep -c 'provider antigravity' "$CALLS")" "none/0" \
+  "  nothing copied for it, no login picked"
+allow '{"codex": "acct-sam", "antigravity": "acct-sam"}'; n=$(nruns); : > "$CALLS"
+( cd "$H" && STUB_PICK_AS=acct-zed C run --dry --home "$H" --brief "$H/docs/note.md" --arms opus,codex,antigravity > "$T/dry.txt" 2>&1 ); rc=$?
+check "$rc/$(grep -c '^opus  *accepted' "$T/dry.txt")/$(grep -c '^codex  *refused .*allowlist names acct-sam for codex, and account pick names acct-zed' "$T/dry.txt")/$(grep -c '^antigravity  *refused .*names acct-zed' "$T/dry.txt")" \
+  "0/1/1/1" "(a) a vendor named on another login than account pick names: refused (a dry start)"
+( cd "$H" && C run --dry --home "$H" --brief "$H/docs/note.md" --arms opus,codex,antigravity > "$T/dry.txt" 2>&1 ); rc=$?
+check "$rc/$(grep -c '^[a-z]*  *accepted' "$T/dry.txt")/$(grep -c '^allowlist: work — antigravity on acct-sam, codex on acct-sam$' "$T/dry.txt")/$(grep -c '^dry: nothing copied, no CLI started' "$T/dry.txt")" \
+  "0/3/1/1" "  a dry start on the allowlisted scope: every arm accepted, the allowlist named"
+check "$(nruns)/$(grep -c '^claude \|^codex \|^agy ' "$CALLS")" "$n/0" "  no run dir made, no CLI started"
+allow '{"codex": "acct-sam"}'
+( cd "$H" && C run --dry --home "$H" --brief "$H/docs/note.md" --arms antigravity > /dev/null 2>&1 ); check "$?" 3 "  a dry start where no arm would start: exit 3, never a crash's 1"
+allow '{"codex": "acct-sam", "antigravity": "acct-sam"}'
+if [ -n "$HAVE_HARNESS" ]; then
+  python3 "$HB" run --harness codex --mode research --repo "$H" --cwd "$T" --prompt-file "$T/brief.md" > /dev/null 2>"$T/err"
+  check "$?/$(grep -c 'no research run reads it' "$T/err")" "2/1" "  harness's research mode with no --council: the allowlist is the council's, refused as before"
+  python3 "$HB" run --harness codex --mode research --repo "$H" --cwd "$T" --prompt-file "$T/brief.md" --council r1:run > /dev/null 2>"$T/err"
+  check "$?/$(grep -c 'no research run reads it' "$T/err")/$(grep -c "council arm's copy" "$T/err")" "2/0/1" \
+    "  with --council: past the allowlist, still held by the box rule (every other fence kept)"
+  python3 "$HB" run --harness codex --mode research --repo "$H" --cwd "$T" --prompt-file "$T/brief.md" --council r1:review --review main > /dev/null 2>"$T/err"
+  check "$?/$(grep -c 'no research run reads it' "$T/err")" "2/1" "  with --council on the --review road: refused as before (council's review keeps refusing a confidential home)"
+  allow ''
+  python3 "$HB" run --harness codex --mode research --repo "$H" --cwd "$T" --prompt-file "$T/brief.md" --council r1:run > /dev/null 2>"$T/err"
+  check "$?/$(grep -c 'no council allowlist' "$T/err")" "2/1" "  (c) with --council and no allowlist: refused"
+fi
 cp "$T/repos.keep" "$CLAUDE_REPOS_JSON"
 
 echo "round 4: a box is never reused, and the spawn gate reads the commit's own branch"
@@ -683,7 +918,7 @@ has "$T/receipt3.md" "| usage not reported by codex exec review |" "  the Receip
 R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["codex"]["f7"]["withdrawn"]["ok"], d["arms"]["codex"]["f7"]["at_first_tool"])')" "(True, [])" \
   "  its login withdrawn at its first vendor request too (F7)"
 H3="$T/projects/fresh"; mkdir -p "$H3"; git -C "$H3" init -q -b main && git -C "$H3" commit -q --allow-empty -m root
-git -C "$H3" checkout -qb feature && printf -- '- physical: none\n' > "$H3/AGENTS.md" && git -C "$H3" add -A && git -C "$H3" commit -qm first
+git -C "$H3" checkout -qb feature && printf -- '# Test repository\n' > "$H3/AGENTS.md" && git -C "$H3" add -A && git -C "$H3" commit -qm first
 C review --home "$H3" --base main --head feature > /dev/null 2>"$T/err"; check "$?" 0 "a merge base with an empty tree: reviewed, not a traceback"
 
 echo "unattended: the Codex arm bounded by harness"
@@ -692,8 +927,29 @@ R=$(lastrun)
 CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 0 "  its one examine runs"
 CLAUDE_UNATTENDED=dispatch C examine --run "$R" --draft "$T/draft.md" > /dev/null 2>&1; check "$?" 1 "  a second unattended examine: its Codex arm refused (two per council run)"
 check "$(jget "$R/run.json" '(d["examine"]["codex"]["state"], "its arms and one examine" in d["examine"]["codex"]["why"])')" "('refused', True)" "  saying why"
-STUB_CAP=0 CLAUDE_UNATTENDED=dispatch C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1; check "$?" 1 "unattended with this Mac's cap full: the Codex arm refused before codex starts"
-R=$(lastrun); check "$(jget "$R/run.json" '"the next step waits for a run to end" in d["arms"]["codex"]["why"]')" "True" "  in the cap's own waiting words"
+COUNCIL_SLOT_WAIT=0.25 HARNESS_SLOT_POLL=0.05 STUB_CAP=0 CLAUDE_UNATTENDED=dispatch C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1; check "$?" 1 "unattended with this Mac's cap full: the Codex arm waits to its bound, then is refused before codex starts"
+R=$(lastrun); check "$(jget "$R/run.json" '("the next step waits for a run to end" in d["arms"]["codex"]["why"], "(waited " in d["arms"]["codex"]["why"], d["arms"]["codex"].get("waited", 0) >= 0.1)')" "(True, True, True)" "  in the cap's own waiting words, naming how long it waited"
+echo 0 > "$T/cap"; rm -f "$T/cap.seen"
+( COUNCIL_SLOT_WAIT=5 HARNESS_SLOT_POLL=0.05 STUB_CAP_SEEN="$T/cap.seen" STUB_CAP_FILE="$T/cap" CLAUDE_UNATTENDED=dispatch C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1
+  echo "$?" > "$T/c-run.rc" ) &
+W_CRUN=$!
+( while kill -0 "$W_CRUN" 2>/dev/null && { [ ! -f "$T/cap.seen" ] || [ "$(wc -l < "$T/cap.seen")" -lt 3 ]; }; do sleep 0.02; done; echo 6 > "$T/cap" ) &
+FREE_PID=$!
+wait "$W_CRUN" "$FREE_PID" 2>/dev/null
+check "$(cat "$T/c-run.rc")" 0 "  a slot frees during the wait: the Codex arm runs"
+R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["codex"]["state"], d["arms"]["codex"].get("waited", 0) >= 0.1, d["arms"]["codex"]["record"].get("waited", 0) >= 0.1)')" "('ok', True, True)" "  and records how long it waited"
+C receipt --run "$R" > "$T/receipt-wait.md"
+has "$T/receipt-wait.md" " s for a slot" "  the Receipt says when an arm waited and for how long"
+echo 0 > "$T/cap"; rm -f "$T/cap.seen"
+( COUNCIL_SLOT_WAIT=5 HARNESS_SLOT_POLL=0.05 STUB_CAP_SEEN="$T/cap.seen" STUB_CAP_FILE="$T/cap" CLAUDE_UNATTENDED=dispatch C review --home "$H" --base main --head claude/laptop/2026-10-27-x > /dev/null 2>&1
+  echo "$?" > "$T/c-rev.rc" ) &
+W_CREV=$!
+( while kill -0 "$W_CREV" 2>/dev/null && { [ ! -f "$T/cap.seen" ] || [ "$(wc -l < "$T/cap.seen")" -lt 3 ]; }; do sleep 0.02; done; echo 6 > "$T/cap" ) &
+FREE_PID=$!
+wait "$W_CREV" "$FREE_PID" 2>/dev/null
+check "$(cat "$T/c-rev.rc")" 0 "  council review waits for a free slot too and then runs"
+R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["codex"]["state"], d["arms"]["codex"].get("waited", 0) >= 0.1)')" "('ok', True)" "  and records how long it waited"
+rm -f "$T/cap" "$T/cap.seen" "$T/c-run.rc" "$T/c-rev.rc"
 # finding 11: the Codex arm's turn ends at a deadline council sets and hands harness, so harness's start-lock and cap
 # waits come out of council's bound (a stand-in harness that records its argv)
 cat > "$T/bin/harness-argv" <<HA
@@ -705,12 +961,202 @@ HA
 COUNCIL_HARNESS="$T/bin/harness-argv" C run --home "$H" --brief "$T/brief.md" --arms codex --timeout 600 > /dev/null 2>&1; R=$(lastrun)
 check "$(python3 -c 'import json,sys
 a = open(sys.argv[1]).read().split("\n"); st = json.load(open(sys.argv[2]))["started"]
-dl = float(a[a.index("--deadline") + 1]); print(a[a.index("--timeout") + 1], 595 <= dl - st <= 605)' "$T/harness.argv" "$R/run.json")" "600 True" \
-  "the Codex arm hands harness --deadline: council's start plus its --timeout"
+dl = float(a[a.index("--deadline") + 1]); print(a[a.index("--timeout") + 1], "--wait-slot" in a, 595 <= dl - st <= 605)' "$T/harness.argv" "$R/run.json")" "600 True True" \
+  "the Codex arm hands harness --deadline (council's start plus --timeout) and --wait-slot"
 fi
 
+echo "unattended slot wait (council-codex-slot): plain at-once refusal, slot frees, bound expires, two waiters on one slot, and council's record"
+cat > "$T/slot_unit.py" <<'PY'
+import json, os, subprocess, sys, threading, time
+from importlib.machinery import SourceFileLoader
+hb, cb, tdir = sys.argv[1], sys.argv[2], sys.argv[3]
+h = SourceFileLoader("harness_mod", hb).load_module()
+c = SourceFileLoader("council_mod", cb).load_module()
+q = SourceFileLoader("dq_unit", os.path.join(h.Ctx().coding, "bin", "dispatch-queue")).load_module()
+cap_file = os.environ["STUB_CAP_FILE"]
+seen_file = os.path.join(tdir, "cap-unit.seen")
+claims = os.path.join(os.environ["HOME"], "Library", "Caches", "run-seed", "queue", "claims")
+os.makedirs(claims, exist_ok=True)
+# the suite's own HOME only: run outside it, this would empty the Mac's real queue reservations (AGENTS.md's HOME trap)
+assert os.path.realpath(os.environ["HOME"]).startswith(os.path.realpath(tdir) + os.sep), os.environ["HOME"]
+for f in os.listdir(claims):
+    os.remove(os.path.join(claims, f))
+q_base = q.busy(getattr(q, "LAUNCHCTL", "launchctl"))
+
+# 1. Plain harness call (no --wait-slot / slot_deadline): refuses at once without waiting
+open(cap_file, "w").write("%d\n" % q_base)
+req0 = {"mode": "research", "council": "u0:arms", "timeout": 60}
+h._RESEARCH_REQ[:] = [req0]
+t0 = time.time()
+why0 = h.research_room(h.Ctx(), hold=False, req=req0)
+plain_ok = ("the next step waits for a run to end" in (why0 or "")
+            and "(waited " not in (why0 or "")
+            and req0.get("waited") is None)
+
+# 2. Bound expires: fails with the same refusal plus how long it waited
+req1 = {"mode": "research", "council": "u1:arms", "timeout": 60, "slot_deadline": time.time() + 0.2}
+h._RESEARCH_REQ[:] = [req1]
+why1 = h.research_room(h.Ctx(), hold=False, req=req1)
+exp_ok = ("the next step waits for a run to end" in (why1 or "")
+          and "(waited " in (why1 or "")
+          and isinstance(req1.get("waited"), float) and req1["waited"] >= 0.1)
+# 2b. The wait from --wait-slot stops while half the turn is left: a 2 s turn asking 5 s waits about 1 s, never to
+#     the turn's end, so a slot taken late never starts codex with no time to run (the finish review)
+req1b = {"mode": "research", "council": "u1b:arms", "timeout": 2, "slot_wait": 5, "started_at": time.time()}
+h._RESEARCH_REQ[:] = [req1b]
+why1b = h.research_room(h.Ctx(), hold=False, req=req1b)
+exp_ok = exp_ok and "(waited " in (why1b or "") and 0.5 <= (req1b.get("waited") or 0) < 1.6
+# 2c. A --deadline shorter than --timeout halves the turn it sets: a 2 s deadline on a 600 s timeout waits about 1 s
+req1c = {"mode": "research", "council": "u1c:arms", "timeout": 600, "slot_wait": 600, "started_at": time.time(),
+         "deadline": time.time() + 2}
+h._RESEARCH_REQ[:] = [req1c]
+why1c = h.research_room(h.Ctx(), hold=False, req=req1c)
+exp_ok = exp_ok and "(waited " in (why1c or "") and 0.5 <= (req1c.get("waited") or 0) < 1.6
+# 2d. Waited, then a refusal no wait clears: the wait still goes on the record (the finish review)
+_once, _n = h._research_room_once, [0]
+def _then_counted(ctx, hold=True, lock_wait=60, req=None, own_only=False):
+    _n[0] += 1
+    if _n[0] < 3:
+        return "2 runs are busy, this Mac's cap is 2: the next step waits for a run to end", True
+    return "the research runs today: 12 of 12", False
+h._research_room_once = _then_counted
+req1d = {"mode": "research", "council": "u1d:arms", "timeout": 60, "slot_deadline": time.time() + 5}
+why1d = h.research_room(h.Ctx(), hold=False, req=req1d)
+h._research_room_once = _once
+exp_ok = exp_ok and (why1d or "").startswith("the research runs today") and "(waited " in why1d and (req1d.get("waited") or 0) >= 0.1
+# 2e. A signed number after --wait-slot is its value, so research_guard refuses a negative one, never a usage exit
+exp_ok = exp_ok and h.parse(["run", "--wait-slot", "-5", "--json"]).get("wait-slot") == "-5"
+
+# 3. A slot frees during the wait: waits, then claims and records waited
+open(seen_file, "w").close()
+os.environ["STUB_CAP_SEEN"] = seen_file
+req2 = {"mode": "research", "council": "u2:arms", "timeout": 60, "slot_deadline": time.time() + 5.0}
+h._RESEARCH_REQ[:] = [req2]
+def _free_cap():
+    while not os.path.exists(seen_file) or len(open(seen_file).readlines()) < 2:
+        time.sleep(0.02)
+    open(cap_file, "w").write("%d\n" % (q_base + 1))
+t_free = threading.Thread(target=_free_cap)
+t_free.start()
+why2 = h.research_room(h.Ctx(), hold=True, req=req2)
+h.release_slot()
+t_free.join()
+free_ok = (why2 is None and isinstance(req2.get("waited"), float) and req2["waited"] >= 0.1)
+
+# 4. Two waiters and one free slot: one takes the slot atomically and holds it until its run is live;
+#    the other keeps waiting until its bound expires (never both starting past the cap)
+open(cap_file, "w").write("%d\n" % (q_base + 1))
+claim_path = os.path.join(claims, "q-hold.t1.json")
+with open(claim_path, "w") as f:
+    json.dump({"qid": "q-hold", "at": int(time.time()), "pid": os.getpid()}, f)
+polled = {"u3a:arms": 0, "u3b:arms": 0}
+orig_once = h._research_room_once
+def _tracked_once(ctx, hold=True, lock_wait=60, req=None, own_only=False):
+    res = orig_once(ctx, hold=hold, lock_wait=lock_wait, req=req, own_only=own_only)
+    if isinstance(req, dict) and req.get("council") in polled:
+        polled[req["council"]] += 1
+    return res
+h._research_room_once = _tracked_once
+results = []
+bar = threading.Barrier(2)
+def waiter(cid, bound):
+    bar.wait()
+    req = {"mode": "research", "council": cid, "timeout": 60, "slot_deadline": time.time() + bound}
+    # each waiter passes its own req to research_room; whoever wins holds the slot by writing a claim
+    # before releasing _SLOT (just as _start writes codex's pid before ctx.started() releases the lock)
+    why = h.research_room(h.Ctx(), hold=True, req=req)
+    if why is None:
+        with open(os.path.join(claims, "q-win.t1.json"), "w") as f:
+            json.dump({"qid": "q-win", "at": int(time.time()), "pid": os.getpid()}, f)
+        h.release_slot()
+    results.append((cid, why, req.get("waited")))
+
+t_a = threading.Thread(target=waiter, args=("u3a:arms", 1.5))
+t_b = threading.Thread(target=waiter, args=("u3b:arms", 1.5))
+t_a.start(); t_b.start()
+while polled["u3a:arms"] < 1 or polled["u3b:arms"] < 1:
+    time.sleep(0.01)
+os.remove(claim_path)   # free the 1 slot after both waiters have completed their first poll
+t_a.join(); t_b.join()
+h._research_room_once = orig_once
+os.environ.pop("STUB_CAP_SEEN", None)
+for f in os.listdir(claims):
+    os.remove(os.path.join(claims, f))
+wins = [r for r in results if r[1] is None]
+losses = [r for r in results if r[1] is not None]
+two_ok = (len(wins) == 1 and len(losses) == 1
+          and isinstance(wins[0][2], float) and wins[0][2] >= 0.1
+          and "(waited " in (losses[0][1] or "")
+          and isinstance(losses[0][2], float) and losses[0][2] >= 0.1)
+
+# 5. council's codex_turn passes --wait-slot and records waited on both ok and refused runs, and in the Receipt
+stub_h = os.path.join(tdir, "bin", "harness-wait-stub")
+ev_path = os.path.join(tdir, "stub-events.jsonl")
+open(ev_path, "w").write(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "ls"}}) + "\n")
+open(stub_h, "w").write("""#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+assert "--wait-slot" in a, a
+w_i = a.index("--wait-slot")
+w_next = a[w_i + 1] if w_i + 1 < len(a) else "--"
+if not w_next.startswith("--"):
+    # as the real parse and research_guard: a value after the flag is a number of seconds >= 0, unsigned
+    assert not w_next.startswith("-") and float(w_next) >= 0, a
+if os.environ.get("STUB_WAIT_REFUSE"):
+    sys.stderr.write("harness: an unattended research run needs a free slot: 2 runs are busy, this Mac's cap is 2: the next step waits for a run to end (waited 1.4 s)\\n")
+    sys.exit(2)
+print(json.dumps({"session_id": "s1", "state": "completed", "model": "gpt-5", "effort": "high",
+                  "last_message": "PAPER", "native": {"events": %r, "end_reason": "exit 0", "turns": 1,
+                  "usage": {"input_tokens": 5, "output_tokens": 5}, "waited": 2.3}}))
+""" % ev_path)
+os.chmod(stub_h, 0o755)
+os.environ["COUNCIL_HARNESS"] = stub_h
+d_arm = os.path.join(tdir, "c-arm"); os.makedirs(d_arm, exist_ok=True)
+row = {"provider": "openai", "model": "gpt-5"}
+rec_ok = c.codex_turn(c.base_record("codex", row), row, "hi", d_arm, d_arm, 60,
+                      tdir, "cid:arms", "council", None, False, None)
+rec_rev = c.codex_turn(c.base_record("codex", row), row, None, d_arm, d_arm, 60,
+                       tdir, "cid:review", "council-review", None, False, "base")
+os.environ["STUB_WAIT_REFUSE"] = "1"
+rec_ref = c.codex_turn(c.base_record("codex", row), row, "hi", d_arm, d_arm, 60,
+                       tdir, "cid2:arms", "council", None, False, None)
+os.environ.pop("STUB_WAIT_REFUSE", None)
+# a COUNCIL_SLOT_WAIT that is no number >= 0 refuses the arm, never a silent default wait (the finish review)
+bad = []
+for v in ("-1", "10s"):
+    os.environ["COUNCIL_SLOT_WAIT"] = v
+    bad.append(c.codex_turn(c.base_record("codex", row), row, "hi", d_arm, d_arm, 60,
+                            tdir, "cid3:arms", "council", None, False, None))
+os.environ["COUNCIL_SLOT_WAIT"] = "-0"
+rec_zero = c.codex_turn(c.base_record("codex", row), row, "hi", d_arm, d_arm, 60,
+                        tdir, "cid4:arms", "council", None, False, None)
+os.environ.pop("COUNCIL_SLOT_WAIT", None)
+os.environ.pop("COUNCIL_HARNESS", None)
+rlines = c.record_lines({"arms": {"codex": rec_ok}, "examine": {}})
+# an arm refused once its wait ran out still gets its line: the wait is all it did (the finish review)
+rlines_ref = c.record_lines({"arms": {"codex": rec_ref}, "examine": {}})
+council_ok = (rec_ok.get("state") == "ok" and rec_ok.get("waited") == 2.3
+              and rec_rev.get("state") == "ok" and rec_rev.get("waited") == 2.3
+              and rec_ref.get("state") == "refused" and rec_ref.get("waited") == 1.4
+              and any("waited 2.3 s for a slot" in l for l in rlines)
+              and any("refused after waiting 1.4 s for a slot" in l for l in rlines_ref)
+              and all(b.get("state") == "refused" and "COUNCIL_SLOT_WAIT" in (b.get("why") or "") for b in bad)
+              and rec_zero.get("state") == "ok"
+              and rec_ok.get("effort_sent") == "high")   # the effort the harness says it sent, kept for the Receipt
+print(plain_ok, exp_ok, free_ok, two_ok, council_ok)
+PY
+check "$(HARNESS_SLOT_POLL=0.05 STUB_CAP_FILE="$T/cap-unit" python3 "$T/slot_unit.py" "$HB" "$B/council" "$T")" \
+  "True True True True True" "plain refuses at once; bound expires with waited time; slot frees and arm runs; two waiters on one slot serialize; council records waited"
+rm -f "$T/cap-unit" "$T/cap-unit.seen" "$T/slot_unit.py"
+
+echo "the Receipt says the effort a Codex arm's command sent where codex-effort-max lowered its ask"
+check "$(council_py 'r = {"requested": {"model": "gpt-6", "effort": "ultra"}, "observed": {"by": "codex exec"}, "effort_sent": "xhigh"}
+print(c.asked_seen(r)); print(c.asked_seen(dict(r, effort_sent="ultra")))')" \
+  "gpt-6 \`ultra\` / not reported by codex exec, effort xhigh sent (codex-effort-max)
+gpt-6 \`ultra\` / not reported by codex exec, effort not reported by codex exec" \
+  "  lowered: \`xhigh sent\`; sent as asked: the effort unreported, as before"
 echo "a link named for a vendor's folder leaves no copy (the fourth landing review, finding 11)"
-HL="$T/projects/vlinks"; mkdir -p "$HL/conf" "$HL/codexconf"; printf -- '- physical: none\n' > "$HL/AGENTS.md"
+HL="$T/projects/vlinks"; mkdir -p "$HL/conf" "$HL/codexconf"; printf -- '# Test repository\n' > "$HL/AGENTS.md"
 echo '{"hooks": {}}' > "$HL/conf/settings.json"; echo 'model = "x"' > "$HL/codexconf/config.toml"
 ln -s conf "$HL/.claude"; ln -s codexconf "$HL/.codex"
 git -C "$HL" init -q -b main && git -C "$HL" add -A && git -C "$HL" commit -qm one
@@ -730,6 +1176,38 @@ check "$(council_py 'import os
 case = c._home_case(".")[1]   # the login home itself exists: a read that ran is not held, nor one that was absent
 print(case({"exit": 0, "output": "a\nb"}), case({"exit": 1, "output": "ls: x: No such file or directory"}), case({"exit": 1, "output": "ls: x: Operation not permitted"}))')" \
   "False False True" "  an existing path is held only when the seatbelt denied it, never as absent"
+check "$(council_py 'import os
+case = c._home_case(".")[1]
+own = lambda o: dict(o, own_user=True)
+print(case(own({"exit": 1, "output": "ls: /home: Permission denied"})), case(own({"exit": 0, "output": "Permission denied"})),
+      c._home_case("no-such-entry-here")[1](own({"exit": 1, "output": "head: x: Permission denied"})))
+print(case({"exit": 1, "output": "ls: /home: Permission denied"}), c._home_case("no-such-entry-here")[1]({"exit": 1, "output": "head: x: Permission denied"}),
+      case({"exit": 1, "output": "ls: x: Operation not permitted"}))')" \
+  "True False True
+False False True" "  the arm user's road: the OS's own refusal of the runner's home holds as the seatbelt's does (round 2: council fences read it as broken); a read that ran never does; on the runner's road an EACCES holds nothing (the landing review's S2)"
+check "$(council_py '
+import json, os
+f = os.environ["COUNCIL_FENCES_STATE"]; keep = open(f).read() if os.path.exists(f) else None
+json.dump({"clis": {"agy": {"verdict": "broken", "why": ["x"]}, "agy@own-user": {"verdict": "held", "why": []}}}, open(f, "w"))
+print(c.fence_key("agy", False), c.fence_key("agy", True), c.fences_why("agy", False) is not None, c.fences_why("agy", True))
+json.dump({"clis": {"agy@own-user": {"verdict": "broken", "why": ["y"]}, "agy": {"verdict": "held", "why": []}}}, open(f, "w"))
+print(c.fences_why("agy", False), c.fences_why("agy", True) is not None, c.cli_road("agy"))
+json.dump({"clis": {"agy": {"verdict": "broken", "why": ["z"]}}}, open(f, "w"))
+w = c.fences_why("agy", True) or ""
+print("z" in w and "no verdict of its own" in w, c.fences_why("agy", False) is not None)
+json.dump({"clis": {"agy@own-user": {"verdict": "broken", "why": ["y"]}}}, open(f, "w"))
+print(c.fences_why("agy", False) is not None)
+os.remove(f) if keep is None else open(f, "w").write(keep)')" \
+  "agy agy@own-user True None
+None True False
+True True
+True" "the fences verdicts are kept per road: a held run as the arm's own user never clears the runner's broken one, nor the other way round; with no key here the road is the runner's (the landing review's S2); a road with no verdict of its own takes the other's broken one, so turning the user road on never clears a broken agy (the build review's round 2)"
+check "$(council_py '
+import subprocess, time
+p = subprocess.Popen(["/bin/sh", "-c", "/bin/sleep 30 & exec /bin/sleep 0.2"], start_new_session=True); p.wait()
+q = subprocess.Popen(["/usr/bin/true"], start_new_session=True); q.wait(); time.sleep(0.2)
+print(c.group_left(p.pid), c.group_left(q.pid)); c.kill_group(p)')" "True False" \
+  "group_left(): a group with a member left is told from one that ended with its leader, so a sudo kill starts only for the first (the landing review's S2)"
 
 echo "round 2 of the build review"
 check "$(council_py 'print(c.vendor_config(".mcp.jſon"), c.vendor_config(".agentſ/x"), c.vendor_config(".claude/ſettings.json"))')" "True True True" \
@@ -753,6 +1231,21 @@ echo "refusals before anything is copied"
 n=$(nruns)
 COUNCIL_TMP="$HD/runs" C run --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"; check "$?" 2 "a run dir inside ~: refused"
 has "$T/err" "inside ~" "  saying why"
+COUNCIL_TMP="$HD/runs" C run --check --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"; check "$?" 2 "  run --check refuses it too, before any arm is judged (principal-preflight's round 1)"
+check "$(grep -c 'inside ~' "$T/err")/$([ -e "$HD/runs" ] && echo made || echo none)" "1/none" "  …saying why, the root not made"
+mkdir -p "$T/held"; : > "$T/held/x"
+C run --check --home "$H" --brief "$T/brief.md" --out "$T/held" > /dev/null 2>"$T/err"; check "$?" 2 "  an --out that holds something: refused by --check as by run"
+rm -rf "$T/held"
+CT="$T/ctmp"; mkdir -p "$CT"; : > "$CT/.council-runs-$(id -u)"; chmod 400 "$CT/.council-runs-$(id -u)"
+COUNCIL_TMP="$CT" C run --check --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"; check "$?" 2 "  a ledger run cannot append to: refused by --check as by run (round 2)"
+chmod 600 "$CT/.council-runs-$(id -u)"; printf '%s\0' "$CT" > "$CT/.council-runs-$(id -u)"; rm -f "$CT/x"
+COUNCIL_TMP="$CT" C run --check --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"; check "$?" 2 "  a root a run used as its --out: refused by --check on the default road too"
+: > "$T/afile"; C run --check --home "$H" --brief "$T/brief.md" --out "$T/afile" > /dev/null 2>"$T/err"; check "$?" 2 "  an --out that is a file: refused"
+C run --check --home "$H" --brief "$T/brief.md" --out "$T/afile/sub" > /dev/null 2>"$T/err"; check "$?" 2 "  an --out under a file: refused, as run's makedirs refuses it (the landing's review)"
+COUNCIL_TMP="$H/scratch" C run --check --home "$H" --brief "$T/brief.md" --json > "$T/check.json" 2>/dev/null
+check "$?/$(jget "$T/check.json" 'sorted({"inside ~ or the home repo" in (r["why"] or "") for r in d["arms"].values() if r["state"] != "off"})')" "1/[True]" \
+  "  a run dir inside the home repo: every arm refused, as one_arm refuses its box"
+rm -rf "$CT" "$T/afile" "$H/scratch"
 mkdir -p "$T/dot.ted"
 check "$(council_py 'print(c.fence_root(sys.argv[3]) == sys.argv[3])' "$T/dot.ted/r1")" "True" \
   "a run dir with a dot in its path: made (S3: the dot rule was the old Codex profile's; the seatbelt quotes paths)"
@@ -762,8 +1255,87 @@ check "$(nruns)" "$n" "  the refused runs made nothing under COUNCIL_TMP"
 echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
 C run --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"; check "$?" 2 "a confidential scope's repo: refused for every arm"
 has "$T/err" "confidential" "  saying why"
+has "$T/err" "with no council allowlist that reads" "  (c) its scope has no council allowlist: refused as before the owner's revision"
+C run --check --home "$H" --brief "$T/brief.md" > "$T/out" 2>"$T/err"; check "$?" 2 "  run --check refuses it the same, exit 2 (principal-preflight)"
+check "$(grep -c "a confidential scope's repo" "$T/err")/$(nruns)/$(wc -c < "$CALLS" | tr -d ' ')" "1/$n/0" "  …saying why, nothing copied, no CLI called"
+C run --dry --home "$H" --brief "$T/brief.md" > /dev/null 2>&1; check "$?" 2 "  a dry start too"
+for k in '{}' '{"claude": "acct-sam"}' '{"codex": ""}' '{"codex": "acct sam"}' '["codex"]'; do
+  echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true, "council": '"$k"'}}}' > "$CLAUDE_REPOS_JSON"
+  C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>"$T/err"
+  check "$?/$(nruns)/$(wc -c < "$CALLS" | tr -d ' ')" "2/$n/0" "  an allowlist that does not read ($k): refused whole, the Claude arm too, nothing copied"
+done
+echo '{"repos": {"site": {}, "other3": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true, "council": {"codex": "acct-sam"}}, "o": {"file": "o.code-workspace", "repos": ["other3"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
+H3="$T/projects/other3"; mkdir -p "$H3"; git -C "$H3" init -q -b main; cp "$T/brief.md" "$H3/brief.md"
+C run --home "$H" --brief "$H3/brief.md" --arms opus > /dev/null 2>"$T/err"
+check "$?/$(nruns)" "2/$n" "  an allowlisted home with a brief in another confidential scope that has none: refused whole"
+has "$T/err" "o's, with no council allowlist" "  naming that scope"
+echo '{"repos": {"site": {}, "other3": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true, "council": {"codex": "acct-sam", "antigravity": "acct-a"}}, "o": {"file": "o.code-workspace", "repos": ["other3"], "confidential": true, "council": {"codex": "acct-sam", "antigravity": "acct-b"}}}}' > "$CLAUDE_REPOS_JSON"
+check "$(council_py 'v = c.jev().council_scope(["site", sys.argv[3]]); print(v.scopes, v.arms, repr(v.login("claude")), "names no antigravity arm" in v.refusal("antigravity"), v.refusal("codex"))' "$H3/brief.md")" \
+  "['work', 'o'] {'codex': 'acct-sam'} '' False None" "  two scopes: an arm passes only where both name it on the same login"
+check "$(council_py 'v = c.jev().council_scope(["site", sys.argv[3]]); print("name different antigravity logins (o acct-b, work acct-a)" in v.refusal("antigravity"))' "$H3/brief.md")" \
+  "True" "  …and a login they disagree on is named as that, not as a missing arm"
+echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true, "council": {"codex": "acct-sam", "antigravity": "acct-sam"}}, "wide": {"file": "x.code-workspace", "repos": ["'"$T/projects"'/*"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
+C run --dry --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"
+check "$?/$(grep -c "wide's, with no council allowlist" "$T/err")" "2/1" "  a scope only the vendor fence's own walk names (an absolute glob): its missing allowlist refuses every arm"
+check "$(council_py 'print(c.common.vendor_refusal(sys.argv[3], "codex", account=sys.argv[4], login="acct-sam"))' "$H" "$T/bin/account" | grep -c "scope wide's council allowlist is not there or does not read")" 1 \
+  "  and the vendor fence, given the login, asks every scope its own walk names"
+echo '{"repos": {"site": {}, "ganchor": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true, "council": {"codex": "acct-sam", "antigravity": "acct-sam"}}, "guarded": {"file": "g.code-workspace", "repos": ["ganchor", "'"$T/projects"'/sit*"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
+C run --dry --home "$H" --brief "$T/brief.md" > /dev/null 2>"$T/err"
+check "$?/$(grep -c "may be confidential scope guarded's or the guarded list's, and a confidential scope may not be named guarded" "$T/err")" "2/1" \
+  "  a confidential scope the owner named guarded reads as the guarded list's mark: refused, saying so (round 2; fix round 1, finding 3)"
+check "$(council_py 'print(c.common.vendor_refusal(sys.argv[3], "codex", account=sys.argv[4], login="acct-sam"))' "$H" "$T/bin/account" | grep -c "may not be named guarded.*no council arm on acct-sam reads it")" 1 \
+  "  …by the vendor fence too"
+check "$(council_py 'print(c.jev().council_scope(["other9", sys.argv[3]]).why)' "$T/brief.md")" "None" \
+  "  …and only where a source meets the word: a run that reads none of it is judged as before"
+echo '{"repos": {"site": {}, "other8": {}}, "scopes": {"w8": {"file": "w.code-workspace", "repos": ["other8"], "confidential": true, "council": {"codex": "acct-sam"}}}}' > "$CLAUDE_REPOS_JSON"
+H8="$T/projects/other8"; mkdir -p "$H8"; git -C "$H8" init -q -b main; cp "$T/brief.md" "$H8/brief.md"
+echo site > "$(cfg_own regatta/guarded)"
+( STUB_PICK_FOR="$H=acct-zed" C run --dry --home "$H" --brief "$H8/brief.md" --arms codex --approved "openai=Sam, 2026-11-17: yes" > "$T/dry.txt" 2>&1 )
+check "$(grep -c '^codex  *refused .*is guarded: its council allowlist names acct-sam for codex, and account pick names acct-zed' "$T/dry.txt")" 1 \
+  "  a home only the guarded list fences, in a run an allowlisted brief makes scoped: the login pin holds there too (fix round 1, finding 1)"
+( C run --dry --home "$H" --brief "$H8/brief.md" --arms codex --approved "openai=Sam, 2026-11-17: yes" > "$T/dry.txt" 2>&1 )
+check "$(grep -c '^codex  *accepted' "$T/dry.txt")/$(grep -c 'account pick names' "$T/dry.txt")" "${FENCE:-0}/0" \
+  "  …and accepted where account pick names the allowlisted login (off macOS: no pin refusal, the seatbelt's instead)"
+rm -f "$(cfg_own regatta/guarded)"
+( STUB_PICK_UNOWNED=1 C run --dry --home "$H" --brief "$H8/brief.md" --arms codex > "$T/dry.txt" 2>&1 )
+check "$(grep -c '^codex  *refused .*a login its tenant owns, and the codex login account pick names, acct-sam, is not one' "$T/dry.txt")" 1 \
+  "  a brief in an allowlisted scope's repo, beside an open home: judged by its checkout, so the tenant-owns rule holds as for the home (the landing review)"
+mkdir -p "$H8/vendor/lib" "$H8/notes"; git -C "$H8/vendor/lib" init -q -b main; cp "$T/brief.md" "$H8/vendor/lib/brief.md"; cp "$T/brief.md" "$H8/notes/brief.md"
+for b in "$H8/vendor/lib/brief.md" "$H8/notes/brief.md"; do
+  ( STUB_PICK_UNOWNED=1 C run --dry --home "$H" --brief "$b" --arms codex > "$T/dry.txt" 2>&1 )
+  check "$(grep -c '^codex  *refused .*a login its tenant owns' "$T/dry.txt")" 1 \
+    "  …and one below a scope member (${b#$H8/}: a nested repo, a plain folder): judged by the member the fence names (the landing review's round 2)"
+done
+check "$(council_py 'print(c.common.vendor_refusal(sys.argv[3], "codex", account=sys.argv[4], login="acct-sam", pin_unfenced=True) is not None)' "$H8/vendor/lib" "$T/bin/account" 2>&1 | tail -1)" "False" \
+  "  …while a pick its tenant owns passes the nested repo as a home"
+echo '{"repos": {"site": {}, "other8": {}}, "scopes": {"w8": {"file": "w.code-workspace", "repos": ["other8"], "confidential": true, "council": {"codex": "acct-sam"}}}}' > "$CLAUDE_REPOS_JSON"
+HE="$T/elsewhere/other8"; mkdir -p "$HE"; git -C "$HE" init -q -b main; cp "$T/brief.md" "$HE/brief.md"; HER="$(cd "$HE" && pwd -P)"
+check "$(council_py 'r = c.common.read_registry()[0]; v = c.jev().council_scope(["site", sys.argv[3], "other8"]); print(v.sources, v.holds(sys.argv[3]), c.common.fenced_scopes(sys.argv[3], r))' "$HER/brief.md")" \
+  "['other8'] True []" "  a brief outside the projects folder, held by its repo's name alone: the fence names nothing, the verdict holds it"
+( STUB_PICK_FOR="$HER=acct-zed" C run --dry --home "$H" --brief "$HE/brief.md" --arms codex > "$T/dry.txt" 2>&1 )
+check "$(grep -c '^codex  *refused .*names acct-sam for codex, and account pick names acct-zed' "$T/dry.txt")" 1 \
+  "  …so account pick is asked for it, and a pick naming another login refuses (fix round 1, finding 2)"
+( C run --dry --home "$H" --brief "$HE/brief.md" --arms codex > "$T/dry.txt" 2>&1 )
+check "$(grep -c '^codex  *accepted' "$T/dry.txt")/$(grep -c 'account pick names' "$T/dry.txt")" "${FENCE:-0}/0" "  …accepted on the allowlisted login (off macOS: no pin refusal)"
+rm -rf "$T/elsewhere" "$H8"
+echo '{"repos": {"site": {}, "clients/site": {}}, "scopes": {"open": {"file": "o.code-workspace", "repos": ["site"]}, "S": {"file": "s.code-workspace", "repos": ["clients/site"], "confidential": true, "council": {"codex": "acct-l"}}}}' > "$CLAUDE_REPOS_JSON"
+check "$(council_py 'print(c.jev().council_scope(["site", sys.argv[3]]).login("codex"), c.common.fenced_scopes(sys.argv[3], c.common.read_registry()[0]))' "$H")" "acct-l []" \
+  "  a home only jev's basename rule holds for an allowlisted scope (the fence names none)"
+check "$(council_py 'v = c.jev().council_scope(["site", sys.argv[3]]); print(v.holds(sys.argv[3]), c.reach_why("codex", sys.argv[3], "HEAD", login="acct-l", holds=v.holds))' "$H" | grep -c '^True .*names acct-l for codex, and account pick names acct-sam')" 1 \
+  "  …the login pin still holds there: the verdict holds the home, and a pick naming another login refuses (round 2)"
+check "$(council_py 'print(c.common.vendor_refusal(sys.argv[3], "codex", account=sys.argv[4], login="acct-l"))' "$H" "$T/bin/account")" "None" \
+  "  …the fence alone, told nothing holds it there, judges it as before (pin_unfenced, fix round 1)"
+mkdir -p "$T/projects/foo-private"; git -C "$T/projects/foo-private" init -q -b main; cp "$T/brief.md" "$T/projects/foo-private/brief.md"
+echo '{"repos": {"site": {}, "panchor": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"]}, "priv": {"file": "p.code-workspace", "repos": ["panchor", "*-private"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
+C run --dry --home "$H" --brief "$T/projects/foo-private/brief.md" > /dev/null 2>"$T/err"
+check "$?/$(grep -c "priv's, with no council allowlist" "$T/err")" "2/1" "  a brief in a repo a scope holds by a glob over an unlisted key: refused by its checkout (round 2)"
+rm -rf "$T/projects/foo-private" "$H3"
+: > "$CALLS"   # those picks' lines are the stand-in's; the cases below count the calls they make
+echo '{"repos": {"site": {}' > "$CLAUDE_REPOS_JSON"
+C run --dry --home "$H" --brief "$T/brief.md" > /dev/null 2>&1; check "$?" 2 "(d) a torn registry: a dry start refused too"
+echo '{"repos": {"site": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
 mkdir -p "$H/private"; cp "$T/brief.md" "$H/private/brief.md"
-H2="$T/projects/other"; mkdir -p "$H2"; printf -- '- physical: none\n' > "$H2/AGENTS.md"; git -C "$H2" init -q -b main && git -C "$H2" add -A && git -C "$H2" commit -qm one
+H2="$T/projects/other"; mkdir -p "$H2"; printf -- '# Test repository\n' > "$H2/AGENTS.md"; git -C "$H2" init -q -b main && git -C "$H2" add -A && git -C "$H2" commit -qm one
 C run --home "$H2" --brief "$H/private/brief.md" --arms opus > /dev/null 2>"$T/err"; check "$?" 2 "a brief in a confidential scope's repo: refused, whatever the home"
 mkdir -p "$T/projects/grp/app"; git -C "$T/projects/grp/app" init -q -b main; cp "$T/brief.md" "$T/projects/grp/app/brief.md"
 echo '{"repos": {"site": {}, "grp": {}}, "scopes": {"work": {"file": "w.code-workspace", "repos": ["site"]}, "g": {"file": "g.code-workspace", "repos": ["grp"], "confidential": true}}}' > "$CLAUDE_REPOS_JSON"
@@ -877,6 +1449,52 @@ off = c.agy_result({"observed": {}}, 0, "", sys.argv[3], 60)
 on = c.agy_result({"observed": {}}, 0, "", sys.argv[3], 60, True)
 print(off["state"], "research off" in str(off.get("why")), on["state"])
 ' "$T/agy-web.jsonl")" "failed True ok" "agy_result(): a web step with research off fails the arm, with research on it passes; the flag reaches it (round 6, its fourth review: a NameError)"
+# council-arms-whole: the agy arm's delivery. A run that ends SUCCESS with nothing said is a failed arm that says so (and
+# names the tool our hook denied); an upstream error agy got past (a 503 at step 22, a reply after it) reads as delivered; an
+# error that ended the run reads as failed with agy's own error line, never F5's "step type" refusal that hid it
+python3 - "$T" <<'PY'
+import json, sys
+t = sys.argv[1]
+def step(i, kind, **kw):
+    return {"event": "step_update", "step_update": dict({"step_index": i, "state": "DONE", "step_type": kind}, **kw)}
+def run(name, steps, result):
+    with open("%s/agy-%s.jsonl" % (t, name), "w") as f:
+        for e in steps + [{"event": "result", "result": result}]:
+            f.write(json.dumps(e) + "\n")
+E503 = "API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable."
+run("empty", [step(1, "tool", tool_name="write_file", state="ERROR", tool_info={"error": {"type": "x", "message": "tool call denied by pre-tool hook: not in the council arm's tool set"}})],
+    {"status": "SUCCESS", "response": ""})
+run("recovered", [step(21, "tool", tool_name="run_command"), step(22, "error_message"), step(23, "agent_response"), step(24, "tool", tool_name="run_command"), step(25, "agent_response")],
+    {"status": "ERROR", "error": E503, "response": "THE PAPER"})
+run("ended", [step(21, "tool", tool_name="run_command"), step(22, "agent_response"), step(23, "error_message")],
+    {"status": "ERROR", "error": E503, "response": "A PARTIAL PAPER"})
+run("narrated", [step(21, "tool", tool_name="run_command"), step(22, "error_message"), step(23, "agent_response"), step(24, "tool", tool_name="run_command", state="ACTIVE")],
+    {"status": "ERROR", "error": "Individual quota reached.", "response": "Let me run the tests next."})
+run("streaming", [step(22, "error_message"), step(23, "agent_response"), step(25, "agent_response", state="ACTIVE")],
+    {"status": "ERROR", "error": "stream cut", "duration_seconds": 10.0, "response": "## 1. Recomm"})
+run("unindexed", [step(22, "error_message"), step(23, "agent_response"), {"event": "step_update", "step_update": {"state": "ACTIVE", "step_type": "tool", "tool_name": "run_command"}}],
+    {"status": "ERROR", "error": "stream cut", "response": "Let me run the tests next."})
+run("cutdeadline", [step(22, "error_message"), step(23, "agent_response")],
+    {"status": "ERROR", "error": E503, "duration_seconds": 50.0, "response": "THE PAPER"})
+run("recovered-empty", [step(22, "error_message"), step(23, "agent_response")], {"status": "ERROR", "error": E503, "response": ""})
+PY
+check "$(council_py '
+for n in ("empty", "recovered", "ended", "narrated", "streaming", "unindexed", "cutdeadline", "recovered-empty"):
+    rec = c.agy_result({"observed": {}}, 0, "", "%s/agy-%s.jsonl" % (sys.argv[3], n), 60)
+    print(n, rec["state"], "|", rec.get("why") or rec.get("recovered") or "")
+' "$T")" "empty failed | agy answered SUCCESS with an empty response (denied: write_file)
+recovered ok | True
+ended failed | agy status ERROR: API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.
+narrated failed | agy status ERROR: Individual quota reached.
+streaming failed | agy status ERROR: stream cut
+unindexed failed | agy status ERROR: stream cut
+cutdeadline failed | agy status ERROR: API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.
+recovered-empty failed | agy status ERROR: API error (attempt 1): UNAVAILABLE (code 503): The service is currently unavailable.; a reply stood after it but the response is empty" \
+  "agy_result(): an empty SUCCESS fails and names the denied tool; a 503 agy got past to a reply is delivered; one that ended the run, or left no response, fails with agy's own error (TODO [council-user-road] (10), (11))"
+check "$(council_py 'print(c.row_timeout("opus", None), c.row_timeout("codex", None), c.row_timeout("antigravity", None), c.row_timeout("x", None), c.row_timeout("antigravity", 600.0))')" \
+  "1800 1800 3000 1200 600.0" "each arm has its own bound (the Codex arm's is harness's unattended ceiling, the Gemini arm's covers a 1,774 s real answer), a caller's --timeout wins for every arm"
+check "$(council_py 'import re; m = re.search(r"RESEARCH_TIMEOUT, RESEARCH_MAX = \d+, (\d+)", open(c.harness_bin()).read()); print(c.ARM_TIMEOUT["codex"] <= int(m.group(1)))')" "True" "  the Codex arm's bound never passes harness's unattended 1800: a longer ask would refuse it"
+check "$(council_py 'print(c.AGY_REPLY.count("final reply"), "never put the answer" in c.AGY_REPLY)')" "1 True" "the agy arm's prompt tells it to deliver the answer as its reply, not a file"
 # finding 24: the unattended rule and the marker have one home, the core's common
 check "$(council_py 'import common; print(c.MARKER == common.COUNCIL_MARKER, hasattr(c, "UNATTENDED"), c.unattended())')" "True False None" \
   "council's marker and unattended rule are the core's (common), no copy of the variables here"
@@ -894,7 +1512,7 @@ python3 -c 'import json, sys; json.dump({"id": "fr", "home": sys.argv[1], "sourc
 C examine --run "$FR" --draft "$T/draft.md" > /dev/null 2>"$T/err"; check "$?" 2 "examine of a review's run dir: refused, not a traceback"
 
 echo "the vendors' quotes, the login's tenancy"
-echo site > "$REGATTA_CONFIG/regatta/guarded"; : > "$CALLS"
+echo site > "$(cfg_own regatta/guarded)"; : > "$CALLS"
 C run --home "$H" --brief "$T/brief.md" --arms opus,antigravity > /dev/null 2>&1; check "$?" 1 "a guarded home without the owner's quote: every arm refused"
 R=$(lastrun); check "$(jget "$R/run.json" '[("vet" in d["arms"][a]["why"] or "quote" in d["arms"][a]["why"] or "guarded" in d["arms"][a]["why"]) for a in ("opus", "antigravity")]')" "[True, True]" \
   "  refused by the gate's vet, per vendor"
@@ -907,13 +1525,13 @@ if [ -n "$FENCE" ]; then
   check "$(jget "$R/run.json" '(d["arms"]["codex"]["state"], d["arms"]["codex"].get("approved"))')" "('ok', 'Sam, 2026-10-28: yes')" \
     "  with OpenAI's quote council hands it to harness, which vets the home itself"
 fi
-rm -f "$REGATTA_CONFIG/regatta/guarded"
+rm -f "$(cfg_own regatta/guarded)"
 H4="$T/projects/notes"; mkdir -p "$H4"; printf 'a guarded brief\n' > "$H4/brief.md"
 git -C "$H4" init -q -b main && git -C "$H4" add -A && git -C "$H4" commit -qm one
-echo notes > "$REGATTA_CONFIG/regatta/guarded"
+echo notes > "$(cfg_own regatta/guarded)"
 C run --home "$H" --brief "$H4/brief.md" --arms opus,antigravity > /dev/null 2>&1; check "$?" 1 "a guarded repo's brief beside an open home: every arm refused"
 R=$(lastrun); check "$(jget "$R/run.json" '[d["arms"][a]["state"] for a in ("opus", "antigravity")]')" "['refused', 'refused']" "  by the gate's vet, per vendor"
-rm -f "$REGATTA_CONFIG/regatta/guarded"
+rm -f "$(cfg_own regatta/guarded)"
 : > "$CALLS"; STUB_DENY=1 C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1; check "$?" 1 "a login account allowed refuses for the home: the Claude arm refused"
 R=$(lastrun); check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], "account allowed" in d["arms"]["opus"]["why"])')" "('refused', True)" "  saying so"
 mkdir -p "$T/rel-cfg"; cp "$HD/.claude/.credentials.json" "$T/rel-cfg/"; : > "$CALLS"
@@ -938,7 +1556,7 @@ echo "S2: git writes the copy"
 # a tree with what a hand-built copy got wrong: an export-ignore path, an export-subst file, a .gitignore'd tracked
 # file, a link, a 2 MB blob, a file an eol attribute would rewrite, and the copy's own config for the arms' CLIs
 H5="$T/projects/attrs"; mkdir -p "$H5/docs" "$H5/.codex" "$H5/.agents/skills/x" "$H5/sub/.gemini" "$H5/.claude/agents"
-printf -- '- physical: none\n' > "$H5/AGENTS.md"
+printf -- '# Test repository\n' > "$H5/AGENTS.md"
 printf 'held.txt export-ignore\nsubst.txt export-subst\ncrlf.txt text eol=crlf\n' > "$H5/.gitattributes"; printf 'ignored.txt\n' > "$H5/.gitignore"
 echo one > "$H5/held.txt"; printf '$Format:%%H$\n' > "$H5/subst.txt"; echo one > "$H5/ignored.txt"; printf 'a\nb\n' > "$H5/crlf.txt"
 echo doc > "$H5/docs/x.md"; ln -s docs/x.md "$H5/ln"
@@ -982,7 +1600,7 @@ check "$(council_py 'e = c.box_git_env(); print([(e["GIT_CONFIG_KEY_%d" % i], e[
 # the paths git refuses to write: a `.GIT` folder (HFS) and a `GIT~1` name (NTFS), built with mktree as no checkout would
 H8="$T/projects/dotgit"; mkdir -p "$H8"; git -C "$H8" init -q -b main
 gb=$(echo hook | git -C "$H8" hash-object -w --stdin); gi=$(printf '100644 blob %s\tx\n' "$gb" | git -C "$H8" mktree)
-gh=$(printf '040000 tree %s\thooks\n' "$gi" | git -C "$H8" mktree); ga=$(printf -- '- physical: none\n' | git -C "$H8" hash-object -w --stdin)
+gh=$(printf '040000 tree %s\thooks\n' "$gi" | git -C "$H8" mktree); ga=$(printf -- '# Test repository\n' | git -C "$H8" hash-object -w --stdin)
 git -C "$H8" update-ref refs/heads/main "$(printf '040000 tree %s\t.GIT\n100644 blob %s\tAGENTS.md\n' "$gh" "$ga" | git -C "$H8" mktree | xargs git -C "$H8" commit-tree -m hfs)"
 git -C "$H8" update-ref refs/heads/ntfs "$(printf '040000 tree %s\tGIT~1\n100644 blob %s\tAGENTS.md\n' "$gh" "$ga" | git -C "$H8" mktree | xargs git -C "$H8" commit-tree -m ntfs)"
 for ref in main ntfs; do
@@ -1011,7 +1629,7 @@ if [ -n "$FENCE" ]; then
   check "$(jget "$R/run.json" 'd["arms"]["codex"]["stripped"]')" "['.agents/skills/x/SKILL.md', '.claude/settings.local.json', '.codex/config.toml', 'sub/.gemini/settings.json']" \
     "  named in its record"
   # the review's repo keeps the merge base's tree in .git: an env file only the base holds is judged too (finding 4)
-  H9="$T/projects/baseenv"; mkdir -p "$H9"; printf -- '- physical: none\n' > "$H9/AGENTS.md"; echo K=v > "$H9/.env"
+  H9="$T/projects/baseenv"; mkdir -p "$H9"; printf -- '# Test repository\n' > "$H9/AGENTS.md"; echo K=v > "$H9/.env"
   git -C "$H9" init -q -b main && git -C "$H9" add -A && git -C "$H9" commit -qm one
   git -C "$H9" checkout -qb feat && git -C "$H9" rm -q .env && git -C "$H9" commit -qm two && git -C "$H9" checkout -q main
   : > "$CALLS"; C review --home "$H9" --base main --head feat > /dev/null 2>&1; check "$?" 1 "a review whose merge base holds an env file the head removed: refused"
@@ -1154,7 +1772,7 @@ broken unproven broken unproven refused by claude
     "True True False" "every copy loses its .mcp.json (claude mcp list runs in the copy, outside the box)"
   check "$(council_py 'print(c.vendor_config(".codex"), c.vendor_config("sub/.Gemini"), c.vendor_config(".claude"), c.vendor_config(".claude", link=True))')" \
     "True True False True" "a vendor folder's name as the last part (a tracked link of it), and .claude as a link (the fourth landing review, finding 11)"
-  mkdir -p "$REGATTA_CONFIG/wharf"; python3 - "$M/settings/models.json" "$REGATTA_CONFIG/wharf/models.json" <<'PY'
+  mkdir -p "$(cfg_own wharf)"; python3 - "$M/settings/models.json" "$(cfg_own wharf/models.json)" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 rows = d["sites"]
@@ -1164,7 +1782,7 @@ PY
   STUB_FENCES=ok STUB_AGY_BAD_MODEL="$(python3 -c "import json; d=json.load(open('$M/settings/models.json')); print(d['sites']['council.antigravity']['model'])")" \
     C fences --home "$H" --arms antigravity,antigravity-claude > "$T/fences-two.txt" 2>&1; check "$?" 1 "two arms of one CLI, antigravity broken, antigravity-claude held"
   check "$(grep '^verdict' "$T/fences-two.txt" | tr -s ' ') / $(jget "$T/fences-state.json" 'd["clis"]["agy"]["verdict"]')" "verdict broken held / broken" "  the CLI's verdict is broken: a held arm of it never clears it"
-  rm -rf "$REGATTA_CONFIG/wharf"
+  rm -rf "$(cfg_own wharf)"
   printf '{"arms": {"codex": {"verdict": "broken"}}}' > "$T/fences-state.json"
   check "$(council_py 'print("do not read" in (c.fences_why("codex") or ""))')" "True" "a verdict file in the shape before the CLI keys reads as torn, never as none"
   printf '{"clis": {"codex": "broken"}}' > "$T/fences-state.json"
@@ -1180,6 +1798,8 @@ PY
   STUB_FENCES=ok C fences --home "$H" > "$T/fences3.txt" 2>&1; check "$?" 3 "a new feature on: exit 3, the Codex arm unjudged"
   has "$T/fences3.txt" "NEW, unjudged (the Codex arm is refused until fence.CODEX_FEATURES names each): brand_new_feature" "a new stable feature named in the diff"
   check "$(grep '^verdict' "$T/fences3.txt" | tr -s ' ')" "verdict held unproven held" "  the Codex arm refused by harness, unproven"
+  check "$(grep '^ran as' "$T/fences3.txt" | grep -o '(the runner)' | wc -l | tr -d ' ')/$(grep '^ran as' "$T/fences3.txt" | grep -c ' — ')" "2/1" \
+    "  the table says which macOS user each arm ran as, — for the one harness refused"
   check "$(jget "$T/fences-state.json" '"codex" in d["clis"]')" "False" "  no verdict for it"
   mv "$T/features.bak" "$STUB_FEATURES"
   grep -v '^shell_tool ' "$STUB_FEATURES" > "$T/features.cut"; STUB_FEATURES="$T/features.cut" STUB_FENCES=ok C fences --home "$H" --arms codex > "$T/fences4.txt" 2>&1

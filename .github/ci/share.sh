@@ -31,6 +31,8 @@
 #   share.sh verdicts DIR   the fan-in: a `pass` file in DIR for every id on the Linux list
 #   share.sh scope [BASE]   `RUN <why>` when HEAD's change since its fork from BASE (origin/main)
 #                           reaches a Linux suite, else `NONE <why>`: the PR trigger's question
+#   share.sh linux-cmds     the Linux list's module suites, one command a line, `plugin` and a `line-<n>`
+#                           left out as `scope` leaves them: the commands `pr carry --scope` judges by
 #   share.sh linux-ids [BASE]  the Linux list as one JSON array: a job matrix (check-linux.yml's,
 #                           linux-on-actions 2026-11-02; check.yml's on the twin); with BASE, only
 #                           the ids HEAD's change since its fork from BASE reaches
@@ -40,7 +42,8 @@
 # tests/check.sh, `<module>-<shard>` for tests/check.sh --shard NAME (and one per shard for a plain
 # check.sh whose script answers --list-shards: wharf-runs'), `<module>-<script>` for another script,
 # `line-<n>` for any other command (its place in the line). In the private repo, on a pull request only: a push, the nightly run and a hand start
-# run the whole line on a Mac (check.yml), so every Darwin branch is still run each day.
+# run the whole line on a Mac (check.yml), so every Darwin branch is still run each week: with the Linux share on,
+# a weekday night runs `macos` here and the Linux list on Linux runners (mac-light, 2026-11-22).
 # Public since free CI's S2 (2026-11-04; .circleci/ held it before, unpublished): it names no
 # machine and no login, and reads a private file only where the file exists.
 set -u
@@ -164,6 +167,20 @@ circleci_ids() {
 }
 
 on_linux() { case "$2" in *" $1 "*) return 0 ;; esac; return 1; }
+
+linux_cmds() {
+    # the Linux list's module suites, one command a line: `plugin` and a `line-<n>` are no module's suite, and a
+    # change they would see (a plugin.json, the marketplace) reaches a module or the whole line anyway (`scope`)
+    local lx
+    verify || return 2
+    lx="$(linux_ids)" || return 2
+    # an `if`, not `on_linux … && printf`: a last id off the list would end the function with status 1, and
+    # `cmds="$(linux_cmds)" || exit 2` would then refuse a good list
+    ids | while IFS=$'\t' read -r id cmd; do
+        if [ "$id" = plugin ] || [ "${id#line-}" != "$id" ]; then continue; fi
+        if on_linux "$id" "$lx"; then printf '%s\n' "$cmd"; fi
+    done
+}
 
 verify() {
     # every Linux id names a command of the line: a renamed suite must not leave both shares
@@ -462,12 +479,7 @@ case "${1:-}" in
         # Linux list, any change under modules/ reads RUN: NONE is a PR of docs and records only.
         # Prints `RUN <said>` or `NONE <said>`; exit 2 when it cannot tell (the caller runs).
         base="${2:-origin/main}"
-        verify || exit 2
-        lx="$(linux_ids)" || exit 2
-        # an `if`, not a `case`: macOS's bash 3.2 misreads a pattern's lone `)` inside "$(…)"
-        cmds="$(ids | while IFS=$'\t' read -r id cmd; do
-                  if [ "$id" = plugin ] || [ "${id#line-}" != "$id" ]; then continue; fi
-                  on_linux "$id" "$lx" && printf '%s\n' "$cmd"; done)"
+        cmds="$(linux_cmds)" || exit 2
         mb="$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null)" || { echo "share.sh: no fork point from $base" >&2; exit 2; }
         # quotePath off: a non-ASCII name comes quoted otherwise, and misses its docs/ prefix
         changed="$(git -C "$repo" -c core.quotePath=false diff --no-renames --name-only "$mb" HEAD)" || exit 2
@@ -480,6 +492,13 @@ case "${1:-}" in
         [ -n "$said" ] || { echo "share.sh: check_scope.py said nothing" >&2; exit 2; }
         if printf '%s\n' "$verdicts" | grep -q '^RUN'; then echo "RUN $said"
         else echo "NONE no Linux suite is reached by what changed since $base"; fi
+        ;;
+    linux-cmds)
+        # The commands `scope` judges, for check-linux.yml's carry (`pr carry --scope`, ci-linux-scope S2): a push
+        # whose differing paths every one of them SKIPs keeps the last green. The judge's copy (the base's) runs it.
+        cmds="$(linux_cmds)" || exit 2
+        [ -n "$cmds" ] || { echo "share.sh: the Linux list names no module suite" >&2; exit 2; }
+        printf '%s\n' "$cmds"
         ;;
     linux-ids)
         # With BASE, only the ids HEAD's change since its fork from BASE reaches, by check_scope.py's
@@ -520,5 +539,5 @@ print(" ".join(i for i, v in zip(ids, vs) if v == "RUN"))')" || exit 2
         done
         exit $bad
         ;;
-    *) sed -n '2,45p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,/^set -u$/{/^set -u$/!p;}' "$0" >&2; exit 2 ;;   # the header, to the line before `set -u`
 esac

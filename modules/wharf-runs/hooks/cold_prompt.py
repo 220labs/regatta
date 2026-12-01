@@ -86,11 +86,16 @@ except Exception as exc:  # a broken core as well as a missing one: never exit 1
 # queue still arrives warm (design section 2b).
 COLD_S = 55 * 60
 # Price of re-writing the context, per million tokens, at the 1-hour write (2x base): Opus 5.5
-# base $4 → $8, Fable 5.1 base $10 → $20 (pricing page, read 2026-10-04; design section 3).
-WRITE_PER_M = {"opus": 8.0, "fable": 20.0, "sonnet": 6.0}
+# base $4 → $8 (pricing page, read 2026-10-04; design section 3), Fable 5.2 base $8 → $16 (read
+# 2026-11-09: the `fable` alias is 5.2 since Claude Code 2.1.321), Sonnet 5.5 base $2 → $4 (usage-report's
+# row). A family's row is its newest model; an older id whose price differs keeps its own row in
+# WRITE_PER_ID (each the 1-hour write of its usage-report PRICES row).
+WRITE_PER_M = {"opus": 8.0, "fable": 16.0, "sonnet": 4.0}
+WRITE_PER_ID = {"claude-fable-5-1": 20.0, "claude-fable-5": 20.0, "claude-opus-5": 10.0}
 RUNNER = os.environ.get("CLAUDE_AUTOFINISH_RUN") or str(Path(__file__).resolve().parent.parent / "bin" / "autofinish-run")
 RUN_TIMEOUT_S = 45  # autofinish-run returns once dispatch has said whether the run began, within its typed bound (40 + 3 s; not confirmed exits 0), after its origin gate and ending a warm run (30 s cap for --by typed, less what the gate spent); its account pick is --cached
-ORIGIN_RC = 6  # autofinish-run's origin gate refused: origin's branch holds what this tip lacks, and nothing ran
+ORIGIN_MOVED_S = 10  # the warm road's origin_moved() bound across ls-remote and merge-base, deducted from RUN_TIMEOUT_S
+ORIGIN_RC = getattr(common, "ORIGIN_RC", 6)  # autofinish-run's origin gate refused: origin's branch holds what this tip lacks, and nothing ran
 
 
 def now():
@@ -117,6 +122,11 @@ def last_call(path):
 def family(model):
     m = model.lower()
     return next((k for k in WRITE_PER_M if k in m), "opus")
+
+
+def write_per_m(model):
+    """The 1-hour write price for this model: its own row, else its family's."""
+    return WRITE_PER_ID.get((model or "").lower()) or WRITE_PER_M[family(model)]
 
 
 def model_name(model):
@@ -158,18 +168,22 @@ def handover_context(ctx, model, top, sid):
             f"the owner its line. The owner's `/finish --here` always runs it in this tab.")
 
 
-def origin_moved(cwd, branch):
+def origin_moved(cwd, branch, budget=ORIGIN_MOVED_S):
     """True when origin's branch holds what this tip lacks: a commit not here, or one the tip does not contain.
-    What cannot be read is False, as the runner's own gate passes it, and a warm session goes on as before."""
+    What cannot be read inside `budget` is False, as the runner's own gate passes it, and a warm session goes on as before."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    end = time.monotonic() + budget
     try:
         r = subprocess.run(["git", "-C", cwd, "ls-remote", "origin", "refs/heads/" + branch],
-                           capture_output=True, text=True, timeout=10, env=env)
+                           capture_output=True, text=True, timeout=max(0.5, end - time.monotonic()), env=env)
         remote = (r.stdout.split() or [""])[0]
         if r.returncode or not remote:
             return False
+        left_s = end - time.monotonic()
+        if left_s <= 0:
+            return False
         return subprocess.run(["git", "-C", cwd, "merge-base", "--is-ancestor", remote, "HEAD"],
-                              capture_output=True, timeout=10).returncode != 0
+                              capture_output=True, timeout=left_s).returncode != 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -200,6 +214,7 @@ def decide(data):
         return None
     if not common.autofinish_armed():
         return None
+    started = time.monotonic()
     cwd = data.get("cwd") or os.getcwd()
     r = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
                        capture_output=True, text=True, timeout=10)
@@ -226,13 +241,21 @@ def decide(data):
                 return None
             return "context", handover_context(ctx, model, top, data.get("session_id"))
     # priced before the runner starts: nothing may raise once it has detached
-    price = common.cost_text(ctx * WRITE_PER_M[family(model)] / 1e6)
+    price = common.cost_text(ctx * write_per_m(model) / 1e6)
     cmd = [RUNNER, top] + runner_args()
     if data.get("session_id"):
         cmd += ["--session", data["session_id"]]  # this panel's own lock is no refusal
+    override_s = os.environ.get("COLD_PROMPT_TIMEOUT")
+    run_s = float(override_s) if override_s else max(5.0, RUN_TIMEOUT_S - (time.monotonic() - started))
+    run_env = None
+    if not override_s and not os.environ.get("AUTOFINISH_SEND_BUDGET"):
+        # autofinish-run's typed margin is 3 s (SEND_BUDGET_TYPED 40 + 3 < 45): deduct what decide() spent before the
+        # runner (origin_moved) so its checks, strict reads and verdict bound finish inside run_s, never past RUN_TIMEOUT_S
+        budget_s = min(40, max(1, int(run_s - (4.5 if run_s >= 8 else 3.5))))
+        run_env = dict(os.environ, AUTOFINISH_SEND_BUDGET=str(budget_s))
+    head_before = head(cwd) if moved else None
     try:
-        run = subprocess.run(cmd, capture_output=True, text=True,
-                             timeout=float(os.environ.get("COLD_PROMPT_TIMEOUT") or RUN_TIMEOUT_S))
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=run_s, env=run_env)
     except subprocess.TimeoutExpired:
         # it may have written its lock and detached already: never a second /finish beside it
         return "block", ("the launcher did not answer in time — it may be starting /finish in its own window "
@@ -241,9 +264,43 @@ def decide(data):
     if run.returncode == ORIGIN_RC:
         said = (run.stderr.strip().splitlines() or ["origin's branch holds what this tip lacks"])[-1]
         said = re.sub(r"^autofinish-run: not starting \S+ — ", "", said)
-        if "neither holds the other" in said:   # a rebase would replay the pre-rewrite commits (AGENTS.md's trap)
+        if "finishes on its own (never killed mid-move)" in said:
+            # the tree move outlived its wait (stalecopy's tree_move): git is still writing this copy
+            return "block", said + " (git is still moving this copy to origin's tip: once it has, /finish again)"
+        if "moved again while its warm run ended" in said:
+            # origin moved twice in one start: the next start judges which road (fast-forward or reset) it is now
+            return "block", said + " (start /finish again: it judges this copy anew)"
+        if "origin has no such branch:" in said:
+            # origin deleted the branch (finish-gone-branch): a rebase onto nothing, or a reset, would land a stale copy
+            return "block", said + (" (origin's branch is gone: if its PR merged there is nothing to land; else push "
+                                    "it again, then /finish; never /finish --here onto this copy)")
+        if "could not be judged" in said:
+            # no verdict yet (a test out of time, a read that failed): a start judges it anew, and resets with a backup
+            return "block", said + " (start /finish again: it judges this copy anew; never a reset by hand)"
+        if "neither holds the other" in said or re.search(r"^resetting \S+ to origin's \S+ refused:", said):
+            # a rebase would replay the pre-rewrite commits (AGENTS.md's trap); a reset the settle refused is no reset yet
             return "block", said + " (reset to origin's tip once its commits hold this tip's, then /finish again)"
+        if re.search(r"holding every change of|not reset to origin's", said):
+            # the gate's reset road (finish-stale-tip (a)): origin's curated tip holds this copy; a rebase would replay it
+            # the block may be dirt or a busy run (said names which): the hint names neither (the landing's review)
+            return "block", said + (" (origin's tip holds every change here: once nothing above blocks it, /finish again "
+                                    "resets this copy to it; never /finish --here, whose rebase would replay the "
+                                    "pre-rewrite commits)")
+        if "not fast-forwarded yet:" in said or "not moved yet:" in said:
+            # behind origin, blocked before the tree moved (a busy warm run, or origin unread once it ended; finish-stale-tip (b)):
+            # exit 6 blocks so /finish does not start on the stale tip beside a busy run, without inviting /finish --here into it
+            how = "fast-forwards" if "not fast-forwarded yet:" in said else "moves"
+            return "block", said + (f" (origin's branch moved ahead: once nothing above blocks it, /finish again "
+                                    f"{how} this copy to it)")
         return "block", said + " (/finish --here runs it in this tab, taking origin's commits in by a rebase)"
+    said_last = (run.stderr.strip().splitlines() or [""])[-1] if run.returncode else ""
+    if run.returncode and moved and "out of time" in said_last and head(cwd) == head_before:
+        # origin's branch holds what this tip lacks (origin_moved, above), and the runner's budget ran out before its
+        # gate read origin (a spent budget's one pass): never /finish in this tab on a tip origin moved past. Any other
+        # refusal (no retry on this tip, a lock, a gate that moved the tree first) lets it run here, as before
+        said = re.sub(r"^autofinish-run: not starting (\S+ )?— ", "", said_last)
+        return "block", (f"origin's branch holds what this tip lacks, and the launcher ran out of time first: {said} "
+                         f"(start /finish again: its gate takes origin's tip in)")
     if run.returncode:
         return None  # refused or failed: the typed /finish runs here, as before
     m = re.search(r'Remote Control "([^"]+)"', run.stdout)

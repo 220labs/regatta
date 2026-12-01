@@ -9,7 +9,7 @@ no library, no second renderer to keep in step.
 
 Targets (settings/surfaces.json `helm.render`, `helm.live`; the `plan` row before rename S5, read too):
     local     ~/Library/Caches/plan/<id>/ — index.html, state.json, and tails.json (the raw log
-              tail, never deployed); served on 127.0.0.1 by `bin/helm open` (a stdlib static
+              tail, never deployed); served on localhost (127.0.0.1 and [::1]) by `bin/helm open` (a stdlib static
               server of its own: memo's server is per form and shares nothing with a static root)
     sheep     the same two files (no tails) by the CLI's deploy, one space per plan, its uuid kept
               in plan.json `space` — the Talk address a run relays to (R4). Live: `stream` when a
@@ -24,16 +24,21 @@ Python 3.9, nothing of Claude's imported. PLAN_CACHE_DIR moves the files; PLAN_N
 PLAN_NO_GH, PLAN_NO_MEMO and PLAN_NO_PEER (no ssh to a peer for the stall cards) keep a test off the network
 and the disk at large.
 """
+import contextlib
+import copy
 import datetime as dt
 import glob
 import hashlib
 import html
+import io
 import json
 import os
 import re
 import signal
 import subprocess
+import tempfile
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -47,6 +52,32 @@ import surfaces  # noqa: E402
 # desk's open issues (lighthouse-ops S4), grouped by kind, until S5's classifier sends each where it goes;
 # it is last because the page colours a card by its column's index (.c0-.c6).
 OTHER_COLUMNS = ("Blocked", "Running", "Parked / Relayed", "Done today", "Intake")
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 def board_columns():
@@ -85,16 +116,19 @@ def page(state, title):
 BOARD_FILES = ("board.html", "board.css", "board.js")
 # the Engine room (engine-room S3): its rules, its adapter and its view, inlined before board.js, which calls them
 ENGINE_FILES = ("engine.css", "engine_adapter.js", "engine.js")
-BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE)\}\}")
+BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT)\}\}")
 
 
-def board_page(state, title, engine=None):
+def board_page(state, title, engine=None, backlog_doc=None):
     """The board: board.html with board.css, board.js, the Engine room's files, keel's foundation, the first snapshot
     and the Engine room's first document inlined (null when the caller has none: the page says unread)."""
     k = _keel()
     try:
         tpl, css, js = ((HERE / n).read_text(encoding="utf-8") for n in BOARD_FILES)
         head = k.foundation_head() if k and hasattr(k, "foundation_head") else None
+        # S11: keel's decision component (S8's seams) draws and keys every question on Decide; a keel without it
+        # draws the questions with no keys or picks (board.js finds no window.KDC): an old keel, before S8
+        dcss, djs = (k.decision_css(), k.decision_js()) if head and hasattr(k, "decision_js") else ("", "")
     except Exception as e:   # noqa: BLE001 — keel's Stop is its own class; any miss is the old page
         print("helm: board shell unreadable (%s: %s): the plain page" % (type(e).__name__, str(e)[:120]), file=sys.stderr)
         return page(state, title)
@@ -106,11 +140,21 @@ def board_page(state, title, engine=None):
     except Exception as e:  # noqa: BLE001 — any miss leaves the Engine room out, never the board
         print("helm: the Engine room's files unreadable (%s): the board without it" % type(e).__name__, file=sys.stderr)
         ecss = eadapt = ejs = ""
-    fill = {"TITLE": html.escape(title), "FOUNDATION": head, "BOARD_CSS": css.replace("</", "<\\/"),
+    try:
+        bcss, bjs = ((HERE / n).read_text(encoding="utf-8") for n in ("backlog.css", "backlog.js"))
+    except Exception as e:  # noqa: BLE001 — a bad byte too: the view goes, never the board
+        print("helm: backlog view files unreadable (%s); view skipped" % type(e).__name__, file=sys.stderr)
+        bcss = bjs = ""
+    rcpt = (state.get("receipts") if isinstance(state, dict) else None) or public_receipts(read_receipts())
+    fill = {"TITLE": html.escape(title), "FOUNDATION": head, "DECISION_CSS": dcss, "DECISION_JS": djs,
+            "BOARD_CSS": css.replace("</", "<\\/"),
             "BOARD_JS": js.replace("</script", "<\\/script"),
             "ENGINE_CSS": ecss.replace("</", "<\\/"),
             "ENGINE_JS": (eadapt + "\n" + ejs).replace("</script", "<\\/script"),
             "ENGINE": snapshot(engine),
+            "BACKLOG_CSS": bcss.replace("</", "<\\/"), "BACKLOG_JS": bjs.replace("</script", "<\\/script"),
+            "BACKLOG": snapshot(backlog_doc),
+            "RECEIPT": html.escape(json.dumps(rcpt or {}, ensure_ascii=False, sort_keys=True), quote=True),
             "STATE": snapshot(state)}
     return BOARD_SLOT.sub(lambda m: fill[m.group(1)], tpl)
 
@@ -310,6 +354,57 @@ def talk_note():
     return c.sheep_talk_refusal(asklib.sheep_plan(cached_only=True))
 
 
+BOARD_URL_RE = re.compile(r'^https?://[^\s<>"\'`]+$')
+
+
+def clean_board_url(raw):
+    """A clean http(s) URL, or None: neither whitespace nor a quote or tag."""
+    u = raw.strip() if isinstance(raw, str) else ""
+    return u if BOARD_URL_RE.match(u) else None
+
+
+def deployed_board_url():
+    """The URL the last `helm board --deploy` recorded for its pinned space (`overview-url.txt`),
+    or None when no space is pinned, the pin moved, or no deploy has recorded one yet."""
+    try:
+        space = (cache_root() / "overview-space.txt").read_text(encoding="utf-8").strip()
+        if not space:
+            return None
+        rec = json.loads((cache_root() / "overview-url.txt").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or rec.get("space") != space:
+        return None
+    return clean_board_url(rec.get("url"))
+
+
+def board_url_recorded(space):
+    """True when `overview-url.txt` holds a deploy's URL verdict (a clean URL or None) for `space`."""
+    if not space:
+        return False
+    try:
+        rec = json.loads((cache_root() / "overview-url.txt").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(rec, dict) or rec.get("space") != space or "url" not in rec:
+        return False
+    u = rec.get("url")
+    return u is None or (isinstance(u, str) and clean_board_url(u) == u)
+
+
+def board_url():
+    """The published board's URL: what this host's deploy recorded for its pinned space, else the
+    config dir's `helm/board-url` (for a Mac that does not deploy), else None."""
+    u = deployed_board_url()
+    if u:
+        return u
+    try:
+        c = helmlib._common()
+        return clean_board_url(c.config_line("helm/board-url") if c else "")
+    except Exception:   # noqa: BLE001 — no core or unreadable config: no link, never a broken board
+        return None
+
+
 def budget_note(b, refused=False):
     import asklib
     words = asklib._common().sheep_plan_words(b["plan"])
@@ -353,34 +448,330 @@ def artifact_line(d):
 
 # ---------------------------------------------------------------------------- the local server
 
-def open_page(pid=None):
-    """The local page's URL on a stdlib static server rooted at the cache (started once, detached;
-    it ends after two idle hours). VS Code's Simple Browser takes a 127.0.0.1 link clicked in the
-    panel; nothing opens that tab from a script (read from Simple Browser's package.json, VS Code
-    2026-10-03: no vscode:// handler)."""
-    root = cache_root()
-    pf = root / ".server.json"
-    try:
-        s = json.loads(pf.read_text())
-        os.kill(int(s["pid"]), 0)
-        port = s["port"]
-    except (OSError, ValueError, KeyError, TypeError):
-        import socket
+def _take_port(old, root):
+    """The recorded port, freed when its server is this file's own `serve` of ROOT (read from ps, never assumed from a pid
+    that may be another process by now), else any free port."""
+    import socket
+    import signal
+    port, pid = old.get("port"), old.get("pid")
+    killed = False
+    if isinstance(pid, int) and isinstance(port, int):
+        try:
+            r = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            r = None
+        cmd = r.stdout.strip() if r else ""
+        if r and r.returncode == 0 and ("helm_render.py serve %s " % root) in cmd + " ":   # the root as a whole word: a sibling root that starts with it is no match
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed = True
+            except OSError:
+                pass
+    for i in range(30 if killed else (1 if isinstance(port, int) else 0)):
+        # as the server binds (allow_reuse_address): a TIME_WAIT the board's polls left is no holder, and without the flag
+        # the port read busy for about 30 s after the old server stopped (round 1's review). The flag lets a loopback bind
+        # share a port a live wildcard listener holds on macOS (round 2), so a port anything answers on is never taken
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
+            if killed:
+                time.sleep(0.1)
+                continue
+            break
+        except OSError:
+            pass
+        sk = socket.socket()
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sk.bind(("127.0.0.1", port))
+            if _v6_taken(port):
+                raise OSError("[::1]:%d is held by another process" % port)
+            return port
+        except OSError:
+            if killed:
+                time.sleep(0.1)
+        finally:
+            sk.close()
+    for _ in range(20):         # a fresh port the IPv6 loopback has free too (the page opens as localhost, which may be ::1)
         sk = socket.socket()
         sk.bind(("127.0.0.1", 0))
         port = sk.getsockname()[1]
         sk.close()
-        p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(root), str(port)],
+        if not _v6_taken(port):
+            return port
+    return port
+
+
+def _v6_taken(port):
+    """True when something already holds [::1]:port: `localhost` may resolve there first, so a board on 127.0.0.1 alone
+    would let that process answer as the board's own origin, where the passkey signs (S5's landing review)."""
+    import errno
+    import socket
+    try:
+        sk = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError:
+        return False            # no IPv6 here: localhost cannot reach ::1, so nothing can squat it
+    try:
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sk.bind(("::1", int(port)))
+        return False
+    except OSError as e:
+        return e.errno != errno.EADDRNOTAVAIL   # no ::1 configured: nothing can listen there either
+    finally:
+        sk.close()
+
+
+def _code_stamp(me):
+    """The server's code: this file, and the helmlib and keel the /doc route runs (keel is loaded once per process), so a
+    fix to either reaches a server the board's poll keeps alive (round 2's review)."""
+    h = hashlib.sha256()
+    for p in (me, getattr(helmlib, "__file__", None), helmlib.peer("keel")):
+        try:
+            h.update(Path(p).resolve().read_bytes())
+        except (OSError, TypeError):
+            h.update(b"-")
+    return h.hexdigest()[:16]
+
+
+def _server_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _answers(port):
+    import socket
+    try:
+        socket.create_connection(("127.0.0.1", int(port)), timeout=0.3).close()
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def open_page(pid=None):
+    """The local page's URL on a stdlib static server rooted at the cache (started once, detached;
+    it ends after two idle hours). VS Code's Simple Browser takes a localhost link clicked in the
+    panel; nothing opens that tab from a script (read from Simple Browser's package.json, VS Code
+    2026-10-03: no vscode:// handler). `localhost`, never 127.0.0.1 (helm-board-ux S5): a passkey's relying
+    party is a domain, never an IP address, so a land is signed only on this origin; the server binds 127.0.0.1
+    and, where the host has it, [::1] on the same port (serve), so no other process answers as localhost. Drafts and modes kept under the old 127.0.0.1 origin stay there, once."""
+    root = cache_root()
+    pf = root / ".server.json"
+    # the server's code stamp: one started from an older helm_render.py lacks its routes (S11's /doc), and the board's
+    # 30 s poll keeps it from ever idling out, so a stamp that differs starts a new server on the same port (_take_port:
+    # the old one stopped only when ps shows it is this file's serve of this root)
+    # by content, never mtime: two checkouts of one commit differ in mtime and replaced each other's server (round 1's review)
+    me = str(Path(__file__).resolve())
+    stamp = _code_stamp(me)
+    s = {}
+    try:
+        s = json.loads(pf.read_text())
+        os.kill(int(s["pid"]), 0)
+        # only this checkout's older server is replaced (an upgrade), or one whose script is gone: another checkout's
+        # live server is reused as before S11, so a worktree's `helm open` never kills the main checkout's server on the
+        # shared cache and serves its own code on the owner's origin (the landing's review). A record from before the
+        # path was kept reads as this checkout's
+        other = s.get("script")
+        if s.get("code") != stamp and (not other or other == me or not Path(other).is_file()):
+            raise ValueError("an older server")
+        port = s["port"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # the page's drafts and modes live in localStorage, which is per origin, port included: the new server takes
+        # the old port so this browser's picks stay with the board (S11's round-3 review)
+        s = s if isinstance(s, dict) else {}
+        who = _unattended()
+        if who:
+            # the server would carry this run's marker into every drain it starts, and autofinish-run refuses each land
+            # an unattended caller hands on: an unattended run neither starts nor replaces it (the landing's review)
+            if _server_alive(s.get("pid")) and _answers(s.get("port")):
+                return "http://localhost:%d/%s/index.html" % (int(s["port"]), pid or "overview")
+            print("helm: no board server is up, and an unattended run (%s) starts none: run `helm open` from an "
+                  "attended shell" % who, file=sys.stderr)
+            return ""
+        port = _take_port(s, root)
+        if _server_alive(s.get("pid")) and _answers(s.get("port")):
+            # the old server could not be stopped (ps refused, or not this file's serve): a second one on a new port would
+            # strand this browser's picks on the old origin, and nothing would ever stop the first (round 2's review)
+            print("helm: the board's server (pid %s) could not be replaced here; it keeps serving until it idles out" % s.get("pid"),
+                  file=sys.stderr)
+            _start_act_listen(root, me)
+            return "http://localhost:%d/%s/index.html" % (int(s["port"]), pid or "overview")
+        p = subprocess.Popen([sys.executable, me, "serve", str(root), str(port)],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
-        _write(pf, json.dumps({"pid": p.pid, "port": port}))
-    return "http://127.0.0.1:%d/%s/index.html" % (port, pid or "overview")
+        _write(pf, json.dumps({"pid": p.pid, "port": port, "code": stamp, "script": me}))
+    _start_act_listen(root, me)
+    return "http://localhost:%d/%s/index.html" % (port, pid or "overview")
 
 
-def serve(root, port, idle=2 * 3600):
-    import functools
+def _unattended():
+    """The core's unattended_caller() (a marker's name), or "" where the core cannot be read: open_page judges it."""
+    try:
+        return helmlib._common().unattended_caller() or ""
+    except (ImportError, AttributeError, SystemExit):
+        return ""
+
+
+def _start_act_listen(root, me):
+    """Start `helm act --listen` detached when the board has a pinned space and a key (helm-board-ux S4)."""
+    if os.environ.get("PLAN_NO_DEPLOY") or not (Path(root) / "overview-space.txt").is_file():
+        return
+    lf = Path(root) / ".listen.json"
+    try:
+        s = json.loads(lf.read_text())
+        if _server_alive(s.get("pid")):
+            return
+    except (OSError, ValueError, TypeError):
+        pass
+    import asklib
+    if not asklib.sheep_key():
+        return
+    p = subprocess.Popen([sys.executable, me, "listen", str(root)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    _write(lf, json.dumps({"pid": p.pid, "script": me}))
+
+
+# Step 2 of a decision on the local page (helm-board-ux D4, answered C): the server renders the whole doc's Course page
+# from the doc on disk at a click, keel's build() over its text, and the board frames it in place. Only a doc the
+# board's own state lists is served (its queue's docs, by key): the route reads no path a request names. The text is
+# the worktree's file where this host has the branch checked out (what a session is writing), else the branch's
+# blob in the poll's mirror (git show), with checkout refs as a fallback when no mirror has it. Diagrams stay their source (draw=False): a click must
+# not wait on a browser; "Open alone" is the full Course page.
+# The whole doc is read in place (D4-C); its answers are the board's. The board frames it sandboxed, with no scripts,
+# so keel's form never keeps a pick under its own key on this origin, where the board, its Save and Copy never see it
+# (round 2 of S11's render pass); the bar and the mode switch a page without scripts cannot work are hidden, and one
+# line says where the answers go.
+READ_ONLY_CSS = ("<style>body > .bar, .cmode { display: none !important; }"
+                 " body::before { content: 'Read here; answer on the board. This frame saves nothing.'; display: block;"
+                 " margin: 12px auto; max-width: 760px; padding: 8px 14px; border-radius: 12px; background: rgba(127, 127, 127, .16); color: inherit;"
+                 " font: 14px/1.4 system-ui, sans-serif; }</style>")
+
+
+def read_only(page, theme=None):   # keel's page leaves out its <head> and <body> tags: one style first, the note its body's ::before
+    # A page with no scripts never runs keel's theme.js or adds its `embed` class, so both are set here, on an explicit
+    # <html> start tag (keel's page has none, so its attributes land on the root): the board's theme, and the class that
+    # hides the sky strip and contents a frame cannot work (round 1's review).
+    # keel's build() has no doctype (only its served page adds one), and a frame without it lays out in quirks mode: added
+    # here. Links leave the frame (<base target>): github.com refuses to be framed, and the sandbox has no top navigation.
+    page = re.sub(r'<a\b(?![^>]*\btarget=)(?=[^>]*\bhref="#)', '<a target="_self"', page)   # an in-page link stays in the frame (a base target would open it in an unsandboxed tab)
+    # night is keel's dark set with the night layer over it (tokens.css's data-night), as theme.js writes it
+    attrs = ' data-theme="dark" data-night' if theme == "night" else ' data-theme="%s"' % theme if theme in ("light", "dark") else ""
+    head = '<html class="embed"%s><base target="_blank">' % attrs
+    m = re.match(r"\s*<!doctype[^>]*>", page, re.I)   # never ahead of a doctype, which would drop the page to quirks mode
+    return page[:m.end()] + head + READ_ONLY_CSS + page[m.end():] if m else "<!doctype html>" + head + READ_ONLY_CSS + page
+
+
+# keel's build sets a module-global link base and restores it after, and serve answers each request on its own thread:
+# two /doc renders at once took each other's base (round 2's verifier, item 2; probed: 8 of 10 overlapping renders wrong)
+_BUILD_LOCK = threading.Lock()
+
+
+def _checkout_guarded(wt, repo=None, rel_wt=None):
+    """True when the checkout a worktree belongs to is guarded, or cannot be named: a worktree may sit outside its
+    checkout's folder (`git worktree add` anywhere), where its own path names no guarded part (the fix round's review).
+    A folder that is not there is no read, so False: the worktree road then finds no file. Git names the checkout by its
+    common dir only where that dir is inside a checkout's `.git` (a submodule's too: every part of the path is judged);
+    a separate git dir or a bare repo names no checkout, so the poll's checkouts of REPO's name must claim REL_WT (the
+    worktree relative to HOME, as branch_worktrees writes it), else it fails closed (the fix round's review, round 2)."""
+    if not wt.is_dir():
+        return False
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True   # fails closed: the doc's own page still opens
+    common = r.stdout.strip()
+    if r.returncode != 0 or not common:
+        return True
+    if ".git" in Path(common).parts:
+        return helmlib.guarded(str(Path(common).parent))
+    tops = [t for t in helmlib.repo_tops().get(repo) or () if rel_wt and rel_wt in helmlib.branch_worktrees(t).values()]
+    return not tops or any(helmlib.guarded(str(t)) for t in tops)
+
+
+def doc_fragment(root, query):
+    from urllib.parse import parse_qs
+    key = (parse_qs(query).get("k") or [""])[0]
+    theme = (parse_qs(query).get("theme") or [""])[0]
+    try:
+        st = json.loads((Path(root) / "overview" / "state.json").read_text())
+    except (OSError, ValueError):
+        return 404, "<p>helm: no board state here to find the doc in</p>"
+    doc = next((d for d in (st.get("queue") or {}).get("docs") or [] if d.get("key") == key), None) or next(
+        ({f: a.get(f) for f in ("repo", "branch", "rel", "worktree")}
+         for k in st.get("skippers") or () if isinstance(k, dict)
+         for a in k.get("asks") or () if isinstance(a, dict) and (a.get("doc") == key or a.get("key") == key)), None)
+    if not doc or not doc.get("rel") or not doc.get("repo") or ".." in str(doc["rel"]).split("/") or str(doc["rel"]).startswith("/"):
+        return 404, "<p>helm: that doc is not on the board</p>"
+    # K6 fails closed here too: under guard_unread the poll kept the doc's words home, yet the doc stays listed, so its
+    # whole text must not be framed from the mirror or a checkout; the repo is judged against this server's read of the
+    # guard list, not the poll's (the landing's review, round 2)
+    if helmlib.guard_unread() or helmlib.guarded(doc["repo"]):
+        return 404, "<p>helm: the guard list did not read here, or the doc's repo is guarded: open the doc's own page</p>"
+    rel, text, src = doc["rel"], None, None
+    home = Path(os.environ.get("HOME") or Path.home())
+    # the worktree about to be read, by its path's every part, as the branch road judges each checkout: the poll judged
+    # the repo by its name, and a guarded folder above the worktree names no repo (the landing's narrow round)
+    if doc.get("worktree") and (helmlib.guarded(str(home / doc["worktree"])) or _checkout_guarded(home / doc["worktree"], doc["repo"], doc["worktree"])):
+        return 404, "<p>helm: the doc's worktree is guarded: open the doc's own page</p>"
+    if doc.get("worktree"):
+        f = (home / doc["worktree"] / rel).resolve()
+        if str(f).startswith(str((home / doc["worktree"]).resolve()) + os.sep) and f.is_file():
+            text, src = f.read_text(encoding="utf-8", errors="replace"), f
+    if text is None and doc.get("branch"):
+        for top in helmlib.repo_tops().get(doc["repo"]) or ():
+            if helmlib.guarded(str(top)):   # the checkout about to be read, by its path's every part
+                continue
+            # ask poll fetches its own mirror, never the shared checkout: another host's branch may be present
+            # only there, or newer there. Read it first.
+            mirror = helmlib.ask_mirror(top)
+            for source in (mirror, Path(top)):
+                if not source.is_dir():
+                    continue
+                # an old partial mirror read with lazy fetch off finds a later blob missing: the checkout reads it
+                # instead, until the next real poll clones the mirror whole (the landing's review)
+                if source == mirror and helmlib.mirror_partial(mirror):
+                    continue
+                cmd_base = ["git", "-C", str(source)] + (["--git-dir", "."] if source == mirror else [])
+                env = dict(os.environ, GIT_NO_LAZY_FETCH="1") if source == mirror else None
+                for ref in ("refs/heads/" + doc["branch"], "refs/remotes/origin/" + doc["branch"]):
+                    try:
+                        r = subprocess.run(cmd_base + ["show", "%s:%s" % (ref, rel)], capture_output=True, timeout=10, env=env)
+                    except (OSError, subprocess.TimeoutExpired):   # a missing git is a miss, as a hung one is
+                        continue
+                    if r.returncode == 0:
+                        text = r.stdout.decode("utf-8", errors="replace")   # as the worktree road reads
+                        # keel resolves a doc's relative links from its file's place: the checkout's copy where it
+                        # has one, though the text is the branch's (the landing's review: raw `[x](y.md)` otherwise)
+                        src = Path(top) / rel if (Path(top) / rel).is_file() else None
+                        break
+                if text is not None:
+                    break
+            if text is not None:
+                break
+    if text is None:
+        return 404, "<p>helm: %s is not on this host (no worktree, no branch %s)</p>" % (html.escape(rel), html.escape(doc.get("branch") or "?"))
+    k = _keel()
+    if not k or not hasattr(k, "build"):
+        return 500, "<p>helm: keel is not installed here; the doc's Course page is its own link</p>"
+    try:
+        with _BUILD_LOCK:
+            built = k.build(text, rel, draw=False, doc=str(src) if src else None)
+        return 200, read_only(built, theme)
+    except Exception as e:   # noqa: BLE001 — keel's Stop: said, never a traceback in the frame
+        return 500, "<p>helm: keel could not render %s (%s)</p>" % (html.escape(rel), html.escape(str(e)[:200]))
+
+
+def _serve_handler(root, port, token=None, last=None):
+    import hmac
     import http.server
-    last = [time.time()]
+    last = last if isinstance(last, list) else [time.time()]
+    root_p = Path(root).resolve()
+    port_n = int(port)
+    tok = token or os.urandom(16).hex()
+    origins = {"http://127.0.0.1:%d" % port_n, "http://localhost:%d" % port_n}
 
     class H(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a):
@@ -390,20 +781,201 @@ def serve(root, port, idle=2 * 3600):
             self.send_header("Cache-Control", "no-store")
             super().end_headers()
 
+        def _send(self, code, text, ctype="text/html; charset=utf-8"):
+            data = text.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_GET(self):
             last[0] = time.time()
+            p = self.path.split("?")[0]
+            if p == "/doc":   # S11's step 2: the whole doc rendered from disk at a click
+                code, body = doc_fragment(root, self.path.partition("?")[2])
+                return self._send(code, body)
+            if p.endswith("/index.html") or p.endswith("/"):
+                rel = p.lstrip("/") + ("index.html" if p.endswith("/") else "")
+                f = (root_p / rel).resolve() if rel else None
+                if f and str(f).startswith(str(root_p) + os.sep) and f.is_file():
+                    body = f.read_text(encoding="utf-8", errors="replace").replace("<head>", "<head>" + _page_meta(tok), 1)
+                    return self._send(200, body)
+            if p == "/enrol":   # S5: a browser's passkey made here; the owner commits the line it shows
+                return self._send(200, ENROL_PAGE)
             return super().do_GET()
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), functools.partial(H, directory=str(root)))
-    srv.timeout = 60
+        def do_POST(self):
+            last[0] = time.time()
+            p = self.path.split("?")[0]
+            if p == "/browser":   # S5: the page could not sign here (VS Code's Simple Browser frames it): the default browser
+                return self._browser()
+            if not re.fullmatch(r"/(?:[^/]+/)?action", p):
+                return self._send(404, '{"ok":false,"error":"not found"}', "application/json")
+            if (self.headers.get("Origin") or "").rstrip("/") not in origins:
+                return self._send(403, '{"ok":false,"error":"refused: invalid Origin"}', "application/json")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(min(max(0, n), 262144)).decode("utf-8", errors="replace")
+                body = json.loads(raw or "{}")
+            except (ValueError, OSError):
+                return self._send(400, '{"ok":false,"error":"invalid JSON"}', "application/json")
+            given = str(self.headers.get("X-Helm-Token") or (body.get("token") if isinstance(body, dict) else "") or "")
+            if not (given and hmac.compare_digest(given.encode("utf-8"), tok.encode("utf-8"))):   # bytes: a non-ASCII str raises TypeError
+                return self._send(403, '{"ok":false,"error":"refused: invalid or missing helm token"}', "application/json")
+            envs = body if isinstance(body, list) else (body.get("actions") if isinstance(body, dict) and isinstance(body.get("actions"), list) else [body])
+            valid = []
+            for e in envs:
+                if isinstance(e, dict) and e.get("id") and e.get("kind"):
+                    ev = dict(e, road="board (signed)", received_at=time.time())
+                    ev.pop("token", None)
+                    append_local_action(ev, root_p)
+                    valid.append(ev)
+            if not valid:
+                return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
+            res = act_drain_fresh(root_p)
+            return self._send(200, json.dumps({"ok": True, "receipts": public_receipts(res.get("receipts") or {})}, ensure_ascii=False), "application/json")
+
+        def _browser(self):
+            """Open this board's page in the default browser, at the path the page names (its own, and a card to land),
+            for a page whose frame has no WebAuthn. The Origin and the token as an action's; the path one of the cache's
+            pages, so a POST names no other address."""
+            if (self.headers.get("Origin") or "").rstrip("/") not in origins:
+                return self._send(403, '{"ok":false,"error":"refused: invalid Origin"}', "application/json")
+            given = str(self.headers.get("X-Helm-Token") or "")
+            if not (given and hmac.compare_digest(given.encode("utf-8"), tok.encode("utf-8"))):
+                return self._send(403, '{"ok":false,"error":"refused: invalid or missing helm token"}', "application/json")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(max(0, n), 4096)).decode("utf-8", errors="replace") or "{}")
+            except (ValueError, OSError):
+                body = {}
+            path = str(body.get("path") or "") if isinstance(body, dict) else ""
+            if not BROWSER_PATH_RE.fullmatch(path) or ".." in path:
+                return self._send(400, '{"ok":false,"error":"refused: not a board page"}', "application/json")
+            import webbrowser
+            ok = webbrowser.open("http://localhost:%d%s" % (port_n, path))
+            return self._send(200 if ok else 500, json.dumps({"ok": bool(ok)}), "application/json")
+
+    return H, tok, last
+
+
+BROWSER_PATH_RE = re.compile(r"/[A-Za-z0-9._-]+/index\.html(?:\?[A-Za-z0-9=&%._:~!'()*-]{0,600})?")   # encodeURIComponent leaves !'()* bare
+
+
+def _board_pinned():
+    """(ids, why): the pinned credential ids and, when there are none, boardsign's own reason (a key committed but the
+    config dir not re-bootstrapped reads "differs", which an enrol prompt would only repeat: S5's landing review)."""
+    found = helmlib.peer("boardsign.py")
+    if not found:
+        return [], "wharf-runs' boardsign.py is not installed here"
+    try:
+        bs = _load_source("boardsign", found)
+        keys, why = bs.pinned(helmlib._common())
+    except Exception as e:   # noqa: BLE001  # cq: broad-except no keys: the page then names why and asks nothing
+        return [], "the pinned keys could not be read (%s)" % type(e).__name__
+    return ([], str(why)) if why else (sorted(keys), "")
+
+
+def _page_meta(tok):
+    """The meta tags a locally served page carries: S4's per-serve token (the response only, never index.html on disk),
+    and S5's pinned passkeys' credential ids, which the land's WebAuthn call names (public: ids, no key), with
+    boardsign's reason when none is pinned, so the sheet never asks a bare "enrol" (S5's landing review). One read of
+    the pinned keys per page."""
+    meta = '<meta name="helm-token" id="helm-token" content="%s">' % html.escape(tok, quote=True)
+    ids, why = _board_pinned()
+    meta += '<meta name="helm-board-keys" id="helm-board-keys" content="%s">' % html.escape(",".join(ids), quote=True)
+    if not ids:
+        meta += '<meta name="helm-board-keys-why" id="helm-board-keys-why" content="%s">' % html.escape(why, quote=True)
+    return meta
+
+
+def board_key_ids():
+    """The credential ids of the passkeys pinned for a board land (wharf-runs' boardsign: the overlay's committed
+    `regatta/board-keys`, the config dir's copy the same), or [] when none is pinned or it cannot be read."""
+    return _board_pinned()[0]
+
+
+def board_keys_why():
+    """Why no passkey is pinned (boardsign's words), or "" when one is."""
+    return _board_pinned()[1]
+
+
+ENROL_PAGE = r"""<!doctype html><meta charset="utf-8"><title>helm board — enrol a passkey</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 16px}
+button{font:inherit;padding:.6rem 1rem;border-radius:8px;border:1px solid #8888;background:transparent;color:inherit;cursor:pointer}
+pre{white-space:pre-wrap;word-break:break-all;border-top:1px solid #8886;padding-top:.75rem}.bad{color:#c0392b}</style>
+<h1>Enrol this browser to land from the board</h1>
+<p>One touch makes a passkey for <code>localhost</code> in this browser (Touch ID, or the browser's own prompt). This page
+then shows one line. A land from the board verifies only against a key the overlay commits: add the line's word to
+<code>regatta/board-keys</code> in the overlay's config table (its <code>bootstrap.sh</code>), commit it, and run the overlay's bootstrap. Nothing here
+writes it for you, and nothing leaves this Mac.</p>
+<p><button id="go">Enrol this browser</button></p><pre id="out"></pre>
+<script>
+const out = (s, bad) => { const e = document.createElement('div'); e.textContent = s; if (bad) e.className = 'bad'; document.getElementById('out').append(e); };
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+document.getElementById('go').onclick = async () => {
+  if (location.hostname !== 'localhost') { out('Open this page as http://localhost:' + location.port + '/enrol — an IP address is no relying party.', 1); return; }
+  if (!window.PublicKeyCredential || window.self !== window.top) { out('This browser offers no passkey here (a framed page, or no WebAuthn): open the address in your default browser.', 1); return; }
+  try {
+    const cred = await navigator.credentials.create({publicKey: {rp: {name: 'helm board', id: 'localhost'},
+      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: 'helm-board', displayName: 'helm board'},
+      challenge: crypto.getRandomValues(new Uint8Array(32)), pubKeyCredParams: [{type: 'public-key', alg: -7}],
+      authenticatorSelection: {userVerification: 'required', residentKey: 'discouraged'}, attestation: 'none', timeout: 120000}});
+    const r = cred.response;
+    if (typeof r.getPublicKey !== 'function' || r.getPublicKeyAlgorithm() !== -7 || !r.getPublicKey()) { out('This browser made a key that is not ES256, or would not hand its public key over.', 1); return; }
+    out('The line for the overlay (' + navigator.userAgent.slice(0, 80) + '):');
+    out('regatta/board-keys ' + cred.id + '.' + b64u(r.getPublicKey()));
+    out('With a line already there, add the word after the others, one space apart.');
+  } catch (e) { out('Not enrolled: ' + e.name + ': ' + e.message, 1); }
+};
+</script>
+"""
+
+
+def serve(root, port, idle=2 * 3600, token=None):
+    import functools
+    import http.server
+    import errno
+    import selectors
+    import socket
+    H, _, last = _serve_handler(root, port, token=token)
+    handler = functools.partial(H, directory=str(root))
+    srvs = [http.server.ThreadingHTTPServer(("127.0.0.1", int(port)), handler)]
+    port = srvs[0].server_address[1]            # port 0 asks for any: [::1] takes the one 127.0.0.1 got
+
+    class V6(type(srvs[0])):
+        address_family = socket.AF_INET6
+    # the page opens as `localhost`, which may resolve to ::1 first: the board holds [::1] on its port too, so no other
+    # process (another login's) can listen there and be served as the origin the owner's passkey signs for (S5's
+    # landing review). Taken by another: no board at all; no IPv6 or no ::1 here: localhost cannot reach it, 127.0.0.1 alone
+    try:
+        srvs.append(V6(("::1", int(port)), handler))
+    except OSError as e:
+        if e.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            srvs[0].server_close()
+            print("helm: [::1]:%s is held by another process, so the board will not serve as localhost there (%s)" % (port, e), file=sys.stderr)
+            return 1
+    sel = selectors.DefaultSelector()
+    for sv in srvs:
+        sv.timeout = 0          # the outer select waits; a readiness gone before accept must not block one listener
+        sel.register(sv, selectors.EVENT_READ)
     while time.time() - last[0] < idle:
-        srv.handle_request()
+        for k, _ev in sel.select(timeout=60):
+            k.fileobj.handle_request()
 
 
 # ---------------------------------------------------------------------------- the overview
 
 def _today(t):
     return bool(t) and dt.date.fromtimestamp(float(t)) == dt.date.today()
+
+
+def ask_label(title):
+    """The label of an ask card whose item is a build's Redesign? question (rabbit-holes S2), else None: the board
+    groups it on a lane of its own at the head of the owner's column."""
+    return "redesign?" if re.match(r"\s*Redesign\?", str(title or "")) else None
 
 
 def _card(kind, title, column, **kw):
@@ -445,22 +1017,28 @@ def plan_cards(st):
             col = None
         if not col:
             continue
-        cards.append(_card("human" if human else "task", t["title"], col, plan=plan, plan_id=st["id"], task=t.get("id"),
-                           repo=repo_name(t.get("repo")), by=by or ((t.get("session") or "")[:8]),
-                           status=s, eta=t.get("eta"), cost=t.get("cost"), est=t.get("est_to_go"),
-                           blockers=t["blockers"], parked=t["parked"], updated=t.get("updated"),
-                           overrun=t.get("overrun"), guarded=t.get("guarded")))
+        if not st.get("standing_asks"):
+            cards.append(_card("human" if human else "task", t["title"], col, plan=plan, plan_id=st["id"], task=t.get("id"),
+                               repo=repo_name(t.get("repo")), by=by or ((t.get("session") or "")[:8]),
+                               status=s, eta=t.get("eta"), cost=t.get("cost"), est=t.get("est_to_go"),
+                               blockers=t["blockers"], parked=t["parked"], updated=t.get("updated"),
+                               overrun=t.get("overrun"), guarded=t.get("guarded"),
+                               # a skipper's run is in no ship's lane, so Fleet's run cell reads these from the card
+                               started=t.get("run_started") or t.get("started"), progress=t.get("progress"),
+                               # the run-end digest's line (overhead S3): what the last run's end left, and who owes it
+                               digest=None if t.get("guarded") else (t.get("digest") or {}).get("line")))
         for a in t["asks"]:
             if a["open"]:
                 # a held dnd item and any ask in mode ask wait on the owner alone: no skipper answers them (S5)
-                acol = owner_col if s == "waiting" or a.get("mode") in ("ask", "dnd") else "Parked / Relayed"
+                acol = owner_col if s == "waiting" or a.get("fallback") or a.get("mode") in ("ask", "dnd") else "Parked / Relayed"
                 repo = repo_name(t.get("repo"))
                 course, github = ask_links(repo, t.get("branch"), a["ref"].rpartition("#")[0])
                 cards.append(_card("ask", a.get("summary") or a["ref"], acol, plan=plan, plan_id=st["id"], ref=a["ref"], task=t.get("id"),
+                                   label=ask_label(a.get("summary")),
                                    repo=repo, reversible=a.get("reversible"),
                                    recommended=a.get("recommended"), updated=a.get("opened"), guarded=t.get("guarded"),
                                    mode=a.get("mode"), held="held for %s (dnd)" % helmlib.display(helmlib.people()[0]) if a.get("mode") == "dnd" else None,
-                                   course=course, github=github, branch=t.get("branch")))
+                                   course=course, github=github, branch=t.get("branch"), hash=a.get("hash")))
     return cards
 
 
@@ -475,8 +1053,7 @@ def _keel():
     if not _KEEL:
         p = helmlib.peer("keel")
         try:
-            from importlib.machinery import SourceFileLoader
-            _KEEL.append(SourceFileLoader("keel_board", str(p)).load_module() if p else None)
+            _KEEL.append(helmlib._common().load_source("keel_board", str(p)) if p else None)
         except Exception:
             _KEEL.append(None)
     return _KEEL[0]
@@ -552,7 +1129,8 @@ def ask_frame(repo, branch, rel):
 # What an ask card carries from ask poll's row for the Decide feed (S2): the item's own section, its options,
 # its first line and the worktree on this host (the VS Code link), the steps that wait on it, its content hash,
 # the branch's tip and time, and the doc's title and Summary (moved onto the doc's group in `queue`).
-ASK_FIELDS = ("section", "options", "line", "step_waits", "hash", "worktree", "sha", "summary", "doc_title")
+ASK_FIELDS = ("section", "options", "line", "step_waits", "hash", "worktree", "sha", "summary", "doc_title", "reopened",
+              "tier", "rec", "tradeoffs")   # keel's [tier, class] (S12's shape) and, S11, the recommended letter, as the poll read them
 
 
 def ask_key(repo, branch, rel, item):
@@ -579,6 +1157,7 @@ def poll_cards(states=None):
     for a in helmlib.newest_per_item(rows):
         course, github = ask_links(a.get("repo"), a.get("branch"), a.get("rel"))
         out.append(_card("ask", a.get("title") or a.get("item"), helmlib.columns()[0], repo=a.get("repo"), ref="%s#%s" % (a.get("rel"), a.get("item")),
+                         label=None if unread else ask_label(a.get("title")),
                          branch=a.get("branch"), reversible=a.get("reversible"), recommended=a.get("recommended"),
                          course=course, github=github, frame=ask_frame(a.get("repo"), a.get("branch"), a.get("rel")),
                          key=ask_key(a.get("repo"), a.get("branch"), a.get("rel"), a.get("item")), rel=a.get("rel"), item=a.get("item"),
@@ -606,8 +1185,12 @@ def memo_cards(skip_docs):
     for r in memo_rows(rows):
         if not r.get("open") or Path(r["path"]).name in skip_docs:
             continue
+        course = github = None
+        if r.get("branch") and r.get("rel"):
+            course, github = ask_links((r.get("repo") or "").split("@")[0], r["branch"], r["rel"])
         out.append(_card("memo", r.get("title") or Path(r["path"]).name, helmlib.columns()[0], repo=(r.get("repo") or "").split("@")[0],
                          doc=r["path"], open=r["open"], review=r.get("review"), keel=keel_text(r.get("keel"), r.get("files")),
+                         course=r.get("course") or course, github=github,
                          guarded=helmlib.guarded((r.get("repo") or "").split("/")[0].split("@")[0])))
     return out
 
@@ -840,11 +1423,11 @@ def run_cards():
         repo = Path(st.get("repo") or "").name
         if st.get("ask_guard"):
             out.append(_card("run", "%s: %s" % (st.get("topic"), st["ask_guard"]), "Blocked", repo=repo, updated=st.get("ended"),
-                             session=st.get("session"), guarded=helmlib.guarded(repo)))
+                             session=st.get("session"), guarded=helmlib.guarded(repo), _cwd=st.get("repo")))
         # no end recorded is not proof of a run: a crash or a reboot ends one without writing it
         elif not st.get("ended") and not st.get("manager") and _alive(same, st):
             out.append(_card("run", "%s (no skipper)" % st.get("topic"), "Running", repo=repo, by="dispatch",
-                             updated=st.get("started"), guarded=helmlib.guarded(repo)))
+                             updated=st.get("started"), guarded=helmlib.guarded(repo), _cwd=st.get("repo")))
     sys.path.insert(0, str(HERE))
     import asklib
     for f in glob.glob(str(asklib.sessions_dir() / "*.json")):
@@ -856,7 +1439,7 @@ def run_cards():
             out.append(_card("permission", "%s waits: %s" % (d.get("name") or d.get("sessionId", "")[:8], d.get("waitingFor") or "input"),
                              helmlib.columns()[0], repo=Path(d.get("cwd") or "").name.split("/")[-1], updated=(d.get("updatedAt") or 0) / 1000,
                              session=d.get("sessionId"),
-                             guarded=helmlib.guarded(d.get("cwd") or "")))
+                             guarded=helmlib.guarded(d.get("cwd") or ""), _cwd=d.get("cwd")))
     return out
 
 
@@ -880,10 +1463,12 @@ def waiting_cards(judged, here=None):
             url = "https://github.com/%s/tree/%s" % (slug, w["branch"]) if slug and w.get("branch") else None
         out.append(_card("waiting", "%s · waiting on %s" % (session_topic(w), helmlib.display(helmlib.people()[0])), helmlib.columns()[0],
                          repo=repo, by=w.get("host"), url=url, branch=w.get("branch"),
-                         session=w.get("session_id"), updated=w.get("since"), guarded=helmlib.guarded(w.get("cwd") or "")))
+                         session=w.get("session_id"), updated=w.get("since"), guarded=helmlib.guarded(w.get("cwd") or ""),
+                         _cwd=w.get("cwd")))
     for x in judged.get("prompts") or []:
         out.append(_card("permission", "waits at a prompt", helmlib.columns()[0], repo=_repo_of_cwd(x.get("cwd")), by=x.get("host"),
-                         session=x.get("session_id"), updated=x.get("updated"), guarded=helmlib.guarded(x.get("cwd") or "")))
+                         session=x.get("session_id"), updated=x.get("updated"), guarded=helmlib.guarded(x.get("cwd") or ""),
+                         _cwd=x.get("cwd")))
     return out
 
 
@@ -930,9 +1515,8 @@ def _branches():
     """wharf's hooks/branches.py, for prove(); None without wharf: a stall with no PR then keeps its card."""
     if not _BRANCHES:
         try:
-            from importlib.machinery import SourceFileLoader
             p = helmlib.peer("branches.py")
-            _BRANCHES.append(SourceFileLoader("wharf_branches", str(p)).load_module() if p else None)
+            _BRANCHES.append(helmlib._common().load_source("wharf_branches", str(p)) if p else None)
         except Exception:   # noqa: BLE001 — a broken peer costs the content check, never the board
             _BRANCHES.append(None)
     return _BRANCHES[0]
@@ -1022,7 +1606,8 @@ def stall_cards(states=None):
                            updated=s.get("since"), evidence=stalls.evidence_line(s), stall=s["class"],
                            action=s["action"], rule=s["rule"], session=s.get("session"), run=s.get("run"),
                            orca_dispatch=s.get("orca_dispatch"), next_action=s.get("next_action"),
-                           branch=s.get("branch"), guarded=s.get("guarded")))
+                           branch=s.get("branch"), guarded=s.get("guarded"),
+                           _cwd=(s.get("dispatch") or {}).get("repo") or (s.get("dispatch") or {}).get("wt")))
     res["hidden"] = hidden
     return cards, res
 
@@ -1059,6 +1644,44 @@ def road_cards():
     return out
 
 
+def trim_cards():
+    """overhead-roi S9: one card in the owner's column for trim's standing advice — plumb's `trim advise --standing
+    --json`, each tuned repo's newest night (a confidential scope's never: trim fences each at read, and a registry
+    that does not read gives none). The card carries the first repo's owner line, the one the embark memo quotes;
+    a night with no line to take is no card. Quiet where plumb is absent or the read fails. HELM_TRIM replaces the
+    tool (the tests')."""
+    stub = os.environ.get("HELM_TRIM")
+    try:
+        path = Path(stub) if stub else helmlib.peer("trim")
+        if not path:
+            return []
+        p = subprocess.Popen([sys.executable, str(path), "advise", "--standing", "--json"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, stdin=subprocess.DEVNULL)
+        try:
+            out, _ = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()     # and no wait: a read stuck on a hung share may never reap (AGENTS.md's kernel-call trap)
+            return []
+        items = json.loads(out) if p.returncode == 0 else []
+    except (ImportError, OSError, ValueError):
+        return []
+    items = [d for d in items if isinstance(d, dict) and d.get("lines") and isinstance(d.get("owner"), str)
+             and isinstance(d.get("repo"), str)] if isinstance(items, list) else []
+    if helmlib.guard_unread():
+        items = items[:1]     # the guard list unread: the card below is marked guarded whatever it names
+    else:
+        items = [d for d in items if not helmlib.guarded(d["repo"])]     # a guarded repo never hides an open one's line
+    if not items:
+        return []
+    d = items[0]
+    repo = Path(d["repo"]).name
+    others = len({x["repo"] for x in items} - {d["repo"]})     # an item a repo and vertical: count repos, not items
+    more = (" (+%d more repo(s): `trim advise --standing`)" % others if others
+            else " (+%d more vertical(s): `trim advise --standing`)" % (len(items) - 1) if len(items) > 1 else "")
+    return [_card("trim", ("%s: %s" % (repo, d["owner"]))[:400] + more, helmlib.columns()[0], repo=repo,
+                  label="advice", guarded=helmlib.guard_unread() or helmlib.guarded(d["repo"]))]
+
+
 def todo_cards():
     out = []
     tag = tag_re()
@@ -1086,7 +1709,7 @@ def pr_cards(states, live=()):
     board showed 10 of one repo's 102), from prefetch_prs()'s one read per repo. A ready PR waits on the
     owner; a WIP one (draft, or `WIP:`) is Running while a live session holds its `(repo, branch)`, and
     otherwise only counted: `idle`."""
-    out, idle = [], 0
+    out, idle, memo = [], 0, {}
     live = set(live)
     for name, tops in sorted(helmlib.repo_tops().items()):
         if helmlib.guarded(name):
@@ -1100,7 +1723,8 @@ def pr_cards(states, live=()):
                     idle += 1
                     continue
                 out.append(_card("pr", "#%s %s" % (p["number"], p.get("title")), "Running" if wip else helmlib.columns()[0],
-                                 repo=name, url=p.get("url"), branch=p.get("headRefName"), updated=helmlib._iso_ts(p.get("updatedAt"))))
+                                 repo=name, url=p.get("url"), branch=p.get("headRefName"), updated=helmlib._iso_ts(p.get("updatedAt")),
+                                 **land_facts(p, top, memo)))
     return out, idle
 
 
@@ -1145,18 +1769,65 @@ def done_cards(states, root=None):
     return out
 
 
+def _worktree_heads(top, memo=None):
+    """{branch: its worktree's HEAD} for every worktree of the checkout `top` on this host, one `git worktree list` a
+    top (memo: a dict the caller keeps for one render); {} when git cannot answer."""
+    key = str(top)
+    if memo is not None and key in memo:
+        return memo[key]
+    heads = {}
+    try:
+        r = subprocess.run(["git", "-C", key, "worktree", "list", "--porcelain"], capture_output=True, text=True, timeout=20)
+        out = r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    head, block = None, 0
+    for l in out.splitlines():
+        if l.startswith("worktree "):
+            block += 1          # the first block is the primary checkout, which autofinish-run never lands from
+        elif l.startswith("HEAD "):
+            head = l[len("HEAD "):].strip()
+        elif l.startswith("branch refs/heads/") and head and block > 1:
+            heads[l[len("branch refs/heads/"):]] = head
+        elif not l.strip():
+            head = None
+    if memo is not None:
+        memo[key] = heads
+    return heads
+
+
+def land_facts(p, top=None, memo=None):
+    """What a board land signs, from one PR row (gh's): the `owner/name` slug read from its URL, its number and head
+    (helm-board-ux S5). {} when any of them is missing: the card then offers no land. With `top`, the checkout the
+    card is drawn from, the head only where a worktree of the PR's branch here (never the primary checkout) stands at
+    that very head: the drain lands only from such a worktree, so a PR built on another host is never offered a touch
+    it would refuse, and a row older than a push (gh's list is cached for minutes) offers none until it reads the
+    pushed head. The slug and number stay either way: Hold needs no worktree."""
+    m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\b", str((p or {}).get("url") or ""))
+    head = str((p or {}).get("headRefOid") or "")
+    if not m or not re.fullmatch(r"[0-9a-f]{40}", head) or (p or {}).get("isDraft"):
+        return {}
+    facts = {"slug": m.group(1), "pr": int(m.group(2))}   # Hold's, the safe direction: from either road, no worktree
+    # a `WIP:` title is a PR no `pr ready` curated (open_pr's 422 fallback opens it ready and held): no Land
+    if str((p or {}).get("title") or "").startswith("WIP:"):
+        return facts
+    if top is None or _worktree_heads(top, memo).get(str((p or {}).get("headRefName") or "")) == head:
+        facts["head"] = head                                  # Land's: the board's landable() needs it
+    return facts
+
+
 HELD_RE = re.compile(r"^held held \((?P<why>.*?)\): ?(?P<rest>.*)$")
 HELD_DAYS = 14   # a held PR older than this left the board's reach: the PR list still shows it
 
 
-def held_cards(root=None):
+def held_cards(root=None, prs=None):
     """skipper-modes S3b: one card per branch whose last autofinish run held its landing at a ready PR —
     autofinish-run's `stopped <branch> held held (<why>): …` line in <repo>/.git/claude/autofinished,
     under ~/projects (one level of nesting, as a folder of repos) — naming the class, with the PR's link
     when the line names it. A branch merged by the owner's tap is gone locally after the next session
     start (sync.py prunes it), and its card with it; a later run on the branch replaces the line."""
     root = Path(root or Path.home() / "projects")
-    out, now = [], time.time()
+    out, now, memo = [], time.time(), {}
     for f in sorted(list(root.glob("*/.git/claude/autofinished")) + list(root.glob("*/*/.git/claude/autofinished"))):
         top = f.parent.parent.parent
         name = str(top.relative_to(root))
@@ -1180,8 +1851,12 @@ def held_cards(root=None):
                 continue
             pr = re.search(r"#(\d+)\b", m.group("rest"))
             slug = _github_slug(name)
+            url = ("https://github.com/%s/pull/%s" % (slug, pr.group(1))) if pr and slug else None
+            # the PR as GitHub has it (the board's one read), for a land: its head is what the owner signs
+            row = next((q for q in (prs or {}).get(str(top)) or [] if q.get("url") == url
+                        and str(q.get("state") or "").upper() == "OPEN" and q.get("headRefName") == branch), None) if url else None
             out.append(_card("held", "held at a ready PR — %s" % branch, helmlib.columns()[0], repo=name, held=m.group("why"),
-                             updated=ts, url=("https://github.com/%s/pull/%s" % (slug, pr.group(1))) if pr and slug else None))
+                             updated=ts, url=url, branch=branch, **land_facts(row, top, memo)))
     return out
 
 
@@ -1208,6 +1883,19 @@ def week_line():
         return None
 
 
+def _doc_git(d):
+    """(toplevel, path relative to it) of the doc D's checkout, or (None, None) where git cannot say."""
+    try:
+        p = Path(d).resolve()
+        r = subprocess.run(["git", "-C", str(p.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        if r.returncode != 0 or not r.stdout.strip():
+            return None, None
+        top = Path(r.stdout.strip()).resolve()
+        return top, p.relative_to(top).as_posix()
+    except (OSError, ValueError):
+        return None, None
+
+
 def doc_decision_counts(docs):
     """(answered, all) D-items over a ship's docs, read with keel's parse (the hill's uphill, R2.13), or None
     when keel is absent or none of the docs reads here (a ship from another host, a doc moved)."""
@@ -1219,17 +1907,81 @@ def doc_decision_counts(docs):
     done = total = read = 0
     for d in docs:
         try:
-            _, items, _ = k.parse(Path(d).read_text())
+            text = Path(d).read_text()
+            lines, items, _ = k.parse(text)
         except Exception:   # noqa: BLE001 — a doc that will not read counts nothing; keel's Stop included
             continue
         read += 1
         total += len(items)
-        done += sum(1 for i in items if (i.get("answer") or "").strip())
+        # a filled box counts, but not an intake-reopened no-pick (S5) — never keel's answered(), which also
+        # counts a box left empty under a `>` reply (the landing review, 2026-11-08: 18 of 321 items flipped)
+        marked = getattr(k, "nopick_marked", lambda *_: False)
+        reopened = getattr(k, "reopened", lambda *_: False)
+        # where the doc's checkout reads, the poll's own rule decides (helmlib.doc_item_open: a no-pick git holds
+        # with no reopen written is open, a reopen git released is done), so the hill and the Decide feed agree;
+        # the text rule only where git cannot say. git is asked only for a doc whose text shows a reopen or a
+        # no-pick (the re-landing's review, rounds 2 and 3: a rev-parse per doc cost ~30 ms each render)
+        pick = getattr(k, "item_pick", None)
+        git_at = None
+        hcache = {}
+        for i in items:
+            if not (i.get("answer") or "").strip():
+                continue
+            text_reopen = marked(i, lines) and reopened(i, lines)
+            if not (text_reopen or (pick and pick(i) == "none")):
+                done += 1
+                continue
+            if git_at is None:
+                git_at = _doc_git(d)
+            top, rel = git_at
+            if top is None:
+                done += 0 if text_reopen else 1
+            else:
+                done += 0 if helmlib.doc_item_open(k, top, rel, text, i, _cache=hcache) else 1
     return (done, total) if read else None
 
 
-def plan_view(st, at=None):
-    """public()'s copy of a ship with its ladder (S2): the hill's decisions read from the private copy's docs."""
+def plan_view(st, at=None, public=True):
+    """public()'s copy of a ship with its ladder (S2): the hill's decisions read from the private copy's docs.
+    public=False: the same copy before public(), no ladder — a scope document's ship cards (_ship_private)."""
+    import asklib
+    import leaselib
+    # Judge before public() removes the relay's address and doc. The flag alone may leave;
+    # no live-state mutation is needed for a typed skipper's ships to outlive its session.
+    st = json.loads(json.dumps(st))
+    try:
+        standing = leaselib.read(st["id"]) is None
+    except leaselib.Unreadable:
+        standing = False   # an unread lease cannot hand its skipper's asks to the standing road
+    for task in st["tasks"]:
+        old_open = ["open ask %s" % a["ref"] for a in task["asks"] if a.get("open")]
+        for a in task["asks"]:
+            a.pop("fallback", None)
+            if a.get("open"):
+                if asklib.ask_answered(task, a):
+                    a["open"] = False
+                elif standing:
+                    a["fallback"] = asklib.ask_fallback(st, a)
+                if a.get("open") and not task.get("guarded") and not a.get("hash") and a.get("doc") and "#" in str(a.get("ref") or ""):
+                    try:
+                        k = _keel()
+                        item = a["ref"].rpartition("#")[2]
+                        if k and Path(a["doc"]).is_file():
+                            _, its = helmlib.doc_decisions(k, Path(a["doc"]).read_text(encoding="utf-8", errors="replace"), {item})
+                            if item in its and its[item].get("hash"):
+                                a["hash"] = its[item]["hash"]
+                    except Exception:   # noqa: BLE001
+                        pass
+        # state() appends one blocker per open ask. Remove those occurrences from the end,
+        # preserving dependency and waiting_for blockers (even one with the same wording).
+        blockers = list(reversed(task["blockers"]))
+        for b in old_open:
+            if b in blockers:
+                blockers.remove(b)
+        task["blockers"] = list(reversed(blockers)) + ["open ask %s" % a["ref"] for a in task["asks"] if a.get("open")]
+    st.setdefault("totals", {})["open_asks"] = sum(bool(a.get("open")) for task in st["tasks"] for a in task["asks"])
+    if not public:
+        return st
     pub = helmlib.public(st)
     try:
         pub["ladder"] = helmlib.ladder(pub, at, doc_decision_counts(st.get("docs")))
@@ -1261,10 +2013,266 @@ def timeline(states, at=None):
                          "projected": how if how in ("projected", "pushed", "overrun") else None,
                          "kind": t.get("kind"), "deps": t["deps"], "cost": t.get("cost"), "est": t.get("est_to_go"),
                          "parked_at": t.get("parked_at"), "overrun": t.get("overrun"),
-                         "flags": [a["ref"].split("#")[-1] for a in t["asks"] if a["open"]], "blockers": t["blockers"]})
+                         "flags": [a["ref"].split("#")[-1] for a in t["asks"] if a["open"]], "blockers": t["blockers"],
+                         # S12: a ship's page and Fleet's run cards say who has the step, its last report, when it began and changed
+                         "by": t.get("by"), "progress": t.get("progress"), "updated": t.get("updated"), "started": t.get("started")})
         rows.append({"plan": st.get("topic") or st["id"], "id": st["id"], "bars": bars, "milestones": st["milestones"],
-                     "totals": st["totals"], "ladder": st.get("ladder") if "ladder" in st else helmlib.ladder(st, at)})
+                     "totals": st["totals"], "ladder": st.get("ladder") if "ladder" in st else helmlib.ladder(st, at),
+                     "repo": ship_repo(st), "mode": ship_mode(st), "skipper": skipper_on_watch(st, at)})
     return rows
+
+
+# doc-ships (2026-11-24): "a ship is a Course doc's whole plan" (the owner, queue-issues 2026-11-14). Builds dispatch
+# from a doc's Action plan (`dispatch … --next`) and write no plan.json, so the ladder read only `wharf apply` and
+# `helm send` ships and said "0 ships" while a fleet of docs was building. Each doc on a repo's checkout whose Keel
+# Status is one of these and whose plan has a step not done is a ship here, read-only: no state is written, and a
+# doc a plan.json ship already names stays that ship's.
+DOC_SHIP_WORDS = ("building", "blocked")
+DOC_SHIP_GLOBS = ("docs/*.md", "docs/*/*.md")
+# keel's step words to helm's task statuses (helmlib.DONE ends a bar; superseded steps never ride the ladder)
+DOC_STEP_STATUS = {"done": "done", "wip": "running", "blocked": "blocked", "not started": "planned"}
+_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
+
+def _day_epoch(text):
+    m = _DATE_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        return dt.datetime.strptime(m.group(1), "%Y-%m-%d").timestamp()
+    except ValueError:
+        return None
+
+
+def doc_ship_state(k, name, top, rel, text, at):
+    """A plan-shaped dict (helmlib.state's keys timeline() and ladder() read) for one Course doc, or None when the doc
+    is no ship: no Action plan, a Status word outside DOC_SHIP_WORDS, or every step done or superseded."""
+    p = k.keel_parse(text.splitlines())
+    word = (p.get("status") or {}).get("word")
+    steps = [s for s in p.get("steps") or () if s.get("status") != "superseded"]
+    if word not in DOC_SHIP_WORDS or not any(s.get("status") != "done" for s in steps):
+        return None
+    status = p["status"]
+    created = _day_epoch(status.get("handed_over")) or _day_epoch(status.get("first_answer"))
+    if created is None:
+        try:
+            created = (Path(top) / rel).stat().st_mtime
+        except OSError:
+            created = at
+    ids = {s["id"] for s in steps}
+    tasks, ends = [], {}
+    for s in steps:
+        st = DOC_STEP_STATUS.get(s.get("status"), "planned")
+        deps = [d for d in s.get("after") or () if d in ids]
+        start = built = None
+        if st == "done":   # a dated step spans its stamp's day; an undated one sits where its dependencies ended, never at now
+            stamp = _day_epoch(s.get("status_text"))
+            if stamp is not None:
+                start, built = stamp, max(stamp, min(stamp + 86400, at))
+            else:
+                start = built = max([ends[d] for d in deps if d in ends] or [created])
+            ends[s["id"]] = built
+        tasks.append({"id": s["id"], "title": re.sub(r"[*`]", "", s.get("what") or "").strip() or s["id"], "status": st, "kind": "session",
+                      "repo": str(top), "deps": deps,
+                      "started": start, "built_at": built, "updated": built,
+                      "eta": None, "cost": None, "est_to_go": None, "parked_at": None, "overrun": None,
+                      "asks": [], "blockers": [], "by": None, "progress": None})
+    title = re.sub(r"\s+[—–(].*$", "", k.title_of(text, rel)).strip() or rel
+    return {"id": "doc:%s:%s" % (name, rel), "topic": title, "created": created, "tasks": tasks,
+            "milestones": [], "totals": {}, "docs": [str(Path(top) / rel)]}
+
+
+def _covered_keys(covered):
+    """(repo name, path in it) for each doc a plan.json ship names: `helm compile` records the path it was run on, a
+    worktree's copy as often as the checkout's, and another host's where the ship came from there. A path git reads
+    here folds onto its checkout's name (repo_name); one it cannot read is judged by its spelling: `<name>/<rel>`, or
+    `<name>/.claude/worktrees/<w>/<rel>`, matched against each doc's suffix (_doc_covered)."""
+    keys, spelt = set(), []
+    for c in covered:
+        top, rel = _doc_git(c)
+        if top is not None:
+            keys.add((repo_name(top), rel))
+        else:
+            spelt.append(Path(str(c)).as_posix())
+    return keys, spelt
+
+
+def _doc_covered(name, rel, keys, spelt):
+    if (name, rel) in keys:
+        return True
+    plain = "/%s/%s" % (name, rel)
+    tree = re.compile(r"/%s/\.claude/worktrees/[^/]+/%s$" % (re.escape(name), re.escape(rel)))
+    return any(c.endswith(plain) or tree.search(c) for c in spelt)
+
+
+def _checkout_branch(top):
+    """The branch a checkout's working tree holds, the ref its docs were read at (keel's urls() takes one); main
+    where git cannot say."""
+    try:
+        r = subprocess.run(["git", "-C", str(top), "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "main"
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "main"
+
+
+def _doc_head_sails(k, f):
+    """Whether doc F's Keel Status line, which keel reads in a doc's first KEEL_HEAD lines only, says one of
+    DOC_SHIP_WORDS: a read of those lines alone, kept in this process, so the fence and the whole parse run on the few
+    docs that may sail (the fence's walk of every folder above every doc took seconds a render)."""
+    head_n, status_re = getattr(k, "KEEL_HEAD", 15), getattr(k, "KEEL_STATUS_RE", None)
+    with open(f, encoding="utf-8", errors="replace") as fh:
+        lines = [fh.readline().rstrip("\r\n") for _ in range(head_n)]
+    fence = k.fenced(lines) if hasattr(k, "fenced") else [False] * len(lines)
+    for line, inside in zip(lines, fence):   # keel_parse's first unfenced Status line: a fenced example is prose
+        m = None if inside else status_re.match(line) if status_re else re.match(r"^Status:\s*(?P<word>\w+)", line)
+        if m:
+            return m.group("word") in DOC_SHIP_WORDS
+    return False
+
+
+def _doc_fence():
+    """backlog's Fence, one registry read for the render: it judges each doc and every folder above it, its real path
+    included, so a confidential folder inside an open repo, or a link into one, stays home (helm's backlog does the
+    same: test_backlog's confidential document locations)."""
+    import backlog
+    fence = backlog.Fence(helmlib._common())
+    judge, memo = fence.matches, {}
+
+    def matches(location, name, sc):   # the docs share their folders: each (folder, scope) is judged once a render
+        key = (str(location), name)
+        if key not in memo:
+            memo[key] = judge(location, name, sc)
+        return memo[key]
+    fence.matches = matches
+    return fence
+
+
+def doc_ships(covered=(), at=None, fence=None):
+    """The timeline's rows for the Course docs sailing on this Mac's checkouts (doc-ships), K6 first: nothing when
+    guarded() or the registry cannot be trusted, never a guarded repo or a doc the fence hides. COVERED: doc paths a
+    plan.json ship names (a `wharf apply` or `helm send` ship names none, so it covers no doc)."""
+    at = time.time() if at is None else at
+    k = _keel()
+    if k is None or not hasattr(k, "keel_parse") or helmlib.guard_unread():
+        return []
+    fence = _doc_fence() if fence is None else fence
+    if fence.torn or fence.blind:
+        return []
+    keys, spelt = _covered_keys(covered)
+    rows, seen = [], set()
+    for name, tops in sorted(helmlib.repo_tops().items()):
+        for top in tops:
+            if helmlib.guarded(str(top)) or helmlib.guarded(name):
+                continue
+            slug, branch = _github_slug(name), None
+            for pat in DOC_SHIP_GLOBS:
+                for f in sorted(Path(top).glob(pat)):
+                    rel = f.relative_to(top).as_posix()
+                    if (name, rel) in seen or _doc_covered(name, rel, keys, spelt):
+                        continue
+                    seen.add((name, rel))
+                    try:
+                        if not _doc_head_sails(k, f):
+                            continue
+                    except OSError:   # a link to nowhere, a loop, a doc unreadable here: that doc alone
+                        continue
+                    if fence.source_hidden(f):   # a symlink loop reads as hidden: that path alone is skipped
+                        if fence.torn:
+                            return []
+                        continue
+                    try:
+                        st = doc_ship_state(k, name, top, rel, f.read_text(encoding="utf-8", errors="replace"), at)
+                        if st is None:
+                            continue
+                        row = timeline([st], at)[0]
+                    except Exception as e:   # cq: broad-except a doc that will not parse costs itself
+                        print("helm: doc ship %s:%s skipped (%s)" % (name, rel, type(e).__name__), file=sys.stderr)
+                        continue
+                    if slug and branch is None:
+                        branch = _checkout_branch(top)
+                    gh = None
+                    if slug:
+                        k_urls = getattr(k, "urls", None)
+                        gh = k_urls(slug, branch, rel)[0] if k_urls else "https://github.com/%s/blob/%s/%s" % (slug, branch, rel)
+                    row.update(mode=None, skipper=False, repo=name, doc=rel, github=gh)
+                    rows.append(_doc_row_scrub(fence, row))
+    names = {}
+    for r in rows:
+        names[r.get("plan")] = names.get(r.get("plan"), 0) + 1
+    for r in rows:   # two docs titled alike ("Engine room — …") stay two ships a reader can tell apart
+        if names.get(r.get("plan"), 0) > 1:
+            r["plan"] = "%s · %s" % (r.get("plan"), Path(r.get("doc") or "").stem)
+    taken = {"id": set(), "plan": set()}
+    for r in rows:   # two paths the scrub made one (`<scope>-plan` twice) keep apart: an ordinal, in glob order
+        for key in ("id", "plan"):
+            v, n = r.get(key), 1
+            while r.get(key) in taken[key]:
+                n += 1
+                r[key] = "%s #%d" % (v, n)
+            taken[key].add(r.get(key))
+    return rows
+
+
+DOC_ROW_TEXT = ("plan", "id", "doc", "github", "repo")   # a doc ship's free text; the rest is the board's vocabulary
+DOC_BAR_TEXT = ("title", "progress")
+
+
+def _doc_row_scrub(fence, row):
+    """ROW with its free text through the fence's scope-word scrub, as backlog's public() scrubs these same Course-doc
+    steps on the page it shares: a confidential scope's name in an open doc's title, steps or path never reaches the
+    board. A status, kind or step id is vocabulary the views read, kept as it is (backlog's VOCAB_KEYS), and a link
+    the scrub changed would be a broken one, so it goes."""
+    def scrub(v):
+        return fence.scrub(v) if isinstance(v, str) else v
+    out = dict(row, **{k: scrub(row[k]) for k in DOC_ROW_TEXT if k in row})
+    out["bars"] = [dict(b, **{k: scrub(b[k]) for k in DOC_BAR_TEXT if k in b}) if isinstance(b, dict) else b
+                   for b in row.get("bars") or []]
+    if out.get("github") != row.get("github"):
+        out["github"] = None
+    return out
+
+
+def _doc_ships_safe(documents, at):
+    try:   # a doc ship that will not read costs the doc ships, never the board
+        return doc_ships(documents, at)
+    except Exception as e:   # cq: broad-except doc ships never cost the board
+        print("helm board: doc ships did not read (%s)" % type(e).__name__, file=sys.stderr)
+        return []
+
+
+def ship_repo(st):
+    """The repo a ship's row names (S12): the one most of its steps run in, read from the public copy, where a
+    guarded step's repo is `guarded` already (public()); never the plan's own `repo` key, which public() keeps
+    as it is. None for a ship with no step that names one."""
+    n = {}
+    for t in st.get("tasks") or ():
+        r = "guarded" if t.get("guarded") else repo_name(t.get("repo"))
+        if r:
+            n[r] = n.get(r, 0) + 1
+    return max(sorted(n), key=lambda r: n[r]) if n else None
+
+
+def skipper_on_watch(st, at):
+    """True while a skipper holds the ship's lease (S12's ship page): a holder that is not the yard, its lease not
+    lapsed. The plan's `manager` is the session that made the ship, never cleared, so it says nothing of a live
+    skipper. Only the bool leaves: the holder names a scope. No lease, or one that will not read: False."""
+    try:
+        import leaselib
+        rec = leaselib.read(st.get("id"))
+    except Exception:   # noqa: BLE001 — leaselib.Unreadable, a plan id it refuses: no skipper the page can vouch for
+        return False
+    # leaselib.lapsed credits the studio brake back, as the lease itself does (round 2)
+    return bool(rec) and rec.get("holder") != leaselib.YARD and not leaselib.lapsed(st.get("id"), at, rec)
+
+
+def ship_mode(st):
+    """The skipper mode a ship's page shows (S12): the plan's own, or its scope's, as the skipper reads it
+    (helmlib.task_mode), without where it was read (a scope's name may be a confidential repo's)."""
+    try:   # the repo the skipper reads the scope by: its lease's anchor (skipperlib.ask_mode), else the plan's own
+        import skipperlib
+        return helmlib.task_mode(st.get("id"), None, skipperlib.anchor_of(st.get("id")))[0]
+    except Exception:   # noqa: BLE001 — a plan that will not read: the page says nothing of a mode (a torn registry reads ask, as for the skipper)
+        return None
 
 
 # the file each ops verb's answer needs on this host: without it no desk runs here (no subprocess then, on every poll)
@@ -1337,7 +2345,7 @@ def intake_cards(doc=_READ):
 # helm-board-ux S2: the Decide feed's order and the Later shelf, carried in the board's JSON as keys into
 # the owner's column (a card is written once, in its column; `queue` and `later` name it by `key`).
 QUEUE_GROUPS = {"pr": "land", "held": "land", "stall": "unstick", "waiting": "unstick", "permission": "unstick",
-                "road": "unstick", "lookout": "unstick", "run": "unstick", "memo": "memo",
+                "road": "unstick", "lookout": "unstick", "run": "unstick", "memo": "memo", "trim": "memo",
                 "main-red": "unstick"}
 GUARDED_DROP = ("title", "recommended", "blockers", "by", "owner", "doc", "ref", "url", "evidence", "rule", "session", "run",
                 "next_action", "orca_dispatch", "host", "course", "github", "branch", "frame", "rel", "item") + ASK_FIELDS
@@ -1428,16 +2436,39 @@ def strip_guarded(cards):
     for c in cards:
         if c.get("guarded"):
             salt = salt or guard_salt()
-            pre = card_hash(c) + "\0" + str(c.get("key") or "")   # two asks of one guarded task differ by key alone
+            key, h = guarded_digests(c, salt)
             for k in GUARDED_DROP:
                 c.pop(k, None)
             c["title"] = "guarded — open it"
             if c.get("repo"):
                 c["repo"] = "guarded"
-            c["hash"] = "g" + hashlib.sha256((salt + "\0" + pre).encode()).hexdigest()[:15]
-            if c.get("key"):
-                c["key"] = "guarded:" + hashlib.sha256((salt + "\0" + c["key"]).encode()).hexdigest()[:12]
+            c["hash"] = h
+            if key:
+                c["key"] = key
     return cards
+
+
+def guarded_digests(c, salt):
+    """(key, hash) the shared page shows for guarded card C, taken before the strip: its key salted (None when the
+    card has none: key_cards keys the owner's column only) and its hash salted with its key. strip_guarded and a
+    scope's document (scope_doc's `shared_key`, docs/scope-console-2026-11-14.md S1) both make them here, so the
+    tab's card and the shared page's placeholder name one card by one rule."""
+    ch = card_hash(c)
+    # the digest's input keeps main's `c` form, so a placeholder row written before S6 still names its card
+    pre = ("c" + ch[1:] if _CARD_DIGEST_RE.match(ch) else ch) + "\0" + str(c.get("key") or "")   # two asks of one guarded task differ by key alone
+    h = "g" + hashlib.sha256((salt + "\0" + pre).encode()).hexdigest()[:15]
+    key = "guarded:" + hashlib.sha256((salt + "\0" + c["key"]).encode()).hexdigest()[:12] if c.get("key") else None
+    return key, h
+
+
+_CARD_DIGEST_RE = re.compile(r"k[0-9a-f]{15}\Z")
+
+
+def hash_holds(row_hash, ch):
+    """Whether a Later row's hash is card hash CH: equal, or the row is main's form of the same card digest — before
+    S6 a digest began `c`, which an item hash (16 hex) could not be told from, so S6 moved it to `k`; a row written
+    before that still holds its unchanged card (S6's landing review)."""
+    return row_hash == ch or (isinstance(row_hash, str) and bool(_CARD_DIGEST_RE.match(ch or "")) and row_hash == "c" + ch[1:])
 
 
 def card_hash(c):
@@ -1449,10 +2480,11 @@ def card_hash(c):
         return c["hash"]
     # what moves on a card while it is held: a stall's class (`stall`), a memo's open count and keel line, a
     # review's state, a held PR's reason (finish review: `class` was read, which no card carries)
-    keep = {k: c.get(k) for k in BOARD_SIG_KEYS + ("status", "stall", "rule", "evidence", "label", "open", "keel", "review", "held")}
+    keep = {k: c.get(k) for k in CARD_HASH_KEYS + ("status", "stall", "rule", "evidence", "label", "open", "keel", "review", "held")}
+    keep.update(c.get("_hash_ids") or {})   # an unshipped skipper card hashes as it did in its lane (unship_standing)
     keep["title"] = AGE_RE.sub("", str(c.get("title") or ""))
     keep["evidence"] = AGE_RE.sub("", json.dumps(keep.get("evidence"), ensure_ascii=False, sort_keys=True, default=str))
-    return "c" + hashlib.sha256(json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:15]
+    return "k" + hashlib.sha256(json.dumps(keep, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:15]
 
 
 def board_state_file():
@@ -1464,11 +2496,7 @@ def read_later(now=None):
     this host's board-state.json, which S4's drainer writes from the page's snooze and done events —
     {"later": [{"key", "hash", "kind": "snooze" | "done", "until": "<iso>" | null, "at"}]}. A snooze's
     `until` null is "until it changes". A row that will not read is skipped; no file is no rows."""
-    try:
-        d = json.loads(board_state_file().read_text())
-    except (OSError, ValueError):
-        return []
-    rows = d.get("later") if isinstance(d, dict) else None
+    rows = read_board_state(board_state_file().parent)["later"]   # its copy beside the log when the cache is purged
     now = time.time() if now is None else now
     out = []
     for r in rows if isinstance(rows, list) else ():
@@ -1481,6 +2509,82 @@ def read_later(now=None):
     return out
 
 
+def doc_mode(branch, repo, first=None):
+    """The skipper mode a doc's branch runs under (helmlib.branch_mode), the page's starting switch (S11), or None
+    when no task was ever sent on the branch or it will not read: the page then starts at ask, as nothing answers for it.
+    An ended run's mode stands, as every reader of branch_mode takes it (keel's stand sweep, dispatch, autofinish).
+    FIRST: the checkout the doc's ship was matched in (doc_ship_top), asked before the others, so a doc's ship and mode
+    come from one plan where two checkouts share a folder name and a branch name (the fix round's review)."""
+    m = None
+    try:
+        # a card's repo is its folder name; a task's is a path, which a nested repo's name never matches: ask each
+        # checkout of that name, as branch_ended does (the landing's review, round 2)
+        tops = list(helmlib.repo_tops().get(repo) or [repo])
+        if first is not None:
+            tops = [first] + [t for t in tops if str(t) != str(first)]
+        for top in tops if branch else ():
+            m = helmlib.branch_mode(branch, str(top))[0]
+            if m:
+                break
+    except Exception:   # noqa: BLE001 — a torn modes file costs the switch its start, never the board
+        return None
+    m = "auto" if m == "default" else m   # helmlib's default mode is auto
+    return m if m in ("ask", "auto", "dnd", "yolo") else None
+
+
+def doc_ship(branch, repo):
+    """(ship title, plan id) of the plan whose task names BRANCH in REPO (helmlib.branch_mode's walk), else (None, None):
+    a doc's ship whatever card of it the poll holds."""
+    return doc_ship_top(branch, repo)[:2]
+
+
+def doc_ship_top(branch, repo, pid_only=None, repoless_ok=True):
+    """doc_ship's (title, plan id) and the checkout of REPO's name its task matched (None when none did): doc_mode asks
+    that checkout first. PID_ONLY: judge that plan alone (a card that names its ship already). REPOLESS_OK False: a task
+    whose plan names no repo matches nothing, as absorb_polled's "never a guess between two" (decide_queue passes it
+    when another repo's doc shares the branch name; the fix round's review, round 2)."""
+    if not branch:
+        return None, None, None
+    try:
+        tops = [str(t) for t in helmlib.repo_tops().get(repo) or [repo]]   # a nested repo's name never matches a path
+        for pid in ([pid_only] if pid_only else helmlib.list_plans()):
+            plan = helmlib.load_plan(pid) or {}
+            if plan.get("standing_asks"):   # a relay's record is no ship, as branch_mode and unship_standing say
+                continue
+            for t in (plan.get("tasks") or {}).values():
+                if not (isinstance(t, dict) and branch in (t.get("branch"), t.get("seeded_branch"))):
+                    continue
+                if not repoless_ok and not (t.get("repo") or plan.get("repo")):
+                    continue
+                top = next((x for x in tops if helmlib._same_repo(x, t.get("repo") or plan.get("repo"))), None)
+                if top is not None:
+                    sid = plan.get("id") or pid   # a ship card's plan_id, as plan_cards writes it
+                    return plan.get("topic") or sid, sid, top
+    except Exception:   # noqa: BLE001 — a torn plan costs the doc its ship, never the board
+        pass
+    return None, None, None
+
+
+def _doc_ship(c, repoless_ok):
+    """(ship, ship id, matched checkout) for a doc card: the card's own plan when it names one, else its branch's
+    (doc_ship_top); a card link_compiled_asks joined carries plan_id and no plan, so the plan's own title."""
+    ship, sid, top = doc_ship_top(c.get("branch"), c.get("repo"), pid_only=c.get("plan_id"), repoless_ok=repoless_ok)
+    if c.get("plan_id"):   # the card names its ship: keep it, and ask its checkout first for the mode
+        ship, sid = c.get("plan"), c.get("plan_id")
+    if sid and not ship:
+        try:
+            ship = (helmlib.load_plan(sid) or {}).get("topic") or sid
+        except Exception:   # noqa: BLE001 — a plan that will not read is named by its id
+            ship = sid
+    return ship, sid, top
+
+
+def _base_key(k):
+    """A card key stripped of key_cards()'s sibling disambiguation (`|title`, `~N`), so a snooze or done holds
+    while a sibling with the same base key comes and goes (S2's finish review, built in S4)."""
+    return re.sub(r"~\d+$", "", str(k or "")).split("|", 1)[0]
+
+
 def decide_queue(cards, later_rows=()):
     """(queue, later) over the owner's column. `queue`: the docs whose decisions wait — each a group with its
     items' keys in the doc's order, in the queue component's order, the reason shown (docs an S-step waits
@@ -1488,10 +2592,21 @@ def decide_queue(cards, later_rows=()):
     keys by what they need: memo, land, unstick, people, tasks, other. `later`: the cards a snooze or a done
     holds off the feed while their hash is the row's (an item that changed comes back)."""
     owner = helmlib.columns()[0]
-    held = {}
+    held, held_base = {}, {}
     for r in later_rows:
         held[r["key"]] = r
-    docs, rest, later, seen = {}, {}, [], set()
+        rh = r.get("hash")
+        held_base.setdefault((_base_key(r["key"]), rh), []).append(r)
+        if isinstance(rh, str) and re.fullmatch(r"c[0-9a-f]{15}", rh):   # main's digest form: hash_holds
+            held_base.setdefault((_base_key(r["key"]), "k" + rh[1:]), []).append(r)
+    docs, rest, later, seen, used_rows = {}, {}, [], set(), set()
+    # a row whose own card is on the board is that card's alone: the base-key fallback takes only a row whose key no card
+    # in this render has (its card's key moved), or a sibling would hide while the card pressed stays (finish review, round 3)
+    shown_keys = {c.get("key") or card_key(c) for c in cards if c.get("column") == owner}
+    doc_branch_repos = {}   # branch → the repos whose docs on the owner's column name it: a repo-less task claims one alone
+    for c in cards:
+        if c.get("column") == owner and c.get("kind") == "ask" and c.get("rel") and not c.get("guarded"):
+            doc_branch_repos.setdefault(c.get("branch"), set()).add(c.get("repo"))
     for c in cards:
         if c.get("column") != owner:
             continue
@@ -1499,26 +2614,51 @@ def decide_queue(cards, later_rows=()):
         if k in seen:
             continue
         seen.add(k)
+        ch = card_hash(c)
         r = held.get(k)
-        if r and r.get("hash") == card_hash(c):
-            later.append({"key": k, "kind": r["kind"], "until": r.get("until"), "at": r.get("at"), "title": c.get("title")})
-            continue
+        if not (r and hash_holds(r.get("hash"), ch) and id(r) not in used_rows):
+            r = next((x for x in held_base.get((_base_key(k), ch)) or ()
+                      if id(x) not in used_rows and x.get("key") not in shown_keys), None)
+        is_later = bool(r and hash_holds(r.get("hash"), ch))
+        if is_later:
+            used_rows.add(id(r))
+            later.append({"key": k, "kind": r["kind"], "until": r.get("until"), "at": r.get("at"), "title": c.get("title"),
+                          **({"repo": c["repo"]} if c.get("repo") else {})})
         if c.get("kind") == "ask" and c.get("rel") and not c.get("guarded"):
             dk = "%s@%s:%s" % (c.get("repo"), c.get("branch"), c.get("rel"))
-            g = docs.setdefault(dk, {"key": dk, "repo": c.get("repo"), "branch": c.get("branch"), "rel": c.get("rel"),
-                                     "title": c.get("doc_title") or c.get("rel"), "summary": c.get("summary"),
-                                     "course": c.get("course"), "github": c.get("github"), "frame": c.get("frame"),
-                                     "worktree": c.get("worktree"), "items": [], "waits": [], "oneway": 0, "oldest": None})
+            # a doc's ship from its branch, never its first card alone: a poll-only card has no plan, and the owner's
+            # per-ship mode (`ship:<id>`) must not drop when the ship's own ask leaves (the landing's review); a later card
+            # that names the ship fills a group its first card could not (the fix round's review, round 2)
+            if dk not in docs:
+                ship, sid, top = _doc_ship(c, len(doc_branch_repos.get(c.get("branch")) or ()) <= 1)
+                docs[dk] = {"key": dk, "repo": c.get("repo"), "branch": c.get("branch"), "rel": c.get("rel"),
+                            "title": c.get("doc_title") or c.get("rel"), "summary": c.get("summary"),
+                            "ship": ship, "ship_id": sid, "mode": doc_mode(c.get("branch"), c.get("repo"), first=top),
+                            "course": c.get("course"), "github": c.get("github"), "frame": c.get("frame"),
+                            "worktree": c.get("worktree"), "items": [], "open": 0, "waits": [], "oneway": 0, "oldest": None}
+            elif c.get("plan_id") and not docs[dk].get("ship_id"):
+                ship, sid, top = _doc_ship(c, True)
+                docs[dk].update(ship=ship, ship_id=sid, mode=doc_mode(c.get("branch"), c.get("repo"), first=top))
+            g = docs[dk]
+            for mf in ("summary", "course", "github", "frame", "worktree"):
+                if c.get(mf) and not g.get(mf):
+                    g[mf] = c[mf]
+            if c.get("doc_title") and g.get("title") == g.get("rel"):
+                g["title"] = c["doc_title"]
             it = str(c.get("item") or k.rpartition("#")[2])
             num = int(it[1:]) if it[1:].isdigit() else 0
             # the doc's order: by line, a card with none (a ship's ask no poll row matched) after them, by its number
             g["items"].append((c.get("line") is None, c.get("line") or 0, num, k))
-            g["waits"] += ["%s waits on %s" % (s, c.get("item") or k.rpartition("#")[2]) for s in c.get("step_waits") or ()]
-            g["oneway"] += c.get("reversible") == "no"
-            u = c.get("updated")   # an epoch: a poll card's branch tip, a ship's ask its opening
-            u = float(u) if isinstance(u, (int, float)) else helmlib._iso_ts(u) if u else None
-            if u is not None and (g["oldest"] is None or u < g["oldest"]):
-                g["oldest"] = u
+            if not is_later:
+                g["open"] += 1
+                g["waits"] += ["%s waits on %s" % (s, c.get("item") or k.rpartition("#")[2]) for s in c.get("step_waits") or ()]
+                g["oneway"] += c.get("reversible") == "no"
+                u = c.get("updated")   # an epoch: a poll card's branch tip, a ship's ask its opening
+                u = float(u) if isinstance(u, (int, float)) else helmlib._iso_ts(u) if u else None
+                if u is not None and (g["oldest"] is None or u < g["oldest"]):
+                    g["oldest"] = u
+            continue
+        if is_later:
             continue
         # a plan task waiting on the owner stays in Decide (R2.8): `tasks`; a TODO line's @name is People's
         grp = QUEUE_GROUPS.get(c.get("kind")) or ("tasks" if c.get("kind") in ("task", "human") and c.get("plan_id")
@@ -1526,8 +2666,9 @@ def decide_queue(cards, later_rows=()):
         rest.setdefault(grp, []).append(k)
     out = []
     for g in docs.values():
+        if not g["items"]:
+            continue
         g["items"] = [x[-1] for x in sorted(g["items"])]
-        g["open"] = len(g["items"])
         g["why"] = ("↑ first: " + ", ".join(g["waits"])) if g["waits"] else (
             "holds %d irreversible" % g["oneway"]) if g["oneway"] else "oldest first"
         g["rank"] = 0 if g["waits"] else 1 if g["oneway"] else 2
@@ -1582,8 +2723,99 @@ def absorb_polled(cards, polled):
             [x for (_, r2, i2), xs in by_item.items() if (r2, i2) == (rel, item) for x in xs]
         # the poll keeps the newest branch's row of an item: the task's may be an older one
         take(c, got[0] if got and len(got) == 1 else None)
-        c.pop("_took", None)
+        if not c.pop("_took", False) and not got and c.get("repo") and c.get("branch") and not c.get("guarded"):
+            # S4 (S2's finish review): when a card's poll row ages out of ASK_POLL_DAYS, fall back to the ship's
+            # own key (repo@branch:rel#Dn) and item hash from its doc so a snooze or done keeps holding
+            c.setdefault("key", ask_key(c["repo"], c["branch"], rel, item))
+            c.setdefault("frame", ask_frame(c["repo"], c["branch"], rel))
+            for f, v in _ship_doc_fields(c).items():
+                if f in ASK_FIELDS and v not in (None, "", []):
+                    c.setdefault(f, v)
     return cards + [c for c in polled if id(c) not in took]
+
+
+def _ship_doc_fields(c):
+    """For a ship's ask card whose poll row aged out (ASK_POLL_DAYS): the doc's item hash and fields from the
+    ship's branch in its checkout or mirror, when it reads here; {} when it does not."""
+    repo, branch, rel, item = c.get("repo"), c.get("branch"), c.get("rel"), c.get("item")
+    k = _keel()
+    if not (repo and branch and rel and item and k) or c.get("guarded") or helmlib.guard_unread():
+        return {}
+    text = None
+    for top in helmlib.repo_tops().get(repo) or ():
+        if helmlib.guarded(str(top)):
+            continue
+        mirror = helmlib.ask_mirror(top)
+        for src in (mirror, Path(top)):
+            if not src.is_dir():
+                continue
+            # the poll's bare mirror is read as doc_fragment reads it: a partial one is skipped, and no read lazily
+            # fetches a blob from GitHub on a render (the landing review's S3)
+            bare = src == mirror
+            if bare and helmlib.mirror_partial(src):
+                continue
+            for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
+                try:
+                    r = subprocess.run(["git", "-C", str(src)] + (["--git-dir", "."] if bare else []) + ["show", "%s:%s" % (ref, rel)],
+                                       capture_output=True, timeout=10,
+                                       env=dict(os.environ, GIT_NO_LAZY_FETCH="1") if bare else None)
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+                if r.returncode == 0:
+                    text = r.stdout.decode("utf-8", errors="replace")
+                    break
+            if text is not None:
+                break
+        if text is not None:
+            break
+    if not text:
+        return {}
+    try:
+        doc_info, items = helmlib.doc_decisions(k, text, {item})
+        row = items.get(item)
+        return dict(row, doc_title=doc_info["title"][:160], summary=doc_info["summary"]) if row else {}
+    except Exception:   # noqa: BLE001
+        return {}
+
+
+def link_compiled_asks(cards, documents):
+    """Join a poll's local document to the ships compiled from it, before any task has asked.
+    Only ids leave; absolute doc paths stay in this pass. One doc may serve several ships."""
+    home = Path(os.environ.get("HOME") or Path.home())
+    for c in cards:
+        if c.get("kind") != "ask" or not c.get("worktree") or not c.get("rel") or c.get("guarded"):
+            continue
+        try:
+            # branch_worktrees() records paths relative to HOME, independent of the board's cwd.
+            ids = documents.get(str((home / c["worktree"] / c["rel"]).resolve()), [])
+        except (OSError, RuntimeError, TypeError):   # a row that is no path costs itself, never the board
+            continue
+        if ids:
+            c["plan_ids"] = sorted(set(ids) | ({c["plan_id"]} if c.get("plan_id") else set()))
+            c.setdefault("plan_id", c["plan_ids"][0])
+
+
+def unship_standing(cards, standing_ids, keep_hash=frozenset()):
+    """A standing asks record is no ship: its cards keep only a real ship's id that link_compiled_asks
+    joined, else none, so the Fleet board lays them in the loose lane, never a lane named by the record's hash.
+    A card of a `keep_hash` record (a skipper's own, a ship's lane until board-fixes) keeps the ids its hash was
+    made from under `_hash_ids`, so a done or a snooze taken before the change still holds it (card_hash)."""
+    for c in cards:
+        ids = c.get("plan_ids") or ([c["plan_id"]] if c.get("plan_id") else [])
+        if not standing_ids.intersection(ids):
+            continue
+        if keep_hash.intersection(ids):
+            c["_hash_ids"] = {k: c[k] for k in ("plan_id", "plan_ids") if k in c}
+        real = [i for i in ids if i not in standing_ids]
+        # the record's id was what told two guarded standing cards apart: keep the key it gave (key_cards
+        # and strip_guarded salt from it), or a done on one would hide the other
+        c.setdefault("key", card_key(c))
+        for k in ("plan_id", "plan_ids", "plan"):
+            c.pop(k, None)
+        if real:
+            c["plan_id"] = real[0]
+            if len(real) > 1:
+                c["plan_ids"] = real
 
 
 # each ops verb's answer as overview_state read it, for overview()'s Engine room document (engine_state): one read
@@ -1591,15 +2823,56 @@ def absorb_polled(cards, polled):
 OPS_READ = {}
 
 
-def overview_state():
+def _ship_private(pub_cards, raw, at, into):
+    """A scope document's ship cards (scope_doc): each of a ship's public cards tagged `_ship`, and INTO given the card
+    plan_cards makes from the same ship before public(), under that tag. Paired by position, which public() keeps
+    (it masks text, never drops a task or an ask); a ship whose two lists differ is left untagged."""
+    try:
+        priv = plan_cards(plan_view(raw, at, public=False))
+    except Exception:  # noqa: BLE001 — a ship that will not read twice is left to its placeholders
+        return pub_cards
+    if len(priv) != len(pub_cards) or any(a.get("kind") != b.get("kind") for a, b in zip(pub_cards, priv)):
+        return pub_cards
+    paths = {t.get("id"): t.get("repo") for t in raw.get("tasks") or []}
+    for i, (a, b) in enumerate(zip(pub_cards, priv)):
+        a["_ship"] = "%s#%d" % (raw.get("id"), i)
+        # judged by its task's folder, never the folder's last name alone (a same-named repo of another scope)
+        cwd = paths.get(b.get("task")) or raw.get("repo")
+        if isinstance(cwd, str) and cwd.startswith("/"):
+            b["_cwd"] = cwd
+        # each sibling task's folder, so a blocker naming one another scope takes is masked in this scope's document
+        b["_sibs"] = {i: (r or raw.get("repo")) for i, r in paths.items() if isinstance(i, str)}
+        into[a["_ship"]] = b
+    return pub_cards
+
+
+# what a card carries for scope_doc alone, popped before anything else reads the cards
+SCOPE_ONLY = ("_ship", "_cwd", "_sibs")
+
+
+def overview_state(scope_take=None):
+    """The shared board's state. SCOPE_TAKE (scope_doc's, `helm board --scope`): called once with a deep copy of every
+    card after key_cards and before strip_guarded, ties numbered as the shared page numbers them, the owner's column,
+    and {"cards": each ship card's private copy by its `_ship` tag (_ship_private), "tasks": every ship's tasks as the
+    header's today_cost sums them, each with its folder}; it changes nothing the shared pass writes: the SCOPE_ONLY
+    fields are popped from every card right after, taken or not."""
     ops_doc, intake_doc = ops_json("status"), ops_json("intake")
     OPS_READ.clear()
     OPS_READ.update(ops=ops_doc, intake=intake_doc)
-    states = []
+    states, standing, documents, standing_ids, skippers, skipper_ids = [], [], {}, set(), [], set()
+    ship_docs = set()   # every listed plan's docs, a rolled-off one's too: none of them becomes a doc ship (doc-ships)
+    ship_cards, private, raws = [], {}, {}
     at = time.time()   # one clock for every ship's ladder and the timeline's bars
     for pid in helmlib.list_plans():
+        try:   # every step's doc, a guarded one's too (state() counts those nowhere, K6), and a torn ship's, read
+            raw_plan = helmlib.load_plan(pid) or {}   # before state() may refuse it: this set only excludes, locally,
+            ship_docs.update(str(t["doc"]) for t in (raw_plan.get("tasks") or {}).values()   # and never leaves this Mac
+                             if isinstance(t, dict) and t.get("doc"))
+        except (AttributeError, TypeError, ValueError):
+            pass
         try:
             st = helmlib.state(pid, at)
+            ship_docs.update(st.get("docs") or [])
             if all(t["status"] in helmlib.ENDED and not _today(t.get("updated")) for t in st["tasks"]) and st["tasks"]:
                 continue  # a finished plan rolls off the board the day after
         except (FileNotFoundError, ValueError):
@@ -1607,15 +2880,35 @@ def overview_state():
         except Exception as e:   # noqa: BLE001 — a torn ship (an event time that is no number) costs itself, never the board
             print("helm: ship %s skipped (%s: %s)" % (pid, type(e).__name__, str(e)[:120]), file=sys.stderr)
             continue
+        for doc in st.get("docs") or []:   # state() excludes every guarded step's document
+            documents.setdefault(doc, []).append(st["id"])
+        raw = st
         st = plan_view(st, at)
+        if scope_take is not None:
+            raws[st["id"]] = raw
+        ship = (lambda st, raw=raw: _ship_private(plan_cards(st), raw, at, private)) if scope_take is not None else plan_cards
+        if st.get("standing_asks"):
+            standing += ship(st)
+            standing_ids.add(st["id"])
+            continue   # a standing asks record supplies cards, never a ship in the fleet
+        if st.get("skipper_record"):
+            # a skipper's own record (helmlib.skipper_record): its runs' cards stay on the board, in no ship's lane,
+            # and it is never a ship on the ladder (board-fixes, 2026-11-14: Ships listed 67 `skipper <id>` rows)
+            standing += ship(st)
+            skipper_ids.add(st["id"])
+            skippers.append(st)
+            continue
         states.append(st)
-    cards = []
-    for st in states:
-        cards += plan_cards(st)
+        ship_cards.append(ship(st))
+    cards = standing
+    for sc in ship_cards:
+        cards += sc
     # one read of every cloned repo's pull requests serves the stall, ask, PR and Done today cards
     prs = {} if os.environ.get("PLAN_NO_GH") else helmlib.prefetch_prs([t for ts in helmlib.repo_tops().values() for t in ts])
     polled = poll_cards(prs)
-    cards = absorb_polled(cards, polled)
+    cards = absorb_polled(cards, polled)   # it dedupes by plan_id, so a standing record's id stays until here
+    link_compiled_asks(cards, documents)
+    unship_standing(cards, standing_ids | skipper_ids, keep_hash=skipper_ids)
     cards += memo_cards({Path((c.get("ref") or "").split("#")[0]).name for c in polled})
     cards += lookout_cards(prs)
     stalled, judged = stall_cards(prs)
@@ -1627,17 +2920,18 @@ def overview_state():
     # a WAITING session a stall already cards (a run's S6) keeps the stall's card alone
     cards += [c for c in waiting_cards(judged) if not (c.get("session") and c["session"] in covered)]
     cards += road_cards()
+    cards += trim_cards()
     import main_check
     main_cards = main_check.cards()
     cards += main_cards
     cards += todo_cards()
-    held = held_cards()
+    held = held_cards(prs=prs)
     cards += held
     # a held PR's card names its class; the plain PR card for the same link would only repeat it
     held_urls = {c["url"] for c in held if c.get("url")}
     # a session at work on a branch, either Mac's, or a running task's: its WIP PR is a Running card
     live = {(_repo_of_cwd(x.get("cwd")), x.get("branch")) for x in judged.get("live") or [] if x.get("branch")}
-    live |= {(repo_name(t.get("repo")), t.get("branch")) for st in states for t in st["tasks"]
+    live |= {(repo_name(t.get("repo")), t.get("branch")) for st in states + skippers for t in st["tasks"]
              if t["status"] == "running" and t.get("branch")}
     pr, wip_idle = pr_cards(prs, live)
     cards += [c for c in pr if c.get("url") not in held_urls]
@@ -1648,40 +2942,1277 @@ def overview_state():
     cards = embark_first(cards)
     owner = helmlib.columns()[0]
     key_cards([c for c in cards if c.get("column") == owner])
+    if scope_take is not None:
+        tasks = [{"_cwd": t.get("repo") or raws[st["id"]].get("repo"), "cost": t.get("cost"), "updated": t.get("updated")}
+                 for st in states + skippers if st["id"] in raws for t in raws[st["id"]]["tasks"]]
+        scope_take(copy.deepcopy(cards), owner, copy.deepcopy({"cards": private, "tasks": tasks}))
+    for c in cards:
+        for k in SCOPE_ONLY:
+            c.pop(k, None)
     strip_guarded(cards)
     for c in cards:   # the hash a snooze or done names (S4's drainer writes the one the page showed): every owner card's
         if c.get("column") == owner and not c.get("hash"):
             c["hash"] = card_hash(c)
+    for c in cards:
+        c.pop("_hash_ids", None)
     queue, later = decide_queue(cards, read_later())
+    rcpts = public_receipts(read_receipts())
+    try:   # a torn record costs the view, never the board (S6's landing review)
+        sk_view = skippers_view(states, skippers, cards, polled, at)
+    except Exception as e:   # noqa: BLE001
+        print("helm board: the Skippers view did not read (%s)" % type(e).__name__, file=sys.stderr)
+        sk_view = []
+    try:
+        days_view = reports_view(prs, at, covered=ship_docs)
+    except Exception as e:   # noqa: BLE001
+        print("helm board: Reports did not read (%s)" % type(e).__name__, file=sys.stderr)
+        days_view = reports_view([], at, empty=True)
     for c in cards:   # the doc's title and Summary ride its group in `queue`, once per doc
         c.pop("summary", None)
         c.pop("doc_title", None)
     cols = [{"name": n, "cards": [c for c in cards if c["column"] == n]} for n in board_columns()]
-    today_cost = sum(t.get("cost") or 0 for st in states for t in st["tasks"] if _today(t.get("updated")))
+    today_cost = sum(t.get("cost") or 0 for st in states + skippers for t in st["tasks"] if _today(t.get("updated")))
     ops = ops_row(ops_doc)
     try:   # the board prints effective prices only ($0.07e, S3): the week's list-to-effective ratio, None when unread
         ratio = helmlib._common().cost_ratio()[0]
     except Exception:   # noqa: BLE001 — no core: the page says list prices as such
         ratio = None
-    return {"kind": "overview", "as_of": time.time(), "host": helmlib.host(), "columns": cols,
+    return {"kind": "overview", "as_of": time.time(), "host": helmlib.host(), "tz": board_tz(), "columns": cols,
             # needs_owner: a snoozed or done card (Later) needs no one now
-            "header": {"needs_owner": len(cols[0]["cards"]) - len(later), "owner":helmlib.display(helmlib.people()[0]), "today_cost": round(today_cost, 4), "week": week_line(), "ratio": ratio,
+            "header": {"needs_owner": len(cols[0]["cards"]) - len(later), "owner":helmlib.display(helmlib.people()[0]), "today_cost": round(_today_spend(days_view, today_cost), 4), "week": week_line(), "ratio": ratio,
+                       "board_url": deployed_board_url(),
                        "stalled": None if "error" in judged else len(stalled),
                        "stalls_old": (judged.get("hidden") or {}).get("old") or 0,
                        "stalls_oldest": (judged.get("hidden") or {}).get("oldest"),
                        "stalls_landed": (judged.get("hidden") or {}).get("landed") or 0,
                        "stall_days": (lambda d: int(d) if d == int(d) else d)(stall_days()),
                        "wip_idle": wip_idle,
-                       "stalls_note": judged.get("error") or "; ".join(judged.get("notes") or []) or None,
+                       "stalls_note": judged.get("error") or stalls_note(judged.get("notes")),
+                       "stalls_error": judged.get("error") or None, "stalls_notes": stalls_notes(judged.get("notes")),
                        "sheep": paused_note(), "talk": talk_note(),
                        "ops": (ops or {}).get("line"), "ops_stale": (ops or {}).get("stale"), "ops_sig": (ops or {}).get("sig")},
-            "timeline": timeline(states, at), "queue": queue, "later": later}
+            "timeline": timeline(states, at) + _doc_ships_safe(ship_docs, at), "queue": queue, "later": later,
+            "skippers": sk_view, "days": days_view,
+            **({"receipts": rcpts} if rcpts else {})}
+
+
+# stalls' notes that only report ("host-a: 617 records read", "queued: … ; not a stall (dispatch --queue)"): a debug
+# line, never the header's (board-fixes, 2026-11-14: the amber banner printed every peer's read count)
+READ_COUNT_NOTE = re.compile(r"^\S+: \d+ records? read$")
+QUEUED_NOTE = re.compile(r"^queued: .*\bnot a stall\b")
+
+
+def stalls_notes(notes):
+    """What the stall check could not read, one string a note, without its reports (read counts, queued runs)."""
+    return [str(n).strip() for n in notes or () if n and not READ_COUNT_NOTE.match(str(n).strip()) and not QUEUED_NOTE.match(str(n).strip())]
+
+
+def stalls_note(notes):
+    """The header's stalls note as one line (`; `-joined, as before): None when nothing failed."""
+    return "; ".join(stalls_notes(notes)) or None
+
+
+# the zone every time on the board is shown in (board-fixes, 2026-11-14: the page read the browser's zone, and a
+# headless or travelling browser showed UTC): the config dir's `helm/time-zone`, else this Mac's own zone; a host on
+# UTC names none, and the page then uses the viewer's
+UTC_NAMES = {"UTC", "UCT", "GMT", "GMT0", "GMT+0", "GMT-0", "ZULU", "UNIVERSAL", "GREENWICH"}
+
+
+def _zone_name(z):
+    """An IANA zone name from a config value, TZ or a zoneinfo path (`:/etc/localtime`, `posix/…`); None when it
+    names no zone this Python's zone database knows, or names UTC under any alias (the page then uses the viewer's)."""
+    z = str(z or "").strip().lstrip(":")
+    if z.startswith("/"):
+        try:
+            z = os.path.realpath(z)
+        except OSError:
+            return None
+        z = z.split("/zoneinfo/", 1)[1] if "/zoneinfo/" in z else ""
+    for pre in ("posix/", "right/"):
+        if z.startswith(pre):
+            z = z[len(pre):]
+    if not z or not re.match(r"^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*$", z):
+        return None
+    if (z[4:] if z.startswith("Etc/") else z).upper() in UTC_NAMES:
+        return None
+    try:
+        import zoneinfo
+        zoneinfo.ZoneInfo(z)
+    except Exception:   # noqa: BLE001 — no zoneinfo, or a name it does not know: no zone
+        return None
+    return z
+
+
+def board_tz():
+    try:
+        got = helmlib._common().config_lines("helm/time-zone") or []
+    except Exception:   # noqa: BLE001 — no core, a key that will not read: this Mac's zone
+        got = []
+    for z in [str(got[0]) if got else "", os.environ.get("TZ", ""), "/etc/localtime"]:
+        if z.strip():
+            # a TZ set to a zone, even UTC, is this host's word: what it names, or none, never the file beneath it
+            return _zone_name(z)
+    return None
+
+
+def _tz_info():
+    z = board_tz()
+    if z:
+        try:
+            import zoneinfo
+            return zoneinfo.ZoneInfo(z)
+        except Exception:   # noqa: BLE001
+            pass
+    # no zone name: None, naive local times, which follow the host's own clock changes (a fixed offset would shift the
+    # 07:00 windows across one; S6's landing review)
+    return None
+
+
+def _hhmm(ts, tz):
+    try:
+        return dt.datetime.fromtimestamp(float(ts), tz).strftime("%H:%M")
+    except (OSError, OverflowError, TypeError, ValueError):
+        return "—"
+
+
+def _fence_state():
+    """(blind, common, reg, conf): blind is True when guarded() or confidential scopes cannot be trusted."""
+    try:
+        if helmlib.guard_unread():
+            return True, None, None, {}
+        common = helmlib._common()
+        reg, torn = common.read_registry()
+        return (True, common, None, {}) if torn else (False, common, reg, (common.confidential_scopes(reg=reg) if reg is not None else {}))
+    except ImportError:
+        return False, None, None, {}
+    except Exception:   # noqa: BLE001
+        return True, None, None, {}
+
+
+def _repo_fenced(name, common, conf, path=None, reg=None):
+    if not name or name in conf or helmlib.guarded(name) or (path and helmlib.guarded(str(path))):
+        return True
+    if not common:
+        return bool(conf)
+    try:
+        cands = [str(name)] + ([str(path)] if path and str(path) != str(name) else [])
+        if reg is not None and hasattr(common, "fenced_scopes") and any(common.fenced_scopes(c, reg) for c in cands
+                                                                        if c == str(name) or str(c).startswith("/")):
+            return True
+        proj = Path(common.PROJECTS).expanduser() if getattr(common, "PROJECTS", None) else None
+        # a relative key is judged under the projects folder alone, never the cwd (S6's landing review)
+        roots = ([Path(path)] if path and str(path).startswith("/") else []) + ([proj / c for c in cands if not str(c).startswith("/")] if proj else [])
+        locs = [str(loc) for p in roots for x in (p, p.resolve()) for loc in (x, *x.parents) if loc != loc.parent]
+        if any(helmlib.guarded(lc) for lc in locs):
+            return True
+        full_repos = (reg or {}).get("repos") or {}
+        return any(common.scope_of_repo(x, reg={"scopes": {n: sc}, "repos": full_repos})[0]
+                   for n, sc in conf.items() for x in cands + locs)
+    except Exception:   # noqa: BLE001 — symlink loop or torn read fails closed
+        return True
+
+
+def _fmt_model(m):
+    s = re.sub(r"^claude-", "", str(m or "opus-5-5"))
+    m2 = re.match(r"^([a-z]+)-(\d+)-(\d+)", s)
+    return "%s %s.%s" % (m2.group(1).capitalize(), m2.group(2), m2.group(3)) if m2 else s.replace("-", " ").capitalize()
+
+
+def _jsonl(p):
+    try:
+        lines = Path(p).read_text(encoding="utf-8", errors="replace").splitlines() if Path(p).is_file() else ()
+    except OSError:
+        lines = ()
+    for ln in lines:
+        try:
+            v = json.loads(ln)
+            if isinstance(v, dict):
+                yield v
+        except ValueError:
+            pass
+
+
+SKIPPER_ORDER = {"wontstart": 0, "deaf": 1, "context": 2, "quiet": 3, "live": 4}
+SKIPPER_ASK_COPY = ("options", "tradeoffs", "recommended", "reversible", "tier", "rec", "section",
+                    "hash", "updated", "course", "github", "worktree", "line")
+
+
+def skippers_view(states, skippers, cards, polled, at):
+    """helm-board-ux S6: every active or won't-start skipper here, fenced for K6 and confidential scopes."""
+    blind, common, reg, conf = _fence_state()
+    if blind:
+        return []
+    try:
+        import leaselib, skipperlib
+    except Exception:   # noqa: BLE001
+        return []
+    here, tz = helmlib.host(), _tz_info()
+    try:
+        wont = {sc: (fails, meta) for sc, fails, meta in skipperlib.wont_start_stalls(here)}
+    except Exception as e:   # noqa: BLE001 — a torn ship costs the won't-start cards, never the view
+        print("helm board: won't-start skippers did not read (%s)" % type(e).__name__, file=sys.stderr)
+        wont = {}
+    by_scope, seen_sess, seen_asks, out = {}, set(), set(), []
+    for pid, lrec in leaselib.leases():
+        if isinstance(lrec, dict) and lrec.get("scope"):
+            by_scope.setdefault(lrec["scope"], []).append((pid, lrec))
+    ship_by_id = {s["id"]: s for s in states if isinstance(s, dict) and s.get("id")}
+    poll_by_key = {c["key"]: c for c in polled if c.get("key") and not c.get("guarded")}
+    poll_by_item = {(c.get("repo"), c.get("rel"), c.get("item")): c for c in polled if not c.get("guarded")}
+    own_cols = {helmlib.columns()[0], board_columns()[0]}
+    ask_cols, card_asks = own_cols | {"Parked / Relayed"}, {}
+    for c in cards:
+        if c.get("kind") == "ask" and c.get("column") in ask_cols and not c.get("guarded"):
+            if c.get("ref"):
+                card_asks.setdefault((c.get("plan_id"), c["ref"]), c)
+            if c.get("rel") and c.get("item"):
+                card_asks.setdefault((c.get("plan_id"), "%s#%s" % (c["rel"], c["item"])), c)
+    rot_k = int(skipperlib.ROTATE_CONTEXT // 1000)
+
+    def _deaf_public(p, l):
+        """skipperlib.deaf reads the private state: its ask ref is kept only where the public copy holds it as an
+        open ask of an unguarded task, else the line says "a question" (K6; S6's landing review). A torn ship
+        reads as not deaf, one stderr line."""
+        try:
+            w = skipperlib.deaf(p, l, at)
+        except Exception as e:   # noqa: BLE001
+            print("helm board: %s's deafness did not read (%s)" % (p, type(e).__name__), file=sys.stderr)
+            return None
+        if not w:
+            return None
+        pub = {str(a.get("ref")) for t in ((ship_by_id.get(p) or {}).get("tasks") or ()) if not t.get("guarded")
+               for a in (t.get("asks") or ()) if a.get("open") and a.get("ref")}
+        m = re.match(r"(\S+) (\S+) (unanswered .*)\Z", str(w))
+        if not m or m.group(2) not in pub:
+            return "%s a question %s" % (m.group(1), m.group(3)) if m else "%s a question unanswered" % p
+        return w
+    for scope in sorted(set(skipperlib.scopes_here()) | set(wont)):
+        if scope in conf or helmlib.guarded(scope):
+            continue
+        anchor = scope
+        if reg is not None:
+            try:
+                anchor, keys = skipperlib.scope_repos(scope)
+                if any(_repo_fenced(k, common, conf, k, reg=reg) for k in keys):
+                    continue
+            except Exception:   # noqa: BLE001
+                if scope not in wont:
+                    continue
+        ls = by_scope.get(scope) or []
+        if any((ship_by_id.get(p) or {}).get("guarded") for p, _ in ls):
+            continue
+        rec = skipperlib.read_record(scope, here)
+        alive, sess = skipperlib.record_alive(rec), (rec or {}).get("session")
+        held_ls = [(p, l) for p, l in ls if l.get("holder") != leaselib.YARD and (not sess or l.get("session") == sess)]
+        if not sess and held_ls:
+            sess = held_ls[0][1].get("session")
+            reg_h = skipperlib.registry_of(sess)
+            alive = bool(reg_h and skipperlib.pid_alive(reg_h.get("pid")))
+        if scope in wont and not (alive and held_ls):
+            fails, meta = wont[scope]
+            if meta.get("guarded"):
+                continue
+            health, why = "wontstart", scrub("%d failed starts in a row — %s" % (len(fails), _scalar((fails[0].get("why") if fails else None) or "refused")))
+        elif not alive:
+            continue
+        else:
+            deaf_w = next((w for w in (_deaf_public(p, l) for p, l in held_ls) if w), None)
+            ctx_tok, reg_r = (skipperlib.context_of(sess) if sess else None), (skipperlib.registry_of(sess) if sess else None)
+            idle_s = (at - float(reg_r.get("statusUpdatedAt") or reg_r.get("updatedAt") or 0) / 1000.0) if reg_r and reg_r.get("status") == "idle" else 0
+            health, why = ("deaf", scrub(_scalar(deaf_w))) if deaf_w else (
+                ("context", "%dk tokens — rotates at its first quiet pass" % (ctx_tok // 1000)) if ctx_tok is not None and ctx_tok >= skipperlib.ROTATE_CONTEXT else
+                ("quiet", "idle %dm" % int(idle_s // 60)) if idle_s >= skipperlib.QUIET_FOR else ("live", ""))
+        if sess:
+            seen_sess.add(sess)
+        ttl_m = max(1, int(leaselib.TTL // 60))
+        if alive and held_ls:
+            exp = max(float(l.get("until") or (float(l.get("renewed") or l.get("since") or at) + leaselib.TTL)) for _, l in held_ls)
+            lease_v, gen = [max(0, min(ttl_m, int(round((exp - at) / 60.0)))), ttl_m], max(int(l.get("gen") or 0) for _, l in held_ls)
+        else:
+            lease_v, gen = None, max([int((rec or {}).get("gen") or 0)] + [int(l.get("gen") or 0) for _, l in ls])
+        started = float(rec["started"]) if rec and isinstance(rec.get("started"), (int, float)) else None
+        ctx_tok = skipperlib.context_of(sess) if alive and sess else None
+        if alive and started:
+            am = max(0, int((at - started) // 60))
+            age_s = ("%dh %02dm" % (am // 60, am % 60)) if am >= 60 else ("%dm" % am)
+            age_h, ctx_v = round(max(0.0, (at - started) / 3600.0), 2), [int(round((ctx_tok or 0) / 1000.0)), rot_k]
+        else:
+            age_s, age_h, ctx_v = "—", 0, None
+        try:
+            smode = helmlib.task_mode(ls[0][0] if ls else "", "", anchor)[0]
+        except Exception:   # noqa: BLE001
+            smode = "default"
+        smode = "auto" if smode == "default" else (smode if smode in ("ask", "auto", "dnd", "yolo") else "auto")
+        ships_out, asks_out, raw_upd = [], [], []
+        for l_ln in skipperlib.starts(scope, here)[-8:]:
+            ev_t, ev_n = l_ln.get("t"), l_ln.get("event")
+            if isinstance(ev_t, (int, float)) and ev_n in ("launched", "took", "refused", "failed", "stopped"):
+                raw_upd.append((float(ev_t), "%s%s" % (ev_n, (": " + str(l_ln["why"])) if l_ln.get("why") else "")))
+        for pid, _ in ls:
+            s = ship_by_id.get(pid)
+            if not s or s.get("guarded"):
+                continue
+            bars = s.get("tasks") or []
+            act = next((b for b in bars if b.get("status") in ("running", "blocked", "waiting", "relayed")), None)
+            summ = ("%s %s · " % (act["id"], act["status"]) if act else "") + "%d/%d built" % (sum(1 for b in bars if b.get("status") in helmlib.DONE), len(bars))
+            ships_out.append([s["id"], _scalar(s.get("topic") or s["id"]), _scalar(summ)])
+            for t in bars:
+                for a in (() if t.get("status") in helmlib.ENDED else (t.get("asks") or ())):
+                    ref = str(a.get("ref") or "") if a.get("open") else ""
+                    base = card_asks.get((pid, ref)) if ref else None
+                    rel, _, item = ref.rpartition("#")
+                    repo = (base or {}).get("repo") or repo_name(s.get("repo")) or anchor
+                    if not base or _repo_fenced(repo, common, conf, t.get("repo") or s.get("repo"), reg=reg):
+                        continue
+                    branch = base.get("branch") or t.get("branch") or ""
+                    p_row = poll_by_key.get(ask_key(repo, branch, rel, item)) if branch else poll_by_item.get((repo, rel, item))
+                    ac = dict(base, rel=rel, item=item, repo=repo, branch=branch or (p_row or {}).get("branch") or "")
+                    for src in (p_row or {}, _ship_doc_fields(ac) if not p_row and ac["branch"] else {}):
+                        ac.update({f: v for f, v in src.items() if v not in (None, "", []) and not ac.get(f)})
+                    ac["key"] = ask_key(repo, ac["branch"], rel, item) if (ac["branch"] and rel and item) else (base.get("key") or card_key(base))
+                    ac["doc"] = ("%s@%s:%s" % (repo, ac["branch"], rel)) if (ac["branch"] and rel and item) else (ac["key"].rpartition("#")[0] or ac["key"])
+                    if ac["key"] in seen_asks:
+                        continue
+                    seen_asks.add(ac["key"])
+                    esc_f = bool(a.get("escalated")) or base.get("column") in own_cols
+                    asks_out.append({
+                        "key": ac["key"], "doc": ac["doc"], "item": item or "D1", "repo": repo, "branch": ac["branch"], "rel": rel,
+                        "answerable": bool(ACTION_KEY_RE.match(ac["key"])),
+                        "doc_title": _scalar(ac.get("doc_title") or rel or ac.get("title") or item), "title": _scalar(ac.get("title") or item),
+                        "ship_id": s["id"], "ship": _scalar(s.get("topic") or s["id"]), "task": str(t.get("id") or ""),
+                        "status": "escalated to you" if esc_f else "relayed", "opened": a.get("relayed_at") or a.get("opened") or ac.get("updated"),
+                        **{f: ac[f] for f in SKIPPER_ASK_COPY if ac.get(f) not in (None, "", [])}})
+            # the raw log, read through the public copy: an event of a task the copy guarded (its id salted, so absent
+            # here) or of a guarded or fenced repo never reaches the page (K6; S6's landing review)
+            open_ids = {str(b.get("id")) for b in bars if b.get("id") and not b.get("guarded")}
+            for ev in helmlib.events(pid)[-12:]:
+                et = ev.get("t")
+                if not isinstance(et, (int, float)) or ev.get("lease") == "renewed":
+                    continue
+                if ev.get("task") and str(ev["task"]) not in open_ids:
+                    continue
+                if ev.get("repo") and (helmlib.guarded(ev["repo"]) or _repo_fenced(repo_name(ev["repo"]), common, conf, ev["repo"], reg=reg)):
+                    continue
+                msg = ("%s %s" % (pid, ev["lease"])) if ev.get("lease") else ("answered %s %s" % (ev.get("task") or pid, ev["answered"])) if ev.get("answered") else \
+                    ("escalated %s to you" % ev["ask"]) if (ev.get("escalated") and ev.get("ask")) else ("relayed %s (%s)" % (ev["ask"], ev.get("task") or pid)) if ev.get("ask") else \
+                    ("%s %s: %s" % (pid, ev.get("task") or "", ev["progress"])) if ev.get("progress") else ""
+                if msg:
+                    raw_upd.append((float(et), msg))
+        raw_upd.sort(key=lambda x: -x[0])
+        acc = Path(str((rec or {}).get("account") or "")).name.lstrip(".") if (alive or rec) else ""
+        out.append({"id": _scalar(scope), "scope": _scalar(scope), "host": _scalar((rec or {}).get("host") or here), "login": _scalar(acc or "—"),
+                    "model": _fmt_model(skipperlib.MODEL), "mode": smode, "typed": False, "lease": lease_v, "gen": gen,
+                    "health": health, "why": why, "ctx": ctx_v, "age": age_s, "age_h": age_h,
+                    "session": sess if alive and sess else None, "ships": ships_out, "asks": asks_out,
+                    "updates": [[_hhmm(u_t, tz), scrub(_scalar(u_s))] for u_t, u_s in raw_upd[:10] if u_s]})
+    for st in skippers:
+        sid = (st.get("manager") or {}).get("session")
+        if not sid or sid in seen_sess or st.get("guarded") or (st.get("repo") and _repo_fenced(repo_name(st["repo"]), common, conf, st["repo"], reg=reg)):
+            continue
+        reg_r = skipperlib.registry_of(sid)
+        cwd_s, st_tasks = str((reg_r or {}).get("cwd") or ""), st.get("tasks") or []
+        if not (reg_r and skipperlib.pid_alive(reg_r.get("pid"))) or (cwd_s and _repo_fenced(_repo_of_cwd(cwd_s) or Path(cwd_s).name, common, conf, cwd_s, reg=reg)):
+            continue
+        if any(t.get("guarded") or (t.get("repo") and _repo_fenced(repo_name(t["repo"]), common, conf, t["repo"], reg=reg)) for t in st_tasks):
+            continue
+        if conf and not (st.get("repo") or cwd_s or any(t.get("repo") for t in st_tasks)):
+            continue
+        seen_sess.add(sid)
+        ctx_tok = skipperlib.context_of(sid)
+        idle_s = (at - float(reg_r.get("statusUpdatedAt") or reg_r.get("updatedAt") or 0) / 1000.0) if reg_r.get("status") == "idle" else 0
+        health = "context" if (ctx_tok or 0) >= skipperlib.ROTATE_CONTEXT else "quiet" if idle_s >= skipperlib.QUIET_FOR else "live"
+        why = ("%dk tokens" % ((ctx_tok or 0) // 1000)) if health == "context" else ("idle %dm" % int(idle_s // 60) if health == "quiet" else "")
+        upd = [[_hhmm(t.get("updated") or at, tz), scrub(_scalar("%s: %s" % (t.get("title") or t["id"], t.get("progress") or t.get("status"))))]
+               for t in st_tasks[-8:] if not t.get("guarded")]
+        out.append({"id": "typed:" + _scalar(sid), "scope": _scalar(reg_r.get("name") or st.get("topic") or sid[:8]), "host": here, "login": "—",
+                    "model": _fmt_model(skipperlib.MODEL), "mode": "auto", "typed": True, "lease": None, "gen": 0,
+                    "health": health, "why": why, "ctx": [int(round(ctx_tok / 1000.0)), rot_k] if ctx_tok is not None else None,
+                    "age": "—", "age_h": 0, "session": sid, "ships": [], "asks": [], "updates": list(reversed(upd))})
+    out.sort(key=lambda k: (SKIPPER_ORDER.get(k["health"], 9), k["scope"], k.get("id") or ""))
+    return out
+
+
+# report-truth (2026-11-25): the Reports days read their own records only (the board's action log, plan.json ships), and
+# work moved on: answers come from the Course page, GitHub, chat relays and the modes' takes, steps are dispatched from a
+# doc's Action plan, and plan.json holds skipper records alone, so Decided read 1-8 a day, Finished and Spend 0 all week
+# (the owner, 2026-11-25: "numbers in daily reports are not trustworthy"). Three readers of the records the work leaves
+# wherever it ran: every answer written into a doc in git (any branch), every step a Course doc stamps done, and
+# plumb's usage CSVs for spend. Each goes through the doc ships' fence, as K6 asks of anything on the board.
+ANSWER_GLOB = "docs/*.md"   # git's pathspec: `*` crosses `/`, so docs/record/ and docs/<topic>/ are in
+_TAKEN_YOLO = re.compile(r"^\s*Taken unattended \([^)]*'s yolo\b")
+_TAKEN_DND = re.compile(r"^\s*Taken unattended \([^)]*'s dnd\b")
+_TAKEN_ANY = re.compile(r"^\s*Taken unattended \(")
+# a builder's own words on a plain letter: ask's RELAYED_PICK (`B — session <id>`) and a session's "taken by the session"
+_SESSION_MARK = re.compile(r"— session \S+|\btaken by the session\b", re.I)
+CONFIDENTIAL_LABEL = "(confidential"   # usage-report's fenced project labels: (confidential), (confidential host)
+SPEND_HIDDEN = "confidential"          # the Reports' key for spend whose names stay home
+
+
+# a commit's answers' cache key prefix: bumped whenever a cached row's fields mean something new (v7: who by a positive mark)
+ANSWER_KEY = "v7:"
+
+
+def _answers_cache():
+    return Path(os.environ.get("PLAN_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/plan") / "answers.json"
+
+
+def _answer_who(k, ans):
+    """Who gave an answer, by keel's own shapes: a yolo or dnd take is that mode's, any other unattended take or a
+    relay keel calls someone else's (taken_answer) is auto's, the rest the owner's (a tap, a chat relay, typed words)."""
+    if _TAKEN_YOLO.match(ans):
+        return "yolo"
+    if _TAKEN_DND.match(ans):
+        return "dnd"
+    try:
+        other = bool(_TAKEN_ANY.match(ans) or (hasattr(k, "taken_answer") and k.taken_answer(ans)))
+    except Exception:   # cq: broad-except an unreadable source reads as the owner's
+        other = False
+    return "auto" if other else "you"
+
+
+def _answer_pick(k, ans, options, shape=None):
+    """The pick keel reads: the answer as written (never its squashed copy) and the item's shape, as keel's item_pick."""
+    try:
+        cls, letter = k.pick_of(ans, options, shape) if hasattr(k, "pick_of") else (None, None)
+    except Exception:   # cq: broad-except an answer keel cannot read is words
+        cls, letter = None, None
+    return letter if cls == "letter" and letter else "recommended" if cls == "recommended" else "words"
+
+
+def _doc_answers(k, text):
+    """{item id: (answer squashed, title, options, answer as written, shape)} of a doc's answered items, keel's parse."""
+    if not text:
+        return {}
+    try:
+        _, items, _ = k.parse(text)
+    except Exception:   # cq: broad-except a doc keel cannot parse answers nothing
+        return {}
+    return {it["id"]: (" ".join(str(it.get("answer") or "").split()), str(it.get("title") or ""), list(it.get("options") or ()),
+                       str(it.get("answer") or ""), it.get("shape"))
+            for it in items if str(it.get("answer") or "").strip()}
+
+
+def _counted_doc(rel):
+    """Whether a doc's D-items are decisions the Reports count: never a template's or a test's (helmlib.not_an_ask), as
+    the ask poll reads them; a brief under docs/handoff/ copies its doc's items, so only its own Redesign? item counts."""
+    return not (hasattr(helmlib, "not_an_ask") and helmlib.not_an_ask(rel))
+
+
+def _counted_item(rel, title):
+    return not rel.startswith("docs/handoff/") or bool(re.match(r"\s*Redesign\?", str(title or "")))
+
+
+def _doc_held(k, text):
+    """[[item, answer squashed]] of a doc's answered items, keel's parse."""
+    try:
+        _, items, _ = k.parse(text) if text else (None, [], None)
+    except Exception:   # cq: broad-except a doc keel cannot parse holds nothing
+        return []
+    return sorted([it["id"], " ".join(str(it.get("answer") or "").split())] for it in items if str(it.get("answer") or "").strip())
+
+
+NO_BLOB = re.compile(r"^0+$")
+
+
+def _blob_held(top, blob, k, cache, used):
+    """A blob's answered items, cached by its id (a blob never changes); None when git would not say, never cached."""
+    if NO_BLOB.match(blob):
+        return []
+    key = "b7:" + blob
+    if key not in cache:
+        try:
+            r = subprocess.run(["git", "-C", str(top), "cat-file", "blob", blob], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode != 0:
+            return None
+        cache[key] = _doc_held(k, r.stdout)
+    used[key] = cache[key]
+    return cache[key]
+
+
+def _docs_first_held(top, rels, cache, used):
+    """{rel: {(item, answer squashed): ([author times of the commits that brought it in], [of those that took it out])}}
+    over each doc's whole history on every ref, no --since, in one log per checkout: an answer a curated landing re-adds
+    was made at its branch commit, before the landing. A commit brings an answer in where its parent's copy lacked it:
+    a rebased commit keeps its old author time and only carries what its new base held, so holding alone dates nothing.
+    Each path's own history only: `--follow` walks one lineage and guesses copies, so it missed a branch's commits and
+    read other docs (a probe, 2026-11-26); a doc moved before the window keeps its window time. Each copy's items are
+    cached by its blob id, never a read git would not answer. {} when git will not read."""
+    try:
+        r = subprocess.run(["git", "-C", str(top), "-c", "core.quotepath=off", "log", "--exclude=refs/stash", "--all",
+                            "--no-renames", "--no-abbrev", "--format=%x01%at", "--raw", "--"] + sorted(rels),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    k, out = _keel(), {}
+    for block in r.stdout.split("\x01")[1:]:
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        try:
+            ts = float(lines[0]) if lines else None
+        except ValueError:
+            continue
+        for raw in lines[1:]:
+            meta, _, path = raw.partition("\t")
+            fields = meta.split()
+            if len(fields) < 5 or path not in rels:
+                continue
+            old, new = _blob_held(top, fields[2], k, cache, used), _blob_held(top, fields[3], k, cache, used)
+            if old is None or new is None:   # git would not say: this commit dates nothing this pass
+                continue
+            old, new = {tuple(x) for x in old}, {tuple(x) for x in new}
+            for ia in new - old:
+                out.setdefault(path, {}).setdefault(ia, ([], []))[0].append(ts)
+            for ia in (old - new if not NO_BLOB.match(fields[3]) else ()):   # a doc moved or deleted takes nothing out
+                out.setdefault(path, {}).setdefault(ia, ([], []))[1].append(ts)
+    return out
+
+
+def _new_answers(k, new, old):
+    """[[item, answer, title, who, pick]] of a commit's answers that are decisions: an item the parent held no answer
+    for, or whose pick changed. An edit that keeps the pick (a note under the box, a relay restated as its letter, a
+    typo) is no new decision."""
+    out = []
+    for i, (a, t, o, raw, shape) in sorted(new.items()):
+        pk = _answer_pick(k, raw, o, shape)
+        if i in old and _answer_pick(k, old[i][3], old[i][2], old[i][4]) == pk:
+            continue
+        out.append([i, a, t, _answer_who(k, a), pk])
+    return out
+
+
+def _window_answers(k, name, top, since, fence, cache, used, first, held_in):
+    """Fold one checkout's answers in the commits since SINCE into FIRST; False when the fence tore."""
+    # no -G: keel's D10 shape types the answer below an unchanged `➤ Answer:` line, which a pickaxe never lists; the
+    # per-commit cache keeps the cost to one parse pair per commit and doc. -M follows a doc's move, so a doc filed
+    # into docs/record/ is diffed against its old path
+    try:
+        r = subprocess.run(["git", "-C", str(top), "-c", "core.quotepath=off", "log", "--exclude=refs/stash", "--all", "-M",
+                            "--since=@%d" % int(since), "--format=%x01%H %at %P%x02%B%x03", "--name-status",
+                            "--", ANSWER_GLOB], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    for block in r.stdout.split("\x01")[1:]:
+        head, _, rest = block.partition("\x02")
+        body, _, rest = rest.partition("\x03")
+        lines = [ln for ln in rest.splitlines() if ln.strip()]
+        sha, ts_s, *parents = head.split()
+        if not lines or not sha:
+            continue
+        # auto only on a positive mark: a page Save another viewer made (keel's plumbed_by_other). An agent trailer
+        # alone marks nothing: sessions commit the owner's Saves and chat answers under one, and /finish re-commits
+        # every branch commit under its own. A merge lists no files in this log, so its own change is never read
+        agent = bool(hasattr(k, "plumbed_by_other") and k.plumbed_by_other(body))
+        for st_line in lines:
+            parts = st_line.split("\t")
+            status = parts[0][:1]
+            # a doc added in this commit counts what it holds (a curated landing's one commit; an answer held earlier
+            # on any ref keeps that time), a deleted one nothing
+            if status not in ("M", "R", "A") or len(parts) < 2:
+                continue
+            rel, old_rel = parts[-1], (parts[1] if status != "A" else None)
+            if fence.source_hidden(Path(top) / rel):
+                if fence.torn:
+                    return False
+                continue
+            if not _counted_doc(rel):
+                continue
+            key = ANSWER_KEY + "%s:%s:%s:%s" % (name, top, sha, rel)
+            if key not in cache:
+                new, old = _git_show(top, sha, rel), (_git_show(top, sha + "^", old_rel) if old_rel else "")
+                if new is None or old is None:   # git would not say: no answers this pass, and none cached for good
+                    continue
+                cache[key] = [[i, a, t, "auto" if who == "you" and (agent or _SESSION_MARK.search(a)) else who, pk]
+                              for i, a, t, who, pk in _new_answers(k, _doc_answers(k, new), _doc_answers(k, old))]
+            used[key] = cache[key]
+            for item, ans, title, who, pick in cache[key]:
+                if not _counted_item(rel, title):
+                    continue
+                ts = float(ts_s or 0)
+                k_a = (name, rel, item, ans)
+                if k_a not in first or ts < first[k_a][0]:
+                    first[k_a] = (ts, who, name, rel, item, title, pick, ans, str(top))
+                    held_in.setdefault(name, set()).add(rel)
+    return True
+
+
+TOMB_S = 60 * 86400   # how long an answer made before the window is remembered: its branch may land weeks later
+SEEN_KEY = "s1:"   # the remembered rows' shape and meaning: bumped with ANSWER_KEY's rules, a mismatch forgets them all
+
+
+def _replay_seen(seen_before, since, fence, open_tops, first, gone):
+    """Fold the answers a pass before saw, at their first time, into FIRST, and those before SINCE (TOMB_S back) into
+    GONE {key: (its time, row)}: a curated landing re-adds them once their branch is pruned, when no ref holds the branch
+    commit any more. A row is judged by the checkout it was read from: one since guarded, or no longer open, shows
+    nothing, though a sibling of its name stays open. False when the fence tore."""
+    for row in (seen_before if isinstance(seen_before, list) else ()):
+        try:
+            ts, who, name, rel, item, title, pick, ans, top = (list(row) + [None])[:9] if len(row) == 8 else row
+            ts = float(ts)
+        except (TypeError, ValueError):
+            continue
+        k_a = (name, rel, item, ans)
+        if since - TOMB_S <= ts < since and ts < gone.get(k_a, (float("inf"),))[0]:
+            gone[k_a] = (ts, (ts, who, name, rel, item, title, pick, ans, top))
+        tops = [str(t) for t in open_tops.get(name) or ()]
+        # a row from before the checkout was kept (8 fields) is trusted only where the name has one checkout
+        home = top if top is not None else (tops[0] if len(tops) == 1 else None)
+        if (ts < since or not _counted_doc(rel) or not _counted_item(rel, title) or home not in tops
+                or fence.source_hidden(Path(home) / rel)):
+            if fence.torn:
+                return False
+            continue
+        if k_a not in first or ts < first[k_a][0]:
+            first[k_a] = (ts, who, name, rel, item, title, pick, ans, home)
+    return True
+
+
+def _redate(since, open_tops, held_in, cache, used, first, gone):
+    """Date each answer by the first commit on any ref of any checkout of its name that brought it in after the newest
+    that took it out; drop one so dated before SINCE, or one GONE holds (made before the window, seen by a pass before)
+    that no commit took out since: a curated landing re-adds the branch's answers in one commit, and the window's log
+    alone would date them at the landing, while an answer cleared and given again is the later one. Each answer dropped
+    goes into GONE, so a landing seen after its branch is pruned stays a copy."""
+    for name, rels in sorted(held_in.items()):
+        moves = {}
+        for top in open_tops.get(name) or ():
+            for rel, got in _docs_first_held(top, rels, cache, used).items():
+                for ia, (ins, outs) in got.items():
+                    m = moves.setdefault((rel, ia), ([], []))
+                    m[0].extend(ins)
+                    m[1].extend(outs)
+        for k_a in [k_a for k_a in first if k_a[0] == name and k_a[1] in rels]:
+            t = first[k_a][0]
+            ins, outs = moves.get((k_a[1], (k_a[2], k_a[3])), ((), ()))
+            cut = max([x for x in outs if x <= t], default=float("-inf"))   # a reopen in the re-give's second still cuts
+            if k_a in gone and cut <= gone[k_a][0]:
+                del first[k_a]
+                continue
+            ts0 = min([x for x in ins if cut < x < t], default=None)
+            if ts0 is None:
+                continue
+            if ts0 < since:
+                gone[k_a] = (ts0, (ts0,) + first[k_a][1:])
+                del first[k_a]
+            else:
+                first[k_a] = (ts0,) + first[k_a][1:]
+
+
+def git_answers(since, fence):
+    """[(ts, who, repo, rel, item, title, pick, answer)]: each answer written into a doc in the commits since SINCE on any
+    branch of this Mac's unguarded checkouts, at the first time any ref held it, the earliest copy of an answer only (a
+    rebase or a landing repeats it). A commit's answers are cached by its sha (a commit never changes), and the cache
+    is written after each checkout, so a pass cut short keeps what it parsed; nothing when keel is absent or the fence
+    cannot judge. An answer once seen is kept, at its earliest time, while that time is in the window: a branch whose
+    commits left every ref would otherwise date it at the landing, or lose it."""
+    k = _keel()
+    if k is None or not hasattr(k, "parse") or fence.torn or fence.blind:
+        return []
+    try:
+        cache = json.loads(_answers_cache().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    seen_before = cache.pop("_seen", None) if isinstance(cache, dict) else None
+    if isinstance(cache, dict) and cache.pop("_seen_v", SEEN_KEY) != SEEN_KEY:   # rows of an older rule: none replayed
+        seen_before = None
+    if not isinstance(cache, dict):
+        cache = {}
+    used, first, open_tops, held_in, gone = {}, {}, {}, {}, {}
+    for name, tops in sorted(helmlib.repo_tops().items()):
+        if helmlib.guarded(name):
+            continue
+        for top in tops:   # every checkout of the name: a private repo and its twin can share one
+            if not helmlib.guarded(str(top)):
+                open_tops.setdefault(name, []).append(top)
+    for name, tops in sorted(open_tops.items()):
+        for top in tops:
+            n0 = len(cache)
+            if not _window_answers(k, name, top, since, fence, cache, used, first, held_in):
+                return []
+            if len(cache) == n0:   # a checkout that parsed nothing new has nothing to keep: no rewrite per checkout
+                continue
+            try:   # progress: a render the board's timeout cuts keeps every parse so far
+                _write(_answers_cache(), json.dumps(dict(cache, _seen=seen_before or [], _seen_v=SEEN_KEY)))
+            except OSError:
+                pass
+    if not _replay_seen(seen_before, since, fence, open_tops, first, gone):
+        return []
+    _redate(since, open_tops, held_in, cache, used, first, gone)
+    kept = sorted(gone.values(), key=lambda g: (g[0], [str(x) for x in g[1]]))   # a kept row's checkout may be None
+    used["_seen"] = [list(v) for v in sorted(first.values())] + [list(r) for _, r in kept if r[0] >= since - TOMB_S]
+    used["_seen_v"] = SEEN_KEY
+    try:   # only the keys this pass read, the answers in the window and TOMB_S's before it: never every answer ever made
+        _write(_answers_cache(), json.dumps(used))
+    except OSError:
+        pass
+    return [(ts, who, name, rel, item, fence.scrub(title), pick, fence.scrub(ans))
+            for ts, who, name, rel, item, title, pick, ans, _top in sorted(first.values())]
+
+
+def _git_show(top, rev, rel):
+    """A file's text at REV: "" when the path is absent there, None when git would not say (a timeout, an error), which
+    a caller never caches: a commit's sha keys its answers for good."""
+    try:
+        r = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (rev, rel)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=20)
+        if r.returncode == 0:
+            return r.stdout
+        # absent at REV only when the tree reads and lists no such path; git's own wording is translated, so not read
+        ls = subprocess.run(["git", "-C", str(top), "ls-tree", "--name-only", rev, "--", rel], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "" if ls.returncode == 0 and not ls.stdout.strip() else None
+
+
+def doc_steps_done(since, fence, covered=()):
+    """([(ts, ship id, ship name, step id, title)], {ship id: (name, last done ts)} of the docs every step of which is
+    done): the steps the Course docs on this Mac's unguarded checkouts stamp done (`status: done <date> …`) since SINCE,
+    each at noon of its stamp's day (a stamp holds the date alone). Read from a doc whose file changed since then only;
+    never a doc a plan.json ship names (COVERED, as doc_ships): that ship's own tasks count it."""
+    k = _keel()
+    if k is None or not hasattr(k, "keel_parse") or fence.torn or fence.blind:
+        return [], {}
+    keys, spelt = _covered_keys(covered)
+    out, whole, seen = [], {}, set()
+    for name, tops in sorted(helmlib.repo_tops().items()):
+        for top in tops:
+            if helmlib.guarded(str(top)) or helmlib.guarded(name):
+                continue
+            for pat in DOC_SHIP_GLOBS:
+                for f in sorted(Path(top).glob(pat)):
+                    rel = f.relative_to(top).as_posix()
+                    try:
+                        if (name, rel) in seen or _doc_covered(name, rel, keys, spelt) or f.stat().st_mtime < since:
+                            continue
+                    except OSError:
+                        continue
+                    seen.add((name, rel))
+                    if fence.source_hidden(f):
+                        if fence.torn:
+                            return [], {}
+                        continue
+                    try:
+                        text = f.read_text(encoding="utf-8", errors="replace")
+                        steps = [s for s in k.keel_parse(text.splitlines()).get("steps") or () if s.get("status") != "superseded"]
+                    except Exception:   # cq: broad-except a doc that will not parse costs itself
+                        continue
+                    if not steps:
+                        continue
+                    sid = fence.scrub("doc:%s:%s" % (name, rel))   # doc_ships' scrubbed id: a scope word in a name or path stays home
+                    sname = fence.scrub(re.sub(r"\s+[—–(].*$", "", k.title_of(text, rel)).strip() or rel)
+                    stamps = []
+                    for s in steps:
+                        day = _board_noon(s.get("status_text")) if s.get("status") == "done" else None
+                        stamps.append(day)
+                        if day is not None and day >= since:
+                            out.append((day, sid, sname, s["id"], fence.scrub(re.sub(r"[*`]", "", s.get("what") or "").strip())))
+                    if all(d is not None for d in stamps):
+                        whole[sid] = (sname, max(stamps))
+    return out, whole
+
+
+def _board_noon(text):
+    """Noon, in the board's zone (the zone its windows are cut in), of the date a step's stamp holds (a stamp holds the
+    date alone); None for no date."""
+    m = _DATE_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        d = dt.datetime.strptime(m.group(1), "%Y-%m-%d")
+    except ValueError:
+        return None
+    return d.replace(hour=12, tzinfo=_tz_info()).timestamp()
+
+
+def usage_spend(first_day, last_day, fence, at=None):
+    """([(ts, repo or None, branch, list cost)], the newest day collected) of plumb's usage rows (this Mac's, and every host that pushes its CSVs here) from
+    FIRST_DAY to LAST_DAY, each at its last call's time; a confidential, guarded or fenced project's row with no repo
+    or branch (None), its cost kept. usage-report collects a Mac's day after it ends; this Mac's days since are priced
+    live (_usage_live), so only a day neither holds is not yet counted. None
+    when the usage data does not read (the Reports fall back to the ships' own costs)."""
+    p = helmlib.peer("usage-report")
+    if not p or fence.torn or fence.blind:
+        return None
+    try:
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        spec = importlib.util.spec_from_loader("usage_report_reports", SourceFileLoader("usage_report_reports", str(p)))
+        ur = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ur)   # cq: path-load plumb's usage-report is a peer script, no package
+        rows = ur.load_rows({"data": ur.data_dir()}, first_day, last_day)
+        here = str(ur.this_host() or "").casefold()
+    except (Exception, SystemExit):   # cq: broad-except no usage data is no spend reading (load_config may sys.exit)
+        return None
+    if not rows:   # a host that collects nothing (no plumb tick here): the ships' own costs, as before
+        return None
+    # judged per host: collect writes this Mac's CSV for today at its first tick after midnight, partial all day, and
+    # a node pushes its today hourly. So this Mac's newest CSV day is priced live, inclusive, in place of its CSV rows,
+    # and a day past what this Mac holds is pending: another host's newer file never stands for this Mac's day
+    own = [str(r.get("day") or "") for r in rows if str(r.get("host") or "").casefold() == here]
+    own_last = max(own, default="")
+    start = own_last or first_day
+    live = _usage_live(ur, start, at)
+    if live is not None:   # this Mac's days from START, priced from its transcripts: counted so far
+        # the CSV and the live read price the same transcripts, so per (day, session) the larger is never
+        # an undercount: a render that reads fewer transcripts than collect did keeps the CSV's rows, never $0
+        def mine(r):
+            return str(r.get("host") or "").casefold() == here and str(r.get("day") or "") >= start
+
+        def gkey(r):   # per session-day: a session's early calls move from branch "" to the claude/* branch it names later
+            return tuple(str(r.get(f) or "") for f in ("day", "session"))
+        csv_g, live_g = {}, {}
+        for r in rows:
+            if mine(r):
+                csv_g.setdefault(gkey(r), []).append(r)
+        for r in live[0]:
+            live_g.setdefault(gkey(r), []).append(r)
+
+        def cost(rs):
+            return sum(float(r.get("cost") or 0) for r in rs)
+        keep = []
+        for g in sorted(set(csv_g) | set(live_g)):
+            c, lv = csv_g.get(g, []), live_g.get(g, [])
+            keep += lv if cost(lv) >= cost(c) else c
+        rows = [r for r in rows if not mine(r)] + keep
+        last_day = live[1]
+    elif own_last:   # no live read: this Mac's newest CSV day may be partial, so only the days before it count as whole
+        last_day = (dt.date.fromisoformat(own_last) - dt.timedelta(days=1)).isoformat()
+    else:   # nothing of this Mac's and no live read: another host's newer file never stands for this Mac's day
+        last_day = ""
+    # another host's newest CSV day is partial too unless it collects hourly (a node's export, `.collected-hour`): a Mac
+    # collects at its first tick after midnight, so its newest file holds minutes, and the 07:00 window of the day
+    # before it needs that file's 00:00-07:00 tail. A host still collecting (its newest day today or yesterday) caps the
+    # whole days two before its newest; a window past that reads pending, never a final undercount. A host that stopped
+    # caps nothing. Each host is judged alone, its days by usage-report's own names (a Finder duplicate is no day).
+    if last_day:
+        today = dt.datetime.fromtimestamp(time.time() if at is None else at, _tz_info()).date()
+        try:
+            hdirs = list(Path(ur.data_dir()).iterdir())
+        except OSError:   # an unreadable data folder judges this Mac's days alone, as before
+            hdirs = []
+        for hdir in hdirs:
+            try:
+                if hdir.name.casefold() == here or not hdir.is_dir() or (hdir / ".collected-hour").exists():
+                    continue
+                newest = max(ur.day_stems(hdir), default="")
+                if newest and dt.date.fromisoformat(newest) >= today - dt.timedelta(days=1):
+                    last_day = min(last_day, (dt.date.fromisoformat(newest) - dt.timedelta(days=2)).isoformat())
+            except (OSError, ValueError):   # a host folder that will not read caps nothing
+                continue
+    out, tops = [], helmlib.repo_tops()
+    for r in rows:
+        proj = str(r.get("project") or "")
+        path = ur.project_path(proj) if proj and not proj.startswith("(") else None
+        # a worktree's row names its checkout's repo (repo_name folds .claude/worktrees/<w>), a session's scratch folder the checkout
+        # its folder name encodes (_scratch_repo), never the topic folder
+        name = (_scratch_repo(path) or _checkout_of(path, tops) or repo_name(path) or Path(path).name) if path else ""
+        # judged on the row's own folder and on every checkout of the repo it is credited to (a scratch folder's included)
+        hidden = proj.startswith(CONFIDENTIAL_LABEL) or bool(path and (helmlib.guarded(name) or helmlib.guarded(str(path))
+                                                                         or fence.source_hidden(path)
+                                                                         or any(fence.source_hidden(t) for t in tops.get(name) or ())))
+        if fence.torn:
+            return None
+        try:
+            ts = dt.datetime.fromisoformat(str(r.get("last") or r.get("first") or "").replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        # a fenced row keeps its cost and loses its names, as plumb's push keeps it: the day still adds up; a folder that
+        # is no checkout here (a suite's temp project, a probe's) is a loose run, never a repo line of its own
+        if not hidden and name not in tops:
+            name = ""
+        out.append((ts, None if hidden else name, "" if hidden else str(r.get("branch") or ""), float(r.get("cost") or 0)))
+    return out, last_day
+
+
+def _checkout_of(path, tops):
+    """The repo whose checkout holds PATH, by the longest checkout path that is PATH or a folder above it: a session in a
+    subfolder (`regatta/modules/plumb`) is regatta's, never a repo named after the subfolder; None when none holds it."""
+    best, blen = None, -1
+    p = str(path).rstrip("/")
+    for name, ts in tops.items():
+        for t in ts or ():
+            t = str(t).rstrip("/")
+            if (p == t or p.startswith(t + "/")) and len(t) > blen:
+                best, blen = name, len(t)
+    return best
+
+
+def _today_spend(days_view, ships_cost):
+    """The header's today: the Reports' current window from the usage rows where they read (every session, the
+    window's 07:00 start), else the ships' own costs as before (a skipper's tasks only)."""
+    d = (days_view or [None])[-1]
+    if isinstance(d, dict) and d.get("spend_source") == "usage" and not d.get("spend_pending"):
+        return sum(float(v or 0) for v in (d.get("spend") or {}).values())
+    return ships_cost
+
+
+LIVE_TTL = 900   # the live price of the days no CSV holds yet: read again at most every 15 minutes (a read took 15 s for one day, 108 s for seven, on a node; 2026-11-26)
+LIVE_FIELDS = ("day", "session", "project", "branch", "first", "last", "cost")
+LIVE_V = 2   # the live cache's shape: 2 carries each row's session
+
+
+def _usage_live(ur, start, at=None):
+    """(rows, the day they run to) of this Mac's usage on START and the days after it, priced from its transcripts by
+    usage-report's own reader (read_cached, aggregate) and written nowhere but helm's cache, which serves it for
+    LIVE_TTL; None when it cannot be read. Another host's days past its CSVs are not here: they come with its push."""
+    at = time.time() if at is None else at
+    try:
+        start = dt.date.fromisoformat(start).isoformat()
+    except ValueError:
+        return None
+    cache_f = _answers_cache().with_name("usage-live.json")
+    try:
+        got = json.loads(cache_f.read_text(encoding="utf-8"))
+        if isinstance(got, dict) and got.get("v") == LIVE_V and got.get("since") == start and at - float(got.get("at") or 0) < LIVE_TTL:
+            return got["rows"], got["to"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:   # load_config sys.exits on a torn usage.json and prints a note where the overlay wrote none: neither reaches the board
+        with contextlib.redirect_stderr(io.StringIO()):
+            c = ur.load_config()
+            cc, titles, agents, _ = ur.read_cached(c, start)
+            cw = ur.read_cowork_local(c, start) if hasattr(ur, "read_cowork_local") else []   # as collect builds the CSV
+            rows = [{f: r.get(f) for f in LIVE_FIELDS} for r in ur.aggregate(c, cc + cw, titles, agents) if str(r.get("day") or "") >= start]
+    except (Exception, SystemExit):   # cq: broad-except no transcripts read is no live spend
+        return None
+    to = dt.datetime.fromtimestamp(at, _tz_info()).date().isoformat()   # the board's date of AT: the windows are cut in its zone
+    try:   # _write's temp name carries the pid: two renders at once never share one
+        _write(cache_f, json.dumps({"v": LIVE_V, "at": at, "since": start, "to": to, "rows": rows}))
+    except OSError:
+        pass
+    return rows, to
+
+
+_SCRATCH_RE = re.compile(r"/claude-\d+/(-[^/]+)/[0-9a-f-]{36}/scratchpad(?:/|$)")
+
+
+def _scratch_repo(path):
+    """The repo a Claude Code session's scratch folder belongs to (`…/claude-<uid>/<the session's cwd, every character
+    but a letter or digit a dash>/<session>/<the folder>/…`), matched against this Mac's checkouts' encoded paths: the
+    checkout itself or one of its worktrees, never a sibling folder whose name merely starts alike. Another host's folder
+    (a node's `-home-<login>-projects-<repo>…`) matches no checkout path here: it is matched by its tail, a repo of this
+    Mac's names as the folder's last `-projects-<name>` part; None for any other path."""
+    m = _SCRATCH_RE.search(str(path or ""))
+    if not m:
+        return None
+    enc = m.group(1)
+    best = None
+    tops_by = helmlib.repo_tops()
+    for name, tops in tops_by.items():
+        for t in tops:
+            e = re.sub(r"[^A-Za-z0-9]", "-", str(t))   # Claude Code's own encoding: `_` and `-` read as dashes too
+            if (enc == e or enc.startswith(e + "--claude-worktrees-")) and (best is None or len(e) > best[0]):
+                best = (len(e), name)
+    if best:
+        return best[1]
+    head = enc.split("--claude-worktrees-", 1)[0]   # the checkout's part: a worktree's topic never names the repo
+    for name in tops_by:
+        e = "-projects-" + re.sub(r"[^A-Za-z0-9]", "-", str(name))
+        if head.endswith(e) and (best is None or len(e) > best[0]):
+            best = (len(e), name)
+    return best[1] if best else None
+
+
+def _rel_in_repo(name, rel, tops):
+    """REL as a path inside repo NAME: an absolute ref (a ship's `answered`, bin/ask's doc as the run named it) cut to
+    its path under the repo's checkout or one of its worktrees, so it meets git's repo-relative path; as it is otherwise."""
+    p = str(rel or "")
+    if not p.startswith(("/", "~")):
+        return p
+    p = os.path.expanduser(p)
+    for t in (tops or {}).get(name) or ():
+        base = str(t).rstrip("/") + "/"
+        if p.startswith(base):
+            p = p[len(base):]
+            return re.sub(r"^\.claude/worktrees/[^/]+/", "", p)
+    m = re.search(r"/\.claude/worktrees/[^/]+/(.+)$", p)
+    return m.group(1) if m else p
+
+
+def _reader_safe(fn, default, *a):
+    """One Reports reader's figures, or DEFAULT when it raises: a bad cell in one source never blanks the week."""
+    try:
+        return fn(*a)
+    except Exception:   # cq: broad-except one reader's failure drops only its own figures
+        return default
+
+
+def reports_view(prs, at, empty=False, covered=()):
+    """helm-board-ux S6: 7 days of 07:00-to-07:00 windows in board_tz(), fenced for K6 and confidential scopes.
+    EMPTY: the windows alone (the board's fallback when a source would not read)."""
+    tz = _tz_info()
+    now_dt = dt.datetime.fromtimestamp(at, tz)
+    today_d = (now_dt.date() - dt.timedelta(days=1)) if now_dt.hour < 7 else now_dt.date()
+    windows, days = [], []
+    for i in range(-6, 1):
+        d0, d1 = today_d + dt.timedelta(days=i), today_d + dt.timedelta(days=i + 1)
+        t0 = dt.datetime(d0.year, d0.month, d0.day, 7, 0, 0, tzinfo=tz).timestamp()
+        t1 = dt.datetime(d1.year, d1.month, d1.day, 7, 0, 0, tzinfo=tz).timestamp()
+        lbl0, lbl1 = "%s %d %s" % (d0.strftime("%a"), d0.day, d0.strftime("%b")), "%s %d %s" % (d1.strftime("%a"), d1.day, d1.strftime("%b"))
+        windows.append((t0, t1))
+        days.append({"date": d0.isoformat(), "label": lbl0, "today": i == 0, "wd": d0.strftime("%A"),
+                     "range": "%s, 07:00 → %s 07:00" % (lbl0, lbl1),
+                     "landed": [], "finished": [], "ships_done": 0, "events": [], "spend": {}, "ship_names": {}})
+    if empty:
+        return days
+    blind, common, reg, conf = _fence_state()
+    if blind:
+        return days
+
+    def win_of(ts):
+        return next((idx for idx, (a, b) in enumerate(windows) if a <= ts < b), None) \
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None
+
+    rtops = helmlib.repo_tops()
+    branch_map, ask_titles, ship_evs, dec_seen = {}, {}, [], [set() for _ in range(7)]
+    dec_picks = [{} for _ in range(7)]   # per window, the picks each other source gave an item: git's copy is judged by them
+    try:
+        asks_p = Path(os.environ.get("ASK_CACHE_DIR") or (Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/ask")) / "asks.json"
+        ask_titles = {(repo_name(a["repo"]), a["rel"], a["item"]): str(a["title"])
+                      for a in json.loads(asks_p.read_text(encoding="utf-8")).get("asks") or ()
+                      if isinstance(a, dict) and not a.get("guarded") and a.get("repo") and a.get("rel") and a.get("item") and a.get("title")
+                      and not _repo_fenced(repo_name(a["repo"]), common, conf, a["repo"], reg=reg)}
+    except (OSError, ValueError):
+        pass
+
+    def add_ev(ts, who, rshort, rel, item, q, pk, txt, shown=None, judged=None):
+        wi = win_of(ts)
+        if wi is None or not item:
+            return
+        # JUDGED: the pick git's copy is compared with, where PK is not the answer itself (a ship event's recommended letter);
+        # every source's letter is kept, the item's second in a window included, though only its first shows; a non-letter
+        # (a relay's words, a take, a ship's "answered") judges only as the item's first pick in the window, since _copy
+        # reads any non-letter as every letter's copy and would hide the owner's changed letter the next day
+        pick_j, held = str((pk if judged is None else judged) or ""), dec_picks[wi].setdefault((rshort, rel, item), set())
+        if not held or (len(pick_j) == 1 and pick_j.isupper()):
+            held.add(pick_j)
+        if (rshort, rel, item) in dec_seen[wi]:
+            return
+        dec_seen[wi].add((rshort, rel, item))
+        # SHOWN: the path as the board may print it (a git answer's, through the fence's scope-word scrub); REL keys the dedup
+        doc_s = "…" if str(rel or "").lstrip().startswith(("/", "~/")) else scrub(_scalar(rel if shown is None else shown))
+        days[wi]["events"].append({"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc_s,
+                                   "d": item.lstrip("Dd") or "1", "q": scrub(_scalar(q or ask_titles.get((rshort, rel, item)) or Path(doc_s).name)),
+                                   "pick": scrub(_scalar(pk[:16])), "text": scrub(_scalar(str(txt)[:80]))})
+
+    for pid in helmlib.list_plans():
+        try:
+            raw = helmlib.state(pid, at)
+        except Exception:   # noqa: BLE001
+            continue
+        if raw.get("standing_asks") or raw.get("guarded") or (raw.get("repo") and _repo_fenced(repo_name(raw["repo"]), common, conf, raw["repo"], reg=reg)):
+            continue
+        is_sk, sid, sname = bool(raw.get("skipper_record")), raw["id"], _scalar(raw.get("topic") or raw["id"])
+        all_tasks = raw.get("tasks") or []
+        tasks = [t for t in all_tasks if not t.get("guarded") and (t.get("repo") or raw.get("repo"))
+                 and not _repo_fenced(repo_name(t.get("repo") or raw.get("repo")), common, conf, t.get("repo") or raw.get("repo"), reg=reg)]
+        ship_clean = bool(raw.get("repo") or tasks) and len(tasks) == len(all_tasks)
+        for t in tasks:
+            rshort = repo_name(t.get("repo") or raw.get("repo"))
+            for br in (() if is_sk else (t.get("branch"), t.get("seeded_branch"))):
+                if br and rshort:
+                    branch_map[(rshort, br)] = (sname, sid, str(t.get("id") or ""))
+            wi, cost = win_of(t.get("updated") or t.get("started")), t.get("cost")
+            if wi is not None and isinstance(cost, (int, float)) and cost > 0:
+                sk = "loose" if is_sk else sid
+                days[wi]["spend"][sk] = round(days[wi]["spend"].get(sk, 0.0) + float(cost), 4)
+                if not is_sk:
+                    days[wi]["ship_names"][sid] = sname
+            dt_done = (t.get("built_at") or t.get("ended") or t.get("updated")) if (not is_sk and t.get("status") in helmlib.DONE) else None
+            wi2 = win_of(dt_done)
+            if wi2 is not None:
+                days[wi2]["finished"].append({"_t": float(dt_done), "ship": sname, "ship_id": sid,
+                                              "step": str(t.get("id") or ""), "title": scrub(_scalar(t.get("title") or "")), "t": _hhmm(dt_done, tz)})
+                days[wi2]["ship_names"][sid] = sname
+        if not is_sk and ship_clean and tasks and all(t.get("status") in helmlib.DONE for t in tasks):
+            wi_end = win_of(max((float(t.get("built_at") or t.get("ended") or t.get("updated") or 0) for t in tasks), default=0))
+            if wi_end is not None:
+                days[wi_end]["ships_done"] += 1
+        if ship_clean:
+            ship_evs.append((repo_name(raw.get("repo")) or (repo_name(tasks[0].get("repo")) if tasks else ""), pid))
+    bstate, seen_act, act_rows, idx = read_board_state(), set(), [], 0
+    for af in (state_actions_file(), cache_actions_file()):
+        for e in _jsonl(af):
+            idx += 1
+            eid = str(e.get("id") or "")
+            rc = bstate["receipts"].get(eid) or {}
+            m = ACTION_KEY_RE.match(str(e.get("key") or ""))
+            if (not eid or eid in seen_act or eid not in bstate["drained"] or e.get("kind") not in ("answer", "take")
+                    or (rc.get("state") or rc.get("status")) in ("refused", "retry") or not m
+                    or any(_repo_fenced(m.group(1), common, conf, t, reg=reg) for t in (rtops.get(m.group(1)) or [None]))):
+                continue
+            seen_act.add(eid)
+            act_rows.append((_at(e), idx, e, m))
+    for ts_e, _, e, m in sorted(act_rows, key=lambda x: (x[0], x[1]), reverse=True):
+        raw_txt = str(e.get("text") or "").strip() or ("= recommended" if e.get("kind") == "take" else "")
+        pk = "recommended" if raw_txt == "= recommended" else (raw_txt[:1] if re.match(r"[A-Z](?:$|\s*[—:.(])", raw_txt) else "words")   # "I think…" is words
+        add_ev(ts_e, "you", m.group(1), m.group(3), m.group(4), None, pk, raw_txt)
+    att_src = os.environ.get("ATTENTION_LOG_DIR") or ((common.LOG_DIR / "attention") if common else None)
+    att_dir = Path(att_src) if att_src else None   # no core, no variable: no attention rows, never the cwd's
+    att_rows = []
+    for f in (sorted(att_dir.glob("*.jsonl"))[-2:] if att_dir and att_dir.is_dir() else ()):
+        for r in _jsonl(f):
+            idx += 1
+            cwd = str(r.get("cwd") or "")
+            # the checkout that holds the cwd, as git names it: a session in a subfolder is that checkout's, never the subfolder's
+            rshort_a = (_checkout_of(cwd, rtops) or _repo_of_cwd(cwd) or Path(cwd).name) if cwd else ""
+            hm = re.match(r"^(\S+?)#(D\d+)\s+—\s+(.*)$", str(r.get("detail") or "")) if r.get("event") == "Relay" else None
+            if not hm or not cwd or _repo_fenced(rshort_a, common, conf, cwd, reg=reg):
+                continue
+            att_rows.append((helmlib._iso_ts(r.get("ts")) or 0.0, idx, r, rshort_a, hm.groups()))
+    for ts_r, _, r, rshort_a, (rel, item, rest) in sorted(att_rows, key=lambda x: (x[0], x[1]), reverse=True):
+        who = "you" if r.get("type") == "escalated" else ("yolo" if "yolo" in rest.lower() else "dnd" if "dnd" in rest.lower() else "auto")
+        add_ev(ts_r or None, who, rshort_a, rel, item, None, rest[:1] if re.match(r"[A-Z](?:$|\s*[—:.(])", rest) else "pick", rest)   # "I think…" is words
+    import asklib
+    own_who = {asklib.owner().casefold(), helmlib.display(helmlib.people()[0]).casefold(), "owner", "you"}
+    for ev_repo, pid in ship_evs:
+        ask_ev, ans_rows = {}, []
+        for ev in helmlib.events(pid):
+            if ev.get("ask") and ev.get("summary"):
+                ask_ev[ev["ask"]] = ev
+            if ev.get("answered"):
+                ans_rows.append((ev, dict(ask_ev.get(ev["answered"]) or {})))
+        for ev, a0 in reversed(ans_rows):
+            ref = str(ev["answered"])
+            rel, _, item = ref.rpartition("#")
+            frm_raw = str(ev.get("from") or "").strip()
+            frm = frm_raw.casefold()
+            who = "yolo" if "yolo" in frm else "dnd" if "dnd" in frm else (
+                "you" if (frm in own_who or asklib.owner_source(frm_raw)) else "auto")
+            rec_s = str(a0.get("recommended") or "answered")
+            add_ev(ev.get("t"), who, ev_repo, rel or ref, item, a0.get("summary"), rec_s, rec_s, judged="answered")
+    # report-truth: the records every road leaves. Answers written into docs in git, after the sources above (their
+    # times are the moment of the answer, a commit's may come later), each item at most once a day and never one
+    # those sources already gave; steps the Course docs stamp done; spend from plumb's usage rows
+    try:
+        fence = _doc_fence()
+    except Exception:   # cq: broad-except no fence, no git-wide reading
+        fence = None
+    if fence is not None and not (fence.torn or fence.blind):
+        t_from = windows[0][0]
+        # an item another source gave stands for git's copy in its own window and the ones beside it (a drain's commit may
+        # land past 07:00; a tick records a doc's answer at the pass that read it, past the commit), never all week: a
+        # later, changed answer in the doc is its own decision
+        given = [{} for _ in dec_picks]
+        for w, s_p in enumerate(dec_picks):
+            for (g_r, g_p, g_i), pks in s_p.items():
+                given[w].setdefault((g_r, _rel_in_repo(g_r, g_p, rtops), g_i), set()).update(pks)
+
+        def _letter(x):
+            return len(x) == 1 and x.isupper()
+
+        def _copy(g_pick, pks):   # git's copy unless both name a letter and the letters differ: a changed pick is its own
+            return not (_letter(g_pick) and pks and all(_letter(x) for x in pks) and g_pick not in pks)
+        # newest first, as the other sources feed add_ev: an item answered twice in a window shows the answer that stands
+        for ts_g, who, g_repo, g_rel, g_item, g_title, g_pick, g_ans in reversed(_reader_safe(git_answers, [], t_from, fence)):
+            wi_g = win_of(ts_g)
+            # the same letter another source gave the item earlier in the week is git's copy whatever the gap: a branch
+            # landed curated, or one run on another host, dates the doc's answer at its landing
+            if wi_g is not None and _letter(str(g_pick or "")) and any(
+                    str(g_pick) in given[w].get((g_repo, g_rel, g_item), ()) for w in range(0, min(wi_g + 2, len(given)))):
+                continue
+            if wi_g is not None and any((g_repo, g_rel, g_item) in given[w] and _copy(str(g_pick or ""), given[w][(g_repo, g_rel, g_item)])
+                                        for w in (wi_g - 1, wi_g, wi_g + 1) if 0 <= w < len(given)):
+                continue
+            add_ev(ts_g, who, g_repo, g_rel, g_item, g_title, g_pick, g_ans, shown=fence.scrub(g_rel))
+        steps_done, whole = _reader_safe(doc_steps_done, ([], {}), t_from, fence, covered)
+        for ts_s, sid, sname, step, title in steps_done:
+            wi_s = win_of(ts_s)
+            if wi_s is not None:
+                days[wi_s]["finished"].append({"_t": float(ts_s), "ship": sname, "ship_id": sid, "step": step, "title": title,
+                                               "t": dt.datetime.fromtimestamp(ts_s, tz).strftime("%b %d")})
+                days[wi_s]["ship_names"][sid] = sname
+        for sid, (sname, ts_w) in whole.items():
+            wi_w = win_of(ts_w)
+            if wi_w is not None:
+                days[wi_w]["ships_done"] += 1
+                days[wi_w]["ship_names"][sid] = sname
+        spent = _reader_safe(usage_spend, None, dt.datetime.fromtimestamp(windows[0][0], tz).date().isoformat(),
+                             dt.datetime.fromtimestamp(windows[-1][1], tz).date().isoformat(), fence, at)
+        if spent is not None:   # the usage rows are every session's spend: the ships' own costs are inside them
+            spent, last_day = spent
+            for d in days:
+                d["spend"] = {}
+                d["spend_source"] = "usage"
+                if not last_day or d["date"] > last_day:   # a day no CSV holds yet (its morning past midnight may lag too)
+                    d["spend_pending"] = True
+            for ts_u, u_repo, u_branch, cost in spent:
+                wi_u = win_of(ts_u)
+                if wi_u is None or cost <= 0 or days[wi_u].get("spend_pending"):   # a pending day lists no partial rows
+                    continue
+                sname, sid, _ = branch_map.get((u_repo, u_branch)) or (None, None, "") if u_repo else (None, None, "")
+                key = sid or ("repo:" + fence.scrub(u_repo) if u_repo else SPEND_HIDDEN if u_repo is None else "loose")
+                days[wi_u]["spend"][key] = round(days[wi_u]["spend"].get(key, 0.0) + cost, 4)
+                if key not in ("loose", SPEND_HIDDEN):
+                    days[wi_u]["ship_names"][key] = sname or fence.scrub(u_repo)
+    seen_pr, still_open = set(), set()
+    for name, tops in sorted(rtops.items()):
+        if any(_repo_fenced(name, common, conf, t, reg=reg) for t in (tops or [None])) or any(helmlib.guarded(str(t)) for t in tops):
+            continue
+        for p in (p for top in tops for p in ((prs or {}).get(str(top)) or ())):
+            st_u, num_s = str(p.get("state") or "").upper(), str(p.get("number"))
+            if st_u == "OPEN":
+                still_open.add((name, num_s))
+            wi_m = win_of(helmlib._iso_ts(p.get("mergedAt")) if st_u == "MERGED" else None)
+            if wi_m is None or (name, num_s) in seen_pr:
+                continue
+            seen_pr.add((name, num_s))
+            br = p.get("headRefName") or ""
+            sname, sid, step = branch_map.get((name, br)) or (None, None, "")
+            if sid:
+                days[wi_m]["ship_names"][sid] = sname
+            mt = helmlib._iso_ts(p.get("mergedAt"))
+            days[wi_m]["landed"].append({"_t": float(mt), "ship": sid, "ship_name": sname, "repo": _scalar(name), "kind": "pr",
+                                         "what": "#%s" % num_s, "url": p.get("url"), "step": scrub(_scalar(step or (p.get("title") or "")[:60])), "t": _hhmm(mt, tz)})
+    proj_root = Path(os.environ.get("PLAN_PROJECTS_ROOT") or (Path(os.environ.get("HOME") or Path.home()) / "projects"))
+    for f in (sorted(list(proj_root.glob("*/.git/claude/autofinished")) + list(proj_root.glob("*/*/.git/claude/autofinished"))) if common else ()):
+        rel_name = str(f.parent.parent.parent.relative_to(proj_root))
+        short = Path(rel_name).name
+        if _repo_fenced(rel_name, common, conf, f.parent.parent.parent, reg=reg) or _repo_fenced(short, common, conf, f.parent.parent.parent, reg=reg):
+            continue
+        for e in common.autofinished(f.parent.parent):
+            if e.get("outcome") not in ("launched", "landed"):
+                continue
+            try:
+                ts_a = dt.datetime.fromisoformat(e["ts"]).timestamp()
+            except (KeyError, ValueError):
+                continue
+            wi_l, pr_m = win_of(ts_a), re.search(r"#(\d+)\b", e.get("detail") or "")
+            if wi_l is None or (pr_m and ((short, pr_m.group(1)) in seen_pr or (short, pr_m.group(1)) in still_open)):
+                continue
+            if pr_m:
+                seen_pr.add((short, pr_m.group(1)))
+            br = e.get("branch") or ""
+            sname, sid, step = branch_map.get((short, br)) or (None, None, "")
+            if sid:
+                days[wi_l]["ship_names"][sid] = sname
+            slug = _github_slug(rel_name) if pr_m else None
+            days[wi_l]["landed"].append({
+                "_t": float(ts_a), "ship": sid, "ship_name": sname, "repo": _scalar(short), "kind": "pr" if pr_m else "branch",
+                "what": ("#%s" % pr_m.group(1)) if pr_m else _scalar(session_topic({"branch": br})),
+                "url": ("https://github.com/%s/pull/%s" % (slug, pr_m.group(1))) if (pr_m and slug) else None,
+                "step": scrub(_scalar(step or common.autofinished_phrase(e)[:60])), "t": _hhmm(ts_a, tz),
+            })
+    for d in days:
+        for k_list in ("landed", "finished", "events"):
+            d[k_list].sort(key=lambda x: -x.get("_t", 0))
+            for row in d[k_list]:
+                row.pop("_t", None)
+    return days
 
 
 # an age in a card's title ("gone 40h", "12 min"): it moves every poll, so the deploy check leaves it out
 AGE_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:s|m|min|h|d|w)\b")   # `m`: stalls' _ago ("gone 37m")
 BOARD_SIG_KEYS = ("column", "kind", "repo", "ref", "url", "doc", "session", "run", "course", "github", "guarded",
-                  "hash", "recommended", "reversible")   # S2: an item's text, its pick or its lock changed is a new version
+                  "hash", "recommended", "reversible", "reopened", "plan_id", "plan_ids",   # S2: a new version; a ship gains or loses a polled decision
+                  "tier", "rec")   # S11: keel's tier moves without the hash (a no-pick answer git holds open)
+# card_hash's own keys: BOARD_SIG_KEYS before S11 widened it. A missing key still hashes as null, so S11's tier and rec in
+# card_hash would move the digest of every card without its own hash (a stall, a PR, a memo) and bring every Later row
+# stored before back at once (S11's fix round, the landing review)
+CARD_HASH_KEYS = tuple(k for k in BOARD_SIG_KEYS if k not in ("tier", "rec"))
 
 
 def board_sig(st, eng=None):
@@ -1694,24 +4225,109 @@ def board_sig(st, eng=None):
         if not isinstance(c, dict):
             return c
         keep = {k: c.get(k) for k in BOARD_SIG_KEYS}
+        if c.get("digest"):   # a task's run-end digest (overhead S3): here, never in BOARD_SIG_KEYS, which card_hash reads
+            keep["digest"] = c["digest"]
         keep["title"] = AGE_RE.sub("", str(c.get("title") or ""))
+        # a skipper's run is in no ship (board-fixes): its report rides on its card, never a bar. Here only, not in
+        # BOARD_SIG_KEYS, which card_hash reads: a snoozed card never wakes on a report
+        keep["progress"] = c.get("progress")
         return keep
     cols = [{"name": col.get("name"), "cards": [card(c) for c in col.get("cards") or []]} if isinstance(col, dict) else col
             for col in st.get("columns") or []]
     hdr = st.get("header") or {}
+    # S12's ship facts and task reports can change with no card moving. Hash the sampled lease verdict,
+    # progress and the ladder's set dates (`helm ship --due` moves no card), never the ticking
+    # expiry or what moves with spend and the clock (eta, slip, est): a new report redeploys, not every poll.
+    ships = [{"id": r.get("id"), "mode": r.get("mode"), "skipper": r.get("skipper"),
+              "ladder": {k: (r.get("ladder") or {}).get(k) for k in ("due", "shipped")} if isinstance(r.get("ladder"), dict) else None,
+              "bars": [{"id": b.get("id"), "progress": b.get("progress")}
+                       for b in r.get("bars") or [] if isinstance(b, dict)]}
+             for r in st.get("timeline") or [] if isinstance(r, dict)]
     return hashlib.sha256(json.dumps({"columns": cols, "needs_owner": hdr.get("needs_owner"), "stalled": hdr.get("stalled"),
                                        "stalls_old": hdr.get("stalls_old"), "wip_idle": hdr.get("wip_idle"),
                                        "ops": hdr.get("ops_sig"),
+                                       "ships": ships,
                                        # the feed's order and reasons move with a step done or a Summary edited (no clock: `oldest`
                                        # is a branch tip's commit time)
                                        "queue": st.get("queue"),
                                        # a snooze or a done moves a card off the feed: a new version, as its keys say
                                        "later": sorted(str(r.get("key")) for r in st.get("later") or () if isinstance(r, dict)),
+                                       # a drain's receipt (a refusal, a hail's verdict) may move no card, and live_push reaches
+                                       # open tabs only: a page opened later reads it from a new version (the fix round, item 10)
+                                       "receipts": sorted("%s %s" % (k, (v or {}).get("state") or (v or {}).get("status"))
+                                                          for k, v in (st.get("receipts") or {}).items() if isinstance(v, dict)),
+                                       "skippers": [{"id": k.get("id"), "scope": k.get("scope"), "health": k.get("health"), "gen": k.get("gen"),
+                                                     "mode": k.get("mode"), "ships": k.get("ships"),
+                                                     "asks": [a.get("key") for a in k.get("asks") or () if isinstance(a, dict)],
+                                                     "updates": [AGE_RE.sub("", str(u[1])) for u in (k.get("updates") or ())[:4]
+                                                                 if isinstance(u, (list, tuple)) and len(u) > 1]}
+                                                    for k in st.get("skippers") or () if isinstance(k, dict)],
+                                       "days": [{"date": d.get("date"), "landed": len(d.get("landed") or ()),
+                                                 "finished": len(d.get("finished") or ()), "events": len(d.get("events") or ())}
+                                                for d in st.get("days") or () if isinstance(d, dict)],
                                        "engine": engine_sig(eng)},
                                      ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
-BOARD_DEPLOYED = ("index.html", "state.json", "engine.json")
+BOARD_DEPLOYED = ("index.html", "state.json", "engine.json", "backlog.json")
+
+
+def backlog_empty(why):
+    try:
+        import backlog
+        return backlog.empty(why)
+    except Exception:  # noqa: BLE001 — a broken backlog module leaves the view empty, never the board
+        return {"items": [], "projects": [], "sources": {"registry": why}, "fenced": {"repos": None, "items": None}}
+
+
+def backlog_last(d):
+    """The backlog the last pass wrote, judged again against today's registry and guards (one registry
+    read, no subprocess), or an empty one: what the board shows until a fresh one is read. A repo made
+    confidential or guarded since that pass leaves the page now, not when a fresh read next lands."""
+    try:
+        doc = json.loads((d / "backlog.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict):
+        return backlog_empty("not read yet")
+    try:
+        import backlog
+        return backlog.refence(doc, backlog.Fence(helmlib._common()))
+    except (Exception, SystemExit):
+        return backlog_empty("a required backlog input is unreadable")
+
+
+def backlog_fresh():
+    """A fresh backlog within HELM_BACKLOG_DEADLINE seconds (90), else None: the last one stays.
+
+    The build runs in a daemon thread, so a missed deadline ends with this process. A child read
+    running then outlives its own timeout, which the ended process enforced; moving the build out
+    of the board's pass is TODO.md [backlog-s4-reads]."""
+    if os.environ.get("PLAN_NO_BACKLOG"):
+        return backlog_empty("reader disabled")
+    try:
+        deadline = float(os.environ.get("HELM_BACKLOG_DEADLINE") or 90)
+    except ValueError:
+        deadline = 90.0
+    if not (0 <= deadline < 3600):   # nan, inf and a negative read as the default (join raises on inf and nan)
+        deadline = 90.0
+    got = {}
+
+    def run():
+        try:
+            import backlog
+            got["doc"] = backlog.build()
+        except (Exception, SystemExit):
+            # Inputs may name confidential repos. The fixed failure line carries no exception text.
+            got["doc"] = backlog_empty("a required backlog input is unreadable")
+    import threading
+    t = threading.Thread(target=run, name="helm-backlog", daemon=True)
+    t.start()
+    t.join(deadline)
+    if t.is_alive() or "doc" not in got:
+        print("helm: the backlog missed its %gs deadline; the last one stays" % deadline, file=sys.stderr)
+        return None
+    return got["doc"]
 
 
 def overview(deploy=False, as_json=False):
@@ -1727,24 +4343,39 @@ def overview(deploy=False, as_json=False):
         hosts_collect(hp)
         eng = {"at": time.time(), "sources": {k: {"state": "unread", "at": None} for k in ENGINE_SOURCES}}
     d = cache_root() / "overview"
+    # The board's own files go first, with the last backlog: the backlog's reads (gh, ci-provider,
+    # every claude/* ref) may outlast the ask poll's budget, which must never cost the asks and
+    # stalls their page (backlog S1's landing review).
+    bl = backlog_last(d)
     _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
     _write(d / "engine.json", json.dumps(eng, ensure_ascii=False, sort_keys=True))
-    _write(d / "index.html", board_page(st, "Helm · board", eng))
+    _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))   # the deploy reads every BOARD_DEPLOYED file
+    _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
+    fresh = backlog_fresh()
+    if fresh is not None:
+        bl = fresh
+        _write(d / "backlog.json", json.dumps(bl, ensure_ascii=False, sort_keys=True))
+        _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
     out = ["overview: %s — %d need %s" % (d / "index.html", st["header"]["needs_owner"], st["header"]["owner"])]
     if deploy and not os.environ.get("PLAN_NO_DEPLOY"):
         pin = cache_root() / "overview-space.txt"
         # ask poll deploys every 5 min: a board whose cards are what the pinned page shows already is
         # not deployed again (landing review 10: ~288 versions a day otherwise), but at least hourly, so
         # the ages and the week line the check leaves out never go stale for long
-        sig = board_sig(st, eng)
+        sig = hashlib.sha256((board_sig(st, eng) + json.dumps({k: v for k, v in bl.items() if k != "as_of"}, sort_keys=True)).encode()).hexdigest()
         last = cache_root() / "overview-deployed.sha"
         try:
-            space = pin.read_text().strip() or None
-        except OSError:
+            space = pin.read_text(encoding="utf-8").strip() or None
+        except (OSError, ValueError):
             space = None
         try:
-            same = space and last.read_text().strip() == sig and time.time() - last.stat().st_mtime < 3600
-        except OSError:
+            same = bool(
+                space
+                and board_url_recorded(space)
+                and last.read_text(encoding="utf-8").strip() == f"{space} {sig}"
+                and time.time() - last.stat().st_mtime < 3600
+            )
+        except (OSError, ValueError):
             same = False
         # the hold before the unchanged check: a resume must redeploy the page that still says
         # "paused" though no card moved (landing review: up to an hour of a stale note otherwise)
@@ -1753,7 +4384,7 @@ def overview(deploy=False, as_json=False):
         now = st.get("header", {}).get("sheep")
         if now != before:   # the crossing (the deployed page says it, the log once) or the resume
             _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
-            _write(d / "index.html", board_page(st, "Helm · board", eng))
+            _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
         if held:
             # the poll's log says the pause once, at the crossing; a hand-run says why nothing deployed
             if now != before or not os.environ.get("HELM_BOARD_POLL"):
@@ -1767,8 +4398,16 @@ def overview(deploy=False, as_json=False):
         try:
             uuid, url = deploy_dir(d, BOARD_DEPLOYED, space=space, title="Helm · board",
                                    message=time.strftime("%Y-%m-%d %H:%M"), by="helm-board")
+            uuid = str(uuid).strip()
             _write(pin, uuid)
-            _write(last, sig)
+            clean_url = clean_board_url(url)
+            _write(cache_root() / "overview-url.txt", json.dumps({"space": uuid, "url": clean_url}) + "\n")
+            now_url = deployed_board_url()
+            if st.get("header", {}).get("board_url") != now_url:
+                st.setdefault("header", {})["board_url"] = now_url
+                _write(d / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
+                _write(d / "index.html", board_page(st, "Helm · board", eng, bl))
+            _write(last, f"{uuid} {sig}")
             out.append("sheep: %s" % (url or uuid))
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             out.append("sheep: deploy failed — %s" % e)
@@ -1795,7 +4434,7 @@ ENGINE_ALLOW = {
     "hosts": {
         "at": _V, "here": _V,
         "hosts": {"*": {
-            "host": _V, "os": _V, "role": _V, "at": _V, "no_sample": _V, "source": _V,
+            "host": _V, "os": _V, "role": _V, "at": _V, "no_sample": _V, "source": _V, "builder": _V, "ci": _V,
             "load": {"per_core_5m": _V}, "mem": {"avail": _V, "swap_gb": _V, "swap_total_gb": _V, "rate": _V},
             "headroom": {"room": _V, "reason": _V, "near": _V},
             "limits": {"cap": _V, "avail": _V, "swap": _V, "rate": _V, "load_max": _V},
@@ -1808,9 +4447,13 @@ ENGINE_ALLOW = {
         "queue": {"entries": [{"qid": _V, "topic": _V, "repo": _V, "state": _V, "priority": _V, "kind": _V, "host": _V,
                                "prefer": _V, "prefer_off": _V, "running_on": _V, "queued_at": _V, "claimed_at": _V,
                                "claimed_by": _V, "attempts": _V, "needs": _V, "last_refusal": _V,
+                               "start_hold": _V, "start_hold_on": _V, "finish_hold": _V,
                                "refused_by": {"*": _V}, "after": _V,
-                               "pin_kind": _V, "pinned_why": _V, "by": _V, "pin_login": _V}],   # the last four S4's
-                  "dropped": _V, "fence_unreadable": _V, "unreadable": _V, "guard_unread": _V},
+                               "pin_kind": _V, "pin_why": _V, "pinned_why": _V, "by": _V, "pin_login": _V,   # S4 + pin-why
+                               "ran_on": _V, "relayed_at": _V,   # a relayed entry's (ask-resume-road S1)
+                               "park": _V}],   # a parked ledger job's park in hosts' fixed words (queue-no-eat S3)
+                  "dropped": _V, "local_only": _V, "fence_unreadable": _V, "unreadable": _V, "guard_unread": _V, "relayed": _V,
+                  "parked": _V},
         "logins": [{"label": _V, "eligible": _V, "primary": _V, "parked": _V, "why": _V, "sampled": _V,
                     "limits": {"plan": _V, "five_hour": _V, "five_hour_resets": _V, "seven_day": _V,
                                "seven_day_resets": _V, "fable_week": _V}}],
@@ -1996,6 +4639,40 @@ def engine_guard(h):
     return h
 
 
+CI_HOSTS_DEFAULT = ("*runner*",)
+
+
+def ci_globs():
+    """The host names the Engine room groups as CI runners: the config dir's `helm/ci-hosts` (globs, one or more a
+    line; written empty, none: the core's config_lines contract), else CI_HOSTS_DEFAULT."""
+    try:
+        lines = helmlib._common().config_lines("helm/ci-hosts")
+    except Exception:   # noqa: BLE001 — no core, a key that will not read: the default
+        lines = None
+    if lines is None:
+        return CI_HOSTS_DEFAULT
+    return tuple(g for line in lines for g in str(line).split() if g)
+
+
+def engine_hosts_mark(h):
+    """Mark each host row a CI runner (`ci`) where its name matches ci_globs() and it is no builder (a builder user's
+    row builds, whatever its machine is called), and drop a row the document's own retirement register names: the
+    Engine room leads with the machines that build (board-fixes, 2026-11-14: CI runners and retired hosts led it)."""
+    if not isinstance(h, dict) or not isinstance(h.get("hosts"), dict):
+        return h
+    import fnmatch
+    globs = ci_globs()
+    retired = h.get("retired") if isinstance(h.get("retired"), dict) else {}
+    for name in list(h["hosts"]):
+        if name in retired:
+            del h["hosts"][name]
+            continue
+        r = h["hosts"][name]
+        if isinstance(r, dict):
+            r["ci"] = not r.get("builder") and any(fnmatch.fnmatchcase(name.lower(), g.lower()) for g in globs)
+    return h
+
+
 def engine_state(raw=None, at=None, hosts=_READ):
     """The Engine room's document (engine.json): the five sources through ENGINE_ALLOW, each with its state and `at`.
     `raw` holds overview_state's ops answers (`ops`, `intake`); without it they are read here."""
@@ -2005,7 +4682,7 @@ def engine_state(raw=None, at=None, hosts=_READ):
     h = hosts_json() if hosts is _READ else hosts_collect(hosts)
     hoff = h == OPS_OFF
     h = None if hoff else h
-    out["hosts"] = engine_guard(engine_pick(h, ENGINE_ALLOW["hosts"])) if h else None
+    out["hosts"] = engine_guard(engine_pick(engine_hosts_mark(h), ENGINE_ALLOW["hosts"])) if h else None
     srcs["hosts"] = {"state": "ok" if h else "off" if hoff else "unread", "at": h.get("at") if h and isinstance(h.get("at"), (int, float)) else (at if h else None)}
     o = raw["ops"] if "ops" in raw else ops_json("status")
     if o == OPS_OFF:
@@ -2055,6 +4732,7 @@ ENGINE_SIG_DROP = {"at", "as_of", "age_s", "sampled", "created", "queued_at", "c
                    "fable_week", "used", "week_used", "share", "net_amount", "oldest_days", "near"}
 ENGINE_SIG_TEXT = {"reason", "why", "last_refusal", "no_sample"}   # a judge's line carries the gauges in digits
 ENGINE_STALE_S = 30 * 60   # a row this old reads unread on the page: crossing it is a change
+ENGINE_QUIET_S = 48 * 3600   # engine_adapter.js's QUIET: a row this old is folded under Gone quiet, a change too
 
 
 def engine_sig(eng, now=None):
@@ -2092,6 +4770,8 @@ def engine_sig(eng, now=None):
         if isinstance(r, dict) and isinstance(d["hosts"]["hosts"].get(name), dict):
             t = r.get("at")
             d["hosts"]["hosts"][name]["_old"] = not isinstance(t, (int, float)) or now - t > ENGINE_STALE_S
+            # engine_adapter's QUIET: past it the row leaves the lead for the folded group (board-fixes)
+            d["hosts"]["hosts"][name]["_quiet"] = isinstance(t, (int, float)) and now - t > ENGINE_QUIET_S
     d.pop("sources", None)
     d["states"] = {k: (v or {}).get("state") for k, v in (eng.get("sources") or {}).items()}
     return hashlib.sha256(json.dumps(d, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
@@ -2153,7 +4833,7 @@ function card(c,i){var m=[];if(c.plan)m.push(esc(c.plan));if(c.repo)m.push(esc(c
 // the owner's column groups by kind (board-cleanup S1: 130 cards in one list), five each, "+N more" to open
 var KINDS=[['asks',['ask']],['stalls',['stall','road']],['sessions waiting',['waiting','permission','task']],['PRs',['pr','held']],['memos',['memo','lookout']]],SHOW=5,more={};
 // Intake's lanes in ops' order (deadman first); any other label ranks after them, alphabetically
-var IKINDS=['deadman','stall','budget','contact','bug','other'];
+var IKINDS=['deadman','stall','budget','contact','override','bug','other'];
 function kindOf(c){for(var j=0;j<KINDS.length;j++)if(KINDS[j][1].indexOf(c.kind)>=0)return j;return KINDS.length}
 function lanes(col,i){var groups={},rank={};col.cards.forEach(function(c){var k,r;
   if(c.label){k=c.label;var j=IKINDS.indexOf(k);r=j<0?-1:j-IKINDS.length}else if(i===0){r=kindOf(c);k=r<KINDS.length?KINDS[r][0]:'other'}else{k=(lane==='by'?by(c):c[lane])||'—';r=0}
@@ -2207,5 +4887,1560 @@ draw();setInterval(poll,30000);
 """
 
 
-if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "serve":
-    serve(sys.argv[2], sys.argv[3])
+# ---------------------------------------------------------------------------- the action road (helm-board-ux S4)
+#
+# The Records probe (S4's first case), 2026-11-17: spacesheep's MCP server (CLI 1.36.2) lists 200 tools and none
+# reads or writes a record (no `records_query`, nothing named record*); its room tools are live_events, list_live_events
+# and live_push. So Records is no road yet: a room event (`helm-action` on live_events, the receipt by live_push on the
+# `helm-receipt` anchor) is the room road, checked against `regatta/owner` by `from.name`, a name match and never an
+# identity; only the local server's POST /action (its Origin and a per-serve token written into the locally served
+# response, never into index.html on disk) carries `board (signed)`, and a room event never does.
+
+ACTION_EVENT = "helm-action"
+BOARD_TAKEN_BY = "Taken-By: helm act --drain (the board)"
+DRAIN_GIT_TIMEOUT = 60   # keel's git calls have no bound in a CLI run; the drainer's fetch and push do (the ask poll's 5 min)
+LOCK_WAIT = 20   # how long a drain with a deadline (the ask poll) waits for another drain before it leaves the pass
+RECEIPT_ID = "helm-receipt"
+EVENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+# The rel is any path but `#`, a newline or NUL: a doc named with a space, a `+` or a non-ASCII letter is a doc too, and
+# a refusal here is final to board.js, which deletes the draft (the landing review's round 2, its S3, pick A). The
+# drain still refuses a `..` segment and a leading `/`, and the hail road passes `--about` only for a rel hail reads.
+ACTION_KEY_RE = re.compile(r"^([A-Za-z0-9._-]+)@(claude/[A-Za-z0-9._/-]+):([^#\n\0]+)#(D\d+)$")
+FEEDBACK_KEY_RE = re.compile(r"^([A-Za-z0-9._-]+)@(claude/[A-Za-z0-9._/-]+):([^#\n\0]+)$")
+
+
+def state_actions_file():
+    if os.environ.get("HELM_ACTIONS_FILE"):
+        return Path(os.environ["HELM_ACTIONS_FILE"])
+    base = Path(os.environ.get("HELM_STATE_DIR") or (Path(os.environ.get("HOME") or Path.home()) / ".local/state/helm"))
+    return base / "actions.jsonl"
+
+
+def state_drained_file():
+    """The drained ids beside the persistent action log: board-state.json lives in a cache a Mac may purge, and with it
+    gone every signed line of the log would drain again, each hail sent again (the fix round's review, item 14)."""
+    return state_actions_file().with_suffix(".drained.json")
+
+
+def state_later_file():
+    """The Later rows (snoozes, dones) beside the drained ids: with only the ids kept, a purged cache would drop every
+    snooze for good, as the actions that made them read as drained (round 2's review, item 10)."""
+    return state_actions_file().with_suffix(".later.json")
+
+
+def cache_actions_file(root=None):
+    return Path(root or cache_root()) / "actions.jsonl"
+
+
+def append_local_action(env, root=None):
+    line = json.dumps(env, ensure_ascii=False, sort_keys=True) + "\n"
+    paths = [state_actions_file()]
+    cp = cache_actions_file(root)
+    if cp not in paths:
+        paths.append(cp)
+    for p in paths:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+
+def read_board_state(root=None):
+    p = Path(root or cache_root()) / "board-state.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    drained = dict(d["drained"]) if isinstance(d.get("drained"), dict) else {}
+    try:
+        kept = json.loads(state_drained_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    if isinstance(kept, dict):
+        for k_, v in kept.items():
+            drained.setdefault(k_, v)
+    later = d.get("later")
+    if not isinstance(later, list):   # the cache's file gone or torn: the copy beside the log (never a union, which
+        try:                          # would bring back a row a bringback removed)
+            later = json.loads(state_later_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            later = []
+        later = later if isinstance(later, list) else []
+    return {"later": later,
+            "receipts": d["receipts"] if isinstance(d.get("receipts"), dict) else {},
+            "drained": drained}
+
+
+RECEIPT_DAYS = 7   # a receipt the page shows; `drained` keeps every id, as actions.jsonl keeps every line
+
+
+def write_board_state(d, root=None):
+    cut = time.time() - RECEIPT_DAYS * 86400
+    if isinstance(d.get("receipts"), dict):
+        d["receipts"] = {k: v for k, v in d["receipts"].items() if isinstance(v, dict) and (v.get("at") or 0) >= cut}
+        for v in d["receipts"].values():
+            for f in ("why", "detail"):
+                if v.get(f):
+                    v[f] = scrub(v[f])
+    _write(Path(root or cache_root()) / "board-state.json", json.dumps(d, ensure_ascii=False, sort_keys=True))
+    if isinstance(d.get("drained"), dict) and d["drained"]:
+        try:   # what read_board_state took from it is in d already: the whole set, written whole
+            _write(state_drained_file(), json.dumps(d["drained"], ensure_ascii=False, sort_keys=True))
+        except OSError:
+            pass
+    if isinstance(d.get("later"), list):
+        try:
+            _write(state_later_file(), json.dumps(d["later"], ensure_ascii=False, sort_keys=True))
+        except OSError:
+            pass
+
+
+def _at(env):
+    """An envelope's `at` as a number: a room event's is the viewer's word, and one that will not read is 0, never an
+    error that fails its whole doc's pass (the S4 narrow round's S3)."""
+    try:
+        v = float((env or {}).get("at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if v == v and abs(v) != float("inf") else 0.0   # NaN and ±inf read as 0 (int() of inf raises)
+
+
+def _newest(accepted, eid, env, item_id, bstate, doc_key, now):
+    """Two answers to one item in one drain (the room's and the local page's): the newest is taken, the other refused as
+    superseded. True when `env` is the one kept; `accepted` holds (eid, env, item_id, ...) rows."""
+    prior = next((x for x in accepted if x[2] == item_id), None)
+    if prior is None:
+        return True
+    if prior[0] == eid:   # the same envelope twice (a Save resends a doc's every answer): one answer, nothing superseded,
+        return False      # and its id never marked drained before its commit (round 2's review, item 2)
+    why_sup = "superseded by a newer answer to %s" % item_id
+    if _at(env) < _at(prior[1]):
+        _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now, why_sup)
+        return False
+    accepted.remove(prior)
+    _refuse(bstate, prior[0], prior[1].get("kind"), prior[1].get("key"), doc_key, now, why_sup)
+    return True
+
+
+def _drain_top(k, tops, branch):
+    """The checkout a doc's answers go to: a name can name two (a private repo and its public twin share a folder name),
+    so the one holding the branch, here or on its origin (fetched where neither holds it yet); else the first (the S4
+    narrow round's S3: the drainer read the first alone)."""
+    def has(t):
+        return any(subprocess.run(["git", "-C", str(t), "rev-parse", "-q", "--verify", r + branch],
+                                  capture_output=True).returncode == 0 for r in ("refs/heads/", "refs/remotes/origin/"))
+    for t in tops:
+        if has(t):
+            return t
+    if len(tops) > 1:
+        for t in tops:
+            try:
+                k.fetch(t, branch)
+            except Exception:   # noqa: BLE001 — that checkout's origin did not answer: the next is asked
+                continue
+            if has(t):
+                return t
+    return tops[0]
+
+
+def _refuse(bstate, eid, kind, key, doc_key, now, why):
+    rec = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused", "why": why,
+           "steps": ["sent", "drained", "refused"], "at": now}
+    if doc_key:
+        rec["doc"] = doc_key
+    bstate["receipts"][eid] = rec
+    bstate["drained"][eid] = now
+    return True
+
+
+def board_space(root=None):
+    """The board's room: the pin this host's deploy keeps (`overview-space.txt`), else `helm/board-space`, which a
+    host that does not deploy the board names so its drainer reads the room too (the S4 line: drained on every host
+    that has the repo; round 1's review, item 14). None: this host reads no room."""
+    try:
+        v = (Path(root or cache_root()) / "overview-space.txt").read_text(encoding="utf-8").strip()
+        if v:
+            return v
+    except OSError:
+        pass
+    try:
+        words, why = helmlib._common().config_read("helm/board-space")
+    except Exception:   # noqa: BLE001 — no core: no configured room
+        return None
+    v = " ".join(words or []).strip() if not why else ""
+    return v if re.fullmatch(r"[A-Za-z0-9-]{8,64}", v) else None
+
+
+PATH_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://\S+|[\w.-]+@[\w-]+(?:\.[\w-]+)+:\S*|(?<![\w.~])~?/[^\s:;,'\")]+)")
+
+
+def scrub(text):
+    """A receipt's why as it leaves this host (state.json, index.html, live_push): no path, URL or remote, which may
+    name a login (keel's Stop texts and git's stderr carry them; round 1's review, item 4)."""
+    return PATH_RE.sub("…", str(text or ""))[:200]
+
+
+def public_receipts(rcpts):
+    """The receipts that may leave this host: none of a guarded repo's (its cards are salted, so its receipts would name
+    what they hide; round 2's review), and none at all while the guard list will not read."""
+    if not rcpts:
+        return {}
+    blind, common, reg, conf = _fence_state()
+    if blind:
+        return {}
+    tops, out = helmlib.repo_tops(), {}
+    # a snooze's, a done's or a hail's key is a card's (`pr:<url>`, `run:<repo>/<session>`), never `repo@…`: a receipt
+    # written before its repo was guarded names it there for RECEIPT_DAYS, so any word of the key, the doc or the why that
+    # is a guarded checkout's name keeps the receipt here (the S4 narrow round's item 2)
+    hidden = {n.casefold() for n, ts in tops.items()
+              if any(helmlib.guarded(str(t)) for t in ts) or (conf and any(_repo_fenced(n, common, conf, t, reg=reg) for t in (ts or [None])))} | {n.casefold() for n in conf}
+    for k, rv in rcpts.items():
+        v = rv if isinstance(rv, dict) else {}
+        name = str(v.get("key") or v.get("doc") or k).partition("@")
+        if name[1] and any(helmlib.guarded(str(t)) for t in tops.get(name[0]) or ()):
+            continue
+        words = re.split(r"[^\w.-]+", " ".join(str(v.get(f) or "") for f in ("key", "doc", "why", "detail")) + " " + str(k))
+        # and a repo guarded by name though this host has no checkout of it (one cloned on the peer alone): the guard
+        # reads a bare name as a one-part path (the fix round's review, item 1)
+        words = {w.removesuffix(".git") for w in words if w and w not in (".", "..")}
+        if any(w.casefold() in hidden or helmlib.guarded(w) for w in words):
+            continue
+        out[k] = rv
+    return out
+
+
+def read_receipts(root=None):
+    return read_board_state(root)["receipts"]
+
+
+def board_receipt_html(receipts=None):
+    return '<div id="%s" data-ss-id="%s" hidden data-receipt="%s"></div>' % (
+        RECEIPT_ID, RECEIPT_ID, html.escape(json.dumps(receipts or {}, ensure_ascii=False, sort_keys=True), quote=True))
+
+
+def _mcp(deadline=None):
+    import asklib
+    key = asklib.sheep_key()
+    k = _keel()
+    if not (key and k and hasattr(k, "Mcp")):
+        return None
+    if os.environ.get("MEMO_SHEEP_MCP"):
+        k.SHEEP_MCP = os.environ["MEMO_SHEEP_MCP"]
+    timeout = min(30, max(5, int(deadline - time.time()))) if deadline else 30
+    return k.Mcp(key, timeout=timeout, ua="helm/1 (act)")
+
+
+def _room_actions(mcp, space, hold=0):
+    """All helm-action room events on `space`, read from seq 0 (a host with no clone leaves an event for one that
+    has it, and each host tracks its own drained ids in board-state.json). Strips any `road` or `signed` field from
+    the room payload so a room event can never carry `board (signed)`."""
+    after, got = 0, []
+    for i in range(50):
+        res = mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": hold if i == 0 else 0})
+        if not isinstance(res, dict) or not isinstance(res.get("events", []), list):
+            break
+        evs = [e for e in res.get("events") or [] if isinstance(e, dict)]
+        for e in evs:
+            if e.get("name") == ACTION_EVENT and isinstance(e.get("data"), dict):
+                frm = e.get("from")
+                viewer = str(frm.get("name") if isinstance(frm, dict) else frm if isinstance(frm, str) else "").strip()
+                data = {k: v for k, v in e["data"].items() if k not in ("road", "signed", "token")}
+                got.append({"seq": e.get("seq"), "at": e.get("at"), "from": viewer, "data": data})
+        top = max([after] + [e["seq"] for e in evs if isinstance(e.get("seq"), int)])
+        if not evs or top <= after:
+            break
+        after = top
+    return got, after
+
+
+def _board_events_on(top, branch, rel=None, complete=False):
+    """{event_id: (commit_sha, state)} of `Board-Event: <id>` trailers on the branch: origin's ref where the repo has
+    an origin ("pushed": the once-per-id set every host shares), else the local branch ("committed"). A local commit
+    whose push failed is not on origin, so it never reads as pushed (round 1's review, item 11)."""
+    try:
+        remote = subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"], capture_output=True, timeout=15)
+        if complete and remote.returncode not in (0, 2):   # 2: this repository has no origin
+            print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
+            return None
+        ref, state = (("refs/remotes/origin/" + branch, "pushed") if remote.returncode == 0
+                      else ("refs/heads/" + branch, "committed"))
+        probe = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref], capture_output=True, timeout=15)
+        if probe.returncode:
+            if complete and probe.returncode != 1:   # only a missing ref proves an empty event history
+                print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
+                return None
+            return {}
+        # Feedback appends: its event cannot age out or disappear at a document rename. Limit the
+        # complete branch walk to commits with event trailers, rather than limiting its history.
+        cmd = ["git", "-C", str(top), "log", "--format=%H%x1f%B%x1e", ref]
+        cmd += ["--fixed-strings", "--grep=Board-Event:"] if complete else ["-n", "200"]
+        if rel and not complete:
+            cmd += ["--", rel]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError):
+        if complete:
+            print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
+        return None if complete else {}
+    if r.returncode:
+        if complete:
+            print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
+        return None if complete else {}
+    out = {}
+    for rec in (r.stdout or "").split("\x1e"):
+        sha, sep, body = rec.strip().partition("\x1f")
+        if not sep:
+            continue
+        for eid in re.findall(r"^Board-Event:[ \t]*(\S+)", body, re.M):
+            if eid and eid not in out:
+                out[eid] = (sha.strip(), state)
+    return out
+
+
+def _answered_by(top, ref, rel, it):
+    """Who answered `it` in `rel` at `ref`, for a refusal receipt when an item is already answered: the name a `Relayed
+    from` answer carries, else "" — the doc's last commit may be another item's, so its author is no answerer (the
+    landing review's S3, pick A). `top` and `ref` are kept for the callers."""
+    ans = str(it.get("answer") or "").strip()
+    m = re.match(r"^Relayed from (.*?) \(", ans)
+    return m.group(1).strip() if m and m.group(1).strip() else ""
+
+
+def _answered_why(top, ref, rel, it):
+    who = _answered_by(top, ref, rel, it)
+    return "answered already by %s" % who if who else "answered already"
+
+
+def _ask_mod():
+    return _load_source("helm_ask_mod", str(HERE / "ask"))
+
+
+def _expand_envelopes(raw_list):
+    """Expand a doc-level `save` envelope (`items: {D1: ...}`) or single item envelopes into
+    individual `(env, signed, viewer)` tuples."""
+    out = []
+    for env, signed, viewer in raw_list:
+        if not isinstance(env, dict):
+            continue
+        if env.get("kind") == "save" and env.get("doc") and isinstance(env.get("items", {}), dict):
+            base_id = str(env.get("id") or "")
+            for it, val in sorted(env.get("items", {}).items()):
+                row = val if isinstance(val, dict) else {"text": str(val)}
+                txt = str(row.get("text") or "")
+                sub = {"v": 1, "id": str(row.get("id") or ("%s-%s" % (base_id, it))),
+                       "kind": "take" if txt.strip() == "= recommended" else "answer",
+                       "key": "%s#%s" % (env["doc"], it), "hash": row.get("hash") or env.get("hash"),
+                       "text": txt, "keys": row.get("keys", env.get("keys")),
+                       "took_ms": row.get("took_ms", env.get("took_ms")), "at": env.get("at")}
+                out.append((sub, signed, viewer))
+            if isinstance(env.get("feedback"), str) and env["feedback"].strip():
+                out.append(({"v": 1, "id": base_id + "-feedback", "kind": "feedback", "key": env["doc"],
+                             "text": env["feedback"], "at": env.get("at")}, signed, viewer))
+        else:
+            out.append((env, signed, viewer))
+    return out
+
+
+def _settle_replayed(k, top, branch, rel):
+    """True when this host's branch was ahead of origin only by board commits whose every `Board-Event` id origin holds
+    already (this host's push failed, or two hosts drained one event and the other pushed first), and is now origin's
+    again: those answers are on origin, so nothing is lost, and every later answer to the doc would otherwise be refused
+    "diverged" (round 2's review, item 14). Never under a worktree that has the branch out, whose files would go stale."""
+    if any(b == branch for _, b in k.worktrees(top)):
+        return False
+    git = ["git", "-C", str(top)]
+    o_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch], capture_output=True, text=True).stdout.strip()
+    l_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True, text=True).stdout.strip()
+    if not (o_sha and l_sha):
+        return False
+    r = subprocess.run(git + ["log", "--format=%H%x1f%B%x1e", "%s..%s" % (o_sha, l_sha)], capture_output=True, text=True)
+    recs = [x.strip().partition("\x1f") for x in (r.stdout or "").split("\x1e") if x.strip()]
+    if r.returncode or not recs:
+        return False
+    # where a replayed event's original sits: in the commits origin holds and this branch lacks, any doc's (two hosts that
+    # drained two docs at once replay both: D6's item 1), read whole, as a busy branch buries them past any count (the D6
+    # round's review); and the doc's own newest, where the replay repeats a commit both already share
+    have = set(_board_events_on(top, branch, rel))
+    r2 = subprocess.run(git + ["log", "--format=%B%x1e", "%s..%s" % (l_sha, o_sha)], capture_output=True, text=True)
+    if r2.returncode:
+        return False
+    have.update(re.findall(r"^Board-Event:[ \t]*(\S+)", r2.stdout or "", re.M))
+    for _, _, body in recs:
+        ids = re.findall(r"^Board-Event:[ \t]*(\S+)", body, re.M)
+        if not ids or not all(i in have for i in ids):
+            return False
+    return subprocess.run(git + ["update-ref", "refs/heads/" + branch, o_sha, l_sha], capture_output=True).returncode == 0
+
+
+RETRY_MAX = 5   # passes a failed push is drained again before its commit is kept, "not pushed" (round 3)
+
+
+def _drop_local_commit(k, top, branch, sha, ids):
+    """Move this host's branch back to origin's after the drain's own commit `sha` failed to push: True when done (the
+    branch's tip is that commit, every commit origin lacks carries Board-Event ids all in `ids`, this pass's own or
+    origin's, so an earlier "not pushed" commit is never dropped with it (round 3), and no worktree has the branch out,
+    whose files would go stale); False leaves the branch as it is."""
+    if not sha or any(b == branch for _, b in k.worktrees(top)):
+        return False
+    git = ["git", "-C", str(top)]
+    o_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch], capture_output=True, text=True).stdout.strip()
+    l_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True, text=True).stdout.strip()
+    if not (o_sha and l_sha) or not l_sha.startswith(sha):
+        return False
+    r = subprocess.run(git + ["log", "--format=%B%x1e", "%s..%s" % (o_sha, l_sha)], capture_output=True, text=True)
+    bodies = [b for b in (r.stdout or "").split("\x1e") if b.strip()]
+    if r.returncode or not bodies:
+        return False
+    for b in bodies:
+        got = re.findall(r"^Board-Event:[ \t]*(\S+)", b, re.M)
+        if not got or not set(got) <= set(ids):
+            return False
+    return subprocess.run(git + ["update-ref", "refs/heads/" + branch, o_sha, l_sha], capture_output=True).returncode == 0
+
+
+HAIL_ABOUT_RE = re.compile(r"^([^:\s]+):([^:\s]+):([^#\s]+)(?:#(D\d+))?$")   # hail's parse_about (charterlib's ABOUT_RE)
+HAIL_ENV_DROP = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "HAIL_FROM")   # charterlib's ENV_DROP: a script's hail names no sender
+
+
+def _hail_about(repo, branch, rel, item_id):
+    """`--about`'s words for hail, or [] where hail's parse_about would exit on them (a rel with a space, a `..` segment,
+    over 300 characters): the hail then goes as a pointer in its text (the landing review's S3)."""
+    about = "%s:%s:%s" % (repo, branch, rel) + ("" if item_id == "feedback" else "#%s" % item_id)
+    ok = HAIL_ABOUT_RE.match(about) and len(about) <= 300 and ".." not in str(rel).split("/")
+    return ["--about", about] if ok else []
+
+
+def _hail_env():
+    """The environment a board hail runs in: the `helm open` server's or listener's own, less what would name the session
+    that started it as the hail's sender (or refuse a hail on that session's own card as a self-hail)."""
+    return {k: v for k, v in os.environ.items() if k not in HAIL_ENV_DROP}
+
+
+def _hail_holder(hinfo, repo, branch, rel, item_id):
+    """Hail the session holding a worktree that an answer waits in, with a pointer, never the answer's words. Returns
+    the receipt's `detail`: hail's verdict and road, or why no hail went."""
+    sid = str((hinfo or {}).get("session") or "").strip()
+    if not EVENT_ID_RE.match(sid) or not sid[:1].isalnum():
+        return "no session to hail"
+    stub = os.environ.get("HELM_HAIL")
+    exe = Path(stub) if stub else helmlib.peer("hail")
+    if not (exe and Path(exe).is_file()):
+        return "hail is not installed here"
+    about = _hail_about(repo, branch, rel, item_id)
+    text = ("feedback" if item_id == "feedback" else "an answer") + " from the helm board waits in your worktree: run bin/ask apply"
+    if not about:
+        text += " (%s#%s)" % (re.sub(r"[^A-Za-z0-9._/ -]", "", str(rel))[:160], item_id)
+    cmd = ([str(exe)] if os.access(str(exe), os.X_OK) else [sys.executable, str(exe)]) + [
+        sid, "--kind", "ask", "--when", "idle", "--text", text, "--json"] + about
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=_hail_env())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "hail: %s" % str(e)[:120]
+    try:
+        got = json.loads(r.stdout or "{}")
+    except ValueError:
+        got = {}
+    verdict = got.get("verdict") if isinstance(got, dict) else None
+    if r.returncode == 0 and verdict:
+        return "hailed: %s via %s" % (verdict, got.get("road") or "-")
+    return "hail %s: exit %d" % (verdict or "failed", r.returncode)
+
+
+def _drain_held_worktree(wt, hinfo, doc_key, items, bstate, now):
+    """Where a live session holds a worktree on the branch on this host, write `ask answer`'s pending row for
+    that worktree instead of committing under the session."""
+    import asklib
+    k = _keel()
+    rel = items[0][5]
+    doc_file = (Path(wt) / rel).resolve()
+    if not str(doc_file).startswith(str(Path(wt).resolve()) + os.sep) or not doc_file.is_file():
+        for env, _, _, _, _, _, _ in items:
+            eid = str(env["id"])
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "refused", "state": "refused", "why": "%s is not in %s" % (rel, wt),
+                                       "steps": ["sent", "drained", "refused"], "at": now}
+            bstate["drained"][eid] = now
+        return
+    wtext = doc_file.read_text(encoding="utf-8", errors="replace")
+    _, parsed, _ = k.parse(wtext)
+    _, dec_fields = helmlib.doc_decisions(k, wtext, {r[6] for r in items})
+    ask_mod = _ask_mod()
+    today = dt.date.today().isoformat()
+    sid = str(hinfo.get("session") or "?")[:8]
+    # origin's copy too: an item another host's drain answered there is answered, as the plumb road judges it, or
+    # ask apply would drop this row once that host's event reads as on origin (finish review, round 2)
+    o_ref = "refs/remotes/origin/" + items[0][4]
+    # judged only when origin holds commits the worktree lacks: a worktree ahead of origin may have re-asked an item origin
+    # still shows answered (finish review, round 3); a copy that will not parse is no judgement, never a refusal
+    o_text = ""
+    try:
+        behind = subprocess.run(["git", "-C", str(wt), "merge-base", "--is-ancestor", o_ref, "HEAD"],
+                                capture_output=True, timeout=30).returncode == 1
+        if behind:
+            o_r = subprocess.run(["git", "-C", str(wt), "show", "%s:%s" % (o_ref, rel)], capture_output=True, text=True, timeout=30)
+            o_text = o_r.stdout if o_r.returncode == 0 else ""
+    except (subprocess.TimeoutExpired, OSError):
+        o_text = ""
+    try:
+        o_parsed = k.parse(o_text)[1] if o_text else []
+    except Exception:   # noqa: BLE001 — keel's Stop on a malformed copy
+        o_parsed = []
+    held = []
+    # an id another host committed to origin first never reaches here (_drain_doc_saves takes it as pushed); one it commits
+    # after this row is written, the row's `event` lets ask apply drop (the D6 round's review, round 2)
+    for env, signed, viewer, repo, branch, rel, item_id in items:
+        eid = str(env["id"])
+        if env.get("kind") == "feedback":
+            if not str(env.get("text") or "").strip():
+                _refuse(bstate, eid, "feedback", doc_key, doc_key, now, "empty feedback")
+                continue
+            if not any(r[0] == eid for r in held):
+                held.append((eid, env, item_id, signed, viewer))
+            continue
+        it = next((i for i in parsed if i["id"] == item_id), None)
+        if not it:
+            why = "%s is not in %s" % (item_id, rel)
+        elif not helmlib.doc_item_open(k, Path(wt), rel, wtext, it, strict=True):
+            why = _answered_why(wt, "HEAD", rel, it)
+        elif any(o["id"] == item_id and not helmlib.doc_item_open(k, Path(wt), rel, o_text, o, ref=o_ref, strict=True) for o in o_parsed):
+            o_it = next(o for o in o_parsed if o["id"] == item_id)
+            why = _answered_why(wt, o_ref, rel, o_it)
+        elif not env.get("hash") or re.fullmatch(r"k[0-9a-f]{15}", str(env.get("hash"))):
+            why = "no item hash: open the doc and save again"
+        elif (dec_fields.get(item_id) or {}).get("hash") and str(env["hash"]) != dec_fields[item_id]["hash"]:
+            why = "changed — look again"
+        elif not (str(env.get("text") or "").strip() or env.get("kind") == "take"):
+            why = "empty answer"
+        elif (str(env.get("text") or "").strip() or "= recommended") == "= recommended" and \
+                ((dec_fields.get(item_id) or {}).get("tier") or [None])[0] == "yours":
+            why = "changed to %s — choose it yourself" % (((dec_fields.get(item_id) or {}).get("tier") or [None, None])[1] or "yours")
+        elif (it.get("answer") or "").strip() and not signed:
+            why = "reopened on a no-pick answer — only %s's signed road releases it" % asklib.owner()
+        else:
+            why = None
+        if why:
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "refused", "state": "refused", "why": why,
+                                       "steps": ["sent", "drained", "refused"], "at": now}
+            bstate["drained"][eid] = now
+            continue
+        if not _newest(held, eid, env, item_id, bstate, doc_key, now):   # the newest of two, as the commit road takes
+            continue
+        held.append((eid, env, item_id, signed, viewer))
+    woken = []
+    for eid, env, item_id, signed, viewer in held:
+        val = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+        # the viewer as keel's trailers write it (one line, no backtick), as the commit road names it (round 2's review)
+        try:
+            vname = _keel().viewer_name(viewer)
+        except Exception:   # noqa: BLE001 — an older keel: the name on one line
+            vname = " ".join(str(viewer or "").replace("`", "'").split())[:40]
+        src = ("%s, board (signed)" % asklib.owner()) if signed else ("%s, board" % vname)
+        line = "Relayed from %s (%s, %s): %s" % (vname, src, today, val)
+        # the row's time is the answer's own, never this drain's: apply ranks rows by it, and an older board answer drained
+        # late would read newer than a relay that came meanwhile (D6's item 5)
+        try:
+            if env.get("kind") == "feedback":
+                # the branch the drain resolved, never the tree's checkout at write time (round 2's review); the
+                # landing's marker is judged again under the intake lock, as a /finish may have touched it since the
+                # check before this drain began: held, the event stays undrained, no receipt (the finish review's pick A)
+                gd = k.tree_git_dir(wt) if hasattr(k, "tree_git_dir") else None
+                hold = (Path(gd) / "claude" / "finishing") if gd is not None else None
+                if ask_mod.add_pending(Path(wt), rel, item_id, val, viewer, t=int(_at(env)) or None, event=eid,
+                                       kind="feedback", branch=branch, hold_if=hold) is None:
+                    continue
+            else:
+                ask_mod.add_pending(Path(wt), rel, item_id, line, viewer, t=int(_at(env)) or None, event=eid)
+        except (Exception, SystemExit) as e:   # noqa: BLE001 — ask's git() exits on a worktree whose git dir will not read:
+            # that id is refused, never an exit that ends the whole poll every pass (the D6 round's review, round 2); a
+            # signal's exit (an int code: ask poll's _poll_term) goes through (round 3)
+            if isinstance(e, SystemExit) and not isinstance(e.code, str):
+                raise
+            _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
+                    "the worktree's git will not read (%s): answer where the doc is" % type(e).__name__)
+            continue
+        rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+               "status": "pending", "state": "pending",
+               "why": ("session %s holds the worktree; it takes feedback with bin/ask apply" if env.get("kind") == "feedback"
+                       else "session %s holds the worktree; it takes the answer at its next start") % sid,
+               "steps": ["sent", "drained", "pending"], "at": now}
+        bstate["receipts"][eid] = rec
+        bstate["receipts"][doc_key] = rec
+        bstate["drained"][eid] = now
+        woken.append((rec, item_id))
+    if woken:   # the run is woken, as `ask answer`'s held road wakes it: a pointer only, once per worktree (finish review)
+        detail = _hail_holder(hinfo, items[0][3], items[0][4], rel, woken[0][1])
+        for rec, _ in woken:
+            rec["detail"] = detail
+
+
+BRANCH_GONE_WHY = "the branch is gone from origin (landed or closed): answer where the doc is now"   # board.js FINAL_RE reads it
+BRANCH_NOWHERE_WHY = "the branch is gone from origin and every host for %d days: answer where the doc is now" % RECEIPT_DAYS
+
+
+def _drain_doc_saves(doc_key, items, bstate, now):
+    """Drain answers, takes and feedback for `doc_key` (`repo@branch:rel`) in one commit per doc through
+    keel's `plumb_where` and `plumb_commit` (or `ask`'s pending row when a session holds the worktree)."""
+    import asklib
+    k = _keel()
+    if not k:
+        return
+    repo, branch, rel = items[0][3], items[0][4], items[0][5]
+    complete = any(row[0].get("kind") == "feedback" for row in items)
+    tops = helmlib.repo_tops().get(repo) or []
+    if not tops:
+        return   # a host with no clone of the repo drains nothing and leaves the event for one that has it
+    if helmlib.guard_unread():   # a guard list that will not read now (a torn registry) may read next pass: left undrained,
+        return                   # never refused for good (round 2's review, item 3), as a failed fetch is
+    # a guarded card shows nothing, so nothing is answered from it: every checkout of the name, as public_receipts judges
+    if any(helmlib.guarded(str(Path(t).resolve())) for t in tops):
+        for env in (r[0] for r in items):
+            eid = str(env["id"])
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "refused", "state": "refused", "why": "guarded: answer where the doc is",
+                                       "steps": ["sent", "drained", "refused"], "at": now}
+            bstate["drained"][eid] = now
+        return
+    top = Path(_drain_top(k, tops, branch)).resolve()
+    fetch_failed, gone = False, None
+    if subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"], capture_output=True).returncode == 0:
+        try:
+            gone = k.fetch(top, branch)
+        except Exception:   # noqa: BLE001 — a fetch that failed (keel's Stop: not "not on GitHub") may pass next time
+            fetch_failed = True
+        def _cfg(key):
+            return subprocess.run(["git", "-C", str(top), "config", "--get", key], capture_output=True, text=True).stdout.strip()
+        # an upstream counts only as origin's branch of the same name: a branch started from origin/main tracks main,
+        # and was never on origin (finish review, round 3)
+        # sync.py's prune drops both, after it archives the branch (refs/archive/, kept 7 days): the archive counts too
+        if gone and (any(subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref + branch],
+                                        capture_output=True).returncode == 0
+                         for ref in ("refs/remotes/origin/", "refs/archive/", "refs/archive/origin/"))
+                     or (_cfg("branch.%s.remote" % branch) == "origin"
+                         and _cfg("branch.%s.merge" % branch) == "refs/heads/" + branch)):
+            # origin had the branch and has it no more (landed or closed): keel's plumb road would push this host's copy
+            # back to origin, so the answer is refused for good (finish review, round 2). A branch origin never had is
+            # another host's not yet pushed, and is left for it below
+            for env in (r[0] for r in items):
+                eid = str(env["id"])
+                bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                           "status": "refused", "state": "refused", "why": BRANCH_GONE_WHY,
+                                           "steps": ["sent", "drained", "refused"], "at": now}
+                bstate["drained"][eid] = now
+            return
+        if subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True).returncode != 0:
+            o_sha = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch],
+                                   capture_output=True, text=True).stdout.strip()
+            if o_sha:
+                subprocess.run(["git", "-C", str(top), "update-ref", "refs/heads/" + branch, o_sha, ""], capture_output=True)
+                # with its upstream, so a prune of the tracking ref after the branch lands leaves the evidence that origin
+                # had it, and the gone test above refuses rather than plumbing it back to origin (finish review, round 3)
+                subprocess.run(["git", "-C", str(top), "config", "branch.%s.remote" % branch, "origin"], capture_output=True)
+                subprocess.run(["git", "-C", str(top), "config", "branch.%s.merge" % branch, "refs/heads/" + branch], capture_output=True)
+    on_origin = _board_events_on(top, branch, rel, complete=complete)
+    if on_origin is None:
+        return
+    remaining = []
+    for row in items:
+        env = row[0]
+        eid = str(env["id"])
+        if eid in on_origin:
+            o_sha, o_state = on_origin[eid]
+            rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                   "status": o_state, "state": o_state, "sha": o_sha[:7],
+                   "steps": ["sent", "drained", "committed"] + (["pushed"] if o_state == "pushed" else []), "at": now}
+            bstate["receipts"][eid] = rec
+            bstate["receipts"][doc_key] = rec
+            bstate["drained"][eid] = now
+        else:
+            remaining.append(row)
+    if not remaining:
+        return
+    orig_pin_row = k.pin_row
+    orig_sid = os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+    try:
+        def _pin_row(key, pin):
+            r = orig_pin_row(key, pin)
+            if key == doc_key and not (pin or {}).get("repo_path"):
+                r["repo"] = str(top)
+                r["path"] = str(top / rel)
+            return r
+        k.pin_row = _pin_row
+        try:
+            loc = k.plumb_where(doc_key)
+        except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again
+            if not ("have diverged" in str(e1) and _settle_replayed(k, top, branch, rel)):
+                raise
+            loc = k.plumb_where(doc_key)
+    except Exception as e:   # noqa: BLE001 — keel's Stop when a worktree is held, diverged, or missing
+        wt = next((w for w, b in k.worktrees(top) if b == branch), None)
+        hinfo = k.holder(wt, me=False) if wt else None
+        if wt and hinfo:
+            # a /finish landing the worktree (its `finishing` marker, step 6 on) read the intake at step 6 already, and its
+            # ExitWorktree removes the git dir with the intake: feedback waits undrained, no receipt, and the pass after
+            # the landing ends refuses it as the branch's other Saves (this landing's review, pick A)
+            gd = k.tree_git_dir(wt) if hasattr(k, "tree_git_dir") else None
+            if gd is not None and (Path(gd) / "claude" / "finishing").exists():
+                remaining = [r for r in remaining if r[0].get("kind") != "feedback"]
+                if not remaining:
+                    return
+            _drain_held_worktree(wt, hinfo, doc_key, remaining, bstate, now)
+            return
+        if fetch_failed or "fetch failed" in str(e):   # the network, not the doc: left undrained for the next pass,
+            return                                      # never refused for good (the S4 narrow round's S3)
+        if not any(subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref + branch],
+                                  capture_output=True, timeout=30).returncode == 0
+                   for ref in ("refs/heads/", "refs/remotes/origin/")):
+            # the branch is on neither this clone nor origin: another host (the one that made it, before its push)
+            # holds it, so the event is left for that host, as a host with no clone leaves it (finish review, round 1);
+            # one older than RECEIPT_DAYS is refused, so a branch no host will ever push ends the wait (this landing's review)
+            for env, _, _, _, _, _, _ in remaining:
+                if _at(env) and now - _at(env) > RECEIPT_DAYS * 86400:
+                    _refuse(bstate, str(env["id"]), env.get("kind"), env.get("key"), doc_key, now, BRANCH_NOWHERE_WHY)
+            return
+        why = "diverged: answer where the doc is" if "have diverged" in str(e) else str(e)
+        for env, _, _, _, _, _, _ in remaining:
+            eid = str(env["id"])
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "refused", "state": "refused", "why": why,
+                                       "steps": ["sent", "drained", "refused"], "at": now}
+            bstate["drained"][eid] = now
+        return
+    finally:
+        k.pin_row = orig_pin_row
+        if orig_sid is not None:
+            os.environ["CLAUDE_CODE_SESSION_ID"] = orig_sid
+    # a run of this branch still building on some host: a push onto origin's tip would make that run's next push
+    # refused and leave its commits on its host, as ask's owner intake refuses (branch_run_going). The answers wait
+    # undrained, and the pass after the run ends pushes them (the landing review's round 2, pick A). A queue that will
+    # not read is going (fail closed, ask's rule).
+    try:
+        going = _ask_mod().branch_run_going(top, branch)
+    except (Exception, SystemExit) as e:   # noqa: BLE001 — ask unreadable: unknown, so wait
+        if isinstance(e, SystemExit) and not isinstance(e.code, str):
+            raise
+        going = "whether a run of %s is going is unknown" % branch
+    if going:
+        return
+    on_origin = _board_events_on(top, branch, rel, complete=complete)
+    if on_origin is None:
+        return
+    _, parsed, _ = k.parse(loc["text"])
+    _, dec_fields = helmlib.doc_decisions(k, loc["text"], {r[6] for r in remaining})
+    accepted, accepted_map, accepted_viewers, others = [], {}, [], set()
+    for env, signed, viewer, _, _, _, item_id in remaining:
+        eid = str(env["id"])
+        if eid in on_origin:
+            o_sha, o_state = on_origin[eid]
+            rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                   "status": o_state, "state": o_state, "sha": o_sha[:7],
+                   "steps": ["sent", "drained", "committed"] + (["pushed"] if o_state == "pushed" else []), "at": now}
+            bstate["receipts"][eid] = rec
+            bstate["receipts"][doc_key] = rec
+            bstate["drained"][eid] = now
+            continue
+        it = next((i for i in parsed if i["id"] == item_id), None)
+        val = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+        tier = ((dec_fields.get(item_id) or {}).get("tier") or [None])
+        feedback = env.get("kind") == "feedback"
+        if feedback:
+            why = None if val else "empty feedback"
+        elif not it:
+            why = "%s is not in %s" % (item_id, rel)
+        elif not helmlib.doc_item_open(k, top, rel, loc["text"], it, ref=loc["base"], strict=True):
+            why = _answered_why(top, loc["base"], rel, it)
+        elif not env.get("hash") or re.fullmatch(r"k[0-9a-f]{15}", str(env.get("hash"))):
+            why = "no item hash: open the doc and save again"
+        elif (dec_fields.get(item_id) or {}).get("hash") and str(env["hash"]) != dec_fields[item_id]["hash"]:
+            why = "changed — look again"
+        elif not val:
+            why = "empty answer"
+        elif val == "= recommended" and tier[0] == "yours":
+            why = "changed to %s — choose it yourself" % (tier[1] or "yours")
+        elif (it.get("answer") or "").strip() and not signed:
+            why = "reopened on a no-pick answer — only %s's signed road releases it" % asklib.owner()
+        else:
+            why = None
+        if why:
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "refused", "state": "refused", "why": why,
+                                       "steps": ["sent", "drained", "refused"], "at": now}
+            bstate["drained"][eid] = now
+            continue
+        if feedback and any(a[0] == eid for a in accepted):
+            continue   # a doc Save and a single envelope can expand to the same feedback event
+        if not feedback and not _newest(accepted, eid, env, item_id, bstate, doc_key, now):
+            continue
+        accepted.append((eid, env, item_id, val, viewer, signed))
+    feedback_blocks = []
+    for _, env, item_id, val, viewer, signed in accepted:   # after every supersede: a dropped answer leaves no value or viewer
+        if env.get("kind") == "feedback":
+            feedback_blocks.append(val)
+        else:
+            accepted_map[item_id] = val
+        accepted_viewers.append(viewer)
+        if not signed and not k.owner_viewer(viewer):
+            others.add(item_id)
+    if not accepted:
+        return
+    new_text, rep = k.merge(loc["text"], {"items": accepted_map, "feedback": "\n\n".join(feedback_blocks)},
+                            today=dt.date.today().isoformat(), others=others)
+    items_changed = list(dict.fromkeys(list(rep.get("changed") or []) + list(accepted_map.keys())))
+    what = ", ".join(items_changed + (["feedback"] if feedback_blocks else []))
+    eids = [a[0] for a in accepted]
+    # keel's lookout files a commit holding its own `Taken-By:` or a `Saved-Items:` trailer as a page Save whose event
+    # has acted already, and wakes nobody (keel's answer_events and not_owners_answer); a board answer raises no page
+    # event, so its commit names helm's tool instead and leaves Saved-Items out: the lookout then reads it as the
+    # owner's answer and wakes the run waiting on it (round 1's review, item 22). `Board-Event` is the once-per-id mark.
+    orig_taken = k.TAKEN_BY
+    try:
+        k.TAKEN_BY = "".join("Board-Event: %s\n" % eid for eid in eids) + BOARD_TAKEN_BY
+        sha, push_res = k.plumb_commit(loc, new_text, what, saved_by=accepted_viewers)
+    finally:
+        k.TAKEN_BY = orig_taken
+    pushed = push_res == "pushed"
+    no_origin = push_res == "no origin"   # a local-only repo: the commit is the whole road (the D6 round's review, round 2)
+    why_push = None if pushed or no_origin else (push_res[len("not pushed: "):] if push_res.startswith("not pushed: ") else push_res)
+    st_word = "pushed" if pushed else "committed" if no_origin else "not pushed"
+    on_after, retry = {}, False
+    if not (pushed or no_origin) and subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"], capture_output=True).returncode == 0:
+        # a push that failed (a lost two-host race, the network): origin's word is read again, and an id it holds is pushed
+        # there (the D6 round's review); the rest are drained again next pass onto origin's tip, from their envelopes, which
+        # the log and the room keep: this host's commit goes back to origin's, where no worktree has the branch out, so a
+        # failed push never strands an answer on one host's branch nor leaves it diverged (the D6 round's review, round 2)
+        try:
+            k.fetch(top, branch)
+        except Exception:   # noqa: BLE001 — the network: origin's ref as it stands
+            pass
+        on_after = _board_events_on(top, branch, rel, complete=complete)
+        history_read = on_after is not None
+        on_after = on_after or {}
+        # a push origin keeps refusing (a protected branch, a guard) is tried RETRY_MAX passes, then kept as the commit
+        # it is, "not pushed", as before the retry road (round 3)
+        tries = {a[0]: int((bstate["receipts"].get(a[0]) or {}).get("tries") or 0) for a in accepted}
+        if history_read and max(tries.values() or [0]) < RETRY_MAX:
+            retry = _drop_local_commit(k, top, branch, sha, {a[0] for a in accepted} | set(on_after))
+    for eid, env, *_ in accepted:
+        if retry and eid not in on_after:
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "retry", "state": "retry", "why": why_push, "tries": tries[eid] + 1,
+                                       "steps": ["sent", "drained", "committed", "retry"], "at": now}
+            bstate["receipts"][doc_key] = bstate["receipts"][eid]
+            continue   # left undrained: the next pass takes it again
+        if eid in on_after:
+            o_sha, o_state = on_after[eid]
+            rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                   "status": o_state, "state": o_state, "sha": o_sha[:7],
+                   "steps": ["sent", "drained", "committed", o_state], "at": now}
+            bstate["receipts"][eid] = rec
+            bstate["receipts"][doc_key] = rec
+            bstate["drained"][eid] = now
+            continue
+        rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+               "status": st_word, "state": st_word, "sha": sha[:7],
+               "steps": ["sent", "drained", "committed", st_word], "at": now}
+        if why_push:
+            rec["why"] = why_push
+        bstate["receipts"][eid] = rec
+        bstate["receipts"][doc_key] = rec
+        bstate["drained"][eid] = now
+
+
+HAIL_VERDICT = {"delivered": ("delivered", None), "queued": ("pending", "hail queued: the session reads it when idle"),
+                "held": ("pending", "hail held: the session reads it when idle")}
+
+
+def _drain_hail(env, bstate, now, signed=False, verified=None):
+    """Run wharf-runs' `hail` with a pointer, never an answer: `--about REPO:BRANCH:DOC#Dn` (hail's own form) for
+    an ask card's key; otherwise the card's key, or since S6 the owner's note from the Hail sheet (the prototype's
+    400-character hail, framed by hail as data; a room event's note labelled unverified). The local road hails from this host
+    (hail picks its road to any Mac); a room event only on the host that deploys the board (`signed` here), so
+    several drainers never hail one session twice: a host that reads the room through `helm/board-space` leaves
+    it (the fix round's review, item 17: it hailed a session its registry held live while the deploying host
+    hailed it too). False: not this host's to drain (left for the one that is)."""
+    eid = str(env["id"])
+    key = str(env.get("key") or "").strip()
+    sid = str(env.get("session") or env.get("run") or "").strip()
+    is_ver = bool(signed) if verified is None else bool(verified)
+
+    def done(state, why=None, detail=None):
+        rec = {"id": eid, "kind": "hail", "key": key, "status": state, "state": state,
+               "steps": ["sent", "drained", state], "at": now}
+        if why:
+            rec["why"] = why
+        if detail:
+            rec["detail"] = detail
+        bstate["receipts"][eid] = rec
+        bstate["drained"][eid] = now
+        return True
+    if not EVENT_ID_RE.match(sid) or not sid[:1].isalnum():   # a leading '-' would reach hail's argv as an option (finish review, round 2)
+        return done("refused", "no session to hail on this card")
+    stub = os.environ.get("HELM_HAIL")
+    if not (stub or signed):
+        return False
+    exe = Path(stub) if stub else helmlib.peer("hail")
+    if not (exe and Path(exe).is_file()):
+        return done("refused", "hail is not installed here")
+    m = ACTION_KEY_RE.match(key)
+    about = _hail_about(*m.groups()) if m else []
+    pointer = re.sub(r"[^A-Za-z0-9._:@/#~|-]", "", key)[:200]
+    raw_note = " ".join(str(env.get("text") or "").split()) if not m else ""
+    note = (raw_note[:400] if is_ver else ("(board room, unverified): " + raw_note[:370])) if raw_note else ""
+    text = note if note else ("the owner hailed you from the helm board" + ("" if about else (": the card %s" % pointer if pointer else "")))
+    cmd = ([str(exe)] if os.access(str(exe), os.X_OK) else [sys.executable, str(exe)]) + [
+        sid, "--kind", "ask", "--when", "idle", "--text", text, "--json"] + about
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=_hail_env())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return done("refused", "hail: %s" % str(e)[:120])
+    try:
+        got = json.loads(r.stdout or "{}")
+    except ValueError:
+        got = {}
+    verdict = got.get("verdict") if isinstance(got, dict) else None
+    if r.returncode == 0 and verdict in HAIL_VERDICT:
+        state, why = HAIL_VERDICT[verdict]
+        return done(state, why, "%s via %s" % (verdict, got.get("road") or "-"))
+    why = (got.get("why") if isinstance(got, dict) else None) or \
+        ((r.stderr or r.stdout or "").strip().splitlines() or ["exit %d" % r.returncode])[-1]
+    return done("refused", "hail %s: %s" % (verdict or "failed", str(why)[:120]))
+
+
+VSCODE_APP_BIN = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+
+LAND_TIMEOUT = 780   # autofinish-run --by board: its reads (about 70 s at their bounds), then `pr merge` in 600 s at most,
+                     # so its own timeout road runs (the signed file removed, the ledger read) before this one kills it
+LAND_BY_ENV = "HELM_LAND_BY"   # act_drain_fresh's child: the epoch past which its parent kills it, so no land outlives it
+LAND_MARGIN = 30
+
+
+def _land_fits():
+    """Whether a land started now ends inside the drain child's own bound (act_drain_fresh's timeout, the lock wait
+    included): a land that would not is left undrained for the next pass, never started to be killed mid-merge with
+    its receipt lost (the landing review). No bound named: it fits."""
+    try:
+        by = float(os.environ.get(LAND_BY_ENV) or 0)
+    except ValueError:
+        by = 0.0
+    return not (by > 0) or time.time() + LAND_TIMEOUT <= by
+
+
+def _branch_worktree(repo, branch):
+    """The worktree of `branch` in a checkout of `repo` (the board's name) on this host, or None. A held card names a
+    nested repo by its path under the projects folder (`group/repo`), while repo_tops() keys by the folder's name: such a
+    name matches the checkouts of that name whose path ends in it."""
+    tops = helmlib.repo_tops()
+    found = tops.get(repo) or [t for t in tops.get(Path(repo).name) or () if "/" in repo and str(t).rstrip("/").endswith("/" + repo)]
+    for top in found:
+        try:
+            r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        path, block = None, 0
+        for l in r.stdout.splitlines():
+            if l.startswith("worktree "):
+                path = l[len("worktree "):]
+                block += 1      # the first is the primary checkout: autofinish-run refuses it
+            elif l == "branch refs/heads/" + branch and path and block > 1:
+                return path
+    return None
+
+
+def _drain_land(env, bstate, now, signed):
+    """A board `land` (helm-board-ux S5, D3-A): handed to `autofinish-run --by board`, which verifies the owner's
+    passkey over the PR's head (landing()), and to `pr merge --board`, which verifies it again and merges that head.
+    Nothing here judges the signature: a land from the room, or one with no assertion (the token road alone), is
+    refused before anything runs, and every other refusal is autofinish-run's own, quoted on the receipt."""
+    eid, key = str(env.get("id") or ""), str(env.get("key") or "")
+    if not signed:
+        return _refuse(bstate, eid, "land", key, None, now, "a room event never lands: land from the local board, with your passkey")
+    if not isinstance(env.get("assertion"), dict):
+        return _refuse(bstate, eid, "land", key, None, now, "a land needs your passkey's touch: the board's token alone lands nothing")
+    repo, branch = str(env.get("repo") or ""), str(env.get("branch") or "")
+    if not repo or not branch.startswith("claude/"):
+        return _refuse(bstate, eid, "land", key, None, now, "invalid land: no repo or claude/* branch")
+    if helmlib.guarded(repo):
+        return _refuse(bstate, eid, "land", key, None, now, "guarded: the board never lands a guarded repo")
+    wt = _branch_worktree(repo, branch)
+    if not wt:
+        return _refuse(bstate, eid, "land", key, None, now, "no worktree of %s on this host: land it where it is, or on GitHub" % branch)
+    afr = helmlib.peer("autofinish-run")
+    if not afr:
+        return _refuse(bstate, eid, "land", key, None, now, "wharf-runs' autofinish-run is not installed here")
+    if not _land_fits():
+        return False   # undrained: the next pass, a fresh child with its whole bound, starts it
+    fd, f = tempfile.mkstemp(prefix="board-land-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"yes": {"id": eid, "at": env.get("at")}, "assertion": env["assertion"], "road": "board (signed)"}, fh)
+        try:
+            r = subprocess.run([sys.executable, str(afr), wt, "--by", "board", "--signed", f], capture_output=True,
+                               text=True, timeout=LAND_TIMEOUT, env={k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"})
+            said = ((r.stdout or "").strip().splitlines() or (r.stderr or "").strip().splitlines() or ["no answer"])[-1]
+            rc = r.returncode
+        except (OSError, subprocess.TimeoutExpired) as e:
+            said, rc = "autofinish-run did not answer (%s)" % type(e).__name__, 1
+    finally:
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+    if rc in (2, 3):   # autofinish-run's own refusal (3) or usage refusal (2): nothing merged
+        return _refuse(bstate, eid, "land", key, None, now, re.sub(r"^refused: \S+ — ", "", said)[:300])
+    if rc:
+        # any other exit (a crash, a timeout) may come after the merge: never read as a refusal (AGENTS.md's trap: a
+        # probe's refuse exit is never 1), the receipt says it could not tell
+        bstate["receipts"][eid] = {"id": eid, "kind": "land", "key": key, "status": "unclear", "state": "unclear",
+                                   "why": ("could not tell whether it landed (exit %s: %s): read the PR before pressing "
+                                           "again" % (rc, said))[:300], "steps": ["sent", "drained", "unclear"], "at": now}
+        bstate["drained"][eid] = now
+        return True
+    bstate["receipts"][eid] = {"id": eid, "kind": "land", "key": key, "status": "landed", "state": "landed",
+                               "detail": said[:300], "steps": ["sent", "drained", "landed"], "at": now}
+    bstate["drained"][eid] = now
+    return True
+
+
+ROOM_HOLD_AGE = 2 * 3600   # a room hold drained later than this is refused (S5's second landing review)
+
+
+def _room_time(at, data):
+    """A room event's time in epoch seconds: the room's own `at` (seconds, milliseconds or an ISO stamp), else the
+    envelope's `at`, the viewer's word; 0 when neither reads, which a bound then reads as old."""
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and at == at and abs(at) != float("inf"):
+        return float(at) / 1000.0 if at > 1e11 else float(at)
+    if isinstance(at, str) and at.strip():
+        try:
+            return dt.datetime.fromisoformat(at.strip().replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    return _at(data)
+
+
+def _drain_hold(env, bstate, now, signed):
+    """A board `hold`: the PR labelled `hold`, the owner's brake. A body that carries a tool's hold note (open_pr's, build
+    CI's `pr hold`) makes the label the tool's, which the next `pr ready` takes off, so the notes come out of the body as
+    `pr ready --hold` takes them out, and a body that will not be cleaned is refused. The safe direction needs no
+    signature: from either road, the room's viewer check done already."""
+    eid, key = str(env.get("id") or ""), str(env.get("key") or "")
+    slug, n = str(env.get("slug") or ""), env.get("pr")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug) or isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        return _refuse(bstate, eid, "hold", key, None, now, "invalid hold: no repo slug or PR number")
+    if helmlib.guarded(slug.split("/")[1]) or helmlib.guarded(str(env.get("repo") or "")):   # the slug's name, and the checkout's
+        return _refuse(bstate, eid, "hold", key, None, now, "guarded: the board never acts on a guarded repo")
+    c = helmlib._common()
+    tok = c.token()
+    if not tok:
+        return _refuse(bstate, eid, "hold", key, None, now, "no GitHub token on this host")
+    c.api("POST", "/repos/%s/labels" % slug, c.HOLD, tok=tok)   # 201 made, 422 already there
+    st, _ = c.api("POST", "/repos/%s/issues/%d/labels" % (slug, n), {"labels": [c.HOLD["name"]]}, tok=tok)
+    if st != 200:
+        return _refuse(bstate, eid, "hold", key, None, now, "GitHub refused the label (HTTP %s)" % st)
+    st, cur = c.api("GET", "/repos/%s/pulls/%d" % (slug, n), tok=tok)
+    body = (cur or {}).get("body") or "" if st == 200 and isinstance(cur, dict) else None
+    if body is None:
+        return _refuse(bstate, eid, "hold", key, None, now, "labelled, but its body could not be read: a tool's hold note "
+                       "there would let the next `pr ready` take the label off (HTTP %s)" % st)
+    if any(note in body for note in c.HOLD_NOTES):
+        clean = body
+        for note in c.HOLD_NOTES:
+            clean = clean.replace("\n\n" + note, "").replace(note, "")
+        if not c.edit_pr(slug, n, tok, body=clean):
+            return _refuse(bstate, eid, "hold", key, None, now, "labelled, but the tool's hold note stays in its body, so "
+                           "the next `pr ready` would take the label off: hold it on GitHub")
+    bstate["receipts"][eid] = {"id": eid, "kind": "hold", "key": key, "status": "held", "state": "held",
+                               "detail": "%s#%d labelled hold" % (slug, n), "steps": ["sent", "drained", "held"], "at": now}
+    bstate["drained"][eid] = now
+    return True
+
+
+def _open_vscode(root_p, env, bstate, now, signed):
+    """helm-board-ux S6: run `code -n -g <path>:<line>` on the local server's signed POST, resolving `key`
+    strictly from `overview/state.json` and never from client-supplied paths or commands."""
+    eid, key = str(env["id"]), str(env.get("key") or "").strip()
+
+    def done(state, why=None):
+        bstate["receipts"][eid] = {"id": eid, "kind": "open", "key": key, "status": state, "state": state,
+                                   "steps": ["sent", "drained", state], "at": now, **({"why": why} if why else {})}
+        bstate["drained"][eid] = now
+
+    if not signed:
+        return done("refused", "open runs on the local board only")
+    blind, common, reg, conf = _fence_state()
+    if blind:
+        return done("refused", "the guard list did not read here")
+    try:
+        st = json.loads((Path(root_p) / "overview" / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return done("refused", "no board state here")
+    doc_key, _, item = key.partition("#")
+    docs = (st.get("queue") or {}).get("docs") or []
+    cards = ((st.get("columns") or [{}])[0].get("cards") or []) + [
+        a for k in (st.get("skippers") or []) if isinstance(k, dict) for a in (k.get("asks") or []) if isinstance(a, dict)]
+    doc = next((d for d in docs if isinstance(d, dict) and d.get("key") == (doc_key if item else key)), None)
+    card = next((c for c in cards if isinstance(c, dict) and (c.get("key") == key or (not item and c.get("doc") == key))), None)
+    if not doc and card and card.get("rel") and card.get("repo"):
+        doc = {f: card.get(f) for f in ("repo", "branch", "rel", "worktree")}
+    if not doc or not doc.get("repo") or not doc.get("rel"):
+        return done("refused", "that file is not on the board")
+    repo, branch, rel = str(doc["repo"]), str(doc.get("branch") or ""), str(doc["rel"])
+    wt_in = str(doc.get("worktree") or "")
+    home, target = Path(os.environ.get("HOME") or Path.home()), None
+    rtops = helmlib.repo_tops().get(repo) or ()
+    if (".." in rel.split("/") or rel.startswith("/") or ".." in wt_in.split("/") or wt_in.startswith("/")
+            or any(_repo_fenced(repo, common, conf, t, reg=reg) for t in (rtops or [home / wt_in if wt_in else None]))):
+        return done("refused", "guarded or invalid path")
+    candidates = [(home / wt_in, wt_in)] if wt_in else []
+    for top in rtops:
+        if not helmlib.guarded(str(top)):
+            wt_rel = helmlib.branch_worktrees(top).get(branch) if branch else None
+            if wt_rel:
+                candidates.append((home / wt_rel, wt_rel))
+            try:
+                head_br = subprocess.run(["git", "-C", str(top), "symbolic-ref", "-q", "--short", "HEAD"],
+                                         capture_output=True, text=True, timeout=5).stdout.strip() if branch else ""
+            except (OSError, subprocess.SubprocessError):   # a stalled or missing git: not on the branch
+                head_br = None
+            if not branch or head_br == branch:
+                candidates.append((Path(top), None))
+    for base, rel_wt in candidates:
+        if base.is_dir() and not helmlib.guarded(str(base)) and not (rel_wt and _checkout_guarded(base, repo, rel_wt)):
+            f = (base / rel).resolve()
+            if str(f).startswith(str(base.resolve()) + os.sep) and f.is_file():
+                target = f
+                break
+    if target is None:
+        return done("refused", "that file is not checked out on this host")
+    import shutil
+    exe = os.environ.get("HELM_CODE") or shutil.which("code") or VSCODE_APP_BIN
+    if not (exe and Path(exe).is_file() and os.access(str(exe), os.X_OK)):
+        return done("refused", "VS Code CLI is not installed here")
+    line = card["line"] if item and card and isinstance(card.get("line"), int) and not isinstance(card["line"], bool) and card["line"] > 0 else None
+    try:
+        subprocess.Popen([str(exe), "-n", "-g", "%s:%d" % (target, line) if line else str(target)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return done("refused", "could not launch VS Code (%s)" % type(e).__name__)
+    return done("opened")
+
+
+DRAIN_MIN_LEFT = 60   # ask's MIN_LEFT: no doc or hail is started with less of the poll's budget left (the D6 round's review)
+
+
+DRAIN_SHARE = 3   # a drain with a deadline starts no doc past a third of what was left when it began (the landing review's S3)
+
+
+def act_drain(root=None, deadline=None):
+    """Drain pending board actions from local `actions.jsonl` (the verified local POST road, `board (signed)`)
+    and from the board's room (`live_events` on `overview-space.txt`, never `board (signed)`). Returns
+    `{"drained": int, "receipts": dict, "lines": [str]}`."""
+    import fcntl
+    import asklib
+    root_p = Path(root or cache_root())
+    root_p.mkdir(parents=True, exist_ok=True)
+    lock_f = open(root_p / "act.lock", "w")
+    # a caller with a deadline (the ask poll) waits LOCK_WAIT at most for a drain already running (the local POST's,
+    # the listener's) and leaves the pass to it; a caller with none (the POST, the CLI) waits, its git bounded below
+    end = None if deadline is None else time.time() + max(0.0, min(LOCK_WAIT, deadline - time.time()))
+    while True:
+        try:
+            fcntl.flock(lock_f, fcntl.LOCK_EX | (fcntl.LOCK_NB if end is not None else 0))
+            break
+        except BlockingIOError:
+            if time.time() >= end:
+                lock_f.close()
+                return {"drained": 0, "receipts": {}, "lines": ["busy: another drain holds the board's actions"]}
+            time.sleep(0.5)
+        except OSError:
+            break
+    k = _keel()
+    git_timeout = getattr(k, "GIT_TIMEOUT", None) if k else None
+    if k:
+        k.GIT_TIMEOUT = DRAIN_GIT_TIMEOUT
+    bstate, before_drained, mcp, space = None, set(), None, None
+    try:
+        bstate = read_board_state(root_p)
+        before_drained = set(bstate["drained"])
+        raw_envs = []
+        seen_local = set()
+        own = asklib.owner()
+        own_disp = helmlib.display(own)
+        for af in (state_actions_file(), cache_actions_file(root_p)):
+            if not af.is_file():
+                continue
+            try:
+                lines = af.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for l in lines:
+                try:
+                    e = json.loads(l)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("road") == "room":
+                    continue
+                eid = str(e.get("id") or "")
+                if not eid or eid in bstate["drained"] or eid in seen_local:
+                    continue
+                seen_local.add(eid)
+                raw_envs.append((e, e.get("road") == "board (signed)", own_disp))
+        room_at = {}   # a room event's id: the room's own time of it (S5's second landing review: a room hold's age)
+        space = board_space(root_p)
+        if space and (not os.environ.get("PLAN_NO_DEPLOY") or os.environ.get("MEMO_SHEEP_MCP")):
+            try:
+                mcp = _mcp(deadline)
+                if mcp:
+                    room_evs, _ = _room_actions(mcp, space, hold=0)
+                    for rev in room_evs:
+                        d = rev["data"]
+                        eid = str(d.get("id") or "")
+                        if eid and eid not in bstate["drained"] and eid not in seen_local:
+                            seen_local.add(eid)   # the room may hold one id twice: once per pass (round 2's review, item 2)
+                            room_at[eid] = _room_time(rev.get("at"), d)
+                            raw_envs.append((d, False, rev["from"]))
+            except Exception as e:   # noqa: BLE001
+                print("helm act: live_events unreadable (%s)" % str(e)[:120], file=sys.stderr)
+        envs = _expand_envelopes(raw_envs)
+        # a snooze, done or bring-back applies in its own time's order, not the roads' (local first, then the room):
+        # a room snooze older than a local bring-back in one pass never hides the card again (this landing's review)
+        later_at = [i for i, t in enumerate(envs) if str(t[0].get("kind") or "").strip() in ("snooze", "done", "bringback", "unsnooze")]
+        for i, t in zip(later_at, sorted((envs[i] for i in later_at), key=lambda t: _at(t[0]))):
+            envs[i] = t
+        now = time.time()
+        by_doc = {}
+
+        began = time.time()
+
+        def late():   # a caller with a deadline (the ask poll) keeps DRAIN_MIN_LEFT of it for its own jobs after the drain,
+            # and the drain takes a share of it at most, so a backlog of slow docs leaves the scan and the board their turn
+            if deadline is None:
+                return False
+            now = time.time()
+            return deadline - now < DRAIN_MIN_LEFT or now - began > max(0.0, deadline - began) / DRAIN_SHARE
+        allowed_viewers = {own.casefold(), own_disp.casefold()}
+        # the owner's own room name may be a short one that is neither (keel's owner_viewer: two on record): the names
+        # keel/owner-viewers lists count too, only when it lists any, as unset means "anyone" to keel and never here
+        # (the S4 fix round's review, item 16)
+        try:
+            listed = {k.viewer_name(n).casefold() for n in (k._config_lines(k.OWNER_VIEWERS_KEY) or []) if n.strip()} if k else set()
+        except Exception:   # noqa: BLE001 — an older keel: the owner's two spellings alone
+            listed = set()
+
+        def owner_seen(v):
+            v = (v or "").strip()
+            return bool(v) and (v.casefold() in allowed_viewers or (bool(listed) and k.viewer_name(v).casefold() in listed))
+        for env, signed, viewer in envs:
+            eid = str(env.get("id") or "").strip()
+            kind = str(env.get("kind") or "").strip()
+            key = str(env.get("key") or "").strip()
+            if not EVENT_ID_RE.match(eid):
+                continue
+            if eid in bstate["drained"]:
+                continue
+            if not signed and not owner_seen(viewer):
+                bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
+                                           "why": "viewer %r is not %s" % (viewer or "(none)", own_disp),
+                                           "steps": ["sent", "drained", "refused"], "at": now}
+                bstate["drained"][eid] = now
+                continue
+            if kind in ("snooze", "done", "bringback", "unsnooze"):
+                if not key or "\n" in key or "\0" in key:
+                    bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
+                                               "why": "invalid key", "steps": ["sent", "drained", "refused"], "at": now}
+                else:
+                    # a press replaces its own card's row only: a sibling with the same base key and hash keeps its
+                    # own (finish review, round 3). A bring-back whose card's key moved since (a sibling came or went)
+                    # finds no exact row, and clears the row its base key and hash name instead
+                    rows = [r for r in bstate["later"] if isinstance(r, dict)]
+                    exact = any(r.get("key") == key for r in rows)
+                    bstate["later"] = [r for r in rows if r.get("key") != key
+                                       and (exact or kind in ("snooze", "done")
+                                            or not (_base_key(r.get("key")) == _base_key(key) and hash_holds(r.get("hash"), str(env.get("hash") or ""))))]
+                    if kind in ("snooze", "done"):
+                        bstate["later"].append({"key": key, "hash": str(env.get("hash") or ""), "kind": kind,
+                                                "until": env.get("until") if kind == "snooze" else None,
+                                                "at": env.get("at") or now, "id": eid})
+                    bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "drained", "state": "drained",
+                                               "steps": ["sent", "drained"], "at": now}
+                bstate["drained"][eid] = now
+                if not signed:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
+            elif kind == "hail":
+                if late():   # left for the next pass, as a doc is
+                    continue
+                try:
+                    took = _drain_hail(env, bstate, now, signed or (root_p / "overview-space.txt").is_file(), verified=signed)
+                except Exception as e:   # noqa: BLE001 — one action never costs the pass the rest
+                    took = _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+                if took and not signed:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
+            elif kind in ("land", "hold"):
+                if late():   # a land waits on GitHub: left for the next pass, as a doc is
+                    continue
+                if kind == "hold" and eid in room_at:
+                    # a room hold only on the host that deploys the board, as hail: every reader of the room keeps its
+                    # own drained ids, so another would label a PR again the owner has released since; and one older
+                    # than ROOM_HOLD_AGE is refused, never replayed late (S5's second landing review)
+                    if not (root_p / "overview-space.txt").is_file():
+                        continue
+                    if now - room_at[eid] > ROOM_HOLD_AGE:
+                        _refuse(bstate, eid, kind, key, None, now, "this hold is older than %d hours: press hold again"
+                                % (ROOM_HOLD_AGE // 3600))
+                        append_local_action(dict(env, road="room", drained_at=now), root_p)
+                        continue
+                try:
+                    (_drain_land if kind == "land" else _drain_hold)(env, bstate, now, signed)
+                except Exception as e:   # noqa: BLE001  # cq: broad-except one action never costs the pass the rest
+                    _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+                if not signed:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
+            elif kind == "open":
+                try:
+                    _open_vscode(root_p, env, bstate, now, signed)
+                except Exception as e:   # noqa: BLE001 — one action never costs the pass the rest
+                    _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+            elif kind in ("answer", "take", "feedback"):
+                m = (FEEDBACK_KEY_RE if kind == "feedback" else ACTION_KEY_RE).fullmatch(key)
+                if not m or ".." in m.group(3).split("/") or m.group(3).startswith("/"):
+                    bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
+                                               "why": "invalid key: must be repo@claude/branch:rel" + ("" if kind == "feedback" else "#Dn"),
+                                               "steps": ["sent", "drained", "refused"], "at": now}
+                    bstate["drained"][eid] = now
+                    continue
+                repo, branch, rel = m.groups()[:3]
+                item_id = "feedback" if kind == "feedback" else m.group(4)
+                doc_key = "%s@%s:%s" % (repo, branch, rel)
+                by_doc.setdefault(doc_key, []).append((env, signed, viewer or own_disp, repo, branch, rel, item_id))
+            else:
+                bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
+                                           "why": "unsupported action %r" % kind,
+                                           "steps": ["sent", "drained", "refused"], "at": now}
+                bstate["drained"][eid] = now
+        for doc_key, doc_items in by_doc.items():
+            if late():   # the poll's budget: the rest of the docs wait, undrained, for the next pass
+                break
+            try:
+                _drain_doc_saves(doc_key, doc_items, bstate, now)
+            except (Exception, SystemExit) as e:   # noqa: BLE001 — a doc that will not read (a D-id twice) is refused, the rest drain
+                if isinstance(e, SystemExit) and not isinstance(e.code, str):
+                    raise   # a signal's exit (ask poll's _poll_term), never the doc's failure (round 3)
+                for env in (r[0] for r in doc_items):
+                    eid = str(env["id"])
+                    if eid not in bstate["drained"]:
+                        _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
+                                "the drain failed (%s): answer where the doc is" % type(e).__name__)
+            for env, signed, _, _, _, _, _ in doc_items:
+                rc = bstate["receipts"].get(str(env.get("id")))
+                if isinstance(rc, dict) and _at(env) > 0:   # the answer's own time: the doc line ranks one drain's rungs by it
+                    rc["env_at"] = _at(env)
+                if not signed and str(env.get("id")) in bstate["drained"]:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
+        new_ids = [eid for eid in bstate["drained"] if eid not in before_drained]
+        # a receipt this pass wrote for an id it left undrained (a retry) is saved, published and said too (round 3)
+        retried = [k_ for k_, v in bstate["receipts"].items() if isinstance(v, dict) and v.get("id") == k_
+                   and v.get("state") == "retry" and v.get("at") == now]
+        if new_ids or retried:
+            write_board_state(bstate, root_p)
+            before_drained = set(bstate["drained"])   # written: the finally below has nothing left to save
+            if mcp and space:
+                try:
+                    mcp.call("live_push", {"uuid": space, "edits": [
+                        {"anchor": RECEIPT_ID, "op": "replace", "html": board_receipt_html(public_receipts(bstate["receipts"]))}]})
+                except Exception as e:   # noqa: BLE001
+                    print("helm act: live_push failed (%s)" % str(e)[:120], file=sys.stderr)
+        lines = ["%s %s (%s): %s" % (eid, bstate["receipts"][eid].get("kind"), bstate["receipts"][eid].get("key"),
+                                     bstate["receipts"][eid].get("status"))
+                 for eid in new_ids + retried if eid in bstate["receipts"]]
+        return {"drained": len(new_ids), "receipts": bstate["receipts"], "lines": lines}
+    finally:
+        # an id marked drained (a hail sent) is written even when the pass ends in an error, so nothing is done twice
+        if bstate is not None and set(bstate["drained"]) - before_drained:
+            try:
+                write_board_state(bstate, root_p)
+            except OSError:
+                pass
+        if k:
+            k.GIT_TIMEOUT = git_timeout
+        try:
+            lock_f.close()
+        except OSError:
+            pass
+
+
+def act_drain_fresh(root_p, timeout=900):
+    """`act_drain` in a child process, for the two long-lived drainers (the `helm open` server's POST, `act_listen`).
+    keel's gate caches the confidential policy and `regatta/guarded` for its process's life, so a drain run inside a
+    server up for hours would judge a repo made confidential since on the old policy and push its receipts to the
+    board's space (S4's finish review, round 1, pick B). A child loads the gate afresh each pass. A child that dies or
+    answers nothing returns no receipts: the next pass drains what it left."""
+    try:
+        env = dict(os.environ, **{LAND_BY_ENV: "%.0f" % (time.time() + timeout - LAND_MARGIN)})
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "drain", str(root_p)],
+                           capture_output=True, text=True, timeout=timeout, env=env)
+        res = json.loads(r.stdout or "{}")
+        return res if isinstance(res, dict) else {"drained": 0, "receipts": {}, "lines": []}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {"drained": 0, "receipts": {}, "lines": []}
+
+
+def act_listen(root=None, idle=2 * 3600, once=False):
+    """Long-poll `live_events` on the board's space (up to 25 s per call, as `keel sheep wait` does) and drain."""
+    import fcntl
+    root_p = Path(root or cache_root())
+    root_p.mkdir(parents=True, exist_ok=True)
+    lock_f = open(root_p / "act-listen.lock", "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    end = time.time() + float(idle)
+    after, fails, mcp, first = 0, 0, None, True
+    while time.time() < end:
+        space = board_space(root_p)
+        if not space:
+            break
+        try:
+            mcp = mcp or _mcp()
+            if not mcp:
+                break
+            hold = max(0, min(25, int(end - time.time())))
+            t0 = time.time()
+            res = mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": hold if not once else 0})
+            evs = (res.get("events") if isinstance(res, dict) else None) or []
+            top = max([after] + [e.get("seq", 0) for e in evs if isinstance(e, dict) and isinstance(e.get("seq"), int)])
+            # the first pass drains what waits; later only a new press does: an empty room's long-polls start no drain child
+            # (the landing review's S3)
+            if first or any(isinstance(e, dict) and e.get("name") == ACTION_EVENT for e in evs):
+                act_drain_fresh(root_p)
+            first = False
+            after = top
+            fails = 0
+            if once:
+                break
+            if hold and time.time() - t0 < 1 and not evs:
+                time.sleep(1)
+        except Exception:   # noqa: BLE001
+            fails += 1
+            mcp = None
+            if once or fails >= 5:
+                return 1
+            time.sleep(min(30, 5 * fails))
+    return 0
+
+
+def act_stats(root=None, as_json=False):
+    """Compute G2 (keystrokes per decision), G3 (wait asked to answered), G4 (active seconds took_ms per
+    decision) and G6 (corrections per 100 actions) over recorded board actions."""
+    root_p = Path(root or cache_root())
+    by_id = {}
+    for af in (state_actions_file(), cache_actions_file(root_p)):
+        if not af.is_file():
+            continue
+        try:
+            for l in af.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    e = json.loads(l)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("id"):
+                    by_id.setdefault(str(e["id"]), e)
+        except OSError:
+            pass
+    asked_map = {}
+    try:
+        asks_p = Path(os.environ.get("ASK_CACHE_DIR") or (Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/ask")) / "asks.json"
+        for a in json.loads(asks_p.read_text(encoding="utf-8")).get("asks") or ():
+            if isinstance(a, dict) and a.get("repo") and a.get("branch") and a.get("rel") and a.get("item"):
+                t_ask = a.get("asked") or a.get("t")
+                if isinstance(t_ask, (int, float)):
+                    asked_map[ask_key(a["repo"], a["branch"], a["rel"], a["item"])] = float(t_ask)
+    except (OSError, ValueError):
+        pass
+    evs = list(by_id.values())
+    decs = [e for e in evs if e.get("kind") in ("answer", "take")]
+    keys_all = sorted(float(e["keys"]) for e in decs if isinstance(e.get("keys"), (int, float)))
+    keys_rec = sorted(float(e["keys"]) for e in decs if e.get("kind") == "take" and isinstance(e.get("keys"), (int, float)))
+    took_s = sorted(float(e["took_ms"]) / 1000.0 for e in decs if isinstance(e.get("took_ms"), (int, float)))
+    waits_d = []
+    for e in decs:
+        at = e.get("at") if isinstance(e.get("at"), (int, float)) else None
+        asked = e.get("asked") if isinstance(e.get("asked"), (int, float)) else asked_map.get(str(e.get("key") or ""))
+        if at and asked and at >= asked:
+            waits_d.append((float(at) - float(asked)) / 86400.0)
+    waits_d.sort()
+    # G6 per item: the page's own count (cumulative on one draft, so its largest) or the times a resent answer's text
+    # changed, whichever is more; never both added, and a resend of the same text (a refusal's new id) is no correction
+    # (round 2's review, item 15)
+    per_key, corr = {}, 0
+    # in each answer's own time, the file's order breaking a tie: two logs (the state's and the cache's) and a late drain
+    # append out of order, and A, B, A read in append order as A, A, B counts one change, not two (D6's item 6)
+    for e in (x for _, x in sorted(enumerate(evs), key=lambda p: (_at(p[1]), p[0]))):
+        c = e.get("corrections")
+        c = int(c) if isinstance(c, (int, float)) and c > 0 else 0
+        if e.get("kind") in ("answer", "take") and e.get("key"):
+            text = str(e.get("text") or "").strip() or ("= recommended" if e.get("kind") == "take" else "")
+            row = per_key.setdefault(str(e["key"]), {"page": 0, "changes": 0, "text": None})
+            row["page"] = max(row["page"], c)
+            if row["text"] is not None and text != row["text"]:
+                row["changes"] += 1
+            row["text"] = text
+        else:
+            corr += c
+    corr += sum(max(r["page"], r["changes"]) for r in per_key.values())
+
+    def pct(xs, q):
+        if not xs:
+            return None
+        i = min(len(xs) - 1, max(0, int(round((len(xs) - 1) * q))))
+        return round(xs[i], 2)
+
+    g2_med = pct(keys_all, 0.5)
+    g2_rec = pct(keys_rec, 0.5)
+    g3_med = pct(waits_d, 0.5)
+    g4_p50 = pct(took_s, 0.5)
+    g4_p90 = pct(took_s, 0.9)
+    g6_rate = round(corr * 100.0 / len(evs), 2) if evs else 0.0
+    out = {"actions": len(evs), "decisions": len(decs),
+           "G2": {"median_keys": g2_med, "recommended_keys": g2_rec},
+           "G3": {"median_days": g3_med, "over_2d": sum(1 for w in waits_d if w > 2.0), "total": len(waits_d)},
+           "G4": {"p50_s": g4_p50, "p90_s": g4_p90},
+           "G6": {"corrections": corr, "per_100": g6_rate}}
+    if as_json:
+        return json.dumps(out, ensure_ascii=False, sort_keys=True)
+    return "\n".join([
+        "G2 keystrokes per decision: %s (recommended: %s, n=%d)" % (g2_med if g2_med is not None else "—", g2_rec if g2_rec is not None else "—", len(keys_all)),
+        "G3 wait asked to answered: %s d median (%d of %d over 2 d)" % (g3_med if g3_med is not None else "—", out["G3"]["over_2d"], len(waits_d)),
+        "G4 active seconds per decision: p50 %s s, p90 %s s (n=%d)" % (g4_p50 if g4_p50 is not None else "—", g4_p90 if g4_p90 is not None else "—", len(took_s)),
+        "G6 corrections per 100 actions: %s (%d in %d)" % (g6_rate, corr, len(evs)),
+    ])
+
+
+def act_main(a):
+    if getattr(a, "stats", False):
+        print(act_stats(as_json=getattr(a, "json", False)))
+        return 0
+    if getattr(a, "listen", False):
+        return act_listen(idle=getattr(a, "idle", 2 * 3600) or 2 * 3600, once=getattr(a, "once", False))
+    res = act_drain()
+    if getattr(a, "json", False):
+        print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+    else:
+        for l in res["lines"]:
+            print(l)
+    return 0
+
+
+if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "listen", "drain"):
+    if sys.argv[1] == "serve" and len(sys.argv) == 4:
+        serve(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "listen":
+        sys.exit(act_listen(sys.argv[2]))
+    elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout
+        print(json.dumps(act_drain(root=sys.argv[2]), ensure_ascii=False, sort_keys=True))

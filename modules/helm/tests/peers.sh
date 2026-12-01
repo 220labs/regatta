@@ -13,7 +13,7 @@ check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expec
 has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: [$2] not in [${1:0:300}]"; fails=$((fails+1));; esac; }
 
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED SURFACES_FILE ACCOUNTS_FILE PLANS_DIR
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS AUTOFINISH_CALLER_UNATTENDED SURFACES_FILE ACCOUNTS_FILE PLANS_DIR GH_TOKEN GITHUB_TOKEN HELM_OWNER_TOKEN HELM_MACHINE_TOKEN
 S="$T/tree"; mkdir -p "$S/.claude-plugin" "$S/modules" "$T/overlay/bin" "$T/home" "$T/config/regatta"
 cp "$ROOT/.claude-plugin/marketplace.json" "$S/.claude-plugin/"
 cp -R "$ROOT/modules/regatta" "$H" "$S/modules/"
@@ -44,6 +44,12 @@ check "$(py 'import asklib; asklib._MESSAGE_PEERS[:] = [object()]; print(asklib.
 mkdir -p "$T/home/.claude/projects/p"; printf '{"type":"assistant","message":{"model":"m","usage":{"output_tokens":5}}}\n' > "$T/home/.claude/projects/p/s1.jsonl"
 check "$(py 'import helmlib; print(helmlib.session_cost("s1"))')" "None" "G26: no usage-report (plumb) — no cost, no crash"
 check "$(py 'import helm_render; print(helm_render.week_line())')" "None" "G26: no tier_check (plumb) — no week line"
+mkdir -p "$T/empty"
+out=$("$S/modules/helm/libexec/helm" backlog --repo "$T/empty" --json 2>&1)
+check "$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["items"], d["sources"]["registry"])')" \
+      "[] repository guards unreadable; every source fenced" "backlog without keel's guarded policy fences every shared source"
+out=$("$S/modules/helm/libexec/helm" backlog publish --course-repo "$T/empty" 2>&1)
+has "$out" "keel not installed; Course publication skipped" "backlog publication without keel names the missing peer"
 check "$(py 'import asklib; print(asklib.log_relay("answered", "d", session="s", cwd="/x")); import glob; print(len(glob.glob("'"$T"'/attention/*.jsonl")))')" \
       "True
 1" "G26: no attention (plumb) — the relay row is written by hand, to the same file"
@@ -97,6 +103,39 @@ out=$("$S/modules/helm/libexec/helm" send "$T/bp.md" 2>&1); check "$?" "2" "S7's
 check "$out" "helm send: refused: wharf-runs' blueprintlib.py is not here: a blueprint cannot be read (install wharf-runs)" "  … in one line"
 out=$("$S/modules/helm/libexec/helm" send --text "a task" --repo "$T/repo" 2>&1); check "$?" "2" "  --text too"
 check "$out" "helm send: refused: wharf-runs' blueprintlib.py is not here: a blueprint cannot be read (install wharf-runs)" "    the same line"
+out=$(PLAN_NO_GH=1 "$S/modules/helm/libexec/helm" issues setup --check 2>&1); check "$?" "1" "S2's helm issues setup --check without peers: owed, exit 1 …"
+has "$out" "helm issues setup: owed" "  … one summary line, no traceback"
+
+mkdir -p "$T/fakebin"
+printf '#!/bin/sh\necho ran > "%s/fakebin-ran"\necho not-json\n' "$T" > "$T/fakebin/hail"; chmod +x "$T/fakebin/hail"
+check "$(PATH="$T/fakebin:$PATH" python3 - "$SB" <<'PY' 2>&1
+import importlib.machinery as m, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib, helmlib
+ask = m.SourceFileLoader("ask", sys.argv[1] + "/ask").load_module()
+print(charterlib.hail_exe(), ask.rung_road("charterer"), charterlib.hail("s1", "laptop", "report", "hi")["why"],
+      charterlib.fenced({"repo": "/x/demo", "tasks": []}))
+PY
+)" "None (False, 'charterer: hail is not installed here') hail not installed (wharf-runs) True" \
+  "charterlib without keel or wharf-runs: hail_exe is None (never bare hail on PATH), rung_road is False, fenced fails closed"
+SK="$T/tree-keel"; mkdir -p "$SK/.claude-plugin" "$SK/modules" "$T/plans-keel"
+cp "$ROOT/.claude-plugin/marketplace.json" "$SK/.claude-plugin/"
+cp -R "$ROOT/modules/regatta" "$ROOT/modules/keel" "$H" "$SK/modules/"
+PLANS_DIR="$T/plans-keel" "$SK/modules/helm/libexec/helm" ship demo --id k1 --repo /x/demo > /dev/null 2>&1
+PLANS_DIR="$T/plans-keel" "$SK/modules/helm/libexec/helm" task k1 work > /dev/null 2>&1
+PLANS_DIR="$T/plans-keel" CLAUDE_CODE_SESSION_ID= CLAUDE_CODE_DISABLE_BACKGROUND_TASKS= "$SK/modules/helm/libexec/helm" charter --join k1 --by sess1111 --from laptop > /dev/null 2>&1
+check "$(PATH="$T/fakebin:$PATH" PLANS_DIR="$T/plans-keel" python3 - "$SK/modules/helm/bin" <<'PY' 2>&1
+import importlib.machinery as m, sys
+sys.path.insert(0, sys.argv[1])
+import charterlib
+ask = m.SourceFileLoader("ask", sys.argv[1] + "/ask").load_module()
+rows = charterlib.report_pass()
+push = ask.push("charterer", "Q?", "body", msg={"plan": "k1", "block": "work", "kind": "ask", "key": ["testhost", "k1", "doc.md#D1"], "title": "Q?"})
+print(rows, [charterlib.fault(l) for l in rows], push["road"], push["said"])
+PY
+)" "['charters: skipped — hail not installed (wharf-runs)'] [False] none charterer: hail is not installed here" \
+  "chartered ship without wharf-runs (with keel): report_pass skips in one non-fault line and ask.push ignores unrelated hail on PATH"
+check "$([ -e "$T/fakebin-ran" ] && echo ran || echo untouched)" "untouched" "  unrelated hail on PATH was never executed"
 
 echo "the core gone: the libraries raise or step aside, the CLIs say one line"
 N="$T/nocore"; mkdir -p "$N"; cp -R "$H" "$N/"; rm -f "$T/config/regatta/overlay"

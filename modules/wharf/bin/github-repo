@@ -35,6 +35,9 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      needs: the `hold` label, main protected per .github/main-protection.json, and
      .github/repo-settings.json (allow_auto_merge) — common.ci_settings, as repos --github
      --apply sets them, with its refusals (no protection without check.yml).
+     Then, for every repo, CI or not, main's baseline protection (common.baseline_protection:
+     a PR required, no force-push, no deletion) where main is still unprotected — never over
+     protection that exists, so the required `check` above survives (2026-11-17).
   5. The pre-push guard from templates/code/git-hooks/pre-push, as bin/repos --hooks installs it.
   5b. repos.json's machine_account (the other Mac's login) invited with push — not for --owner;
      bin/repos --clone on the other Mac accepts it. Until then the other Mac cannot clone the repo.
@@ -84,6 +87,66 @@ def git(repo, *args, env=None):
 
 def say(msg):
     print(f"github-repo: {msg}")
+
+
+def main_reader(repo):
+    """read(path) -> the file's text on the clone's main, or None. Its `status` says which None:
+    404 for a path main lacks, 500 for one that is not UTF-8 text, which writes_main_in_place reads
+    as unknown (fails closed) rather than as absent, and which never raises mid-creation."""
+    def read(path):
+        r = subprocess.run(["git", "-C", str(repo), "show", f"main:{path}"], capture_output=True, timeout=120)
+        if r.returncode != 0:
+            read.status = 404
+            return None
+        try:
+            text = r.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            read.status = 500
+            return None
+        read.status = 200
+        return text
+
+    def tree(entry):
+        """The files main tracks at or under entry (writes_main_in_place's judge of a negated .gitignore), or None."""
+        r = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", "--name-only", "main", "--",
+                            entry.strip("/")], capture_output=True, timeout=120)
+        if r.returncode != 0:
+            return None
+        try:
+            return [n for n in r.stdout.decode("utf-8").split("\0") if n]
+        except UnicodeDecodeError:
+            return None
+    read.status = 404
+    read.tree = tree
+    return read
+
+
+def retry_helps(bad, text):
+    """Whether `repos --github --apply` could change a bad baseline line: never for a 403, which is
+    the account's plan refusing protection, nor for a branch GitHub does not have, nor for a
+    workflow.json that does not read, which that command refuses again until it is fixed."""
+    return bool(bad) and "HTTP 403" not in text and "not found on GitHub" not in text and "in_place unknown" not in text
+
+
+def dry_protection(repo, org):
+    """The dry run's protection phrase, from what the real run decides on: ci_settings protects main
+    per main-protection.json only where main has automerge.yml and check.yml; the baseline covers
+    the rest, never a main whose workflow.json lists in_place (or does not read)."""
+    on_main = main_reader(repo)
+    has = lambda path: git(repo, "cat-file", "-e", f"main:{path}").returncode == 0
+    org_note = " if the org's plan allows it" if org else ""
+    if has(common.AUTOMERGE_YML) and has(common.CHECK_YML):
+        phrase = ("set automerge's settings (hold label, protection per main-protection.json, or the "
+                  "baseline where that cannot apply, allow_auto_merge)" + org_note)
+    else:
+        writes = getattr(common, "writes_main_in_place", None)
+        in_place = writes(on_main) if writes else False
+        phrase = ("set automerge's settings (no check.yml: no protection or allow_auto_merge); "
+                  if has(common.AUTOMERGE_YML) else "")
+        phrase += ("leave main unprotected (its workflow.json lists in_place)" if in_place
+                   else "leave main unprotected (its workflow.json does not read)" if in_place is None
+                   else "protect main (baseline: PR required, no force-push/deletion)" + org_note)
+    return phrase + ", "
 
 
 def main():
@@ -177,8 +240,7 @@ def main():
     if dry:
         say(f"would {'adopt the existing empty' if st == 200 else 'create private'} {slug}, set rebase-only, "
             f"push main ({git(repo, 'rev-list', '--count', 'main').stdout.strip()} commits), "
-            + ("set automerge's settings (hold label, protection, allow_auto_merge), "
-               if git(repo, "cat-file", "-e", f"main:{common.AUTOMERGE_YML}").returncode == 0 else "")
+            + dry_protection(repo, org)
             + "install pre-push" + ("" if org else f", invite {machine}")
             + (f", register {key} in repos.json (hosts: {', '.join(hosts)})" if key else ""))
         return
@@ -210,12 +272,21 @@ def main():
     # names `check` before check.yml is there would hold every PR, so it comes after the push.
     # The same helper as bin/repos --github --apply, reading the main just pushed (it read back
     # as origin's above), with its refusals: nothing for a repo without automerge.yml.
-    def on_main(path):
-        r = git(repo, "show", f"main:{path}")
-        return r.stdout if r.returncode == 0 else None
+    on_main = main_reader(repo)
     bad, ci = common.ci_settings(slug, on_main, tok=tok, apply=True, repo=settled)
     if ci:
         say(("⚠ " if bad else "") + ci + (f" — then {MOD}/bin/repos --github --apply" if bad else ""))
+    # Every repo's main protected, with or without CI: the baseline (a PR required, no force-push,
+    # no deletion) where ci_settings left main unprotected; protection it just set is left alone.
+    # main is the branch just pushed and read back, whatever default `settled` read before the push.
+    if not hasattr(common, "baseline_protection"):  # an older core (installed plugins, unpinned) lacks it
+        say("⚠ main baseline protection skipped — an older regatta core lacks it; update the core, "
+            f"then {MOD}/bin/repos --github --apply")
+    else:
+        bad, base = common.baseline_protection(slug, "main", tok=tok, apply=True,
+                                               in_place=common.writes_main_in_place(on_main))
+        if base:
+            say(("⚠ " if bad else "") + base + (f" — then {MOD}/bin/repos --github --apply" if retry_helps(bad, base) else ""))
 
     hook = repo / ".git" / "hooks" / "pre-push"
     # A dangling link is no guard, and writing through it fails: a studio repo's .git came with

@@ -1,0 +1,342 @@
+"""scope_doc — a confidential scope's own document: `helm board --scope NAME` (docs/scope-console-2026-11-14.md S1).
+
+The shared board (helm_render.overview) strips every guarded card to a placeholder, since its files are deployed. A
+scope's document keeps that scope's cards whole, so a tab inside the scope (S4, S5) and the scope's Team page (S7)
+can show them; it is written inside the scope and never deployed by the shared pass, which never opens it.
+
+- Refusals (exit 3, naming no path): a registry that does not read; a scope the registry lacks, or one not flagged
+  confidential; a caller's folder outside the scope's own paths, or one another confidential scope also takes; no
+  clone of the scope's anchor (its first `repos` entry) on this host, a plain folder git places inside another repo
+  included; an anchor another confidential scope also takes (its sessions could read the document).
+- Membership: a card is the scope's when its repo is, judged against that scope alone (an umbrella `*` listed
+  first hides nothing), and no other confidential scope takes it by the wider reach; a card two take goes in
+  neither document, counted in each (`split`). A session's or a run's card is judged by its folder (`_cwd`), a
+  ship's by its private copy (`_ship`: the shared pass sees public()'s, whose repo reads `guarded`); a card that
+  names no repo is in no document.
+- Home: `console/` in the anchor's git common dir (inside the checkout, so the fences that wall it wall this; no
+  commit carries it): state.json, engine.json, backlog.json and `key`, 32 hex, all mode 0600.
+- Kept whole: what the board draws for an open repo's card, from the shared pass's own card list (one
+  overview_state, its ties numbered as the shared page numbers them), plus `shared_key` on each guarded card: the
+  placeholder's key, or its hash where the card has no key, made with this host's guard_salt by the shared strip's
+  own rule (helm_render.guarded_digests) from the very card the shared pass strips.
+- Typed, never inline: a card's host (`host`: a stall's, a road's yard, a waiting session's and a prompt's, taken
+  out of `by`; a lookout's out of its evidence line), its cost in list dollars (`cost`) and effective (`cost_eff`),
+  and the header's host, login label, week figure and 5-hour figure, so S7's allowlist leaves each behind by name.
+- Not yet: the scope's runs, queue and login row, its week and 5-hour figures included (unread until S2's
+  `hosts --scope`: the week this process could read is its own login's, not the scope's); its pull requests, done
+  and held cards (the shared readers skip every guarded repo before the take); its reports and backlog (S3).
+  Stdlib only."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import helmlib  # noqa: E402
+
+REFUSED = 3
+FILES = ("state.json", "engine.json", "backlog.json")
+KEY_FILE = "key"
+HOST_BY = ("waiting", "permission", "stall", "road")   # kinds whose `by` names a host or a yard, never a person
+
+
+class Refused(Exception):
+    """A fixed refusal that names no path."""
+
+
+def _git_common(top):
+    try:
+        r = subprocess.run(["git", "-C", str(top), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=20,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    p = r.stdout.strip() if r.returncode == 0 else ""
+    return Path(p) if p and Path(p).is_dir() else None
+
+
+def judge(name, cwd=None):
+    """(common, registry, scope, console folder) for scope NAME asked from CWD, or Refused. One registry read
+    serves every judge here and the membership after it (AGENTS.md: a fence reads once and walks every scope)."""
+    try:
+        c = helmlib._common()
+    except ImportError:
+        c = None
+    if c is None:
+        raise Refused("the core does not load here, so no scope can be judged")
+    reg, torn = c.read_registry()
+    if torn:
+        raise Refused("the registry does not read here, so no scope can be judged")
+    scopes = (reg or {}).get("scopes") or {}
+    sc = scopes.get(name) if isinstance(name, str) else None
+    if not isinstance(sc, dict):
+        raise Refused("no such scope in this host's registry")
+    if sc.get("confidential") is not True:
+        raise Refused("the scope is not confidential: an open scope's work is on the shared board whole")
+    here = Path(cwd or os.getcwd())
+    cands = [str(here)]
+    top = c.git_checkout(str(here))
+    if top:
+        t, h = Path(top).resolve(), here.resolve()
+        if h == t or t in h.parents:
+            cands.append(top)
+    gate = helmlib._sheep_gate
+    try:
+        resolve = c.scope_resolver(reg)
+        held = gate is not None and bool(gate.private_reason(cwd=str(here)))
+        mine = any(c.scope_of_repo(p, reg={"scopes": {name: sc}})[0] for p in cands)
+        others = resolve.scopes(str(here)) - {name}
+    except Exception:  # noqa: BLE001 — a judge that cannot answer refuses
+        resolve, held, mine, others = None, False, False, {None}
+    if not (held and mine):
+        raise Refused("a confidential scope's document is written only inside that scope")
+    if others:
+        raise Refused("this folder is in more than one confidential scope: no one scope's document is written from it")
+    anchor = (sc.get("repos") or [None])[0]
+    if not isinstance(anchor, str) or c.is_glob(anchor):
+        raise Refused("the scope names no anchor (its first repos entry is a glob or missing)")
+    top = Path(anchor) if anchor.startswith("/") else c.PROJECTS / anchor
+    own = c.git_checkout(str(top)) if top.is_dir() else None   # a plain folder answers for the repo around it
+    gd = _git_common(top) if own and os.path.realpath(own) == os.path.realpath(str(top)) else None
+    if gd is None:
+        raise Refused("no clone of the scope's anchor on this host")
+    try:
+        shared = resolve.scopes(str(top)) - {name}
+    except Exception:  # noqa: BLE001
+        shared = {None}
+    if shared:
+        raise Refused("the scope's anchor is in another confidential scope too: no document is written where its sessions read")
+    return c, reg, sc, gd / "console"
+
+
+def membership(c, reg, name):
+    """card -> "mine" | "split" | None for scope NAME: "mine" when its repo is the scope's alone, "split" when this
+    scope and another confidential one take it (in neither document), None when this scope does not. `exact`
+    judges each scope alone by its own rule (scope_of_repo); `wide` reaches further, for the other scopes too: a
+    folder a scope's paths name, a path part or a name one of its plain entries ends in, a key its globs take."""
+    conf = c.confidential_scopes(reg=reg)
+    repos = reg.get("repos") or {}
+    resolve = c.scope_resolver(reg)
+    entries = {n: [e for e in (sc.get("repos") or []) if isinstance(e, str)] for n, sc in conf.items()}
+
+    def keys_of(repo):
+        f = repo.casefold()
+        ks = [k for k in repos if k.casefold() == f or Path(k).name.casefold() == f]
+        ks += [e for es in entries.values() for e in es if e.startswith("/") and not c.is_glob(e) and Path(e).name.casefold() == f]
+        return list(dict.fromkeys(ks)) or [repo]
+
+    def exact_of(ks):
+        return {n for n in conf if any(c.scope_of_repo(k, reg={"scopes": {n: conf[n]}})[0] for k in ks)}
+
+    def named(part):   # the scopes a path part or a repo's name names: a plain entry's last part, or a key one takes
+        f = part.casefold()
+        out = {n for n, es in entries.items() for e in es if not c.is_glob(e) and Path(e).name.casefold() == f}
+        for k in keys_of(part):
+            out |= {n for n, es in entries.items() for e in es if c.entry_takes(e, k)}
+        return out
+
+    def judge_card(card):
+        cwd = card.get("_cwd")
+        if isinstance(cwd, str) and cwd.startswith("/"):
+            # a session's or a run's folder: its own checkout here, else (a peer's) the names along its path
+            top = c.git_checkout(cwd)
+            along = set()
+            for part in Path(cwd).parts[1:]:
+                along |= named(part)
+            exact = exact_of([top]) if top else set(along)
+            wide = set(exact) | along | resolve.scopes(cwd)
+        else:
+            repo = card.get("repo")
+            if not isinstance(repo, str) or not repo or repo == "guarded":
+                return None
+            ks = keys_of(repo)
+            exact = exact_of(ks)
+            wide = set(exact) | named(repo)
+            for q in [c.PROJECTS / repo] + [Path(k) if k.startswith("/") else c.PROJECTS / k for k in ks]:
+                wide |= resolve.scopes(str(q))
+            wt = card.get("worktree")
+            if isinstance(wt, str) and wt:
+                wide |= resolve.scopes(str(Path.home() / wt))
+        if name not in exact and name not in wide:
+            return None
+        if exact == {name} and wide == {name}:
+            return "mine"
+        # taken by another scope too: split; this scope's by the wide reach alone and nobody else's: not judged its
+        return "split" if (exact | wide) - {name} else None
+    return judge_card
+
+
+def typed(card, ratio):
+    """A card's host and cost as fields of their own (S7's allowlist leaves them behind by name)."""
+    if card.get("kind") in HOST_BY and card.get("by") and not card.get("host"):
+        card["host"] = card.pop("by")
+    h = card.get("host")
+    ev = card.get("evidence")
+    if card.get("kind") == "lookout" and h and isinstance(ev, str) and ev.startswith("%s: " % h):
+        card["evidence"] = ev[len(h) + 2:]
+    cost = card.get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        card["cost_eff"] = round(cost * ratio, 4) if isinstance(ratio, (int, float)) else None
+    return card
+
+
+def masked_blocker(b, sibs, judge_card):
+    """A ship card's blocker `waits on <id>[ to land]`: kept when the sibling task it names is this scope's, else the id
+    reads `guarded`, as the shared page masks it (a ship whose tasks sit in two confidential scopes)."""
+    if not isinstance(b, str):
+        return "guarded"
+    for i in sorted(sibs, key=len, reverse=True):
+        for tail in ("", " to land"):
+            if b == "waits on %s%s" % (i, tail):
+                r = sibs[i]
+                probe = {"_cwd": r} if isinstance(r, str) and r.startswith("/") else {"repo": r}
+                return b if judge_card(probe) == "mine" else "waits on guarded" + tail
+    return b
+
+
+def build(name, c, reg, sc):
+    """The three files' documents for scope NAME: (state, engine, backlog)."""
+    import helm_render as hr
+    got = {}
+    shared = hr.overview_state(scope_take=lambda cards, owner, private: got.update(cards=cards, owner=owner, private=private))
+    cards, owner = got.get("cards") or [], got.get("owner") or helmlib.columns()[0]
+    ships, tasks = (got.get("private") or {}).get("cards") or {}, (got.get("private") or {}).get("tasks") or []
+    judge_card = membership(c, reg, name)
+    mine, split, salt = [], 0, None
+    for shown in cards:
+        card = shown
+        if shown.get("_ship") in ships:
+            # a ship's card: judged and kept as its private copy; its key, ids and place are the shared pass's
+            card = dict(ships[shown["_ship"]])
+            for k in ("plan", "plan_id", "plan_ids", "key", "_hash_ids", "column"):
+                card.pop(k, None)
+                if k in shown:
+                    card[k] = shown[k]
+            # its ask names its doc and item as absorb_polled names an open ship's (the shown copy's ref reads
+            # `guarded`, and the ask poll never scans a guarded repo), so decide_queue groups it under its doc
+            ref = card.get("ref")
+            if card.get("kind") == "ask" and isinstance(ref, str) and "#" in ref:
+                rel, _, item = ref.rpartition("#")
+                card.setdefault("rel", rel)
+                card.setdefault("item", item)
+        v = judge_card(card)
+        if v == "mine" and card.get("blockers"):
+            card["blockers"] = [masked_blocker(x, card.get("_sibs") or {}, judge_card) for x in card["blockers"]]
+        if v == "split":
+            split += 1
+        if v != "mine":
+            continue
+        if shown.get("guarded"):
+            salt = salt or hr.guard_salt()
+            key, h = hr.guarded_digests(shown, salt)   # the placeholder's own input: the card the shared pass strips
+            card["shared_key"] = key or h
+            card["_shown_hash"] = h
+        for k in hr.SCOPE_ONLY:
+            card.pop(k, None)
+        mine.append(card)
+    ratio = (shared.get("header") or {}).get("ratio")
+    for card in mine:
+        typed(card, ratio)
+        if card.get("column") == owner and not card.get("hash"):
+            card["hash"] = hr.card_hash(card)
+        card.pop("_hash_ids", None)
+    # a snooze or done given on the shared page names the placeholder (its salted key and hash): it holds the card here
+    # too, read as the card's own row; the rest of the rows as they are
+    rows = hr.read_later()
+    by_shared = {x["shared_key"]: x for x in mine if x.get("shared_key") and x.get("key")}
+    rows = [dict(r, key=by_shared[r["key"]]["key"], hash=hr.card_hash(by_shared[r["key"]]))
+            if r.get("key") in by_shared and r.get("hash") == by_shared[r["key"]].get("_shown_hash") else r for r in rows]
+    for card in mine:
+        card.pop("_shown_hash", None)
+    # the scope's asks group under their docs as an open repo's do: decide_queue keeps a guarded ask out of its doc
+    queue, later = hr.decide_queue([dict(x, guarded=None) for x in mine], rows)
+    for card in mine:
+        card.pop("summary", None)
+        card.pop("doc_title", None)
+    cols = [{"name": n, "cards": [x for x in mine if x["column"] == n]} for n in hr.board_columns()]
+    # every task of the scope's ships updated today, as the shared header sums every ship's (a planned one has no card)
+    today = round(sum(t["cost"] for t in tasks if isinstance(t.get("cost"), (int, float)) and not isinstance(t["cost"], bool)
+                      and hr._today(t.get("updated")) and judge_card(
+                          t if str(t.get("_cwd") or "").startswith("/") else {"repo": hr.repo_name(t.get("_cwd"))}) == "mine"), 4)
+    now = time.time()
+    hdr = shared.get("header") or {}
+    state = {"kind": "scope", "scope": name, "as_of": now, "host": helmlib.host(), "tz": shared.get("tz"),
+             "columns": cols, "queue": queue, "later": later,
+             "header": {"needs_owner": len(cols[0]["cards"]) - len(later) if cols else 0, "owner": hdr.get("owner"),
+                        "host": helmlib.host(),
+                        # the scope's login by its label; its figures are S2's (this process's own week is another login's)
+                        "login": {"label": sc.get("login") if isinstance(sc.get("login"), str) else None,
+                                  "week": None, "five_hour": None},
+                        "today_cost": today, "today_cost_eff": round(today * ratio, 4) if isinstance(ratio, (int, float)) else None,
+                        "ratio": ratio, "split": split, "marker": c.scope_marker(name)}}
+    engine = {"kind": "scope-engine", "at": now,
+              "sources": {"hosts": {"state": "unread", "at": None, "why": "the scope's runs, queue and login: hosts --scope (S2)"}}}
+    backlog = hr.backlog_empty("the scope's backlog is in its document from S3")
+    return state, engine, backlog
+
+
+def _write(p, text):
+    # a fresh name made with O_EXCL (mkstemp): a link planted at a guessable temp name is never followed or renamed in
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".%s." % p.name, suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, str(p))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def ensure_key(d):
+    """The scope's key (32 hex, mode 0600), made once: S4's local routes answer only with it."""
+    p = d / KEY_FILE
+    try:
+        k = p.read_text(encoding="utf-8").strip()
+        if len(k) == 32 and all(ch in "0123456789abcdef" for ch in k):
+            os.chmod(str(p), 0o600)
+            return k
+    except (OSError, ValueError):   # absent, unreadable or not text: made again
+        pass
+    k = os.urandom(16).hex()
+    _write(p, k + "\n")
+    return k
+
+
+def no_link(d):
+    if os.path.islink(str(d)) or os.path.islink(str(d / KEY_FILE)):
+        raise Refused("the scope's console folder or its key is a link: this pass writes no document through one")
+
+
+def write(name, cwd=None):
+    """Judge, build and write scope NAME's document; the line to print. Refused as judge() refuses."""
+    c, reg, sc, d = judge(name, cwd)
+    no_link(d)
+    state, engine, backlog = build(name, c, reg, sc)
+    no_link(d)   # again after the pass, which takes a while: the folder or key may have changed meanwhile
+    d.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(str(d), 0o700)
+    ensure_key(d)
+    for fname, doc in zip(FILES, (state, engine, backlog)):
+        _write(d / fname, json.dumps(doc, ensure_ascii=False, sort_keys=True))
+    n = sum(len(col["cards"]) for col in state["columns"])
+    h = state["header"]
+    return "scope document %s: %d card%s, %d need %s%s (console/ in the anchor's git dir)" % (
+        h["marker"], n, "" if n == 1 else "s", h["needs_owner"], h.get("owner") or "the owner",
+        "; %d in another confidential scope too, in neither" % h["split"] if h["split"] else "")
+
+
+def main(name, cwd=None):
+    try:
+        print(write(name, cwd))
+    except Refused as e:
+        print("helm board --scope: refused — %s" % e, file=sys.stderr)
+        return REFUSED
+    return 0

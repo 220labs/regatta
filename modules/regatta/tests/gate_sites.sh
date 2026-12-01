@@ -52,6 +52,14 @@ from importlib.machinery import SourceFileLoader
 gate = SourceFileLoader("gate", "x").load_module()
 ROW = ("loader.tuple", 1)
 PY
+cat > "$F/modules/b/hooks/coreload.py" <<'PY'
+gate = common.load_source("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("core.tuple", 1)
+PY
+cat > "$F/modules/b/hooks/corefb.py" <<'PY'
+gate = _core_load("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+ROW = ("corefb.tuple", 1)
+PY
 cat > "$F/modules/b/hooks/pathload.py" <<'PY'
 G = P / "bin" / "gate"
 ROW = ("path.tuple", 1)
@@ -66,7 +74,7 @@ resolve("tests.site")
 PY
 printf '#!/bin/sh\necho gate.resolve\\(\\"shell.site\\"\\)\n' > "$F/modules/a/bin/script"
 printf 'resolve("gate.itself")\n' > "$F/modules/regatta/bin/gate"
-check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
+check "$(walk scan "$F" | cut -f1 | tr '\n' ' ')" "bare.site const.site core.tuple corefb.tuple dq.site gen.site loader.tuple path.tuple review.site shadow.site sq.site tool.tuple tuple.site wrap.site " \
   "calls (either quote, attribute or bare), constants, and tuples where the gate is loaded, sorted: no comment, docstring, f-string, string, example, file name, tests, shell script or the gate itself"
 check "$(walk scan "$F" | grep -c 'lib.tuple')" 0 "  a tuple in a file that does not load the gate is no site"
 check "$(walk scan "$F" | grep '^dq.site' | cut -f2)" "modules/a/bin/tool:9" "  a site is reported at its call line"

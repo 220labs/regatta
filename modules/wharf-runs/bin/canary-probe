@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""canary-probe — the daily per-login canary: an interactive start of each enabled login, judged at its first turn.
+
+  canary-probe [--login L]... [--branch B] [--wait SEC] [--poll SEC] [--retry-wait SEC] [--dry-run]
+
+For every enabled claude login row set up on this Mac (`account limits --all --cached --json`: enabled,
+`here`, not another row's twin) it runs `dispatch main --probe --model haiku --account L --force --on here`
+(main: a made-up branch is not on origin), one at a time. dispatch writes `clock canary start probe --login L` before the session starts,
+and its watcher beats `probe@L` when the session answered (dispatch-rc `probe_beat`); this script reads
+the beat back, never dispatch's exit (a probe exits 0 even when it never started). A probe with no beat
+from after it is run once more after --retry-wait (default 600 s: a blip must not shut a login out for a
+day; a probe dispatch refused to schedule is not, the refusal stands), and a second miss is a FAIL line
+and exit 3 (1 is any uncaught error's: a crashed job must not read as a failing login). `account pick` skips a login whose last start reached
+no first turn, and `clock canary check` fails it; the next day's probe, or a manual run of this script
+with --login, clears it. --force: the question is the start, not the room, and a probe costs a Haiku
+session (docs/orca-launcher-s6-2026-10-26.md); a login with extra usage on is skipped here, as `account` reads
+any such login as one whose work may bill past the plan, a person's yes; dispatch refuses a probe forced
+past it at fire time too, where this listing's cached reading was stale. Each run that probes beats `probe`
+itself (`clock canary beat probe --every 1440`): the job's liveness, judged by `clock canary check`, while a
+login's own `probe@L` beat that ages past its day is a note (the job may have stopped probing it). A login on a deny list for the repo is
+refused by dispatch at fire time (the listing here is read without a repo), so it shows as FAILED.
+
+docs/orca-launcher-2026-10-24.md, S6 (G3: runs handed to a login whose interactive start reaches no
+first turn: 0). A launchd job on the Macs that run unattended work: `install.sh --schedule-probe`
+writes `dev.regatta.canary-probe`, 04:30 daily. It is the install that names the host, never this file.
+The login is the GUI session's under launchd, the very difference the probe tests.
+
+Stand-ins for the suite: CANARY_PROBE_DISPATCH, CANARY_PROBE_ACCOUNT, CANARY_PROBE_CLOCK (the executables to run),
+CLOCK_CANARY_DIR (where the beats are, the clock's).
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+import core_path  # noqa: E402 — the regatta core (C2)
+core_path.require()
+import common  # noqa: E402
+
+SCHEDULE_TIMEOUT = 120    # dispatch only schedules the one-shot: it answers in seconds
+PROBE_PATH = "probe"      # clock's PROBE: probe@L per login, `probe` alone for this job
+
+
+def canary_dir():
+    return Path(os.environ.get("CLOCK_CANARY_DIR") or Path.home() / "Library" / "Logs" / "claude-weekly" / "canary")
+
+
+def beat_at(login):
+    """Epoch ms of probe@LOGIN's last beat, else 0 (unreadable is no beat)."""
+    try:
+        at = json.loads((canary_dir() / f"probe@{login}.beat").read_text(encoding="utf-8")).get("at")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    # account's canary_file_ms bounds: a time it would not read is no beat here either
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= at < 1e14 else 0
+
+
+def tool(env, name):
+    if os.environ.get(env):
+        return os.environ[env]
+    found = common.tool(name)
+    return str(found) if found else ""
+
+
+def rows(account):
+    """[row] — the logins to probe on this Mac, or raises RuntimeError naming why none can be read."""
+    r = subprocess.run([account, "limits", "--all", "--cached", "--json"], capture_output=True, text=True, timeout=300)
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError(f"account limits said: {(r.stderr or r.stdout).strip()[:200] or 'nothing'} (exit {r.returncode})")
+    if not isinstance(data, list):
+        raise RuntimeError("account limits --json was not a list")
+    return [a for a in data if isinstance(a, dict) and a.get("enabled") and a.get("provider") == "claude"
+            and a.get("here") and not a.get("same_as")]
+
+
+def signed_in_again(account, label):
+    """True when login LABEL's `logged_out` marker was stale: account's auth-only road (`logged-out --probe`)
+    clears a recovered marker under its lock, and a fresh read of the row says signed in. The listing is read
+    cached, and a cached read never re-checks the marker, so without this a login signed back in by hand is
+    skipped here for good while its old failed start keeps `pick` off it (dispatch-queue's `login_here` reads
+    it the same way). Any failure to read is no: the login stays skipped, as the row says."""
+    try:
+        if subprocess.run([account, "logged-out", "--label", label, "--probe", "--json"],
+                          capture_output=True, text=True, timeout=120).returncode:
+            return False
+        r = subprocess.run([account, "limits", label, "--json", "--cached"], capture_output=True, text=True, timeout=120)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    row = next((x for x in data if isinstance(x, dict) and x.get("label") == label), None) if isinstance(data, list) else None
+    return bool(row) and not row.get("logged_out") and not row.get("login_off")
+
+
+def renewed(account, label):
+    """True when login LABEL's cached `login_end_off` was stale: `account expiring --label` reads its end again (one
+    `claude auth status`, no usage probe), and the row then refuses no more (a renewal moves the date, never the seat),
+    as dispatch-queue's `login_here` re-reads it. Any failure to read is no: the login stays skipped, as the row says."""
+    try:
+        if subprocess.run([account, "expiring", "--label", label, "--json"],
+                          capture_output=True, text=True, timeout=120).returncode:
+            return False
+        r = subprocess.run([account, "limits", label, "--json", "--cached"], capture_output=True, text=True, timeout=120)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    row = next((x for x in data if isinstance(x, dict) and x.get("label") == label), None) if isinstance(data, list) else None
+    return bool(row) and not row.get("login_end_off") and not row.get("login_off")
+
+
+def tail(path, n=2):
+    """The last n lines of a log, for a failure's text; '' where it cannot be read."""
+    try:
+        return " | ".join(Path(path).read_text(errors="replace").strip().splitlines()[-n:])[:300]
+    except OSError:
+        return ""
+
+
+def probe(dispatch, branch, login, wait, poll):
+    """(True, line, False) when the probe's beat is from after it was asked for, else (False, why, retry):
+    retry is False when dispatch refused to schedule it (a deny list, a branch not on origin: the same
+    tomorrow). One probe at a time: a second `dispatch B --probe` before the first one fired would
+    replace its pending job."""
+    started = int(time.time() * 1000)
+    try:
+        r = subprocess.run([dispatch, branch, "--probe", "--model", "haiku", "--account", login, "--force", "--on", "here"],
+                           capture_output=True, text=True, timeout=SCHEDULE_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"dispatch did not answer: {e}", True
+    # stdout last: its last line is "scheduled …; log …", stderr's the through-launchd notice
+    said = ((r.stderr or "") + "\n" + (r.stdout or "")).strip().splitlines()
+    if r.returncode != 0:
+        return False, f"dispatch refused to schedule it (exit {r.returncode}): {(said[-1] if said else 'no output')[:200]}", False
+    deadline = time.time() + wait
+    while True:
+        if beat_at(login) >= started:
+            return True, "first turn reached", False
+        if time.time() >= deadline:
+            break
+        time.sleep(min(poll, max(0.0, deadline - time.time())))
+    log = next((m.group(1) for m in (re.search(r"\blog (\S+)", l) for l in said) if m), "")
+    return False, (f"no first-turn beat in {int(wait)} s (dispatch: {(said[-1] if said else 'no output')[:120]}"
+                   + (f"; its log {log}: {tail(log)}" if log else "") + ")"), True
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="canary-probe", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--login", action="append", default=[])
+    ap.add_argument("--branch", default="main")
+    ap.add_argument("--wait", type=float, default=720)
+    ap.add_argument("--poll", type=float, default=10)
+    ap.add_argument("--retry-wait", type=int, default=600)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args(argv)
+    dispatch = tool("CANARY_PROBE_DISPATCH", "dispatch") or str(HERE / "dispatch")
+    account = tool("CANARY_PROBE_ACCOUNT", "account")
+    if not account:
+        print("canary-probe: no account tool found (lighthouse): nothing to probe", file=sys.stderr)
+        return 2
+    try:
+        todo = rows(account)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"canary-probe: no login rows read ({e})", file=sys.stderr)
+        return 2
+    if args.login:
+        unknown = [l for l in args.login if l not in {a["label"] for a in todo}]
+        if unknown:
+            print(f"canary-probe: {', '.join(unknown)}: no enabled claude login set up here", file=sys.stderr)
+            return 2
+        todo = [a for a in todo if a["label"] in args.login]
+    if not todo:
+        print("canary-probe: no enabled claude login is set up on this Mac: nothing to probe")
+        return 0
+    fails = 0
+    for a in todo:
+        label = a["label"]
+        if a.get("overage") and not a.get("eligible"):
+            print(f"canary-probe: {label}: skipped — extra usage on: a probe there may bill past the plan, a person's yes")
+            continue
+        if a.get("denied"):   # dispatch refuses it outright (the guard would block every prompt there)
+            print(f"canary-probe: {label}: skipped — {a.get('why') or 'on a deny list'}")
+            continue
+        # a dry run judges the cached row alone: the re-check writes account's marker
+        if a.get("login_off") or (a.get("logged_out") and (args.dry_run or not signed_in_again(account, label))):
+            # lighthouse's login guard: dispatch refuses it only when the one-shot fires, after the schedule said 0,
+            # so a probe here would wait, retry and wait again (about 34 min) to learn what the row already says
+            print(f"canary-probe: {label}: skipped — {a.get('login_off') or 'logged out (claude auth status)'}")
+            continue
+        if a.get("login_end_off") and (args.dry_run or not renewed(account, label)):
+            # lighthouse's login end (login_min_left): dispatch refuses a named login near its end at fire time too;
+            # the listing is cached, so a login renewed since its end was read is read again first
+            print(f"canary-probe: {label}: skipped — {a['login_end_off']}")
+            continue
+        if args.dry_run:
+            print(f"canary-probe: would run {dispatch} {args.branch} --probe --model haiku --account {label} --force --on here")
+            continue
+        ok, why, retry = probe(dispatch, args.branch, label, args.wait, args.poll)
+        if not ok and retry and args.retry_wait >= 0:
+            print(f"canary-probe: {label}: {why}; once more in {args.retry_wait} s")
+            time.sleep(args.retry_wait)
+            ok, why, _ = probe(dispatch, args.branch, label, args.wait, args.poll)
+        print(f"canary-probe: {label}: {'ok' if ok else 'FAILED'} — {why}")
+        fails += 0 if ok else 1
+    if not args.dry_run:
+        job_beat()
+    return 3 if fails else 0
+
+
+def job_beat():
+    """`clock canary beat probe --every 1440`: this job ran today, whatever each login's verdict."""
+    clock = tool("CANARY_PROBE_CLOCK", "clock") or str(HERE / "clock")
+    try:
+        r = subprocess.run([clock, "canary", "beat", PROBE_PATH, "--every", "1440"], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            print(f"canary-probe: the job's own beat failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[:200]}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"canary-probe: the job's own beat failed: {e}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -10,11 +10,18 @@ main, never its own branch): fetch with prune; if HEAD is main and the tree is c
 fast-forward to origin/main; say what moved. Never rebases, resets or stashes — a main with
 commits origin lacks is reported, not touched. Also deletes local claude/* branches whose
 upstream is gone (merged on GitHub, auto-deleted there) and no worktree holds — the one
-deletion here, of a branch GitHub already removed.
+deletion here, of a branch GitHub already removed. A repo whose forge (common.forge) is `none`
+is passed over as one with no origin: nothing fetched, nothing said (github-optional S3).
 
 At every start, unthrottled, a repo that keeps its opt-in in the layer's repos.json rather than in git (a
 repo shared with people off this workflow: a shared repo) gets it written into its primary checkout
 as an untracked, git-excluded .claude/workflow.json (overlay_workflow), after the layer's fast-forward.
+
+Then lighthouse's `drive-limits ensure` runs detached (spawn_drive_limits): each confidential repo's
+folder that exists in the data share on Drive is limited to the drive's Managers once the registry names
+one this host has not verified (a missing one is made by its first publish, never here), and what it
+could not do is said once at a later start, naming no repo.
+REGATTA_DRIVE_LIMITS works as REGATTA_SCOPE_FILES does (off, or inline).
 
 Then every scope's VS Code workspace is written from the registry (spawn_scope_files): wharf's
 `bin/scopes write --from <the session's primary>` in a detached child — every open scope, a
@@ -95,6 +102,12 @@ merged after the stop gets its `launched` line there (settle_landed), so helm's 
                               check: bin/tend's call, for a repo no session opens (launchd cannot
                               read Drive's _secrets; aurora-sequence open feedback, 2026-10-05)
 
+At every start too, the quality gate's pinned binaries for this system (wharf's settings/tools.json, each tool's
+`sync` list: ruff on a Mac) are fetched into the config dir's tools/<name>-<version>/ when
+missing or of another version, by a detached child that checks each archive's sum (code-quality S3); what it
+could not fetch is said once at a later start, one line a tool. REGATTA_TOOLS_FETCH=inline runs it in place, any
+other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB (a suite keeps the hooks offline).
+
 Rate-limited to once per SYNC_EVERY per repo, since many sessions start in a day. Stdlib
 only; never blocks a session from starting; offline is a quiet no-op.
 
@@ -107,6 +120,7 @@ write, reaches the owner at the next start, once.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -149,9 +163,15 @@ core_path.add()
 KNOWLEDGE = knowledge.paths()
 
 
-def git(repo, *args, timeout=30):
+def git(repo, *args, timeout=30, env=None, errors=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          timeout=timeout)
+                          timeout=timeout, env=env, errors=errors)
+
+
+def git_paths(repo, *args, **kw):
+    """git() for output that names paths: a byte that is not UTF-8 reads as a surrogate, never a
+    UnicodeDecodeError that ends the whole hook (the landing review's round 2), as health_ff's run() reads."""
+    return git(repo, *args, errors="surrogateescape", **kw)
 
 
 def primary(cwd):
@@ -320,6 +340,78 @@ def in_place_entries(repo):
         return []
     v = (read_json(repo / ".claude" / "workflow.json") or {}).get("in_place")
     return [e.strip("/") for e in v if isinstance(e, str) and e.strip("/")] if isinstance(v, list) else []
+
+
+def ff_in_place_blockers(repo, ref, run=None, entries=None):
+    """The paths a fast-forward to `ref` would overwrite under a repo's in_place records: each path `ref` adds
+    that this checkout already holds (untracked or git-ignored) with other bytes, such as a scope's same-day
+    dream or evolve draft, git-ignored, while origin's main gained the landed copy. git's default overwrites an
+    ignored file in silence, so the caller refuses and names these, never merging over them (evolve-in-place-
+    followups, 2026-11-29: reproduced by 220labs' landing review). Only in_place paths, and only differing
+    bytes: an ignored file outside them (sync's own info/exclude'd overlay) or a byte-identical copy goes by
+    git's default as before (the landing review's pick A). [] for a repo without in_place; None when the added
+    paths cannot be read, where the caller keeps every ignored file (`--no-overwrite-ignore`)."""
+    run = run or git_paths
+    entries = in_place_entries(repo) if entries is None else entries
+    if not entries:
+        return []
+    added = run(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", ref, "--", *entries)
+    if added.returncode:
+        return None
+    out = []
+    for p in (added.stdout or "").split("\0"):
+        if not p or not any(p == e or p.startswith(e + "/") for e in entries):
+            continue
+        here = Path(repo) / p
+        if not os.path.lexists(here):
+            # a file or link standing where origin adds a folder above p is overwritten in silence too
+            parts = p.split("/")
+            above = ["/".join(parts[:i]) for i in range(1, len(parts))]
+            stand = next((a for a in above if os.path.lexists(Path(repo) / a)
+                          and (os.path.islink(Path(repo) / a) or not os.path.isdir(Path(repo) / a))), None)
+            if stand and stand not in out:
+                out.append(stand)
+            continue
+        if here.is_symlink():   # the same link origin adds changes nothing of it (the landing review's round 2)
+            mode = run(repo, "ls-tree", ref, "--", p)
+            blob = run(repo, "cat-file", "blob", f"{ref}:{p}")
+            try:
+                target = os.readlink(here)
+            except OSError:
+                target = None
+            if (not (mode.returncode or blob.returncode) and mode.stdout.startswith("120000 ")
+                    and target is not None and blob.stdout == target):
+                continue
+        elif here.is_file():
+            mine, theirs = run(repo, "hash-object", "--", p), run(repo, "rev-parse", "--verify", "-q", f"{ref}:{p}")
+            if not (mine.returncode or theirs.returncode) and mine.stdout.strip() == theirs.stdout.strip():
+                continue   # the same bytes: the merge changes nothing of it
+        out.append(p)
+    return out
+
+
+def ff_keep_ignored(blockers):
+    """The fast-forward's flag once `ff_in_place_blockers` has read none: `--no-overwrite-ignore` only where it
+    could not read (None), so no ignored file is overwritten unseen; [] otherwise, git's default."""
+    return ["--no-overwrite-ignore"] if blockers is None else []
+
+
+UNTRACKED_IN_THE_WAY = "untracked working tree files would be overwritten by merge"
+
+
+def ignored_in_the_way(stderr):
+    """The paths git names when a merge refuses to overwrite untracked or ignored files, from that message's
+    tab-indented list; [] for any other refusal, git's "Your local changes … would be overwritten" (tracked files
+    modified here) included, which keeps the plain note. The merge runs under LC_ALL=C, so the words are git's own."""
+    lines, out, on = (stderr or "").splitlines(), [], False
+    for ln in lines:
+        if UNTRACKED_IN_THE_WAY in ln:
+            on = True
+        elif on and ln.startswith("\t") and ln.strip():
+            out.append(ln.strip())
+        elif on:
+            on = False
+    return out
 
 
 def gated_dirt(repo):
@@ -594,6 +686,7 @@ def keep_carries(repo, name, gitdir):
         return True
     record = branches.common_dir(repo) / "claude" / branches.CARRIED_NAME
     try:
+        branches.free_carried(repo, record.parent.parent)  # sync() moved it already; a caller of drop() may not have
         have = set(branches.read_lines(record))
         new = [f"{name} {l.strip()}" for l in lines if f"{name} {l.strip()}" not in have]
         record.parent.mkdir(parents=True, exist_ok=True)
@@ -602,6 +695,21 @@ def keep_carries(repo, name, gitdir):
         return True
     except OSError:
         return False
+
+
+def free_carried_note(repo, gitdir):
+    """branches.free_carried() for one repo's common dir, as the owner's line: the old stash folder
+    moved aside once (TODO.md carried-old-folder's fix, 2026-11-24), or the reason it could not be."""
+    import branches  # noqa: E402
+    try:
+        went = branches.free_carried(repo, gitdir)
+    except OSError as exc:
+        return [f"⚠ {repo.name}: .git/claude/{branches.CARRIED_NAME} is an old stash folder and could not be moved "
+                f"aside ({exc}) — merged worktrees stay until it is"]
+    if not went:
+        return []
+    return [f"{repo.name}: moved the old stash folder .git/claude/{branches.CARRIED_NAME} to "
+            f".git/claude/{went.relative_to(gitdir / 'claude')}, contents kept — the carries record writes there again"]
 
 
 def tend_worktrees(repo, main, cwd, dry=False, reaped=None):
@@ -858,6 +966,16 @@ def _report(repo, main, act, reaped):
         return f"⚠ branch report for {Path(repo).name} failed: {exc}", None
 
 
+def forge_of(repo):
+    """The repo's forge (common.forge): `none` keeps sync from fetching an origin the repo said it does
+    not use. A fault reads `github`, today's path (fetch as before)."""
+    try:
+        import common  # noqa: E402 — lazily, as everywhere here
+        return common.forge(repo, main_branch(repo))
+    except Exception:  # noqa: BLE001  # cq: broad-except a fault reads github
+        return "github"
+
+
 def sync(repo, cwd=None):
     """One repo. Returns (notes for the owner, notes for the model), each possibly empty. `cwd` is
     where the session opens: a worktree it is in is never tended."""
@@ -872,6 +990,8 @@ def sync(repo, cwd=None):
     marker.touch()
     if any((gitdir / m).exists() for m in BUSY):
         return [], []
+    if forge_of(repo) == "none":
+        return [], []  # the repo says it has no remote to use (github-optional S3): as with no origin
     try:
         if git(repo, "fetch", "-q", "--prune", "origin", timeout=40).returncode:
             return [], []  # offline: nothing to report, try again in SYNC_EVERY
@@ -881,6 +1001,7 @@ def sync(repo, cwd=None):
     main = main_branch(repo)
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
+        notes += free_carried_note(repo, gitdir)  # before the pass: keep_carries writes the record
         notes += tend_worktrees(repo, main, cwd, reaped=reaped)
     except Exception as exc:  # the fast-forward below must still happen
         notes.append(f"⚠ {name}: the worktree pass failed: {exc}")
@@ -897,15 +1018,28 @@ def sync(repo, cwd=None):
                 settled = carried.settle(repo, f"origin/{main}", whole=True)
                 if settled:
                     notes.append(f"{name}: discarded the primary's copy of {', '.join(settled)} — "
-                                 "main carries it, line for line or recorded verbatim (copy in .git/claude/carried/)")
+                                 "main carries it, line for line or recorded verbatim (copy in .git/claude/carried-stash/)")
             except Exception as exc:
                 notes.append(f"⚠ {name}: the carried-answers check failed: {exc}")
             if gated_dirt(repo):
                 notes.append(f"{name}: main is {behind} behind origin, left alone — the tree is dirty")
-            elif git(repo, "merge", "-q", "--ff-only", f"origin/{main}").returncode == 0:
-                notes.append(f"{name}: main +{behind} from origin")
             else:
-                notes.append(f"{name}: main could not fast-forward to origin")
+                try:
+                    blockers = ff_in_place_blockers(repo, f"origin/{main}")
+                except (subprocess.SubprocessError, OSError, ValueError):
+                    blockers = None   # could not judge: the merge keeps every ignored file
+                moved = None if blockers else git_paths(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
+                                                  *ff_keep_ignored(blockers), f"origin/{main}",
+                                                  env=dict(os.environ, LC_ALL="C"))
+                kept = blockers or (ignored_in_the_way(moved.stderr) if moved.returncode else [])
+                if moved is not None and moved.returncode == 0:
+                    notes.append(f"{name}: main +{behind} from origin")
+                elif kept:
+                    notes.append(f"{name}: main could not fast-forward to origin — origin's main tracks "
+                                 f"{', '.join(kept[:5])}{' …' if len(kept) > 5 else ''}, which this checkout "
+                                 f"holds untracked or git-ignored: move each aside (or land it), then it moves")
+                else:
+                    notes.append(f"{name}: main could not fast-forward to origin")
         elif ahead and not behind:
             notes.append(f"{name}: main has {ahead} commit{'s' if ahead != 1 else ''} origin lacks — push it")
         elif ahead and behind:
@@ -1139,6 +1273,53 @@ def scope_files_notes(repo):
     return [f"scope workspaces: {l}" for l in text.splitlines()]
 
 
+DRIVE_LIMITS_ENV = "REGATTA_DRIVE_LIMITS"   # unset or empty: detached; `inline` in place; anything else skips it
+
+
+def drive_limits_notes():
+    """lighthouse's `drive-limits note` (fast, offline): what the last `ensure` on this host could not
+    verify, said once per change. The note names no repo, so every session's start may carry it."""
+    if os.environ.get(DRIVE_LIMITS_ENV, "") not in ("", "inline"):
+        return []
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []   # said once per host: a dispatched run nobody reads would take it (its landing review)
+    try:
+        import common  # noqa: E402
+        tool = common.tool("drive-limits")
+    except Exception:
+        return []
+    if tool is None:
+        return []   # lighthouse not installed: nothing publishes, nothing to say
+    try:
+        r = subprocess.run([sys.executable, str(tool), "note"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return []
+    return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def spawn_drive_limits():
+    """lighthouse's `drive-limits ensure` in a detached child (the owner, 2026-11-20): each confidential
+    repo's folder in the data share on Drive is limited to the drive's Managers (none is made: its first
+    publish does) once the registry this start just fast-forwarded names one this host has not verified. Quiet and offline
+    when all is verified or the host publishes nothing to Drive; its note waits for the next start."""
+    mode = os.environ.get(DRIVE_LIMITS_ENV, "")
+    if mode not in ("", "inline"):
+        return
+    try:
+        import common  # noqa: E402
+        tool = common.tool("drive-limits")
+    except Exception:
+        return
+    if tool is None:
+        return
+    argv = [sys.executable, str(tool), "ensure"]
+    if mode == "inline":
+        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        return
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def secrets_notes(repo):
     """`secrets check --fix` for the session's repo (the core's bin/secrets): a key its
     .env.example names and Drive's file lacks becomes an empty `KEY=` there, and the lines worth
@@ -1194,10 +1375,34 @@ def user_settings_notes():
         return [f"⚠ settings: {exc}"], []
 
 
+def sitting_notes() -> list:
+    """A Mac that owes claude-host's sitting, at every session start until it is done (wharf-runs'
+    `rc-hosts --owed`): its jobs start claude bare, and macOS asks the privacy prompts again after
+    each Claude Code update. Every other reader stays quiet before a Mac's sitting by design, so a
+    laptop that never had one went a week unflagged (the owner, 2026-11-25: "make sure this is not
+    skipped in the next laptop config"). On a Mac only; one rc-hosts call (about 0.2 s), and anything
+    it cannot answer, or no wharf-runs, is no note."""
+    if sys.platform != "darwin":
+        return []
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []   # the sitting needs the owner at the screen: a dispatched run can neither sit it nor tell anyone
+    import common  # noqa: E402 — rc-hosts is wharf-runs': through common.tool(), absent → nothing (G8's way)
+    tool = common.tool("rc-hosts")
+    if not tool or not tool.exists():
+        return []
+    try:
+        r = subprocess.run([sys.executable, str(tool), "--owed"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):  # a note is never worth a session start
+        return []
+    line = r.stdout.strip() if r.returncode == 0 else ""
+    return [f"⚠ {line}"] if line else []
+
+
 def merge_driver_note(repos):
-    """Each tended repo's own `merge.union.driver` names wharf's list-merge (bin/list-merge's header: a TODO.md
+    """Each tended repo's own union and keel drivers name wharf's list-merge (bin/list-merge's header: a TODO.md
     or CHANGELOG.md merged by item, any other union file as union; per repo, never global, and never over a
-    driver the repo set itself). One `git config` read per repo when it is set; a repo without it merges those
+    driver the repo set itself). The keel driver delegates header derivation to keel, else text-merges.
+    Two `git config` reads per repo when set; a repo without it merges list
     files as plain union, so a failure here is one line, never a stop."""
     tool = Path(__file__).resolve().parent.parent / "bin" / "list-merge"
     if not tool.exists():
@@ -1222,7 +1427,9 @@ def sheep_notes():
     E1, R1): a `sessionpipe install` or `update` rewrites every entry ungated, and from then on
     a vault session reports like any other. One read of settings.json while sessionpipe is
     not installed; quiet while every entry is gated. On a Mac where the control daemon is paired,
-    also what `sheep control` would fix and a plist only `pair` repairs (session-listen B1)."""
+    also what `sheep control` would fix and a plist only `pair` repairs (session-listen B1); a new
+    repo, when it is the only thing to fix, is added to the daemon's folders here, one line saying so
+    (sheep's control_heal; control-autoadd, 2026-11-14)."""
     if os.environ.get("CLAUDE_HOOK_NO_SHEEP"):  # the suites (the switch checkpoint.py and keel use for the page mirror too): this Mac's hooks and daemon are not theirs
         return []
     import common  # noqa: E402 — sheep is keel's: through common.tool(), absent → nothing
@@ -1233,8 +1440,7 @@ def sheep_notes():
         if not tool or not tool.exists() or not any(p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
                                         for p in lives):
             return []
-        from importlib.machinery import SourceFileLoader
-        mod = SourceFileLoader("sheep", str(tool)).load_module()
+        mod = common.load_source("sheep", str(tool))
         total, _, _, _, dark = mod.hook_totals()
     except Exception as exc:  # never worth a session start
         return [f"⚠ sheep check: {exc}"]
@@ -1246,13 +1452,116 @@ def sheep_notes():
         out.append(f"⚠ sessionpipe: {', '.join(str(p.parent) for p in dark)} never hooked — "
                    f"its sessions do not reach the page mirror; run {tool} gate")
     try:  # the control daemon on a paired Mac (session-listen B1): a repo it cannot reach, a stale plist
-        out.extend(mod.control_notes())
+        heal = getattr(mod, "control_heal", None)   # a sheep from before control-autoadd only notes
+        out.extend(heal() if heal else mod.control_notes())
     except Exception as exc:
         out.append(f"⚠ sheep control: {exc}")
     return out
 
 
+TOOLS_FETCH_ENV = "REGATTA_TOOLS_FETCH"   # unset or empty: detached; `inline`: in place (the suite); else off
+TOOLS_FAILED = "fetch-failed"             # in the tool dir: what the last fetch could not get, one line a tool
+TOOLS_STARTED = "fetch-started"           # in the tool dir: touched when a detached fetch starts
+TOOLS_EVERY = 3600                        # seconds between detached fetches: a failing or running one is not
+                                          # started again at every session start (offline, or ten starts at once)
+
+
+def fetch_due(d):
+    """True, and the start stamped, when no detached fetch started in the last TOOLS_EVERY seconds. A stamp
+    that will not read or write says no: a start never forks a download it cannot account for."""
+    stamp = Path(d) / TOOLS_STARTED
+    try:
+        age = time.time() - stamp.stat().st_mtime
+        if 0 <= age < TOOLS_EVERY:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+        os.utime(stamp)
+    except OSError:
+        return False
+    return True
+
+
+def tools_wanted():
+    """(qualitylib, its tools table, [names]) of the quality gate's binaries this system fetches at a session
+    start (each tool's `sync` list) and lacks at the pinned version."""
+    import qualitylib as Q
+    env = os.environ
+    tools = Q.load_tools(env)
+    d = Q.tool_dir(env)
+    want = [n for n, t in sorted(tools.items()) if Q.os_name(env) in t.get("sync", [])
+            and not Q.fetched(Q.pinned_path(d, n, t["version"]))]
+    return Q, tools, want
+
+
+def fetch_tools():
+    """Fetch what tools_wanted() names, drop each tool's other versions, and keep what failed for the next start."""
+    Q, tools, want = tools_wanted()
+    d = Path(Q.tool_dir(os.environ))
+    for old in d.glob(".fetch-*"):   # a killed fetch's work folder (its own cleanup never ran), once a day old
+        try:
+            if old.is_dir() and time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    bad = []
+    for n in want:
+        try:
+            Q.fetch_tool(n, str(d), os.environ, tools)
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            bad.append(f"✗ {n} {tools[n]['version']} not fetched: {exc}")
+            continue
+        for old in d.glob(n + "-*"):
+            if old.is_dir() and old.name != f"{n}-{tools[n]['version']}":
+                shutil.rmtree(old, ignore_errors=True)
+    record = d / TOOLS_FAILED
+    if bad or (want and record.exists()):   # emptied, never unlinked: a parallel start's tools_notes may be reading it
+        d.mkdir(parents=True, exist_ok=True)
+        write_atomic(record, "".join(b.replace("\n", " ") + "\n" for b in bad))
+
+
+def spawn_tools():
+    """fetch_tools() in a detached child, so the start never waits on a download; nothing when nothing is
+    missing, when the hooks are kept offline, or when REGATTA_TOOLS_FETCH says off."""
+    mode = os.environ.get(TOOLS_FETCH_ENV, "")
+    if mode not in ("", "inline") or os.environ.get("CLAUDE_HOOK_NO_GITHUB") or not tools_wanted()[2]:
+        return
+    if mode == "inline":
+        fetch_tools()
+        return
+    import qualitylib as Q
+    if not fetch_due(Q.tool_dir(os.environ)):
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--tools-run"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def tools_notes():
+    """What the last fetch could not get, once per distinct set of lines (scope_files_notes' way)."""
+    import qualitylib as Q
+    record = Path(Q.tool_dir(os.environ)) / TOOLS_FAILED
+    said = record.with_name(TOOLS_FAILED + ".said")
+    try:
+        text = record.read_text()
+    except FileNotFoundError:
+        text = ""
+    if text == (said.read_text() if said.exists() else ""):
+        return []
+    said.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(said, text)
+    return [f"quality tools: {l}" for l in text.splitlines()]
+
+
 def main():
+    if sys.argv[1:2] == ["--tools-run"]:  # spawn_tools' detached child
+        fetch_tools()
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--worktrees":
         repo = primary(Path(sys.argv[2] if len(sys.argv) > 2 else ".").expanduser())
         if repo is None:
@@ -1348,6 +1657,16 @@ def main():
         scopes = [f"⚠ scope workspaces: {exc}"]
     for_user.extend(scopes)
     for_model.extend(scopes)
+    try:  # after the fast-forward: the confidential set is the registry's current one; never costs the start
+        drive = drive_limits_notes()
+    except Exception as exc:
+        drive = [f"⚠ Drive limits: {exc}"]
+    try:  # its own try: a slow inline ensure must not drop the note just read (and marked said)
+        spawn_drive_limits()
+    except Exception as exc:
+        drive.append(f"⚠ Drive limits: {exc}")
+    for_user.extend(drive)
+    for_model.extend(drive)
     # The secrets lines are for both readers: the owner acts on a `!!`, the model must not
     # build on a key that is still `--` waiting.
     secrets = secrets_notes(primary(cwd))
@@ -1356,10 +1675,21 @@ def main():
     u, m = user_settings_notes()
     for_user.extend(u)
     for_model.extend(m)
+    tools = []   # the quality gate's binaries: a detached fetch, a failure said once at a later start (code-quality S3)
+    for step in (tools_notes, spawn_tools):   # apart: a spawn that raises never drops the notes already marked said
+        try:
+            tools += step() or []
+        except Exception as exc:  # cq: broad-except a fetch fault never costs the session start
+            tools.append(f"⚠ quality tools: {exc}")
+    for_user.extend(tools)
+    for_model.extend(tools)
     for_user.extend(merge_driver_note(repos))  # the owner's: set once per repo, said once
     sheep = sheep_notes()  # both readers: the model can run the fix, the owner sees the leak
     for_user.extend(sheep)
     for_model.extend(sheep)
+    sitting = sitting_notes()  # both readers, attended only: the owner sits it, the model can start it at the owner's screen
+    for_user.extend(sitting)
+    for_model.extend(sitting)
     emit(for_user, for_model)
 
 
@@ -1390,9 +1720,10 @@ def record_account(data):
         # stale SMB mount blocks is_dir/open for tens of seconds — session start must never wait on
         # it (review 2026-10-06). The child loads usage-report for data_dir() and this_host().
         script = (
-            "import json, sys, time\n"
-            "from importlib.machinery import SourceFileLoader\n"
-            "ur = SourceFileLoader('usage_report', sys.argv[1]).load_module()\n"
+            "import importlib.machinery, importlib.util, json, sys, time\n"
+            "ld = importlib.machinery.SourceFileLoader('usage_report', sys.argv[1])\n"
+            "ur = sys.modules['usage_report'] = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))\n"
+            "ld.exec_module(ur)\n"  # cq: path-load a fresh child with no core loads one peer
             "f = ur.data_dir() / ur.this_host() / 'accounts.jsonl'\n"
             "f.parent.mkdir(parents=True, exist_ok=True)\n"
             "with f.open('a') as fh:\n"

@@ -8,6 +8,8 @@
   tend --dry-run [<checkout>…]  `sync.py --worktrees` in each instead: what the pass would do to
                                 each worktree, and why — acts on nothing (the R5 probe)
   tend --list                   the checkouts a bare `tend` visits, one per line
+  tend --mirror [--dry-run]     the transcript mirror alone (below), what the clock's hourly job runs;
+                                --dry-run prints each host's rsync line and pulls nothing
 
 Why (docs/record/aurora-sequence-2026-10-04.md E1, E2): sync.py tends only the repo a session
 opens plus the two knowledge repos, so a repo nobody opens keeps its dead worktrees forever —
@@ -24,14 +26,45 @@ Callers: bin/weekly-run before Aurora's sessions (laptop), bin/health after its 
 (the other Mac, behind HEALTH_TEND). Each repo gets TEND_TIMEOUT seconds (600: what Claude Code gives the same pass as a hook —
 a first push can take ~85 s, and a kill between sync.py's commit and its sync-unpushed marker
 leaves a commit nothing retries); one that runs out or fails costs only itself and prints `FAILED <repo>: <why>`. Exit 1 when any repo failed, so the
-caller can post one bulletin line; 0 otherwise. TEND_SYNC replaces the sync.py command for the
+caller can post one bulletin line; 0 otherwise. A push origin refused because the branch fell behind
+it (non-fast-forward, or fetch first) is not a failure of the tend: sync.py keeps the commit and its
+sync-unpushed marker, the rest of the pass ran, and the branch is its owner's to rebase or drop. It
+prints `WARN <repo>: …` and the repo counts as tended (embark 2026-10-24 D13: on 10-18 one stale
+branch's refused push left the overlay repo "not tended" and its dead worktrees unswept). TEND_SYNC replaces the sync.py command for the
 suite (a real tend would push the real repos). Stdlib only.
+
+The transcript mirror (embark 2026-11-02 D6, taken as A: the dream read 371 of 845 sessions, this Mac's
+alone): a bare `tend` first pulls every host `wharf/transcript-mirror` names (one ssh destination per line,
+an alias the existing ssh pair answers; this host's own name skipped) into the config dir's
+`wharf/transcripts/<host>/`, which aurora's week-digest reads as a second source labelled by host; `tend
+--mirror` runs that step alone, hourly, as a script job of the clock (`clock schedule transcript-mirror --run
+'<tend> --mirror' --trigger hourly --launchd --label dev.regatta.wharf.transcript-mirror`: a label the clock's
+own script list holds, and wharf-runs/clock-scripts must where an overlay writes it). It is pulled from this
+side: one rsync per host over ssh (BatchMode), `-rt --delete` and no `-l`, `-L` or `-a`, so a link is
+skipped and never followed (AGENTS.md: a link-following copy hydrates a synced drive folder), the files the
+core's mirror_filters names and nothing else: projects/transcripts/<repo>/*.jsonl and the
+.claude*/projects/<…-projects-…>/*.jsonl of that host's home. The fence: the registry is judged first
+(registry_unreadable: a torn one mirrors nothing), every confidential scope's folders are excluded by
+name before any include, and after the pull any folder of the mirror mirror_fence fences is removed (a scope
+made confidential since the last pull; rsync's --delete keeps an excluded file). A mirror folder, a folder
+between it and the config dir, or one of its own layers (projects, projects/transcripts, .claude*,
+.claude*/projects) that is a link refuses its host, and the prune never removes through a link. A host's
+label is its host part normalized as the core's host_name() is (lower case, `[^a-z0-9-]` as `-`, a domain
+dropped), so this host's own name is skipped in any case and with any domain; an alias that is no form of
+the name is pulled like any other host, so the list names the other hosts only. A host that does not answer is one
+`WARN mirror <host>` line: in a bare tend it never fails the tend (a laptop asleep at night), under
+--mirror it is exit 1. TEND_RSYNC and TEND_SSH replace rsync and ssh for the suite; TEND_MIRROR_TIMEOUT
+(1800 s) caps one host's pull. No key, no mirror and no line.
 """
 import json
 import os
+import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent  # this module, wharf: sync.py is its hook (B6)
@@ -41,7 +74,23 @@ core_path.require()
 import common  # noqa: E402
 
 TIMEOUT = float(os.environ.get("TEND_TIMEOUT") or 600)  # sync.py's budget as a hook (its TEND_BUDGET note)
-OPTIONS = ("--dry-run", "--list")
+# How a refused push reads in sync.py's note: checkpoint.publish() keeps push_error()'s line,
+# `! [rejected]  <branch> -> <branch> (non-fast-forward) — not forced`, cut at 160 characters, so a
+# branch name of 59 characters or more loses the reason in parentheses: the `! [rejected]` tag at the
+# line's head is what is matched first (a hook's or a protection's `[remote rejected]` does not hold it,
+# and reads FAILED). The reasons and git's old fast-forwards hint are still accepted, for a note in an
+# older shape; "failed to push some refs" alone matches none of these and reads FAILED.
+REFUSED = ("! [rejected]", "Note about fast-forwards", "(non-fast-forward)", "(fetch first)")
+
+
+def stale_push(line):
+    """A line reporting a push that origin refused because the branch is behind it."""
+    return "push of " in line and " failed: " in line and any(r in line for r in REFUSED)
+OPTIONS = ("--dry-run", "--list", "--mirror")
+MIRROR_KEY = "wharf/transcript-mirror"
+MIRROR_TIMEOUT = float(os.environ.get("TEND_MIRROR_TIMEOUT") or 1800)
+# an ssh destination, never an option: a word of letters, digits, `.`, `_` and `-`, a user@ before it allowed
+DEST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)$")
 
 
 def tend(repo, dry):
@@ -68,12 +117,191 @@ def tend(repo, dry):
     msg = (out.get("systemMessage") or "").lstrip("⇣ ").strip()
     if msg.startswith("⚠ sync hook failed"):
         return False, [f"FAILED {repo.name}: {msg}"]
-    if any("⚠" in line and "failed" in line for line in msg.splitlines()):
+    # sync.py joins its notes with " · " on one line (emit()), so judge each note, not each line
+    failed = [n for n in re.split(r"\n| · ", msg) if "⚠" in n and "failed" in n]
+    if any(not stale_push(line) for line in failed):
         # a step inside the pass failed (the worktree pass, a commit, the branch report) — the
         # rest of the message stands, but the repo was not fully tended
         return False, [f"FAILED {repo.name}: {msg}"]
     # sync.py names the repo itself ("the home repo: main +1 from origin"); a quiet one says nothing
-    return True, [msg if msg.startswith(f"{repo.name}:") else f"{repo.name}: {msg or 'nothing to say'}"]
+    said = msg if msg.startswith(f"{repo.name}:") else f"{repo.name}: {msg or 'nothing to say'}"
+    if not failed:
+        return True, [said]
+    n = len(failed)
+    return True, [said, f"WARN {repo.name}: origin refused {n} stale-branch push{'es' if n > 1 else ''} — "
+                        f"the commit stays local and is retried at each start; rebase or drop the branch"]
+
+
+def mirror_hosts():
+    """([(destination, label)], problems) from wharf/transcript-mirror: one ssh destination per line, its host
+    part (lower-cased) the folder's label; this host's own name is skipped. A word that is no destination, or two
+    that share a label, is a problem and never pulled."""
+    lines, why = common.config_read(MIRROR_KEY)
+    if why:
+        return [], [f"{common.CONFIG / MIRROR_KEY} {why}"]
+    me, out, problems, labels = common.host_name(), [], [], set()
+    for n, line in enumerate(lines or []):
+        if line.split() and line.split()[0].startswith(("#", "(")):
+            if not out and not problems and not any(l.split("#", 1)[0].strip() for l in lines[:n]):
+                problems.append(f"{common.CONFIG / MIRROR_KEY} opens with a note — no host read, nothing pulled")
+            # a note, by the core's rule (_split_note: a token opening with `#` or `(`); the overlay splits one word
+            # per line (AGENTS.md's Traps: `host # why` is written `host`, `#`, `why`), so its words follow on lines of
+            # their own and the list ends at the note's first line
+            break
+        word = line.split("#", 1)[0].strip()
+        if not word:
+            continue
+        m = DEST_RE.match(word)
+        if not m or len(word.split()) > 1:
+            problems.append(f"{common.CONFIG / MIRROR_KEY}: {word!r} is no ssh destination — not pulled")
+            continue
+        host = m.group(1).lower()
+        host = host if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0]   # an address keeps its dots' parts
+        label = re.sub(r"[^a-z0-9-]", "-", host).strip("-")
+        if not label or label == me:
+            continue
+        if label in labels:
+            problems.append(f"{common.CONFIG / MIRROR_KEY}: {label} named twice — pulled once")
+            continue
+        labels.add(label)
+        out.append((word, label))
+    return out, problems
+
+
+def linked(target):
+    """The first folder from the config dir's wharf/ down to TARGET that is a link, or one of TARGET's own layers
+    (projects, projects/transcripts, .claude*, .claude*/projects) that is; else None."""
+    p = common.CONFIG / "wharf"
+    for part in ("",) + target.relative_to(p).parts:
+        p = p / part
+        if p.is_symlink():
+            return p
+    layers = [target / "projects", target / "projects" / "transcripts"]
+    for d in sorted(target.glob(".claude*")) if target.is_dir() else []:
+        layers += [d, d / "projects"]
+    return next((d for d in layers if d.is_symlink()), None)
+
+
+def under(target, d):
+    """True when D is a folder inside TARGET by its real path, with no link between them."""
+    try:
+        rel = d.relative_to(target)
+        if any((target / Path(*rel.parts[:n + 1])).is_symlink() for n in range(len(rel.parts))):
+            return False
+        return os.path.realpath(d).startswith(os.path.realpath(target) + os.sep)
+    except (OSError, ValueError):
+        return False
+
+
+def prune(target, fence):
+    """Remove every folder of TARGET's two layers that fence() does not quote: a scope made confidential since
+    the last pull (rsync's --delete keeps an excluded file), a layout this rule does not read. Never through a
+    link (under()). Returns (removed, [folders that would not go])."""
+    n, stuck = 0, []
+    for d in sorted(target.glob("projects/transcripts/*")) + sorted(target.glob(".claude*/projects/*")):
+        if d.is_symlink() or not d.is_dir() or not under(target, d):
+            continue
+        if fence(str(d.relative_to(target) / "x.jsonl")) != "quote":
+            try:
+                shutil.rmtree(d)
+            except OSError:
+                pass
+            if d.exists():
+                stuck.append(d)
+            else:
+                n += 1
+    return n, stuck
+
+
+def quoted(target, fence):
+    """How many transcripts under TARGET the fence quotes."""
+    return sum(1 for f in list(target.glob("projects/transcripts/*/*.jsonl")) + list(target.glob(".claude*/projects/*/*.jsonl"))
+               if fence(str(f.relative_to(target))) == "quote")
+
+
+def pull(cmd):
+    """(rc, last lines of its output) for one rsync, in its own process group, killed whole at the timeout."""
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace", start_new_session=True)
+    except OSError as exc:
+        return 127, str(exc)
+    def stop():
+        # SIGTERM first: rsync removes its partial temp file on it, which a SIGKILL leaves in the mirror for good
+        # (`--exclude=*` shields it from --delete); SIGKILL only if it has not ended within 10 s
+        for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass
+            try:
+                p.communicate(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    try:
+        out, _ = p.communicate(timeout=MIRROR_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        stop()
+        return 124, f"no answer within {MIRROR_TIMEOUT:g} s"
+    except BaseException:   # Ctrl-C, or a SIGTERM main() turns into SystemExit: never leave rsync writing on its own
+        stop()
+        raise
+    tail = [l for l in (out or "").splitlines() if l.strip() and "skipping non-regular file" not in l]
+    return p.returncode, " ".join(tail[-2:])[-200:]
+
+
+def mirror(dry):
+    """(failed, lines) for the transcript mirror (the header's): one rsync per host the key names."""
+    hosts, problems = mirror_hosts()
+    lines = [f"WARN mirror: {p}" for p in problems]
+    if not hosts:
+        return bool(problems), lines
+    reg, torn = common.read_registry()
+    if torn:   # the fence fails closed: no scope's folders can be told, so nothing is pulled
+        return True, lines + [f"WARN mirror: the registry {common.repos_json()} does not read, so no confidential "
+                              f"scope's folders can be told — nothing pulled"]
+    reg = reg or {}
+    if not hasattr(common, "mirror_filters"):   # a core older than the rule (a plugin install): nothing pulled
+        return True, lines + ["WARN mirror: the regatta core predates mirror_filters — update the regatta plugin; nothing pulled"]
+    filters, fence = common.mirror_filters(reg), common.mirror_fence(reg=reg)
+    rsync = shlex.split(os.environ.get("TEND_RSYNC") or "rsync")
+    ssh = os.environ.get("TEND_SSH") or "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    failed = bool(problems)
+    for dest, label in hosts:
+        target = common.MIRROR_DIR / label
+        cmd = rsync + ["-rt", "--delete", "-e", ssh] + filters + [f"{dest}:./", f"{target}/"]
+        if dry:
+            lines.append(f"mirror {label}: would run {shlex.join(cmd)}")
+            continue
+        try:
+            link = linked(target)
+            if link:
+                failed = True
+                lines.append(f"WARN mirror {label}: {link} is a link — never pulled through one (a synced drive folder)")
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            rc, said = pull(cmd)
+            if linked(target):   # a link the pull left (an rsync that wrote one): refuse before the prune walks it
+                failed = True
+                lines.append(f"WARN mirror {label}: {linked(target)} is a link after the pull — not pruned, not stamped")
+                continue
+            gone, stuck = prune(target, fence)   # whatever rsync's exit: a pull cut short may still have copied
+            if stuck:
+                failed = True
+                lines.append(f"WARN mirror {label}: {len(stuck)} fenced folder(s) would not go, {stuck[0]} first — "
+                             "week-digest still fences them")
+            if rc not in (0, 24):   # 24: a file vanished as it was read (a transcript rotated), the rest pulled
+                failed = True
+                lines.append(f"WARN mirror {label}: rsync exit {rc}: {said or 'no output'} — what it pulled before stands")
+                continue
+            (common.MIRROR_DIR / f"{label}.at").write_text(f"{int(time.time())}\n")
+            lines.append(f"mirror {label}: {quoted(target, fence)} transcript(s) in {target}"
+                         + (f", {gone} fenced folder(s) removed" if gone else ""))
+        except OSError as exc:   # a file where the folder goes, a full disk: this host's, never the tend's
+            failed = True
+            lines.append(f"WARN mirror {label}: {exc}")
+    return failed, lines
 
 
 def main():
@@ -82,6 +310,23 @@ def main():
     if bad:  # `--dryrun` would otherwise run the writing pass over every repo
         sys.exit(f"tend: unknown option {bad[0]}\n" + __doc__.split("\n\n")[0])
     dry = "--dry-run" in args
+    # a SIGTERM (launchd's stop, a timeout) ends tend through SystemExit, so pull() stops its rsync first
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if "--mirror" in args:
+        if "--list" in args or any(not a.startswith("--") for a in args):
+            sys.exit("tend: --mirror takes no checkout and no --list")
+        failed, lines = mirror(dry)
+        if lines:
+            print("\n".join(lines), flush=True)
+        sys.exit(1 if failed else 0)
+    if "--list" not in args and not any(not a.startswith("--") for a in args):
+        # a bare tend's first step: a WARN line at most, never a failed tend (the header)
+        try:
+            lines = mirror(dry)[1]
+        except Exception as exc:   # whatever the mirror meets, the repos are still tended
+            lines = [f"WARN mirror: {type(exc).__name__}: {exc}"]
+        if lines:
+            print("\n".join(lines), flush=True)
     paths = [Path(a).expanduser().absolute() for a in args if not a.startswith("--")] or common.cloned_repos()
     if not paths:  # a broken repos.json must not pass for a clean tend
         sys.exit(f"FAILED tend: no repos — {common.repos_json() or 'the registry (CLAUDE_REPOS_JSON, or wharf/repos.json in the config dir)'} unreadable, or none cloned here")

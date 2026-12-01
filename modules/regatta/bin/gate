@@ -7,10 +7,9 @@
     gate check                         every table validates (the core's, the module's beside it, each
                                        module's own), overrides ignored
 
-From Python (the same loader bin/jev uses):
+From Python (the core's loader, as for bin/jev):
 
-    from importlib.machinery import SourceFileLoader
-    gate = SourceFileLoader("gate", "<regatta checkout>/modules/regatta/bin/gate").load_module()
+    gate = common.load_source("gate", "<regatta checkout>/modules/regatta/bin/gate")
     row = gate.resolve("sparks.shape")             # None when off + skip; GateOff when off + fail
     cmd = ["claude", "-p", *gate.claude_flags(row)]  # --model, and --effort when the row sets one
     r = gate.classify("sparks.redact", {"s1": "…"}, "Is this sentence sensitive?",
@@ -66,7 +65,9 @@ classify(): items in, a label per item out. `labels` is {label: description}, 2-
   with an enum of the labels per id (probed 2026-10-04 on 2.1.289: the answer arrives in
   `structured_output`; `result` is parsed when it does not). p is None: Claude gives a label,
   and nobody applies a threshold to it. Every id must carry a listed label; one retry, then
-  GateError — a missing id is never read as "no".
+  GateError — a missing id is never read as "no". `reason=True` (scope-judge-override, 2026-11-19)
+  asks each id for {label, reason}, the reason one line why, and returns it as the item's `reason`; a
+  reply of a bare label still reads, its reason None. The Jev adapter gives none (reason None).
 - Guarded sources (bin/jev's GUARDED, one home): `approved` is a dict keyed by vendor
   (typesafe, anthropic, openai, google); the resolved vendor's quote is required and logged. A repo of a
   confidential scope (the registry's `scopes`) is guarded the same way for every vendor but
@@ -90,7 +91,6 @@ import subprocess
 import sys
 import threading
 import time
-from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The table: GATE_TABLE (a suite, one shell — never exported, or `set`'s on-main guard is off),
@@ -119,6 +119,32 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ENV_KEYS = ("provider", "model", "effort", "threshold", "batch", "when_off")
 ENV_OWN = ("GATE_TABLE", "GATE_LOG")  # the gate's own variables, never an override
 CLAUDE_TIMEOUT = 600
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 class GateError(RuntimeError):
@@ -475,12 +501,14 @@ _JEV, _JEV_LOCK = None, threading.Lock()
 
 
 def _jev_module():
-    """bin/jev, loaded once: review-gate classifies from 8 threads, and load_module() run
-    concurrently can drop the module from sys.modules under another thread (Python 3.9)."""
+    """bin/jev, loaded once, under this lock: review-gate classifies from 8 threads, and two loads
+    of one name at once can drop the module from sys.modules under another thread (load_module() on
+    Python 3.9 did; load_source holds no import lock at all). jev reaches the core itself, so this
+    file loads it with its own copy."""
     global _JEV
     with _JEV_LOCK:
         if _JEV is None:
-            _JEV = SourceFileLoader("jev", os.path.join(HERE, "jev")).load_module()
+            _JEV = _load_source("jev", os.path.join(HERE, "jev"))
         return _JEV
 
 
@@ -499,8 +527,9 @@ def _log(rec):
 
 
 def classify(site, items, ask, labels, context=None, source=None, approved=None, caller=None,
-             timeout=None, attempts=None, table=None):
-    """{items: {id: {label, p}}, provider, model, cost_usd, ms}; None when off + skip."""
+             timeout=None, attempts=None, table=None, reason=False):
+    """{items: {id: {label, p}}, provider, model, cost_usd, ms}; None when off + skip. REASON: each item
+    also carries `reason`, one line why (Claude's; None from Jev or a reply that gave none)."""
     if not isinstance(items, dict) or not items:
         raise GateError("%s: items is a non-empty map id -> text" % site)
     if not isinstance(labels, dict) or not 2 <= len(labels) <= 255:
@@ -532,7 +561,7 @@ def classify(site, items, ask, labels, context=None, source=None, approved=None,
             out = _classify_jev(jev, row, items, ask, labels, context, source, quote, caller or site,
                                 timeout, attempts)
         elif prov == "claude":
-            out = _classify_claude(row, items, ask, labels, context, timeout)
+            out = _classify_claude(row, items, ask, labels, context, timeout, reason)
         else:
             raise GateError("%s: provider %s has no classify adapter yet" % (site, prov))
     except Exception as e:
@@ -547,14 +576,17 @@ def classify(site, items, ask, labels, context=None, source=None, approved=None,
     return out
 
 
-def vet(row, source, approved=None):
+def vet(row, source, approved=None, allowlisted=False):
     """The guarded-source rule for a resolved ROW sending data from SOURCE (a repo name): the vendor's
     quote from APPROVED when one is needed, else None; GateError when it is needed and missing. A
     guarded source needs it for every vendor; a confidential scope's repo (or an unknown source while a
-    scope is confidential, or any while the registry is unreadable) for every vendor but Anthropic."""
+    scope is confidential, or any while the registry is unreadable) for every vendor but Anthropic.
+    ALLOWLISTED: the caller (wharf's council, harness's research mode for it) read bin/jev's council_scope and
+    found SOURCE's scopes naming this row's provider — the owner's standing yes for the confidential part alone
+    (2026-11-16); a guarded source still needs its quote."""
     site, jev = row.get("site"), _jev_module()
     vendor = VENDOR.get(row["provider"], row["provider"])
-    if not (source in jev.GUARDED or (vendor != "anthropic" and jev.confidential(source))):
+    if not (source in jev.GUARDED or (vendor != "anthropic" and not allowlisted and jev.confidential(source))):
         return None
     if not isinstance(approved, dict):
         raise GateError("%s: refused: data from %s needs %s's quote per vendor — "
@@ -624,7 +656,7 @@ def _classify_jev(jev, row, items, ask, labels, context, source, quote, caller, 
     return {"items": res, "model": model, "cost_usd": cost}
 
 
-def _claude_prompt(items, ask, labels, context):
+def _claude_prompt(items, ask, labels, context, reason=False):
     parts = []
     if context:
         parts += ["Context:", context, ""]
@@ -632,7 +664,11 @@ def _claude_prompt(items, ask, labels, context):
     parts += ["- %s: %s" % (k, v or "") for k, v in labels.items()]
     parts += ["", "Items, one per line as `id: text`:"]
     parts += ["%s: %s" % (i, _text(x).replace("\n", " ")) for i, x in items.items()]
-    parts += ["", "Reply with only a JSON object mapping each id to exactly one of the labels."]
+    if reason:
+        parts += ["", "Reply with only a JSON object mapping each id to {\"label\": exactly one of the labels, "
+                  "\"reason\": one line, at most 200 characters, saying what in the text decided the label}."]
+    else:
+        parts += ["", "Reply with only a JSON object mapping each id to exactly one of the labels."]
     return "\n".join(parts)
 
 
@@ -647,20 +683,32 @@ def _claude_reply(res, items, labels):
             return None, "the reply is not JSON: %r" % txt[:120]
     if not isinstance(got, dict):
         return None, "the reply is not a JSON object"
-    bad = [i for i in items if not isinstance(got.get(i), str) or got.get(i) not in labels]
+    # an id's answer: a bare label, or {label, reason} when the reason was asked (a bare label still reads)
+    def label_of(a):
+        return a.get("label") if isinstance(a, dict) else a
+    bad = [i for i in items if not isinstance(label_of(got.get(i)), str) or label_of(got.get(i)) not in labels]
     if bad:
         return None, "no listed label for %s (got %r)" % (", ".join(bad[:5]), [got.get(i) for i in bad[:5]])
-    return {i: {"label": got[i], "p": None} for i in items}, None
+    out = {}
+    for i in items:
+        a = got[i]
+        why = a.get("reason") if isinstance(a, dict) else None
+        out[i] = {"label": label_of(a), "p": None,
+                  "reason": " ".join(why.split())[:300] if isinstance(why, str) and why.strip() else None}
+    return out, None
 
 
-def _classify_claude(row, items, ask, labels, context, timeout):
+def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
+    one = ({"type": "object", "additionalProperties": False, "required": ["label", "reason"],
+            "properties": {"label": {"enum": list(labels)}, "reason": {"type": "string"}}}
+           if reason else {"enum": list(labels)})
     schema = {"type": "object", "additionalProperties": False, "required": list(items),
-              "properties": {i: {"enum": list(labels)} for i in items}}
+              "properties": {i: one for i in items}}
     cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *claude_flags(row), "--output-format", "json",
            "--tools", "", "--setting-sources", "", "--no-session-persistence",
            "--json-schema", json.dumps(schema)]
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
-    prompt, cost, why = _claude_prompt(items, ask, labels, context), 0.0, None
+    prompt, cost, why = _claude_prompt(items, ask, labels, context, reason), 0.0, None
     for _ in range(2):  # one retry on a bad reply, then raise
         try:
             p = subprocess.run(cmd, input=prompt, env=env, capture_output=True, text=True,

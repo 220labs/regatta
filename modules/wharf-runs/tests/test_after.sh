@@ -13,6 +13,7 @@ unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDECODE CLAUDE_CODE_DIS
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
@@ -36,7 +37,7 @@ export DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_DEFAULT_ON= DISPATCH_HOST=lapt
 # predecessors' builder elsewhere, so REPO's reflog holds none of their commits (only a recorded sighting does)
 git init -q --bare "$T/origin.git"
 git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
-(cd "$T/repo" && printf -- '- physical: none\n' > AGENTS.md && echo x > f && git add . && git commit -qm init && git push -q origin main)
+(cd "$T/repo" && printf -- '# Test repository\n' > AGENTS.md && echo x > f && git add . && git commit -qm init && git push -q origin main)
 git clone -q "$T/origin.git" "$T/other" 2>/dev/null
 OG=(git -C "$T/other")
 BR=claude/laptop/2026-10-29
@@ -61,8 +62,8 @@ L="$B/landed.py"
 export LANDED_NO_GH=1   # road 3 (GitHub's merged PR) is never asked of a fixture path
 judge() { python3 "$L" judge "$T/repo" "$BR-$1" "${@:2}"; }
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; QL="$HL/Logs/claude-weekly/queue.jsonl"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; JD="$HOME"/.local/state/wharf-runs/jobs; QL="$HL/Logs/claude-weekly/queue.jsonl"
 QC=(--cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
 QGIT=(git --git-dir="$T/queue.git")
 cat > "$T/qget.py" <<'PY'
@@ -74,7 +75,7 @@ qget() { local k=$1; shift; "${QGIT[@]}" show "refs/regatta/queue:queue/$k.json"
 qreset() {
   "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
   rm_own "$HL/Caches/run-seed/queue" "$HL/Caches/run-seed/queue-local" "$HL/Logs/claude-weekly/run-seed-runs"
-  rm_own "$LA"/*.plist; rm -f "$T/calls" "$QL"
+  rm_own "$LA"/*.plist "$JD"/*.plist; rm -f "$T/calls" "$QL"
 }
 enq() { python3 "$QB" enqueue --repo "$T/repo" --branch "$BR-$1" "${QC[@]}" "${@:2}"; }
 
@@ -163,7 +164,7 @@ has "$T/out" "after $BR-alpha (waiting not on origin/main yet" "the row says aft
 land alpha
 python3 "$QB" claim "${QC[@]}" > "$T/out"
 check "$(qget repo--step state)" "claimed" "the predecessor merged on origin: the next claim takes the entry"
-P=$(ls "$LA"/org.example.claude.dispatch.repo.step.q*.plist 2>/dev/null | head -1)
+P=$(ls "$JD"/org.example.claude.dispatch.repo.step.q*.plist 2>/dev/null | head -1)
 check "$(plistget "$P" ProgramArguments 2>/dev/null | python3 -c 'import json,sys; a=json.load(sys.stdin); i=a.index("--after"); print(a[i+1].rsplit("-",1)[-1], a[-2])')" "alpha --from-queue" \
   "  its job is handed --after <predecessor>, to merge origin/main first"
 qreset
@@ -222,6 +223,62 @@ has "$T/out" "holds origin/main already" "  again: nothing to merge"
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after); not running" "a conflicting merge: FAILED"
 check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  and aborted, the worktree as it was"
+has "$T/out" "== --after: unmerged f-next" "  naming the unmerged path"
+# node-git-identity: a merge git refuses with no conflict (no committer identity on this host, as a node's plain
+# hostname gave none) is a host failure, handed back through host_fail; never "conflicts", which dropped the entry.
+# under set -u bash 3.2 (the Macs' nightly) reads an empty array as unbound: qctx is never empty here, and the one-shot
+# (whose afters landed.py would judge) runs under set +u
+git -C "$T/wt" reset -q --hard origin/main; (cd "$T/wt" && echo n2 > f-next2 && git add -A && git commit -qm next2)
+main_edit f-other "main moves on, no clash"
+printf '[init]\n\tdefaultBranch = main\n' > "$T/noident"
+eval "$(sed -n '/^host_fail() {/,/^}/p; /^queue_refused() {/,/^}/p' "$B/dispatch")"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; set +u; afters=(); fromq=""; self_host=laptop   # a one-shot: the real host_fail says FAILED
+  dry=0; start=0; probe=0
+  export GIT_CONFIG_GLOBAL="$T/noident" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: merging origin/main into $BR-next failed on laptop with no conflict (--after; git: fatal: " "no committer identity: a host failure with git's own words"
+hasnt "$T/out" "conflicts (--after)" "  never called a conflict"
+has "$T/out" "rc=1" "  and no start"
+check "$([ -e "$(git -C "$T/wt" rev-parse --git-dir)/MERGE_HEAD" ] && echo merging || echo clean)" "clean" "  the worktree as it was"
+cat > "$T/refuse.py" <<'PY'
+import sys
+assert sys.argv[1:5] == ["refused", "fleet:x", "--label", ""]
+assert "--host-failure" in sys.argv
+print("queue took host failure")
+PY
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; self_host=laptop
+  dry=0; start=0; probe=0; qctx=(--host laptop); Q="$T/refuse.py"
+  q_done() { echo "claim released"; }
+  export GIT_CONFIG_GLOBAL="$T/noident" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+  after_merge; echo "rc=$? qback=${qback:-0} qnoclaim=${qnoclaim:-}" ) > "$T/out" 2>&1
+has "$T/out" "queued again: merging origin/main into $BR-next failed on laptop with no conflict" "  a claimed entry is handed back through the real host_fail and queue_refused"
+has "$T/out" "queue took host failure" "  the queue received --host-failure"
+has "$T/out" "claim released" "  the old claim is released"
+has "$T/out" "qback=1 qnoclaim=refused" "  cleanup keeps the queued entry and starts no next claim"
+hasnt "$T/out" "FAILED:" "  the handed-back entry is never reported dropped"
+has "$T/out" "rc=1" "  and still no start"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== --after: merged origin/main into $BR-next" "  with an identity, the same merge goes through"
+# A host's local edits can also refuse a clean merge. Keep those edits and return the claim with Git's error.
+main_edit f-other "another landing"
+printf 'local work\n' > "$T/wt/f-other"
+cp "$T/wt/f-other" "$T/local-work"
+before=$(git -C "$T/wt" rev-parse HEAD)
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; self_host=laptop
+  dry=0; start=0; probe=0; qctx=(--host laptop); Q="$T/refuse.py"
+  q_done() { echo "claim released"; }
+  after_merge; echo "rc=$? qback=${qback:-0} qnoclaim=${qnoclaim:-}" ) > "$T/out" 2>&1
+has "$T/out" "queued again: merging origin/main into $BR-next failed on laptop with no conflict" "local edits refusing the merge: the claim is handed back"
+has "$T/out" "Your local changes to the following files would be overwritten by merge" "  Git's real error is reported"
+has "$T/out" "qback=1 qnoclaim=refused" "  cleanup preserves the queued entry"
+has "$T/out" "rc=1" "  no run starts"
+hasnt "$T/out" "conflicts (--after)" "  local edits are never called a branch conflict"
+check "$(git -C "$T/wt" rev-parse HEAD)" "$before" "  the branch tip stays as it was"
+check "$(cmp -s "$T/wt/f-other" "$T/local-work"; echo $?)" 0 "  local work is preserved"
+git -C "$T/wt" checkout -- f-other
 ( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-never"); fromq=""
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: --after $BR-never has not landed" "a one-shot with no claim judges its predecessors at fire time"
@@ -235,11 +292,11 @@ check "$(grep -c 'for b in ${afters\[@\]+"${afters\[@\]}"}; do' "$B/dispatch")" 
 mkdir -p "$T/other/docs/handoff"; printf '# briefed\n\nAfter: %s\n\nBuild it.\n' "$BR-zeta" > "$T/other/docs/handoff/2026-10-29-briefed.md"
 "${OG[@]}" add -A; "${OG[@]}" commit -qm "Seed: briefed"; "${OG[@]}" push -q origin "$BR-briefed"; "${OG[@]}" checkout -q --detach
 git -C "$T/repo" fetch -q origin
-mv "$REGATTA_CONFIG/wharf-runs/queue-repo" "$T/queue-repo.off"
+mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.off"
 "$B/dispatch" "$BR-briefed" --repo "$T/repo" --on here > "$T/out" 2> "$T/err"; check "$?" "2" "a brief's After: line is read as --after: with no queue home, an unlanded predecessor refuses"
 has "$T/err" "--after $BR-zeta has not landed" "  naming the brief's predecessor"
 has "$T/err" "the next step waits for a run to end" "  in the cap's waiting words"
-mv "$T/queue-repo.off" "$REGATTA_CONFIG/wharf-runs/queue-repo"
+mv "$T/queue-repo.off" "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the S9 landing review's cases"
 cat > "$T/sticky.py" <<'PY'
@@ -359,6 +416,109 @@ python3 "$QB" claim "${QC[@]}" > "$T/out"
 check "$(qget repo--fl state)" "queued" "a fleet entry of kind landing: never claimed (no kind this queue runs)"
 check "$(cat "$HL/Caches/run-seed/queue/claims/"*.json 2>/dev/null | grep -c 'landing\.')" "0" "  no landing reservation"
 kill "$W" 2>/dev/null; { wait "$W"; } 2>/dev/null
+
+echo "a predecessor in another repo: --after REPO:BRANCH, judged in that repo's clone (chrome-run-gaps, 2026-11-19)"
+# a scope repo's step waited on a regatta branch, judged in its own clone, and read "waiting not on origin yet" for good
+qreset
+git init -q --bare "$T/origin2.git"
+git clone -q "$T/origin2.git" "$T/repo2" 2>/dev/null
+(cd "$T/repo2" && printf -- '# Second repository\n' > AGENTS.md && echo y > g && git add . && git commit -qm init && git push -q origin main)
+git clone -q "$T/origin2.git" "$T/other2" 2>/dev/null
+O2=(git -C "$T/other2")
+"${O2[@]}" checkout -q -B "$BR-xr" origin/main; echo xr > "$T/other2/f-xr"; "${O2[@]}" add -A; "${O2[@]}" commit -qm "build xr"
+"${O2[@]}" push -q origin "$BR-xr"; XS="$("${O2[@]}" rev-parse "$BR-xr"):$("${O2[@]}" rev-parse origin/main)"; "${O2[@]}" checkout -q --detach
+XW="$T/repo2:$BR-xr"
+python3 "$L" judge "$T/repo" "$BR-xr" > "$T/out"; check "$?" "3" "the other repo's branch, judged bare in the run's own repo: waiting (the case that never cleared)"
+python3 "$L" judge "$T/repo" "$XW" > "$T/out"; check "$?" "3" "judged as REPO:BRANCH before it lands: waiting, in that repo's clone"
+has "$T/out" "waiting not on origin/main yet" "  not on its origin/main yet"
+enq xstep --after "$XW" > "$T/out"; check "$?" "0" "enqueue --after REPO:BRANCH: queued"
+check "$(qget repo--xstep after | python3 -c 'import json, os, sys; a = json.load(sys.stdin)[0]; print(a["branch"].rsplit("-", 1)[-1], os.path.realpath(a["repo"]) == os.path.realpath(sys.argv[1]), a["work"])' "$T/repo2")" \
+  "xr True True" "  the entry records the predecessor's repo, and its sighting taken there"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--xstep state)" "queued" "a claim before the other repo's PR merged: skipped"
+python3 "$QB" list "${QC[@]}" > "$T/out"
+has "$T/out" ":$BR-xr (waiting not on origin/main yet" "  the row names the predecessor by its REPO:BRANCH word"
+"${O2[@]}" fetch -q origin; "${O2[@]}" checkout -q -B main origin/main
+"${O2[@]}" merge -q --no-ff -m "merge xr" "$BR-xr"; "${O2[@]}" push -q origin main; "${O2[@]}" checkout -q --detach
+python3 "$L" judge "$T/repo" "$XW" --sighting "$XS" > "$T/out"; check "$?" "0" "the other repo's PR merged: REPO:BRANCH reads landed (from the sighting the enqueue takes)"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--xstep state)" "claimed" "  and the next claim takes the waiting entry"
+P=$(ls "$JD"/org.example.claude.dispatch.repo.xstep.q*.plist 2>/dev/null | head -1)
+check "$(plistget "$P" ProgramArguments 2>/dev/null | python3 -c 'import json, sys; a = json.load(sys.stdin); i = a.index("--after"); print(a[i + 1].endswith(":" + sys.argv[1]) and ":" in a[i + 1])' "$BR-xr")" "True" \
+  "  its job is handed the REPO:BRANCH word, so the fired dispatch judges the same clone"
+qreset
+enq xgone --after "$T/no-such-repo:$BR-xr" > /dev/null 2> "$T/err"; check "$?" "2" "--after naming a repo with no clone here: refused"
+has "$T/err" "names a repo with no clone here" "  said so"
+enq xbad --after "../up:$BR-xr" > /dev/null 2> "$T/err"; check "$?" "2" "--after with a .. in its repo word: refused"
+enq xown --after "$T/repo:$BR-xother" > /dev/null; check "$(qget repo--xown after | python3 -c 'import json, sys; print("repo" in json.load(sys.stdin)[0])')" "False" \
+  "--after naming the run's own repo records a bare predecessor"
+qreset
+enq xbare --after "$BR-never-here" > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null; python3 "$QB" list "${QC[@]}" > "$T/out"
+has "$T/out" "a predecessor in another repo is --after REPO:BRANCH" "a bare predecessor never seen on the repo's origin: its row says how to name another repo's"
+qreset
+"$B/dispatch" "$BR-xd" --repo "$T/repo" --after "repo2:$BR-xr" --dry-run > /dev/null 2> "$T/err"
+hasnt "$T/err" "--after takes" "dispatch takes --after REPO:BRANCH"
+# one spelling (the build review): a brief's absolute word and the entry's must compare equal, or the fired run on another
+# host judges the brief's path again, which that host lacks
+R2=$(cd "$T/repo2" && pwd -P)
+check "$(python3 "$L" canon "$T/repo" "$T/repo:$BR-xr")" "$BR-xr" "canon: a word naming the run's own repo reads bare"
+check "$(python3 "$L" canon "$T/repo" "$T/repo2/:$BR-xr")" "$R2:$BR-xr" "canon: another repo outside the projects folder by its real path"
+PJ="$HOME"; PJ="$PJ/projects"; mkdir -p "$PJ"; ln -s "$T/repo2" "$PJ/linked2"   # the core's default projects folder
+check "$(python3 "$L" canon "$T/repo" "linked2:$BR-xr")" "$R2:$BR-xr" "canon: a word through a link names the clone's real path"
+"${OG[@]}" fetch -q origin; "${OG[@]}" checkout -q -B "$BR-xbrief" origin/main
+mkdir -p "$T/other/docs/handoff"; printf '# xbrief\n\nAfter: **%s/:%s**, and regatta#822:%s.\n' "$T/repo2" "$BR-xr" "$BR-glued" > "$T/other/docs/handoff/2026-10-29-xbrief.md"
+"${OG[@]}" add -A; "${OG[@]}" commit -qm "Seed: xbrief"; "${OG[@]}" push -q origin "$BR-xbrief"; "${OG[@]}" checkout -q --detach
+git -C "$T/repo" fetch -q origin
+"$B/dispatch" "$BR-xbrief" --repo "$T/repo" --on here --at "$(days_from_now 2) 10:00" --after "$R2:$BR-xr" --dry-run > "$T/out" 2> "$T/err"
+check "$(grep -o "<string>--after</string><string>[^<]*</string>" "$T/out" | sort | uniq -c | awk '{print $1}' | tr '\n' ' ')" "1 1 " \
+  "a brief's REPO:BRANCH in another spelling and the typed word: one predecessor, carried once, beside the glued name"
+has "$T/out" "<string>--after</string><string>$R2:$BR-xr</string>" "  in the queue's spelling"
+has "$T/out" "<string>--after</string><string>$BR-glued</string>" "  a name glued to another word (#822:) reads bare, as before"
+# the landing review: a branch with no brief canonicalises its typed words too, so the plist (and a peer's ssh line) carry
+# the queue's spelling, never a path as typed
+"${OG[@]}" checkout -q -B "$BR-xnob" origin/main; "${OG[@]}" push -q origin "$BR-xnob"; "${OG[@]}" checkout -q --detach
+git -C "$T/repo" fetch -q origin
+"$B/dispatch" "$BR-xnob" --repo "$T/repo" --on here --at "$(days_from_now 2) 10:00" --after "$T/repo2/:$BR-xr" --dry-run > "$T/out" 2> "$T/err"
+has "$T/out" "<string>--after</string><string>$R2:$BR-xr</string>" "a branch with no brief: its typed REPO:BRANCH in the queue's spelling too"
+# the brief's After: line, read by landed.py brief-afters (the landing review): several names glued by , ; + | are each a
+# predecessor, a markdown link's URL adds no bare name beside its text, quotes are no part of a name
+printf '%s\n' "claude/a1,claude/b1; claude/c1+claude/d1|claude/e1" "[linked2:$BR-xr](https://example.com/o/r/tree/$BR-xr) \"claude/f1\"." \
+  "[the g1 branch](https://example.com/o/r/tree/claude/g1)" \
+  | python3 "$L" brief-afters "$T/repo" > "$T/out"; check "$?" "0" "brief-afters reads the line"
+check "$(tr '\n' ' ' < "$T/out")" "claude/a1 claude/b1 claude/c1 claude/d1 claude/e1 $R2:$BR-xr claude/f1 claude/g1 " \
+  "  each glued name a predecessor, the link's text alone where it names one, else its URL's, a quoted name bare"
+# a wrapped REPO:BRANCH followed by punctuation stays whole (the finish review: one strip pass left the backtick, and the
+# bare name waited in the run's own repo), and a non-UTF-8 byte in the brief is no crash in a UTF-8 shell
+# one run per form: brief-afters names a predecessor once, so three forms in one brief would read as one name
+rc=0; : > "$T/out"
+for w in "\`linked2:$BR-xr\`." "**linked2:$BR-xr**." "(linked2:$BR-xr)."; do
+  printf '%s\n' "$w" | python3 "$L" brief-afters "$T/repo" >> "$T/out" || rc=$?
+done; check "$rc" "0" "brief-afters reads wrapped words"
+check "$(tr '\n' ' ' < "$T/out")" "$R2:$BR-xr $R2:$BR-xr $R2:$BR-xr " "  backticks, stars or parens before a full stop: the repo word kept"
+printf 'claude/u1 caf\351\n' | LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 python3 "$L" brief-afters "$T/repo" > "$T/out" 2>&1
+check "$?/$(cat "$T/out")" "0/claude/u1" "  a non-UTF-8 byte in a UTF-8 shell: read, not a crash"
+# a brief written on another host names its own projects folder: read as this host's (the landing review: it stayed
+# absolute, missed the entry's word, and every fire judged a path this host lacks)
+check "$(python3 "$L" canon "$T/repo" "/srv/acct-b/projects/linked2:$BR-xr")" "$R2:$BR-xr" \
+  "canon: another host's projects folder reads as this host's"
+check "$(python3 "$L" canon "$T/repo" "/srv/acct-b/projects/nowhere2:$BR-xr")" "/srv/acct-b/projects/nowhere2:$BR-xr" \
+  "  one this host has no clone of stays as written (enqueue refuses it)"
+# a repo holding a folder named like the projects folder: the first, leftmost match that exists (the finish review)
+mkdir -p "$PJ/linked3" "$PJ/nest/projects"; ln -s "$T/repo2" "$PJ/nest/projects/linked3"
+check "$(python3 "$L" canon "$T/repo" "/srv/acct-b/projects/nest/projects/linked3:$BR-xr")" "$R2:$BR-xr" \
+  "canon: a nested projects folder maps by the leftmost match, not a same-named repo at the top"
+# the merge of a step whose predecessors are all elsewhere names none of them: this repo's history is pushed where the
+# other repo's scope may not reach
+git -C "$T/repo" fetch -q origin
+git -C "$T/repo" worktree add -q "$T/wt2" -b "$BR-xmsg" origin/main 2>/dev/null
+(cd "$T/wt2" && echo m > f-xmsg && git add -A && git commit -qm xmsg)
+"${OG[@]}" fetch -q origin; "${OG[@]}" checkout -q -B main origin/main; echo moved > "$T/other/f-xmain"; "${OG[@]}" add -A
+"${OG[@]}" commit -qm "main moves"; "${OG[@]}" push -q origin main; "${OG[@]}" checkout -q --detach
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt2"; branch="$BR-xmsg"; afters=("$R2:$BR-xr"); fromq="fleet:x"
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== --after: merged origin/main into $BR-xmsg" "a step whose predecessors are all in other repos: this repo's main merged"
+check "$(git -C "$T/wt2" log -1 --format=%B | grep -c -e "$R2" -e "$BR-xr")" "0" "  its merge message names no other repo's predecessor"
 
 echo
 [ "$fails" = 0 ] && echo "test_after: all passed" || { echo "test_after: $fails failed"; exit 1; }

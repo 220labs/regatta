@@ -1,0 +1,165 @@
+#!/bin/bash
+# council-arm-user — make or check, on this Mac, the dedicated macOS user the council's Gemini arm runs as (the core's
+# fence.arm_user; the isolation design's D3 amendment). Run as root; idempotent: each step says `ok` when it already
+# holds, `made` when it did it, `owed` when only the owner can, and the run exits non-zero if any step fails.
+#
+#   sudo council-arm-user NAME --runner USER [--check]
+#   ssh -t <host> 'sudo bash <checkout>/modules/wharf/bin/council-arm-user NAME --runner USER'
+#                     # from another Mac: <checkout> the owner's own regatta checkout there, never a copy put in /tmp, which
+#                     # another login could plant first (piping it to `ssh -tt … bash -s` would hand its first line
+#                     # to sudo's password prompt through the remote terminal)
+#
+# NAME is the arm's account, new and empty; USER the account council runs as (the runner). What it makes:
+#   - a group and a user named NAME, hidden, the user's primary group its own, and checks it is out of `staff`;
+#   - on every other user's home under /Users, a deny entry for NAME (list, search and reads), as a home is
+#     group-readable by `staff` and the OS's wall must not lean on that alone;
+#   - /etc/sudoers.d/council-arm-NAME: USER may run commands as NAME with no password, and nothing else — no root, no
+#     other user — checked with `visudo -c` before it is put in place.
+# What it never does: create a password anyone knows (a random one, unprinted: the arm needs no login), install or sign
+# in a vendor CLI, log in gh, or make a keychain — the arm runs the runner's agy from a copy staged per run and signs in
+# from the per-run keychain the runner makes (fence.stage_install, fence.arm_home). It refuses a NAME that is a builder
+# host's user (the Argon arm's builder-user names its user for its vendor, and logs it in to gh), root or USER, and an
+# existing NAME whose home holds a builder keychain or gh's config, that this script did not make (its full name,
+# `NAME council arm`) or that is an admin: the arm's account is never shared (the owner, 2026-11-05: "Dedicated account").
+# Then the owner's: the config line `<host>:NAME` in USER's config dir, key regatta/council-agy-user (printed, never
+# written here), which turns the road on for this host.
+# --check: report only, change nothing.
+# Tests (tests/test_council_arm_user.sh): COUNCIL_ARM_USER_STUBS, a folder put first on PATH (stand-ins for dscl,
+# dseditgroup, dsmemberutil, sysadminctl, chmod, chown, ls, sudo, visudo, id, uname, scutil), COUNCIL_ARM_USER_HOMES
+# (/Users) and COUNCIL_ARM_USER_SUDOERS (/etc/sudoers.d). sudo resets the environment, so none reaches a real run.
+set -u
+PATH="${COUNCIL_ARM_USER_STUBS:+$COUNCIL_ARM_USER_STUBS:}/usr/bin:/bin:/usr/sbin:/sbin"
+USERS="${COUNCIL_ARM_USER_HOMES:-/Users}"
+SUDOERS="${COUNCIL_ARM_USER_SUDOERS:-/etc/sudoers.d}"
+BUILDER_USERS=" antigravity claude codex "   # the core's fence.BUILDER_USERS: builder-user's vendors
+
+name=""; runner=""; check=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --runner) [ $# -ge 2 ] || { echo "council-arm-user: name the runner (--runner USER, the account council runs as)" >&2; exit 2; }
+              runner="$2"; shift 2;;
+    --check) check=1; shift;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0;;
+    -*) echo "council-arm-user: unknown flag $1" >&2; exit 2;;
+    *) [ -z "$name" ] || { echo "council-arm-user: one NAME" >&2; exit 2; }; name="$1"; shift;;
+  esac
+done
+# no `.`: sudo's includedir skips a sudoers.d file whose name holds one, and the rule's file is named for NAME
+printf '%s\n' "$name" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || { echo "council-arm-user: NAME must be one short user name (letters, digits, - and _)" >&2; exit 2; }
+[ -n "$runner" ] || { echo "council-arm-user: name the runner (--runner USER, the account council runs as)" >&2; exit 2; }
+case "$BUILDER_USERS" in *" $name "*) echo "council-arm-user: $name is a builder host's user (builder-user names it for its vendor): the arm needs an account of its own" >&2; exit 2;; esac
+case "$name" in root|"$runner") echo "council-arm-user: $name is root or the runner: the arm needs an account of its own" >&2; exit 2;; esac
+[ "$(uname -s)" = Darwin ] || { echo "council-arm-user: macOS only" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "council-arm-user: run as root (sudo)" >&2; exit 2; }
+id "$runner" >/dev/null 2>&1 || { echo "council-arm-user: no user $runner on this Mac" >&2; exit 2; }
+
+failed=0
+say() { printf '%-6s %s\n' "$1" "$2"; [ "$1" = FAIL ] && failed=1; return 0; }
+home="$USERS/$name"
+acl="user:$name deny list,search,readattr,readextattr,readsecurity"
+
+# an account already there: never one a builder uses (its gh, its builder keychain), whatever its name, and only one
+# this script made (its full name, as sysadminctl below writes it) and outside admin: a person's account or any other
+# is never hidden, regrouped or handed to the runner's sudo (the build review's round 2)
+if id "$name" >/dev/null 2>&1; then
+  for f in Library/Keychains/builder-agy.keychain-db .config/gh/hosts.yml; do
+    if [ -e "$home/$f" ] || [ -L "$home/$f" ]; then
+      say FAIL "$name has $home/$f: a builder host's account, never the arm's (make a new, empty one)"
+      exit 1
+    fi
+  done
+  # dscl prints a value with spaces on the line after `RealName:`, one without on the same line
+  real=$(dscl . -read "/Users/$name" RealName 2>/dev/null | sed -e '1s/^RealName:[[:space:]]*//' | tr -d '\n' | sed -e 's/^[[:space:]]*//')
+  if [ "$real" != "$name council arm" ]; then
+    say FAIL "$name is an account this script did not make (full name '${real}', not '$name council arm'): never the arm's (make a new, empty one)"
+    exit 1
+  fi
+  if dsmemberutil checkmembership -U "$name" -G admin 2>/dev/null | grep -q 'is a member'; then
+    say FAIL "$name is an admin: never the arm's (make a new, empty one)"
+    exit 1
+  fi
+fi
+
+# the group, then the user with it as primary group, hidden
+# an existing group only one this script made (its full name) and no system group: a NAME like wheel or admin would
+# make that group the arm's primary one (the build review's round 3)
+if dscl . -read "/Groups/$name" PrimaryGroupID >/dev/null 2>&1; then
+  greal=$(dscl . -read "/Groups/$name" RealName 2>/dev/null | sed -e '1s/^RealName:[[:space:]]*//' | tr -d '\n' | sed -e 's/^[[:space:]]*//')
+  ggid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
+  if [ "$greal" != "$name council arm" ] || ! [ "${ggid:-0}" -ge 501 ] 2>/dev/null; then
+    say FAIL "a group $name already exists that this script did not make (gid ${ggid:-?}): never the arm's (pick another NAME)"
+    exit 1
+  fi
+  say ok "group $name"
+elif [ "$check" = 1 ]; then say FAIL "group $name missing"
+else dseditgroup -o create -r "$name council arm" "$name" && say made "group $name" || say FAIL "group $name"; fi
+gid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
+
+if id "$name" >/dev/null 2>&1; then say ok "user $name"
+elif [ "$check" = 1 ]; then say FAIL "user $name missing"
+else
+  # no endless producer (builder-user's trap: a CI runner's children ignore SIGPIPE, so `tr </dev/urandom | head` hangs)
+  pw=$(python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(32)))')
+  [ "${#pw}" -eq 32 ] || { say FAIL "no random password made (python3): user $name not made"; exit 1; }
+  sysadminctl -addUser "$name" -fullName "$name council arm" -password "$pw" >/dev/null 2>&1 && say made "user $name (random password, unprinted)" || say FAIL "user $name"
+  unset pw
+fi
+if id "$name" >/dev/null 2>&1; then
+  if [ "$(dscl . -read "/Users/$name" IsHidden 2>/dev/null | awk '{print $2}')" = 1 ]; then say ok "hidden"
+  elif [ "$check" = 1 ]; then say FAIL "not hidden from the login window"
+  else { dscl . -create "/Users/$name" IsHidden 1 && say made "hidden"; } || say FAIL "hidden"; fi
+  if [ -n "$gid" ]; then
+    cur=$(dscl . -read "/Users/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
+    if [ "$cur" = "$gid" ]; then say ok "primary group $gid"
+    elif [ "$check" = 1 ]; then say FAIL "primary group $cur, not $gid"
+    else { dscl . -create "/Users/$name" PrimaryGroupID "$gid" && dsmemberutil flushcache && say made "primary group $gid"; } || say FAIL "primary group $gid"; fi
+  fi
+  if dsmemberutil checkmembership -U "$name" -G staff 2>/dev/null | grep -q 'not a member'; then say ok "out of staff"
+  else say warn "$name reads as a member of staff (the deny entries below are the wall)"; fi
+fi
+
+# the deny entry on every other home
+for h in "$USERS"/*; do
+  [ -d "$h" ] || continue
+  u=$(basename "$h")
+  case "$u" in Shared|Guest|"$name"|.*) continue;; esac
+  id "$u" >/dev/null 2>&1 || continue
+  if ls -led "$h" 2>/dev/null | grep -qF "user:$name deny list,search"; then say ok "deny entry on $h"
+  elif [ "$check" = 1 ]; then say FAIL "no deny entry on $h"
+  else chmod +a "$acl" "$h" && say made "deny entry on $h" || say FAIL "deny entry on $h"; fi
+done
+if id "$name" >/dev/null 2>&1; then
+  for h in "$USERS"/*; do
+    u=$(basename "$h"); case "$u" in Shared|Guest|"$name"|.*) continue;; esac
+    id "$u" >/dev/null 2>&1 || continue
+    if (cd / && sudo -u "$name" /bin/ls "$h") >/dev/null 2>&1; then say FAIL "$name can list $h"; else say ok "$name cannot list $h"; fi
+  done
+fi
+
+# the runner's sudo to NAME alone, no password: checked before it is put in place, never edited in place
+rule="$SUDOERS/council-arm-$name"
+want="$runner ALL=($name) NOPASSWD: ALL"
+if [ -L "$rule" ] || { [ -e "$rule" ] && [ ! -f "$rule" ]; }; then say FAIL "$rule is a link or no plain file: not touched"
+elif [ -f "$rule" ] && [ "$(cat "$rule")" = "$want" ]; then say ok "sudoers rule $rule"
+elif [ "$check" = 1 ]; then say FAIL "no sudoers rule $rule (or another one)"
+else
+  tmp=$(mktemp "$SUDOERS/.council-arm-XXXXXX") || { say FAIL "a temp file in $SUDOERS"; tmp=""; }
+  if [ -n "$tmp" ]; then
+    printf '%s\n' "$want" > "$tmp" && chmod 0440 "$tmp" && chown root:wheel "$tmp" && visudo -cf "$tmp" >/dev/null 2>&1 \
+      && mv -f "$tmp" "$rule" && say made "sudoers rule $rule: $runner as $name, no password" \
+      || { rm -f "$tmp"; say FAIL "sudoers rule $rule (visudo -c refused it, or it could not be put in place)"; }
+  fi
+fi
+if id "$name" >/dev/null 2>&1 && [ -f "$rule" ]; then
+  if (cd / && sudo -u "$runner" sudo -n -u "$name" /usr/bin/true) >/dev/null 2>&1; then say ok "$runner runs as $name with no password"
+  else say FAIL "$runner cannot run as $name with sudo -n"; fi
+fi
+
+# the host as fence's host_name() reads it for the runner: its config dir's wharf-runs/host first (a builder host's row
+# name), then the Mac's LocalHostName — a line under another name leaves the road off with no word (the second landing
+# review). The runner's config dir is the default one under its home; one moved by REGATTA_CONFIG is not seen here.
+hostkey() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr 'A-Z' 'a-z' | sed -e 's/[^a-z0-9-]/-/g' -e 's/^-*//' -e 's/-*$//'; }
+host=$(sed -n '/[^[:space:]]/{p;q;}' "$USERS/$runner/.config/regatta/wharf-runs/host" 2>/dev/null | hostkey)
+[ -n "$host" ] || host=$(scutil --get LocalHostName 2>/dev/null | hostkey)
+say owed "the road on: the line ${host:-<host>}:$name in $runner's config dir, key regatta/council-agy-user (fence's host_name)"
+exit "$failed"

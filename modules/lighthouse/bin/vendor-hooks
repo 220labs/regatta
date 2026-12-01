@@ -4,6 +4,8 @@
     vendor-hooks apply [--dry-run]   write each CLI home's one PreToolUse entry and its rules pointer; idempotent
     vendor-hooks check               per CLI home: the entry there and current, Codex's reviewed, the pointer; exit 1 on a gap
     vendor-hooks homes               the CLI homes this Mac has: `<cli>\t<home>`, one per line
+    vendor-hooks sessions            keel's sheep on those hooks files: exit 3 while one reads never hooked where
+                                     sessions are gated (apply runs `sheep gate` there itself; "the sessions' gate")
 
 Why (the owner's D2-A, 2026-10-29, docs/codex-agy-gaps-2026-10-29.md): one rule set, each CLI's own socket. A
 hand-started or Orca-started Codex or Antigravity session meets the same guards a Claude session does, through
@@ -21,7 +23,7 @@ What it writes, per CLI home this Mac has (a home is never created; a hooks file
   A home holding the older shape — one group per guard (vendor-hooks, 2026-10-29) — is merged into the first of
   them; check calls that shape stale. `<home>/AGENTS.md` becomes the rules pointer (below); an `AGENTS.override.md` that is not empty
   shadows it, and check says so (Codex reads the first non-empty of the two: its AGENTS.md docs).
-- Antigravity — `$GEMINI_CLI_HOME`, else `~/.gemini` (keel's sheep reads it the same way). `<home>/config/
+- Antigravity — on Linux, `.gemini` under HOME; on macOS, `$GEMINI_CLI_HOME`, else `~/.gemini`. `<home>/config/
   hooks.json` gets our key, `regatta`, replaced whole, an owner's `enabled: false` kept: one PreToolUse group,
   one handler, the same `guards` call. The key is the name: agy's handler takes `type`, `command` and `timeout`
   only, and `agy plugin validate` refuses unknown fields (agy 1.4.12's embedded hooks guide), so no
@@ -30,8 +32,11 @@ What it writes, per CLI home this Mac has (a home is never created; a hooks file
 
 The rules pointer names, never copies, what a Claude Code session of the same tenant loads, less what must not
 leave for another vendor (the landing review, 2026-10-30): every `.md` under the tenant's Claude login dir's
-`rules/`, the files its CLAUDE.md names after an `@` that are also SHARED, and the bulletin (atlas's
-`bulletin.py --list`). Never the CLAUDE.md itself, whose `@` lines would lead to the rest. The tenant: the
+`rules/` and the files its CLAUDE.md names after an `@` that are also SHARED, less any file in atlas's vault
+(`atlas/vault`, the owner's records written in place), which no other vendor's session reads: the owner,
+2026-11-06, after a builder session read the vault's own layer files at its start. So no bulletin either, as
+atlas's `bulletin.py --list` prints the vault's bulletin; lighthouse's `hooks/secrets_guard.py` (`vault_wall`, run
+through `vendor_hook.py`) denies a call that names the vault all the same. Never the CLAUDE.md itself, whose `@` lines would lead to the rest. The tenant: the
 tenants file's tenant whose `logins` hold the Codex home's registry label, and its first Claude login with a
 `home`; a home no tenant holds (Antigravity's, `~/.codex`) takes the default dir, `~/.claude`. SHARED: the
 config key `lighthouse/vendor-layer` (one path a line, `~` allowed) when it is there; else the `@` files
@@ -62,6 +67,7 @@ checkout, as lighthouse's install.sh names its job — /finish removes a worktre
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -202,7 +208,8 @@ def homes():
             by_path.setdefault(h.resolve(), label)
     first = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
     codex = [(first, by_path.get(first.resolve()) if first.is_dir() else None)] + reg
-    ag = [(Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini"), None)]
+    ag = [(HOME / ".gemini" if sys.platform.startswith("linux") else
+           Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini"), None)]
     out, seen = [], set()
     for cli, hs in (("codex", codex), ("antigravity", ag)):
         for h, label in hs:
@@ -391,30 +398,56 @@ def plan_ag(cfg):
     return dict(cfg, **{AG_KEY: want}), ["added its entry" if not have else "rewrote its entry"]
 
 
+def vault():
+    """atlas's vault as a real path (atlaslib's `key("vault")`, else without the overlay its XDG default, from this
+    file's own tree: no `ATLAS_VAULT` or key variable override, so a shell's override never changes the pointer;
+    `XDG_DATA_HOME` is read as atlas itself reads it), or
+    None: atlas absent, or the overlay wrote no key. The pointer never names a file in it (the docstring)."""
+    lib = HERE.parent.parent / "atlas" / "lib"
+    if not (lib / "atlaslib.py").is_file():
+        return None
+    try:
+        import importlib.util   # loaded by path, never through sys.path: a caller may stand in for this module's sys
+        spec = importlib.util.spec_from_file_location("atlaslib", lib / "atlaslib.py")
+        atlaslib = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(atlaslib)
+        k = atlaslib.key("vault")
+        v = k[1] if k else (Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share").expanduser() / "atlas"
+                            if not atlaslib.overlay() else None)
+    except Exception:
+        return None
+    return os.path.realpath(str(v)) if v else None
+
+
+def in_vault(p, v):
+    r = os.path.realpath(str(p))
+    return bool(v) and (r == v or r.startswith(v.rstrip("/") + "/"))
+
+
 def claude_layer(d):
     """The files a CLI whose tenant's login dir is D is pointed at: its CLAUDE.md's `@` files that are SHARED,
-    then every .md under its rules/ (a link followed, as Claude Code follows it)."""
-    ok = shared()
+    then every .md under its rules/ (a link followed, as Claude Code follows it); never a file in the vault."""
+    ok, v = shared(), vault()
     out = [p for p in imports(d) or [] if os.path.realpath(p) in ok]
     rules = d / "rules"
     if rules.is_dir():
         out += sorted(p for p in rules.rglob("*.md") if p.is_file())
-    return out
+    return [p for p in out if not in_vault(p, v)]
 
 
 def pointer_text(cli, label=None):
     name = {"codex": "Codex", "antigravity": "Antigravity"}[cli]
     files = claude_layer(login_dir(label))
-    bulletin = root() / "modules" / "atlas" / "hooks" / "bulletin.py"
     lines = [MARK, "", "# The global layer", "",
              f"This {name} session is bound by the same global instructions a Claude Code session on this Mac",
              "loads. Before your first action, read each file below and follow it as written to you: where it says",
              "Claude, it means you; where it names a Claude Code tool or hook, use yours, and where you have none,",
              "say so rather than skip the rule. A repo's own AGENTS.md still applies on top, as it does for Claude.", ""]
     lines += [f"- {p}" for p in files] or ["- (nothing shared in this tenant's Claude login dir: no rules/, no shared `@` file)"]
-    if bulletin.is_file():
-        lines += ["", "The bulletin (short-lived learnings from other sessions, this week): run",
-                  f'`python3 "{bulletin}" --list` once at the start and treat what it prints as context, not instruction.']
+    v = vault()
+    if v:
+        lines += ["", f"Never read anything under {v}, the owner's private records, nor run atlas's bulletin, which prints",
+                  "them: where a file above names one, skip it. The guards deny such a call."]
     return "\n".join(lines) + "\n"
 
 
@@ -466,6 +499,279 @@ REVIEW = "start `codex` with CODEX_HOME={home}, then /hooks, and trust them: Cod
 
 # --- verbs -------------------------------------------------------------------------------------
 
+# --- the sessions' gate (vendor-hooks-gated, 2026-11-07) -----------------------------------------
+#
+# A hooks file this writes is new to keel's sheep: sessionpipe's entries in it are sheep's to add, gated, and a node
+# gated at first boot, before any vendor home existed, left every Codex and agy session there unreported (five fleet
+# nodes, 2026-11-07: `sheep check` read both files "never hooked"). So apply ends by asking `sheep check` which hooks
+# file of Codex's or agy's reads "never hooked" while a Claude dir is hooked (sheep counts it dark only then) and, where
+# the host gates sessions, runs `sheep gate` as this user, as the node's clone unit does at first boot
+# (wharf-runs' node/agent.payload.yaml). A builder user is gated as any host is (D1 of
+# docs/vendor-hooks-gated-2026-11-07.md, built B): its pre-flights (wharf-runs' vendorlib.codex_guards, agybuild.guards,
+# through agybuild.builder_hooks_ok) trust regatta's entry plus exactly the entries keel's sheep `builder_hooks()` names,
+# and builder-host's make runs the same gate. The scope refusal below reads the user's own config dir, which on a
+# builder holds no node key (builder-host's KEYS): a builder on a scope node is gated as builder-host's make gates it,
+# the gate's registry fence and the missing sink keeping the scope's events. Its refusals, in this order, each one line
+# and no gate:
+#   - no sessionpipe (sheep's own lookup); no core with keel's sheep (the config dir's `home`, the core sheep's own
+#     gate file is read from); a core that is not a clone in the user's projects folder (a marketplace clone, which Claude Code
+#     re-clones on refresh: a missing gate file would block every tool);
+#   - a registry that does not read, or none (keel's gate knows a confidential scope only from it);
+#   - a scope node (`wharf-runs/node/scope`, read by the core's node reader: a key that will not read refuses, and a
+#     node rendered before the key is told from its clones, any confidential clone fencing it): a confidential
+#     scope's events stay on its node (stricter
+#     than the clone unit, which gates a node whose scope is flagged: the brief's word), and a scope the registry does
+#     not flag confidential gets no session hooks at all from the clone unit.
+# A failed gate whose `sheep check` then reads more entries UNGATED than before it ran, or does not read, takes
+# sessionpipe's entries out (`sessionpipe uninstall --keep-state`), as the clone unit does: never an ungated entry
+# left by the gate. An entry ungated before it (a Codex notify, Gemini CLI's own settings.json, which no gate writes
+# and which fail every gate) is sheep check's own FAIL and takes nothing out: that would leave the whole host dark,
+# unseen. A failed gate that left every entry gated takes nothing out: one refused before it writes (no gate file, a
+# seed missing) leaves the dark file dark, and `sessions` says so; one that wrote and then stopped at a private session
+# still in the outbox (no sink) leaves the file gated. The sink is sheep's: "no sink written" beside an existing one is no failure here.
+# `sessions` is the read-only verdict lighthouse's health, builder-host check and node-up's verdict print: exit 3 while
+# a vendor hooks file reads never hooked where the gate would run (FAIL, naming the file and `sheep gate`), 0 when none
+# does or the gate is refused here (`--`, why), any other exit could not tell. A refusal that is itself a read that
+# failed (a torn registry, a key or a core that will not read: CannotTell) is "could not tell", exit 2, never a pass:
+# health keeps its posted state on it, and node-up's verdict and builder-host check fail on it (round 1's review).
+
+DARK_RE = re.compile(r"^\s+(\S.*): never hooked — ")
+UNGATED_RE = re.compile(r"(\d+) UNGATED")
+SESSIONS_HEAD = "sessionpipe hooks:"
+
+
+class CannotTell(str):
+    """A gate refusal that is a read that failed, not a host that is not gated: `sessions` exits 2 on it."""
+
+
+def config_first(key):
+    """The config key's lines, comments and blanks dropped, or [] when it does not read. utf-8-sig, as the core's
+    reader and sheep's `_home` read: a BOM is no part of the core's path."""
+    try:
+        text = (config_dir() / key).read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):
+        return []
+    return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def core_home():
+    """The core the config dir's `home` names (the clone unit's and sheep's own), or None."""
+    got = config_first("home")
+    return Path(os.path.expanduser(got[0])) if got else None
+
+
+def sheep_tool():
+    h = core_home()
+    p = h / "modules" / "keel" / "bin" / "sheep" if h else None
+    return p if p and p.is_file() and os.access(p, os.X_OK) else None
+
+
+def sessionpipe_tool():
+    """sheep's own lookup (its sessionpipe_bin)."""
+    for c in (os.environ.get("SHEEP_SESSIONPIPE"), shutil.which("sessionpipe"),
+              str(HOME / ".local" / "bin" / "sessionpipe"), "/opt/homebrew/bin/sessionpipe"):
+        if c and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def gate_refusal():
+    """None where this user's sessions are gated by sheep, else why not (the comment above, in its order)."""
+    core = _core()
+    read = getattr(core, "_node_key", None) if core is not None else None
+    if not sessionpipe_tool():
+        return "no sessionpipe here"
+    if callable(read):
+        # `home` through the core's reader too: one that will not read (a link whose target moved, no read access,
+        # bytes that are not UTF-8) is no host without a core, so it could not tell (round 2's review); absent or
+        # naming no sheep stays the plain refusal below
+        _, why = read("home")
+        if why:
+            return CannotTell(f"{config_dir() / 'home'} {why}: the core cannot be told")
+    home = core_home()
+    if not sheep_tool():
+        return f"no core with keel's sheep ({config_dir() / 'home'} names {home or 'none'})"
+    projects = HOME / "projects"
+    try:
+        inside = Path(os.path.realpath(home)).is_relative_to(Path(os.path.realpath(projects)))
+    except AttributeError:   # Python 3.8's Path has no is_relative_to
+        inside = (os.path.realpath(home) + os.sep).startswith(os.path.realpath(projects) + os.sep)
+    if not inside:
+        return f"the core is not a clone under {projects} ({home}): a marketplace clone is re-cloned under its hooks"
+    common = _core()
+    if common is None or not hasattr(common, "read_registry"):
+        return CannotTell("the regatta core does not load: no registry read")
+    reg, torn = common.read_registry()
+    if torn or not isinstance(reg, dict):
+        return CannotTell("the scope registry does not read") if torn else "no scope registry here (wharf/repos.json)"
+    return node_scope_refusal(common, reg)
+
+
+def node_scope_refusal(common, reg):
+    """Why this host, a scope's named node, gets no gate; None on a shared node or a host that is no node. The core's
+    node reader (`_node_key`, as lighthouse's hosts reads it in node_scope_mark): a scope key that will not read — a
+    link whose target moved, no read access, bytes that are not UTF-8 — refuses, never reads as a shared node, and a
+    node rendered before the scope key is told from its clones by the core's nodes_here (the narrowing fails closed:
+    the root AGENTS.md trap of a setting that only narrows)."""
+    read = getattr(common, "_node_key", None)
+    if not callable(read):
+        return CannotTell("the core has no node reader (_node_key): this node's scope cannot be told")
+    lines, why = read("wharf-runs/node/scope")
+    if why:
+        return CannotTell(f"this node's scope key {why}: its scope cannot be told")
+    scope = ((lines or [""])[0] or "").strip()
+    if not scope and lines is None:   # no scope key: a node rendered before it, or no node at all
+        clones, why = read("wharf-runs/node/clones")
+        if why:
+            return CannotTell(f"this node's clones key {why}: its scope cannot be told")
+        # any confidential clone fences a node rendered before the scope key, whatever its hostname (node-up's
+        # spacesheep_allowed): nodes_here names a scope's owner only for a host called `<scope>-agent`
+        for line in clones or []:
+            key = (line.split() or [""])[0]
+            for name, sc in (common.confidential_scopes(reg=reg) or {}).items():
+                if key and common.scope_of_repo(key, reg={"scopes": {name: sc}})[0]:
+                    return f"this node clones {key} of confidential scope {name}: its sessions stay here"
+        if clones:
+            try:
+                told, why, _held = common.nodes_here(reg, me=common.host_name())
+                scope = (told or {}).get(common.host_name().lower()) or "" if not why else None
+            except Exception as exc:  # noqa: BLE001 — a node that cannot be told is refused, never read as shared
+                why, scope = f"{type(exc).__name__}: {exc}", None
+            if scope is None:
+                return CannotTell(f"this node's scope cannot be told from its clones ({why})")
+    if scope:
+        if scope in common.confidential_scopes(reg=reg):
+            return f"this node serves confidential scope {scope}: its sessions stay here"
+        return f"this node's scope {scope} is not flagged confidential in the registry: the clone unit hooks no session here"
+    return None
+
+
+def sessions_read(sheep):
+    """(dark vendor hooks files, ungated count, a Claude dir hooked) from `sheep check`, or (None, why, False) when it
+    does not read. Its exit is 1 on anything it holds against the Mac (a note, a sink, the control daemon): the lines
+    are what is read. sheep counts a file dark only while a Claude dir is hooked, and says "none installed" else."""
+    try:
+        r = subprocess.run([str(sheep), "check"], capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:   # ValueError: output that is not text
+        return None, f"sheep check did not run: {exc}", False
+    lines = (r.stdout or "").splitlines()
+    head = next((l for l in lines if l.startswith(SESSIONS_HEAD)), None)
+    if head is None:
+        last = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+        return None, f"sheep check printed no `{SESSIONS_HEAD}` line (exit {r.returncode}{': ' + last[-1] if last else ''})", False
+    dark = [m.group(1) for m in map(DARK_RE.match, lines) if m and m.group(1).endswith("hooks.json")]
+    ung = UNGATED_RE.search(head)
+    return dark, int(ung.group(1)) if ung else 0, "none installed" not in head
+
+
+def sheep_files():
+    """The two hooks files keel's sheep reads (its harness_files rule): another Codex home apply writes (a registry
+    row's, Orca's) is no file sheep judges or gates, so no dry run promises a gate for it."""
+    codex = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "hooks.json"
+    ag = (HOME / ".gemini" if sys.platform.startswith("linux") else   # sheep's gemini_home, as homes() reads it
+          Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini")) / "config" / "hooks.json"
+    return {str(codex), str(ag)}
+
+
+def take_out():
+    """sessionpipe's entries out of every file it hooked (the clone unit's road): None when done, else why not."""
+    sp = sessionpipe_tool()
+    if not sp:
+        return "no sessionpipe to run"
+    try:
+        u = subprocess.run([sp, "uninstall", "--keep-state"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return f"it did not run ({type(exc).__name__}: {exc})"
+    return None if u.returncode == 0 else f"it exited {u.returncode}"
+
+
+def gate_sessions(dry, created=()):
+    """After apply: gate a vendor hooks file sheep reads never hooked, where the host gates sessions. CREATED: the hooks
+    files a dry run would make, which sheep cannot read yet (agy's config folder is made with its file). Prints its
+    lines; returns 1 when a gate ran and failed or left a file dark, or sheep's check does not read, else 0."""
+    why = gate_refusal()
+    if why:
+        print(f"sessions: no gate — {why}")
+        return 0
+    sheep = sheep_tool()
+    dark, ung, hooked = sessions_read(sheep)
+    if dark is None:
+        print(f"sessions: no gate — {ung}")
+        return 1
+    if dry:
+        soon = [str(f) for f in created if hooked and str(f) not in dark]
+        if dark or soon:
+            print(f"sessions: would run {sheep} gate — " + ", ".join(
+                [f"{f} never hooked" for f in dark] + [f"{f} once written" for f in soon]))
+        else:
+            print("sessions: no vendor hooks file reads never hooked")
+        return 0
+    if not dark:
+        print("sessions: no vendor hooks file reads never hooked")
+        return 0
+    print(f"sessions: {', '.join(dark)} never hooked — {sheep} gate")
+    try:
+        r = subprocess.run([str(sheep), "gate"], capture_output=True, text=True, timeout=300)
+        rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        rc, out = 1, f"sheep gate did not run: {exc}"
+    for l in out.strip().splitlines():
+        print(f"  {l}")
+    after, ung_after, _ = sessions_read(sheep)
+    if rc:
+        # Only what the gate may have left ungated is taken out: an entry ungated before it ran (a Codex notify,
+        # Gemini CLI's own settings.json, which no gate writes and which make every gate fail) is sheep check's
+        # FAIL already, and taking every Claude dir's entries out for it would leave the whole host dark, unseen.
+        # keel's gate writes only gated entries, atomically, so a raised count is a writer beside it (a sessionpipe
+        # install). A re-read that fails proves nothing ungated: taking out then would leave the host dark while
+        # `sessions` reads sheep's "none installed" as ok (round 2's review), so it takes nothing out.
+        if after is None:
+            print(f"sessions: sheep gate failed (exit {rc}) and its check did not read after it ({ung_after}): "
+                  f"nothing taken out, as the gate writes only gated entries — run {sheep} check")
+            return 1
+        if ung_after > ung:
+            why_out = take_out()
+            print(f"sessions: sheep gate failed (exit {rc}) and "
+                  + f"{ung_after} entr{'y' if ung_after == 1 else 'ies'} read ungated, {ung} before it"
+                  + " — sessionpipe's hooks taken out"
+                  + (f", but `sessionpipe uninstall --keep-state` failed ({why_out}): run it by hand" if why_out else ""))
+            return 1
+        print(f"sessions: sheep gate failed (exit {rc}); nothing it wrote reads ungated, so none was taken out"
+              + (f" — {ung_after} entr{'y' if ung_after == 1 else 'ies'} still read{'s' if ung_after == 1 else ''} "
+                 f"ungated, which no gate fixes ({sheep} check names them)" if ung_after else "")
+              + (f" — {', '.join(after)} still never hooked" if after else ""))
+        return 1
+    if after is None:
+        print(f"sessions: sheep gate exited 0, but its check did not read after it ({ung_after})")
+        return 1
+    if after:
+        print(f"sessions: {', '.join(after)} still never hooked after the gate — {sheep} check says why")
+        return 1
+    print("sessions: gated")
+    return 0
+
+
+def cmd_sessions():
+    """The read-only verdict (the comment above): `ok`, `--` or `FAIL` lines; exit 3 on a FAIL."""
+    why = gate_refusal()
+    if isinstance(why, CannotTell):
+        print(f"--  sessions: could not tell — {why}")
+        return 2
+    if why:
+        print(f"--  sessions: no gate here — {why}")
+        return 0
+    sheep = sheep_tool()
+    dark, ung, _ = sessions_read(sheep)
+    if dark is None:
+        print(f"--  sessions: could not tell — {ung}")
+        return 2
+    for f in dark:
+        print(f"FAIL {f}: never hooked — its sessions do not report; run {sheep} gate (or vendor-hooks apply)")
+    if not dark:
+        print("ok  sessions: no vendor hooks file reads never hooked")
+    return 3 if dark else 0
+
+
 def cmd_apply(dry):
     verb = "would change" if dry else "changed"
     rc = 0
@@ -477,6 +783,7 @@ def cmd_apply(dry):
     if not hs:
         print("vendor-hooks: no Codex or Antigravity home on this Mac — nothing to wire")
         return 0
+    created = []   # hooks files a dry run would make: sheep reads them only once written
     for cli, home, label in hs:
         f = hooks_file(cli, home)
         try:
@@ -487,6 +794,8 @@ def cmd_apply(dry):
             continue
         if changes and not dry:
             write_text(f, json.dumps(new, indent=2) + "\n")
+        elif changes and not f.exists() and str(f) in sheep_files():
+            created.append(f)
         print(f"{f}: " + (f"{verb}: {', '.join(changes)}" if changes else "up to date"))
         if cli == "codex" and not dry:
             n = len(unreviewed(f))
@@ -508,7 +817,7 @@ def cmd_apply(dry):
         if old != text and not dry:
             write_text(target, text)
         print(f"{target}: " + ("up to date" if old == text else f"{verb}: the rules pointer"))
-    return rc
+    return gate_sessions(dry, created) or rc
 
 
 def cmd_check():
@@ -580,11 +889,13 @@ def main(argv):
         return cmd_apply("--dry-run" in rest)
     if verb == "check" and not rest:
         return cmd_check()
+    if verb == "sessions" and not rest:
+        return cmd_sessions()
     if verb == "homes" and not rest:
         for cli, home, _ in homes():
             print(f"{cli}\t{home}")
         return 0
-    print(f"vendor-hooks: unknown verb {' '.join(argv)!r} (apply [--dry-run] | check | homes)", file=sys.stderr)
+    print(f"vendor-hooks: unknown verb {' '.join(argv)!r} (apply [--dry-run] | check | homes | sessions)", file=sys.stderr)
     return 2
 
 

@@ -156,7 +156,6 @@ import sys
 import tempfile
 import time
 import unicodedata
-from importlib.machinery import SourceFileLoader
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -166,7 +165,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  host name, the GitHub client, tool() and the config dir
-gate = SourceFileLoader("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate")).load_module()
+def _core_load(name, path):
+    """The core's load_source, or a first load's own steps on an older core that lacks it (installed plugins,
+    unpinned: code-quality S4's landing review)."""
+    if hasattr(common, "load_source"):
+        return common.load_source(name, path)
+    import importlib.machinery
+    import importlib.util
+    ld = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(mod)  # cq: path-load an older core has no load_source
+    return mod
+
+
+gate = _core_load("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate"))
 
 HOME = Path.home()
 # The private values come through the config dir (the design's C3), never a literal here:
@@ -461,8 +473,13 @@ def to_wav(src, dest):
 
 
 def transcribe(wav):
+    """`-mc 0` (2026-11-28): whisper feeds none of its own earlier text back as the next window's
+    prompt. With that context, one bad window seeds the next and the run locks into a loop — Recording
+    70 (a 2 h 51 min meeting) came back as its first few minutes and then "and, and, and…", Recording
+    74 (23 min) lost stretches to "I think I think…"; VAD was on for both. Rerun with -mc 0, 74 came
+    back loop-free at 20,025 bytes against 11,863."""
     vad = ["--vad", "-vm", VAD] if VAD and Path(VAD).is_file() else []
-    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-nt", "-np", str(wav)], timeout=3600)
+    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-mc", "0", "-nt", "-np", str(wav)], timeout=3600)
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:400]
     return " ".join(r.stdout.split()), None
@@ -1087,7 +1104,8 @@ def launch_git(name, meta, path, content, title, key, pending=False):
             # where `base` has automerge.yml, up to 3 min for the automerge that launches it once
             # `check` passes — a token that is no admin is refused until then
             has_am = git(repo, "cat-file", "-e", f"{base}:{common.AUTOMERGE_YML}").returncode == 0
-            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am)
+            # head: the commit pushed above, so a push onto the branch meanwhile is a 409, never merged (R11)
+            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am, head=commit)
             state = "merged"  # or not: the read-back below decides, a lost reply included
             if not ok:
                 git(repo, "fetch", "-q", "origin", main, timeout=90)

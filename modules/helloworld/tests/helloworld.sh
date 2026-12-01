@@ -12,6 +12,7 @@ T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
 # are scratch, so no real word list, installed module or guard is read; the pre-push guard is
 # wharf's own template (G30), found beside this module.
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(HELLOWORLD[A-Za-z0-9_]*\)=.*/\1/p; s/^\(OPENSOURCE[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset CLAUDE_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 export REGATTA_CONFIG="$T/config" CLAUDE_CONFIG_DIR="$T/cc"
 mkdir -p "$T/config" "$T/cc"
 fails=0
@@ -325,7 +326,8 @@ has "$T/out" "names no file" "  and said"
 HELLOWORLD_WORDLIST="$T/none.txt" python3 "$B/helloworld" check "$R" > "$T/out" 2>&1
 check "$?" 2 "no private word list: refused, nothing scanned"
 has "$T/out" "no private word list" "  and said"
-git init -q -b main "$T/plain"; git -C "$T/plain" commit -q --allow-empty -m x
+git init -q -b main "$T/plain" && git -C "$T/plain" -c user.name="Film Maker" -c user.email=maker@example.org \
+  -c commit.gpgsign=false commit -q --allow-empty -m x || exit 1
 python3 "$B/helloworld" check "$T/plain" --ref main > "$T/out" 2>&1
 check "$?" 2 "a repo without .helloworld/: refused"
 has "$T/out" "has not opted in" "  and said"
@@ -1153,8 +1155,8 @@ for v in github.com/acme/tool/issues/4 github.com/acme/tool/commit/abc github.co
 done
 printf 'Tool: faster\n\nWhy: it was slow.\n\n# On branch claude/MyLaptop/x\n# ------------------------ >8 ------------------------\nOZ diff\n' > "$T/msg"
 check "$(cm --message-file "$T/msg")" 0 "a commit-msg hook's file: git's comment block and the diff below the scissors are cut"
-printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: autofinish\n' > "$T/msg"
-check "$(cm --message-file "$T/msg")" 0 "Deployed: and Stood-By: are dropped with the trailers"
+printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: on MyLaptop\nMarked-By: on MyLaptop\n' > "$T/msg"
+check "$(cm --message-file "$T/msg")" 0 "Deployed:, Stood-By: and Marked-By: are dropped with the trailers"
 check "$(cm --message-file "$T/nothing-here")" 2 "a file it cannot read: exit 2, not a finding"
 check "$(cm --subject 'Tool: x' --message-file "$T/msg")" 2 "--subject with --message-file: refused, not one ignored"
 
@@ -1236,6 +1238,14 @@ check "$(git -C "$PUB2" log -1 --format=%s "$SQ")" "Publish $(proposed | cut -d/
 has "$T/gh.body" "squashed: no private commit has the public main's tree" "  the body says why"
 python3 "$B/helloworld" publish "$R2" --squash > "$T/out" 2>&1
 check "$?" 2 "--squash without --pr: a usage error"
+
+echo "without GitHub (github-optional S3): a private repo whose forge is none"
+git clone -q "$R" "$T/r0"; git -C "$T/r0" remote remove origin
+python3 "$B/helloworld" check "$T/r0" > "$T/out" 2>&1; check "$?" 2 "check at its default ref, no origin: refused"
+has "$T/out" "this repo's forge is \`none\`: there is no origin/main to build from. \`check <repo> --ref HEAD\`" "  in one line naming --ref HEAD"
+check "$(grep -c . "$T/out")" 1 "  one line only"
+python3 "$B/helloworld" check "$T/r0" --ref HEAD > "$T/out" 2>&1
+lacks "$T/out" "forge is" "check --ref HEAD: the forge never comes up"
 
 echo "the scan cache: per blob, the same findings as without it (twin-nightly)"
 # A third scratch pair: published once, then a span that changes a file (a leak), keeps it (a
@@ -1511,6 +1521,98 @@ mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
 print(mod.masked("at Alphabet Soupkitchen, mail maker@example.org", mod.words_regex(["Alphabet Soup", "Soupkitchen"])))' "$B/helloworld")" \
       "at Al…, mail ma…" "the logbook's mask: overlapping words cut as one, an address too"
 rm -r "$T/config/helloworld"
+
+echo "a repo's own words: .helloworld/words, beside the shared list (a house repo's open-source design, S2)"
+# A third scratch pair, its public main made by hand with the private tree's files (the replay's base).
+# The planted words are made up, one long and one in a key's shape; neither is on the shared list.
+RW="$T/rw"; PUBW="$T/rw-public.git"
+git init -q --bare -b main "$T/rw-origin.git"; git init -q --bare -b main "$PUBW"
+git init -q -b main "$RW"; git -C "$RW" config user.name "Film Maker"; git -C "$RW" config user.email maker@example.org
+git -C "$RW" config commit.gpgsign false; git -C "$RW" remote add origin "$T/rw-origin.git"
+mkdir -p "$RW/.helloworld"; printf '# Rig\n' > "$RW/README.md"; printf 'print(1)\n' > "$RW/rig.py"
+printf 'README.md\nrig.py\n' > "$RW/.helloworld/allowlist.txt"; echo "$PUBW" > "$RW/.helloworld/remote"
+rcw() { git -C "$RW" add -A; git -C "$RW" commit -q -m "$1" ${2:+-m "$2"}; }
+rcw "Docs: the first README"; git -C "$RW" push -q origin main
+chkw() { env -u CLAUDECODE python3 "$B/helloworld" check "$RW" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(chkw)" 0 "a repo whose history never held .helloworld/words: checked as before"
+lacks "$T/out" ".helloworld/words" "  and the file is not named"
+git clone -q "$PUBW" "$T/rw-gh" 2>/dev/null; git -C "$T/rw-gh" config user.name "Film Maker"; git -C "$T/rw-gh" config user.email maker@example.org
+cp "$RW/README.md" "$RW/rig.py" "$T/rw-gh/"; git -C "$T/rw-gh" add -A; git -C "$T/rw-gh" commit -qm "Docs: the first README"
+git -C "$T/rw-gh" push -q origin main
+printf '%s\n' "# the rig's own" gadgetry "zib_lamp  # the lamp's key" > "$RW/.helloworld/words"; rcw "Rig: its own words"
+git -C "$RW" push -q origin main
+check "$(chkw)" 0 "with the file: a clean tree passes"
+has "$T/out" ".helloworld/words (2 words, from origin/main)" "  the file named and counted, its words never printed"
+has "$T/out" "word list $T/words.txt ($(grep -cv '^#' "$T/words.txt") words" "  the shared list counted alone"
+brw() { git -C "$RW" checkout -q -B "$1" main; }
+brw rw-tree; printf "print('GADGETRY')\nprint('Zib_Lamp')\n" >> "$RW/rig.py"; rcw "Rig: prints"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-tree)" 1 "a word of the file in a published file: refused"
+has "$T/out" "rig.py:2: private word — GADGETRY" "  case-blind: GADGETRY for gadgetry"
+has "$T/out" "rig.py:3: private word — Zib_Lamp" "  and Zib_Lamp for zib_lamp"
+check "$(CLAUDECODE=1 python3 "$B/helloworld" check "$RW" --ref rw-tree > "$T/out" 2>&1; echo $?)" 1 "  inside an agent's shell"
+lacks "$T/out" "GADGETRY" "  the repo's words print masked, as the shared list's"
+brw rw-msg; printf 'print(2)\n' > "$RW/rig.py"; rcw "Rig: the gadgetry knob"
+printf 'print(3)\n' > "$RW/rig.py"; rcw "Rig: prints three" "Tested with zib_lamp on."; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-msg)" 0 "words in commit messages: the tree is clean, check's exit is the tree's"
+has "$T/out" "subject has a private word — gadgetry" "  the replay refuses the subject"
+has "$T/out" "→ Rig: prints three [its body has findings: the subject goes alone]" "  and drops the body"
+cmw() { env -u CLAUDECODE python3 "$B/helloworld" check-message "$@" > "$T/out" 2>&1; echo $?; }
+check "$(cmw --range main..rw-msg --repo "$RW")" 1 "check-message --range: the file's words in a subject and a body"
+has "$T/out" "subject: private word — gadgetry (the replay refuses this subject)" "  the subject"
+has "$T/out" "body:1: private word — zib_lamp (the replay drops this body)" "  the body"
+check "$(cmw --subject 'Rig: the Gadgetry knob' --repo "$RW")" 1 "check-message --subject --repo: the file's words too"
+check "$(cmw --subject 'Rig: the Gadgetry knob')" 0 "  without --repo no repo is read: the shared list alone"
+check "$(NOLIST env -u CLAUDECODE python3 "$B/helloworld" check-message --range main..rw-msg --repo "$RW" > "$T/out" 2>&1; echo $?)" 1 \
+      "no shared list on the Mac: the file's words still refuse"
+has "$T/out" "patterns only: no word list here, bar .helloworld/words" "  and the last line says so, in the words /finish reads"
+lacks "$T/out" "the word-list part is skipped" "  the skip line names only the shared list"
+brw rw-early; git -C "$RW" reset -q --hard main~1; printf 'print(4)\n' > "$RW/rig.py"; rcw "Rig: the gadgetry dial"
+check "$(cmw --range main..rw-early --repo "$RW")" 1 "a branch forked before main had the file: the range's base gives its words"
+has "$T/out" "subject: private word — gadgetry" "  the subject meets main's file"
+git -C "$RW" checkout -q main
+brw rw-gone; git -C "$RW" rm -q .helloworld/words; rcw "Rig: words gone"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-gone)" 2 "the file deleted after the history held it: refused, a setup error"
+has "$T/out" ".helloworld/words is missing at $(git -C "$RW" rev-parse --short=7 rw-gone)" "  naming the file"
+has "$T/out" "this repo's history had it" "  and why it is owed"
+git -C "$RW" checkout -q rw-gone
+check "$(cmw --range main..rw-gone --repo "$RW")" 2 "  check-message --range at a HEAD without it refuses too"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+mkdir -p "$RW/sub"
+check "$(cmw --range main..rw-gone --repo "$RW/sub")" 2 "  and from a subfolder of the checkout"
+check "$(cmw --subject 'Rig: x' --repo "$RW/sub")" 2 "  one message with --repo a subfolder: the same refusal"
+git -C "$RW" checkout -q main
+brw rw-ours; git -C "$RW" reset -q --hard main~1; git -C "$RW" merge -q -s ours main -m "Merge main, keeping ours"
+printf "print('gadgetry')\n" >> "$RW/rig.py"; rcw "Rig: after the merge"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-ours)" 2 "the file dropped by a merge that kept the side without it: refused"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+git clone -q --depth 1 --branch rw-gone "file://$RW" "$T/rw-shallow" 2>/dev/null
+check "$(env -u CLAUDECODE python3 "$B/helloworld" check "$T/rw-shallow" --ref HEAD > "$T/out" 2>&1; echo $?)" 2 \
+      "a shallow clone without the file: refused, it cannot read the history"
+has "$T/out" "a shallow clone cannot tell" "  and says why"
+brw rw-empty; printf '# none yet\n\n' > "$RW/.helloworld/words"; rcw "Rig: words emptied"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-empty)" 2 "the file with no entry: refused"
+has "$T/out" "the private word list .helloworld/words is empty" "  naming the file"
+brw rw-hash; printf 'gad#getry\n' > "$RW/.helloworld/words"; rcw "Rig: a hash"; git -C "$RW" checkout -q main
+check "$(chkw --ref rw-hash)" 2 "an entry with '#' inside: refused, as the shared list's"
+check "$(GIT_LITERAL_PATHSPECS=1 chkw --ref rw-gone)" 2 "  GIT_LITERAL_PATHSPECS=1 in the caller's shell: the deletion still refused"
+for b in rw-gone rw-empty; do
+  git -C "$RW" checkout -q -B "$b-fix" "$b"; git -C "$RW" show main:.helloworld/words > "$RW/.helloworld/words"; rcw "Rig: words back"
+  check "$(cmw --range "$b..HEAD" --repo "$RW")" 0 "a branch restoring the file over a base without it ($b): the base never refuses"
+  has "$T/out" "note: the range's base adds no words" "  said in one line"
+done
+git -C "$RW" checkout -q main
+git -C "$RW" push -q -f origin rw-gone:main
+check "$(env -u CLAUDECODE python3 "$B/helloworld" publish --pr "$RW" > "$T/out" 2>&1; echo $?)" 2 "publish --pr at a main without the file: refused before anything is pushed"
+has "$T/out" ".helloworld/words is missing at" "  naming the file"
+check "$(git -C "$PUBW" for-each-ref | grep -c publish)" 0 "  no branch on the public repo"
+brw rw-night; git -C "$RW" rm -q .helloworld/words; printf 'mode: pr\n' > "$RW/.helloworld/nightly"; rcw "Rig: nightly, words gone"
+git -C "$RW" checkout -q main; git -C "$RW" push -q -f origin rw-night:main
+check "$(night --dry-run "$RW")" 1 "the nightly at a main without the file: held"
+has "$T/out" "held: its own word list: .helloworld/words is missing at" "  naming the file"
+git -C "$RW" push -q -f origin main:main
+git -C "$T/rw-gh" tag -a v1 -m "The zib_lamp build"; git -C "$T/rw-gh" push -q origin v1
+check "$(chkw)" 1 "the public history: a tag's message with a word of the file, refused"
+has "$T/out" "tag message:1: private word — zib_lamp" "  the history scan reads the file's words"
 
 # git's stdin is a temporary file, never `input=`: communicate()'s pipe hung a cat-file --batch for
 # hours on macOS 12 (2026-10-27). Structural, so a revert fails on every Mac, not only the one that hung.

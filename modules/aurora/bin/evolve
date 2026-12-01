@@ -22,6 +22,10 @@
         The blinded critic over a cold findings artefact (gate `evolve.critic`); the pass's record gate.
     evolve meetings [PATH | --scope S] [--json] · evolve replay --cutoff D [...] · evolve shadow --scope S [...]
         Repo-committed meeting pre-briefs and if-then commitments; hidden-future replay; shadow scope pass.
+    evolve reconcile [--cycle W] [--day D] [--cutoff ISO] [--deadline ISO] [--out F] [--plan F] [--barrier F] [--force] [--json]
+        The Monday cycle barrier: verifies scope receipts (confidential via scope-pass receipt, quiet via
+        collector manifest), reconciles action_id against active ships/PRs/starts/cooldowns, runs sextant
+        portfolio (or routes by rule alone without sextant), and writes evolve-barrier-latest.json.
 
 **Why it exists** (Evolve S2; the scope-pass component's lens 3). The owner's asks about the live
 surfaces — a course link that opens nothing, an answer nobody picked up, a board card that never came —
@@ -154,10 +158,9 @@ def keel_mod():
     """keel, loaded as a module (its local_href is the one rule for where a link goes)."""
     global _KEEL
     if _KEEL is None:
-        from importlib.machinery import SourceFileLoader
         argv, sys.argv = sys.argv, ["keel"]
         try:
-            _KEEL = SourceFileLoader("keel_for_evolve", str(keel_bin())).load_module()
+            _KEEL = common.load_source("keel_for_evolve", str(keel_bin()))
         finally:
             sys.argv = argv
     return _KEEL
@@ -349,7 +352,8 @@ def board_docs(limit):
         rows = json.loads(r.stdout)
     except ValueError:
         return []
-    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0][:limit]
+    # a branch_only row (helm's backlog Course doc) names a pin key, not a file: its page is probed by helm
+    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0 and not row.get("branch_only")][:limit]
 
 
 def record(result):
@@ -1687,7 +1691,11 @@ def cycle_for_day(day, cycle=None):
         if not re.fullmatch(schema.CYCLE, cycle):
             raise Refused("--cycle %r is no ISO week (YYYY-Www)" % cycle)
         return cycle
-    return dt.date.fromisoformat(day).strftime("%G-W%V")
+    # A pass is named by the week its Monday barrier closes: the ISO week of the next day, so a Sunday or a
+    # Monday pass carries the same week (S6's landing review: a Sunday pass stamped its own week and every
+    # barrier read it failed). The barrier runs Monday, where now's week is that week; --record-action takes
+    # the plan's --cycle; health's clock is TODO.md [evolve-s6] (a).
+    return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
 
 
 def records_branch_name(day):
@@ -2104,8 +2112,7 @@ def _load_gate_mod():
     gpath = HERE.parent.parent / "regatta" / "bin" / "gate"
     if not gpath.is_file():
         return None
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader("gate", str(gpath)).load_module()
+    return common.load_source("gate", str(gpath))
 
 
 def _gate_log(gate_mod, rec):
@@ -2868,6 +2875,89 @@ def cmd_shadow(a):
     return 0
 
 
+def records_homes(name, sc):
+    """Where S5's `evolve record` writes a scope's evolve/ records: the vault for a vault-records scope, else the
+    scope's anchor (its first repo), as the Scope class decides; reconcile reads its receipts and findings there."""
+    reg, _ = common.read_registry()
+    repos = (reg or {}).get("repos") or {}
+    vpath, _ = vault_info()
+    s = Scope(name, sc, repos, load_lenses(), vault=vpath)
+    return [h for h in (s.records_home, s.anchor) if h is not None]
+
+
+def cmd_reconcile(a):
+    import reconcilelib  # noqa: PLC0415
+    sp_bin = Path(os.environ["EVOLVE_SCOPE_PASS"]) if os.environ.get("EVOLVE_SCOPE_PASS") else (HERE / "scope-pass")
+    if a.record_action:
+        if not a.cycle:
+            # The plan names its cycle; now's ISO week is not it on a Sunday, where a pass already names the
+            # Monday's week (cycle_for_day), and a start row in the wrong week reads started for good.
+            raise Refused("--record-action needs --cycle (the plan's cycle)")
+        try:
+            now_dt = reconcilelib.parse_iso_utc(a.now or os.environ.get("EVOLVE_NOW"), "now") if (
+                a.now or os.environ.get("EVOLVE_NOW")
+            ) else dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+            cyc = a.cycle or reconcilelib.cycle_of(now_dt)
+            row = reconcilelib.persist_action_start(
+                state_dir(), schema, a.record_action, a.kind or "seed", cyc, ref=a.ref,
+                at_iso=reconcilelib.iso_utc(now_dt),
+            )
+        except ValueError as e:
+            raise Refused(str(e))
+        if a.json:
+            print(json.dumps(row, indent=1))
+        else:
+            print("persisted %s (%s, %s, ref=%s)" % (row["action_id"], row["kind"], row["cycle"], row["ref"]))
+        return 0
+
+    try:
+        res = reconcilelib.run_reconcile(
+            common=common,
+            schema=schema,
+            state_dir=state_dir(),
+            load_lenses_fn=load_lenses,
+            peer_fn=peer,
+            scope_pass_bin=sp_bin,
+            cycle=a.cycle,
+            day=a.day,
+            cutoff=a.cutoff,
+            deadline=a.deadline,
+            now_str=a.now,
+            out_candidates=a.out,
+            out_plan=a.plan,
+            out_barrier=a.barrier,
+            force=a.force,
+            records_homes_fn=records_homes,
+        )
+    except reconcilelib.BarrierWaiting as w:
+        if a.json:
+            print(json.dumps(w.payload, indent=1))
+        print("%s reconcile: %s" % (PROG, w), file=sys.stderr)
+        return 3
+    except (ValueError, RuntimeError) as e:
+        raise Refused(str(e))
+
+    if not a.no_record:
+        append_record("reconcile.jsonl", res["barrier"])
+    if a.json:
+        print(json.dumps(res, indent=1))
+    else:
+        b = res["barrier"]
+        rc = res["routes"]
+        print(
+            "reconcile %s (%s): %d expected, %d missing, %d eligible (%d reconciled out) -> "
+            "build %d, sound %d, pin %d, propose %d, park %d, kill %d; barrier %s"
+            % (
+                b["cycle"], b["mode"], len(b["expected"]), len(b["missing"]),
+                res["candidates_count"], res["reconciled_count"],
+                rc.get("build", 0), rc.get("sound", 0), rc.get("pin", 0),
+                rc.get("propose", 0), rc.get("park", 0), rc.get("kill", 0),
+                res["barrier_file"],
+            )
+        )
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
@@ -2943,11 +3033,26 @@ def main(argv=None):
     p.add_argument("--cycle")
     p.add_argument("--out")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("reconcile", help="the cycle barrier, receipt verifier, action_id reconciler and plan builder")
+    p.add_argument("--cycle", metavar="YYYY-Www")
+    p.add_argument("--day", metavar="YYYY-MM-DD")
+    p.add_argument("--cutoff", metavar="ISO")
+    p.add_argument("--deadline", metavar="ISO")
+    p.add_argument("--now", metavar="ISO")
+    p.add_argument("--out", metavar="FILE", help="candidates.json output path")
+    p.add_argument("--plan", metavar="FILE", help="plan.json output path")
+    p.add_argument("--barrier", metavar="FILE", help="evolve-barrier-latest.json output path")
+    p.add_argument("--force", action="store_true", help="proceed before deadline with incomplete view")
+    p.add_argument("--record-action", metavar="ACTION_ID", help="persist action_id start row before pickup seed")
+    p.add_argument("--kind", choices=("seed", "sounding", "build"), default="seed")
+    p.add_argument("--ref", help="optional branch/qid/slug reference for --record-action")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-record", action="store_true")
     a = ap.parse_args(argv)
     cmds = {"probes": cmd_probes, "coverage": cmd_coverage, "conformance": cmd_conformance, "validate": cmd_validate,
             "schema": cmd_schema, "action-id": cmd_action_id, "where": cmd_where, "open": cmd_open,
             "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "replay": cmd_replay,
-            "shadow": cmd_shadow}
+            "shadow": cmd_shadow, "reconcile": cmd_reconcile}
     if a.cmd in cmds:
         try:
             return cmds[a.cmd](a)

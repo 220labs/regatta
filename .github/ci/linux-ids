@@ -3,11 +3,11 @@
 # (check.yml's `suite` jobs), the macOS share and the rest all split the line by this one file.
 # CircleCI's static matrix (.circleci/parts/check-linux.yml) must list the same ids: share.sh fails
 # when it differs. An id joins once its suite passes on Linux (.circleci/linux-local.sh reproduces one
-# on a Mac). wharf-runs' check.sh is one command of the line and ten `wharf-runs-<shard>` ids here
+# on a Mac). wharf-runs' check.sh is one command of the line and fifteen `wharf-runs-<shard>` ids here
 # (share.sh reads its --list-shards); eight passed on Linux (#500, 2026-11-05) and are here (pickup left it
-# for a day, until the self-hosted runners had lsof: runner-lsof, 2026-11-06), and queue since its finish cases
-# judge a prepared host by stand-ins (mac-share-speed, 2026-11-06). Off this list: sextant and wharf-runs-macos,
-# whose suites need macOS. A wharf-runs shard joins with its suites on check.sh's LINUX_OK, in one change.
+# for a day, until the self-hosted runners had lsof: runner-lsof, 2026-11-06), and queue (queue-1 and queue-2 since queue-halves, 2026-12-02) since its finish cases
+# judge a prepared host by stand-ins (mac-share-speed, 2026-11-06), and vendor and check-ci since ci-parallel (2026-11-22), with dispatch in four parts, dispatch-1 to dispatch-4 (dispatch-split, 2026-11-22).
+# Off this list: sextant and wharf-runs-macos, whose suites need macOS (wharf-runs-macos: only the darwin parts, mac-light). A wharf-runs shard joins with its suites on check.sh's LINUX_OK, in one change.
 plugin
 regatta
 regatta-classes
@@ -18,13 +18,22 @@ lighthouse
 wharf
 aurora
 atlas
+whatsapp-rig
+telegram-rig
+tailscale-rig
 wharf-runs-core
 wharf-runs-autofinish
-wharf-runs-dispatch
+wharf-runs-dispatch-1
+wharf-runs-dispatch-2
+wharf-runs-dispatch-3
+wharf-runs-dispatch-4
 wharf-runs-pickup
 wharf-runs-jobs
 wharf-runs-landing
 wharf-runs-wharf
-wharf-runs-queue
+wharf-runs-queue-1
+wharf-runs-queue-2
 wharf-runs-tools
+wharf-runs-vendor
+wharf-runs-check-ci
 helm

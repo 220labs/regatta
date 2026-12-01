@@ -81,8 +81,15 @@ def rows(core):
                 got = json.loads(res.stdout) if res.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-        got = got.get("rows") if isinstance(got, dict) else None
-        _ROWS[home] = got if isinstance(got, dict) else None
+        if isinstance(got, dict) and (got.get("unreadable") or ("retired" in got and not isinstance(got["retired"], dict))):
+            # `hosts get` hides rows it cannot judge (an unreadable register, a retired host's): an answer it
+            # could not judge is a ref that did not read, never an empty fleet (host-retire's landing review)
+            got = None
+        rows_v = got.get("rows") if isinstance(got, dict) else None
+        if isinstance(rows_v, dict) and isinstance(got.get("retired"), dict):
+            # a retired host's row is hidden there: here it reads torn, so the walk blocks it whatever it is named
+            rows_v = dict(rows_v, **{h: None for h in got["retired"] if isinstance(h, str)})
+        _ROWS[home] = rows_v if isinstance(rows_v, dict) else None
     return _ROWS[home]
 
 

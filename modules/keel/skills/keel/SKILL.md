@@ -13,7 +13,9 @@ line of the regatta config dir's `home` file). No overlay keeps a copy since B14
 
 **When a memo channel fails** (a page that will not load, a Save that does not arrive, a mirror
 that is down), take the D-answers in chat and copy them verbatim into the doc's `➤ Answer:` blocks
-(the owner, 2026-10-04).
+(the owner, 2026-10-04); with helm installed, write each chat answer with `ask answer`.
+
+**A choice met mid-work** is a one-item `decision memo`: `python3 <bin>/keel choice <slug>` writes it with four blanks; fill them, commit, and end the reply on its `keel line`, which refuses while a `<fill: …>` is left. **An answer given in chat** goes in with `python3 <bin>/ask answer <doc> D<n> "<the letter>" --from "<owner>" --source "<owner>, chat"` (helm's `ask`; the name in `regatta/owner`), in a typed session only: an unattended run, one reached by Remote Control included, is refused and relays. The letter alone where the owner picked a listed option: an answer that picks none reopens the item.
 
 ## The hand-over line — every doc, every reply that asks (since 2026-10-07)
 
@@ -96,14 +98,21 @@ interface"). The doc stays the source; GitHub and the page are the other ways in
 
 - A click on the form opens it in a VS Code tab through the mirror, or anywhere else as the
   spacesheep.dev page. Its Save goes into the space's room (`window.ss.emit`); its comments go to
-  spacesheep. Neither reaches the doc by itself: when the session should go on after the owner answers
+  spacesheep. Neither reaches the doc by itself: `keel line`, run in a session, subscribes that session
+  to the doc (its stderr says so; `keel lookout subs` lists the rows), so the lookout hails this session
+  rather than guessing from the branch. Where its stderr says the lookout's watch hails this session
+  within a minute (the watch runs on this host and reads the page), or the lookout's pass (every 15 min
+  from helm's ask poll) hails it on a Save, a GitHub answer or new comments (the lookout is armed on this
+  host and already reads this doc's page), no wait is needed — start no `sheep wait` for it; one started
+  anyway where the watch reads the page stops at once, saying so. Where its stderr names `sheep wait` instead (the lookout disarmed, its state
+  unreadable, or a page it does not read yet: a doc without open D-items, or before its first read), when the session should go on after the owner answers
   (below), run `python3 <bin>/keel sheep wait <doc>` with `run_in_background` and
   `timeout: 7200000` right after `keel line`. It exits on a Save (within a `live_events` call),
   having merged it into the doc — read its lines, commit the doc, then act on the answers the
   `/keel pull` way — or on new words in a thread once they go quiet (20 s), printing each thread
   and taking nothing in: a question gets an answer, `keel sheep reply <doc> <thread id> '<text>'`
-  (or `-` for stdin), and an answer or a note is taken in, `keel sheep pull <doc> --write`; then
-  start the wait again. That exit is what wakes the session. A Save
+  (or `-` for stdin), and an answer or a note is taken in, `keel sheep pull <doc> --write`; then,
+  where the stderr named `sheep wait`, start the wait again. That exit is what wakes the session. A Save
   merge refuses (an answer that would restructure the doc) leaves the doc as it was, with the
   reason in the output (a `refused save` line). The room keeps a Save made while nobody listens: `keel sheep pull <doc>
   --write` takes it later. `wait` stops after 110 minutes with nothing on the page; say so. The
@@ -118,7 +127,7 @@ interface"). The doc stays the source; GitHub and the page are the other ways in
   - `continue` (under 120k context): build it here, run the check, and once it is green run
     `/finish` yourself (the Skill tool; skills/finish, "An agent may run it" — D8), whose
     open-items gate still stops on anything left.
-  - `seeded <branch>` (over 120k, in a repo dispatch takes — `physical: none`): the prompt is
+  - `seeded <branch>` (over 120k, in a repo dispatch takes): the prompt is
     committed as the branch's brief and `dispatch --next` started it unattended; end the turn
     with one line, `Started <branch> unattended (dispatch); its window is titled run · <topic>`, and
     write nothing more there. Its "then run /finish" is the run's to follow. Where the queue is on
@@ -177,8 +186,8 @@ changed and whether the open feedback did. Relay that, then act on the answers t
 
 **Recommendations stand** (D11-A, docs/autofinish-design-2026-10-02.md): `keel status <doc>`
 says whether an unanswered doc stands at link + 24 h untouched (`stands-at`, `due`, or why not),
-and on *stand it* / *stand it at <time>* run `keel stand <doc> [--by <hours>]` — the only way in
-where the contract's `physical:` is not none, `--by 0` now — or `keel stand --void <doc>` on
+and on *stand it* / *stand it at <time>* run `keel stand <doc> [--by <hours>]` to move the deadline,
+`--by 0` now — or `keel stand --void <doc>` on
 *don't stand it*; `stand --apply`, at the deadline, is the autofinish launcher's step: armed, it
 runs it on each `due` doc of a branch just before it starts that branch's `/finish` (rule D),
 and never in a repo whose autofinish is off. Since entry S3 (docs/design-docs-2026-10-14.md, D4-A)
@@ -199,11 +208,15 @@ The page is the form, deployed from the committed memo (docs/memo-on-spacesheep-
 the owner answers there with the option buttons, notes and one Save, or comments — on a decision card
 to answer it, on any other line to leave a note there, on the page for open feedback. A Save is an
 event in the space's room, a comment is on the page; neither reaches the doc until something takes
-it in: `keel sheep wait <doc>`, run as the session's background shell, takes a Save in and exits,
-or exits on new comments with the threads printed, which wakes the session; `keel sheep pull <doc>
---write` takes everything in by hand, later. With no session listening, `keel lookout` hails the
-doc's session, or starts a run where none is live and the answers wait on a step or the words are
-in a thread a session talks in. the vault, `rules/` and the
+it in: where `keel line`'s stderr says so (the lookout is armed on this host and already reads the
+doc's page), its watch (within a minute, where it runs) or its pass (every 15 min from helm's ask poll)
+takes a Save in and hails the doc's session (the one `keel line` subscribed, else the branch's)
+on a Save, a GitHub answer or new comments (or starts a run where none is live and the answers wait on
+a step or the words are in a thread a session talks in), so no `sheep wait` is needed; where its
+stderr names `sheep wait` (the lookout disarmed, its state unreadable, or a page it does not read yet),
+`keel sheep wait <doc>`, run as the session's background shell,
+takes a Save in and exits, or exits on new comments with the threads printed, which wakes the
+session; `keel sheep pull <doc> --write` takes everything in by hand, later. the vault, `rules/` and the
 transcripts are never mirrored: their form is keel serve's.
 
 - `keel sheep <doc>` deploys by hand (a memo with uncommitted changes is refused — the page names
@@ -259,7 +272,7 @@ read 2026-09-30; lessons/claude-code.md).
 0. `ToolSearch` `select:Artifact,ArtifactData`. No match → no form to publish, and no dead end:
    say why in one line, then reply as `/keel <doc>` does (`keel link`: the hand-over line). On the laptop (`~`) also run step 1 and
    give the built file as a link: it works in a plain browser, keeps a draft there, and its
-   "Copy as text" block pasted back merges as in step 3. `SendUserFile` is no way around it:
+   "Copy answers" block pasted back merges as in step 3. `SendUserFile` is no way around it:
    it needs a Remote Control client connected.
 1. `python3 <bin>/keel build <doc> -o <scratchpad>/<stem>.form.html`;
    zero decisions means nothing to publish — say so.
@@ -268,22 +281,26 @@ read 2026-09-30; lessons/claude-code.md).
    Republish after a memo change to the same file path; stored answers survive (keyed by `D<n>`).
 3. On *merge*: `ArtifactData` `get` (`collection` `answers`, `doc_id` `current`) → write it as
    returned to `<scratchpad>/answers.json` → `keel merge <doc> <that file> --write` → commit
-   the doc on its branch → relay the summary and act. A pasted "Copy as text" block merges too.
+   the doc on its branch → relay the summary and act. A pasted "Copy answers" block merges too.
    The summary counts **notes**: the owner can tap any paragraph, bullet, table row or heading and
    write under it; `merge` puts each as `**<owner>, <date>:** …` under its source line (inside its
    list item), or under the open feedback when the memo moved too far to tell. Each one is a
    mid-doc comment like those in the doc on GitHub — reply under it.
 
 A D-item in the D10 shape (`➤ Recommended:` on its own line, then `➤ Answer:` above an empty
-block, options as `- A — …` bullets; the exact form is in agents/architect.md) shows the
-recommendation read-only, the answer box empty, and the options as buttons; plain `A — …`
+block, options as `- A — …` bullets, a trade-offs table under them, `| | Gets | Costs or risks | Outcome when |`,
+a row per option; the exact form is in agents/architect.md) shows the recommendation read-only, the answer box
+empty, and the options as buttons, each with its trade-offs row inside it; plain `A — …`
 option lines still read, and an item in the older shape is pre-filled as before. A D-list in
 the D10 shape ends with a heading or `---`: `merge` refuses to rewrite an answer block that runs
 into prose below the list rather than delete that prose. `keel line` and `keel link`
 are the check at hand-over: each prints `lint:` lines when a pick rests on
 a claim the doc lists as not verified — fix the doc (probe, or make the pick conditional) before
-handing the owner the link — and `lint:   warning:` lines for unbulleted options and for answer text an
+handing the owner the link — and `lint:   warning:` lines for unbulleted options, for an open item with
+options and no trade-offs table (or one short of a row or of the outcome column), and for answer text an
 architect left in the owner's box (`keel lint <doc>` prints the same).
+A design also carries a `## Requirements` section after Goals, its steps naming what they `meets:` (agents/architect.md;
+keel's README); lint warns on a must no step meets and, from 2026-11-16, on a design with an Action plan and no section.
 
 ## `/keel --on-main <doc>` — answers typed into a doc on the primary's `main`
 

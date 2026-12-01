@@ -75,13 +75,18 @@ Then add this line as the last item of `AGENTS.md`'s session contract, below `op
   today. Why: `docs/autofinish-everything-2026-10-11.md` in the knowledge layer.
 ```
 
-It matches the keys step 4 writes. A new repo with a real check starts at `"all"` (the owner,
-2026-10-11: "autofinish everything"; since 2026-10-14 for new repos), with `docs/` and `TODO.md`
-as its records. **Without one** — step 2's "None yet", `{{COMMAND}}` still in the contract — it
-starts at `"records"`, and the line above reads `- autofinish: records until the check exists
-(its TODO.md's `[check]` item), then all — …`: nothing would check a code branch, and on the laptop `bin/pr merge`
-runs with the owner's admin token, which passes the required CI check by (the owner, 2026-10-14: "secure it
-through tests on CI" holds only where there are tests). The [check] item raises it to `"all"`; a repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
+It matches the keys step 4 writes. **Every new repo starts at `"all"`**, with `docs/` and
+`TODO.md` as its records (the owner, 2026-10-11: "autofinish everything"; since 2026-10-14 for new
+repos; and since 2026-10-31 a repo without a check too — "we should have autofinish:all by default,
+I'm not really doing much between build and finish steps"). Without a check — step 2's "None yet",
+`{{COMMAND}}` still in the contract — the line above is unchanged, and nothing lands unproved
+anyway: the template's `check.yml` runs `{{COMMAND}}` and fails on purpose, step 4 makes `main`
+require that `check`, and `pr merge` waits for main's required checks on the PR's head before it
+merges, an admin token included (wharf's `libexec/pr`, `required_contexts`), as automerge does. So
+until its TODO.md's `[check]` item fills the check, every launch stops at a ready PR whose `check` is red; say so in the
+step 6 report. Until step 4's protection holds (a machine-account Mac: the owner applies it on
+the laptop), a merge has no check to wait for — which is why that path removes `automerge.yml`
+too. A repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
 a branch must never change unwatched (autofinish-everything-2026-10-11, D1-A). The exclude
 starts with `.claude/workflow.json` itself, so no unwatched branch can widen the next one's
 rules (`GATES` holds it for the layer, the vault lists it). The line points at
@@ -101,12 +106,11 @@ writes them into each clone, untracked, at the first session start after it laun
 The checkpoint hook denies writes on `main` from the moment `.claude/workflow.json` exists,
 so the file is created inside the same Bash call that commits:
 
-`AF` is `all`, or `records` when step 2 gave no check (step 3):
+`autofinish` is `all` in every repo, a check or none (step 3):
 
 ```bash
-AF=all
 cd <path> && { [ -d .git ] || git init -q -b main; } \
-  && printf '{\n  "checkpoint": true,\n  "main": "main",\n  "autofinish": "%s",\n  "records": ["docs/", "TODO.md"],\n  "autofinish_exclude": [".claude/workflow.json"]\n}\n' "$AF" > .claude/workflow.json \
+  && printf '{\n  "checkpoint": true,\n  "main": "main",\n  "autofinish": "all",\n  "records": ["docs/", "TODO.md"],\n  "autofinish_exclude": [".claude/workflow.json"]\n}\n' > .claude/workflow.json \
   && git add -A && git commit -q -m "Project: provisioned from wharf's templates/code" \
   && git log --oneline -1
 ```
@@ -152,6 +156,11 @@ without it), `main` protected with `.github/main-protection.json`'s required `ch
 protection and settings read back, and `allow_auto_merge` only once protection holds. Its
 `ci settings set: …` line goes in the report, and a `⚠` line names what GitHub refused or what
 it would not apply (a `main-protection.json` context no job in `check.yml` has, say).
+Every repo's `main` is protected, with or without CI (2026-11-17): where `main-protection.json`'s
+required `check` cannot apply, `github-repo` gives `main` the baseline instead (a pull request
+required, no force-push, no deletion), and never overwrites protection that exists; a `⚠` line
+says what GitHub refused (an org's private repo on GitHub Free answers 403), and `repos --github`
+reports any repo whose `main` is still unprotected.
 They are the owner's (the machine account is no admin), which is why github-repo stops
 there. On a machine-account Mac, `git rm` `.github/workflows/automerge.yml` before step 4's commit anyway:
 an automerge with no required check merges a ready PR at once, unchecked (gh's

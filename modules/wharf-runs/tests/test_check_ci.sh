@@ -4,10 +4,12 @@
 set -eu
 export CHECK_CI_BIN="$(cd "$(dirname "$0")/../bin" && pwd)"
 python3 - "$@" <<'PY'
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,7 @@ import unittest
 B = Path(os.environ['CHECK_CI_BIN'])
 
 STUB = r'''
-import json, os, subprocess, sys
+import json, os, subprocess, sys, urllib.parse
 from pathlib import Path
 a = sys.argv[1:]
 state = Path(os.environ['CI_STATE'])
@@ -41,7 +43,9 @@ if kind == 'git':
         if a != ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']: invalid()
         sys.exit(1 if d.get('offline') else 0)
     if a and a[0] == 'push':
-        if a != ['push', 'origin', 'HEAD:refs/heads/claude/test/check-ci']: invalid()
+        here = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
+        # the head check judged, by its sha: a commit made during a retry's pause is never pushed
+        if a != ['push', 'origin', here + ':refs/heads/claude/test/check-ci']: invalid()
         if d.get('push_refused'):
             print('remote with ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr)
             sys.exit(1)
@@ -54,6 +58,34 @@ if a == ['api', 'repos/example/checks/branches/main/protection/required_status_c
     if d.get('api_refused'): sys.exit(1)
     emit(d.get('required_rule', {'checks': [{'context': 'mac-tests'}, {'context': 'linux-tests'}]}))
     sys.exit(0)
+if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/'):
+    # the Actions jobs a red or pending row links (hosted-ci-never-blocks): ran ones by default
+    path = a[1][len('repos/example/checks/'):]
+    jobs = d.get('jobs', {})
+    ran = lambda i: dict(id=int(i), status='completed', conclusion='failure', runner_name='mac-1',
+                         labels=['self-hosted'], steps=[dict(name='Set up job')])
+    if path.startswith('actions/jobs/'):
+        i = path.rsplit('/', 1)[1]
+        emit(jobs.get(i, ran(i))); sys.exit(0)
+    if path.startswith('actions/runs/') and path.split('/')[2].isdigit() and path.count('/') == 2:
+        r = path.split('/')[2]
+        emit(dict(id=int(r), status=d.get('run_status', {}).get(r, 'completed'))); sys.exit(0)
+    if path.startswith('actions/runs/') and '/jobs?filter=all&per_page=100' in path:
+        r = path.split('/')[2]
+        emit(dict(jobs=d.get('attempts', {}).get(r, []))); sys.exit(0)
+    if path.startswith('actions/runs/') and '/jobs?per_page=100' in path:
+        r = path.split('/')[2]
+        emit(dict(jobs=[jobs.get(i, ran(i)) for i in d.get('run_jobs', {}).get(r, [])])); sys.exit(0)
+    if path.startswith('commits/') and '/check-runs?check_name=' in path:
+        # every check run of a name on a head (filter=all), its history: none unless a case says
+        name = urllib.parse.unquote(path.split('check_name=')[1].split('&')[0])
+        emit(dict(check_runs=d.get('check_history', {}).get(name, []))); sys.exit(0)
+    if path.startswith('commits/') and '/statuses?per_page=100' in path:
+        emit(d.get('status_history', [])); sys.exit(0)
+    if path.startswith('check-runs/') and path.endswith('/annotations'):
+        if d.get('annotations_refused'): sys.exit(1)
+        emit(d.get('annotations', {}).get(path.split('/')[1], [])); sys.exit(0)
+    invalid()
 if len(a) < 2 or a[-2:] != ['--repo', 'example/checks']: invalid()
 a = a[:-2]
 branch = 'claude/test/check-ci'
@@ -95,14 +127,15 @@ elif a == ['pr', 'view', '17', '--json', 'headRefOid,state']:
     moved = d.get('moved') or (d.get('moved_after') and d['views'] >= 2)
     emit(dict(headRefOid='other-head' if moved else remote_head, state='OPEN'))
 elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
-    if d.get('checks_error'):
+    if d.get('checks_error') or d.get('checks_errors', 0) > d.get('errs', 0):
+        d['errs'] = d.get('errs', 0) + 1; save()
         print('HTTP 503 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
     if d.get('checks_malformed'):
         print(d['checks_malformed']); sys.exit(0)
     if not d.get('pushed') and not d.get('pre_green'):
         emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(8)
     d['polls'] = d.get('polls', 0) + 1; save()
-    if d.get('slow'):
+    if d.get('slow') or d['polls'] <= d.get('slow_polls', 0) or d['polls'] >= d.get('slow_from', float('inf')):
         import time; time.sleep(60)
     if os.environ.get('CI_WAIT_SEEN'): Path(os.environ['CI_WAIT_SEEN']).touch()
     if d.get('no_checks') or d['polls'] <= d.get('no_checks_polls', 0):
@@ -122,11 +155,14 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
         if d.get('other_pending'): rows[1]['bucket'] = 'pending'
         if d.get('other_missing'): rows.pop(1)
         emit(rows); sys.exit(1)
+    for i, (bucket, link) in enumerate(d.get('rows', [])):
+        rows[i].update(bucket=bucket, link=link)
     if d.get('missing'): rows.pop()
     if d.get('skipped'): rows[0]['bucket'] = 'skipping'
     emit(rows)
-elif a in (['run', 'view', '10', '--log-failed', '--job', '20'],
-           ['run', 'view', '10', '--log-failed', '--job', '21']):
+    if any(r['bucket'] == 'fail' for r in rows): sys.exit(1)
+elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] and (
+        len(a) == 4 or (len(a) == 6 and a[4] == '--job' and a[5].isdigit())):
     print('job\tstep\tFAIL expected [yes] got [no] ' + os.environ.get('GH_TOKEN', ''))
 else: invalid()
 '''
@@ -157,10 +193,13 @@ class CheckCI(unittest.TestCase):
                         CI_INVALID=str(self.invalid), CI_REAL_GIT=shutil.which('git'),
                         LOCAL_MARK=str(self.root / 'local'), GH_TOKEN='fakekey')
         for k in list(self.env):
-            if k.startswith(('CLAUDE_', 'DISPATCH_', 'REGATTA_UNATTENDED', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_',
+            if k.startswith(('CLAUDE_', 'DISPATCH_', 'REGATTA_UNATTENDED', 'HEADROOM_', 'CHECK_CI_', 'CHECK_LOADAVG', 'CHECK_FALLBACK_LOAD', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_',
                              'GIT_CONFIG_VALUE_', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')):
                 self.env.pop(k, None)
         self.env['CLAUDE_REPOS_JSON'] = str(self.registry)
+        # this host's memory is no case's input: room, unless a case says otherwise
+        self.env['HEADROOM_SAMPLE'] = '50 0 0'
+        self.env['CHECK_LOADAVG'] = '0.5 4'   # nor its CPU (check-fallback-load, 2026-11-30)
         self.env['GIT_AUTHOR_NAME'] = self.env['GIT_COMMITTER_NAME'] = 'Test'
         self.env['GIT_AUTHOR_EMAIL'] = self.env['GIT_COMMITTER_EMAIL'] = 'test@example.invalid'
         self.g('init', '-q', '-b', 'main')
@@ -236,7 +275,7 @@ class CheckCI(unittest.TestCase):
         self.assertFalse((self.root / 'slots').exists())
         self.assertFalse((self.root / 'logs/passed').exists())
         self.assertFalse((self.root / 'local').exists())
-        self.assertIn(['git', 'push', 'origin', 'HEAD:refs/heads/claude/test/check-ci'], self.events())
+        self.assertIn(['git', 'push', 'origin', self.g('rev-parse', 'HEAD') + ':refs/heads/claude/test/check-ci'], self.events())
 
     def test_explicit_ci(self):
         self.assertEqual(self.run_check('--ci').returncode, 0)
@@ -264,7 +303,7 @@ class CheckCI(unittest.TestCase):
         from unittest.mock import patch
         spec = importlib.util.spec_from_file_location('blueprintlib', B / 'blueprintlib.py')
         b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
-        st = dict(id='probe', raw=dict(provider='orca', physical='none'),
+        st = dict(id='probe', raw=dict(provider='orca'),
                   section='Task: check', kind='build', deps=[])
         bp = dict(name='checks', meta=dict(repo='shop', created='2026-11-05'),
                   waves=[['probe']], blocks=[st], by_id=dict(probe=st))
@@ -272,11 +311,14 @@ class CheckCI(unittest.TestCase):
              patch.dict(sys.modules, common=types.SimpleNamespace(overlay_root=lambda: None)):
             self.assertIn('PR CI is the default', b.spec_of(bp, st))
             old_rules = [r.replace('{check}', b._check_tool()) for r in b.YARD_RULES_PAST]
-            for rules in old_rules + [b.yard_rules()]:
-                state = dict(tasks=[dict(id='t1', task_title='probe', status='dispatched',
-                                         deps='[]', spec=st['section'] + '\n\n' + rules)])
-                rows = b.diff(bp, 'laptop', dict(probe=dict(orca_task='t1')), state)['orca']
-                self.assertEqual([r[0] for r in rows], ['ok'], rules)
+            canonical = dict(bp, steps=[st]); canonical.pop('blocks')
+            for shape in (bp, dict(bp, steps=[st]), dict(bp, steps=[st], blocks=[]), canonical):
+                for rules in old_rules + [b.yard_rules()]:
+                    with self.subTest(steps='steps' in shape, blocks=bool(shape.get('blocks')), rules=rules):
+                        state = dict(tasks=[dict(id='t1', task_title='probe', status='dispatched',
+                                                 deps='[]', spec=st['section'] + '\n\n' + rules)])
+                        rows = b.diff(shape, 'laptop', dict(probe=dict(orca_task='t1')), state)['orca']
+                        self.assertEqual([r[0] for r in rows], ['ok'], rules)
 
     def test_existing_green_both_roads_and_same_tree_rewrite(self):
         old = self.g('rev-parse', 'HEAD')
@@ -425,6 +467,485 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertTrue((self.root / 'gate').exists())
         self.assertTrue(p.stdout.endswith('DONE 3/3\n'))
 
+    def builder_contract(self):
+        # CI's line covers the suite and plugin validate; the publish gate is a local input on the default road
+        self.publish_gate()
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && claude plugin validate --strict . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        (self.wt / '.github/ci/share.sh').write_text(
+            '[ "$1" = line ] && echo "{ [ ! -f x ] || bash local.sh; } && claude plugin validate --strict ."\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'builder contract')
+
+    def test_builder_takes_ci_and_skips_landing_only(self):
+        # a vendor build's check (run-vendor's --builder) takes CI, as a Claude build's does (check-ci-every-repo)
+        self.builder_contract()
+        self.set_state(pr=False)
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertEqual(lines[0], 'SKIP python3 modules/helloworld/bin/helloworld check . --ref HEAD'
+                                   ' — vendor builder: landing runs this command')
+        self.assertEqual(lines[-1], 'DONE 2/2')
+        self.assertFalse([l for l in lines if l.startswith('UNRUN')], lines)
+        self.assertNotIn('claude plugin validate', '\n'.join(lines))   # CI's line covers it: no SKIP, no UNRUN
+        self.assertFalse((self.root / 'gate').exists())
+        self.assertFalse((self.root / 'local').exists())
+        self.assertFalse((self.root / 'slots').exists())
+        self.assertNotIn('falling back', p.stdout)
+        ev = self.events()
+        self.assertTrue(any(e[:3] == ['git', 'push', 'origin'] and e[-1].endswith(':refs/heads/claude/test/check-ci')
+                            for e in ev), ev)
+        # held before it is readied, and nothing arms a merge: a build's CI run can never land the PR
+        create = next(i for i, e in enumerate(ev) if e[:3] == ['gh', 'pr', 'create'])
+        self.assertIn('--draft', ev[create]); self.assertIn('hold', ev[create])
+        hold = max(i for i, e in enumerate(ev) if e[:5] == ['gh', 'pr', 'edit', '17', '--add-label'])
+        ready = next(i for i, e in enumerate(ev) if e[:3] == ['gh', 'pr', 'ready'])
+        self.assertLess(create, hold); self.assertLess(hold, ready)
+        self.assertFalse(any(e[0] == 'gh' and ('merge' in e or '--auto' in e or '--remove-label' in e) for e in ev), ev)
+        self.assertEqual(json.loads(self.state.read_text())['labels'], [{'name': 'hold'}])
+
+    def test_builder_skips_private_word_scan(self):
+        # 220labs.dev's scan reads helloworld's list, which the vendor user has not: landing-only, never run here
+        self.builder_contract()
+        scan = self.wt / 'scripts/private_words.py'
+        scan.parent.mkdir(parents=True, exist_ok=True)
+        scan.write_text("import os\nfrom pathlib import Path\nPath(os.environ['SCAN_MARK']).write_text('ran')\n")
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && claude plugin validate --strict . && '
+                                           'python3 scripts/private_words.py`\n')
+        self.env['SCAN_MARK'] = str(self.root / 'scan')
+        self.g('add', '.'); self.g('commit', '-qm', 'scan on the line')
+        self.set_state(pr=False)
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertIn('SKIP python3 scripts/private_words.py — vendor builder: landing runs this command', lines)
+        self.assertFalse([l for l in lines if l.startswith('UNRUN')], lines)
+        self.assertFalse((self.root / 'scan').exists())
+
+    def test_builder_unattended_skips_main_gate_beside_ci(self):
+        # unattended, main's contract adds the gate; the builder still skips it and runs no local suite
+        self.builder_contract()
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.env['CLAUDE_UNATTENDED'] = 'vendor-build'
+        self.set_state(pr=True, pre_green=True)
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('SKIP python3 modules/helloworld/bin/helloworld check', p.stdout)
+        self.assertTrue(p.stdout.endswith('DONE 2/2\n'), p.stdout)
+        self.assertFalse((self.root / 'gate').exists())
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_builder_branch_only_gate_is_skip_not_unrun(self):
+        # a landing-only command only the branch's line names is the landing's, never UNRUN (exit 3)
+        self.env['CLAUDE_UNATTENDED'] = 'vendor-build'
+        self.builder_contract()
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('UNRUN', p.stdout)
+        self.assertIn('SKIP python3 modules/helloworld/bin/helloworld check', p.stdout)
+        self.assertFalse((self.root / 'gate').exists())
+
+    def test_builder_without_ci_line_falls_back_with_skips(self):
+        self.builder_contract()
+        (self.wt / '.github/ci/share.sh').unlink()
+        self.g('add', '-A'); self.g('commit', '-qm', 'no share')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.count('falling back to local check'), 1, p.stdout)
+        self.assertIn('no .github/ci/share.sh line', p.stdout)
+        self.assertEqual(p.stdout.count('vendor builder: landing runs this command'), 2, p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+        self.assertFalse((self.root / 'gate').exists())
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+
+    def test_builder_no_ci_line_never_meets_the_headroom_gate(self):
+        # a repo with no CI line, on a host with no room: the builder's local line runs under its slot, as before
+        # (the default road's #664 gate would exit 75, and run-vendor would hold a vendor run for a person)
+        self.builder_contract()
+        (self.wt / '.github/ci/share.sh').unlink()
+        self.g('add', '-A'); self.g('commit', '-qm', 'no share')
+        self.env['HEADROOM_SAMPLE'] = '1 0 0'
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('no room', p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    def test_builder_red_ci_is_red(self):
+        self.builder_contract()
+        self.set_state(pr=True, red=True)
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertIn('rc=1 0s CI mac-tests — ', summary)
+        self.assertTrue((self.out / 'ci-01.log').exists())
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_builder_ci_with_no_verdict_is_pending_never_local(self):
+        # builder-ci-only: once CI is the branch's road, a vendor build's check never runs the local line; a CI that
+        # gives no verdict (gh gone quiet, the --ci-wait window) is PENDING, exit 75, never FAILED
+        self.builder_contract()
+        self.env['CHECK_CI_BACKOFF'] = '0'   # a refused read is tried again first (the next case): no pause here
+        for state, args, why in (({'checks_error': True}, (), 'command refused: gh pr checks (exit 1)'),
+                                 ({}, ('--ci-wait', '0'), 'no CI verdict within --ci-wait')):
+            with self.subTest(why=why):
+                self.set_state(pr=True, **state)
+                (self.root / 'local').unlink(missing_ok=True)
+                p = self.run_check('--builder', *args)
+                self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+                last = (self.out / 'summary').read_text().splitlines()[-1]
+                self.assertTrue(last.startswith('PENDING CI — ' + why), last)
+                self.assertNotIn('falling back', p.stdout)
+                self.assertNotIn('FAILED', p.stdout)
+                self.assertFalse((self.root / 'local').exists())
+                self.assertFalse((self.root / 'slots').exists())
+        # a repo with no CI road for the checkout (no PR workflow) still runs its local line: its only check
+        (self.wt / '.github/workflows/check.yml').write_text('on: [push]\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'push only')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('(no PR workflow)', p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+
+    def test_builder_one_refused_read_is_tried_again(self):
+        # a gh blip (an HTTP 503 from pr checks) is read again before it is PENDING: one blip never holds a vendor build
+        self.builder_contract()
+        self.env['CHECK_CI_BACKOFF'] = '0'
+        self.set_state(pr=True, checks_errors=2)
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'), p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertEqual(json.loads(self.state.read_text())['errs'], 2)
+        # the default road keeps its own: a refused read falls back at once, as before
+        self.set_state(pr=True, checks_errors=1)
+        p = self.run_check()
+        self.assertIn('falling back to local check', p.stdout)
+
+    def test_a_kill_of_checks_group_stops_its_local_inputs(self):
+        # each local input runs in a group of its own (so the bound stops what it started); a kill of check's group,
+        # run-vendor's stop at its cap, still reaches them through the helper's handler
+        self.overlay_lint()
+        pidf = self.root / 'lint.pid'
+        (self.wt / 'modules/regatta/tests/overlay_refs.py').write_text(
+            "import os, time\nfrom pathlib import Path\nPath(%r).write_text(str(os.getpid()))\ntime.sleep(120)\n" % str(pidf))
+        self.g('add', '.'); self.g('commit', '-qm', 'a slow lint')
+        self.set_state(pr=True, slow=True)
+        c = subprocess.Popen(['bash', str(B / 'check'), str(self.wt), '--out', str(self.out), '--builder'], env=self.env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(self.kill_group, c)
+        deadline = time.monotonic() + 60
+        while not pidf.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(pidf.exists(), 'the lint never started')
+        os.killpg(c.pid, 15); c.wait(timeout=30)
+        lint = int(pidf.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(lint, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(lint, 9)
+            self.fail('the lint outlived a kill of check\'s group')
+
+    @staticmethod
+    def kill_group(c):
+        try:
+            os.killpg(c.pid, 9)
+        except (ProcessLookupError, PermissionError):
+            pass
+        c.wait()
+
+    def test_a_hangup_never_ends_a_nohup_check(self):
+        # check is started under nohup (its header): the helper keeps the SIGHUP it inherits ignored, as bash does,
+        # so a hangup never ends it and sends check to its fallback while CI is still running (round 2's review)
+        self.overlay_lint()
+        self.set_state(pr=True, slow=True)
+        log = self.root / 'nohup.out'
+        with log.open('w') as f:
+            c = subprocess.Popen(['nohup', 'bash', str(B / 'check'), str(self.wt), '--out', str(self.out)], env=self.env,
+                                 stdout=f, stderr=f, start_new_session=True)
+        self.addCleanup(self.kill_group, c)
+        deadline = time.monotonic() + 60
+        while not (self.root / 'lint').exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue((self.root / 'lint').exists(), 'the lint never ran')
+        os.killpg(c.pid, 1)
+        time.sleep(3)
+        self.assertIsNone(c.poll(), log.read_text())
+        self.assertNotIn('falling back', log.read_text())
+        self.assertFalse((self.root / 'local').exists())
+
+    def overlay_lint(self):
+        lint = self.wt / 'modules/regatta/tests/overlay_refs.py'
+        lint.parent.mkdir(parents=True, exist_ok=True)
+        lint.write_text("import os, sys, time\nfrom pathlib import Path\nassert sys.argv[1:] == ['.'], sys.argv\n"
+                        "time.sleep(float(os.environ.get('LINT_SLEEP', '0')))\nPath(os.environ['LINT_MARK']).write_text('ran')\n")
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'claude plugin validate --strict .`\n')
+        (self.wt / '.github/ci/share.sh').write_text(
+            '[ "$1" = line ] && echo "{ [ ! -f x ] || bash local.sh; } && claude plugin validate --strict ."\n')
+        self.env['LINT_MARK'] = str(self.root / 'lint')
+        self.g('add', '.'); self.g('commit', '-qm', 'lint on the line')
+
+    def test_builder_local_input_has_its_own_time_and_a_bound(self):
+        # the lint's time was stamped once CI's wait ended (read as 25 to 90 min on a node); under --builder it is its
+        # own, and one past CHECK_CI_LOCAL_BOUND is stopped and PENDING, never a red nor an hours-long wait
+        self.overlay_lint()
+        self.set_state(pr=True, pending_once=True)   # CI pending at the first read: one 15 s poll before green
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        # main stamped it after the one 15 s poll: anything under it is the lint's own time, however loaded the host
+        self.assertRegex((self.out / 'summary').read_text(), r'rc=0 [0-9]s python3 modules/regatta/tests/overlay_refs\.py \.\n')
+        self.env.update(CHECK_CI_LOCAL_BOUND='1', LINT_SLEEP='600')
+        self.set_state(pr=True)
+        t0 = time.monotonic()
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertLess(time.monotonic() - t0, 300, p.stdout)
+        self.assertIn('rc=-15 ', (self.out / 'summary').read_text())
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('PENDING CI — a local input did not end within 1s: '
+                                        'python3 modules/regatta/tests/overlay_refs.py .'), last)
+
+    def test_builder_local_bound_runs_while_ci_waits(self):
+        from unittest.mock import patch
+        self.env['CHECK_CI_BUILDER'] = '1'
+        m = self.ci_module()
+        self.out.mkdir()
+        command = 'python3 stalled.py'
+        (self.wt / 'stalled.py').write_text('import time\ntime.sleep(60)\n')
+        for no_thread in (False, True):
+            with self.subTest(no_thread=no_thread), patch.dict(os.environ, self.env, clear=True), \
+                 patch.object(m, 'LOCAL_BOUND', 0.2):
+                ci = m.CI(self.wt, self.out, 1, False)
+                stopped = []
+                def wait(*args, **kwargs):
+                    # CI has no verdict yet: the local input must already stop on its own bound.
+                    deadline = time.monotonic() + 2
+                    while ci.jobs[0].poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    stopped.append(ci.jobs[0].poll() is not None)
+                    return 0
+                ci.wait = wait
+                worker = patch.object(m.threading.Thread, 'start', side_effect=RuntimeError) if no_thread else nullcontext()
+                with worker:
+                    with self.assertRaisesRegex(m.Unavailable, 'a local input did not end'):
+                        ci.complete(17, 'head', ['check'], [command])
+                self.assertEqual(stopped, [True], 'the local input waited for CI before enforcing its bound')
+
+    def test_builder_local_bound_kills_children_after_the_parent_exits(self):
+        from unittest.mock import patch
+        self.env['CHECK_CI_BUILDER'] = '1'
+        m = self.ci_module()
+        ready, escaped = self.root / 'child.ready', self.root / 'child.escaped'
+        child = self.root / 'child.py'
+        child.write_text('import signal, time\nfrom pathlib import Path\n'
+                         'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                         'Path(%r).touch()\ntime.sleep(2)\nPath(%r).touch()\n' % (str(ready), str(escaped)))
+        p = subprocess.Popen([sys.executable, '-c',
+                              'import subprocess, sys; subprocess.run([sys.executable, sys.argv[1]])', str(child)],
+                             start_new_session=True)
+        self.addCleanup(self.kill_group, p)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists(), 'the child never installed its TERM handler')
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'LOCAL_BOUND', 0.2):
+            ci = m.CI(self.wt, self.out, 1, False)
+            unbounded = []
+            self.assertNotEqual(ci.join_local(p, time.monotonic(), 'lint', unbounded), 0)
+        self.assertEqual(unbounded, ['lint'])
+        time.sleep(2.5)
+        self.assertFalse(escaped.exists(), 'a TERM-ignoring child outlived its timed-out parent')
+
+    def main_probe(self, builder, check_body):
+        """check_ci.main() in a process of its own, CI.check replaced by check_body (the signal cases die by signal)."""
+        script = self.root / ('probe-%d.py' % len(list(self.root.glob('probe-*.py'))))
+        script.write_text(
+            'import importlib.util, os, signal, sys, threading, time\n'
+            'spec = importlib.util.spec_from_file_location("check_ci", sys.argv[1])\n'
+            'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+            'def check(self):\n' + ''.join('    %s\n' % line for line in check_body) +
+            'm.CI.check = check\n'
+            'sys.argv = ["check_ci.py", sys.argv[2], sys.argv[3], "1", "0"]\n'
+            'print("rc", m.main(), flush=True)\n')
+        self.out.mkdir(exist_ok=True)
+        env = {k: v for k, v in self.env.items() if k != 'CHECK_CI_BUILDER'}
+        if builder:
+            env['CHECK_CI_BUILDER'] = '1'
+        return subprocess.Popen([sys.executable, '-B', str(script), str(B / 'check_ci.py'), str(self.wt), str(self.out)],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+
+    def test_signal_with_no_thread_ends_the_helper(self):
+        # build review: with no watcher thread the main thread's own p.wait() holds Popen's lock, and the signal
+        # handler's untimed wait blocked on it for good; the helper now dies of the signal, its input stopped
+        ready = self.root / 'input.ready'
+        (self.wt / 'stall.py').write_text('import sys, time\nopen(sys.argv[1], "w").close()\ntime.sleep(60)\n')
+        for builder in (False, True):
+            with self.subTest(builder=builder):
+                ready.unlink(missing_ok=True)
+                p = self.main_probe(builder, [
+                    'self.on_road = True',
+                    'self.wait = lambda *a, **k: 0',
+                    'threading.Thread.start = lambda t: (_ for _ in ()).throw(RuntimeError("no threads"))',
+                    'return self.complete(17, "h", ["c"], ["python3 stall.py %s"])' % ready])
+                self.addCleanup(self.kill_group, p)
+                deadline = time.monotonic() + 30
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), 'the input never started')
+                os.kill(p.pid, signal.SIGTERM)
+                try:
+                    out, _ = p.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.fail('the helper outlived a TERM with no watcher thread')
+                self.assertEqual(p.returncode, -signal.SIGTERM, out)
+
+    def test_builder_local_red_then_no_ci_verdict_is_failed(self):
+        # build review: a local input already red on this tree stays a red the build can fix, never PENDING
+        p = self.main_probe(True, [
+            'self.on_road = True',
+            'def wait(*a, **k): raise m.Unavailable("no CI verdict within --ci-wait")',
+            'self.wait = wait',
+            'return self.complete(17, "h", ["c"], [\'python3 -c "import sys; sys.exit(1)"\'])'])
+        self.addCleanup(self.kill_group, p)
+        out, _ = p.communicate(timeout=60)
+        self.assertIn('rc 1', out)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED a local input failed (python3 -c'), last)
+        self.assertIn('then CI could not answer (no CI verdict within --ci-wait)', last)
+
+    def test_a_second_signal_mid_cleanup_still_kills_the_group(self):
+        # build review: run-vendor's group TERM, then check's trap's own, reached the helper mid-cleanup; the handler,
+        # run again, found the leader reaped, skipped its group and died before the SIGKILL, so a TERM-ignoring child
+        # lived on. The stand-in for stop_local sends the second TERM once the leader is reaped, every time.
+        ready, escaped = self.root / 'child.ready', self.root / 'child.escaped'
+        (self.wt / 'child.py').write_text(
+            'import signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            'open(sys.argv[1], "w").close()\ntime.sleep(3)\nopen(sys.argv[2], "w").close()\n')
+        (self.wt / 'parent.py').write_text(
+            'import subprocess, sys, time\nsubprocess.Popen([sys.executable, "child.py"] + sys.argv[1:])\ntime.sleep(60)\n')
+        p = self.main_probe(True, [
+            'self.on_road = True',
+            'def wait(*a, **k):',
+            '    time.sleep(60)',
+            'self.wait = wait',
+            'orig = m.CI.stop_local',
+            'def stop_local(job, calls=[]):',
+            '    calls.append(job)',
+            '    if len(calls) == 1:',
+            '        os.killpg(job.pid, signal.SIGTERM); job.wait()',
+            '        os.kill(os.getpid(), signal.SIGTERM); time.sleep(0.5)',
+            '    return orig(job)',
+            'm.CI.stop_local = staticmethod(stop_local)',
+            'return self.complete(17, "h", ["c"], ["python3 parent.py %s %s"])' % (ready, escaped)])
+        self.addCleanup(self.kill_group, p)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), 'the child never started')
+        os.kill(p.pid, signal.SIGTERM)
+        out, _ = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, -signal.SIGTERM, out)
+        time.sleep(3.5)
+        self.assertFalse(escaped.exists(), 'a TERM-ignoring child outlived a second signal mid-cleanup')
+
+    def test_builder_input_killed_from_outside_is_no_red(self):
+        # build review: a code below 0 is a kill from outside (the low-memory killer), no verdict on the tree: with CI
+        # silent it is PENDING, never a FAILED that spends a fix turn
+        p = self.main_probe(True, [
+            'self.on_road = True',
+            'def wait(*a, **k): raise m.Unavailable("no CI verdict within --ci-wait")',
+            'self.wait = wait',
+            'return self.complete(17, "h", ["c"], ["bash -c \'kill -9 $$\'"])'])
+        self.addCleanup(self.kill_group, p)
+        out, _ = p.communicate(timeout=60)
+        self.assertIn('rc 76', out)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('PENDING CI — no CI verdict within --ci-wait'), last)
+
+    def test_builder_unbounded_beside_a_red_input_is_that_red(self):
+        # build review: CI answered green, one input ran past its bound and another failed: FAILED names the red and
+        # the unbounded input, never "CI could not answer"
+        p = self.main_probe(True, [
+            'self.on_road = True',
+            'def wait(*a, **k):',
+            '    self.ci_passed = 1; return 0',
+            'self.wait = wait',
+            'm.LOCAL_BOUND = 1.0',
+            'return self.complete(17, "h", ["c"], ["sleep 30", "false"])'])
+        self.addCleanup(self.kill_group, p)
+        out, _ = p.communicate(timeout=60)
+        self.assertIn('rc 1', out)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertEqual(last, 'FAILED a local input failed (false); a local input did not end within 1s: sleep 30')
+
+    def test_overlay_refs_beside_ci(self):
+        # The core's overlay_refs lint reads the caller's overlay marker, which no CI job has, so it runs
+        # here beside CI from the explicit list, as the publish gate does (coding-deps-test, 2026-11-11).
+        self.publish_gate()
+        lint = self.wt / 'modules/regatta/tests/overlay_refs.py'
+        lint.parent.mkdir(parents=True, exist_ok=True)
+        lint.write_text("import os, sys\nfrom pathlib import Path\nassert sys.argv[1:] == ['.'], sys.argv\n"
+                        "Path(os.environ['LINT_MARK']).write_text('ran')\n")
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.env['LINT_MARK'] = str(self.root / 'lint')
+        self.g('add', '.'); self.g('commit', '-qm', 'lint on the line')
+        self.set_state(pr=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'lint').exists(), p.stdout)
+        self.assertTrue((self.root / 'gate').exists(), p.stdout)
+        self.assertIn('overlay_refs.py .', (self.out / 'summary').read_text())
+
+    def test_private_words_beside_ci(self):
+        # 220labs.dev's private-word scan reads helloworld's word list, outside every repo, so no CI job can
+        # run it; it runs here beside CI from the explicit list (private-word-scan, 2026-11-27).
+        self.publish_gate()
+        scan = self.wt / 'scripts/private_words.py'
+        scan.parent.mkdir(parents=True, exist_ok=True)
+        scan.write_text("import os, sys\nfrom pathlib import Path\nassert sys.argv[1:] == [], sys.argv\n"
+                        "Path(os.environ['SCAN_MARK']).write_text('ran')\n")
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 scripts/private_words.py && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.env['SCAN_MARK'] = str(self.root / 'scan')
+        self.g('add', '.'); self.g('commit', '-qm', 'scan on the line')
+        self.set_state(pr=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'scan').exists(), p.stdout)
+        self.assertIn('rc=0', (self.out / 'summary').read_text())
+        self.assertNotIn('UNRUN', p.stdout)
+
+    def test_main_only_local_command_absent_here(self):
+        # main's line names overlay_refs, a branch forked before it has no such file: ABSENT, as check's
+        # local road says, never python3's exit 2 counted as a failed gate (coding-deps-test's third review).
+        self.publish_gate()
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'main names the lint')
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'a branch from before it')
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
+        self.set_state(pr=True, pre_green=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertIn("ABSENT python3 modules/regatta/tests/overlay_refs.py . — main's line names it, this branch has no "
+                      "modules/regatta/tests/overlay_refs.py", summary)
+        self.assertEqual(summary.count('ABSENT'), 1, summary)
+        self.assertTrue((self.root / 'gate').exists())
+        self.assertTrue(p.stdout.endswith('DONE 3/3\n'), p.stdout)
+
     def test_no_merge_for_curated_tip(self):
         self.advance_main()
         p = self.run_check('--ci', '--ci-no-merge')
@@ -491,6 +1012,84 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertEqual(self.g('rev-parse', 'HEAD'), before)
         self.assertEqual(self.g('status', '--porcelain'), '')
         self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_header_merge_with_unreachable_driver_does_not_hold(self, installed=False, refuse=False):
+        plan = '''# Plan
+Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
+Routed: 2026-01-01T00:00:00Z · page base · claude/test/base
+
+## Action plan
+
+- **S1 — First** · session `worker` · after: — · status: not started
+
+First step description.
+
+- **S2 — Second** · session `worker` · after: — · status: not started
+
+[Alpha](deck-alpha-2026-01-01.md)
+'''
+        p = self.wt / 'docs/deck-2026-01-01.md'
+        p.parent.mkdir(); p.write_text(plan)
+        comp = self.wt / 'docs/deck-alpha-2026-01-01.md'
+        comp_base = '# Alpha\nStatus: answered — 0 of 0 decisions answered · built by entry S1, S2 (0 of 2 done)\n'
+        comp_step = comp_base.replace('Status: answered', 'Status: building').replace('(0 of 2 done)', '(1 of 2 done)')
+        comp.write_text(comp_base)
+        (self.wt / '.gitattributes').write_text('docs/**/*.md merge=keel\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'plan base')
+        branch = self.g('branch', '--show-current')
+        base = self.g('rev-parse', 'HEAD')
+        self.g('checkout', '-q', '-B', 'main', base)
+        theirs = plan.replace('0 of 2', '1 of 2').replace('Status: answered', 'Status: building')
+        theirs = theirs.replace('S2 — Second** · session `worker` · after: — · status: not started',
+                                'S2 — Second** · session `worker` · after: — · status: done')
+        p.write_text(theirs.replace('page base', 'page main'))
+        comp.write_text(comp_step)
+        self.g('commit', '-qam', 'main step'); self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.g('checkout', '-q', branch)
+        ours = plan.replace('0 of 2', '1 of 2').replace('Status: answered', 'Status: building')
+        ours = ours.replace('S1 — First** · session `worker` · after: — · status: not started',
+                            'S1 — First** · session `worker` · after: — · status: done')
+        p.write_text(ours.replace('page base', 'page branch'))
+        comp.write_text(comp_step)
+        self.g('commit', '-qam', 'branch step')
+        if installed:
+            lm = B.parents[1] / 'wharf/bin/list-merge'
+            result = subprocess.run([sys.executable, str(lm), 'install', str(self.wt), '--here'],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.g('config', 'merge.keel.driver', str(self.root / 'missing-driver'))
+        if refuse:
+            hooks = self.root / 'refusing-hooks'
+            hooks.mkdir()
+            (hooks / 'commit-msg').write_text('#!/bin/sh\nexit 1\n'); (hooks / 'commit-msg').chmod(0o755)
+            self.g('config', 'core.hooksPath', str(hooks))
+        self.set_state(pr=True)
+        result = self.run_check()
+        if refuse:
+            # A commit refused after settle staged every doc still names the conflicted file (the landing's review)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('docs/deck-2026-01-01.md', result.stdout + result.stderr)
+            return
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if not installed:
+            # a settled merge's message carries none of MERGE_MSG's "# Conflicts:" lines (the landing's review)
+            self.assertNotIn('Conflicts', self.g('log', '-1', '--format=%B', self.g('rev-parse', 'HEAD^')))
+            self.assertNotIn('Conflicts', self.g('log', '-2', '--format=%B'))
+        merged = p.read_text()
+        self.assertIn('Status: built', merged)
+        self.assertIn('2 of 2 steps done', merged)
+        self.assertIn('page branch', merged)
+        self.assertIn('Status: built', comp.read_text())
+        self.assertIn('(2 of 2 done)', comp.read_text())
+        self.assertEqual(self.g('status', '--porcelain'), '')
+        self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), self.g('rev-parse', 'origin/main'))
+
+    def test_clean_merge_recounts_identical_components(self):
+        self.test_header_merge_with_unreachable_driver_does_not_hold(installed=True)
+
+    def test_settled_merge_whose_commit_is_refused_names_its_files(self):
+        self.test_header_merge_with_unreachable_driver_does_not_hold(refuse=True)
 
     def test_draft_held_before_readied_and_pushed(self):
         self.set_state(pr=True, draft=True)
@@ -722,6 +1321,230 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                 self.assertFalse((self.root / 'local').exists())
 
 
+    # hosted-ci-never-blocks (2026-11-29): a job GitHub never started is CI unavailable, never a red
+    BILLING = ('The job was not started because recent account payments have failed or your spending limit '
+               'needs to be increased. Please check the \'Billing & plans\' section in your settings')
+    UNSTARTED = dict(id=30, status='completed', conclusion='failure', runner_name=None, runner_id=None,
+                     labels=['ubuntu-latest'], steps=[])
+    JOB = 'https://github.com/example/checks/actions/runs/9/job/'
+
+    def test_not_started_falls_back_local(self):
+        for road, extra, why in (
+                ('annotation', dict(annotations={'30': [dict(message=self.BILLING)]}), 'The job was not started because'),
+                ('no steps, no runner', {}, 'the job has no steps and no runner'),
+                ('annotations unreadable', dict(annotations_refused=True), 'the job has no steps and no runner')):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, rows=[['fail', self.JOB + '30']], jobs={'30': self.UNSTARTED}, **extra)
+                p = self.local()
+                self.assertIn('(hosted CI did not start: mac-tests — %s' % why, p.stdout)
+                self.assertNotIn('FAILED', (self.out / 'summary').read_text())
+                # the whole line, so pr merge's check --verify finds a pass of every command (round 1, 2026-12-01)
+                self.assertIn("check: scope — the whole line (hosted CI did not start: pr merge's local road", p.stdout)
+        # a builder's fallback stays scoped: its pass drops the landing-only commands and is never VERIFIED (round 2)
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.set_state(pr=True, rows=[['fail', self.JOB + '30']], jobs={'30': self.UNSTARTED})
+        p = self.local('--builder')
+        self.assertIn('hosted CI did not start: mac-tests', p.stdout)
+        self.assertNotIn('the whole line (hosted CI did not start', p.stdout)
+
+    def test_not_started_before_push_is_no_red(self):
+        # green() reads it on the PR's existing head: no red kept, so a quiet CI after it never reads red either
+        self.set_state(pr=True, pre_green=True, rows=[['fail', self.JOB + '30']], jobs={'30': self.UNSTARTED},
+                       push_refused=True)
+        p = self.local()
+        self.assertIn('hosted CI did not start: mac-tests', p.stdout)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_ran_and_failed_stays_red(self):
+        # a job that ran (a step, a runner) and failed is red; beside a never-started one, the pair is red too
+        for road, jobs in (('ran', {}), ('one ran, one never started', {'30': self.UNSTARTED}),
+                           ('a runner took it', {'30': dict(self.UNSTARTED, runner_name='hosted-7')})):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, rows=[['fail', self.JOB + '30'], ['fail', self.JOB + '31']], jobs=jobs)
+                p = self.run_check()
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertTrue((self.out / 'summary').read_text().splitlines()[-1].startswith('FAILED'))
+                self.assertNotIn('falling back', p.stdout)
+                self.assertFalse((self.root / 'local').exists())
+
+    def test_cancelled_is_never_not_started(self):
+        self.set_state(pr=True, rows=[['cancel', self.JOB + '30']], jobs={'30': self.UNSTARTED})
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+
+    def test_status_run_whose_failed_jobs_never_started(self):
+        # a status a workflow posted links its run: unavailable only when each failed job of it never started
+        # check-linux's gather posts the status and exits 0 (round 1): its green job beside unstarted suites is no veto,
+        # while a job that ran and ended red, timed out or was cancelled keeps the red
+        for road, run_jobs, local in (('all unstarted, the poster green', ['30', '32', '33'], True),
+                                      ('one ran', ['30', '31'], False),
+                                      ('one timed out', ['30', '34'], False), ('one cancelled', ['30', '35'], False)):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                ran = dict(status='completed', runner_name='mac-1', steps=[dict(name='Set up job')])
+                jobs = {'30': self.UNSTARTED, '32': dict(self.UNSTARTED, id=32),
+                        '33': dict(ran, id=33, conclusion='success'), '34': dict(ran, id=34, conclusion='timed_out'),
+                        '35': dict(ran, id=35, conclusion='cancelled')}
+                self.set_state(pr=True, rows=[['fail', 'https://github.com/example/checks/actions/runs/9']],
+                               jobs=jobs, run_jobs={'9': run_jobs},
+                               )
+                if local:
+                    self.assertIn('hosted CI did not start: mac-tests', self.local().stdout)
+                else:
+                    self.assertEqual(self.run_check().returncode, 1)
+                    self.assertFalse((self.root / 'local').exists())
+
+    def test_status_run_still_going_is_pending(self):
+        # gather posts its failure seconds before its own job ends, and a job rerun by hand reopens the run: a red whose
+        # run is still going is no verdict yet, waited for like a pending row, never FAILED (the finish review's round 2)
+        m = self.ci_module()
+        self.set_state(pr=True, pushed=True, rows=[['fail', 'https://github.com/example/checks/actions/runs/9']],
+                       jobs={'30': self.UNSTARTED}, run_jobs={'9': ['30']}, run_status={'9': 'in_progress'})
+        rc, _ = self.run_main(m)
+        self.assertEqual(rc, 75)
+        self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+        self.assertNotIn('FAILED', (self.out / 'summary').read_text() if (self.out / 'summary').exists() else '')
+
+    def test_timeout_or_deadline_in_job_lookup_stays_unavailable(self):
+        # a Timeout or --ci-wait Deadline inside run_going propagates to ci-unavailable (exit 75); one in the job or
+        # annotations lookup behind a required red keeps that red, FAILED, never a local green (round 2, 2026-12-01)
+        from unittest.mock import patch
+        m = self.ci_module()
+        for road, row, exc_kind, rc_want in (
+                ('run_going timeout', ['fail', 'https://github.com/example/checks/actions/runs/9'], 'timeout', 75),
+                ('run_going deadline', ['fail', 'https://github.com/example/checks/actions/runs/9'], 'deadline', 75),
+                ('never_started job timeout', ['fail', self.JOB + '30'], 'timeout', 1),
+                ('never_started job deadline', ['fail', self.JOB + '30'], 'deadline', 1),
+                ('annotations timeout', ['fail', self.JOB + '30'], 'notes_timeout', 1)):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[row], jobs={'30': self.UNSTARTED})
+                real_run = m.CI.run
+                def fake_run(ci_self, *args, **kwargs):
+                    if args[:2] == ('gh', 'api'):
+                        if exc_kind == 'timeout' or (exc_kind == 'notes_timeout' and 'annotations' in args[2]):
+                            raise m.Timeout('command could not answer: gh api (timed out)')
+                        if exc_kind == 'deadline':
+                            raise m.Unavailable(m.WAIT_EXPIRED)
+                    return real_run(ci_self, *args, **kwargs)
+                with patch.object(m.CI, 'run', fake_run):
+                    rc, _ = self.run_main(m)
+                self.assertEqual(rc, rc_want)
+                summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+                if rc_want == 75:
+                    self.assertTrue((self.out / 'ci-unavailable').exists())
+                    self.assertNotIn('FAILED', summary)
+                else:
+                    self.assertFalse((self.out / 'ci-unavailable').exists())
+                    self.assertIn('CI was red on this tree, then could not answer', summary)
+
+    def test_rerun_never_started_keeps_an_earlier_attempts_red(self):
+        # attempt 1 ran and failed; its rerun never started (a billing stop beginning between them): the red stands.
+        # Attempt 1 never started either: the fallback, as for a first attempt; history unreadable: the red stands
+        m = self.ci_module()
+        rerun = dict(self.UNSTARTED, name='suite (a)', run_id=9, run_attempt=2)
+        ran = dict(id=29, name='suite (a)', run_id=9, run_attempt=1, status='completed', conclusion='failure',
+                   runner_name='hosted-7', steps=[dict(name='Set up job')])
+        for road, attempts, rc_want in (('attempt 1 ran', [ran, rerun], 1),
+                                        ('attempt 1 never started', [dict(rerun, id=29, run_attempt=1), rerun], 75),
+                                        ('a later attempt of another job ran', [dict(ran, name='suite (b)'), rerun], 75),
+                                        ('history does not read', None, 1)):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                extra = {} if attempts is None else dict(attempts={'9': attempts})
+                self.set_state(pr=True, pushed=True, rows=[['fail', self.JOB + '30']], jobs={'30': rerun},
+                               annotations={'30': [dict(message=self.BILLING)]}, **extra)
+                if attempts is None:
+                    from unittest.mock import patch
+                    real = m.CI._pages
+                    def refuse(ci_self, path, key):
+                        if 'filter=all' in path:
+                            raise ValueError()
+                        return real(ci_self, path, key)
+                    with patch.object(m.CI, '_pages', refuse):
+                        rc, _ = self.run_main(m)
+                else:
+                    rc, _ = self.run_main(m)
+                self.assertEqual(rc, rc_want)
+                self.assertEqual((self.out / 'ci-unavailable').exists(), rc_want == 75)
+
+    def test_an_earlier_run_on_the_head_that_ran_keeps_the_red(self):
+        # a later run GitHub never started (a reopen, a draft toggle) hides no earlier run on the same head that ran
+        # and failed: the red stands; an earlier one that never started either, or a green between, falls back
+        # (the landing review's S1, 2026-12-01); a history that does not read keeps the red
+        m = self.ci_module()
+        later = dict(self.UNSTARTED, name='suite (a)', run_id=9, run_attempt=1)
+        hist = lambda *runs: {'mac-tests': [dict(id=40, status='completed', conclusion='failure')] + list(runs)}
+        for road, history, jobs, rc_want in (
+                ('an earlier check run ran', hist(dict(id=29, status='completed', conclusion='failure')), {}, 1),
+                ('an earlier check run never started', hist(dict(id=29, status='completed', conclusion='failure')),
+                 {'29': dict(self.UNSTARTED, id=29)}, 75),
+                ('a green between them', hist(dict(id=35, status='completed', conclusion='success'),
+                                               dict(id=29, status='completed', conclusion='failure')), {}, 75),
+                ('an earlier run still going', hist(dict(id=29, status='in_progress', conclusion=None)), {}, 1)):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[['fail', self.JOB + '40']],
+                               jobs=dict({'40': dict(later, id=40)}, **jobs),
+                               annotations={'40': [dict(message=self.BILLING)]}, check_history=history)
+                rc, _ = self.run_main(m)
+                self.assertEqual(rc, rc_want)
+                self.assertEqual((self.out / 'ci-unavailable').exists(), rc_want == 75)
+
+    def test_queued_rerun_keeps_a_red_read_on_this_tree(self):
+        # green() read a red on this tree; a rerun of it then sits in the hosted queue past the bound: still FAILED
+        m = self.ci_module()
+        ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+        ci.existing_red = True
+        from unittest.mock import patch
+        row = dict(name='mac-tests', bucket='pending', link=self.JOB + '30')
+        with patch.object(m.CI, 'never_started', lambda s, r, queued=False: 'queued 11 min with no runner taking it'):
+            with self.assertRaises(m.Unavailable):
+                ci.queued_too_long([[row]])
+        self.assertTrue(ci.existing_red)
+
+    def test_hosted_queue_past_bound_is_unavailable(self):
+        # a hosted job queued past the bound with no runner never started; a self-hosted queue, or a running job,
+        # is waited for to the end of --ci-wait as before: slow CI is never left for a local pass
+        m = self.ci_module()
+        queued = dict(id=30, status='queued', conclusion=None, runner_name=None, labels=['ubuntu-latest'],
+                      created_at='2026-11-28T00:00:00Z', steps=[])
+        for road, job, why in (
+                ('hosted, queued', queued, 'hosted CI did not start: mac-tests — queued '),
+                ('self-hosted, queued', dict(queued, labels=['self-hosted', 'macOS']), 'no CI verdict within --ci-wait'),
+                ('a runner Mac lane, queued', dict(queued, labels=['macOS', 'box']), 'no CI verdict within --ci-wait'),
+                ('hosted, running', dict(queued, status='in_progress', runner_name='hosted-7'), 'no CI verdict within --ci-wait'),
+                ('hosted, queued a minute', dict(queued, created_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())),
+                 'no CI verdict within --ci-wait')):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True, rows=[['pending', self.JOB + '30']], jobs={'30': job})
+                rc, _ = self.run_main(m)
+                self.assertEqual(rc, 75)
+                self.assertIn(why, (self.out / 'ci-unavailable').read_text())
+
+    def test_job_not_started_judge(self):
+        core = self.ci_module().CI(self.wt, self.out, 1, False)._core()
+        j = core.job_not_started
+        done = dict(status='completed', conclusion='failure', steps=[], runner_name=None)
+        self.assertEqual(j(done), 'the job has no steps and no runner')
+        self.assertEqual(j(dict(done, runner_name='r'), [dict(message=self.BILLING)]), self.BILLING[:200])
+        self.assertEqual(j(dict(done, runner_name='r')), '')
+        self.assertEqual(j(dict(done, steps=[dict(name='Set up job')]), [dict(message=self.BILLING)]), '')
+        for concl in ('success', 'cancelled', 'skipped', 'timed_out'):
+            self.assertEqual(j(dict(done, conclusion=concl)), '', concl)
+        self.assertEqual(j(dict(done, status='queued'), queue_bound=None), '')
+        self.assertEqual(j(None), '')
+        q = dict(status='queued', runner_name=None, labels=['ubuntu-latest'], created_at='2026-11-29T00:00:00Z')
+        at = 1795910400.0   # 2026-11-29T00:00:00Z
+        self.assertEqual(j(q, queue_bound=600, now=at + 599), '')
+        self.assertEqual(j(q, queue_bound=600, now=at + 660), 'queued 11 min with no runner taking it')
+        self.assertEqual(j(dict(q, labels=['self-hosted']), queue_bound=600, now=at + 6000), '')
+        self.assertEqual(j(dict(q, created_at='soon'), queue_bound=600, now=at + 6000), '')
+
     def test_unrun_contract_commands(self):
         # what the contract runs and CI's line never does (the publish gate) is said after a green, exit 3
         (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && bash gate.sh --ref HEAD`\n')
@@ -739,6 +1562,78 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         p = self.local()
         self.assertIn('no .github/ci/share.sh line', p.stdout)
         self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    def declare(self, text, contract='bash local.sh && bash other.sh'):
+        # a repo with no share.sh, its CI line declared in .github/ci/line (ci-line-every-repo)
+        (self.wt / '.github/ci/share.sh').unlink()
+        (self.wt / '.github/ci/line').write_text(text)
+        (self.wt / 'AGENTS.md').write_text('- check: `%s`\n' % contract)
+        (self.wt / 'other.sh').write_text('echo ran >> "$LOCAL_MARK.other"\n')
+        self.g('add', '-A'); self.g('commit', '-qm', 'declared')
+
+    def test_declared_line_takes_ci(self):
+        # the declared command is CI's; the one it leaves out is UNRUN, never silently passed nor run here
+        self.declare('# what check.yml runs\n\nbash local.sh\n')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertEqual(lines[-2:], ['UNRUN bash other.sh', 'DONE 2/2'])
+        self.assertNotIn('UNRUN bash local.sh', lines)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertFalse((self.root / 'local.other').exists())
+        self.assertTrue(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_declared_line_covers_every_command(self):
+        self.declare('bash local.sh\n  bash other.sh  \n')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('UNRUN', (self.out / 'summary').read_text())
+
+    def test_declared_line_is_exact(self):
+        # a substring or a command the check line lacks covers nothing: said once, and the repo has no CI line
+        self.declare('bash local\nbash local.sh --all\n', contract='bash local.sh')
+        p = self.local()
+        self.assertIn('check: .github/ci/line names `bash local`, no command of the check line; ignored', p.stdout)
+        self.assertIn('check: .github/ci/line names `bash local.sh --all`, no command of the check line; ignored', p.stdout)
+        self.assertIn('no .github/ci/share.sh line or .github/ci/line to compare', p.stdout)
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    def test_declared_line_covers_by_exact_match(self):
+        # a declared `bash local.sh --all` covers that command only, never the shorter one it holds
+        self.declare('bash local.sh --all\n', contract='bash local.sh && bash local.sh --all')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertIn('UNRUN bash local.sh', lines)
+        self.assertNotIn('UNRUN bash local.sh --all', lines)
+
+    def test_builder_takes_declared_line(self):
+        # #683's --builder road reads the declaration too: a vendor build in a repo with no share.sh takes CI
+        self.declare('bash local.sh\n', contract='bash local.sh')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertTrue(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_declared_line_unattended_reads_main(self):
+        # unattended, the declaration is origin/main's, as the check line is: a branch's own file widens nothing
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
+        self.declare('bash local.sh\n', contract='bash local.sh')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('no .github/ci/share.sh line or .github/ci/line to compare', p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+        # once main holds it, the same branch takes CI
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (self.root / 'local').unlink(); self.calls.unlink(missing_ok=True); shutil.rmtree(self.out)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertTrue(any(e[:2] == ['git', 'push'] for e in self.events()))
 
 
     def test_no_checks_yet_waits(self):
@@ -803,11 +1698,398 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertEqual(ps.stdout.strip(), '', 'the helper outlived its check')
 
 
+    def ci_module(self):
+        # loaded under the case's environment: its knobs (CHECK_CI_*) are read once, at load, and a
+        # caller's shell that exported one must not reach the cases
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
+        m = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, self.env, clear=True):
+            spec.loader.exec_module(m)
+        return m
+
+    def run_main(self, m, minutes='1'):
+        """check_ci.main() on a fake clock: pauses count, real gh stand-ins answer (or time out for real)."""
+        from unittest.mock import patch
+        self.out.mkdir(exist_ok=True)
+        tick = [0]
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        argv = ['check_ci.py', str(self.wt), str(self.out), minutes, '0']
+        with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
+             patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', 5.0):
+            rc = m.main()
+        return rc, tick[0]
+
+    def test_timeout_once_then_green_through_ci(self):
+        # #648's landing: one gh call over its timeout fell back to a 4 h 30 min local line
+        # 10 s a call: room for a loaded runner's stand-ins, while the slow poll sleeps 60
+        self.env.update(CHECK_CI_CALL_TIMEOUT='10', CHECK_CI_BACKOFF='0.2')
+        self.set_state(pr=True, slow_polls=1)
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('did not answer; trying again', p.stdout)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertEqual(json.loads(self.state.read_text())['polls'], 2)
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_never_answers_falls_back_after_ci_wait(self):
+        m = self.ci_module()
+        self.set_state(pr=True, slow_from=1)
+        rc, waited = self.run_main(m)
+        self.assertEqual(rc, 75)
+        self.assertEqual(waited, 60, 'the pauses (15, 30, then the 15 s left) end at --ci-wait')
+        self.assertEqual((self.out / 'ci-unavailable').read_text(), 'no CI verdict within --ci-wait\n')
+        self.assertGreaterEqual(json.loads(self.state.read_text())['polls'], 3)
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_refused_falls_back_at_once(self):
+        # only a timeout is tried again: a refused gh (auth, 5xx) is no CI answer, now
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True, checks_error=True)
+        tick = [0]
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            with self.assertRaises(m.Unavailable) as e:
+                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+        # a 503 with no JSON is a refusal, its exit code named: final, never waited on
+        self.assertNotIsInstance(e.exception, m.Timeout)
+        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1)')
+        self.assertEqual(tick[0], 0)
+        # and through check, a refused gh: the local line, said once, never a retry
+        self.set_state(pr=True, offline=True)
+        p = self.local('--ci')
+        self.assertIn('(command refused: gh pr list (exit 1))', p.stdout)
+        self.assertNotIn('trying again', p.stdout)
+
+    def test_red_then_timeout_stays_red(self):
+        m = self.ci_module()
+        self.set_state(pr=True, pre_green=True, red=True, slow_from=2)
+        rc, waited = self.run_main(m)
+        self.assertEqual(rc, 1)
+        summary = (self.out / 'summary').read_text()
+        self.assertTrue(summary.endswith('FAILED CI was red on this tree, then could not answer '
+                                         '(no CI verdict within --ci-wait)\n'), summary)
+        self.assertFalse((self.out / 'ci-unavailable').exists())
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_local_never_waits_on_a_timeout(self):
+        # --local only looks for a green to reuse: one timeout, then the local line, no retry
+        self.env.update(CHECK_CI_CALL_TIMEOUT='5', CHECK_CI_BACKOFF='30')
+        self.set_state(pr=True, pre_green=True, slow=True)
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('trying again', p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+
+    def test_rerun_green_clears_an_earlier_red(self):
+        # green() read a red; the jobs were rerun and wait() read them green: a later quiet CI is no red
+        m = self.ci_module()
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True)
+        from unittest.mock import patch
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            ci.existing_red = True
+            self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'], finish=False), 0)
+        self.assertFalse(ci.existing_red)
+
+    def test_pending_rerun_keeps_an_earlier_red(self):
+        # a rerun read pending is no verdict: the red green() read stays, whatever times out after
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True, pending_once=True, slow_from=2)
+        tick = [0]
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock), \
+             patch.object(m, 'CALL_TIMEOUT', 5.0):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            ci.existing_red = True
+            with self.assertRaises(m.Unavailable):
+                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'], finish=False)
+        self.assertTrue(ci.existing_red)
+
+    def test_confirming_read_keeps_the_wait_window(self):
+        # complete() clears the deadline after a green; the head check confirming it still retries
+        # inside wait()'s window, not one measured from check()'s start
+        m = self.ci_module()
+        tick = [100]
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+        from unittest.mock import patch
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.started, ci.deadline, ci.window_end = 0, None, 150
+        answers = iter([m.Timeout('command could not answer'), True])
+        def call():
+            a = next(answers)
+            if isinstance(a, Exception): raise a
+            return a
+        with patch.object(m, 'time', clock):
+            self.assertTrue(ci.patient(call))
+        self.assertEqual(tick[0], 115)
+
+    def test_no_room_runs_no_local_line(self):
+        self.env['HEADROOM_SAMPLE'] = '1 0 0'
+        for road in ('offline', 'no share line'):
+            with self.subTest(road=road):
+                if road == 'offline':
+                    self.set_state(pr=True, offline=True)
+                else:
+                    (self.wt / '.github/ci/share.sh').unlink()
+                    self.g('add', '-A'); self.g('commit', '-qm', 'no share')
+                shutil.rmtree(self.out, ignore_errors=True)
+                p = self.run_check('--ci')
+                self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+                why = 'command refused: gh pr list (exit 1)' if road == 'offline' else 'no .github/ci/share.sh line or .github/ci/line to compare'
+                line = ('check: CI unavailable (%s) and this host has no room (1 %% free, under 10 %%' % why)
+                self.assertIn(line, p.stdout)
+                self.assertIn('; no local fallback', p.stdout)
+                self.assertNotIn('falling back', p.stdout)
+                last = (self.out / 'summary').read_text().splitlines()[-1]
+                self.assertTrue(last.startswith('INTERRUPTED 0/0 by no room — CI unavailable (%s)' % why), last)
+                self.assertFalse((self.root / 'local').exists())
+                self.assertFalse((self.root / 'slots').exists())
+        # --local is unchanged: no headroom asked, the local line runs
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'local').exists())
+
+    # check-fallback-load (2026-11-30): a host whose CPU is over CHECK_FALLBACK_LOAD per core runs no local line
+    def test_busy_cpu_runs_no_local_line(self):
+        self.env['CHECK_LOADAVG'] = '11.4 4'
+        self.set_state(pr=True, offline=True)
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn('check: CI unavailable (command refused: gh pr list (exit 1)) and this host has no room '
+                      '(load 11.4 on 4 cores, over 1.5 per core); no local fallback', p.stdout)
+        self.assertNotIn('falling back', p.stdout)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('INTERRUPTED 0/0 by no room'), last)
+        self.assertFalse((self.root / 'local').exists())
+        # a host's own ratio: the same load under CHECK_FALLBACK_LOAD 4 falls back
+        self.env['CHECK_FALLBACK_LOAD'] = '4'
+        shutil.rmtree(self.out, ignore_errors=True)
+        self.assertIn('falling back to local check', self.local('--ci').stdout)
+
+    def test_busy_cpu_under_the_line_and_unreadable_fall_back(self):
+        self.set_state(pr=True, offline=True)
+        for reading in ('6 4', 'not a reading'):
+            with self.subTest(reading=reading):
+                self.env['CHECK_LOADAVG'] = reading
+                shutil.rmtree(self.out, ignore_errors=True)
+                (self.root / 'local').unlink(missing_ok=True)
+                self.assertIn('falling back to local check', self.local('--ci').stdout)
+
+    def test_busy_cpu_never_meets_local_only(self):
+        self.env['CHECK_LOADAVG'] = '99 1'
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'local').exists())
+
+    def test_headroom_cannot_tell_falls_back(self):
+        self.env['HEADROOM_SAMPLE'] = 'unreadable'
+        self.set_state(pr=True, offline=True)
+        self.assertIn('(command refused: gh pr list (exit 1))', self.local('--ci').stdout)
+
     def test_guarded_repo_uses_local(self):
         self.registry.write_text(json.dumps({'guarded': [self.wt.name]}))
         p = self.local()
         self.assertIn('confidential scope', p.stdout)
         self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+        # main's whole-line declaration opens a confidential scope, never the guarded list
+        self.main_declares('bash local.sh\n')
+        (self.root / 'local').unlink(); self.calls.unlink(missing_ok=True)
+        self.assertIn('(confidential scope)', self.local().stdout)
+        self.assertFalse(any(e[0] == 'gh' for e in self.events()))
+
+    # ci-fallback-why (2026-11-27): ci-unavailable names the call and its exit code, or a bug's type and line
+    def test_refused_push_names_the_call_and_no_more(self):
+        self.set_state(pr=True, push_refused=True)
+        p = self.local('--ci')
+        why = (self.out / 'ci-unavailable').read_text()
+        self.assertEqual(why, 'command refused: git push (exit 1)\n')
+        self.assertIn('(command refused: git push (exit 1))', p.stdout)
+        # the refused remote echoed the token on stderr: no reason carries it, a URL or the head pushed
+        for text in (why, p.stdout, (self.out / 'summary').read_text()):
+            self.assertNotIn('fakekey', text)
+            self.assertNotIn('github.com', text)
+            self.assertNotIn(self.g('rev-parse', 'HEAD'), text)
+
+    def test_call_words_stop_at_the_first_argument(self):
+        m = self.ci_module()
+        for args, words in ((('gh', 'pr', 'create', '--draft'), 'gh pr create'),
+                            (('gh', 'api', 'repos/example/checks/branches/main/protection'), 'gh api'),
+                            (('gh', 'pr', 'view', '17'), 'gh pr view'),
+                            (('git', 'push', 'origin', 'abc:refs/heads/x'), 'git push'),
+                            (('git', 'show', 'origin/main:AGENTS.md'), 'git show'),
+                            (('/usr/bin/git', '-C', '/x', 'fetch'), 'git'),
+                            (('gh', 'https://example.invalid/x?token=abc'), 'gh')):
+            with self.subTest(args=args):
+                self.assertEqual(m.call_words(args), words)
+
+    def test_internal_error_names_its_type_and_line(self):
+        # a bug is no outage: its type and the line of ours that raised it, never "did not read"
+        from unittest.mock import patch
+        m = self.ci_module()
+        line = next(i for i, l in enumerate((B / 'check_ci.py').read_text().splitlines(), 1)
+                    if 'args = ["pr", "edit", str(pr["number"])' in l)
+        with patch.object(m.CI, 'find_pr', lambda ci, branch: {'isDraft': True, 'body': 'x https://example.invalid/'}):
+            rc, _ = self.run_main(m)
+        self.assertEqual(rc, 75)
+        self.assertEqual((self.out / 'ci-unavailable').read_text(),
+                         'internal error: KeyError at check_ci.py:%d in hold\n' % line)
+
+    def test_unreadable_list_names_the_call(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            with patch.object(m.CI, 'gh', lambda ci, *a, **k: 'not JSON'), self.assertRaises(m.Unavailable) as e:
+                ci.data('pr', 'list', '--head', 'claude/test/check-ci', '--json', 'number')
+        self.assertEqual(str(e.exception), 'CI response did not read: gh pr list')
+
+    def test_timeout_names_the_call(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True, slow=True)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'CALL_TIMEOUT', 1.0):
+            ci = m.CI(self.wt, self.out, 1, False, reuse_only=True)
+            ci.slug = 'example/checks'
+            with self.assertRaises(m.Timeout) as e:
+                ci.checks(17)
+        self.assertEqual(str(e.exception), 'command could not answer: gh pr checks (timed out)')
+
+    # a confidential scope's repo whose PR CI runs its whole check line (the owner, 2026-11-27: "ci yes")
+    def main_declares(self, line, agents=None, workflow=None, share=False):
+        """main (origin/main too) gains LINE as .github/ci/line, its AGENTS.md and workflow when given, and the branch
+        is rebased onto it, so no merge of main is due."""
+        self.g('checkout', '-q', 'main')
+        if line is not None:
+            (self.wt / '.github/ci/line').write_text(line)
+        if agents is not None:
+            (self.wt / 'AGENTS.md').write_text(agents)
+        if workflow is not None:
+            (self.wt / '.github/workflows/check.yml').write_text(workflow)
+        if not share:
+            (self.wt / '.github/ci/share.sh').unlink(missing_ok=True)
+        self.g('add', '-A'); self.g('commit', '-qm', 'main declares its CI line')
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.g('checkout', '-q', 'claude/test/check-ci')
+        self.g('rebase', '-q', 'origin/main')
+        self.set_state(pr=True)
+
+    def confidential(self):
+        self.registry.write_text(json.dumps({'scopes': {'closed': {'repos': [str(self.wt)], 'confidential': True}}}))
+
+    def test_confidential_whose_main_covers_its_line_takes_ci(self):
+        self.confidential()
+        self.main_declares('# what check.yml runs\nbash local.sh\n\nbash other.sh\n')
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("main's PR CI runs its whole check line", p.stdout)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertFalse((self.root / 'local').exists())
+        self.assertIn(['git', 'push', 'origin', self.g('rev-parse', 'HEAD') + ':refs/heads/claude/test/check-ci'], self.events())
+
+    def test_confidential_reads_main_by_its_full_ref(self):
+        # a local branch named origin/main is never the main judged: the remote-tracking ref is
+        self.confidential()
+        self.main_declares('bash local.sh\n')
+        self.g('branch', 'origin/main', 'HEAD~2')   # the base, which holds no .github/ci/line
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+
+    def test_confidential_local_says_no_ci(self):
+        self.confidential()
+        self.main_declares('bash local.sh\n')
+        p = self.run_check('--local')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("main's PR CI runs", p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+
+    def test_refused_checks_name_their_exit_code(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        self.set_state(pr=True, pushed=True, checks_error=True)
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            with self.assertRaises(m.Unavailable) as e:
+                ci.checks(17)
+        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1)')
+
+    def test_follows_a_workflow_with_a_non_ascii_name(self):
+        self.confidential()
+        self.main_declares('bash local.sh\n', workflow='on: [push]\njobs: {}\n')
+        self.g('checkout', '-q', 'main')
+        (self.wt / '.github/workflows/pr\u00fcfung.yml').write_text('on: [pull_request]\njobs: {}\n')
+        self.g('add', '-A'); self.g('commit', '-qm', 'a PR workflow')
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.g('checkout', '-q', 'claude/test/check-ci'); self.g('rebase', '-q', 'origin/main')
+        self.set_state(pr=True)
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+
+    def test_confidential_follows_a_linked_agents_md(self):
+        self.confidential()
+        self.g('checkout', '-q', 'main')
+        (self.wt / 'CLAUDE.md').write_text((self.wt / 'AGENTS.md').read_text())
+        (self.wt / 'AGENTS.md').unlink()
+        (self.wt / 'AGENTS.md').symlink_to('CLAUDE.md')
+        self.g('add', '-A'); self.g('commit', '-qm', 'AGENTS.md links CLAUDE.md')
+        self.g('checkout', '-q', 'claude/test/check-ci')
+        self.main_declares('bash local.sh\n')
+        p = self.run_check('--ci')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('falling back', p.stdout)
+
+    def test_confidential_without_main_covering_its_line_stays_local(self):
+        uncovered = "main's .github/ci/line does not cover its whole check line"
+        why = {'branch only': uncovered, 'part of the line': uncovered,
+               'no PR workflow on main': 'main holds no pull_request workflow',
+               'prose line': "main's AGENTS.md has no check command line"}
+        roads = {
+            # the branch's own declaration never widens main's
+            'branch only': lambda: (self.main_declares(None), (self.wt / '.github/ci').mkdir(exist_ok=True),
+                                    (self.wt / '.github/ci/line').write_text('bash local.sh\n'),
+                                    self.g('add', '-A'), self.g('commit', '-qm', 'branch declares')),
+            'part of the line': lambda: (self.main_declares('bash local.sh\n', agents='- check: `bash local.sh && bash local.sh --all`\n'),
+                                         (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh`\n'),
+                                         self.g('add', '-A'), self.g('commit', '-qm', 'branch narrows its line')),
+            'no PR workflow on main': lambda: (self.main_declares('bash local.sh\n', workflow='on: [push]\njobs: {}\n'),
+                                               (self.wt / '.github/workflows/check.yml').write_text('on: [pull_request]\njobs: {}\n'),
+                                               self.g('add', '-A'), self.g('commit', '-qm', 'branch adds a PR workflow')),
+            'prose line': lambda: (self.main_declares('bash local.sh\n', agents='- check: run bash local.sh\n'),
+                                   (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh`\n'),
+                                   self.g('add', '-A'), self.g('commit', '-qm', 'branch has a command line')),
+        }
+        for road, make in roads.items():
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.confidential()
+                make()
+                self.set_state(pr=True)
+                p = self.local()
+                self.assertIn('(confidential scope, and %s)' % why[road], p.stdout)
+                self.assertFalse(any(e[0] == 'gh' or e[:2] == ['git', 'fetch'] for e in self.events()))
 
 
 

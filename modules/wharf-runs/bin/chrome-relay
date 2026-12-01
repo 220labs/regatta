@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""chrome-relay — headless Chrome from inside a sandboxed vendor turn: `KEEL_CHROME` and `CHROME` name this file
+there, and it takes Chrome's own arguments.
+
+    chrome-relay --headless=new --window-size=1440,900 --screenshot=shot.png page.html
+
+It writes the call into REGATTA_RENDER_DIR, which the launcher's broker (renderrelay.py) watches from outside the
+seatbelt, waits for the answer and passes on Chrome's stdout, stderr and exit code. The broker runs only the flags
+it knows, headless, a local page under the worktree or the turn's temp folder, no network; a refusal exits 2 naming
+why. While it waits it touches `<id>.beat` every second: a caller that kills it (a timeout's SIGKILL included) stops
+the beat, and the broker ends the render. With no broker (no REGATTA_RENDER_DIR, or one whose heartbeat stopped) it
+exits 127 at once, as a missing Chrome would. Stdlib only: it runs inside the seatbelt.
+"""
+import json
+import os
+import secrets
+import signal
+import sys
+import time
+
+STALE = 15
+
+
+def alive(folder):
+    try:
+        return time.time() - os.stat(os.path.join(folder, "broker.alive")).st_mtime < STALE
+    except OSError:
+        return False
+
+
+def main(argv):
+    folder = os.environ.get("REGATTA_RENDER_DIR") or ""
+    if not folder or not alive(folder):
+        sys.stderr.write("chrome-relay: no render broker here (REGATTA_RENDER_DIR %s): only a vendor builder turn "
+                         "has one\n" % ("unset" if not folder else "%s has no live broker" % folder))
+        return 127
+    rid = secrets.token_hex(8)
+    beat, req, res = (os.path.join(folder, rid + x) for x in (".beat", ".req", ".res"))
+
+    def withdraw(signum, _frame):
+        for p in (req, beat):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        os._exit(128 + signum)
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, withdraw)
+    open(beat, "w").close()
+    try:
+        part = os.path.join(folder, rid + ".part")
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump({"argv": argv, "cwd": os.getcwd()}, f)
+        os.rename(part, req)
+        try:
+            # the broker sets it from its own timeout (one queued slot and the render, plus margin); 630 its default's
+            wait = float(os.environ.get("REGATTA_RENDER_WAIT") or 630)
+        except ValueError:
+            wait = 630.0
+        end, touched = time.monotonic() + wait, time.monotonic()
+        while not os.path.exists(res):
+            if time.monotonic() > end:
+                sys.stderr.write("chrome-relay: no answer in %d s\n" % wait)
+                return 124
+            if not alive(folder):
+                sys.stderr.write("chrome-relay: the render broker stopped before answering\n")
+                return 127
+            if time.monotonic() - touched >= 1:
+                try:
+                    os.utime(beat)
+                except FileNotFoundError:
+                    # the broker read this caller as gone (stalled past its heartbeat) and ended the render
+                    sys.stderr.write("chrome-relay: the broker ended this render: its caller stalled past its "
+                                     "heartbeat\n")
+                    return 124
+                touched = time.monotonic()
+            time.sleep(0.1)
+        with open(res, encoding="utf-8") as f:
+            got = json.load(f)
+        os.unlink(res)
+    finally:
+        for p in (req, beat):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    sys.stdout.write(got.get("stdout") or "")
+    sys.stderr.write(got.get("stderr") or "")
+    rc = got.get("rc")
+    return rc if isinstance(rc, int) and 0 <= rc < 256 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

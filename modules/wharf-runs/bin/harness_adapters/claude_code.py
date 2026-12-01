@@ -261,6 +261,9 @@ def _tail(path):
     return out
 
 
+LIMIT_RE = re.compile(r"^You(?:'|\u2019)ve hit your (?:[A-Za-z0-9_-]+ )?limit\b", re.I)
+
+
 def last_reply(session_id, records=None):
     """{"text", "at", "api_error", "last_at"} of a session's transcript, or None when no transcript
     is on this Mac. `text` is the last assistant entry's text (a streamed reply's last block with
@@ -275,22 +278,121 @@ def last_reply(session_id, records=None):
         records = _tail(path)
     text, at, api_error, last_at = "", None, False, None
     for e in records:
-        if e.get("type") not in ("assistant", "user"):
+        if e.get("isSidechain") or e.get("type") not in ("assistant", "user"):
             continue
         last_at = _epoch(e.get("timestamp")) or last_at
         if e.get("type") != "assistant":
             continue
         flagged = bool(e.get("isApiErrorMessage"))
+        synthetic = (e.get("message") or {}).get("model") == "<synthetic>"
         content = (e.get("message") or {}).get("content")
         if isinstance(content, builtins.list):   # `list` here is V4, the contract's verb
             said = "\n".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
-            if (e.get("message") or {}).get("model") == "<synthetic>" and not flagged and said == "No response requested.":
+            if synthetic and not flagged and said == "No response requested.":
                 continue   # "No response requested.": no reply of the run's, nor its flag (an API error before it stays one)
+            if synthetic and said and LIMIT_RE.match(said):
+                flagged = True
         api_error = flagged
         if isinstance(content, builtins.list):
             if said:
                 text, at = said, _epoch(e.get("timestamp"))
     return {"text": text[-TEXT_CAP:], "at": at, "api_error": api_error, "last_at": last_at}
+
+
+def _subagent_transcripts(session_id, path=None):
+    """Subagent transcripts (`<session>/subagents/*.jsonl`) for session_id."""
+    out, seen = [], set()
+    pats = []
+    if path and str(path).endswith(".jsonl"):
+        pats.append(os.path.join(str(path)[:-6], "subagents", "*.jsonl"))
+    if session_id:
+        pats.append(os.path.join(_home(), ".claude*", "projects", "*", str(session_id), "subagents", "*.jsonl"))
+    for pat in pats:
+        for p in sorted(glob.glob(pat)):
+            rp = os.path.realpath(p)
+            if rp not in seen:
+                seen.add(rp)
+                out.append(p)
+    return out
+
+
+def _tool_call_detail(inp):
+    """Short one-line description of a tool_use input dict (command, path, url, query, etc.)."""
+    if not isinstance(inp, dict) or not inp:
+        return ""
+    for k in ("command", "file_path", "notebook_path", "path", "url", "query", "pattern", "skill", "prompt", "description"):
+        v = inp.get(k)
+        if isinstance(v, str) and v.strip():
+            return " ".join(v.strip().splitlines())[:240]
+    try:
+        return json.dumps(inp, sort_keys=True)[:240]
+    except (TypeError, ValueError):
+        return ""
+
+
+def _scan_transcript(records, main=True, subagent=None):
+    """(last_at, pending_tool) for one transcript's records. `pending_tool` is
+    {"tool", "call", "at"[, "subagent"]} when the transcript's newest entry is a tool_use with no
+    matching tool_result, else None."""
+    answered = set()
+    entries = []
+    for e in records or []:
+        if not isinstance(e, dict) or (main and e.get("isSidechain")) or e.get("type") not in ("assistant", "user"):
+            continue
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant" and isinstance(content, builtins.list):
+            said = "\n".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text").strip()
+            if (e.get("message") or {}).get("model") == "<synthetic>" and not e.get("isApiErrorMessage") and said == "No response requested.":
+                continue
+        if isinstance(content, builtins.list):
+            for c in content:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id"):
+                    answered.add(c["tool_use_id"])
+        entries.append(e)
+    if not entries:
+        return None, None
+    last_e = entries[-1]
+    last_at = None
+    for e in reversed(entries):
+        last_at = _epoch(e.get("timestamp"))
+        if last_at is not None:
+            break
+    if last_e.get("type") != "assistant":
+        return last_at, None
+    content = (last_e.get("message") or {}).get("content")
+    if not isinstance(content, builtins.list):
+        return last_at, None
+    uses = [c for c in content if isinstance(c, dict) and c.get("type") == "tool_use"
+            and (not c.get("id") or c.get("id") not in answered)]
+    if not uses:
+        return last_at, None
+    u = uses[-1]
+    out = {"tool": str(u.get("name") or "?"), "call": _tool_call_detail(u.get("input")),
+           "at": _epoch(last_e.get("timestamp")) or last_at}
+    if subagent:
+        out["subagent"] = subagent
+    return last_at, out
+
+
+def _pending_tool(session_id, path=None, records=None):
+    """The session's newest transcript entry (its subagents' in `subagents/*.jsonl` included) when it
+    is a `tool_use` with no matching `tool_result`, else None: {"tool", "call", "at"[, "subagent"]}."""
+    if records is None and path:
+        records = _tail(path)
+    candidates = []
+    m_at, m_pen = _scan_transcript(records or [], main=True)
+    if m_at is not None or m_pen is not None:
+        candidates.append((m_at or 0.0, 0, m_pen))
+    for sp in _subagent_transcripts(session_id, path):
+        sub = os.path.basename(sp)
+        sub = sub[:-6] if sub.endswith(".jsonl") else sub
+        s_at, s_pen = _scan_transcript(_tail(sp), main=False, subagent=sub)
+        if s_at is not None or s_pen is not None:
+            candidates.append((s_at or 0.0, 1, s_pen))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], x[1]))
+    return candidates[-1][2]
 
 
 _CORE_TRANSCRIPT = []
@@ -404,8 +506,8 @@ def _end_state(st):
     if reason.startswith("ended by dispatch --end"):
         return "canceled"
     # a run dispatch-rc ended idle on a turn that ended on an API error (its nudge spent or not delivered)
-    # stopped halfway: not a completion (bin/dispatch's yolo_launch refuses the same words)
-    if "its last turn ended on an API error" in reason:
+    # or a usage limit stopped halfway: not a completion (bin/dispatch's yolo_launch refuses the same words)
+    if "its last turn ended on an API error" in reason or "its last turn hit a usage limit" in reason:
         return "failed"
     if reason.startswith(("idle ", "orphaned:", "claude exited by itself", "ended for its landing")):
         return "completed"
@@ -551,6 +653,7 @@ def status(session_id, read_reply=True):
     out["api_error"] = bool((reply or {}).get("api_error"))
     out["last_at"] = (reply or {}).get("last_at")
     out["transcript"] = reply is not None
+    out["pending_tool"] = _pending_tool(session_id, path, records) if read_reply else None
     return out
 
 
@@ -667,7 +770,8 @@ def run(ctx, req):
     if req.get("branch") and not req.get("prompt"):
         # the harness's --on names the machine the record says the run is on, so it is dispatch's --pin: dispatch's
         # own --on is a preference another host may take (dispatch-queue S12), and the record would name the wrong one
-        argv = [disp, req["branch"], "--repo", req["repo"]] + (["--pin", req["on"]] if req.get("on") else []) + _tier(req)
+        argv = ([disp, req["branch"], "--repo", req["repo"]]
+                + (["--pin", req["on"], "--why", "harness --on names this host"] if req.get("on") else []) + _tier(req))
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -866,12 +970,14 @@ def send(ctx, rec, msg):
         return {"verdict": "unreachable", "why": "%s binds no inbox (a -p session)" % sid[:8]}
     st = reg.get("status")
     if st not in _DOOR_OPEN:
-        return {"verdict": "refused", "why": "%s is %s: a post would land at its next tool boundary" % (sid[:8], st or "in an unknown state")}
+        # busy: a refusal waiting fixes, which hail turns into a subscription (its default since hail-wait-default)
+        return {"verdict": "refused", "busy": True,
+                "why": "%s is %s: a post would land at its next tool boundary" % (sid[:8], st or "in an unknown state")}
     at = _num(reg.get("statusUpdatedAt") or reg.get("updatedAt"))
     quiet = time.time() - at / 1000.0 if at else 0   # no time on the record: not known quiet, refused
     need = msg.get("idle_s", IDLE_S)
     if quiet < need:
-        return {"verdict": "refused", "why": "%s has been %s for %d s, under %d s" % (sid[:8], st, quiet, need)}
+        return {"verdict": "refused", "busy": True, "why": "%s has been %s for %d s, under %d s" % (sid[:8], st, quiet, need)}
     if msg.get("dry"):
         return {"verdict": "dry-run", "why": "%s %s for %d s; would post to its inbox" % (sid[:8], st, quiet)}
     token = _peer_token(pid, reg.get("procStart"))

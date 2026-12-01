@@ -78,7 +78,7 @@ What sessionpipe does that this works around (its 0.5.0 source, read 2026-10-03)
   (anchored on this script; else <overlay>/.env) with `the overlay.<host>.env` beside its
   target winning, parsed by bin/secrets' own reader. It is never printed. With no key the sink
   is left alone and said so. `gate` writes no sink while an entry is ungated, the gate file is
-  missing, or a private session is still in the outbox. It sets two more keys first, in a write of their own
+  missing, a private session is still in the outbox, or the private policy does not read. It sets two more keys first, in a write of their own
   (2026-10-16): `update_check: false` — from 0.6 sessionpipe updates its own daemon and re-runs
   `install`, which ungates every entry (R1), and that flag is the one switch that stops it — and
   `machine` (the laptop / the build Mac from hooks/common.py's host_name(), else that name itself): unset,
@@ -115,10 +115,13 @@ $XDG_STATE_HOME for the outbox and the daemon's log, $SHEEP_ENV_FILE for the .en
 `sheep control` (docs/session-listen-2026-10-13.md, B1): the folders sessionpipe's control daemon may
 run a session in, and its name, kept by a file write the daemon reloads — never by `pair`, which needs
 a passkey tap and is the owner's in an attended session (D3; hooks/secrets_guard.py denies it to an agent):
-`control` only prints the line. Its notes stand above `cmd_control`. Never `sessionpipe connect`,
+`control` only prints the line. Its notes stand above `cmd_control`. Session start (wharf's sync.py)
+runs `control_heal`: a new repo is added to the folders by itself, and nothing else is fixed there
+(control-autoadd, 2026-11-14). Never `sessionpipe connect`,
 `install` or `spacesheep machine on`: each rewrites the gated hook entries.
 
-Tests: hooks/test_hooks.sh, "sheep". $SHEEP_PROJECTS, $SHEEP_LAUNCH_AGENTS and $SHEEP_LAUNCHCTL point
+Tests: modules/keel/tests/sheep_control.sh (the daemon, control_heal, the policy refusal); the overlay's
+hooks/test_hooks.sh, "sheep". $SHEEP_PROJECTS, $SHEEP_LAUNCH_AGENTS and $SHEEP_LAUNCHCTL point
 control at a scratch tree.
 """
 import contextlib
@@ -132,13 +135,39 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 def _overlay():
@@ -186,10 +215,15 @@ _HOME = _home()
 # The list is empty without a home: its element is built before the filter runs, so `_HOME / …` on
 # None raised at import and no caller could load this file on a machine with no `home` (CI, a
 # stranger's install; the checkpoint's mirror note fell back to the plain URL).
-GATE = Path(os.environ.get("SHEEP_GATE") or next(
-    (p for p in ([_HOME / "modules" / "keel" / "hooks" / "sheep_gate.py"] if _HOME else []) if p.is_file()),
-    HERE.parent / "hooks" / "sheep_gate.py"))
-_gate = SourceFileLoader("sheep_gate", str(HERE.parent / "hooks" / "sheep_gate.py")).load_module()
+def default_gate():
+    """The installed gate path, also used by headless builders to judge hook trust."""
+    return next(
+        (p for p in ([_HOME / "modules" / "keel" / "hooks" / "sheep_gate.py"] if _HOME else []) if p.is_file()),
+        HERE.parent / "hooks" / "sheep_gate.py")
+
+
+GATE = Path(os.environ.get("SHEEP_GATE") or default_gate())
+_gate = _load_source("sheep_gate", str(HERE.parent / "hooks" / "sheep_gate.py"))
 
 # sessionpipe 0.5.0's CLAUDE_EVENTS, in its order (core/src/adapters/claude-code.ts).
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
@@ -197,13 +231,18 @@ EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Post
           "PreCompact", "PostCompact", "SessionEnd", "StopFailure"]
 # The other harnesses sessionpipe 0.5.0 hooks, each behind the same gate (core/src/adapters/codex.ts,
 # antigravity.ts, read 2026-10-26). Codex: $CODEX_HOME/hooks.json ($CODEX_HOME defaults to .codex in
-# the home folder), Claude-shaped, every timeout 5, matcher "" on tool and permission events. Its
+# the home folder), Claude-shaped, every timeout 5, matcher "" on tool and permission events, and each handler
+# named by its statusMessage (codex_name(): Codex 0.166+ lists a handler by it in /hooks, "Unnamed hook"
+# without one; regatta docs/codex-agy-gaps-2026-10-29.md, vendor-hooks-names). Its
 # `notify` fallback in config.toml is never written here (Codex Computer Use may hold that slot, and
 # an argv-borne event would need a second gate form), so Codex reports once its hooks pass the
 # review in `codex` → /hooks, which check notes; a notify that runs sessionpipe (its own install's)
 # is ungated and counted so (codex_notify()). Antigravity: $GEMINI_CLI_HOME/config/hooks.json
-# ($GEMINI_CLI_HOME defaults to .gemini in the home folder), top-level keys are hook names, ours
-# "sessionpipe": {enabled, <Event>: [handler] or, for tool events, [{matcher "*", hooks: [handler]}]}.
+# ($GEMINI_CLI_HOME defaults to .gemini in the home folder; on Linux always that, as agy ignores the
+# variable there: gemini_home()), top-level keys are hook names, ours
+# "sessionpipe": {enabled, <Event>: [handler] or, for tool events, [{matcher "*", hooks: [handler]}]},
+# every timeout 15 (agy reads a killed hook as a deny); agy has no name field (its `plugin validate` refuses
+# unknown ones), so its entry is named by its key alone.
 CODEX_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop",
                 "Interrupt", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact", "SessionEnd"]
 AG_EVENTS = ["PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
@@ -267,7 +306,7 @@ def say(line=""):
 
 
 def _load(name, path):
-    return SourceFileLoader(name, str(path)).load_module()
+    return _load_source(name, str(path))
 
 
 def _common():
@@ -403,8 +442,15 @@ def harness_files():
     """[(harness, hooks file)] for each harness besides Claude Code whose folder is on this Mac
     (sessionpipe's detect, narrowed to the folder the file sits in: it is never created)."""
     codex = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "hooks.json"
-    ag = Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini") / "config" / "hooks.json"
+    ag = gemini_home() / "config" / "hooks.json"
     return [(n, p) for n, p in (("codex", codex), ("antigravity", ag)) if p.parent.is_dir()]
+
+
+def gemini_home():
+    """agy's home as agy reads it, vendor-hooks' rule: on Linux the home folder's .gemini alone (agy ignores
+    GEMINI_CLI_HOME there: 1.5.2's probe, agy-linux), elsewhere $GEMINI_CLI_HOME, else the home folder's .gemini."""
+    named = None if sys.platform.startswith("linux") else os.environ.get("GEMINI_CLI_HOME")
+    return Path(named or HOME / ".gemini")
 
 
 def config_file():
@@ -417,6 +463,16 @@ def state_dir():
     if os.environ.get("SESSIONPIPE_STATE"):
         return Path(os.environ["SESSIONPIPE_STATE"]).resolve()
     return Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "sessionpipe"
+
+
+def reporting_env():
+    """Pin the installed delivery and privacy stores before a builder changes HOME."""
+    if not _gate.policy_home_valid():
+        raise Refused("SHEEP_POLICY_HOME is not an absolute policy home")
+    return {"SESSIONPIPE_CONFIG": str(config_file().resolve()),
+            "SESSIONPIPE_STATE": str(state_dir().resolve()),
+            "XDG_STATE_HOME": str(_gate._state_root().resolve()),
+            "SHEEP_POLICY_HOME": str(_gate.policy_home().absolute())}
 
 
 def sessionpipe_bin():
@@ -604,6 +660,27 @@ def _base_exe(base, name):
         raise Refused(f"{missing} is missing — run `sessionpipe install --backfill 0 --claude-code` first")
 
 
+def codex_name(ev):
+    """The statusMessage that names our Codex entry for EV in /hooks. The event is in it because /hooks would
+    otherwise list twelve identical lines, the very complaint "Unnamed hook" was; the prefix follows
+    lighthouse's `regatta guards: secrets, checkpoint, trailer`, which shares the file."""
+    return f"regatta sheep: sessionpipe {ev}"
+
+
+def hook_group(base, name, ev):
+    """The Claude-shaped group gate_file writes, shared with the builder trust check. Codex's handler carries
+    codex_name() as its statusMessage; Claude Code's none: Claude Code shows a statusMessage as the spinner line
+    while the hook runs, which would flash on every event, and its /hooks lists the command, so it has no
+    "Unnamed hook" to fix."""
+    group = {"matcher": ""} if re.search(r"Tool|Permission", ev) else {}
+    handler = {"type": "command", "command": gated(f"{base} {name} {ev}"),
+               "timeout": 130 if name == "claude-code" and ev == "PermissionRequest" else 5}
+    if name == "codex":
+        handler["statusMessage"] = codex_name(ev)
+    group["hooks"] = [handler]
+    return group
+
+
 def gate_file(path, dry, seed=None, name="claude-code"):
     """Gate every sessionpipe entry and add the missing events; returns (changes, survey) —
     the survey as the file stands after the write, or as it stands now on a dry run. A file
@@ -611,7 +688,9 @@ def gate_file(path, dry, seed=None, name="claude-code"):
     made after `sessionpipe install` (a second login dir, 2026-10-06) then gets all of EVENTS, gated,
     without a second install and its ungated window — the file created when the dir holds
     projects/ but no settings.json, as sessionpipe's own install would. `name` "codex" does the
-    same to Codex's hooks.json (Claude-shaped): CODEX_EVENTS, every timeout 5, created beside a
+    same to Codex's hooks.json (Claude-shaped): CODEX_EVENTS, every timeout 5, each of our handlers
+    named (codex_name(); one written before the name, or renamed by hand, is named again — "named
+    <Event>" — and no other key of it or its group is touched), created beside a
     seed in a Codex home that has none, and no claude-settings lock: neither Codex nor Orca, which
     writes the same file, takes it, so a lock file would sit in the Codex home for nothing, and an
     Orca write between this read and the replace is lost (rare: Orca writes at its own install)."""
@@ -643,15 +722,38 @@ def gate_file(path, dry, seed=None, name="claude-code"):
                         changes.append(f"gated {ev}")
         own = [c for c in mine if tail(name).search(c)]
         base = tail(name).sub("", bare(own[0])) if own else seed  # read back from what sessionpipe wrote
+        if seed and not claude:
+            # another harness's file follows the seed (Claude Code's own entry), as gated() moves the gate path: a
+            # sessionpipe that moved leaves no entry at its old base, which builder_hooks (the seed's) would refuse.
+            # Each of sessionpipe's own commands alone (OURS): a group it shares with regatta's guard (`… codex guards`)
+            # keeps the guard byte for byte
+            for ev, groups in hooks.items():
+                for g in groups if isinstance(groups, list) else []:
+                    for h in _cmds(g) if ours(g) else []:
+                        m = tail(name).search(bare(h["command"]))
+                        if m and OURS.search(h["command"]) and bare(h["command"])[:m.start()] != seed:
+                            _base_exe(seed, name)
+                            h["command"] = gated(f"{seed} {name} {m.group(0).split()[-1]}")
+                            changes.append(f"moved {ev}")
+            base = seed
+        if name == "codex":
+            # each of sessionpipe's own Codex handlers (OURS, this harness's tail) named by the event its command
+            # reports, which builder_hooks' exact comparison wants; Orca's and regatta's guard handlers, in their
+            # own groups or in one shared with ours, are not ours and keep their own statusMessage or none
+            for ev, groups in hooks.items():
+                for g in groups if isinstance(groups, list) else []:
+                    for h in _cmds(g) if ours(g) else []:
+                        m = tail(name).search(h["command"])
+                        want = m and OURS.search(h["command"]) and codex_name(m.group(0).split()[-1])
+                        if want and h.get("statusMessage") != want:
+                            h["statusMessage"] = want
+                            changes.append(f"named {ev}")
         for ev in events:
             if not isinstance(hooks.get(ev, []), list):
                 continue  # a malformed event value is left as it is
             if not any(ours(g) for g in hooks.get(ev) or []):
                 _base_exe(base, name)
-                e = {"matcher": ""} if re.search(r"Tool|Permission", ev) else {}
-                e["hooks"] = [{"type": "command", "command": gated(f"{base} {name} {ev}"),
-                               "timeout": 130 if claude and ev == "PermissionRequest" else 5}]
-                hooks.setdefault(ev, []).append(e)
+                hooks.setdefault(ev, []).append(hook_group(base, name, ev))
                 changes.append(f"added {ev}")
         cfg["hooks"] = hooks
         if not changes or dry:
@@ -689,11 +791,34 @@ def ag_survey(cfg):
 def ag_entry(base, enabled=True):
     """sessionpipe's own entry (antigravity.ts entry(), not lean), each command gated."""
     def handler(ev):
-        return {"type": "command", "command": gated(f"{base} antigravity {ev}"), "timeout": 5}
+        # 15 s (Claude's and Codex's stay 5): agy reads a killed hook as a deny, so a slow sessionpipe on a loaded
+        # host takes every tool from a build (vendor-road-fixes, 2026-11-06).
+        return {"type": "command", "command": gated(f"{base} antigravity {ev}"), "timeout": 15}
     out = {"enabled": enabled}
     for ev in AG_EVENTS:
         out[ev] = [{"matcher": "*", "hooks": [handler(ev)]}] if "Tool" in ev else [handler(ev)]
     return out
+
+
+def builder_hooks(name):
+    """Exactly the optional reporting hooks a headless builder may trust.
+
+    Read the same installed seed as gate. A wrapper, interpreter, argument or shell
+    expansion in that seed is never safe to trust through a headless bypass. The
+    gate itself must be the installed one, even when SHEEP_GATE overrides the writer.
+    """
+    base = seed_command()
+    match = re.fullmatch(r'"(/[^"\n]+/sessionpipe-hook)"', base or "")
+    if not match or any(c in base for c in ("$", "`", "\\")):
+        raise Refused("the installed sessionpipe seed is not a bare sessionpipe-hook")
+    _base_exe(base, name)
+    if GATE != default_gate() or not GATE.is_file():
+        raise Refused("the reporting gate is not the installed sheep_gate.py")
+    if name == "antigravity":
+        return {AG_KEY: ag_entry(base)}
+    if name == "codex":
+        return {"hooks": {ev: [hook_group(base, name, ev)] for ev in CODEX_EVENTS}}
+    raise Refused(f"no builder reporting hooks for {name}")
 
 
 def gate_ag(path, dry, seed=None):
@@ -713,7 +838,9 @@ def gate_ag(path, dry, seed=None):
     own = [c for cmds in ag_commands(have).values() for c in cmds if OURS.search(c) and tail("antigravity").search(c)]
     if not own and not seed:
         return [], before
-    base = tail("antigravity").sub("", bare(own[0])) if own else seed
+    # the seed (Claude Code's own entry) wins over the file's old base, as gate_file moves Codex's: builder_hooks
+    # expects the seed's, so a moved sessionpipe would pass the gate and fail the pre-flight
+    base = seed or tail("antigravity").sub("", bare(own[0]))
     want = ag_entry(base, have.get("enabled") is not False)
     if cfg.get(AG_KEY) == want:
         return [], before
@@ -873,12 +1000,45 @@ def split_key(key):
     return (name, sid) if sid and name in HARNESSES else ("claude-code", key)
 
 
+def _status_only(f):
+    """True when every event in outbox file F carries status alone (sheep_gate.status_only), False on any
+    other or on a file that does not read: what a status session sends, never a transcript or a tool."""
+    gate_only = getattr(_gate, "status_only", None)
+    if gate_only is None:
+        return False
+    try:
+        with f.open(encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    if not gate_only(json.loads(line)):
+                        return False
+                except ValueError:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def _private_why(name, sid, cwd, index, level):
+    why = _gate.private_reason(cwd=cwd, sessions=level)
+    if not why and name == "claude-code":
+        index = transcript_index() if index is None else index
+        folder = index.get(sid)
+        why = _gate._slug_reason(folder, sessions=level) if folder else None
+    return why, index
+
+
 def private_sessions():
     """[(session key, reason)]: every outbox file, of each harness, whose session is private, and
     every key a refused forget left pending. Only Claude Code's transcripts sit under a slug of
-    their folder, so only its sessions fall back to transcript_index()."""
+    their folder, so only its sessions fall back to transcript_index(). A session of a scope whose
+    sessions send status (sheep_gate's DARK level passes it) counts only when its outbox holds more
+    than status: a transcript, a tool or a prompt's size sent before the gate's status road."""
     out = dict(read_pending())
     index = None  # built on the first file that needs it: an empty outbox costs no scan
+    dark = getattr(_gate, "DARK", True)
     for name in HARNESSES:
         base = state_dir() / "outbox" / name
         for f in sorted(base.glob("*.jsonl")) if base.is_dir() else []:
@@ -897,11 +1057,11 @@ def private_sessions():
                             break
             except OSError:
                 continue
-            why = _gate.private_reason(cwd=cwd)
-            if not why and name == "claude-code":
-                index = transcript_index() if index is None else index
-                folder = index.get(sid)
-                why = _gate._slug_reason(folder) if folder else None
+            why, index = _private_why(name, sid, cwd, index, dark)
+            if not why:
+                closed, index = _private_why(name, sid, cwd, index, True)
+                if closed and not (name == "claude-code" and _status_only(f)):
+                    why = closed + " (and its outbox holds more than status)"
             if why:
                 out.setdefault(session_key(name, sid), why)
     return sorted(out.items())
@@ -981,6 +1141,13 @@ def cmd_gate(dry, no_sink=False, sink=False):
             + (f" — {verb}: {', '.join(changes)}" if changes else ""))
         if notify:
             say(f"  {NOTIFY_LINE}")
+        if name == "codex" and any(not ch.startswith("added ") for ch in changes):
+            # codex_unreviewed() reads only that a trusted_hash is recorded, and an entry's old one stays in
+            # config.toml after a rewrite, so it cannot see this: said here, at the write that causes it. Which
+            # fields Codex hashes is not documented (sha256 of the handler's JSON, sorted or not, did not
+            # reproduce this Mac's hashes, 2026-11-18), so any rewrite is taken to need the review again.
+            say(f"  each rewritten Codex entry {'would want' if dry else 'wants'} its /hooks review again (Codex keeps "
+                "a hash per entry): start `codex`, then /hooks, and trust them")
         if name == "codex" and not dry and codex_unreviewed(path):
             say(f"  {review_note(path)}")
     gem = gemini_cli_ungated() if hooked else 0
@@ -996,8 +1163,9 @@ def cmd_gate(dry, no_sink=False, sink=False):
     if kept:
         say(kept)
     rc = cmd_forget(dry)
-    if rc and not dry:
-        say("sink: not written — a private session is still in the outbox")
+    if rc and (not dry or policy_unread()):   # a dry run previews no sink the real one refuses
+        say("sink: not written — " + (f"{POLICY_UNREAD}, so the outbox is not judged" if policy_unread()
+                                       else "a private session is still in the outbox"))
         return rc
     if not no_sink:
         say(ensure_sink(dry))
@@ -1066,6 +1234,7 @@ def codex_notify(path):
 
 
 def gemini_cli_file():
+    # Gemini CLI's own file, not agy's: sessionpipe and that CLI read GEMINI_CLI_HOME on every platform
     return Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini") / "settings.json"
 
 
@@ -1210,12 +1379,15 @@ def r2_leftover():
 def cmd_check():
     """First line is the summary bootstrap.sh --check prints; exit 1 on anything ungated, an
     unreadable settings file, a config dir never hooked, a private session in the outbox, sinks
-    other than D1's (sink_problem), update_check not false, or a control daemon with a private
-    folder, a stale plist or a name the tab does not know. Notes never fail it: counted in the
+    other than D1's (sink_problem), update_check not false, a control daemon with a private
+    folder, a stale plist or a name the tab does not know, or a private policy that does not read
+    (policy_unread: the outbox's sessions cannot be judged then, so none reads as open; the
+    sheep-sessions-all fix round, D1-A, 2026-11-17). Notes never fail it: counted in the
     first line, each printed below (bootstrap.sh shows them on a pass too) — the R2 file left
     behind, no http sink at all, a refusing control daemon."""
     total, lines, files, unreadable, dark = hook_totals()
     priv = private_sessions()
+    unread = policy_unread()
     cfg = read_config() if files else {}
     sink_bad = sink_problem(cfg) if files else None
     update_on = bool(files) and cfg.get("update_check") is not False
@@ -1228,7 +1400,8 @@ def cmd_check():
             notes.append(review_note(path))
     if daemon_refusing():
         notes.append("the control daemon refused a headless turn (mode) since its last start — sessionpipe "
-                     f"0.5.0 keeps refusing after one failed `claude --help` read; restart it: {DAEMON_KICK}")
+                     f"0.5.0 keeps refusing after one failed `claude --help` read; restart it: "
+                     + ("systemctl --user restart sessionpipe-control.service" if control_systemd() else DAEMON_KICK))
     notes = [n for n in notes if n]
     try:
         cs = control_state()
@@ -1254,6 +1427,8 @@ def cmd_check():
         head += f", {unreadable} settings file(s) UNREADABLE"
     if priv:
         head += f", {len(priv)} PRIVATE session(s) in the outbox"
+    if unread:
+        head += ", private policy UNREAD"
     if sink_bad:
         head += ", sinks WRONG"
     if update_on:
@@ -1267,6 +1442,8 @@ def cmd_check():
         say("  " + line)
     if priv:
         say(f"  outbox: {len(priv)} private session(s) — run {_sheep_cmd()} forget-private")
+    if unread:
+        say(f"  outbox: {POLICY_UNREAD} — its sessions are not judged; forget-private and audit refuse until it reads")
     if sink_bad:
         say(f"  sinks: {sink_bad}")
     if update_on:
@@ -1277,10 +1454,16 @@ def cmd_check():
             "by its DHCP hostname meanwhile; sheep gate sets it")
     for n in notes:
         say("  note: " + n)
-    return 1 if total["ungated"] or unreadable or dark or priv or sink_bad or update_on or cprob else 0
+    return 1 if total["ungated"] or unreadable or dark or priv or unread or sink_bad or update_on or cprob else 0
 
 
 def cmd_forget(dry):
+    """Forget every private outbox session through sessionpipe. Refuses, exit 1, while the private
+    policy does not read: private_sessions() would then read a closed scope's sessions as open and
+    leave them to send (the sheep-sessions-all fix round, D1-A)."""
+    if policy_unread():
+        say(f"refused: {POLICY_UNREAD} — no session judged or forgotten; try again once it reads")
+        return 1
     priv = private_sessions()
     if not priv:
         say("outbox: no private session")
@@ -1349,17 +1532,29 @@ def board_sessions():
 
 def cmd_audit():
     """Read-only: every board session whose cwd the gate calls private, i.e. one that leaked (or
-    left before the gate knew its folder). Exit 1 on a hit, 0 on none."""
+    left before the gate knew its folder). Exit 1 on a hit, 0 on none; refused, exit 1, while the
+    private policy does not read, which would read every session as open (D1-A, as cmd_forget)."""
+    if policy_unread():
+        say(f"refused: {POLICY_UNREAD} — the board was not read; try again once it reads")
+        return 1
     rows = board_sessions()
-    hits = []
+    hits, status = [], 0
+    dark = getattr(_gate, "DARK", True)
     for s in rows:
         cwd = s.get("cwd") if isinstance(s.get("cwd"), str) else None
-        why = _gate.private_reason(cwd=cwd) if cwd else None
+        why = _gate.private_reason(cwd=cwd, sessions=dark) if cwd else None
+        closed = None if why or not cwd else _gate.private_reason(cwd=cwd, sessions=True)
+        if closed and s.get("source") != "claude-code":
+            why = closed + " (only Claude Code has a status road)"   # a Codex or Antigravity row there leaked
         if why:
             hits.append((s, why))
+        elif closed:
+            status += 1   # a status scope's session: the board holds its state, which the gate lets it send
     for s, why in hits:
         say(f"PRIVATE on the board: {s.get('source')}:{s.get('session_id')} on {s.get('machine')}, cwd {s.get('cwd')} ({why})")
     say(f"board: {len(rows)} session(s) read, {len(hits)} private"
+        + (f", {status} of a status scope (state only from the gate; a transcript sent before it is "
+           "forget-private's, from this host's outbox)" if status else "")
         + (" — the deletion is `sessionpipe forget <source> <id>` per session, run by the owner" if hits else ""))
     return 1 if hits else 0
 
@@ -1472,14 +1667,27 @@ def read_control():
     return c
 
 
-def write_control(c):
+def write_control(c, unless_changed=None):
+    """Write control.json whole, 0600, through a temp file removed on any failure. With
+    `unless_changed` (the bytes a caller read), write only while the file still holds them, and
+    return False when another writer (sessionpipe's pair, mode or a trusted key; `sheep control`)
+    moved it meanwhile — control_heal's road, which tries again at the next start."""
     f = control_file()
     tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(c, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, f)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(c, indent=2) + "\n")
+        os.chmod(tmp, 0o600)
+        if unless_changed is not None and f.read_bytes() != unless_changed:
+            tmp.unlink()
+            return False
+        os.replace(tmp, f)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    return True
 
 
 def paired(c):
@@ -1512,7 +1720,7 @@ def folder_private(path):
     name among its subfolders to depth 3. The deny-list alone passed a folder that CONTAINS Drive's
     _secrets — the vault's parent, ~/Library — and the daemon's allowed() is a real-path prefix, so
     a session could have started anywhere below it."""
-    why = _gate.private_reason(str(path))
+    why = _gate.private_reason(str(path), sessions=True)
     if why:
         return why
     root = projects_root()
@@ -1553,7 +1761,7 @@ def _private_below(top, depth):
                 link = e.is_symlink()
             except OSError:
                 continue
-            if (is_dir or link) and _gate.private_part(e.name):
+            if (is_dir or link) and _gate.private_part(e.name, sessions=True):
                 return e.path
             if is_dir and level < depth and e.name not in (".git", "node_modules"):
                 stack.append((e.path, level + 1))
@@ -1601,9 +1809,36 @@ def launch_agent():
     return Path(os.environ.get("SHEEP_LAUNCH_AGENTS") or HOME / "Library" / "LaunchAgents") / f"{CONTROL_LABEL}.plist"
 
 
+def control_systemd():
+    return os.environ.get("SHEEP_PLATFORM", sys.platform).startswith("linux")
+
+
+def control_unit():
+    # sessionpipe 0.5.0's serviceFiles writes here even with another XDG_CONFIG_HOME.
+    return HOME / ".config" / "systemd" / "user" / "sessionpipe-control.service"
+
+
 def plist_stale():
-    """Why the daemon's plist will not run the installed sessionpipe, None when it will, '' when
-    there is no plist (pair --no-service, or not paired)."""
+    """Why the daemon's service file will not run the installed sessionpipe, None when it will,
+    '' when absent (pair --no-service, or not paired). Linux reads sessionpipe's systemd unit."""
+    if control_systemd():
+        f = control_unit()
+        if not f.exists():
+            return ""
+        try:
+            command = next((l.partition("=")[2].strip() for l in f.read_text().splitlines()
+                            if l.startswith("ExecStart=")), "")
+            args = shlex.split(command.replace("%%", "%"))   # systemd's literal-percent escape
+        except (OSError, ValueError) as exc:
+            return f"{f} is unreadable ({exc})"
+        # sessionpipe installs `node <cli> control run`; also accept its executable wrapper.
+        sp = sessionpipe_bin()
+        if not args or not sp:
+            return f"{f} names no installed sessionpipe"
+        if not any(os.path.realpath(a) == os.path.realpath(sp) for a in args[:2]):
+            return f"it runs {command}, not the installed {os.path.realpath(sp)}"
+        executable = args[0] if os.path.isabs(args[0]) else shutil.which(args[0])
+        return None if executable and os.path.exists(executable) else f"its executable {args[0]} is gone"
     import plistlib
     f = launch_agent()
     if not f.exists():
@@ -1636,7 +1871,8 @@ def control_state():
     whys = [(f, folder_private(f)) for f in folders]  # once a folder: the group walk is not free
     s["private"] = [(f, why) for f, why in whys if why]
     s["missing"] = [f for f in folders if not os.path.isdir(f)]
-    s["unlisted"] = [Path(f).name for f in repo_folders() if not covers(folders, f)]
+    s["unlisted_paths"] = [f for f in repo_folders() if not covers(folders, f)]
+    s["unlisted"] = [Path(f).name for f in s["unlisted_paths"]]
     s["stale"] = plist_stale()
     s["misnamed"] = c.get("name") != s["name"]
     return s
@@ -1651,10 +1887,11 @@ def receivers_text(c):
     return ", ".join(out) or "none"
 
 
-def control_notes():
+def control_notes(s=None):
     """sync.py's start note on a paired Mac: a repo the daemon cannot run a session in, a stale
-    plist, a private folder, a name the tab does not know. Quiet when unpaired or all is well."""
-    s = control_state()
+    plist, a private folder, a name the tab does not know. Quiet when unpaired or all is well.
+    `s` is a control_state() already read (control_heal's), else one is read here."""
+    s = control_state() if s is None else s
     if not s["paired"]:
         return []
     out = []
@@ -1673,6 +1910,151 @@ def control_notes():
     return out
 
 
+POLICY_UNREAD = ("the private policy does not read (a registry torn mid-write or a link whose target moved, "
+                 "or the overlay's guarded list unread)")
+
+
+def policy_unread():
+    """True when sheep_gate cannot say which repos are private: folder_private would then read a
+    confidential or guarded repo as open, so nothing is written to control.json (the gate drops every
+    event in the same two states; control-autoadd's build review, 2026-11-14)."""
+    return _gate.confidential_roots(True) is None or _gate.confidential_roots(getattr(_gate, "DARK", True)) is None \
+        or bool(_gate.PRIVATE_UNREAD)
+
+
+def control_heal():
+    """sync.py's start on a paired host: control_notes(), with the one fix that needs nobody made — a
+    new repo under projects_root() added to control.json's folders, said in one line (control-autoadd,
+    2026-11-14: three new repos sat outside the Session tab for days while every start only said so).
+    A name the tab does not know or a stale service keeps its note while new repos are added;
+    no name, service or receiver is changed. A listed private folder keeps every note as it was
+    and writes nothing; unpaired stays quiet. Nor while the private policy does not read — a registry torn mid-write or a
+    link whose target moved (sheep_gate's confidential_roots() None), or the overlay's guarded list
+    unread (PRIVATE_UNREAD): folder_private then reads a confidential repo as open, so an unattended
+    write could open it to the tab (the build review, 2026-11-14); sheep_gate drops every event then,
+    and this writes nothing, nor offers those repos to `sheep control` (which refuses then too: it
+    would read them as open the same way). Each candidate is judged before control.json is read again;
+    its latest listed folders are judged too, so a private folder added meanwhile keeps the hold.
+    The write keeps its folders as they are (none dropped: that is `sheep control`'s) and happens only
+    while the file still holds the bytes just read, so a writer that moved it first is not undone (the
+    compare and the replace are not atomic, and the daemon's own write-back of a trusted key inside its
+    5 s reload can drop the addition until the next start re-adds it). The line says what was written,
+    never that the tab reaches the repo: the daemon is not read here (`sheep check` reads it); it
+    reloads the file within 5 s, and nothing is restarted."""
+    s = control_state()
+    if not s["paired"]:
+        return control_notes(s)
+    if policy_unread():
+        keep = dict(s, unlisted=[], unlisted_paths=[])   # each name was judged by the unread policy
+        return control_notes(keep) + [f"⚠ sessionpipe control: {POLICY_UNREAD} — new repos not judged, none added"]
+    if s["private"] or not s["unlisted_paths"]:
+        return control_notes(s)
+    cand, refused = [], []
+    for p in s["unlisted_paths"]:   # judge candidates before the read-to-write window
+        if not os.path.isdir(p):
+            continue
+        (refused if folder_private(p) else cand).append(p)
+    f = control_file()
+    try:
+        before = f.read_bytes()
+        c = json.loads(before.decode("utf-8"))
+        raw = c.get("folders") if isinstance(c, dict) else None
+        if not paired(c) or not (raw is None or isinstance(raw, list)):
+            return control_notes()   # it changed under us, or a shape this writer will not rewrite
+        old = list(raw or [])
+        have = [x for x in old if isinstance(x, str)]
+        if any(folder_private(p) for p in have):
+            return control_notes()   # a concurrent writer listed a private folder: keep the hold
+        add = []
+        for p in cand:
+            if not covers(have + add, p):
+                add.append(p)
+        if not add:
+            return control_notes()   # a parallel start added them: a fresh read says so, not the old one
+        c["folders"] = old + add
+        if not write_control(c, unless_changed=before):
+            return control_notes()
+    except (OSError, ValueError) as exc:
+        return control_notes(s) + [f"⚠ sessionpipe control: could not add to {f} ({exc})"]
+    out = [f"sessionpipe control: added {', '.join(Path(p).name for p in add)} to its folders — the daemon "
+           f"reloads them within 5 s"]
+    if refused:   # repo_folders() passed it, the write's own judgement did not: never "run sheep control"
+        out.append(f"⚠ sessionpipe control: {', '.join(Path(p).name for p in refused)} judged private at the "
+                   f"write, not added")
+    return out + control_notes(dict(s, conf=c, misnamed=c.get("name") != s["name"], unlisted=[], unlisted_paths=[]))
+
+
+STATUS_RETRIES = 2   # more asks of a running job's socket after a miss, STATUS_PAUSE seconds apart
+STATUS_PAUSE = 1.0
+
+
+def status_ask(sp):
+    """One `sessionpipe control status`: (the run, its output, its JSON or None). Raises OSError or
+    TimeoutExpired as subprocess does."""
+    r = subprocess.run([sp, "control", "status"], capture_output=True, text=True, timeout=15)
+    out = (r.stdout or "") + (r.stderr or "")
+    i = out.find("{")
+    try:
+        st = json.loads(out[i:]) if i >= 0 else None
+    except ValueError:
+        st = None
+    return r, out, st
+
+
+def status_missed(out, st):
+    """True when the answer is sessionpipe's "isn't running" line, never when it is the JSON: a
+    receiver's last_error may itself hold "is not running"."""
+    if isinstance(st, dict) and isinstance(st.get("receivers"), list):
+        return False
+    return "isn't running" in out or "is not running" in out
+
+
+def status_retry(sp, first):
+    """Ask again, up to STATUS_RETRIES times, until an answer is the receivers JSON; that answer, else the
+    last miss, the first ask's `first` when no later one missed. An ask that raises (the client stalled
+    past its 15 s, the binary gone between asks) or answers what this tool cannot read (a client that
+    died printing a stack) is one more miss from a running job, the last missed answer kept: only the
+    daemon's JSON shows it alive, so neither turns the miss already seen into "not read" (the landing
+    reviews, 2026-11-27 and 2026-11-28)."""
+    last = first
+    for _ in range(STATUS_RETRIES):
+        time.sleep(STATUS_PAUSE)
+        try:
+            r, out, st = status_ask(sp)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if isinstance(st, dict) and isinstance(st.get("receivers"), list):
+            return r, out, st
+        if status_missed(out, st):
+            last = (r, out, st)
+    return last
+
+
+def control_running():
+    """What says the daemon's job runs, as words for `why` ("launchd runs org.sessionpipe.control as
+    pid 123", "systemd's sessionpipe-control.service is active"), else None: not running, not loaded,
+    or nothing this tool can read. launchd's own word is the job's first `state = running` line beside
+    a `pid = N` line of `launchctl print`; systemd's, `systemctl --user is-active` printing `active`."""
+    try:
+        if control_systemd():
+            j = subprocess.run([os.environ.get("SHEEP_SYSTEMCTL") or "systemctl", "--user", "is-active",
+                                "sessionpipe-control.service"], capture_output=True, text=True, timeout=15)
+            if j.returncode == 0 and (j.stdout or "").strip() == "active":
+                return "systemd's sessionpipe-control.service is active"
+            return None
+        j = subprocess.run([os.environ.get("SHEEP_LAUNCHCTL") or "launchctl", "print",
+                            f"gui/{os.getuid()}/{CONTROL_LABEL}"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if j.returncode != 0:
+        return None
+    state = re.search(r"^\s*state = (\S+)", j.stdout or "", re.M)
+    pid = re.search(r"^\s*pid = (\d+)\s*$", j.stdout or "", re.M)
+    if state and state.group(1) == "running" and pid:
+        return f"launchd runs {CONTROL_LABEL} as pid {pid.group(1)}"
+    return None
+
+
 def daemon_state():
     """The control daemon as it runs, not as control.json says: {"state", "why"}, state one of up,
     error (a receiver not polling), down (not running, its launchd job loaded or no plist at all),
@@ -1685,22 +2067,41 @@ def daemon_state():
     while control.json, all check read, said paired (docs/sheep-listen-2026-10-24.md, section 4).
     `sessionpipe control status` asks the daemon's socket and exits 0 either way: its JSON
     {receivers: [{url, polling, last_error, …}]}, or the line "the control daemon isn't running"
-    (sessionpipe 0.5.0's cli.js, read 2026-10-25). `launchctl print` exits non-zero for a job not loaded."""
+    (sessionpipe 0.5.0's cli.js, read 2026-10-25). `launchctl print` exits non-zero for a job not loaded.
+    That line is also what a slow socket gets: sessionpipe 0.17.0's `control status` waits 2 s and reads
+    any miss, a timeout included, as not running (cli.js near line 16230; a Mac at load 43 missed 1 call in
+    20, between two good answers from one pid, sheep-slow-daemon, 2026-11-27). So where launchd (or
+    systemd) says the job runs, it is asked twice more, about 1 s apart (`status_retry`); three misses
+    from a running job stay down, the pid and the misses named, so a hung daemon still fails."""
     sp = sessionpipe_bin()
     if not sp:
         return {"state": "unknown", "why": "sessionpipe is not installed"}
     try:
-        r = subprocess.run([sp, "control", "status"], capture_output=True, text=True, timeout=15)
+        r, out, st = status_ask(sp)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"state": "unknown", "why": f"sessionpipe control status did not answer ({exc})"}
-    out = (r.stdout or "") + (r.stderr or "")
-    i = out.find("{")
-    try:
-        st = json.loads(out[i:]) if i >= 0 else None
-    except ValueError:
-        st = None
+    running = None
+    if status_missed(out, st):
+        running = control_running()
+        if running:
+            r, out, st = status_retry(sp, (r, out, st))
     # the JSON first: a receiver's last_error may itself hold "is not running"
-    if not (isinstance(st, dict) and isinstance(st.get("receivers"), list)) and ("isn't running" in out or "is not running" in out):
+    if status_missed(out, st):
+        missed = f" — yet {running}, and {1 + STATUS_RETRIES} asks of its socket missed" if running else ""
+        if control_systemd():
+            try:
+                j = subprocess.run([os.environ.get("SHEEP_SYSTEMCTL") or "systemctl", "--user", "is-enabled",
+                                    "sessionpipe-control.service"], capture_output=True, text=True, timeout=15)
+                said = (j.stdout or "").strip()
+                # only systemctl's own word is "not enabled"; a bus it cannot reach is unknown
+                enabled = True if j.returncode == 0 else False if said in ("disabled", "masked", "masked-runtime", "linked") else None
+            except (OSError, subprocess.TimeoutExpired):
+                enabled, said = None, ""
+            if enabled is False and control_unit().exists():
+                return {"state": "unloaded", "masked": said.startswith("masked"),
+                        "why": "the control daemon isn't running and its systemd user unit sessionpipe-control.service is "
+                               + ("masked" if said.startswith("masked") else "not enabled") + missed}
+            return {"state": "down", "why": "the control daemon isn't running" + missed}
         lc = os.environ.get("SHEEP_LAUNCHCTL") or "launchctl"
         try:
             j = subprocess.run([lc, "print", f"gui/{os.getuid()}/{CONTROL_LABEL}"], capture_output=True, text=True, timeout=15)
@@ -1709,7 +2110,7 @@ def daemon_state():
             loaded = None
         if loaded is False and launch_agent().exists():
             return {"state": "unloaded", "why": f"the control daemon isn't running and its launchd job {CONTROL_LABEL} is not loaded"}
-        return {"state": "down", "why": "the control daemon isn't running"}
+        return {"state": "down", "why": "the control daemon isn't running" + missed}
     if not isinstance(st, dict) or not isinstance(st.get("receivers"), list):
         first = next((l.strip() for l in out.splitlines() if l.strip()), f"exit {r.returncode}")
         return {"state": "unknown", "why": f"sessionpipe control status said {first[:120]!r}"}
@@ -1737,6 +2138,13 @@ def daemon_fix(d, s):
     if d["state"] == "error":
         return (f"re-pair in the owner's terminal (a passkey tap): "
                 f"{pair_line(s['name'], [], (s.get('conf') or {}).get('mode', 'safe'))}")
+    if control_systemd():
+        if d["state"] == "unloaded":   # systemd refuses `enable` on a masked unit: unmask it first
+            return ("systemctl --user unmask sessionpipe-control.service && " if d.get("masked") else "") \
+                + "systemctl --user enable --now sessionpipe-control.service"
+        if control_unit().exists():
+            return "systemctl --user restart sessionpipe-control.service"
+        return "start it by hand: sessionpipe control run (or re-pair, which installs its systemd user unit)"
     if d["state"] == "unloaded":
         return f"launchctl bootstrap gui/$(id -u) {launch_agent()}"
     if not launch_agent().exists():   # pair --no-service: no job to kick (finish review, 2026-10-26)
@@ -1797,7 +2205,8 @@ def control_lines(s):
         problems.append(f"control daemon STALE: {s['stale']} — re-pair (sessionpipe control pair "
                         f"{CONTROL_RECEIVER} --mode {c.get('mode', 'safe')} --name {s['name']}: the owner's, a passkey tap)")
     if s["stale"] == "":
-        lines.append("control: no launchd agent — the daemon runs only by hand (`sessionpipe control run`)")
+        service = "systemd user unit" if control_systemd() else "launchd agent"
+        lines.append(f"control: no {service} — the daemon runs only by hand (`sessionpipe control run`)")
     if s["missing"]:
         lines.append(f"control folder missing: {', '.join(s['missing'])} (sheep control drops it)")
     if s["unlisted"]:
@@ -1808,12 +2217,15 @@ def control_lines(s):
 def pair_line(name, folders, mode="auto"):
     """The line the owner pastes: every value shell-quoted (a folder may hold a space)."""
     q = shlex.quote
-    return " ".join([f"sessionpipe control pair {CONTROL_RECEIVER} --mode {q(mode)} --name {q(name)}"] +
-                    [f"--folder {q(f)}" for f in folders])
+    return " ".join([f"sessionpipe control pair {CONTROL_RECEIVER}"] +
+                    [f"--folder {q(f)}" for f in folders] + [f"--mode {q(mode)} --name {q(name)}"])
 
 
 def cmd_control(dry, adds):
-    """Write control.json's folders and name from this Mac's repos; refuse a private folder."""
+    """Write control.json's folders and name from this Mac's repos; refuse a private folder, and
+    refuse whole while the private policy does not read (policy_unread)."""
+    if policy_unread():
+        raise Refused(f"refused: {POLICY_UNREAD} — control.json not touched; try again once it reads")
     for a in adds:
         p = os.path.abspath(os.path.expanduser(a))
         why = folder_private(p)
@@ -1858,12 +2270,19 @@ def cmd_control(dry, adds):
     write_control(c)
     say(f"  wrote {control_file()} — the daemon reloads it within 5 s")
     if renamed and plist_stale() is None:
-        lc = os.environ.get("SHEEP_LAUNCHCTL") or "launchctl"
-        r = subprocess.run([lc, "kickstart", "-k", f"gui/{os.getuid()}/{CONTROL_LABEL}"],
-                           capture_output=True, text=True)
-        say("  restarted the daemon so its hello carries the name" if r.returncode == 0 else
-            f"  the daemon did not restart ({(r.stderr or r.stdout).strip() or r.returncode}): "
-            f"launchctl kickstart -k gui/{os.getuid()}/{CONTROL_LABEL}")
+        if control_systemd():
+            args = [os.environ.get("SHEEP_SYSTEMCTL") or "systemctl", "--user", "restart", "sessionpipe-control.service"]
+            fix = "systemctl --user restart sessionpipe-control.service"
+        else:
+            args = [os.environ.get("SHEEP_LAUNCHCTL") or "launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{CONTROL_LABEL}"]
+            fix = DAEMON_KICK
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=15)
+            why = None if r.returncode == 0 else (r.stderr or r.stdout).strip() or r.returncode
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            why = exc
+        say("  restarted the daemon so its hello carries the name" if why is None else
+            f"  the daemon did not restart ({why}): {fix}")
     return 0
 
 

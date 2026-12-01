@@ -170,6 +170,7 @@ for path in (str(course), "./docs/course.md", str(top / "docs/../docs/course.md"
 for path in (str(top.parent / "elsewhere/docs/course.md"), "../elsewhere/docs/course.md", "other-docs/course.md"):
     check(bool(judge(common.PENDING_PREFIX + "Stamp owed: %s S3" % path)), "a different document with the same suffix holds: " + path)
 check(bool(judge(common.PENDING_PREFIX + "Stamp owed: docs/course.md S3, then the review")), "a Stamp owed line with more work holds")
+check(bool(judge("⏳ " + common.LANDER_PREFIX + "fix round 1 of 3")), "a lander line holds: its next move is the lander's, never a launch beside it (S7)")
 check(bool(judge(common.HANDOVER_LINE)), "a wip step on this branch holds on the hand-over line")
 check(bool(judge(common.PENDING_PREFIX + "stamp S3")), "a stamp wait that names no doc waives no step on this branch")
 check("Stamp owed" not in h.finish_note(top, branch, "main", k) and "Still open" in h.finish_note(top, branch, "main", k),
@@ -204,6 +205,22 @@ brief.write_text("Task: build it\nSteps: S2 of docs/elsewhere.md\n"); commit()
 check(not judge(common.HANDOVER_LINE), "a stamp in a doc not on this branch is waived on the hand-over line")
 check("Stamp owed: docs/elsewhere.md S2 — the doc is not on this branch" in h.finish_note(top, branch, "main", k),
       "the finish names a doc-not-on-branch stamp as owed")
+# keel-requirements S6 (D2-B): a done step that names a must `not met:` holds, as G4's `keel landing` refuses it
+def cut_course(pri):
+    course.write_text("# Course\n\n## Requirements\n\n- **R1 · %s** — the one it needs\n\n## Action plan\n\n"
+                      "- **S3 — Build it** · session · meets: R1 · status: done 2026-11-24 %s\n"
+                      "  - not met: R1 — out of time\n" % (pri, branch))
+cut_course("must")
+brief.write_text("Task: build it\nSteps: S3 of docs/course.md\n"); commit()
+held = judge(common.HANDOVER_LINE)
+check("a must, not met" in held and "out of time" in held, "a done step naming a must not met holds the hand-over")
+check("park it" in h.next_action("its brief names open steps: docs/course.md S3 — done, but names R1, a must, not met — out of time"),
+      "  and its next action says build the must or park the step, never mark it done")
+check(bool(judge(common.PENDING_PREFIX + "Stamp owed: docs/course.md S3")), "  and no stamp line waives it")
+cut_course("should"); commit()
+check(not judge(common.HANDOVER_LINE), "a done step naming a should not met hands over")
+course.write_text("# Course\n\n## Action plan\n\n- **S3 — Build it** · session · status: wip\n")
+brief.write_text("Task: build it\nSteps: S2 of docs/elsewhere.md\n"); commit()
 check("mark it done" in h.next_action("its brief names open steps: docs/course.md S4 — not started"), "an open step names what makes it land")
 brief.write_text("Task: build it\nSteps: S3 of docs/course.md\n")
 doc.write_text(digest()); commit()
@@ -275,5 +292,39 @@ git("add", "."); git("commit", "-qm", "owner doc")
 git("checkout", "-q", branch); git("merge", "-q", "--no-edit", "main")
 owner.write_text(owner.read_text().replace("Written by `architect`\n", "Written by `architect`\n\nA line the build added.\n")); commit()
 check("docs/ci-design.md D2" in judge(common.HANDOVER_LINE), "an owner's open D-item from main stays open, never an obsolete landing ask")
+# relay-letter (2026-11-24): a skipper's own take (helm's `ask answer --pick B`) on a Reversible: yes item this branch
+# asked counts as answered (a Reversible: no one is kept the owner's by helm's ask, which never writes such a take)
+asked = top / "docs/asked.md"
+def asked_doc(rev, answer):
+    return ("# Export — design\n\nWritten by `architect`\n\n- **D1 — Where the export job runs.**\n"
+            "  - A — rent a cloud VM\n  - B — a cron job on the node\n\n  Reversible: " + rev + "\n\n"
+            "  ➤ Recommended: B\n\n  ➤ Answer:\n  " + answer + "\n")
+def opened(key):
+    why = judge(common.HANDOVER_LINE)
+    return why.startswith("open for the owner: ") and key in why
+take = "Relayed from sk (skipper, 2026-11-24): B — session 7c5cda81"
+asked.write_text(asked_doc("yes", take)); commit()
+k_text, _, _ = k.mark_nopicks(asked.read_text()); asked.write_text(k_text); commit()   # intake reads the pick
+check("docs/asked.md" not in judge(common.HANDOVER_LINE), "a skipper's --pick on a Reversible: yes item: answered, the landing goes on")
+asked.write_text(asked_doc("yes", "Relayed from sk (skipper, 2026-11-24): B — taken by the skipper: the cron job is enough")); commit()
+k_text, _, _ = k.mark_nopicks(asked.read_text()); asked.write_text(k_text); commit()
+check(opened("docs/asked.md D1"), "a skipper's free text after its letter: reopened, the owner's")
+asked.write_text(asked.read_text() + "\n  > **Revised.** went with B\n"); commit()
+check(opened("docs/asked.md D1"), "  …and a builder's own reply under it releases nothing")
+# a `keel choice` scaffold with a blank left holds the hand-over whatever its items read: a fresh one parses as no
+# item, an answered one may keep a blank row (the finish review of ad-hoc-decisions S2; autofinish's
+# `_open_d_items` holds it the same way). Under docs/ only: a CHANGELOG naming the token in prose is no decision.
+asked.unlink(); owner.unlink(); commit()
+pick = top / "docs/pick-2026-11-30.md"
+pick.write_text("\n".join(k.scaffold("pick", date="2026-11-30")) + "\n"); commit()
+check("docs/pick-2026-11-30.md (a scaffold blank)" in judge(common.HANDOVER_LINE), "a fresh keel choice scaffold holds the hand-over")
+filled = pick.read_text().replace("<fill: D1 — what is decided>", "D1 — Where the label is cut")
+filled = filled.replace("<fill: one line of context, what forces the choice>", "the chip overflows")
+filled = filled.replace("➤ Answer:", "➤ Answer:\n  A")
+pick.write_text(filled); commit()
+check("(a scaffold blank)" in judge(common.HANDOVER_LINE), "  and one answered with a blank row left")
+pick.unlink()
+(top / "CHANGELOG.md").write_text("- a doc quoting <fill: x> in prose\n"); commit()
+check("scaffold blank" not in (judge(common.HANDOVER_LINE) or ""), "  a blank outside docs/ holds nothing")
 print("handover: %d checks, all passed" % checks)
 PY

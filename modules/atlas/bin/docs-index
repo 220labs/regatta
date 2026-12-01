@@ -193,9 +193,8 @@ def keel_module():
     the core, no set is known and every record needs a row of its own, as before sets existed."""
     if not _KEEL:
         try:
-            from importlib.machinery import SourceFileLoader
             path = atlaslib.tool("keel")
-            _KEEL.append(SourceFileLoader("keel_mod", str(path)).load_module() if path else None)
+            _KEEL.append(atlaslib.core().load_source("keel_mod", str(path)) if path else None)
         except Exception:
             _KEEL.append(None)
     return _KEEL[0]

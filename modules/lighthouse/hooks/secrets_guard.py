@@ -80,7 +80,8 @@ not `"sessionpipe" in l and "install" in l`, nor …/sessionpipe/dist/commands/i
 seen: a command a program builds at run time, or one a script runs from its arguments.
 
 Also, since 2026-10-21 (knowledge-layers S2; the design's D3): the fence. A scope the registry flags
-`"confidential": true` is closed to every session whose cwd is outside it — its checkouts and their
+`"confidential": true` is closed to every session that started outside it (the fence section says how
+that is read; a `cd` in or out changes nothing for a Claude Code session) — its checkouts and their
 worktrees, its transcripts folder, each login's session folder for them (`projects/<slug>/`: the
 session transcripts and the memory dir both), the paths the core's scope_paths() names, mirrored here
 in the stdlib. Read, Edit, Write, NotebookEdit and Grep as above;
@@ -107,6 +108,15 @@ repo's name would also match), in the login dirs and the temp folder alike; a sc
 characters, which Claude Code cuts and hashes; a confidential session's scratch under another
 `CLAUDE_CODE_TMPDIR` than this session's (none set here today).
 
+The fence has one door (since 2026-10-31, fence-start-door): its refusal says "do that work in a session
+started inside the scope", and nothing outside could start one. An attended session outside a scope may
+run exactly `pickup seed TOPIC --file BRIEF --no-start --repo REPO` (BRIEF outside the scope) and
+`dispatch BRANCH --next --repo REPO`, REPO a checkout of the scope's repos, as one simple command with no
+operator, redirection, substitution, variable or glob (`door_ok`). Write-in only: wharf-runs' bin/door.py,
+which both tools run first, keeps every word they print inside the node and shows a summary of names,
+counts and the branch, and puts the run on the scope's own login. Border row 50
+(docs/confidential-reach-border-2026-10-26.md).
+
 Also, since 2026-10-26 (lighthouse-ops S1; the sense component's D5-A): the config dir's
 `lighthouse/guarded-dirs`, absolute local folders (a leading `~` the home folder) closed the way
 `_secrets` is, on every platform and whether or not a Drive is mounted — the desk's token dir on the
@@ -114,14 +124,20 @@ yard node first among them. The same tools and shapes as above, with its own ref
 variable (any expansion: `$X`, `${X:-…}`, `$(…)`, a backtick body) is caught when it spells the folder's tail after it (the part below the config dir,
 else its last two names); the tail alone, a grep pattern or a doc's mention, passes. An accident guard like the rest: the file stays readable by any process of its user.
 
-Also, since 2026-10-29 (vendor-hooks; docs/codex-agy-gaps-2026-10-29.md F2): the other CLIs' own logins,
-closed the way `_secrets` is, to every session, Claude's included — Codex's `auth.json` in every Codex home
+Also, since 2026-10-29 (vendor-hooks; docs/codex-agy-gaps-2026-10-29.md F2): the coding CLIs' own logins,
+closed the way `_secrets` is, to every session, Claude's included — a Claude token login's `.oauth-token`
+(`$CLAUDE_CONFIG_DIR`, `.claude` or `.claude-<label>` in the home folder, an Orca Claude profile's
+`claude-profiles/*/home`), Codex's `auth.json` in every Codex home
 (`$CODEX_HOME`, `~/.codex`, a `~/.codex-<label>` home the account registry names, an Orca Codex login's
-`codex-accounts/<id>/home`), and in Antigravity's home (`$GEMINI_CLI_HOME`, else `~/.gemini`) the Gemini CLI's
+`codex-accounts/<id>/home`), and in both the native `~/.gemini` home and `$GEMINI_CLI_HOME` the Gemini CLI's
 `oauth_creds.json` and the files agy falls back to when a login outgrows the macOS keychain, where it keeps
 them first (its binary, 0.x of 2026-10-30: `authstore.keychainStore`, and the changelog line "such tokens are
-now stored in the CLI's private secrets file"): `jetski-standalone-oauth-token`, `mcp_oauth_tokens.json`,
-`plugin-secrets.json`. A keychain item is out of a file guard's reach; `security find-generic-password -w` is
+now stored in the CLI's private secrets file"): `jetski-standalone-oauth-token`, `mcp_oauth_tokens.json`, `plugin-secrets.json`, and (since 2026-11-26,
+telegram-rig S4) telegram-rig's credential files (`telegram-rig/bot.json` and `telegram-rig/api.json`
+in the config dir, `telegram-rig/user.session` in the state dir). Since comms S4, the mail rigs'
+per-account client and token files, both comms books, proposed contacts and the hash key join
+this wall, including confidential accounts' custody files inside their anchor checkout.
+A keychain item is out of a file guard's reach; `security find-generic-password -w` is
 the road to it, and only an agent's own shell could take it, which no guard here reads (said in the doc). A
 spelled path is caught by its shape (CLI_LOGINS_LITERAL) whether or not the file is here; a word the shell
 expands (`cat ~/.codex/auth*`, `~/.cod*/*.json`) by its matches; a relative read after `cd` into the home by
@@ -143,6 +159,7 @@ import glob
 import itertools
 import json
 import os
+import pwd
 import re
 import shlex
 import subprocess
@@ -151,6 +168,17 @@ import time
 from pathlib import Path
 
 CONFIG = os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~", ".config", "regatta"))
+
+
+def _regatta_config():
+    return os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~", ".config", "regatta"))
+
+
+def _regatta_state():
+    return os.path.expanduser(os.environ.get("REGATTA_STATE") or os.path.join("~", ".local", "state", "regatta"))
+
+
+STATE = _regatta_state()
 
 
 def config_lines(name):
@@ -199,7 +227,8 @@ SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 # A heredoc's opener: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"END-DOC"`, `<<\EOF`, `<<EOF.md`. Groups:
 # 1 the dash, 2 a quote and 3 the quoted delimiter, 4 a backslash and 5 the bare one.
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:(['\"])([^'\"\s]+)\2|(\\?)([A-Za-z_][A-Za-z0-9_.-]*))")
-WRAPPERS = {"sudo", "command", "env", "nohup", "time", "exec", "nice", "xargs"}
+# rtk (a token-filtering CLI) runs the command after it: `rtk grep -r` walks as grep does (2026-11-17).
+WRAPPERS = {"sudo", "command", "env", "nohup", "time", "exec", "nice", "xargs", "rtk"}
 # Never open a file's content: metadata, printing a word, and git (it stores a link as a link).
 HARMLESS = {"ls", "stat", "readlink", "realpath", "test", "[", "echo", "printf", "git"}
 LINK_ITSELF = {"rm", "unlink", "rmdir", "mv"}
@@ -319,20 +348,69 @@ def guarded_rules():
     return Rules(GUARDED, literal, candidate, HARMLESS)
 
 
-# The other CLIs' logins (the docstring): the files this Mac has, real paths, for a recursive reader's
-# holds() and a link's resolve; the literal catches the same files spelled, here or not, behind a variable
-# included (`$CODEX_HOME/auth.json`), and an Orca Codex login's home by its folder's shape.
-AG_LOGINS = ("oauth_creds.json", "jetski-standalone-oauth-token", "mcp_oauth_tokens.json", "plugin-secrets.json")
+# The other CLIs' logins and rig credentials (the docstring): the files this Mac has, real paths, for a
+# recursive reader's holds() and a link's resolve; the literal catches the same files spelled, here or not,
+# behind a variable included (`$CODEX_HOME/auth.json`, `$REGATTA_CONFIG/telegram-rig/bot.json`,
+# `$REGATTA_STATE/telegram-rig/user.session`), and an Orca Codex login's home by its folder's shape.
+AG_LOGINS = ("oauth_creds.json", "jetski-standalone-oauth-token", "antigravity-oauth-token", "mcp_oauth_tokens.json", "plugin-secrets.json")
+TG_CONFIG_LOGINS = ("bot.json", "api.json")
+TG_STATE_LOGINS = ("user.session",)
 _AG_NAMES = "|".join(re.escape(n) for n in AG_LOGINS)
-CLI_LOGINS_LITERAL = re.compile(r"(?:^|/)(?:(?:\.codex[^/\s'\"]*|\$\{?CODEX_HOME\}?|codex-accounts/[^/\s'\"]+/home)/auth\.json"
-                                r"|(?:\.gemini|\$\{?GEMINI_CLI_HOME\}?)/(?:[^\s'\"]*/)?(?:" + _AG_NAMES + r"))(?=$|[\s'\"])")
-CLI_LOGINS_CANDIDATE = re.compile(r"[^\s'\"()\[\]{},;=<>|&`]*(?:auth\.json|" + _AG_NAMES + r")[^\s'\"()\[\]{},;=<>|&`]*")
-CLI_LOGINS_REASON = ("⛔ {what}: a coding CLI's own login (Codex's auth.json, Antigravity's oauth_creds.json and token files) is "
+_TG_CFG_NAMES = "|".join(re.escape(n) for n in TG_CONFIG_LOGINS)
+_TG_STATE_NAMES = "|".join(re.escape(n) for n in TG_STATE_LOGINS)
+_RIG_CFG_PREFIXES = "|".join(dict.fromkeys([
+    r"\.config/regatta",
+    r"\$\{?REGATTA_CONFIG(?::-[^}\s'\"]*)?\}?",
+    re.escape(os.path.normpath(CONFIG)),
+    re.escape(os.path.realpath(CONFIG)),
+]))
+_RIG_STATE_PREFIXES = "|".join(dict.fromkeys([
+    r"\.local/state/regatta",
+    r"\$\{?REGATTA_STATE(?::-[^}\s'\"]*)?\}?",
+    re.escape(os.path.normpath(STATE)),
+    re.escape(os.path.realpath(STATE)),
+]))
+MAIL_RIGS = ("gmail-rig", "outlook-rig")
+_MAIL_RIG = r"(?:gmail-rig|outlook-rig)/[^/\s'\"]+"
+_COMMS_STATE = r"comms/(?:[^/\s'\"]+/proposals\.json|salt)"
+CLI_LOGINS_LITERAL = re.compile(
+    r"(?:^|/)(?:(?:\.claude[^/\s'\"]*|\$\{?CLAUDE_CONFIG_DIR\}?|claude-profiles/[^/\s'\"]+/home)/\.oauth-token"
+    r"|(?:\.codex[^/\s'\"]*|\$\{?CODEX_HOME\}?|codex-accounts/[^/\s'\"]+/home)/auth\.json"
+    r"|(?:\.gemini|\$\{?GEMINI_CLI_HOME\}?)/(?:[^\s'\"]*/)?(?:" + _AG_NAMES + r")"
+    r"|(?:" + _RIG_CFG_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_CFG_NAMES + r")|"
+    + _MAIL_RIG + r"/client\.json|comms/book\.json)"
+    r"|(?:" + _RIG_STATE_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_STATE_NAMES + r")|"
+    + _MAIL_RIG + r"/token\.json|" + _COMMS_STATE + r")"
+    r"|\.regatta/(?:comms\.json|comms-state/(?:" + _MAIL_RIG + r"/(?:client|token)\.json|"
+    + _COMMS_STATE + r")))(?=$|[\s'\"])"
+)
+CLI_LOGINS_CANDIDATE = re.compile(
+    r"[^\s'\"()\[\]{},;=<>|&`]*(?:\.oauth-token|auth\.json|" + _AG_NAMES + "|" + _TG_CFG_NAMES + "|" + _TG_STATE_NAMES
+    + r"|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*"
+)
+CLI_LOGINS_REASON = ("⛔ {what}: a coding CLI's own login (Claude's .oauth-token, Codex's auth.json, Antigravity's oauth_creds.json and token files, "
+                     "telegram-rig's bot.json, api.json and user.session), a mail rig's client or token, "
+                     "or comms' book, proposed contacts or hash key is "
                      "closed to agents of every CLI — it is the account itself, and a transcript that holds it "
                      "leaves with the session. The CLI reads it in its own process: `codex login status`, "
-                     "`account limits`. A login goes in by {owner}'s hand (`codex login`). Only naming the path "
-                     "(a grep pattern, a message)? The spelled path is refused too: put the text in a file and pass "
-                     "the file. Don't retry in another shape.")
+                     "`account limits`, `telegram-rig check`. A login goes in by {owner}'s hand (`codex login`, `account-tokens`, "
+                     "`telegram-rig bot set`, `api set`, `login`). Only naming the path? A commit message "
+                     "passes; for a grep pattern, a PR body or a note, put the text in a file and pass "
+                     "the file (`grep -f`, `--body-file`, `git commit -F`). Use the rig's or comms' verbs to work "
+                     "with mail and contacts. Don't retry in another shape.")
+
+
+def claude_homes():
+    """Every Claude home this Mac may have whose `.oauth-token` is guarded, without importing the core."""
+    homes = set()
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        homes.add(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]))
+    for h in own_homes():
+        homes.add(os.path.join(h, ".claude"))
+        homes |= set(glob.glob(os.path.join(h, ".claude-*")))
+    orca = os.environ.get("ACCOUNT_ORCA_DATA") or os.path.join(os.path.expanduser("~"), "Library", "Application Support", "orca")
+    homes |= set(glob.glob(os.path.join(orca, "claude-profiles", "*", "home")))
+    return sorted(h for h in homes if h)
 
 
 def codex_homes():
@@ -348,18 +426,82 @@ def codex_homes():
     return sorted(h for h in homes if h)
 
 
+def own_homes():
+    """`~` and the user's own home by uid. A Linux agy build turn moves HOME to its scratch box while it runs
+    as its builder user (never the node's own, D1-B), whose native sign-in and hooks then sit outside `~` at the
+    same uid."""
+    homes = [os.path.expanduser("~")]
+    try:
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        pass
+    return [h for i, h in enumerate(homes) if h and h not in homes[:i]]
+
+
 def ag_home():
-    return os.environ.get("GEMINI_CLI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+    # Linux agy ignores GEMINI_CLI_HOME; guard its native home and hook file even with an override set.
+    return ((None if sys.platform.startswith("linux") else os.environ.get("GEMINI_CLI_HOME"))
+            or os.path.join(os.path.expanduser("~"), ".gemini"))
 
 
 def cli_logins():
-    """The CLI login files on this Mac (the docstring), real paths. agy's fallback files sit in its home or a
-    folder or two below it (one per product: `antigravity-cli/`, a plugin's own)."""
-    files = [os.path.join(h, "auth.json") for h in codex_homes()]
-    ag = ag_home()
-    for n in AG_LOGINS:
-        files += [os.path.join(ag, n)] + glob.glob(os.path.join(ag, "*", n)) + glob.glob(os.path.join(ag, "*", "*", n))
+    """The CLI login files and rig credentials on this Mac (the docstring), real paths: Claude's .oauth-token
+    in each Claude home. agy's fallback files sit in its home or a folder or two below it (one per product:
+    `antigravity-cli/`, a plugin's own). Gemini CLI still reads GEMINI_CLI_HOME on Linux, where agy reads the
+    native home, so both homes are guarded. telegram-rig's bot.json and api.json sit in the config dir and
+    user.session in the state dir. The mail rigs and comms use the config/state dirs and confidential scopes'
+    anchor checkouts."""
+    files = [os.path.join(h, ".oauth-token") for h in claude_homes()]
+    files += [os.path.join(h, "auth.json") for h in codex_homes()]
+    homes = {os.path.join(h, ".gemini") for h in own_homes()} | {os.environ.get("GEMINI_CLI_HOME") or ag_home()}
+    for ag in homes:
+        for n in AG_LOGINS:
+            files += [os.path.join(ag, n)] + glob.glob(os.path.join(ag, "*", n)) + glob.glob(os.path.join(ag, "*", "*", n))
+    for cfg in {_regatta_config()} | {os.path.join(h, ".config", "regatta") for h in own_homes()}:
+        files += [os.path.join(cfg, "telegram-rig", n) for n in TG_CONFIG_LOGINS]
+        files += [os.path.join(cfg, "comms", "book.json")]
+        for rig in MAIL_RIGS:
+            files += glob.glob(os.path.join(glob.escape(cfg), rig, "*", "client.json"))
+    for st in {_regatta_state()} | {os.path.join(h, ".local", "state", "regatta") for h in own_homes()}:
+        files += [os.path.join(st, "telegram-rig", n) for n in TG_STATE_LOGINS]
+        files += comms_state_logins(st)
+    files += anchor_logins()
     return sorted({os.path.realpath(f) for f in files if os.path.lexists(f)})
+
+
+def anchor_logins() -> list:
+    """Each confidential scope's anchor custody files, real paths. The book's anchor is the FIRST member,
+    even when it is not cloned. Inside sessions also need these rows: the scope fence deliberately opens
+    their own scope to them. An error reading one scope drops that scope's rows alone, never another's
+    or the guard's other walls (the S4 landing review: a NUL in a member name raised here and the hook's
+    fail-open handler let a `_secrets` read through)."""
+    try:
+        repos, scopes = _registry()
+        projects = _path_key("projects", Path.home() / "projects")
+    except Exception:   # cq: broad-except any failure drops only these rows
+        return []
+    out = []
+    for sc in scopes.values():
+        try:
+            if not isinstance(sc, dict) or sc.get("confidential") is not True:
+                continue
+            members = _members(sc, repos)
+            if not members:
+                continue
+            base = projects / members[0] / ".regatta" / "comms-state"
+            rows = comms_state_logins(str(base)) + [str(base.parent / "comms.json")]
+            for rig in MAIL_RIGS:
+                rows += glob.glob(os.path.join(glob.escape(str(base)), rig, "*", "client.json"))
+            out += [os.path.realpath(f) for f in rows if os.path.lexists(f)]
+        except Exception:   # cq: broad-except one scope's failure drops only its rows
+            continue
+    return out
+
+def comms_state_logins(state: str) -> list:
+    """Mail credentials and contact data in either the state dir or a scope's own state root."""
+    return ([os.path.join(state, "comms", "salt")]
+            + glob.glob(os.path.join(glob.escape(state), "comms", "*", "proposals.json"))
+            + [p for rig in MAIL_RIGS for p in glob.glob(os.path.join(glob.escape(state), rig, "*", "token.json"))])
 
 
 def cli_logins_rules():
@@ -375,7 +517,7 @@ CLI_HOOKS_REASON = ("⛔ {tool} of {path} is refused: a coding CLI's own hooks a
 def cli_hooks_files():
     """Real paths of each CLI's hooks and trust files, there or not (a Write may create one)."""
     out = [os.path.join(h, n) for h in codex_homes() for n in ("hooks.json", "config.toml")]
-    out.append(os.path.join(ag_home(), "config", "hooks.json"))
+    out += [os.path.join(g, "config", "hooks.json") for g in {ag_home()} | {os.path.join(h, ".gemini") for h in own_homes()}]
     return {os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in out}
 
 
@@ -415,6 +557,9 @@ def inside(path, cwd, r, follow=True):
             if any(x.startswith(d + os.sep) for x in (resolve(hit, cwd, follow),) for d in r.dirs):
                 return True
     p = resolve(path, cwd, follow)
+    # A relative filename is still closed before creation, when discovery has no entry for it.
+    if r.files and r.literal and r.literal.search(p):
+        return True
     return any(p == d or p.startswith(d + os.sep) for d in r.dirs)
 
 
@@ -431,6 +576,13 @@ def expand(word, cwd):
         return [word]
     e = os.path.expanduser(os.path.expandvars(word))
     return list(itertools.islice(glob.iglob(e if os.path.isabs(e) else os.path.join(cwd, e)), 2000)) or [word]
+
+
+class _Quoted(str):
+    """A word token whose shell punctuation was quoted or escaped (`\\;`, `';'`, `\\(`, `'>'`…)."""
+
+
+_QUOTED_PUNCT = "\x00"
 
 
 def unquoted_newlines_to_semicolons(cmd):
@@ -450,20 +602,50 @@ def unquoted_newlines_to_semicolons(cmd):
     return "".join(out)
 
 
+def _prep_shell(cmd):
+    """Unquoted newlines → `;`, and quoted or escaped `;&|()<>` marked so shlex's stripped tokens
+    keep `find … \\; -exec …`, `';'`, `\\( … \\)` and `'>'` inside the command (round 3 S3, 2026-11-07)."""
+    out, quote, esc = [], None, False
+    for ch in cmd.replace(_QUOTED_PUNCT, ""):
+        if esc:
+            esc = False
+            out.append(ch + (_QUOTED_PUNCT if ch in ";&|()<>" else ""))
+            continue
+        if ch == "\\" and quote != "'":
+            esc = True
+            out.append(ch)
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+                out.append(ch)
+            else:
+                out.append(ch + (_QUOTED_PUNCT if ch in ";&|()<>" else ""))
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(ch)
+            continue
+        out.append(";" if ch == "\n" else ch)
+    return "".join(out)
+
+
 def segments_with_seps(cmd):
     """[(simple command's words, the separator token before it — '' for the first)]."""
-    lex = shlex.shlex(unquoted_newlines_to_semicolons(cmd), posix=True, punctuation_chars=True)
+    lex = shlex.shlex(_prep_shell(cmd), posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     seg, sep = [], ""
     for tok in lex:
+        clean = tok.replace(_QUOTED_PUNCT, "")
         # `<(` and `>(` open a process substitution: a command of its own (review S2e, 2026-10-16)
-        if tok and (set(tok) <= set(";&|()") or (tok.endswith("(") and set(tok) <= set("<>("))):
+        if clean and _QUOTED_PUNCT not in tok and (
+                set(clean) <= set(";&|()") or (clean.endswith("(") and set(clean) <= set("<>("))):
             if seg:
                 yield seg, sep
-            seg, sep = [], tok
+            seg, sep = [], clean
         else:
-            seg.append(tok)
+            seg.append(_Quoted(clean) if _QUOTED_PUNCT in tok and set(clean) <= set("<>&0123456789") else clean)
     if seg:
         yield seg, sep
 
@@ -474,7 +656,8 @@ def segments(cmd):
 
 
 def is_redirect(tok):
-    return bool(tok) and set(tok) <= set("<>&0123456789") and bool(set(tok) & set("<>"))
+    return (not isinstance(tok, _Quoted) and bool(tok)
+            and set(tok) <= set("<>&0123456789") and bool(set(tok) & set("<>")))
 
 
 def blank_single_quoted(cmd):
@@ -527,6 +710,11 @@ def verb_of(words):
     while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in WRAPPERS):
         words = words[1:]
     return os.path.basename(words[0]) if words else ""
+
+
+SHELL_OPS = {";", "&", "&&", "|", "||", "|&"}
+QUOTED_PARENS = {"(", ")", "<(", ">("}
+JOIN_NEVER = {"find", "test", "["}
 
 
 def code_hit(verb, code, cwd, r, depth):
@@ -658,9 +846,20 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
         hit = next((m for m in found if reaches(m)), None)
         if hit:
             return f"`{verb}` over {hit}, which holds the folder", args
-        if walks and verb in CWD_WALKERS and not any(os.path.isdir(resolve(m, cwd)) for m in found) and holds(cwd, cwd, r):
+        # GNU find with no path walks the cwd (a Linux host; BSD find refuses one), as the other walls judge it
+        if walks and (verb in CWD_WALKERS or (verb == "find" and not words)) and not any(os.path.isdir(resolve(m, cwd)) for m in found) and holds(cwd, cwd, r):
             return f"`{verb}` over {cwd}, which holds the folder", args
     return None, args
+
+
+def _exec_harmless(rest, harmless):
+    """A `find`'s -exec/-execdir/-ok/-okdir commands are each one whose verb is in `harmless` (none is too).
+    Only a rule whose harmless verbs name `find` asks (the bulletin's): there a find that runs nothing, or
+    runs a grep, is no run of its file, while `-exec python3 {}` is judged as the walk it is."""
+    for i, w in enumerate(rest[:-1]):
+        if w in ("-exec", "-execdir", "-ok", "-okdir") and os.path.basename(rest[i + 1]) not in harmless:
+            return False
+    return True
 
 
 def bash_hit(cmd, cwd, r, depth=0):
@@ -712,6 +911,24 @@ def bash_hit(cmd, cwd, r, depth=0):
         if not words:
             continue
         verb, rest = os.path.basename(words[0]), words[1:]
+        # a word that is exactly a shell operator was quoted or escaped (`\;`, `';'`): _prep_shell keeps it in its
+        # word, yet eval, ssh, parallel and the like join their words and parse the line again, where it splits; judge
+        # the joined line too, as main's tokenizer split it (find's `-exec … \;` keeps its own reading; the finish
+        # review's round 2, 2026-11-07)
+        # never for a verb that hands its words to no shell: a harmless reader (`grep ';' f`), or the grouping `\(` of
+        # find and test (the finish review's round 3: readers were refused, quoted parens lost main's denials). git is
+        # joined though harmless unless it only reads (`_reads_only`: a built-in subcommand, no `-c` that runs): a `!`
+        # alias hands its words to sh (`git -c 'alias.x=!f() { eval "$@"; }; f' x … ';' …`, which main denied), while
+        # `git commit -m ';' -m <words>` is text. A quoted redirect (`'>'`, `\<`) joins too, as main read one as a
+        # redirect (the fourth landing's review). Not eval or watch: each joins its own words below, without
+        # its name, so a `cd` among them carries to what follows (`eval cd X \; cat rel`); judging both is twice the
+        # cost in a budget every guard shares
+        if (((verb == "git" and not _reads_only(words))
+                or (verb != "git" and verb not in JOIN_NEVER and verb not in r.harmless and verb not in ("eval", "watch")))
+                and depth < 3 and any(w in SHELL_OPS or w in QUOTED_PARENS or isinstance(w, _Quoted) for w in rest)):
+            hit = code_hit("sh", " ".join(words), cwd, r, depth)
+            if hit:
+                return hit
         opts = [w for w in rest if w.startswith("-")]
         args = [w for w in rest if not w.startswith("-")]
         if verb == "cd" or (r.fence and verb == "pushd"):   # the fence takes a glob's first match, as the shell does
@@ -726,7 +943,7 @@ def bash_hit(cmd, cwd, r, depth=0):
                 if hit:
                     return hit
                 continue
-        if verb in r.harmless:
+        if verb in r.harmless and not (verb == "find" and not _exec_harmless(rest, r.harmless)):
             continue
         if verb == "ln" and any(re.match(r"^-[A-Za-z]*s|^--symbolic$", o) for o in opts):
             continue
@@ -737,16 +954,23 @@ def bash_hit(cmd, cwd, r, depth=0):
         for v in values:
             if inside(v, cwd, r, follow):
                 return f"`{verb}` on {v}"
+        # eval and watch join their words with spaces and parse the line again, so an escaped `\;` that stays inside
+        # its word here splits there: judge the joined line too, as main's tokenizer split it (the finish review, 2026-11-07)
+        if verb == "watch" and rest:
+            hit = code_hit("sh", " ".join(rest), cwd, r, depth)
+            if hit:
+                return hit
         if INTERPRETER.match(verb) or verb in SHELL or verb == "eval":
             code = [rest[j + 1] for j, o in enumerate(rest[:-1]) if re.match(r"^-[A-Za-z]*[ce]$", o)]
-            for c in (code if verb != "eval" else rest):
+            for c in (code if verb != "eval" else rest + [" ".join(rest)]):
                 hit = code_hit("sh" if verb == "eval" else verb, c, cwd, r, depth)
                 if hit:
                     return hit
         if not r.fence and (verb in RECURSIVE or (verb == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(rest))):   # the fence: fence_hit
-            # a grep walks only with -r, and never its pattern: `ls -p ~ | grep -v /` holds nothing
+            # a grep walks only with -r, and never its pattern: `ls -p ~ | grep -v /` holds nothing; GNU find with no path walks `.`
             walked = ([] if not any(RECURSE_FLAG.match(o) for o in opts) and verb in ("grep", "egrep", "fgrep")
-                      else args[1:] if verb in GREPS and not any(GREP_PATTERN_OPT.match(o) for o in opts) else args)
+                      else args[1:] if verb in GREPS and not any(GREP_PATTERN_OPT.match(o) for o in opts)
+                      else (args + ["."] if verb == "find" and not walk_paths("find", rest) else args))
             for a in walked:
                 if holds(a, cwd, r):
                     return f"`{verb}` over {a}, which holds the folder"
@@ -1000,16 +1224,44 @@ def module_tool(module, name):
 
 # ---- the fence (knowledge-layers S2, 2026-10-21) ------------------------------------------------
 # A scope flagged `"confidential": true` in the registry is a node nothing outside it reads: a
-# session whose cwd is outside the scope is refused the scope's paths, a session inside it is not,
-# and every open scope stays open. The paths are the core's scope_paths(), mirrored below in the
-# stdlib because the guard imports no core (tests/hooks.sh proves the two agree on a fixture; a
+# session that started outside the scope is refused the scope's paths, a session that started inside
+# it is not (wherever it has cd'd since: below), and every open scope stays open. The paths are the
+# core's scope_paths(), mirrored below in the stdlib because the guard imports no core (tests/hooks.sh proves the two agree on a fixture; a
 # change to one is a change to both). Like the rest of this file it stops accidents, not intent.
 #
-# Inside means the hook's cwd is in one of the scope's paths and so is $CLAUDE_PROJECT_DIR when
-# Claude Code sets it: a session that only `cd`s into the scope keeps its outside start, as the
-# Bash tool carries a cd over into the next call's cwd. Every refusal appends one line to the
-# log dir's fence.log — time, scope, tool, cwd, session — and never the path asked for: the weekly
-# dream reads that log (G3), and a file name inside the scope is the scope's.
+# Inside means the session STARTED in one of the scope's paths (the node road's D1, the owner's answer of
+# 2026-11-03), read from where the session started it, never from a variable a command line can set:
+# - the rule from before: the cwd inside, and $CLAUDE_PROJECT_DIR too when set. For a Claude Code call
+#   Claude Code sets that variable itself, over any inherited one; a vendor CLI's call (vendor_hook's
+#   Codex and Antigravity payloads) may inherit it, so there it can only narrow, never widen.
+# - or, for a Claude Code call (one with a `transcript_path`, which Claude Code writes and a vendor
+#   payload lacks), its start alone: $CLAUDE_PROJECT_DIR inside, which Claude Code sets for each hook
+#   from the session's start folder and neither a Bash `cd` nor EnterWorktree moves, AND the transcript
+#   in one of the scope's own session folders (a login's `projects/<slug>/`, named for that start), so
+#   both of Claude Code's records agree. A session started at a scope's checkout or worktree (not a
+#   subfolder of one, whose session folder no scope path names) that `cd`s out keeps its scope (the
+#   Bash tool carries a cd into the next call's cwd, and judging by that cwd alone locked a confidential
+#   repo's own session out of it for the rest of its life, 2026-11-18); one started outside stays fenced
+#   whatever it `cd`s into or enters, and so does an open folder whose slug equals a scope's
+#   (`node_knowledge`). Only a login's session folders count, and not when CLAUDE_CODE_PROJECT_DIR_NAME
+#   is set, which lets a command line name the session folder. EnterWorktree into a scope's repo from
+#   outside is refused like a read of it besides (fence_what): it would branch the confidential repo.
+# - a vendor call (vendor_hook's payload, `regatta_cli` and `regatta_start`) is judged by its CLI's own
+#   record of where the session started, in place of the cwd: the cwd Codex runs the hook in (its event `cwd`
+#   is the call's workdir since codex-cli 0.166); each of Antigravity's
+#   local workspace paths (a multi-root workspace is inside a scope when any root is, as keel's sheep_gate
+#   reads them), or the worktree an unattended run was given. Their model names a `workdir` (`Cwd`) per
+#   call, which is where that one command runs, not where the session started: one started in a scope keeps
+#   it whatever workdir a call names; one started outside is judged outside, so a command whose workdir lies
+#   in a scope meets the Bash rule for a cwd there (fence_hit: only printing and testing pass). No start
+#   (agy with no local workspace path) is inside nothing: the call's workdir never stands in for it. An
+#   inherited $CLAUDE_PROJECT_DIR still narrows it, as in the first rule. Left as before: text typed into a
+#   running Codex shell (write_stdin) is judged at the start, so a `cd` that shell already ran is not seen.
+#   Left to intent, as the rule from before always did: `claude --project-config-root <scope>`, a
+#   launch flag that names the project dir, and a directory move the user makes in Claude Code itself.
+# Every refusal appends one line to the log dir's fence.log — time, scope, tool, cwd, session — and
+# never the path asked for: the weekly dream reads that log (G3), and a file name inside the scope is
+# the scope's.
 
 def _registry():
     """(repos, scopes), as the core's scope_registry(): ({}, {}) when the registry cannot be read."""
@@ -1079,8 +1331,9 @@ def _trees(top):
     """[Path] — a checkout and every `git worktree list` entry, one per real folder, the first form kept."""
     trees = [top]
     try:
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_TERMINAL_PROMPT": "0"}
         g = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, env=env)
         trees += [Path(l[len("worktree "):]) for l in g.stdout.splitlines() if l.startswith("worktree ")] if g.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):
         pass
@@ -1151,11 +1404,17 @@ FENCE_REASON = ("⛔ {what}: that is `{scope}`'s, a confidential scope (the regi
                 "logged; don't retry in another shape.")
 
 
-def fences(cwd):
-    """[(scope, Rules)] for each confidential scope this session is outside of."""
+def fences(cwd, transcript=None, vendor=None):
+    """[(scope, Rules)] for each confidential scope this session is outside of: inside by the cwd and
+    $CLAUDE_PROJECT_DIR, or by `transcript` (the payload's transcript_path) in a scope's session folder (above);
+    for a vendor call (`vendor`, its session's starts, a list), by one of those starts in place of the cwd, and
+    by nothing when the list is empty (above)."""
     scopes = _registry()[1]
     flagged = [n for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True]
     starts = [cwd] + ([os.environ["CLAUDE_PROJECT_DIR"]] if os.environ.get("CLAUDE_PROJECT_DIR") else [])
+    if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+        transcript = None   # a command line named the session folder: it proves no start
+    logins = set(_forms([str(Path(l) / "projects") for l in _login_dirs(Path.home())])) if transcript else set()
     repos, out = _registry()[0], []
     fences.inner = []
     for name in flagged:
@@ -1163,7 +1422,14 @@ def fences(cwd):
         # the scratch folders wall the scope but never make a session its own: home is judged on the
         # scope's paths alone, so a cwd in its scratch folder with no project dir is outside (guard-scratch)
         walled = dirs + [d for d in _forms(_scratch(name, repos, scopes)) if d not in dirs]
-        if not dirs or (_within(starts[-1], dirs) and all(_within(s, walled) for s in starts)):
+        sessions = [d for d in dirs if os.path.dirname(d) in logins]   # a login's projects/<slug>, nothing else
+        if vendor is not None:
+            home = any(_within(([s] + starts[1:])[-1], dirs) and all(_within(x, walled) for x in [s] + starts[1:])
+                       for s in vendor)
+        else:
+            home = (_within(starts[-1], dirs) and all(_within(x, walled) for x in starts)) or \
+                bool(transcript and len(starts) > 1 and _within(starts[1], dirs) and _within(transcript, sessions))
+        if not dirs or home:
             fences.inner += walled
             continue
         keys = [k.rsplit("/", 1)[-1] for k in _members(scopes[name], repos)]
@@ -1256,6 +1522,9 @@ def fence_what(tool, inp, cwd, r):
         return f"Glob of {pattern} in {path}" if inside(path, cwd, r) or glob_reaches(pattern, path, cwd, r) else None
     if tool == "Bash":
         return bash_hit(inp.get("command") or "", cwd, r)
+    if tool == "EnterWorktree":   # it would branch the scope's repo; a `name` alone branches the cwd's
+        path = inp.get("path") or cwd
+        return f"EnterWorktree into {path}" if inside(path, cwd, r) else None
     return None
 
 
@@ -1270,21 +1539,216 @@ def fence_log(scope, tool, cwd, session):
         pass
 
 
+# The fence's one door (fence-start-door, 2026-10-31; wharf-runs' bin/door.py is the tools' half): a session
+# outside a scope may start a fresh run inside it, write-in only, by exactly these two commands —
+#   pickup seed TOPIC --file BRIEF --no-start --repo REPO       dispatch BRANCH --next --repo REPO
+# REPO a checkout of the scope's repos, BRIEF outside it, each flag once and nothing else; the tool word bare
+# (PATH, no runner) or this checkout's own `modules/wharf-runs/bin/` tool by path, after `bash` or `python3` at most. One simple
+# command: no operator, redirection, substitution, variable, glob, comment or second line, so nothing the
+# tools print can be piped, saved or re-read here. Never for an unattended caller. The tools judge the same
+# door again and, through it, print only a summary (names, counts, the branch) and keep their own words inside
+# the node, so the pass here lets the brief flow in and nothing out.
+DOOR_SHAPES = {"pickup": ({"--file": True, "--repo": True, "--no-start": False}, re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")),
+               "dispatch": ({"--repo": True, "--next": False}, re.compile(r"^claude/[A-Za-z0-9._/-]+$"))}
+DOOR_RUNNERS = {"pickup": re.compile(r"^python3?(\.[0-9]+)?$"), "dispatch": re.compile(r"^bash$")}
+DOOR_BAD = re.compile(r"[\n\r;&|<>()`$*?\[\]{}#!\\]")
+
+
+def door_tool(word, tool, cwd, runner):
+    """WORD runs the real TOOL, which asks bin/door.py first: bare with no runner (PATH's shim), or by path this
+    checkout's own wharf-runs tool (the one beside this hook) or the `home` file's. A runner before a bare name
+    runs a file of the cwd's, and another folder's copy (an old worktree's, a forged one) has no door."""
+    if "/" not in word:
+        return not runner
+    real = resolve(word, cwd)
+    home = module_tool("wharf-runs", tool)   # its bare name when no `home` file names a checkout: never a path then
+    own = {os.path.realpath(os.path.join(os.path.dirname(TOOLS), "wharf-runs", "bin", tool))} \
+        | ({os.path.realpath(home)} if os.path.isabs(home) else set())
+    return os.path.isfile(real) and real in own
+
+
+def door_ok(cmd, cwd, scope, r):
+    """True when CMD is the door's exact shape into SCOPE (module comment above)."""
+    if any(os.environ.get(n) for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")) or DOOR_BAD.search(cmd):
+        return False
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    runner = len(words) > 1 and os.path.basename(words[1]) in DOOR_RUNNERS and DOOR_RUNNERS[os.path.basename(words[1])].match(words[0])
+    if runner:
+        words = words[1:]
+    tool = os.path.basename(words[0]) if words else ""
+    if tool not in DOOR_SHAPES or not door_tool(words[0], tool, cwd, runner):
+        return False
+    shape, name_re = DOOR_SHAPES[tool]
+    got, pos, rest = {}, [], words[1:]
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        if w.startswith("-"):
+            if w not in shape or w in got:
+                return False
+            if shape[w]:
+                if i + 1 >= len(rest) or rest[i + 1].startswith("-"):
+                    return False
+                got[w], i = rest[i + 1], i + 2
+                continue
+            got[w] = True
+        else:
+            pos.append(w)
+        i += 1
+    if set(got) != set(shape):
+        return False
+    if tool == "pickup" and not (len(pos) == 2 and pos[0] == "seed" and name_re.match(pos[1])):
+        return False
+    if tool == "dispatch" and not (len(pos) == 1 and name_re.match(pos[0])):
+        return False
+    repos, scopes = _registry()
+    projects = _path_key("projects", Path.home() / "projects")
+    checkouts = {os.path.realpath(projects / k) for k in _members(scopes.get(scope), repos) if k in repos}
+    if resolve(got["--repo"], cwd) not in checkouts:
+        return False
+    return tool != "pickup" or not inside(got["--file"], cwd, r)
+
+
 def fence(data):
     """The refusal for a call that crosses a confidential scope's fence, or None."""
     cwd = data.get("cwd") or os.getcwd()
     tool, inp = data.get("tool_name"), data.get("tool_input") or {}
-    fs = fences(cwd)
+    tp = data.get("transcript_path")
+    if data.get("regatta_cli"):   # a vendor call (vendor_hook): judged by its CLI's session start, never its workdir
+        st = data.get("regatta_start")
+        fs = fences(cwd, None, [x for x in (st if isinstance(st, list) else [st]) if isinstance(x, str) and os.path.isabs(x)])
+    else:
+        fs = fences(cwd, tp if isinstance(tp, str) and os.path.isabs(tp) else None)
     for scope, r in fs:
         what = fence_what(tool, inp, cwd, r)
+        if what and tool == "Bash" and door_ok(inp.get("command") or "", cwd, scope, r):
+            continue   # the door: its brief flows in, and the tools print nothing of the node's
         if what:
             # a cwd in a scope's paths (the cd-in case, another scope's tree) is the scope's: never logged
-            fence_log(scope, tool, "-" if any(_within(cwd, x.dirs) for _, x in fs) or _within(cwd, fences.inner) else cwd,
+            # a vendor's model names its cwd, so a glob or `$VAR/<repo>` there is the scope's too (inside())
+            fence_log(scope, tool, "-" if any(_within(cwd, x.dirs) or inside(cwd, cwd, x) for _, x in fs)
+                      or _within(cwd, fences.inner) else cwd,
                       data.get("session_id"))
             repos, scopes = _registry()
             anchor = next(iter(_members(scopes[scope], repos)), "")
             return FENCE_REASON.format(what=what, scope=scope, owner=OWNER, scopes=module_tool("wharf", "scopes"),
                                        anchor=str(_path_key("projects", Path.home() / "projects") / anchor))
+    return None
+
+
+# ---- atlas's vault, for another vendor's session (the owner, 2026-11-06) ------------------------------------
+# A Codex or Antigravity call (the payload carries vendor_hook's `regatta_cli`) that reads, writes or walks a path in
+# atlas's vault (`atlas/vault`, the owner's records written in place) is denied, and so is running atlas's bulletin,
+# which prints the vault's bulletin; bin/vendor-hooks' pointer names neither. A Claude session is never judged here.
+# A session whose own workspace (`regatta_workspace`, as the CLI gave it) is in the vault is the owner's choice and
+# passes. The vault is judged by the fence's engine (a `cd`, a glob, `$HOME`, a walk; a grep pattern, a commit
+# message or a mention is text), the bulletin by bash_hit, with a closed list of reader and inspection verbs
+# (`BULLETIN_HARMLESS`; like the rest of this file, an accident guard). It runs after the walls
+# above, inside this guard's own subprocess and budget (vendor-no-vault's landing review, 2026-11-06: as a step
+# before the guards it spent their deadline and turned a deny into an allow). Fails open where atlas is absent or
+# names no vault; without the overlay, atlas's own default (`$XDG_DATA_HOME/atlas`) is the vault it walls. A builder session read the vault's layer files at its start, as the
+# pointer then told it to.
+ATLAS_LIB = os.path.join(os.path.dirname(TOOLS), "atlas", "lib")
+BULLETIN_LITERAL = re.compile(r"(^|/)atlas/hooks/bulletin\.py$")
+VAULT_REASON = ("⛔ {what}: {vault} is atlas's vault, {owner}'s private records — a {cli} session never reads, "
+                "writes or runs from it, the bulletin included ({owner}, 2026-11-06). Work from the repo's AGENTS.md "
+                "and the rules files the global pointer names; skip any file there that points into the vault.")
+BULLETIN_REASON = ("⛔ {what}: runs atlas's bulletin, which prints {owner}'s private bulletin from atlas's vault — a "
+                   "{cli} session never runs it ({owner}, 2026-11-06). A verb this guard does not know as a reader, a "
+                   "redirect from or into it, or an interpreter naming it counts as a run: read it with cat, sed or "
+                   "diff, and edit it with apply_patch.")
+
+
+# The bulletin rule's harmless verbs, a closed list: a verb not on it that names the file counts as a run, so an
+# unlisted runner (`arch`, `setsid`), a wrapper's option or a shell keyword left as the verb errs to a deny (the
+# landing review's round 5, 2026-11-07: an open "everything but a run" predicate let 19 run shapes through). A
+# find is harmless only while what it -execs is (`_exec_harmless`): a grep over a checkout passes, a python3 does not.
+BULLETIN_HARMLESS = frozenset(READERS | {"git", "sed", "ls", "stat", "find", "diff", "cmp", "cp", "mv", "shasum",
+                                         "sha1sum", "sha256sum", "md5", "md5sum", "file", "ruff", "pyflakes",
+                                         "flake8", "pylint", "mypy"})
+
+
+def atlas_vault():
+    """atlas's vaults to wall, as a list: the config key's path, or with no key and no overlay atlas's XDG default
+    (what vendor-hooks' pointer names), and atlaslib's `repo("vault")` last, which an environment override may move
+    elsewhere (what atlas's own tools, the bulletin among them, then read); both are walled, so an override in the CLI's
+    environment never opens the configured vault (the finish review, 2026-11-07). Empty: atlas absent, no key, a crash."""
+    if not os.path.isfile(os.path.join(ATLAS_LIB, "atlaslib.py")):
+        return []
+    sys.path.insert(0, ATLAS_LIB)
+    try:
+        import atlaslib
+        k = atlaslib.key("vault")
+        # no key and no overlay: atlas's own XDG default, which vendor-hooks' pointer names, ahead of an override
+        xdg = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share").expanduser() / "atlas"
+               if not k and not atlaslib.overlay() else None)
+        vs = [k[1] if k else xdg, atlaslib.repo("vault")]
+    except Exception:
+        return []
+    finally:
+        sys.path.remove(ATLAS_LIB)
+    return list(dict.fromkeys(str(v) for v in vs if v))
+
+
+def _bulletins(cwd, own):
+    """Every `atlas/hooks/bulletin.py` beside TOOLS, in a linked worktree of TOOLS's checkout, or in an ancestor of
+    the call's cwd or workspace (`vendor-hooks` wires TOOLS from the main checkout, while a session works in a linked
+    worktree whose relative `cd`, glob or `find . -exec` resolves there)."""
+    cands = [os.path.join(os.path.dirname(TOOLS), "atlas", "hooks", "bulletin.py")]
+    for t in _trees(Path(TOOLS).parent.parent):
+        p = os.path.join(str(t), "modules", "atlas", "hooks", "bulletin.py")
+        if os.path.lexists(p):
+            cands.append(p)
+    for r in [cwd, *(own if isinstance(own, list) else [])]:
+        if not (isinstance(r, str) and r):
+            continue
+        e = os.path.abspath(os.path.expanduser(r))
+        for base in dict.fromkeys((e, os.path.realpath(e))):
+            for d in (Path(base), *Path(base).parents):
+                for rel in (("modules", "atlas", "hooks", "bulletin.py"), ("atlas", "hooks", "bulletin.py")):
+                    p = os.path.join(str(d), *rel)
+                    if os.path.lexists(p):
+                        cands.append(p)
+    return _forms(cands)
+
+
+def vault_wall(data):
+    """The refusal for a vendor's call that touches atlas's vault or runs its bulletin, or None."""
+    cli = data.get("regatta_cli")
+    vs = atlas_vault() if cli else []
+    if not vs:
+        return None
+    own = data.get("regatta_workspace") or []
+    # a session whose workspace is in a vault is the owner's choice for that vault alone: each is exempted on its own,
+    # so a workspace in an override's folder never opens the configured vault (the finish review's round 2)
+    mine = lambda rl: bool(own) and all(isinstance(w, str) and _within(w, [rl]) for w in own)
+    pairs = [(v, os.path.realpath(os.path.expanduser(v))) for v in vs]
+    bulletin_open = mine(pairs[-1][1])   # the bulletin prints repo("vault")'s, the list's last
+    pairs = [(v, rl) for v, rl in pairs if not mine(rl)]
+    if not pairs:
+        return None
+    vs, reals = [v for v, _ in pairs], [rl for _, rl in pairs]
+    cwd = data.get("cwd") or os.getcwd()
+    tool, inp = data.get("tool_name"), data.get("tool_input") or {}
+    # a path behind a shell variable the hook never sees: `$P/<the vault's name>/…`, as fences() reads a scope's keys;
+    # never a name a module folder beside this one has (atlas's own default vault is `…/atlas`, and `$M/atlas/…` is the
+    # module, not the vault: the landing review's round 3, 2026-11-06)
+    names = sorted(n for n in {*map(os.path.basename, reals), *(os.path.basename(os.path.expanduser(v).rstrip(os.sep)) for v in vs)}
+                   if n and not os.path.isdir(os.path.join(os.path.dirname(TOOLS), n)))
+    literal = re.compile(r"\$\{?\w+\}?/(?:%s)(?:/|$)" % "|".join(map(re.escape, names))) if names else None
+    what = fence_what(tool, inp, cwd, Rules(_forms(vs), literal, FENCE_CANDIDATE, FENCE_HARMLESS, fence=True))
+    cli_name = {"codex": "Codex"}.get(cli, "Antigravity")
+    if what:
+        hit = next((rl for rl in reals if rl in what), reals[0])   # name the vault the hit fell in
+        return VAULT_REASON.format(what=what, vault=hit, owner=OWNER, cli=cli_name)
+    if tool == "Bash" and not bulletin_open and "bulletin" in (inp.get("command") or ""):
+        what = bash_hit(inp.get("command") or "", cwd, Rules(
+            _bulletins(cwd, own), BULLETIN_LITERAL, FENCE_CANDIDATE, BULLETIN_HARMLESS, files=True))
+        if what:
+            return BULLETIN_REASON.format(what=what, owner=OWNER, cli=cli_name)
     return None
 
 
@@ -1330,17 +1794,26 @@ def main():
             "hookEventName": "PreToolUse", "permissionDecision": "deny",
             "permissionDecisionReason": why}}, ensure_ascii=False))
         return
-    dirs = secrets_dirs()
-    walls = ([(Rules(dirs, LITERAL, CANDIDATE, HARMLESS), REASON)] if dirs else []) \
-        + [(r, GUARDED_REASON) for r in (guarded_rules(),) if r] \
-        + [(cli_logins_rules(), CLI_LOGINS_REASON)]   # guarded dirs and the CLI logins: with or without Drive
-    for r, reason in walls:
+    def walls():   # each wall built as it is judged: one that cannot be built never costs the ones before it
+        dirs = secrets_dirs()
+        if dirs:
+            yield Rules(dirs, LITERAL, CANDIDATE, HARMLESS), REASON
+        r = guarded_rules()
+        if r:
+            yield r, GUARDED_REASON
+        yield cli_logins_rules(), CLI_LOGINS_REASON   # guarded dirs and the CLI logins: with or without Drive
+    for r, reason in walls():
         what = touches(tool, inp, cwd, r)
         if what:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": reason.format(what=what, owner=OWNER)}}, ensure_ascii=False))
             return
+    why = vault_wall(data)   # last: the walls above keep their time on a large command
+    if why:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": why}}, ensure_ascii=False))
 
 
 def touches(tool, inp, cwd, r):
