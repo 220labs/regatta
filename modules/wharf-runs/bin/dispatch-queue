@@ -12122,6 +12122,15 @@ def _sweep(a, ctx):
                 except Exception as x:
                     need = e.get("pinned_why")
                     event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
+                if str(e.get("pinned_why") or "").startswith("diverged work:") and isinstance(need, str) \
+                        and unread_verdict(need):
+                    # an origin that did not answer proves nothing: the diverged hold stands until a read answers, so
+                    # one blip never turns it into a claimable held pin (the fourth landing's review)
+                    need = e.get("pinned_why")
+                if typed_div and need and not str(need).startswith("diverged work:"):
+                    # a typed pin's host is the person's: only a diverged hold rides on it, and a reconciled branch's
+                    # other local reason is no pin of its own (no later sweep would re-judge it)
+                    need = None
                 cond = {"id": e.get("id"), "state": st, "host": e.get("host"), "pinned_why": e.get("pinned_why")}
                 if not need and typed_div:
                     ops.append({"op": "set", "key": k, "fields": {"pinned_why": None}, "cond": cond})
@@ -14448,6 +14457,15 @@ def tree_git_dir(wt):
     return str(gd) if gd is not None and gd.is_dir() else None
 
 
+UNREAD_PREFIX = "origin did not answer"
+UNREAD_MARK = "origin's ancestry unread"
+
+
+def unread_verdict(need):
+    """True for held_here's verdicts that say origin's side was not read (unread_hold, a silent origin)."""
+    return need.startswith(UNREAD_PREFIX) or UNREAD_MARK in need
+
+
 def unread_hold(local_need, checked_out, tip, msg):
     """held_here's verdict when a read past the local tip failed: an ancestry error is no containment proof, so the
     step stays held here, as main pinned it, never "no pin" (a caller reads a raise as no pin)."""
@@ -14558,7 +14576,7 @@ def held_here(repo, branch, prepared_only=False, quiet=False):
         return none()
     if up and git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
         # Read the remote object without moving a remote-tracking ref (git opportunistically updates it otherwise).
-        rc, _ = git_in(wt, "fetch", "--refmap=", "--no-tags", "origin", "refs/heads/" + branch, timeout=60)
+        rc, _ = git_in(wt, "fetch", "--refmap=", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch, timeout=60)
         if rc != 0 or git_in(wt, "cat-file", "-e", up + "^{commit}", timeout=20)[0] != 0:
             return unread_hold(local_need, checked_out, tip, "origin's current tip could not be read for " + branch)
     rc, _ = git_in(wt, "merge-base", "--is-ancestor", tip, up, timeout=20) if up else (1, "")

@@ -1766,6 +1766,32 @@ python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.clau
 check "$(qget hrepo--held state host pin_kind pinned_why)" "queued laptop typed None" \
   "a typed pin's diverged hold, the branch reconciled since: the sweep clears the hold and keeps the typed host (the landing review)"
 qreset
+cat > "$T/divhold.py" <<'PY2'
+import importlib.machinery, os
+q = importlib.machinery.SourceFileLoader("dq", os.environ["QB"]).load_module()
+f = {"host": "laptop", "pinned_why": "diverged work: local a, origin b; fixture"}
+if os.environ.get("TYPED"):
+    f.update(pin_kind="typed", pin_why="a live system only there")
+q.Fleet(q.home()).do([{"op": "set", "key": "hrepo--held", "fields": f, "cond": {}}], "t")
+PY2
+for typed in "" 1; do
+  "${QH[@]}" --branch $HB2 > /dev/null 2>&1
+  TYPED="$typed" QB="$QB" python3 "$T/divhold.py"
+  git -C "$T/hrepo" remote set-url origin "$T/no-such-origin.git"
+  python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
+  git -C "$T/hrepo" remote set-url origin "$T/horigin.git"
+  check "$(qget hrepo--held host pinned_why | cut -c1-21)" "laptop diverged work:" \
+    "a ${typed:+typed }diverged hold whose origin did not answer at the sweep: the hold stands (the fourth landing's review)"
+  qreset
+done
+"${QH[@]}" --branch $HB2 > /dev/null 2>&1
+TYPED=1 QB="$QB" python3 "$T/divhold.py"
+echo dirt >> "$HW/f"
+python3 "$QB" sweep --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
+git -C "$HW" checkout -q -- f
+check "$(qget hrepo--held host pin_kind pinned_why)" "laptop typed None" \
+  "a typed pin's diverged hold reconciled with an edit left: no other local reason rides on the person's pin (the fourth landing's review)"
+qreset
 "${QH[@]}" --branch $HB2 --prefer laptop > /dev/null 2>&1
 hunpushed q
 python3 "$QB" ended --repo "$T/hrepo" --branch $HB2 --session s-x "${QC[@]}" > /dev/null 2>&1
