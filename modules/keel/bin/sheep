@@ -2,6 +2,9 @@
 """sheep — sessionpipe on this Mac, with the vault gated out. Stdlib, Python 3.9.
 
     sheep gate [--dry-run] [--no-sink | --sink]  gate every sessionpipe hook entry, forget private sessions, then write the sink
+    sheep trust [--dry-run]         record Codex's review of regatta's own entries in its hooks.json, through Codex
+                                    itself (`codex app-server`: what its /hooks does); any other entry stays the owner's;
+                                    --dry-run too starts `codex app-server` (it writes its own state in CODEX_HOME)
     sheep check                     gated / ungated / absent per settings file, the sinks, the outbox, config.json,
                                     the control daemon
     sheep control [--dry-run] [--folder DIR]...
@@ -39,8 +42,9 @@ What sessionpipe does that this works around (its 0.5.0 source, read 2026-10-03)
   entries by a regex anchored at the END of the command. So the gated form
   `python3 "<sheep_gate.py>" "<data>/sessionpipe-hook" claude-code <Event>` is still "ours" to
   sessionpipe: `uninstall` removes it cleanly, and `install`/`update` replace it with the
-  ungated form (R1) — after either, run `sheep gate` at once. `sync.py` names an ungated entry
-  at every session start, and `gate` runs `forget-private` before it writes the sink.
+  ungated form (R1) — after either, run `sheep gate` at once. `sync.py`'s session start gates such an
+  entry again (hooks_heal) and names any private session the outbox then holds, for `forget-private`;
+  `gate` runs `forget-private` before it writes the sink.
 - **Codex and Antigravity report through the same gate** (2026-10-26). `gate` writes their entries
   itself, seeded from Claude Code's command — `install --codex --antigravity` is never needed, and
   would write them ungated (R1) — into Codex's hooks.json and Antigravity's config/hooks.json
@@ -116,8 +120,9 @@ $XDG_STATE_HOME for the outbox and the daemon's log, $SHEEP_ENV_FILE for the .en
 run a session in, and its name, kept by a file write the daemon reloads — never by `pair`, which needs
 a passkey tap and is the owner's in an attended session (D3; hooks/secrets_guard.py denies it to an agent):
 `control` only prints the line. Its notes stand above `cmd_control`. Session start (wharf's sync.py)
-runs `control_heal`: a new repo is added to the folders by itself, and nothing else is fixed there
-(control-autoadd, 2026-11-14). Never `sessionpipe connect`,
+runs `control_heal`: a new repo is added to the folders by itself (control-autoadd, 2026-11-14), and
+`hooks_heal`: a login dir never hooked or an ungated entry is gated, and regatta's Codex entries are trusted
+through Codex, where vendor-hooks' gate_refusal() allows (hooks-everywhere, 2026-11-28). Never `sessionpipe connect`,
 `install` or `spacesheep machine on`: each rewrites the gated hook entries.
 
 Tests: modules/keel/tests/sheep_control.sh (the daemon, control_heal, the policy refusal); the overlay's
@@ -132,6 +137,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -293,7 +299,7 @@ AUDIT_MAX_PAGES = 200
 SITE_RE = re.compile(r"^https://spacesheep\.dev(?=[/?#]|$)")
 APP_RE = re.compile(r"^https://([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.spacesheep\.app(?=[/?#]|$)")
 LOCAL_RE = re.compile(r"^http://(?:([0-9a-f-]{36})\.)?localhost:(\d+)(?=[/?#]|$)")
-FLAGS = {"gate": {"--dry-run", "--no-sink", "--sink"}, "check": set(), "forget-private": {"--dry-run"},
+FLAGS = {"gate": {"--dry-run", "--no-sink", "--sink"}, "trust": {"--dry-run"}, "check": set(), "forget-private": {"--dry-run"},
          "audit": set(), "receiver-check": set(), "receiver": set(), "control": {"--dry-run"}}
 
 
@@ -1094,10 +1100,12 @@ def ensure_r2_sink(dry):
     return 0, line + f" — events stay here, in {want['url'][5:]}"
 
 
-def cmd_gate(dry, no_sink=False, sink=False):
-    if not no_sink and not sink and has_r2_sink():
-        say("r2-local is configured: staying local (R2's read is not done) — `sheep gate --sink` writes spacesheep")
-        no_sink = True
+def write_hooks(dry, out=None, trust=True):
+    """The hooks part of `gate`: every Claude config dir's settings.json, then Codex's and Antigravity's hooks file
+    seeded from them, each entry gated and every missing event added; Codex's entries of ours then trusted through
+    Codex (codex_trust). OUT takes each report line (say by default). (totals, hooked). Refused, writing nothing,
+    when the gate file is missing or fails on an empty event, or the seed's hook launcher is gone."""
+    out = out or say
     if not GATE.is_file():
         raise Refused(f"{GATE} does not exist — every hook behind it would exit 2; "
                       "launch the branch that adds it (or pull main) first")
@@ -1121,13 +1129,13 @@ def cmd_gate(dry, no_sink=False, sink=False):
             for k in total:
                 total[k] += c[k]
         verb = "would change" if dry else "changed"
-        say(f"{path}: {c['gated']} gated, {c['ungated']} ungated, {c['absent']} absent"
+        out(f"{path}: {c['gated']} gated, {c['ungated']} ungated, {c['absent']} absent"
             + (f" — {verb}: {', '.join(changes)}" if changes else ""))
     for name, path in harness_files() if hooked else []:   # seeded from Claude Code's entries
         try:
             changes, s = gate_harness(name, path, dry, seed)
         except (OSError, ValueError, Refused) as exc:   # another tool's file: skipped, as check skips it
-            say(f"{path}: not touched — {exc}")
+            out(f"{path}: not touched — {exc}")
             continue
         if s is None:
             continue
@@ -1137,23 +1145,36 @@ def cmd_gate(dry, no_sink=False, sink=False):
         for k in total:
             total[k] += c[k]
         verb = "would change" if dry else "changed"
-        say(f"{path}: {c['gated']} gated, {c['ungated']} ungated, {c['absent']} absent"
+        out(f"{path}: {c['gated']} gated, {c['ungated']} ungated, {c['absent']} absent"
             + (f" — {verb}: {', '.join(changes)}" if changes else ""))
         if notify:
-            say(f"  {NOTIFY_LINE}")
-        if name == "codex" and any(not ch.startswith("added ") for ch in changes):
-            # codex_unreviewed() reads only that a trusted_hash is recorded, and an entry's old one stays in
-            # config.toml after a rewrite, so it cannot see this: said here, at the write that causes it. Which
-            # fields Codex hashes is not documented (sha256 of the handler's JSON, sorted or not, did not
-            # reproduce this Mac's hashes, 2026-11-18), so any rewrite is taken to need the review again.
-            say(f"  each rewritten Codex entry {'would want' if dry else 'wants'} its /hooks review again (Codex keeps "
-                "a hash per entry): start `codex`, then /hooks, and trust them")
-        if name == "codex" and not dry and codex_unreviewed(path):
-            say(f"  {review_note(path)}")
+            out(f"  {NOTIFY_LINE}")
+        if name == "codex" and (changes or codex_owed(path)):
+            # Codex keeps a hash per entry, so a rewrite or an addition wants its review again: asked of Codex at
+            # once (codex_trust), for regatta's own entries only. A dry run starts no Codex: it says Codex would be
+            # asked. A file whose trust_digest() codex_trust() last marked starts no Codex (codex_owed). TRUST
+            # False (the heal, within the hour of a failed trust) asks nothing: the changed bytes stay owed.
+            if dry:
+                out("  Codex would be asked to review regatta's entries (`sheep trust --dry-run` lists them, starting "
+                    "`codex app-server`)")
+            elif trust:
+                rewrote = any(not str(c).startswith("added") for c in changes)
+                for line in trust_lines(path, dry, rewrote):
+                    out(f"  {line}")
+            elif changes:
+                out(f"  Codex's review not asked: a trust failed within the hour — {REVIEW_AGAIN}")
     gem = gemini_cli_ungated() if hooked else 0
     if gem:
         total["ungated"] += gem
-        say(f"{gemini_cli_file()}: {gem} ungated — {GEMINI_LINE}")
+        out(f"{gemini_cli_file()}: {gem} ungated — {GEMINI_LINE}")
+    return total, hooked
+
+
+def cmd_gate(dry, no_sink=False, sink=False):
+    if not no_sink and not sink and has_r2_sink():
+        say("r2-local is configured: staying local (R2's read is not done) — `sheep gate --sink` writes spacesheep")
+        no_sink = True
+    total, hooked = write_hooks(dry)
     if not hooked:
         say("sessionpipe is not installed here — `sessionpipe install --backfill 0 --claude-code` first (no sink yet), then `sheep gate`")
         return 1
@@ -1213,6 +1234,474 @@ def review_note(path):
     n = codex_unreviewed(path)
     return (f"{n} Codex hook entr{'y' if n == 1 else 'ies'} in {path} not yet reviewed — Codex runs none "
             "until then; start `codex`, then /hooks, and trust them")
+
+
+# --- Codex's review, recorded by Codex itself (hooks-everywhere, 2026-11-28) -----------------------
+#
+# Codex runs a non-managed hook only once its config.toml holds [hooks.state."<file>:<event>:<group>:<handler>"]
+# trusted_hash = <the hook's current hash>. The hash is Codex's own: sha256 over the hook's normalized identity
+# serialized as TOML (codex-rs hooks/src/engine/discovery.rs, hook_hash; 0.170.0), which no hand-written
+# serializer here would track across releases. So the review is asked of Codex, as its TUI's /hooks does
+# (codex-rs tui/src/hooks_rpc.rs): `codex app-server` answers `hooks/list` with each hook's key, command,
+# currentHash and trustStatus, and `config/batchWrite` upserts {key: {trusted_hash: currentHash}} under hooks.state.
+# Only an entry whose command is byte-for-byte one regatta writes is trusted: sheep's gated reporting entry for its
+# event, and lighthouse's vendor-hooks guard handler (EXTRA, from codex_extra()). Anything else in the file (Orca's,
+# a hand-added hook, one of ours someone edited) keeps its own review, which stays the owner's in /hooks.
+# Probed on this Mac, 2026-11-28: hooks/list's currentHash equals the trusted_hash /hooks had written for each of
+# the 22 entries here (SessionEnd's sha256:294fa222…, which a sorted-JSON sha256 did not reproduce).
+
+CODEX_RPC_TIMEOUT = 20   # s for one whole trust: one app-server, its start, a list, a write and a list back (a real
+                         # 0.166.0 answered each in 0.2-1.4 s); sync.py runs it inline at a session start
+TRUST_RETRY_S = 3600     # a failed trust is not tried again at every session start for this long (codex_trust_due)
+
+
+def codex_bin():
+    """The Codex CLI ($SHEEP_CODEX for the suites), else None. A hook keeps its parent's PATH, which a bare-PATH
+    starter leaves without the home folder's .local/bin, so the usual install places are tried as sessionpipe_bin()
+    tries them."""
+    if os.environ.get("SHEEP_CODEX"):
+        return os.environ["SHEEP_CODEX"]
+    for c in (shutil.which("codex"), str(HOME / ".local" / "bin" / "codex"), "/opt/homebrew/bin/codex",
+              "/usr/local/bin/codex"):
+        if c and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+class CodexRpc:
+    """One `codex app-server` with CODEX_HOME=HOME, initialized, under one deadline for everything asked of it
+    (`with CodexRpc(home) as rpc: rpc.call(method, params)`). Refused on no CLI, an error answer, a closed pipe or
+    the deadline. Its output is read off the fd into a byte buffer: a buffered reader could hold an answer that
+    came in one read with a notification, which select() then never reports."""
+
+    def __init__(self, home, timeout=CODEX_RPC_TIMEOUT):
+        self.home, self.timeout, self.end, self.p, self.buf, self.n = home, timeout, None, None, b"", 0
+        self.pipe = None
+
+    def __enter__(self):
+        exe = codex_bin()
+        if not exe:
+            raise Refused("no codex CLI on PATH")
+        env = dict(os.environ, CODEX_HOME=str(self.home))
+        try:
+            self.p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env=env, cwd=str(self.home))
+        except OSError as exc:
+            raise Refused(f"codex app-server did not start: {exc}")
+        # main() sets SIGPIPE to its default (`sheep check | head -1`): a write to an app-server that died would then
+        # kill sheep mid-gate with no line; ignored here, it is _send's Refused (restored in _stop)
+        with contextlib.suppress(ValueError, OSError):   # ValueError: not the main thread, nothing to change
+            self.pipe = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        self.end = time.monotonic() + self.timeout
+        try:
+            self._send({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                        "params": {"clientInfo": {"name": "regatta-sheep", "version": "0"}}})
+            self._answer(0)
+            self._send({"jsonrpc": "2.0", "method": "initialized"})
+        except BaseException:  # cq: broad-except re-raised after stopping the app-server
+            self._stop()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self._stop()
+        return False
+
+    def call(self, method, params):
+        self.n += 1
+        self._send({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
+        return self._answer(self.n)
+
+    def _send(self, o):
+        try:
+            self.p.stdin.write((json.dumps(o) + "\n").encode())
+            self.p.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise Refused(f"codex app-server: {exc}")
+
+    def _line(self):
+        import select
+        fd = self.p.stdout.fileno()
+        while b"\n" not in self.buf:
+            left = self.end - time.monotonic()
+            if left <= 0:
+                raise Refused(f"codex app-server did not answer within {self.timeout} s")
+            ready, _, _ = select.select([fd], [], [], min(1.0, left))
+            if not ready:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise Refused("codex app-server closed its output")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return line
+
+    def _answer(self, i):
+        while True:
+            try:
+                m = json.loads(self._line())
+            except ValueError:
+                continue
+            if isinstance(m, dict) and m.get("id") == i:
+                if "error" in m:
+                    raise Refused(f"codex app-server refused: {str(m['error'])[:200]}")
+                return m.get("result")
+
+    def _stop(self):
+        try:
+            self._end()
+        finally:   # restored last: closing stdin flushes what a failed write left buffered, which may meet EPIPE
+            if self.pipe is not None:
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(signal.SIGPIPE, self.pipe)
+                self.pipe = None
+
+    def _end(self):
+        if not self.p:
+            return
+        with contextlib.suppress(OSError):
+            self.p.stdin.close()
+        self.p.terminate()
+        try:
+            self.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        with contextlib.suppress(OSError):
+            self.p.stdout.close()
+
+
+def codex_rpc(home, calls, timeout=CODEX_RPC_TIMEOUT):
+    """CALLS [(method, params)] in order through one CodexRpc: [result] per call."""
+    with CodexRpc(home, timeout) as rpc:
+        return [rpc.call(method, params) for method, params in calls]
+
+
+def codex_hooks(path, rpc=None):
+    """Codex's own inventory of the hooks in PATH (a hooks.json): [hook metadata] from hooks/list, through RPC when
+    given (one app-server for a whole trust). Refused on an answer of another shape: a hook of PATH with no str
+    `key` or `currentHash`, or a `hooks` that is not a list."""
+    ask = ("hooks/list", {"cwds": [str(HOME)]})
+    res = rpc.call(*ask) if rpc else codex_rpc(path.parent, [ask])[0]
+    names = {str(path), str(path.resolve())}
+    data = res.get("data") if isinstance(res, dict) else None
+    if not isinstance(data, list):
+        raise Refused("codex app-server's hooks/list answered no `data` list")
+    out = []
+    for entry in data:
+        hs = entry.get("hooks") if isinstance(entry, dict) else None
+        if hs is None:
+            continue
+        if not isinstance(hs, list):
+            raise Refused("codex app-server's hooks/list answered a `hooks` that is not a list")
+        for h in hs:
+            if not (isinstance(h, dict) and str(h.get("sourcePath")) in names):
+                continue
+            if not (isinstance(h.get("key"), str) and isinstance(h.get("currentHash"), str)):
+                raise Refused("codex app-server's hooks/list answered a hook with no `key` or `currentHash`")
+            out.append(h)
+    return out
+
+
+def codex_extra():
+    """[vendor-hooks' Codex guard command] when lighthouse's vendor-hooks loads and its adapter is in place, else []:
+    the one entry beside sheep's that regatta writes into Codex's file, and a guard Codex skips until it is trusted."""
+    try:
+        tool = _common().tool("vendor-hooks")
+        vh = _load("sheep_vendor_hooks", tool) if tool else None
+        return [vh.handler("codex")["command"]] if vh and vh.adapter_ok() else []
+    except Exception:   # cq: broad-except a peer module may raise anything; sheep's entries alone then
+        return []
+
+
+def codex_wanted(extra=()):
+    """The commands this trusts: sheep's gated reporting entry for each Codex event, from the installed seed (the one
+    gate_file writes), plus EXTRA. Refused without a seed: nothing is known to be ours then."""
+    seed = seed_command()
+    if not seed:
+        raise Refused("no sessionpipe entry to read the seed from")
+    return {c["command"] for ev in CODEX_EVENTS for c in _cmds(hook_group(seed, "codex", ev))} | set(extra)
+
+
+def trusted_mark(path):
+    """Where codex_trust() keeps the trust_digest() of PATH it last left reviewed (one file per hooks file)."""
+    import hashlib
+    key = hashlib.sha256(str(path).encode()).hexdigest()[:16]
+    return trust_stamp().parent / "sheep-trusted" / key
+
+
+def file_digest(path):
+    import hashlib
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def trust_digest(path):
+    """What codex_trust() marks reviewed, as (files, cli): sha256 over PATH's bytes and the [hooks.state.…] tables of
+    config.toml beside it, and the Codex CLI's identity (real path, size, mtime) or None where no CLI is found, so a
+    restored or rewritten config.toml, or a Codex release that may hash otherwise, asks Codex again with the file
+    unchanged. None when PATH does not read."""
+    import hashlib
+    body = file_digest(path)
+    if body is None:
+        return None
+    try:
+        toml = (path.parent / "config.toml").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        toml = ""
+    state = "".join(m.group(0) for m in re.finditer(r'^\[hooks\.state\."[^"]+"\]\s*$(?:\n(?!\[).*)*', toml, re.M))
+    exe, ident = codex_bin(), None
+    if exe:
+        with contextlib.suppress(OSError):
+            real = os.path.realpath(exe)
+            st = os.stat(real)
+            ident = hashlib.sha256(f"{real}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
+    return hashlib.sha256("\0".join((body, state)).encode()).hexdigest(), ident
+
+
+def codex_owed(path):
+    """Whether regatta's Codex entries in PATH may want Codex's review, read without starting Codex (0 or more). Once
+    codex_trust() has left a mark, only that settles it: 1 when PATH's trust_digest() (its bytes, config.toml's review
+    records, the Codex CLI) differs from the marked one, else 0 — an
+    entry it asked Codex about and could not trust (not byte for byte ours) is the owner's in /hooks, never asked again
+    at every start. With no mark: sheep's entries with no record (codex_unreviewed), vendor-hooks' guard with none (its
+    unreviewed(), when lighthouse loads), and at least 1 for a file that reads. A record whose hash is stale reads as
+    reviewed in config.toml — this Mac's guard and sheep's PreToolUse entry sat `modified`, so unrun by Codex, with
+    old hashes in place (found 2026-11-28) — so a changed file is asked of Codex, never judged from the records."""
+    try:
+        seen = trusted_mark(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        seen = None
+    if seen:
+        now = trust_digest(path)
+        if now is None:   # marked, and no longer reads: nothing Codex could be asked about (it lists none of it)
+            return 0
+        files, _, cli = seen.partition(" ")
+        # a caller that finds no CLI judges the files alone: its PATH, not Codex, changed
+        return int(files != now[0] or (now[1] is not None and cli != now[1]))
+    digest = file_digest(path)
+    try:
+        tool = _common().tool("vendor-hooks")
+        vh = _load("sheep_vendor_hooks", tool) if tool else None
+        guard = len(vh.unreviewed(path)) if vh else 0
+    except Exception:   # cq: broad-except a peer module may raise anything; sheep's own count stands
+        guard = 0
+    return max(codex_unreviewed(path) + guard, int(digest is not None))
+
+
+def guard_command(cmd):
+    """Whether CMD is a vendor-hooks guard in any shape (its ours(): a `/hooks/vendor_hook.py` entry)."""
+    return isinstance(cmd, str) and "/hooks/vendor_hook.py" in cmd
+
+
+def codex_trust(path, dry=False, extra=None):
+    """Trust, through Codex, each entry of PATH whose command is ours and whose review is missing or stale:
+    (keys trusted or that would be, [line]). The lines say what was done and what still needs the owner. One
+    app-server for the list, the write and the list back, under CODEX_RPC_TIMEOUT. The bytes it marks reviewed are
+    the ones read before Codex listed them, and only while they still stand at the end. A guard left untrusted because
+    vendor-hooks' command did not read (EXTRA empty) writes no mark and the failure stamp instead: asked again after
+    TRUST_RETRY_S, never marked reviewed while Codex skips it. Refused when Codex lists none of the file's hooks."""
+    extra = codex_extra() if extra is None else extra
+    wanted = codex_wanted(extra)
+    digest = file_digest(path)
+    try:
+        held = sum(len(_cmds(g)) for gs in ((read_settings(path) or {}).get("hooks") or {}).values()
+                   if isinstance(gs, list) for g in gs if isinstance(g, dict))
+    except (OSError, ValueError, Refused, AttributeError):
+        held = 0
+    lines = []
+    with CodexRpc(path.parent) as rpc:
+        hooks = codex_hooks(path, rpc)
+        if held and not hooks:
+            raise Refused(f"Codex listed none of the {held} hook entr{'y' if held == 1 else 'ies'} in {path}")
+        due = [h for h in hooks if not h.get("isManaged") and str(h.get("trustStatus")) in ("untrusted", "modified")]
+        mine = [h for h in due if h.get("handlerType") in (None, "command") and h.get("command") in wanted]
+        left_ours = [] if extra else [h for h in due if h not in mine and guard_command(h.get("command"))]
+        other = len(due) - len(mine) - len(left_ours)
+        if mine and not dry:
+            value = {h["key"]: {"trusted_hash": h["currentHash"]} for h in mine}
+            rpc.call("config/batchWrite", {"edits": [{"keyPath": "hooks.state", "value": value,
+                                                      "mergeStrategy": "upsert"}]})
+            after = {h["key"]: str(h.get("trustStatus")) for h in codex_hooks(path, rpc)}
+            left = [k for k in value if after.get(k) != "trusted"]
+            if left:
+                raise Refused(f"Codex still reads {len(left)} of ours untrusted after the write ({left[0]})")
+    if not dry and left_ours:
+        codex_trust_failed("vendor-hooks' guard command did not read: its guard is left untrusted")
+        lines.append(f"{path}: {len(left_ours)} vendor-hooks guard entr{'y' if len(left_ours) == 1 else 'ies'} left "
+                     "untrusted — lighthouse's vendor-hooks did not load here; asked again within the hour")
+    elif not dry:
+        with contextlib.suppress(OSError):
+            trust_stamp().unlink()
+        # every entry of ours reviewed as the file stood when Codex read it: codex_owed() asks Codex again once its
+        # bytes change. A file another writer changed meanwhile is not marked.
+        # The mark is the trust_digest() read after the write, config.toml's records and the CLI included.
+        after_digest = trust_digest(path) if digest and file_digest(path) == digest else None
+        if after_digest:
+            with contextlib.suppress(OSError):
+                mark = trusted_mark(path)
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.write_text(f"{after_digest[0]} {after_digest[1] or ''}".strip() + "\n", encoding="utf-8")
+    if mine:
+        lines.append(f"{path}: {'would trust' if dry else 'trusted'} {len(mine)} of regatta's Codex entr"
+                     f"{'y' if len(mine) == 1 else 'ies'} through Codex's own review")
+    if other:
+        lines.append(f"{path}: {other} other Codex hook entr{'y' if other == 1 else 'ies'} not reviewed — not ours to "
+                     "trust; start `codex`, then /hooks")
+    return [str(h["key"]) for h in mine], lines
+
+
+def trust_stamp():
+    return Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "regatta" / "sheep-trust-failed"
+
+
+def codex_trust_due():
+    """False within TRUST_RETRY_S of a failed trust (its stamp): a session start never spawns Codex every time
+    while Codex cannot answer (no CLI on this host's PATH, an older Codex without hooks/list)."""
+    try:
+        age = time.time() - trust_stamp().stat().st_mtime
+        return not 0 <= age < TRUST_RETRY_S
+    except OSError:
+        return True
+
+
+def codex_trust_failed(why):
+    with contextlib.suppress(OSError):
+        trust_stamp().parent.mkdir(parents=True, exist_ok=True)
+        trust_stamp().write_text(why[:300] + "\n", encoding="utf-8")
+
+
+REVIEW_AGAIN = ("Codex runs none of regatta's rewritten or unreviewed entries until they are reviewed: start `codex`, "
+                "then /hooks, and trust them")
+
+
+def trust_lines(path, dry, rewrote=False):
+    """codex_trust() for a writer's report: its lines, or one saying why the review is still the owner's, with the
+    /hooks instruction whenever the writer REWROTE an entry or one may want review (codex_owed). An answer of a shape
+    codex_trust does not read is a refusal too, so it never aborts a gate between Codex's file and the next."""
+    try:
+        return codex_trust(path, dry)[1]
+    except (Refused, KeyError, TypeError, AttributeError) as exc:
+        why = str(exc) if isinstance(exc, Refused) else f"codex app-server answered a shape not read: {exc!r}"
+        if not dry:
+            codex_trust_failed(why)
+        n = codex_unreviewed(path)
+        note = review_note(path) if n else (REVIEW_AGAIN if rewrote or codex_owed(path) else None)
+        return [f"Codex's review not recorded ({why})"] + ([note] if note else [])
+
+
+def heal_refusal():
+    """Why a session start writes no hooks here, else None: lighthouse's vendor-hooks gate_refusal(), the one rule
+    for where sessions are gated (a scope node keeps its sessions; no registry, no core clone, no sessionpipe), read
+    through the core. A vendor-hooks that will not load refuses: an unattended write needs that rule read."""
+    try:
+        tool = _common().tool("vendor-hooks")
+        vh = _load("sheep_vendor_hooks", tool) if tool else None
+    except Exception as exc:   # cq: broad-except a peer module may raise anything; refused then
+        return f"lighthouse's vendor-hooks does not load ({type(exc).__name__}: {exc})"
+    if vh is None or not hasattr(vh, "gate_refusal"):
+        return "lighthouse's vendor-hooks is absent here: where sessions are gated cannot be read"
+    try:
+        why = vh.gate_refusal()
+    except Exception as exc:   # cq: broad-except a peer module may raise anything; refused then
+        return f"vendor-hooks' gate_refusal raised {type(exc).__name__}: {exc}"
+    return str(why) if why else None
+
+
+def _reads(path):
+    """Whether hook_totals() reads PATH (and so counted its notify)."""
+    try:
+        read_settings(path)
+        return True
+    except (OSError, ValueError, Refused):
+        return False
+
+
+def forget_stamp():
+    """Kept while a heal that gated an ungated entry left a private session in the outbox: every later start names it
+    again (forget_owed) until the outbox holds none, as main's recurring "run sheep gate" note did."""
+    return trust_stamp().parent / "sheep-forget-owed"
+
+
+def forget_owed():
+    """The heal's line when the outbox holds a private session after an ungated window, else []: the forget
+    reaches the network, so it stays `forget-private`'s (or `gate`'s); this only names it, at this start and, through
+    forget_stamp(), at every later one until the outbox holds none (the stamp then goes). Read locally; nothing
+    while the private policy does not read (the stamp stays)."""
+    if policy_unread():
+        return []
+    try:
+        n = len(private_sessions())
+    except Exception as exc:   # cq: broad-except a heal's note never blocks a session start
+        return [f"⚠ sessionpipe: the outbox's private sessions not read ({type(exc).__name__}: {exc})"]
+    with contextlib.suppress(OSError):
+        if n:
+            forget_stamp().parent.mkdir(parents=True, exist_ok=True)
+            forget_stamp().write_text(f"{n}\n", encoding="utf-8")
+        else:
+            forget_stamp().unlink()
+    return [f"⚠ sessionpipe: {n} private session{'' if n == 1 else 's'} in the outbox from an ungated window "
+            f"— run {_sheep_cmd()} forget-private"] if n else []
+
+
+def hooks_heal():
+    """sync.py's start (hooks-everywhere, 2026-11-28): what `gate` fixes in the hooks, made with nobody, so every
+    login on every host reports and is trusted alike — a login dir never hooked (a new account's, or a settings.json
+    some writer remade without sessionpipe's entries: two login dirs on a fleet node, dark from 2026-11-26 until a
+    hand `sheep gate` two days later, while every run there was picked onto them) gains every entry gated, an ungated entry is gated, and regatta's Codex
+    entries with no review recorded are trusted through Codex (codex_trust). Never the forget or the sink, which
+    reach the network: those stay `gate`'s. Quiet when nothing is owed; a line per file changed or trusted; nothing
+    written where heal_refusal() refuses or the private policy does not read. A Codex that failed to answer is not
+    started again for TRUST_RETRY_S."""
+    owed_forget = forget_owed() if forget_stamp().exists() else []   # an earlier heal's, until the outbox is clean
+    total, _, _, _, dark = hook_totals()
+    # what gate fixes: a Codex notify and Gemini CLI's entries count ungated, but gate never writes them (sync's notes
+    # name them), so they never send a start down the write road
+    fixable = total["ungated"] - gemini_cli_ungated() - sum(
+        1 for n, p in harness_files() if n == "codex" and p.exists() and codex_notify(p) and _reads(p))
+    due = codex_trust_due()
+    owed = [p for n, p in harness_files() if n == "codex" and p.exists() and codex_owed(p)]
+    if not dark and fixable <= 0 and not (owed and due):
+        return owed_forget
+    if policy_unread():
+        return ([f"⚠ sessionpipe: hooks owed here, none written — {POLICY_UNREAD}"] if dark or fixable > 0 else []) \
+            + owed_forget
+    why = heal_refusal()
+    if why:
+        return ([f"⚠ sessionpipe: hooks owed here, none written — {why}"] if dark or fixable > 0 else []) + owed_forget
+    lines = []
+    if dark or fixable > 0:
+        write_hooks(False, lines.append, trust=due)
+        gated = any(" — changed: " in ln and "gated " in ln.split(" — changed: ", 1)[1] for ln in lines)
+        lines = [f"sessionpipe: {ln.strip()}" for ln in lines
+                 if " — changed: " in ln or ": not touched — " in ln or ln.startswith("  ")]
+        if gated:   # an entry was ungated until now: what it sent of a private session is gate's forget to make
+            return lines + forget_owed()
+    else:
+        for path in owed:
+            lines += [f"sessionpipe: {ln}" for ln in trust_lines(path, False)]
+    return lines + owed_forget
+
+
+def cmd_trust(dry):
+    """`sheep trust`: codex_trust() over this user's Codex hooks file."""
+    files = [p for n, p in harness_files() if n == "codex" and p.exists()]
+    if not files:
+        say("no Codex hooks file here — nothing to trust")
+        return 0
+    rc = 0
+    for path in files:
+        try:
+            keys, lines = codex_trust(path, dry)
+        except (Refused, KeyError, TypeError, AttributeError) as exc:
+            say(f"{path}: not trusted — {exc}")
+            rc = 1
+            continue
+        for line in lines or [f"{path}: every entry of ours already trusted"]:
+            say(line)
+    return rc
 
 
 # A top-level `notify` that runs sessionpipe for Codex, itself or as Computer Use's --previous-notify
@@ -2325,7 +2814,7 @@ def main(argv):
         say("sheep gate: --no-sink and --sink together — pick one")
         return 2
     try:
-        return {"gate": lambda: cmd_gate(dry, no_sink, "--sink" in rest), "check": cmd_check, "forget-private": lambda: cmd_forget(dry),
+        return {"gate": lambda: cmd_gate(dry, no_sink, "--sink" in rest), "trust": lambda: cmd_trust(dry), "check": cmd_check, "forget-private": lambda: cmd_forget(dry),
                 "audit": cmd_audit, "receiver-check": cmd_receiver_check, "receiver": cmd_receiver,
                 "control": lambda: cmd_control(dry, adds)}[verb]()
     except Exception as exc:  # Refused, claude-settings' lock, a bad file: one line, never a traceback

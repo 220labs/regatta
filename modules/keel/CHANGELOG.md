@@ -40,6 +40,23 @@
   `--self-test` set the scale for their in-process alias reads and clear it before the stalled-read cases, which
   judge the live deadline; the bounds case pins the live 100 ms whatever the caller exported. A live Stop hook
   never sets the scale, so it still fails open at 100 ms (paste-ssh-deadline).
+- `bin/sheep`: every login on every host reports and is trusted alike (hooks-everywhere, 2026-11-28). On a fleet node,
+  two login dirs had settings.json rewritten without sessionpipe's entries on 2026-11-26; once the account pick moved
+  every run there, no run reached spacesheep until a hand `sheep gate`; two more hosts had one such dir. Session start (wharf's
+  sync.py) now runs `hooks_heal`: a login dir never hooked, or an ungated entry, is gated as `gate` would (never its
+  forget or sink, which reach the network), where lighthouse's vendor-hooks `gate_refusal()` allows (a scope node keeps
+  its sessions; a vendor-hooks that will not load refuses). New `sheep trust [--dry-run]` records Codex's /hooks review
+  of regatta's own entries through Codex itself: `codex app-server`'s `hooks/list` gives each hook's current hash and
+  `config/batchWrite` upserts it under hooks.state, as the TUI's /hooks does, so the hash is Codex's own (sha256 over
+  its normalized TOML identity, not reproducible by hand). Only an entry whose command is byte for byte sheep's gated
+  reporting entry or vendor-hooks' guard handler is trusted; any other stays the owner's. `gate` trusts after writing
+  Codex's file, and the heal trusts whenever the file's bytes, config.toml's review records or the Codex CLI differ
+  from the ones last left reviewed (a restored config.toml or a new Codex release asks again), since a stale
+  hash reads as reviewed in config.toml: one Mac's guard and sheep's PreToolUse entry had swapped places and sat
+  `modified`, unrun by Codex, and three hosts had regatta's 13 entries unreviewed or stale. A Codex that fails to answer is not started again for an hour. One trust is one app-server under 20 s (list, write, list back), and the heal's write road keeps that hour too;
+  a Codex notify or Gemini CLI entry, which gate never fixes, sends no start down it. A dry run of `gate` starts no Codex, an app-server that
+  dies mid-trust is a refusal rather than a SIGPIPE, and the app-server starts in CODEX_HOME, not the session's folder. Tests: `tests/sheep_trust.sh`
+  against a stub app-server.
 - `keel landing` reads the branch's own board feedback intake under helm's `intake.lock` (shared), so a drain's
   append that judged the landing's `finishing` marker before it stood completes before the read.
 - A registered worktree with no readable `.git` (git lists it prunable) no longer fails `keel landing` for every

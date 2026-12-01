@@ -40,7 +40,7 @@ for s in paste-paths owed test_lookout sheep_gate; do
   echo "== $s"; cat "$O/$s"; rm -f "$O/$s"
 done
 # sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8), picks (rabbit-holes S3) and
-# course (S9) after them, watch_job (lookout-realtime S5), then scope_pages (sheep-teams S4): alone, until someone shows they
-# share nothing with the four
-for s in sheep_control routed ui decision picks course watch_job scope_pages; do echo "== $s"; bash "$D/$s.sh" || rc=1; done
+# course (S9) after them, watch_job (lookout-realtime S5), then scope_pages (sheep-teams S4), sheep_trust (hooks-everywhere)
+# beside sheep_control: alone, until someone shows they share nothing with the four
+for s in sheep_control sheep_trust routed ui decision picks course watch_job scope_pages; do echo "== $s"; bash "$D/$s.sh" || rc=1; done
 exit $rc

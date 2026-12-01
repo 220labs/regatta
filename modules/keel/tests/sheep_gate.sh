@@ -18,6 +18,7 @@ unset SESSIONPIPE_STATE SESSIONPIPE_CONFIG SESSIONPIPE_SOCKET SHEEP_POLICY_HOME
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
 export XDG_STATE_HOME="$T/state" XDG_CONFIG_HOME="$T/xdg-config"
+export SHEEP_CODEX="$T/no-codex"   # gate's Codex trust (hooks-everywhere): never this host's codex
 P="$HOME/projects"; mkdir -p "$(cfg_own regatta)"; printf 'vault\n' > "$(cfg_own regatta/guarded)"; mkdir -p "$(cfg_own wharf)" "$P/know/.claude/worktrees/x" "$P/open"
 printf '#!/bin/sh\ncat > "%s.in"; echo ran > "%s"\n' "$T/ran" "$T/ran" > "$T/hook"; chmod +x "$T/hook"
 reg() {   # reg <confidential: true|false>

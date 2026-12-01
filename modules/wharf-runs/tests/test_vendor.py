@@ -866,7 +866,8 @@ class BuilderHookTests(unittest.TestCase):
                               ACCOUNTS_FILE=str(self.root / "no-accounts"),
                               SESSIONPIPE_CONFIG=str(self.root / "sessionpipe.json"),
                               SESSIONPIPE_STATE=str(self.root / "state"),
-                              XDG_STATE_HOME=str(self.root / "xdg-state"))
+                              XDG_STATE_HOME=str(self.root / "xdg-state"),
+                              SHEEP_CODEX=str(self.root / "no-codex"))   # gate's Codex trust: never this host's codex
         self.env.start(); self.addCleanup(self.env.stop)
         os.environ.pop("SHEEP_POLICY_HOME", None)
         os.environ.pop("PYTHONNOUSERSITE", None)   # the suite's caller may export it; agybuild never adds it
