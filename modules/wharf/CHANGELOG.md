@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `/finish` step 1: a check red with no CI line red, or a failed UNRUN command, goes through wharf-runs' `check
+  --main-red` before it counts as failed; a land verdict counts as passed and its `main-red.md` heads the report and PR
+  body (the finish-stops study's D2-B). The owner's closing line names a red the compare did not clear.
 - check-linux keeps a run going when a newer push carries its patch (landing-churn, 2026-12-02): the concurrency
   group is per head, the trigger of a head whose previous head's run is still going posts `pending`, "waits on run
   N", when `pr carry` keeps the patch, and that run's gather forwards a green to the PR's head (the run still its

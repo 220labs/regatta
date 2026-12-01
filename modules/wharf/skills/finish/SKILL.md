@@ -207,7 +207,7 @@ Choose its line by who owns the next move (stuck-ships S7):
 - **A skipper:** an item actually relayed to a standing skipper ends on the line `ask relay` prints,
   `⏳ RELAYED TO <skipper> — <what was relayed>`. The relay must have succeeded; naming a skipper
   alone does not hand it over.
-- **The owner:** a check red from main, G11, a held launch, an unstandable item, a spent cap or a
+- **The owner:** a check red that `check --main-red` did not clear, G11, a held launch, an unstandable item, a spent cap or a
   refused road ends `🛑 <OWNER>, THIS SESSION IS WAITING FOR YOU — <the owner's next move>` with
   the **Do this now** block. An unknown class stays the owner's too.
 
@@ -355,6 +355,18 @@ session's work sharing the branch — note them; they're reported separately.
    `SKIP` is — the pull request's `check` on a macOS runner runs them, and `pr merge` waits for it. Name them in the report. A publish
    gate that refuses with `no private word list` is a host missing its list (`wharf-runs/install.sh --check`
    names it): a failed check, the owner's to fix — never a skipped gate.
+   **A red that main shares** (the finish-stops study's D2-B, the owner's pick of 2026-11-30): when the check ends
+   red (exit 1) with no `rc=… CI <name>` line red, or an UNRUN command run by hand above fails, run `check <this
+   worktree> --main-red <its --out folder>` before calling the check failed, never your own reading of main's red
+   (unattended: `nohup` it as the check, and poll until `<that folder>/main-red.json` exists). It runs that run's UNRUN
+   commands again under check's own rules (one only this branch's line has is refused there unattended: a stop), then
+   the red ones on main's tree at the branch's base on this host, and compares by case. Exit 0 (`MAIN-RED LAND`): the
+   check counts as passed; put
+   `<that folder>/main-red.md` verbatim at the top of the step 10 report (step 11.3 makes it the PR body), so a reviewer
+   sees why it landed. Exit 1 (`MAIN-RED STOP`): the check failed, as before, the reasons in that file quoted in the ⚠
+   block. A red CI line, a command CI's line covers, a branch that touches a failing suite, a new failing case, and a
+   command with no verdict all stop: never argue past one. A fix this run makes is a new tip: run the check again,
+   then `--main-red` on that run.
 
    If the contract names a `live:` system:
    - Everything this branch meant to ship is deployed and the drift command shows it in
@@ -829,7 +841,7 @@ session's work sharing the branch — note them; they're reported separately.
 
 10. Show the owner:
    - `git log --stat main..HEAD`
-   - the `check:` result: all-pass, or exactly what failed and why
+   - the `check:` result: all-pass, or exactly what failed and why; past main's red, step 1's `main-red.md` first
    - **evidence per claim**: every "works" / "verified" in this report names how it was
      seen — `trace`, `test`, `the owner confirmed`, or `inferred` (a call returned success, a
      state toggled, nothing in the log). `inferred` items go in their own **Unverified**
