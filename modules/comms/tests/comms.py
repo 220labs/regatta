@@ -463,9 +463,9 @@ def run_suite(T: Path) -> None:
     check("authenticated reply uses book handle and ignores replyto",
           (str(drep), drep.handles, drep.unknown_sender), ("send", (em("sam", "employer.example"),), False))
     dunk = commslib.decide(book, acme_caller, "reply", "acme-code",
-                           {"from": em("stranger", "elsewhere.example"), "authenticated": True})
-    check("unknown sender reply drafts to From address",
-          (str(dunk), dunk.handles, dunk.unknown_sender), ("draft", (em("stranger", "elsewhere.example"),), True))
+                           {"from": em("Stranger", "Elsewhere.example"), "authenticated": True})
+    check("unknown sender reply drafts to From address, its spelling kept",
+          (str(dunk), dunk.handles, dunk.unknown_sender), ("draft", (em("Stranger", "Elsewhere.example"),), True))
     dnofrom = commslib.decide(book, open_caller, "reply", "me", {"from": "not-an-address", "authenticated": True})
     check("reply without single valid From address refuses",
           (str(dnofrom), dnofrom.handles), ("refused: the message has no single From address", ()))
@@ -696,6 +696,8 @@ def run_suite(T: Path) -> None:
 
     rc, _, err = run_cli(["contacts", "--match", em("sam", "example.com")], cwd=hm)
     check("CLI contacts --match refuses an address", (rc, "never an address" in err), (2, True))
+    rc, _, _ = run_cli(["contacts", "--match", "Call " + "\u2013".join(["555", "000", "0003"])], cwd=hm)
+    check("CLI contacts --match refuses a number split by en dashes", rc, 2)
 
     rc, _, _ = run_cli(["accounts", "--rig", em("bad", "example.com")], cwd=hm)
     check("CLI invalid --rig with address exits 2 and scrubs stderr", rc, 2)

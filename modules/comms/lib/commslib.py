@@ -1184,7 +1184,7 @@ def _parse_reply_target(target: object, facts_map: Mapping[str, Any]) -> tuple[b
         passed = (facts_map["authenticated"] is True) if "authenticated" in facts_map else (facts_map.get("auth") == "pass")
     if not isinstance(addr, str) or _has_ctrl(addr) or not ADDRESS.fullmatch(addr.strip()):
         return False, None
-    return passed, addr.strip().lower()
+    return passed, addr.strip()
 
 
 def _resolve_send_recipients(

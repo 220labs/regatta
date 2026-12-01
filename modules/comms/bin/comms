@@ -90,7 +90,7 @@ def cmd_accounts(a: argparse.Namespace) -> int:
 def cmd_contacts(a: argparse.Namespace) -> int:
     if a.match is not None:
         if ("@" in a.match or commslib.ADDRESS.search(a.match)
-                or commslib.PHONE_IN_TEXT.search(a.match) or commslib.is_numberish(a.match)):
+                or commslib.PHONE_IN_TEXT.search(commslib._fold(a.match)) or commslib.is_numberish(a.match)):
             raise commslib.Refused("refused: a verb takes a name, never an address")
     caller, book = _open_book()
     rows = commslib.visible_contacts(book, caller, channel=a.channel, match=a.match)
