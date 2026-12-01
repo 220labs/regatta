@@ -1446,22 +1446,35 @@ def sheep_notes():
     not installed; quiet while every entry is gated. On a Mac where the control daemon is paired,
     also what `sheep control` would fix and a plist only `pair` repairs (session-listen B1); a new
     repo, when it is the only thing to fix, is added to the daemon's folders here, one line saying so
-    (sheep's control_heal; control-autoadd, 2026-11-14)."""
+    (sheep's control_heal; control-autoadd, 2026-11-14). A login dir never hooked or an entry ungated is gated
+    here, and regatta's Codex entries trusted through Codex (sheep's hooks_heal; hooks-everywhere, 2026-11-28)."""
     if os.environ.get("CLAUDE_HOOK_NO_SHEEP"):  # the suites (the switch checkpoint.py and keel use for the page mirror too): this Mac's hooks and daemon are not theirs
         return []
     import common  # noqa: E402 — sheep is keel's: through common.tool(), absent → nothing
     tool = common.tool("sheep")
+    # a login dir never hooked has no "sessionpipe"; any hooked one lets the heal seed the dark ones (hooks-everywhere)
     lives = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / "settings.json",
-             Path("~/.claude/settings.json").expanduser()]  # a login dir never hooked has no "sessionpipe"
+             Path("~/.claude/settings.json").expanduser()]
+    lives += sorted(Path("~").expanduser().glob(".claude[-_.]*/settings.json"))
     try:
         if not tool or not tool.exists() or not any(p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
                                         for p in lives):
             return []
         mod = common.load_source("sheep", str(tool))
-        total, _, _, _, dark = mod.hook_totals()
     except Exception as exc:  # never worth a session start
         return [f"⚠ sheep check: {exc}"]
     out = []
+    try:  # sheep's hooks_heal (hooks-everywhere, 2026-11-28): a login dir never hooked or an ungated entry is gated,
+        # and regatta's Codex entries trusted through Codex, where vendor-hooks' rule gates this host's sessions; the
+        # notes below then read what is left. A sheep from before it only notes, as before.
+        heal = getattr(mod, "hooks_heal", None)
+        out.extend(heal() if heal else [])
+    except Exception as exc:  # cq: broad-except a heal never blocks a session start
+        out.append(f"⚠ sessionpipe heal: {exc}")
+    try:
+        total, _, _, _, dark = mod.hook_totals()
+    except Exception as exc:  # cq: broad-except never worth a session start
+        return out + [f"⚠ sheep check: {exc}"]
     if total["ungated"]:
         out.append(f"⚠ sessionpipe: {total['ungated']} hook entr{'y' if total['ungated'] == 1 else 'ies'} "
                    f"without the vault's gate — run {tool} gate")

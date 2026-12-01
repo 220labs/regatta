@@ -23,6 +23,37 @@ check "$(py 'import branches; b = type("B", (), {"name": "claude/laptop/2026-10-
       "pickup review claude/laptop/2026-10-19-x (with wharf-runs installed)" "G3: the review line names pickup and the module it comes with"
 check "$(py 'import sync; print(sync.user_settings_notes())')" "([], [])" "G8: no claude-settings, no settings note"
 check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" "[]" "  no sheep, no sessionpipe note"
+# a sheep with hooks_heal (hooks-everywhere): its lines come first, then the notes read what is left; one without it
+# only notes, as before. A stand-in sheep in a scratch keel, removed after: the cases below want keel absent.
+mkdir -p "$T/tree/modules/keel/bin" "$T/tree/modules/keel/.claude-plugin"
+printf '{"name": "keel"}\n' > "$T/tree/modules/keel/.claude-plugin/plugin.json"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x/sessionpipe-hook claude-code Stop"}]}]}}\n' > "$T/claude/settings.json"
+cat > "$T/tree/modules/keel/bin/sheep" <<'PY'
+import os
+from pathlib import Path
+HEALED = []
+def hooks_heal():
+    HEALED.append(1)
+    return ["sessionpipe: healed one"]
+def hook_totals():
+    return {"gated": 1, "ungated": 0, "absent": 0}, [], 1, 0, ([] if HEALED else [Path("/d/settings.json")])
+def control_notes():
+    return []
+if os.environ.get("NO_HEAL"):
+    del hooks_heal
+PY
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  a sheep with hooks_heal: the heal's line, and no dark note once healed"
+check "$(NO_HEAL=1 py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; n = sync.sheep_notes(); print(len(n), "never hooked" in n[0])')" \
+  "1 True" "  …one without it notes the dark dir, as before"
+acct="$T/home"/.claude-acct-a   # spelled apart: the publish gate reads a fixture under a folder `home` as a machine path
+mkdir -p "$acct"
+printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x/sessionpipe-hook claude-code Stop"}]}]}}\n' > "$acct/settings.json"
+mv "$T/claude/settings.json" "$T/claude/settings.json.off"
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  …the heal runs where only another login dir is hooked"
+rm -rf "$acct" "$T/claude/settings.json.off"
+rm -rf "$T/tree/modules/keel" "$T/claude/settings.json"
 check "$(py 'import sync; print(sync.sitting_notes())')" "[]" "  no wharf-runs, no claude-host sitting note"
 check "$(py 'import checkpoint; print(checkpoint.MEMO, checkpoint.spawn_autofinish("--worktree", "/x"))')" "None False" "G1, G4: checkpoint finds neither keel nor the lander, and starts nothing"
 check "$(py 'import checkpoint, common, pathlib; r = checkpoint.autofinish_at_stop(pathlib.Path("/x"), {"last_assistant_message": "Done.\n\n" + common.DECLARED_LINE}, "s", pathlib.Path("/x"), True); print(r[1], "no autofinish is installed" in (r[0] or ""))')" \

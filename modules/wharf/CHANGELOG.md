@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `hooks/sync.py`: session start runs keel's `sheep` `hooks_heal` before its sessionpipe notes, so a login dir never
+  hooked or an ungated entry is gated, and regatta's Codex entries trusted through Codex, instead of a note an unattended
+  run never reads (hooks-everywhere, 2026-11-28). A sheep without it only notes, as before.
 - `/finish` step 1: a check red with no CI line red, or a failed UNRUN command, goes through wharf-runs' `check
   --main-red` before it counts as failed; a land verdict counts as passed and its `main-red.md` heads the report and PR
   body (the finish-stops study's D2-B). The owner's closing line names a red the compare did not clear.
