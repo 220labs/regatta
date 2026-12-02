@@ -469,6 +469,32 @@ def run_suite(T: Path) -> None:
     dnofrom = commslib.decide(book, open_caller, "reply", "me", {"from": "not-an-address", "authenticated": True})
     check("reply without single valid From address refuses",
           (str(dnofrom), dnofrom.handles), ("refused: the message has no single From address", ()))
+    fold_book = commslib.compile_book(
+        reg_data,
+        {"v": 1, "accounts": [{"id": "me", "rig": "gmail", "address": em("me", "corp.example"),
+                               "scopes": ["public"], "read": "listed", "cap": 20}], "contacts": [
+            {"name": "Strasse Example", "scopes": ["public"], "send": "auto",
+             "handles": {"mail": em("strasse", "corp.example")}},
+            {"name": "Jo List", "scopes": ["public"], "send": "auto", "handles": {"mail": em("jo,evil", "x.example")}},
+            {"name": "Jos\u00e9 Same", "scopes": ["public"], "send": "auto", "handles": {"mail": em("a", "x.example")}},
+            {"name": "Jose\u0301 Same", "scopes": ["public"], "send": "auto", "handles": {"mail": em("b", "x.example")}},
+        ]},
+        [], home=hm, projects=projects,
+    )
+    dss = commslib.decide(fold_book, open_caller, "reply", "me",
+                          {"from": em("stra\u00dfe", "corp.example"), "authenticated": True}, sends_today=0)
+    dup = commslib.decide(fold_book, open_caller, "reply", "me",
+                          {"from": em("STRASSE", "Corp.Example"), "authenticated": True}, sends_today=0)
+    check("a reply matches a From by A-Z lowering only: straße@ is not strasse@, STRASSE@ is",
+          (dss.unknown_sender, str(dup), dup.handles), (True, "send", (em("strasse", "corp.example"),)))
+    check("a mail handle holding a comma closes, and a From holding one refuses",
+          (commslib.decide(fold_book, open_caller, "send", "me", ["Jo List"], sends_today=0).handles,
+           str(commslib.decide(fold_book, open_caller, "reply", "me",
+                               {"from": em("x,attacker", "evil.example"), "authenticated": True}))),
+          ((), "refused: the message has no single From address"))
+    check("a name in NFC and in NFD is one name: both close as twins",
+          [str(commslib.decide(fold_book, open_caller, "shape", "", n)) for n in ("Jos\u00e9 Same", "Jose\u0301 Same")],
+          ["a name two contacts share"] * 2)
 
     # Cross-confidential-scope isolation: beta never learns which shared entry acme overrode.
     beta_caller = commslib.caller_scope(cwd=projects / "beta", sid=None, reg_path=reg_file, home=hm)

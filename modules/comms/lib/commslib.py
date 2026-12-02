@@ -44,7 +44,9 @@ CHANNEL = {
 }
 DEFAULT_CAP = 10
 # Each address pattern starts only at a token start: unanchored, a long token with no `@` cost quadratic time.
-ADDRESS = re.compile(r"(?<![^@\s<>])[^@\s<>]+@[^@\s<>]+\.[A-Za-z]{2,}")
+# A handle or From may hold no list separator, quote, bracket or backslash: a mail parser reads a local part
+# holding a comma as two recipients. A quoted local part refuses, failing closed.
+ADDRESS = re.compile(r"(?<![^@\s<>])[^@\s<>,;:\"()\[\]\\]+@[^@\s<>,;:\"()\[\]\\]+\.[A-Za-z]{2,}")
 _SCRUB_ADDRESS = re.compile(r"(?<![^\s@<>])[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
 # Any token still holding an `@` after the address pass (an IDN domain, a dotless or bracketed host):
 # output never prints one, whatever its shape.
@@ -709,20 +711,34 @@ def entry_tier(entry: Mapping[str, Any]) -> str:
     return ",".join(entry["scopes"])
 
 
+def _name_key(text: object) -> str:
+    """A name or id as twins and lookups compare it: NFC first, so a composed and a decomposed spelling match."""
+    return unicodedata.normalize("NFC", str(text)).casefold()
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _addr_key(address: str) -> str:
+    """A mail address as a reply matches it: A-Z lowered, every other character exact (spec/sender.md step 6).
+    casefold() would match an eszett to a double s, a different mailbox; a non-ASCII mismatch reads unknown."""
+    return address.translate(_ASCII_LOWER)
+
+
 def find(
     items: Sequence[dict[str, Any]],
     key: str,
     value: str,
     caller: Caller,
 ) -> dict[str, Any] | None:
-    hits = [i for i in items if str(i.get(key)).casefold() == str(value).casefold() and sees(caller, i)]
+    hits = [i for i in items if _name_key(i.get(key)) == _name_key(value) and sees(caller, i)]
     hits.sort(key=lambda i: not is_conf(i))
     return hits[0] if hits else None
 
 
 def contact_by_address(book: Mapping[str, Any], caller: Caller, address: str) -> dict[str, Any] | None:
     hits = [c for c in book["contacts"]
-            if c["handles"].get(MAIL, "").casefold() == address.casefold() and sees(caller, c)]
+            if _addr_key(c["handles"].get(MAIL, "")) == _addr_key(address) and sees(caller, c)]
     hits.sort(key=lambda c: not is_conf(c))
     return hits[0] if hits else None
 
@@ -878,7 +894,7 @@ def _mark_twins(book: dict[str, Any]) -> None:
         live = [e for e in book[kind] if not e["_closed_by"]]
         for e in live:
             if any(o is not e and o["_file"] == e["_file"]
-                   and str(o.get(key)).casefold() == str(e.get(key)).casefold() for o in live):
+                   and _name_key(o.get(key)) == _name_key(e.get(key)) for o in live):
                 e["_twin"] = "a%s %s two %s share" % ("n" if key == "id" else "", key, kind)
     live_contacts = [c for c in book["contacts"] if not c["_closed_by"]]
     for c in live_contacts:
@@ -897,7 +913,7 @@ def _mark_twins(book: dict[str, Any]) -> None:
     for a in live_accts:
         if a["_file"] is None and "_twin" not in a:
             over = frozenset(o["_file"] for o in live_accts
-                             if o["_file"] is not None and str(o["id"]).casefold() == str(a["id"]).casefold())
+                             if o["_file"] is not None and _name_key(o["id"]) == _name_key(a["id"]))
             if over:
                 a["_twin"] = "an account id a confidential scope's book also holds: the scope's stands"
                 a["_over"] = over
