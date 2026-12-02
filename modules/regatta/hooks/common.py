@@ -2890,8 +2890,9 @@ def account_rows(accounts, home=None, orca=None):
     writes it for a login it finds while `_default` is off, or with --off). `_default` is orca-sync's
     input only, so turning it off never moves a login already synced. An entry's `false` also turns
     a registry row of Orca's off on this Mac; it never turns on a row the registry parked. Copies;
-    never raises. ORCA optionally supplies the same checked snapshot as account_home(),
-    preserving the caller's read-failure decision without another file read."""
+    never raises, bar a non-dict ORCA. ORCA optionally supplies the same checked snapshot as
+    account_home(), preserving the caller's read-failure decision without another file read: the
+    caller checks its shape, since reading a bad one as `{}` would drop its logins unseen."""
     rows = [dict(a) for a in accounts or [] if isinstance(a, dict)]
     if orca is None:
         try:

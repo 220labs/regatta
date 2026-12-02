@@ -39,6 +39,8 @@ class Connectors(unittest.TestCase):
         self.rows_path = self.config / "lighthouse" / "connectors.json"
         self.registry_path = self.config / "wharf" / "repos.json"
         self.accounts_path = self.config / "lighthouse" / "accounts.json"
+        # another login's home on this Mac: a home named here must exist to count as one
+        (self.root / "w-config").mkdir()
         self.write(self.accounts_path, {"accounts": [{"label": "acct-w", "home": str(self.user / ".claude")}]})
         self.registry = {"repos": {"privy": {}, "public": {}},
                          "scopes": {"scope-w": {"repos": ["privy"], "confidential": True}}}
@@ -70,6 +72,9 @@ class Connectors(unittest.TestCase):
                 args += ["--login", label]
             if transcript:
                 args += ["--transcript", str(transcript)]
+            if self.env.get("CLAUDE_PROJECT_DIR"):
+                # the hook reads its start folder from the environment; explain is told it
+                args += ["--project-dir", self.env["CLAUDE_PROJECT_DIR"]]
         result = subprocess.run(args, input=json.dumps(data), env=self.env, capture_output=True,
                                 text=True, timeout=30)
         self.assertEqual(result.stderr, "")
@@ -290,6 +295,35 @@ class Connectors(unittest.TestCase):
         self.write(self.rows_path, {"closed": ["slack"], "servers": {
             "*": {self.server: "open"}, "acct-w": {"plugin_example_other": "scope-w"}}})
         self.assertEqual(self.identity_main(explain=True)[0], 3)
+
+    def test_stale_orca_home_is_no_home_here(self):
+        # An Orca read-back whose recorded home is gone on this Mac names no home here.
+        self.identity_rows("orca")
+        self.write(self.user / ".claude" / "account-orca.json", {"acct-w": {"home": str(self.root / "orca-gone")}})
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.root / "orca-new")
+        (self.root / "orca-new").mkdir()
+        number, reason = self.identity_main()
+        self.assertEqual(number, 6)
+        self.assertIn("acct-w", reason)
+        self.assertEqual(self.identity_main(missing_core=True)[0], 6)
+
+    def test_explain_judges_its_own_start_not_the_callers(self):
+        self.rows("scope-w")
+        script = MODULE / "hooks" / "connector_guard.py"
+
+        def explain(env, *extra):
+            result = subprocess.run([sys.executable, str(script), "--explain", self.server, *extra],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            return json.loads(result.stdout)["verdict"]
+
+        bare = {k: v for k, v in self.env.items() if k != "CLAUDE_PROJECT_DIR"}
+        # a session started outside that cd'd in is refused by the hook; explain told so agrees
+        self.env["CLAUDE_PROJECT_DIR"] = str(self.outside)
+        self.expect(5, False, cwd=self.inside)
+        self.assertEqual(explain(bare, "--cwd", str(self.inside), "--project-dir", str(self.outside)), 5)
+        # an inherited project dir is the caller's, never the session's: --cwd alone judges a start there
+        self.assertEqual(explain(dict(bare, CLAUDE_PROJECT_DIR=str(self.outside)), "--cwd", str(self.inside)), 4)
+        self.assertEqual(explain(bare, "--cwd", str(self.inside)), 4)
 
     def test_identity_tear_leaves_servers_no_login_row_names(self):
         self.write(self.user / ".claude" / "account-orca.json", [])

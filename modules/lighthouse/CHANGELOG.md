@@ -82,6 +82,9 @@
   failed read, so a re-link (`ln -sfn`) between a check and the read cannot pass; and an unmatched session
   where a login named in the row has no home here (an Orca login not read back, with or without the core)
   refuses, naming `account orca-sync`. `--explain` refuses a tool name or a key holding `__` (verdict 7).
+- `connector_guard`: a login whose recorded home is gone on this Mac (a stale Orca read-back) counts as
+  no home here, so an unmatched session refuses its server rather than read `*`; `--explain` judges the
+  session it names, its start folder `--project-dir` (default `--cwd`), never the caller's `CLAUDE_PROJECT_DIR`.
 - `connector_guard`: where a login row names the server, failed accounts or Orca identity reads
   refuse rather than fall to a wildcard row; only successfully unlabeled sessions use `*`. Both core readers share a checked Orca snapshot,
   including the core-missing fallback, so a later failed read cannot erase a login's scope row.

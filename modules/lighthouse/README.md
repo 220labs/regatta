@@ -314,10 +314,11 @@ paths share one worktree cache; expiry emits verdict 6. The independent hook kee
 30-second timeout and sets `onFailure: "block"` for an outer timeout or startup failure
 ([hook failure policy](https://code.claude.com/docs/en/hooks.md#block-the-action-when-a-hook-fails)).
 Nothing reads tool arguments, keeps replies or writes a connector log.
-`python3 <module>/hooks/connector_guard.py --explain SERVER [--cwd DIR] [--login LABEL] [--transcript PATH]`
+`python3 <module>/hooks/connector_guard.py --explain SERVER [--cwd DIR] [--project-dir DIR] [--login LABEL] [--transcript PATH]`
 prints JSON (`verdict`, `decision`, `reason`), exiting 0 for pass or 3 for refusal. Hook passes are
 silent, refusals are PreToolUse deny JSON. Supply the hook's `transcript_path` to preserve its
-start proof after changing directory outside the scope. The overlay must wire this hook in each login's settings
+start proof after changing directory outside the scope, and `--project-dir` the folder the session
+started in (default `--cwd`; the caller's own `CLAUDE_PROJECT_DIR` is never read). The overlay must wire this hook in each login's settings
 before it protects those sessions; the plugin's hooks.json wires installed-plugin sessions.
 The guard sees local Claude Code tool calls, never Duet or claude.ai chats. A server renamed so its
 key has no closed fragment needs the rig's separate address check to discover it.

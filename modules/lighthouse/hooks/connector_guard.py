@@ -166,7 +166,12 @@ def login(named=()):
                 return row["label"]
         # An unmatched session may be a named login with no home here: a `via: orca` row or an
         # implicit Orca login orca-sync never read back on this Mac. Only unmatched sessions pay.
-        homed = {row.get("label") for row in candidates if account_home(row) is not None}
+        # a recorded home that is gone on this Mac (a stale Orca read-back) is no home here either
+        homed = set()
+        for row in candidates:
+            path = account_home(row)
+            if path is not None and os.path.isdir(path):
+                homed.add(row.get("label"))
         gone = sorted(str(label) for label in named if label not in homed)
         if gone:
             raise IdentityUnreadable(f"{orca_file} (no home here for {', '.join(f'`{g}`' for g in gone)}: "
@@ -277,7 +282,21 @@ def main():
         parser.add_argument("--cwd", help="default: the current directory, read inside the judge's own refusal")
         parser.add_argument("--login")
         parser.add_argument("--transcript", help="the hook's transcript_path, to preserve session-start proof after cd")
+        parser.add_argument("--project-dir", help="the folder the session started in, as the hook's "
+                            "CLAUDE_PROJECT_DIR; default: --cwd, never the caller's own")
         args = parser.parse_args()
+        # judge the session named here, not the caller's: Bash carries no CLAUDE_PROJECT_DIR, and an
+        # inherited one would judge the caller's start folder beside --cwd
+        start = args.project_dir or args.cwd
+        if not start:
+            try:
+                start = os.getcwd()
+            except OSError:  # a deleted cwd: the judge below refuses it
+                start = None
+        if start:
+            os.environ["CLAUDE_PROJECT_DIR"] = start
+        else:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
         if not word(args.explain) or "__" in args.explain:
             # a tool name here would be split at its first `__` and judge another server
             print(json.dumps(verdict(7, False, "SERVER is a server key, not a tool name"), ensure_ascii=False))
