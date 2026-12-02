@@ -4577,7 +4577,8 @@ def resume_shape(new, op, capped):
         if host and host != h and new.get("pinned_why") and not new.get("pin_kind"):
             return "held elsewhere: %s (%s)" % (host, new.get("pinned_why"))
         if not (host == h and new.get("pin_kind") in ("typed", "login")):
-            new.update(host=h, pin_kind="", prefer="", pinned_why=held.get("why") or "answers wait in its worktree here")
+            why = keep_diverged(new.get("pinned_why") if host == h else None, held.get("why"))
+            new.update(host=h, pin_kind="", prefer="", pinned_why=why or "answers wait in its worktree here")
             new.pop("pin_why", None)
         try:
             claude_turn(new)
@@ -12130,11 +12131,9 @@ def _sweep(a, ctx):
                 except Exception as x:
                     need = e.get("pinned_why")
                     event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
-                if str(e.get("pinned_why") or "").startswith("diverged work:") and isinstance(need, str) \
-                        and unread_verdict(need):
-                    # an origin that did not answer proves nothing: the diverged hold stands until a read answers, so
-                    # one blip never turns it into a claimable held pin (the fourth landing's review)
-                    need = e.get("pinned_why")
+                # an origin that did not answer, or has no such branch, proves nothing: the diverged hold stands until a
+                # read answers, so one blip never turns it into a claimable held pin (the fourth landing's review)
+                need = keep_diverged(e.get("pinned_why"), need)
                 if typed_div and need and not str(need).startswith("diverged work:"):
                     # a typed pin's host is the person's: only a diverged hold rides on it, and a reconciled branch's
                     # other local reason is no pin of its own (no later sweep would re-judge it)
@@ -14373,6 +14372,7 @@ def free_fields(e, repo, h, t, qid):
         need, broke = None, True
         event("held-here-unread", key=qid, host=h, why="%s: %s" % (type(x).__name__, x))
     if need:
+        need = keep_diverged(e.get("pinned_why") if held else None, need)
         f.update(host=h, prefer="", pinned_why=need)
         event("pinned-at-end", key=qid, host=h, why=need)
     elif held and not broke:
@@ -14472,11 +14472,23 @@ def tree_git_dir(wt):
 
 UNREAD_PREFIX = "origin did not answer"
 UNREAD_MARK = "origin's ancestry unread"
+GONE_MARK = "origin has no such branch"   # a verdict read while origin lacks the branch: no proof about a rewrite either
 
 
 def unread_verdict(need):
     """True for held_here's verdicts that say origin's side was not read (unread_hold, a silent origin)."""
     return need.startswith(UNREAD_PREFIX) or UNREAD_MARK in need
+
+
+def keep_diverged(cur_why, need):
+    """NEED, or CUR_WHY where CUR_WHY is a diverged hold and NEED proves nothing about origin's branch: a verdict whose
+    read of origin did not answer, or one read while origin has no such branch (a landed branch GitHub deleted). A
+    diverged hold waits for an answered read of origin's branch, on every road that rewrites a held pin (the sweep,
+    a run's end, a guarded resume, a scope's migration; the fifth landing's review)."""
+    cur = str(cur_why or "")
+    if cur.startswith("diverged work:") and isinstance(need, str) and (unread_verdict(need) or GONE_MARK in need):
+        return cur
+    return need
 
 
 def unread_hold(local_need, checked_out, tip, msg):
@@ -14531,7 +14543,9 @@ def origin_verdict(repo, wt, branch, tip, local_need, unread, checked_out, quiet
             card("queue-diverged", "local=held:" + key_of(repo, branch), {"repo": repo_word(repo), "branch": branch},
                  why + ": " + "; ".join(local_only), mark=tip + ":" + up, say=False)
         return why
-    return local_need or "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
+    need = local_need or "commits origin lacks in its %s here (%s)" % ("worktree" if checked_out else "branch", tip[:10])
+    # origin without the branch proves no rewrite away: said, so a diverged hold this meets is kept (keep_diverged)
+    return need if up else need + "; " + GONE_MARK
 
 
 def held_here(repo, branch, prepared_only=False, quiet=False):
@@ -15812,6 +15826,7 @@ def migrate_local(h=None):
                             new.update(host="", pin_kind="", prefer=h)
                             new.pop("pinned_why", None)
                         automatic_pin = new.get("host") == h and not new.get("pin_kind") and bool(new.get("pinned_why"))
+                        prior_why = new.get("pinned_why") if automatic_pin else None
                         if automatic_pin:
                             # enqueue's held pin, put here because this host is off the berths (the narrow round): judged again
                             # below, as a run's end judges one (free_fields), so the step moves once origin holds the work; no
@@ -15830,6 +15845,10 @@ def migrate_local(h=None):
                             except Exception:   # noqa: BLE001 — could not judge: kept here, the safe side
                                 need = "its worktree here could not be judged"
                                 need_unread = True
+                            if need_unread and str(prior_why or "").startswith("diverged work:"):
+                                need = prior_why
+                            else:
+                                need = keep_diverged(prior_why, need)
                             if need:
                                 if new.get("kind") == FINISH:
                                     held(loc, k, e, host=h, to=st.name, why=need + ": kept here")

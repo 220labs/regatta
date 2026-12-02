@@ -273,6 +273,13 @@ class ClaimableHere(unittest.TestCase):
         self.assertIn("commits origin lacks", self.q.held_here(str(repo), branch))
         subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "refs/heads/" + branch, local], check=True)
         self.assertIsNone(self.q.held_here(str(repo), branch))
+        # Origin without the branch (a landed branch GitHub deleted) proves no rewrite away: said, so a diverged hold
+        # this verdict meets is kept (keep_diverged; the fifth landing's review)
+        subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "-d", "refs/heads/" + branch], check=True)
+        gone = self.q.held_here(str(repo), branch)
+        self.assertTrue(gone.startswith("commits origin lacks in its worktree here"), gone)
+        self.assertIn(self.q.GONE_MARK, gone)
+        subprocess.run(["git", "--git-dir=" + str(remote), "update-ref", "refs/heads/" + branch, local], check=True)
         # Pending answers found first keep their hold when the landing receipt's read fails: a raise there would read
         # as no pin to its callers, freeing the step to a host without the answers (the landing review)
         pending.write_text('{}\n')
@@ -285,6 +292,30 @@ class ClaimableHere(unittest.TestCase):
             pending.unlink()
             with self.assertRaises(RuntimeError):   # nothing held before it: still no verdict, never "nothing held"
                 self.q.held_here(str(repo), branch)
+
+    def test_a_diverged_hold_waits_for_an_answered_read_on_every_road(self):
+        # a silent origin, or one without the branch, proves nothing: no road that rewrites a held pin turns a diverged
+        # hold into a claimable one (the sweep, a run's end, a guarded resume, a scope's migration; the fifth landing's review)
+        div = "diverged work: local aaa, origin bbb; 1 local-only commit to reconcile, listed in laptop's queue log"
+        silent = self.q.UNREAD_PREFIX + ", so this host's commits are not proved there"
+        dirty = "uncommitted work in its worktree here; " + self.q.UNREAD_MARK
+        gone = "commits origin lacks in its worktree here (aaa); " + self.q.GONE_MARK
+        for need in (silent, dirty, gone):
+            self.assertEqual(self.q.keep_diverged(div, need), div)
+        self.assertEqual(self.q.keep_diverged(div, "commits origin lacks in its worktree here (aaa)"),
+                         "commits origin lacks in its worktree here (aaa)", "an answered read replaces it")
+        self.assertIsNone(self.q.keep_diverged(div, None), "an answered read that holds nothing releases it")
+        self.assertEqual(self.q.keep_diverged("uncommitted work in its worktree here", silent), silent)
+        e = self.entry("d", host=HOST, pinned_why=div, running_on=HOST)
+        for need in (silent, gone):
+            with mock.patch.object(self.q, "held_here", return_value=need):
+                f = self.q.free_fields(dict(e), e["repo"], HOST, self.now, "q")
+            self.assertEqual((f.get("host"), f.get("pinned_why")), (HOST, div), "a run's end")
+            self.assertEqual(self.q.claim_refusal({**e, **f}), (div, False))
+        for need in (silent, gone):
+            new = dict(self.entry("d", host=HOST, pinned_why=div), args=[], needs=[])
+            self.assertIsNone(self.q.resume_shape(new, {"held": {"host": HOST, "why": need}}, False))
+            self.assertEqual(new["pinned_why"], div, "a guarded resume")
 
 
 if __name__ == "__main__":

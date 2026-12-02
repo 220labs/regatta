@@ -105,6 +105,9 @@
   fenced by its logins whose berths name the node included), and a confidential scope, one fenced by its logins too,
   never inherits the fleet. It writes queue-repos only when explicitly configured (an empty fence as `--queue-repo=`),
   and `add --like` no longer copies a queue fence. Builder clone sets remain unchanged.
+- Every road that rewrites a held pin keeps a diverged hold over a verdict that proves nothing about origin's branch
+  (`keep_diverged`): a run's end, a guarded resume and a scope's migration as the sweep did, and a verdict read while
+  origin has no such branch (a landed branch GitHub deleted) is marked so (model-pin-why's fifth landing).
 - one-sandbox S4: harness's research mode (the council's Codex arm) raises its seatbelt through the core's vendorbox
   `Box` in place of its inline composition; the proxy now starts after the box is shared and the CLI staged, as
   council's arms always did. test_harness gains a two-process case: an arm's box under a council run root, made
