@@ -308,8 +308,11 @@ class Refused(Exception):
     pass
 
 
+LASTING_RPC = (-32600, -32601, -32602)   # JSON-RPC: invalid request, method not found, invalid params
+
+
 class Lasting(Refused):
-    """A Codex trust refused for a reason no retry within the hour fixes (no CLI here, an error answer, a file Codex
+    """A Codex trust refused for a reason no retry within the hour fixes (no CLI here, a request this Codex cannot take, a file Codex
     lists none of): trust_lines keeps it as a held mark keyed to the file's trust_digest(), so it is said once per
     change of the file, its review records or the CLI, never at every hour's first start."""
 
@@ -813,6 +816,12 @@ def ag_entry(base, enabled=True):
     return out
 
 
+def bare_seed(base):
+    """True when BASE is a bare quoted `/…/sessionpipe-hook`: no wrapper, interpreter, argument or shell expansion.
+    The one test for a seed trusted with no person reviewing it (builder_hooks, codex_wanted)."""
+    return bool(re.fullmatch(r'"(/[^"\n]+/sessionpipe-hook)"', base or "")) and not any(c in base for c in ("$", "`", "\\"))
+
+
 def builder_hooks(name):
     """Exactly the optional reporting hooks a headless builder may trust.
 
@@ -821,8 +830,7 @@ def builder_hooks(name):
     gate itself must be the installed one, even when SHEEP_GATE overrides the writer.
     """
     base = seed_command()
-    match = re.fullmatch(r'"(/[^"\n]+/sessionpipe-hook)"', base or "")
-    if not match or any(c in base for c in ("$", "`", "\\")):
+    if not bare_seed(base):
         raise Refused("the installed sessionpipe seed is not a bare sessionpipe-hook")
     _base_exe(base, name)
     if GATE != default_gate() or not GATE.is_file():
@@ -1368,7 +1376,12 @@ class CodexRpc:
                 continue
             if isinstance(m, dict) and m.get("id") == i:
                 if "error" in m:
-                    raise Lasting(f"codex app-server refused: {str(m['error'])[:200]}")
+                    err = m["error"]
+                    code = err.get("code") if isinstance(err, dict) else None
+                    # only a request this Codex cannot take lasts (an older one answers an unknown method -32600,
+                    # probed on 0.166.0); any other error is a plain refusal, tried again after the hour's backoff
+                    kind = Lasting if code in LASTING_RPC else Refused
+                    raise kind(f"codex app-server refused: {str(err)[:200]}")
                 return m.get("result")
 
     def _stop(self):
@@ -1444,6 +1457,8 @@ def codex_wanted(extra=()):
     seed = seed_command()
     if not seed:
         raise Refused("no sessionpipe entry to read the seed from")
+    if not bare_seed(seed):   # Codex's /hooks review is the one review such a seed would skip: the owner's, not ours
+        raise Lasting("the installed sessionpipe seed is not a bare sessionpipe-hook; review it in codex → /hooks")
     return {c["command"] for ev in CODEX_EVENTS for c in _cmds(hook_group(seed, "codex", ev))} | set(extra)
 
 

@@ -495,6 +495,31 @@ lines = s.trust_lines(CX, False)
 check(any("TypeError" in x for x in lines), False, "a malformed group in hooks.json is never blamed on Codex's answer")
 CX.write_text(body)
 unstamp()
+
+print("round 3's fixes: a seed with shell is never trusted unattended, a passing error answer is no lasting one")
+s.seed_command = lambda: f'"{L}"; echo injected; "{L}"'
+try:
+    try:
+        s.codex_wanted()
+        check("trusted", "lasting", "a seed carrying shell")
+    except s.Lasting as exc:
+        check("not a bare sessionpipe-hook" in str(exc), True,
+              "a seed carrying shell is refused for good, as builder_hooks refuses it: left to the owner's /hooks")
+finally:
+    s.seed_command = real_seed
+(HOME / ".codex" / "stub-trust.json").write_text("{}\n")   # Codex forgot every review: all of ours owed
+if s.held_mark(CX).exists():
+    s.held_mark(CX).unlink()
+os.environ["STUB_REFUSE"] = "write"   # the stub's -32000: a server error, not a request Codex cannot take
+try:
+    lines = s.trust_lines(CX, False)
+finally:
+    del os.environ["STUB_REFUSE"]
+check((lines[0].startswith("Codex's review not recorded (codex app-server refused"), s.held_mark(CX).exists(),
+       s.codex_owed(CX) > 0), (True, False, True),
+      "a server error answer is stamped for the hour, never held: the file stays owed")
+CX.write_text(body)
+unstamp()
 for m in (s.held_mark(CX), s.trusted_mark(CX)):
     if m.exists():
         m.unlink()
