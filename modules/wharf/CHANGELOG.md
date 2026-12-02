@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `hooks/sync.py` runs the overlay's `bootstrap.sh --config` at a session start where its primary checkout moved since
+  the config dir's last run (`regatta/.config-at`): under claude-host only, in a detached child bounded by
+  `REGATTA_CONFIG_BUDGET` (300 s), logged in `regatta/.config-run.log`, a failure said once at the next start;
+  `REGATTA_CONFIG_ON_MOVE=off|inline` (config-on-move, 2026-12-02).
 - Quality's fallback regressions also run the core suite's reporting path, checking that its CI output retains
   the WAIVER and affected filename on success, lint failure and tool failure.
 

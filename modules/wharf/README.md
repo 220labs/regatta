@@ -12,7 +12,7 @@ returns ordinary curation to its raw-backup proof. Review and merge gates still 
 | Piece | What it does |
 | --- | --- |
 | `hooks/checkpoint.py` | the checkpoint commit per turn, the one-writer lock per worktree, and the denies: no write on a primary's `main`, no bare push, no branch or worktree deletion by an agent. Opt-in per repo (`.claude/workflow.json`); a deny hook, so with no core it refuses rather than passes |
-| `hooks/sync.py` | at session start: `main` fast-forwarded from origin, dead sessions' worktrees committed and pushed, landed branches archived, one note |
+| `hooks/sync.py` | at session start: `main` fast-forwarded from origin, dead sessions' worktrees committed and pushed, landed branches archived, one note; under claude-host, the overlay's `bootstrap.sh --config` in a detached, bounded child where its primary checkout moved since the config dir's last run (`regatta/.config-at`) |
 | `hooks/branches.py`, `hooks/carried.py` | the branch survey and the proof a branch's content is on `main`; what one branch carries from another |
 | `hooks/worktree_allow.py` | EnterWorktree and ExitWorktree into any repo's `.claude/worktrees/` never ask |
 | `libexec/pr` | the branch's pull request without `gh`: `regatta pr status | ready | strays | route | merge | carried | restack | carry | stuck` — outside `bin/`, since `/usr/bin/pr` wins on a stock PATH |

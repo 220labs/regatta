@@ -239,4 +239,73 @@ for typo in --dryrun -n; do
 done
 out=$(CLOCK_LAUNCH_DIR="$T/la" sh "$M/install.sh" --schedule --dry-run extra 2>&1); rc=$?
 check "$rc|$(ls -A "$T/la" | wc -l | tr -d ' ')" "2|0" "  a word after --dry-run: a usage error"
+
+echo "sync.py: the overlay's bootstrap.sh --config where its checkout moved (config-on-move, 2026-12-02)"
+# A stand-in overlay, a primary checkout on main whose bootstrap.sh logs each run (its verb and HEAD) into the config
+# dir it was given; that dir's marker names it. The session start's two steps (config_notes, spawn_config) run from
+# sync.py as a module, in place (REGATTA_CONFIG_ON_MOVE=inline) unless a case says otherwise, under a pinned claude-host.
+export REGATTA_CONFIG="$T/ovl-config"; OV="$T/ovl"; mkdir -p "$(cfg_own regatta)"
+OG() { git -C "$OV" -c user.name=fixture -c user.email=fixture "$@"; }
+git init -q -b main "$OV"
+cat > "$OV/bootstrap.sh" <<'SH'
+#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+echo "$1 $(git -C "$d" rev-parse --short HEAD)" >> "$REGATTA_CONFIG/runs"
+[ -f "$d/fail" ] && { echo "regatta config: a key not written" >&2; exit 1; }
+[ -f "$d/hang" ] && { sleep 30; echo late; }
+echo "  regatta config: 3 of 3 values"
+SH
+OG add bootstrap.sh && OG commit -qm one
+echo "$OV" > "$(cfg_own regatta/overlay)"
+# the core loads under a marker only with its private keys (B2b): neutral ones
+echo Owner > "$(cfg_own regatta/owner)"; : > "$(cfg_own regatta/guarded)"; echo "$T/usage" > "$(cfg_own regatta/log-dir)"; echo "$T/u/projects" > "$(cfg_own regatta/projects)"
+cat > "$T/cfgstart.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sync", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for n in m.config_notes():
+    print(n)
+m.spawn_config()
+PY
+cfgstart() { REGATTA_CLAUDE_HOST="${CH-1}" REGATTA_CONFIG_ON_MOVE="${MODE-inline}" python3 "$T/cfgstart.py" "$M/hooks/sync.py"; }
+runs() { grep -c -- --config "$REGATTA_CONFIG/runs" 2>/dev/null || echo 0; }
+head1=$(OG rev-parse HEAD)
+out=$(cfgstart)
+check "$(runs)|$out" "1|" "a first start with no stamp: --config once (its last run unknown), nothing said"
+check "$(cat "$(cfg_own regatta/.config-at)")" "$(cd "$OV" && pwd -P) $head1" "  the stamp: the overlay and the HEAD it ran at"
+check "$(grep -c '3 of 3 values' "$(cfg_own regatta/.config-run.log)")|$(stat -c %a "$(cfg_own regatta/.config-run.log)" 2>/dev/null || stat -f %Lp "$(cfg_own regatta/.config-run.log)")" "1|600" \
+  "  its output in the log, the config dir's alone (0600)"
+out=$(cfgstart); check "$(runs)|$out" "1|" "the overlay unmoved: no --config, nothing said"
+echo two > "$OV/two.txt"; OG add two.txt; OG commit -qm two
+CH=0 cfgstart > /dev/null; check "$(runs)" 1 "moved, outside claude-host: no --config (a Drive link may block an ungranted process)"
+MODE=off cfgstart > /dev/null; check "$(runs)" 1 "moved, REGATTA_CONFIG_ON_MOVE=off: no --config"
+cfgstart > /dev/null; check "$(runs)|$(tail -1 "$REGATTA_CONFIG/runs")" "2|--config $(OG rev-parse --short HEAD)" "moved, under claude-host: --config again, at the new HEAD"
+check "$(cat "$(cfg_own regatta/.config-at)")" "$(cd "$OV" && pwd -P) $(OG rev-parse HEAD)" "  the stamp moved with it"
+OG worktree add -q -b claude/x "$T/ovl-wt" 2>/dev/null; echo "$T/ovl-wt" > "$(cfg_own regatta/overlay)"
+echo w > "$T/ovl-wt/w.txt"; git -C "$T/ovl-wt" add w.txt; git -C "$T/ovl-wt" -c user.name=fixture -c user.email=fixture commit -qm w
+cfgstart > /dev/null; check "$(runs)" 2 "a marker naming a worktree of the overlay: never its copy of the table"
+echo "$OV" > "$(cfg_own regatta/overlay)"
+OG checkout -q --detach; echo three > "$OV/three.txt"; OG add three.txt; OG commit -qm three; d3=$(OG rev-parse HEAD)
+cfgstart > /dev/null; check "$(runs)" 2 "a primary off its main branch (a pinned, detached HEAD): no --config"
+OG checkout -q main; OG merge -q --ff-only "$d3"
+touch "$OV/fail"; out=$(cfgstart)
+check "$(runs)|$out" "3|" "moved, and --config fails: run once, nothing said in the start that ran it (its notes are read before the run)"
+check "$(cat "$(cfg_own regatta/.config-at)")" "$(cd "$OV" && pwd -P) $(OG rev-parse HEAD)" "  the stamp written all the same: a failing table waits for the next move"
+out=$(MODE=off cfgstart)
+case "$out" in *"⚠ the overlay's config: ovl's bootstrap.sh --config at $(OG rev-parse --short=8 HEAD): exit 1 — regatta config: a key not written"*) r=said;; *) r="$out";; esac
+check "$r" said "  the next start says the failure, its last line and the log"
+out=$(MODE=off cfgstart); check "$out" "" "  once: the start after says nothing"
+out=$(cfgstart); check "$(runs)|$out" "3|" "  and no retry until the overlay moves"
+rm -f "$OV/fail"; touch "$OV/hang"; echo four > "$OV/four.txt"; OG add four.txt; OG commit -qm four
+s=$(date +%s); REGATTA_CONFIG_BUDGET=2 cfgstart > /dev/null; e=$(( $(date +%s) - s ))
+check "$(runs)|$([ "$e" -lt 15 ] && echo bounded || echo "took $e s")" "4|bounded" "a --config past its budget: killed, the start never waits it out"
+out=$(MODE=off cfgstart)
+case "$out" in *"no end within 2 s"*) r=said;; *) r="$out";; esac; check "$r" said "  and said at the next start"
+rm -f "$OV/hang"; echo five > "$OV/five.txt"; OG add five.txt; OG commit -qm five
+MODE= cfgstart > /dev/null
+for _ in $(seq 1 100); do [ "$(runs)" = 5 ] && break; sleep 0.1; done
+check "$(runs)" 5 "the hook's own road (REGATTA_CONFIG_ON_MOVE unset): a detached child runs it"
+for _ in $(seq 1 100); do grep -q "$(OG rev-parse HEAD)" "$(cfg_own regatta/.config-at)" && break; sleep 0.1; done
+out=$(MODE=off cfgstart); check "$out" "" "  a green run after a failure: the failure is not said again"
+unset REGATTA_CONFIG
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

@@ -20,6 +20,7 @@ root modules/wharf-runs/bin/dispatch-rc 2 — (one in its docstring) the overlay
 root modules/wharf-runs/bin/rc-hosts 2 — the overlay's scripts, and bin/claude-host.c, which the host launcher is built from
 root modules/wharf/bin/review-gate 1 — launcher_repo(): the small lane keeps bin/autofinish's launcher repo, the overlay checkout's name, off the one-reviewer road (since review-gate's small lane, carried at coding-deps-test's landing)
 root modules/wharf-runs/bin/yard-node 1 — whether the overlay is among the checkouts a yard node carries (private file)
+root modules/wharf/hooks/sync.py 1 — config on move: a session start runs the overlay's bootstrap.sh --config where its primary checkout moved (config-on-move, 2026-12-02)
 root modules/lighthouse/bin/account 5 — overlay(), its wrapper: fix lines name the overlay's bootstrap.sh by path (the wrapper's def, its overlay_root call, one call of it, two docstrings)
 root modules/lighthouse/bin/health 1 — the daily health job runs the overlay's bootstrap.sh --check where there is one
 root modules/lighthouse/lib/health_ff.py 1 — the shared primary-checkout pass fast-forwards the overlay's checkout beside the core's (since health's shared fast-forward pass, carried at coding-deps-test's re-landing)
@@ -53,4 +54,6 @@ marker modules/wharf-runs/bin/clock 1 — the docstring: with an overlay a missi
 marker modules/wharf-runs/bin/dispatch 1 — a run's fence keeps the overlay's checkout (the marker's path) among the paths it may read
 marker modules/wharf-runs/bin/orca-host 1 — the docstring: with an overlay a missing key is an error
 marker modules/wharf-runs/node/agent.payload.yaml 1 — the node's path unit watches the marker (private file)
+marker modules/wharf-runs/node/node-up.py 2 — config on move: the timer pass finds the overlay's clone by the marker --config wrote, and the header says so (private file; config-on-move, 2026-12-02)
 marker modules/wharf/lib/knowledge.py 2 — installed or not decides whether a missing atlas role is named (and its docstring)
+marker modules/wharf/hooks/sync.py 1 — the docstring: config on move finds the overlay's checkout by the marker (config-on-move, 2026-12-02)

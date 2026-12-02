@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A node's `yard-link.timer` pass (`node-up.py clones`) runs the overlay's `--config` again where the overlay's clone
+  moved since its last run there (`regatta/.config-at`, which `up` writes too), inside `up`'s put-backs: the node's
+  pause, its own walk, never the Macs' kick keys, and this node's own `wharf-runs/features` rows as node-up last
+  wrote them; bounded, one at a time with `up`, a failure said once. `yard-node words` also pushes the Drive vault's
+  `regatta/fleet/` values into each node's config dir at the same path, by the word list's rules (hash-compared,
+  0600, never over a later edit there), the vault read in a bounded child (config-on-move, 2026-12-02).
 - dispatch's `--after` merge and run-vendor's merge of main install the clone's union and keel merge drivers first
   (after-merge-drivers), with wharf's `list-merge install`, as sync.py does at a session start. A builder clone no session
   opened had neither, so a seed's `Routed:` line and a landing's `Status:` line, adjacent in one plan header, conflicted as

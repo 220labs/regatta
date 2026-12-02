@@ -69,6 +69,9 @@ export CLAUDE_HOOK_NO_AUTOFINISH=1
 export CLAUDE_HOOK_NO_MIDTURN_PUSH=1
 export USAGE_DATA="$T/udata" USAGE_HOST="testhost" USAGE_CONFIG="$T/no-usage.json"
 export CLAUDE_HOOK_NO_BRANCH_LOG=1
+# Nor the overlay's --config (sync.py's spawn_config): a caller's config dir names a real overlay, and a session start
+# under claude-host would run its bootstrap.sh against that dir. test_tend.sh's own cases lift it, on a stand-in overlay.
+export REGATTA_CONFIG_ON_MOVE=off
 R=$(pwd -P)
 WA="$R/.claude/worktrees/a"
 WB="$R/.claude/worktrees/b"

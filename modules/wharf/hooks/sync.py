@@ -108,6 +108,20 @@ missing or of another version, by a detached child that checks each archive's su
 could not fetch is said once at a later start, one line a tool. REGATTA_TOOLS_FETCH=inline runs it in place, any
 other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB (a suite keeps the hooks offline).
 
+At every start too, after the fast-forwards, the overlay's `bootstrap.sh --config` where its checkout moved since the
+config dir's last --config (config-on-move, 2026-12-02: the owner's "config reaches every host with no new tool";
+nothing re-ran it after a pull, so values drifted from the table): the overlay is the `regatta/overlay` marker's
+checkout, only its primary on its main branch (never a worktree's copy of the table), and "moved" is its HEAD against
+`regatta/.config-at`, the `<overlay> <sha>` its last --config here ran at, so a move by any road counts (this pass,
+/finish's merge, health --ff-only) and a first start after this landed runs it once. A detached child runs it,
+bounded by REGATTA_CONFIG_BUDGET seconds (300; its process group killed past that, never waited on), one at a time
+(a lock beside the stamp), its output in `regatta/.config-run.log` (0600); the stamp is written whatever it did, so a
+failing table is said once at a later start, then waits for the next move. Only under claude-host, the core's
+claude_host(): --config opens the config dir's Drive links, which an ungranted responsible process blocks on with a
+prompt nobody sees (the root AGENTS.md's Drive-link trap); off macOS it is never True, so a Linux node's sessions leave
+it to node-up's timer pass, which puts the node's own keys back around it. REGATTA_CONFIG_ON_MOVE works as
+REGATTA_TOOLS_FETCH does (off, or inline).
+
 Rate-limited to once per SYNC_EVERY per repo, since many sessions start in a day. Stdlib
 only; never blocks a session from starting; offline is a quiet no-op.
 
@@ -1558,9 +1572,147 @@ def tools_notes():
     return [f"quality tools: {l}" for l in text.splitlines()]
 
 
+CONFIG_ON_MOVE_ENV = "REGATTA_CONFIG_ON_MOVE"   # unset or empty: detached; `inline`: in place (the suite); else off
+CONFIG_AT = "regatta/.config-at"            # in the config dir: `<overlay> <sha>` of its last --config (node-up's too)
+CONFIG_LOG = "regatta/.config-run.log"      # the last run's output, whole up to 64 KB
+CONFIG_FAILED = "regatta/.config-run.failed"   # one line while the last run failed, said once (CONFIG_FAILED.said)
+
+
+def config_budget():
+    try:
+        return float(os.environ.get("REGATTA_CONFIG_BUDGET") or 300)
+    except ValueError:
+        return 300.0
+
+
+def config_stamp(root, sha):
+    return f"{Path(root).resolve()} {sha}"
+
+
+def config_due():
+    """(overlay checkout, its HEAD) where its bootstrap.sh --config is owed here (the header), else None."""
+    import common  # noqa: E402 — lazily, as everywhere here
+    if not common.claude_host():
+        return None
+    root = common.overlay_root()
+    if root is None or not (root / "bootstrap.sh").is_file():
+        return None
+    prim = primary(root)
+    if prim is None or prim != root.resolve():
+        return None   # a worktree's copy (or no checkout): only the primary's table is the one the owner landed
+    if git(prim, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main_branch(prim):
+        return None   # a detached (pinned) or other branch: its table is no landed one
+    sha = git(prim, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
+    if not sha:
+        return None
+    try:
+        if (common.CONFIG / CONFIG_AT).read_text().strip() == config_stamp(prim, sha):
+            return None
+    except OSError:
+        pass
+    return prim, sha
+
+
+def config_run(root, sha):
+    """The overlay's --config at SHA, once (the lock; a second child finds the stamp current), bounded, logged; the
+    stamp written whatever it did, and a failure kept for config_notes. Never raises past a lock it holds."""
+    import fcntl
+    import signal
+    import common  # noqa: E402
+    root = Path(root)
+    cfg = common.CONFIG
+    (cfg / "regatta").mkdir(parents=True, exist_ok=True)
+    with open(cfg / "regatta" / ".config-run.lock", "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return   # another start's child has it, and stamps it
+        try:
+            if (cfg / CONFIG_AT).read_text().strip() == config_stamp(root, sha):
+                return
+        except OSError:
+            pass
+        if git(root, "rev-parse", "-q", "--verify", "HEAD").stdout.strip() != sha:
+            return   # moved again since the start judged it: the next start runs the newer one
+        log = cfg / CONFIG_LOG
+        tmp = log.with_name(f".{log.name}.{os.getpid()}.tmp")
+        budget, why = config_budget(), None
+        # output to a file, never a pipe: a grandchild stuck in a Drive read would hold a pipe open past the kill
+        with open(tmp, "w") as out:
+            os.chmod(tmp, 0o600)
+            out.write(f"== {time.strftime('%Y-%m-%d %H:%M:%S')} {root}/bootstrap.sh --config at {sha[:12]}\n")
+            out.flush()
+            try:
+                p = subprocess.Popen(["bash", str(root / "bootstrap.sh"), "--config"], cwd=str(root),
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+                try:
+                    rc = p.wait(timeout=budget)
+                    why = None if rc == 0 else f"exit {rc}"
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)   # the whole group; never waited on after (a Drive read may not die)
+                    except OSError:
+                        pass
+                    why = f"no end within {budget:.0f} s"
+            except OSError as exc:
+                why = f"{type(exc).__name__}: {exc}"
+            out.write(f"== {why or 'ok'}\n")
+        try:
+            text = tmp.read_text(errors="replace")
+            if len(text) > 65536:
+                text = text[:2048] + "\n…\n" + text[-60000:]
+            write_atomic(log, text)
+            os.chmod(log, 0o600)
+        finally:
+            tmp.unlink(missing_ok=True)
+        write_atomic(cfg / CONFIG_AT, config_stamp(root, sha) + "\n")
+        failed = cfg / CONFIG_FAILED
+        if why:
+            last = [l.strip() for l in text.splitlines()[1:-1] if l.strip()][-1:] or [""]
+            write_atomic(failed, f"{root.name}'s bootstrap.sh --config at {sha[:8]}: {why}"
+                         + (f" — {last[0][:200]}" if last[0] else "") + f" (the log: {log})\n")
+        elif failed.exists():
+            write_atomic(failed, "")   # emptied, never unlinked: a parallel start's config_notes may be reading it
+
+
+def spawn_config():
+    """config_run() in a detached child where config_due() says one is owed; nothing under REGATTA_CONFIG_ON_MOVE=off."""
+    mode = os.environ.get(CONFIG_ON_MOVE_ENV, "")
+    if mode not in ("", "inline"):
+        return
+    due = config_due()
+    if not due:
+        return
+    if mode == "inline":
+        config_run(*due)
+        return
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--config-run", str(due[0]), due[1]],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def config_notes():
+    """The last --config's failure, once per distinct line (tools_notes' way)."""
+    import common  # noqa: E402
+    record = common.CONFIG / CONFIG_FAILED
+    said = record.with_name(record.name + ".said")
+    try:
+        text = record.read_text()
+    except FileNotFoundError:
+        return []
+    if text == (said.read_text() if said.exists() else ""):
+        return []
+    write_atomic(said, text)
+    return [f"⚠ the overlay's config: {l}" for l in text.splitlines() if l.strip()]
+
+
 def main():
     if sys.argv[1:2] == ["--tools-run"]:  # spawn_tools' detached child
         fetch_tools()
+        return
+    if sys.argv[1:2] == ["--config-run"] and len(sys.argv) == 4:  # spawn_config's detached child (common: core_path)
+        config_run(Path(sys.argv[2]), sys.argv[3])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "--worktrees":
         repo = primary(Path(sys.argv[2] if len(sys.argv) > 2 else ".").expanduser())
@@ -1683,6 +1835,14 @@ def main():
             tools.append(f"⚠ quality tools: {exc}")
     for_user.extend(tools)
     for_model.extend(tools)
+    config = []   # the overlay's --config where its checkout moved (config-on-move): after every fast-forward above
+    for step in (config_notes, spawn_config):   # apart, as the tools': a spawn that raises never drops a note said
+        try:
+            config += step() or []
+        except Exception as exc:  # cq: broad-except a config fault never costs the session start
+            config.append(f"⚠ the overlay's config: {exc}")
+    for_user.extend(config)
+    for_model.extend(config)
     for_user.extend(merge_driver_note(repos))  # the owner's: set once per repo, said once
     sheep = sheep_notes()  # both readers: the model can run the fix, the owner sees the leak
     for_user.extend(sheep)
