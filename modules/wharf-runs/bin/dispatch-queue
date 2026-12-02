@@ -11198,6 +11198,7 @@ def logbook_card(kind, qid, e, why):
                     "`dispatch %s --person` (typed by a person) queues it again, or `dispatch %s --cancel` ends it" % (b, b))
             body = ("The queue's job %s (%s) ended on %s, parked: %s\n\nNothing was removed. %s."
                     % (qid, e.get("branch") or "?", h, why, road))
+            note = "Again on %s: %s" % (h, why)
         elif kind == "queue-diverged":
             title = "Queue: %s needs branch reconciliation (%s)" % (qid, kind)
             body = ("The worktree on %s and origin diverged: %s\n\nThe local commits are preserved. No run may start "

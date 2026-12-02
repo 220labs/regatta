@@ -922,6 +922,22 @@ ok(not list(ob.glob("*.json")) and not ((ob / "kept").is_dir() and list((ob / "k
    "  flush deletes it as sent: nothing kept, no queue-kept card")
 for t_ in ("Queue: fleet:repo--x parked (queue-parked)", "Queue: fleet:repo--x kept in an outbox (queue-kept)"):
     ok(bool(q.CARD_TITLE.match(t_)), "the closer reads a %s card's title (%s)" % (t_.split("(")[-1].rstrip(")"), t_))
+# every logbook kind files its card: a fleet parked card lost its note in model-pin-why's rebase, and the broad except
+# turned the UnboundLocalError into a `logbook` event, no issue (its finish review)
+class _Ask:
+    helmlib = SimpleNamespace(guard_unread=lambda: False, guarded=lambda r: False)
+    def __init__(self): self.notes = []
+    def issue_note(self, title, body, note, *a, **k): self.notes.append((title, note)); return (5, True, None)
+    def issue_open(self, *a, **k): return (5, None)
+for kind_ in q.LOGBOOK_CARDS:
+    ask_, evs_ = _Ask(), []
+    with patch.object(q.common, "config_lines", return_value=["o/logbook"]), \
+            patch.object(q, "helm_ask", return_value=(ask_, None)), patch.object(q, "host_name", return_value="hostA"), \
+            patch.object(q, "card_issue", return_value=(None, None, False)), \
+            patch.object(q, "event", side_effect=lambda *a, **k: evs_.append(k)):
+        q.logbook_card(kind_, "fleet:repo--x", {"branch": "b", "repo": "r"}, "why")
+    ok(not [x for x in evs_ if "Error" in str(x.get("why") or "")] and ask_.notes,
+       "  a fleet %s card reaches the logbook (%s)" % (kind_, evs_ or ask_.notes))
 pj = dict(ljob("pc"), state=q.DONE, proof={"road": "cancelled", "by": "laptop"}, done_at=900)
 it = {"title": "Queue: fleet:repo--pc parked (queue-parked)", "created_at": "2026-11-28T00:00:00Z", "number": 7,
       "body": "The queue's job fleet:repo--pc (%s) ended on laptop, parked: x" % pj["branch"]}
