@@ -52,7 +52,11 @@ printf '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x/session
 mv "$T/claude/settings.json" "$T/claude/settings.json.off"
 check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
   "['sessionpipe: healed one']" "  …the heal runs where only another login dir is hooked"
-rm -rf "$acct" "$T/claude/settings.json.off"
+acct0="$T/home"/.claude-acct-0   # sorts first; its settings.json a folder, which no read takes
+mkdir -p "$acct0/settings.json"
+check "$(py 'import os; os.environ.pop("CLAUDE_HOOK_NO_SHEEP", None); import sync; print(sync.sheep_notes())')" \
+  "['sessionpipe: healed one']" "  …and a login dir whose settings.json will not read skips itself, never the heal"
+rm -rf "$acct0" "$acct" "$T/claude/settings.json.off"
 rm -rf "$T/tree/modules/keel" "$T/claude/settings.json"
 check "$(py 'import sync; print(sync.sitting_notes())')" "[]" "  no wharf-runs, no claude-host sitting note"
 check "$(py 'import checkpoint; print(checkpoint.MEMO, checkpoint.spawn_autofinish("--worktree", "/x"))')" "None False" "G1, G4: checkpoint finds neither keel nor the lander, and starts nothing"

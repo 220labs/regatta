@@ -1455,10 +1455,15 @@ def sheep_notes():
     # a login dir never hooked has no "sessionpipe"; any hooked one lets the heal seed the dark ones (hooks-everywhere)
     lives = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / "settings.json",
              Path("~/.claude/settings.json").expanduser()]
-    lives += sorted(Path("~").expanduser().glob(".claude[-_.]*/settings.json"))
+
+    def hooked(p):  # one login dir's file that will not read skips itself, never the heal for the rest
+        try:
+            return p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
     try:
-        if not tool or not tool.exists() or not any(p.exists() and "sessionpipe" in p.read_text(encoding="utf-8")
-                                        for p in lives):
+        lives += sorted(Path("~").expanduser().glob(".claude[-_.]*/settings.json"))
+        if not tool or not tool.exists() or not any(hooked(p) for p in lives):
             return []
         mod = common.load_source("sheep", str(tool))
     except Exception as exc:  # never worth a session start
