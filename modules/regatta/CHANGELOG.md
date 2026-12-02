@@ -17,6 +17,9 @@
   explicit lists narrow (`berths: []` admits nobody), and a confidential scope never inherits the fleet:
   without berths it stays on the judging host alone and clones nothing by inheritance, an open umbrella's
   berths included.
+- `account_rows` and `account_home` accept a checked Orca snapshot, allowing connector_guard
+  to preserve identity-read errors and use the same data for row order and home lookup.
+  Other callers retain the default file readers.
 - one-sandbox S4: council's arms enter `hooks/vendorbox.py`. A Spec's copy tree (the caller's git-made copy), seatbelt,
   proxy and withdrawn login are built (`NOT_BUILT` is empty), a Claude or agy arm off the seatbelt is refused, and any arm's copy needs the proxy and a withdrawn login (R4); `Box.seatbelt()` raises an arm's wall in council's old order (the box shared
   to the arm's user and the CLI staged, the proxy, the profile, the start probe failing closed, the arm's environment),
@@ -57,6 +60,8 @@
   the allowed methods otherwise, read once before any wait and with nothing PUT (a PR merged meanwhile reads back
   as merged, and an armed auto-merge of the owner's is waited for). A field REST leaves out (a push-only token) is read from GraphQL. Squash is never chosen, no setting
   is changed, and settings that do not read keep the old rebase call.
+- `scope_paths` accepts an optional worktree reader so connector_guard can share its cached
+  tree listings with the imported fence's scratch lookup; other callers keep the existing Git reader.
 - `regatta limit`: group and bounds declarations, a group list with drift, size bands, project overrides
   and preflighted flat presets (`lean`, `standard`, `thorough`). Preset changes carry the recipe and why in
   ordinary history rows; `--all` names builder logins with no road (naming only: a repository write's guard reads lighthouse's hosts as before). A scalar and its banded spelling compare equal, and `preset --project` refuses a recipe key that would reach every project. A repository `unset` whose adapter

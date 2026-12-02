@@ -2245,7 +2245,7 @@ def project_slug(path):
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
-def scope_paths(name, path=None, home=None, reg=None):
+def scope_paths(name, path=None, home=None, reg=None, worktrees=None):
     """[Path] — what a scope's sessions leave on this Mac, the paths the fence keeps out: per repo
     of the scope (its anchor, the knowledge repo, first) its checkout and every `git worktree list`
     entry, PROJECTS/transcripts/<repo>/, and each login dir's projects/<slug>/ for each of those
@@ -2254,7 +2254,9 @@ def scope_paths(name, path=None, home=None, reg=None):
     a reader matches that prefix, as sheep_gate's transcript test does. A copy outside a
     registered repo is not found. [] for a scope the registry lacks. REG: one read_registry() parse, so a
     caller judging several scopes reads one file (the "a fence walks every scope" trap; S6's scope_resolver).
-    Never raises."""
+    WORKTREES optionally supplies (top -> checkouts including top), so a caller can share its
+    per-call tree cache with another path reader. Otherwise Git is read here, as before. Never raises,
+    bar what WORKTREES raises (a caller's budget among them)."""
     repos, scopes = scope_registry(path) if reg is None else (reg.get("repos") or {}, reg.get("scopes") or {})
     if name not in scopes:
         return []
@@ -2278,13 +2280,16 @@ def scope_paths(name, path=None, home=None, reg=None):
             continue
         else:
             top = PROJECTS / key
-        trees = [top]
-        try:
-            r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
-                               capture_output=True, text=True, timeout=10, env=_git_clean_env())
-            trees += [Path(l[len("worktree "):]) for l in r.stdout.splitlines() if l.startswith("worktree ")] if r.returncode == 0 else []
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if worktrees is not None:
+            trees = worktrees(top)
+        else:
+            trees = [top]
+            try:
+                r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
+                                   capture_output=True, text=True, timeout=10, env=_git_clean_env())
+                trees += [Path(l[len("worktree "):]) for l in r.stdout.splitlines() if l.startswith("worktree ")] if r.returncode == 0 else []
+            except (OSError, subprocess.SubprocessError):
+                pass
         trees = [t for n, t in enumerate(trees) if os.path.realpath(t) not in {os.path.realpath(x) for x in trees[:n]}]
         for t in trees:
             add(t)
@@ -2831,15 +2836,17 @@ API = "https://api.github.com"
 _host = None
 
 
-def account_home(a, home=None):
+def account_home(a, home=None, orca=None):
     """A registry row's config dir, or None when it has none here — where bin/account's
     load_registry puts a placeholder path that is no dir. A `via: orca` row's dir is Orca's, read
     back per Mac into <home>/.claude/account-orca.json (docs/orca-accounts-2026-10-16.md); a row
-    with no home never reads as the cwd. `~` is `home`. Never raises."""
+    with no home never reads as the cwd. `~` is `home`. ORCA optionally supplies a checked
+    read-back snapshot instead of reading the file again. Never raises."""
     home = home or Path.home()
     try:
         if a.get("via") == "orca":
-            got = (json.loads(orca_file(home).read_text()).get(a.get("label")) or {}).get("home")
+            synced = json.loads(orca_file(home).read_text()) if orca is None else orca
+            got = (synced.get(a.get("label")) or {}).get("home")
         else:
             got = a.get("home")
         if not isinstance(got, str) or not got:
@@ -2874,7 +2881,7 @@ def orca_row(label, enabled=True, provider="claude"):
     return dict(json.loads(json.dumps(ORCA_ROW)), label=label, provider=provider, via="orca", implicit=True, enabled=enabled)
 
 
-def account_rows(accounts, home=None):
+def account_rows(accounts, home=None, orca=None):
     """The registry's rows, plus one row per Orca login orca-sync read back that no row names
     (the owner, 2026-10-16: "auto-picker gets all Orca accounts enabled by default, but there's a way to
     override during set up, or change it later at any point"). Such a row is `via: orca`, a
@@ -2883,13 +2890,17 @@ def account_rows(accounts, home=None):
     writes it for a login it finds while `_default` is off, or with --off). `_default` is orca-sync's
     input only, so turning it off never moves a login already synced. An entry's `false` also turns
     a registry row of Orca's off on this Mac; it never turns on a row the registry parked. Copies;
-    never raises."""
+    never raises. ORCA optionally supplies the same checked snapshot as account_home(),
+    preserving the caller's read-failure decision without another file read."""
     rows = [dict(a) for a in accounts or [] if isinstance(a, dict)]
-    try:
-        synced = json.loads(orca_file(home).read_text())
-        synced = synced if isinstance(synced, dict) else {}
-    except Exception:
-        synced = {}
+    if orca is None:
+        try:
+            synced = json.loads(orca_file(home).read_text())
+            synced = synced if isinstance(synced, dict) else {}
+        except Exception:
+            synced = {}
+    else:
+        synced = orca
     named = {a.get("label") for a in rows}
     for a in rows:
         e = synced.get(a.get("label"))
