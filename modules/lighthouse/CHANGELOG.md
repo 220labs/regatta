@@ -73,6 +73,18 @@
   `telegram-rig`'s credential files (`telegram-rig/bot.json` and `telegram-rig/api.json` in the config dir,
   `telegram-rig/user.session` in the state dir) across file tools and Bash on every host, keeping `ls`, `stat`,
   `ln -s` and `telegram-rig/config.json` allowed (`tests/hooks.sh`, `tests/parity.sh`).
+- `connector_guard`: the login is read only where a login's own row names the server, so an identity
+  tear leaves every other server as `*`, the closed list or no row decide (R10); with the overlay
+  installed a missing `accounts.json` refuses such a row, as `design_route` does; deeply nested rows
+  or identity JSON refuse rather than crash, and `--explain` keeps its 0-or-3 exit on a failure to judge,
+  a deleted current directory included; a dangling link on the rows file's folder or the config dir
+  reads as unreadable rows, never as no file. The overlay's missing `accounts.json` is judged at the
+  failed read, so a re-link (`ln -sfn`) between a check and the read cannot pass; and an unmatched session
+  where a login named in the row has no home here (an Orca login not read back, with or without the core)
+  refuses, naming `account orca-sync`. `--explain` refuses a tool name or a key holding `__` (verdict 7).
+- `connector_guard`: where a login row names the server, failed accounts or Orca identity reads
+  refuse rather than fall to a wildcard row; only successfully unlabeled sessions use `*`. Both core readers share a checked Orca snapshot,
+  including the core-missing fallback, so a later failed read cannot erase a login's scope row.
 - beacon: `/chat`'s `offer` no longer needs the hand-off sentence in English. Where the sink relays, the
   rules have the model start a reply it cannot answer with `[[handoff]]` and give the sentence in the
   visitor's language; the Worker strips the mark and offers the button. The resting line and a refusal
@@ -82,6 +94,15 @@
   so their recorded quota locks belong to the correct login. Parity fixtures clear the launcher's worktree path.
   A torn `.claude.json` reads as unknown, never as a leftover token file's seat, so the torn re-read still decides.
 
+- `connector_guard`: a 20-second total budget explicitly refuses a slow check in user space before the
+  outer timeout (a call stuck in the kernel falls to that timeout, which `onFailure: "block"` refuses); scope and scratch paths share their worktree reads, and hook failures block.
+  `--explain --transcript PATH` retains the hook's start proof after a directory change.
+- `connector_guard` (slack-rig S3): independent MCP scope guard, login rows over `*`, Slack closed by
+  default, including the claude.ai connector. Invalid rows refuse every MCP call; confidential rows
+  reuse the fence's session-start judgement and a checked registry snapshot; empty scope paths
+  refuse. Open rows survive a missing core, but are forbidden for claude.ai keys.
+  `--explain` reports the same numbered verdict;
+  offline cases cover registry tears, scope paths, missing core, matcher isolation and median runtime.
 - The fence's one door (fence-start-door, 2026-10-31): secrets_guard's `door_ok` lets an attended session outside
   a confidential scope run exactly `pickup seed TOPIC --file BRIEF --no-start --repo REPO` and `dispatch BRANCH
   --next --repo REPO` into it (REPO a checkout of the scope's repos, BRIEF outside every scope), as one simple

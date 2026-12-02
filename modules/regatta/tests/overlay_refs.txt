@@ -50,6 +50,7 @@ marker modules/keel/bin/sheep 2 — sheep finds the overlay's .env without loadi
 marker modules/keel/hooks/sheep_gate.py 1 — installed or not decides whether an unreadable guarded list fails closed
 marker modules/lighthouse/bin/account 3 — installed or not decides whether a missing key file is an error (two reads, a docstring)
 marker modules/lighthouse/hooks/design_route.py 1 — the same, for the accounts file
+marker modules/lighthouse/hooks/connector_guard.py 1 — the same, for the accounts file: a missing registry refuses rather than reading as unlabeled
 marker modules/wharf-runs/bin/clock 1 — the docstring: with an overlay a missing clock key is an error (private file)
 marker modules/wharf-runs/bin/dispatch 1 — a run's fence keeps the overlay's checkout (the marker's path) among the paths it may read
 marker modules/wharf-runs/bin/orca-host 1 — the docstring: with an overlay a missing key is an error

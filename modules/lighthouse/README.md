@@ -25,6 +25,7 @@ from the secrets folders, the live settings file and the repos a login may not o
 | `bin/quiet-account` | a Mac account no one uses at the desktop (a service login, a vendor builder's user) stops indexing: `sudo sh quiet-account USER` disables media and photo analysis and Spotlight's per-user indexer in its GUI domain and logs its desktop session out, its gui-domain LaunchAgents with it (`--keep-session` leaves it); never a system account or the caller's own (by name or uid), never a logout of the account holding the screen unless `--console` says so, and an unknown or empty argument is refused |
 | `hooks/account_guard.py` | refuses a prompt in a repo the session's login may not open |
 | `hooks/secrets_guard.py` | closes the secrets folders, the coding CLIs' own logins, telegram-rig's credentials (`bot.json`, `api.json`, `user.session`), the mail rigs' clients and tokens, comms' books, proposed contacts and hash key, and the live settings file to agents, a confidential scope's paths to a session outside it (the fence), and atlas's vault to a Codex or Antigravity call |
+| `hooks/connector_guard.py` | refuses MCP calls outside their server row's confidential scope; Slack server keys, including `claude_ai_Slack`, require a row; `--explain SERVER` prints the same numbered verdict |
 | `hooks/vendor_hook.py` | runs the Claude PreToolUse guards unchanged, at once, inside Codex's or Antigravity's own hooks (`<cli> guards`): their payload in, one answer out; and adds the CLI's `Co-Authored-By` to its commits |
 | `bin/vendor-hooks` | `apply`, `check`, `homes`, `sessions`: that one named entry and a rules pointer in every Codex and Antigravity home this Mac has (`install.sh --vendor`), then keel's `sheep gate` where a hooks file reads never hooked; `sessions` is sheep's verdict on those files |
 | `hooks/design_route.py` | a new design artifact is made on the primary login, and shared as it is made |
@@ -220,8 +221,9 @@ an override is never exported.
 
 | Key | What | Read by | Override | Absent |
 | --- | --- | --- | --- | --- |
-| `lighthouse/accounts.json` | the login registry: labels, config dirs, rules (a link): per row optional `token_secret` (`<file>:<KEY>`, `<file>`, or `<KEY>` in `_secrets`, delivered by `account-tokens` to `<home>/.oauth-token`, mode 0600, 365 d from mint, doctor warning 30 d before; cannot serve Remote Control, Claude in Chrome or `--bound` work), and the soft/hard pairs `week_soft_max` (lifted by week pace at the reading's own sample time and by `pick --overdraw` up to `week_hard_max`; `reserve` raises it on `day` or `last_hours`, capped by a tightening per-row `budgets.json` or own live line), `week_hard_max` (lifted by nothing), `week_finish_hard_max` (launcher-receipt finish ceiling; lifted by nothing), `week_lend_hard_max` (hard week ceiling for repos outside the login's own scope or tenant, never lifted by pace or `--overdraw`; a value that is no number from 0 to 100 lends nothing), `window_soft_max` (5-hour soft ceiling, less 10 points per exhaustion in 7 days up to 30, lifted by 5-hour pace up to `window_hard_max`), `window_hard_max` (default 90 once the row, budgets.json's `*` or a live line sets a new window key; a row with old keys only keeps their reading; lifted by nothing), plus `overdraw` (true or false: whether `pick --overdraw` may lift the row past `week_soft_max`; absent, every row but the primary; any other value, never). Old keys (`week_max`, `window_max`, `free_below`, `pace_headroom`, `lend_max`, `reserve.week_max`) read as aliases; when a row sets both, the new key wins with one stderr note | `account`, `account-tokens`, `account_guard`, `design_route` | `ACCOUNTS_FILE` | one login, the default config dir; where the overlay is installed, an error: `account` stops, the two guards block |
+| `lighthouse/accounts.json` | the login registry: labels, config dirs, rules (a link): per row optional `token_secret` (`<file>:<KEY>`, `<file>`, or `<KEY>` in `_secrets`, delivered by `account-tokens` to `<home>/.oauth-token`, mode 0600, 365 d from mint, doctor warning 30 d before; cannot serve Remote Control, Claude in Chrome or `--bound` work), and the soft/hard pairs `week_soft_max` (lifted by week pace at the reading's own sample time and by `pick --overdraw` up to `week_hard_max`; `reserve` raises it on `day` or `last_hours`, capped by a tightening per-row `budgets.json` or own live line), `week_hard_max` (lifted by nothing), `week_finish_hard_max` (launcher-receipt finish ceiling; lifted by nothing), `week_lend_hard_max` (hard week ceiling for repos outside the login's own scope or tenant, never lifted by pace or `--overdraw`; a value that is no number from 0 to 100 lends nothing), `window_soft_max` (5-hour soft ceiling, less 10 points per exhaustion in 7 days up to 30, lifted by 5-hour pace up to `window_hard_max`), `window_hard_max` (default 90 once the row, budgets.json's `*` or a live line sets a new window key; a row with old keys only keeps their reading; lifted by nothing), plus `overdraw` (true or false: whether `pick --overdraw` may lift the row past `week_soft_max`; absent, every row but the primary; any other value, never). Old keys (`week_max`, `window_max`, `free_below`, `pace_headroom`, `lend_max`, `reserve.week_max`) read as aliases; when a row sets both, the new key wins with one stderr note | `account`, `account-tokens`, `account_guard`, `design_route`, `connector_guard` | `ACCOUNTS_FILE` | one login, the default config dir; where the overlay is installed, an error: `account` stops, the three guards block (`connector_guard` only where a login's own row names the server) |
 | `lighthouse/tenants.json` | the tenants: `{name: {repos, logins}}` (a link, kept off git) | `account`, `account_guard` | `TENANTS_FILE`; an `ACCOUNTS_FILE` other than the live key reads `<it>.tenants` | its last good copy, else the registry's own `tenants`, else none |
+| `lighthouse/connectors.json` | `{closed: [name fragments], servers: {login: {server: scope-or-open}}}`, copied whole from the overlay; a login's row beats `*`; `claude_ai_*` keys require a confidential scope | `connector_guard` | — | Slack names closed, no rows; unreadable or malformed, every MCP call refused |
 | `lighthouse/budgets.json` | the owner's ceilings, over the registry's rules: `{label: {week_soft_max, week_hard_max, week_finish_hard_max, week_lend_hard_max, window_soft_max, window_hard_max}}`, with `"*"` for global defaults across every row (precedence: `budgets.json` row, `budgets.json` `*`, registry row, code default; old `week_max`, `window_max`, `free_below`, `pace_headroom`, `lend_max` read as aliases; a `free_below` alone over a lower layer's `window_soft_max` keeps that soft line and its hard 90 and stays a floor below which the row runs whatever the pace), each 0–100 (`week_finish_hard_max` > 0), and `login_min_left` (hours, 0–720, 6 by default: a row whose login ends sooner is refused); `_` keys are comments (a link `account refresh` makes beside the tenants link's target; `{}` keeps the registry's rules); a per-row `week_soft_max` that tightens the row also caps its `reserve` window where lower, and an unmatched label other than `"*"` is named by doctor | `account`, `account_guard` | `ACCOUNT_BUDGETS`; an `ACCOUNTS_FILE` other than the live key reads `<it>.budgets` | the registry's own rules; torn, its last good copy, else those; a bad value is skipped, said on stderr (a bad `login_min_left` narrows to 720 h instead) |
 | `lighthouse/week-soft-max`, `lighthouse/week-hard-max`, `lighthouse/window-soft-max`, `lighthouse/window-hard-max` | live soft/hard ceilings (`<login>:<pct>`, `*:<pct>` for any login that sets no own rule in `accounts.json` or `budgets.json`, 0–100; `regatta limit set <key> '<login>:<pct>' --all --why '…'`), read by `account` over `budgets.json` and `accounts.json` on that host (`limit-read` is the trial reader) | `account` | — | `budgets.json` and `accounts.json` rules; a login's bad own line is no line, said once on stderr: on a soft key the lower of its `*:` line and the row's own rule serves, on a hard key its `*:` serves, and `limit-read` exits 2; a bad `*:` line serves nobody |
 | `lighthouse/week-finish-hard-max` | a landing's live hard week ceiling (`<login>:<pct>`, `*:<pct>`, above 0 and at most 100; `regatta limit set week-finish-hard-max '<login>:80' --all --why '…'`), read only on a launcher's `account pick --for finish` with its one-use pipe receipt where higher than the normal week ceiling (`finish ceiling`); lifted by nothing | `account pick`, from wharf-runs' finish launchers | — | `week_finish_hard_max` in `budgets.json` / `accounts.json`, else the normal week ceiling; malformed lines turn `*:` off with one stderr warning |
@@ -269,7 +271,7 @@ verb that needs it says so in one line and the rest runs (the design's G16–G18
 
 ## The guards
 
-`account_guard`, `secrets_guard` and `design_route` are deny hooks. `secrets_guard` imports
+`account_guard`, `secrets_guard`, `connector_guard` and `design_route` are deny hooks. `secrets_guard` imports
 nothing from the core, so it guards where the core is missing too; `account_guard` and
 `design_route` fail closed when the core is missing or broken (a refusal naming the repair). They
 stop accidents, not intent: each header says what it does not see.
@@ -277,6 +279,48 @@ stop accidents, not intent: each header says what it does not see.
 The mail and comms file wall also applies inside a confidential scope: its clients, tokens,
 proposed contacts and book stay closed in the anchor checkout's `.regatta` folder. The scope's
 fence closes the remaining state to outsiders. A commit message may name these paths; use the rigs' and comms' verbs to read mail and work with contacts.
+
+**Connector scopes.** `connector_guard` runs independently on `mcp__.*`. The server key is between
+`mcp__` and the next `__`; a malformed MCP name is refused. Rows in `lighthouse/connectors.json`
+give a server on a login to `open` or to a confidential scope. The label is the account registry's
+label for the session's Claude config dir (Orca homes included). A successful lookup with no
+label uses only `*`. The label is read only where a login's own row names the server: there,
+malformed or unreadable accounts or Orca identity data (or, with the overlay installed, a missing
+accounts file, judged at the read itself so a re-link cannot pass, or a login named there with no home
+on this Mac, such as an Orca login not read back, when the session matches no login) refuses with verdict 6 rather
+than fall to a wildcard row; other servers are judged by
+`*`, the closed list or nothing (R10). The label's identity read is once, and the core consumes the
+checked Orca snapshot; a confidential row's scope paths re-read the registry, where a tear can only
+refuse. Truly absent identity files otherwise retain their unconfigured behavior; dangling links refuse.
+A missing row refuses a key containing a closed fragment, without case, and prints the JSON row
+to add once the owner identifies the sign-in's scope. Other unlisted servers pass.
+No `open` row may name `claude_ai_*`: a connector shared across an account requires a scope.
+
+```json
+{"closed": ["slack"], "servers": {
+  "*": {"plugin_example_slack": "open"},
+  "acct-w": {"plugin_example_slack": "scope-w", "claude_ai_Slack": "scope-w"}
+}}
+```
+
+Scope rows need a readable core registry and a confidential scope; the imported `secrets_guard`
+start judgement decides inside, including project-dir and transcript proof, against a single scope
+snapshot and the core's scope paths. A missing or broken core refuses scope rows; open rows still
+pass. An empty set of scope paths never grants a row. A rows file that does not parse, a wrong
+key shape or a dangling rows link refuses every MCP call. Both top-level keys are required;
+unknown or duplicate keys are refused.
+The judge has a 20-second total budget, including login and scope lookups. Scope and scratch
+paths share one worktree cache; expiry emits verdict 6. The independent hook keeps its
+30-second timeout and sets `onFailure: "block"` for an outer timeout or startup failure
+([hook failure policy](https://code.claude.com/docs/en/hooks.md#block-the-action-when-a-hook-fails)).
+Nothing reads tool arguments, keeps replies or writes a connector log.
+`python3 <module>/hooks/connector_guard.py --explain SERVER [--cwd DIR] [--login LABEL] [--transcript PATH]`
+prints JSON (`verdict`, `decision`, `reason`), exiting 0 for pass or 3 for refusal. Hook passes are
+silent, refusals are PreToolUse deny JSON. Supply the hook's `transcript_path` to preserve its
+start proof after changing directory outside the scope. The overlay must wire this hook in each login's settings
+before it protects those sessions; the plugin's hooks.json wires installed-plugin sessions.
+The guard sees local Claude Code tool calls, never Duet or claude.ai chats. A server renamed so its
+key has no closed fragment needs the rig's separate address check to discover it.
 
 **The fence** (`secrets_guard`, since 2026-10-21): a scope the registry flags `"confidential": true`
 (wharf's `scopes set <scope> --confidential`) is closed to every session that started outside it
