@@ -15,7 +15,11 @@
   merge, and no override is taken. The verdict record is `<out>/main-red.json` and `main-red.md`, with a copy in the
   worktree's `<git dir>/claude/`. Every check run now writes `.check-run.json` (host, login, mode, HEAD, base, which
   commands CI covers) and `.check-commands.tsv` (rc, log, command) beside its summary, as `check_ci.py` does for its
-  local commands. 55 stops over 43 PRs in 33 days were a red main shared.
+  local commands. 55 stops over 43 PRs in 33 days were a red main shared. The branch's run must speak for its whole line: `.check-run.json`
+  also names the run's commands and whether it ran part of them (`--only`, `--builder`), and a run that did, or whose
+  summary names no line for one of its commands (a CI road's FAILED run ends before its UNRUN lines), stops. Main's
+  scope map is read through a link, as check's unattended road reads it, and names a command with no path word by its
+  first word, as check_scope.py does; an `--main-red` under `nohup` keeps its hangups ignored.
 - A node's `yard-link.timer` pass (`node-up.py clones`) runs the overlay's `--config` again where the overlay's clone
   moved since its last run there (`regatta/.config-at`, which `up` writes too), inside `up`'s put-backs: the node's
   pause, its own walk, never the Macs' kick keys, and this node's own `wharf-runs/features` rows as node-up last

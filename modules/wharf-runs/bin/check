@@ -532,8 +532,11 @@ run_meta() {
   if [ -n "${ci_line_read:-}" ]; then
     flag=""; for c in "${cmds[@]}"; do ci_covers "$c" && cov="$cov$c"$'\n'; done
   fi
+  local partial=""
+  [ ${#only[@]} -eq 0 ] || partial="--only ${only[*]}"
+  [ -z "$builder" ] || partial="${partial:+$partial, }--builder"
   python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" meta --worktree "$wt" --out "$out" --road "$1" \
-    ${flag:+"$flag"} --ci-covered "$cov" 2>/dev/null || true
+    ${flag:+"$flag"} --ci-covered "$cov" --commands "$(printf '%s\n' "${cmds[@]}")" --partial "$partial" 2>/dev/null || true
 }
 # CI answers after the contract is read; --local may only reuse an existing exact-tree green.
 # landing-only: what the isolated vendor user cannot run (no Claude login, no private publish word list);

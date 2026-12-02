@@ -151,11 +151,14 @@ def write_json(path, data):
 
 
 # --- the meta: what check writes beside its summary ------------------------------------------------------------------
-def meta(wt, out, road, ci_known, covered):
+def meta(wt, out, road, ci_known, covered, commands="", partial=""):
     """.check-run.json for this run, and its rows file emptied. Never fails check: a field that does not read is null,
-    and the judge stops on a null it needs."""
+    and the judge stops on a null it needs. COMMANDS is the run's whole line, so the judge can tell a run that said
+    nothing of a command (an --only run, a CI-road run that failed before its UNRUN lines) from one that passed it;
+    PARTIAL says why the run left part of the line out by request (--only, --builder)."""
     rec = {"version": 1, "host": host_name(), "login": login(), "mode": mode(), "worktree": os.path.realpath(wt),
            "road": road, "ci_known": bool(ci_known), "ci_covered": [c for c in covered.splitlines() if c.strip()],
+           "commands": [c for c in commands.splitlines() if c.strip()], "partial": partial or None,
            "head": None, "base": None, "dirty": None, "started": int(time.time())}
     try:
         rec["head"] = git(wt, "rev-parse", "HEAD")
@@ -180,6 +183,7 @@ class Run:
         self.no_verdict = []                        # (command or line, why)
         self.end = None
         self.ci_seen = False                        # a CI verdict line: `rc=… CI <name>` or `PASSED <when> CI`
+        self.lines = []                             # the summary's lines, as written
 
     @classmethod
     def read(cls, out):
@@ -213,6 +217,7 @@ class Run:
                 lines = [ln.rstrip("\n") for ln in f if ln.strip()]
         except OSError as e:
             raise Unreadable("%s: %s" % (r.out, e.strerror or type(e).__name__)) from None
+        r.lines = lines
         for line in lines:
             r.take(line, rows)
         if r.end is None:
@@ -378,6 +383,9 @@ def script_names(command):
             tilde = "~" + (w[len(home):] if home and w.startswith(home) else w)
             names |= {w, tilde, b, b[:-3] if b.endswith(".sh") else b}
             break
+    else:
+        if words:   # check_scope.py's script_of: no path word, so the first word names it (`make` for `make check`)
+            names |= {words[0], "~" + words[0], os.path.basename(words[0])}
     return names
 
 
@@ -441,9 +449,27 @@ def files_of(command, wt, base, scope_map):
     return sorted(mods | own), globs or []
 
 
+def _link_in_tree(wt, base, path):
+    """PATH at BASE, a link (mode 120000) followed one level to the path it names in the tree, as check's unattended
+    road reads the map; None for a link out of the tree."""
+    entry = git(wt, "ls-tree", base, "--", path, ok=(0, 128)) or ""
+    if not entry.startswith("120000"):
+        return path
+    target = git(wt, "cat-file", "blob", "%s:%s" % (base, path), ok=(0, 128)) or ""
+    p = os.path.normpath(os.path.join(os.path.dirname(path) or ".", target))
+    return None if not target or os.path.isabs(target) or p == ".." or p.startswith("../") else p
+
+
+def map_text(wt, base):
+    """main's scope map's text at BASE, `.claude` and the map each followed one level where a link; None for none."""
+    d = _link_in_tree(wt, base, ".claude")
+    p = d and _link_in_tree(wt, base, d + "/check-scope.json")
+    return git(wt, "show", "%s:%s" % (base, p), ok=(0, 128)) if p else None
+
+
 def read_scope_map(wt, base):
     """main's .claude/check-scope.json at the base ({} when there is none); one that does not read stops."""
-    text = git(wt, "show", "%s:.claude/check-scope.json" % base, ok=(0, 128))
+    text = map_text(wt, base)
     if text is None:
         return {}
     try:
@@ -461,7 +487,7 @@ def scope_says(command, line, wt, base, changed):
     change reaches the command: its dependencies, the paths a map places nowhere, a command no map names, all as the
     scoped run judges them, so the two judges never drift apart. Raises Unreadable when it gives no one verdict."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("CHECK_MAP")}
-    text = git(wt, "show", "%s:.claude/check-scope.json" % base, ok=(0, 128))
+    text = map_text(wt, base)
     if text is not None:
         env.update(CHECK_MAP_SRC="%s:.claude/check-scope.json" % base, CHECK_MAP=text, CHECK_MAP_REF=base)
     if command not in line:
@@ -556,6 +582,8 @@ def branch_verdicts(rec, runs, here, wt, head):
     commands CI covers; every reason a branch run cannot stand goes into REC."""
     stop = rec["reasons"].append
     verdict, ci_known, covered = collections.OrderedDict(), False, set()
+    for why in whole_line(runs[0]):
+        stop(why)
     for r in runs:
         m = r.meta
         for why in same_place(here, m, "the branch's run %s" % r.out):
@@ -582,6 +610,27 @@ def branch_verdicts(rec, runs, here, wt, head):
     for nv in rec["no_verdict"]:
         stop("no verdict — " + nv)
     return verdict, ci_known, covered
+
+
+def whole_line(r):
+    """Why the branch's own run (the first: the later ones are the compare's own --only runs of its UNRUN commands)
+    does not speak for the whole check line: it left part out by request, or a command of its line has no line in its
+    summary (a verdict, a SKIP, PASSED or ABSENT line, an UNRUN line, or CI's green over a command CI covers)."""
+    m = r.meta
+    if m.get("partial"):
+        return ["the branch's run %s ran part of the line (%s): judge a run of the whole line" % (r.out, m["partial"])]
+    cmds = m.get("commands")
+    if not isinstance(cmds, list) or not cmds:
+        return ["the branch's run %s does not say its check line (a meta older than this compare)" % r.out]
+    covered = set(m.get("ci_covered") or ()) if r.ci_seen and not r.ci_red else set()
+    said = [ln for ln in r.lines if not ln.startswith(("DONE ", "FAILED", "INTERRUPTED", "REFUSED"))]
+    out = []
+    for c in cmds:
+        if c in r.verdicts or c in r.unrun or c in covered:
+            continue
+        if not any(c in ln for ln in said):
+            out.append("the branch's run %s says nothing of `%s`: no verdict on it (%s)" % (r.out, c, r.end or "no end line"))
+    return out
 
 
 def main_run(rec, main_dir, here, wt, base):
@@ -771,7 +820,8 @@ def road(wt, out, check):
         raise Stopped("interrupted by signal %d" % n)
 
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, on_signal)
+        if signal.getsignal(s) != signal.SIG_IGN:   # bash's rule: a signal ignored at entry (nohup's HUP) stays so
+            signal.signal(s, on_signal)
     work = os.path.join(out, "main-red")
     for stale in (RECORD, REPORT):   # a caller polls for the record: an earlier compare's must not answer for this one
         try:
@@ -845,12 +895,14 @@ def main(argv):
     m.add_argument("--road", choices=("ci", "local"), required=True)
     m.add_argument("--ci-unknown", action="store_true")
     m.add_argument("--ci-covered", default="")
+    m.add_argument("--commands", default="")
+    m.add_argument("--partial", default="")
     c = sub.add_parser("cases")
     c.add_argument("log")
     a = ap.parse_args(argv)
     if a.verb == "meta":
         try:
-            meta(a.worktree, a.out, a.road, not a.ci_unknown, a.ci_covered)
+            meta(a.worktree, a.out, a.road, not a.ci_unknown, a.ci_covered, a.commands, a.partial)
         except OSError as e:
             print("check: no run meta written (%s)" % (e.strerror or type(e).__name__), file=sys.stderr)
         return 0

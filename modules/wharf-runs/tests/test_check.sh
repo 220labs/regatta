@@ -632,7 +632,9 @@ check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=
   "a command reads the whole tree unless its words show modules or main's map names it; a computed word reads it all"
 
 echo "--main-red: what fails closed"
-J() { python3 "$CC" judge "$T/wt-land" --branch "$1" --main "${2:-$T/land/main-red/main}" --write "$1" > /dev/null 2>&1; echo "$?:$(verdict "$1" | cut -c1-${3:-70})"; }
+# J <run> [<main run>]: exit and the whole verdict, never cut to a width: a long TMPDIR (a sandboxed session's) pushes a
+# reason's words past any fixed column, and `cut -c` counts bytes on Linux (AGENTS.md)
+J() { python3 "$CC" judge "$T/wt-land" --branch "$1" --main "${2:-$T/land/main-red/main}" --write "$1" > /dev/null 2>&1; echo "$?:$(verdict "$1")"; }
 cp -R "$T/land" "$T/nolog"; rm "$(ls "$T/nolog"/01-*.log)"
 check "$(J "$T/nolog" "" 300 | grep -c "^1:stop $T/nolog/01-suite.sh.log: No such file")" "1" "an unreadable log: stop"
 cp -R "$T/land" "$T/nometa"; rm "$T/nometa/.check-run.json"
@@ -685,6 +687,36 @@ check "$(J "$T/moved" "" 200 | grep -c "main's run is at [0-9a-f]*, older than t
 check "$(J "$T/land" "$T/land/main-red/main" 200 | grep -c 'judged [0-9a-f]*, and the worktree is at')" "1" "a branch run at another HEAD than the worktree's: stop"
 CHECK_HOST=elsewhere unscoped "$T/wt-land" "$T/bhost"
 check "$(J "$T/bhost" "$T/land/main-red/main" 200 | grep -c "the branch's run $T/bhost ran on host elsewhere")" "1" "a branch run from another host: stop"
+
+# the branch's run must speak for the whole line: one that ran part of it, or says nothing of a command, is no verdict
+cp -R "$T/moved" "$T/partial"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["partial"] = "--only suite.sh"; json.dump(d, open(p, "w"))' "$T/partial/.check-run.json"
+check "$(J "$T/partial" | grep -c 'ran part of the line (--only suite.sh)')" "1" "a branch run of part of the line (--only, --builder): stop"
+cp -R "$T/moved" "$T/noline"
+python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); del d["commands"]; json.dump(d, open(p, "w"))' "$T/noline/.check-run.json"
+check "$(J "$T/noline" | grep -c 'does not say its check line')" "1" "a branch run whose meta names no line: stop"
+cp -R "$T/moved" "$T/unsaid"
+# a CI road's FAILED run ends before its UNRUN lines: a command of its line with no summary line at all
+python3 -c 'import os, sys
+d = sys.argv[1]
+for f in ("summary", ".check-commands.tsv"):
+    p = os.path.join(d, f)
+    s = [l for l in open(p) if not l.rstrip().endswith("bash host.sh")]
+    open(p, "w").writelines(s)' "$T/unsaid"
+check "$(J "$T/unsaid" | grep -c 'says nothing of `bash host.sh`')" "1" "a command of the run's line its summary never names: no verdict, stop"
+"$B/check" "$T/wt-land" --local --only host.sh --out "$T/only1" > /dev/null 2>&1
+check "$(J "$T/only1" | grep -c 'ran part of the line (--only host.sh)')" "1" "…a real --only run never reads as the whole line"
+
+# a map names a command with no path word by its first word, as check_scope.py's script_of does (`make` for `make check`)
+check "$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("cc", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.map_globs("make check", {"commands": {"make": ["src/"]}}))' "$CC")" "['src/*']" "a map key naming a command by its first word"
+# a map that is a link on main's tree is read through it, one level, as check's unattended road reads it
+mkdir -p "$T/maplink" && ( cd "$T/maplink" && git init -q && mkdir .claude conf && printf '{"commands": {}}\n' > conf/scope.json \
+  && ln -s ../conf/scope.json .claude/check-scope.json && git add -A && git -c user.name=t -c user.email=t@t commit -qm m ) > /dev/null 2>&1
+check "$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("cc", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.read_scope_map(sys.argv[2], "HEAD"))' "$CC" "$T/maplink")" "{'commands': {}}" "a scope map that is a link in main's tree: read through it"
 
 echo "--main-red: owed and unrun commands"
 # a CI road's UNRUN command (one CI's line does not cover): the compare runs it on the branch, and on main where red
