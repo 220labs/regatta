@@ -308,6 +308,12 @@ class Refused(Exception):
     pass
 
 
+class Lasting(Refused):
+    """A Codex trust refused for a reason no retry within the hour fixes (no CLI here, an error answer, a file Codex
+    lists none of): trust_lines keeps it as a held mark keyed to the file's trust_digest(), so it is said once per
+    change of the file, its review records or the CLI, never at every hour's first start."""
+
+
 def say(line=""):
     print(line, flush=True)
 
@@ -1290,7 +1296,7 @@ class CodexRpc:
     def __enter__(self):
         exe = codex_bin()
         if not exe:
-            raise Refused("no codex CLI on PATH")
+            raise Lasting("no codex CLI on PATH")
         # CODEX_HOME only where the caller has one, made absolute (a relative one would be read again from inside
         # itself, the child's cwd): Codex canonicalizes a given CODEX_HOME but keeps the home folder's .codex as written when none
         # is set (0.170.0, probed), and its review keys hold that path, so a set one on a host whose .codex folder is a
@@ -1362,7 +1368,7 @@ class CodexRpc:
                 continue
             if isinstance(m, dict) and m.get("id") == i:
                 if "error" in m:
-                    raise Refused(f"codex app-server refused: {str(m['error'])[:200]}")
+                    raise Lasting(f"codex app-server refused: {str(m['error'])[:200]}")
                 return m.get("result")
 
     def _stop(self):
@@ -1448,6 +1454,16 @@ def trusted_mark(path):
     return trust_stamp().parent / "sheep-trusted" / key
 
 
+def held_mark(path):
+    """Where trust_lines() keeps the trust_digest() of PATH a Lasting refusal was said for."""
+    m = trusted_mark(path)
+    return m.with_name(m.name + ".held")
+
+
+def mark_text(digest):
+    return f"{digest[0]} {digest[1] or ''}".strip() + "\n"
+
+
 def file_digest(path):
     import hashlib
     try:
@@ -1488,6 +1504,14 @@ def codex_owed(path):
     unreviewed(), when lighthouse loads), and at least 1 for a file that reads. A record whose hash is stale reads as
     reviewed in config.toml — this Mac's guard and sheep's PreToolUse entry sat `modified`, so unrun by Codex, with
     old hashes in place (found 2026-11-28) — so a changed file is asked of Codex, never judged from the records."""
+    try:   # a Lasting refusal said for exactly this file, records and CLI: not asked again until one changes
+        held = held_mark(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        held = None
+    if held:
+        now = trust_digest(path)
+        if now is not None and held == mark_text(now):
+            return 0
     try:
         seen = trusted_mark(path).read_text(encoding="utf-8").strip()
     except (OSError, ValueError):   # ValueError: a mark a disk fault left undecodable reads as no mark
@@ -1527,13 +1551,13 @@ def codex_trust(path, dry=False, extra=None):
     try:
         held = sum(len(_cmds(g)) for gs in ((read_settings(path) or {}).get("hooks") or {}).values()
                    if isinstance(gs, list) for g in gs if isinstance(g, dict))
-    except (OSError, ValueError, Refused, AttributeError):
+    except (OSError, ValueError, Refused, AttributeError, TypeError):   # a malformed group: Codex's own listing decides
         held = 0
     lines = []
     with CodexRpc(path.parent) as rpc:
         hooks = codex_hooks(path, rpc)
         if held and not hooks:
-            raise Refused(f"Codex listed none of the {held} hook entr{'y' if held == 1 else 'ies'} in {path}")
+            raise Lasting(f"Codex listed none of the {held} hook entr{'y' if held == 1 else 'ies'} in {path}")
         due = [h for h in hooks if not h.get("isManaged") and str(h.get("trustStatus")) in ("untrusted", "modified")]
         mine = [h for h in due if h.get("handlerType") in (None, "command") and h.get("command") in wanted]
         left_ours = [] if extra else [h for h in due if h not in mine and guard_command(h.get("command"))]
@@ -1561,7 +1585,9 @@ def codex_trust(path, dry=False, extra=None):
             with contextlib.suppress(OSError):
                 mark = trusted_mark(path)
                 mark.parent.mkdir(parents=True, exist_ok=True)
-                mark.write_text(f"{after_digest[0]} {after_digest[1] or ''}".strip() + "\n", encoding="utf-8")
+                mark.write_text(mark_text(after_digest), encoding="utf-8")
+            with contextlib.suppress(OSError):
+                held_mark(path).unlink()
     if mine:
         lines.append(f"{path}: {'would trust' if dry else 'trusted'} {len(mine)} of regatta's Codex entr"
                      f"{'y' if len(mine) == 1 else 'ies'} through Codex's own review")
@@ -1595,6 +1621,17 @@ REVIEW_AGAIN = ("Codex runs none of regatta's rewritten or unreviewed entries un
                 "then /hooks, and trust them")
 
 
+HOOKS_OFF = re.compile(r'^\[features\][ \t]*\n(?:(?!\[)[^\n]*\n)*?[ \t]*hooks[ \t]*=[ \t]*false\b', re.M)
+
+
+def codex_hooks_off(path):
+    """Whether config.toml beside PATH turns Codex's hooks feature off (`[features]`'s `hooks = false`)."""
+    try:
+        return bool(HOOKS_OFF.search((path.parent / "config.toml").read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def trust_lines(path, dry, rewrote=False):
     """codex_trust() for a writer's report: its lines, or one saying why the review is still the owner's, with the
     /hooks instruction whenever the writer REWROTE an entry or one may want review (codex_owed). An answer of a shape
@@ -1605,8 +1642,19 @@ def trust_lines(path, dry, rewrote=False):
         why = str(exc) if isinstance(exc, Refused) else f"codex app-server answered a shape not read: {exc!r}"
         if not dry:
             codex_trust_failed(why)
-        n = codex_unreviewed(path)
-        note = review_note(path) if n else (REVIEW_AGAIN if rewrote or codex_owed(path) else None)
+        off = codex_hooks_off(path)
+        if off:
+            note = (f"Codex's hooks are off in {path.parent / 'config.toml'} (`[features]` hooks = false): Codex "
+                    "runs no entry of this file until they are on")
+        else:
+            n = codex_unreviewed(path)
+            note = review_note(path) if n else (REVIEW_AGAIN if rewrote or codex_owed(path) else None)
+        if not dry and isinstance(exc, Lasting):   # said once per change of the file, its records or the CLI
+            now = trust_digest(path)
+            if now is not None:
+                with contextlib.suppress(OSError):
+                    held_mark(path).parent.mkdir(parents=True, exist_ok=True)
+                    held_mark(path).write_text(mark_text(now), encoding="utf-8")
         return [f"Codex's review not recorded ({why})"] + ([note] if note else [])
 
 
@@ -1680,7 +1728,9 @@ def hooks_heal():
     fixable = total["ungated"] - gemini_cli_ungated() - sum(
         1 for n, p in harness_files() if n == "codex" and p.exists() and codex_notify(p) and _reads(p))
     due = codex_trust_due()
-    owed = [p for n, p in harness_files() if n == "codex" and p.exists() and codex_owed(p)]
+    # only where something of ours is known: with no Claude dir hooked there is no seed, so nothing of regatta's in
+    # a Codex file to trust, and a readable one is owed only by its missing mark
+    owed = [p for n, p in harness_files() if n == "codex" and p.exists() and codex_owed(p)] if seed_command() else []
     if not dark and fixable <= 0 and not (owed and due):
         return owed_forget
     if policy_unread():

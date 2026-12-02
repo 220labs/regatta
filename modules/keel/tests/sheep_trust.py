@@ -206,8 +206,9 @@ for shape, word in (("nohash", "no `key` or `currentHash`"), ("elsewhere", "list
     except s.Refused as exc:
         check(word in str(exc), True, f"hooks/list {shape}: refused, never read as trusted")
     lines = s.trust_lines(CX, False)
-    check((lines[0].startswith("Codex's review not recorded"), s.codex_owed(CX) > 0), (True, True),
-          f"  …and through trust_lines a refusal, stamped, the file still owed")
+    # a shape not read may pass with the next answer; Codex listing none of the file lasts, held until the file changes
+    check((lines[0].startswith("Codex's review not recorded"), s.codex_owed(CX) > 0), (True, shape == "nohash"),
+          f"  …and through trust_lines a refusal, stamped, the file {'still owed' if shape == 'nohash' else 'held'}")
     del os.environ["STUB_LIST"]
     unstamp()
 s.codex_trust(CX, extra=[GUARD])
@@ -449,5 +450,53 @@ try:
           "a linked .codex folder with no CODEX_HOME: the keys name the link, as the owner's own codex looks them up")
 finally:
     os.environ["HOME"] = real_home
+
+print("round 2's fixes (hooks-everywhere's landing review): a lasting refusal is said once, no seed asks nothing")
+def inits():
+    return LOG.read_text().split().count("initialize")
+
+
+unstamp()
+os.environ["STUB_LIST"] = "elsewhere"
+CX.write_text(json.dumps(json.loads(CX.read_text()), indent=4) + "\n")
+first = s.trust_lines(CX, False)
+unstamp()   # the hour's backoff has passed
+i0 = inits()
+check((first[0].startswith("Codex's review not recorded"), s.hooks_heal(), inits()), (True, [], i0),
+      "Codex listing none of the file: said once, and a start past the hour asks Codex nothing")
+CX.write_text(json.dumps(json.loads(CX.read_text()), indent=1) + "\n")
+check(s.codex_owed(CX) > 0, True, "…until the file changes")
+TOML = CX.parent / "config.toml"
+toml_was = TOML.read_text() if TOML.exists() else None
+TOML.write_text((toml_was or "") + "\n[features]\nhooks = false\n")
+lines = s.trust_lines(CX, False)
+check(any("hooks are off" in x for x in lines) and not any("then /hooks" in x for x in lines), True,
+      "Codex's hooks feature off: said so, never the /hooks instruction")
+if toml_was is None:
+    TOML.unlink()
+else:
+    TOML.write_text(toml_was)
+del os.environ["STUB_LIST"]
+unstamp()
+s.codex_trust(CX, extra=[GUARD])
+check(s.held_mark(CX).exists(), False, "a trust that passes takes the held mark away")
+s.trusted_mark(CX).unlink()
+real_seed = s.seed_command
+s.seed_command = lambda: None
+i0 = inits()
+try:
+    check((s.codex_owed(CX) > 0, s.hooks_heal(), inits()), (True, [], i0),
+          "no Claude dir hooked: a Codex file owed only by its missing mark is never asked about")
+finally:
+    s.seed_command = real_seed
+body = CX.read_text()
+CX.write_text(json.dumps({"hooks": {"Stop": [{"hooks": 5}]}}) + "\n")
+lines = s.trust_lines(CX, False)
+check(any("TypeError" in x for x in lines), False, "a malformed group in hooks.json is never blamed on Codex's answer")
+CX.write_text(body)
+unstamp()
+for m in (s.held_mark(CX), s.trusted_mark(CX)):
+    if m.exists():
+        m.unlink()
 
 sys.exit(1 if fails else 0)
