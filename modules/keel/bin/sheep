@@ -1378,9 +1378,12 @@ class CodexRpc:
                 if "error" in m:
                     err = m["error"]
                     code = err.get("code") if isinstance(err, dict) else None
-                    # only a request this Codex cannot take lasts (an older one answers an unknown method -32600,
-                    # probed on 0.166.0); any other error is a plain refusal, tried again after the hour's backoff
-                    kind = Lasting if code in LASTING_RPC else Refused
+                    # only a request this Codex cannot parse lasts: an unknown method or params that will not read
+                    # (-32600 with no `data` on 0.166.0, -32601, -32602). Codex also answers -32600 for a config write
+                    # it will not validate, a read-only layer or a draining server, each with `data`: those, and any
+                    # other error, are a plain refusal, tried again after the hour's backoff
+                    lasts = code in LASTING_RPC and not (code == -32600 and err.get("data") is not None)
+                    kind = Lasting if lasts else Refused
                     raise kind(f"codex app-server refused: {str(err)[:200]}")
                 return m.get("result")
 
@@ -1414,7 +1417,7 @@ def codex_rpc(home, calls, timeout=CODEX_RPC_TIMEOUT):
         return [rpc.call(method, params) for method, params in calls]
 
 
-def codex_hooks(path, rpc=None):
+def codex_hooks(path, rpc=None, errors=None):
     """Codex's own inventory of the hooks in PATH (a hooks.json): [hook metadata] from hooks/list, through RPC when
     given (one app-server for a whole trust). Refused on an answer of another shape: a hook of PATH with no str
     `key` or `currentHash`, or a `hooks` that is not a list."""
@@ -1426,6 +1429,8 @@ def codex_hooks(path, rpc=None):
         raise Refused("codex app-server's hooks/list answered no `data` list")
     out = []
     for entry in data:
+        if errors is not None and isinstance(entry, dict) and isinstance(entry.get("errors"), list):
+            errors += [str(e.get("message") if isinstance(e, dict) else e)[:200] for e in entry["errors"]]
         hs = entry.get("hooks") if isinstance(entry, dict) else None
         if hs is None:
             continue
@@ -1459,6 +1464,8 @@ def codex_wanted(extra=()):
         raise Refused("no sessionpipe entry to read the seed from")
     if not bare_seed(seed):   # Codex's /hooks review is the one review such a seed would skip: the owner's, not ours
         raise Lasting("the installed sessionpipe seed is not a bare sessionpipe-hook; review it in codex → /hooks")
+    if not GATE.is_file() or GATE.resolve() != default_gate().resolve():   # builder_hooks' rule: the installed gate only
+        raise Lasting("the reporting gate is not the installed sheep_gate.py; review its entries in codex → /hooks")
     return {c["command"] for ev in CODEX_EVENTS for c in _cmds(hook_group(seed, "codex", ev))} | set(extra)
 
 
@@ -1510,6 +1517,18 @@ def trust_digest(path):
     return hashlib.sha256("\0".join((body, state)).encode()).hexdigest(), ident
 
 
+def held_digest(path):
+    """What a held mark keys a Lasting refusal to, as (files, cli): trust_digest()'s, but over the whole config.toml,
+    so the owner's fix anywhere in it (hooks turned on, a setting Codex will not load) asks Codex again. None when
+    PATH does not read."""
+    import hashlib
+    now = trust_digest(path)
+    if now is None:
+        return None
+    toml = file_digest(path.parent / "config.toml") or ""
+    return hashlib.sha256("\0".join((now[0], toml)).encode()).hexdigest(), now[1]
+
+
 def codex_owed(path):
     """Whether regatta's Codex entries in PATH may want Codex's review, read without starting Codex (0 or more). Once
     codex_trust() has left a mark, only that settles it: 1 when PATH's trust_digest() (its bytes, config.toml's review
@@ -1524,7 +1543,7 @@ def codex_owed(path):
     except (OSError, ValueError):
         held = None
     if held:
-        now = trust_digest(path)
+        now = held_digest(path)
         if now is not None and held == mark_text(now):
             return 0
     try:
@@ -1570,9 +1589,11 @@ def codex_trust(path, dry=False, extra=None):
         held = 0
     lines = []
     with CodexRpc(path.parent) as rpc:
-        hooks = codex_hooks(path, rpc)
+        errs = []
+        hooks = codex_hooks(path, rpc, errs)
         if held and not hooks:
-            raise Lasting(f"Codex listed none of the {held} hook entr{'y' if held == 1 else 'ies'} in {path}")
+            raise Lasting(f"Codex listed none of the {held} hook entr{'y' if held == 1 else 'ies'} in {path}"
+                          + (f": {'; '.join(errs)}" if errs else ""))
         due = [h for h in hooks if not h.get("isManaged") and str(h.get("trustStatus")) in ("untrusted", "modified")]
         mine = [h for h in due if h.get("handlerType") in (None, "command") and h.get("command") in wanted]
         left_ours = [] if extra else [h for h in due if h not in mine and guard_command(h.get("command"))]
@@ -1664,8 +1685,8 @@ def trust_lines(path, dry, rewrote=False):
         else:
             n = codex_unreviewed(path)
             note = review_note(path) if n else (REVIEW_AGAIN if rewrote or codex_owed(path) else None)
-        if not dry and isinstance(exc, Lasting):   # said once per change of the file, its records or the CLI
-            now = trust_digest(path)
+        if not dry and isinstance(exc, Lasting):   # said once per change of the file, config.toml or the CLI
+            now = held_digest(path)
             if now is not None:
                 with contextlib.suppress(OSError):
                     held_mark(path).parent.mkdir(parents=True, exist_ok=True)

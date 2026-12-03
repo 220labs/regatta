@@ -520,6 +520,46 @@ check((lines[0].startswith("Codex's review not recorded (codex app-server refuse
       "a server error answer is stamped for the hour, never held: the file stays owed")
 CX.write_text(body)
 unstamp()
+
+print("the cap round's fixes: the installed gate only, a fix anywhere in config.toml releases a hold, -32600 with data passes")
+alt = HOME.parent / "alt-gate" / "sheep_gate.py"
+alt.parent.mkdir()
+alt.write_text(Path(G).read_text())
+real_gate, s.GATE = s.GATE, alt
+try:
+    try:
+        s.codex_wanted()
+        check("trusted", "lasting", "a gate other than the installed one")
+    except s.Lasting as exc:
+        check("not the installed sheep_gate.py" in str(exc), True,
+              "entries behind a gate other than the installed one are never trusted unattended, as builder_hooks refuses")
+finally:
+    s.GATE = real_gate
+
+
+def clear_held():
+    if s.held_mark(CX).exists():
+        s.held_mark(CX).unlink()
+
+
+TOML = CX.parent / "config.toml"
+for refuse, held, label in (("list-unknown", True, "a Codex that does not know hooks/list (-32600, no data): held"),
+                            ("validate", False, "a config write Codex will not validate (-32600 with data): only the hour")):
+    clear_held()
+    unstamp()
+    (HOME / ".codex" / "stub-trust.json").write_text("{}\n")
+    os.environ["STUB_REFUSE"] = refuse
+    try:
+        s.trust_lines(CX, False)
+    finally:
+        del os.environ["STUB_REFUSE"]
+    check((s.held_mark(CX).exists(), s.codex_owed(CX) == 0), (held, held), label)
+toml_was = TOML.read_text() if TOML.exists() else ""
+TOML.write_text(toml_was + "\n[features]\nhooks = true\n")
+check(s.codex_owed(CX) > 0, True, "a held refusal is asked again once config.toml changes outside its review records")
+TOML.write_text(toml_was)
+clear_held()
+unstamp()
 for m in (s.held_mark(CX), s.trusted_mark(CX)):
     if m.exists():
         m.unlink()

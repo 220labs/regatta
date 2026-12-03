@@ -5,7 +5,9 @@ Its own trust store ($CODEX_HOME/stub-trust.json, key -> hash) plays config.toml
 sha256 over its event, matcher and handler, so an edited entry reads `modified` as Codex's would. It validates what
 the real server validates for these calls (codex-rs app-server-protocol v2: ConfigBatchWriteParams' camelCase
 keyPath and mergeStrategy, the hooks.state key path), and answers only the fields sheep reads. STUB_LOG gets one
-line per method; STUB_REFUSE=write answers config/batchWrite with an error; STUB_IGNORE=write answers it ok and
+line per method; STUB_REFUSE=write answers config/batchWrite with a server error (-32000), STUB_REFUSE=validate with
+the -32600 and `data` Codex 0.166.0 gives a config it will not validate, STUB_REFUSE=list-unknown answers hooks/list
+as 0.166.0 answers a method it does not know (-32600, no `data`), as does any method the stub lacks; STUB_IGNORE=write answers it ok and
 writes nothing (Codex that read the edit and kept the old state); STUB_NOTE=1 writes a notification in the same
 write as each answer; STUB_LIST=nohash drops each hook's currentHash, STUB_LIST=elsewhere reports another sourcePath.
 """
@@ -83,6 +85,9 @@ for line in sys.stdin:
     if method == "initialize":
         answer(m["id"], {"codexHome": home})
     elif method == "hooks/list":
+        if os.environ.get("STUB_REFUSE") == "list-unknown":
+            answer(m["id"], error={"code": -32600, "message": "Invalid request: unknown variant `hooks/list`"})
+            continue
         if not isinstance(params.get("cwds"), list):
             answer(m["id"], error={"code": -32602, "message": "cwds"})
             continue
@@ -96,6 +101,10 @@ for line in sys.stdin:
         if os.environ.get("STUB_REFUSE") == "write":
             answer(m["id"], error={"code": -32000, "message": "refused by the stub"})
             continue
+        if os.environ.get("STUB_REFUSE") == "validate":
+            answer(m["id"], error={"code": -32600, "message": "approval_policy is no longer supported",
+                                   "data": {"config_write_error_code": "configValidationError"}})
+            continue
         if os.environ.get("STUB_IGNORE") != "write":
             t = trust()
             for k, v in edits[0]["value"].items():
@@ -108,4 +117,4 @@ for line in sys.stdin:
                     f.write('[hooks.state."%s"]\nenabled = true\ntrusted_hash = "%s"\n\n' % (k, v))
         answer(m["id"], {"status": "ok"})
     else:
-        answer(m["id"], error={"code": -32601, "message": "no method %s" % method})
+        answer(m["id"], error={"code": -32600, "message": "Invalid request: unknown variant `%s`" % method})
