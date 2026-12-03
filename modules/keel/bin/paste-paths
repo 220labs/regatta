@@ -3749,6 +3749,7 @@ COPY_BEFORE = re.compile(r"\b(?:the|a|that|this|your|my)\s+(?:copy|cut)\s*(?:(?:
 PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
 
 
+LINKS_ONLY = re.compile(r"^(?:(?:\[[^\]]*\]\([^)\s]*\)|<?https?://\S+>?)[\s|·,—-]*)+$")
 QUOTED = re.compile(r'`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d')
 
 
@@ -3763,13 +3764,20 @@ def paste_ask_findings(text: str) -> list[str]:
     if fenced_blocks(text):
         return []
     outside = [raw for raw, keep in _outside_fences(text) if keep]
-    # a ✅ line closes only when it reads as a closing line: a body checklist's "✅ tests" is no ✅ reply (the fifth
-    # landing review); 🛑 and ⏳ close by their typed mark, so "🛑 Waiting on you: …" is still judged and a free-form
-    # "⏳ Waiting on the runs" still reports (its second review)
-    def closes(l: str) -> bool:
-        s = l.strip().lstrip("*_")
-        return s.startswith(CLOSING_MARKS) and (not s.startswith("✅") or bool(_common().closing_kind(l)))
-    closing = next((i for i in reversed(range(len(outside))) if closes(outside[i])), None)
+    # the closing line is a fixed one wherever the reply has one, so a body checklist's "✅ tests" or "⏳ CI", or a
+    # note after it, is no report (the fifth landing review and its narrow round); with none, the reply's last line
+    # (links after it aside) closes by its typed mark when it is 🛑 or ⏳: "🛑 Waiting on you: …" is judged, a
+    # free-form "⏳ Waiting on the runs" reports (its second round), unless the line ends a run of marked lines
+    def typed(l: str) -> str:
+        return l.strip().lstrip("*_")
+    closing = next((i for i in reversed(range(len(outside)))
+                    if typed(outside[i]).startswith(CLOSING_MARKS) and _common().closing_kind(outside[i])), None)
+    if closing is None:
+        last = next((i for i in reversed(range(len(outside)))
+                     if outside[i].strip() and not LINKS_ONLY.match(outside[i].strip())), None)
+        run = last is not None and last > 0 and typed(outside[last - 1]).startswith(CLOSING_MARKS)  # a checklist
+        if last is not None and not run and typed(outside[last]).startswith(("🛑", "⏳")):
+            closing = last
     def asks(l: str) -> bool:  # 🛑 by its kind where the line names one, else by its typed mark
         return (_common().mark_for(l) or l.strip().lstrip("*_")[:1]) == "🛑"
     if closing is not None and not asks(outside[closing]):
