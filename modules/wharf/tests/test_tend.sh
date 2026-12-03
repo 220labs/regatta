@@ -314,6 +314,14 @@ cfgstart > /dev/null; check "$(runs)|$(cat "$(cfg_own regatta/.config-at)")" "5|
 mkdir -p "$T/no-drive-mounted"; cfgstart > /dev/null; check "$(runs)" 6 "  Drive back: the next start runs it"
 echo seven > "$OV/six.txt"; OG commit -qam seven; echo dirt >> "$OV/bootstrap.sh"
 cfgstart > /dev/null; check "$(runs)" 6 "moved, with tracked edits on the primary: no --config (no landed table)"
+out=$(MODE=off cfgstart)
+case "$out" in *"⚠ the overlay's config: config on move held: bootstrap.sh edited on ovl's primary"*) r=said;; *) r="$out";; esac
+check "$r" said "  the hold said at the next attended start, naming the edited path"
+out=$(cfgstart); check "$(runs)|$out" "6|" "  once: the start after says nothing, and still runs nothing"
 OG checkout -q -- bootstrap.sh
+mkdir -p "$OV/.claude"; echo '{}' > "$OV/.claude/settings.json"; OG add .claude/settings.json; OG commit -qm claude
+echo '{"x": 1}' > "$OV/.claude/settings.json"
+cfgstart > /dev/null; check "$(runs)" 7 "moved, with only .claude/ edited (Claude Code's own settings, which --config never reads): --config runs"
+OG checkout -q -- .claude/settings.json
 unset REGATTA_CONFIG
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

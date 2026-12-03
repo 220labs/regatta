@@ -1605,8 +1605,6 @@ def config_due():
         return None   # a worktree's copy (or no checkout): only the primary's table is the one the owner landed
     if git(prim, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main_branch(prim):
         return None   # a detached (pinned) or other branch: its table is no landed one
-    if git(prim, "--no-optional-locks", "status", "--porcelain", "-uno").stdout.strip():
-        return None   # tracked edits on the primary: what --config would read is no landed table either
     sha = git(prim, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
     if not sha:
         return None
@@ -1615,6 +1613,22 @@ def config_due():
             return None
     except OSError:
         pass
+    # tracked edits on the primary: what --config would read is no landed table either. `.claude/` is left out: it
+    # holds the project's Claude Code settings, which Claude Code itself edits there and --config never reads
+    dirt = [l[3:] for l in git(prim, "--no-optional-locks", "status", "--porcelain", "-uno", "--", ".",
+                                 ":(exclude).claude").stdout.splitlines() if l.strip()]
+    if dirt:
+        # held, said once at an attended start (config_notes reads this record), never silently
+        held = (f"config on move held: {', '.join(dirt[:3])}{' …' if len(dirt) > 3 else ''} edited on "
+                f"{prim.name}'s primary; its --config waits until that is committed or reverted\n")
+        record = common.CONFIG / CONFIG_FAILED
+        try:
+            if not record.is_file() or record.read_text() != held:
+                record.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(record, held)
+        except OSError:
+            pass
+        return None
     return prim, sha
 
 
