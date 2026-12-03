@@ -363,8 +363,9 @@ session's work sharing the branch — note them; they're reported separately.
    folder>.main-red.pid` — never the check's own nohup line, whose `--out` and CI options it refuses — then poll in
    later calls until `<that folder>/main-red.json` exists or `kill -0 "$(cat <that folder>.main-red.pid)"` fails; an
    exit with no JSON is a stop, `<that folder>.main-red.out` quoted). It runs that run's UNRUN
-   commands again under check's own rules (one only this branch's line has is refused there unattended: a stop; one
-   that passes on this rerun is a stop too, as a failed hand run stays a failure), then
+   commands again under check's own rules (one only this branch's line has is refused there unattended: a stop; a run
+   with UNRUN lines needs `--hand-failed <command>` for each whose hand run failed, or `--hand-all-passed`, and one
+   named failed that passes on this rerun is a stop, as a failed hand run stays a failure), then
    the red ones on main's tree at the branch's base on this host, and compares by case. Exit 0 (`MAIN-RED LAND`): the
    check counts as passed; put
    `<that folder>/main-red.md` verbatim at the top of the step 10 report (step 11.3 makes it the PR body), so a reviewer

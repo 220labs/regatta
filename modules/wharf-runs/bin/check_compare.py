@@ -30,7 +30,9 @@ D2-B: such a landing goes on when ALL of these hold, and stops as before otherwi
      modules/<m>/ reads those modules (a module stands for the code its suite tests); one that a scope map
      (.claude/check-scope.json, read from main's tree, so a branch cannot drop its own globs; a trailing `/` is the
      folder's every file) names reads its globs; any other command reads the whole tree, as does one with `.`, a
-     `$(…)`, a backtick, a glob or brace, or a variable but a leading HOME among its words (a `--flag=path` word's value counts as a path): only what the words show is known, so a
+     `$(…)`, a backtick, a redirect or operator, a glob or brace (`{a,b}`, `{1..2}`), a short flag's attached value
+     (`-Ilib`), a response file (`@lib`), a `:`-joined list or a variable but a leading HOME among its words (a
+     `--flag=path` word's value counts as a path): only what the words show is known, so a
      `make check`, a root script or a gate that reads the tree is touched by any change until main's map names it.
      The command's own in-tree path words always count beside a map's globs, and a `.` word reads the whole tree even
      where a map names the command, so a command with one (the publish gate, `overlay_refs.py .`, `todo-md lint .`)
@@ -47,8 +49,9 @@ D2-B: such a landing goes on when ALL of these hold, and stops as before otherwi
 What fails closed (a stop, said in the record): a run without check's .check-run.json (one made before this); a log or
 summary that does not read; a failing command whose log yields no failure line in a form this file knows; a main run
 from another host, login or mode, or at a commit that is not main's at or after the branch's base; a branch run made at
-another HEAD than the worktree's, or with uncommitted work; a command red on CI; an UNRUN command whose rerun here
-passes (the caller's hand run of it failed: a second try is no red main shares).
+another HEAD than the worktree's, or with uncommitted work; a command red on CI; an UNRUN command the caller names with
+--hand-failed whose rerun here passes (a second try is no red main shares), whatever else is red; a run with UNRUN
+lines whose caller said neither --hand-failed nor --hand-all-passed.
 
 Why a red on CI stops (the protection, 2026-12-01): main's protection requires the PR's `check` (and `check-linux`)
 green, `pr merge` waits for them with an admin token too (wharf's pr, merge), and automerge merges only on green. A
@@ -333,6 +336,18 @@ def normalizer(paths):
     return norm
 
 
+def unittest_header(s, lines, i):
+    """unittest's FAIL:/ERROR: block: its label ends `(module.Class…)` or a rule of `-` or `=` follows it. A house
+    `FAIL: …` line is no such header, so a traceback after it is a case of its own (the landing review, 2026-12-03)."""
+    if re.search(r"\([\w.]+\)\s*$", s):
+        return True
+    for t in lines[i:i + 2]:
+        t = ANSI.sub("", t).strip()
+        if t:
+            return bool(re.fullmatch(r"-{10,}|={10,}", t))
+    return False
+
+
 def label_of(rest):
     m = DETAIL.search(rest)
     return rest[:m.start()] if m else rest
@@ -383,7 +398,7 @@ def cases(text, norm=lambda s: " ".join(s.split())):
                     fails[key_of(key)] += 1
                 else:
                     problems.append("a failure line with no case: %s" % s[:120])
-                if s.startswith(("FAIL:", "ERROR:")):
+                if s.startswith(("FAIL:", "ERROR:")) and unittest_header(s, lines, i):
                     header_at = i
                 break
         else:
@@ -465,12 +480,18 @@ def files_of(command, wt, base, scope_map):
         if "$(" in w or "`" in w or "$" in re.sub(r"^(\$HOME|\$\{HOME\})(?=/|$)", "", w):
             whole = True
             continue
+        if re.search(r"[<>|;&()]", w) or re.search(r"[*?\[]", w) or re.search(r"\{[^}]*(?:,|\.\.)[^}]*\}", w) \
+                or re.match(r"^(?:-[A-Za-z]\S|@)", w):
+            # a redirect or operator `bash -c` reads, a glob or brace the shell expands, a short flag's attached value
+            # (`-Ilib`) or a response file (`@lib`): which files it names is not in the words, so the whole tree
+            whole = True
+            continue
         if w.startswith("-") and "=" in w:
             w = w.split("=", 1)[1]   # `--root=lib`: the value is a path word like any other
         if not w or w.startswith(("~", "$", "-")):
             continue   # a path from the home folder is outside the tree; a flag is no path
-        if re.search(r"[*?\[]", w) or re.search(r"\{[^}]*,[^}]*\}", w):
-            whole = True   # a glob or a brace the shell expands: which files it names is not in the words
+        if ":" in w:
+            whole = True   # a `:`-joined list (`PYTHONPATH=lib:x`): its parts are not judged one by one
             continue
         if os.path.isabs(w):
             w = os.path.realpath(w)
@@ -578,10 +599,11 @@ def same_place(a, b, what):
     return out
 
 
-def judge(wt, branch_dirs, main_dir, need_main=True):
+def judge(wt, branch_dirs, main_dir, need_main=True, hand=None):
     """The verdict record over runs already made. Every reason to stop is collected; none means land. Without
     NEED_MAIN the rules that need no main run are judged alone (road's first pass): a red with no reason to stop then
-    reads `needs_main`, never land."""
+    reads `needs_main`, never land. HAND is the UNRUN commands whose hand run failed ([] when every hand run passed),
+    None when the caller said neither."""
     wt = os.path.realpath(wt)
     rec = {"version": 1, "verdict": "stop", "reasons": [], "host": host_name(), "worktree": wt, "head": None,
            "base": None, "main_head": None, "branch_runs": [os.path.realpath(d) for d in branch_dirs],
@@ -601,15 +623,20 @@ def judge(wt, branch_dirs, main_dir, need_main=True):
         return rec
     verdict, ci_known, covered = branch_verdicts(rec, runs, here, wt, head)
     red = [(c, v) for c, v in verdict.items() if v and v[0][0]]
+    # a failed hand run of an UNRUN command (SKILL step 1) that passes on this rerun is a flake's second try, never the
+    # red main shares: it stays the caller's failure, whatever else is red; which hand runs failed only the caller
+    # knows, so a run with UNRUN lines and no word on them stops (the landing reviews of 2026-12-03, picks A then B)
+    if runs[0].unrun and hand is None:
+        stop("the run has UNRUN commands (%s), and the call named none whose hand run failed: pass --hand-failed "
+             "<command> for each, or --hand-all-passed" % ", ".join("`%s`" % c for c in runs[0].unrun))
+    for c in hand or ():
+        if c not in runs[0].unrun:
+            stop("--hand-failed `%s` is no UNRUN command of the run" % c)
+        elif verdict.get(c) and not verdict[c][0][0]:
+            stop("the red that sent you here did not recur here: `%s` failed by hand and passed on this rerun, and the "
+                 "hand run's failure stands: run it again by hand" % c)
     if not red:
-        if not rec["reasons"] and runs[0].unrun:
-            # the caller came here on a failed hand run of an UNRUN command (SKILL step 1): a pass on this rerun is a
-            # flake's second try, never the red main shares; it stays the caller's failure (the landing review,
-            # 2026-12-03, pick A)
-            stop("the red that sent you here did not recur here: the UNRUN command(s) %s passed on this rerun, and a "
-                 "failed hand run of one stays a failure: run it again by hand" % ", ".join(
-                     "`%s`" % c for c in runs[0].unrun))
-        elif not rec["reasons"]:
+        if not rec["reasons"]:
             rec["verdict"] = "land"
             rec["note"] = "nothing red: every command passed"
         return rec
@@ -962,7 +989,7 @@ def main_checkout(wt, base):
     return tmp, mwt
 
 
-def road(wt, out, check):
+def road(wt, out, check, hand=None):
     wt, out = os.path.realpath(wt), os.path.realpath(out)
     procs, tmp, mwt = [], None, None
 
@@ -993,7 +1020,7 @@ def road(wt, out, check):
             child(check, wt, os.path.join(work, "branch"), first.unrun, procs)
             branch_dirs.append(os.path.join(work, "branch"))
         # the rules that need no main run first: main's checkout and run only when none of them stops
-        rec = judge(wt, branch_dirs, None, need_main=False)
+        rec = judge(wt, branch_dirs, None, need_main=False, hand=hand)
         if rec["verdict"] == "needs_main":
             red = []
             for d in branch_dirs:
@@ -1004,7 +1031,7 @@ def road(wt, out, check):
             main_dir = os.path.join(work, "main")
             shutil.rmtree(main_dir, ignore_errors=True)
             child(check, mwt, main_dir, red, procs)
-            rec = judge(wt, branch_dirs, main_dir)
+            rec = judge(wt, branch_dirs, main_dir, hand=hand)
         elif rec["verdict"] == "stop":
             rec["note"] = "no main run made: the branch's own run already stops"
     except (Stopped, Unreadable) as e:
@@ -1037,6 +1064,10 @@ def main(argv):
     j.add_argument("--branch", action="append", required=True)
     j.add_argument("--main")
     j.add_argument("--write")
+    for p in (r, j):
+        p.add_argument("--hand-failed", action="append", default=None, metavar="COMMAND",
+                       help="an UNRUN command whose hand run failed (repeatable)")
+        p.add_argument("--hand-all-passed", action="store_true", help="every UNRUN command's hand run passed")
     m = sub.add_parser("meta")
     m.add_argument("--worktree", required=True)
     m.add_argument("--out", required=True)
@@ -1051,6 +1082,14 @@ def main(argv):
     c = sub.add_parser("cases")
     c.add_argument("log")
     a = ap.parse_args(argv)
+    hand = None
+    if a.verb in ("run", "judge"):
+        hand = list(a.hand_failed or ()) if (a.hand_failed or a.hand_all_passed) else None
+        if a.hand_failed and a.hand_all_passed:
+            if a.verb == "judge":
+                print("check_compare: --hand-failed and --hand-all-passed say opposite things", file=sys.stderr)
+                return 2
+            a.refuse = a.refuse or "--hand-failed and --hand-all-passed say opposite things"
     if a.verb == "rehead":
         rehead(a.worktree, a.out)
         return 0
@@ -1087,7 +1126,7 @@ def main(argv):
             print("check_compare: no such run folder: %s" % a.out, file=sys.stderr)
             return 2
         try:
-            return road(a.worktree, a.out, a.check)
+            return road(a.worktree, a.out, a.check, hand)
         except Exception as e:  # noqa: BLE001  # cq: broad-except any bug becomes a stop record, never a land
             tb = e.__traceback__
             while tb and tb.tb_next:
@@ -1097,7 +1136,7 @@ def main(argv):
             write_record(rec, os.path.realpath(a.out), a.worktree)
             say(rec)
             return 1
-    rec = judge(a.worktree, a.branch, a.main)
+    rec = judge(a.worktree, a.branch, a.main, hand=hand)
     if a.write:
         write_record(rec, os.path.realpath(a.write), a.worktree, state=False)
     say(rec)

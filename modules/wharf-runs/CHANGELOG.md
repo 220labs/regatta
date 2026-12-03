@@ -21,6 +21,11 @@
   first word, as check_scope.py does; an `--main-red` under `nohup` keeps its hangups ignored. What it lands today is
   nothing (the landing review, probed): regatta has no scope map and every command CI's line leaves out holds a `.`,
   and the overlay has neither map nor modules/, so check's scope runs every command there (TODO.md [main-red-yield]).
+  A run with UNRUN lines needs `--hand-failed <command>` (each whose hand run failed) or `--hand-all-passed`, and a
+  named one that passes on the compare's rerun stops, whatever else is red. A command word that is a glob or brace, a
+  redirect, a short flag's attached value, a response file or a `:`-joined list reads the whole tree, and a
+  `--flag=path` value counts as a path; the case reader takes node:test's ✖ and ✔ (and ❌, ×), and folds a traceback
+  only into unittest's own FAIL:/ERROR: block.
   The rules that need no main run are judged first, so a red that cannot land makes no main checkout; the meta is
   written in argparse's `=` form (a `--builder` partial wrote none), counts tracked changes only, names the UNRUN
   commands, and is read again after check_ci.py merges origin/main; a local input killed from outside reads as no

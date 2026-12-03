@@ -13,7 +13,9 @@
 #                commands skipped from the run and no headroom gate, a branch-only one still UNRUN
 #   bin/check --slots    the slot count this host runs by, nothing run (`regatta limit`'s trial read)
 #   bin/check [<checkout>] --verify [--commit <rev>] [--base <rev>]
-#   bin/check <worktree> --main-red <out>   a finished red run (its --out folder) judged against main's red on this host
+#   bin/check <worktree> --main-red <out> [--hand-failed <command>]… [--hand-all-passed]
+#                        a finished red run (its --out folder) judged against main's red on this host; a run with UNRUN
+#                        lines needs one of the hand flags: which UNRUN commands failed when run by hand
 #
 # --main-red (finish-red-main, 2026-12-01; the finish-stops study's D2-B, the owner's pick): a landing whose check is red
 # the way main's is red goes on when every failing case of the branch's run fails on main's run of the same commands,
@@ -205,7 +207,7 @@ slots_here() {
   [ -n "$v" ] || v="$(sed -n 's/^[[:space:]]*\*:[[:space:]]*//p' "$c/live/wharf-runs/check-slots" "$f" 2>/dev/null | head -1)"
   echo "${v:-2}" | tr -d '[:space:]'
 }
-wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""; wt_named=""
+wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""; wt_named=""; hand=()
 ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_logs=""
 # a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it; under --main-red
 # (found before any other option is read) it writes the compare's stop record, which that caller polls for
@@ -240,6 +242,8 @@ while [ $# -gt 0 ]; do
       if [ "$1" = --commit ]; then vcommit="$2"; else vbase="$2"; fi; mode=""; shift 2; continue ;;
     --builder) builder=1; mode=""; shift; continue ;;
     --main-red) [ $# -ge 2 ] || refuse "--main-red needs the red run's --out folder"; mainred="$2"; mode=""; shift 2; continue ;;
+    --hand-failed) [ $# -ge 2 ] || refuse "--hand-failed needs a command"; hand+=(--hand-failed "$2"); mode=""; shift 2; continue ;;
+    --hand-all-passed) hand+=(--hand-all-passed); mode=""; shift; continue ;;
     --ci) ci=1; mode=""; shift; continue ;;
     --local) ci=""; mode=""; shift; continue ;;
     --ci-wait) [ $# -ge 2 ] || refuse "--ci-wait needs minutes"; ci_wait="$2"; ci_wait_set=1; mode=""; shift 2; continue ;;
@@ -269,8 +273,9 @@ if [ -n "$mainred" ]; then
   # a refusal with no worktree named writes no copy into the shell's repo, as refuse() does
   [ ${#mr[@]} -eq 0 ] || [ -n "$wt_named" ] || mr+=(--no-state)
   exec python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" run "$wt" "$mainred" \
-    --check "$(cd "$(dirname "$0")" && pwd)/check" "${mr[@]+"${mr[@]}"}"
+    --check "$(cd "$(dirname "$0")" && pwd)/check" "${mr[@]+"${mr[@]}"}" "${hand[@]+"${hand[@]}"}"
 fi
+[ ${#hand[@]} -eq 0 ] || refuse "--hand-failed and --hand-all-passed go with --main-red only"
 # merging main into a ready PR leaves it unlandable (AGENTS.md's trap): the flag is a person's yes
 [ "$ci_merge" != 1 ] || [ -z "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ] \
   || refuse "--ci-merge-main is the owner's yes, never an unattended run's"

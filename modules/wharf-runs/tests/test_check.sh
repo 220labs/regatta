@@ -625,12 +625,14 @@ spec.loader.exec_module(cc)
 wt = sys.argv[2]; base = cc.git(wt, "rev-parse", "HEAD"); m = {"commands": {"suite.sh": ["lib/"]}}
 for c, sm in (("make check", {}), ('X="$(git rev-parse --show-toplevel)" bash suite.sh', m), ("bash suite.sh", {}),
               ("bash suite.sh", m), ("bash $DIR/suite.sh", m), ("python3 ~acct-a/x/regatta check", {}),
-              ("bash suite.sh *.txt", m), ("bash suite.sh modules/{x,y}/lib", m), ("bash suite.sh --conf=notes.txt", m)):
+              ("bash suite.sh *.txt", m), ("bash suite.sh modules/{x,y}/lib", m), ("bash suite.sh --conf=notes.txt", m),
+              ("bash suite.sh lib/{a..b}.txt", m), ("bash suite.sh -Ilib", m), ("bash suite.sh <lib/a.txt", m),
+              ("bash suite.sh @lib", m), ("PYTHONPATH=lib:x bash suite.sh", m)):
     p, g = cc.files_of(c, wt, base, sm)
     print("%s=%s" % (",".join(x or "ALL" for x in p) or "-", ",".join(g) or "-"))
 PY2
-check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=- suite.sh=lib/* ALL=lib/* ALL=- ALL=lib/* ALL=lib/* notes.txt,suite.sh=lib/* " \
-  "a command reads the whole tree unless its words show modules or main's map names it; a computed word, a glob or a brace reads it all, a --flag=path value is a path"
+check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=- suite.sh=lib/* ALL=lib/* ALL=- ALL=lib/* ALL=lib/* notes.txt,suite.sh=lib/* ALL=lib/* ALL=lib/* ALL=lib/* ALL=lib/* ALL=lib/* " \
+  "a command reads the whole tree unless its words show modules or main's map names it; a computed word, a glob or brace, a redirect, an attached short value, a response file or a joined list reads it all, a --flag=path value is a path"
 
 echo "--main-red: what fails closed"
 # J <run> [<main run>]: exit and the whole verdict, never cut to a width: a long TMPDIR (a sandboxed session's) pushes a
@@ -731,7 +733,11 @@ open(os.path.join(d, "summary"), "w").writelines(s)
 rows = [l for l in open(os.path.join(d, ".check-commands.tsv")) if not l.rstrip().endswith("bash host.sh")]
 open(os.path.join(d, ".check-commands.tsv"), "w").writelines(rows)
 PY
-"$B/check" "$T/wt-land" --main-red "$T/owed" > "$T/owed.mr" 2>&1; rc=$?
+cp -R "$T/owed" "$T/owed-unsaid"
+"$B/check" "$T/wt-land" --main-red "$T/owed-unsaid" > /dev/null 2>&1
+check "$?:$(verdict "$T/owed-unsaid" | grep -c 'named none whose hand run failed')" "1:1" \
+  "a run with UNRUN lines and no word on its hand runs: stop"
+"$B/check" "$T/wt-land" --main-red "$T/owed" --hand-failed "bash host.sh" > "$T/owed.mr" 2>&1; rc=$?
 check "$rc:$(verdict "$T/owed")" "0:land " "an UNRUN command red the way main's is: run here, compared, land"
 check "$(grep -c 'running 1 UNRUN command' "$T/owed.mr")" "1" "…said"
 check "$(cut -d' ' -f4- "$T/owed/main-red/branch/summary" | grep -v '^$' | tr '\n' '|')" "bash host.sh|" "…run on the branch under check's own rules"
@@ -755,9 +761,28 @@ open(os.path.join(d, "summary"), "w").writelines(s)
 rows = [l for l in open(os.path.join(d, ".check-commands.tsv")) if not l.rstrip().endswith("bash host.sh")]
 open(os.path.join(d, ".check-commands.tsv"), "w").writelines(rows)
 PY
-"$B/check" "$W" --main-red "$T/green-unrun" > /dev/null 2>&1
+"$B/check" "$W" --main-red "$T/green-unrun" --hand-failed "bash host.sh" > /dev/null 2>&1
 check "$?:$(verdict "$T/green-unrun" | grep -c 'the red that sent you here did not recur here')" "1:1" \
   "an UNRUN command whose rerun here passes: stop, the caller's failed hand run stands"
+"$B/check" "$W" --main-red "$T/green-unrun" --hand-all-passed > /dev/null 2>&1
+check "$?:$(verdict "$T/green-unrun")" "0:land " "…every hand run passed and the rerun too: land"
+"$B/check" "$W" --main-red "$T/green-unrun" --hand-failed "bash nope.sh" > /dev/null 2>&1
+check "$?:$(verdict "$T/green-unrun" | grep -c 'is no UNRUN command of the run')" "1:1" "--hand-failed naming no UNRUN command: stop"
+"$B/check" "$W" --hand-all-passed > /dev/null 2>&1; check "$?" "2" "a hand flag without --main-red: refused"
+# the same while another command is red the way main's is: the hand run's failure still stands
+W2=$(mrb mixed 'printf "exit 0\n" > host.sh')
+python3 - "$T/mixed" <<'PY'
+import os, sys
+d = sys.argv[1]
+s = [l for l in open(os.path.join(d, "summary")) if not l.rstrip().endswith("bash host.sh")]
+s.insert(-1, "UNRUN bash host.sh\n")
+open(os.path.join(d, "summary"), "w").writelines(s)
+rows = [l for l in open(os.path.join(d, ".check-commands.tsv")) if not l.rstrip().endswith("bash host.sh")]
+open(os.path.join(d, ".check-commands.tsv"), "w").writelines(rows)
+PY
+"$B/check" "$W2" --main-red "$T/mixed" --hand-failed "bash host.sh" > /dev/null 2>&1
+check "$?:$(verdict "$T/mixed" | grep -c 'the red that sent you here did not recur here')" "1:1" \
+  "a hand-failed UNRUN command that passes here beside a red main shares: stop"
 "$B/check" "$W" --main-red "$T/green" --only suite > /dev/null 2>&1
 check "$?:$(verdict "$T/green" | cut -c1-29)" "2:stop refused: --main-red runs" "--main-red with another run option: refused, and a stop record for a caller polling for one"
 "$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
@@ -857,6 +882,8 @@ check "$rc:$(grep -c '' "$T/cases.out")" "0:6" "a mixed log: four failing cases,
 check "$(grep '^FAIL' "$T/cases.out" | tr '\n' '|')" "FAIL Traceback: KeyError: 'k'|FAIL b case|FAIL tap case|FAIL test_u (m.C.test_u)|" \
   "…the house label, TAP's, unittest's header (its traceback folded in) and a bare traceback's exception"
 check "$(grep -c "FAILED (failures" "$T/cases.out")" "0" "…never unittest's total"
+printf 'ok a\nFAIL: setup did not load\nTraceback (most recent call last):\n  File "x.py", line 1\nKeyError: '"'"'x'"'"'\n' > "$T/fold.log"
+check "$(python3 "$CC" cases "$T/fold.log" | grep -c "^FAIL Traceback: KeyError")" "1" "a traceback after a house FAIL: line is a case of its own (only unittest's block folds it)"
 printf 'all quiet\n' > "$T/quiet.log"; python3 "$CC" cases "$T/quiet.log" > /dev/null; check "$?" "1" "a log with no failure line: exit 1"
 
 fi
