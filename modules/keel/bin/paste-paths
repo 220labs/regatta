@@ -3723,7 +3723,7 @@ INLINE_HEAD = "a command given inline only"
 # outside a fence holding PASTE_LINE's phrases. A hit needs a pointer at a paste that exists elsewhere ("the
 # same paste", "the earlier paste", "the paste above", "the paste from my last message") and a reply with
 # no fenced block at all: any block is taken as the paste (a false negative accepted). Mechanical, as the
-# owner's D1-B asks of the inline check: no verb list and no phrasing exception. A paste the owner makes into
+# owner's D1-B asks of the inline check: no verb list, and two phrasing exceptions only (COPY_BEFORE, QUOTED). A paste the owner makes into
 # the chat ("paste the token here"), and a re-run by the session or CI or a report of a paste that ran in words
 # with no qualifier are no pointer; one that names "the same paste" or "the last paste" on a 🛑 line, or on a reply
 # with no closing line, is refused all the same, the mechanical rule's accepted cost. The pointer is narrow on purpose (the landing review's probes): a bare "the paste" (a report, "send
@@ -3741,13 +3741,19 @@ PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pa
                        r"|(?<![-\u2010-\u2015\u2212/+\w])pastes?\s+(?:above|(?:from|in)\s+my\s+(?:last|earlier|previous)"
                        r"\s+(?:message|reply|answer|turn)s?)\b",
                        re.I)
-# "copy and paste", "cut & paste", "copy paste", "copy – paste": the verb pair, never a pointer (the fifth landing
-# review's verifier; the lookbehind above takes a joined form, this one the spaced forms a lookbehind cannot).
-COPY_BEFORE = re.compile(r"\b(?:copy|cut)\s*(?:(?:and|n|&|\+|[-\u2010-\u2015\u2212/])\s*)?$", re.I)
+# "the copy and paste above", "a cut & paste", "the copy – paste": the verb pair as a noun, with its determiner, is no
+# pointer (the fifth landing review's verifier; the lookbehind above takes a joined form, this one the spaced forms a
+# lookbehind cannot); the imperative "copy and paste from my last message" points (its second review). This and the
+# quoted spans below are the rule's only phrasing exceptions.
+COPY_BEFORE = re.compile(r"\b(?:the|a|that|this|your|my)\s+(?:copy|cut)\s*(?:(?:and|n|&|\+|[-\u2010-\u2015\u2212/])\s*)?$", re.I)
 PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
 
 
+QUOTED = re.compile(r'`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d')
+
+
 def _paste_pointer(line: str) -> bool:
+    line = QUOTED.sub(" ", line)  # a quoted "the paste above" names the phrase (a review of this hook), never a paste
     # the place form only: "copy the same paste" still points
     return any(not (m.group(0)[:5].lower() == "paste" and COPY_BEFORE.search(line[:m.start()]))
                for m in PASTE_ASK.finditer(line))
@@ -3757,10 +3763,13 @@ def paste_ask_findings(text: str) -> list[str]:
     if fenced_blocks(text):
         return []
     outside = [raw for raw, keep in _outside_fences(text) if keep]
-    # a closing line reads as one too: a body checklist's "✅ tests" is no ✅ reply (the fifth landing review)
-    closing = next((i for i in reversed(range(len(outside)))
-                    if outside[i].strip().lstrip("*_").startswith(CLOSING_MARKS)
-                    and _common().closing_kind(outside[i])), None)
+    # a ✅ line closes only when it reads as a closing line: a body checklist's "✅ tests" is no ✅ reply (the fifth
+    # landing review); 🛑 and ⏳ close by their typed mark, so "🛑 Waiting on you: …" is still judged and a free-form
+    # "⏳ Waiting on the runs" still reports (its second review)
+    def closes(l: str) -> bool:
+        s = l.strip().lstrip("*_")
+        return s.startswith(CLOSING_MARKS) and (not s.startswith("✅") or bool(_common().closing_kind(l)))
+    closing = next((i for i in reversed(range(len(outside))) if closes(outside[i])), None)
     def asks(l: str) -> bool:  # 🛑 by its kind where the line names one, else by its typed mark
         return (_common().mark_for(l) or l.strip().lstrip("*_")[:1]) == "🛑"
     if closing is not None and not asks(outside[closing]):

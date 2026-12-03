@@ -432,6 +432,21 @@ tr_ "$T/q49.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — 
 check "$(sh_ "$T/q49.jsonl" | grep -cF "$ASK")" 1 "paste ask: \"copy the same paste\" still points (the verb pair is read before a place only)"
 tr_ "$T/q50.jsonl" $'**Do this now:** re-run the same paste from my last message.\n\nI checked:\n✅ tests\n✅ lint'
 check "$(sh_ "$T/q50.jsonl" | grep -cF "$ASK")" 1 "paste ask: a body checklist's ✅ lines are no ✅ closing line"
+n=51
+for line in 'copy and paste from my last message into the build terminal' 'copy paste above into the terminal' \
+            'cut and paste from my last message' 'copy + paste above, then say go'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 1 "paste ask: the imperative verb pair points ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q55.jsonl" $'Built it.\n\n🛑 Waiting on you: re-run the same paste'
+check "$(sh_ "$T/q55.jsonl" | grep -cF "$ASK")" 1 "paste ask: a 🛑 line that is no fixed closing line asks by its typed mark"
+tr_ "$T/q56.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ Waiting on the 40 runs, about 3 h.'
+check "$(sh_ "$T/q56.jsonl" | grep -cF "$ASK")" 0 "paste ask: a free-form ⏳ last line still reports"
+tr_ "$T/q57.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the PR: it blocks "the paste above" pointers'
+check "$(sh_ "$T/q57.jsonl" | grep -cF "$ASK")" 0 "paste ask: a quoted phrase names the pointer, never points"
+tr_ "$T/q58.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — review the hook that refuses `the same paste` with no block'
+check "$(sh_ "$T/q58.jsonl" | grep -cF "$ASK")" 0 "  …a backticked one too"
 tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
   python3 - "$@" <<'PY2'
 import json, sys

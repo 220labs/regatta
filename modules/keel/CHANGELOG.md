@@ -177,9 +177,11 @@
   or "Do this now" (`PASTE_LINE`) that points at a paste elsewhere ("the same paste", "the earlier paste", "the
   paste above", "the paste from my last message"; only "paste" points, so a bare "the paste", "the line above", "the
   last command", "the command above" or a "block above" is no pointer) while the
-  reply holds no fenced block. Mechanical, no verb list: a paste into the chat and a ✅ or ⏳ report pass, while a 🛑
+  reply holds no fenced block. Mechanical: a paste into the chat and a ✅ or ⏳ report pass, while a 🛑
   line that names "the same paste" is refused even as a report; any block in the reply passes; a skippered run's ask leaves as a relay, as for the inline
-  check; and where the hand-off check says to dispatch a session, its finding replaces this one.
+  check; and where the hand-off check says to dispatch a session, its finding replaces this one. Two phrasing exceptions:
+  a determined verb pair ("the copy and paste above") and a quoted phrase (`` `the same paste` ``, "the paste above" in
+  quotes) are no pointer; a ✅ line closes only as a fixed closing line, so a body checklist's "✅ tests" is no ✅ report.
 - keel and paste-paths load their peers through the core's `common.load_source` (their `_common()`); keel's loads of a file beside it (sheep, sheep_gate), sheep, which loads with no core, and the figure skill use the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
 - /embark lists a due doc's standable items as `code beside it (the lander's, after G4)` where the stand sweep
   skips it outside dnd and yolo, and a stray backtick above a Reversible, Recommended or Answer line no longer
