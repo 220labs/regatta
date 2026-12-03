@@ -13126,10 +13126,12 @@ def comment_threads(raw, sent=None, team=False):
         for c in order:
             c["own"] = c["id"] in sent or ((c.get("via") or "").lower() == "claude" and bool(mine) and c.get("_email") == mine)
     mails = {c["_email"] for c in order if c.get("_email")}
-    # the address an owner's commit may trust (session_takein's): the overlay's, or one on a reply this tool posted
-    # (`sent`), never any `via: claude` reply's, which on a shared page may be a collaborator's agent (the finish
-    # review, round 2); `mine` above still routes as before
-    trusted = owner_email() or next((c["_email"] for c in order if c["id"] in sent and c.get("_email")), None)
+    # the address an owner's commit may trust (session_takein's): one on a reply this tool posted (`sent`), else the
+    # overlay's (the key's meaning: the owner's address where no reply of ours carries it), never any `via: claude`
+    # reply's, which on a shared page may be a collaborator's agent (the finish review, round 2); `mine` above still
+    # routes as before. The reply first: an overlay address unlike the one the tool posts as read the owner's own
+    # comment as another account's (the re-landing's review, pick A)
+    trusted = next((c["_email"] for c in order if c["id"] in sent and c.get("_email")), None) or owner_email()
     for c in order:
         email = c.pop("_email", None)
         c["owner"] = not c["bot"] and not c["own"] and (email == mine if (mine and email) else True)
@@ -13963,9 +13965,11 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     # answer (save-owner-road's review: a teammate's comment, committed by the tool, read as the owner's pick)
     # Only a thread that answered a D-item counts: a stranger's note or open feedback is taken in, never spoils the
     # owner's own answers (owners_commit judges answers, not notes; the landing's review, pick A)
-    # judged by the trusted address wherever there is one (an owner's comment after a collaborator's agent reply set
-    # `mine` to theirs is still the owner's: the finish review's narrow round), else by `owner` as before
-    stranger = any(own_words(c) and ((not c.get("owner_trusted")) if c.get("owner_known") else not c.get("owner", True))
+    # judged by the trusted address only (an owner's comment after a collaborator's agent reply set `mine` to theirs
+    # is still the owner's: the finish review's narrow round). With none, `owner` judges against `mine`, which may be
+    # a collaborator's agent's address, so no comment is marked: the session road holds such a take-in as unsure, and
+    # --plumb reads it as main did (the re-landing's review, pick A)
+    stranger = any(own_words(c) and c.get("owner_known") and not c.get("owner_trusted")
                    for t, w in taken if re.match(r"^D\d+$", w or "")
                    for c in [t] + list(t.get("replies") or []))
     if versions is None:

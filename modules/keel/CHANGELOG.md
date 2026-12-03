@@ -10,8 +10,9 @@
   D-item comment an owner address (`keel/owner-email`, or a reply of ours on the page); otherwise the take-in is written,
   not committed, and the output names the key, since an unset key reads every viewer as the owner. A collaborator's
   Save still reads as no answer (`plumbed_by_other`), and so does a take-in holding a D-item comment from another
-  account than the owner's (a `Saved-By: (a comment by another account)` line, which no viewer key accepts; this
-  closes the same gap on `--plumb`). A take-in that cannot commit (origin ahead, a git failure)
+  account than the owner's, judged by the trusted address alone (a reply of ours first, then `keel/owner-email`), never
+  by the page's routing address (a `Saved-By: (a comment by another account)` line, which no viewer key accepts; this
+  closes the same gap on `--plumb`'s one-commit take-in, not on its `separate_saves` road). A take-in that cannot commit (origin ahead, a git failure)
   writes nothing and keeps the Saves for the next pull; one whose branch moves meanwhile says so. Off `claude/*` the take-in is
   written, as before, and the output says why. `sheep wait`'s `next:` line, the lookout run's brief and the skill tell a
   session to commit the answers only where the tool did not; the lookout labels a session's take-in "a Save taken in", its own
