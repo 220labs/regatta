@@ -771,7 +771,7 @@ has <(echo "$OUT1") "save demo@$BV:docs/d.md D1, D2 — claimed" "…claimed fir
 has <(echo "$OUT2") "save demo@$BV:docs/d.md D1, D2 — dispatching" "…then a run on a seed off its tip"
 has "$T/out" "save demo@$BV:docs/d.md D1, D2 — dispatched" "…dispatched, read on the next pass"
 has "$T/brief-2.md" "a Save from the doc's page, saved by owner, second Task: x, still on the page" "…the brief names who saved"
-has "$T/brief-2.md" " sheep pull docs/d.md --write\`, then commit" "…and the run takes the Saves in itself"
+has "$T/brief-2.md" " sheep pull docs/d.md --write\` — the Save's answers into the doc, committed by the tool (the owner's answer where the owner saved it" "…and the run takes the Saves in itself, the tool committing them (save-owner-road)"
 has "$T/seed-args.log" "--routing save:sp-v:2" "…the seed's gate passes the Saves it takes, through seq 2, of this page alone"
 has "$T/brief-2.md" "seeded off $BV's tip" "…and the brief tells the run how its branch lands if $BV lands first (Seeded-From:, --onto)"
 has "$T/state/lookout.jsonl" '"saved_by": ["owner", "second Task: x"]' "…and lookout.jsonl"
@@ -1283,7 +1283,8 @@ EOF
 echo "lookout — the joint test's findings (S12): a Save's take-in is no second hail; an answer no pass saw open is one"
 session sessidle idle
 # the echo (S8 finding 1): the session holds its worktree, so the Save is not plumbed; it is hailed, takes
-# the Save in itself with `sheep pull --write`, and its checkpoint (no trailer naming it) reaches origin
+# the Save in itself with `sheep pull --write`, and its checkpoint (no trailer naming it) reaches origin: with no
+# keel/owner-viewers here the tool commits nothing as the owner's (save-owner-road's review)
 BS=claude/laptop/2026-10-23-s
 doc "$BS"; pin "$BS" sp-s
 gitc "$P" worktree add -q "$P/.claude/worktrees/s" "$BS" 2>/dev/null

@@ -2028,6 +2028,7 @@ check "$(grep -c '"add_comment"' "$S/mcp.log")" "5" "one memo: reply per thread 
 check "$(grep -c '"resolve_comment"' "$S/mcp.log")" "0" "A: none resolved — a taken thread stays open on the page, its marker in place (2026-10-24)"
 has "$S/mcp.log" '"parent_id": "c1"' "the reply is in the thread"
 has "$S/mcp.log" '"parent_id": "c3"' "the superseded D2 thread gets its reply too, and is marked taken, so no later pull reverts D2"
+has "$T/p2.out" "not committed as the owner's: no owner address is known" "…written, never committed as the owner's where no address tells the owner's comments (save-owner-road's review)"
 gitc "$G/sh" checkout -q -- docs/s.md
 srun sheep pull "$SM" > "$T/p2b.out" 2>&1
 has "$T/p2b.out" "would merge 0 threads" "threads taken once are never taken again (the pin records them)"
@@ -2358,6 +2359,7 @@ check "$(grep '"live_push"' "$S/mcp.log" | python3 -c 'import json,sys; a=json.l
       "keel-receipt replace True True" "…pushed to the page's receipt block on every open tab (live_push)"
 has "$T/v2.out" "receipt: pushed to the page" "…and says so"
 lacks "$T/v1.out" "receipt:" "…a preview sends none"
+has "$T/v2.out" "keel/owner-viewers is unset" "…written, not committed: with no owner viewers set, a Save's viewer is no proof of the owner"
 gitc "$G/sh" commit -qam "answers from the page"
 srun sheep pull "$SM" > "$T/v3.out" 2>&1
 has "$T/v3.out" "would merge 0 threads — " "a Save is taken once"
@@ -2369,7 +2371,7 @@ srun sheep wait "$SM" --idle 20 > "$T/w1.out" 2>&1; rc=$?
 check "$rc" "0" "wait exits when a Save is in the room (the exit wakes the session)"
 has "$T/w1.out" "keel sheep wait: a Save from the page — taking it in" "…saying what woke it"
 check "$(grep -A1 'D1 — Ship it' "$SM" | tail -1)" "  ➤ Answer: later, on Friday" "…with the Save in the memo"
-has "$T/w1.out" "next: commit docs/s.md on claude/sh" "…and the next step named"
+has "$T/w1.out" "next: commit docs/s.md on claude/sh yourself" "…and the next step named: with keel/owner-viewers unset the tool commits nothing as the owner's"
 gitc "$G/sh" commit -qam "D1 from the page"
 
 srun sheep wait "$SM" --idle 0 > "$T/w2.out" 2>&1; rc=$?
@@ -2398,6 +2400,143 @@ has "$T/w3.out" "s.md new1 '<text>'" "…and the two next moves: sheep reply…"
 has "$T/w3.out" "s.md --write" "…or sheep pull --write"
 check "$(grep -A1 'D1 — Ship it' "$SM" | tail -1)$(git -C "$G/sh" status --porcelain docs/s.md)" "  ➤ Answer: later, on Friday" "…and the doc is not touched"
 rm -f "$S/events.json"
+
+echo "sheep — a take-in is the owner's commit, never a session's to make (save-owner-road, 2026-12-01)"
+# a session's commit of a Save it took in carries its agent trailer, which owners_commit reads as no answer, so the
+# gate asked the owner again; `sheep wait` and `sheep pull --write` commit the take-in themselves, as --plumb does
+SV="$T/sv-cfg"; mkdir -p "$SV/keel"; printf 'sam\n' > "$SV/keel/owner-viewers"   # the owner saves as Sam here
+cat > "$T/owners.py" <<'PYO'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader as L
+ld = L("k", sys.argv[1]); k = importlib.util.module_from_spec(importlib.util.spec_from_loader("k", ld)); ld.exec_module(k)
+print(k.owners_commit(sys.stdin.read()))
+PYO
+owners() { git -C "$G/sh" log -1 --format=%B | REGATTA_CONFIG="$SV" python3 "$T/owners.py" "$B/keel"; }
+svrun() { REGATTA_CONFIG="$SV" srun "$@"; }
+cp "$S/comments.txt" "$T/comments.before-so"; printf '{"comments": []}\n' > "$S/comments.txt"   # the room's Saves alone
+BRV="$B/../../wharf-runs/bin/build-review"   # a peer: the twin carries it, a copy of keel alone may not
+parked() { REGATTA_CONFIG="$SV" python3 "$BRV" parked --read "$G/sh" > "$T/parked.out" 2>&1; echo "$?"; }
+PB="$G/sh/docs/handoff/2026-12-01-sh.md"; mkdir -p "$G/sh/docs/handoff"
+capitem() { printf -- "- **D%s — Cap park: sh's build review stopped at its cap with 1 real finding(s) left** (2026-12-01; a case).\n  - A — one more fix round: a fresh run fixes them\n  - B — split and redo: a design pass splits the step\n  - C — stop here: nothing more runs\n\n  Reversible: no\n\n  ➤ Answer:\n\n" "$1" >> "$PB"
+  gitc "$G/sh" add docs/handoff; gitc "$G/sh" commit -qm "Docs: Cap park D$1"; gitc "$G/sh" push -q origin claude/sh 2>/dev/null
+  svrun sheep "$PB" > /dev/null 2>&1; }
+saveev() { printf '[{"seq": %s, "at": "2026-12-01T10:%s:00Z", "name": "memo-save", "from": {"name": "%s"}, "data": {"items": {"D%s": "B"}, "comments": [], "feedback": ""}}]\n' "$1" "$1" "$3" "$2" > "$S/events.json"; }
+printf '# sh — a build parked at its cap\n\n## Decisions\n\n' > "$PB"; capitem 1
+saveev 11 1 sam
+svrun sheep wait "$PB" --idle 20 > "$T/so1.out" 2>&1; rc=$?
+check "$rc" "0" "sheep wait takes the owner's Save of a Cap park pick in"
+has "$T/so1.out" "next: the answers are committed on claude/sh as the owner's" "…and says they are committed"
+lacks "$T/so1.out" "next: commit" "…never that a session should commit them"
+check "$(git -C "$G/sh" status --porcelain docs)" "" "…nothing left for a session to commit"
+git -C "$G/sh" log -1 --format=%B > "$T/so1.msg"
+has "$T/so1.msg" "Saved-By: sam" "…its commit names the Save's viewer"
+has "$T/so1.msg" "Taken-By: keel sheep pull --plumb" "…and the tool, as the plumbed road's does"
+lacks "$T/so1.msg" "Co-Authored-By" "…with no agent's trailer"
+check "$(owners)" "True" "…so owners_commit reads it as the owner's"
+check "$(git --git-dir="$G/gh.git" rev-parse claude/sh)" "$(git -C "$G/sh" rev-parse HEAD)" "…pushed: the one commit past origin's branch"
+if [ -f "$BRV" ]; then
+  check "$(parked)" "0" "…and build-review parked takes the pick"
+  has "$T/parked.out" "split and redo" "  as B"
+fi
+capitem 2; saveev 12 2 sam
+# a dispatched run takes a Save in by hand, as the lookout's brief asks: the page's words, read from the room as --plumb does
+CLAUDE_UNATTENDED=1 REGATTA_UNATTENDED=dispatch svrun sheep pull "$PB" --write > "$T/so2.out" 2>&1; rc=$?
+check "$rc" "0" "sheep pull --write, in an unattended run too, takes the owner's Save in"
+has "$T/so2.out" "as the owner's (pushed)" "…committed by the tool"
+check "$(git -C "$G/sh" status --porcelain docs)" "" "…nothing left for a session to commit"
+check "$(owners)" "True" "…its commit the owner's by owners_commit"
+[ -f "$BRV" ] && check "$(parked)" "0" "…and build-review parked takes it"
+capitem 3; saveev 13 3 ana
+svrun sheep pull "$PB" --write > "$T/so3.out" 2>&1; rc=$?
+check "$rc" "0" "a collaborator's Save is taken in and committed by the tool too"
+git -C "$G/sh" log -1 --format=%B > "$T/so3.msg"
+has "$T/so3.msg" "Saved-By: ana" "…naming its viewer"
+has "$T/so3.out" "no answer to a gate" "…and says it is no answer to a gate"
+lacks "$T/so3.out" "as the owner's" "…never that it is the owner's"
+check "$(owners)" "False" "…which owners_commit reads as no answer (plumbed_by_other)"
+if [ -f "$BRV" ]; then
+  check "$(parked)" "2" "…and build-review parked still waits"
+  has "$T/parked.out" "a page Save by a viewer who is not the owner" "  saying why"
+fi
+capitem 4
+python3 - "$PB" <<'PYA'
+import sys
+p = sys.argv[1]; t = open(p).read(); i = t.index("- **D4"); j = t.index("➤ Answer:", i) + len("➤ Answer:")
+open(p, "w").write(t[:j] + " B" + t[j:])
+PYA
+gitc "$G/sh" commit -qam "Docs: D4 picked" -m "Co-Authored-By: Claude Opus 5.5"
+check "$(owners)" "False" "an agent's own commit of a pick reads as no answer"
+if [ -f "$BRV" ]; then
+  check "$(parked)" "2" "…and build-review parked still waits"
+  has "$T/parked.out" "under an agent's trailer" "  saying why"
+fi
+# a teammate's comment on the page (another address than the owner's): taken in, never as the owner's (the review loop)
+capitem 5; rm -f "$S/events.json"; printf 'i@x\n' > "$SV/keel/owner-email"
+printf '{"comments": [{"id": "tm1", "parent_id": null, "author_email": "mate@x", "body": "B", "anchor_id": "D5", "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+svrun sheep pull "$PB" --write > "$T/so5.out" 2>&1; rc=$?
+check "$rc" "0" "a teammate's comment on a pick is taken in and committed by the tool"
+git -C "$G/sh" log -1 --format=%B > "$T/so5.msg"
+has "$T/so5.msg" "Saved-By: (a comment by another account)" "…marked as another account's words"
+check "$(owners)" "False" "…so owners_commit reads it as no answer"
+if [ -f "$BRV" ]; then
+  check "$(parked)" "2" "…and build-review parked still waits"
+  has "$T/parked.out" "a page Save by a viewer who is not the owner" "  saying why"
+fi
+# a teammate's open feedback beside the owner's own Save: taken in, and the owner's answer still reads as the owner's
+# (the landing's review: a note never spoils the answers; only a thread that answered a D-item counts)
+capitem 6; saveev 16 6 sam
+printf '{"comments": [{"id": "tm2", "parent_id": null, "author_email": "mate@x", "body": "a thought on the whole", "anchor_id": null, "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+svrun sheep pull "$PB" --write > "$T/so6.out" 2>&1; rc=$?
+check "$rc" "0" "the owner's Save beside a teammate's open feedback is taken in"
+has "$T/so6.out" "open feedback" "…the feedback taken in too"
+git -C "$G/sh" log -1 --format=%B > "$T/so6.msg"
+lacks "$T/so6.msg" "(a comment by another account)" "…with no stranger's mark, since the note answered no D-item"
+check "$(owners)" "True" "…so owners_commit reads the owner's Save as the owner's"
+rm -f "$S/web-comments.json" "$SV/keel/owner-email"
+# with keel/owner-viewers unset every viewer reads as the owner (owner_viewer), so the session road commits nothing as
+# the owner's: a collaborator's Save would ride it (the landing's review, pick A)
+capitem 7; saveev 17 7 ana; mkdir -p "$T/uv-cfg"
+REGATTA_CONFIG="$T/uv-cfg" srun sheep pull "$PB" --write > "$T/so7.out" 2>&1; rc=$?
+check "$rc" "0" "with keel/owner-viewers unset, a Save is taken in"
+has "$T/so7.out" "not committed as the owner's: keel/owner-viewers is unset" "…written, never committed as the owner's, saying why"
+check "$(git -C "$G/sh" status --porcelain docs | wc -l | tr -d ' ')" "1" "…the doc left for the session"
+gitc "$G/sh" commit -qam "Docs: D7 from the page" -m "Co-Authored-By: Claude Opus 5.5"
+check "$(owners)" "False" "…whose own commit reads as no answer"
+[ -f "$BRV" ] && check "$(parked)" "2" "…and build-review parked still waits"
+# with keel/owner-email set, a D-item comment naming no address of its own (the text form, or JSON without one) is not
+# judged by address, so the session road commits nothing as the owner's (the finish review, round 1)
+capitem 8; rm -f "$S/events.json"; printf 'i@x\n' > "$SV/keel/owner-email"
+printf '{"comments": [{"id": "na1", "parent_id": null, "body": "B", "anchor_id": "D8", "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+svrun sheep pull "$PB" --write > "$T/so8.out" 2>&1; rc=$?
+check "$rc" "0" "an address-less comment on a pick is taken in"
+has "$T/so8.out" "not committed as the owner's: no owner address is known" "…written, never committed as the owner's, saying why"
+has "$T/so8.out" "or a comment names no address of its own" "…naming the comment's missing address"
+check "$(git -C "$G/sh" status --porcelain docs | wc -l | tr -d ' ')" "1" "…the doc left for the session"
+gitc "$G/sh" commit -qam "Docs: D8 from the page" -m "Co-Authored-By: Claude Opus 5.5"
+check "$(owners)" "False" "…whose own commit reads as no answer"
+[ -f "$BRV" ] && check "$(parked)" "2" "…and build-review parked still waits"
+# a collaborator's own Claude Code reply (`via: claude`, their address) before their typed D-item comment never makes
+# their address the owner's: the session road trusts keel/owner-email or a reply of ours only (the finish review, round 2)
+capitem 9
+printf '{"comments": [{"id": "va1", "parent_id": null, "author_email": "mate@x", "body": "a note from my agent", "anchor_id": null, "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": "claude"}, {"id": "va2", "parent_id": null, "author_email": "mate@x", "body": "B", "anchor_id": "D9", "resolved_at": null, "created_at": "2099-01-01T00:01:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+svrun sheep pull "$PB" --write > "$T/so9.out" 2>&1; rc=$?
+check "$rc" "0" "a collaborator's comment after their agent's reply is taken in"
+git -C "$G/sh" log -1 --format=%B > "$T/so9.msg"
+has "$T/so9.msg" "Saved-By: (a comment by another account)" "…marked as another account's words"
+check "$(owners)" "False" "…so owners_commit reads it as no answer"
+[ -f "$BRV" ] && check "$(parked)" "2" "…and build-review parked still waits"
+# …and the owner's own typed comment after such a reply is still the owner's: judged by the trusted address, never by
+# the address the collaborator's agent made the page's routing one (the finish review's narrow round)
+capitem 10
+printf '{"comments": [{"id": "vb1", "parent_id": null, "author_email": "mate@x", "body": "a note from my agent", "anchor_id": null, "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": "claude"}, {"id": "vb2", "parent_id": null, "author_email": "i@x", "body": "B", "anchor_id": "D10", "resolved_at": null, "created_at": "2099-01-01T00:01:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+svrun sheep pull "$PB" --write > "$T/so10.out" 2>&1; rc=$?
+check "$rc" "0" "the owner's comment after a collaborator's agent reply is taken in"
+git -C "$G/sh" log -1 --format=%B > "$T/so10.msg"
+lacks "$T/so10.msg" "(a comment by another account)" "…with no stranger's mark"
+check "$(owners)" "True" "…so owners_commit reads it as the owner's"
+[ -f "$BRV" ] && check "$(parked)" "0" "…and build-review parked takes it"
+rm -f "$S/web-comments.json" "$SV/keel/owner-email"
+rm -f "$S/events.json"; cp "$T/comments.before-so" "$S/comments.txt"
 
 echo "sheep — a conversation on the page: reply, talking threads, the signature (part D of docs/sheep-listen-2026-10-24.md)"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [p.pop("woke", None) for p in d.values()]; json.dump(d, open(sys.argv[1], "w"))' "$S/state/sheep.json"

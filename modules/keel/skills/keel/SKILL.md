@@ -108,16 +108,21 @@ interface"). The doc stays the source; GitHub and the page are the other ways in
   unreadable, or a page it does not read yet: a doc without open D-items, or before its first read), when the session should go on after the owner answers
   (below), run `python3 <bin>/keel sheep wait <doc>` with `run_in_background` and
   `timeout: 7200000` right after `keel line`. It exits on a Save (within a `live_events` call),
-  having merged it into the doc — read its lines, commit the doc, then act on the answers the
-  `/keel pull` way — or on new words in a thread once they go quiet (20 s), printing each thread
+  having merged it into the doc and committed it (a `Taken-By:` commit with no agent trailer, pushed
+  when it is the one commit past origin; the owner's answer only where the owner saved it, and only
+  where `keel/owner-viewers`, and for a comment an owner address, lets the tool tell the owner) — read
+  its lines, then act on the answers the `/keel pull` way; commit the doc yourself only where its
+  `next:` line says the tool did not, as a session's commit reads as no answer and a gate asks the
+  owner again — or on new words in a thread once they go quiet (20 s), printing each thread
   and taking nothing in: a question gets an answer, `keel sheep reply <doc> <thread id> '<text>'`
   (or `-` for stdin), and an answer or a note is taken in, `keel sheep pull <doc> --write`; then,
   where the stderr named `sheep wait`, start the wait again. That exit is what wakes the session. A Save
   merge refuses (an answer that would restructure the doc) leaves the doc as it was, with the
   reason in the output (a `refused save` line). The room keeps a Save made while nobody listens: `keel sheep pull <doc>
   --write` takes it later. `wait` stops after 110 minutes with nothing on the page; say so. The
-  page is a copy of the commit it was deployed from: after the merge, commit, and the Stop hook
-  redeploys it.
+  page is a copy of the commit it was deployed from: the take-in's commit redeploys it once it is on
+  GitHub (else the session's next push does). Off a `claude/*` branch, or where the tool cannot tell
+  the owner, the take-in is written, not committed, and the output says why.
 - **After Save, go on — no prompt needed** (the owner's D6–D7, docs/subagent-cache-2026-10-04.md).
   Apply the answers (an architect's doc: agents/architect.md's revision rule), then take the next
   stage: `python3 <bin>/pickup next - <<'EOF'` with the next stage's prompt,
@@ -226,8 +231,12 @@ transcripts are never mirrored: their form is keel serve's.
   on it; an answer changed in git after the comment, or since the commit the Save's page showed —
   git wins). A Save `merge` refuses is set aside in the pin's `refused_saves`, named in the
   output, and never blocks the next pull: copy its words from there if they matter. Relay it, then `keel sheep pull <doc> --write`: the memo is rewritten
-  through `merge`, each thread taken gets one `memo:` reply and stays open (the owner resolves a thread, never this tool). Commit it on its
-  branch, then act the memo's way (`> **Done.** …`). A preview that says no comment was read
+  through `merge`, each thread taken gets one `memo:` reply and stays open (the owner resolves a thread, never this tool). On a
+  `claude/*` branch the tool commits the take-in itself, as the owner's, the way the lookout's `--plumb` does, where
+  `keel/owner-viewers` (and, for a D-item comment, an owner address) lets it tell the owner, else it writes it and says why; a pull that
+  cannot commit it (origin ahead, a git failure) writes nothing and keeps the Saves for the next pull; one
+  whose branch moves meanwhile says so, as its answer may then sit in a commit that reads as no answer. A
+  D-item's thread with words from another account is taken in as a collaborator's Save is: no answer to a gate. Then act the memo's way (`> **Done.** …`). A preview that says no comment was read
   although the page has some means `list_comments` answered in a shape this tool has not seen:
   the raw answer is saved where the line says — teach `comment_threads` that shape, never guess.
 - The pin map (doc → space) is per branch and per Mac, in `~/.local/state/memo/sheep.json`: a
