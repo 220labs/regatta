@@ -67,6 +67,23 @@
   edit keeps every other byte, checked by a re-parse that refuses a key written twice.
 - `/finish` (rabbit-holes S8's fix round): a build's unwritten split follows exit 5's owner Redesign? road. The
   landing never takes over the split or keeps an empty review loop open after `end land-split`.
+- ci-cache: a Linux runner's job downloads what it must and no more, the image still its only cache (no mount, proxy
+  or host credential: the isolation cases stand). check-linux.yml's seed step (ci-checkout's, on main) fetches
+  main's tip and the pull request's head alone: 0.2 MB and 3 s over a seed of the day, where `actions/checkout`'s
+  `fetch-depth: 0` fetched 21.5 MB in about three minutes (measured 2026-12-02); it now reads the container's
+  interface counters first, for the download report. The image
+  bakes an npm cache of every `package-lock.json` on origin/main (`NPM_CONFIG_CACHE`), so a suite's `npm ci`
+  downloads nothing (helm's: 27.7 MB a job before). The seed and the lockfiles lie once a host and repo, in the
+  runner login's `actions-runners/.dist/seed/<owner>/<repo>`; `ci-provider --runner seed` sends them again (no
+  bundle where the host holds origin/main's tip) and builds the image with the build's cache from the tarball the
+  install pinned, registering nothing and cutting no job, refused to an unattended caller and for a name another
+  registration holds; the weekly rebuild reads the same folder, and the two take one lock. So that no cache
+  hides a missing bake: `.github/ci/fetch-meter.sh` prints each job's downloads by phase (the container's interface
+  counters) and by package manager (wrappers on the suite's PATH, a cache hit as zero), with a warning for each
+  download the image should hold, in check-linux.yml's suites and the nightly's; and `--runner check` gains the
+  bake's cases, which fail where the image is behind the repo's pins (Node 22, the claude CLI, ruff, shellcheck),
+  its seed more than 14 days behind origin/main, or a lockfile does not install by `npm ci --offline`. A host
+  takes all of it at its next `--runner install` (docs/ci-cache-2026-12-02.md, S2).
 - `pr merge --board` refuses a PR no `pr ready` curated (a `WIP:` title or a tool's hold note), says `pr: merge
   unclear` where GitHub did not answer the merge in time (never `NOT merged`), refuses `--board` off GitHub, and
   reads the core's `KEEL_NO_NOTE` only where the core has it (an older core: `pr ready` goes on, a board land refuses).

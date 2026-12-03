@@ -166,6 +166,15 @@ D="$FAKE_SSH"
 printf '%s\n' "$@" >> "$D/argv"
 tee -a "$D/stdin" | env -u XDG_CONFIG_HOME HOME="$D/home" PATH="$D/rbin:$PATH" bash -c "${@: -1}"
 EOF
+# scp to the fake host: its last two words a local file and <host>:<path under the fake home>; scp.fail cuts it
+cat > "$T/bin/scp" <<'EOF'
+#!/usr/bin/env bash
+D="$FAKE_SSH"
+src="${@: -2:1}"; to="${@: -1}"
+echo "scp ${src##*/} $to" >> "$D/scp"
+[ -e "$D/scp.fail" ] && { echo "fake scp: connection closed" >&2; exit 1; }
+cp "$src" "$D/home/${to#*:}"
+EOF
 cat > "$T/ssh/rbin/launchctl" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in list) cat "$FAKE_SSH/loaded" 2>/dev/null; echo "-	0	com.apple.other" ;; *) echo "launchctl $*" >> "$FAKE_SSH/launchctl" ;; esac
@@ -203,7 +212,7 @@ cat > "$T/ssh/rbin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "curl $*" >> "$FAKE_SSH/curl"; exit 22
 EOF
-chmod +x "$T/bin/ssh" "$T/ssh/rbin/"*
+chmod +x "$T/bin/ssh" "$T/bin/scp" "$T/ssh/rbin/"*
 TOKEN="AAAFAKERUNNERTOKEN0123456789"
 # git as it is, bar what reaches origin, which is no network here: $T/gh/fetch.fail, origin unreachable;
 # $T/gh/default, its default branch (main; `none`: an origin with no branch yet), the one a fetch finds
@@ -215,6 +224,8 @@ case " $* " in
   *" ls-remote --symref origin HEAD "*) [ -e "$FAKE_GH/fetch.fail" ] && { echo "fatal: unable to access origin" >&2; exit 128; }
     [ "$b" = none ] || printf 'ref: refs/heads/%s\tHEAD\n' "$b"; exit 0 ;;
   *" fetch -q origin +refs/heads/$b:"*) [ -e "$FAKE_GH/fetch.fail" ] && exit 128; exit 0 ;;
+  # ship_seed's fetch (ci-cache): the fixture's origin/main stands as it is where a case sets seed.ok
+  *" fetch -q origin main "*) [ -e "$FAKE_GH/seed.ok" ] && exit 0; echo "fatal: couldn't find remote ref" >&2; exit 128 ;;
   *" fetch -q origin "*) echo "fatal: couldn't find remote ref" >&2; exit 128 ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -4048,8 +4059,10 @@ case "$1" in
     # the reference grammar podman's containers/image applies: lower case, separators between letters and digits
     printf '%s' "${tag#localhost/}" | grep -Eqx '[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*' || { echo "fake podman: invalid reference format: $tag" >&2; exit 125; }
     # every file the Containerfile COPYs, as a real build fails on a missing one (the checkout seed's too, ci-download)
-    for f in Containerfile entry.sh runner.tar.gz seed.bundle; do [ -f "$ctx/$f" ] || { echo "fake podman: no $f in the context" >&2; exit 1; }; done
-    rm -rf "$D/img/$(key "$tag")"; mkdir -p "$D/img/$(key "$tag")"; cp "$ctx/Containerfile" "$ctx/entry.sh" "$ctx/runner.tar.gz" "$ctx/seed.bundle" "$D/img/$(key "$tag")/" ;;
+    # and the lockfiles' tar (ci-cache); a context written before it (an old install's Containerfile) COPYs none
+    need="Containerfile entry.sh runner.tar.gz seed.bundle"; ! grep -q '^COPY locks.tar' "$ctx/Containerfile" || need="$need locks.tar"
+    for f in $need; do [ -f "$ctx/$f" ] || { echo "fake podman: no $f in the context" >&2; exit 1; }; done
+    rm -rf "$D/img/$(key "$tag")"; mkdir -p "$D/img/$(key "$tag")"; for f in $need; do cp "$ctx/$f" "$D/img/$(key "$tag")/"; done ;;
   image) case "$2" in exists) [ -d "$D/img/$(key "$3")" ] ;; prune) echo "pruned $*" >> "$D/prune" ;; *) exit 125 ;; esac ;;
   rmi) rm -rf "$D/img/$(key "$2")" ;;
   volume) case "$2" in create) mkdir -p "$D/vol/${@: -1}" ;; rm) [ -d "$D/vol/$3" ] && rm -rf "$D/vol/$3" ;;
@@ -4085,7 +4098,7 @@ case "$1" in
   show-environment) [ -e "$D/nousersd" ] && exit 1; echo "HOME=$HOME" ;;
   daemon-reload) echo daemon-reload >> "$D/systemctl" ;;
   reset-failed) echo "reset-failed $2" >> "$D/systemctl" ;;
-  is-active) [ -e "$D/active" ] ;;
+  is-active) case "${@: -1}" in *-rebuild.*) [ -e "$D/rebuilding" ] ;; *) [ -e "$D/active" ] ;; esac ;;
   start) echo "start $2" >> "$D/systemctl"
     rc=0; podman run --rm -v "$(sed -n 's/^Volume=//p' "$u")" "$(sed -n 's/^Image=//p' "$u")" $(sed -n 's/^Exec=//p' "$u") < /dev/null || rc=$?
     echo "exit $rc" >> "$D/systemctl"; [ "$rc" = 0 ] && touch "$D/active"; true ;;
@@ -4247,13 +4260,17 @@ PY
   git -C "$K/origin.git" update-ref -d refs/heads/pr   # the head reachable by its sha alone, as a PR's is
   seedrun() {  # $1 workspace, $2 head; prints the step's output and its GITHUB_OUTPUT
     mkdir -p "$1"; : > "$1.out"
+    mkdir -p "$1.rt"   # the runner's temp folder, where the step's first line copies the interface counters (ci-cache)
     ( cd "$1" && env CI_CHECKOUT_SEED="${SEED:-$K/seed.git}" TOKEN=t HEAD_SHA="$2" URL="file://$K/origin.git" GITHUB_OUTPUT="$1.out" \
+        RUNNER_TEMP="$1.rt" \
         bash -e -o pipefail "$K/step.sh" ) > "$1.log" 2>&1; echo "rc=$? $(cat "$1.out")"
   }
   check "$(seedrun "$K/ws" "$head")" "rc=0 done=true" "…the seed step checks the PR head out over a seed behind main"
   check "$(git -C "$K/ws" rev-parse HEAD) $(git -C "$K/ws" rev-parse origin/main)" "$head $main" "…HEAD the head, origin/main origin's main, not the seed's"
   check "$(git -C "$K/ws" for-each-ref refs/heads | wc -l | tr -d ' ') $(git -C "$K/ws" status --porcelain | wc -l | tr -d ' ')" "0 0" "…no local branch left (actions/checkout leaves none), the tree clean"
   check "$(grep -ci authorization "$K/ws/.git/config")" "0" "…and no token written to .git/config"
+  # the counters are Linux's /proc/net/dev: a Mac has none, and the step goes on without them
+  check "$(test -s "$K/ws.rt/fetch-meter/start" && echo read || echo none)" "$([ -r /proc/net/dev ] && echo read || echo none)" "…and the interface counters read first where the host has them, for the job's download report (ci-cache)"
   check "$(seedrun "$K/bad" 0123456789abcdef0123456789abcdef01234567) $(ls -A "$K/bad" | wc -l | tr -d ' ')" "rc=0  0" "…a head origin lacks: no output, the workspace empty for actions/checkout"
   mkdir -p "$K/full"; : > "$K/full/x"
   check "$(seedrun "$K/full" "$head") $(ls -A "$K/full")" "rc=0  x" "…a workspace not empty: left as it is"
@@ -4466,6 +4483,13 @@ check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…before any token"
 FAKE_SYSTEM=Linux "$CP" "$R" --runner remove --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1; check "$?" "2" "a configured repo removing a sibling's name: refused"
 grep -q "holds runner name lnx9-2 for another registration: nothing removed" "$T/out"; check "$?" "0" "…the same ownership check protects remove"
 check "$(grep -c 'remove-token' "$T/gh/calls")" "0" "…before a remove token"
+# and --runner seed (ci-cache's build review, round 1): this repo's directory would have built the sibling's image
+: > "$T/ssh/scp"
+(unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED
+ FAKE_SYSTEM=Linux "$CP" "$R" --runner seed --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2) > "$T/out" 2>&1
+check "$?" "2" "a configured repo seeding a sibling's name: refused"
+grep -q "holds runner name lnx9-2 for another registration: nothing sent" "$T/out"; check "$?:$(wc -c < "$T/ssh/scp" | tr -d ' ')" "0:0" "…before any copy"
+check "$(cksum "$IMG/kept")" "$(printf '%s\n' "$before" | grep "$IMG/kept")" "…the sibling's image untouched"
 # Recheck on the host, too: a name can be claimed after the caller's probe, before its install.
 cat > "$T/nameheld.py" <<'PY'
 import hashlib, importlib.machinery, importlib.util, os, sys
@@ -4662,6 +4686,9 @@ grep -qF "ExecStart=/bin/sh $RD/rebuild.sh ci-runner-lnx1 $DIST/fake-linux.tar.g
 grep -qxF 'CPUWeight=20' "$U2/ci-runner-lnx1-rebuild.service"; check "$?" "0" "…at the runner's weight"
 grep -qF 'enable --now ci-runner-lnx1-rebuild.timer' "$T/ssh/systemctl"; check "$?" "0" "…enabled"
 check "$(test -x "$RD/rebuild.sh" && echo yes || echo no)" "yes" "…rebuild.sh beside the image's context"
+# parsed whole first: its EXIT trap's rm sets the status after a syntax error, so a script that dies at its last line
+# still exits 0 (an apostrophe inside ${…} did, ci-cache's merge, 2026-12-02)
+sh -n "$RD/rebuild.sh" > "$T/out" 2>&1; check "$?:$(cat "$T/out")" "0:" "…and it parses under sh"
 read -r rbsh rbscript rbargs < <(sed -n 's/^ExecStart=//p' "$U2/ci-runner-lnx1-rebuild.service")
 rb() { env HOME="$RH" PATH="$T/ssh/rbin:$PATH" sh "$rbscript" $rbargs; }
 : > "$T/ssh/podman"; rm -f "$T/ssh/prune"; rb > "$T/out" 2>&1; check "$?" "0" "the weekly rebuild, run as its timer runs it"
@@ -4673,6 +4700,91 @@ cp "$DIST/fake-linux.tar.gz" "$T/tgz.keep"; printf x >> "$DIST/fake-linux.tar.gz
 grep -q "is not the pinned build: --runner install fetches it again" "$T/out"; check "$?" "0" "…saying what to do"
 check "$(grep -c '^podman build' "$T/ssh/podman")" "0" "…and nothing built"
 cp "$T/tgz.keep" "$DIST/fake-linux.tar.gz"
+
+echo "ci-cache (2026-12-02): the lockfiles' npm cache, one seed a host, --runner seed"
+SEEDS="$DIST/seed/acme/demo"
+grep -q '^COPY locks.tar /tmp/locks.tar$' "$CF"; check "$?" "0" "the image copies the lockfiles' tar"
+grep -qF 'npm ci --ignore-scripts --no-audit --no-fund --cache "$c"' "$CF"; check "$?" "0" "…and fills an npm cache from each lockfile, no install script run"
+grep -q '^ENV NPM_CONFIG_CACHE=/opt/regatta-linux/npm-cache$' "$CF"; check "$?" "0" "…named to every job's npm by NPM_CONFIG_CACHE"
+check "$([ "$(grep -n '^COPY locks.tar' "$CF" | cut -d: -f1)" -lt "$(grep -n '^COPY seed.bundle' "$CF" | cut -d: -f1)" ] && echo before)" "before" "…before the seed, so a new seed rebuilds the seed's layer alone"
+check "$(test -f "$T/ssh/img/localhost_ci-runner-lnx1/locks.tar" && echo there || echo none)" "there" "…an empty tar in the context where none was sent"
+grep -qF " $SEEDS' " "$U2/ci-runner-lnx1-rebuild.service" || grep -qF " $SEEDS" "$U2/ci-runner-lnx1-rebuild.service"; check "$?" "0" "the weekly rebuild is given the host's seed folder"
+# origin/main with a lockfile: its package.json beside it; one inside a node_modules and one with no package.json are left out
+mkdir -p "$R/ext/node_modules/dep" "$R/lone"
+echo '{"name":"ext"}' > "$R/ext/package.json"; echo '{"lockfileVersion":3}' > "$R/ext/package-lock.json"
+echo '{}' > "$R/ext/node_modules/dep/package.json"; echo '{}' > "$R/ext/node_modules/dep/package-lock.json"; echo '{}' > "$R/lone/package-lock.json"
+git -C "$R" add -A -f && git -C "$R" -c user.name=t -c user.email=t@t commit -qm locks && git -C "$R" update-ref refs/remotes/origin/main HEAD
+TIP=$(git -C "$R" rev-parse HEAD)
+touch "$T/gh/seed.ok"; : > "$T/ssh/scp"; : > "$T/ssh/podman"; : > "$T/ssh/systemctl"; : > "$T/gh/calls"; : > "$T/ssh/argv"
+(unset REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; export CLAUDE_UNATTENDED=1; lx seed > "$T/out" 2>&1); check "$?" "2" "--runner seed from an unattended run: refused (a live write to the host)"
+grep -q "an unattended caller is refused it (CLAUDE_UNATTENDED=1); --dry-run says what it would do" "$T/out"; check "$?" "0" "…saying who, and the dry run"
+check "$(wc -c < "$T/ssh/argv" | tr -d ' '):$(wc -c < "$T/ssh/scp" | tr -d ' ')" "0:0" "…before any ssh or copy"
+# the cases below are a person's calls: the markers a dispatched run of this suite carries are dropped for them
+lxseed() { (unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; "$@"); }
+lxseed lx seed > "$T/out" 2>&1; rc=$?; check "$rc" "0" "--runner seed on an installed Linux runner"; [ "$rc" = 0 ] || tail -20 "$T/out" | sed 's/^/    | /'
+check "$(cat "$SEEDS/seed.tip" 2>/dev/null)" "$TIP" "…the host's seed folder names origin/main's tip"
+check "$(git bundle list-heads "$SEEDS/seed.bundle" 2>/dev/null | cut -d' ' -f1)" "$TIP" "…beside its bundle"
+check "$(tar -tf "$SEEDS/locks.tar" 2>/dev/null | tr '\n' ' ')" "ext/package.json ext/package-lock.json " "…and the lockfiles' tar: the lockfile with its package.json, none from a node_modules, none alone"
+check "$(ls "$SEEDS" | tr '\n' ' ')" "locks.tar seed.bundle seed.tip " "…nothing left aside"
+grep -q '^podman build -q -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman"; check "$?" "0" "…the image built again with the build's cache"
+check "$(grep -c -- '--no-cache' "$T/ssh/podman")" "0" "…never the weekly rebuild's no cache"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…from the folder's seed"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/locks.tar" "$SEEDS/locks.tar" && echo same || echo differs)" "same" "…and its lockfiles"
+check "$(ls "$RD/image" | tr '\n' ' ')" "Containerfile entry.sh " "…the context left with neither copy"
+check "$(grep -c 'token' "$T/gh/calls")" "0" "…nothing minted"
+check "$(grep -c '^stop \|^start ' "$T/ssh/systemctl")" "0" "…and no unit touched: the job after the next takes the image"
+grep -qF "the checkout seed: origin/main at ${TIP:0:8}, 0 MB, sent" "$T/out"; check "$?" "0" "…the seed's commit said"
+grep -qF "the lockfiles: 1 package-lock.json on origin/main, sent for the image's npm cache" "$T/out"; check "$?" "0" "…and the lockfiles counted"
+grep -qF "rebuilt localhost/ci-runner-lnx1 (the build's cache kept): the job after the next takes it" "$T/out"; check "$?" "0" "…and when a job takes it"
+cp "$SEEDS/locks.tar" "$T/locks.1"; : > "$T/ssh/scp"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "0" "--runner seed again, origin/main where it was"
+check "$(grep -c 'seed.bundle' "$T/ssh/scp")" "0" "…no bundle sent: the host holds origin/main's tip (ten runners a host, one copy)"
+grep -qF "the host holds origin/main at ${TIP:0:8} already, no bundle sent" "$T/out"; check "$?" "0" "…said"
+check "$(grep -c 'locks.tar' "$T/ssh/scp")" "1" "…the lockfiles sent all the same"
+check "$(cmp -s "$SEEDS/locks.tar" "$T/locks.1" && echo same || echo differs)" "same" "…byte for byte the tar sent before, so the image's npm layer stays cached"
+git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m later && git -C "$R" update-ref refs/remotes/origin/main HEAD
+TIP2=$(git -C "$R" rev-parse HEAD); touch "$T/ssh/scp.fail"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a copy to the host that fails: refused"
+grep -q "the checkout seed was not sent (scp -q -o" "$T/out" && grep -q "the seed was not sent (above): the image is as it was" "$T/out"; check "$?" "0" "…saying so"
+check "$(cat "$SEEDS/seed.tip"):$(ls "$SEEDS" | grep -c '\.new')" "$TIP:0" "…the host's seed as it was, no part left aside"
+check "$(grep -c '^podman build' "$T/ssh/podman")" "0" "…and nothing built"
+rm -f "$T/ssh/scp.fail"
+# the seed's rebuild takes the runner's pin from its weekly unit, never this tool's (the build review, round 1): with
+# this tool's pin moved past the install's (another tarball), it builds from the unit's and fetches nothing
+printf 'a newer runner\n' > "$T/newer.tar.gz"; cp "$U2/ci-runner-lnx1-rebuild.service" "$T/unit.keep"
+(unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED
+ FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 python3 "$T/freshlx.py" "$CP" "$R" seed "$T/newer.tar.gz" $LX) > "$T/out" 2>&1; rc=$?
+check "$rc:$(cat "$SEEDS/seed.tip")" "0:$TIP2" "--runner seed with this tool's pin past the install's: built, the new seed in the folder"
+check "$(grep -c '^podman build -q -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman")" "1" "…with the build's cache"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/runner.tar.gz" "$DIST/fake-linux.tar.gz" && echo same || echo differs)" "same" "…from the tarball the install pinned"
+printf '[Service]\n' > "$U2/ci-runner-lnx1-rebuild.service"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a runner with no weekly unit to read its pin from: refused"
+grep -q "no weekly rebuild unit of ci-runner-lnx1 to read its pin from: --runner install first" "$T/out"; check "$?:$(grep -c '^podman build' "$T/ssh/podman")" "0:0" "…saying so, nothing built"
+cp "$T/unit.keep" "$U2/ci-runner-lnx1-rebuild.service"
+# a weekly rebuild and a seed's rebuild queue on one lock (flock, where the host has it)
+grep -qF 'exec flock "$(dirname "$0")/rebuild.lock" /bin/sh "$0" "$@"' "$RD/rebuild.sh"; check "$?" "0" "rebuild.sh holds the runner's rebuild lock"
+read -r rbsh rbscript rbargs < <(sed -n 's/^ExecStart=//p' "$U2/ci-runner-lnx1-rebuild.service")
+: > "$T/ssh/podman"; rb > "$T/out" 2>&1; check "$?" "0" "the weekly rebuild after it"
+grep -q '^podman build -q --no-cache -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman"; check "$?" "0" "…no cache, as before"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…with the folder's newest seed"
+cp "$RD/rebuild.sh" "$T/rb.keep"; printf '#!/bin/sh\necho old\n' > "$RD/rebuild.sh"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "--runner seed on a runner installed before the seed folder: refused"
+grep -q "no image context in .* that takes a seed folder: --runner install first" "$T/out"; check "$?" "0" "…naming the install it needs"
+cp "$T/rb.keep" "$RD/rebuild.sh"; chmod 755 "$RD/rebuild.sh"
+echo old > "$RD/seed.bundle"
+lx install > "$T/out" 2>&1; check "$?" "0" "an install over a seed kept beside the runner (before ci-cache)"
+check "$(test -e "$RD/seed.bundle" && echo kept || echo gone)" "gone" "…that copy goes once the host's folder holds one"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…and the image is built from the folder's"
+"$CP" "$R" --runner seed --dry-run $LX > "$T/out" 2>&1; check "$?" "0" "--runner seed --dry-run"
+grep -q "would: fetch origin/main here; ask node-ci which commit its seed holds" "$T/out" && grep -q "actions-runners/.dist/seed/acme/demo/seed.tip) and send the bundle where that is not origin/main's tip" "$T/out"; check "$?" "0" "…the plan, with the host's folder"
+: > "$T/ssh/argv"
+lxseed "$CP" "$R" --runner seed --host node-ci --name mac1 --labels self-hosted,macOS,mac1 > "$T/out" 2>&1; check "$?" "2" "--runner seed with a Mac's labels: refused"
+grep -q "a runner Mac keeps its workspace and has no image" "$T/out"; check "$?" "0" "…saying why"
+check "$(wc -c < "$T/ssh/argv" | tr -d ' ')" "0" "…before any ssh"
+FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 lxseed python3 "$T/freshlx.py" "$CP" "$R" seed "$DIST/fake-linux.tar.gz" --host node-ci --name lnx9 --labels self-hosted,Linux > "$T/out" 2>&1
+check "$?" "2" "--runner seed for a runner the host does not hold: refused"
+grep -q "node-ci holds no runner lnx9 of acme/demo: --runner install first; nothing sent" "$T/out"; check "$?" "0" "…before anything is sent"
+rm -f "$T/gh/seed.ok"
 
 echo 'cpus=2,memory=8g' > "$(cfg_own wharf/ci-runner-limits)"
 check "$("$CP" --runner limits 2>&1)" "cpus=2,memory=8g" "--runner limits: the live limit's value, as install reads it"
@@ -4706,8 +4818,10 @@ printf 'ok   cpu.max reads 3 cores\nall cases passed\n' > "$T/ssh/checkout"; ech
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "0" "--runner check: the cases, in a container of the runner's image"
 grep -q 'all cases passed' "$T/out"; check "$?" "0" "…their lines printed"
 grep -q 'cpu.max reads %s cores' "$T/ssh/checkpy"; check "$?" "0" "…the cases' python handed to the container"
-check "$(tr '\n' ' ' < "$T/ssh/checkargs")" "3 12g 169.254.169.254:80 192.0.2.12:22 198.51.100.7:22 198.51.100.7:7400 -- github.com:443 " \
+check "$(tr '\n' ' ' < "$T/ssh/checkargs" | sed 's/ -- [a-z-]*=.*$/ /')" "3 12g 169.254.169.254:80 192.0.2.12:22 198.51.100.7:22 198.51.100.7:7400 -- github.com:443 " \
   "…the unit's cap, then every listener on each of the host's addresses (wildcard ones on each, loopback and link-local skipped) and the metadata service, then github.com"
+check "$(tr '\n' ' ' < "$T/ssh/checkargs" | grep -c -E ' -- github.com:443 -- (cli=[0-9.]+ )?ruff=[0-9.]+ shellcheck=[0-9.]+ seed-days=14 main-at=[0-9]+ $')" "1" \
+  "…and after a second --, the bake's words: the pins this repo reads, the seed's limit, origin/main's commit time here (ci-cache)"
 check "$(tr '\n' ' ' < "$T/ssh/runopts")" "--cap-drop=ALL --security-opt=no-new-privileges --cpus=3 --memory=12g --memory-swap=12g " "…with the unit's own options"
 grep -q 'ci-runner-lnx1-state:/state:ro' "$T/ssh/podman"; check "$?" "0" "…and its state volume, read-only"
 # the options are the unit's, never the check's own: a unit that lost one is checked without it, and a key the check
@@ -4888,6 +5002,41 @@ grep -qxF "listing: [\"ok   no /home: no login's files\", \"ok   no socket: no c
 grep -qxF "home eintr: [\"FAIL no /home: no login's files: it does not list (Interrupted system call)\"]" "$T/out"; check "$?" "0" \
   "…a /home that does not list fails its case, saying why (an unread /home may hold a login's files)"
 grep -qxF "home closed: [\"FAIL no /home: no login's files: it does not list (Permission denied)\"]" "$T/out"; check "$?" "0" "…a refused one too"
+# the bake's cases (ci-cache, 2026-12-02), over a stand-in of the image's folder (RUNNER_CHECK_BAKE): Node, the CLI and
+# the quality tools at the pins the caller names, a seed judged against the caller's origin/main, each lockfile on the
+# seed's main installed by the image's npm with the network refused
+BK="$T/bake"; mkdir -p "$BK/node-v22.9.0-linux-x64/bin" "$BK/claude-code-1.2.3" "$BK/quality-tools/ruff-0.1" "$BK/src/ext"
+touch "$BK/node-v22.9.0-linux-x64/.complete" "$BK/claude-code-1.2.3/.complete" "$BK/quality-tools/ruff-0.1/.complete"
+printf '#!/bin/sh\necho "npm $*" >> "%s/npm.log"\n[ -e "%s/npm.ok" ] || { echo "npm error code ENOTCACHED" >&2; exit 1; }\n' "$BK" "$BK" > "$BK/node-v22.9.0-linux-x64/bin/npm"
+chmod +x "$BK/node-v22.9.0-linux-x64/bin/npm"
+echo '{"name":"ext"}' > "$BK/src/ext/package.json"; echo '{"lockfileVersion":3}' > "$BK/src/ext/package-lock.json"
+git -C "$BK/src" init -q -b main && git -C "$BK/src" add -A \
+  && GIT_AUTHOR_DATE="@1796000000 +0000" GIT_COMMITTER_DATE="@1796000000 +0000" git -C "$BK/src" -c user.name=t -c user.email=t@t commit -qm seed \
+  && git clone -q --bare "$BK/src" "$BK/seed.git"
+bk() { # bk <words…>: the cases with the bake's words, the isolation ones stood in as above
+  RUNNER_CHECK_BAKE="$BK" RUNNER_CHECK_CGROUP="$T/cg" RUNNER_CHECK_HOME="$T/cg/logins" RUNNER_CHECK_ROOTS="$T/cg/no-such-root" \
+    python3 -c "$(python3 -c 'import importlib.machinery as M, importlib.util as U, sys
+l = M.SourceFileLoader("cp", sys.argv[1]); s = U.spec_from_loader("cp", l); m = U.module_from_spec(s); l.exec_module(m); print(m.RUNNER_CHECK_PY)' "$CP")" 3 12g -- "$@" 2>&1; }
+echo "300000 100000" > "$T/cg/cpu.max"; touch "$BK/npm.ok"
+bk -- cli=1.2.3 ruff=0.1 seed-days=14 main-at=$((1796000000 + 3 * 86400)) > "$T/out"
+grep -qx 'ok   the image bakes Node 22' "$T/out"; check "$?" "0" "the bake's cases: Node 22 in the image"
+grep -qx "ok   the image bakes the claude CLI 1.2.3, check.yml's pin" "$T/out"; check "$?" "0" "…the CLI at the pin the caller names"
+grep -qx "ok   the image bakes ruff 0.1, tools.json's pin" "$T/out"; check "$?" "0" "…a quality tool at its pin"
+check "$(grep -c 'shellcheck' "$T/out")" "0" "…a tool the caller names no pin for is not judged"
+grep -qx "ok   the checkout seed's main is 3 day(s) behind origin/main" "$T/out"; check "$?" "0" "…the seed judged against the caller's origin/main, by commit time"
+grep -qx "ok   the npm cache holds ext/package-lock.json's packages (npm ci --offline)" "$T/out"; check "$?" "0" "…and the seed's lockfile installed from the npm cache"
+grep -qx 'npm ci --offline --ignore-scripts --no-audit --no-fund' "$BK/npm.log"; check "$?" "0" "…by the image's own npm, the network refused, no install script"
+rm -f "$BK/npm.ok"
+bk -- cli=1.2.4 ruff=0.1 shellcheck=0.2 seed-days=14 main-at=$((1796000000 + 15 * 86400)) > "$T/out"; check "$?" "8" "an image behind the repo's pins: the check fails"
+grep -q "^FAIL the image bakes the claude CLI 1.2.4, check.yml's pin: not under .*: each job installs it until --runner install bakes it" "$T/out"; check "$?" "0" "…a CLI pin past the image, with what bakes it"
+grep -q "^FAIL the image bakes shellcheck 0.2, tools.json's pin: " "$T/out"; check "$?" "0" "…a quality tool the image lacks"
+grep -qx "FAIL the checkout seed's main is 15 day(s) behind origin/main: more than 14: each checkout fetches the rest; --runner seed sends origin/main" "$T/out"; check "$?" "0" "…a seed more than the limit behind"
+grep -q "^FAIL the npm cache holds ext/package-lock.json's packages (npm ci --offline): npm error code ENOTCACHED: its job downloads them" "$T/out"; check "$?" "0" "…a lockfile the cache does not hold, in npm's words"
+mv "$BK/seed.git" "$BK/seed.keep"
+bk -- seed-days=14 > "$T/out"; check "$?" "8" "an image with no seed"
+grep -q "^FAIL the checkout seed holds main: no seed under .*: --runner seed sends origin/main" "$T/out"; check "$?" "0" "…fails its case, naming the verb"
+bk > "$T/out"; check "$(grep -c 'bakes\|seed\|npm' "$T/out")" "0" "no second -- : the bake is not judged (a caller before ci-cache)"
+: > "$T/ssh/runopts"; : > "$T/ssh/podman"
 echo "three 100000" > "$T/cg2/cpu.max"; echo $((12 << 30)) > "$T/cg2/memory.max"
 python3 "$T/cases.py" "$CP" "$T/cg2" > "$T/out" 2>&1; rc=$?; check "$rc" "3" "a run of the cases that crashes: the block fails"; [ "$rc" = 3 ] || tail -40 "$T/out" | sed 's/^/    | /'
 check "$(grep -c '^BROKE .*: rc 1$' "$T/out")" "6" "…each crashed run named, with its exit, and again at the end"
@@ -4910,6 +5059,97 @@ for o, a in [("Linux", "ppc64le"), ("FreeBSD", "x86_64")]:
 PY
 check "$(sed -n 1p "$T/out")" "actions-runner-osx-arm64 actions-runner-osx-x64 actions-runner-linux-x64 actions-runner-linux-arm64 actions-runner-linux-arm64" "…macOS's two, Linux's two (aarch64 and arm64 alike)"
 check "$(sed -n 2,3p "$T/out" | tr '\n' '|')" "refused: Linux ppc64le|refused: FreeBSD x86_64|" "…another architecture or system: refused"
+
+echo "fetch-meter.sh: what a job downloads at job time, by phase and by package manager (ci-cache)"
+FM="$M/../../.github/ci/fetch-meter.sh"
+if [ ! -f "$FM" ]; then
+  echo "  skip no .github/ci/fetch-meter.sh here"
+else
+  F="$T/fm"; mkdir -p "$F/st" "$F/real" "$F/sum"
+  netf() { # netf <rx> <tx>: the stand-in /proc/net/dev, one interface beside lo (whose bytes never count)
+    printf '%s\n' 'Inter-|   Receive                                                |  Transmit' \
+      ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed' \
+      '    lo: 999999999 5 0 0 0 0 0 0 999999999 5 0 0 0 0 0 0' "  eth0: $1 9 0 0 0 0 0 0 $2 9 0 0 0 0 0 0" > "$F/net"; }
+  # the bake and the job's summary are a case's own words (BAKED, SUMMARY), never the runner's: a job that runs this
+  # suite in a baked image carries both, and its summary is not this suite's to write
+  fm() { env REGATTA_LINUX_CACHE="${BAKED:-}" GITHUB_STEP_SUMMARY="${SUMMARY:-}" FETCH_METER_DIR="$F/st" FETCH_METER_NET="$F/net" \
+           PATH="$F/real:$PATH" bash "$FM" "$@"; }
+  # a package manager that "downloads": it adds its first argument's bytes to the interface, says its words, exits 7
+  cat > "$F/real/npm" <<'EOS'
+#!/usr/bin/env bash
+rx=$(awk '$1 == "eth0:" {print $2}' "$FM_NET"); tx=$(awk '$1 == "eth0:" {print $10}' "$FM_NET")
+sed -i.bak "s/^  eth0: $rx /  eth0: $((rx + $1)) /" "$FM_NET" && rm -f "$FM_NET.bak"
+echo "real npm $* <$(cat)>"; exit 7
+EOS
+  chmod +x "$F/real/npm"; export FM_NET="$F/net"
+  netf 700000 1000; cp "$F/net" "$F/st/start"
+  netf 1000000 2000; fm mark checkout; check "$?" "0" "a mark after the checkout"
+  bin="$(fm shims)"; check "$bin" "$F/st/bin" "shims: the wrappers' folder, under the job's state"
+  check "$(ls "$bin" | grep -c -x -e npm)" "1" "…a wrapper of a package manager this PATH holds"
+  check "$(test -e "$bin/uv" && echo wrapped || echo none)" "$(command -v uv > /dev/null && echo wrapped || echo none)" "…and none of one it lacks: a suite's command -v reads as before"
+  netf 1000000 2000; fm mark tools
+  out="$(echo piped | env -i PATH="$bin:$F/real:/usr/bin:/bin" FM_NET="$F/net" FETCH_METER_NET="$F/net" npm 3000000 ci --prefix "a b")"; check "$?" "7" "a wrapped call, the environment cleared: the real tool's exit"
+  check "$out" "real npm 3000000 ci --prefix a b <piped>" "…its arguments whole, its stdin the caller's"
+  out="$(env PATH="$bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 view x < /dev/null)"; check "$out" "real npm 0 view x <>" "a second call that downloads nothing"
+  check "$(cut -f1,2 "$F/st/named" | tr '\t\n' ' ,')" "npm 3000000,npm 0," "…each recorded with the bytes that arrived while it ran"
+  rx=$(awk '$1 == "eth0:" {print $2}' "$F/net"); netf $((rx + 5000000)) 9000; fm mark suite
+  fm report demo > "$F/out" 2>&1; check "$?" "0" "the report, on a runner whose image bakes nothing"
+  grep -qx 'fetch-meter: demo — checkout 0.3 MB, tools 0, suite 7.6 MB down; 0.0 MB up' "$F/out"; check "$?" "0" "…the phases by the interface's bytes, lo left out"
+  grep -qx '  npm 3000000 ci --prefix a b: 2.9 MB (downloaded at job time)' "$F/out"; check "$?" "0" "…a named call that downloaded"
+  grep -qx '  npm 0 view x: 0 (nothing downloaded: a cache hit, or no fetch)' "$F/out"; check "$?" "0" "…and one that did not"
+  grep -qx 'fetch-meter: id=demo checkout=300000 tools=0 suite=8000000 named=3000000 up=8000 flags=0' "$F/out"; check "$?" "0" "…the line a reader parses"
+  check "$(grep -c '^::warning' "$F/out")" "0" "…no flag where the image bakes nothing (a hosted runner downloads by design)"
+  BAKED=/opt/x SUMMARY="$F/sum/md" fm report demo > "$F/out" 2>&1; check "$?" "0" "the report on a runner whose image bakes"
+  grep -q '^fetch-meter: demo — setup 0.7 MB, checkout 0.3 MB' "$F/out"; check "$?" "0" "…the runner's own setup first: a fresh container's counters start at zero"
+  grep -q '^::warning title=job-time install (demo)::npm 3000000 ci --prefix a b downloaded 2.9 MB in this job: the runner image should hold it' "$F/out"; check "$?" "0" "…a named install flagged"
+  grep -q '^::warning title=job-time download (demo)::the suite downloaded 4.8 MB through no package manager the meter wraps' "$F/out"; check "$?" "0" "…the suite's unnamed bytes flagged"
+  check "$(grep -c '^::warning' "$F/out"):$(grep -o 'flags=[0-9]*' "$F/out")" "2:flags=2" "…nothing else: a call under the floor is a hit"
+  grep -q '^\*\*fetch-meter\*\* `demo`: .* 2 flagged$' "$F/sum/md" && grep -q '^- npm 3000000 ci' "$F/sum/md"; check "$?" "0" "…and the job's summary row"
+  netf 1000000 2000; : > "$F/st/marks"; fm mark checkout; netf 30000000 2000; : > "$F/st/named"
+  { echo "checkout 30000000 2000"; echo "tools 31000000 2000"; echo "suite 31000000 2000"; } > "$F/st/marks"
+  BAKED=/opt/x fm report demo > "$F/out" 2>&1
+  grep -q '^::warning title=stale checkout seed (demo)::the checkout fetched 27.9 MB: .* ci-provider --runner seed refreshes it' "$F/out"; check "$?" "0" "a checkout past the seed's limit: flagged, naming the verb"
+  grep -q '^::warning title=job-time install (demo)::linux-tools.sh downloaded 1.0 MB on a runner whose image bakes its tools' "$F/out"; check "$?" "0" "…and a tools step that downloaded"
+  rm -rf "$F/st"; fm report demo > "$F/out" 2>&1; check "$?:$(cat "$F/out")" "0:fetch-meter: demo — no reading (this head's linux-tools.sh marks none)" "no marks (a head before the meter): one line, never a failure"
+  env -u RUNNER_TEMP -u FETCH_METER_DIR bash "$FM" mark x > /dev/null 2>&1; check "$?" "2" "a mark with no state folder: refused, never written at the root"
+  # a TERM sent to the wrapper alone reaches the tool it waits on
+  printf '#!/bin/sh\ntrap "echo got-term > %s/term; exit 0" TERM\necho $$ > %s/pid\nsleep 30 &\nwait\n' "$F" "$F" > "$F/real/pip"; chmod +x "$F/real/pip"
+  mkdir -p "$F/st"; fm shims > /dev/null
+  (env PATH="$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" pip install x > /dev/null 2>&1 & echo $! > "$F/wpid"; wait) &
+  for _ in $(seq 50); do [ -s "$F/pid" ] && break; sleep 0.1; done
+  kill -TERM "$(cat "$F/wpid")" 2>/dev/null; wait
+  check "$(cat "$F/term" 2>/dev/null)" "got-term" "a TERM to a wrapper reaches the tool it waits on"
+  # a background child starts with INT ignored, which a Python tool keeps: the wrapper puts it back (perl), so a
+  # forwarded INT reaches it (the build review, round 1)
+  printf '#!/usr/bin/env python3\nimport signal\nprint(signal.getsignal(signal.SIGINT) is signal.default_int_handler)\n' > "$F/real/pip3"
+  chmod +x "$F/real/pip3"; fm shims > /dev/null
+  check "$(env PATH="$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" pip3 < /dev/null)" "$(command -v perl > /dev/null && echo True || echo False)" "…and an INT reaches a Python tool, its handler its own"
+  # the walk to the real tool passes over any meter's wrapper: its own folder spelt with a trailing slash, and a
+  # nested run's folder of the same tool (the build review, round 1: either looped wrapper to wrapper)
+  check "$(env PATH="$F/st/bin/:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 x < /dev/null)" "real npm 0 x <>" "a wrapper on its folder spelt another way: the real tool, never itself"
+  mkdir -p "$F/st2"; inner="$(env FETCH_METER_DIR="$F/st2" PATH="$F/st/bin:$F/real:/usr/bin:/bin" bash "$FM" shims)"
+  # bounded from outside (a Mac has no timeout): a loop would fork until the limit
+  check "$(python3 -c 'import subprocess, sys
+try:
+    r = subprocess.run(sys.argv[1:], timeout=20, capture_output=True, text=True, stdin=subprocess.DEVNULL); print(r.stdout, end="")
+except subprocess.TimeoutExpired:
+    print("timed out")' env PATH="$inner:$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 y)" "real npm 0 y <>" "…and under a nested run's wrappers of the same tool: the real tool once"
+  # the report takes from the suite's bytes only its own outermost calls: a tools-step install is flagged once, by
+  # the tools step's line, and a nested call is its caller's (the build review, round 1)
+  netf 1000000 2000; cp "$F/net" "$F/st/start"; : > "$F/st/named"
+  { echo "checkout 1000000 2000"; echo "tools 51000000 2000"; echo "suite 81000000 2000"; } > "$F/st/marks"
+  printf 'npm\t50000000\tinstall -g --prefix /c/claude-code-9.9.9\t1\t1\nnpm\t4000000\trun check\t2\t1\nnpm\t4000000\trun compile\t2\t2\n' > "$F/st/named"
+  BAKED=/opt/x fm report demo > "$F/out" 2>&1
+  check "$(grep -o 'named=[0-9]*' "$F/out"):$(grep -c '^::warning' "$F/out")" "named=4000000:3" "a tools-step install and a nested call: the suite's own outermost call alone taken, three flags"
+  grep -q '^::warning title=job-time install (demo)::linux-tools.sh downloaded 47.7 MB' "$F/out"; check "$?" "0" "…the install flagged once, by the tools step"
+  check "$(grep -c '::npm install -g' "$F/out")" "0" "…never again by its call"
+  grep -q '^::warning title=job-time download (demo)::the suite downloaded 24.8 MB through no package manager' "$F/out"; check "$?" "0" "…the suite's own unnamed bytes still flagged"
+  grep -qx '    npm run compile: 3.8 MB (downloaded at job time)' "$F/out"; check "$?" "0" "…and the nested call listed under its caller"
+  WFL="$M/../../.github/workflows/check-linux.yml"
+  grep -qF 'cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start"' "$WFL"; check "$?" "0" "check-linux.yml reads the counters before any checkout"
+  grep -qF 'bash "$d/fetch-meter.sh" report "${{ matrix.id }}"' "$WFL"; check "$?" "0" "…and reports after the suite, whatever its verdict"
+  grep -qF 'exit "$rc"' "$WFL"; check "$?" "0" "…the suite's own exit the step's"
+fi
 
 echo "check-linux.yml: the suites' runs-on from CI_LINUX_RUNS_ON, ubuntu-latest by default (linux-runner)"
 WF="$M/../../.github/workflows/check-linux.yml"
@@ -5028,8 +5268,12 @@ PY
   check "$(grep -c 'npm install -g --prefix' "$LT/npm")" "1" "…the CLI installed into a prefix of its own"
   check "$(test -e "$LT/sudo" && echo sudo || echo none)" "none" "…no sudo"
   CLIV="$(grep -Eo '@anthropic-ai/claude-code@[0-9]+(\.[0-9]+)*' "$M/../../.github/workflows/check.yml" | head -1)"; CLIV="${CLIV##*@}"
-  check "$(cut -d: -f1,4 "$JH1/.linux-path")" "$LT/cache/regatta-linux/claude-code-$CLIV/bin:$LT/cache/regatta-linux/$NODE/bin" "…the PATH, in the job's own HOME: the kept CLI, then the kept Node"
-  check "$(cut -d: -f2-3 "$JH1/.linux-path")" "$LT/cache/regatta-linux/quality-tools/ruff-1.0:$LT/cache/regatta-linux/quality-tools/shellcheck-2.0" "…between them the quality gate's ruff and shellcheck, fetched by sum into the tool cache"
+  check "$(cut -d: -f2,5 "$JH1/.linux-path")" "$LT/cache/regatta-linux/claude-code-$CLIV/bin:$LT/cache/regatta-linux/$NODE/bin" "…the PATH, in the job's own HOME: the kept CLI, then the kept Node"
+  check "$(cut -d: -f1 "$JH1/.linux-path")" "$LT/job1/fetch-meter/bin" "…before them the meter's wrappers, the job's own (ci-cache)"
+  check "$(ls "$LT/job1/fetch-meter/bin" | grep -c -x npm)" "1" "…npm's among them"
+  check "$(cut -d' ' -f1 "$LT/job1/fetch-meter/marks" | tr '\n' ' ')" "checkout tools " "…and the job's phases marked: the checkout's end, the tools step's"
+  check "$(cut -f1,3 "$LT/job1/fetch-meter/named" | grep -c "^npm	install -g --prefix")" "1" "…the CLI's install into an image that bakes none named by the meter"
+  check "$(cut -d: -f3-4 "$JH1/.linux-path")" "$LT/cache/regatta-linux/quality-tools/ruff-1.0:$LT/cache/regatta-linux/quality-tools/shellcheck-2.0" "…between them the quality gate's ruff and shellcheck, fetched by sum into the tool cache"
   grep -q 'ruff stand-in' "$LT/out1"; check "$?" "0" "…and they run"
   check "$(git config --file "$JH1/.gitconfig" user.name)" "CI" "…git config --global in the job's own file"
   check "$(ls -A "$LH" | tr '\n' ' ')" "" "…the runner login's HOME untouched"

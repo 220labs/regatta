@@ -619,4 +619,11 @@ jobs:
             export HOME="$jh" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$jh/.gitconfig"
           fi
           export PATH="$(cat "$HOME/.linux-path")"
-          bash .github/ci/share.sh linux "$ID"
+          rc=0; bash .github/ci/share.sh linux "$ID" || rc=$?
+          # what this job downloaded at job time, by phase and by package manager (ci-cache): the night runs every
+          # suite, so its logs are the list of what the runner image still lacks; never this step's verdict
+          if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -f .github/ci/fetch-meter.sh ]; then
+            bash .github/ci/fetch-meter.sh mark suite || true
+            bash .github/ci/fetch-meter.sh report "$ID" || true
+          fi
+          exit "$rc"

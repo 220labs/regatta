@@ -35,6 +35,10 @@ if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
   mkdir -p "$HOME" "$TMPDIR"
   cache="${REGATTA_LINUX_CACHE:-${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/regatta-linux}"
   mkdir -p "$cache"
+  # what this job downloads at job time, by phase (ci-cache, 2026-12-02): the checkout ended here, this script
+  # below, the suite after it; fetch-meter.sh's header says why. A reading that fails never fails the job
+  meter="$src/.github/ci/fetch-meter.sh"
+  bash "$meter" mark checkout || true
 fi
 . /etc/os-release && echo "$PRETTY_NAME; /bin/sh is $(readlink -f /bin/sh); $(ls --version | head -1)"
 need=""
@@ -140,6 +144,9 @@ if [ -n "$persistent" ]; then
   prefix="$cache/claude-code-${cli##*@}"
   path="$prefix/bin:$path"
 fi
+# the meter's wrappers of the package managers, first on the suite's PATH and on this script's from here on (its own
+# npm below): each call's bytes are named in the job's report, a hit of the image's cache as zero
+if [ -n "$persistent" ] && shims="$(PATH="$path" bash "$meter" shims)" && [ -n "$shims" ]; then path="$shims:$path"; fi
 printf '%s\n' "$path" > "$HOME/.linux-path"
 export PATH="$path"
 if [ -z "$persistent" ]; then
@@ -158,3 +165,4 @@ git config --global init.defaultBranch main
 echo "python3 is $(command -v python3): $(python3 -c 'import yaml; print("PyYAML", yaml.__version__)'); $(python3 -c 'import websockets; print("websockets", websockets.__version__)' 2>/dev/null || echo 'no websockets')"
 node --version && claude --version
 [ -z "$qdirs" ] || echo "quality's tools: $(ruff --version); shellcheck $(shellcheck --version | sed -n 's/^version: //p')"
+[ -z "$persistent" ] || bash "$meter" mark tools || true
