@@ -662,7 +662,11 @@ def caller_scope(
         return Caller("torn:", attended=att, terminal=term, reg=None)
     if reg is None:
         return Caller("open:", attended=att, terminal=term, reg={})
-    here = str(cwd if cwd is not None else os.getcwd())
+    try:
+        here = str(cwd if cwd is not None else os.getcwd())
+    except FileNotFoundError:
+        # a shell left in a removed folder (a finished worktree): no book or registry file is at fault
+        raise Refused("refused: the working folder is gone") from None
     sess = e.get("CLAUDE_CODE_SESSION_ID") if sid is _UNSET else (str(sid) if sid else None)
     projects = projects_root(projects_dir, eff_cfg, hm, env=e)
     at = common.scope_resolver(reg, home=hm)
@@ -830,7 +834,8 @@ def _has_label_ctrl(s: str) -> bool:
 def _bad_label_text(s: object) -> bool:
     return (not (isinstance(s, str) and s.strip())
             or _has_label_ctrl(s) or "@" in s
-            or bool(PHONE_IN_TEXT.search(_fold(s))) or _numberish_whole(s))
+            or bool(PHONE_IN_TEXT.search(_fold(s))) or bool(_GLUED_DIGITS.search(_fold(s)))
+            or _numberish_whole(s))
 
 
 def _numberish_whole(s: str) -> bool:

@@ -584,6 +584,9 @@ def run_suite(T: Path) -> None:
           [(commslib._bad_label_text(n), commslib.scrub_pii(n), commslib.sender_label(n, em("x", "ex.example")))
            for n in split],
           [(True, "Sam …", "Sam … (ex.example)")] * len(seps))
+    check("a number glued to a word closes a name, as the output scrub hides it",
+          [commslib._bad_label_text(n) for n in ("Sam x5550000003", "Sam_15550000003", "Sam+15550000003",
+                                                  "Project 2026-11-28", "Agent 007")], [True, True, True, False, False])
     check("words with a slash or an underscore and no number stay a name's own",
           [commslib._bad_label_text(n) for n in ("Room 12/3", "a_b c/d", "Jane Example")], [False] * 3)
     t0 = time.monotonic()
@@ -734,6 +737,16 @@ def run_suite(T: Path) -> None:
     gone.wait(timeout=20)
     check("a closed stdout pipe exits 141 with no book complaint",
           (gone.returncode, "could not be accessed" in gone_err), (141, False))
+
+    gone_dir = Path(T) / "gone-cwd"
+    gone_dir.mkdir()
+    gone_cwd = subprocess.run([sys.executable, "-c",
+                               "import os,subprocess,sys; os.chdir(sys.argv[1]); os.rmdir(sys.argv[1]); "
+                               "r=subprocess.run([sys.executable, sys.argv[2], 'accounts'], capture_output=True, text=True); "
+                               "print(r.returncode); print(r.stderr.strip())", str(gone_dir), str(TOOL)],
+                              capture_output=True, text=True, timeout=60)
+    check("a removed working folder refuses as such, never as a book or registry file",
+          gone_cwd.stdout.split("\n", 1), ["2", "comms: refused: the working folder is gone\n"])
 
     rc, _, err = run_cli(["contacts", "--match", em("sam", "example.com")], cwd=hm)
     check("CLI contacts --match refuses an address", (rc, "never an address" in err), (2, True))
