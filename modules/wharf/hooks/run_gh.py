@@ -62,9 +62,13 @@ sets a remote (`remote`, `config`, `clone`, or a line naming github.com), and a 
 or `//`. A registry that will not read is no
 fence: every gh call is denied by the one rule, `Bash(gh:*)`, as before 2026-11-25. A confidential repository with no
 `github` in the registry has no slug to judge, and only the repo-wide denies above keep it. Left to the classifier:
-a slug in another case, in a variable or a file, a renamed repository's old slug, a short `-dS` cluster, a git
+a slug in another case, in a variable or a file, an expansion in a slug (`acme/hidden-k{b..b}`, an escape inside
+`$'…'`; the split's line on what only expansion shows), a renamed repository's old slug, a short `-dS` cluster, a git
 config key in another case, a writer of `.git/config` other than git, and a top-level `gh api` endpoint FENCED_API
-does not list (a deny rule cannot say "not `repos/`").
+does not list (a deny rule cannot say "not `repos/`"). Fenced over-denies, each failing closed: an open repository
+whose slug holds a confidential one (`acme/kb-public` beside `acme/kb`: a slug rule is a substring), a `git config`
+line with any later `%` (`git config user.email && date +%s`), and any line naming `insteadOf`, `gh-resolved` or
+`GH_REPO=`, a grep for them included (each a whole-line rule).
 
 These are habit guards, as the rest of dispatch's list is: a wrapper or an alias the login already has passes them,
 and the pre-push hook and branch protection are the walls.
@@ -143,7 +147,9 @@ def gh_fence(common: object, repo: str) -> "tuple | None":
         reg, torn = common.read_registry()
         if torn:
             return None
-        conf = common.confidential_scopes(reg=reg)
+        # one read decides scopes and slugs alike: with no file, reg=None would make confidential_scopes read it
+        # again, and a file written between the two reads fenced the run with no slug (the landing review)
+        conf = common.confidential_scopes(reg=reg if reg is not None else {})
         repos = (reg or {}).get("repos") or {}
         mykey = common.repo_key(str(repo)) if repo else None
         fenced, slugs = False, set()
