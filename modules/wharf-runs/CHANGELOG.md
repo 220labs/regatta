@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A shared named node may walk a confidential scope's login (the owner, 2026-12-02: an employer's login may serve
+  Regatta and the other open scopes there): `yard-node`'s payload and `add` no longer refuse it, and such a login runs
+  the node's open repos only. A shared node carrying a repo of that login's own scope (checked via `scope_of_repo` so
+  absolute-path entries hold too) still refuses it, and a scope's Antigravity route stays on its own node. When no
+  tenancy handover reads on the Mac, `up` keeps any confidential scope's login off a shared node's `--fence` and
+  `--label`/`--mapped` args (sending a lone `--fence=` if nothing remains); `node-up` writes an empty fence and drops a
+  prior Claude or Codex walk row for that login with FAIL (an Antigravity row of the node's own stays, inert without an
+  agy builder) until tenancy reads and `--label` restores it. With tenancy handed, such a login a tenant on the Mac
+  confines is held the same way, as the handover carries no Codex confinement, and every such login is held where a
+  tenant's confinement does not read (account's tenant_closed, one predicate with `trim_tenant`; TODO.md [node-employer-codex]).
 - A diverged hold stays held until a read of origin answers: the sweep keeps it over an unread verdict, a silent origin
   marks a local reason unread, a put from another session keeps it on a typed pin, and `repin` refuses it; held_here's
   origin half is `origin_verdict`, and its fetch writes no FETCH_HEAD (model-pin-why's fourth landing).
