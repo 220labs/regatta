@@ -279,14 +279,22 @@ def yard_rows():
 
 def berth_problems():
     """The registry's `scopes.<name>.berths` (skipper-modes S6): a list of host names, each one a host
-    some repo of the registry is cloned on — the names come from the registry itself, never a list
-    here. A typo would place every run of the scope nowhere."""
+    some repo of the registry lists in its `hosts` or this host's config names (the core's configured_hosts:
+    lighthouse/hosts, wharf/hosts, the dispatch host, the wharf-runs/ssh and features lines) or a node folder
+    here tells — never a list here. A typo would place every run of the scope nowhere. Not the core's
+    repo_host_policy: that policy is made of these berths, so it would vouch for its own typo; the config is
+    what still names every host once the registry drops the open repos' `hosts` (scope-hosts-readers). A node
+    only the hosts ref registers is not known here (the core reads no ref): name it in lighthouse/hosts."""
     p = common.repos_json()
     try:
         d = json.loads(p.read_text(encoding="utf-8")) if p else {}
     except (OSError, ValueError):
         return []
-    known = {h for r in (d.get("repos") or {}).values() if isinstance(r, dict) for h in r.get("hosts") or []}
+    known = {h.lower() for r in (d.get("repos") or {}).values() if isinstance(r, dict)
+             for h in (r.get("hosts") if isinstance(r.get("hosts"), list) else []) if isinstance(h, str)}
+    known |= common.configured_hosts()
+    told = common.nodes_here(d)[0] if isinstance(d, dict) else {}   # never raises: a folder that will not tell names none
+    known |= {k.lower() for k in told if isinstance(k, str)}
     out = []
     for name, sc in (d.get("scopes") or {}).items():
         b = sc.get("berths") if isinstance(sc, dict) else None
@@ -294,8 +302,9 @@ def berth_problems():
             continue
         if not isinstance(b, list) or not all(isinstance(h, str) and h for h in b):
             out.append("registry: scope %s's berths is a list of host names" % name)
-        elif set(b) - known:
-            out.append("registry: scope %s's berths name %s, which no repo is cloned on" % (name, ", ".join(sorted(set(b) - known))))
+        elif {h for h in b if h.lower() not in known}:
+            out.append("registry: scope %s's berths name %s, which no repo is cloned on and no host list here names"
+                       % (name, ", ".join(sorted(h for h in set(b) if h.lower() not in known))))
     return out
 
 

@@ -813,6 +813,33 @@ out=$(CLAUDE_REPOS_JSON="$T/sc.json" "$RG" check 2>&1)
 echo "$out" | grep -q -- "--  registry: scope s2's berths name h9, which no repo is cloned on"; check $? 0 "regatta check: a berth no repo is cloned on is named"
 echo "$out" | grep -q -- "--  registry: scope s3's berths is a list of host names"; check $? 0 "  and berths that are no list"
 echo "$out" | grep -q -- "scope s1's berths"; check $? 1 "  a scope whose berths are all known hosts is not (its yard row is another line)"
+# once the registry drops the open repos' `hosts` (scope-hosts-readers), a berth is known by this host's config too
+# (the core's configured_hosts), never only by some repo's list: no false fault for a host every list dropped
+printf '{"repos": {"a": {}}, "scopes": {"s1": {"repos": ["a"], "berths": ["Studio", "node-x", "ghost"]}}}\n' > "$T/sc-bare.json"
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs)"
+printf 'studio\n' > "$(cfg_own lighthouse/hosts)"; printf 'node-x:cpu,\n  chrome\n' > "$(cfg_own wharf-runs/features)"
+out=$(CLAUDE_REPOS_JSON="$T/sc-bare.json" "$RG" check 2>&1)
+echo "$out" | grep -q -- "--  registry: scope s1's berths name ghost, which no repo is cloned on and no host list here names"; check $? 0 \
+  "regatta check: a berth no repo and no host list here names is still named"
+echo "$out" | grep -q -- "berths name .*[Ss]tudio\|berths name .*node-x"; check $? 1 \
+  "  a berth lighthouse/hosts or a features line names is known, case-blind, though no repo lists hosts"
+check "$(py 'print(sorted(common.configured_hosts()))')" "['node-x', 'studio']" \
+  "configured_hosts(): lighthouse/hosts and each features line's host, never a continuation line's word"
+rm -f "$(cfg_own lighthouse/hosts)" "$(cfg_own wharf-runs/features)"
+cat > "$T/clones.py" <<'PY2'
+import sys
+sys.path.insert(0, sys.argv[1]); import common
+reg = {"repos": {"open": {}, "berthed": {}, "closed": {}, "lone": {}, "stray": {}, "listed": {"hosts": ["Laptop"]},
+                 "web": {"hosts": []}},
+       "scopes": {"u": {"repos": ["open", "listed", "web"]}, "b": {"repos": ["berthed"], "berths": ["Node-A"]},
+                  "c": {"repos": ["closed"], "berths": []}, "solo": {"repos": ["lone"], "confidential": True}}}
+print(" ".join("%s=%s" % (k, common.repo_clones_on(k, reg, h)) for k, h in (
+    ("open", "anyhost"), ("berthed", "node-a"), ("berthed", "laptop"), ("closed", "laptop"), ("lone", "laptop"),
+    ("stray", "laptop"), ("listed", "laptop"), ("web", "laptop"))))
+PY2
+check "$(python3 -I "$T/clones.py" "$M/hooks")" \
+  "open=True berthed=True berthed=False closed=False lone=False stray=False listed=True web=False" \
+  "repo_clones_on(): an open scope with no berths, the fleet; inherited berths, case-blind; berths [] and a confidential scope without berths clone nothing; no scope, nowhere; explicit lists stand"
 echo "the coins' scope rule (scope-rotation): scope_rotates, one rule both rotation fences ask"
 cat > "$T/rot.py" <<'PY2'
 import json, sys

@@ -696,6 +696,46 @@ def repo_host_policy(repo, reg, me=None):
     return order, deciding, hosts
 
 
+def repo_clones_on(repo, reg, host):
+    """Whether HOST clones REPO by registry REG (one readable parse): the repo's explicit `hosts` list as it stands
+    (main's clone rule: the owner's word may name a clone host the scope's berths leave out; `[]` is GitHub-only),
+    else repo_host_policy's order. With no order, a confidential scope without berths clones nothing by inheritance,
+    and the fleet inherits only through a scope that takes the repo: a repo in no scope with no `hosts` clones nowhere.
+    Host names compare lower-cased. wharf's `repos --clone`, rc-hosts and wharf's scopes check read clones here
+    (scope-hosts-readers, 2026-12-02), so a registry that drops an open repo's `hosts` narrows none of them."""
+    key = repo_key(repo)
+    spec = (reg.get("repos") or {}).get(key)
+    me = (host or "").lower()
+    explicit = spec.get("hosts") if isinstance(spec, dict) else None
+    if isinstance(explicit, list):
+        return me in {h.lower() for h in explicit if isinstance(h, str)}
+    order, deciding, _ = repo_host_policy(repo, reg)
+    if order is None:
+        return deciding is None and any(
+            isinstance(sc, dict) and scope_of_repo(repo, reg={"scopes": {n: sc}})[0] == n
+            for n, sc in (reg.get("scopes") or {}).items())
+    return me in {h.lower() for h in order}
+
+
+def configured_hosts():
+    """The host names this host's own config gives, lower-cased: `lighthouse/hosts`, `wharf/hosts`,
+    `wharf-runs/dispatch-host`, and the host half of each `wharf-runs/ssh` and `wharf-runs/features` line (a line with
+    no `:` continues the one before, as the overlay writes a value one word per line, so it names no host; a note after
+    `#` or `(` is cut). No network and no hosts ref: a node registered only on the ref is not here (berth's fleet_hosts
+    reads it). For a reader that must tell a known host from a typo once the registry stops listing every host on a
+    repo's `hosts` (scope-hosts-readers). Never raises."""
+    out = set()
+    for key in ("lighthouse/hosts", "wharf/hosts", "wharf-runs/dispatch-host"):
+        for ln in config_lines(key) or []:
+            out.update(w.lower() for w in re.split(r"[\s,]+", re.split(r"[#(]", str(ln), maxsplit=1)[0]) if w)
+    for key in ("wharf-runs/ssh", "wharf-runs/features"):
+        for ln in config_lines(key) or []:
+            head, sep, _ = re.split(r"[#(]", str(ln), maxsplit=1)[0].partition(":")
+            if sep and head.strip():
+                out.add(head.strip().lower())
+    return out
+
+
 def is_glob(m):
     return any(c in m for c in "*?[")
 

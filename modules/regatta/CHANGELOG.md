@@ -6,6 +6,10 @@
   memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
   statements against quality exits 0, 1 and 2.
 
+- `common.repo_clones_on` is the clone rule (an explicit `hosts` list as written, else `repo_host_policy`; a repo no scope
+  takes clones nowhere) and `common.configured_hosts` the host names this host's config gives; `regatta check`'s berth
+  check knows a host by them too, so a registry that drops the open repos' `hosts` names no false berth fault
+  (scope-hosts-readers).
 - `tests/limit.sh`: trial-read, live-layer, unreadable-base, unset and refusal cases for `wharf/bug-file-max` (the issue
   loop's S4).
 
