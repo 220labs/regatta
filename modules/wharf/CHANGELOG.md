@@ -52,6 +52,16 @@
   unread (its rows may name any label), so `--runner caps` and `install` judge those jobs by the variable's
   labels as before and keep the guard on a label the file's text names; the helper refuses any extra label but
   GitHub's architecture ones, which caps never holds.
+- `hooks/run_gh.py`, new: a dispatched Claude run's deny rules for `gh` (`claude-rules`), which wharf-runs' dispatch
+  takes in place of its one `Bash(gh:*)`. The twelve read verbs (PRs, CI runs, issues, search, `gh api` with no method
+  or body) are no longer denied and go to the classifier; 65 verb paths and 17 patterns, in 376 rules, deny the rest,
+  the run's own PR create, edit and comment included (TODO.md [run-pr-body]). Its `gh_fence` reads the registry for
+  the run's repo: a confidential scope's slugs, `gh search`, `gh status`, `gh api` outside `repos/`, `GH_REPO`, the
+  roads that name no slug (`{branch}`, `gh-resolved`, `--search`), git's url rewrite, a percent-encoded git remote and
+  a `gh api` endpoint led by `.` or `//` are denied to a run outside
+  that scope, and a registry or core that will not read denies every gh call (runs-gh-split S1, 2026-12-01; D1-A of
+  docs/runs-gh-fence-2026-11-25.md). checkpoint is unchanged: an unattended Codex or Antigravity run is still denied
+  every gh call until the split's step 2.
 - `ci-provider --runner install`'s Linux image bakes each check-linux job's tools (Node 22, the claude CLI at
   check.yml's pin, ruff and shellcheck at tools.json's) and a seed of main's history, and check-linux's suite job
   checks out the PR head and main alone over that seed, actions/checkout only where it cannot: no download in the

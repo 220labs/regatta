@@ -568,7 +568,7 @@ PJ="$HOME"/projects; FL="$HOME"/fence.log   # one definition each (the publish g
 VK="$PJ"/vault-kb; LD="$HOME"/.claude
 mkdir -p "$VK" "$PJ"/acme-x/.git "$PJ"/vault-kb.dev "$LD"
 # an umbrella scope listed first (it hides nothing), a glob member the registry's repos lack (acme-x)
-printf '{"repos": {"vault-kb": {}, "open-kb": {}}, "scopes": {"wide": {"repos": ["*"]}, "vault": {"confidential": true, "repos": ["vault-kb", "gone-kb", "acme-*"]}}}\n' > "$T/fence-reg.json"
+printf '{"repos": {"vault-kb": {"github": "acme/vault-kb"}, "open-kb": {"github": "acme/open-kb"}}, "scopes": {"wide": {"repos": ["*"]}, "vault": {"confidential": true, "repos": ["vault-kb", "gone-kb", "acme-*"]}}}\n' > "$T/fence-reg.json"
 fence_run() {   # $1 the registry, $2 the log; the run's claude.calls fresh, its stdout and stderr in $T/fence.out
   : > "$T/claude.calls"
   "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
@@ -576,6 +576,16 @@ fence_run() {   # $1 the registry, $2 the log; the run's claude.calls fresh, its
 }
 fence_run "$T/fence-reg.json" "$FL"
 has "$T/claude.calls" "Read(/$VK/**)" "  Read of the confidential checkout denied (an absolute path rule)"
+# runs-gh-reads (D1-A of docs/runs-gh-fence-2026-11-25.md): gh's fence is the registry's slugs, not the clones
+has "$T/claude.calls" "Bash(gh *acme/vault-kb*) Bash(* gh *acme/vault-kb*) Bash(*/gh *acme/vault-kb*)" \
+  "  gh naming the confidential repository's slug denied, by the start, a space and a path…"
+has "$T/claude.calls" "Bash(gh search:*)" "  …gh search and gh api outside repos/ (they reach it by no slug)…"
+has "$T/claude.calls" "Bash(gh api graphql*)" "  …graphql among them, a wildcard (a :* rule reads the text and a space)…"
+has "$T/claude.calls" "Bash(gh status:*)" "  …and gh status (every subscribed repository's activity)…"
+has "$T/claude.calls" "Bash(*GH_REPO=*)" "  …and GH_REPO…"
+has "$T/claude.calls" "Bash(gh pr merge:*)" "  …beside run_gh's writes…"
+hasnt "$T/claude.calls" "Bash(gh:*)" "  …never every gh call"
+hasnt "$T/claude.calls" "acme/open-kb" "  an open repository's slug draws no rule"
 has "$T/claude.calls" "Edit(/$VK/**)" "  Edit too"
 for r in "Bash(*/projects/vault-kb/*)" "Bash(*/projects/vault-kb)" "Bash(*/projects/vault-kb *)"; do
   has "$T/claude.calls" "$r" "  and a Bash line naming it, with a boundary: $r"
@@ -589,15 +599,22 @@ VS=$(printf '%s' "$VK" | sed 's/[^A-Za-z0-9]/-/g')
 has "$T/claude.calls" "Read(/$LD/projects/$VS/**)" "  and each login dir's projects/<slug>/: its transcripts and auto-memory"
 hasnt "$T/claude.calls" "open-kb" "  an open repo draws no rule"
 # a run inside the confidential scope keeps its own scope's checkouts
-printf '{"repos": {"vault-kb": {}}, "scopes": {"vault": {"confidential": true, "repos": ["vault-kb", "%s"]}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/fence-own.json"
+printf '{"repos": {"vault-kb": {"github": "acme/vault-kb"}}, "scopes": {"vault": {"confidential": true, "repos": ["vault-kb", "%s"]}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/fence-own.json"
 fence_run "$T/fence-own.json" "$FL.own"
 has "$T/claude.calls" "claude " "  a run inside the scope runs…"
 hasnt "$T/claude.calls" "Read(/$VK/**)" "  …and keeps its own scope's checkout"
+hasnt "$T/claude.calls" "Bash(gh search:*)" "  …and gh's reads: no gh fence drawn…"
+hasnt "$T/claude.calls" "acme/vault-kb" "  …its own scope's slug included"
+has "$T/claude.calls" "Bash(gh pr merge:*)" "  …while the writes stay denied"
 head -c 20 "$T/fence-reg.json" > "$T/fence-torn.json"
 fence_run "$T/fence-torn.json" "$FL.torn"
 has "$T/fence.out" "== the registry does not read: every other checkout in the projects folder is denied to this run (the fence)" "  a torn registry: the run goes ahead, said so…"
 has "$T/claude.calls" "Read(/$VK/**)" "  …with every other checkout in the projects folder denied (it cannot tell which are confidential)"
 has "$T/claude.calls" "Read(/$PJ/vault-kb.dev/**)" "  …each by its own name"
+has "$T/claude.calls" "Bash(gh:*)" "  …and every gh call, main's one rule (gh_fence cannot tell)…"
+hasnt "$T/claude.calls" "Bash(* gh *)" "  …never a spelling that denies prose naming gh"
+hasnt "$T/claude.calls" "Bash(gh pr merge:*)" "  …in place of run_gh's list"
+has "$T/fence.out" "== gh: every call denied to this run (the scope registry or the core does not read)" "  …said so"
 # a fence that cannot be drawn (here an overlay marker with none of its keys: the core will not import) draws the
 # same wide deny and runs, never FAILED (the second landing review); the overlay's checkout, nested in a group
 # folder, stays open, its group's other checkouts are denied and the group itself is walked, not denied
@@ -616,6 +633,9 @@ rm -f "$(cfg_own regatta/overlay)"
 has "$T/fence.out" "== the fence's registry check exited 1 (a crash, or a config the core will not load): every other checkout in the projects folder is denied to this run (the fence)" "  a broken config: the wide deny, said so…"
 hasnt "$T/fence.out" "FAILED" "  …never FAILED"
 has "$T/claude.calls" "claude " "  …and the run goes ahead"
+has "$T/claude.calls" "Bash(gh:*)" "  …with every gh call denied (run_gh's core will not import)…"
+hasnt "$T/claude.calls" "Bash(gh pr merge:*)" "  …in place of run_gh's list…"
+has "$T/fence.out" "== gh: every call denied to this run (the scope registry or the core does not read)" "  …said so"
 has "$T/claude.calls" "Read(/$PJ/grp/other/**)" "  a group folder's other checkout is denied (every level of the run's path, not the top alone)"
 has "$T/claude.calls" "Bash(*/projects/grp/other/*)" "  by its path from the projects folder"
 hasnt "$T/claude.calls" "Read(/$PJ/grp/**)" "  the group folder itself is walked into, not denied"
@@ -4863,6 +4883,11 @@ DISPATCH_MAX_RUNS=5 qfire "$QP"
 check "$(grep -c -- ' --chrome ' "$T/claude.calls")" "1" "  its claude starts with --chrome"
 has "$T/claude.calls" "--allowedTools Read Write" "  beside its allowed tools…"
 check "$(grep -o -- '--allowedTools .* --disallowedTools' "$T/claude.calls" | grep -c ' mcp__[a-z]*-in-chrome ')" "1" "  …which allow the extension's tools"
+# runs-gh-reads (2026-11-25): gh's writes, from wharf's hooks/run_gh.py, never every gh call
+check "$(sed 's/.*--disallowedTools//' "$T/claude.calls" | grep -c -F 'Bash(gh:*)')" "0" \
+  "  its denied list holds no whole-gh rule…"
+has "$T/claude.calls" "Bash(gh pr merge:*) Bash(* gh pr merge *) Bash(* gh pr merge) Bash(*/gh pr merge *) Bash(*/gh pr merge)" "  …but gh pr merge, by the start, after a space and after a path"
+has "$T/claude.calls" "Bash(gh api graphql*mutation*)" "  …and a graphql mutation (run_gh's list)"
 has "$T/claude.calls" "This run needs Chrome (its needs name chrome)" "  and its prompt's first act proves the extension answers…"
 check "$(grep -q 'mcp__[a-z]*-in-chrome__select_browser' "$T/claude.calls" && echo found)" "found" "  …selecting a browser itself when several are connected (two browsers on one Mac, 2026-11-18)"
 has "$T/claude.calls" "createIfEmpty: true" "  …and asking for a tab group it may create"

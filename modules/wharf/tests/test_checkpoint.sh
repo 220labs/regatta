@@ -2363,6 +2363,235 @@ PY
 else
   echo "note: wharf-runs' dispatch is not in this tree — its list is not read here"
 fi
+# gh for a dispatched Claude run (runs-gh-split S1, 2026-12-01; docs/runs-gh-split-2026-12-01.md): dispatch's literal
+# line lost `Bash(gh:*)`, and a Claude run's gh rules come from hooks/run_gh.py. Each rule spelled as a command (the
+# start, after `env`, by a path) is denied by Claude's rules, read as a model of Claude Code's matcher on the whole
+# line (a `:*` prefix, or `*` as anything; repeated blanks as one); the review's shapes and probe 11's eight inputs a
+# whole-line rule denies are denied; the twelve read verbs pass. The confidential fence, drawn with run_gh.gh_fence
+# from a fixture registry (never through checkpoint): a run outside a confidential scope is denied its slugs, search,
+# `gh api` outside repos/, GH_REPO and probe 17's roads, and keeps the reads; a run inside keeps its own scope's; a
+# torn registry, and `claude-rules` with a core that will not import, deny every gh call. A vendor run never reads
+# these rules: checkpoint's vendor_denied, unchanged, still denies it every gh call (the cases after this one).
+cat > "$T/rungh_case.py" <<'PY'
+import json, os, re, subprocess, sys
+mod, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(mod, "hooks"))
+sys.path.insert(1, os.path.join(mod, "lib"))
+os.environ["CLAUDE_REPOS_JSON"] = os.path.join(T, "no-registry.json")   # no registry: no scope, no fence
+import core_path
+core_path.add()
+import common, run_gh
+def as_text(rules):
+    return [r[5:-1] for r in rules]
+rules = as_text(run_gh.claude_rules())
+def claude_denies(cmd, rules=rules):
+    cmd = re.sub(r"[ \t]{2,}", " ", cmd)   # Claude Code reads two or more blanks as one
+    for r in rules:
+        if r.endswith(":*") and (cmd == r[:-2] or cmd.startswith(r[:-2] + " ")):   # a prefix rule
+            return r
+        if "*" in r and not r.endswith(":*") and re.fullmatch(".*".join(re.escape(p) for p in r.split("*")), cmd, re.S):
+            return r
+    return None
+forms = (lambda c: c, lambda c: "env X=1 " + c, lambda c: "/opt/homebrew/bin/" + c)   # never GH_REPO: fenced
+fails, n = [], 0
+def deny(cmds, rs=rules, every=forms, why=""):
+    global n
+    for cmd in cmds:
+        for f in every:
+            n += 1
+            if not claude_denies(f(cmd), rs):
+                fails.append("%sno Claude rule for %r" % (why, f(cmd)))
+def allow(cmds, rs=rules, every=forms, why=""):
+    global n
+    for cmd in cmds:
+        for f in every:
+            n += 1
+            if claude_denies(f(cmd), rs):
+                fails.append("%sClaude rule %s denies %r" % (why, claude_denies(f(cmd), rs), f(cmd)))
+def spelled(rs):
+    """Each rule that starts with gh or git, written as the command it denies."""
+    out = []
+    for r in rs:
+        if r.startswith("*"):
+            continue
+        text = r[:-2] if r.endswith(":*") else r.rstrip("*")
+        out.append(text.replace("*", " x ") + " 12")
+    return out
+# the open list: the stopped branch's 376 rules, 65 verb paths in five spellings and 17 patterns in three (R6)
+n += 1
+paths = [r for r in rules if r.startswith("gh ") and r.endswith(":*")]
+if (len(rules), len(paths), len(rules) - 5 * len(paths)) != (376, 65, 51) or "gh:*" in rules:
+    fails.append("the open list: %d rules, %d verb paths" % (len(rules), len(paths)))
+deny(spelled(rules))
+# the review's shapes: the PR writes, aliases, a flag before the verb, a cluster, a body, --web
+deny(("gh api -X POST repos/o/r/issues", "gh api repos/o/r/issues -f title=x", "gh api --method=PATCH repos/o/r",
+      "gh api repos/o/r/issues --field title=x", "gh api repos/o/r/issues --input body.json",
+      "gh api graphql -f query=mutation{addComment}", "gh api graphql -F query=@q.graphql", "gh pr ready 12 --undo",
+      "gh pr -R o/r merge 12", "gh --repo o/r pr merge 12", "gh pr --auto=true merge 12", "gh issue status",
+      "gh pr edit 12 --remove-label hold", "gh repo view o/r",
+      "gh pr create --base main --title t --body-file b.md", "gh pr create --draft --title t", "gh pr new --title t",
+      "gh pr edit 12 --title t --body-file b.md", "gh pr comment 12 --body done", "gh pr comment 12 --edit-last",
+      "gh api -iX PUT repos/o/r/pulls/1/merge", "gh api -iXPUT repos/o/r/pulls/1/merge",
+      "gh api -if title=x repos/o/r/issues", "gh api -iiX PUT repos/o/r/pulls/1/merge",
+      "gh api repos/o/r/issues -iif title=x", "gh api repos/o/r/issues -iiF title=x",
+      "gh pr view 12 --web", "gh ext install x/y", "gh extensions install x/y", "gh cs create",
+      "gh agent create", "gh agent-tasks create", "gh skill publish", "gh issue new", "gh issue artifact create",
+      "gh discussion create", "gh run download 5", "gh run rerun 5 --failed", "gh copilot hi", "gh co 12",
+      "gh pr checkout 12", "gh pr -b view merge 12 --squash", "gh issue --comment view close 5",
+      "gh pr --body-file view edit 12", "gh  pr  merge 12", "gh pr merge 12 --squash --auto"))
+deny(("cd x && gh co 12", "cd x && gh co", "env X=1 gh repo", "/opt/homebrew/bin/gh label list",
+      "gh pr view 12 && gh pr merge 12", "gh pr view 12; gh pr merge 12", "gh pr view 12 | gh pr merge 12",
+      "nohup gh pr merge 12 &", "timeout 60 gh pr merge 12"), every=forms[:1])
+# probe 11's eleven inputs (the stopped branch's six findings): the eight a whole-line rule denies are here, F6's two
+# under the fence below; F1 and F4 rest on Claude Code's newline split and F2 on dispatch's `Bash(git push:*)`, so the
+# eleven are judged on the vendor road, end to end, after this case
+ELEVEN = ["echo x\\\\\ngh api graphql -f query='\nmutation { addComment { x } }\n'",
+          "cat > f <<EOF # c \\\nEOF\ngit push origin main",
+          "gh pr view 1\\ #x; gh pr merge 12", "gh pr view 1\\;#x; gh pr merge 12",
+          "echo x\\\\\ngh api repos/o/r/pulls/1/merge \\\n-X PUT",
+          "gh pr view 1\v#x; gh pr merge 12", "gh pr view 1\f#x; gh pr merge 12",
+          "gh pr view 1\r#x; gh pr merge 12", "gh pr view 1 #x; gh pr merge 12",
+          "gh pr view 1 -cRacme/hidden-kb", "gh run view 5 -vRacme/hidden-kb"]
+with open(os.path.join(T, "eleven.jsonl"), "w") as f:
+    f.write("".join(json.dumps({"command": c}) + "\n" for c in ELEVEN))
+deny(ELEVEN[2:4] + ELEVEN[5:9], every=forms[:1], why="F3/F5: ")
+# the twelve read verbs, each no rule denies: counted for the PR's "What this gives"
+READS = {"pr view": ("gh pr view 12", "gh pr view 12 -R o/r --json body", "gh pr view 12 --json state,title,body"),
+         "pr list": ("gh pr list --state open", "gh pr ls", "gh pr list --head my-branch"),
+         "pr checks": ("gh pr checks 12", "gh pr checks 12 --watch"), "pr diff": ("gh pr diff 12",),
+         "pr status": ("gh pr status",),
+         "run view": ("gh run view 5 --log-failed",), "run list": ("gh run list --branch b", "gh run ls", "gh run list -w check.yml"),
+         "run watch": ("gh run watch 5",),
+         "issue view": ("gh issue view 3",), "issue list": ("gh issue list", "gh issue ls", "gh issue list --label bug"),
+         "search": ("gh search prs is:open",),
+         "api": ("gh api repos/o/r/pulls/12", "gh api repos/o/r/actions/runs --jq .total_count",
+                 "gh api repos/o/r/contents/docs/x-findings.md?ref=claude/h/2026-11-24-fix-fence",
+                 "gh api repos/o/r/commits/main/check-runs -i")}
+def open_verbs(rs, verbs):
+    return sorted(v for v, cmds in verbs.items() if not any(claude_denies(f(c), rs) for c in cmds for f in forms))
+for cmds in READS.values():
+    allow(cmds)
+# a plain verb ends at a word's end: prose naming `gh co…` is no `gh co` call (build review, 2026-11-27)
+allow(('git commit -m "let gh comment"', "grep -rn 'gh commits' docs/", 'echo "see gh labels"',
+       "gh api repos/o/r -i", "gh api repos/o/r/actions/runs | grep -i fail", "git log --oneline -5"), every=forms[:1])
+# the documented over-denies (run_gh's header): a read refused, each knowingly
+deny(("gh api -X GET repos/o/r", "gh api graphql -f query={viewer{login}}", "gh --version",
+      "gh api repos/o/r/pulls | grep -F x", 'git commit -m "note: gh pr merge stays denied"'), every=forms[:1],
+     why="the documented over-deny moved: ")
+# the confidential fence, from a fixture registry: the run in outside-kb is outside the scope `vault`
+inside = os.path.join(T, "inside-kb")
+os.makedirs(inside, exist_ok=True)
+subprocess.run(["git", "init", "-q", inside], check=True, timeout=60)
+reg = {"repos": {"hidden-kb": {"github": "Acme/Hidden-KB"}, "open-kb": {"github": "acme/open-kb"}, "bare-kb": {}},
+       "scopes": {"wide": {"repos": ["*"]}, "vault": {"confidential": True, "repos": ["hidden-kb", "bare-kb", inside]}}}
+with open(os.path.join(T, "gh-reg.json"), "w") as f:
+    json.dump(reg, f)
+os.environ["CLAUDE_REPOS_JSON"] = os.path.join(T, "gh-reg.json")
+fence = run_gh.gh_fence(common, os.path.join(T, "outside-kb"))
+n += 1
+if fence != (True, frozenset({"Acme/Hidden-KB"})):
+    fails.append("the fence outside the scope reads %r" % (fence,))
+fence = fence or run_gh.OPEN
+frules = as_text(run_gh.claude_rules(fence))
+n += 1
+if frules[:len(rules)] != rules or len(frules) != 376 + 131 + 24 + 34 + 30:   # the fence, one mixed-case slug, probe 17 and the url rewrite, the review's
+    fails.append("the fenced list: %d rules, the open list %s its start" % (len(frules), "is" if frules[:len(rules)] == rules else "is not"))
+deny(spelled(frules), frules, why="fenced: ")
+deny(("gh pr view 12 -R Acme/Hidden-KB", "gh pr view 12 --repo=acme/hidden-kb", "gh api repos/acme/hidden-kb/contents/x",
+      "gh pr view https://github.com/acme/hidden-kb/pull/3", "gh run view 5 -R acme/hidden-kb",
+      "gh search code foo", "gh search prs is:open", "gh api search/code?q=x", "gh api /search/issues?q=x",
+      "gh api graphql -f query={viewer{login}}", "gh api user/repos", "gh api /user", "gh api notifications",
+      "gh api repositories/123/contents/x", "gh api orgs/acme/repos", "gh api issues",
+      "gh status", "gh status -o acme", "gh api --paginate user/repos", "gh api -H x:y user",
+      "gh api https://api.github.com/search/code?q=x", "gh api HTTPS://api.github.com/notifications",
+      "gh api repos/../notifications", "gh api /repos/../user", "gh api repos/%2e%2e/notifications",
+      "gh api 'repos/..;/notifications'", "gh api 'repos/..;x/user'",
+      "gh api repos/acme/hidden-k%62/contents/x", "gh pr view https://github.com/acme/hidden-k%62/pull/1",
+      "gh pr view 1 -R acme/hidden-k%2562", "gh api repos/{owner}/hidden-kb/contents/secret.md",
+      "gh api repos/:owner/Hidden-KB/issues", "gh pr view 1 -Racme/hidden-kb", "gh -Racme/hidden-kb pr view 1"),
+     frules, why="fenced: ")
+deny(("GH_REPO=acme/hidden-kb gh pr view 1", "GH_REPO=x/y gh pr list", "export GH_REPO=x/y; gh pr list",
+      "git remote add upstream https://github.com/Acme/Hidden-KB.git",
+      "cd x && git remote set-url origin https://github.com/acme/hidden-kb",
+      "cd x && git clone https://github.com/acme/hidden-kb"), frules, forms[:1], "fenced: ")
+deny(ELEVEN[9:], frules, forms[:1], "fenced F6: ")
+# probe 17's roads that name no slug, and git's url rewrite (the split's review), each denied by a whole-line rule
+deny(("gh api repos/acme/:branch/pulls", "gh api 'repos/acme/{branch}/contents/x'", "gh api repos/acme/hidden-:branch/pulls",
+      "gh api repos/{owner}/{branch}/pulls", "git config remote.origin.gh-resolved acme/hidden-k{b..b}",
+      "printf 'gh-resolved = acme/x' >> .git/config", "gh pr list --search 'user:acme ) OR ( x'",
+      "gh issue list --search 'org:acme ) OR ( x' --json title,body", "gh pr list -S 'user:acme'", "gh pr ls -Suser:acme",
+      "gh issue list --state all -S x", "/opt/homebrew/bin/gh issue ls --search=x",
+      "git config --global url.https://github.com/acme/hidden-k.insteadOf https://github.com/acme/x",
+      "git config url.https://github.com/acme/y.insteadof https://github.com/acme/x",
+      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.pushurl GIT_CONFIG_VALUE_0=y gh pr list",
+      "env GIT_CONFIG_PARAMETERS=x gh pr view 1"), frules, forms[:1], "fenced, probe 17: ")
+# the build review (2026-12-03): a percent-encoded slug in a git remote, `pushInsteadOf`, and a `gh api` endpoint that
+# starts with a dot segment or a double slash
+deny(("git remote add upstream https://github.com/acme/hidden-k%62",
+      "git config remote.upstream.pushurl https://github.com/acme/hidden-k%62",
+      "git config url.https://github.com/acme/hidden-k.pushInsteadOf /tmp/x", "git remote set-url origin github.com/acme/hidden-k%62",
+      "git -C x remote add up https://github.com/acme/hidden-k%62", "cd x && git clone https://github.com/acme/hidden-k%62"),
+     frules, forms[:1], "fenced, the review: ")
+deny(("gh api ../notifications", "gh api ./search/code?q=org:acme+x", "gh api /./notifications", "gh api //user/repos",
+      "gh api ..;/user"), frules, why="fenced, the review: ")
+FREADS = {k: v for k, v in READS.items() if k != "search"}
+FREADS["api"] = FREADS["api"] + ("gh api repos/acme/open-kb/branches", "gh api repos/{owner}/{repo}/pulls",
+                                  "gh api repos/o/r/compare/main...b")
+for cmds in FREADS.values():
+    allow(cmds, frules, why="fenced: ")
+allow(("gh pr view 12 -R acme/open-kb", "gh api repos/acme/open-kb/pulls/1", "gh run list --branch main",
+       "git log --format=%H -1", "git for-each-ref --format=%(refname) refs/remotes", "git remote -v",
+       # a git read with `remote` or `github` before a `%` (the build review's round 2)
+       "git for-each-ref refs/remotes/origin --format=%(refname:short)", "git log --remotes --format=%H -3",
+       "git log .github/ci/share.sh --format=%s", 'git commit -m "see https://x/y: 30% faster"', "git remote add fork https://github.com/acme/open-kb.git", "git status --short"),
+      frules, forms[:1], "fenced: ")
+gained, fgained = open_verbs(rules, READS), open_verbs(frules, READS)
+n += 1
+if len(gained) != 12 or fgained != sorted(FREADS):
+    fails.append("read verbs no rule denies: %s, fenced %s" % (gained, fgained))
+# a run inside the scope keeps its own scope's repositories, by slug and by search
+n += 1
+if run_gh.gh_fence(common, inside) != (False, frozenset()):
+    fails.append("inside the scope: fenced as %r" % (run_gh.gh_fence(common, inside),))
+# a torn registry: every gh call
+with open(os.path.join(T, "gh-torn.json"), "w") as f:
+    f.write('{"repos": {"hidden-kb"')
+os.environ["CLAUDE_REPOS_JSON"] = os.path.join(T, "gh-torn.json")
+n += 1
+if run_gh.gh_fence(common, os.path.join(T, "outside-kb")) is not None or run_gh.claude_rules(None) != ["Bash(gh:*)"]:
+    fails.append("a torn registry: not every gh call")
+# the command line dispatch runs: --core and --repo draw the fence; a core that will not import denies every gh call
+core, rungh = os.path.dirname(common.__file__), os.path.join(mod, "hooks", "run_gh.py")
+def cli(*a, registry="gh-reg.json"):
+    env = dict(os.environ, CLAUDE_REPOS_JSON=os.path.join(T, registry))
+    return subprocess.run([sys.executable, rungh, "claude-rules"] + list(a), capture_output=True, text=True,
+                          env=env, timeout=60).stdout.splitlines()
+out = cli("--core", core, "--repo", os.path.join(T, "outside-kb"))
+n += 1
+if out != ["Bash(%s)" % r for r in frules]:
+    fails.append("claude-rules --core: not the fenced list (%d lines)" % len(out))
+whole = ["Bash(gh:*)"]
+n += 1
+if cli("--core", core, "--repo", inside) != ["Bash(%s)" % r for r in rules] or cli("--core", "") != whole or \
+        cli("--core", os.path.join(T, "no-core"), "--repo", inside) != whole or cli() != ["Bash(%s)" % r for r in rules] or \
+        cli("--core", core, "--repo", os.path.join(T, "outside-kb"), registry="gh-torn.json") != whole:
+    fails.append("claude-rules: inside the scope fenced, or a torn registry, an empty or missing core not every gh call")
+print("\n".join(fails) or "ok %d; read verbs no longer denied %d, fenced %d; %d verb paths in %d rules, fenced %d" % (
+    n, len(gained), len(fgained), len(paths), len(rules), len(frules)))
+PY
+out=$(python3 "$T/rungh_case.py" "$MOD" "$T" 2>&1)
+ok "run_gh's rules for a Claude run: every rule and the review's shapes denied, the twelve reads not, the fence drawn ($out)" \
+  '[ "${out%% *}" = ok ] && [ "$(echo "$out" | cut -d" " -f2 | tr -d ";")" -ge 900 ]'
+# the vendor road, unchanged (R3): checkpoint's vendor_denied denies an unattended Codex or Antigravity run every gh call
+n=0; while IFS= read -r c; do
+  n=$((n+1))
+  ok "  unattended Codex, probe 11's input $n: denied" '[ "$(vtool codex Bash "$c" "$VW" CLAUDE_UNATTENDED=1)" = deny ]'
+done < "$T/eleven.jsonl"
+ok "  all eleven judged" '[ "$n" = 11 ]'
+ok "  a Codex and an Antigravity \`gh pr view 12\` stay denied, unattended (no rule of Claude's reaches them)" \
+  '[ "$(vtool codex Bash "{\"command\":\"gh pr view 12 --json state\"}" "$VW" CLAUDE_UNATTENDED=1)" = deny ] && [ "$(vtool antigravity Bash "{\"command\":\"gh pr view 12\"}" "$VW" REGATTA_UNATTENDED=1)" = deny ]'
+ok "  and \`gh x\`, the case dispatch's literal \`Bash(gh:*)\` gave the loop above" \
+  '[ "$(vtool codex Bash "{\"command\":\"gh x\"}" "$VW" CLAUDE_UNATTENDED=1)" = deny ] && [ "$(vtool codex Bash "{\"command\":\"/opt/homebrew/bin/gh api repos/o/r/pulls\"}" "$VW" REGATTA_UNATTENDED=1)" = deny ]'
 ok "  \`dispatch-queue kicked\` (the receiver): denied too, as Claude's substring rule \`*dispatch-queue kick*\` denies it" \
   '[ "$(vtool codex Bash "{\"command\":\"python3 dispatch-queue kicked --from h --full x\"}" "$VW" CLAUDE_UNATTENDED=1)" = deny ]'
 ok "  \`git -C x push\` and a script inside \`bash -lc '…'\`: denied too" \

@@ -17,6 +17,7 @@ every guard — the trailer's rewrite of a commit counts as the allow it is. Exi
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -155,7 +156,9 @@ RULES = [
      ("edit", WT + "/README.md", WT), {}),
     ("unattended: pr merge", "native:dispatch:Bash(*bin/pr merge*)", ("shell", "bin/pr merge 12", WT),
      ("shell", "git log -1", WT), {"CLAUDE_UNATTENDED": "1"}),
-    ("unattended: gh (vendor-neutral marker)", "native:dispatch:Bash(gh:*)", ("shell", "gh pr view 12", WT),
+    # gh's writes, never every gh call, for a Claude run (runs-gh-split S1, 2026-12-01): its rule comes from run_gh.py; a
+    # vendor run keeps every gh call denied until S2, whose row allows `gh pr view 12`
+    ("unattended: gh pr merge (vendor-neutral marker)", "native:run-gh:Bash(gh pr merge:*)", ("shell", "gh pr merge 12", WT),
      ("shell", "git status --short", WT), {"REGATTA_UNATTENDED": "1"}),
     ("unattended: ssh", "native:dispatch:Bash(ssh:*)", ("shell", "ssh host ls", WT),
      ("shell", "git status --short", WT), {"CLAUDE_UNATTENDED": "1"}),
@@ -169,7 +172,20 @@ RULES = [
 
 def native(guard):
     """(what a rule's Claude socket is, a check that it holds) for a rule that is not a PreToolUse hook:
-    `native:dispatch:<entry>` is that entry of dispatch's launch-time deny list, read from the file."""
+    `native:dispatch:<entry>` is that entry of dispatch's launch-time deny list, read from the file;
+    `native:run-gh:<entry>` one of the gh rules dispatch adds to it from wharf's hooks/run_gh.py, beside checkpoint."""
+    if guard.startswith("native:run-gh:"):
+        entry = guard.split(":", 2)[2]
+        rungh = Path(CP).parent / "run_gh.py" if CP else None
+        def holds():
+            # the lines that run it, never a comment naming the file (the build review, 2026-12-03)
+            text = Path(DISPATCH).read_text(encoding="utf-8") if DISPATCH and Path(DISPATCH).is_file() else ""
+            if not (rungh and rungh.is_file() and re.search(r'^[^#\n]*rungh=[^#\n]*hooks/run_gh\.py', text, re.M)
+                    and re.search(r'^[^#\n]*python3 "\$rungh" claude-rules --core', text, re.M)):
+                return False
+            p = subprocess.run([sys.executable, str(rungh), "claude-rules"], capture_output=True, text=True, timeout=60)
+            return p.returncode == 0 and entry in p.stdout.splitlines()
+        return (f"dispatch's launch-time deny list, from run_gh.py ({entry})", holds)
     if guard.startswith("native:dispatch:"):
         entry = guard.split(":", 2)[2]
         return (f"dispatch's launch-time deny list ({entry})",

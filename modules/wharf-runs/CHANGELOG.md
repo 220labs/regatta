@@ -50,6 +50,12 @@
 - `test_check.sh`'s workflow model expands a matrix whose keys or `include` are expressions, reads a job id holding a
   hyphen and text with expressions inside it, so it judges the nightly's Linux jobs one per suite: a heavy id on the
   lane's labels plus `.github/ci/linux-fast.json`'s, any other on the lane's alone.
+- dispatch denies a Claude run `gh`'s writes, no longer every `gh` call: `Bash(gh:*)` left its literal `denied=(…)`
+  line, and after the path fence it appends wharf's `hooks/run_gh.py claude-rules --core … --repo …` (each verb by
+  the command's start, after a space and by a path, and the registry's gh fence for a run outside a confidential
+  scope). A list that will not read, or a registry or core that will not, denies all of `gh` as before, said in the
+  run's log. A Codex or Antigravity run never receives the list and stays denied every gh call by checkpoint
+  (runs-gh-split S1, 2026-12-01).
 - The lander's stand road reads autofinish's own scaffold-blank hold (`_open_d_items`) as the owner's, DEAD_ROAD_RC,
   whatever keel's stand list says: an answered scaffold with a blank row, or an unfilled one the list omits, no longer
   spends a relaunch the same hold stops.

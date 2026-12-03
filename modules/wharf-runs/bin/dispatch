@@ -560,7 +560,7 @@ fi
 # The regatta core (lib/core_path.py, C2) and the peers it finds (common.tool): keel (M4), account and
 # trust-projects (lighthouse, G12), ask and helm (helm, G22; the overlay's until B12). One call, read
 # once; a missing peer is an empty value and its caller's fallback.
-core=""; overlay=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p_gate=""; p_pr=""
+core=""; overlay=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p_gate=""; p_pr=""; p_wharf=""
 # The private values (the scrub's conventions): the peers and their ssh aliases (`wharf-runs/ssh`,
 # <host>:<alias> a line), the dispatch host (`wharf-runs/dispatch-host`), the launchd label prefix
 # (`wharf-runs/label-prefix`, and `wharf-runs/label-prefix-previous`: the one before a move, whose jobs
@@ -647,6 +647,9 @@ if common:
                       ("p_pr", "pr"), ("p_merge", "list-merge")):
         found = common.tool(name)
         out[var] = str(found) if found else ""
+    # wharf, whose hooks/run_gh.py holds the gh rules a Claude run is denied (the denied list below)
+    found = common.module_path("wharf") if hasattr(common, "module_path") else None
+    out["p_wharf"] = str(found) if found else ""
 for k, v in out.items():
     print("%s=%s" % (k, shlex.quote(v)))
 CORE
@@ -4187,7 +4190,21 @@ esac
 # `dispatch --event-at 1 --claim` (flag order) passes `*dispatch --claim*`, and `--sweep` claims too and stays
 # allowed (S1's hand fallback); what holds is that each verb judges its caller, and a claim starts only what the
 # queue holds
-denied=("Bash(git push:*)" "Bash(gh:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Bash(*bin/pr merge*)" "Bash(*libexec/pr ready*)" "Bash(*libexec/pr merge*)" "Bash(*regatta pr ready*)" "Bash(*regatta pr merge*)" "Bash(python3 scripts/deploy.py:*)" "Bash(*dispatch-queue enqueue*)" "Bash(*dispatch-queue claim*)" "Bash(*dispatch-queue sweep*)" "Bash(*dispatch --claim*)" "Bash(*dispatch --poll*)" "Bash(*dispatch-queue poll*)" "Bash(*dispatch-queue jobs*)" "Bash(*dispatch --queue-jobs*)" "Bash(*dispatch-queue unreserve*)" "Bash(*dispatch --requeue*)" "Bash(*dispatch-queue requeue*)" "Bash(*dispatch --kick*)" "Bash(*dispatch --queue-finish*)" "Bash(*dispatch-queue finished*)" "Bash(*dispatch-queue kick*)" "Bash(*dispatch-rc kick-listen*)" AskUserQuestion)
+# gh: the writes that matter, never every call (the owner, 2026-11-25: "let yard runs use gh"). `Bash(gh:*)` stood
+# here from 2026-10-04 (the overlay's docs/record/run-seed-permissions-2026-10-04.md, D2), a habit guard against a run
+# merging or readying its own work, and it refused the reads too: two builds on 2026-11-24 could not see whether
+# their PR was open, read its CI or a doc on another repository's branch. A Claude run's gh rules come from wharf's
+# hooks/run_gh.py, read after the path fence below: reading PRs, CI runs, issues, search and `gh api` reads is no
+# longer denied (the classifier still judges each), every write is, the run's own PR writes (create, edit, comment)
+# included (run_gh's header; TODO.md [run-pr-body]). A list that will not read denies every gh call, as before. The
+# confidential fence for gh is drawn from the registry, not from the clones the path fence names
+# (docs/runs-gh-fence-2026-11-25.md, D1-A): who reads a repository on GitHub is the token, so run_gh's gh_fence,
+# handed the core and the run's repo, adds a deny for each slug of a confidential scope the run is outside, `gh
+# search`, `gh api` outside repos/, GH_REPO and the roads that name no slug, and a registry that will not read denies
+# every gh call. A Codex or Antigravity run keeps gh denied whole until the split's step 2
+# (docs/runs-gh-split-2026-12-01.md): it never receives this list, and checkpoint's vendor_denied, its own copy of
+# it (wharf's suite checks it against this literal line, where `Bash(gh:*)` no longer stands), denies it any gh call.
+denied=("Bash(git push:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Bash(*bin/pr merge*)" "Bash(*libexec/pr ready*)" "Bash(*libexec/pr merge*)" "Bash(*regatta pr ready*)" "Bash(*regatta pr merge*)" "Bash(python3 scripts/deploy.py:*)" "Bash(*dispatch-queue enqueue*)" "Bash(*dispatch-queue claim*)" "Bash(*dispatch-queue sweep*)" "Bash(*dispatch --claim*)" "Bash(*dispatch --poll*)" "Bash(*dispatch-queue poll*)" "Bash(*dispatch-queue jobs*)" "Bash(*dispatch --queue-jobs*)" "Bash(*dispatch-queue unreserve*)" "Bash(*dispatch --requeue*)" "Bash(*dispatch-queue requeue*)" "Bash(*dispatch --kick*)" "Bash(*dispatch --queue-finish*)" "Bash(*dispatch-queue finished*)" "Bash(*dispatch-queue kick*)" "Bash(*dispatch-rc kick-listen*)" AskUserQuestion)
 # The fence (dispatch-queue S7's Linux half): a run never reads a confidential scope's work it was not started
 # in. A host that carries one beside open repos (a scope's node opened to fleet work) denies the run's Read and
 # Edit of every path the core's scope_paths() names for each such repo cloned here (its checkout, its worktrees,
@@ -4294,6 +4311,17 @@ fi
 while IFS=$'\t' read -r fp fk; do
   [ -n "$fp" ] && denied+=("Read(/$fp/**)" "Edit(/$fp/**)" "Bash(*/$fk/*)" "Bash(*/$fk)" "Bash(*/$fk *)")
 done <<<"$fence"
+rungh="$here/../wharf/hooks/run_gh.py"   # the wharf beside this module first (one checkout), else the installed one
+[ -f "$rungh" ] || rungh="${p_wharf:-/nonexistent}/hooks/run_gh.py"
+ghdeny=$(python3 "$rungh" claude-rules --core "$core" --repo "$repo" 2>/dev/null) || ghdeny=""
+if [ -z "$ghdeny" ]; then
+  ghdeny="Bash(gh:*)"; echo "== gh: every call denied to this run ($rungh did not run)"
+elif [ "$ghdeny" = "Bash(gh:*)" ]; then
+  echo "== gh: every call denied to this run (the scope registry or the core does not read)"
+fi
+# a process substitution, never a here-string (a temp file under bash 3.2: AGENTS.md's heredoc trap), and a floor
+while IFS= read -r g; do [ -n "$g" ] && denied+=("$g"); done < <(printf '%s\n' "$ghdeny")
+case " ${denied[*]} " in *" Bash(gh "*|*" Bash(gh:"*) ;; *) denied+=("Bash(gh:*)");; esac
 # --start's changes to both lists (bash 3.2: an empty array under set -u needs the ${a[@]+…} form)
 for t in ${extra_allow[@]+"${extra_allow[@]}"}; do
   case " ${tools[*]} " in *" $t "*) ;; *) tools+=("$t");; esac
