@@ -10,7 +10,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 # checkout (lib/find_core.py), and no private value of the Mac's leaks into a case — no overlay
 # marker, so it reads as a stranger's install: every sextant/ key absent, its default in force.
 export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own)"
-unset REGATTA_HOME CLAUDE_REPOS_JSON
+unset REGATTA_HOME CLAUDE_REPOS_JSON SPARKS_INTAKE
 mkdir -p "$T/out" "$T/archive" "$T/bin"   # not "$T/in": the first case is a missing inbox
 # No config by default: the runner must be useless without one, and the env must still win.
 export SPARKS_CONFIG="$T/none.json"

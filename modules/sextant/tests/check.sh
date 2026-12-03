@@ -21,6 +21,7 @@ if [ "${SPARKS_SUITE:-1}" = 0 ]; then echo "  skipped: SPARKS_SUITE=0"
 elif [ "$(uname)" = Darwin ]; then bash "$D/tests/sparks.sh" || rc=1
 else echo "  skipped: the suite needs macOS (say, afconvert), not run on this host (a macOS run of this line covers it; where a pull request's check runs on a Mac, pr merge waits for it)"; fi
 echo "== the rest"
+python3 "$D/tests/intake.py" || rc=1
 ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; }
 grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
 ok $? "the shared sounder instructions name blueprint units steps"

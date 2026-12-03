@@ -2,10 +2,26 @@
 
 ## Unreleased
 
+- `sparks` restores intake stdin and both log streams even when its caller closed standard
+  descriptors. A held intake pass lock stays quiet on a hand run unless verbose, and says
+  the whole pass is left to its owner; background runs keep their dated status line.
 - The weekly schedule suite checks its recorded capped child PID and leaves an unrelated
   matching process alive, so sibling suites cannot make its cleanup assertion fail. The main
   check prints the schedule's failing assertions and log tail instead of only its final count.
 
+- An intake argv word starting `~` expands as `notify`'s command does (an unknown user's word
+  fails its own entry, never the pass, and a label the log cannot encode is an invalid entry); an empty intake list opens
+  no log; a wrong `intake` value in the config (`{}`, `null`, `false`) is logged as an invalid list,
+  as the same value in `SPARKS_INTAKE` was.
+- `sparks` runs the private config's `intake` argv commands before listing the inbox, after its
+  host check and under its pass lock. Each gets 60 seconds under one deadline, startup included;
+  stdout and stderr go to the log, and a failure leaves the pass running. SIGINT, SIGTERM, SIGHUP
+  and SIGQUIT kill the intake's process group before the lock goes (one the caller ignored, as
+  nohup does, stays ignored), a descendant in its process group never outlives its leader (a pass
+  started with SIGCHLD ignored included), and cleanup never waits on a
+  blocked exec. `SPARKS_INTAKE` supplies a JSON override, and `'[]'` takes no lock; dry runs and
+  lookups execute nothing, and `--chain --dry-run` and `--session-start --dry-run` now start
+  dry passes (they started real ones before). Portable cases in `tests/intake.py`.
 - `sparks` runs whisper with `-mc 0` (no earlier text as the next window's prompt): two meeting recordings of 2026-11-25/27 fell into repetition loops with VAD on; rerun so, the 23-minute one came back loop-free.
 - `sparks`, `sextant-run` and the redaction bench load through the core's `common.load_source` (sparks falling back to the loader's own steps on a core without it); `soundings` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
 - `sparks`' memo launch merges its PR at the commit it pushed (`merge_pr_waiting`'s `head`), so a push onto that branch meanwhile is GitHub's 409, never merged (queue-no-eat R11).

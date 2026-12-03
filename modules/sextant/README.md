@@ -63,7 +63,32 @@ every repo (audio is not text), and what a note proposes binning waits for a per
 `.config/regatta` in the home folder) — a link to wherever you keep it. The keys, with an example, are in
 `bin/sparks`'s header: `inbox`, `notes`, `archive`, `prompt` (a file beside the config),
 `language`, `split`, `route`, `written`, `source`, `host` (the one Mac that runs it), `also` (more configs the same
-job runs after this one), `redact_approved`, `apple_notes`, `voice_memos`, `notify`, `publish`.
+job runs after this one), `redact_approved`, `apple_notes`, `voice_memos`, `intake`, `notify`, `publish`.
+
+**Command intake** runs before the inbox is listed, after the host check and under the config's
+pass lock, so notes it writes can be filed in that pass:
+
+```json
+"intake": [{"command": ["<path-to-reader>", "ideas"], "label": "message ideas"}]
+```
+
+Each command is an argv list, with a nonempty label, run in order without a shell and with no
+stdin. Stdout and stderr go directly to the Sparks log. An exit failure, missing command,
+malformed entry or 60-second timeout (startup and execution together) adds one status line; the remaining commands and pass
+continue. A timeout kills the command's process group. SIGINT, SIGTERM, SIGHUP or SIGQUIT sent to
+the pass kills that group before it exits and releases its lock; cleanup never waits indefinitely to reap a child. A pass
+started by `--chain` (the launchd job's road) is not covered yet: the chain forwards no signal
+(TODO.md [sparks-chain-cancel]).
+`--dry-run` reports the planned intake
+without running it; lookup calls such as `--inboxes` never run intake. `SPARKS_INTAKE` overrides
+the list as JSON (`[]` disables it for a run).
+
+Under the launcher, these children inherit its Full Disk Access: use only trusted commands
+from the private config, and have them report counts and status rather than private message
+text. A command must not daemonize: one that starts its own session or process group escapes
+the timeout and the cancel. This key needs no launcher rebuild or additional grant. Each `also`
+config runs its own intake on its configured host, under its pass lock (its own where the config
+names its own `state`).
 
 **Private values** come through the config dir, one file each, written by whoever installs the
 modules: `sextant/sparks.json` (the default config), `sextant/sextant.json` (a second root
