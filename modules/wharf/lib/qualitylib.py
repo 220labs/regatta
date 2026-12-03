@@ -33,6 +33,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import io
@@ -704,9 +705,11 @@ RUFF_CODE = re.compile(r"^(F821|F811|F841|F504|B006|B008|B034|E722|PLE\d*)$")
 RUFF_LINE = re.compile(r"^(.+?):(\d+):(\d+): (.+)$")
 SC_CODES = (2319,)    # beside every error: `$?` read after a condition changed it
 TOOL_TIMEOUT = 600    # one run of either binary: a 6,000-line suite takes shellcheck about 50 s on a loaded box
-# shellcheck holds about 2-2.5 GB on a 5,000-8,000-line suite (0.11.0, measured 2026-12-02), and quality's thread pool
-# reads a changed file's head and base at once: three such suites in one change ran six together and a private repo's
-# runner killed one (-9, rabbit-holes S8's PR). One shellcheck at a time; the wait is not counted in TOOL_TIMEOUT.
+# Serial runs alone cannot contain extended analysis (the brief records an 8.3 GB peak on a large suite).
+# Bound its input, not the runner labels: the known killed files are 450-700 KB. Below this limit a SIGKILL
+# still retries without extended analysis. This is a workload bound, not an RSS guarantee.
+SC_EXTENDED_MAX_BYTES = 256 * 1024
+# One shellcheck at a time; the wait is not counted in TOOL_TIMEOUT, and a retry keeps its slot.
 SHELLCHECK_SLOTS = threading.BoundedSemaphore(1)
 FETCH_TIMEOUT = 180
 # a code is letters then digits (F821, PLE1307), or PLE alone: a reason's leading capital word (OK, CI) is no code
@@ -854,27 +857,48 @@ def noqa_clears(codes: list, code: str) -> bool:
     return any(code == c or (c.isalpha() and code.startswith(c)) for c in codes)
 
 
-def shellcheck_hits(binary: str, rel: str, text: str) -> list:
-    """[(line, 'SCnnnn level: message', the line's text)]: every error and every SC_CODES finding in text. A file
-    with no #! line is read as bash (a sourced library); one with it, as its shebang says (a #!/bin/sh stub as sh)."""
+def shellcheck_hits(binary: str, rel: str, text: str, extended: bool = True) -> tuple[list, bool]:
+    """(hits, extended analysis used), hits being (line, 'SCnnnn level: message', the line's text).
+
+    Large inputs and a killed extended pass use basic analysis, visibly: SC2319 needs extended analysis.
+    A file without a shebang is read as bash; one with it, as its shebang says. A failed basic pass still raises.
+    """
     with tempfile.TemporaryDirectory(prefix="quality-sc-") as d:
         p = os.path.join(d, os.path.basename(rel) or "file")
         with open(p, "w", encoding="utf-8") as fh:
             fh.write(text)
-        # --extended-analysis=true beats a file's `# shellcheck extended-analysis=false`, which hides every SC2319
-        args = [binary, "-f", "json1", "-S", "warning", "--norc", "--extended-analysis=true"] + (
-            [] if text.startswith("#!") else ["--shell=bash"])
+        size = len(text.encode("utf-8"))
+        if extended and size > SC_EXTENDED_MAX_BYTES:
+            shellcheck_fallback(rel, "%d bytes exceeds the %d-byte extended-analysis limit" % (size, SC_EXTENDED_MAX_BYTES))
+            extended = False
+        # Set both modes explicitly: neither a directive in the file nor a login may choose the gate's mode.
+        args = [binary, "-f", "json1", "-S", "warning", "--norc"]
+        tail = [] if text.startswith("#!") else ["--shell=bash"]
         env = {k: v for k, v in os.environ.items() if k != "SHELLCHECK_OPTS"}   # the verdict is the gate's, not a login's
         with SHELLCHECK_SLOTS:
-            r = subprocess.run(args + [p], capture_output=True, timeout=TOOL_TIMEOUT, env=env)
+            r = subprocess.run(args + ["--extended-analysis=%s" % str(extended).lower()] + tail + [p],
+                               capture_output=True, timeout=TOOL_TIMEOUT, env=env)
+            if extended and r.returncode == -signal.SIGKILL:
+                shellcheck_fallback(rel, "extended analysis was killed by SIGKILL")
+                extended = False
+                r = subprocess.run(args + ["--extended-analysis=false"] + tail + [p],
+                                   capture_output=True, timeout=TOOL_TIMEOUT, env=env)
     try:
         comments = json.loads(r.stdout.decode("utf-8", "replace"))["comments"]
+        if r.returncode not in (0, 1) or not isinstance(comments, list) or (r.returncode == 1 and not comments):
+            raise ValueError("unsuccessful shellcheck run")
     except (ValueError, KeyError, TypeError):
         raise ToolError("shellcheck on %s exited %d: %s" % (rel, r.returncode, r.stderr.decode("utf-8", "replace").strip()[:300]))
     lines = text.split("\n")
     return [(c["line"], "SC%d %s: %s" % (c["code"], c["level"], c["message"]),
              lines[c["line"] - 1].strip() if 0 < c["line"] <= len(lines) else "")
-            for c in comments if c.get("level") == "error" or c.get("code") in SC_CODES]
+            for c in comments if c.get("level") == "error" or c.get("code") in SC_CODES], extended
+
+
+def shellcheck_fallback(rel: str, reason: str) -> None:
+    # Print at the fallback, even if another file or the retry later raises: buffered Report lines would be lost.
+    print("WAIVER shellcheck %s: %s; checking with --extended-analysis=false (SC2319 unavailable)" % (rel, reason),
+          flush=True)
 
 
 def noqa_split(raw: str) -> tuple:

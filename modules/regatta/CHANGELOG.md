@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The core's quality check forwards captured `WAIVER shellcheck` lines on success and failure, keeping
+  memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
+  statements against quality exits 0, 1 and 2.
+
 - `tests/limit.sh`: trial-read, live-layer, unreadable-base, unset and refusal cases for `wharf/bug-file-max` (the issue
   loop's S4).
 

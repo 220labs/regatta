@@ -2509,6 +2509,7 @@ echo "quality: the code-quality gate's hard rules over the tree (wharf's quality
 if [ -f "$ROOT/modules/wharf/bin/quality" ]; then
   out=$(QUALITY_TOOLS="$QTOOLS" python3 "$ROOT/modules/wharf/bin/quality" "$ROOT" --whole --base auto 2>&1); r=$?
   check "$r" 0 "quality --whole --base auto: no unmarked trap-lint hit, every marker well formed, bash -n, ruff and shellcheck pass ($(echo "$out" | tail -1))"
+  printf '%s\n' "$out" | grep '^WAIVER shellcheck ' || true
   [ "$r" -eq 0 ] || echo "$out" | grep '^FAIL'
   # the call proved: the same command over a tree holding one unmarked hit fails, naming it (the shape spelled
   # through a variable, so this file holds no hit of its own)

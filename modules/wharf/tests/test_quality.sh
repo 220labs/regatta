@@ -51,18 +51,35 @@ sys.exit(1 if hits else 0)
 EOF
 cat > "$T/stub/shellcheck" <<'EOF'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, sys
 a = sys.argv[1:]
 rest = a[6:]
 if rest[:1] == ["--shell=bash"]:
     rest = rest[1:]
-if a[:6] != ["-f", "json1", "-S", "warning", "--norc", "--extended-analysis=true"] or len(rest) != 1 or not os.path.isfile(rest[0]):
+if a[:5] != ["-f", "json1", "-S", "warning", "--norc"] or a[5:6] not in (["--extended-analysis=true"], ["--extended-analysis=false"]) or len(rest) != 1 or not os.path.isfile(rest[0]):
     sys.stderr.write("shellcheck stand-in: unexpected arguments %r\n" % a)
     sys.exit(2)
+full = a[5] == "--extended-analysis=true"
+text = open(rest[0], encoding="utf-8").read()
+if os.environ.get("SC_STUB_LOG"):
+    with open(os.environ["SC_STUB_LOG"], "a") as log:
+        log.write("%s %s %s\n" % (os.path.basename(rest[0]), full, "base" if "SC_BASE" in text else "head"))
+if "SC_KILL_ALWAYS" in text or (full and "SC_KILL" in text):
+    # Even complete JSON from a killed process must not be trusted as a clean verdict.
+    print('{"comments": []}', flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+if "SC_TERM" in text:
+    os.kill(os.getpid(), signal.SIGTERM)
+if "SC_BAD_EXIT" in text:
+    print('{"comments": []}')
+    sys.exit(2)
+if "SC_BAD_JSON" in text:
+    print("not JSON")
+    sys.exit(0)
 out = []
-for i, line in enumerate(open(rest[0], encoding="utf-8"), 1):
+for i, line in enumerate(text.splitlines(), 1):
     for word, level, code in (("SC_HIT", "warning", 2319), ("SC_ERR", "error", 1073), ("SC_WARN", "warning", 2086)):
-        if word in line:
+        if word in line and (code != 2319 or full):
             out.append({"file": rest[0], "line": i, "level": level, "code": code, "message": "a stand-in finding"})
 print(json.dumps({"comments": out}))
 sys.exit(1 if out else 0)
@@ -475,6 +492,103 @@ has "$out" "SHELLCHECK modules/m/bin/w.sh:2: SC2319 warning" "  and is printed"
 has "$out" "shellcheck-all 2 files, 1 findings (SC2319 1)" "  counted by code"
 out=$(PATH="$T/ruff-only:$T/min" LINUX_TOOLS=1 q "$R" --whole --shellcheck-all); check "$?" 1 "  no shellcheck with LINUX_TOOLS=1: fails"
 
+# Run the core suite's actual reporting statements and check helper, without running its other cases.
+# Both slice boundaries are required, and even this small block runs under a scratch HOME (AGENTS.md's Traps).
+core_quality_report() {
+  python3 - "$B/../../regatta/tests/check.sh" "$1" "$2" "$T" <<'PY'
+import os, subprocess, sys, tempfile
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+start = next(i for i, line in enumerate(lines) if line.startswith('  check "$r" 0 "quality --whole --base auto:'))
+end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith('  # the call proved:'))
+check_fn = next(line for line in lines if line.startswith('check() { '))
+script = 'set -u\nfails=0\nout=$QUALITY_REPORT_OUTPUT\nr=$QUALITY_REPORT_STATUS\n' + check_fn + '\n'
+script += '\n'.join(lines[start:end]) + '\nexit "$fails"\n'
+with tempfile.TemporaryDirectory(prefix="quality-report-", dir=sys.argv[4]) as scratch:
+    env = dict(os.environ, HOME=scratch, REGATTA_CONFIG=scratch,
+               QUALITY_REPORT_OUTPUT=sys.argv[2], QUALITY_REPORT_STATUS=sys.argv[3])
+    result = subprocess.run(["/bin/bash", "-c", script], env=env, timeout=15)
+sys.exit(result.returncode)
+PY
+}
+
+echo "== shellcheck: bounded extended analysis and a visible retry after SIGKILL"
+R="$T/sc-oom"; repo "$R"
+SCREL="modules/m/bin/killed.sh"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL\n' > "$R/$SCREL"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 0 "a killed extended pass retries successfully"
+has "$out" "WAIVER shellcheck $SCREL:" "  names the file for the landing review"
+has "$out" "killed by SIGKILL" "  names the reason"
+has "$out" "--extended-analysis=false (SC2319 unavailable)" "  says which analysis was unavailable"
+out=$(q "$R" --whole --base auto); r=$?; check "$r" 0 "the core suite's --whole --base auto call retries too"
+has "$out" "WAIVER shellcheck $SCREL:" "  keeps the notice in --whole"
+reported=$(core_quality_report "$out" "$r"); check "$?" 0 "the core suite reports the successful quality result"
+has "$reported" "WAIVER shellcheck $SCREL:" "  the core's CI output retains the fallback and affected file on success"
+out=$(q "$R" --whole --shellcheck-all); check "$?" 0 "the advisory tree scan uses the same fallback"
+has "$out" "WAIVER shellcheck $SCREL:" "  advisory mode also names the file"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL SC_ERR\n' > "$R/$SCREL"; commit "$R"
+out=$(q "$R" --base auto); r=$?; check "$r" 1 "a real error from the basic retry still fails"
+has "$out" "FAIL shellcheck $SCREL: SC1073 rose 0 -> 1" "  the retry's error is counted"
+reported=$(core_quality_report "$out" "$r"); check "$?" 1 "the core suite counts a quality lint failure"
+has "$reported" "WAIVER shellcheck $SCREL:" "  the core's CI output retains the fallback and affected file on exit 1"
+has "$reported" "FAIL shellcheck $SCREL: SC1073 rose 0 -> 1" "  the core still prints lint failures"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL\n' > "$R/$SCREL"
+printf '#!/usr/bin/env bash\ntrue # SC_HIT\n' > "$R/modules/m/bin/other.sh"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 1 "another file's SC2319 still fails beside a fallback"
+has "$out" "FAIL shellcheck modules/m/bin/other.sh: SC2319 rose 0 -> 1" "  the fallback stays per file"
+rm "$R/modules/m/bin/other.sh"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL_ALWAYS\n' > "$R/$SCREL"; commit "$R"
+out=$(q "$R" --base auto); r=$?; check "$r" 2 "a basic retry that is killed cannot judge the change"
+has "$out" "WAIVER shellcheck $SCREL:" "  the retry notice survives the failure"
+has "$out" "shellcheck on $SCREL exited -9" "  even complete JSON from the killed retry is refused"
+reported=$(core_quality_report "$out" "$r"); check "$?" 1 "the core suite counts a quality tool failure"
+has "$reported" "WAIVER shellcheck $SCREL:" "  the core's CI output retains the fallback and affected file on exit 2"
+for word in SC_TERM SC_BAD_EXIT SC_BAD_JSON; do
+  printf '#!/usr/bin/env bash\ntrue # %s\n' "$word" > "$R/$SCREL"; commit "$R"
+  out=$(q "$R" --base auto); check "$?" 2 "$word is a tool failure, never a clean lint result"
+  hasnt "$out" "WAIVER shellcheck" "  no fallback on an unrelated failure"
+done
+
+echo "== shellcheck: HEAD and base use the same analysis mode"
+R="$T/sc-pair"; repo "$R"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL SC_ERR SC_HIT SC_BASE\n' > "$R/$SCREL"; commit "$R" && publish "$R"
+printf '#!/usr/bin/env bash\ntrue # SC_ERR SC_HIT\n' > "$R/$SCREL"; commit "$R"
+out=$(SC_STUB_LOG="$T/sc-pair.log" q "$R" --base auto); check "$?" 0 "a killed base reruns HEAD in basic mode, avoiding a false SC2319 rise"
+has "$out" "WAIVER shellcheck $SCREL:" "  a base fallback is visible"
+has "$out" "shellcheck 1 files, 1 errors and SC2319 at HEAD (1 at the base" "  both sides' basic errors still count"
+has "$(cat "$T/sc-pair.log")" "killed.sh False head" "  HEAD was read again without extended analysis"
+printf '#!/usr/bin/env bash\ntrue # SC_ERR SC_HIT SC_BASE\n' > "$R/$SCREL"; commit "$R" && publish "$R"
+printf '#!/usr/bin/env bash\ntrue # SC_KILL SC_ERR SC_HIT\n' > "$R/$SCREL"; commit "$R"
+out=$(SC_STUB_LOG="$T/sc-head.log" q "$R" --base auto); check "$?" 0 "a killed HEAD compares its basic errors with the base's basic errors"
+has "$(cat "$T/sc-head.log")" "killed.sh False base" "  the base inherits HEAD's basic mode"
+hasnt "$(cat "$T/sc-head.log")" "killed.sh True base" "  no extended base read after HEAD fell back"
+printf 'true # SC_ERR\n' >> "$R/$SCREL"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 1 "a new basic error still fails against an existing basic error"
+has "$out" "SC1073 rose 1 -> 2" "  no unchanged finding can excuse a new one"
+
+echo "== shellcheck: large inputs avoid the expensive pass on both sides"
+R="$T/sc-size"; repo "$R"
+printf '#!/usr/bin/env bash\ntrue # SC_ERR\n' > "$R/$SCREL"; commit "$R" && publish "$R"
+python3 - "$R/$SCREL" <<'PY'
+import sys
+with open(sys.argv[1], "a") as f:
+    f.write("# " + "x" * (256 * 1024) + "\n")
+PY
+commit "$R"
+out=$(SC_STUB_LOG="$T/sc-size.log" q "$R" --base auto); check "$?" 0 "a large HEAD compares unchanged errors without extended analysis"
+has "$out" "WAIVER shellcheck $SCREL: HEAD or base exceeds the 262144-byte" "  the size limit and file are visible"
+hasnt "$(cat "$T/sc-size.log")" " True " "  neither side starts extended analysis"
+out=$(SC_STUB_LOG="$T/sc-size-all.log" q "$R" --whole --shellcheck-all); check "$?" 0 "the advisory scan also bounds extended input"
+has "$out" "checking with --extended-analysis=false" "  and prints its fallback"
+has "$out" "SHELLCHECK $SCREL:2: SC1073 error" "  its real errors remain in the advisory report"
+publish "$R"
+printf '#!/usr/bin/env bash\ntrue # SC_ERR\n' > "$R/$SCREL"; commit "$R"
+out=$(SC_STUB_LOG="$T/sc-size-base.log" q "$R" --base auto); check "$?" 0 "a large base selects basic analysis for the small HEAD too"
+hasnt "$(cat "$T/sc-size-base.log")" " True " "  no extended pass at either end of a size boundary"
+printf 'true # SC_ERR\n' >> "$R/$SCREL"; commit "$R"
+out=$(q "$R" --base auto); check "$?" 1 "a new error in a size-limited comparison fails"
+has "$out" "SC1073 rose 1 -> 2" "  the size limit never excuses a real error"
+
 echo "== a new noqa or shellcheck directive: WAIVER with a reason, FAIL without"
 R="$T/s7"; repo "$R"
 printf 'def f():\n    x = 1  # %s: F841 the debugger reads it\n' "$NQ" > "$R/modules/m/bin/n.py"
@@ -712,7 +826,7 @@ out=$(q "$R" --whole); check "$?" 0 "--whole passes a clean tree"
 has "$out" "1 markers in the tree (sed-i 1)" "  counting markers by rule"
 has "$(q "$R" --whole --waivers)" "WAIVER modules/m/bin/w.sh:2 cq: sed-i a reason long enough" "  --waivers prints each"
 
-echo "== shellcheck: one run at a time, whatever the pool (each holds 2-2.5 GB on a large suite)"
+echo "== shellcheck: one run at a time, whatever the pool"
 SCS="$T/sc-one"; mkdir -p "$SCS"
 cat > "$SCS/shellcheck" <<EOF
 #!/bin/sh
@@ -723,7 +837,7 @@ chmod +x "$SCS/shellcheck"
 out=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import qualitylib
 from concurrent.futures import ThreadPoolExecutor
 with ThreadPoolExecutor(max_workers=4) as pool:
-    print(sum(len(x) for x in pool.map(lambda i: qualitylib.shellcheck_hits(sys.argv[2], "f%d.sh" % i, "x=1\n"), range(4))))' "$B/../lib" "$SCS/shellcheck" 2>&1)
+    print(sum(len(x[0]) for x in pool.map(lambda i: qualitylib.shellcheck_hits(sys.argv[2], "f%d.sh" % i, "x=1\n"), range(4))))' "$B/../lib" "$SCS/shellcheck" 2>&1)
 check "$out" 0 "four threads' shellcheck runs each answer"
 check "$([ -e "$SCS/overlap" ] && echo overlapped || echo one-at-a-time)" one-at-a-time "  and never two at once"
 

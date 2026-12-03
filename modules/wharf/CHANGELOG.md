@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Quality's fallback regressions also run the core suite's reporting path, checking that its CI output retains
+  the WAIVER and affected filename on success, lint failure and tool failure.
+
+- `quality` limits shellcheck's extended-analysis input to 256 KiB and retries an extended pass killed by
+  SIGKILL once with `--extended-analysis=false`, printing a WAIVER with the file, reason and unavailable SC2319
+  analysis. Both ends of a changed file's ratchet use the same mode; returned basic lint errors, a killed retry
+  and other tool failures still fail. The advisory tree scan uses the same fallback. Chosen over runner labels
+  because serialization alone still let a single large file exhaust a small runner: this bounds the expensive
+  workload on every runner without changing the owner's pools (it is not a hard RSS cap).
+
 - The issue loop's S4 (`docs/issue-loop-2026-11-21.md` R4, G1): `/todo`, `/finish` (review edges below the bar and step 4's
   open items), `/evacuate` and `templates/code/AGENTS.md` route follow-ups through `todo-md route` — confirmed class A and B
   defects go to `todo-md file` (up to `wharf/bug-file-max` per review loop with `--loop`, class A first, the rest in one

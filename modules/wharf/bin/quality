@@ -34,6 +34,10 @@ ruff and shellcheck are pinned binaries (settings/tools.json; code-quality S3, D
 (QUALITY_TOOLS, else the regatta config dir's tools/, where wharf's sync.py fetches ruff on a Mac) and then on PATH. A
 missing one fails where CI's linux-tools.sh ran, which fetches both (LINUX_TOOLS=1, exported by each Linux suite step
 beside its PATH line), and prints `SKIP <name>` anywhere else: a Mac, a Linux session host, the twin's CircleCI job.
+Shellcheck runs serially. Above 256 KiB of source, or after an extended pass dies by SIGKILL, it uses
+--extended-analysis=false and prints a WAIVER naming the file and the unavailable SC2319 analysis. Both ends of
+the ratchet use the same mode; basic lint errors and a failed retry still fail. This bounds extended-analysis
+input, not process RSS, and requires no runner label changes.
 
 What counts and why is lib/qualitylib.py's header; the design is docs/code-quality-2026-11-09.md ("The gate")
 in the regatta repo. Stdlib only, Python 3.9+.
@@ -130,10 +134,10 @@ def shellcheck_step(rep: Report, names: list, base: dict, head: dict, moved_from
         return "shellcheck not run"
     olds = {p: old_text(p, base, moved_from) for p in rels}
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-        now = dict(zip(rels, pool.map(lambda p: Q.shellcheck_hits(binary, p, head[p]), rels)))
-        # the base only where HEAD has findings: a file with none cannot have risen (a big suite costs ~50 s a side)
-        again = [p for p in rels if now[p] and olds[p] is not None]
-        was = dict(zip(again, pool.map(lambda p: Q.shellcheck_hits(binary, p, olds[p]), again)))
+        found = list(pool.map(lambda p: shellcheck_pair(binary, p, olds[p], head[p]), rels))
+    was = dict(zip(rels, (pair[0] for pair in found)))
+    now = dict(zip(rels, (pair[1] for pair in found)))
+    again = [p for p in rels if now[p] and olds[p] is not None]
     before = after = 0
     for p in rels:
         old, new = was.get(p, []), now[p]
@@ -155,6 +159,22 @@ def shellcheck_step(rep: Report, names: list, base: dict, head: dict, moved_from
                                              "; ".join(added[:5])))
     return "shellcheck %d files, %d errors and SC2319 at HEAD (%d at the base of the %d that hold any)" % (
         len(rels), after, before, len(again))
+
+
+def shellcheck_pair(binary: str, rel: str, base: str | None, head: str) -> tuple[list, list]:
+    """Compare like modes: a fallback at either end requires basic analysis at both ends."""
+    # Avoid starting an expensive extended pass when the other side already exceeds its workload bound.
+    full = max(len(head.encode("utf-8")), len((base or "").encode("utf-8"))) <= Q.SC_EXTENDED_MAX_BYTES
+    if not full:
+        Q.shellcheck_fallback(rel, "HEAD or base exceeds the %d-byte extended-analysis limit" % Q.SC_EXTENDED_MAX_BYTES)
+    now, full = Q.shellcheck_hits(binary, rel, head, extended=full)
+    was = []
+    # A file with no HEAD findings cannot have risen; read the base only where it matters.
+    if now and base is not None:
+        was, base_full = Q.shellcheck_hits(binary, rel, base, extended=full)
+        if full and not base_full:
+            now, _ = Q.shellcheck_hits(binary, rel, head, extended=False)
+    return was, now
 
 
 def sc_code(hit: tuple) -> str:
@@ -222,7 +242,7 @@ def shellcheck_all(rep: Report, texts: dict, env: dict, tools: dict) -> str:
     if not binary:
         return "shellcheck-all not run"
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-        found = list(pool.map(lambda p: Q.shellcheck_hits(binary, p, texts[p]), rels))
+        found = list(pool.map(lambda p: Q.shellcheck_hits(binary, p, texts[p])[0], rels))
     by = Counter()
     for p, hits in zip(rels, found):
         for ln, code, _ in hits:
