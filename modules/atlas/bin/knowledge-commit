@@ -479,8 +479,13 @@ try:
     # (`rc` — a permission_mode reaches the phone, review 2026-10-07) is reviewed like any change.
     ok = ok and all(set(new["repos"][k]) <= {"github", "hosts"} for k in added)
     # ...and hosts a list of machines the registry already names (a mis-merged register() once
-    # could write a scope name there)
+    # could write a scope name there): a repo's `hosts` or a scope's `berths`, so a registry that
+    # dropped the open repos' lists (scope-only-berths' rollout) still vouches for its hosts. Not
+    # the core's repo_host_policy: this vouches for names, not placement, and runs from the base
+    # alone with no core loaded (scope-hosts-readers).
     known = {h for v in old["repos"].values() if isinstance(v.get("hosts"), list) for h in v["hosts"]}
+    known |= {h for sc in (old.get("scopes") or {}).values() if isinstance(sc, dict)
+              and isinstance(sc.get("berths"), list) for h in sc["berths"]}
     ok = ok and all(isinstance(new["repos"][k].get("hosts", []), list)
                     and set(new["repos"][k].get("hosts", [])) <= known for k in added)
     # ...under this repo's own owner (github-repo's rule): a new entry gets workspace trust and a

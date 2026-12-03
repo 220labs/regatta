@@ -475,4 +475,18 @@ printf "export const meta = { description: 'y', phases: [{ title: 'A', name: 'x'
 out=$(python3 "$A/bin/workflow-check" "$W/nested.js" 2>&1); rc=$?
 check "$rc|$(echo "$out" | grep -c 'meta has no name')" "1|1" "  a name inside a phase entry is no name for the meta"
 
+echo "knowledge-commit: a registration's hosts are names the base registry gives, berths included (scope-hosts-readers)"
+# the mechanical registry rule (a repo added by github-repo launches unreviewed), read out of the script as it runs it
+sed -n "/^  if \[ \"\${acts\[\*\]-}\" = repos.json \] && python3 - \"\$wt\" \"\$base\" \"\$name\" <<'PY'\$/,/^PY\$/p" "$A/bin/knowledge-commit" \
+  | sed '1d;$d' > "$T/kc-reg.py"
+check "$(grep -c 'known |=' "$T/kc-reg.py")" "1" "  the rule read out of knowledge-commit"
+R="$T/kc-reg"; git init -q -b main "$R"
+printf '{"repos": {"home": {"github": "o/home"}}, "scopes": {"open": {"repos": ["*"], "berths": ["studio"]}}}\n' > "$R/repos.json"
+git -C "$R" add repos.json; git -C "$R" -c user.name=t -c user.email=t@t commit -q -m base
+reg() { printf '{"repos": {"home": {"github": "o/home"}, "b": %s}, "scopes": {"open": {"repos": ["*"], "berths": ["studio"]}}}\n' "$1" > "$R/repos.json"
+        python3 "$T/kc-reg.py" "$R" main home; echo $?; }
+check "$(reg '{"github": "o/b"}')" "0" "  a new repo with no hosts (it inherits its open scope): mechanical"
+check "$(reg '{"github": "o/b", "hosts": ["studio"]}')" "0" "  hosts a scope's berths name, though no repo lists them any more: mechanical"
+check "$(reg '{"github": "o/b", "hosts": ["open"]}')" "1" "  a scope's name in hosts (a mis-merged register): reviewed"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

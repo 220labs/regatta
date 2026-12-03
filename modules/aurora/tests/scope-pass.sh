@@ -324,6 +324,26 @@ printf 'Task: retry the Quince job\n' > "$f"
 printf 'Task: retry the Juniper job\n' > "$f"
 out=$(RJ); check "$? $(echo "$out" | key judge) $(echo "$out" | key reason | cut -c1-8) $(echo "$out" | grep -c peerbox)" "0 clean withheld 0" \
   "a reason naming a fleet host the brief never named: withheld from the verdict (the landing review)"
+# the fleet an open repo with no lists inherits (the core's repo_host_policy; scope-hosts-readers): lighthouse/hosts and
+# wharf-runs' node folders are still named once the open scopes' hosts and berths are gone, less a confidential scope's
+# own node (`node-agent`, message_peers' rule), which is never called the owner's
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs/nodes/yardx)"
+printf 'listedbox\nnode-agent\nclientvm-a\n' > "$(cfg_own lighthouse/hosts)"
+echo yardx-alias > "$(cfg_own wharf-runs/nodes/yardx/ssh)"
+python3 - "$T/fleet-repos.json" "$T/bare-repos.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["repos"]["open"].pop("hosts", None)
+d["scopes"]["pub"].pop("berths", None)
+json.dump(d, open(sys.argv[2], "w"))
+PY
+printf 'Task: add the laptop to the berths lists\n' > "$f"
+CLAUDE_REPOS_JSON="$T/bare-repos.json" CB="$T/rclaude" J > /dev/null
+grep -q "go by these host names: .*listedbox.*peerbox.*yardx-agent" "$T/claude.prompt"; check $? 0 \
+  "  the open lists gone: the context still names the fleet they inherit (lighthouse/hosts, a node folder's peer)"
+check "$(grep -c 'node-agent' "$T/claude.prompt")" 0 "  never a confidential scope's own node, though lighthouse/hosts lists it"
+check "$(grep -c clientvm "$T/claude.prompt")" 0 "  nor a host only the confidential scope names, though lighthouse/hosts lists it (the landing review)"
+rm -f "$(cfg_own lighthouse/hosts)" "$(cfg_own wharf-runs/nodes/yardx/ssh)"; rmdir "$(cfg_own wharf-runs/nodes/yardx)"
 printf 'Task: retry the Quince job\n' > "$f"
 out=$(RJ); check "$? $(echo "$out" | key judge)" "1 leak" "a reason that names the node's word"
 check "$(echo "$out" | grep -ic plumword) $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  is withheld from the verdict, which goes into an open repo"

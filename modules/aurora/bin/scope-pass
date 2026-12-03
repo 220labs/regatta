@@ -101,7 +101,8 @@ caller writes it into an open repo; the lines naming each hit go to stderr. Unde
 refuses the scope's own name too, which the pass's draft may carry (its heading does).
 The judge gives a one-line `reason` with its label (scope-judge-override, 2026-11-19), said on stderr and
 in the JSON; a reason the scan refuses is withheld from the JSON. The brief judge's context names the
-owner's own fleet (fleet_names: wharf-runs/ssh, this host, the registry's `hosts` and `berths`, each name
+owner's own fleet (fleet_names: wharf-runs/ssh, this host, lighthouse/hosts and the message peers less every
+confidential scope's yard and node, the registry's `hosts` and `berths`, each name
 the scan passes) as clean, beside private addresses and OS and tool errors in its question. A `leak` may be
 overruled by the owner's own word, in `pickup seed --from --override` (its caller), never here.
 
@@ -649,10 +650,70 @@ def judge(info, text, site=SITE, context=JUDGE_CONTEXT, ask=JUDGE_ASK):
     return label, d
 
 
+def fleet_hosts(reg):
+    """The fleet the registry's host policy leaves an open repo to once the open scopes drop their `hosts` and `berths`
+    (the core's repo_host_policy: no list is the whole fleet), which those lists alone no longer name
+    (scope-hosts-readers): `lighthouse/hosts`' lines and wharf-runs' message peers (its configured aliases, its node
+    folders and the fresh rows of the fleet's hosts ref), less every confidential scope's yard and own node, as
+    message_peers blocks them, so a client's node is never called the owner's. Nothing where wharf-runs' reader is not
+    installed or cannot tell the blocked hosts: the context is a help to the judge, never a pass."""
+    path = common.tool("message_peers.py")
+    if not path:
+        return set()
+    try:
+        mp = common.load_source("scope_pass_message_peers", path)   # the core's one loader of a peer's file
+        blocked = mp.blocked_hosts(common, reg)
+        if blocked is None:
+            return set()
+        blocked = set(blocked) | confidential_only(reg)
+        here = (common.host_name() or "").lower()
+        out = {h.strip() for h in common.config_lines("lighthouse/hosts") or [] if h.strip().lower() not in blocked}
+        out |= {h for h in mp.message_peers(common, here) if isinstance(h, str) and h.lower() not in blocked}
+        return out
+    except (ImportError, SyntaxError, OSError, AttributeError, TypeError, ValueError):
+        return set()   # a reader that fails names no host; the judge is asked all the same
+
+
+def _registry_lists(reg):
+    """(open names, confidential names), lower-cased: the `hosts` and `berths` lists (and a confidential scope's
+    `yard`) of every scope and repo, split by whether a confidential scope takes it, by the core's own rule
+    (entry_takes: a key, a glob, an absolute path)."""
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+    entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+               if isinstance(m, str)]
+    taken = {k for k in repos if any(common.entry_takes(m, k) for m in entries)}
+
+    def names(ents, yard=False):
+        out = set()
+        for ent in ents:
+            if not isinstance(ent, dict):
+                continue
+            for k in ("hosts", "berths"):
+                lst = ent.get(k)
+                if isinstance(lst, list):
+                    out.update(x.strip().lower() for x in lst if isinstance(x, str) and x.strip())
+            if yard and isinstance(ent.get("yard"), str) and ent["yard"].strip():
+                out.add(ent["yard"].strip().lower())
+        return out
+    opened = names([s for n, s in scopes.items() if n not in conf] + [e for k, e in repos.items() if k not in taken])
+    closed = names(list(conf.values()) + [e for k, e in repos.items() if k in taken], yard=True)
+    return opened, closed
+
+
+def confidential_only(reg):
+    """The hosts only a confidential scope or its repos name (its berths, its yard, its repos' `hosts`), which no open
+    scope or open repo names: a client's own VM that `lighthouse/hosts` or a fleet row also lists is never called the
+    owner's in the judge's context (the landing review of scope-hosts-readers)."""
+    opened, closed = _registry_lists(reg)
+    return closed - opened
+
+
 def fleet_names(info):
     """The owner's own host names for the brief judge's context: wharf-runs/ssh's lines (`<peer>:<alias>`,
-    both halves), this host's name, and the `hosts` and `berths` lists of every open scope and of every repo
-    no confidential scope takes. A list under a confidential scope or its repos is never read, so a host only a
+    both halves), this host's name, the fleet an open repo with no lists inherits (fleet_hosts), and the `hosts`
+    and `berths` lists of every open scope and of every repo no confidential scope takes. A list under a confidential scope or its repos is never read, so a host only a
     confidential scope names (a client's own VM) is never called the owner's (the landing review). Sorted, each
     a plain host word; a name the node's scan refuses (a host named after a client, the scope's own name) is
     dropped too. A list that will not read is skipped: the context is a help to the judge, never a pass."""
@@ -665,6 +726,7 @@ def fleet_names(info):
         pass
     reg, torn = common.read_registry()
     if not torn and isinstance(reg, dict):
+        names.update(fleet_hosts(reg))
         repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
         scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
         conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
