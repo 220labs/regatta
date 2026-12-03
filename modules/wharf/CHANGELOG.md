@@ -47,6 +47,15 @@
   counts lines again. `wharf/bug-file-max` joins `limits` (`plain`, default 3) with `todo-md limit` as its trial read, reading
   the live layer in front of the config.
 
+- `github-repo` registers a new repo inside repos.json's `repos` block, beside its nearest sibling, wherever that
+  block sits (it appended to the file's last block, `windows` since 2026-11-18), and adds it to its scope's `repos`
+  list. The scope is the one already taking the path by name or glob (a confidential one first), else the one holding the
+  repos nearest it by folder (never for an `--owner` repo). An open scope's new repo carries no `hosts` (it inherits,
+  as scope-hosts-readers made it), including one placed by its folder; a confidential scope's carries the hosts most of
+  its siblings carry (a sibling with none counts for the berths), else its berths as the core reads them
+  (names only, `[]` narrowing to no host). A re-run over a line already
+  written hands knowledge-commit the judgement (`--in`), never a `--review` it may refuse. A path naming no scope keeps `wharf/hosts`, with one line naming the hand step. A change that grows a scope's list waits for knowledge-commit's review, whose refusal is printed whole; the
+  edit keeps every other byte, checked by a re-parse that refuses a key written twice.
 - `/finish` (rabbit-holes S8's fix round): a build's unwritten split follows exit 5's owner Redesign? road. The
   landing never takes over the split or keeps an empty review loop open after `end land-split`.
 - `pr merge --board` refuses a PR no `pr ready` curated (a `WIP:` title or a tool's hold note), says `pr: merge

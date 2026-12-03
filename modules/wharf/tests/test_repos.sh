@@ -957,7 +957,7 @@ def run(repo_status, main_there, invite_status=201):
     gr.git = lambda r, *a, env=None: (subprocess.CompletedProcess(a, 0, "abc\trefs/heads/main\n" if main_there else "", "")
                                       if a[:1] == ("ls-remote",) else real(r, *a, env=env))
     gr.common.api, gr.common.token, gr.machine = api, (lambda: "t"), "m"
-    gr.register = lambda *a: registered.append(a)
+    gr.register = lambda *a, **k: registered.append(a)
     sys.argv = ["github-repo", repo]
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -1058,8 +1058,257 @@ for bad, text, want in ((1, "main protection refused (HTTP 403: Upgrade)", False
 sys.exit(1 if fails else 0)
 EOF
 
+# ---- github-repo register(): the line goes inside `repos`, beside its siblings, and into its scope (2026-11-30); hosts by
+# the scope: none in an open one (it inherits, scope-hosts-readers), its siblings' or berths in a confidential one ----
+# The old regex appended to whichever block ended the file (`windows` since 2026-11-18). A fixture shaped
+# as the real registry: repos not last, a hand-aligned multi-line scope list, a glob in a confidential scope,
+# a twin; then, where this Mac has the overlay's registry, a copy of it (never the file itself).
+echo "github-repo: register() places the line"
+REAL_REG="$REGATTA_CONFIG/wharf/repos.json"
+python3 - "$B" "$T" "$REAL_REG" <<'EOF' || fails=$((fails+1))
+import importlib.machinery, importlib.util, io, contextlib, json, os, sys
+from pathlib import Path
+B, T, real = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+l = importlib.machinery.SourceFileLoader("gr", f"{B}/github-repo"); s = importlib.util.spec_from_loader("gr", l)
+gr = importlib.util.module_from_spec(s); l.exec_module(gr)
+fails = 0
+def check(ok, label):
+    global fails
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}"); fails += not ok
+FIX = """{
+  "machine_account": "m",
+  "repos": {
+    "overlay":          {"github": "o/overlay", "hosts": ["ha", "hb"]},
+    "studio/films/one": {"github": "o/one", "hosts": ["ha", "hb", "node-1"]},
+    "studio/films/two": {"github": "o/two", "hosts": ["ha", "hb", "node-1"]},
+    "studio/site":      {"github": "o/site", "hosts": ["ha"]},
+    "solo":             {"github": "o/solo", "hosts": ["ha", "hb", "node-1"]},
+    "pubtwin":          {"github": "lab/pubtwin", "hosts": ["ha"], "twin_of": "solo"},
+    "lab/a":            {"github": "Lab/a", "hosts": ["ha", "hc"]}
+  },
+  "_scopes": "a scope groups repos",
+  "scopes": {
+    "base": {"file": "b", "repos": ["overlay", "solo", "pubtwin", "*tool*"]},
+    "studio": {
+      "file": "s",
+      "repos": ["studio/site",
+                "studio/films/one", "studio/films/two"]
+    },
+    "qz-sealed": {"file": "q", "repos": ["lab/*"], "confidential": true},
+    "qz-fresh": {"file": "f", "repos": ["acme/*"], "confidential": true, "berths": ["ha"]}
+  },
+  "_windows": "per-repo workspaces",
+  "windows": {
+    "w/w.code-workspace": {"folders": ["solo", "overlay"]}
+  }
+}
+"""
+# knowledge-commit's stand-in refuses as its gate does (AGENTS.md: a stub checks what the real tool
+# validates; modules/atlas/bin/knowledge-commit's repos.json exemption): a change launches by itself only
+# when nothing outside `repos` changed, no old entry changed, each added entry holds github and hosts
+# alone, its hosts are ones the old registry names, and its owner is the anchor row's (the registry's
+# own repo, the name github-repo passes). KC_FAIL stands for a refusal no review settles.
+stub = T / "kc-stub"
+stub.write_text("""#!/usr/bin/env python3
+import json, os, shutil, sys
+a = sys.argv[1:]
+if a[1] == "--open":
+    os.makedirs(os.environ["KC_DIR"], exist_ok=True)  # an existing worktree is reused, as --open does
+    if not os.path.exists(os.path.join(os.environ["KC_DIR"], "repos.json")):
+        shutil.copy(os.environ["KC_SRC"], os.path.join(os.environ["KC_DIR"], "repos.json"))
+    print(os.environ["KC_DIR"])
+elif a[1] == "--in":
+    if os.environ.get("KC_FAIL"):
+        print(a[0] + ": NOT launched — claude/x does not rebase cleanly on main; resolve in " + a[2], file=sys.stderr)
+        sys.exit(1)
+    old, new = json.load(open(os.environ["KC_SRC"])), json.load(open(os.path.join(a[2], "repos.json")))
+    added = set(new["repos"]) - set(old["repos"])
+    known = {h for v in old["repos"].values() if isinstance(v.get("hosts"), list) for h in v["hosts"]}
+    anchor = str((old["repos"].get(a[0]) or {}).get("github", "")).split("/")[0]
+    ok = ({k: v for k, v in old.items() if k != "repos"} == {k: v for k, v in new.items() if k != "repos"}
+          and added and all(new["repos"].get(k) == v for k, v in old["repos"].items())
+          and all(set(new["repos"][k]) <= {"github", "hosts"} for k in added)
+          and all(set(new["repos"][k].get("hosts", [])) <= known for k in added)
+          and bool(anchor) and all(new["repos"][k]["github"].split("/")[0] == anchor for k in added))
+    if not ok:
+        print(a[0] + ": NOT launched — unreviewed: repos.json", file=sys.stderr)
+        print("  " + a[0] + " --in " + a[2] + " --review <report> -m ...", file=sys.stderr)
+        sys.exit(1)
+    open(os.environ["KC_LOG"], "a").write(a[4] + "\\n")
+    print("launched")
+""")
+stub.chmod(0o755)
+gr.common.tool = lambda name: str(stub)
+gr.REGISTRY_REPO = "overlay"  # the anchor row: the registry's own checkout, owner o
+gr.HOSTS = ["ha", "hb"]       # wharf/hosts as a fixture host set, so a launch the real gate allows is one here too
+def reg(n, key, src_text, hosts=None, slug=None):
+    d = T / f"kc-{n}"
+    (T / f"src-{n}.json").write_text(src_text)
+    gr.REGISTRY = T / f"src-{n}.json"  # the live registry the worktree was opened from
+    os.environ.update(KC_DIR=str(d), KC_SRC=str(T / f"src-{n}.json"), KC_LOG=str(T / f"kc-{n}.log"))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        gr.register(key, slug or f"o/{key.split('/')[-1]}", key.split("/")[-1], hosts)
+    new = (d / "repos.json").read_text()
+    log = (T / f"kc-{n}.log").read_text() if (T / f"kc-{n}.log").exists() else ""
+    return new, out.getvalue(), log
+def changed(a, b):  # a line that only gained its trailing comma (the block's old last entry) is no change
+    old_lines = {x.rstrip(",") for x in a.splitlines()}
+    return [x for x in b.splitlines() if x.rstrip(",") not in old_lines]
+old = json.loads(FIX)
+new, said, log = reg(1, "studio/films/three", FIX)
+d = json.loads(new)
+inside = new.index('"studio/films/three": {') < new.index('"_scopes"') and new.index('"studio/films/three": {') > new.index('"repos": {')
+check(inside and d["windows"] == old["windows"] and new[new.index('"_windows"'):] == FIX[FIX.index('"_windows"'):],
+      "a sibling's key: the line inside the repos block, the windows block untouched")
+check(d["repos"]["studio/films/three"] == {"github": "o/three"} and "inherited from its scope" in said,
+      f"…with no hosts: an open scope's repo inherits its berths or the fleet [{d['repos']['studio/films/three']}]")
+check(new.index('"studio/films/three": {') > new.index('"studio/films/two":') and new.index('"studio/films/three": {') < new.index('"studio/site":'),
+      "…right after its nearest sibling")
+check(d["scopes"]["studio"]["repos"] == ["studio/site", "studio/films/one", "studio/films/two", "studio/films/three"]
+      and d["scopes"]["base"] == old["scopes"]["base"], f"…and added to its scope's list [{d['scopes']['studio']['repos']}]")
+check(len(changed(FIX, new)) == 2, f"…two lines changed, every other byte kept [{changed(FIX, new)}]")
+check(not log and "NOT launched" in said and "reviewed change" in said and "--review <report>" in said,
+      f"…and growing a scope's list waits for knowledge-commit's review, its refusal printed whole [{said.strip()}]")
+new, said, log = reg(2, "lab/b", FIX)
+d = json.loads(new)
+check(d["repos"]["lab/b"]["hosts"] == ["ha", "hc"] and d["scopes"] == old["scopes"] and "lab/b" in log,
+      f"a key a scope's glob takes: its siblings' hosts, the scope list left as it is [{d['repos']['lab/b']}]")
+new, said, log = reg(3, "fresh", FIX)
+d = json.loads(new)
+check(d["repos"]["fresh"]["hosts"] == gr.HOSTS and d["scopes"] == old["scopes"] and d["windows"] == old["windows"] and "fresh" in log,
+      f"a top-level key: wharf/hosts, never the open fleet (its scope may be confidential), no scope written, launched [{d['repos']['fresh']}]")
+check("is in no scope" in said and "by hand" in said and "none in an open scope" in said and "scopes check" in said,
+      f"…and one line names the hand step [{said.strip()}]")
+new, said, log = reg(8, "acme/first", FIX)
+check(json.loads(new)["repos"]["acme/first"]["hosts"] == ["ha"], f"a confidential scope's first repo: its berths, never the open set [{said.strip()}]")
+new, said, log = reg(9, "lab/tool-x", FIX)
+check(json.loads(new)["repos"]["lab/tool-x"]["hosts"] == ["ha", "hc"] and "scope qz-sealed" in said,
+      f"an open glob and a confidential one both take the key: the confidential scope places it [{said.strip()}]")
+shared = FIX.replace('"studio/films/one": {"github": "o/one", "hosts": ["ha", "hb", "node-1"]},\n    "studio/films/two":',
+                     '"studio/films/one": {"github": "o/one", "hosts": ["ha", "hb", "node-1"]}, "studio/films/two":')
+new, said, log = reg(10, "studio/films/nine", shared)
+check(shared != FIX and new == shared and "shares its line" in said and not log,
+      f"a sibling sharing its line with another entry: nothing written (no key copied twice), the hand step said [{said.strip()}]")
+new, said, log = reg(4, "studio/films/four", FIX, hosts=["ha"])
+check(json.loads(new)["repos"]["studio/films/four"]["hosts"] == ["ha"], "hosts handed in (an org repo's laptop) win over the siblings'")
+new, said, log = reg(4, "studio/films/four", FIX, hosts=["ha"])
+check("written in" in said and "--in" in said and "whether a review is needed" in said and "--review" not in said
+      and "by hand" not in said and not log,
+      f"a re-run over a written line hands knowledge-commit the judgement, never 'by hand' nor a --review it may refuse [{said.strip()}]")
+os.environ["KC_FAIL"] = "1"
+new, said, log = reg(11, "lab/c", FIX)
+check("NOT launched" in said and "rebase cleanly" in said and not log, f"a repos-only line whose launch failed: its refusal printed [{said.strip()}]")
+new, said, log = reg(11, "lab/c", FIX)
+del os.environ["KC_FAIL"]
+check("written in" in said and "whether a review is needed" in said and "--review" not in said and not log,
+      f"…and its re-run points at a plain --in, never a review it does not need [{said.strip()}]")
+w = gr.placement({"repos": {"x/a": {"github": "o/a", "hosts": ["ha", "sv"]}},
+                  "scopes": {"open1": {"repos": "y/*"}, "sec": {"repos": ["x/a"], "confidential": True}}}, "x/new")
+check(not (w["scope"] == "open1" and w["listed"]), f"an open scope whose repos is no list takes nothing (the core's scope_members) [{w}]")
+d4 = T / "kc-4o"; gr.REGISTRY = T / "src-4.json"; os.environ.update(KC_DIR=str(d4), KC_SRC=str(T / "src-4.json"), KC_LOG=str(T / "kc-4o.log"))
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    gr.register("studio/films/org", "Org/org", "org", ["ha"], infer=False)
+d = json.loads((d4 / "repos.json").read_text())
+check(d["scopes"] == old["scopes"] and "is in no scope" in out.getvalue() and "its hosts as given" in out.getvalue()
+      and "widen" not in out.getvalue(),
+      f"an org repo is never placed by its folder's neighbours: no scope written, the hand step keeps its hosts [{out.getvalue().strip()}]")
+torn = FIX.replace('"repos": ["lab/*"], "confidential": true', '"repos": "lab/*", "confidential": true')
+d4 = T / "kc-4t"; (T / "src-4t.json").write_text(torn); gr.REGISTRY = T / "src-4t.json"
+os.environ.update(KC_DIR=str(d4), KC_SRC=str(T / "src-4t.json"), KC_LOG=str(T / "kc-4t.log"))
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    gr.register("studio/films/orgt", "Org/orgt", "orgt", ["ha"], infer=False)
+check(torn != FIX and "reads as torn" in out.getvalue() and "an org repo is placed" not in out.getvalue(),
+      f"an org repo on a torn registry: the hand step names the tear first [{out.getvalue().strip()}]")
+broken = FIX.replace('"repos": {\n    "overlay"', '"repoz": {\n    "overlay"')
+new, said, log = reg(5, "studio/films/five", broken)
+check(new == broken and "by hand" in said and not log, f"a file with no repos block: nothing written, the hand step said [{said.strip()}]")
+new, said, log = reg(6, "overlay", FIX, slug="x/elsewhere")
+check(new == FIX and "already lists" in said and not log, f"a key already listed: nothing written [{said.strip()}]")
+def place(scopes, repos, key):
+    return gr.placement({"repos": repos, "scopes": scopes}, key)
+R = {"t/pub/b": {"github": "o/b", "hosts": ["ha", "hb", "n1"]}, "t/sec/a": {"github": "o/a", "hosts": ["ha"]}}
+w = place({"open": {"repos": ["t/pub/b"]}, "sec": {"repos": "t/sec/a", "confidential": True}}, R, "t/sec/new")
+check(w["scope"] is None and w["hosts"] == gr.HOSTS, f"a registry the core reads as torn (a confidential scope's repos no list): no scope, wharf/hosts [{w}]")
+w = place({"open": {"repos": ["t/pub/b"]}, "sec": {"repos": [f"{gr.common.PROJECTS}/t/sec/*"], "confidential": True, "berths": ["ha"]}},
+          R, "t/sec/new")
+check(w["scope"] == "sec" and w["listed"], f"a scope that takes the key by an absolute glob places it (the core's entry_takes) [{w}]")
+w = place({"all": {"repos": ["*"]}, "sec": {"repos": ["t/sec/*"], "confidential": True}},
+          {**R, "t/sec/z": {"github": "o/z", "hosts": ["ha"]}}, "t/sec/new")
+check(w["scope"] == "sec" and w["hosts"] == ["ha"], f"an umbrella scope listed first hides no confidential sibling [{w}]")
+w = place({"open": {"repos": ["c/other/x"]}}, {"c/acme/app1": {"github": "o/app1", "hosts": ["ha"]},
+                                               "c/other/x": {"github": "o/x", "hosts": ["ha", "hb", "n1"]}}, "c/acme/app2")
+check(w["scope"] is None and w["hosts"] == gr.HOSTS, f"a nearest neighbour in no scope: no scope inferred from a farther one [{w}]")
+w = place({"sec": {"repos": ["t/pub/*"], "confidential": True}}, {"t/pub/b": {"github": "o/b", "hosts": ["ha", None]}}, "t/pub/new")
+check(w["hosts"] == gr.HOSTS, f"a sibling's hosts list holding a non-string never sets the hosts [{w}]")
+w = place({"sec": {"repos": ["t/*"], "confidential": True, "berths": ["n1"]}},
+          {"t/a": {"github": "o/a"}, "t/b": {"github": "o/b"}, "t/c": {"github": "o/c", "hosts": ["n1", "mac1"]}}, "t/new")
+check(w["hosts"] == ["n1"] and "berths" in w["how"],
+      f"a confidential scope whose siblings mostly inherit: its berths, never one sibling's wider list [{w}]")
+w = place({"sec": {"repos": ["t/*"], "confidential": True, "berths": ["n1"]}},
+          {"t/a": {"github": "o/a"}, "t/c": {"github": "o/c", "hosts": ["n1", "mac1"]}, "t/d": {"github": "o/d", "hosts": ["n1", "mac1"]}}, "t/new")
+check(w["hosts"] == ["n1", "mac1"], f"…and the explicit list where most siblings carry it [{w}]")
+w = place({"sec": {"repos": ["t/*"], "confidential": True, "berths": ["", "n1"]}}, {"t/a": {"github": "o/a"}}, "t/new")
+check(w["hosts"] == ["n1"], f"a berths list's empty name is never written as a host [{w}]")
+w = place({"sec": {"repos": ["t/*"], "confidential": True, "berths": []}}, {"t/a": {"github": "o/a"}}, "t/new")
+check(w["hosts"] == [], f"a confidential scope's empty berths narrow to no host, never widen to wharf/hosts [{w}]")
+w = gr.placement({"repos": {"t/a": {"github": "o/a"}}, "scopes": ["oops"]}, "t/new")
+check(w["scope"] is None and w["how"].endswith("(registry torn)"), f"a scopes block that is no object reads as torn, as the core reads it [{w}]")
+w = place({"open": {"repos": ["t/pub/*"]}}, {"t/pub/b": {"github": "o/b", "hosts": ["ha", "hb"]}}, "t/pub/new")
+check(w["scope"] == "open" and w["hosts"] is None and w["siblings"] == ["t/pub/b"],
+      f"an open scope's siblings place the line but never set its hosts [{w}]")
+w = place({"open": {"repos": ["t/pub/*"]}}, {"t/pub/b": {"github": "o/b"}}, "t/pub/new")
+check(w["siblings"] == ["t/pub/b"], f"a sibling with no hosts (inheriting) still places the line [{w}]")
+dup = FIX.replace('"_windows": "per-repo workspaces",', '"_windows": "per-repo workspaces", "_windows": "again",')
+try:
+    gr.add_entry(dup, "studio/films/d", {"github": "o/d", "hosts": ["ha"]}, gr.placement(json.loads(dup), "studio/films/d")); msg = ""
+except ValueError as e:
+    msg = str(e)
+check("already holds" in msg, f"a registry already holding a key twice is named so, not blamed on the edit [{msg}]")
+crlf = FIX.replace("\n", "\r\n")
+out = gr.add_entry(crlf, "studio/films/c", {"github": "o/c", "hosts": ["ha"]}, gr.placement(json.loads(crlf), "studio/films/c"))
+check("\n" not in out.replace("\r\n", ""), "a CRLF registry gets CRLF lines")
+w = gr.placement(json.loads(FIX), "studio/films/x")
+check(gr.dry_place(json.loads(FIX), "studio/films/x", None) == "(hosts: inherited from its scope), scope studio (added to its list: a reviewed change)",
+      f"the dry run says the same placement [{gr.dry_place(json.loads(FIX), 'studio/films/x', None)}]")
+# Today's registry, where this Mac has it: a new repo beside the deepest member an open scope names outright.
+if real.is_file():
+    text = real.read_text()
+    data = json.loads(text)
+    of = {k: n for n, sc in data["scopes"].items() if sc.get("confidential") is not True
+          for k in sc.get("repos") or [] if k in data["repos"] and "/" in k and not data["repos"][k].get("twin_of")}
+    if of:
+        sib = max(of, key=lambda k: (k.count("/"), k))
+        key = sib.rsplit("/", 1)[0] + "/github-repo-probe"
+        w = gr.placement(data, key)
+        # judged only where the folder is plain: every repo beside the sibling a real member of its scope alone,
+        # and no scope's glob taking the probe key itself (a twin or an unscoped neighbour there changes the pick)
+        tk = lambda k: [n for n, sc in data["scopes"].items() if isinstance(sc, dict) and isinstance(sc.get("repos"), list)
+                        and any(gr.common.entry_takes(m, k) for m in sc["repos"] if isinstance(m, str))]
+        folder = [k for k in data["repos"] if "/" in k and k.rsplit("/", 1)[0] == sib.rsplit("/", 1)[0]]
+        plain = not tk(key) and all(not data["repos"][k].get("twin_of") and tk(k) == [of[sib]] for k in folder)
+    if of and not plain:
+        print(f"  skip this Mac's registry: {sib}'s folder holds a twin, an unscoped repo or a second scope")
+    elif of:
+        new, said, log = reg(7, key, text)
+        d = json.loads(new)
+        tail = '"_scopes"'
+        check(new.index(json.dumps(key) + ": {") < new.index(tail) and d.get("windows") == data.get("windows")
+              and "hosts" not in d["repos"][key] and w["hosts"] is None and w["how"].startswith("inherited") and w["scope"] == of[sib]
+              and key in gr.common.scope_members(d["scopes"][of[sib]], d["repos"])
+              and len(changed(text, new)) == (1 if w["listed"] else 2),
+              f"a copy of this Mac's registry: inside repos, windows untouched, no hosts (inherited), in its scope "
+              f"({'by its glob' if w['listed'] else 'its list extended'}) [{changed(text, new)}]")
+    else:
+        print("  skip this Mac's registry has no nested open-scope repo")
+else:
+    print("  skip no registry at the overlay's path (CI): the fixture above stands for it")
+sys.exit(1 if fails else 0)
+EOF
 
-# ---- github-repo: a new repo an open scope takes carries no `hosts` (scope-hosts-readers, the finish loop's (d)) ----
+# ---- github-repo: a new repo an open scope takes carries no `hosts` (scope-hosts-readers, the finish loop's (d)); placement() decides ----
 echo "github-repo: the clone hosts a new registry line carries"
 HOME="$T/home" python3 - "$B" <<'EOF' || fails=$((fails+1))
 import importlib.machinery, importlib.util, sys
@@ -1073,14 +1322,13 @@ fails = 0
 for key, d, org, want, label in (
         ("new", doc, None, None, "an open umbrella takes it: no hosts, its scope's berths or the fleet inherited"),
         ("kit-two", doc, None, None, "an open scope with berths takes it: no hosts, those berths inherited"),
-        ("acme-two", doc, None, ["laptop", "studio"], "a confidential scope takes it, an open umbrella beside: wharf/hosts written"),
+        ("acme-two", doc, None, ["laptop"], "a confidential scope takes it, an open umbrella beside: its berths written"),
         ("new", {"repos": {}, "scopes": {}}, None, ["laptop", "studio"], "no scope takes it: wharf/hosts written (it would clone nowhere)"),
-        ("new", doc, "Org", [gr.common.LAPTOP], "an org repo: the laptop alone, written"),
         ("new", {"repos": {}, "scopes": {"sec": {"repos": 5, "confidential": True}}}, None, ["laptop", "studio"],
          "a registry that will not read as one: wharf/hosts written")):
-    got = gr.clone_hosts(key, d, org)
+    got = gr.placement(d, key)["hosts"]  # an org repo's [laptop] is main()'s, handed to register()
     ok = got == want
-    print(f"  {'ok  ' if ok else 'FAIL'} clone_hosts: {label} [{got}]")
+    print(f"  {'ok  ' if ok else 'FAIL'} placement's hosts: {label} [{got}]")
     fails += not ok
 ok = gr.hosts_said(None) == "hosts: inherited from its scope" and gr.hosts_said(["a", "b"]) == "hosts: a, b"
 print(f"  {'ok  ' if ok else 'FAIL'} hosts_said names the inherited case")

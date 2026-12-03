@@ -132,18 +132,20 @@ wrong owner, so it prints the line to run on the laptop — put that line in the
 An employer's project passes `--owner <org>` (2026-10-18): the repo is made
 in that org, laptop-only, the machine account uninvited, and its registration is reviewed.
 
-Then bring **both Macs** up to the registry — every project gets the same settings on each
+Then bring **each host the new entry names or inherits** up to the registry — every project gets the same settings on each
 (the owner, 2026-10-07): each other Mac accepts the invitation, each Mac clones the repo, trusts it in
 every Claude Code login, and runs a Remote Control host for it (`<name> · <host>` on each;
-`"rc": false` in its `repos.json` entry opts out). This Mac first, then each other one `wharf/hosts`
-names, over the ssh alias `wharf-runs/ssh` gives it:
+`"rc": false` in its `repos.json` entry opts out). This Mac first, then each other one of the entry's `hosts`
+(none in an open scope: its scope's berths, or the fleet, take it) that the ssh alias `wharf-runs/ssh` names; a Linux node
+takes the clone through its own clone plan (wharf-runs' `yard-node`) and runs no Remote Control host:
 
 ```bash
 repos --clone
 ssh <alias> 'git -C <its layer checkout> pull -q --ff-only && <its repos> --clone'
 ```
 
-The first line runs once `github-repo` has said `registered`; the other Mac's pull brings that line
+The first line runs once `github-repo` has said `registered` (a registration that grows a scope's list prints
+knowledge-commit's review step instead: run it, then this); the other Mac's pull brings that line
 over. Read each output for the new repo: `cloned` (the other Mac), `trust … trusted`, and
 `missing <name> · … → writing and loading` then `running`. A clone that says "Repository not
 found" means the invitation was not accepted — `bin/repos --github` on the laptop says which
