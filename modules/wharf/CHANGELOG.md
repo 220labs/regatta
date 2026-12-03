@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- check-linux keeps a run going when a newer push carries its patch (landing-churn, 2026-12-02): the concurrency
+  group is per head, the trigger of a head whose previous head's run is still going posts `pending`, "waits on run
+  N", when `pr carry` keeps the patch, and that run's gather forwards a green to the PR's head (the run still its
+  target, so a later push carries from it), while a red or a cancel reruns the waiting head's own run, which then runs
+  its own share; a head that does not wait stops this PR's older runs in the new `supersede` job (`actions: write`, no
+  checkout, never in a cancelled run), as cancel-in-progress did. A rebase onto a
+  moved main, a dropped brief or a step stamp no longer starts the Linux share from zero. docs/landing-churn-2026-12-02.md.
 - `hooks/sync.py` runs the overlay's `bootstrap.sh --config` at a session start where its primary checkout moved since
   the config dir's last run (`regatta/.config-at`): under claude-host only, in a detached child bounded by
   `REGATTA_CONFIG_BUDGET` (300 s), logged in `regatta/.config-run.log`, a failure said once at the next attended
