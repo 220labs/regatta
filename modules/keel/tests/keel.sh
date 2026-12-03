@@ -2535,8 +2535,8 @@ git -C "$G/sh" log -1 --format=%B > "$T/so10.msg"
 lacks "$T/so10.msg" "(a comment by another account)" "…with no stranger's mark"
 check "$(owners)" "True" "…so owners_commit reads it as the owner's"
 [ -f "$BRV" ] && check "$(parked)" "0" "…and build-review parked takes it"
-# a reply this tool posted is the trusted address before keel/owner-email: where the two differ, the owner's comment
-# from the account the tool posts as is still the owner's (the re-landing's review, pick A)
+# a reply this tool posted is a trusted address beside keel/owner-email: where the two differ, the owner's comment
+# from the account the tool posts as is still the owner's (the re-landing's review, picks A and B)
 capitem 11
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); [v.__setitem__("sent", ["vc0"]) for k, v in d.items() if k.endswith("docs/handoff/2026-12-01-sh.md")]; json.dump(d, open(p, "w"))' "$S/state/sheep.json"
 printf '{"comments": [{"id": "vc0", "parent_id": null, "author_email": "b@x", "body": "memo: taken in", "anchor_id": null, "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": "claude"}, {"id": "vc1", "parent_id": null, "author_email": "b@x", "body": "B", "anchor_id": "D11", "resolved_at": null, "created_at": "2099-01-01T00:01:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
@@ -2544,6 +2544,16 @@ svrun sheep pull "$PB" --write > "$T/so11.out" 2>&1; rc=$?
 check "$rc" "0" "the owner's comment from the address of a reply of ours, unlike keel/owner-email, is taken in"
 git -C "$G/sh" log -1 --format=%B > "$T/so11.msg"
 lacks "$T/so11.msg" "(a comment by another account)" "…with no stranger's mark"
+check "$(owners)" "True" "…so owners_commit reads it as the owner's"
+# …and so is one from keel/owner-email's address beside that reply: both owner sources are trusted at once, on a Team
+# page too (the re-landing's review, round 2, pick B)
+capitem 13
+printf '{"comments": [{"id": "vc0", "parent_id": null, "author_email": "b@x", "body": "memo: taken in", "anchor_id": null, "resolved_at": null, "created_at": "2099-01-01T00:00:00Z", "via": "claude"}, {"id": "ve1", "parent_id": null, "author_email": "i@x", "body": "B", "anchor_id": "D13", "resolved_at": null, "created_at": "2099-01-01T00:01:00Z", "via": null}], "reactions": [], "anchor_reactions": []}\n' > "$S/web-comments.json"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); [v.__setitem__("sent", ["vc0"]) for k, v in d.items() if k.endswith("docs/handoff/2026-12-01-sh.md")]; json.dump(d, open(p, "w"))' "$S/state/sheep.json"
+svrun sheep pull "$PB" --write > "$T/so13.out" 2>&1; rc=$?
+check "$rc" "0" "the owner's comment from keel/owner-email's address, beside a reply of ours from another, is taken in"
+git -C "$G/sh" log -1 --format=%B > "$T/so13.msg"
+lacks "$T/so13.msg" "(a comment by another account)" "…with no stranger's mark"
 check "$(owners)" "True" "…so owners_commit reads it as the owner's"
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); [v.pop("sent", None) for k, v in d.items() if k.endswith("docs/handoff/2026-12-01-sh.md")]; json.dump(d, open(p, "w"))' "$S/state/sheep.json"
 # with no trusted address, the lookout's --plumb never marks the owner's comment as a stranger's by an address a

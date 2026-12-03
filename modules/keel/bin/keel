@@ -5179,8 +5179,8 @@ def plumbed_by_other(body):
     owner's own Saves never did)."""
     if TAKEN_BY not in body:
         return False
-    # a take-in of page comments alone carries no `Saved-By:` (plumb_commit writes one per Save) where comment_threads'
-    # `owner` read every D-item comment as the owner's by address (on a Team page, comment_threads' `team`); another
+    # a take-in of page comments alone carries no `Saved-By:` (plumb_commit writes one per Save) where no D-item comment
+    # was judged another account's against a trusted owner address (comment_threads' `owner_trusted`); another
     # account's adds `Saved-By: (a comment by another account)` (sheep_pull), so the commit is the owner's (the review
     # loop's round 2)
     names = [l[len(SAVED_BY):].strip() for l in body.splitlines() if l.startswith(SAVED_BY)]
@@ -13129,16 +13129,17 @@ def comment_threads(raw, sent=None, team=False):
     # the address an owner's commit may trust (session_takein's): one on a reply this tool posted (`sent`), else the
     # overlay's (the key's meaning: the owner's address where no reply of ours carries it), never any `via: claude`
     # reply's, which on a shared page may be a collaborator's agent (the finish review, round 2); `mine` above still
-    # routes as before. The reply first: an overlay address unlike the one the tool posts as read the owner's own
-    # comment as another account's (the re-landing's review, pick A)
-    trusted = next((c["_email"] for c in order if c["id"] in sent and c.get("_email")), None) or owner_email()
+    # routes as before. Both owner sources at once: an overlay address unlike the one the tool posts as read the
+    # owner's own comment as another account's whichever came first, on a Team page too (the re-landing's review,
+    # rounds 1 and 2, pick B); neither is a collaborator's, so trusting both loosens nothing
+    trusted = {c["_email"] for c in order if c["id"] in sent and c.get("_email")} | ({owner_email()} - {None, ""})
     for c in order:
         email = c.pop("_email", None)
         c["owner"] = not c["bot"] and not c["own"] and (email == mine if (mine and email) else True)
         # whether the comment was judged against a trusted address at all: one naming no address (the text form, or
         # JSON without one), or a page with no trusted address, never was
         c["owner_known"] = bool(trusted and email)
-        c["owner_trusted"] = bool(trusted and email and email == trusted)
+        c["owner_trusted"] = bool(trusted and email and email in trusted)
         c["shared"] = len(mails) > 1
         if team and not c["bot"] and not c["own"] and not (mine and email and email == mine):
             c["owner"], c["bot"], c["held"] = False, True, True
@@ -13802,6 +13803,12 @@ def session_takein(p, text, new_text, what, saved_by, items, unsure=None):
         p.write_text(text)
         git(top, "reset", "-q", "--", rel, check=False)   # the index entry too, where serve_commit staged the take-in
         raise Stop("not taken in: %s — nothing written, and the page's Saves stay in the pin" % note)
+    hmsg = git(top, "log", "-1", "--format=%B", "HEAD", check=False).stdout
+    if git(top, "show", "HEAD:" + rel, check=False).stdout == new_text and "Taken-By:" in hmsg:
+        # another pull of the same Saves (a background `sheep wait` beside a hand pull) committed this very take-in
+        # first: it is taken in, as that commit reads (the re-landing's review, round 2)
+        head_now = git(top, "rev-parse", "HEAD", check=False).stdout.strip()
+        return (head_now, "taken in by another pull", owners_commit(hmsg)), None
     raise Stop("not committed: %s — the branch moved while the take-in was written, so %s may hold it uncommitted or in "
                "another commit, which reads as no answer: the owner answers again (a Save or a GitHub edit) where a gate "
                "needs it" % (note, rel))
@@ -13960,7 +13967,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     # take-in is one plumbed commit, which git judges as a whole (plumbed_by_other), so where any of its Saves is
     # another viewer's, no item gets a Picked. and text and git hold alike (round 3 of the review loop) — a comment
     # thread's item in the same commit included, which `saved` lacked (this build's review loop, round 1)
-    # a thread holding words from another account than the owner's (comment_threads' `owner`, by address) is taken in
+    # a thread holding words from another account than the owner's (comment_threads' `owner_trusted`) is taken in
     # as a collaborator's Save is: no Picked., and a Saved-By: no owner_viewer accepts, so git reads the take-in as no
     # answer (save-owner-road's review: a teammate's comment, committed by the tool, read as the owner's pick)
     # Only a thread that answered a D-item counts: a stranger's note or open feedback is taken in, never spoils the
