@@ -173,7 +173,7 @@
   misses from a running job stay down, the pid (or the unit) and the misses named, so a hung daemon still fails `check`. A job not running or not loaded is judged at once, as before. The 2 s client
   timeout is upstream's (sheep-slow-daemon, 2026-11-27).
 - paste-paths' Stop hook refuses a paste pointed at with no block in the reply: on a reply that asks (its closing
-  line 🛑, a WAITING FOR YOU line under any mark, or no closing line), the closing line or a line holding "your step"
+  line 🛑, a WAITING FOR YOU line typed with ⏳ or ✅, or no closing line), the closing line or a line holding "your step"
   or "Do this now" (`PASTE_LINE`) that points at a paste elsewhere ("the same paste", "the earlier paste", "the
   paste above", "the paste from my last message"; only "paste" points, so a bare "the paste", "the line above", "the
   last command", "the command above" or a "block above" is no pointer) while the

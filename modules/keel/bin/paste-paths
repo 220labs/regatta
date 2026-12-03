@@ -3738,24 +3738,35 @@ INLINE_HEAD = "a command given inline only"
 # "re-run the same command", "the command above", "this paste") costs less than a reply blocked; under a ✅ or ⏳ closing line nothing
 # is judged, unlike the inline check: "the same paste started 40 runs" there is a report (q20, q24).
 PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pastes?\b(?![-\u2010\u2011])"
-                       r"|(?<![-\u2010\u2011/\w])(?<!&\s)pastes?\s+(?:above|(?:from|in)\s+my\s+(?:last|earlier|previous)"
+                       r"|(?<![-\u2010-\u2015\u2212/+\w])pastes?\s+(?:above|(?:from|in)\s+my\s+(?:last|earlier|previous)"
                        r"\s+(?:message|reply|answer|turn)s?)\b",
                        re.I)
+# "copy and paste", "cut & paste", "copy paste", "copy – paste": the verb pair, never a pointer (the fifth landing
+# review's verifier; the lookbehind above takes a joined form, this one the spaced forms a lookbehind cannot).
+COPY_BEFORE = re.compile(r"\b(?:copy|cut)\s*(?:(?:and|n|&|\+|[-\u2010-\u2015\u2212/])\s*)?$", re.I)
 PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
+
+
+def _paste_pointer(line: str) -> bool:
+    # the place form only: "copy the same paste" still points
+    return any(not (m.group(0)[:5].lower() == "paste" and COPY_BEFORE.search(line[:m.start()]))
+               for m in PASTE_ASK.finditer(line))
 
 
 def paste_ask_findings(text: str) -> list[str]:
     if fenced_blocks(text):
         return []
     outside = [raw for raw, keep in _outside_fences(text) if keep]
+    # a closing line reads as one too: a body checklist's "✅ tests" is no ✅ reply (the fifth landing review)
     closing = next((i for i in reversed(range(len(outside)))
-                    if outside[i].strip().lstrip("*_").startswith(CLOSING_MARKS)), None)
+                    if outside[i].strip().lstrip("*_").startswith(CLOSING_MARKS)
+                    and _common().closing_kind(outside[i])), None)
     def asks(l: str) -> bool:  # 🛑 by its kind where the line names one, else by its typed mark
         return (_common().mark_for(l) or l.strip().lstrip("*_")[:1]) == "🛑"
     if closing is not None and not asks(outside[closing]):
         return []  # a ✅ or ⏳ reply reports; it asks the owner for nothing to paste
     judged = [l for i, l in enumerate(outside) if i == closing or PASTE_LINE.search(l)]
-    hits = [l for l in judged if PASTE_ASK.search(l)]
+    hits = [l for l in judged if _paste_pointer(l)]
     if not hits:
         return []
     return [f"{PASTE_ASK_HEAD}: the owner copies the last message's first fenced block, so a request or a "

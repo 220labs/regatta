@@ -420,6 +420,18 @@ tr_ "$T/q21.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — y
 check "$(sh_ "$T/q21.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ✅ reply naming the paste that ran asks nothing"
 tr_ "$T/q42.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the runs start'
 check "$(sh_ "$T/q42.jsonl" | grep -cF "$ASK")" 1 "paste ask: a WAITING FOR YOU line typed with ⏳ asks all the same (judged by its kind)"
+n=43
+for line in 'the copy and paste above had a typo; approve the fix' 'the cut and paste above had a typo; approve the fix' \
+            'the copy+paste above had a typo; approve the fix' 'the copy–paste above had a typo; approve the fix' \
+            'the copy paste above had a typo; approve the fix' 'the copy — paste above had a typo; approve the fix'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: the copy-and-paste verb pair is no pointer ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q49.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — copy the same paste into the other terminal'
+check "$(sh_ "$T/q49.jsonl" | grep -cF "$ASK")" 1 "paste ask: \"copy the same paste\" still points (the verb pair is read before a place only)"
+tr_ "$T/q50.jsonl" $'**Do this now:** re-run the same paste from my last message.\n\nI checked:\n✅ tests\n✅ lint'
+check "$(sh_ "$T/q50.jsonl" | grep -cF "$ASK")" 1 "paste ask: a body checklist's ✅ lines are no ✅ closing line"
 tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
   python3 - "$@" <<'PY2'
 import json, sys
