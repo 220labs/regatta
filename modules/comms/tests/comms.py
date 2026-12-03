@@ -719,6 +719,21 @@ def run_suite(T: Path) -> None:
 
     rc, out, _ = run_cli(["contacts", "--match", "external customer", "--json"], cwd=hm)
     check("CLI contacts --match never searches private note text", (rc, json.loads(out)), (0, []))
+    nfc_book = commslib.compile_book(
+        reg_data, {"v": 1, "accounts": [], "contacts": [
+            {"name": "Jos\u00e9 Ruiz", "scopes": ["public"], "send": "auto", "handles": {"mail": em("jr", "x.example")}}]},
+        [], home=hm, projects=projects)
+    check("contacts --match folds NFC: a decomposed needle finds the composed name",
+          [c["name"] for c in commslib.visible_contacts(nfc_book, open_caller, match="Jose\u0301")], ["Jos\u00e9 Ruiz"])
+    # A reader gone before the first write (`| head`): no book complaint, exit 141.
+    gone = subprocess.Popen([sys.executable, str(TOOL), "contacts", "--json"], cwd=str(hm),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert gone.stdout is not None and gone.stderr is not None
+    gone.stdout.close()
+    gone_err = gone.stderr.read().decode("utf-8", "replace")
+    gone.wait(timeout=20)
+    check("a closed stdout pipe exits 141 with no book complaint",
+          (gone.returncode, "could not be accessed" in gone_err), (141, False))
 
     rc, _, err = run_cli(["contacts", "--match", em("sam", "example.com")], cwd=hm)
     check("CLI contacts --match refuses an address", (rc, "never an address" in err), (2, True))

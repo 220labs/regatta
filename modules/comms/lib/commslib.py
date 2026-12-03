@@ -1401,14 +1401,14 @@ def visible_contacts(
     channel: str | None = None,
     match: str | None = None,
 ) -> list[dict[str, Any]]:
-    needle = match.casefold() if match else None
+    needle = _name_key(match) if match else None
     out: list[dict[str, Any]] = []
     for c in book["contacts"]:
         if not sees(caller, c):
             continue
         if channel and channel not in c["handles"]:
             continue
-        if needle and needle not in str(c["name"]).casefold():
+        if needle and needle not in _name_key(c["name"]):
             continue
         out.append({
             "name": str(c["name"]),
