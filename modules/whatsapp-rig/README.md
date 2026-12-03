@@ -8,14 +8,15 @@ Desktop on the Mac. It is the first messenger rig; Telegram and iMessage follow 
 
 | Piece | What it does |
 | --- | --- |
-| `bin/whatsapp-rig check` | finds the app, the store and your own id, the chat with yourself and the ideas inbox; exits 0 when ready |
+| `bin/whatsapp-rig check` | finds the app, the store and your own id, the chat with yourself, the send road (the app's Intents extension and the two shortcuts) and the ideas inbox; exits 0 when ready |
 | `bin/whatsapp-rig install --schedule [--check]` | installs a daily standing ideas job; `--check` reports readiness without writing |
+| `bin/whatsapp-rig install --shortcuts [--check]` | writes the send road's missing shortcuts, unsigned, for you to sign and add; `--check` reports them without writing |
 | `bin/whatsapp-rig chats` | your chats, newest first, each with an id (`#N`), its kind and its message count; `--json` |
 | `bin/whatsapp-rig read --chat NAME\|#N\|self` | a chat's messages: `--last N` (default 30), `--since ISO`, `--all` adds group events, `--json` |
-| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app; exits 0 only once the message shows in the store as yours, 3 if it never does; `--dry-run` |
+| `bin/whatsapp-rig send (--self \| --to NAME\|#N) TEXT` | sends as you through the app's own Siri intent; exits 0 only once the message shows in the store as yours in that chat, 3 if it never does or lands elsewhere; `--dry-run` |
 | `bin/whatsapp-rig ideas` | files your own idea messages into a Sparks inbox, one note each, with a cursor; `--dry-run`, `--backfill N` |
 | `skills/whatsapp/` | `/whatsapp`: read a chat, message yourself, or message a person on your word |
-| `tests/check.sh` | the suite: a synthetic store, with stand-ins for the app and the keystroke; macOS and Linux |
+| `tests/check.sh` | the suite: a synthetic store, with stand-ins for the app, `shortcuts` and the keystroke; macOS and Linux |
 
 ## How WhatsApp is reached, and its limits
 
@@ -27,31 +28,63 @@ already signed in on the Mac.
   nothing leaves the Mac. The store is undocumented and may change shape with any app update.
   If a column the tool reads disappears, the tool refuses and names the column; it never answers
   with an empty list.
-- **Sending** goes through the app itself. The `whatsapp://send` link opens the chat with your text
-  in the box, and a Return keystroke sends it. The keystroke goes through System Events, so the
-  process running the rig needs Accessibility (System Settings → Privacy & Security). Two limits
-  follow:
-  - A group has no send link, so a group cannot be sent to.
+- **Sending** goes through the app itself, by the road `send.road` names in the config:
+  - **`intent`, the default.** WhatsApp Desktop ships a Siri Intents extension that handles
+    `INSendMessageIntent`. Two shortcuts hand it a message, and the rig runs them with `shortcuts
+    run`. Nothing comes to the front: no window opens, no key is pressed, and no Accessibility grant
+    is needed. On the first Mac (2026-11-27) a send went through with another app in front and with
+    WhatsApp's window closed. `whatsapp-rig self` takes the text and sends it to your own number;
+    `whatsapp-rig send` takes a JSON dictionary `{"to": <number>, "text": <text>}`, for a person
+    chosen when the rig runs. The input goes through a temp file only the rig can read, removed after
+    the run, and the shortcut's own output is never printed, since an error can quote its input.
+    The run is cut off after 60 seconds (a sheet or a prompt waiting): the first run after the
+    shortcuts are added took 11 to 13 seconds.
+    With WhatsApp quit, a shortcut exits 0 without starting the app, and the message waits in a queue
+    until the app runs. So when WhatsApp is not running, the road first starts it hidden
+    (`open -g -j -a WhatsApp`) and waits up to 45 seconds longer for the proof.
+    The shortcuts are made once per Mac: `whatsapp-rig install --shortcuts` writes the missing ones
+    into a fresh private temp folder (never the checkout, as `whatsapp-rig self` holds your number),
+    reading the number from the app's preferences without printing it. You sign each with
+    `shortcuts sign --mode anyone`, open the signed file, click Add, and delete the folder. `check` reports the extension, the
+    shortcuts and the road. A send refuses by name (exit 2) when the extension or a shortcut is
+    missing, and it never falls back to the keystroke.
+  - **`keys`, the old road.** The `whatsapp://send` link opens the chat with your text in the box,
+    and a Return keystroke sends it. The keystroke goes through System Events, so the process running
+    the rig needs Accessibility (System Settings → Privacy & Security). The Return is pressed only
+    once WhatsApp is in front with exactly the text being sent in its message box. Otherwise nothing
+    is typed and the send refuses (exit 2): another app keeping the focus, a closed window, or another
+    draft in the box. A key press goes to whichever app is in front, and Return sends whatever the box
+    holds, so the rig checks both first. A link does not replace a draft already open in that chat at
+    once: on the first live send the old draft went out before the new text arrived.
+
+  On both roads:
+  - A group is refused. The link reaches no group, and a group send through the intent is not
+    proved yet.
   - Some contacts are known to WhatsApp only by a private id (`@lid`). Those are reachable only
     where the app's own contact store pairs the id with a number. On the first Mac probed, 9 of 40
     such chats were paired.
+  - **An unattended caller** (the core's unattended markers, a dispatched run, the scheduled ideas
+    job) sends only to you, or to a chat `send.unattended_to` names, since a headless send shows
+    nothing on screen. A name there that does not resolve refuses the send, and `check` fails it.
+    Prefer a chat's name to its `#N`: the number is the store's row, which a re-link renumbers, and
+    `check` names each chat the list allows so a moved `#N` shows:
 
-  The Return is pressed only once WhatsApp is in front with exactly the text being sent in its
-  message box. Otherwise nothing is typed and the send refuses (exit 2): another app keeping the
-  focus, a closed window, or another draft in the box. A key press goes to whichever app is in
-  front, and Return sends whatever the box holds, so the rig checks both first. A link does not
-  replace a draft already open in that chat at once: on the first live send the old draft went out
-  before the new text arrived.
+    ```json
+    {"send": {"road": "intent", "unattended_to": ["Ada"]}}
+    ```
 - **Never printed:** a phone number. You name a chat by its name or its `#N`, and the number is
   looked up only when a message is sent. A chat or a sender WhatsApp has no name for is stored
   under the number itself (144 of 313 chats on the first Mac probed); such a name shows as
   `(number hidden)`, and that chat is named by its `#N`.
-- **Proved** means the message is in the store as yours. It may still be on its way to WhatsApp's
-  servers at that moment; delivery is not checked.
+- **Proved** means the message is in the store as yours, in the chat asked for. It may still be on
+  its way to WhatsApp's servers at that moment; delivery is not checked. A row with exactly that text
+  that lands in another chat is reported as **misrouted** (exit 3), naming that chat's `#N` and kind.
+  A shortcut that fails or runs out of time is not proved either (exit 3), unless its row is in the
+  store anyway.
 - **Ideas are messages you sent.** The intake reads only your own outgoing messages, never one
   another person sent you. A message you forward is one you sent, so it is filed too, though the
-  words are someone else's: the store's mark for a forward is not read yet (TODO.md
-  [whatsapp-rig-next]). The rig's own sends (`send`) are never filed.
+  words are someone else's: no forward mark has been proved yet (TODO.md [whatsapp-rig-next]),
+  so no note is labelled a forward. The rig's own sends (`send`) are never filed.
 - **A launchd job** that reads the store needs Full Disk Access, as Sparks' does. An interactive
   session reads the store with whatever access its terminal has.
 
@@ -110,7 +143,7 @@ GitHub authentication and that repository's `bug` label. Lighthouse's health job
 arbitrary agents' last exits, so the issue is the failure notice; a reporting failure remains a
 failed run and prints `FAIL` to the job log. Issue text contains no message or recipient.
 
-Every `send` attempt except `--dry-run` appends time (UTC), road, exit and elapsed seconds to
+Every `send` attempt except `--dry-run` appends time (UTC), road (`intent` or `keys`), exit and elapsed seconds to
 `sends.jsonl` in the state folder, including refusals before opening the app. It holds no message
 text or recipient. `check` prints the last 30 days' tried/proved/refused/not-proved/other counts;
 `check --json` includes them under `sends`, even when readiness fails. `--no-verify` exits 3 because

@@ -7,6 +7,8 @@ __pycache__/
 node_modules/
 
 .claude/settings.local.json
+# a WhatsApp shortcut holds the owner's number (`whatsapp-rig install --shortcuts` writes them to a private temp folder)
+*.shortcut
 
 # One worktree per Claude session (rule: git-workflow)
 .claude/worktrees/

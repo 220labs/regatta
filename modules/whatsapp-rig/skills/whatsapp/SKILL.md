@@ -37,7 +37,14 @@ whatsapp-rig send --to "<name>" "<message>"    # --dry-run first if the name may
 ```
 
 Exit 0 means the message was proved in WhatsApp's store; exit 3, "not proved", means it may not
-have gone. Say which, and never retry in a loop: at most one retry, after reading the chat.
+have gone. "misrouted" (exit 3 too) means it went to another chat: say so and send nothing more.
+Say which, and never retry in a loop: at most one retry, after reading the chat.
+
+An unattended run (a dispatched session, a scheduled job) may send only to the user, or to a chat
+the config's `send.unattended_to` names; the rig refuses the rest. A refusal naming a missing
+shortcut or extension is the user's to fix (`whatsapp-rig check` says how; `whatsapp-rig install
+--shortcuts` writes the shortcuts, which the user signs and adds), never a reason to
+switch `send.road` to `keys` yourself.
 
 ## Ideas
 

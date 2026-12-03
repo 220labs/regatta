@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `install --shortcuts [--check]` writes the intent road's missing shortcuts, unsigned, into a fresh
+  private temp folder, the own number read from the app's preferences and never printed; `--check`
+  writes nothing, and it prints one sign-and-open command per file. An install of this module alone can
+  now make them; a missing shortcut's refusal and `check` name the verb. `check` names each chat
+  `send.unattended_to` allows (a `#N` follows the store's row), the send wait must be finite and 0 or more
+  on both roads, and only this user's running WhatsApp counts as running.
+- `send` goes through WhatsApp's own Siri intent by default (`send.road: intent`, design S3,
+  2026-11-27): the shortcuts `whatsapp-rig self` (text) and `whatsapp-rig send` (a `{to, text}`
+  dictionary) run under `shortcuts run`, bounded at 60 s, with no window, no keystroke and no
+  Accessibility; a quit WhatsApp is started hidden first, since the intent only queues without it.
+  The keystroke road stays behind `send.road: keys`. On both roads a row that lands in another chat
+  reads as misrouted (exit 3), a group stays refused, and an unattended caller sends only to the
+  owner or to a chat `send.unattended_to` names. `check` reports the road, the app's Intents
+  extension and the two shortcuts; `sends.jsonl` records the road each send took.
 - Both installer modes refuse a relative `ideas.inbox` with a clear diagnostic before any
   job or cursor is written, so accepted inboxes work from the scheduled job's working directory.
 - The own id reads where Python cannot parse the app's preferences (2026-11-25): the first Mac's file

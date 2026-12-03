@@ -3,9 +3,10 @@
 
   whatsapp-rig check                       the database, the owner's id, the app; exit 0 ready
   whatsapp-rig install --schedule [--check]   a daily standing ideas job; --check writes nothing
+  whatsapp-rig install --shortcuts [--check]  the intent road's two shortcuts, unsigned, to sign and add
   whatsapp-rig chats [--limit N] [--json]  chats, newest first, each with an id (#N)
   whatsapp-rig read --chat NAME|#N [--last N | --since ISO] [--all] [--json]
-  whatsapp-rig send (--self | --to NAME|#N) TEXT [--dry-run] [--no-verify]
+  whatsapp-rig send (--self | --to NAME|#N) TEXT [--dry-run] [--no-verify]   by the road in the config
   whatsapp-rig ideas [--dry-run] [--backfill N]   the owner's own idea messages → the Sparks inbox
 
 Reading is WhatsApp Desktop's own store on this Mac (the Catalyst app's ChatStorage.sqlite, a
@@ -13,11 +14,18 @@ Core Data file), opened read-only; nothing is linked as a device and no number l
 WhatsApp has no API for a personal account, so the store is undocumented: a column it drops is
 a refusal naming the column, never a silent empty answer.
 
-Sending is the app itself: the `whatsapp://send` link opens the chat with the text in its box
-and a Return keystroke (System Events, so the caller needs Accessibility) sends it. A send is
-proved only when the message appears in the store as the owner's own, within the wait; until
-then it is "not proved", exit 3. A group has no such link, and a contact WhatsApp knows only by
-its private id (`@lid`) with no number paired in the app's contacts: both are refused.
+Sending is the app itself, by one of two roads (`send.road` in the config). `intent`, the default,
+runs a shortcut that hands WhatsApp's own Siri intent (INSendMessageIntent, the app's Intents
+extension) the recipient and the text: no window, no keystroke, no Accessibility. `whatsapp-rig
+self` takes the text and sends to the owner; `whatsapp-rig send` takes a JSON dictionary {to, text},
+the recipient a number. With WhatsApp quit the intent only queues the message, so the road starts
+the app hidden first. `keys` is the old road: the `whatsapp://send` link opens the chat with the
+text in its box and a Return keystroke (System Events, so the caller needs Accessibility) sends it.
+On either road a send is proved only when the message appears in the store as the owner's own in
+the chat asked for, within the wait; until then it is "not proved", exit 3, and a row with that
+text in another chat is "misrouted", exit 3 too. A group, and a contact WhatsApp knows only by its
+private id (`@lid`) with no number paired in the app's contacts, are refused on both roads. An
+unattended caller sends only to the owner, or to a chat `send.unattended_to` names.
 
 No number is ever printed: a chat is named by its name or its `#N` (the store's row), and the
 number behind it is looked up at send time. Ideas take only the owner's own outgoing messages,
@@ -25,13 +33,17 @@ never one another person sent; a forward is the owner's outgoing message and is 
 store's forward mark is not read yet), and the rig's own sends are never filed.
 
 Config: `$REGATTA_CONFIG/whatsapp-rig/config.json` (by default `.config/regatta` in the home folder):
-  {"ideas": {"inbox": "<a Sparks inbox>", "chats": ["self"], "prefix": "idea:"}}
+  {"ideas": {"inbox": "<a Sparks inbox>", "chats": ["self"], "prefix": "idea:"},
+   "send": {"road": "intent", "unattended_to": ["<a chat's name or #N>"]}}
 `chats` names chats whose every own message is an idea ("self" is the chat with yourself);
 `prefix` makes an own message in any chat an idea, the prefix cut. State (the ideas cursor):
 `$REGATTA_STATE/whatsapp-rig/` (by default `.local/state/regatta` in the home folder).
 
 Test seams: WHATSAPP_RIG_WHATSAPP_DIR (the group container), WHATSAPP_RIG_WHATSAPP_APP (the app),
-WHATSAPP_RIG_OPEN and WHATSAPP_RIG_OSASCRIPT (the commands that open the link and press Return),
+WHATSAPP_RIG_OPEN and WHATSAPP_RIG_OSASCRIPT (the commands that open the link, or start the app
+hidden, and press Return), WHATSAPP_RIG_SHORTCUTS (the shortcuts command), WHATSAPP_RIG_SHORTCUT_WAIT
+(seconds a shortcut may run, 60), WHATSAPP_RIG_APP_START_WAIT (seconds more to prove a send once the
+rig started the app),
 WHATSAPP_RIG_OPEN_WAIT (seconds before Return), WHATSAPP_RIG_SEND_WAIT (seconds to prove a send),
 WHATSAPP_RIG_PLUTIL (the command that reads the preferences when plistlib cannot),
 WHATSAPP_RIG_LAUNCHCTL (launchctl), WHATSAPP_RIG_MAIN_TOOL (the main checkout's tool), and
@@ -46,11 +58,15 @@ import math
 import os
 import plistlib
 import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
+import uuid
 import xml.parsers.expat
 from pathlib import Path
 
@@ -69,6 +85,17 @@ NEEDS = {
 }
 BOOK_NEEDS = {"ZWAADDRESSBOOKCONTACT": ["ZLID", "ZWHATSAPPID"]}  # ContactsV2, read for @lid pairs
 OWN_KEYS = ("OwnJabberID", "lid")  # the app's preferences: the owner's number id and private id
+ROADS = ("intent", "keys")
+SELF_SHORTCUT = "whatsapp-rig self"  # text in; sends to the owner's own number, which it holds
+SEND_SHORTCUT = "whatsapp-rig send"  # a JSON dictionary {to, text} in; `to` is a number in text
+MAKE_SHORTCUTS = "whatsapp-rig install --shortcuts"  # writes both, unsigned, into a private temp folder
+# the app the shortcuts' Send Message action names: WhatsApp Desktop's bundle and its signing team
+APP_DEFINITION = {"BundleIdentifier": "net.whatsapp.WhatsApp", "Name": "WhatsApp", "TeamIdentifier": "57T9237FN3"}
+APPEX = "Contents/PlugIns/Intents.appex/Contents/Info.plist"
+# a marker any of these carries is a caller nobody is at: the core's two names, a dispatched run's
+# (no background tasks), the rig's own scheduled job
+UNATTENDED_MARKS = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+                    "WHATSAPP_RIG_SCHEDULED")
 
 
 class Refused(Exception):
@@ -89,8 +116,8 @@ def config() -> dict:
         return {}
     try:
         cfg = json.loads(p.read_text())
-        if not isinstance(cfg, dict) or ("ideas" in cfg and not isinstance(cfg["ideas"], dict)):
-            raise ValueError("config and ideas must be objects")
+        if not isinstance(cfg, dict) or any(k in cfg and not isinstance(cfg[k], dict) for k in ("ideas", "send")):
+            raise ValueError("config, ideas and send must be objects")
         return cfg
     except (OSError, ValueError) as e:
         raise Refused("%s does not read: %s" % (p, e))
@@ -116,7 +143,7 @@ def quiet_run(args, env=None):
 
 
 def intake_ready(s):
-    r = quiet_run(["pgrep", "-x", "WhatsApp"])
+    r = quiet_run(["pgrep", "-x", "-u", str(os.getuid()), "WhatsApp"])
     if r.returncode != 0:
         raise Refused("WhatsApp is not running (or its process could not be checked)")
     days = (config().get("ideas") or {}).get("stale_days", 7)
@@ -149,9 +176,9 @@ def send_counts():
     return counts
 
 
-def log_send(start, code):
+def log_send(start, code, road):
     row = {"time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-           "road": "keys", "exit": code, "seconds": round(time.monotonic() - start, 3)}
+           "road": road, "exit": code, "seconds": round(time.monotonic() - start, 3)}
     path = state_dir() / "sends.jsonl"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,6 +243,8 @@ def check_logbook(env):
 
 
 def cmd_install(a):
+    if a.shortcuts:
+        return cmd_shortcuts(a)
     if sys.platform != "darwin" and not os.environ.get("WHATSAPP_RIG_LAUNCHCTL"):
         print("FAIL  schedule: macOS launchd is required")
         return 1
@@ -479,6 +508,19 @@ class Store:
         row = self.c.execute(q, jids + [text, start - CORE_DATA_EPOCH - 5, after_pk]).fetchone()
         return row[0] if row else None
 
+    def landed_elsewhere(self, jids, text: str, start: float, after_pk: int = 0):
+        """(#N, kind, the message's row) of a chat outside these that gained the owner's row with
+        exactly this text since the send began, or None: the proof's misrouted case (R5)."""
+        jids = sorted(jids)
+        q = ("select s.Z_PK, s.ZCONTACTJID, m.Z_PK from ZWAMESSAGE m left join ZWACHATSESSION s on s.Z_PK = m.ZCHATSESSION "
+             "where (s.ZCONTACTJID is null or s.ZCONTACTJID not in (%s)) and m.ZISFROMME = 1 and m.ZTEXT = ? "
+             "and m.ZMESSAGEDATE >= ? and m.Z_PK > ? order by m.Z_PK limit 1" % ",".join("?" * len(jids)))
+        row = self.c.execute(q, jids + [text, start - CORE_DATA_EPOCH - 5, after_pk]).fetchone()
+        if not row:
+            return None
+        jid = row[1] or ""
+        return (row[0] or 0, "self" if jid in self.own_jids() else kind_of(jid), row[2])
+
 
 def kind_of(jid: str) -> str:
     if jid.endswith("@g.us"):
@@ -544,9 +586,10 @@ def cmd_check(a):
 
 def check_readiness():
     base = container()
-    app = Path(os.environ.get("WHATSAPP_RIG_WHATSAPP_APP", "/Applications/WhatsApp.app"))
+    app = app_path()
     ok = app.exists()
     print(("ok    " if app.exists() else "owed  ") + "the app: %s" % app)
+    ok = check_road(app) and ok
     try:
         s = Store(base)
     except Refused as e:
@@ -571,6 +614,16 @@ def check_readiness():
     print(("ok    " if selfchat else "owed  ") + "the chat with yourself: %s"
           % (", ".join("#%d, %d messages" % (c["id"], c["messages"]) for c in selfchat) if selfchat
              else "none yet (ideas from \"self\" start once you message yourself)"))
+    try:
+        # named, never counted: a `#N` follows the store's row, which a re-link renumbers
+        allowed = unattended_chats(s)  # once: each call reads the config and scans every chat
+        extra = [c for c in s.chats() if c["id"] in allowed]
+        print("ok    unattended sends: to yourself%s" % (
+            " and %s (send.unattended_to)" % ", ".join("#%d %s (%s)" % (c["id"], c["name"], c["kind"]) for c in extra)
+            if extra else " only"))
+    except Refused as e:
+        print("FAIL  %s" % e)
+        ok = False
     ideas = config().get("ideas") or {}
     if ideas:
         inbox = Path(str(ideas.get("inbox", ""))).expanduser()
@@ -580,6 +633,31 @@ def check_readiness():
     else:
         print("owed  the ideas intake: no ideas in the config")
     return 0 if ok else 1
+
+
+def check_road(app: Path) -> bool:
+    """The send road's rows: the road, WhatsApp's Intents extension and the two shortcuts. Only the
+    intent road needs the last two; on `keys` they are reported, never counted."""
+    try:
+        road = send_road()
+    except Refused as e:
+        print("FAIL  %s" % e)
+        return False
+    print("ok    the send road: %s" % ("intent (WhatsApp's own Siri intent, through Shortcuts)" if road == "intent"
+                                       else "keys (the send link and a Return keystroke; needs Accessibility)"))
+    need = road == "intent"
+    ext = appex_ok(app)
+    print(("ok    " if ext else "owed  " if need else "note  ") + "WhatsApp's Intents extension: %s"
+          % ("handles INSendMessageIntent" if ext else "missing, or it does not handle INSendMessageIntent"))
+    try:
+        have = shortcut_names()
+        missing = [n for n in (SELF_SHORTCUT, SEND_SHORTCUT) if n not in have]
+        why = ("%s missing — make them with `%s`" % (" and ".join(repr(n) for n in missing),
+                                                     MAKE_SHORTCUTS)) if missing else "both present"
+    except Refused as e:
+        missing, why = [SELF_SHORTCUT, SEND_SHORTCUT], "not readable (%s)" % e
+    print(("ok    " if not missing else "owed  " if need else "note  ") + "the shortcuts: %s" % why)
+    return not need or (ext and not missing)
 
 
 def cmd_chats(a):
@@ -634,10 +712,174 @@ def number_of(jid: str) -> str:
     return digits if digits.isdigit() else ""
 
 
+def send_road() -> str:
+    road = (config().get("send") or {}).get("road", "intent")
+    if road not in ROADS:
+        raise Refused("send.road must be one of %s, not %r" % (", ".join(ROADS), road))
+    return road
+
+
+def unattended() -> str:
+    """The first marker of a caller nobody is at, by name, or ""."""
+    return next((n for n in UNATTENDED_MARKS if os.environ.get(n)), "")
+
+
+def unattended_chats(s) -> set:
+    """The chat rows `send.unattended_to` names; one that does not resolve refuses, never a skip."""
+    names = (config().get("send") or {}).get("unattended_to", [])
+    if not isinstance(names, list):
+        raise Refused("send.unattended_to is a list of chat names or #N")
+    out = set()
+    for ref in names:
+        try:
+            out.add(s.chat(str(ref))["id"])
+        except Refused as e:
+            raise Refused("send.unattended_to's %r does not resolve (%s)" % (ref, e))
+    return out
+
+
+def appex_ok(app: Path) -> bool:
+    """The app ships its Intents extension and it handles INSendMessageIntent."""
+    try:
+        with open(app / APPEX, "rb") as f:
+            attrs = plistlib.load(f).get("NSExtension", {}).get("NSExtensionAttributes", {})
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError, AttributeError):
+        return False
+    return isinstance(attrs, dict) and "INSendMessageIntent" in (attrs.get("IntentsSupported") or [])
+
+
+def app_path() -> Path:
+    return Path(os.environ.get("WHATSAPP_RIG_WHATSAPP_APP", "/Applications/WhatsApp.app"))
+
+
+def shortcut_names() -> set:
+    cmd = os.environ.get("WHATSAPP_RIG_SHORTCUTS", "shortcuts").split()
+    r = quiet_run(cmd + ["list"])
+    if r.returncode != 0:
+        raise Refused("`shortcuts list` failed (exit %d)" % r.returncode)
+    return {ln.strip() for ln in r.stdout.splitlines() if ln.strip()}
+
+
+# ---------------------------------------------------------------- the intent road's shortcuts
+# Written as unsigned plists, the shape S1 made and proved on the first Mac (2026-11-27): no shortcut
+# is built by hand. The owner signs each (`shortcuts sign`) and clicks Add once per shortcut, as the
+# import sheet asks; an Accessibility press from a session did not find its button.
+
+
+def _ref(value: dict) -> dict:
+    return {"Value": value, "WFSerializationType": "WFTextTokenAttachment"}
+
+
+def _token(value: dict) -> dict:
+    return {"Value": {"string": "\ufffc", "attachmentsByRange": {"{0, 1}": value}},
+            "WFSerializationType": "WFTextTokenString"}
+
+
+def _output(name: str, uid: str) -> dict:
+    return {"OutputName": name, "OutputUUID": uid, "Type": "ActionOutput"}
+
+
+def _action(ident: str, params: dict) -> dict:
+    return {"WFWorkflowActionIdentifier": ident, "WFWorkflowActionParameters": params}
+
+
+def _send_message(recipient: dict, content: dict) -> dict:
+    return _action("is.workflow.actions.sendmessage", {
+        "IntentAppDefinition": APP_DEFINITION, "ShowWhenRun": False,
+        "WFSendMessageActionRecipients": _ref(recipient), "WFSendMessageContent": _token(content)})
+
+
+def _uid() -> str:
+    return str(uuid.uuid4()).upper()
+
+
+def _workflow(actions: list) -> dict:
+    return {"WFWorkflowActions": actions, "WFWorkflowClientVersion": "2607.0.2",
+            "WFWorkflowMinimumClientVersion": 900, "WFWorkflowMinimumClientVersionString": "900",
+            "WFWorkflowHasShortcutInputVariables": True,
+            "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 59511, "WFWorkflowIconStartColor": 4292093695},
+            "WFWorkflowImportQuestions": [],
+            "WFWorkflowInputContentItemClasses": ["WFStringContentItem", "WFGenericFileContentItem"],
+            "WFWorkflowOutputContentItemClasses": [], "WFWorkflowTypes": [],
+            "WFQuickActionSurfaces": [], "WFWorkflowHasOutputFallback": False}
+
+
+def shortcut_docs(number: str) -> dict:
+    """The two shortcuts by name. `whatsapp-rig self`: Get Text from Input, a Text holding the own
+    number, Send Message through WhatsApp. `whatsapp-rig send`: Get Dictionary from Input, the values
+    for `to` and `text`, Send Message. The recipient is a number in text; WhatsApp's extension
+    resolves it (S1)."""
+    ext = {"Type": "ExtensionInput"}
+    t, n = _uid(), _uid()
+    selfs = _workflow([
+        _action("is.workflow.actions.detect.text", {"UUID": t, "WFInput": _ref(ext)}),
+        _action("is.workflow.actions.gettext", {"UUID": n, "WFTextActionText": number}),
+        _send_message(_output("Text", n), _output("Text", t))])
+    d, to, tx = _uid(), _uid(), _uid()
+    sends = _workflow([
+        _action("is.workflow.actions.detect.dictionary", {"UUID": d, "WFInput": _ref(ext)}),
+        _action("is.workflow.actions.getvalueforkey",
+                {"UUID": to, "WFDictionaryKey": "to", "WFInput": _ref(_output("Dictionary", d))}),
+        _action("is.workflow.actions.getvalueforkey",
+                {"UUID": tx, "WFDictionaryKey": "text", "WFInput": _ref(_output("Dictionary", d))}),
+        _send_message(_output("Dictionary Value", to), _output("Dictionary Value", tx))])
+    return {SELF_SHORTCUT: selfs, SEND_SHORTCUT: sends}
+
+
+def cmd_shortcuts(a: argparse.Namespace) -> int:
+    """`install --shortcuts`: write the missing shortcuts, unsigned, into a fresh private temp folder,
+    never a checkout, as `whatsapp-rig self` holds the owner's number. The number is read from the app's
+    preferences and never printed. `--check` writes nothing and exits 0 only with both present."""
+    try:
+        have = shortcut_names()
+        missing = [n for n in (SELF_SHORTCUT, SEND_SHORTCUT) if n not in have]
+        unread = ""
+    except Refused as e:
+        missing, unread = [SELF_SHORTCUT, SEND_SHORTCUT], str(e)
+    if a.check:
+        why = ("not readable (%s)" % unread if unread else "%s missing" % " and ".join(repr(n) for n in missing)
+               if missing else "both present")
+        print(("owed  " if missing else "ok    ") + "the shortcuts: %s" % why)
+        return 1 if missing else 0
+    if not missing:
+        print("ok    the shortcuts: both present, nothing written")
+        return 0
+    number = ""  # only the self shortcut holds a number: the send shortcut takes it at each run
+    if SELF_SHORTCUT in missing:
+        numbers = [x for x in (number_of(j) for j in Store(container()).own_jids()) if x]
+        if not numbers:
+            raise Refused("no own number in WhatsApp's preferences: is WhatsApp Desktop signed in? nothing written")
+        number = "+" + numbers[0]
+    if unread:
+        print("note  the shortcuts could not be listed (%s): writing both" % unread)
+    docs = shortcut_docs(number)
+    out_dir = Path(tempfile.mkdtemp(prefix="whatsapp-rig-shortcuts-"))  # mode 0700, this user's alone
+    steps = []
+    for name in missing:
+        f = out_dir / ("%s.unsigned.shortcut" % name)
+        f.write_bytes(plistlib.dumps(docs[name], fmt=plistlib.FMT_BINARY))
+        print("made  %s: %s" % (name, f))
+        signed = shlex.quote(str(out_dir / ("%s.shortcut" % name)))
+        steps.append("shortcuts sign --mode anyone --input %s --output %s && open %s"
+                     % (shlex.quote(str(f)), signed, signed))
+    # each command alone on its line, so a copied line runs whole (a trailing note broke the paste)
+    print("next  sign and open each, then click Add in the sheet Shortcuts shows:")
+    for step in steps:  # paths only: neither file name holds the number
+        print(step)
+    print("then  delete %s once %s added%s" % (out_dir, "both are" if len(missing) > 1 else "it is",
+                                             ": it holds your number" if SELF_SHORTCUT in missing else ""))
+    return 0
+
+
 def cmd_send(a):
+    a.road = send_road()
     text = a.text.strip()
     if not text:
         raise Refused("nothing to send")
+    try:  # argv bytes that are not UTF-8 decode to lone surrogates, which the store's proof cannot bind
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("the text is not valid UTF-8: nothing sent")
     s = Store(container())
     if not a.self and s.chat(a.to)["kind"] == "self":
         a.self = True  # the chat with yourself by name or #N: the same road as --self, every own id
@@ -652,20 +894,121 @@ def cmd_send(a):
     else:
         chat = s.chat(a.to)
         if chat["kind"] == "group":
-            raise Refused("#%d is a group: WhatsApp's send link reaches a person only" % chat["id"])
+            # neither road reaches a group: the link has none, and the intent's group case is unproved
+            raise Refused("#%d is a group: whatsapp-rig sends to a person only" % chat["id"])
         if chat["kind"] not in ("person", "person (private id)", "self"):
-            raise Refused("#%d is a chat of kind %s: WhatsApp's send link reaches a person only" % (chat["id"], chat["kind"]))
+            raise Refused("#%d is a chat of kind %s: whatsapp-rig sends to a person only" % (chat["id"], chat["kind"]))
+        who = unattended()
+        if who and chat["id"] not in unattended_chats(s):
+            # a headless send shows nothing on screen: nobody would see it go to the wrong person
+            raise Refused("an unattended caller (%s) sends only to yourself or to a chat send.unattended_to "
+                          "names; #%d is not one" % (who, chat["id"]))
         jid, label = chat["jid"], "#%d %s" % (chat["id"], chat["name"])
         proof_jids = set()
     number = s.number_for(jid)
     proof_jids |= {jid, number + "@s.whatsapp.net"}
     if not number:
         raise Refused("%s is known to WhatsApp by a private id only, with no number paired in the app's "
-                      "contacts: it cannot be sent to by link" % label)
+                      "contacts: it cannot be sent to" % label)
+    if a.road == "intent":
+        return send_intent(a, s, text, number, label, proof_jids)
+    return send_keys(a, s, text, number, label, proof_jids)
+
+
+def send_intent(a, s, text, number, label, proof_jids):
+    """WhatsApp's own Siri intent, through a shortcut: no window, no key, no Accessibility."""
+    if not appex_ok(app_path()):
+        # an app update that drops the extension: refuse by name, never a silent fall back to keys
+        raise Refused("WhatsApp's Intents extension (INSendMessageIntent) is missing from %s: the intent "
+                      "road cannot send; `send.road: keys` in the config is the keystroke road" % app_path())
+    name = SELF_SHORTCUT if a.self else SEND_SHORTCUT
+    if name not in shortcut_names():
+        raise Refused("no shortcut named %r on this Mac: make it with `%s`, then send again"
+                      % (name, MAKE_SHORTCUTS))
+    if a.dry_run:
+        print("would send to %s, %d characters, by WhatsApp's intent (the shortcut %r)" % (label, len(text), name))
+        return 0
+    # every wait read before anything acts (the app's start, the run): a seam that does not parse,
+    # or is not finite and in range (above 0; the send wait 0 or more, send_wait's own rule), refuses
+    # with nothing done
+    try:
+        bound = float(os.environ.get("WHATSAPP_RIG_SHORTCUT_WAIT", "60"))
+        app_start_wait = float(os.environ.get("WHATSAPP_RIG_APP_START_WAIT", "45"))
+        send_wait()
+    except ValueError:
+        raise Refused("a wait in the environment is not a finite number of seconds: nothing sent")
+    if not all(math.isfinite(v) and v > 0 for v in (bound, app_start_wait)):
+        raise Refused("a wait in the environment is not a finite number of seconds above 0: nothing sent")
+    # With WhatsApp quit the shortcut exits 0 and the message only queues (S1, 2026-11-27): start
+    # the app hidden first, so the row that proves the send can land.
+    started_app = False
+    try:
+        # this user's app only: another login's WhatsApp running says nothing of this one's queue
+        running = subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), "WhatsApp"], capture_output=True,
+                                 timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        running = False
+    if not running:
+        opener = os.environ.get("WHATSAPP_RIG_OPEN", "open").split()
+        if quiet_run(opener + ["-g", "-j", "-a", "WhatsApp"]).returncode != 0:
+            raise Refused("WhatsApp is not running and could not be started hidden: nothing sent")
+        started_app = True
+    payload = text if a.self else json.dumps({"to": number, "text": text})
+    wait = send_wait() + (app_start_wait if started_app else 0)
+    cmd = os.environ.get("WHATSAPP_RIG_SHORTCUTS", "shortcuts").split()
+    d = tempfile.mkdtemp(prefix="whatsapp-rig-")  # 0700: the file holds the text, and the number
+    try:
+        src = Path(d) / "in.txt"
+        try:
+            fd = os.open(src, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:  # argv's own bytes
+                f.write(payload)
+        except OSError:
+            raise Refused("the shortcut's input could not be written: nothing sent")
+        start = time.time()
+        before = s.max_pk()
+        # before the run: a send that lands is never an idea, as late as the run and the proof may take
+        record_send(text, start, jids=proof_jids, until=start + bound + wait)
+        try:
+            # never the shortcut's own words: an error may quote its input, the number with it
+            rc = subprocess.run(cmd + ["run", name, "-i", str(src)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=bound).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+        except OSError:
+            raise Refused("the shortcuts command could not be started: nothing sent")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    # the shortcut has run: from here on nothing reads as "refused" (exit 2), since the message may
+    # have gone; an OSError (a closed stdout) is "not proved", as on the keystroke road
+    try:
+        if rc is None or rc != 0:
+            # a sheet that waited, or a failed run: the store may still hold the row, read it once
+            code, misrouted = prove(label, text, start, before, proof_jids, 0, quiet=True)
+            if code == 0 or misrouted:
+                return code
+            why = ("did not end within %g seconds (a sheet or a prompt waiting?)" % bound if rc is None
+                   else "exited %d" % rc)
+            print("not proved: the shortcut %r %s — the message may have gone to %s" % (name, why, label))
+            return 3
+        if a.no_verify:
+            print("sent to %s, not proved (--no-verify)" % label)
+            return 3
+        return prove(label, text, start, before, proof_jids, wait)[0]
+    except OSError:
+        return 3
+
+
+def send_keys(a, s, text, number, label, proof_jids):
+    """The keystroke road (`send.road: keys`): the send link, then Return in WhatsApp's window."""
     url = "whatsapp://send?phone=%s&text=%s" % (number, urllib.parse.quote(text, safe=""))
     if a.dry_run:
         print("would send to %s, %d characters, by the app's send link and a Return" % (label, len(text)))
         return 0
+    try:  # read before the link opens: the proof's wait, read only after the Return, cannot refuse then
+        send_wait()
+    except ValueError:
+        raise Refused("a wait in the environment is not a finite number of seconds: nothing sent")
     start = time.time()
     before = s.max_pk()
     opener = os.environ.get("WHATSAPP_RIG_OPEN", "open").split()
@@ -736,41 +1079,71 @@ def cmd_send(a):
         if a.no_verify:
             print("sent to %s, not proved (--no-verify)" % label)
             return 3
-        # the wait counts from the Return, and the store is read at least once: a slow keystroke step
-        # must not use up the proof's time before its first read
-        deadline = time.time() + send_wait()
+        return prove(label, text, start, before, proof_jids, send_wait())[0]
+    except OSError:
+        return 3
+
+
+def prove(label, text, start, before, proof_jids, wait, quiet=False):
+    """(0, False) once the owner's row with this text is in the chat asked for; (3, True) when it
+    landed in another chat (misrouted) and none reached the chat asked for by the wait's end,
+    (3, False) when it is not there within the wait. The wait counts from the call, and the store is
+    read at least once. A row elsewhere ends nothing: the row asked for may land later in the wait
+    (another run's notice, the owner's phone, an earlier queued send). quiet: print only a proof or a
+    misroute, the caller says why it is neither."""
+    try:
+        deadline = time.time() + wait
         last_err = None
         proof = None
+        wrong = None
         while True:
             try:
                 if proof is None:
                     proof = Store(container())
+                # the chat asked for first: a same-text own row elsewhere never overrides a row that
+                # proves this send
                 pk = proof.sent_proof(proof_jids, text, start, before)
+                if not pk and wrong is None:
+                    wrong = proof.landed_elsewhere(proof_jids, text, start, before)
                 last_err = None
             except (Refused, sqlite3.Error) as e:
                 pk, last_err, proof = None, e, None
             if pk:
                 record_send(text, start, pk, jids=proof_jids)
                 print("sent to %s: proved in the store (message %d)" % (label, pk))
-                return 0
+                return 0, False
             if time.time() >= deadline:
                 break
             time.sleep(1)
+        if wrong:
+            # the row is the rig's, never an idea; the send's own window record stays beside it,
+            # for a row that may still land in the chat asked for
+            record_send(text, start, wrong[2], jids=proof_jids, beside=True)
+            print("not proved: misrouted — an own message with that text landed in #%d (%s), not in %s"
+                  % (wrong[0], wrong[1], label))
+            return 3, True
+        if quiet:
+            return 3, False
         if last_err is not None:
             print("not proved: the store did not read (%s) — the message may have gone to %s" % (last_err, label))
-            return 3
+            return 3, False
         print("not proved: no own message with that text reached %s in the store within the wait" % label)
-        return 3
+        return 3, False
     except OSError:
-        return 3
+        return 3, False
 
 
 SENT_KEEP = 5000  # a guard on the file's size only: `ideas` prunes a record once its cursor passes it
-SENT_SLACK = 60  # seconds past the proof's wait in which an unproved send's text may still land
+SENT_SLACK = 60  # seconds past the proof's wait (or a record's `until`) in which its text may still land
 
 
 def send_wait() -> float:
-    return float(os.environ.get("WHATSAPP_RIG_SEND_WAIT", "20"))
+    """Seconds to prove a send. 0 is one read; a value that is not finite (nan never ends a wait, inf
+    never closes the window a send record keeps) or below 0 is a ValueError, read before a road acts."""
+    v = float(os.environ.get("WHATSAPP_RIG_SEND_WAIT", "20"))
+    if not math.isfinite(v) or v < 0:
+        raise ValueError("WHATSAPP_RIG_SEND_WAIT must be a finite number of seconds, 0 or more")
+    return v
 
 
 def sent_file() -> Path:
@@ -785,11 +1158,16 @@ def read_sent() -> list:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def record_send(text: str, start: float, pk: int = None, jids=()):
+def record_send(text: str, start: float, pk: int = None, jids=(), until: float = None, beside=False):
     """The rig's own send, by its row once proved, else by its text, chat and start: `ideas`
     skips it, or every "WhatsApp me when done" would come back into Sparks as an idea."""
-    rows = [r for r in read_sent() if not (r.get("text") == text and r.get("start") == start)]
-    rows.append({"text": text, "start": start, "pk": pk, "jids": sorted(jids)})
+    rows = read_sent()
+    if not beside:  # one record per send: its proof replaces its window
+        rows = [r for r in rows if not (r.get("text") == text and r.get("start") == start)]
+    row = {"text": text, "start": start, "pk": pk, "jids": sorted(jids)}
+    if until is not None:  # the intent road: the run's bound and the longer proof wait both count
+        row["until"] = until
+    rows.append(row)
     try:
         write_atomic(sent_file(), json.dumps(rows[-SENT_KEEP:]) + "\n")
     except OSError as e:  # the send stands; only the intake's skip of it is lost
@@ -801,7 +1179,13 @@ def unproved_window(r: dict):
     start = r.get("start")
     if r.get("pk") is not None or not isinstance(start, (int, float)) or isinstance(start, bool):
         return None
-    return (start - CORE_DATA_EPOCH - 5, start - CORE_DATA_EPOCH + send_wait() + SENT_SLACK)
+    until = r.get("until")
+    if not isinstance(until, (int, float)) or isinstance(until, bool) or until < start:
+        try:
+            until = start + send_wait()
+        except ValueError:  # a bad seam refuses a send before it acts; here it reads as the default
+            until = start + 20.0
+    return (start - CORE_DATA_EPOCH - 5, until - CORE_DATA_EPOCH + SENT_SLACK)
 
 
 def own_send(sent: list, pk: int, date, text: str, jid: str) -> bool:
@@ -956,7 +1340,9 @@ def main(argv=None):
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_check)
     install = ws.add_parser("install")
-    install.add_argument("--schedule", action="store_true", required=True)
+    what = install.add_mutually_exclusive_group(required=True)
+    what.add_argument("--schedule", action="store_true")
+    what.add_argument("--shortcuts", action="store_true")
     install.add_argument("--check", action="store_true")
     install.set_defaults(fn=cmd_install)
     c = ws.add_parser("chats")
@@ -1007,7 +1393,7 @@ def main(argv=None):
         return 2
     finally:
         if a.verb == "send" and not a.dry_run:
-            log_send(started, code)
+            log_send(started, code, getattr(a, "road", None) or "unknown")
         if a.verb == "ideas" and code != 0 and os.environ.get("WHATSAPP_RIG_SCHEDULED") == "1":
             report_intake_failure()
 
