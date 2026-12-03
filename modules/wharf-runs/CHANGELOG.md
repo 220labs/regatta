@@ -8,9 +8,8 @@
   and lands only when every failing case of the branch's run also fails on main's (by case, never by exit code; counts
   and every case main's run passed or failed present, a repeated label keyed by its occurrence), the branch touches
   none of the failing commands' files (a module folder for a path under `modules/<m>/`, the scope map's globs from main
-  where it names the command, else the whole tree; and check's own scope must not reach the command, so only a red
-  an unscoped run made can land: an UNRUN command, a CI road's local input, and in a repo without a scope map only
-  once main's map names the red command), and every
+  where it names the command, else the whole tree, and the whole tree for a command with a `.` word, map or not; and
+  check's own scope must not reach the command), and every
   command ran to a verdict. A red CI line or a command CI's line covers stays a stop: main's protection refuses that
   merge, and no override is taken. The verdict record is `<out>/main-red.json` and `main-red.md`, with a copy in the
   worktree's `<git dir>/claude/`. Every check run now writes `.check-run.json` (host, login, mode, HEAD, base, which
@@ -19,7 +18,13 @@
   also names the run's commands and whether it ran part of them (`--only`, `--builder`), and a run that did, or whose
   summary names no line for one of its commands (a CI road's FAILED run ends before its UNRUN lines), stops. Main's
   scope map is read through a link, as check's unattended road reads it, and names a command with no path word by its
-  first word, as check_scope.py does; an `--main-red` under `nohup` keeps its hangups ignored.
+  first word, as check_scope.py does; an `--main-red` under `nohup` keeps its hangups ignored. What it lands today is
+  nothing (the landing review, probed): regatta has no scope map and every command CI's line leaves out holds a `.`,
+  and the overlay has neither map nor modules/, so check's scope runs every command there (TODO.md [main-red-yield]).
+  The rules that need no main run are judged first, so a red that cannot land makes no main checkout; the meta is
+  written in argparse's `=` form (a `--builder` partial wrote none), counts tracked changes only, names the UNRUN
+  commands, and is read again after check_ci.py merges origin/main; a local input killed from outside reads as no
+  verdict, a summary line names its command exactly, and a compare killed outright leaves a checkout the next one sweeps.
 - A node's `yard-link.timer` pass (`node-up.py clones`) runs the overlay's `--config` again where the overlay's clone
   moved since its last run there (`regatta/.config-at`, which `up` writes too), inside `up`'s put-backs: the node's
   pause, its own walk, never the Macs' kick keys, and this node's own `wharf-runs/features` rows as node-up last

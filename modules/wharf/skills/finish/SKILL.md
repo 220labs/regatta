@@ -358,7 +358,11 @@ session's work sharing the branch — note them; they're reported separately.
    **A red that main shares** (the finish-stops study's D2-B, the owner's pick of 2026-11-30): when the check ends
    red (exit 1) with no `rc=… CI <name>` line red, or an UNRUN command run by hand above fails, run `check <this
    worktree> --main-red <its --out folder>` before calling the check failed, never your own reading of main's red
-   (unattended: `nohup` it as the check, and poll until `<that folder>/main-red.json` exists). It runs that run's UNRUN
+   (attended: the Bash tool's `run_in_background`; unattended, in one call: `rm -f <that folder>/main-red.json && nohup
+   <check's path> <this worktree> --main-red <that folder> > <that folder>.main-red.out 2>&1 & echo $! > <that
+   folder>.main-red.pid` — never the check's own nohup line, whose `--out` and CI options it refuses — then poll in
+   later calls until `<that folder>/main-red.json` exists or `kill -0 "$(cat <that folder>.main-red.pid)"` fails; an
+   exit with no JSON is a stop, `<that folder>.main-red.out` quoted). It runs that run's UNRUN
    commands again under check's own rules (one only this branch's line has is refused there unattended: a stop), then
    the red ones on main's tree at the branch's base on this host, and compares by case. Exit 0 (`MAIN-RED LAND`): the
    check counts as passed; put

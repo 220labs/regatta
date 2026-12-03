@@ -723,6 +723,15 @@ class CI:
         self.say("DONE %d/%d" % (passed, total))
         return 3 if unrun else 0
 
+    def rehead(self) -> None:
+        """check wrote .check-run.json before this run merged origin/main: the run judges the merged HEAD, so the meta
+        says so (check_compare.py rehead). Never fails the check: a meta left at the old head makes --main-red stop."""
+        try:
+            subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "check_compare.py"), "rehead",
+                            "--worktree", str(self.wt), "--out", str(self.out)], capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     def join_local(self, p: subprocess.Popen, start: float, command: str, unbounded: list) -> int:
         """A local input's exit code; under --builder one still running LOCAL_BOUND past its start is stopped, its
         group with it, and named in `unbounded` (its code then reads as no pass)."""
@@ -956,6 +965,8 @@ class CI:
                 # "merge of origin/main" first: run-vendor reads that prefix as a hold, never a red check
                 return self.failed("merge of origin/main: its plan headers could not be recounted")
         head = self.local_head = self.git("rev-parse", "HEAD")
+        if needs_merge:
+            self.rehead()
         commands = self.local_commands()  # a build merge may have changed the contract
         self.patient(self.git, "push", "origin", head + ":refs/heads/" + branch)   # the head judged, never a later commit
         if not pr:

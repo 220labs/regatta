@@ -10,6 +10,8 @@
                                       check writes this beside every run's summary: .check-run.json (where, by whom,
                                       on which commit, and which commands the PR's CI covers) and an empty
                                       .check-commands.tsv, to which check adds `rc<TAB>log<TAB>command` per local command
+  check_compare.py rehead --worktree W --out O
+                                      check_ci.py, after it merged origin/main: the meta's head, base and dirty again
   check_compare.py cases <log>        how one log reads: `FAIL <case>` and `ok <case>` lines, exit 1 when no failure parses
 
 Exit 0 land, 1 stop (the record says why), 2 a usage error. Before this, 55 stops over 43 PRs in 33 days were a check
@@ -30,10 +32,14 @@ D2-B: such a landing goes on when ALL of these hold, and stops as before otherwi
      folder's every file) names reads its globs; any other command reads the whole tree, as does one with `.`, a
      `$(…)`, a backtick or a variable but a leading HOME among its words: only what the words show is known, so a
      `make check`, a root script or a gate that reads the tree is touched by any change until main's map names it.
-     The command's own in-tree path words always count beside a map's globs. And check's own scope (check_scope.py over
-     the change, main's map at the base) must not run the command: a module's dependencies, a path the map places
-     nowhere, a command no map names all reach it, as they reach it in a scoped run, so a red a scoped run reached
-     never lands, only one an unscoped run made (an UNRUN command, a CI road's local inputs).
+     The command's own in-tree path words always count beside a map's globs, and a `.` word reads the whole tree even
+     where a map names the command, so a command with one (the publish gate, `overlay_refs.py .`, `todo-md lint .`)
+     never lands on a change. And check's own scope (check_scope.py over the change, main's map at the base) must not
+     run the command: a module's dependencies, a path the map places nowhere, a command no map names all reach it, as
+     they reach it in a scoped run, so a red a scoped run reached never lands. Outside a repo whose main carries a
+     complete scope map (`.claude/check-scope.json`), check's scope runs every command, so nothing lands there yet:
+     regatta has no map and its uncovered commands all hold a `.`; the overlay has neither map nor modules/ (the landing
+     review of 2026-12-02, probed; TODO.md [main-red-yield]).
   3. Every command ran to a verdict: a refused, interrupted, killed (rc 128+), unrunnable (126, 127), unrun or
      unrecorded command is never a pass, and neither is a run whose summary has no end line.
 
@@ -46,10 +52,14 @@ Why a red on CI stops (the protection, 2026-12-01): main's protection requires t
 green, `pr merge` waits for them with an admin token too (wharf's pr, merge), and automerge merges only on green. A
 command CI's line covers is therefore red on the PR as on main, and no compare can merge it: only an admin override or
 a change to the protection would, and neither is taken here (the hand-back's design question). So the land verdict
-covers what the PR's CI does not run: the local-input commands beside CI, the UNRUN commands (this road runs them),
-and every command of a repo with no CI line. GitHub's required checks still gate the merge afterwards, as before.
+can only cover what the PR's CI does not run: the UNRUN commands (this road runs them) and every command of a repo with
+no CI line, each still under rule 2 (above: a `.` command never lands, and nothing lands where check's scope runs every
+command). GitHub's required checks still gate the merge afterwards, as before.
 
-Where main's run comes from: this road makes it, every time — a detached checkout of the branch's base in a temporary
+The rules that need no main run (CI covers a red command, rule 2, a partial run, a branch run that does not stand) are
+judged first: main's checkout and run are made only when none of them stops, so a red that cannot land costs no slot.
+
+Where main's run comes from: this road makes it whenever one is needed, never reusing one — a detached checkout of the branch's base in a temporary
 folder, the red commands alone run there through `check --local --fresh --only`, under check's own slot. Main's nightly
 is never read: it runs on CI's runners, another host and another login, and a host's state is half of what main's red
 is (`bootstrap.sh --check` red on the host's live config: 25 of the study's stops). A main run is not cached either: a
@@ -74,7 +84,7 @@ ROWS = ".check-commands.tsv"
 RECORD = "main-red.json"
 REPORT = "main-red.md"
 STATE = "main-red.json"   # the copy in the worktree's <git dir>/claude/, which autofinish-run's rotation row reads
-RC_RE = re.compile(r"^\d{2}:\d{2} rc=(\d+) \d+s (.*)$")
+RC_RE = re.compile(r"^\d{2}:\d{2} rc=(-?\d+) \d+s (.*)$")   # a negative rc: check_ci's input killed from outside
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # the house helpers' detail after a case's label (`check`, `has`, `hasnt`, `lacks`): the label is the case
 DETAIL = re.compile(r": (?:expected \[|missing \[|unexpected \[|found \[|\[|no line matching \[)")
@@ -163,11 +173,34 @@ def meta(wt, out, road, ci_known, covered, commands="", partial=""):
     try:
         rec["head"] = git(wt, "rev-parse", "HEAD")
         rec["base"] = git(wt, "merge-base", base_ref(wt), "HEAD")
-        rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=all"))
+        # tracked changes only, as judge() reads the worktree: an untracked file a suite left is no part of HEAD
+        rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
     except Unreadable:
         pass
     write_json(os.path.join(out, RUN_META), rec)
     open(os.path.join(out, ROWS), "w").close()
+
+
+def rehead(wt, out):
+    """check_ci.py merged origin/main into a held PR's branch after check wrote the meta: the run judges the merged
+    HEAD, so the meta's head, base and dirty are read again. A meta that is not there or does not read stays as it is
+    (the judge stops on it)."""
+    path = os.path.join(out, RUN_META)
+    try:
+        with open(path) as f:
+            rec = json.load(f)
+        if not isinstance(rec, dict):
+            return
+    except (OSError, ValueError):
+        return
+    rec.update(head=None, base=None, dirty=None)
+    try:
+        rec["head"] = git(wt, "rev-parse", "HEAD")
+        rec["base"] = git(wt, "merge-base", base_ref(wt), "HEAD")
+        rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
+    except Unreadable:
+        pass
+    write_json(path, rec)
 
 
 # --- reading one run --------------------------------------------------------------------------------------------------
@@ -210,7 +243,7 @@ class Run:
             with open(os.path.join(r.out, ROWS)) as f:
                 for line in f:
                     parts = line.rstrip("\n").split("\t", 2)
-                    if len(parts) != 3 or not parts[0].isdigit() or "/" in parts[1] or not parts[1]:
+                    if len(parts) != 3 or not re.fullmatch(r"-?\d+", parts[0]) or "/" in parts[1] or not parts[1]:
                         raise Unreadable("a row of %s/%s does not read: %r" % (r.out, ROWS, line[:120]))
                     rows[parts[2]].append((int(parts[0]), os.path.join(r.out, parts[1])))
             with open(os.path.join(r.out, "summary")) as f:
@@ -252,7 +285,9 @@ class Run:
                     self.ci_red.append(rest[3:].split(" \u2014 ")[0])
                 return
             row = rows[rest].pop(0) if rows.get(rest) else None
-            if rc >= 126:
+            if rc < 0:
+                self.no_verdict.append((rest.split(" — ")[0], "killed by signal %d from outside (rc %d)" % (-rc, rc)))
+            elif rc >= 126:
                 why = {126: "could not run (rc 126)", 127: "not found (rc 127)"}.get(
                     rc, "killed by signal %d (rc %d)" % (rc - 128, rc) if rc > 128 else "rc %d" % rc)
                 self.no_verdict.append((rest.split(" — ")[0], why))
@@ -528,8 +563,10 @@ def same_place(a, b, what):
     return out
 
 
-def judge(wt, branch_dirs, main_dir):
-    """The verdict record over runs already made. Every reason to stop is collected; none means land."""
+def judge(wt, branch_dirs, main_dir, need_main=True):
+    """The verdict record over runs already made. Every reason to stop is collected; none means land. Without
+    NEED_MAIN the rules that need no main run are judged alone (road's first pass): a red with no reason to stop then
+    reads `needs_main`, never land."""
     wt = os.path.realpath(wt)
     rec = {"version": 1, "verdict": "stop", "reasons": [], "host": host_name(), "worktree": wt, "head": None,
            "base": None, "main_head": None, "branch_runs": [os.path.realpath(d) for d in branch_dirs],
@@ -568,13 +605,21 @@ def judge(wt, branch_dirs, main_dir):
         stop(str(e))
         return rec
     rec["changed"] = len(changed)
-    mrun = main_run(rec, main_dir, here, wt, base)
-    line = list(verdict)   # every command the branch's runs name, in order: the line check's scope judges
+    mrun = main_run(rec, main_dir, here, wt, base) if need_main else None
+    line = whole_of(runs[0], verdict)
     for c, ((rc, log), r) in red:
-        compare_one(rec, c, rc, log, r, mrun, (wt, base, scope_map, changed, line))
+        compare_one(rec, c, rc, log, r, mrun, (wt, base, scope_map, changed, line), need_main)
     if not rec["reasons"]:
-        rec["verdict"] = "land"
+        rec["verdict"] = "land" if need_main else "needs_main"
     return rec
+
+
+def whole_of(r, verdict):
+    """The run's whole line, as check's scope judges it: the meta's commands, then its UNRUN ones, then any other the
+    branch's runs name, each once and in order."""
+    m = r.meta or {}
+    cmds = m.get("commands") if isinstance(m.get("commands"), list) else []
+    return list(dict.fromkeys([*cmds, *r.unrun, *verdict]))
 
 
 def branch_verdicts(rec, runs, here, wt, head):
@@ -623,14 +668,31 @@ def whole_line(r):
     if not isinstance(cmds, list) or not cmds:
         return ["the branch's run %s does not say its check line (a meta older than this compare)" % r.out]
     covered = set(m.get("ci_covered") or ()) if r.ci_seen and not r.ci_red else set()
-    said = [ln for ln in r.lines if not ln.startswith(("DONE ", "FAILED", "INTERRUPTED", "REFUSED"))]
+    said = {said_command(ln) for ln in r.lines}
     out = []
     for c in cmds:
         if c in r.verdicts or c in r.unrun or c in covered:
             continue
-        if not any(c in ln for ln in said):
+        if c not in said:
             out.append("the branch's run %s says nothing of `%s`: no verdict on it (%s)" % (r.out, c, r.end or "no end line"))
     return out
+
+
+def said_command(line):
+    """The command a summary line speaks of, exactly (never a substring: `bash t.sh` is not `bash t.sh --all`), or None:
+    an rc line's command, `SKIP|ABSENT <command> — <why>`, `UNRUN <command>`, `PASSED <date> <time> <command>`."""
+    m = RC_RE.match(line)
+    if m:
+        return m.group(2)
+    for lead in ("SKIP ", "ABSENT "):
+        if line.startswith(lead):
+            return line[len(lead):].split(" \u2014 ")[0]
+    if line.startswith("UNRUN "):
+        return line[len("UNRUN "):]
+    if line.startswith("PASSED "):
+        parts = line.split(" ", 3)
+        return parts[3] if len(parts) == 4 else None
+    return None
 
 
 def main_run(rec, main_dir, here, wt, base):
@@ -662,7 +724,7 @@ def main_run(rec, main_dir, here, wt, base):
     return mrun
 
 
-def compare_one(rec, c, rc, log, r, mrun, tree):
+def compare_one(rec, c, rc, log, r, mrun, tree, need_main=True):
     """One red command of the branch's run R: its files against the change, then its cases against main's run."""
     wt, base, scope_map, changed, line = tree
     stop = rec["reasons"].append
@@ -689,7 +751,7 @@ def compare_one(rec, c, rc, log, r, mrun, tree):
             row["touched"] = ["(check's scope) " + why]
             rec["touched"].append("%s: %s" % (c, why))
             stop("the branch's change reaches %s by check's own scope: %s" % (c, why))
-    if not mrun:
+    if not mrun or not need_main:
         return
     mv = mrun.verdicts.get(c)
     if mv is None:
@@ -799,15 +861,83 @@ class Stopped(Exception):
 
 
 def child(check, checkout, out_dir, commands, procs):
-    """check --local --fresh --only <commands> on CHECKOUT into OUT_DIR; its stdout beside it. Its own slot and refusals."""
+    """check --local --fresh --only <commands> on CHECKOUT into OUT_DIR; its stdout beside it. Its own slot and refusals.
+    Its own process group, so a signal to the compare stops the suites it started too."""
     os.makedirs(out_dir, exist_ok=True)
     with open(out_dir + ".out", "w") as log:
         p = subprocess.Popen([check, checkout, "--local", "--fresh", "--out", out_dir, "--only", *commands],
-                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         procs.append(p)
         rc = p.wait()
         procs.remove(p)
     return rc
+
+
+def stop_children(procs):
+    """TERM each child's group, then wait for it (up to 10 s, then KILL): main's checkout is removed only after."""
+    for p in list(procs):
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for p in list(procs):
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.wait()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True   # someone else's process: alive, never swept
+    return True
+
+
+def sweep(wt):
+    """An earlier compare killed outright (SIGKILL skips road's cleanup) leaves main's checkout under the temp folder
+    and registered in the repo: removed here when the pid it wrote has ended. Only folders this file made, each by the
+    pid file it wrote, never the newest folder by name (AGENTS.md's trap): a live compare's checkout is never touched."""
+    tmp = tempfile.gettempdir()
+    try:
+        names = os.listdir(tmp)
+    except OSError:
+        return
+    for name in names:
+        d = os.path.join(tmp, name)
+        if not name.startswith("check-main-") or not os.path.isdir(d):
+            continue
+        try:
+            with open(os.path.join(d, "pid")) as f:
+                pid = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        if alive(pid):
+            continue
+        git(wt, "worktree", "remove", "--force", os.path.join(d, "main"), ok=(0, 1, 128))
+        shutil.rmtree(d, ignore_errors=True)
+    git(wt, "worktree", "prune", ok=(0, 1, 128))
+
+
+def main_checkout(wt, base):
+    """A detached checkout of BASE in a temporary folder that names its owner's pid (sweep's mark); a project's .env
+    linked as every worktree of it is (git-workflow), unless the base tracks one."""
+    tmp = tempfile.mkdtemp(prefix="check-main-")
+    with open(os.path.join(tmp, "pid"), "w") as f:
+        f.write("%d\n" % os.getpid())
+    mwt = os.path.join(tmp, "main")
+    git(wt, "worktree", "add", "--detach", "-q", mwt, base)
+    env = os.path.join(wt, ".env")
+    if os.path.lexists(env) and not os.path.lexists(os.path.join(mwt, ".env")):
+        os.symlink(os.path.realpath(env), os.path.join(mwt, ".env"))
+    return tmp, mwt
 
 
 def road(wt, out, check):
@@ -815,8 +945,6 @@ def road(wt, out, check):
     procs, tmp, mwt = [], None, None
 
     def on_signal(n, _frame):
-        for p in list(procs):
-            p.terminate()
         raise Stopped("interrupted by signal %d" % n)
 
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -829,42 +957,40 @@ def road(wt, out, check):
         except FileNotFoundError:
             pass
     try:
+        sweep(wt)
         try:
             first = Run.read(out)
         except Unreadable:
             first = None
-        branch_dirs, main_dir = [out], None
-        # a run already lost (a CI red, a command with no verdict): judged as it is, no main run made for nothing
-        if first and not first.ci_red and not first.no_verdict:
+        branch_dirs = [out]
+        # a run already lost (a CI red, a command with no verdict): judged as it is, no command run for nothing
+        if first and not first.ci_red and not first.no_verdict and first.unrun:
             shutil.rmtree(work, ignore_errors=True)
-            if first.unrun:
-                # owed commands: run on the branch here, under check's own rules (unattended, main's line only)
-                print("check: main-red — running %d UNRUN command(s) on the branch" % len(first.unrun), flush=True)
-                child(check, wt, os.path.join(work, "branch"), first.unrun, procs)
-                branch_dirs.append(os.path.join(work, "branch"))
+            # owed commands: run on the branch here, under check's own rules (unattended, main's line only)
+            print("check: main-red — running %d UNRUN command(s) on the branch" % len(first.unrun), flush=True)
+            child(check, wt, os.path.join(work, "branch"), first.unrun, procs)
+            branch_dirs.append(os.path.join(work, "branch"))
+        # the rules that need no main run first: main's checkout and run only when none of them stops
+        rec = judge(wt, branch_dirs, None, need_main=False)
+        if rec["verdict"] == "needs_main":
             red = []
             for d in branch_dirs:
-                try:
-                    red += [c for c in Run.read(d).red() if c not in red]
-                except Unreadable:
-                    pass   # the judge reads it again and says why
-            if red:
-                base = git(wt, "merge-base", base_ref(wt), "HEAD")
-                tmp = tempfile.mkdtemp(prefix="check-main-")
-                mwt = os.path.join(tmp, "main")
-                git(wt, "worktree", "add", "--detach", "-q", mwt, base)
-                env = os.path.join(wt, ".env")
-                if os.path.lexists(env):   # a project's .env, linked as every worktree of it is (git-workflow)
-                    os.symlink(os.path.realpath(env), os.path.join(mwt, ".env"))
-                print("check: main-red — running %d red command(s) on main's tree at %s" % (len(red), base[:12]), flush=True)
-                main_dir = os.path.join(work, "main")
-                child(check, mwt, main_dir, red, procs)
-        rec = judge(wt, branch_dirs, main_dir)
+                red += [c for c in Run.read(d).red() if c not in red]
+            base = git(wt, "merge-base", base_ref(wt), "HEAD")
+            tmp, mwt = main_checkout(wt, base)
+            print("check: main-red — running %d red command(s) on main's tree at %s" % (len(red), base[:12]), flush=True)
+            main_dir = os.path.join(work, "main")
+            shutil.rmtree(main_dir, ignore_errors=True)
+            child(check, mwt, main_dir, red, procs)
+            rec = judge(wt, branch_dirs, main_dir)
+        elif rec["verdict"] == "stop":
+            rec["note"] = "no main run made: the branch's own run already stops"
     except (Stopped, Unreadable) as e:
         rec = stopped(wt, out, str(e))
     finally:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)
+        stop_children(procs)
         if mwt:
             git(wt, "worktree", "remove", "--force", mwt, ok=(0, 1, 128))
         if tmp:
@@ -897,9 +1023,15 @@ def main(argv):
     m.add_argument("--ci-covered", default="")
     m.add_argument("--commands", default="")
     m.add_argument("--partial", default="")
+    h = sub.add_parser("rehead")
+    h.add_argument("--worktree", required=True)
+    h.add_argument("--out", required=True)
     c = sub.add_parser("cases")
     c.add_argument("log")
     a = ap.parse_args(argv)
+    if a.verb == "rehead":
+        rehead(a.worktree, a.out)
+        return 0
     if a.verb == "meta":
         try:
             meta(a.worktree, a.out, a.road, not a.ci_unknown, a.ci_covered, a.commands, a.partial)

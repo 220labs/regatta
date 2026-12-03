@@ -756,6 +756,56 @@ check "$rc:$(verdict "$T/green" | grep -c '^stop refused: ')" "2:1" "…an unkno
 check "$(ls "$(git -C "$MR" rev-parse --absolute-git-dir)/claude/main-red.json" 2>/dev/null | grep -c .)" "0" \
   "…and no copy in the caller's shell's repo: no worktree was named yet"
 
+echo "--main-red: the landing review's round (finish-red-main, 2026-12-02)"
+# a red that cannot land costs no main run: the rules that need none are judged first
+check "$(ls "$T/touch/main-red" 2>/dev/null | grep -c '^main$'):$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("note"))' "$T/touch/main-red.json")" \
+  "0:no main run made: the branch's own run already stops" "a stop that needs no main run (the branch touches the suite): no main checkout made"
+# a local input killed from outside (check_ci keeps a negative code): no verdict, said as a kill
+cp -R "$T/land" "$T/neg"; sed -i.bak 's/ rc=1 \([0-9]*s bash suite.sh\)/ rc=-9 \1/' "$T/neg/summary" && rm -f "$T/neg/summary.bak"
+python3 -c 'import sys; p = sys.argv[1]; t = open(p).read().splitlines(True)
+open(p, "w").writelines("-9" + l[1:] if l.rstrip("\n").endswith("\tbash suite.sh") else l for l in t)' "$T/neg/.check-commands.tsv"
+check "$(J "$T/neg" | grep -c 'bash suite.sh: killed by signal 9 from outside (rc -9)')" "1" "a negative rc in the row and the line: read, a kill, no verdict"
+# a command said only inside another command's line is not said
+cp -R "$T/unsaid" "$T/unsaid2"
+python3 -c 'import sys; p = sys.argv[1]; s = open(p).read().splitlines(True)
+s.insert(-1, "SKIP bash host.sh --all — out of scope\n"); open(p, "w").writelines(s)' "$T/unsaid2/summary"
+check "$(J "$T/unsaid2" | grep -c 'says nothing of `bash host.sh`')" "1" "a command whose text sits inside another line's command: still unsaid, stop"
+# a --builder run without --only writes its meta, partial and all (argparse once read `--partial --builder` as no value)
+rm -rf "$T/bld"; "$B/check" "$T/wt-land" --local --builder --out "$T/bld" > /dev/null 2>&1
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["partial"])' "$T/bld/.check-run.json" 2>&1)" "--builder" "a --builder run's meta says it ran part of the line"
+# an earlier run's meta in a reused folder is gone before this run's is written
+cp "$T/land/.check-run.json" "$T/bld/.check-run.json"; printf '9\tx.log\tstale\n' > "$T/bld/.check-commands.tsv"
+"$B/check" "$T/wt-land" --local --builder --out "$T/bld" > /dev/null 2>&1
+check "$(grep -c stale "$T/bld/.check-commands.tsv"):$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["partial"])' "$T/bld/.check-run.json")" \
+  "0:--builder" "…a reused folder's old meta and rows never stand for this run"
+# untracked files are no part of HEAD: the meta's dirty reads tracked changes only, as the judge does
+touch "$T/wt-land/left-by-a-suite"; python3 "$CC" meta --worktree "$T/wt-land" --out "$T/bld" --road local
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["dirty"])' "$T/bld/.check-run.json")" "False" "an untracked file in the worktree: the meta reads clean"
+rm -f "$T/wt-land/left-by-a-suite"
+# unattended, the meta's line names the branch-only (UNRUN) commands too
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commands"])' "$T/extra/.check-run.json")" \
+  "['bash suite.sh', 'bash host.sh', 'bash extra.sh']" "unattended, the meta's whole line holds the UNRUN command"
+# after check_ci's merge of origin/main the meta names the merged HEAD
+python3 "$CC" meta --worktree "$T/wt-land" --out "$T/bld" --road ci
+( cd "$T/wt-land" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m merged ) > /dev/null 2>&1
+python3 "$CC" rehead --worktree "$T/wt-land" --out "$T/bld"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["head"])' "$T/bld/.check-run.json")" "$(git -C "$T/wt-land" rev-parse HEAD)" \
+  "rehead: the meta's head is the merged HEAD"
+# a compare killed outright left main's checkout: the next compare sweeps it, by the pid it wrote, once that pid ended
+gone=$(sh -c 'echo $$'); tmpd="$(python3 -c 'import tempfile; print(tempfile.gettempdir())')"
+leak="$(mktemp -d "$tmpd/check-main-XXXXXX")"; echo "$gone" > "$leak/pid"
+git -C "$MR" worktree add -q --detach "$leak/main" main > /dev/null 2>&1
+live="$(mktemp -d "$tmpd/check-main-XXXXXX")"; echo "$$" > "$live/pid"
+"$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
+check "$(ls -d "$leak" 2>/dev/null | grep -c .):$(git -C "$MR" worktree list | grep -c "$leak"):$(ls -d "$live" 2>/dev/null | grep -c .)" "0:0:1" \
+  "a dead compare's checkout swept (folder and registration), a live one's left"
+rm -rf "$live"
+# a refusal with no worktree named writes no copy into the shell's repo, even past the worktree's default
+rm -f "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json"
+( cd "$W" && "$B/check" --main-red "$T/green" --ci-wait abc > /dev/null 2>&1 ); rc=$?
+check "$rc:$(ls "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json" 2>/dev/null | grep -c .)" "2:0" \
+  "a refusal after the worktree defaulted to the shell's: no copy in that repo"
+
 echo "--main-red: how a log reads"
 cat > "$T/cases.log" <<'EOF'
   ok   a case
