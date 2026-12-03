@@ -362,6 +362,64 @@ check "$(sh_ "$T/p9b.jsonl" | grep -cF "$INL (\`\` git log --format=\`%H\` \`\`)
 check "$(sh_ "$T/p9.jsonl" | grep -c "$INL")" 0 "inline: a \`\$ \` prompt is dropped before the span is matched"
 tr_ "$T/p10.jsonl" $'Merged #648, see [house#589](https://github.com/samco/house/pull/589) and [x](vscode://file/a).\n\n**Still owed by you:**\n- Delete the key.\n\nNotes for later:\n- a\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo reboot`.'
 check "$(sh_ "$T/p10.jsonl" | grep -c 'the closing line opens with .*: start it with')" 1 "inline: its finding comes after the closing line's, so the six-finding cut keeps a wrong mark"
+
+# a paste asked for by name with no block (the owner, 2026-11-27: "this happened a dozen-too-many times"):
+# a reminder names no command, so the inline check above never saw it
+ASK='a paste asked for with no block in the reply'
+tr_ "$T/q1.jsonl" $'Both batches are building.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the 40 runs start, then send `ran`'
+check "$(sh_ "$T/q1.jsonl" | grep -cF "$ASK")" 1 "paste ask: a 🛑 line asking to re-run \"the same paste\" with no block is refused"
+check "$(sh_ "$T/q1.jsonl" | grep -c 'repeats the block itself')" 1 "  and the fix repeats the block, never a pointer to an earlier one"
+tr_ "$T/q2.jsonl" $'**Do this now**\n\n```\nbash /srv/sam/house/bin/start sonnet\n```\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the 40 runs start, then send `ran`'
+check "$(sh_ "$T/q2.jsonl" | grep -cF "$ASK")" 0 "paste ask: the same line with the block in the reply passes"
+tr_ "$T/q3.jsonl" $'**Do this now:** the token paste from my last message is still waiting.\n\nNothing else changed.'
+check "$(sh_ "$T/q3.jsonl" | grep -cF "$ASK")" 1 "paste ask: a Do this now line pointing at an earlier message's paste is refused"
+tr_ "$T/q4.jsonl" $'The batch stopped at the cap.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say go and I\'ll re-run it with a higher cap.'
+check "$(sh_ "$T/q4.jsonl" | grep -cF "$ASK")" 0 "paste ask: the session's own re-run is no paste asked of the owner"
+tr_ "$T/q5.jsonl" $'Your paste ran: 40 runs started.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the 40 runs, about 3 h.'
+check "$(sh_ "$T/q5.jsonl" | grep -cF "$ASK")" 0 "paste ask: a report of a paste that ran asks nothing"
+check "$(sh_ "$T/p4.jsonl" | grep -cF "$ASK")" 0 "paste ask: a step that is no paste (a login) passes"
+tr_ "$T/q6.jsonl" $'Fixed the remote copy.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the paste above in a plain terminal'
+check "$(sh_ "$T/q6.jsonl" | grep -cF "$ASK")" 1 "paste ask: \"run the paste above\" with no block anywhere is refused"
+# the boundary (the landing review's probes): only a pointer at a paste that exists elsewhere, only on a reply that asks
+n=7
+for line in 'paste the new API token into this chat, then say go' 'review the paste-paths change, then say go' \
+            'copy-paste the token into Settings' 'say go and I can re-run it with a higher cap' \
+            'approve the PR; CI will re-run the tests' 'dry-run the command and send me what it prints' \
+            'review the paste ask on the PR' 'answer D1 of the paste check design' \
+            'open Settings and click the Paste button' 'approve, then I run the command from my side' \
+            'answer the question in the line above' 'send me what the paste printed' \
+            'tell me whether the paste worked'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: no pointer at an earlier paste passes ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q20.jsonl" $'Your step 2 (the paste) ran fine.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'
+check "$(sh_ "$T/q20.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ⏳ reply's report of the paste asks nothing"
+tr_ "$T/q22.jsonl" $'Your step 2 (the paste) ran fine.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop'
+check "$(sh_ "$T/q22.jsonl" | grep -cF "$ASK")" 0 "paste ask: a 🛑 reply's report of the paste that ran is no pointer"
+tr_ "$T/q23.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same command so the runs start'
+check "$(sh_ "$T/q23.jsonl" | grep -cF "$ASK")" 0 "paste ask: \"the same command\" is a miss accepted: the session's re-runs say it too"
+n=26
+for line in 'say go and I re-run the same command in a fresh session' 'CI runs the same command on Linux; approve the PR' \
+            'the last command failed with 403: log in to gh on the laptop' 'my last command timed out; approve the retry' \
+            'answer D1 in the summary block above' 'pick from the options block above' \
+            'reply go and I apply the same block to the other two repos' 'the previous block of tests failed; approve a retry' \
+            'the command above failed with 403: log in to gh on the laptop' 'the commands above all passed; approve the PR' \
+            'the command in my last message failed with 403: log in to gh on the laptop' 'the copy-paste above had a typo; approve the fix' \
+            'the copy/paste above had a typo; approve the fix' 'the copy & paste above had a typo; approve the fix' \
+            'the copy‑paste above had a typo; approve the fix' 'say go and I paste in my earlier notes'; do
+  tr_ "$T/q$n.jsonl" "Built it."$'\n\n'"🛑 SAM, THIS SESSION IS WAITING FOR YOU — $line"
+  check "$(sh_ "$T/q$n.jsonl" | grep -cF "$ASK")" 0 "paste ask: a report of the session's own command or a quote block passes ($line)"
+  n=$((n + 1))
+done
+tr_ "$T/q24.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the 40 runs.'
+check "$(sh_ "$T/q24.jsonl" | grep -cF "$ASK")" 0 "paste ask: under ⏳ a your-step line naming the same paste is a report"
+tr_ "$T/q25.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the earlier pastes so the runs start'
+check "$(sh_ "$T/q25.jsonl" | grep -cF "$ASK")" 1 "paste ask: a plural pointer (\"the earlier pastes\") is refused"
+tr_ "$T/q21.jsonl" $'Done.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — your step is done: the paste ran'
+check "$(sh_ "$T/q21.jsonl" | grep -cF "$ASK")" 0 "paste ask: a ✅ reply naming the paste that ran asks nothing"
+tr_ "$T/q42.jsonl" $'Built it.\n\n⏳ SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste so the runs start'
+check "$(sh_ "$T/q42.jsonl" | grep -cF "$ASK")" 1 "paste ask: a WAITING FOR YOU line typed with ⏳ asks all the same (judged by its kind)"
 tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
   python3 - "$@" <<'PY2'
 import json, sys
@@ -760,7 +818,7 @@ tr_ "$T/k6g.jsonl" $'```\nReview the diff:\nfocus on the parser and report each 
 check "$(blocks "$T/k6g.jsonl" 'starts with `Review`')" 1 "stop: a prose finding names the first skipped header"
 tf_ "$T/k6h.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — log in to gh on the laptop (optional: restart VS Code after).'
 check "$(quiet "$T/k6h.jsonl")" 0 "closing: optional is no choice asked in chat"
-tf_ "$T/k6i.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above, which checks the login.'
+tf_ "$T/k6i.jsonl" "plain prompt" 'ls' $'**Do this now**\n\n```\ngh auth status\n```\n\n- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the line above, which checks the login.'
 check "$(quiet "$T/k6i.jsonl")" 0 "closing: a relative which in an instruction is no choice request"
 tf_ "$T/k6j.jsonl" "plain prompt" 'ls' $'- **A — a hook:** x\n- **B — a hint:** y\n\nI built A.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — approve the merge, then I can call the deployment hook.'
 check "$(quiet "$T/k6j.jsonl")" 0 "closing: a deployment hook call after approval is no choice request"
@@ -1079,6 +1137,8 @@ tf_ "$T/h1.jsonl" "go" 'ls' $'Step 2 built.\n\n'"$WP"
 check "$(sx_ "$T/h1.jsonl" "$R" | grep -c "hands Sam a session to start.*dispatch '<branch>' --next")" 1 "handoff: a /pickup --fresh for Sam to run blocks, naming dispatch"
 check "$(sx_ "$T/h1.jsonl" "$R" | grep -c 'Do this now')" 0 "  instead of asking for a Do-this-now block"
 check "$(sx_ "$T/h1.jsonl" "$R" true | wc -c | tr -d ' ')" 0 "  but never twice (stop_hook_active)"
+tf_ "$T/h1p.jsonl" "go" 'ls' $'Step 2 built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — start step 3 with the same paste: `/pickup \'claude/x/2026-10-04-s3\' --fresh`.'
+check "$(o=$(sx_ "$T/h1p.jsonl" "$R"); printf %s "$o" | grep -c 'hands Sam a session to start'; printf %s "$o" | grep -cF 'a paste asked for with no block in the reply')" "$(printf '1\n0')" "handoff: where dispatch is named, its finding replaces the paste ask's"
 tf_ "$T/h2.jsonl" "go" 'ls' $'Step 2 built. Paste this into a fresh session:\n```text\nBuild step 3 of the model gate.\n```'
 check "$(sx_ "$T/h2.jsonl" "$R" | grep -c 'hands Sam a session to start')" 1 "handoff: a prompt to paste into a fresh session blocks"
 tf_ "$T/h2b.jsonl" "go" 'ls' $'Step 2 built; the next step\'s exact prompt is in the doc.'
@@ -1175,6 +1235,7 @@ check "$(af_ "$AH" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 'BASH=to
 check "$(af_ 'It is in [github](https://github.com/o/r) now.\n\n'"$IDLE" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1)" 0 "  …nor a plain github link"
 sk_() { printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$1" "$AG" | env CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 python3 "$B/paste-paths" --stop-hook; }
 check "$(sk_ "$T/kh1.jsonl" | grep -c 'goes to the skipper instead')" 1 "  the hook: a skippered hand-over is told to relay"
+check "$(sk_ "$T/q1.jsonl" | grep -cF 'a paste asked for with no block in the reply')" 0 "  and a skippered run is never told to repeat a paste block: its ask leaves as a relay"
 tr_ "$T/kh1c.jsonl" $'Done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run `ssh nas sudo tailscale up` on the NAS.'
 check "$(o=$(sk_ "$T/kh1c.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -c "$INL")" "$(printf '1\n0')" "  and an inline command in its WAITING line is not also sent to a Do this now block: the relay carries it"
 tr_ "$T/kh1d.jsonl" $'Your step: `ssh nas sudo tailscale up` on the NAS.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the check.'

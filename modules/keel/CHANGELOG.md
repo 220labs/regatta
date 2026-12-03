@@ -172,6 +172,14 @@
   first JSON answer as before (an ask that raises, or answers what sheep cannot read, counts as one more miss); three
   misses from a running job stay down, the pid (or the unit) and the misses named, so a hung daemon still fails `check`. A job not running or not loaded is judged at once, as before. The 2 s client
   timeout is upstream's (sheep-slow-daemon, 2026-11-27).
+- paste-paths' Stop hook refuses a paste pointed at with no block in the reply: on a reply that asks (its closing
+  line 🛑, a WAITING FOR YOU line under any mark, or no closing line), the closing line or a line holding "your step"
+  or "Do this now" (`PASTE_LINE`) that points at a paste elsewhere ("the same paste", "the earlier paste", "the
+  paste above", "the paste from my last message"; only "paste" points, so a bare "the paste", "the line above", "the
+  last command", "the command above" or a "block above" is no pointer) while the
+  reply holds no fenced block. Mechanical, no verb list: a paste into the chat and a ✅ or ⏳ report pass, while a 🛑
+  line that names "the same paste" is refused even as a report; any block in the reply passes; a skippered run's ask leaves as a relay, as for the inline
+  check; and where the hand-off check says to dispatch a session, its finding replaces this one.
 - keel and paste-paths load their peers through the core's `common.load_source` (their `_common()`); keel's loads of a file beside it (sheep, sheep_gate), sheep, which loads with no core, and the figure skill use the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
 - /embark lists a due doc's standable items as `code beside it (the lander's, after G4)` where the stand sweep
   skips it outside dnd and yolo, and a stray backtick above a Reversible, Recommended or Answer line no longer

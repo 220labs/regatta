@@ -25,7 +25,9 @@
                                       own block names no home (TODO.md, issue [<id>], outbox <op>, a hand-off, …)
                                       a first paste block that reads as a sentence (its first word
                                       runs in no shell), a choice asked in chat (A/B option
-                                      bullets, or "A or B" in a WAITING FOR YOU line) with no D-item
+                                      bullets, or "A or B" in a WAITING FOR YOU line) with no D-item,
+                                      a paste pointed at ("the same paste", "the paste above") by a
+                                      reply that asks, with no fenced block in it
                                       — blocks once with the reason
 
 The rule (the overlay's rules, "How to talk"): a relative path in a paste block resolves
@@ -3713,6 +3715,55 @@ def inline_command_findings(text: str) -> list[str]:
 INLINE_HEAD = "a command given inline only"
 
 
+# A paste asked for by name, with no block to copy (the owner, 2026-11-27: "this happened a dozen-too-many
+# times"; 2026-11-23: "Never ask or remind me to paste anything without such code block"). The inline check
+# above needs a backticked command; a reminder says "re-run the same paste" or "the paste from my last
+# message" and names none, so it passed. Judged only on a reply that asks (its closing line 🛑, or a WAITING
+# FOR YOU line typed with another mark; a reply with no closing line too): that closing line and every line
+# outside a fence holding PASTE_LINE's phrases. A hit needs a pointer at a paste that exists elsewhere ("the
+# same paste", "the earlier paste", "the paste above", "the paste from my last message") and a reply with
+# no fenced block at all: any block is taken as the paste (a false negative accepted). Mechanical, as the
+# owner's D1-B asks of the inline check: no verb list and no phrasing exception. A paste the owner makes into
+# the chat ("paste the token here"), and a re-run by the session or CI or a report of a paste that ran in words
+# with no qualifier are no pointer; one that names "the same paste" or "the last paste" on a 🛑 line, or on a reply
+# with no closing line, is refused all the same, the mechanical rule's accepted cost. The pointer is narrow on purpose (the landing review's probes): a bare "the paste" (a report, "send
+# me what the paste printed"), "the paste check" (this feature's own noun), "the line above" (a question or a
+# doc link) and "the command from my side" each blocked an ordinary 🛑 reply with a whole resend, so a
+# qualifier (same, earlier, last, previous) or a place (above, from or in my last message) is required, and
+# "line" is no paste noun. Only "paste" points, after a qualifier and before a place alike: "the last command
+# failed with 403", "the command above failed", "I re-run the same command", "the previous block of tests" report
+# the session's own work, and with no fence in the reply a "block above" is a quote or a D-list; a "copy-paste
+# above" (an ASCII or Unicode hyphen, a slash, "copy & paste") is no paste noun either, and a place names a message
+# ("from my last message", never the verb's "I paste in my earlier notes") (the second to fourth landing reviews). A pointer missed ("run the line above",
+# "re-run the same command", "the command above", "this paste") costs less than a reply blocked; under a ✅ or ⏳ closing line nothing
+# is judged, unlike the inline check: "the same paste started 40 runs" there is a report (q20, q24).
+PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pastes?\b(?![-\u2010\u2011])"
+                       r"|(?<![-\u2010\u2011/\w])(?<!&\s)pastes?\s+(?:above|(?:from|in)\s+my\s+(?:last|earlier|previous)"
+                       r"\s+(?:message|reply|answer|turn)s?)\b",
+                       re.I)
+PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
+
+
+def paste_ask_findings(text: str) -> list[str]:
+    if fenced_blocks(text):
+        return []
+    outside = [raw for raw, keep in _outside_fences(text) if keep]
+    closing = next((i for i in reversed(range(len(outside)))
+                    if outside[i].strip().lstrip("*_").startswith(CLOSING_MARKS)), None)
+    def asks(l: str) -> bool:  # 🛑 by its kind where the line names one, else by its typed mark
+        return (_common().mark_for(l) or l.strip().lstrip("*_")[:1]) == "🛑"
+    if closing is not None and not asks(outside[closing]):
+        return []  # a ✅ or ⏳ reply reports; it asks the owner for nothing to paste
+    judged = [l for i, l in enumerate(outside) if i == closing or PASTE_LINE.search(l)]
+    hits = [l for l in judged if PASTE_ASK.search(l)]
+    if not hits:
+        return []
+    return [f"{PASTE_ASK_HEAD}: the owner copies the last message's first fenced block, so a request or a "
+            "reminder to paste or run repeats the block itself — under a **Do this now** heading at the top, "
+            "the command alone in a fenced block — and never points at \"the paste above\" or one in an earlier "
+            "message (me/core.md: anything to paste or run)"]
+
+
 def _code(span: str) -> str:
     """The span as inline code, its fence longer than any backtick run inside it."""
     if "`" not in span:
@@ -4259,6 +4310,12 @@ def stop_hook() -> int:
             found += inline
     except Exception as err:
         print(f"paste-paths: inline command: {err}", file=sys.stderr)
+    try:  # the same road rule: on a skipper's road the ask leaves as a relay (ask_findings), not a reply to copy from
+        ask = paste_ask_findings(facts[2] or reply)
+        if ask and not skipper_road(cwd, str(data.get("session_id") or "")):
+            found += ask
+    except Exception as err:  # cq: broad-except a hook check says nothing rather than block wrongly
+        print(f"paste-paths: paste ask: {err}", file=sys.stderr)
     # The owner reads, and copies from, the last message alone (me/about.md): an earlier message's block in
     # the same turn is no paste. Its own try, so a raise here costs only this check.
     try:
@@ -4268,7 +4325,8 @@ def stop_hook() -> int:
     try:
         handoff = handoff_findings(reply, facts[0], facts[1], cwd, root)
         if handoff:  # dispatch replaces the Do-this-now block a WAITING line's /pickup would owe
-            found = handoff + [f for f in found if not f.startswith("the WAITING line asks the owner to run `/pickup`")]
+            found = handoff + [f for f in found  # and a session to paste is dispatched, not put in a block
+                               if not f.startswith(("the WAITING line asks the owner to run `/pickup`", PASTE_ASK_HEAD))]
     except Exception as err:  # git trouble: say nothing rather than block wrongly
         print(f"paste-paths: handoff: {err}", file=sys.stderr)
     try:  # first: the found[:6] cut below must never drop a D-list's line (one block only)
