@@ -4518,9 +4518,29 @@ DAY_ALLOW = {
 }
 
 
+def _day_repo(p):
+    """An owner row's repo as a label, before the path scrub: day-report writes usage-report's project label, which
+    is a path outside a repo (`~/projects`, `/private/…`), and every path would read one `<path>` group."""
+    if not isinstance(p, str):
+        return p
+    p = p.strip().rstrip("/")
+    if "/projects/" in p:
+        return p.split("/projects/", 1)[1].split("/", 1)[0] or "(projects folder)"
+    if p == "~/projects" or p.endswith("/projects"):
+        return "(projects folder)"
+    return "(outside a repo)" if p.startswith(("~", "/")) else p
+
+
+def _day_pick(rep):
+    owner = rep.get("owner") if isinstance(rep, dict) else None
+    if isinstance(owner, list):
+        rep = dict(rep, owner=[dict(o, repo=_day_repo(o.get("repo"))) if isinstance(o, dict) else o for o in owner])
+    return engine_pick(rep, DAY_ALLOW)
+
+
 def day_reports(blind: bool) -> dict:
     """The board's `day_report`: the last days' report.json from day-report on this Mac, through DAY_ALLOW (dayview)."""
-    return dayview.read(helmlib.peer("day-report"), lambda r: engine_pick(r, DAY_ALLOW), blind)
+    return dayview.read(helmlib.peer("day-report"), _day_pick, blind)
 
 
 def engine_pick(v, spec):

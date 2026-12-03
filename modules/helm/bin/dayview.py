@@ -76,10 +76,12 @@ def _span(dr: Any, base: Path) -> list:
     """The days the switch offers, oldest first: up to DAYS calendar days ending at the newest one that is due by
     day-report's own rule (or written already), from the oldest written one, so a day it never wrote shows as unread
     and a fresh install shows no empty week."""
-    written = sorted(p.name for p in base.iterdir() if _is_day(p.name) and p.is_dir())
+    now = dr.now()
+    today = now.date().isoformat()
+    # a day after today (a mistyped `day-report --day`, a hand-made folder) never moves the switch's end
+    written = sorted(p.name for p in base.iterdir() if _is_day(p.name) and p.name <= today and p.is_dir())
     if not written:
         return []
-    now = dr.now()
     due = now.date() - dt.timedelta(days=1)
     while now.timestamp() - dr.window(due.isoformat())[1].timestamp() < dr.SETTLE:
         due -= dt.timedelta(days=1)

@@ -191,10 +191,22 @@ got = board()
 check((got["state"], [x["day"] for x in got["days"]], day(got, "2026-11-20").get("unread")),
       ("ok", ["2026-11-18", "2026-11-19", "2026-11-20"], None), "a folder named for no real day is skipped, never the whole view")
 os.rmdir(os.path.join(BASE, "2026-11-31"))
+os.makedirs(os.path.join(BASE, "2026-12-30"))   # a day after today: a mistyped --day, or made by hand
+got = board()
+check([x["day"] for x in got["days"]], ["2026-11-18", "2026-11-19", "2026-11-20"], "a folder dated after today never moves the switch's end")
+os.rmdir(os.path.join(BASE, "2026-12-30"))
 w(listing, "not the page's data")
 check((board(DAY_REPORT_TZ="Europe/Berlin").get("tz"), board().get("tz")), ("Europe/Berlin", "San Francisco"),
       "an unread view still names day-report's zone, never the board's guess")
 w(listing, page)
+
+LABELS = ("import json, sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; "
+          "print(json.dumps([h._day_repo(x) for x in sys.argv[2:]]))")
+r = subprocess.run([sys.executable, "-c", LABELS, B, "~acct-a/projects/harbor", "~acct-a/projects",
+                    os.path.join(DR, "projects", "loftly", "sub"), os.path.join(DR, "outside"), "~acct-a/.local/share/y", "demo"], capture_output=True, text=True, timeout=120)
+check(json.loads(r.stdout or "null"),
+      ["harbor", "(projects folder)", "loftly", "(outside a repo)", "(outside a repo)", "demo"],
+      "an owner row's path-shaped repo becomes a label, never one `<path>` group")
 
 print("what a read leaves behind")
 QUIET = """import json, subprocess, sys; sys.path.insert(0, sys.argv[1]); import helm_render as h
