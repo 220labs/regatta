@@ -264,8 +264,10 @@ case "$ci_wait" in ''|*[!0-9]*) refuse "--ci-wait must be whole minutes from 0" 
 if [ -n "$mainred" ]; then
   [ -d "$mainred" ] || refuse "--main-red: no run folder $mainred"
   rm -f "$mainred/main-red.json" "$mainred/main-red.md"   # an earlier compare's record must not answer the poll
-  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$ci_merge$ci_wait_set" ] \
-    || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --out, --builder, --verify or CI option")
+  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$vcommit$vbase$ci_merge$ci_wait_set" ] \
+    || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --out, --builder, --verify, --commit, --base or CI option")
+  # a refusal with no worktree named writes no copy into the shell's repo, as refuse() does
+  [ ${#mr[@]} -eq 0 ] || [ -n "$wt_named" ] || mr+=(--no-state)
   exec python3 "$(cd "$(dirname "$0")" && pwd)/check_compare.py" run "$wt" "$mainred" \
     --check "$(cd "$(dirname "$0")" && pwd)/check" "${mr[@]+"${mr[@]}"}"
 fi

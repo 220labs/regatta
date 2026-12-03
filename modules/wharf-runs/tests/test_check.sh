@@ -806,6 +806,17 @@ rm -f "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json"
 check "$rc:$(ls "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json" 2>/dev/null | grep -c .)" "2:0" \
   "a refusal after the worktree defaulted to the shell's: no copy in that repo"
 
+# a refusal for a conflicting option, no worktree named: no copy in the shell's repo either
+( cd "$W" && "$B/check" --main-red "$T/green" --only suite > /dev/null 2>&1 ); rc=$?
+check "$rc:$(ls "$(git -C "$W" rev-parse --absolute-git-dir)/claude/main-red.json" 2>/dev/null | grep -c .)" "2:0" \
+  "a conflicting option's refusal with the worktree defaulted: no copy in that repo"
+"$B/check" "$W" --main-red "$T/green" --commit HEAD > /dev/null 2>&1
+check "$?:$(verdict "$T/green" | grep -c -- '--commit, --base')" "2:1" "--main-red with --commit: refused, never judged on HEAD as if not given"
+# an error line the two logs word differently is a case of its own: a stray line both share never stands for it
+printf '⚠ deprecated flag --x\nerror: case Y broke\nok case A\n' > "$T/err-b.log"
+printf '⚠ deprecated flag --x\nerror: case X broke\nok case A\n' > "$T/err-m.log"
+check "$(python3 "$CC" cases "$T/err-b.log" | grep -c '^FAIL error line: error: case Y broke$'):$(python3 "$CC" cases "$T/err-m.log" | grep -c 'case Y')" "1:0" \
+  "a lower-case \`error:\` line is a failing case, keyed by its text"
 echo "--main-red: how a log reads"
 cat > "$T/cases.log" <<'EOF'
   ok   a case

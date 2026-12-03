@@ -94,6 +94,11 @@ FAIL_RE = [
     re.compile(r"^[✗✘]\s*(.*)$"),                           # a cross mark
     re.compile(r"^⚠\s*(.*)$"),                                   # a warning sign: `bootstrap.sh --check`'s problem line
 ]
+# any other line that reads as an error (`error: …`, `failed`, a cross mark) is a case too, keyed by its whole text: a
+# stray line both logs share (a `⚠` warning) must never stand for a failure the two logs word differently; unittest's
+# `FAILED (failures=N)` total is left out, its cases already counted (the landing review, 2026-12-02)
+ERRORISH = re.compile(r"\b(?:error|fail(?:ed|ure|ures)?)\b|[✗✘]", re.I)
+TOTAL = re.compile(r"^FAILED \(")
 OK_RE = [re.compile(r"^ok\b\s*(?:\d+\s*-\s*)?(.+)$"), re.compile(r"^(.+?) \.\.\. ok$"), re.compile(r"^✓\s*(.+)$")]
 TRACEBACK = "Traceback (most recent call last):"
 CAP = 500   # cases kept per list in the JSON record; the report shows fewer
@@ -385,6 +390,9 @@ def cases(text, norm=lambda s: " ".join(s.split())):
                 if m and norm(m.group(1)):
                     oks.add(key_of(norm(label_of(m.group(1)))))
                     break
+            else:
+                if ERRORISH.search(s) and not TOTAL.match(s):
+                    fails[key_of("error line: " + norm(s))] += 1
     return fails, oks, problems
 
 
