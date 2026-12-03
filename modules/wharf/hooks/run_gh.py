@@ -62,12 +62,15 @@ sets a remote (`remote`, `config`, `clone`, or a line naming github.com), and a 
 or `//`. A registry that will not read is no
 fence: every gh call is denied by the one rule, `Bash(gh:*)`, as before 2026-11-25. A confidential repository with no
 `github` in the registry has no slug to judge, and only the repo-wide denies above keep it. Left to the classifier:
-a slug in another case, in a variable or a file, an expansion in a slug (`acme/hidden-k{b..b}`, an escape inside
+a slug in another case, in a variable or a file, a relative `cd` into a fenced checkout and then a slug-free gh
+call (the path fence's rules need the `projects/<key>` text), an expansion in a slug (`acme/hidden-k{b..b}`, an escape inside
 `$'…'`; the split's line on what only expansion shows), a renamed repository's old slug, a short `-dS` cluster, a git
 config key in another case, a writer of `.git/config` other than git, and a top-level `gh api` endpoint FENCED_API
 does not list (a deny rule cannot say "not `repos/`"). Fenced over-denies, each failing closed: an open repository
 whose slug holds a confidential one (`acme/kb-public` beside `acme/kb`: a slug rule is a substring), a `git config`
-line with any later `%` (`git config user.email && date +%s`), and any line naming `insteadOf`, `gh-resolved` or
+line with any later `%` (`git config user.email && date +%s`), a git line whose message says config, remote, clone
+or github.com and then a `%` (commit with `-F`), a `GIT_CONFIG_*` line holding `gh ` inside a word (`high level`), and
+any line naming `insteadOf`, `gh-resolved` or
 `GH_REPO=`, a grep for them included (each a whole-line rule).
 
 These are habit guards, as the rest of dispatch's list is: a wrapper or an alias the login already has passes them,
@@ -160,7 +163,7 @@ def gh_fence(common: object, repo: str) -> "tuple | None":
             members = sc.get("repos") or []
             for key, entry in repos.items():
                 slug = entry.get("github") if isinstance(entry, dict) else None
-                if not (isinstance(slug, str) and SLUG_RE.match(slug)):
+                if not (isinstance(slug, str) and SLUG_RE.fullmatch(slug)):  # `$` would pass a trailing newline
                     continue
                 if any(common.entry_takes(e, k) for k in {key, common.repo_key(key)} for e in members):
                     slugs.add(slug)
