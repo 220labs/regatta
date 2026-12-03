@@ -282,6 +282,49 @@ git -C "$T/wt" checkout -- f-other
 ( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-never"); fromq=""
   after_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "FAILED: --after $BR-never has not landed" "a one-shot with no claim judges its predecessors at fire time"
+# after-merge-drivers: a builder clone no session opened has no keel or union driver (sync.py sets them at a session
+# start), so a seed's Routed: line and a landing's Status: line, adjacent in one plan header, conflicted as text and the
+# seed was dropped (one-sandbox S5, 2026-12-01); after_merge installs the clone's drivers first, a failed install no stop
+"${OG[@]}" fetch -q origin; "${OG[@]}" checkout -q -B main origin/main; mkdir -p "$T/other/docs"
+printf 'docs/**/*.md merge=keel\n' > "$T/other/.gitattributes"
+cat > "$T/other/docs/plan-2026-01-01.md" <<'EOF'
+# Plan
+Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
+Routed: 2026-01-01T00:00:00Z · page base · claude/test/base
+
+## Action plan
+
+- **S1 — First** · session `worker` · after: — · status: not started
+
+First step description.
+
+- **S2 — Second** · session `worker` · after: S1 · status: not started
+EOF
+"${OG[@]}" add -A; "${OG[@]}" commit -qm "a plan"; "${OG[@]}" push -q origin main
+git -C "$T/wt" fetch -q origin; git -C "$T/wt" reset -q --hard origin/main
+sed -i.bak 's/page base · claude\/test\/base/page seed · claude\/test\/seed/' "$T/wt/docs/plan-2026-01-01.md" && rm -f "$T/wt/docs/plan-2026-01-01.md.bak"
+git -C "$T/wt" commit -qam "Seed: routed"
+sed -i.bak -e 's/Status: answered/Status: building/' -e 's/0 of 2 steps done/1 of 2 steps done/' \
+  -e 's/after: — · status: not started/after: — · status: done 2026-01-02 claude\/test\/s1/' "$T/other/docs/plan-2026-01-01.md" \
+  && rm -f "$T/other/docs/plan-2026-01-01.md.bak"
+"${OG[@]}" commit -qam "S1 landed"; "${OG[@]}" push -q origin main; "${OG[@]}" checkout -q --detach
+check "$(git -C "$T/repo" config --get merge.keel.driver)" "" "a driverless clone: no keel driver (the builder's)"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"; p_merge="$T/no-list-merge"
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "FAILED: merging origin/main into $BR-next conflicts (--after)" "  an install that fails is no stop: the header conflicts as text, as main's code did"
+has "$T/out" "== --after: unmerged docs/plan-2026-01-01.md" "  the plan header is the unmerged path"
+check "$(git -C "$T/repo" config --get merge.keel.driver)" "" "  and no driver was written"
+( here="$(dirname "$B")"; repo="$T/repo"; wt="$T/wt"; branch="$BR-next"; afters=("$BR-epsilon"); fromq="fleet:x"
+  p_merge="$(dirname "$(dirname "$B")")/wharf/bin/list-merge"
+  after_merge; echo "rc=$?" ) > "$T/out" 2>&1
+has "$T/out" "== --after: list-merge: wt: merges keel plan headers" "with list-merge: the clone's keel driver installed first, said in the log"
+has "$T/out" "== --after: list-merge: wt: merges TODO.md and CHANGELOG.md by item" "  and its union driver"
+has "$T/out" "== --after: merged origin/main into $BR-next" "  the same merge goes through clean"
+has "$T/out" "rc=0" "  and the run starts"
+has "$T/wt/docs/plan-2026-01-01.md" "Status: building — 0 of 0 decisions answered · action plan: 1 of 2 steps done" "  main's Status: line kept"
+has "$T/wt/docs/plan-2026-01-01.md" "Routed: 2026-01-01T00:00:00Z · page seed · claude/test/seed" "  beside the seed's Routed: line"
+case "$(git -C "$T/repo" config --get merge.keel.driver)" in *"list-merge"*" keel %O %A %B %P"*) r=set;; *) r=unset;; esac
+check "$r" "set" "  in the clone's own config, which its worktrees share"
 
 echo "dispatch: --after's words, and a brief's After: line"
 "$B/dispatch" "$BR-x" --repo "$T/repo" --after main --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "--after main: refused"

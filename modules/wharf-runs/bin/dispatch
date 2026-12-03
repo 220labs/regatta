@@ -644,7 +644,7 @@ if common:
         out["overlay"] = os.path.dirname(gd) if gd.endswith("/.git") else str(old.resolve())
     for var, name in (("p_account", "account"), ("p_trust", "trust-projects"), ("p_keel", "keel"),
                       ("p_ask", "ask"), ("p_helm", "helm"), ("p_gate", "review-gate"), ("p_todo", "todo-md"),
-                      ("p_pr", "pr")):
+                      ("p_pr", "pr"), ("p_merge", "list-merge")):
         found = common.tool(name)
         out[var] = str(found) if found else ""
 for k, v in out.items():
@@ -5495,7 +5495,18 @@ after_merge() {
   for x in ${afters[@]+"${afters[@]}"}; do case "$x" in *:*) other=$((other+1));; *) own+=("$x");; esac; done
   [ "$other" = 0 ] || said="${own[*]+the predecessors of this step landed there, and }predecessors in other repos ($other) landed on their own mains"
   [ "${#own[@]}" -gt 0 ] || said="the step's predecessors landed in other repos ($other); this repo's main merged as --after does"
-  local out rc un why
+  local out rc un why lm
+  # the clone's own union and keel drivers first (wharf's list-merge install, as sync.py sets them at a session start):
+  # a builder clone no session opened has neither, so a keel plan header both sides stamped (a seed's Routed: line,
+  # a landing's Status: line) conflicts as text here and merges clean in an owner's clone (after-merge-drivers:
+  # one-sandbox S5's seed dropped twice, 2026-12-01). Quiet, and a failure is no stop: the attribute merges as text then.
+  # A TODO.md or CHANGELOG.md item both sides edited differently now conflicts, as in an owner's clone. The install
+  # writes the clone's shared config, which agybuild hashes per turn: the first one on a clone can hold a sibling run's
+  # agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead)
+  if [ -n "${p_merge:-}" ]; then
+    lm=$(python3 "$p_merge" install "$wt" 2>/dev/null) || lm=""
+    [ -z "$lm" ] || printf '%s\n' "$lm" | sed 's/^/== --after: /'
+  fi
   out=$(git -C "$wt" merge --no-edit --no-ff -m "Merge origin/$m: $said (${own[*]+$(IFS=,; echo "${own[*]}"); }dispatch --after)" "origin/$m" 2>&1); rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then

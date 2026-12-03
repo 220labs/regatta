@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- dispatch's `--after` merge and run-vendor's merge of main install the clone's union and keel merge drivers first
+  (after-merge-drivers), with wharf's `list-merge install`, as sync.py does at a session start. A builder clone no session
+  opened had neither, so a seed's `Routed:` line and a landing's `Status:` line, adjacent in one plan header, conflicted as
+  text and the fleet queue dropped one-sandbox S5's seed twice (2026-12-01), where an owner's clone merges them clean.
+  Quiet: a failed install is no stop, the attribute then merges as text, as before. run-vendor already settled a
+  header-only conflict through `planmerge.settle`; the drivers spare a mixed conflict's header the merge run and merge
+  TODO.md and CHANGELOG.md by item, so an item both sides edited differently now conflicts there, as in an owner's clone,
+  where git's union kept both copies. The first install on a clone writes its shared git config, which can hold a sibling
+  run's agy turn once (issue [builder-clone-drivers]). Cases in `test_after.sh` (a driverless clone's header conflict: FAILED with no
+  install, clean with it) and `test_vendor.py` (the start merge leaves the clone's keel driver set).
 - A landing lives 16 h, a build 8 (D3-B of docs/finish-stops-2026-11-30.md: 30 of 59 check-wait stops were cut at 8 h).
   autofinish-run starts its /finish with `dispatch --start … --life finish`, and dispatch ends such a run at
   `DISPATCH_FINISH_MAX_H` (default 16) on both roads: the headless watchdog and dispatch-rc's watcher, which now reads

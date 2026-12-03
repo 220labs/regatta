@@ -3594,7 +3594,7 @@ sys.exit(m.main())
         self.assertEqual((s["outcome"], s["stopped"]), ("held", False), r.stdout + r.stderr)
         self.assertIn("the preparation could not merge main", s["end_reason"])
 
-    def test_header_only_start_merge_does_not_hold_without_driver(self):
+    def test_header_only_start_merge_does_not_hold_without_driver(self, attrs=False):
         plan = """# Plan
 Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
 Routed: 2026-01-01T00:00:00Z · page base · claude/test/base
@@ -3610,6 +3610,9 @@ First step description.
         p = self.repo / "docs/plan.md"
         p.parent.mkdir(exist_ok=True)
         p.write_text(plan)
+        if attrs:   # the repo's own attribute: the keel driver, where the clone has one, merges the header itself
+            (self.repo / ".gitattributes").write_text("docs/**/*.md merge=keel\n")
+            self.git("add", ".gitattributes")
         self.git("add", "docs"); self.git("commit", "-qm", "plan base")
         v.git(self.wt, "merge", "--no-edit", "main")
         ours = plan.replace("0 of 2", "1 of 2").replace("Status: answered", "Status: building")
@@ -3624,9 +3627,14 @@ First step description.
         theirs = theirs.replace("page base · claude/test/base", "page main · claude/test/main")
         p.write_text(theirs)
         self.git("commit", "-qam", "main step"); self.git("push", "-q", "origin", "main")
+        driver = lambda: subprocess.run(["git", "-C", str(self.wt), "config", "--get", "merge.keel.driver"],
+                                        capture_output=True, text=True).stdout
+        self.assertEqual(driver(), "")   # a builder clone no session opened (after-merge-drivers)
         r = self.launch(CLEAN_REVIEWS="1", MERGE_CALLS=str(self.root / "merge.calls"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        # the launcher installs the clone's drivers before it merges main (list-merge install, as sync.py does)
+        self.assertRegex(driver(), r"list-merge'? keel %O %A %B %P")
         merged = (self.wt / "docs/plan.md").read_text()
         self.assertIn("Status: built", merged)
         self.assertIn("2 of 2 steps done", merged)
@@ -3638,6 +3646,9 @@ First step description.
         # merge-hold-heal: keel's rule settles a plan doc's header first; no merge run starts for it
         self.assertEqual(VendorTests.merge_calls(self), [])   # every arm's class runs this case
         self.assertNotIn("merge_runs", self.state())
+
+    def test_header_start_merge_installs_the_clones_keel_driver(self):
+        VendorTests.test_header_only_start_merge_does_not_hold_without_driver(self, attrs=True)
 
     def test_conflicting_main_merge_is_aborted_and_held(self):
         (self.wt / "f.py").write_text("branch side\n")
@@ -5449,6 +5460,7 @@ class AntigravityTests(unittest.TestCase):
     test_settled_nontext_add_binary_passes = VendorTests.test_settled_nontext_add_binary_passes
     test_explicitly_staging_an_unchanged_binary_choice_passes = VendorTests.test_explicitly_staging_an_unchanged_binary_choice_passes
     test_header_only_start_merge_does_not_hold_without_driver = VendorTests.test_header_only_start_merge_does_not_hold_without_driver
+    test_header_start_merge_installs_the_clones_keel_driver = VendorTests.test_header_start_merge_installs_the_clones_keel_driver
     test_conflicting_main_merge_is_aborted_and_held = VendorTests.test_conflicting_main_merge_is_aborted_and_held
     test_moved_main_reprepares_before_review_without_a_builder_repair = PreparedVendorTests.test_moved_main_reprepares_before_review_without_a_builder_repair
     test_repeated_moved_main_holds_without_consuming_a_review_round = PreparedVendorTests.test_repeated_moved_main_holds_without_consuming_a_review_round

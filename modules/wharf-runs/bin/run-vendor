@@ -211,6 +211,23 @@ def vendor_identity(cli):
     return _VENDORS[0][cli]
 
 
+def merge_drivers(wt):
+    """The clone's own union and keel drivers (wharf's list-merge install, as sync.py sets them at a session start),
+    before the launcher merges main: a builder clone no session opened has neither (after-merge-drivers, 2026-12-02).
+    planmerge.settle already settles a conflict confined to plan headers without them, but a conflict beside one sends
+    the header to a merge run, and TODO.md and CHANGELOG.md merge as git's plain union, not by item (an item both sides
+    edited differently now conflicts, as in an owner's clone, where union kept both copies). Written to the clone's
+    common config between this run's turns, never during one; but every worktree of the clone shares that file, and
+    agybuild's git_trust hashes it per turn, so the first install on a clone (or a changed driver line) can hold a
+    sibling run's agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead). Quiet: a
+    failure is no stop, the attributes then merge as text and union, as before."""
+    tool = common.tool("list-merge")
+    if not tool:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run([sys.executable, str(tool), "install", str(wt)], capture_output=True, text=True, timeout=30)
+
+
 def git_id(wt, cli, *args):
     """vendorlib.git with identity_args: a merge or commit the launcher makes itself (git refuses a non-fast-forward
     merge before merging where it has no identity and user.useConfigOnly is set)."""
@@ -1685,6 +1702,7 @@ def run(a):
                 # could not end leaves its merge open, and may still be working in it (merge_run's time-out hold)
                 raise v.Held("held: a merge is already open in this worktree (a merge run that may still run left "
                              "it): a person ends that session and resets the worktree")
+            merge_drivers(wt)
             try:
                 git_id(wt, a.cli, "merge", "--no-edit", merging)   # the sha read above, the merge run's tip
             except v.Refused as refused:
