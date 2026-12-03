@@ -1602,6 +1602,8 @@ def config_due():
         return None   # a worktree's copy (or no checkout): only the primary's table is the one the owner landed
     if git(prim, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main_branch(prim):
         return None   # a detached (pinned) or other branch: its table is no landed one
+    if git(prim, "status", "--porcelain", "-uno").stdout.strip():
+        return None   # tracked edits on the primary: what --config would read is no landed table either
     sha = git(prim, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
     if not sha:
         return None
@@ -1634,6 +1636,12 @@ def config_run(root, sha):
             pass
         if git(root, "rev-parse", "-q", "--verify", "HEAD").stdout.strip() != sha:
             return   # moved again since the start judged it: the next start runs the newer one
+        drive = cfg / "lighthouse" / "drive"
+        if drive.is_symlink() and not drive.exists():
+            # Drive away (a start before it mounts): --config removes every link whose target is missing and exits 0,
+            # so a run now would drop lighthouse/drive, regatta/secrets and the rest until the next move. No run, no
+            # stamp: the next start tries again. Checked here, in the detached child, as the stat may block.
+            return
         log = cfg / CONFIG_LOG
         tmp = log.with_name(f".{log.name}.{os.getpid()}.tmp")
         budget, why = config_budget(), None
@@ -1693,7 +1701,10 @@ def spawn_config():
 
 
 def config_notes():
-    """The last --config's failure, once per distinct line (tools_notes' way)."""
+    """The last --config's failure, once per distinct line (tools_notes' way). Never to an unattended start: a
+    dispatched run nobody reads would take the one telling (drive_limits_notes' and sitting_notes' rule)."""
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        return []
     import common  # noqa: E402
     record = common.CONFIG / CONFIG_FAILED
     said = record.with_name(record.name + ".said")

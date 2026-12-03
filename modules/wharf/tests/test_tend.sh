@@ -267,7 +267,7 @@ for n in m.config_notes():
     print(n)
 m.spawn_config()
 PY
-cfgstart() { REGATTA_CLAUDE_HOST="${CH-1}" REGATTA_CONFIG_ON_MOVE="${MODE-inline}" python3 "$T/cfgstart.py" "$M/hooks/sync.py"; }
+cfgstart() { env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED ${UN:+CLAUDE_UNATTENDED=1} REGATTA_CLAUDE_HOST="${CH-1}" REGATTA_CONFIG_ON_MOVE="${MODE-inline}" python3 "$T/cfgstart.py" "$M/hooks/sync.py"; }
 runs() { grep -c -- --config "$REGATTA_CONFIG/runs" 2>/dev/null || echo 0; }
 head1=$(OG rev-parse HEAD)
 out=$(cfgstart)
@@ -291,6 +291,7 @@ OG checkout -q main; OG merge -q --ff-only "$d3"
 touch "$OV/fail"; out=$(cfgstart)
 check "$(runs)|$out" "3|" "moved, and --config fails: run once, nothing said in the start that ran it (its notes are read before the run)"
 check "$(cat "$(cfg_own regatta/.config-at)")" "$(cd "$OV" && pwd -P) $(OG rev-parse HEAD)" "  the stamp written all the same: a failing table waits for the next move"
+out=$(UN=1 MODE=off cfgstart); check "$out" "" "  an unattended start says nothing (a dispatched run nobody reads), and keeps it for the next"
 out=$(MODE=off cfgstart)
 case "$out" in *"⚠ the overlay's config: ovl's bootstrap.sh --config at $(OG rev-parse --short=8 HEAD): exit 1 — regatta config: a key not written"*) r=said;; *) r="$out";; esac
 check "$r" said "  the next start says the failure, its last line and the log"
@@ -307,5 +308,12 @@ for _ in $(seq 1 100); do [ "$(runs)" = 5 ] && break; sleep 0.1; done
 check "$(runs)" 5 "the hook's own road (REGATTA_CONFIG_ON_MOVE unset): a detached child runs it"
 for _ in $(seq 1 100); do grep -q "$(OG rev-parse HEAD)" "$(cfg_own regatta/.config-at)" && break; sleep 0.1; done
 out=$(MODE=off cfgstart); check "$out" "" "  a green run after a failure: the failure is not said again"
+echo six > "$OV/six.txt"; OG add six.txt; OG commit -qm six; at6=$(cat "$(cfg_own regatta/.config-at)")
+mkdir -p "$(cfg_own lighthouse)"; ln -s "$T/no-drive-mounted" "$(cfg_own lighthouse/drive)"
+cfgstart > /dev/null; check "$(runs)|$(cat "$(cfg_own regatta/.config-at)")" "5|$at6" "moved while Drive is away (lighthouse/drive dangles): no --config and no stamp, so its links stay"
+mkdir -p "$T/no-drive-mounted"; cfgstart > /dev/null; check "$(runs)" 6 "  Drive back: the next start runs it"
+echo seven > "$OV/six.txt"; OG commit -qam seven; echo dirt >> "$OV/bootstrap.sh"
+cfgstart > /dev/null; check "$(runs)" 6 "moved, with tracked edits on the primary: no --config (no landed table)"
+OG checkout -q -- bootstrap.sh
 unset REGATTA_CONFIG
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }
