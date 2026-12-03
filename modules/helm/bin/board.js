@@ -1426,12 +1426,13 @@
     if (nx >= 0 && nx < ds.length) { V.day = ds[nx]; V.list = ''; render(); url(); }
   }
   /* ── the day report (the issue loop's S16): day-report's report.json as the poll read it (S.day_report, through
-     helm_render's DAY_ALLOW), the prototype's layout inside the Reports view. Its days are San Francisco's calendar
-     days, and every time and cost is the report's own string: nothing here converts one (R14). A day that did not read
+     helm_render's DAY_ALLOW), the prototype's layout inside the Reports view. Its days are calendar days in day-report's
+     zone (its `tz`), and every time and cost is the report's own string: nothing here converts one (R14). A day that did not read
      says why (R15); confidential and guarded sessions are counted, never listed. ── */
   function dayReport() { var d = S.day_report; return d && typeof d === 'object' ? d : { state: 'off', days: [] }; }
   function reportDays() { var d = dayReport().days; return Array.isArray(d) ? d : []; }
   function daySeg() { return V.rseg === 'day' && dayReport().state !== 'off'; }
+  function dayZone() { var tz = (reportDay() || {}).tz || dayReport().tz; return tz ? 'a ' + esc(tz) : 'a'; }   // no zone it was not told
   function reportDay() { var ds = reportDays(); return ds.filter(function (d) { return d.day === V.day; })[0] || ds[ds.length - 1] || null; }
   var DAY_WORD = { landed: ['landed', 't-ok'], done: ['done', 't-ok'], run: ['running', 't-run'], wait: ['waiting', 't-wait'], bad: ['stopped', 't-bad'], park: ['quiet', ''] };
   var DAY_KIND = { unread: 'Unread: their host’s run records did not read', fix: 'Fixes of filed issues', round: 'Fix rounds', step: 'Steps of a plan', handoff: 'Hand-offs from a session', task: 'Tasks from a brief', landing: 'Landings', upkeep: 'Upkeep', unstated: 'Unstated: nothing places these' };
@@ -1445,7 +1446,7 @@
       (D.state === 'off' ? '' : '<a' + (on ? ' class="on"' : '') + ' href="?view=reports&amp;seg=day" data-seg="day">Day report</a>') +
       '<a class="later">Week<small>not yet</small></a><a class="later">A ship\'s story<small>not yet</small></a><a class="later">Cost<small>not yet</small></a></span><span class="sp"></span>' +
       (link ? '<a class="rpage" href="' + esc(link) + '" target="_blank" rel="noopener">the day report’s page ↗</a>' : '') +
-      '<span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on · ' + (on ? 'a ' + esc((reportDay() || {}).tz || dayReport().tz || 'San Francisco') + ' day, midnight to midnight' : 'the day runs 07:00 to 07:00') + '</span></div>';
+      '<span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on · ' + (on ? dayZone() + ' day, midnight to midnight' : 'the day runs 07:00 to 07:00') + '</span></div>';
   }
   function dayHead() {
     var R = reportDay();

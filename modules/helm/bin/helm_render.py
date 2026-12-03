@@ -4492,7 +4492,8 @@ def _scalar(v):
 # S16 of the issue loop (docs/issue-loop-2026-11-21.md): what of a day-report's report.json the board's Day report may
 # hold, as ENGINE_ALLOW does for the Engine room: another person reads the board. Kept: reasons, titles, repo, host and
 # login names, times, the report's own cost strings (list and effective, R14), counts and a pull request's address.
-# Dropped: session ids and branches, raw costs, the fence and guard digests, and anything day-report adds later.
+# Dropped: session ids and branches as fields, raw costs, the fence and guard digests, and anything day-report adds
+# later. An owner row's outcome may still say "on <branch>": the report's own words, as its page shows them.
 _PR_URL = "pr-url"   # a GitHub pull request's address, the one URL a report's row may carry
 PR_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+$")
 _COUNTED = {"sessions": _V, "calls": _V, "cost_text": _V}

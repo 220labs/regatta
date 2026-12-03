@@ -61,11 +61,22 @@ def _listed(base: Path) -> set | None:
     return set(days) if isinstance(days, dict) else None
 
 
+def _is_day(name: str) -> bool:
+    """A folder name that is a real calendar day: a hand-made 2026-11-31 is skipped, never the whole view's ValueError."""
+    if not DAY_DIR_RE.match(name):
+        return False
+    try:
+        dt.date.fromisoformat(name)
+    except ValueError:
+        return False
+    return True
+
+
 def _span(dr: Any, base: Path) -> list:
     """The days the switch offers, oldest first: up to DAYS calendar days ending at the newest one that is due by
     day-report's own rule (or written already), from the oldest written one, so a day it never wrote shows as unread
     and a fresh install shows no empty week."""
-    written = sorted(p.name for p in base.iterdir() if DAY_DIR_RE.match(p.name) and p.is_dir())
+    written = sorted(p.name for p in base.iterdir() if _is_day(p.name) and p.is_dir())
     if not written:
         return []
     now = dr.now()
@@ -90,6 +101,12 @@ def _day(base: Path, day: str, listed: set, marks: tuple, keep: Callable) -> dic
 
 
 def _reports(dr: Any, base: Path, keep: Callable) -> dict:
+    """Every answer carries day-report's zone once it has loaded, so an unread day's label names the zone its days are
+    cut in, never the board's guess."""
+    return dict(_answer(dr, base, keep), tz=dr.TZ_LABEL)
+
+
+def _answer(dr: Any, base: Path, keep: Callable) -> dict:
     url = _link(base)
     if not base.is_dir():
         return _nothing("unread", "no report is written on this Mac (usage-report's rendering Mac writes it)", url)
@@ -107,7 +124,7 @@ def _reports(dr: Any, base: Path, keep: Callable) -> dict:
     days = [_day(base, d, listed, (fence, guard), keep) for d in _span(dr, base)]
     if not days:
         return _nothing("unread", "no day has been written here yet", url)
-    return {"state": "ok", "why": "", "url": url, "tz": dr.TZ_LABEL, "days": days}
+    return {"state": "ok", "why": "", "url": url, "days": days}
 
 
 def _folder(dr: Any) -> Path:

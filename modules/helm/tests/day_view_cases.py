@@ -186,6 +186,15 @@ w(REPOS, "{torn")
 got = board()
 check((got["state"], got["days"], "harbour" in json.dumps(got)), ("unread", [], False), "a torn registry: nothing of any day")
 w(REPOS, json.dumps(OPEN_REG))
+os.makedirs(os.path.join(BASE, "2026-11-31"))   # a hand-made folder named like a day no calendar has
+got = board()
+check((got["state"], [x["day"] for x in got["days"]], day(got, "2026-11-20").get("unread")),
+      ("ok", ["2026-11-18", "2026-11-19", "2026-11-20"], None), "a folder named for no real day is skipped, never the whole view")
+os.rmdir(os.path.join(BASE, "2026-11-31"))
+w(listing, "not the page's data")
+check((board(DAY_REPORT_TZ="Europe/Berlin").get("tz"), board().get("tz")), ("Europe/Berlin", "San Francisco"),
+      "an unread view still names day-report's zone, never the board's guess")
+w(listing, page)
 
 print("what a read leaves behind")
 QUIET = """import json, subprocess, sys; sys.path.insert(0, sys.argv[1]); import helm_render as h
