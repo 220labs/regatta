@@ -448,7 +448,8 @@ still on launchd.
 a PR workflow and required checks exist, gh answers and every matching scope permits it. Commit
 before calling it. A PR whose required checks are green on this exact tree counts as `PASSED <when> CI`
 on both roads, before any fetch, push or label edit. Otherwise it fetches origin/main and merges it if needed, aborting a conflict and reporting
-its files, then pushes only the current `claude/*` branch without force. It finds or opens a non-draft
+its files, then pushes only the current `claude/*` branch without force (bar a DIRTY curated PR's rebase, below, pushed
+with a lease on the head it read). It finds or opens a non-draft
 PR labelled `hold`, keeping automerge off, and waits for this exact head's required contexts from
 origin/main's `.github/main-protection.json` (never the branch's own), else the branch protection API. The Linux matrix and scoped macOS share run in parallel, spending
 CI minutes; each call may open or ready a PR. Dispatch asks both builders to use it in their
@@ -459,7 +460,8 @@ the hold CI added; a hold already present before CI, or an explicit landing `--h
 
 A PR already readied by `/finish` cannot receive a merge of main unless `--ci-merge-main` is given;
 that flag is the owner's yes, refused unattended. With main moved, a ready landing uses the local
-line unless `--ci-no-merge` requires a rebase. Use `/finish` to rebase a landing PR.
+line unless `--ci-no-merge` requires a rebase, or the PR reads DIRTY (below: a held one is rebased, a launched one
+falls back naming it). Use `/finish` to rebase a landing PR.
 New PRs open as drafts, labelled before they are readied; a failed label call leaves a draft.
 Once readied, later checkpoint pushes run the PR's CI too. A signal ends the helper with `INTERRUPTED`,
 and build-review counts a clean merge of main as no new code.
@@ -481,7 +483,14 @@ and an OSError, ValueError, TypeError, KeyError or AttributeError check_ci did n
 (any other exception stays red, as before) (`internal error: KeyError at check_ci.py:<n> in hold`). A call that times out is no such answer yet: a gh read, the fetch or the push
 of this head is tried again after 15, 30, then 60 s while the `--ci-wait` window lasts (PR writes never are), and a red
 already read on the tree stays `FAILED` unless a later read reads it green (a rerun); a timeout or a pending read never
-clears it. Before falling back, `check` asks `headroom check --no-log`:
+clears it. A PR GitHub reads DIRTY (it conflicts with main) runs no CI, so `check` reads its `mergeStateStatus` (a read of its own,
+on a ready PR whose main moved and in the wait while no required context reports) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
+the branch (check's mark, a hold note or /finish's curation on it, never an unheld launch) it takes main once (a curated
+PR rebased onto origin/main and pushed with a lease on the head it read, a build's PR merged as on its start) and waits on
+the new head, a conflict aborted and `FAILED`; under `--ci-no-merge` it is `FAILED main moved; …`; anyone else's PR falls
+back (or `PENDING CI`) with the DIRTY reason named. A required run cancelled whole (every failed job `cancelled` by a person, a newer run or before any step ended; one GitHub cut at its timeout-minutes
+stays red), once every other required context has ended, is no
+verdict, never `FAILED` (dirty-pr-ci-wait, 2026-12-03). Before falling back, `check` asks `headroom check --no-log`:
 on a host over its memory limits (exit 3) it runs no local line, prints `check: CI unavailable (<why>) and this host has
 no room (<reason>); no local fallback`, ends the summary `INTERRUPTED 0/0 by no room — …` and exits 75 (neither pass nor
 red: run `check` again later); room, or a headroom that cannot tell, falls back as before. `--local` and the local-only options (`--only`, `--full`, `--fresh`, `--builder`) never ask. Guarded repos and confidential ones (the core's `fenced_scopes`), an unreadable scope registry,

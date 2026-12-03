@@ -58,6 +58,18 @@
   hosts ref 10 s, drops rows a day old and counts `wharf-runs/features` hosts; dispatch-queue ranks the dispatch host
   first in an unordered fleet for the berth preference and the kick hold-back (`berth_rank`); yard-node reads no owner
   tenancy on a confidential scope's node.
+- `check --ci` reads a PR's `mergeStateStatus` (a read of its own, on a ready PR whose main moved and in the wait while
+  no required context reports), so a PR GitHub reads DIRTY (it conflicts with
+  main, and GitHub runs no CI for it) is said at once rather than after the 120-minute wait and a whole local line
+  (four issue-loop runs were cut at their lifetime so on 2026-11-29). Where the caller owns the branch (check's mark,
+  a hold note or /finish's curation, never an unheld launch) check takes main once and waits on the new head: a curated
+  PR is rebased onto origin/main and pushed with a lease on the head it read (undone on refusal, kept when a timed-out
+  push's `ls-remote` cannot tell), a build's PR merges main as on its start;
+  a conflict is aborted and named, FAILED; `--ci-no-merge` reads it as `FAILED main moved;`, the prefix run-vendor prepares again on. Anyone else's PR takes the
+  fallback (PENDING under `--builder`) with the DIRTY reason named. A required run cancelled whole (every failed job
+  `cancelled` by a person, a newer run or before any step ended, check-linux's empty-log suites; one GitHub cut at its
+  timeout-minutes, by its annotation, stays red), once every other required context has ended, is no CI verdict, never FAILED: PENDING under `--builder`, the stated
+  fallback otherwise (dirty-pr-ci-wait).
 - dispatch's `--after` merge and run-vendor's merge of main install the clone's union and keel merge drivers first
   (after-merge-drivers), with wharf's `list-merge install`, as sync.py does at a session start. A builder clone no session
   opened had neither, so a seed's `Routed:` line and a landing's `Status:` line, adjacent in one plan header, conflicted as

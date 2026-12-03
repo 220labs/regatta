@@ -124,10 +124,13 @@
 #                check line, the owner's "ci yes" of 2026-11-27; never a guarded repo). Its shares run in
 #                parallel, spending CI minutes and opening a non-draft PR labelled hold (automerge
 #                stays off). Fetch and merge origin/main if needed, then push only this branch,
-#                never force. A conflict is FAILED, aborted with its files named. A PR readied by
+#                never force (bar a DIRTY curated PR's rebase, below, with a lease). A conflict is FAILED, aborted with its files named. A PR readied by
 #                /finish uses local checks when main moved unless --ci-merge-main explicitly allows
 #                a merge (the owner's yes, refused unattended).
 #                --ci-no-merge refuses a moved main (the curated /finish tip must be rebased).
+#                A PR GitHub reads DIRTY runs no CI: said at once from its mergeStateStatus, never after the
+#                wait; the caller's own PR takes main once (a curated one rebased, pushed with a lease; a build's
+#                merged) and waits on the new head; anyone else's falls back naming it (check_ci.py's header).
 #                A required green on this exact tree returns PASSED <when> CI before any mutation.
 #                Wait for origin/main's .github/main-protection.json contexts (else the protection API's); a moved
 #                head is FAILED. --ci-wait MIN bounds the wait (whole minutes, default 120).

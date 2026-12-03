@@ -42,6 +42,14 @@ if kind == 'git':
     if a and a[0] == 'fetch':
         if a != ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']: invalid()
         sys.exit(1 if d.get('offline') else 0)
+    if a and a[0] == 'push' and a[1:2] and a[1].startswith('--force-with-lease='):
+        # a DIRTY PR's rebase (dirty-pr-ci-wait): over the head the PR read, by its sha, never a blind force
+        here = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
+        was = d.get('pr_head', d.get('pushed_head', d.get('initial_head')))
+        if a != ['push', '--force-with-lease=refs/heads/claude/test/check-ci:' + was, 'origin',
+                 here + ':refs/heads/claude/test/check-ci']: invalid()
+        if d.get('lease_refused'): sys.exit(1)
+        d.update(pushed=True, pushed_head=here, leased=True); d.pop('pr_head', None); save(); sys.exit(0)
     if a and a[0] == 'push':
         here = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
         # the head check judged, by its sha: a commit made during a retry's pause is never pushed
@@ -91,6 +99,14 @@ a = a[:-2]
 branch = 'claude/test/check-ci'
 head = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
 remote_head = d.get('pr_head', d.get('pushed_head', d.get('initial_head', head)))
+def dirty():
+    # GitHub's DIRTY, as a case states it: `dirty` reads DIRTY while the PR's head lacks origin/main's tip;
+    # `merge_state` is a fixed answer (a stale DIRTY); `main_moves_to` moves origin/main at the first head read
+    if d.get('merge_state'): return d['merge_state'] == 'DIRTY'
+    if d.get('dirty_views'): return d.get('views', 0) <= d['dirty_views']
+    if not d.get('dirty'): return False
+    return subprocess.run([os.environ['CI_REAL_GIT'], 'merge-base', '--is-ancestor', 'refs/remotes/origin/main',
+                           remote_head], capture_output=True).returncode != 0
 fields = 'number,isDraft,headRefOid,body,baseRefName,isCrossRepository,labels'
 if a == ['pr', 'list', '--head', branch, '--state', 'open', '--json', fields]:
     if d.get('offline'): sys.exit(1)
@@ -122,8 +138,20 @@ elif a[:2] == ['pr', 'create']:
     if d.get('create_label_refused'):
         d.update(pr=True, draft=True, held=False, body=body, labels=[]); save(); sys.exit(1)
     d.update(pr=True, draft=True, held=True, body=body, labels=[dict(name='hold')]); save()
+elif a == ['pr', 'view', '17', '--json', 'mergeStateStatus']:
+    # a read of its own (dirty-pr-ci-wait): main's head read keeps its fields, and a refusal here is no DIRTY
+    d['merge_views'] = d.get('merge_views', 0) + 1; save()
+    if d.get('merge_view_refused'):
+        print('HTTP 502 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
+    if d.get('merge_states'):   # GitHub's lazy answers in turn (UNKNOWN first), then the PR's own state
+        emit(dict(mergeStateStatus=d['merge_states'].pop(0))); save(); sys.exit(0)
+    emit(dict(mergeStateStatus='DIRTY' if dirty() else 'CLEAN'))
 elif a == ['pr', 'view', '17', '--json', 'headRefOid,state']:
-    d['views'] = d.get('views', 0) + 1; save()
+    d['views'] = d.get('views', 0) + 1
+    if d.get('main_moves_to') and not d.get('main_moved'):
+        subprocess.check_call([os.environ['CI_REAL_GIT'], 'update-ref', 'refs/remotes/origin/main', d['main_moves_to']])
+        d['main_moved'] = True
+    save()
     moved = d.get('moved') or (d.get('moved_after') and d['views'] >= 2)
     emit(dict(headRefOid='other-head' if moved else remote_head, state='OPEN'))
 elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
@@ -132,6 +160,10 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
         print('HTTP 503 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
     if d.get('checks_malformed'):
         print(d['checks_malformed']); sys.exit(0)
+    if (d.get('dirty') or d.get('dirty_views')) and dirty():
+        # GitHub runs no workflow for a PR that conflicts with its base
+        d['dirty_polls'] = d.get('dirty_polls', 0) + 1; save()
+        print("no checks reported on the '%s' branch" % branch, file=sys.stderr); sys.exit(1)
     if not d.get('pushed') and not d.get('pre_green'):
         emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(8)
     d['polls'] = d.get('polls', 0) + 1; save()
@@ -1165,6 +1197,271 @@ First step description.
         self.assertIn('PR launched by /finish is unheld', p.stdout)
         self.assertFalse(any(e[:3] == ['gh', 'pr', 'edit'] or e[:2] == ['git', 'push'] for e in self.events()))
 
+    def main_commit(self, conflict=False):
+        """A commit on main that origin/main does not name yet (the stub's main_moves_to moves it there)."""
+        if conflict:
+            (self.wt / 'shared').write_text('branch edit\n')
+            self.g('add', '.'); self.g('commit', '-qm', 'branch change')
+        self.g('checkout', '-q', 'main')
+        (self.wt / ('shared' if conflict else 'main-file')).write_text('main edit\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'main change')
+        sha = self.g('rev-parse', 'HEAD')
+        self.g('checkout', '-q', 'claude/test/check-ci')
+        return sha
+
+    def dirty_line(self, out):
+        self.assertEqual(out.count('check: PR #17 reads DIRTY: it conflicts with main, and GitHub runs no CI for it'),
+                         1, out)
+
+    def test_dirty_curated_pr_is_rebased_and_pushed_with_a_lease(self):
+        # dirty-pr-ci-wait: a /finish-curated PR, held, that reads DIRTY once main moved: said at once, before any wait,
+        # rebased onto origin/main (no merge commit: it must stay rebaseable) and pushed over the head it read, then
+        # its new head's CI answers; no local line
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.dirty_line(p.stdout)
+        self.assertLess(p.stdout.index('reads DIRTY'), p.stdout.index('waiting up to'), p.stdout)
+        self.assertIn('DONE 2/2', p.stdout)
+        self.assertNotIn('falling back', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        head = self.g('rev-parse', 'HEAD')
+        self.assertNotEqual(head, old)
+        self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), self.g('rev-parse', 'origin/main'))
+        self.assertEqual(self.g('rev-list', '--merges', 'origin/main..HEAD'), '')
+        state = json.loads(self.state.read_text())
+        self.assertTrue(state.get('leased'))
+        self.assertEqual(state['pushed_head'], head)
+        self.assertEqual(p.stdout.count('waiting up to'), 1, p.stdout)   # on the new head alone
+        self.assertIn('head %s; waiting' % head[:12], p.stdout)
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in self.events()))
+
+    def test_dirty_curated_pr_read_unknown_first_is_read_again(self):
+        # GitHub computes the merge state lazily after main moves: a first UNKNOWN is read again, and the DIRTY that
+        # follows takes the retake road rather than the readied PR's local line (the landing review, 2026-12-03)
+        self.env['CHECK_CI_MERGE_STATE_RETRY'] = '0'
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True, merge_states=['UNKNOWN', 'UNKNOWN'])
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.dirty_line(p.stdout)
+        self.assertNotIn('PR readied by /finish and main moved', p.stdout)
+        self.assertGreaterEqual(json.loads(self.state.read_text())['merge_views'], 3)
+        # UNKNOWN on every read: as before, the readied PR's fallback, after three reads and no more
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.env['CHECK_CI_MERGE_STATE_RETRY'] = '0'
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], merge_states=['UNKNOWN'] * 5)
+        p = self.run_check()
+        self.assertIn('PR readied by /finish and main moved', p.stdout)
+        self.assertEqual(json.loads(self.state.read_text())['merge_views'], 3)
+
+    def test_dirty_curated_pr_under_builder_no_merge_is_main_moved(self):
+        # --builder --ci-no-merge on a curated PR: "FAILED main moved;" (run-vendor prepares again), never owns()'s
+        # refusal held PENDING (the landing review, 2026-12-03)
+        self.env['CHECK_CI_BUILDER'] = '1'
+        m = self.ci_module()
+        self.out.mkdir(exist_ok=True)
+        from unittest.mock import patch
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(str(self.wt), str(self.out), 1, 'never')
+            pr = dict(number=17, body='curated by `/finish`', labels=[dict(name='hold')], headRefOid='0' * 40)
+            rc = ci.retake(pr, pr['headRefOid'], ['check'], 'PR #17 reads DIRTY')
+        self.assertEqual(rc, 1)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+
+    def test_dirty_curated_pr_whose_rebase_conflicts_is_aborted_and_named(self):
+        self.advance_main(conflict=True)
+        before = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.dirty_line(p.stdout)
+        self.assertIn('FAILED rebase onto origin/main conflicted: shared (PR #17 reads DIRTY', p.stdout)
+        self.assertNotIn('waiting up to', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(self.g('status', '--porcelain'), '')
+        self.assertFalse(Path(self.g('rev-parse', '--git-path', 'rebase-merge')).exists())
+        self.assertFalse((self.root / 'local').exists())
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_dirty_launched_pr_takes_the_fallback_named(self):
+        # a PR /finish launched is unheld: a new head would land by automerge unreviewed, so no rebase here; the
+        # fallback names DIRTY at once, on both roads: main moved before the check, and main moving during its wait
+        self.advance_main()
+        self.set_state(pr=True, ready=True, dirty=True)
+        p = self.local()
+        self.dirty_line(p.stdout)
+        self.assertIn('CI unavailable (PR #17 reads DIRTY: it conflicts with main, and GitHub runs no CI for it '
+                      '(a PR /finish launched is unheld', p.stdout)
+        self.assertNotIn('waiting up to', p.stdout)
+        self.assertFalse(any(e[:2] == ['git', 'push'] or e[:3] == ['gh', 'pr', 'edit'] for e in self.events()))
+        self.tearDown(); self.doCleanups(); self.setUp()
+        moved = self.main_commit()
+        self.set_state(pr=True, ready=True, dirty=True, main_moves_to=moved)
+        m = self.ci_module()
+        rc, tick = self.run_main(m, minutes='2')   # room for the second probe, a minute after the first
+        self.assertEqual(rc, 75)
+        self.assertIn('PR #17 reads DIRTY', (self.out / 'ci-unavailable').read_text())
+        self.assertEqual(tick, 60)   # two probes a minute apart confirm it, never the window
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_dirty_in_the_wait_merges_main_into_a_build_pr(self):
+        # a build's PR (check's mark) whose main moved while it waited: main merged (its own road; a rebase would
+        # rewrite the checkpoints prepare proves), pushed plainly, and the new head's CI answers
+        moved = self.main_commit()
+        self.set_state(pr=True, dirty=True, main_moves_to=moved)
+        m = self.ci_module()
+        rc, tick = self.run_main(m, minutes='2')
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertEqual(tick, 60)
+        self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), moved)
+        state = json.loads(self.state.read_text())
+        self.assertFalse(state.get('leased'))
+        self.assertEqual(state['pushed_head'], self.g('rev-parse', 'HEAD'))
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_dirty_in_the_wait_under_no_merge_is_main_moved(self):
+        # "FAILED main moved;" is the prefix run-vendor reads as a moved main to prepare again, never a red tree
+        moved = self.main_commit()
+        self.set_state(pr=True, dirty=True, main_moves_to=moved)
+        m = self.ci_module()
+        rc, _ = self.run_main(m, minutes='2', merge='never')
+        self.assertEqual(rc, 1)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_a_refused_merge_state_read_is_no_dirty(self):
+        # the merge state is a read of its own: one gh refuses leaves main's road as it was (a DIRTY PR then waits out
+        # the window as before; a clean one's CI answers), never a fallback named by that read
+        self.set_state(pr=True, merge_view_refused=True, no_checks_polls=1)
+        m = self.ci_module()
+        rc, _ = self.run_main(m)
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertGreaterEqual(json.loads(self.state.read_text())['merge_views'], 1)
+        moved = self.main_commit()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True, merge_view_refused=True)
+        self.g('update-ref', 'refs/remotes/origin/main', moved)
+        p = self.local()
+        self.assertIn('PR readied by /finish and main moved', p.stdout)
+        self.assertNotIn('gh pr view', p.stdout)
+
+    def test_a_dirty_read_main_moved_past_is_confirmed_before_acting(self):
+        # a stale DIRTY read just as main moves on (no conflict): the first probe finds the head lacking main, and the
+        # next read is clean, so CI answers and nothing is merged or pushed again (round 1's verified finding)
+        moved = self.main_commit()
+        self.set_state(pr=True, dirty_views=1, main_moves_to=moved)
+        m = self.ci_module()
+        rc, _ = self.run_main(m)
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertNotIn('reads DIRTY', (self.out / 'summary').read_text())
+        self.assertFalse(any(e[:2] == ['git', 'merge'] for e in self.events()))
+        self.assertEqual(sum(e[:2] == ['git', 'push'] for e in self.events()), 1)
+
+    def test_a_stale_dirty_read_after_a_push_is_waited_past(self):
+        # GitHub computes the state after a push: a DIRTY read with no context yet, on a head that holds main's tip,
+        # is the state before this push, waited past (the fetch that tells it is kept rare)
+        self.set_state(pr=True, merge_state='DIRTY', no_checks_polls=2)
+        m = self.ci_module()
+        rc, tick = self.run_main(m)
+        self.assertEqual(rc, 0, (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.assertEqual(sum(e[:2] == ['git', 'fetch'] for e in self.events()), 2)   # check's own, one probe in 60 s
+        self.assertFalse(any(e[:2] == ['git', 'merge'] or '--force-with-lease' in ' '.join(e) for e in self.events()))
+
+    def test_a_refused_lease_undoes_the_rebase(self):
+        # someone pushed meanwhile: the lease refuses, and the rebase is undone so the branch never diverges from its PR
+        self.advance_main()
+        old = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True, lease_refused=True)
+        p = self.local()
+        self.assertIn('the lease push did not land; the rebase is undone', p.stdout)
+        self.assertIn('CI unavailable (command refused: git push (exit 1))', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), old)
+        self.assertEqual(self.g('status', '--porcelain'), '')
+
+    def test_lease_timeout_ls_remote_refused_keeps_rebase(self):
+        # a lease push that timed out may have landed: when ls-remote cannot confirm, keep the rebase rather than
+        # resetting to the old head; when ls-remote answers the old sha, undo it; when it answers head, wait on CI
+        from unittest.mock import patch
+        for road, ls_mode in (('refused', 'refuse'), ('old', 'old'), ('landed', 'head')):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.advance_main()
+                old = self.g('rev-parse', 'HEAD')
+                self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+                m = self.ci_module()
+                real_run = m.CI.run
+                pushed_sha = [None]
+                def fake_run(ci_self, *args, **kwargs):
+                    if args[:2] == ('git', 'push') and any(a.startswith('--force-with-lease=') for a in args):
+                        pushed_sha[0] = self.g('rev-parse', 'HEAD')
+                        if ls_mode == 'head':
+                            st = json.loads(self.state.read_text())
+                            st.update(pushed=True, pushed_head=pushed_sha[0], leased=True)
+                            st.pop('pr_head', None)
+                            self.state.write_text(json.dumps(st))
+                        raise m.Timeout('command could not answer: git push (timed out)')
+                    if args[:2] == ('git', 'ls-remote'):
+                        if ls_mode == 'refuse':
+                            raise m.Unavailable('command refused: git ls-remote (exit 128)')
+                        sha = pushed_sha[0] if ls_mode == 'head' else old
+                        return '%s\trefs/heads/claude/test/check-ci\n' % sha
+                    return real_run(ci_self, *args, **kwargs)
+                buf = []
+                with patch.object(m.CI, 'run', fake_run), patch('builtins.print', lambda *a, **k: buf.append(' '.join(str(x) for x in a))):
+                    rc, _ = self.run_main(m, minutes='1')
+                out = '\n'.join(buf)
+                if ls_mode == 'refuse':
+                    self.assertEqual(rc, 75, out)
+                    self.assertNotEqual(self.g('rev-parse', 'HEAD'), old)
+                    self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), self.g('rev-parse', 'origin/main'))
+                    self.assertNotIn('the lease push did not land', out)
+                    self.assertIn('keeping the rebase', out)
+                    self.assertIn('lease push timed out', (self.out / 'ci-unavailable').read_text())
+                elif ls_mode == 'old':
+                    self.assertEqual(rc, 75, out)
+                    self.assertEqual(self.g('rev-parse', 'HEAD'), old)
+                    self.assertIn('the lease push did not land; the rebase is undone', out)
+                else:
+                    self.assertEqual(rc, 0, out)
+                    self.assertEqual(self.g('rev-parse', 'HEAD'), pushed_sha[0])
+                    self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+
+    def test_dirty_pr_of_someone_else_falls_back_named(self):
+        # a ready PR with none of check's mark, a hold note or /finish's curation is someone else's: no retake
+        self.advance_main()
+        self.set_state(pr=True, body='A hand-made pull request.', dirty=True)
+        p = self.local()
+        self.assertIn('(PR #17 reads DIRTY: it conflicts with main, and GitHub runs no CI for it '
+                      '(not a PR check or /finish opened))', p.stdout)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def test_dirty_under_builder_is_pending(self):
+        # a vendor build never rebases a /finish-curated PR, held or launched: PENDING, as main held it
+        self.builder_contract()
+        self.advance_main()
+        before = self.g('rev-parse', 'HEAD')
+        for labels in ([], [dict(name='hold')]):
+            with self.subTest(held=bool(labels)):
+                self.set_state(pr=True, ready=True, dirty=True, labels=labels)
+                p = self.run_check('--builder')
+                self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+                last = (self.out / 'summary').read_text().splitlines()[-1]
+                self.assertTrue(last.startswith('PENDING CI — PR #17 reads DIRTY'), last)
+                if labels:
+                    self.assertIn('a vendor build never rebases a PR /finish curated', last)
+                self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+                self.assertFalse((self.root / 'local').exists())
+                self.assertFalse(any('--force-with-lease' in ' '.join(e) for e in self.events()))
+
     def test_moved_head(self):
         for key in ('moved', 'moved_after'):
             with self.subTest(key=key):
@@ -1396,6 +1693,236 @@ First step description.
                 else:
                     self.assertEqual(self.run_check().returncode, 1)
                     self.assertFalse((self.root / 'local').exists())
+
+    def test_a_run_cancelled_whole_is_no_verdict(self):
+        # TODO.md's builder-cancelled item: check-linux's run cancelled whole (every suite at once, logs empty), gather
+        # green as it posted the failure: no verdict on this tree, PENDING under --builder, the local line otherwise,
+        # never FAILED; a cancel beside a job that ran and failed stays that red
+        ran = dict(status='completed', runner_name='mac-1', steps=[dict(name='Set up job', conclusion='success')])
+        unrun = dict(status='completed', conclusion='cancelled', runner_name='linux-1',
+                     steps=[dict(name='Set up job', conclusion='cancelled')])
+        jobs = {'36': dict(unrun, id=36), '37': dict(unrun, id=37, steps=[]),
+                '33': dict(ran, id=33, conclusion='success'), '31': dict(ran, id=31, conclusion='failure'),
+                '38': dict(ran, id=38, conclusion='cancelled'),   # ran, then cut at its timeout-minutes
+                '39': dict(ran, id=39, conclusion='cancelled'),   # ran, then cancelled whole by a newer run
+                '40': dict(unrun, id=40, name='suite (queue)', run_id=9, run_attempt=2)}   # a rerun cancelled unrun
+        notes = {'38': [dict(message='The job running on runner box has exceeded the maximum execution time of 70 '
+                                     'minutes.')], '39': [dict(message='The operation was canceled.')]}
+        earlier = [dict(ran, id=41, name='suite (queue)', run_id=9, run_attempt=1, conclusion='failure')]
+        run = 'https://github.com/example/checks/actions/runs/9'
+        for road, run_jobs, rows in (('builder', ['36', '37', '33'], [['fail', run]]),
+                                     ('fallback', ['36', '37', '39', '33'], [['fail', run]]),
+                                     ('a job row cancelled', [], [['cancel', self.JOB + '36']]),
+                                     ('one failed beside', ['36', '31', '33'], [['fail', run]]),
+                                     ('cut at its timeout', [], [['cancel', self.JOB + '38']]),
+                                     ('an earlier attempt failed', ['40', '33'], [['fail', run]])):
+            with self.subTest(road=road):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                if road == 'builder':
+                    self.builder_contract()
+                self.set_state(pr=True, rows=rows, jobs=jobs, run_jobs={'9': run_jobs}, annotations=notes,
+                               attempts={'9': earlier + [jobs['40']]})
+                p = self.run_check(*(('--builder',) if road == 'builder' else ()))
+                summary = (self.out / 'summary').read_text()
+                if road in ('one failed beside', 'cut at its timeout', 'an earlier attempt failed'):
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertFalse((self.root / 'local').exists())
+                    continue
+                self.assertNotIn('FAILED', summary)
+                if road == 'builder':
+                    self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+                    self.assertTrue(summary.splitlines()[-1].startswith(
+                        'PENDING CI — CI run cancelled whole: mac-tests (run 9)'), summary)
+                    self.assertFalse((self.root / 'local').exists())
+                else:
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertIn('CI unavailable (CI run cancelled whole: mac-tests (run 9)', p.stdout)
+                    self.assertTrue((self.root / 'local').exists())
+
+    def test_a_cancel_waits_for_the_other_contexts(self):
+        # a context cancelled whole is no verdict, but another still running is waited for: its red stays a red
+        unrun = dict(status='completed', conclusion='cancelled', steps=[])
+        self.set_state(pr=True, pushed=True, rows=[['fail', 'https://github.com/example/checks/actions/runs/9'],
+                                                   ['pending', '']],
+                       jobs={'36': dict(unrun, id=36)}, run_jobs={'9': ['36']})
+        m = self.ci_module()
+        rc, tick = self.run_main(m)
+        self.assertEqual(rc, 75)
+        self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+        self.assertGreaterEqual(tick, 45)   # waited out the window, never ended at the first read
+
+    def test_void_cancel_beside_pending_is_cached_across_polls(self):
+        # once a 29-suite cancel is judged void beside a pending context, wait() neither repeats its ~29 gh api
+        # calls on every 15 s poll nor flips to FAILED if a later poll's annotations read would be refused
+        from unittest.mock import patch
+        unrun = dict(status='completed', conclusion='cancelled', runner_name='linux-1',
+                     steps=[dict(name='Set up job', conclusion='cancelled')])
+        jobs = {str(100 + i): dict(unrun, id=100 + i, name='suite-%d' % i) for i in range(29)}
+        notes = {str(100 + i): [dict(message='The operation was canceled.')] for i in range(29)}
+        self.set_state(pr=True, pushed=True,
+                       rows=[['fail', 'https://github.com/example/checks/actions/runs/9'], ['pending', '']],
+                       jobs=jobs, run_jobs={'9': [str(100 + i) for i in range(29)]}, annotations=notes)
+        m = self.ci_module()
+        real_run = m.CI.run
+        api_calls, checks_calls = [0], [0]
+        def counting_run(ci_self, *args, **kwargs):
+            if args[:3] == ('gh', 'pr', 'checks'):
+                checks_calls[0] += 1
+            elif args[:2] == ('gh', 'api'):
+                api_calls[0] += 1
+                if checks_calls[0] >= 3 and '/annotations' in args[2]:
+                    raise m.Unavailable('command refused: gh api (exit 1)')
+            return real_run(ci_self, *args, **kwargs)
+        with patch.object(m.CI, 'run', counting_run):
+            rc, tick = self.run_main(m, minutes='1')
+        self.assertEqual(rc, 75)
+        self.assertGreaterEqual(tick, 45)
+        self.assertGreaterEqual(checks_calls[0], 4)
+        # poll 1 reads the 29 jobs + annotations once; polls 2..N only poll runs/9 via run_going (no repeat of 29 calls)
+        self.assertLess(api_calls[0], 45, 'repeated void-cancel reads across polls: %d calls' % api_calls[0])
+        self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+
+    def test_deadline_inside_cancelled_whole_stays_unavailable(self):
+        # the --ci-wait window ending mid-read inside cancelled_whole (either on poll 1 or a later poll) must leave
+        # existing_red False and fall back / PENDING as no verdict, never FAILED CI was red on this tree
+        from unittest.mock import patch
+        unrun = dict(status='completed', conclusion='cancelled', runner_name='linux-1',
+                     steps=[dict(name='Set up job', conclusion='cancelled')])
+        jobs = {str(100 + i): dict(unrun, id=100 + i, name='suite-%d' % i) for i in range(29)}
+        notes = {str(100 + i): [dict(message='The operation was canceled.')] for i in range(29)}
+        for per_call in (1.1, 2.3):
+            with self.subTest(per_call=per_call):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.set_state(pr=True, pushed=True,
+                               rows=[['fail', 'https://github.com/example/checks/actions/runs/9'], ['pending', '']],
+                               jobs=jobs, run_jobs={'9': [str(100 + i) for i in range(29)]}, annotations=notes)
+                m = self.ci_module()
+                self.out.mkdir(exist_ok=True)
+                tick = [0.0]
+                def sleep(seconds): tick[0] += seconds
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
+                real_run = m.CI.run
+                def slow_run(ci_self, *args, **kwargs):
+                    if args[:1] == ('gh',):
+                        tick[0] += per_call
+                    return real_run(ci_self, *args, **kwargs)
+                argv = ['check_ci.py', str(self.wt), str(self.out), '1', '0']
+                with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
+                     patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', 5.0), \
+                     patch.object(m.CI, 'run', slow_run):
+                    rc = m.main()
+                self.assertEqual(rc, 75)
+                self.assertIn('no CI verdict within --ci-wait', (self.out / 'ci-unavailable').read_text())
+                summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+                self.assertNotIn('FAILED', summary)
+
+    def test_a_failed_job_row_is_no_cancel_without_a_read(self):
+        # a job's own row that GitHub did not bucket "cancel" is no cancel: cancelled_whole reads nothing for it, so
+        # the window ending there cannot drop a real red (the landing review, 2026-12-03)
+        m = self.ci_module()
+        from unittest.mock import patch
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+            ci.slug = 'example/checks'
+            calls = []
+            def deadline(path):
+                calls.append(path)
+                raise m.Deadline(m.WAIT_EXPIRED)
+            with patch.object(ci, '_api', deadline):
+                self.assertEqual(ci.cancelled_whole([dict(name='suite', bucket='fail', link=self.JOB + '7')], 'h'), '')
+                with self.assertRaises(m.Deadline):
+                    ci.cancelled_whole([dict(name='suite', bucket='cancel', link=self.JOB + '7')], 'h')
+        self.assertEqual(len(calls), 1)
+
+    def test_a_status_red_cut_before_its_jobs_read_stays_red(self):
+        # a status row (check-linux's `fail`) whose run's reads meet the window's end before its jobs read all
+        # cancelled may be a suite that failed: the red stands; past that read, a cut-short lookup is no verdict
+        m = self.ci_module()
+        from unittest.mock import patch
+        row = dict(name='ci/circleci: check-linux', bucket='fail', link='https://github.com/example/checks/actions/runs/9')
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+            ci.slug = 'example/checks'
+            def deadline(path):
+                raise m.Deadline(m.WAIT_EXPIRED)
+            with patch.object(ci, '_api', deadline), self.assertRaises(m.Deadline):
+                ci.cancelled_whole([row], 'h')
+            self.assertTrue(ci.existing_red)
+            ci.existing_red = False
+            cancelled = dict(id=5, status='completed', conclusion='cancelled', steps=[dict(name='suite')])
+            with patch.object(ci, '_api', lambda path: dict(status='completed')), \
+                 patch.object(ci, '_pages', lambda path, key: [cancelled]), \
+                 patch.object(ci, 'void_cancel', lambda job: (_ for _ in ()).throw(m.Deadline(m.WAIT_EXPIRED))), \
+                 self.assertRaises(m.Deadline):
+                ci.cancelled_whole([row], 'h')
+            self.assertFalse(ci.existing_red)
+
+    def test_a_red_behind_a_cut_short_read_stays_red(self):
+        # the window's end inside one row's or job's read keeps a red behind it that needs no read: a later `fail`
+        # row never listed (two rows), or a later job whose step failed (one row, two jobs) (the narrow round)
+        m = self.ci_module()
+        from unittest.mock import patch
+        ran = dict(id=5, status='completed', conclusion='cancelled', runner_name='linux-1',
+                   steps=[dict(name='Set up job', conclusion='success'), dict(name='suite', conclusion='cancelled')])
+        failed = dict(id=6, status='completed', conclusion='cancelled',
+                      steps=[dict(name='suite', conclusion='failure'), dict(name='post', conclusion='cancelled')])
+        status = dict(name='ci/circleci: check-linux', bucket='fail', link='https://github.com/example/checks/actions/runs/9')
+        job_row = dict(name='check', bucket='cancel', link=self.JOB + '5')
+        def cut(*args, **kwargs):
+            raise m.Deadline(m.WAIT_EXPIRED)
+        with patch.dict(os.environ, self.env, clear=True):
+            for road, reds, listing in (('two rows', [job_row, status], [ran]),
+                                        ('one row, two jobs', [status], [ran, failed])):
+                with self.subTest(road=road):
+                    ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+                    ci.slug = 'example/checks'
+                    api = lambda path: ran if path.endswith('/jobs/5') else dict(status='completed')
+                    with patch.object(ci, '_api', api), patch.object(ci, '_pages', lambda path, key: listing), \
+                         patch.object(ci, 'run', cut):
+                        if road == 'two rows':
+                            with self.assertRaises(m.Deadline):
+                                ci.cancelled_whole(reds, 'h')
+                            self.assertTrue(ci.existing_red)
+                        else:
+                            self.assertEqual(ci.cancelled_whole(reds, 'h'), '')   # the failed step, before any read
+            # a `cancel` row alone, cut in its annotations read: no red (the build's rule past the listing)
+            ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+            ci.slug = 'example/checks'
+            with patch.object(ci, '_api', lambda path: ran), patch.object(ci, 'run', cut), \
+                 self.assertRaises(m.Deadline):
+                ci.cancelled_whole([job_row], 'h')
+            self.assertFalse(ci.existing_red)
+
+    def test_a_cancel_after_a_failed_step_is_a_red(self):
+        # a job whose step failed and was then cancelled (in an always() step after it) is a red a test made: no
+        # annotation read can make it void (the landing review, 2026-12-03)
+        m = self.ci_module()
+        from unittest.mock import patch
+        job = dict(id=7, status='completed', conclusion='cancelled',
+                   steps=[dict(name='the suite', conclusion='failure'), dict(name='Post checkout', conclusion='cancelled')])
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(str(self.wt), str(self.out), 1, False, False)
+            ci.slug = 'example/checks'
+            calls = []
+            with patch.object(ci, 'run', lambda *a, **k: calls.append(a) or '[{"message": "The operation was canceled."}]'):
+                self.assertFalse(ci.void_cancel(job))
+        self.assertEqual(calls, [])
+
+    def test_queued_probe_beside_void_cancel(self):
+        # waiting beside a void cancel must still call queued_too_long so a hosted job stuck with no runner is told
+        from unittest.mock import patch
+        unrun = dict(status='completed', conclusion='cancelled', steps=[])
+        queued = dict(status='queued', runner_name=None, runner_id=None,
+                      labels=['ubuntu-latest'], created_at='2026-11-29T00:00:00Z')
+        self.set_state(pr=True, pushed=True,
+                       rows=[['cancel', self.JOB + '36'], ['pending', self.JOB + '30']],
+                       jobs={'36': dict(unrun, id=36), '30': dict(queued, id=30)})
+        m = self.ci_module()
+        with patch('time.time', lambda: 1795910400.0 + 900.0):
+            rc, tick = self.run_main(m, minutes='3')
+        self.assertEqual(rc, 75)
+        self.assertEqual(tick, 0)
+        self.assertIn('hosted CI did not start: linux-tests', (self.out / 'ci-unavailable').read_text())
 
     def test_status_run_still_going_is_pending(self):
         # gather posts its failure seconds before its own job ends, and a job rerun by hand reopens the run: a red whose
@@ -1709,14 +2236,14 @@ First step description.
             spec.loader.exec_module(m)
         return m
 
-    def run_main(self, m, minutes='1'):
+    def run_main(self, m, minutes='1', merge='0'):
         """check_ci.main() on a fake clock: pauses count, real gh stand-ins answer (or time out for real)."""
         from unittest.mock import patch
         self.out.mkdir(exist_ok=True)
         tick = [0]
         def sleep(seconds): tick[0] += seconds
         clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime)
-        argv = ['check_ci.py', str(self.wt), str(self.out), minutes, '0']
+        argv = ['check_ci.py', str(self.wt), str(self.out), minutes, merge]
         with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
              patch.object(m, 'time', clock), patch.object(m, 'CALL_TIMEOUT', 5.0):
             rc = m.main()
