@@ -12,6 +12,9 @@
   its own share; a head that does not wait stops this PR's older runs in the new `supersede` job (`actions: write`, no
   checkout, never in a cancelled run), as cancel-in-progress did. A rebase onto a
   moved main, a dropped brief or a step stamp no longer starts the Linux share from zero. docs/landing-churn-2026-12-02.md.
+- `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
+  `hosts` inherits its scope's berths; `github-repo` writes no `hosts` for a new repo every scope that takes it leaves
+  open (scope-hosts-readers).
 - `hooks/sync.py` runs the overlay's `bootstrap.sh --config` at a session start where its primary checkout moved since
   the config dir's last run (`regatta/.config-at`): under claude-host only, in a detached child bounded by
   `REGATTA_CONFIG_BUDGET` (300 s), logged in `regatta/.config-run.log`, a failure said once at the next attended

@@ -602,6 +602,19 @@ check(any("confidential scope work's yard far is not a host its anchor a is on (
 f = s.faults(repos, {**good, "work": {**good["work"], "confidential": True, "yard": "studio"}})
 check(any("anchor a is on (a's hosts: none listed)" in x for x in f), "…an anchor with no hosts listed holds no yard")
 check(s.faults(hosted, {**good, "work": {**good["work"], "yard": "far"}}) == [], "an open scope's yard is not held to its anchor's hosts")
+# an anchor with no `hosts` inherits its confidential scope's berths (the core's repo_clones_on; scope-hosts-readers):
+# a yard they name is on it, one they leave out is named with them, case-blind
+berthed = {**good, "work": {**good["work"], "confidential": True, "berths": ["Studio"], "yard": "studio"}}
+check(s.faults(repos, berthed) == [], "a yard the confidential scope's berths name, its anchor listing no hosts: no fault")
+f = s.faults(repos, {**berthed, "work": {**berthed["work"], "yard": "far"}})
+check(any("anchor a is on (a's inherited berths: Studio)" in x for x in f), "…a yard they leave out: named, with the berths it inherits")
+check(any("anchor a is on (a's hosts: laptop)" in x for x in s.faults({**repos, "a": {"hosts": ["laptop"]}}, berthed)),
+      "…an explicit hosts list still stands as written over the berths")
+# a confidential scope whose repos is no list is named, and no yard is judged against that registry (the policy raises)
+f = s.faults(repos, {**berthed, "work": {**berthed["work"], "yard": "far"},
+                     "bad": {"file": "bad.code-workspace", "repos": "abc", "confidential": True}})
+check(any("scope bad's repos is 'abc', not a list of repo keys" in x for x in f) and not any("yard far" in x for x in f),
+      "…a confidential scope's repos that is no list: named, no traceback, no yard judged")
 t3 = s.set_key(TEXT, "one", "yard", s.NULL)
 check(json.loads(t3)["scopes"]["one"] == {"file": "one.code-workspace", "repos": ["a"], "yard": None} and '"yard": null' in t3,
       "set_key with NULL writes a null, the pair kept")

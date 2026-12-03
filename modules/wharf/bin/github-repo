@@ -42,8 +42,9 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
   5b. repos.json's machine_account (the other Mac's login) invited with push — not for --owner;
      bin/repos --clone on the other Mac accepts it. Until then the other Mac cannot clone the repo.
   6. A line in the layer's repos.json, launched through knowledge-commit --open/--in like any
-     layer change, so both machines' bin/repos know it (hosts: both, the laptop only for
-     --owner; a Remote Control host on each by default, bin/rc-hosts).
+     layer change, so both machines' bin/repos know it (hosts: none for a repo an open scope takes,
+     which inherits its scope's berths or the fleet; wharf/hosts for one no scope or a confidential
+     scope takes; the laptop only for --owner; a Remote Control host on each by default, bin/rc-hosts).
 
 --dry-run says what it would do and does nothing. Stdlib only; token and API from hooks/common.py.
 """
@@ -185,8 +186,9 @@ def main():
         sys.exit(f"github-repo: '{name}' is not a GitHub repo name — pass --name")
 
     try:
-        reg = json.loads(REGISTRY.read_text())["repos"]
-    except (OSError, ValueError, KeyError) as e:
+        doc = json.loads(REGISTRY.read_text())
+        reg = doc["repos"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
         sys.exit(f"github-repo: the registry {REGISTRY} is unreadable ({type(e).__name__}) — fix it, then call this")
     if REGISTRY_REPO not in reg:
         sys.exit(f"github-repo: the registry {REGISTRY} does not sit in a checkout it lists ({REGISTRY_REPO}) — "
@@ -197,7 +199,8 @@ def main():
     if org and org.lower() == owner.lower():
         org = None  # --owner <the registry's owner> is the default, not an org
     where = org or owner
-    hosts = [common.LAPTOP] if org else HOSTS
+    key = str(repo.relative_to(PROJECTS)) if PROJECTS in repo.parents else None
+    hosts = clone_hosts(key, doc, org)
     # GitHub logins are case-insensitive: compare them so
     if adopted and adopted.split("/")[0].lower() != where.lower():
         sys.exit(f"github-repo: {repo} already has an origin ({adopted}) — not {where}'s, nothing to do")
@@ -211,7 +214,6 @@ def main():
         again = " ".join([str(repo)] + (["--name", name] if name != repo.name else []) + (["--owner", org] if org else []))
         sys.exit(f"github-repo: this machine's GitHub token is {login or 'missing'}, not {owner} — a repo is "
                  f"created under whoever asks. Run on the laptop: {MOD}/bin/github-repo {again}")
-    key = str(repo.relative_to(PROJECTS)) if PROJECTS in repo.parents else None
     if key and key in reg:
         sys.exit(f"github-repo: repos.json already lists {key} — its GitHub repo should exist: bin/repos --clone")
     if adopted:
@@ -228,7 +230,7 @@ def main():
             sys.exit(f"github-repo: {adopted} has no main on GitHub — push main first, then run this again")
         if dry:
             say((f"would invite {machine} to {adopted} and " if not org else "would ")
-                + f"register {key} in repos.json (hosts: {', '.join(hosts)})")
+                + f"register {key} in repos.json ({hosts_said(hosts)})")
             return
         if not org and not invite(adopted, tok):
             sys.exit(f"github-repo: {key} not registered — the other Macs could not clone it until {machine} is invited")
@@ -242,7 +244,7 @@ def main():
             f"push main ({git(repo, 'rev-list', '--count', 'main').stdout.strip()} commits), "
             + dry_protection(repo, org)
             + "install pre-push" + ("" if org else f", invite {machine}")
-            + (f", register {key} in repos.json (hosts: {', '.join(hosts)})" if key else ""))
+            + (f", register {key} in repos.json ({hosts_said(hosts)})" if key else ""))
         return
     if st == 200:
         if found.get("size", 0) or common.api("GET", f"/repos/{slug}/commits?per_page=1", tok=tok)[0] == 200:
@@ -307,6 +309,30 @@ def main():
     register(key, (created or {}).get("full_name") or slug, name, hosts)
 
 
+def clone_hosts(key, doc, org):
+    """The `hosts` a new registry line for KEY carries, or None for none. An org repo is an employer's: the laptop
+    alone, written. A repo every scope that takes it leaves open (none confidential, by the core's own rule, an open
+    umbrella included) inherits its scope's berths, an open scope with none the fleet (the core's repo_host_policy):
+    an explicit list there would narrow every new repo off the nodes the registry's open scopes reach (the
+    scope-only-berths finish loop's (d), scope-hosts-readers). A repo no scope takes, or one a confidential scope
+    takes, keeps wharf/hosts written: with no list the first clones nowhere (wharf's repos --clone) and the second
+    on no host by inheritance. A registry DOC that does not read as one keeps it written too."""
+    if org:
+        return [common.LAPTOP]
+    scopes = doc.get("scopes") if isinstance(doc, dict) else None
+    if not key or not isinstance(scopes, dict) or common.registry_malformed(doc):
+        return HOSTS
+    taking = [sc for n, sc in scopes.items()
+              if isinstance(sc, dict) and common.scope_of_repo(key, reg={"scopes": {n: sc}})[0] == n]
+    if not taking or any(sc.get("confidential") is True for sc in taking):
+        return HOSTS
+    return None
+
+
+def hosts_said(hosts):
+    return "hosts: inherited from its scope" if hosts is None else f"hosts: {', '.join(hosts)}"
+
+
 def invite(slug, tok):
     """The machine account a collaborator with push — invited here, accepted by bin/repos --clone
     on the other Mac. Without it the other Mac's clone reads "Repository not found" (nine repos, 2026-10-07)."""
@@ -330,7 +356,9 @@ def register(key, slug, name, hosts=HOSTS):
         return
     path = Path(wt) / "repos.json"
     text = path.read_text()
-    line = f'    {json.dumps(key)}: {{"github": {json.dumps(slug)}, "hosts": {json.dumps(hosts)}}}'
+    # no `hosts` where clone_hosts gives none: the repo inherits its open scope's berths (or the fleet)
+    hosts_part = "" if hosts is None else f', "hosts": {json.dumps(hosts)}'
+    line = f'    {json.dumps(key)}: {{"github": {json.dumps(slug)}{hosts_part}}}'
     new, n = re.subn(r"\n  \}\n\}\s*$", ",\n" + line + "\n  }\n}\n", text, count=1)
     if not n:  # `repos` is not the file's last block: the fix is the repo-regatta branch's, unlaunched
         say(f"⚠ repos.json in {wt} does not end with the repos block — add {key} to it by hand")

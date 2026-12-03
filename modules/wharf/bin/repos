@@ -137,16 +137,9 @@ def clones_here(name, spec, host=None):
     reg, torn = common.read_registry()
     if torn or reg is None:
         return False
-    # Use the same snapshot for clone hosts and scope berths.
+    # Use the same snapshot for clone hosts and scope berths; the rule itself is the core's (rc-hosts reads it too)
     reg = dict(reg, repos=dict(reg.get("repos") or {}, **{name: spec}))
-    hosts, deciding, _ = common.repo_host_policy(name, reg)
-    if hosts is None:   # the fleet inherits; a confidential scope without berths never clones by inheritance
-        if deciding is not None:
-            return False
-        # only through a scope that takes it: a repo in no scope with no `hosts` clones nowhere (main's default)
-        return any(isinstance(sc, dict) and common.scope_of_repo(name, reg={"scopes": {n: sc}})[0] == n
-                   for n, sc in (reg.get("scopes") or {}).items())
-    return (host or common.host_name()).lower() in {h.lower() for h in hosts}
+    return common.repo_clones_on(name, reg, host or common.host_name())
 
 
 def status(name, spec, fetch):

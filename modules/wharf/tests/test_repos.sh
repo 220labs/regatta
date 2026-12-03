@@ -1059,6 +1059,34 @@ sys.exit(1 if fails else 0)
 EOF
 
 
+# ---- github-repo: a new repo an open scope takes carries no `hosts` (scope-hosts-readers, the finish loop's (d)) ----
+echo "github-repo: the clone hosts a new registry line carries"
+HOME="$T/home" python3 - "$B" <<'EOF' || fails=$((fails+1))
+import importlib.machinery, importlib.util, sys
+B = sys.argv[1]
+l = importlib.machinery.SourceFileLoader("gr", f"{B}/github-repo"); s = importlib.util.spec_from_loader("gr", l)
+gr = importlib.util.module_from_spec(s); l.exec_module(gr)
+gr.HOSTS = ["laptop", "studio"]
+doc = {"repos": {}, "scopes": {"open": {"repos": ["*"]}, "kit": {"repos": ["kit-*"], "berths": ["studio"]},
+                               "sec": {"repos": ["acme-*"], "confidential": True, "berths": ["laptop"]}}}
+fails = 0
+for key, d, org, want, label in (
+        ("new", doc, None, None, "an open umbrella takes it: no hosts, its scope's berths or the fleet inherited"),
+        ("kit-two", doc, None, None, "an open scope with berths takes it: no hosts, those berths inherited"),
+        ("acme-two", doc, None, ["laptop", "studio"], "a confidential scope takes it, an open umbrella beside: wharf/hosts written"),
+        ("new", {"repos": {}, "scopes": {}}, None, ["laptop", "studio"], "no scope takes it: wharf/hosts written (it would clone nowhere)"),
+        ("new", doc, "Org", [gr.common.LAPTOP], "an org repo: the laptop alone, written"),
+        ("new", {"repos": {}, "scopes": {"sec": {"repos": 5, "confidential": True}}}, None, ["laptop", "studio"],
+         "a registry that will not read as one: wharf/hosts written")):
+    got = gr.clone_hosts(key, d, org)
+    ok = got == want
+    print(f"  {'ok  ' if ok else 'FAIL'} clone_hosts: {label} [{got}]")
+    fails += not ok
+ok = gr.hosts_said(None) == "hosts: inherited from its scope" and gr.hosts_said(["a", "b"]) == "hosts: a, b"
+print(f"  {'ok  ' if ok else 'FAIL'} hosts_said names the inherited case")
+sys.exit(1 if fails + (not ok) else 0)
+EOF
+
 echo "repos --branches: the fence (knowledge-layers S4)"
 # A made-up confidential scope `node` (repo sec) and an open `pub` (repo open), each with one idle
 # claude/* branch, under a scratch HOME; no origin, so no PR lookup.

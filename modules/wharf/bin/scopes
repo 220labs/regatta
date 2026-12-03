@@ -284,7 +284,13 @@ def window_faults(repos, scopes, windows, known=()):
 
 def faults(repos, scopes, windows=None, known=()):
     out, seen, files = [], {}, {}
+    # the core's host policy raises on a confidential scope whose repos is no list of strings: such a registry is
+    # named here, and no yard is judged against it (scope-hosts-readers' finish review)
+    torn = common.registry_malformed({"scopes": scopes})
     for name, scope in scopes.items():
+        ms = scope.get("repos")
+        if ms is not None and not (isinstance(ms, list) and all(isinstance(m, str) for m in ms)):
+            out.append(f"scope {name}'s repos is {ms!r}, not a list of repo keys")
         first = (scope.get("repos") or [None])[0]
         if not first or is_glob(first):
             out.append(f"scope {name}'s first entry must name its anchor outright, not {first!r}")
@@ -323,14 +329,19 @@ def faults(repos, scopes, windows=None, known=()):
         yard = scope.get("yard")
         if "yard" in scope and yard is not None and not (isinstance(yard, str) and yard):
             out.append(f"scope {name}'s yard is {yard!r}, not a host or null")
-        elif yard and scope.get("confidential") is True and first and not is_glob(first):
+        elif yard and scope.get("confidential") is True and first and not is_glob(first) and not torn:
             # the yard keeps the ship's plan, its pinned blueprint and its workers' worktrees: a
             # confidential scope's yard is a host its anchor (the knowledge repo) is on, so the
             # node's text stays on the Macs the registry already says hold it
-            hosts = (repos.get(first) or {}).get("hosts")
-            if not (isinstance(hosts, list) and yard in hosts):
+            # "is on" by the core's clone rule: an anchor with no `hosts` inherits its scope's berths, so a registry
+            # that drops the list names no false fault (scope-hosts-readers); an explicit list stands as written
+            spec = repos.get(first) if isinstance(repos.get(first), dict) else {}
+            if not common.repo_clones_on(first, {"repos": repos, "scopes": scopes}, yard):
+                inherited = "hosts" not in spec and isinstance(scope.get("berths"), list)
+                hosts = scope["berths"] if inherited else spec.get("hosts")
+                said = ", ".join(h for h in hosts if isinstance(h, str)) if isinstance(hosts, list) else ""
                 out.append(f"confidential scope {name}'s yard {yard} is not a host its anchor {first} is on"
-                           f" ({first}'s hosts: {', '.join(hosts) if isinstance(hosts, list) and hosts else 'none listed'})")
+                           f" ({first}'s {'inherited berths' if inherited else 'hosts'}: {said or 'none listed'})")
     for key in repos:
         if key not in seen:
             out.append(f"{key} is in no scope — add it to \"scopes\" in repos.json")
