@@ -836,7 +836,8 @@ def run_suite(T: Path) -> None:
         [sys.executable, str(lonely / "bin" / "comms"), "check"],
         cwd=str(T),
         env={"PATH": os.environ.get("PATH", ""), "HOME": str(T / "nohome"),
-             "REGATTA_CONFIG": str(T / "nocfg"), "CLAUDE_CONFIG_DIR": str(T / "nocl")},
+             "REGATTA_CONFIG": str(T / "nocfg"), "CLAUDE_CONFIG_DIR": str(T / "nocl"),
+             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(T / "pycache")},
         capture_output=True, text=True, timeout=10,
     )
     check("core missing exits 2 with clear message",
@@ -850,7 +851,8 @@ def run_suite(T: Path) -> None:
         [sys.executable, str(MOD / "bin" / "comms"), "accounts"],
         cwd=str(T),
         env={"PATH": os.environ.get("PATH", ""), "HOME": str(T / "nohome"),
-             "REGATTA_CONFIG": str(half), "CLAUDE_CONFIG_DIR": str(T / "nocl")},
+             "REGATTA_CONFIG": str(half), "CLAUDE_CONFIG_DIR": str(T / "nocl"),
+             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(T / "pycache")},
         capture_output=True, text=True, timeout=10,
     )
     check("an incomplete overlay config exits 2 in one line, no traceback",
