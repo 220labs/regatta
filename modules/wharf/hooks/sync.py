@@ -111,12 +111,15 @@ other non-empty value skips it, and so does CLAUDE_HOOK_NO_GITHUB (a suite keeps
 At every start too, after the fast-forwards, the overlay's `bootstrap.sh --config` where its checkout moved since the
 config dir's last --config (config-on-move, 2026-12-02: the owner's "config reaches every host with no new tool";
 nothing re-ran it after a pull, so values drifted from the table): the overlay is the `regatta/overlay` marker's
-checkout, only its primary on its main branch (never a worktree's copy of the table), and "moved" is its HEAD against
+checkout, only its primary on its main branch with no tracked edits (never a worktree's copy of the table, nor an
+unlanded one), and "moved" is its HEAD against
 `regatta/.config-at`, the `<overlay> <sha>` its last --config here ran at, so a move by any road counts (this pass,
 /finish's merge, health --ff-only) and a first start after this landed runs it once. A detached child runs it,
 bounded by REGATTA_CONFIG_BUDGET seconds (300; its process group killed past that, never waited on), one at a time
-(a lock beside the stamp), its output in `regatta/.config-run.log` (0600); the stamp is written whatever it did, so a
-failing table is said once at a later start, then waits for the next move. Only under claude-host, the core's
+(a lock beside the stamp), its output in `regatta/.config-run.log` (0600); the stamp is written whatever --config did,
+so a failing table is said once at a later attended start (never an unattended one), then waits for the next move. Never
+while `lighthouse/drive` dangles or its probe gives no answer within 10 s (Drive away: --config would drop every Drive
+link and exit 0): no run, no stamp, the next start tries again. Only under claude-host, the core's
 claude_host(): --config opens the config dir's Drive links, which an ungranted responsible process blocks on with a
 prompt nobody sees (the root AGENTS.md's Drive-link trap); off macOS it is never True, so a Linux node's sessions leave
 it to node-up's timer pass, which puts the node's own keys back around it. REGATTA_CONFIG_ON_MOVE works as
@@ -1602,7 +1605,7 @@ def config_due():
         return None   # a worktree's copy (or no checkout): only the primary's table is the one the owner landed
     if git(prim, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main_branch(prim):
         return None   # a detached (pinned) or other branch: its table is no landed one
-    if git(prim, "status", "--porcelain", "-uno").stdout.strip():
+    if git(prim, "--no-optional-locks", "status", "--porcelain", "-uno").stdout.strip():
         return None   # tracked edits on the primary: what --config would read is no landed table either
     sha = git(prim, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
     if not sha:
@@ -1613,6 +1616,22 @@ def config_due():
     except OSError:
         pass
     return prim, sha
+
+
+def drive_away(link, wait=10):
+    """True where the config dir's lighthouse/drive link dangles, or a stat through it gives no answer within WAIT
+    seconds (a wedged File Provider): probed in a child never waited on past that, so the lock is never held on a stat
+    that does not return. A plain file or no link: False (not a Drive host)."""
+    if not os.path.islink(link):
+        return False
+    try:
+        p = subprocess.Popen(["test", "-e", str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        return p.wait(timeout=wait) != 0
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return True
 
 
 def config_run(root, sha):
@@ -1636,11 +1655,10 @@ def config_run(root, sha):
             pass
         if git(root, "rev-parse", "-q", "--verify", "HEAD").stdout.strip() != sha:
             return   # moved again since the start judged it: the next start runs the newer one
-        drive = cfg / "lighthouse" / "drive"
-        if drive.is_symlink() and not drive.exists():
+        if drive_away(cfg / "lighthouse" / "drive"):
             # Drive away (a start before it mounts): --config removes every link whose target is missing and exits 0,
             # so a run now would drop lighthouse/drive, regatta/secrets and the rest until the next move. No run, no
-            # stamp: the next start tries again. Checked here, in the detached child, as the stat may block.
+            # stamp: the next start tries again.
             return
         log = cfg / CONFIG_LOG
         tmp = log.with_name(f".{log.name}.{os.getpid()}.tmp")
@@ -1651,7 +1669,13 @@ def config_run(root, sha):
             out.write(f"== {time.strftime('%Y-%m-%d %H:%M:%S')} {root}/bootstrap.sh --config at {sha[:12]}\n")
             out.flush()
             try:
-                p = subprocess.Popen(["bash", str(root / "bootstrap.sh"), "--config"], cwd=str(root),
+                # the overlay and the core config_due judged, whatever HOME says (a suite that moves HOME would
+                # otherwise have bootstrap.sh rewrite the marker to a projects folder under the moved home)
+                env = dict(os.environ, REGATTA_OVERLAY=str(root))
+                core = Path(common.__file__).resolve().parents[3]   # <checkout>/modules/regatta/hooks/common.py
+                if (core / "modules" / "regatta").is_dir():
+                    env["REGATTA_CHECKOUT"] = str(core)
+                p = subprocess.Popen(["bash", str(root / "bootstrap.sh"), "--config"], cwd=str(root), env=env,
                                      stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                      start_new_session=True)
                 try:
