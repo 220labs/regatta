@@ -570,23 +570,31 @@ jobs:
     timeout-minutes: 5
     outputs:
       ids: ${{ steps.ids.outputs.ids }}
+      routing: ${{ steps.ids.outputs.routing }}
     steps:
       - uses: actions/checkout@v4
       - name: the Linux list
         id: ids
+        env:
+          CI_LINUX_RUNS_ON: ${{ vars.CI_LINUX_RUNS_ON }}
         # the whole list: a night judges main, not a change; a refusal fails here, never as an empty matrix
         run: |
           ids="$(bash .github/ci/share.sh linux-ids)" || { echo "::error::share.sh gave no Linux list"; exit 1; }
           echo "ids=$ids" >> "$GITHUB_OUTPUT"
+          routes="$(python3 .github/ci/linux-routing.py "$ids")"
+          echo "routing=$routes" >> "$GITHUB_OUTPUT"
   nightly-linux:
+    # The same temporary policy as PRs: main's heavy suites face the same runners and host load.
+    name: nightly-linux (${{ matrix.id }})
     needs: nightly-plan
-    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
     # check-linux.yml's suite job's: 70, its step 60 (queue-halves, 2026-12-02), the queue halves 120 and 110
     timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 70 }}
     strategy:
       fail-fast: false
       matrix:
         id: ${{ fromJSON(needs.nightly-plan.outputs.ids) }}
+        include: ${{ fromJSON(needs.nightly-plan.outputs.routing || '[]') }}
     steps:
       - uses: actions/checkout@v4
       # check-linux.yml's toolchain: Node 22, the pinned claude CLI, PyYAML, a git identity, and on a self-hosted

@@ -742,7 +742,7 @@ class Workflow(unittest.TestCase):
         cond = re.search(r"\n    if: >-\n((?:      [^\n]+\n)+)", plan)
         self.assertEqual(" ".join(cond[1].split()), split)
         self.assertIn("matrix: ${{ fromJSON(" + split + " && '", text)
-        self.assertIn("\n    needs: nightly-plan\n    runs-on: ${{ fromJSON(vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}\n", lx)
+        self.assertIn("\n    needs: nightly-plan\n    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}\n", lx)
         self.assertIn("\n      fail-fast: false\n      matrix:\n        id: ${{ fromJSON(needs.nightly-plan.outputs.ids) }}\n", lx)
         self.assertEqual(re.findall(r"\n      - name: (nightly [^\n]+)\n", lx), ["nightly ${{ matrix.id }}"])
         self.assertIn('bash .github/ci/share.sh linux "$ID"', lx)

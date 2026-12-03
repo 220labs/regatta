@@ -3787,8 +3787,9 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
 
 CAPS_KEY = "ci-runner-caps.json"
 CAP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+MATRIX_LED = re.compile(r"\bmatrix\.", re.I)   # a runs-on whose value a matrix row may set
 VAR_IN_RUNS_ON = re.compile(r"vars\.([A-Za-z_][A-Za-z0-9_]*)", re.I)   # GitHub's contexts ignore case
-BY_VARIABLE = re.compile(r"\$\{\{\s*(?:fromJSON\(\s*)?vars\.\w+(?:\s*\|\|\s*vars\.\w+)*"
+BY_VARIABLE = re.compile(r"\$\{\{\s*(?:fromJSON\(\s*(?:matrix\.runs_on\s*\|\|\s*)?)?vars\.\w+(?:\s*\|\|\s*vars\.\w+)*"
                          r"(?:\s*\|\|\s*'\"(?:ubuntu|macos|windows)-[\w.-]+\"')?\s*\)?\s*\}\}", re.I)
 
 
@@ -3943,7 +3944,9 @@ def literal_runs_on(texts):
     for f, text in texts:
         for m in RUNS_ON_LINE.finditer(text):
             v = yaml_value(m.group(2))
-            if by_variable(v):
+            # a matrix value ahead of the variable (`fromJSON(matrix.runs_on || vars.X)`) is routed_vars'
+            # too, and stays unread here: its rows may name any label, which caps and install still guard
+            if by_variable(v) and not MATRIX_LED.search(v):
                 continue
             labels = flow_labels(v) if v else block_labels(text, m.end())
             if not all(CAP_RE.fullmatch(l) for l in labels or ()):
@@ -3954,7 +3957,14 @@ def literal_runs_on(texts):
 
 def by_variable(value):
     """Whether a runs-on routes on repository variables alone: this tool's forms, or a chain of `vars.`
-    with at most a hosted image behind it (`${{ fromJSON(vars.A || vars.B) }}`, `${{ vars.A }}`)."""
+    with at most a hosted image behind it (`${{ fromJSON(vars.A || vars.B) }}`, `${{ vars.A }}`). Inside
+    fromJSON, `matrix.runs_on` alone may lead the chain (`fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON
+    || …)`): the Linux jobs' temporary routing (heavy-suites-fast, `.github/ci/linux-fast.json`), whose
+    helper narrows the variable's labels only with GitHub's automatic ones (ARM64) and refuses any other,
+    so the variable's labels are all caps can strand. literal_runs_on still lists that form as unread, so a
+    label its text names keeps caps' refusal and install's keep in any repo; what caps does not judge is
+    whether some runner still carries the variable's labels plus the automatic one; any other matrix key
+    stays unread."""
     return bool(var_form(value) or BY_VARIABLE.fullmatch(value))
 
 

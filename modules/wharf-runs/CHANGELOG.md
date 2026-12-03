@@ -41,6 +41,9 @@
   writes after the merge never change the land's exit.
 - `handover.facts` reads a changed docs/ file holding a `keel choice` scaffold blank as open, as autofinish's landing
   does: the handed and yard roads read that list alone, so a done build carrying a blank doc no longer hands over.
+- `test_check.sh`'s workflow model expands a matrix whose keys or `include` are expressions, reads a job id holding a
+  hyphen and text with expressions inside it, so it judges the nightly's Linux jobs one per suite: a heavy id on the
+  lane's labels plus `.github/ci/linux-fast.json`'s, any other on the lane's alone.
 - The lander's stand road reads autofinish's own scaffold-blank hold (`_open_d_items`) as the owner's, DEAD_ROAD_RC,
   whatever keel's stand list says: an answered scaffold with a blank row, or an unfilled one the list omits, no longer
   spends a relaunch the same hold stops.

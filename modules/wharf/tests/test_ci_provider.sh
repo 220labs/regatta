@@ -4618,14 +4618,38 @@ import json, re, sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 ro = d["jobs"]["suite"]["runs-on"]
 print(ro)
-m = re.fullmatch(r"\$\{\{ fromJSON\(vars\.(\w+) \|\| '(.*)'\) \}\}", ro)
+m = re.fullmatch(r"\$\{\{ fromJSON\(matrix\.runs_on \|\| vars\.(\w+) \|\| '(.*)'\) \}\}", ro)
 name, default = m.group(1), m.group(2)
 # GitHub's `||` takes the variable unless it is unset or empty, and fromJSON parses what it gets
 for v in ({}, {name: ""}, {name: '["self-hosted","Linux","linux-share"]'}):
     print(json.dumps(json.loads(v.get(name) or default)))
 PY
-  check "$(sed -n 1p "$T/out")" "\${{ fromJSON(vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}" "the suite job's runs-on reads the repository variable"
+  check "$(sed -n 1p "$T/out")" "\${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}" "the suite job's runs-on reads the temporary override, then the repository variable"
   check "$(sed -n 2,4p "$T/out" | tr '\n' '|')" '"ubuntu-latest"|"ubuntu-latest"|["self-hosted", "Linux", "linux-share"]|' "…unset or empty: GitHub's hosted ubuntu-latest; set: the runner's labels"
+  # heavy-suites-fast: a matrix value ahead of the variable is still a variable route to the tool, so caps judges
+  # the Linux jobs by CI_LINUX_RUNS_ON as before; the matrix-led form is also listed unread (its rows may name any
+  # label), and it is the only unread runs-on of this repo's workflows
+  check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("cp", sys.argv[1]); c=u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c); import glob; t=[(f, open(f).read()) for f in sorted(glob.glob(sys.argv[2] + "/.github/workflows/*.yml"))]; print(c.by_variable("${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '"'"'\"ubuntu-latest\"'"'"') }}"), c.by_variable("${{ fromJSON(matrix.runs_on) }}"), c.by_variable("${{ fromJSON(matrix.box || vars.CI_RUNS_ON) }}"), c.by_variable("${{ matrix.runs_on || vars.CI_RUNS_ON }}"), sorted({v.startswith("${{ fromJSON(matrix.runs_on || vars.") for _, v, labels, _ in c.literal_runs_on(t) if labels is None}))' "$CP" "$M/../..")" \
+    "True False False False [True]" "…matrix.runs_on ahead of the variable reads as the variable's route; alone, another key or outside fromJSON it does not; only the matrix-led form is unread"
+  # …so a matrix-led runs-on whose rows name gpu keeps caps' refusal to take gpu off its only runner (main's guard)
+  cat > "$T/gpu.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("cp", sys.argv[1]); c = u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c)
+wf = ("jobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_RUNS_ON) }}\n    strategy:\n      matrix:\n"
+      "        id: [a, b]\n        include:\n          - id: b\n            runs_on: '[\"self-hosted\",\"gpu\"]'\n")
+c.load_caps = lambda: {"box1": ["linux-share"]}
+c.slug = lambda repo: "o/r"
+lab = lambda n, t="custom": {"name": n, "type": t}
+c.runners_of = lambda s: ([{"id": 1, "name": "box1", "labels": [lab("self-hosted", "read-only"), lab("Linux", "read-only"),
+                                                                 lab("gpu"), lab("linux-share")]}], None)
+c.variable = lambda s, name, timeout=None: ('["self-hosted","linux-share"]', None)
+try:
+    c.caps(".", True, texts=[("gpu.yml", wf)])
+    print("written")
+except c.Refusal as e:
+    print("refused" if "names gpu" in str(e) else "refused otherwise: %s" % e)
+PY
+  check "$(python3 "$T/gpu.py" "$CP" 2>&1 | tail -1)" "refused" "…a matrix-led runs-on whose rows name gpu: caps refuses to take gpu off its only runner"
   check "$(grep -c 'export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp"' "$WF")" "1" "…a self-hosted job's suite step keeps to the job's own HOME and TMPDIR"
   check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("cp", sys.argv[1]); c=u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c); print(c.LINUX_RUNS_VAR, c.trigger_reads_runs_on(sys.argv[2]))' "$CP" "$M/../..")" \
     "CI_LINUX_RUNS_ON True" "…the variable the pick moves, which it reads this checkout's workflow for"

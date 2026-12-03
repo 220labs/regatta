@@ -786,31 +786,46 @@ PYLINE
   # one live job reports `check` (none on a draft), a carried head's on the automerge lane, any other's
   # where check.yml ran it before the carry moved.
   cat > "$T/jobs.py" <<'PYJOBS'
-import itertools, json, re, sys
+import itertools, json, os, re, subprocess, sys
 import yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 def ev(expr, ctx):
     e = " ".join(str(expr).split())
     if "${{" not in e and not e.startswith(("(", "!", "github", "vars", "needs", "matrix", "inputs")): return e   # a literal name or label
+    if "${{" in e and not (e.startswith("${{") and e.endswith("}}") and e.count("${{") == 1):
+        # text with expressions inside it (`nightly-linux (${{ matrix.id }})`): each one's value as a string
+        return re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(ev("${{" + m[1] + "}}", ctx)), e)
     if e.startswith("${{"): e = e[3:-2]
     def value(m):
         v = ctx
         for k in m[0].split("."): v = v.get(k, "") if isinstance(v, dict) else ""
         return repr(v)
-    e = re.sub(r"\b(?:github|vars|needs|matrix|inputs)\.[\w.]+", value, e)
+    e = re.sub(r"\b(?:github|vars|needs|matrix|inputs)\.[\w.-]+", value, e)   # a job id may hold a hyphen (nightly-plan)
     e = e.replace("!cancelled()", "True").replace("fromJSON", "json.loads").replace("format(", "fmt(")
     e = re.sub(r"!(?!=)", " not ", e).replace("&&", " and ").replace("||", " or ")
     return eval(e, {"__builtins__": {}, "json": json, "True": True, "fmt": lambda f, *a: f.format(*a)})
-def matrix_of(job, ctx):
-    """The first entry of a job's matrix, as GitHub expands it (check.yml's nightly parts: `matrix.part` in the name),
-    or {} where the matrix is a list or reads from a job's outputs this model leaves empty"""
+def matrix_rows(job, ctx):
+    """A job's matrix as GitHub expands it: its keys' lists crossed, then each `include` entry merged into the rows
+    whose matrix values it matches, or added as a row of its own where it matches none (heavy-suites-fast: the
+    nightly's `include` adds a fast lane's `runs_on` to a heavy id's row). A matrix, a key or an `include` may be an
+    expression; [] where one reads from a job's outputs this model leaves empty"""
     m = (job.get("strategy") or {}).get("matrix")
     try:
         m = ev(m, ctx) if isinstance(m, str) else m
+        if not isinstance(m, dict): return []
+        m = {k: ev(v, ctx) if isinstance(v, str) else v for k, v in m.items()}
     except Exception:
-        return {}
-    inc = m.get("include") if isinstance(m, dict) else None
-    return dict(inc[0]) if inc else {}
+        return []
+    base = {k: v for k, v in m.items() if k not in ("include", "exclude")}
+    rows = [dict(zip(base, c)) for c in itertools.product(*base.values())] if base else []
+    for extra in m.get("include") or []:
+        hit = [r for r in rows if all(r[k] == extra[k] for k in base if k in extra)] if base else []
+        for r in hit: r.update({k: v for k, v in extra.items() if k not in base})
+        if not hit: rows.append(dict(extra))
+    return rows
+def matrix_of(job, ctx):
+    """The first entry of a job's matrix (check.yml's nightly parts: `matrix.part` in the name), or {}"""
+    return (matrix_rows(job, ctx) or [{}])[0]
 def needs_of(job):
     n = job.get("needs", [])
     return [n] if isinstance(n, str) else n
@@ -878,6 +893,18 @@ if judged != 2:   # each runner road's synchronize, carried
 # runners; Sunday's cron, a night without the share, and one whose share is on CircleCI (the nightly's Linux jobs run on
 # Actions only) keep the whole line's parts on the Mac and no Linux job
 # A hand start is a night too (night-dispatch, 2026-11-23): the weekday split by default, `whole` the Macs' whole line
+# heavy-suites-fast (2026-12-02): the nightly's Linux jobs take linux-routing.py's rows, so a heavy id runs on the
+# lane's labels plus linux-fast.json's, any other id on the lane's alone (and every id on the lane's once it is off)
+ci = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))), "ci")
+fast = json.load(open(os.path.join(ci, "linux-fast.json")))
+lane = ["self-hosted", "lx"]
+known = [l.split("#", 1)[0].strip() for l in open(os.path.join(ci, "linux-ids"))]
+night_ids = [fast["suites"][0], next(i for i in known if i and i not in fast["suites"])]
+routing = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(night_ids)], capture_output=True,
+                         text=True, check=True, env=dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane))).stdout.strip()
+plan_out = {"ids": json.dumps(night_ids), "routing": routing}
+def night_lane(i):
+    return lane + [l for l in fast["labels"] if l not in lane] if fast["enabled"] and i in fast["suites"] else lane
 for event, cron, whole, elsewhere, target, want_mac, want_linux in (
         ("schedule", "17 9 * * 1-6", None, "true", "actions", "check (nightly the macOS share)", True),
         ("schedule", "17 9 * * 0", None, "true", "actions", "check (nightly 1/3)", False),
@@ -887,23 +914,26 @@ for event, cron, whole, elsewhere, target, want_mac, want_linux in (
         ("workflow_dispatch", "", True, "true", "actions", "check (nightly 1/3)", False),
         ("workflow_dispatch", "", False, "", "actions", "check (nightly 1/3)", False)):
     vs = {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": '["full"]', "CI_RUNS_ON_AUTOMERGE": '["quick"]', "CI_SKIP_MAIN_PUSH": "",
-          "CI_LINUX_ELSEWHERE": elsewhere, "CI_LINUX_TARGET": target, "CI_LINUX_RUNS_ON": '["lx"]'}
+          "CI_LINUX_ELSEWHERE": elsewhere, "CI_LINUX_TARGET": target, "CI_LINUX_RUNS_ON": json.dumps(lane)}
     ctx = {"github": {"event_name": event, "event": {"schedule": cron, "repository": {"private": True}}}, "vars": vs, "needs": {},
            "inputs": {} if whole is None else {"whole": whole}}
     results, live = {}, []
     for jid, job in ordered:
-        ctx["needs"] = {n: {"result": results[n], "outputs": {}} for n in needs_of(job)}
+        ctx["needs"] = {n: {"result": results[n], "outputs": plan_out if n == "nightly-plan" else {}} for n in needs_of(job)}
         ctx["matrix"] = matrix_of(job, ctx)
         cond = str(job.get("if", "true"))
         runs = bool((STATUS.search(cond) or all(results[n] == "success" for n in needs_of(job))) and ev(cond, ctx))
         results[jid] = "success" if runs else "skipped"
-        if runs: live.append((ev(job.get("name", jid), ctx), jid, ev(job["runs-on"], ctx)))
+        for row in (matrix_rows(job, ctx) or [{}]) if runs else []:   # every row of a matrix job: one job each
+            ctx["matrix"] = row
+            live.append((ev(job.get("name", jid), ctx), jid, ev(job["runs-on"], ctx)))
     said = "a night, %s cron %s whole %s, share %s, target %s" % (event, cron, whole, elsewhere or "off", target)
     mac = [l for l in live if l[1] == "check"]
-    if mac != [(want_mac, "check", ["full"])]:
+    if mac[:1] != [(want_mac, "check", ["full"])] or any(l[2] != ["full"] for l in mac):
         print("  FAIL %s: the Mac job %s, not %s on full" % (said, mac, want_mac)); bad += 1
     lx = [l for l in live if l[1] in ("nightly-plan", "nightly-linux")]
-    if lx != ([("nightly-plan", "nightly-plan", ["quick"]), ("nightly-linux", "nightly-linux", ["lx"])] if want_linux else []):
+    if lx != ([("nightly-plan", "nightly-plan", ["quick"])] + [("nightly-linux (%s)" % i, "nightly-linux", night_lane(i))
+                                                              for i in night_ids] if want_linux else []):
         print("  FAIL %s: the Linux jobs %s" % (said, lx)); bad += 1
 print("bad=%d" % bad)
 PYJOBS

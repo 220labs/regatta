@@ -22,6 +22,14 @@
   through every later `pr ready`; `pr merge --board` refuses a PR that carries it.
 - A scope's knowledge home, its in_place git-ignored, is reviewed as the plain PR repo `pr route` says it is (evolve-in-place-followups; a changed rule, the finish skill's step 1 says so): review-gate's lane judges the in_place entries by `pr`'s new `entries_route` (the judge `pr route` prints, now taking a ref and a checkout), so a docs-only landing there takes the docs lane; only the vault keeps the full review. checkpoint's prompt note on such a main says nothing commits its ignored records, never `knowledge-commit` (which exits 2 there),
   judging the records it names (an untracked overlay's included) with `entries_route` in-process. sync.py's fast-forward of a main with in_place refuses, naming each, where origin adds a path under in_place that this checkout holds with other bytes (`ff_in_place_blockers`; an ignored file outside in_place, sync's own excluded overlay among them, or a byte-identical copy moves as before), and names the file git's own untracked-files refusal lists (read under `LC_ALL=C`), so an ignored same-day draft is never replaced in silence by the landed copy. github-repo's main_reader gains the core's `tree`.
+- Heavy Linux suites temporarily take extra runner labels from `.github/ci/linux-fast.json` on self-hosted PR
+  and nightly matrices; its `enabled` switch restores the normal share in one edit. Hosted defaults, scope and
+  timeout caps are preserved. Offline routing tests exercise both workflow planners and runner eligibility.
+  A PR head forked before the helper runs on the lane alone. `ci-provider`'s `by_variable` reads
+  `fromJSON(matrix.runs_on || vars.…)` as the variable's route, and `literal_runs_on` still lists that runs-on
+  unread (its rows may name any label), so `--runner caps` and `install` judge those jobs by the variable's
+  labels as before and keep the guard on a label the file's text names; the helper refuses any extra label but
+  GitHub's architecture ones, which caps never holds.
 - `ci-provider --runner install`'s Linux image bakes each check-linux job's tools (Node 22, the claude CLI at
   check.yml's pin, ruff and shellcheck at tools.json's) and a seed of main's history, and check-linux's suite job
   checks out the PR head and main alone over that seed, actions/checkout only where it cannot: no download in the

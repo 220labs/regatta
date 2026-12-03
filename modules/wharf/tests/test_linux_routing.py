@@ -1,0 +1,141 @@
+"""Exercise the real Linux routing policy and its PR/nightly workflow consumers offline."""
+import copy
+import json
+import os
+import runpy
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+CI = ROOT / ".github/ci"
+ROUTING = runpy.run_path(str(CI / "linux-routing.py"))
+BASE = ["self-hosted", "Linux", "linux-share"]
+
+
+class LinuxRouting(unittest.TestCase):
+    def setUp(self):
+        self.committed_policy = json.loads((CI / "linux-fast.json").read_text())
+        self.policy = copy.deepcopy(self.committed_policy)
+        # Keep checking both modes after the real switch is turned off, without a test edit.
+        self.policy["enabled"] = True
+        self.ids = [line.split("#", 1)[0].strip() for line in (CI / "linux-ids").read_text().splitlines()]
+        self.ids = [i for i in self.ids if i]
+
+    def rows(self, base=BASE, ids=None):
+        return ROUTING["include_rows"](self.ids if ids is None else ids, json.dumps(base), self.policy, set(self.ids))
+
+    def test_only_heavy_suites_match_the_fast_pool(self):
+        # Synthetic inventory with the brief's label topology; no runner API or live change.
+        # the expected set and labels come from the policy itself, its one home (the brief)
+        fast = {v.lower() for v in BASE + self.policy["labels"]}
+        slow = {v.lower() for v in BASE + ["X64"]}
+        overrides = {r["id"]: json.loads(r["runs_on"]) for r in self.rows()}
+        self.assertEqual(set(overrides), set(self.policy["suites"]))
+        for suite in self.ids:
+            labels = {v.lower() for v in overrides.get(suite, BASE)}
+            self.assertTrue(labels <= fast, suite)
+            self.assertEqual(labels <= slow, suite not in overrides, suite)
+
+    def test_scoping_never_adds_unselected_suites(self):
+        self.assertEqual([r["id"] for r in self.rows(ids=["helm", "atlas"])], ["helm"])
+        self.assertEqual(self.rows(ids=["atlas"]), [])
+
+    def test_single_switch_restores_every_base_runner(self):
+        self.policy["enabled"] = False
+        self.assertEqual(self.rows(), [])
+
+    def test_hosted_images_and_unset_variable_keep_the_fallback(self):
+        for base in ("ubuntu-latest", ["ubuntu-latest"], "ubuntu-24.04"):
+            with self.subTest(base=base):
+                self.assertEqual(self.rows(base), [])
+        self.assertEqual(ROUTING["include_rows"](self.ids, "", self.policy, set(self.ids)), [])
+
+    def test_a_label_list_without_the_self_hosted_word_is_a_lane(self):
+        # ci-provider reads any label list as a self-hosted runner's, so the pick may write one without the word
+        lane = ["Linux", "linux-share"]
+        heavy = self.policy["suites"][0]
+        light = next(i for i in self.ids if i not in self.policy["suites"])
+        self.assertEqual({r["id"]: json.loads(r["runs_on"]) for r in self.rows(lane, ids=[heavy, light])},
+                         {heavy: lane + self.policy["labels"]})
+
+    def test_an_older_pr_head_without_the_helper_runs_on_the_lane(self):
+        # check-linux's workflow comes from the merge commit, its checkout from the head: a head forked before
+        # this routing holds no helper, and its trigger must not fail after the pending status
+        jobs = yaml.safe_load((ROOT / ".github/workflows/check-linux.yml").read_text())["jobs"] \
+            if (ROOT / ".github/workflows/check-linux.yml").exists() else None
+        if jobs is None:
+            self.skipTest("the public twin has no private PR workflow")
+        step = next(s for s in jobs["trigger"]["steps"] if "linux-routing.py" in s.get("run", ""))
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "output"
+            env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(BASE), IDS=json.dumps(self.ids), GITHUB_OUTPUT=str(out))
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=temp, env=env, check=True, capture_output=True,
+                           text=True, timeout=30)
+            self.assertEqual(out.read_text(), "include=[]\n")
+
+    def test_preserves_lane_capabilities_and_case_insensitive_labels(self):
+        base = ["SELF-HOSTED", "Linux", "linux-share", "extra-capability", "arm64"]
+        self.assertTrue(all(json.loads(r["runs_on"]) == base for r in self.rows(base)))
+
+    def test_bad_configuration_fails_instead_of_widening(self):
+        for key, value in (("enabled", "true"), ("suites", ["unknown"]), ("labels", []),
+                           ("suites", ["helm", "helm"]), ("labels", ["ARM64", "arm64"]),
+                           ("labels", ["ARM64", "fast"]), ("labels", ["linux-share"])):
+            with self.subTest(key=key, value=value):
+                policy = copy.deepcopy(self.policy)
+                policy[key] = value
+                with self.assertRaises(ValueError):
+                    ROUTING["include_rows"](self.ids, json.dumps(BASE), policy, set(self.ids))
+        for raw in ("not-json", "null", "{}", "[]", '["self-hosted", 7]'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                ROUTING["include_rows"](self.ids, raw, self.policy, set(self.ids))
+
+    def test_cli_failure_emits_no_matrix(self):
+        env = dict(os.environ, CI_LINUX_RUNS_ON="not-json")
+        result = subprocess.run(["python3", str(CI / "linux-routing.py"), json.dumps(self.ids)],
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("linux-routing:", result.stderr)
+
+    def test_workflows_use_the_same_policy_without_changing_caps_or_job_names(self):
+        pr = ROOT / ".github/workflows/check-linux.yml"
+        # each job keeps the caps main gave it: 70/60, the queue halves 120/110 (queue-halves, 2026-12-02); routing
+        # changes neither
+        caps = ("${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 70 }}",
+                "${{ startsWith(matrix.id, 'wharf-runs-queue') && 110 || 60 }}")
+        workflows = [(ROOT / ".github/workflows/check.yml", "nightly-plan", "nightly-linux", "routing") + caps]
+        if pr.exists():   # the public twin has no private PR workflow
+            workflows.append((pr, "trigger", "suite", "include") + caps)
+        for path, plan, job, output, job_cap, step_cap in workflows:
+            with self.subTest(workflow=path.name):
+                jobs = yaml.safe_load(path.read_text())["jobs"]
+                suite = jobs[job]
+                self.assertEqual(suite["name"], job + " (${{ matrix.id }})")
+                self.assertEqual(suite["timeout-minutes"], job_cap)
+                self.assertIn(step_cap, [s.get("timeout-minutes") for s in suite["steps"]])
+                self.assertEqual(suite["runs-on"], '${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || \'"ubuntu-latest"\') }}')
+                self.assertEqual(suite["strategy"]["matrix"]["include"],
+                                 "${{ fromJSON(needs.%s.outputs.routing || '[]') }}" % plan)
+                step = next(s for s in jobs[plan]["steps"] if "linux-routing.py" in s.get("run", ""))
+                self.assertEqual(step["env"]["CI_LINUX_RUNS_ON"], "${{ vars.CI_LINUX_RUNS_ON }}")
+                self.assertEqual(jobs[plan]["outputs"]["routing"], "${{ steps.%s.outputs.%s }}" % (step["id"], output))
+                if job == "suite":
+                    self.assertEqual(step["if"], "steps.plan.outputs.road == 'actions'")
+                for base in ("", json.dumps(BASE)):
+                    with tempfile.TemporaryDirectory() as temp:
+                        result_file = Path(temp) / "output"
+                        env = dict(os.environ, CI_LINUX_RUNS_ON=base, IDS=json.dumps(self.ids), GITHUB_OUTPUT=str(result_file))
+                        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, env=env,
+                                       check=True, capture_output=True, text=True, timeout=30)
+                        values = dict(line.split("=", 1) for line in result_file.read_text().splitlines())
+                        expected = self.rows() if base and self.committed_policy["enabled"] else []
+                        self.assertEqual(json.loads(values[output]), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

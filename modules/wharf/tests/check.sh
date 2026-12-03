@@ -44,4 +44,6 @@ for s in peers test_pr test_pr_local_pass test_forge test_restack test_stuck tes
   fi
   bash "$D/$s.sh" || rc=1
 done
+echo "== Linux suite routing"
+python3 -B "$D/test_linux_routing.py" || rc=1
 exit $rc

@@ -37,6 +37,8 @@
   letter another source gave the item earlier in the week is git's copy however late the doc's commit lands, and a
   relay is named by the checkout that holds its cwd (`ask` logs the doc's checkout), so a skipper's or a subfolder's
   relay is no second decision beside git's copy.
+- The nightly workflow contract covers the shared temporary Linux routing override; nightly suite names and
+  the main-check reader's verdicts stay stable.
 - The Engine room shows a parked ledger job (queue-no-eat S3) as it shows a relayed one: its park in fixed words, Cancel only, never claimed or aged into Needs a hand; the built-in `keep` need is no chip, and the not-shown count names done jobs.
 - The backlog Course page carries every line helm did not write: a paragraph typed on GitHub under the
   header, Other items or Refused answers, an owner's own heading, and a D-item the owner added with its

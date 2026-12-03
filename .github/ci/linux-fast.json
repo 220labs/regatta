@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "suites": ["helm", "wharf-runs-queue-1", "wharf-runs-queue-2", "wharf-runs-core", "wharf-runs-vendor", "keel", "wharf"],
+  "labels": ["ARM64"],
+  "note": "Temporary speed proxy: no dedicated fast label exists in the measured inventory. A slow ARM64 host joining the share would break this routing. Set enabled to false to undo."
+}
