@@ -624,12 +624,13 @@ spec = importlib.util.spec_from_file_location("cc", sys.argv[1]); cc = importlib
 spec.loader.exec_module(cc)
 wt = sys.argv[2]; base = cc.git(wt, "rev-parse", "HEAD"); m = {"commands": {"suite.sh": ["lib/"]}}
 for c, sm in (("make check", {}), ('X="$(git rev-parse --show-toplevel)" bash suite.sh', m), ("bash suite.sh", {}),
-              ("bash suite.sh", m), ("bash $DIR/suite.sh", m), ("python3 ~acct-a/x/regatta check", {})):
+              ("bash suite.sh", m), ("bash $DIR/suite.sh", m), ("python3 ~acct-a/x/regatta check", {}),
+              ("bash suite.sh *.txt", m), ("bash suite.sh modules/{x,y}/lib", m), ("bash suite.sh --conf=notes.txt", m)):
     p, g = cc.files_of(c, wt, base, sm)
     print("%s=%s" % (",".join(x or "ALL" for x in p) or "-", ",".join(g) or "-"))
 PY2
-check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=- suite.sh=lib/* ALL=lib/* ALL=- " \
-  "a command reads the whole tree unless its words show modules or main's map names it; a computed word reads it all"
+check "$(python3 "$T/files.py" "$CC" "$MR" | tr '\n' ' ')" "ALL=- ALL=lib/* ALL=- suite.sh=lib/* ALL=lib/* ALL=- ALL=lib/* ALL=lib/* notes.txt,suite.sh=lib/* " \
+  "a command reads the whole tree unless its words show modules or main's map names it; a computed word, a glob or a brace reads it all, a --flag=path value is a path"
 
 echo "--main-red: what fails closed"
 # J <run> [<main run>]: exit and the whole verdict, never cut to a width: a long TMPDIR (a sandboxed session's) pushes a
@@ -743,6 +744,20 @@ W=$(mrb green 'printf "" > fails.txt; printf "exit 0\n" > host.sh')
 "$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
 check "$?:$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["note"])' "$T/green/main-red.json")" "0:nothing red: every command passed" "a green run: nothing to compare, land"
 check "$(ls "$T/green/main-red" 2>/dev/null | grep -c main)" "0" "…and no main run made for it"
+# a failed hand run of an UNRUN command sent the caller here: a pass on the compare's rerun is no red main shares
+cp -R "$T/green" "$T/green-unrun"; rm -rf "$T/green-unrun/main-red" "$T/green-unrun/main-red.json" "$T/green-unrun/main-red.md"
+python3 - "$T/green-unrun" <<'PY'
+import os, sys
+d = sys.argv[1]
+s = [l for l in open(os.path.join(d, "summary")) if not l.rstrip().endswith("bash host.sh")]
+s.insert(-1, "UNRUN bash host.sh\n")
+open(os.path.join(d, "summary"), "w").writelines(s)
+rows = [l for l in open(os.path.join(d, ".check-commands.tsv")) if not l.rstrip().endswith("bash host.sh")]
+open(os.path.join(d, ".check-commands.tsv"), "w").writelines(rows)
+PY
+"$B/check" "$W" --main-red "$T/green-unrun" > /dev/null 2>&1
+check "$?:$(verdict "$T/green-unrun" | grep -c 'the red that sent you here did not recur here')" "1:1" \
+  "an UNRUN command whose rerun here passes: stop, the caller's failed hand run stands"
 "$B/check" "$W" --main-red "$T/green" --only suite > /dev/null 2>&1
 check "$?:$(verdict "$T/green" | cut -c1-29)" "2:stop refused: --main-red runs" "--main-red with another run option: refused, and a stop record for a caller polling for one"
 "$B/check" "$W" --main-red "$T/green" > /dev/null 2>&1
@@ -818,6 +833,10 @@ printf '⚠ deprecated flag --x\nerror: case X broke\nok case A\n' > "$T/err-m.l
 check "$(python3 "$CC" cases "$T/err-b.log" | grep -c '^FAIL error line: error: case Y broke$'):$(python3 "$CC" cases "$T/err-m.log" | grep -c 'case Y')" "1:0" \
   "a lower-case \`error:\` line is a failing case, keyed by its text"
 echo "--main-red: how a log reads"
+# node:test's spec marks (✖ a failure, ✔ a pass) are cases: a new one never hides behind a shared trailing FAILED
+printf '✔ a\n✖ old case\n✖ new case broke\nFAILED\n' > "$T/mark-b.log"
+check "$(python3 "$CC" cases "$T/mark-b.log" | tr '\n' '|')" "FAIL error line: FAILED|FAIL new case broke|FAIL old case|ok a|" \
+  "a heavy cross mark is a failing case, a heavy check mark a passing one"
 cat > "$T/cases.log" <<'EOF'
   ok   a case
   FAIL b case: expected [x] got [y]

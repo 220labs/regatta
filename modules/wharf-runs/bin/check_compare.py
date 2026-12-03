@@ -30,23 +30,25 @@ D2-B: such a landing goes on when ALL of these hold, and stops as before otherwi
      modules/<m>/ reads those modules (a module stands for the code its suite tests); one that a scope map
      (.claude/check-scope.json, read from main's tree, so a branch cannot drop its own globs; a trailing `/` is the
      folder's every file) names reads its globs; any other command reads the whole tree, as does one with `.`, a
-     `$(…)`, a backtick or a variable but a leading HOME among its words: only what the words show is known, so a
+     `$(…)`, a backtick, a glob or brace, or a variable but a leading HOME among its words (a `--flag=path` word's value counts as a path): only what the words show is known, so a
      `make check`, a root script or a gate that reads the tree is touched by any change until main's map names it.
      The command's own in-tree path words always count beside a map's globs, and a `.` word reads the whole tree even
      where a map names the command, so a command with one (the publish gate, `overlay_refs.py .`, `todo-md lint .`)
      never lands on a change. And check's own scope (check_scope.py over the change, main's map at the base) must not
      run the command: a module's dependencies, a path the map places nowhere, a command no map names all reach it, as
      they reach it in a scoped run, so a red a scoped run reached never lands. Outside a repo whose main carries a
-     complete scope map (`.claude/check-scope.json`), check's scope runs every command, so nothing lands there yet:
-     regatta has no map and its uncovered commands all hold a `.`; the overlay has neither map nor modules/ (the landing
-     review of 2026-12-02, probed; TODO.md [main-red-yield]).
+     complete scope map (`.claude/check-scope.json`), check's scope runs every command bar a module suite whose module
+     the change missed, so nothing lands there yet: regatta's suites are all CI-covered (a stop) and its uncovered
+     commands all hold a `.`, so a regatta map alone lands nothing either; the overlay has neither map nor modules/
+     (the landing reviews of 2026-12-02 and -03, probed; TODO.md [main-red-yield]).
   3. Every command ran to a verdict: a refused, interrupted, killed (rc 128+), unrunnable (126, 127), unrun or
      unrecorded command is never a pass, and neither is a run whose summary has no end line.
 
 What fails closed (a stop, said in the record): a run without check's .check-run.json (one made before this); a log or
 summary that does not read; a failing command whose log yields no failure line in a form this file knows; a main run
 from another host, login or mode, or at a commit that is not main's at or after the branch's base; a branch run made at
-another HEAD than the worktree's, or with uncommitted work; a command red on CI.
+another HEAD than the worktree's, or with uncommitted work; a command red on CI; an UNRUN command whose rerun here
+passes (the caller's hand run of it failed: a second try is no red main shares).
 
 Why a red on CI stops (the protection, 2026-12-01): main's protection requires the PR's `check` (and `check-linux`)
 green, `pr merge` waits for them with an admin token too (wharf's pr, merge), and automerge merges only on green. A
@@ -91,15 +93,15 @@ DETAIL = re.compile(r": (?:expected \[|missing \[|unexpected \[|found \[|\[|no l
 FAIL_RE = [
     re.compile(r"^(?:FAIL|FAILED|ERROR)(?::\s*|\s+)(?!\()(.*)$"),   # never unittest's `FAILED (failures=2)` total
     re.compile(r"^not ok\b\s*(?:\d+\s*)?(?:-\s*)?(.*)$"),             # TAP
-    re.compile(r"^[✗✘]\s*(.*)$"),                           # a cross mark
+    re.compile(r"^[✗✘✖❌×]\s*(.*)$"),                       # a cross mark (✖: node:test's spec reporter)
     re.compile(r"^⚠\s*(.*)$"),                                   # a warning sign: `bootstrap.sh --check`'s problem line
 ]
 # any other line that reads as an error (`error: …`, `failed`, a cross mark) is a case too, keyed by its whole text: a
 # stray line both logs share (a `⚠` warning) must never stand for a failure the two logs word differently; unittest's
 # `FAILED (failures=N)` total is left out, its cases already counted (the landing review, 2026-12-02)
-ERRORISH = re.compile(r"\b(?:error|fail(?:ed|ure|ures)?)\b|[✗✘]", re.I)
+ERRORISH = re.compile(r"\b(?:error|fail(?:ed|ure|ures)?)\b|[✗✘✖❌]", re.I)
 TOTAL = re.compile(r"^FAILED \(")
-OK_RE = [re.compile(r"^ok\b\s*(?:\d+\s*-\s*)?(.+)$"), re.compile(r"^(.+?) \.\.\. ok$"), re.compile(r"^✓\s*(.+)$")]
+OK_RE = [re.compile(r"^ok\b\s*(?:\d+\s*-\s*)?(.+)$"), re.compile(r"^(.+?) \.\.\. ok$"), re.compile(r"^[✓✔]\s*(.+)$")]
 TRACEBACK = "Traceback (most recent call last):"
 CAP = 500   # cases kept per list in the JSON record; the report shows fewer
 
@@ -463,8 +465,13 @@ def files_of(command, wt, base, scope_map):
         if "$(" in w or "`" in w or "$" in re.sub(r"^(\$HOME|\$\{HOME\})(?=/|$)", "", w):
             whole = True
             continue
+        if w.startswith("-") and "=" in w:
+            w = w.split("=", 1)[1]   # `--root=lib`: the value is a path word like any other
         if not w or w.startswith(("~", "$", "-")):
             continue   # a path from the home folder is outside the tree; a flag is no path
+        if re.search(r"[*?\[]", w) or re.search(r"\{[^}]*,[^}]*\}", w):
+            whole = True   # a glob or a brace the shell expands: which files it names is not in the words
+            continue
         if os.path.isabs(w):
             w = os.path.realpath(w)
             if w != real and not w.startswith(real + os.sep):
@@ -595,7 +602,14 @@ def judge(wt, branch_dirs, main_dir, need_main=True):
     verdict, ci_known, covered = branch_verdicts(rec, runs, here, wt, head)
     red = [(c, v) for c, v in verdict.items() if v and v[0][0]]
     if not red:
-        if not rec["reasons"]:
+        if not rec["reasons"] and runs[0].unrun:
+            # the caller came here on a failed hand run of an UNRUN command (SKILL step 1): a pass on this rerun is a
+            # flake's second try, never the red main shares; it stays the caller's failure (the landing review,
+            # 2026-12-03, pick A)
+            stop("the red that sent you here did not recur here: the UNRUN command(s) %s passed on this rerun, and a "
+                 "failed hand run of one stays a failure: run it again by hand" % ", ".join(
+                     "`%s`" % c for c in runs[0].unrun))
+        elif not rec["reasons"]:
             rec["verdict"] = "land"
             rec["note"] = "nothing red: every command passed"
         return rec
