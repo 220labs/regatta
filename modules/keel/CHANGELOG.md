@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `bin/paste-paths`: a WAITING FOR SOMETHING line saying "nothing for you to do" (or "nothing needed from you", "nothing
+  is for you", "nothing to do for you") no longer reads as an ask. Its "you" made the Stop hook demand a WAITING FOR YOU
+  line for a session that asked nothing (2026-12-02). Only where the phrase ends the line: anything after it ("… but
+  the merge", "…; merge #12 once green", "… other than D2") is still read for the ask, and so is an ask before it
+  ("review the PR; nothing for you to do"). A WAITING FOR YOU line saying
+  only "nothing for you to do" is now told to take another line, as `NOTHING_ASKED` always meant, and a skippered run
+  is no longer also told to relay it, unless the core reads the line as an ask by a D-item or a manual step,
+  where the relay stands alone (waiting-you-negated).
 - `bin/paste-paths`: the Stop hook's later-work check takes `issue [<id>]` (lower-case `issue`, a valid 2–24-character key,
   backticked or wrapped across one line break, never a link or reference definition) and `todo-md`'s `outbox <op>` receipts
   (`bug-`, `df-`, `cm-` or `mr-` and 20 hex digits) as recorded homes beside `TODO.md` (the issue loop's S4).

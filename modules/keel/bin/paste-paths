@@ -3312,6 +3312,15 @@ def asks_owner(line: str) -> bool:
 # a line that asks nothing (reviewer-high, 2026-10-20).
 _OWNER_VERB_RE = re.compile(r"\b(?:log in|sign in|approve|paste|click|tap|press|pick|choose|answer|decide)(?![\w-])"
                             r"|\byour?\b", re.I)
+# "nothing for you to do" says the line asks nothing, and its "you" is no ask: stripped before _OWNER_VERB_RE
+# reads the line (the owner, 2026-12-02: a ⏳ line ending "nothing for you to do" was blocked into a 🛑 one). Only
+# where it ends the line's what: anything after it may carry the ask ("… but the merge", "…; merge #12 once green",
+# "… other than D2", "…; the next step is yours"), and a lookahead over a qualifier list let the optional
+# " to do" backtrack past it (the landing review, 2026-12-02).
+# the NOTHING_ASKED lint's opening words, which stop_hook drops beside a relay that reads the line as an ask
+NOTHING_ASKED_FINDING = "the WAITING FOR YOU line is an ask, and this one says there is nothing to do"
+_NOTHING_FOR_OWNER = re.compile(r"\bnothing (?:(?:is )?(?:for you(?: to do)?|(?:needed|owed|required|asked|wanted) "
+                                r"(?:from|of|by) you)|to do for you)[\s.!]*$", re.I)
 
 
 # A pull request's or issue's link, as the rules write one ([repo#N (summary)](https://github.com/…/pull/N)): its
@@ -3331,6 +3340,13 @@ def pending_asks(line: str) -> bool:
     common = _common()
     what = line.split(" — ", 1)[-1]   # the what only: the line's own address names the owner
     plain = _NAME_RE.sub("", _PR_LINK.sub(" ", re.sub(r"`[^`]*`", "", what)))
+    # the phrase's "you" is dropped only when the rest asks nothing as idle_asks reads it (a clause-opening
+    # command, a bare slash command, a D-item, a manual step) and hands nothing over as "yours": "review the PR;
+    # nothing for you to do" still asks (the landing's narrow review, 2026-12-02). The " — " keeps idle_asks
+    # from cutting the rest at a dash of its own.
+    rest = _NOTHING_FOR_OWNER.sub(" ", plain)
+    if not (idle_asks(" — " + rest) or re.search(r"\byours\b", rest, re.I)):
+        plain = rest
     owner = common.OWNER_NAME and re.search(r"\b%s\b" % re.escape(common.OWNER_NAME), plain, re.I)
     return bool(_OWNER_VERB_RE.search(plain) or owner
                 or (re.search(_GO, line, re.I) and not GO_NEGATED.search(line)))
@@ -3393,7 +3409,7 @@ def two_waits_findings(kind: str, line: str) -> list[str]:
                 f"goes on, on `{common.marked('pending', common.PENDING_PREFIX)}<what it waits on, in one line>`"]
     if kind == "waiting" and not (asks_owner(line) or pending_asks(line)):   # main's rule, unchanged
         if NOTHING_ASKED.search(line):
-            return [f"the WAITING FOR YOU line is an ask, and this one says there is nothing to do — if it "
+            return [f"{NOTHING_ASKED_FINDING} — if it "
                     f"asks the owner nothing, end on `{common.marked('pending', common.PENDING_PREFIX)}<what it waits on, in one line>` "
                     f"while its own work goes on, or on {idle} when nothing does; if it does ask, say the ask"]
     return []
@@ -4066,10 +4082,17 @@ def ask_findings(reply: str, last, cwd: str, env=None, session: str = "", comman
             what = "the WAITING line"
     if not what:
         return []
-    # a WAITING FOR YOU line that says nothing is owed is told to take WAITING FOR NOTHING (two_waits_findings);
-    # telling it to relay the same line as an ask would contradict that (the landing review, 2026-10-29)
+    # a WAITING FOR YOU line that says nothing is owed, or nothing for the owner to do, is told to take another
+    # line (two_waits_findings); telling it to relay the same line as an ask would contradict that (the landing
+    # reviews, 2026-10-29, and 2026-12-02 for "nothing for you to do", which the core's ASK_EXEMPT_RE does not read)
     kind, line, _ = _common().ending(reply if last is None else last)
-    if (what == "the WAITING line" and kind == "waiting" and owed_nothing(line or "")
+    # …but where the line is told it asks nothing for its "nothing for you to do", a line the core reads as an ask
+    # by its own signal (a D-item, a manual step, even in a code span or parentheses) still relays, as on main:
+    # dispatch-rc's ask_guard reads it so (the narrow review, 2026-12-02); stop_hook then drops that lint. A
+    # nothing-owed line keeps main's suppression, signal or not.
+    signal = _common().ASK_DITEM_RE.search(line or "") or _common().ASK_MANUAL_RE.search(line or "")
+    if (what == "the WAITING line" and kind == "waiting"
+            and (owed_nothing(line or "") or (two_waits_findings(kind, line or "") and not signal))
             and not _common().do_this_now_block(reply) and not turn_hands_doc(reply, last, command, bash)):
         return []
     # autofinish's start is no skipper's run (stray-manager M1 c, M3): its asks are landings, which
@@ -4255,7 +4278,9 @@ def stop_hook() -> int:
         if asks and handed_idle(reply, facts[2], facts[0], facts[1]):
             found = [f for f in found if not past_relay(f)]
         if asks:  # the relay names the ending: a choice relayed is on the skipper's card, not a doc's line
-            found = [f for f in found if not f.startswith("a choice asked in chat")]
+            # …and a line the relay reads as an ask ("the landing (D2); nothing for you to do") is not also told
+            # it asks nothing: one finding, never two that contradict (the finish review, 2026-12-03)
+            found = [f for f in found if not f.startswith(("a choice asked in chat", NOTHING_ASKED_FINDING))]
         found = asks + found
     except Exception as err:  # git or memo trouble: say nothing rather than block wrongly
         print(f"paste-paths: hand-over line: {err}", file=sys.stderr)

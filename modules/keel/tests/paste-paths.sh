@@ -826,6 +826,31 @@ for l in "the reviewers, then pick A or B in D2" "the check; then log in to gh" 
 done
 tf_ "$T/kw4h.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — autofinish-run, once you approve D3'
 check "$(blocks "$T/kw4h.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  a hand-over line that asks (D3) blocks as a pending one does"
+# "nothing for you to do" is no ask (the owner, 2026-12-02: such a ⏳ line was blocked into a 🛑 one)
+for l in "the S1 re-run branch landing from the queue; nothing for you to do" "the landing; nothing needed from you" \
+         "the check, nothing is for you" "the reviewers; nothing to do for you"; do
+  tf_ "$T/kw4n.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — '"$l"
+  check "$(quiet "$T/kw4n.jsonl")" 0 "  WAITING FOR SOMETHING saying '$l' passes"
+done
+for l in "the landing; nothing for you to do but pick A" "the check; nothing for you to do until you approve D2" \
+         "the landing; nothing for you to do, then your review" "the reviewers; nothing for you, besides your login" \
+         "the landing; nothing for you to do except D2" "the landing; nothing for you to do but the merge" \
+         "the check; nothing for you to do until it lands, then merge it" "the landing; nothing is for you to do but wait" \
+         "the landing; nothing needed from you other than D2" "the landing; nothing needed from you — except D2" \
+         "the landing; nothing for you to do; merge #12 once it is green" \
+         "the deploy; nothing for you to do now; the next step is yours" \
+         "review the PR; nothing for you to do" "the deploy; the next step is yours; nothing for you to do"; do
+  tf_ "$T/kw4q.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — '"$l"
+  check "$(blocks "$T/kw4q.jsonl" 'end on `[^`]*SAM, THIS SESSION IS WAITING FOR YOU')" 1 "  …but a qualified one ('$l') still asks"
+done
+# …and on a 🛑 line: a plain "nothing for you to do" is told to take another line, as NOTHING_ASKED means; a
+# qualified one is an ask and passes (the landing review, 2026-12-02)
+tf_ "$T/kw4y.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing; nothing for you to do'
+check "$(blocks "$T/kw4y.jsonl" 'says there is nothing to do')" 1 "  WAITING FOR YOU saying only 'nothing for you to do' is told it asks nothing"
+for l in "nothing for you to do but the merge" "nothing for you to do but review the PR"; do
+  tf_ "$T/kw4z.jsonl" "plain prompt" 'ls' $'Built.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — '"$l"
+  check "$(quiet "$T/kw4z.jsonl")" 0 "  WAITING FOR YOU saying '$l' is an ask and passes"
+done
 tf_ "$T/kw5.jsonl" "plain prompt" 'ls' $'Built.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the PR to merge, polled here (per D6).'
 check "$(quiet "$T/kw5.jsonl")" 0 "  a D-number cited in parentheses is no ask here either"
 for l in "keel's suite (paste-paths.sh) to pass" "the review of D3's build" "the login probe on the other Mac" "the reviewers' approval verdicts" "CI's approval of PR 41" "the gh login check" "the review of the D2 doc"; do
@@ -1191,6 +1216,11 @@ done
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do yet; the reviewers are running' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 0 "  'nothing to do' is not"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing to do but approve D1' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  …unless it names a D-item or a step (the signals beat the exemption)"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — nothing is owed' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 0 "  'nothing is owed' is not either: the lint sends it to WAITING FOR NOTHING, never to a relay too (landing review, 2026-10-29)"
+check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing; nothing for you to do' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1)" 0 "  'nothing for you to do' is not either: one finding, never a relay beside the lint's (landing review, 2026-12-02)"
+# …while one the core reads as an ask (a D-item, even in parentheses) relays, and is not also told it asks nothing
+# (the finish review, 2026-12-03)
+tr_ "$T/kh4d.jsonl" $'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — the landing (D2); nothing for you to do'
+check "$(o=$(sk_ "$T/kh4d.jsonl"); printf %s "$o" | grep -c 'goes to the skipper instead'; printf %s "$o" | grep -c 'says there is nothing to do')" "$(printf '1\n0')" "  '(D2); nothing for you to do' relays, with no NOTHING_ASKED lint beside it"
 check "$(af_ 'done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — merge the PR; nothing else needed' "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  …while an ask with a nothing tail still relays"
 for l in "nothing pending; merge the PR when you are happy" "nothing required; the PR waits for your merge" "nothing needed; just merge #12"; do
   check "$(af_ "done.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — $l" "$AG" CLAUDE_UNATTENDED=dispatch DISPATCH_MANAGER=m1)" 1 "  '$l' still relays, as on main (finish review, 2026-10-30)"
