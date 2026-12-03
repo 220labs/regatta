@@ -270,18 +270,26 @@ def _str_list(v):
 
 
 def hosts_of(repo):
-    """The hosts a step of REPO may name besides `here`: the repo's `hosts` in repos.json, every
-    host repos.json names for a repo it does not list (an absolute path), None when repos.json can't
-    be read (then any host-shaped name passes and the start finds out). No host literal here: a Linux
-    VM joins by its name in repos.json and an Orca environment paired under it (rules: Hosts,
-    2026-10-17; docs/linux-vm-hosts-2026-10-17.md, the host model)."""
+    """The hosts a step of REPO may name besides `here`, lower-cased, through the core's repo_host_policy (every
+    scope that takes the repo walked; a missing `hosts` inherits the scope's berths, present lists only narrow):
+    its order where the policy gives one, none where a confidential scope without berths keeps placement on the
+    judging host alone, and None where the repo inherits the fleet (an open scope with no berths, or no scope at
+    all) or repos.json can't be read: then any host-shaped name passes and the start's eligibility finds out. The
+    fleet is never spelt here: its nodes live on the hosts ref, which a lint never fetches, and read as `hosts`
+    alone a registry without the open repos' lists refused every step that names a host (scope-hosts-readers).
+    No host literal here: a Linux VM joins by its name in the fleet and an Orca environment paired under it
+    (rules: Hosts, 2026-10-17; docs/linux-vm-hosts-2026-10-17.md, the host model)."""
     try:
-        repos = json.loads((repos_json() or Path("/nonexistent/repos.json")).read_text()).get("repos") or {}
-    except (OSError, ValueError):
+        import common
+    except ImportError:
         return None
-    if isinstance(repos.get(repo), dict):
-        return set(repos[repo].get("hosts") or [])
-    return {h for r in repos.values() if isinstance(r, dict) for h in r.get("hosts") or []}
+    reg, torn = common.read_registry(repos_json() or "/nonexistent/repos.json")
+    if torn or not isinstance(reg, dict):
+        return None
+    order, deciding, _ = common.repo_host_policy(repo, reg)
+    if order is None:
+        return set() if deciding else None
+    return {h.lower() for h in order if isinstance(h, str)}
 
 
 def _yards():
@@ -351,8 +359,9 @@ def _check_step(s, i, problems, hosts=None, yards=None, yard_problems=None):
         if h == "auto" and s.get("provider") != "claude-code":
             problems.append("%s: host auto is a claude-code step's (dispatch places it by berth); an Orca step names its host" % where)
         elif h not in ("here", "auto") and not (isinstance(h, str) and HOST_RE.match(h) and (hosts is None or h in hosts)):
-            problems.append("%s: host is here or one of the repo's hosts in repos.json (%s)"
-                            % (where, ", ".join(sorted(hosts)) if hosts is not None else "unreadable"))
+            problems.append("%s: host is here or one the registry's host policy places the repo on (%s)"
+                            % (where, (", ".join(sorted(hosts)) or "none: the registry's lists admit no host")
+                               if hosts is not None else "unreadable"))
         elif h not in ("here", "auto") and yards is not None and h not in yards:
             # the yard's tick starts a step on its own host or on another yard's Orca, nowhere else
             # (skipper-resilience S2: a laptop-side pass for such a step is a later step's); `auto` is

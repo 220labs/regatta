@@ -423,7 +423,9 @@ def scope_anchors(doc, host):
     leaf_of, leaves = {}, {}
     if common is None or not isinstance(scopes, dict):
         return leaf_of, leaves
-    here = {k for k, r in repos.items() if isinstance(r, dict) and host in r.get("hosts", [])}
+    # the core's clone rule (a repo with no `hosts` inherits its scope's berths, an open scope with none the fleet):
+    # read as `hosts` alone, a registry without them would retire every Remote Control host (scope-hosts-readers)
+    here = {k for k, r in repos.items() if isinstance(r, dict) and common.repo_clones_on(k, doc, host)}
     conf = confidential_of(doc)
     lists = [common.scope_members(s, repos) if isinstance(s, dict) else [] for s in scopes.values()]
     seen = {}
@@ -645,7 +647,7 @@ def hosts_here(host):
     out, holds = [], []
     for path, r in repos.items():
         rc = r.get("rc", True)
-        if r.get("twin_of") or host not in r.get("hosts", []):
+        if r.get("twin_of") or not common.repo_clones_on(path, doc, host):   # scope_anchors' clone rule
             continue
         slug, label, name = ident(path, rc, host)
         cdir = None

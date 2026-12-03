@@ -8204,6 +8204,22 @@ def claim_hold_here(e, h, ctx, entries=None):
     return "memory: %s" % mem if mem else None
 
 
+def berth_rank(cands, why, h):
+    """The order E's candidates CANDS (berth_candidates') keep for host H, or None for none: a scope's ordered `berths`
+    are that order whole; an unordered fleet (no berths list: an open scope with none, the repo's `hosts` alone) ranks
+    the dispatch host (`wharf-runs/dispatch-host`, the primary runner) first and the rest as equals, as berth's
+    fleet_hosts sorts it first, so the put's preference and the kick's hold-back still lead there once the registry
+    drops the open scopes' berths (the scope-only-berths finish loop's (b), scope-hosts-readers; the owner's call, taken
+    as the reversible default: drop the dispatch-host line, or give the scope berths, and the fleet is unranked). [dh, H]
+    when both are candidates, [dh] when H is not, None when the dispatch host is no candidate."""
+    if isinstance(why.get("berths"), list) and why["berths"]:
+        return cands
+    dh = (common.config_line("wharf-runs/dispatch-host") or "").strip().lower()
+    if not dh or dh not in cands:
+        return None
+    return [dh] + ([h] if h != dh and h in cands else [])
+
+
 def berth_preference(e, h, feats=None, entries=None, ctx=None):
     """(host, why) a default put of E from host H prefers, or (None, why) for none (berth-first-claims, 2026-11-16).
     The scope's ordered `berths` name the fleet's primary runner first (the owner: "it's our primary agentic runner
@@ -8216,16 +8232,17 @@ def berth_preference(e, h, feats=None, entries=None, ctx=None):
     whose row there says it is up and has room: sampled BERTH_FRESH ago or less, not retired, no `slots` busy at their
     cap (counting the entries of ENTRIES, the put's view, queued within their grace for that berth and not released,
     or claimed by it since its row was sampled) and no headroom `room` of false. H itself first among
-    those, or a scope with no berths (no order to keep), is no preference, read before any fetch: H's own claim goes
-    ahead, as before. A peer picked so holds E for PREFER_GRACE at most (prefer_wait), less when its claim finds no
+    those, or no order to keep (no berths, and the dispatch host no candidate: berth_rank, which puts the dispatch host
+    ahead of an unordered fleet), is no preference, read before any fetch: H's own claim goes ahead, as before. A peer picked so holds E for PREFER_GRACE at most (prefer_wait), less when its claim finds no
     room or refuses it (prefer_release); a row that reads up while the host is silent costs that grace, never the
     step. The hosts ref's fetch leaves the queue's home as it found it: a failure of that optional read never marks
     the home down (_DOWN) for the put that follows, which would send it to the outbox. Never raises: any read that
     fails is no preference."""
     try:
         cands, why = berth_candidates(e.get("repo") or "/nonexistent", h)
-        if not (isinstance(why.get("berths"), list) and why["berths"]):
-            return None, "no berths: no order to keep"
+        cands = berth_rank(cands, why, h)   # the berths' order, else the dispatch host ahead of an unordered fleet
+        if cands is None:
+            return None, "no berths, and the dispatch host no candidate: no order to keep"
         feats = features() if feats is None else feats
         # the eligible berths ranked above this host, in order; the walk stops at this host, which must be one that
         # could take E itself: a put it could never claim (a need it lacks, a builder's arm) has no claim of its own to
@@ -15248,8 +15265,8 @@ def kicks_dir():
 def kick_hold(ctx, h):
     """The capped hold-back (the component's "The receiver"): when a kick was heard here since the last pass,
     the sweep — a job that outlives every caller, so no kicker's call waits on it — waits HOLD_PER seconds per
-    host ranked above this one (the order of the scope's `berths`) whose room is unknown (not in any kick's
-    `full`) and that the entry's pin, berths and features let take it, HOLD_CAP at most, so a better berth with room
+    host ranked above this one (berth_rank: the scope's `berths`, else the dispatch host) whose room is unknown (not
+    in any kick's `full`) and that the entry's pin, berths and features let take it, HOLD_CAP at most, so a better berth with room
     claims first. One fetch: the entry a kick is about was put a second ago, after this host's last fetch, and the
     cached view never held it (the S8 review: the hold read 0 on every fresh kick). The kicks heard are consumed; one
     older than a sweep is dropped unread. Seconds held."""
@@ -15281,8 +15298,9 @@ def kick_hold(ctx, h):
                 if e.get("state") != "queued" or eligibility(e, h):
                     continue
                 cands, why = berth_candidates(e.get("repo") or "/nonexistent", h)
-                if not (isinstance(why.get("berths"), list) and why["berths"]) or h not in cands:
-                    continue   # no berths: no ranking, nobody to wait for
+                cands = berth_rank(cands, why, h)   # an unordered fleet: the dispatch host alone ranks above H
+                if cands is None or h not in cands:
+                    continue   # no order: nobody to wait for
                 n = max(n, len([x for x in cands[:cands.index(h)] if x not in full and not eligibility(e, x)]))
     except Exception as x:   # a hold it cannot judge is no hold: the claim goes ahead
         event("kick-hold-unread", host=h, why="%s: %s" % (type(x).__name__, x))

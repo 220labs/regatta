@@ -703,13 +703,14 @@ own user manager, which linger keeps running with nobody logged in, the shared c
 folder and the node user's runs published there; and its agy feature only once its
 own check passes there, the builder's sign-in included, taking it off when one does
 not. node-up then names the row in the node's own `wharf-runs/features` exactly when
-the builder's own line does. The registry's `hosts` line, the run-cap row and the
-fleet-ssh alias stay the owner's (owed). The harness road (`dispatch BRANCH
+the builder's own line does. The registry's lists that leave the builder off Regatta (where
+any do), the run-cap row and the fleet-ssh alias stay the owner's (owed). The harness road (`dispatch BRANCH
 --harness agy`) meets the same wall on Linux as the vendor road (the adapter's
 `builder_wall`, which `agybuild` and dispatch-queue's `agy_here` read too).
 
-Open scopes without `berths` admit every fleet host: lighthouse's configured hosts plus registered,
-non-retired nodes on the locally cached hosts ref. Builders remain eligible for Regatta alone,
+Open scopes without `berths` admit every fleet host: lighthouse's configured hosts, each host a
+`wharf-runs/features` line names, and registered, non-retired nodes whose row on the locally cached
+hosts ref was sampled within a day. Builders remain eligible for Regatta alone,
 under their installer's existing clone and queue fences. A repo
 without `hosts` inherits its scope's berths; `hosts: []` is GitHub-only. Every matching scope
 narrows placement, so an open umbrella cannot hide a confidential scope. A confidential scope

@@ -39,6 +39,12 @@
   wrote them; bounded, one at a time with `up`, a failure said once. `yard-node words` also pushes the Drive vault's
   `regatta/fleet/` values into each node's config dir at the same path, by the word list's rules (hash-compared,
   0600, never over a later edit there), the vault read in a bounded child (config-on-move, 2026-12-02).
+- The host policy's readers (scope-hosts-readers): rc-hosts, blueprintlib's `hosts_of`, yard-node's `registry_owed` and
+  builder-host's printed registry row read the core's `repo_host_policy`, so a registry without the open repos' `hosts`
+  retires no Remote Control host and refuses no blueprint host, and `berths: []` admits nobody. berth keeps an unread
+  hosts ref 10 s, drops rows a day old and counts `wharf-runs/features` hosts; dispatch-queue ranks the dispatch host
+  first in an unordered fleet for the berth preference and the kick hold-back (`berth_rank`); yard-node reads no owner
+  tenancy on a confidential scope's node.
 - dispatch's `--after` merge and run-vendor's merge of main install the clone's union and keel merge drivers first
   (after-merge-drivers), with wharf's `list-merge install`, as sync.py does at a session start. A builder clone no session
   opened had neither, so a seed's `Routed:` line and a landing's `Status:` line, adjacent in one plan header, conflicted as

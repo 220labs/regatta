@@ -189,8 +189,9 @@ PY
 has "$T/node-peers.out" "{'buildbox': 'buildbox-ssh', 'node-a': 'node-a', 'node-b': 'node-b'}" "fleet names discovered, configured aliases win, self and unsafe names excluded"
 has "$T/node-peers.out" "{'buildbox': 'buildbox-ssh'}" "the harness's existing peers remain placement-only"
 # scope-only-berths: an open scope with no berths offers every registered fleet node to placement (a row with an
-# unsafe name or a torn one never); the harness's own --host placement stays configured-only (below)
-has "$T/node-peers.out" "['buildbox', 'node-a', 'node-b', 'retired', 'laptop']" "berth offers the registered fleet to placement, no unsafe or torn name, this host last (main's each peer, then H)"
+# unsafe name or a torn one never, nor one the sampler left a day ago, as message_peers drops it: the fixture's
+# `retired` row; scope-hosts-readers); the harness's own --host placement stays configured-only (below)
+has "$T/node-peers.out" "['buildbox', 'node-a', 'node-b', 'laptop']" "berth offers the registered fleet to placement, no unsafe, torn or day-old row, this host last (main's each peer, then H)"
 has "$T/node-peers.out" "node-a is no harness placement peer" "harness --host still refuses a fleet-only node"
 
 REGATTA_CONFIG="$NODE_CFG" python3 - "$B" <<'PY'

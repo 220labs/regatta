@@ -9,7 +9,8 @@ Privacy first: the repo's scope's ordered `berths` (repos.json `scopes.<name>.be
 the core's scope_of_repo — editable data, because "these rules may change", the owner, 2026-10-21),
 crossed with the repo's clone `hosts`. Missing clone hosts inherit scope berths; an open scope
 with no berths admits every fleet host (lighthouse/hosts plus registered, non-retired nodes on
-the cached hosts ref; builder rows for Regatta alone; this host last). Explicit lists narrow. Then load: the first candidate with a free
+the cached hosts ref sampled within a day, and a host a wharf-runs/features line names; builder rows for Regatta
+alone; this host last). Explicit lists narrow. Then load: the first candidate with a free
 slot (its own `dispatch --slots`: busy runs under its cap, the one rule for the cap) and a 5-minute
 load per core under `wharf-runs/load-max`; a later one only when every earlier one fails and its
 own load per core is lower than the lightest earlier one's by `wharf-runs/load-margin`. When none
@@ -93,41 +94,97 @@ def ssh_aliases():
     return {k.strip().lower(): v for k, v in (x.split(":", 1) for x in common.config_lines("wharf-runs/ssh") or [] if ":" in x)}
 
 
-_REF_HOSTS = {}   # (config dir) -> (read at, registered hosts, retired hosts, builder hosts)
+_REF_HELD = {}   # (config dir) -> (held a plain row, held a builder row), fresh or not: fleet_hosts' legacy verdict
+_REF_HOSTS = {}   # (config dir) -> (read at, registered hosts, retired hosts, builder hosts, kept for)
 REF_HOSTS_TTL = 60
+# an answer that did not read is kept this long, never the minute: long enough that a claim pass judging every entry
+# starts one dispatch-queue, not one per entry (about 2 s each on a host with no cached ref), short enough that a torn
+# read hides the fleet's registered nodes for seconds (the scope-only-berths finish loop's (a), scope-hosts-readers)
+REF_HOSTS_UNREAD_TTL = 10
+# a row the sampler has not refreshed in a day is a host gone quiet (message_peers' MAX_AGE_S, hail's MAIL_SEEN_H): no
+# candidate by its row alone (the finish loop's (c)); its own claim still judges itself, and a configured name stays
+ROW_MAX_AGE_S = 24 * 3600
+ROW_SKEW_S = 300   # a sampler's clock this far ahead of ours still reads fresh
 
 
 HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # message_peers' rule for a name only a fleet row vouches for
 BUILDER_SUFFIXES = ("-codex", "-antigravity")
 
 
+def _fresh(row, now):
+    at = row.get("at")
+    try:
+        return (isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(float(at))
+                and -ROW_SKEW_S <= now - at <= ROW_MAX_AGE_S)
+    except (OverflowError, ValueError):
+        return False
+
+
 def _ref_hosts():
     """(registered hosts, retired hosts, builder hosts) from the cached hosts ref, read once a minute per process: the read
-    starts a dispatch-queue (1.4-2.4 s on a node), and a claim pass judges every entry through candidates().
-    No queue home, no ref: nothing is started. A row is a safe host name; one the sampler marks a builder
-    (`builder: true`, lighthouse's hosts) is returned apart, for fleet_hosts to offer Regatta alone."""
+    starts a dispatch-queue (1.4-2.4 s on a node), and a claim pass judges every entry through candidates(); an answer
+    that did not read is kept REF_HOSTS_UNREAD_TTL. No queue home, no ref: nothing is started. A row is a safe host name
+    sampled within a day (ROW_MAX_AGE_S); one the sampler marks a builder (`builder: true`, lighthouse's hosts) is
+    returned apart, for fleet_hosts to offer Regatta alone. A scope node's row (the sampler's `scope` marker) is kept,
+    unlike message_peers, which drops one marked with no open scope: placement is the registry's to narrow (a confidential
+    scope's own berths and fence, dispatch-queue's scope_fence), and the owner's berths today name such a shared node in
+    every open scope, so dropping it would narrow the open scopes once their berths go (the finish loop's (c), judged)."""
     home = (common.config_line("wharf-runs/queue-repo") or "").strip()
     if not home or home.lower() == "off":
         return [], set(), []
     key = os.environ.get("REGATTA_CONFIG") or str(Path.home())
     hit = _REF_HOSTS.get(key)
-    if hit and 0 <= time.time() - hit[0] < REF_HOSTS_TTL:
+    if hit and 0 <= time.time() - hit[0] < hit[4]:
         return list(hit[1]), set(hit[2]), list(hit[3])
+    _REF_HELD.pop(key, None)   # set again only by a read that held rows
     try:
         r = subprocess.run([sys.executable, str(HERE / "dispatch-queue"), "hosts", "get", "--cached"],
                            capture_output=True, text=True, timeout=15)
         data = json.loads(r.stdout) if r.returncode == 0 else {}
         rows = data.get("rows") or {}
         retired = {h.lower() for h in (data.get("retired") or {}) if isinstance(h, str)}
-        named = {h: row for h, row in rows.items() if isinstance(h, str) and HOST_RE.fullmatch(h.lower())
-                 and isinstance(row, dict)}
+        t = time.time()
+        held = {h: row for h, row in rows.items() if isinstance(h, str) and HOST_RE.fullmatch(h.lower())
+                and isinstance(row, dict)}
+        named = {h: row for h, row in held.items() if _fresh(row, t)}
         registered = sorted(h for h, row in named.items() if row.get("builder") is not True)
         builders = sorted(h for h, row in named.items() if row.get("builder") is True)
+        # whether the ref held a row at all, fresh or not: main's legacy verdict, which a stale cache must not flip
+        held_rows = (any(row.get("builder") is not True for row in held.values()),
+                     any(row.get("builder") is True for row in held.values()))
     except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
-        return [], set(), []   # an unread cache grants no extra nodes; configured hosts still work (never cached)
-    if r.returncode == 0 and not data.get("unreadable"):   # an unread one is never kept
-        _REF_HOSTS[key] = (time.time(), registered, retired, builders)
+        r, data, retired = None, {}, set()
+    if r is None or r.returncode != 0 or data.get("unreadable"):
+        # an unread answer grants no extra nodes (configured hosts still work), kept for seconds only; the retirement
+        # register `hosts get` still read beside torn rows stands, so a retired configured host stays out (main's)
+        if r is None or r.returncode != 0:
+            retired = set()
+        _REF_HOSTS[key] = (time.time(), [], retired, [], REF_HOSTS_UNREAD_TTL)
+        return [], set(retired), []
+    _REF_HOSTS[key] = (time.time(), registered, retired, builders, REF_HOSTS_TTL)
+    _REF_HELD[key] = held_rows
     return list(registered), set(retired), list(builders)
+
+
+def _ref_held(builders=False):
+    """Whether the cached hosts ref held a row fleet_hosts would have counted, stale ones included (read by the
+    _ref_hosts() call before it): the legacy fleet (ME vouching for itself) is for an installation with neither a
+    configured nor a registered fleet, as main judged it, never for a host whose cached rows only went quiet."""
+    held = _REF_HELD.get(os.environ.get("REGATTA_CONFIG") or str(Path.home())) or (False, False)
+    return held[0] or (builders and held[1])
+
+
+def feature_hosts():
+    """The hosts `wharf-runs/features` names (`<host>:<name>,<name>`; a line with no `:` continues the one before, as the
+    overlay writes a value one word per line), lower-cased: dispatch-queue's own fleet counts a host that claims from the
+    ref with no ssh alias here by its line alone, so berth's fleet counts it too, or that host's own claim and every
+    other host's judgement of it disagree (the finish loop's (e)). Names only: the features are dispatch-queue's."""
+    out = []
+    for ln in common.config_lines("wharf-runs/features") or []:
+        head, sep, _ = re.split(r"[#(]", str(ln), maxsplit=1)[0].partition(":")
+        if sep and HOST_RE.fullmatch(head.strip().lower()):
+            out.append(head.strip().lower())
+    return out
 
 
 def fleet_hosts(me, builders=False):
@@ -144,7 +201,8 @@ def fleet_hosts(me, builders=False):
     registered, retired, builder_rows = _ref_hosts()
     order += registered + (builder_rows if builders else [])
     mine = (me or "").strip().lower()
-    legacy = not order   # neither a configured nor a registered fleet
+    legacy = not order and not _ref_held(builders)   # neither a configured nor a registered fleet, stale rows counted
+    order += feature_hosts()   # a builder-named one only where BUILDERS (the filter below), as a flagged row
     order += [h for h in ssh_aliases() if h != mine]   # each wharf-runs/ssh peer, as main offered it
     if legacy:
         order += [mine] if mine else []

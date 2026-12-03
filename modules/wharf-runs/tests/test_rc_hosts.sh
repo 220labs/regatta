@@ -413,6 +413,17 @@ check "$(WANT anchor)" "same-dir ['$HOME/projects/loner'] True" "…an \"rc\": f
 echo '{"repos": {"anchor": {"hosts": ["laptop"]}, "leaf": {"hosts": ["laptop"]}, "loner": {"hosts": ["laptop"]}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}, "t": {"repos": ["leaf", "loner"]}}}' > "$T/coding/repos.json"
 check "$(RC --check)" "0" "--check, a repo in two scopes (a registry scopes check refuses)"
 has "$T/out" "missing  loner · laptop" "…no leaf is made under a repo in two scopes"
+# the clone rule is the core's (repo_clones_on, scope-hosts-readers): with no `hosts` a repo inherits its scope's berths,
+# an open scope with none the fleet, so a registry that drops the open repos' lists retires no Remote Control host
+echo '{"repos": {"anchor": {}, "leaf": {}, "loner": {}, "far": {}, "orphan": {}}, "scopes": {"s": {"repos": ["anchor", "leaf"]}, "u": {"repos": ["loner"], "berths": ["Laptop"]}, "t": {"repos": ["far", "orphan"], "berths": ["buildbox"]}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, a registry with no hosts lists"
+has "$T/out" "missing  anchor · laptop" "…an open scope with no berths: its anchor wants a host here (the fleet inherits)"
+hasnt "$T/out" "leaf · laptop" "…its leaf still none: the anchor's host serves it"
+has "$T/out" "missing  loner · laptop" "…a repo inheriting its scope's berths that name this host (case-blind)"
+hasnt "$T/out" "orphan · laptop" "…nor a repo whose scope's berths leave this host out"
+echo '{"repos": {"anchor": {}, "leaf": {}}, "scopes": {"s": {"repos": ["anchor", "leaf"], "berths": []}}}' > "$T/coding/repos.json"
+check "$(RC --check)" "0" "--check, an open scope's berths: []"
+hasnt "$T/out" "anchor · laptop" "…berths: [] admits no host, never read as no filter"
 
 echo "only repos worked on in the last 30 days, never a public twin (rc-slots D4)"
 repo "$HOME/projects/fresh" 2; repo "$HOME/projects/stale" 45; repo "$HOME/projects/twin"; repo "$HOME/projects/unlisted"

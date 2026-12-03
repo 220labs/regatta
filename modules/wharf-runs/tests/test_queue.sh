@@ -293,6 +293,16 @@ elif case == "hold-fresh":
     q.kicks_dir().mkdir(parents=True, exist_ok=True)
     (q.kicks_dir() / ("%d-k.json" % q.now())).write_text(json.dumps({"at": q.now(), "from": "x", "full": []}))
     print(q.kick_hold(ctx, "laptop"))
+elif case == "hold-open":
+    # scope-hosts-readers: an unordered fleet (no berths list) waits for the dispatch host alone, which berth's
+    # fleet_hosts sorts first; every other candidate is this host's equal
+    q.berth_candidates = lambda repo, h: (sys.argv[5].split(","), {"berths": None})
+    q.eligibility = lambda e, h, feats=None: None
+    slept = []
+    q.time.sleep = lambda s: slept.append(s) if s >= 1 else None
+    q.kicks_dir().mkdir(parents=True, exist_ok=True)
+    (q.kicks_dir() / ("%d-k.json" % q.now())).write_text(json.dumps({"at": q.now(), "from": "x", "full": []}))
+    print(q.kick_hold(ctx, "laptop"), slept)
 elif case == "rch-retry":
     # the S8 review, pass 2: an rc-hosts that timed out is asked again, never cached as no launcher
     ctx.rch = sys.argv[5]
@@ -1154,10 +1164,19 @@ qreset
 printf '{"repos": {"%s": {"hosts": ["laptop", "buildbox"]}}, "scopes": {"s": {"repos": ["%s"], "berths": ["laptop", "buildbox"]}}}\n' "$RK" "$RK" > "$T/repos-bf.json"
 "${BFQ[@]}" --branch claude/laptop/2026-11-16-bd --prefer-berth > /dev/null 2>&1
 check "$(qget repo--bd prefer claimed_by)" " laptop" "this host first in the berths: no preference, its own claim takes it"
-qreset
+qreset; rm -f "$(cfg_own wharf-runs/dispatch-host)"   # the fixture's buildbox, put back below
 printf '{"repos": {"%s": {"hosts": ["laptop", "buildbox"]}}}\n' "$RK" > "$T/repos-bf.json"
 "${BFQ[@]}" --branch claude/laptop/2026-11-16-be --prefer-berth > /dev/null 2>&1
-check "$(qget repo--be prefer claimed_by)" " laptop" "a scope with no berths: no order to keep, no preference"
+check "$(qget repo--be prefer claimed_by)" " laptop" "a scope with no berths and no dispatch host: no order to keep, no preference"
+echo buildbox > "$(cfg_own wharf-runs/dispatch-host)"
+qreset
+"${BFQ[@]}" --branch claude/laptop/2026-11-16-bw --prefer-berth > /dev/null 2>&1
+check "$(qget repo--bw prefer claimed_by)" "buildbox None" "no berths, an unordered fleet: the dispatch host leads it, as berth's fleet_hosts sorts it (scope-hosts-readers)"
+echo laptop > "$(cfg_own wharf-runs/dispatch-host)"
+qreset
+"${BFQ[@]}" --branch claude/laptop/2026-11-16-bx --prefer-berth > /dev/null 2>&1
+check "$(qget repo--bx prefer claimed_by)" " laptop" "  this host the dispatch host: no preference, its own claim takes it"
+echo buildbox > "$(cfg_own wharf-runs/dispatch-host)"   # the fixture's
 qreset
 printf '{"repos": {"%s": {"hosts": ["laptop", "buildbox"]}}, "scopes": {"s": {"repos": ["%s"], "berths": ["buildbox", "laptop"]}}}\n' "$RK" "$RK" > "$T/repos-bf.json"
 git -C "$T/repo" worktree add -q -b claude/laptop/2026-11-16-bf "$T/wt-bf" 2>/dev/null
@@ -2575,6 +2594,13 @@ check "$(qpy midpass)" "2 2" "a kick heard while the sweep ran: one more hold an
 check "$(qpy midpass-torn)" "0 2 1" "  pass 2: a torn ref at that flush skips it, never the second claim or poll_tend"
 qreset; enq kh3
 check "$(qpy hold-fresh)" "3" "  pass 2: the hold fetches past a cached view a CAS round left 5 s fresh"
+qreset; enq kh4; echo alpha > "$(cfg_own wharf-runs/dispatch-host)"
+check "$(qpy hold-open alpha,beta,gamma,laptop)" "3 [3]" "no berths (an unordered fleet): the dispatch host alone ranks above this host, 3 s (scope-hosts-readers)"
+qreset; enq kh5; echo laptop > "$(cfg_own wharf-runs/dispatch-host)"
+check "$(qpy hold-open alpha,beta,laptop)" "0 []" "  this host the dispatch host: no hold"
+qreset; enq kh6; rm -f "$(cfg_own wharf-runs/dispatch-host)"
+check "$(qpy hold-open alpha,beta,laptop)" "0 []" "  no dispatch host: no order, no hold, as before"
+echo buildbox > "$(cfg_own wharf-runs/dispatch-host)"   # the fixture's
 echo "laptop:ssh" > "$KR"
 check "$(qpy tend-quiet)" "None 0" "S2a's finish review, item 8: a host a road reaches, no poll loaded: poll_tend reads no ref"
 rm -f "$KR"

@@ -364,7 +364,36 @@ bad "an unknown dependency" "step launch: depends_on biuld, which is no step" "t
 bad "a typo in a key" "step pick: depend_on is not a key of a decision step" "t = t.replace('    depends_on: [probe]\n  - id: build', '    depend_on: [probe]\n  - id: build')"
 bad "an orca step with no agent" "step probe: an orca step names its agent" "t = t.replace('    agent: claude\n', '', 1)"
 bad "effort with no model" "step build: effort needs a model on an Orca step" "t = t.replace('    agent: codex\n', '    agent: codex\n    effort: high\n')"
-bad "a host the repo does not list" "step probe: host is here or one of the repo's hosts in repos.json (buildbox, laptop)" "t = t.replace('    host: here\n', '    host: nowhere\n', 1)"
+bad "a host the repo does not list" "step probe: host is here or one the registry's host policy places the repo on (buildbox, laptop)" "t = t.replace('    host: here\n', '    host: nowhere\n', 1)"
+# hosts_of through the core's repo_host_policy (scope-hosts-readers): with no `hosts` an open repo inherits its scope's
+# berths, an open scope with none the fleet (any host-shaped name: the start judges it), never "no host"; a confidential
+# scope's berths stay explicit and an open scope's `berths: []` admits nobody
+cp "$T/config/wharf/repos.json" "$T/repos.keep"
+cat > "$T/config/wharf/repos.json" <<'JSON'
+{"repos": {"shop": {}, "berthed": {}, "closed": {}, "vault": {}, "lone": {}},
+ "scopes": {"open": {"repos": ["shop"]}, "berthed": {"repos": ["berthed"], "berths": ["Laptop", "new-node"]},
+            "closed": {"repos": ["closed"], "berths": []},
+            "sec": {"repos": ["vault"], "confidential": true, "berths": ["laptop"]},
+            "lone": {"repos": ["lone"], "confidential": true}}}
+JSON
+cat > "$T/hosts_of.py" <<'HOSTS'
+import sys
+sys.path.insert(0, sys.argv[1] + "/../lib")
+import core_path
+core_path.require()
+import common
+bl = common.load_source("bl", sys.argv[1] + "/blueprintlib.py")
+for k in ("shop", "berthed", "closed", "vault", "lone"):
+    h = bl.hosts_of(k)
+    print("%s=%s." % (k, "fleet" if h is None else ",".join(sorted(h))))
+HOSTS
+out=$(python3 -W ignore "$T/hosts_of.py" "$B" 2>&1)
+has "$out" "shop=fleet." "hosts_of: an open repo with no hosts or berths inherits the fleet, never no host"
+has "$out" "berthed=laptop,new-node." "hosts_of: a repo with no hosts inherits its open scope's berths, lower-cased"
+has "$out" "closed=." "hosts_of: an open scope's berths: [] admits nobody, never no filter"
+has "$out" "vault=laptop." "hosts_of: a confidential scope's berths stay explicit"
+has "$out" "lone=." "hosts_of: a confidential scope without berths never inherits the fleet"
+cp "$T/repos.keep" "$T/config/wharf/repos.json"
 bad "a remote step's done_when that reads a worktree here" "step probe: done_when's marker reads a worktree here; a step on buildbox ends by pr_merged or memo_answered" "t = t.replace('    host: here\n', '    host: buildbox\n', 1)"
 bad "yolo on Orca" "step probe: yolo is not for orca steps" "t = t.replace('    host: here\n', '    host: here\n    yolo: true\n', 1)"
 bad "a missing brief" "step build: no \`## build\` section" "t = t.replace('## build\n', '### build\n')"
