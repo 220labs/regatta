@@ -448,6 +448,21 @@ table.tbl a { color: var(--ink); }
 .rsub { font: var(--t-label); letter-spacing: .09em; text-transform: uppercase; color: var(--graphite); margin: 18px 0 6px; }
 .spendt { width: 100%; border-collapse: collapse; font: 500 14px/20px var(--mono); } .spendt td { padding: 8px 0; border-top: 1px solid var(--rule); }
 .spendt td.r { text-align: right; white-space: nowrap; } .spendt tr.tot td { border-top: 1.5px solid var(--ink); font-weight: 700; }
+/* the day report (the issue loop's S16): its day switch, tabs and filter chips; rows and tiles are the Reports' own */
+.rbar .rpage { font: var(--t-small); color: var(--flag); white-space: nowrap; }
+.drdays, .drtabs, .drchips { display: flex; gap: 8px; flex-wrap: wrap; }
+.drday { border: 1px solid var(--rule); border-radius: 14px; padding: 8px 14px; background: var(--surface); cursor: pointer; font: 650 13px/18px var(--mono); color: var(--graphite); }
+.drday small { display: block; font: var(--t-small); color: var(--wait); }
+.drday.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); color: var(--ink); }
+.drtabs { margin-top: 28px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); }
+.drtabs a, .drchips a { text-decoration: none; border: 1px solid var(--rule); border-radius: 999px; padding: 6px 12px; font: var(--t-meta); color: var(--graphite); }
+.drtabs a.on, .drchips a.on { border-color: var(--ink); color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.drchips { margin-top: 14px; }
+.drbody .rline, .drsrcs .rline { grid-template-columns: 56px minmax(0, 1fr) auto; }
+.drbody .ref { font: var(--t-mono); color: var(--flag); }
+.drcounted, .drsrcs { margin-top: 28px; }
+.drwarn { margin-top: 16px; font: var(--t-meta); }
+.tile .big.cost { font: 650 20px/28px var(--mono); overflow-wrap: anywhere; } .tile .big small { font: var(--t-small); color: var(--graphite); }
 .spendt .bar { display: inline-block; height: 7px; border-radius: 4px; background: var(--hue, var(--park)); vertical-align: 1px; margin-right: 10px; }
 
 /* ── the keys sheet ── */

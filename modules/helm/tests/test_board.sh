@@ -200,6 +200,22 @@ def state(g8=False):
                 "range": "%s, 07:00 → %s 07:00" % (lbl, lbl_nx), "landed": landed, "finished": fin,
                 "ships_done": 1 if busy else 0, "events": evs, "spend": sp, "ship_names": {"ship0": "ship 0", "ship1": "ship 1"},
             })
+        # the day report (issue loop S16): an unread day and a shown one, in the shape dayview gives
+        counted = lambda n, c: {"sessions": n, "cost_text": c}
+        out["day_report"] = {"state": "ok", "why": "", "url": "https://example.invalid/day", "days": [
+            {"day": "2026-11-01", "unread": "no report was written for this day on this Mac"},
+            {"day": "2026-11-02", "weekday": "Monday", "tz": "San Francisco", "made": "07:05 on 03 Nov", "usage": {"state": "partial", "not_read": ["mac-b"]},
+             "sources": [{"name": "usage on mac-a", "state": "ok", "detail": "2 files"}, {"name": "usage on mac-b", "state": "unread", "detail": "no day file"}],
+             "counts": {"owner": 1, "dispatched": 1, "unstated": 0, "needs": 1, "confidential": 2, "guarded": 1},
+             "spend": {"all": "at least $19.50 ($0.78 effective)", "owner": "$5.00 ($0.20 effective)", "dispatched": "$12.50 ($0.50 effective)", "list": {"all": 19.5, "owner": 5, "dispatched": 12.5}},
+             "tools": {"sessions": 1, "calls": 3, "cost_text": "$0.10 ($0.0040 effective)"}, "confidential": counted(2, "$7.00 ($0.28 effective)"),
+             "guarded": counted(1, "$2.00 ($0.080 effective)"), "unread_held": counted(0, "$0.00"),
+             "needs": [{"text": "build-asks: waits for your answer", "detail": "a hand-off", "pr_url": "https://github.com/acme/demo/pull/9"}],
+             "owner": [{"name": "Look at the board's clock", "repo": "demo", "host": "mac-a", "start": "10:00", "end": "10:40", "cost_text": "$5.00 ($0.20 effective)", "state": "done", "outcome": "no branch", "started": ["d1"]}],
+             "dispatched": [{"id": "d1", "name": "fix-bl-bug-42-the_long_unbroken_topic_name_held_in_one_piece_here", "reason": {"kind": "fix", "ref": "#42", "text": "a clock reads the wrong zone", "by": "the backlog"},
+                             "repo": "demo", "host": "mac-a", "login": "acct-a", "start": "11:00", "end": "12:00", "cost_text": "$12.50 ($0.50 effective)", "state": "landed", "outcome": "landed acme/demo#7", "pr": "acme/demo#7", "pr_url": "https://github.com/acme/demo/pull/7"}],
+             "logbook": {"opened": {"count": 3, "labels": {"bug": 2}}, "closed": {"count": 1, "labels": {"stall": 1}}, "open": {"count": 61}}},
+        ]}
     return out
 if __name__ == "__main__":
     print(json.dumps(state(g8=len(sys.argv) > 2 and sys.argv[2] == "g8")))
@@ -207,6 +223,11 @@ PY
 python3 "$T/fixture.py" "$B" > "$T/state.json" || { echo "  FAIL the fixture does not build"; exit 1; }
 python3 "$T/fixture.py" "$B" g8 > "$T/state-g8.json" || { echo "  FAIL the G8 fixture does not build"; exit 1; }
 python3 "$T/fixture.py" "$B" s6 > "$T/state-s6.json" || { echo "  FAIL the S6 fixture does not build"; exit 1; }
+
+echo "the day report on the board (the issue loop's S16): day-report's report.json through dayview"
+# the public twin carries helm without plumb's day-report (not yet published): nothing to read it with there
+if [ -f "$B/../../plumb/bin/day-report" ]; then python3 "$TD/day_view_cases.py" "$T" "$B" || fails=$((fails+1))
+else echo "  SKIP the day report cases: plumb's day-report is not in this tree"; fi
 
 echo "Decide identity and regrouping, without a browser or socket"
 node - "$B/board.js" <<'JS' || fails=$((fails+1))
@@ -3393,8 +3414,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1000" \
-  "every frame posted every read (91 per shell frame at 1440 and 921; 90 at 720, where the strip drops the host; 84 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 13 for round 2's; 23 per S6 frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1009" \
+  "every frame posted every read (91 per shell frame at 1440 and 921; 90 at 720, where the strip drops the host; 84 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 58 per Decide frame; 4 for G8; 13 for round 2's; 26 per S6 frame)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
+  (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
+  page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and
+  guarded repos are counted, never named. A day that did not read, or was written under another fence or guarded
+  list, says why. Only the Mac that renders usage-report writes the reports, so another Mac's board says unread.
+  No push (issue loop S16, D3-C).
 - A land whose autofinish-run neither landed nor refused (a crash, a timeout) reads "Land not confirmed", never
   "Land refused": read the PR before pressing again. An unattended run neither starts nor replaces the board's
   server, whose drains would carry its marker into every land.

@@ -830,6 +830,33 @@
       evBefore === 1 && evExpanded === 2 && /the day/.test(txt($('#main .spendt'))),
       evBefore + '->' + evExpanded + ' groups=' + $$('#main .rgroup').length);
 
+    // 2b. The day report (the issue loop's S16): day-report's report.json as the poll read it
+    click($('#main .rbar [data-seg="day"]'));
+    var drb = txt($('#main .drbody')), drt = txt($('#main .tiles'));
+    read('Day report: the segment opens the latest day, tiles and rows by reason with the report\'s own cost strings, guarded and confidential counted, no sideways scroll',
+      txt($('#main .rbar .seg a.on')) === 'Day report' && $$('#main .tiles .tile').length === 4 && /\$19\.50 \(\$0\.78 effective\)/.test(drt) &&
+      /Fixes of filed issues/.test(drb) && /#42 a clock reads the wrong zone/.test(drb) && /\$12\.50 \(\$0\.50 effective\)/.test(drb) &&
+      /Guarded repos.*\$2\.00/.test(drb) && /Confidential scopes.*\$7\.00/.test(drb) && /Not read in full: mac-b/.test(txt($('#main .drwarn'))) && document.documentElement.scrollWidth <= w + 1,
+      txt($('#main .rbar')) + ' | ' + drt.slice(0, 120) + ' | ' + drb.slice(0, 200) + ' ' + document.documentElement.scrollWidth + '/' + w);
+    var drLink = ($('#main .rbar a.rpage') || {}).href, drSrcs = txt($('#main .drsrcs'));
+    click($('#main .drday[data-day="2026-11-02"]'));
+    var drHref = ($('#main .drchips [data-rf="stopped"]') || { getAttribute: function () { return ''; } }).getAttribute('href');
+    click($('#main .drtabs [data-rtab="yours"]'));
+    var drYours = txt($('#main .drbody'));
+    click($('#main .drtabs [data-rtab="dispatched"]'));
+    click($('#main .drchips [data-rf="stopped"]'));
+    var drStopped = $$('#main .drbody .drow').length;
+    click($('#main .drchips [data-rf="all"]'));
+    read('Day report: the page\'s stable link, an unread source said so, Your sessions under their tab, the filter chips',
+      drLink === 'https://example.invalid/day' && /unread\s*usage on mac-b/.test(drSrcs) && /Look at the board/.test(drYours) && /started fix-bl-bug-42/.test(drYours) && drStopped === 0 && $$('#main .drbody .drow').length === 1 && /day=2026-11-02&rtab=dispatched&rf=stopped$/.test(drHref),
+      [drLink, drSrcs.slice(0, 100), drYours.slice(0, 100), drStopped, drHref].join(' | '));
+    k2('ArrowLeft');
+    var drUnread = txt($('#main .drunread')), drNoTiles = !$('#main .tiles'), drOn = ($('#main .drday.on') || {}).dataset.day;
+    k2(']'); click($('#main .rbar [data-seg="completed"]'));
+    read('Day report: left arrow steps to an unread day, which says why and shows no zeros; Completed comes back',
+      drOn === '2026-11-01' && /Unread, not zero\..*no report was written/.test(drUnread) && drNoTiles && txt($('#main .rbar .seg a.on')) === 'Completed' && $$('#main .days .day').length === 7,
+      [drOn, drUnread, drNoTiles, txt($('#main .rbar .seg a.on'))].join(' | '));
+
     // 3. The Later shelf (G then L, S then 1/3, Bring back)
     k2('g'); k2('l');
     read('Later: G then L opens the empty Later shelf with nothingLater art',

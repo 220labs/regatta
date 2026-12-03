@@ -48,6 +48,7 @@
   var NAMES = VIEWS.concat([ENGINE]).map(function (v) { return v[0]; }).concat(['ship']);   // a ship's page sits under Ships
   var V = { view: NAMES.indexOf(q.get('view')) >= 0 ? q.get('view') : NAMES.indexOf(get('view', '')) >= 0 ? get('view', '') : 'decide', find: '', g: 0, snz: 0,
             day: q.get('day') || '', list: q.get('list') || '',
+            rseg: q.get('seg') === 'day' ? 'day' : '', rtab: /^(needs|yours|dispatched|logbook)$/.test(q.get('rtab') || '') ? q.get('rtab') : 'dispatched', rf: /^(landed|waiting|stopped)$/.test(q.get('rf') || '') ? q.get('rf') : 'all',
             ship: q.get('ship') || get('ship', ''), group: /^(ships|repos|whom)$/.test(q.get('group') || '') ? q.get('group') : /^(ships|repos|whom)$/.test(get('group', '')) ? get('group', '') : 'ships', open: Object.create(null), fbopen: Object.create(null), esec: q.get('sec') || 'all' };
   if (q.get('open')) q.get('open').split(',').forEach(function (x) { V.open[x] = 1; });
   var ev = null;
@@ -309,6 +310,8 @@
       e = 'Skippers · read, hail, answer';
       h1 = sks.length ? plural(sks.length, 'skipper') + ' · ' + (sks.length - c.trouble) + ' live, ' + c.trouble + ' need a look.' : 'No skippers on watch.';
       sub = '<span class="t-wait">' + hn('quiet') + ' quiet</span>, <span class="t-bad">' + hn('deaf') + ' deaf</span>, <span class="t-bad">' + hn('context') + ' over its context</span>, <span class="t-bad">' + hn('wontstart') + ' won\'t start</span>; <span class="t-flag">' + plural(asksN, 'open ask') + '</span> for you.';
+    } else if (V.view === 'reports' && daySeg()) {
+      var dh = dayHead(); e = 'Reports · Day report'; h1 = dh.h1; sub = dh.sub;
     } else if (V.view === 'reports') {
       e = 'Reports · Completed';
       if (daysList().length) { var R = dayData(V.day); h1 = R.headline; sub = esc(R.range) + (R.today ? ' · so far' + (at ? ', as of ' + hhmm(at) : '') : ''); }
@@ -1417,16 +1420,128 @@
     return { D: D, by: by, took: took, spend: spendSum, headline: headline, today: !!D.today, range: range };
   }
   function stepDay(dl) {
-    var ds = daysList(); if (!ds.length) return;
-    var cur = V.day || ds[ds.length - 1].date, i = ds.map(function (d) { return d.date; }).indexOf(cur);
+    var ds = daySeg() ? reportDays().map(function (d) { return d.day; }) : daysList().map(function (d) { return d.date; }); if (!ds.length) return;
+    var i = ds.indexOf(V.day || ds[ds.length - 1]);
     var nx = (i < 0 ? ds.length - 1 : i) + dl;
-    if (nx >= 0 && nx < ds.length) { V.day = ds[nx].date; V.list = ''; render(); url(); }
+    if (nx >= 0 && nx < ds.length) { V.day = ds[nx]; V.list = ''; render(); url(); }
+  }
+  /* ── the day report (the issue loop's S16): day-report's report.json as the poll read it (S.day_report, through
+     helm_render's DAY_ALLOW), the prototype's layout inside the Reports view. Its days are San Francisco's calendar
+     days, and every time and cost is the report's own string: nothing here converts one (R14). A day that did not read
+     says why (R15); confidential and guarded sessions are counted, never listed. ── */
+  function dayReport() { var d = S.day_report; return d && typeof d === 'object' ? d : { state: 'off', days: [] }; }
+  function reportDays() { var d = dayReport().days; return Array.isArray(d) ? d : []; }
+  function daySeg() { return V.rseg === 'day' && dayReport().state !== 'off'; }
+  function reportDay() { var ds = reportDays(); return ds.filter(function (d) { return d.day === V.day; })[0] || ds[ds.length - 1] || null; }
+  var DAY_WORD = { landed: ['landed', 't-ok'], done: ['done', 't-ok'], run: ['running', 't-run'], wait: ['waiting', 't-wait'], bad: ['stopped', 't-bad'], park: ['quiet', ''] };
+  var DAY_KIND = { unread: 'Unread: their host’s run records did not read', fix: 'Fixes of filed issues', round: 'Fix rounds', step: 'Steps of a plan', handoff: 'Hand-offs from a session', task: 'Tasks from a brief', landing: 'Landings', upkeep: 'Upkeep', unstated: 'Unstated: nothing places these' };
+  var DAY_ORDER = ['unread', 'fix', 'round', 'step', 'handoff', 'task', 'landing', 'upkeep', 'unstated'];
+  function prUrl(u) { return /^https:\/\/github\.com\/[^\s"'<>`]+$/.test(u || '') ? u : ''; }
+  function dayState(s) { var w = DAY_WORD[s] || [s, '']; return '<span class="rr ' + w[1] + '">' + esc(w[0]) + '</span>'; }
+  function dayHref(tab, filter) { return '?view=reports&amp;seg=day' + (V.day ? '&amp;day=' + esc(encodeURIComponent(V.day)) : '') + '&amp;rtab=' + tab + '&amp;rf=' + filter; }
+  function reportsBar() {
+    var D = dayReport(), on = daySeg(), link = /^https:\/\/[^\s"'<>`]+$/.test(D.url || '') ? D.url : '';
+    return '<div class="rbar" data-k="rbar"><span class="seg"><a' + (on ? '' : ' class="on"') + ' href="?view=reports" data-seg="completed">Completed</a>' +
+      (D.state === 'off' ? '' : '<a' + (on ? ' class="on"' : '') + ' href="?view=reports&amp;seg=day" data-seg="day">Day report</a>') +
+      '<a class="later">Week<small>not yet</small></a><a class="later">A ship\'s story<small>not yet</small></a><a class="later">Cost<small>not yet</small></a></span><span class="sp"></span>' +
+      (link ? '<a class="rpage" href="' + esc(link) + '" target="_blank" rel="noopener">the day report’s page ↗</a>' : '') +
+      '<span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on · ' + (on ? 'a ' + esc((reportDay() || {}).tz || dayReport().tz || 'San Francisco') + ' day, midnight to midnight' : 'the day runs 07:00 to 07:00') + '</span></div>';
+  }
+  function dayHead() {
+    var R = reportDay();
+    if (!R || dayReport().state !== 'ok') return { h1: 'The day report is unread.', sub: esc(dayReport().why || 'No day has been read.') };
+    return { h1: esc((R.weekday ? R.weekday + ', ' : '') + R.day), sub: R.unread ? 'This day is unread.' : 'Your sessions, and the ones that ran with nobody at the keyboard, each with the reason it exists. ' + esc(R.tz || '') + ' time.' };
+  }
+  function dayTiles(R) {
+    var C = R.counts || {}, Sp = R.spend || {}, L = Sp.list || {}, lb = R.logbook, nO = C.owner, nD = C.dispatched || 0, un = nO == null;
+    var pct = function (a, b) { return b ? Math.round(100 * a / b) || 0 : 0; };
+    var pend = (C.cost_pending || 0) + (C.confidential_cost_pending || 0) + (C.guarded_cost_pending || 0) + (C.unread_held_cost_pending || 0);
+    var tile = function (k, big, cls, sm) { return '<div class="tile"><div class="fl">' + k + '</div><div class="big' + cls + '">' + big + '</div><div class="sm">' + sm + '</div></div>'; };
+    return '<div class="tiles" data-k="drtiles">' +
+      tile('With nobody at the keyboard', un ? 'unread' : pct(nD, nO + nD) + '%', '', 'of sessions: yours ' + (un ? 'unread' : esc(nO) + (C.owner_unconfirmed ? ' (' + esc(C.owner_unconfirmed) + ' unconfirmed, perhaps a launcher’s)' : '')) + ' · dispatched ' + esc(nD) + (un || !L.all ? '' : ' · ' + pct(L.dispatched, L.all) + '% of the spend')) +
+      tile('Spend', esc(Sp.all || 'unread'), ' cost', 'yours ' + esc(Sp.owner || 'unread') + '<br>dispatched ' + esc(Sp.dispatched || 'unread')) +
+      tile('Reasons', esc(C.unstated || 0) + ' <small>unstated of ' + esc(nD) + '</small>', '', (C.reason_unread ? esc(C.reason_unread) + ' reasons unread · ' : '') + esc(pend) + ' whose cost did not read') +
+      tile('The logbook', lb && lb.opened && lb.closed ? esc(lb.opened.count) + ' <small>opened</small> · ' + esc(lb.closed.count) + ' <small>closed</small>' : 'unread', ' cost', lb && lb.open ? esc(lb.open.count) + ' open now' : 'it did not read: see what this report read') + '</div>';
+  }
+  function dayCounted(R) {
+    var C = R.counts || {};
+    var line = function (name, why, x, always) {
+      x = x || {};
+      return !always && !x.sessions ? '' : '<div class="rline counted" data-find><span class="tm">' + esc(x.sessions == null ? 'unread' : x.sessions) + '</span><span><b>' + name + '</b><span class="rdoc">' + why + '</span></span><span class="rr">' + esc(x.cost_text || '') + '</span></div>';
+    };
+    return '<div class="drcounted">' + line('Confidential scopes', 'counted, never named', R.confidential, true) + line('Guarded repos', 'their sessions and runs counted, never named', R.guarded, true) +
+      line('Where a source did not read', 'yours, a launcher’s or a scope’s: counted, never named', R.unread_held, !!C.unread_held) + line('The tools’ own model calls', 'counted, not listed', R.tools, true) + '</div>';
+  }
+  function dayDispatched(R) {
+    var keep = function (d) { return V.rf === 'all' || (V.rf === 'landed' && (d.state === 'landed' || d.state === 'done')) || (V.rf === 'waiting' && (d.state === 'wait' || d.state === 'run')) || (V.rf === 'stopped' && (d.state === 'bad' || d.state === 'park')); };
+    var rows = (R.dispatched || []).filter(keep), kinds = DAY_ORDER.slice();
+    rows.forEach(function (d) { var k = (d.reason || {}).kind; if (kinds.indexOf(k) < 0) kinds.push(k); });
+    var chips = '<div class="drchips">' + ['all', 'landed', 'waiting', 'stopped'].map(function (f) { return '<a href="' + dayHref('dispatched', f) + '" data-rf="' + f + '"' + (V.rf === f ? ' class="on"' : '') + '>' + f + '</a>'; }).join('') + '</div>';
+    return chips + kinds.map(function (k) {
+      var g = rows.filter(function (d) { return (d.reason || {}).kind === k; });
+      return !g.length ? '' : '<div class="rsub">' + esc(DAY_KIND[k] || k) + ' · ' + g.length + '</div>' + g.map(function (d) {
+        var why = d.reason || {}, u = prUrl(d.pr_url);
+        return '<div class="rline drow" data-find><span class="tm">' + esc(d.start) + '</span><span><b class="ref">' + esc(why.ref) + '</b> ' + esc(why.text) +
+          '<span class="rdoc"><b>' + esc(d.name) + '</b> · ' + esc(d.repo) + ' · ' + esc(d.host) + (d.login ? ' · ' + esc(d.login) : '') + ' · ' + esc(d.start) + '–' + esc(d.end) + ' · ' + esc(d.cost_text) +
+          (d.pr ? ' · ' + (u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(d.pr) + '</a>' : esc(d.pr)) : '') + '</span>' +
+          '<span class="rdoc">' + esc(d.outcome) + ' · started by ' + esc(why.by) + '</span></span>' + dayState(d.state) + '</div>';
+      }).join('');
+    }).join('') + (rows.length ? '' : '<p class="dim small">No dispatched session matches this filter.</p>');
+  }
+  function dayYours(R) {
+    var by = Object.create(null), names = Object.create(null);
+    (R.owner || []).forEach(function (s) { var r = s.repo || '(no repo)'; (by[r] = by[r] || []).push(s); });
+    (R.dispatched || []).forEach(function (d) { names[d.id] = d.name; });
+    if ((R.counts || {}).owner == null) return '<p class="dim small">Your sessions are unread: no usage file read for this day.</p>';
+    return Object.keys(by).sort().map(function (r) {
+      return '<div class="rsub">' + esc(r) + ' · ' + by[r].length + '</div>' + by[r].map(function (s) {
+        var st = (s.started || []).map(function (id) { return names[id] || id; }), u = prUrl(s.pr_url);
+        return '<div class="rline drow" data-find><span class="tm">' + esc(s.start) + '</span><span>' + esc(s.name) + '<span class="rdoc"><b>' + esc(s.host) + '</b> · ' + esc(s.start) + '–' + esc(s.end) + ' · ' + esc(s.cost_text) + (st.length ? ' · started ' + esc(st.join(', ')) : '') + '</span>' +
+          '<span class="rdoc">' + (u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(s.outcome) + '</a>' : esc(s.outcome)) + '</span></span>' + dayState(s.state) + '</div>';
+      }).join('');
+    }).join('') || '<p class="dim small">No session of yours that may be named this day.</p>';
+  }
+  function dayNeeds(R) {
+    var N2 = R.needs || [], all = (R.counts || {}).needs != null ? R.counts.needs : N2.length;
+    if (!N2.length) return '<p class="dim small">Nothing from this day waits on you.</p>';
+    return (all > N2.length ? '<p class="dim small">' + N2.length + ' of ' + esc(all) + '; the rest are under Dispatched, waiting.</p>' : '') + N2.map(function (n) {
+      var u = prUrl(n.pr_url);
+      return '<div class="rline" data-find><span class="tm">you</span><span><b>' + esc(n.text) + '</b><span class="rdoc">' + esc(n.detail) + '</span></span><span class="rr">' + (u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">pull request</a>' : '') + '</span></div>';
+    }).join('');
+  }
+  function dayLogbook(R) {
+    var lb = R.logbook;
+    if (!lb || !lb.opened || !lb.closed) return '<p class="dim small">The logbook did not read for this day: see what this report read.</p>';
+    var labels = Object.create(null);
+    ['opened', 'closed'].forEach(function (k) { Object.keys(lb[k].labels || {}).forEach(function (n) { labels[n] = labels[n] || { opened: 0, closed: 0 }; labels[n][k] = lb[k].labels[n]; }); });
+    return Object.keys(labels).length ? '<table class="spendt"><tr><td>label</td><td class="r">opened</td><td class="r">closed</td></tr>' + Object.keys(labels).sort().map(function (n) { return '<tr><td>' + esc(n) + '</td><td class="r">' + esc(labels[n].opened) + '</td><td class="r">' + esc(labels[n].closed) + '</td></tr>'; }).join('') + '</table>' :
+      '<p class="dim small">No label on this day’s issues.</p>';
+  }
+  function dayReportHTML() {
+    var D = dayReport(), ds = reportDays(), R = reportDay(), h = reportsBar();
+    var unread = function (why) { return '<div class="quietday drunread" data-k="drunread">' + art('quietNight', 44) + '<div><b>Unread, not zero.</b> ' + esc(why) + '</div></div>'; };
+    if (D.state !== 'ok' || !R) return h + unread(D.why || 'No day has been read.');
+    h += '<div class="drdays" data-k="drdays">' + ds.map(function (d) {
+      return '<button type="button" class="drday' + (d.day === R.day ? ' on' : '') + '" data-day="' + esc(d.day) + '" data-k="drday-' + esc(d.day) + '">' + esc(d.day.slice(5)) + (d.unread ? '<small>unread</small>' : '') + '</button>';
+    }).join('') + '</div>';
+    if (R.unread) return h + unread(R.day + ': ' + R.unread + '.');
+    var C = R.counts || {}, U = R.usage || {}, warn = U.state === 'unread' ? 'No usage file read for this day: the counts and the spend are unread, not zero.' :
+      U.state === 'partial' ? 'Not read in full: ' + [].concat(U.not_read || []).join(', ') + '. The counts and the spend are a floor.' : '';
+    if (warn) h += '<p class="drwarn t-bad" data-k="drwarn">' + esc(warn) + '</p>';
+    var tabs = [['needs', 'Needs you', C.needs != null ? C.needs : (R.needs || []).length], ['yours', 'Your sessions', C.owner == null ? '–' : C.owner], ['dispatched', 'Dispatched', C.dispatched || 0], ['logbook', 'Logbook', R.logbook && R.logbook.opened ? R.logbook.opened.count : '–']];
+    var body = V.rtab === 'needs' ? dayNeeds(R) : V.rtab === 'yours' ? dayYours(R) + dayCounted(R) : V.rtab === 'logbook' ? dayLogbook(R) : dayDispatched(R) + dayCounted(R);
+    h += dayTiles(R) + '<div class="drtabs" data-k="drtabs">' + tabs.map(function (t) { return '<a href="' + dayHref(t[0], V.rf) + '" data-rtab="' + t[0] + '"' + (V.rtab === t[0] ? ' class="on"' : '') + '>' + t[1] + ' <b>' + esc(t[2]) + '</b></a>'; }).join('') + '</div>' +
+      '<div class="drbody" data-k="drbody">' + body + '</div>';
+    return h + '<div class="drsrcs" data-k="drsrcs"><div class="rsub">What this report read</div>' + (R.sources || []).map(function (s) {
+      return '<div class="rline" data-find><span class="tm' + (s.state === 'ok' ? '' : ' t-bad') + '">' + esc(s.state) + '</span><span>' + esc(s.name) + '<span class="rdoc">' + esc(s.detail) + '</span></span><span></span></div>';
+    }).join('') + '<p class="dim small">A source that did not read says unread, never zero. Written ' + esc(R.made) + ', ' + esc(R.tz) + ' time, with no model call.</p></div>';
   }
   function reportsHTML() {
+    if (daySeg()) return dayReportHTML();
     var ds = daysList();
-    if (!ds.length) return grp('done', 'Done today', 'every card that ended since the morning', col('Done today'), '', 'Nothing ended yet today.');
+    if (!ds.length) return (dayReport().state === 'off' ? '' : reportsBar()) + grp('done', 'Done today', 'every card that ended since the morning', col('Done today'), '', 'Nothing ended yet today.');
     var R = dayData(V.day), D = R.D, snames = D.ship_names || {};
-    var h = '<div class="rbar" data-k="rbar"><span class="seg"><a class="on" href="?view=reports" data-view="reports">Completed</a><a class="later">Week<small>not yet</small></a><a class="later">A ship\'s story<small>not yet</small></a><a class="later">Cost<small>not yet</small></a></span><span class="sp"></span><span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on · the day runs 07:00 to 07:00</span></div>' +
+    var h = reportsBar() +
       '<div class="days" data-k="days">' + (function () {
         var rows = ds.map(function (d) { var sp = 0; Object.keys(d.spend || {}).forEach(function (k) { sp += +d.spend[k] || 0; }); var ev = d.events || [], you = ev.filter(function (e) { return e.who === 'you'; }).length; return { d: d, landed: (d.landed || []).length, you: you, sk: ev.length - you, spend: sp }; });
         var mx = { landed: 1, dec: 1, spend: 0.0001 }; rows.forEach(function (r) { mx.landed = Math.max(mx.landed, r.landed); mx.dec = Math.max(mx.dec, r.you + r.sk); mx.spend = Math.max(mx.spend, r.spend); });
@@ -2249,6 +2364,9 @@
       if (V.view === 'engine' && V.esec && V.esec !== 'all') p.set('sec', V.esec); else p.delete('sec');
       if (V.view === 'decide' && V.cat !== 'all') p.set('cat', V.cat); else p.delete('cat');
       if (V.view === 'reports' && V.day) p.set('day', V.day); else p.delete('day');
+      if (V.view === 'reports' && V.rseg === 'day') p.set('seg', 'day'); else p.delete('seg');
+      if (V.view === 'reports' && V.rseg === 'day' && V.rtab !== 'dispatched') p.set('rtab', V.rtab); else p.delete('rtab');
+      if (V.view === 'reports' && V.rseg === 'day' && V.rf !== 'all') p.set('rf', V.rf); else p.delete('rf');
       history.replaceState(null, '', '?' + p.toString());
     } catch (e) { /* a file: or srcdoc page */ }
   }
@@ -2267,13 +2385,20 @@
     if (V.view === 'backlog' && BV() && BV().click(e)) return;
     // only the triggers: #main and <body> carry data-view as state, so a bare [data-view] matched every click
     // (a card's links never opened, a click in a sheet closed it); a modified click opens its new tab as a link does
-    var a = e.target.closest('a[data-view], [data-act], [data-jump], [data-goship], [data-toggle], [data-group], [data-esec], [data-verb], [data-cat], [data-mode], [data-take], [data-takeirr], [data-whole], [data-day], [data-hail], .dq button.opt[data-letter]'); if (!a) return;
+    var a = e.target.closest('a[data-view], [data-act], [data-jump], [data-goship], [data-toggle], [data-group], [data-esec], [data-verb], [data-cat], [data-mode], [data-take], [data-takeirr], [data-whole], [data-day], [data-seg], [data-rtab], [data-rf], [data-hail], .dq button.opt[data-letter]'); if (!a) return;
     var mod = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button, s = a.closest('.dq[data-item]');
     if (a.dataset.esec) { V.esec = a.dataset.esec; V.econfirm = null; render(); url(); return; }
     if (a.dataset.verb && a.dataset.verb.slice(0, 2) === 'e:' && EV()) { var ep = a.dataset.verb.split(':'); EV().verb(ep[1], ep[2], ep.slice(3).join(':')); return; }
     if (a.dataset.view) { if (mod) return; e.preventDefault(); go(a.dataset.view); return; }
     if (a.dataset.goship) { if (mod) return; e.preventDefault(); V.ship = a.dataset.goship; go('ship'); return; }
     if (a.dataset.day) { V.day = a.dataset.day; V.list = ''; render(); url(); return; }
+    if (a.dataset.seg || a.dataset.rtab || a.dataset.rf) {   // the Reports' segment and the day report's tab and filter (S16)
+      if (mod) return; e.preventDefault();
+      if (a.dataset.seg) V.rseg = a.dataset.seg === 'day' ? 'day' : '';
+      if (a.dataset.rtab) V.rtab = a.dataset.rtab;
+      if (a.dataset.rf) V.rf = a.dataset.rf;
+      render(); url(); return;
+    }
     if (a.dataset.hail) { if (!a.disabled) hailSheet(a.dataset.hail); return; }
     if (a.dataset.toggle) { if (V.view === 'ship') return; V.open[a.dataset.toggle] = !V.open[a.dataset.toggle]; render(); url(); return; }
     if (a.dataset.group) { V.group = a.dataset.group; put('group', V.group); render(); url(); return; }

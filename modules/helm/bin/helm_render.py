@@ -44,6 +44,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import dayview  # noqa: E402  the day report the board reads (S16)
 import helmlib  # noqa: E402
 import surfaces  # noqa: E402
 
@@ -2967,6 +2968,11 @@ def overview_state(scope_take=None):
     except Exception as e:   # noqa: BLE001
         print("helm board: Reports did not read (%s)" % type(e).__name__, file=sys.stderr)
         days_view = reports_view([], at, empty=True)
+    try:
+        day_report = day_reports(_fence_state()[0])
+    except Exception as e:   # noqa: BLE001  # cq: broad-except the view reads unread, never the board
+        print("helm board: the day report did not read (%s)" % type(e).__name__, file=sys.stderr)
+        day_report = {"state": "unread", "why": "the day report did not read here", "url": None, "days": []}
     for c in cards:   # the doc's title and Summary ride its group in `queue`, once per doc
         c.pop("summary", None)
         c.pop("doc_title", None)
@@ -2992,7 +2998,7 @@ def overview_state(scope_take=None):
                        "sheep": paused_note(), "talk": talk_note(),
                        "ops": (ops or {}).get("line"), "ops_stale": (ops or {}).get("stale"), "ops_sig": (ops or {}).get("sig")},
             "timeline": timeline(states, at) + _doc_ships_safe(ship_docs, at), "queue": queue, "later": later,
-            "skippers": sk_view, "days": days_view,
+            "skippers": sk_view, "days": days_view, "day_report": day_report,
             **({"receipts": rcpts} if rcpts else {})}
 
 
@@ -4265,6 +4271,8 @@ def board_sig(st, eng=None):
                                        "days": [{"date": d.get("date"), "landed": len(d.get("landed") or ()),
                                                  "finished": len(d.get("finished") or ()), "events": len(d.get("events") or ())}
                                                 for d in st.get("days") or () if isinstance(d, dict)],
+                                       # the day report holds no clock: `made` moves only when day-report writes (S16)
+                                       "day_report": st.get("day_report"),
                                        "engine": engine_sig(eng)},
                                      ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -4481,6 +4489,39 @@ def _scalar(v):
     return v if v is None or isinstance(v, (bool, int, float)) else None
 
 
+# S16 of the issue loop (docs/issue-loop-2026-11-21.md): what of a day-report's report.json the board's Day report may
+# hold, as ENGINE_ALLOW does for the Engine room: another person reads the board. Kept: reasons, titles, repo, host and
+# login names, times, the report's own cost strings (list and effective, R14), counts and a pull request's address.
+# Dropped: session ids and branches, raw costs, the fence and guard digests, and anything day-report adds later.
+_PR_URL = "pr-url"   # a GitHub pull request's address, the one URL a report's row may carry
+PR_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+$")
+_COUNTED = {"sessions": _V, "calls": _V, "cost_text": _V}
+_LABELLED = {"count": _V, "labels": {"*": _V}}
+DAY_ALLOW = {
+    "day": _V, "weekday": _V, "tz": _V, "made": _V,
+    "usage": {"state": _V, "not_read": _V},
+    "sources": [{"name": _V, "state": _V, "detail": _V}],
+    "counts": {"owner": _V, "dispatched": _V, "unstated": _V, "reason_unread": _V, "owner_unconfirmed": _V,
+               "cost_pending": _V, "confidential_cost_pending": _V, "guarded_cost_pending": _V,
+               "unread_held_cost_pending": _V, "tools": _V, "confidential": _V, "guarded": _V, "unread_held": _V,
+               "needs": _V},
+    "spend": {"all": _V, "owner": _V, "dispatched": _V, "list": {"all": _V, "owner": _V, "dispatched": _V}},
+    "tools": _COUNTED, "confidential": _COUNTED, "guarded": _COUNTED, "unread_held": _COUNTED,
+    "needs": [{"text": _V, "detail": _V, "pr_url": _PR_URL}],
+    "owner": [{"name": _V, "repo": _V, "host": _V, "start": _V, "end": _V, "cost_text": _V, "state": _V,
+               "outcome": _V, "started": _V, "pr_url": _PR_URL}],
+    "dispatched": [{"id": _V, "name": _V, "reason": {"kind": _V, "ref": _V, "text": _V, "by": _V}, "repo": _V,
+                    "host": _V, "login": _V, "start": _V, "end": _V, "cost_text": _V, "state": _V, "outcome": _V,
+                    "pr": _V, "pr_url": _PR_URL}],
+    "logbook": {"opened": _LABELLED, "closed": _LABELLED, "open": {"count": _V}},
+}
+
+
+def day_reports(blind: bool) -> dict:
+    """The board's `day_report`: the last days' report.json from day-report on this Mac, through DAY_ALLOW (dayview)."""
+    return dayview.read(helmlib.peer("day-report"), lambda r: engine_pick(r, DAY_ALLOW), blind)
+
+
 def engine_pick(v, spec):
     """`v` kept to what `spec` names (ENGINE_ALLOW's shape): a dict keeps its listed keys (`*` stands for every key,
     a host's name or a budget's), a list each item by the one spec, a scalar as itself, cut of paths. A value of the
@@ -4489,6 +4530,8 @@ def engine_pick(v, spec):
         if isinstance(v, list):
             return [x for x in (_scalar(y) for y in v) if x is not None]
         return _scalar(v)
+    if spec == _PR_URL:
+        return v if isinstance(v, str) and PR_URL_RE.match(v) else None
     if spec == _HIST:
         return [[x if isinstance(x, (int, float)) and not isinstance(x, bool) else None for x in p]
                 for p in v if isinstance(p, list)][-48:] if isinstance(v, list) else None
