@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import io
 import json
@@ -43,6 +44,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
@@ -66,9 +68,10 @@ LINE_SEP_RE = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]+")
 GROUP_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 REPO_PATH_ESCAPE = re.compile(r"([\\*?\[])")
 PHONE_SHAPED = re.compile(r"[\s\d+().\-\u00a0\u2010\u2011\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+NUMBER_RUN = re.compile(r"\+?\d(?:[\s().\- ‐‑]*\d){6,}")
 EMAIL_SHAPED = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 
-# Store column map copied from polyrhythm (https://github.com/220labs/polyrhythm):
+# Store column map copied from 220 Labs' MIT-licensed messenger tool:
 # Copyright (c) 2026 220 Labs — MIT License
 # Permission is hereby granted, free of charge, to any person obtaining a copy of this
 # software and associated documentation files (the "Software"), to deal in the Software
@@ -185,7 +188,7 @@ def one_line(text: str) -> str:
     return LINE_SEP_RE.sub(" ", text.rstrip(LINE_SEPS))
 
 
-# `body_of` decoder copied from polyrhythm (https://github.com/220labs/polyrhythm):
+# `body_of` decoder copied from 220 Labs' MIT-licensed messenger tool:
 # Copyright (c) 2026 220 Labs — MIT License
 # Permission is hereby granted, free of charge, to any person obtaining a copy of this
 # software and associated documentation files (the "Software"), to deal in the Software
@@ -196,7 +199,7 @@ def one_line(text: str) -> str:
 # The above copyright notice and this permission notice shall be included in all copies
 # or substantial portions of the Software.
 def _decode_attributed_body(blob: Any) -> Optional[str]:
-    """Decode Apple's typedstream NSAttributedString body using polyrhythm's length rule."""
+    """Decode Apple's typedstream NSAttributedString body using the messenger tool's length rule."""
     if not isinstance(blob, (bytes, bytearray, memoryview)):
         return None
     data = bytes(blob)
@@ -256,6 +259,8 @@ def chat_digest(chat_identifier: str) -> str:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    # Write through a link (the overlay links its config files into the config dir), never over it.
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
     tmp = Path(tmp_name)
@@ -321,7 +326,9 @@ def _safe_label(text: Optional[str]) -> Optional[str]:
         return None
     if EMAIL_SHAPED.search(s):
         return None
-    return s
+    # A number inside a name ("Plumber 555 000 0002") is masked, never printed or listed (R3);
+    # the mask is deterministic, so the masked name still lists and matches.
+    return NUMBER_RUN.sub(HIDDEN, s)
 
 
 def config_self_addresses(cfg: dict[str, Any]) -> set[str]:
@@ -348,8 +355,11 @@ class Names:
         self.root = root
         self.stores_found = 0
         self.cards = 0
-        self.emails: dict[str, str] = {}
-        self.by_last7: dict[str, list[tuple[str, bool, str]]] = {}
+        # A card is (book index, Z_PK); cards sharing a number or an address are one person
+        # (the same contact synced into two sources), joined in `_parent`.
+        self.emails: dict[str, tuple[str, tuple[int, int]]] = {}
+        self.by_last7: dict[str, list[tuple[str, bool, str, tuple[int, int]]]] = {}
+        self._parent: dict[tuple[int, int], tuple[int, int]] = {}
         self._load()
 
     @staticmethod
@@ -400,7 +410,8 @@ class Names:
     def _load(self) -> None:
         books = self._book_files()
         self.stores_found = len(books)
-        for book in books:
+        points: dict[str, list[tuple[int, int]]] = {}
+        for idx, book in enumerate(books):
             try:
                 os.stat(book)
             except OSError as e:
@@ -411,9 +422,23 @@ class Names:
                 raise Refused("the Contacts store does not open (%s)" % e)
             try:
                 self._check_schema(conn)
-                self._ingest_book(conn)
+                self._ingest_book(conn, idx, points)
             finally:
                 conn.close()
+        for cards in points.values():
+            for other in cards[1:]:
+                self._union(cards[0], other)
+
+    def _find(self, card: tuple[int, int]) -> tuple[int, int]:
+        root = card
+        while self._parent.get(root, root) != root:
+            root = self._parent[root]
+        return root
+
+    def _union(self, a: tuple[int, int], b: tuple[int, int]) -> None:
+        ra, rb = self._find(a), self._find(b)
+        if ra != rb:
+            self._parent[max(ra, rb)] = min(ra, rb)
 
     @staticmethod
     def _check_schema(conn: sqlite3.Connection) -> None:
@@ -426,7 +451,7 @@ class Names:
         except sqlite3.Error as e:
             raise Refused("the Contacts store does not read (%s)" % e)
 
-    def _ingest_book(self, conn: sqlite3.Connection) -> None:
+    def _ingest_book(self, conn: sqlite3.Connection, idx: int, points: dict[str, list[tuple[int, int]]]) -> None:
         names: dict[int, str] = {}
         try:
             for pk, first, last, org in conn.execute(
@@ -446,7 +471,8 @@ class Names:
                 if len(d) < 7:
                     continue
                 has_plus = num.strip().startswith("+")
-                self.by_last7.setdefault(d[-7:], []).append((d, has_plus, nm))
+                self.by_last7.setdefault(d[-7:], []).append((d, has_plus, nm, (idx, owner)))
+                points.setdefault("p:" + d, []).append((idx, owner))
             for owner, addr in conn.execute(
                 "select ZOWNER, ZADDRESS from ZABCDEMAILADDRESS where ZADDRESS is not null"
             ):
@@ -454,18 +480,30 @@ class Names:
                 if not nm:
                     continue
                 key = addr.strip().lower()
-                if key and key not in self.emails:
-                    self.emails[key] = nm
+                if not key:
+                    continue
+                points.setdefault("e:" + key, []).append((idx, owner))
+                if key not in self.emails:
+                    self.emails[key] = (nm, (idx, owner))
         except sqlite3.Error as e:
             raise Refused("the Contacts store does not read (%s)" % e)
 
     @staticmethod
     def _phone_match_rank(hd: str, h_plus: bool, cd: str, c_plus: bool) -> int:
         """0 = no match, 2 = exact digits, 1 = national/trunk suffix match."""
+        return Names._phone_match(hd, h_plus, cd, c_plus)[0]
+
+    @staticmethod
+    def _phone_match(hd: str, h_plus: bool, cd: str, c_plus: bool) -> tuple[int, str]:
+        """(rank, prefix): the prefix is the digits a handle carries before the card's national number.
+
+        Two handles reaching one card number with different prefixes (+65 and +35 before the same
+        8 digits) are different people: `mark_twins` makes both unlistable rather than guess.
+        """
         if cd == hd:
-            return 2
+            return 2, ""
         if c_plus and h_plus:
-            return 0
+            return 0, ""
         c_vars = [cd]
         if not c_plus and cd.startswith("0") and len(cd.lstrip("0")) >= 7:
             c_vars.append(cd.lstrip("0"))
@@ -475,33 +513,39 @@ class Names:
         for cv in c_vars:
             for hv in h_vars:
                 if cv == hv:
-                    return 2
+                    return 2, ""
                 if hv.endswith(cv) and 1 <= len(hv) - len(cv) <= 3:
-                    return 1
+                    return 1, hv[:len(hv) - len(cv)]
                 if cv.endswith(hv) and 1 <= len(cv) - len(hv) <= 3:
-                    return 1
-        return 0
+                    return 1, ""
+        return 0, ""
 
     def lookup(self, handle: str) -> Optional[str]:
+        hit = self.lookup_card(handle)
+        return hit[0] if hit else None
+
+    def lookup_card(self, handle: str) -> Optional[tuple[str, tuple[int, int], Optional[tuple[Any, str]]]]:
+        """(name, person, via): person is the card's joined identity; via is (card number, prefix)."""
         h = (handle or "").strip()
         if not h:
             return None
         if "@" in h:
-            return self.emails.get(h.lower())
+            hit = self.emails.get(h.lower())
+            return (hit[0], self._find(hit[1]), None) if hit else None
         hd = digits_only(h)
         if len(hd) < 7:
             return None
         h_plus = h.startswith("+")
         best_rank = 0
-        best_name: Optional[str] = None
-        for cd, c_plus, nm in self.by_last7.get(hd[-7:], ()):
-            rank = self._phone_match_rank(hd, h_plus, cd, c_plus)
+        best: Optional[tuple[str, tuple[int, int], Optional[tuple[Any, str]]]] = None
+        for cd, c_plus, nm, card in self.by_last7.get(hd[-7:], ()):
+            rank, prefix = self._phone_match(hd, h_plus, cd, c_plus)
             if rank > best_rank:
                 best_rank = rank
-                best_name = nm
+                best = (nm, self._find(card), ((card, cd), prefix))
                 if rank == 2:
                     break
-        return best_name
+        return best
 
 
 class Store:
@@ -597,6 +641,7 @@ class Store:
             entry = self._build_chat(rowid, style, ident or "", dname, hs, own, names, cnt, last_s)
             out.append(entry)
         out.sort(key=lambda r: (r["last_ts"] is not None, r["last_ts"] or 0.0, -r["id"]), reverse=True)
+        mark_twins(out)
         return out
 
     @staticmethod
@@ -617,9 +662,11 @@ class Store:
             if h.strip().lower() in own:
                 return {"id": rowid, "kind": "self", "name": "(you)", "has_name": True,
                         "id_digest": "", "last": last_iso, "last_ts": last_s, "messages": cnt}
-            nm = names.lookup(h)
+            hit = names.lookup_card(h)
+            nm = hit[0] if hit else None
             return {"id": rowid, "kind": "person", "name": nm or HIDDEN, "has_name": bool(nm),
-                    "id_digest": "", "last": last_iso, "last_ts": last_s, "messages": cnt}
+                    "id_digest": "", "last": last_iso, "last_ts": last_s, "messages": cnt,
+                    "person": hit[1] if hit else None, "via": hit[2] if hit else None}
         if style == 43:
             clean = _safe_label(dname)
             dig = chat_digest(ident) if ident else ""
@@ -638,9 +685,11 @@ class Store:
         since: Optional[float] = None,
         last: Optional[int] = None,
         everything: bool = False,
+        ids: Optional[list[int]] = None,
     ) -> list[dict[str, Any]]:
-        where = ["j.chat_id = ?"]
-        args: list[Any] = [chat["id"]]
+        chat_ids = list(ids or [chat["id"]])
+        where = ["j.chat_id in (%s)" % ",".join("?" * len(chat_ids))]
+        args: list[Any] = list(chat_ids)
         if not everything:
             where.append("coalesce(m.associated_message_type, 0) = 0")
             where.append("coalesce(m.item_type, 0) = 0")
@@ -654,9 +703,13 @@ class Store:
         )
         since_core = None if since is None else (since - CORE_DATA_EPOCH)
         matched: list[tuple[bool, float, int, tuple[Any, ...]]] = []
+        seen: set[int] = set()
         try:
             for row in self.c.execute(q, args):
                 rowid, raw_date = row[0], row[1]
+                if rowid in seen:
+                    continue
+                seen.add(rowid)
                 ts = core_seconds(raw_date)
                 if since_core is not None and (ts is None or ts < since_core):
                     continue
@@ -724,7 +777,9 @@ def caller_scope() -> tuple[str, Optional[str], Optional[dict[str, Any]], bool]:
     try:
         cwd = os.getcwd()
     except OSError:
-        cwd = ""
+        # A removed folder could have been inside a scope; an inherited $PWD may name another
+        # folder entirely, so neither "open" nor $PWD is a safe answer.
+        raise Refused("the caller's folder cannot be read (removed?) — failing closed")
     dirs = common.caller_dirs(cwd, sid)
     per = [at.scopes(d) for d in dirs if d]
     union = frozenset().union(*per) if per else frozenset()
@@ -840,7 +895,8 @@ def read_scope_list(name: str, sc: dict[str, Any], repos: dict[str, Any]) -> dic
         return {"status": "unreadable", "anchor": anchor, "path": path, "good": [], "bad": [],
                 "error": "must be an object with scope=%r and chats list" % name, "raw_doc": None}
     good, bad = split_entries(data["chats"], name)
-    return {"status": "ok", "anchor": anchor, "path": path, "good": good, "bad": bad, "raw_doc": data}
+    return {"status": "ok", "anchor": anchor, "path": path, "good": good, "bad": bad, "raw_doc": data,
+            "unnamed_bad": any(closed_name(item) is None for item, _ in bad)}
 
 
 def load_lists(reg: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -855,12 +911,59 @@ def load_lists(reg: Optional[dict[str, Any]]) -> dict[str, Any]:
             "scopes": scopes_info}
 
 
+def mark_twins(chats: list[dict[str, Any]]) -> None:
+    """Mark each named 1:1 chat whose name a listing cannot pin to one person.
+
+    A twin is a name more than one person (joined cards) carries among the store's chats, or a card
+    number two handles reach with different prefixes. A twin never inherits a listing: a person entry
+    matches no twin chat (allowlist-cases.csv, "a twin never inherits a listing").
+    """
+    persons_by_name: dict[str, set[Any]] = {}
+    prefixes: dict[Any, set[str]] = {}
+    for c in chats:
+        if c["kind"] != "person" or not c["has_name"]:
+            continue
+        if c.get("person") is not None:
+            persons_by_name.setdefault(c["name"], set()).add(c["person"])
+        via = c.get("via")
+        if via and via[1]:
+            prefixes.setdefault(via[0], set()).add(via[1])
+    for c in chats:
+        via = c.get("via")
+        c["twin"] = bool(c["kind"] == "person" and c["has_name"] and (
+            len(persons_by_name.get(c["name"], ())) > 1 or (via and len(prefixes.get(via[0], ())) > 1)))
+
+
 def entry_matches_chat(entry: dict[str, Any], chat: dict[str, Any]) -> bool:
+    """A listing that grants: a person entry never reaches a twin."""
     if entry["kind"] == "person":
-        return chat["kind"] == "person" and chat["has_name"] and chat["name"] == entry["name"]
+        return (chat["kind"] == "person" and chat["has_name"] and not chat.get("twin")
+                and chat["name"] == entry["name"])
     if entry["kind"] == "group":
         return chat["kind"] == "group" and bool(chat["id_digest"]) and chat["id_digest"] == entry["id"]
     return False
+
+
+def entry_hides_chat(entry: dict[str, Any], chat: dict[str, Any]) -> bool:
+    """A listing that narrows (another scope's, or one being removed): twins included."""
+    if entry["kind"] == "person":
+        return chat["kind"] == "person" and chat["has_name"] and chat["name"] == entry["name"]
+    return entry_matches_chat(entry, chat)
+
+
+def closed_name(entry: Any) -> Optional[str]:
+    if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+        return entry["name"].strip()
+    return None
+
+
+def closed_hides_chat(entry: Any, chat: dict[str, Any]) -> bool:
+    """A closed entry in another scope's list still narrows by its name, whatever its kind:
+    a narrowing that does not read narrows everything it could name (AGENTS.md's trap)."""
+    name = closed_name(entry)
+    if name is None or chat["kind"] == "self" or not chat["has_name"]:
+        return False
+    return chat["name"] in (name, _safe_label(name))
 
 
 def chat_entry_for(chat: dict[str, Any], scope_label: str) -> dict[str, Any]:
@@ -880,15 +983,22 @@ def ensure_git_exclude(path: Path) -> None:
         return subprocess.run(["git", "-C", str(repo_dir), *args],
                               capture_output=True, text=True, timeout=15, env=git_env)
 
+    is_checkout = os.path.lexists(repo_dir / ".git")
     try:
         top = run_git("rev-parse", "--show-toplevel")
     except (OSError, subprocess.SubprocessError):
+        top = None
+    if top is None or top.returncode != 0:
+        if is_checkout:
+            raise Refused("git cannot read the scope's checkout: the list would not be kept out of git")
         return
-    if top.returncode != 0:
+    try:
+        ignored = run_git("check-ignore", "-q", "--", str(path.relative_to(repo_dir))).returncode == 0
+        info_r = None if ignored else run_git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("git did not answer for the scope's checkout: the list would not be kept out of git")
+    if info_r is None:
         return
-    if run_git("check-ignore", "-q", "--", str(path.relative_to(repo_dir))).returncode == 0:
-        return
-    info_r = run_git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
     if info_r.returncode != 0 or not info_r.stdout.strip():
         raise Refused("could not resolve .git/info/exclude for %s" % path.name)
     info = Path(info_r.stdout.strip())
@@ -910,7 +1020,7 @@ def require_lists_ready(lists: dict[str, Any], role: str, own_scope: Optional[st
         raise Refused(lists["cfg_err"])
     scopes = lists["scopes"]
     for sname, info in scopes.items():
-        if info["status"] == "unreadable":
+        if info["status"] == "unreadable" or (sname != own_scope and info.get("unnamed_bad")):
             raise Refused("a confidential scope's list does not read — failing closed"
                           if sname != own_scope else "scope %s's list does not read (%s)" % (sname, info.get("error", "")))
         if info["status"] == "absent_checkout" and (need_all_scopes or sname == own_scope):
@@ -939,10 +1049,17 @@ def visible_view(
         if chat["kind"] == "self":
             visible.append(dict(chat, tier="public"))
             continue
-        conf_hits = [sname for sname, info in scopes.items() if any(entry_matches_chat(e, chat) for e in info["good"])]
-        if any(s != own_scope for s in conf_hits):
+        hidden = False
+        in_own = False
+        for sname, info in scopes.items():
+            if sname == own_scope:
+                in_own = role == "own" and any(entry_matches_chat(e, chat) for e in info["good"])
+            elif (any(entry_hides_chat(e, chat) for e in info["good"])
+                  or any(closed_hides_chat(e, chat) for e, _ in info["bad"])):
+                hidden = True
+                break
+        if hidden:
             continue
-        in_own = role == "own" and own_scope in conf_hits
         in_public = any(entry_matches_chat(e, chat) for e in shared)
         if in_own:
             visible.append(dict(chat, tier="own"))
@@ -1179,13 +1296,19 @@ def open_context(need_all_scopes: bool) -> tuple[str, Optional[str], dict[str, A
         return role, own_scope, lists, all_chats
 
 
-def resolve_read_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, Any]:
+def resolve_read_chats(visible: list[dict[str, Any]], ref: str) -> list[dict[str, Any]]:
+    """The chats `read --chat` reads: one, or every chat with yourself (a store may hold two)."""
     s = ref.strip()
     if s == "self":
-        hits = [c for c in visible if c["kind"] == "self"]
+        hits = sorted((c for c in visible if c["kind"] == "self"), key=lambda c: c["id"])
         if not hits:
             raise Refused("no chat with yourself in the store yet — send one message to yourself in Messages first")
-        return hits[0]
+        return hits
+    return [resolve_read_chat(visible, ref)]
+
+
+def resolve_read_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, Any]:
+    s = ref.strip()
     if re.fullmatch(r"#(\d+)", s):
         chat = resolve_visible_chat(visible, s)
     else:
@@ -1211,13 +1334,18 @@ def cmd_read(a: argparse.Namespace) -> int:
     last = a.last if a.last is not None else (None if since is not None else 30)
     with open_store_context(need_all_scopes=False) as (role, own_scope, lists, all_chats, names, own, store):
         vis, _ = visible_view(all_chats, lists, role, own_scope)
-        chat = resolve_read_chat(vis, a.chat)
-        msgs = store.messages(chat, names, own, since=since, last=last, everything=a.all)
+        chats = resolve_read_chats(vis, a.chat)
+        chat = chats[0]
+        msgs = store.messages(chat, names, own, since=since, last=last, everything=a.all,
+                              ids=[c["id"] for c in chats])
     if a.json:
         out_chat = {"id": chat["id"], "name": chat["name"], "kind": chat["kind"], "scope": chat["tier"]}
+        if len(chats) > 1:
+            out_chat["ids"] = [c["id"] for c in chats]
         print(json.dumps({"chat": out_chat, "note": READ_HEAD, "messages": msgs}, indent=1, ensure_ascii=False))
         return 0
-    print("== #%d %s (%s, %s)" % (chat["id"], one_line(chat["name"]), chat["kind"], chat["tier"]))
+    print("== %s %s (%s, %s)" % (", ".join("#%d" % c["id"] for c in chats), one_line(chat["name"]),
+                                 chat["kind"], chat["tier"]))
     print(READ_HEAD)
     for m in msgs:
         print("%s  %s: %s" % (short_date(m["at"]), one_line(m["from"]), one_line(m["text"])))
@@ -1309,7 +1437,7 @@ def _apply_list_change(
         raw_doc = dict(info["raw_doc"] or {"scope": scope_label, "chats": []})
         raw_chats = list(raw_doc.get("chats") or [])
     matches = [i for i, item in enumerate(raw_chats)
-               if not entry_problem(item, scope_label) and entry_matches_chat(item, chat)]
+               if not entry_problem(item, scope_label) and entry_hides_chat(item, chat)]
     if adding:
         if matches:
             return False, "already listed in %s: %s (%s)" % (scope_label, chat["name"], chat["kind"])
@@ -1332,6 +1460,35 @@ def cmd_list_edit(a: argparse.Namespace, adding: bool) -> int:
     unattended = common.unattended_caller()
     if unattended:
         raise Refused("%s refuses under unattended caller (%s)" % (verb, unattended))
+    with list_lock():
+        return _list_edit_locked(a, adding, verb)
+
+
+@contextlib.contextmanager
+def list_lock(wait: float = 30.0) -> Any:
+    """One list edit at a time on this Mac: read, change, write and read back under one lock."""
+    d = state_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        fh = open(d / "lists.lock", "a")
+    except OSError as e:
+        raise Refused("the list lock cannot be taken (%s)" % (e.strerror or e))
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise Refused("another list edit holds the lock; try again")
+                time.sleep(0.1)
+        yield
+    finally:
+        fh.close()
+
+
+def _list_edit_locked(a: argparse.Namespace, adding: bool, verb: str) -> int:
     role, own_scope, lists, all_chats = open_context(need_all_scopes=True)
     scope_label = _resolve_target_scope(role, own_scope, a.scope, verb)
     visible, _ = visible_view(all_chats, lists, role, own_scope)
@@ -1356,6 +1513,11 @@ def cmd_list_edit(a: argparse.Namespace, adding: bool) -> int:
             raise Refused("#%d is not listed" % chat["id"])
     if chat["kind"] == "group" and not chat["id_digest"]:
         raise Refused("#%d has no chat identifier to list by" % chat["id"])
+    if adding and chat.get("twin"):
+        same = sorted(c["id"] for c in visible if c["kind"] == "person" and c["has_name"] and c["name"] == chat["name"])
+        raise Refused("%s reaches more than one person (%s): a twin never inherits a listing — "
+                      "give each card its own name in Contacts first"
+                      % (chat["name"], ", ".join("#%d" % i for i in same)))
     _, message = _apply_list_change(lists, scope_label, chat, adding=adding)
     print(message)
     return 0

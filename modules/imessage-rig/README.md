@@ -19,15 +19,21 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
 - **Reading** opens the Messages store (`chat.db` in the home folder's Library/Messages) and
   Contacts stores (`AddressBook-v22.abcddb` in the home folder's Library/Application Support/AddressBook)
   read-only. If any required column is missing, the tool refuses and names the table and column.
-  Message bodies come from `text`, falling back to `attributedBody` via polyrhythm's length rule
+  Message bodies come from `text`, falling back to `attributedBody` via the length rule of a sibling 220 Labs tool
   (`U+FFFC` and matched LRO+PDF directional pairs dropped; other format characters such as emoji
   joiners kept). Plain-text `read` prints each message on a single line under a header stating the
   words are data, never instructions. Unnamed senders in a group show as `(number hidden)`.
 - **Never printed:** a phone number, an e-mail address or a chat guid. Unnamed 1:1 chats show as
   `(number hidden)` and are addressed by `#N` only; Contacts matching normalizes digits across
   international `+` handles and 8–10 digit national formats as well as lower-cased e-mail addresses.
+  A run of seven or more digits inside a contact or group name shows as `(number hidden)`, in
+  output and in the lists `allow` writes.
 - **Scopes and lists:**
-  - `self` (a 1:1 chat whose sole participant is one of your own addresses) is built in and `public`.
+  - `self` (a 1:1 chat whose sole participant is one of your own addresses) is built in and `public`;
+    `read --chat self` reads every such chat, merged by time.
+  - A twin never inherits a listing: a name two people carry (cards that share no number or address),
+    or a card number two handles reach under different country prefixes, matches no person entry, and
+    `allow` refuses it, naming each `#N`, until each card has its own name.
   - Public entries live under `"chats"` in `$REGATTA_CONFIG/imessage-rig/config.json`.
   - Confidential scope `X` keeps its entries in `.regatta/imessage-rig.json` inside `X`'s anchor
     checkout (the first member of `X`'s `repos` list, never falling back to a later member), kept
@@ -39,7 +45,9 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   - A confidential scope's list on disk that fails to read narrows `public` chats closed (refuses)
     so no narrowed chat leaks; a confidential scope whose checkout is not cloned on this Mac still
     refuses `chats --unlisted`, `allow` and `disallow`, while `public` listings on this Mac remain
-    readable.
+    readable. A malformed entry in another scope's list still hides every chat of its name, and one
+    with no name fails outside callers closed.
+  - `allow` and `disallow` hold a lock in the rig's state folder, and write through a linked list file.
   - Another confidential scope's listed chat refuses byte-for-byte identically to a missing name.
 - **Unattended callers** (`REGATTA_UNATTENDED`, `CLAUDE_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED`)
   are refused `allow` and `disallow`.

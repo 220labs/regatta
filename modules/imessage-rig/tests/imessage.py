@@ -205,7 +205,9 @@ def make_stores(db_file: Path, books_dir: Path, now: float) -> dict[str, int]:
 
 def git_init(repo: Path, gitcfg: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
-    e = dict(os.environ, GIT_CONFIG_GLOBAL=str(gitcfg))
+    # An inherited GIT_DIR (a hook, a hand export) would send the init commit to the caller's repo.
+    e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    e["GIT_CONFIG_GLOBAL"] = str(gitcfg)
     subprocess.run(["git", "init", "-q", str(repo)], check=True, env=e, timeout=15)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"],
                    check=True, env=e, timeout=15)
@@ -413,8 +415,9 @@ def run_cases(T: Path, now: float) -> None:
     rc, _, err = run("allow", "Twin")
     check("open allow twin refused", rc, 2)
     contains("twin refusal names both #N", err, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]))
-    check("open allow twin by #N ok", run("allow", "#%d" % ids["twin_a"], "--scope", "public")[0], 0)
-    check("open disallow twin by #N ok", run("disallow", "#%d" % ids["twin_a"])[0], 0)
+    rc, _, err = run("allow", "#%d" % ids["twin_a"], "--scope", "public")
+    check("open allow twin by #N refused: a twin never inherits a listing",
+          (rc, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err), (2, True))
     rc, _, _ = run("allow", "SplitTwin")
     check("outsider-with-a-twin sees only visible SplitTwin", rc, 0)
     rc, _, _ = run("disallow", "SplitTwin")
@@ -895,6 +898,8 @@ def run_cases(T: Path, now: float) -> None:
         projects, gitcfg, reg_file, saved_reg, rig_cfg, saved_cfg, acme_list_path, saved_acme, run,
     )
     run_review_fix_cases(T, now, db_file, books_dir, rig_cfg, saved_cfg, run)
+    run_landing_fix_cases(T, now, db_file, ids, acme_repo, rig_cfg, saved_cfg, acme_list_path, saved_acme,
+                          gitcfg, base_env, run)
 
     # 12. G4: no phone number, e-mail address, chat_identifier or guid in any output or list file
     transcripts.append(rig_cfg.read_text(encoding="utf-8"))
@@ -1260,15 +1265,186 @@ def run_read_allowlist_cases(
     check("row 70 listed Climbing reads cleanly despite lookalike", run("read", "--chat", "Climbing")[0], 0)
 
     # Row 71: two contact cards with one listed name refused naming each #N
-    check("allow twin #N for row 71", run("allow", "#%d" % ids["twin_a"], "--scope", "public")[0], 0)
+    # A hand-written listing of the twin name reaches neither twin, by name or by #N.
+    rig_cfg.write_text(json.dumps(dict(json.loads(saved_cfg), chats=json.loads(saved_cfg)["chats"] + [
+        {"name": "Twin", "kind": "person", "scope": "public"}])))
     rc_71, _, err_71 = run("read", "--chat", "Twin")
     check("row 71 two contact cards with one listed name refused naming each #N",
           (rc_71, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err_71), (2, True))
-    check("disallow twin #N cleanup", run("disallow", "#%d" % ids["twin_a"])[0], 0)
+    for key in ("twin_a", "twin_b"):
+        rc_t, _, err_t = run("read", "--chat", "#%d" % ids[key])
+        check("row 71 listed twin name never reads %s by #N" % key, (rc_t, "not listed" in err_t), (2, True))
+    check("row 71 twins not listed in chats",
+          [r["id"] for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Twin"], [])
+    check("row 71 a twin's stale listing can still be removed by #N",
+          run("disallow", "#%d" % ids["twin_a"])[0], 0)
+    rig_cfg.write_text(saved_cfg)
 
     # Restore shared-xy-repo out of registry (no stray changes)
     if (projects / "shared-xy-repo").exists():
         shutil.rmtree(projects / "shared-xy-repo", ignore_errors=True)
+
+
+def run_landing_fix_cases(
+    T: Path,
+    now: float,
+    db_file: Path,
+    ids: dict[str, int],
+    acme_repo: Path,
+    rig_cfg: Path,
+    saved_cfg: str,
+    acme_list_path: Path,
+    saved_acme: str,
+    gitcfg: Path,
+    base_env: dict[str, str],
+    run,
+) -> None:
+    """The landing review's fixes (2026-12-03): twins by number, both self chats, closed entries in
+    another scope's list, numbers inside names, a linked config, concurrent edits, a removed folder,
+    git that does not answer, and the fixture's own git_init under an inherited GIT_DIR."""
+    t_ns = int((now - EPOCH) * 1e9)
+    base_cfg = json.loads(saved_cfg)
+
+    def db_copy(name: str) -> Path:
+        p = T / name
+        p.write_bytes(db_file.read_bytes())
+        return p
+
+    def with_chats(extra: list) -> None:
+        rig_cfg.write_text(json.dumps(dict(base_cfg, chats=base_cfg["chats"] + extra)))
+
+    nat8 = {"name": "NatEight Card", "kind": "person", "scope": "public"}
+
+    # 1. A listed 8-digit national card reads; a second country's number ending in those digits makes both twins.
+    with_chats([nat8])
+    check("listed national card reads by #N", run("read", "--chat", "#%d" % ids["nat8"])[0], 0)
+    stranger_db = db_copy("stranger.db")
+    stranger = "+35" + "9123" + "4567"
+    c = sqlite3.connect(stranger_db)
+    c.execute("insert into handle values (40, ?)", (stranger,))
+    c.execute("insert into chat values (40, ?, 45, ?, null, 'SMS')", ("any;-;" + stranger, stranger))
+    c.execute("insert into chat_handle_join values (40, 40)")
+    c.execute("insert into message values (40, 'm-40', ?, 0, 'from a stranger', null, 40, 1, 1, 0, 0, 0, 'SMS', ?)",
+              (t_ns, "P:" + OWN_PHONE))
+    c.execute("insert into chat_message_join values (40, 40)")
+    c.commit()
+    c.close()
+    for cid in (40, ids["nat8"]):
+        rc, out, err = run("read", "--chat", "#%d" % cid, IMESSAGE_RIG_DB=str(stranger_db))
+        check("foreign-prefix twin #%d never inherits the card's listing" % cid,
+              (rc, "not listed" in err, "stranger" in out), (2, True, False))
+    rc, _, err = run("allow", "#40", "--scope", "public", IMESSAGE_RIG_DB=str(stranger_db))
+    check("allow a foreign-prefix twin refused naming both", (rc, "#10, #40" in err), (2, True))
+    rig_cfg.write_text(saved_cfg)
+
+    # 2. read --chat self reads every chat with yourself, merged by time.
+    self_db = db_copy("two-self.db")
+    c = sqlite3.connect(self_db)
+    c.execute("insert into handle values (50, ?)", (OWN_MAIL,))
+    c.execute("insert into chat values (50, ?, 45, ?, null, 'iMessage')", ("any;-;" + OWN_MAIL, OWN_MAIL))
+    c.execute("insert into chat_handle_join values (50, 50)")
+    c.execute("insert into message values (50, 'm-50', ?, 1, 'second self', null, 0, 1, 1, 0, 0, 0, 'iMessage', ?)",
+              (t_ns, "E:" + OWN_MAIL))
+    c.execute("insert into chat_message_join values (50, 50)")
+    c.commit()
+    c.close()
+    rc, out, _ = run("read", "--chat", "self", "--json", IMESSAGE_RIG_DB=str(self_db))
+    got = json.loads(out)
+    check("read self merges both self chats",
+          (rc, [m["text"] for m in got["messages"]][-2:], got["chat"].get("ids")), (0, ["hello 1", "second self"], [1, 50]))
+    rc, out, _ = run("read", "--chat", "self", IMESSAGE_RIG_DB=str(self_db))
+    contains("read self header names both #N", out, "== #1, #50 (you)")
+
+    # 3. A closed entry in acme's list still narrows public for an outside caller, by name.
+    for closed in ({"name": "Jane Example", "kind": "person"},
+                   {"name": "Jane Example", "kind": "person", "scope": "Acme"},
+                   {"name": "Jane Example", "kind": "group", "scope": "acme"}):
+        acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [closed])))
+        rc, _, err = run("read", "--chat", "Jane Example")
+        listed = [r["name"] for r in json.loads(run("chats", "--json")[1])]
+        check("closed acme entry %s narrows public" % sorted(closed.items()),
+              (rc, "Jane Example" in listed), (2, False))
+    acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [
+        {"kind": "person", "scope": "acme"}])))
+    rc, _, err = run("chats")
+    check("an unnamed closed acme entry fails outside callers closed", (rc, "failing closed" in err), (2, True))
+    check("an unnamed closed acme entry leaves acme's own caller reading", run("chats", cwd=acme_repo)[0], 0)
+    acme_list_path.write_text(saved_acme)
+
+    # 4. A number inside a name is masked in output and in the list allow writes.
+    num_db = db_copy("number-name.db")
+    c = sqlite3.connect(num_db)
+    c.execute("update chat set display_name = ? where ROWID = ?", ("Call " + "555" + "0000003" + " later", ids["grp_unnamed"]))
+    c.commit()
+    c.close()
+    rc, out, _ = run("chats", "--unlisted", IMESSAGE_RIG_DB=str(num_db))
+    contains("a number inside a group name is masked", out, "Call (number hidden) later")
+    rc, _, _ = run("allow", "#%d" % ids["grp_unnamed"], "--scope", "public", IMESSAGE_RIG_DB=str(num_db))
+    check("allow writes the masked name", (rc, "Call (number hidden) later" in rig_cfg.read_text()), (0, True))
+    rig_cfg.write_text(saved_cfg)
+
+    # 5. allow writes through a linked config, never over the link.
+    target = T / "linked-config.json"
+    target.write_text(saved_cfg)
+    rig_cfg.unlink()
+    rig_cfg.symlink_to(target)
+    rc = run("allow", "Unlisted Friend", "--scope", "public")[0]
+    check("allow keeps a linked config a link and writes its target",
+          (rc, rig_cfg.is_symlink(), "Unlisted Friend" in target.read_text()), (0, True, True))
+    rig_cfg.unlink()
+    rig_cfg.write_text(saved_cfg)
+
+    # 6. Two allows at once both land (the list lock).
+    lost = 0
+    for _ in range(3):
+        rig_cfg.write_text(saved_cfg)
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "allow", name, "--scope", "public"],
+                                  env=base_env, cwd=str(T), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for name in ("Unlisted Friend", "NatEight Card")]
+        for pr in procs:
+            pr.communicate(timeout=60)
+        names = {e["name"] for e in json.loads(rig_cfg.read_text())["chats"]}
+        lost += not {"Unlisted Friend", "NatEight Card"} <= names
+    check("concurrent allows lose no entry", lost, 0)
+    rig_cfg.write_text(saved_cfg)
+
+    # 7. A removed folder inside a scope fails closed, never reads as open.
+    gone = acme_repo / "gone"
+    gone.mkdir()
+    r = subprocess.run(["/bin/sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3" allow "Unlisted Friend" --scope public',
+                        "sh", str(gone), sys.executable, str(TOOL)],
+                       env=base_env, capture_output=True, text=True, timeout=30)
+    transcripts.append(r.stdout + "\n" + r.stderr)
+    check("a removed caller folder fails closed",
+          (r.returncode, "cannot be read" in r.stderr, "Unlisted Friend" in rig_cfg.read_text()), (2, True, False))
+
+    # 8. git that cannot read the scope's checkout refuses the scope's list write.
+    stub = T / "git-stub"
+    stub.mkdir()
+    (stub / "git").write_text("#!/bin/sh\nexit 128\n")
+    (stub / "git").chmod(0o755)
+    before = acme_list_path.read_text()
+    rc, _, err = run("allow", "Unlisted Friend", cwd=acme_repo, PATH=str(stub) + os.pathsep + base_env.get("PATH", ""))
+    check("allow refuses when git cannot read the scope's checkout",
+          (rc, "kept out of git" in err, acme_list_path.read_text() == before), (2, True, True))
+
+    # 9. The fixture's git_init never commits into an inherited GIT_DIR.
+    host = T / "host-repo"
+    git_init(host, gitcfg)
+    count = lambda: subprocess.run(["git", "-C", str(host), "rev-list", "--count", "HEAD"], capture_output=True,
+                                   text=True, env=dict(base_env, GIT_CONFIG_GLOBAL=str(gitcfg))).stdout.strip()
+    n0 = count()
+    old = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = str(host / ".git")
+    try:
+        git_init(T / "fresh-repo", gitcfg)
+    finally:
+        if old is None:
+            os.environ.pop("GIT_DIR", None)
+        else:
+            os.environ["GIT_DIR"] = old
+    check("git_init ignores an inherited GIT_DIR",
+          (count(), (T / "fresh-repo" / ".git").exists()), (n0, True))
 
 
 def run_review_fix_cases(
