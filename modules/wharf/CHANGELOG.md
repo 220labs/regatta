@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- check.yml's `macos (advisory)` job (free CI S4, docs/free-ci-2026-11-03.md): the twin runs the macOS share on
+  `macos-latest` too, after `plan`, never read by `gather` and on no pull request (helloworld's nightly holds on any red
+  or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;
+  `test_ci_provider.sh` holds its guards, a status function in its `if` among them (it would run past plan's
+  private-repo refusal, billed at macOS rates).
 - sync.py (evolve-in-place): a tracked in_place record this checkout holds with origin's very bytes is staged
   before the fast-forward, so main moves; any other local change stays and git refuses over it as before. A record
   that cannot be written stages nothing, and an index read that does not answer keeps the record for the next pass.

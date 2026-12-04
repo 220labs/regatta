@@ -21,6 +21,8 @@
 #     the `check` job runs the rest of the line as `check (the rest)`, and `gather` reports the whole
 #     verdict as `check`, the name the twin's protection and helloworld's nightly (`twin-check`) read.
 #     A job skipped by its `if` reports its name's expression text, never `check` (the job's notes).
+#     The twin also runs the macOS share on `macos-latest`, as the advisory job `macos (advisory)` that `gather`
+#     never reads, on no pull request, its verdict in its notice (free CI's S4; the job's notes, below `gather`).
 name: check
 on:
   # A push to main runs the check unless the repository variable CI_SKIP_MAIN_PUSH is `true` (the job's
@@ -561,6 +563,85 @@ jobs:
         run: |
           echo "the Linux list: $PLAN; its suites: $SUITE; the rest of the line: $REST"
           [ "$PLAN" = success ] && [ "$SUITE" = success ] && [ "$REST" = success ]
+  # The twin's macOS job (free CI's S4, 2026-11-26; the owner kept it on 2026-11-25: a public repo's macos-latest is
+  # free): the share `check (the rest)` runs on Linux, run on a Mac too, for the suites whose Darwin branches no
+  # Linux runner reaches (sextant, wharf-runs' darwin parts). ADVISORY: `gather` does not need it, so `check` never
+  # waits on it nor fails for it; and it runs on no pull request, since helloworld's nightly reads every check of the
+  # twin PR (`pr_checks`) and holds the night on one red or still queued: the twin main's push after each merge, its
+  # 09:17 schedule and a hand start time the same trees, and nothing waits on them. Its verdict is its notice and
+  # summary, not its colour: its setup and share steps continue on error, and the share's own timeout (22) ends it
+  # before the job's (30). Never where a runner variable is set (the private repo's Macs run this share themselves, and a
+  # macos-latest minute on a private repo bills ten times), and `needs: plan` carries plan's refusal of a private repo
+  # with no runner variable: no status function (`!cancelled()`, `always()`) in this `if`, so its implicit success()
+  # skips the job unless plan passed. Not scoped: the twin's run judges a publish, which may carry any number of the
+  # private repo's landings (as `plan`'s whole list).
+  # The verdict (S4): three heads timed, and the share "passes on macos-latest" once three heads' jobs read `counts
+  # toward S4: yes` (share success inside 20 minutes, the job's time from its first step). The last step writes
+  # `macos-share-minutes` to the log, a notice and the job summary, with the head it ran on. Find the runs with
+  #   gh run list -R <twin> -w check -b main -L 10 --json databaseId,headSha,event
+  # and read each one's `macos (advisory)` job, never the run's conclusion or span, which hold every job:
+  #   gh run view <id> -R <twin> --log | grep macos-share-minutes   (or the job's notice on the run's page)
+  macos:
+    name: macos (advisory)
+    needs: plan
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
+      !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      # the git identity in a file of the job's own, which a suite's moved HOME keeps (and ci-provider's host-write
+      # scan, which reads every job of check.yml as the runner Mac's, reads as guarded)
+      - name: the clock
+        run: |
+          echo "MACOS_SHARE_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # what the Linux jobs' linux-tools.sh gives theirs, as far as a Mac needs it: the pinned claude CLI (its pattern,
+      # which needs a digit, so this line's own text never matches), PyYAML for the python3 on PATH and for Apple's
+      # /usr/bin/python3, a git identity. The CLI's stdout flag: share.sh's pool writes each command to a file of its
+      # own and clears the step's flags before it prints (`unblock_out`).
+      - name: the runner's tools
+        id: setup
+        continue-on-error: true
+        run: |
+          cli="$(grep -Eo '@anthropic-ai/claude-code@[0-9]+(\.[0-9]+)*' .github/workflows/check.yml | head -1)"
+          [ -n "$cli" ] || { echo "::error::no claude CLI pin in check.yml"; exit 1; }
+          npm install -g "$cli"
+          python3 -m pip install --quiet --break-system-packages pyyaml 2>&1 || python3 -m pip install --quiet pyyaml
+          /usr/bin/python3 -m pip install --quiet --user pyyaml 2>&1 || echo "no PyYAML for /usr/bin/python3: its suites say so"
+          git config --global user.name "CI"
+          git config --global user.email ci@example.invalid
+          git config --global init.defaultBranch main
+          sw_vers; bash --version | head -1; node --version; claude --version
+          python3 -c 'import yaml; print("python3", yaml.__version__)'
+      - name: the macOS share
+        id: share
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 22
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+        run: exec bash .github/ci/share.sh macos
+      # the verdict: a step's outcome is its result before continue-on-error, so a red share reads red here
+      - name: the minutes
+        if: ${{ always() && env.MACOS_SHARE_START != '' }}
+        env:
+          SETUP: ${{ steps.setup.outcome }}
+          SHARE: ${{ steps.share.outcome }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          mins=$(( ($(date +%s) - MACOS_SHARE_START + 59) / 60 ))
+          verdict=over; [ "$mins" -le 20 ] && verdict=inside
+          counts=no; [ "$SHARE" = success ] && [ "$verdict" = inside ] && counts=yes
+          line="$mins min ($verdict the 20-minute bar), setup $SETUP, share ${SHARE:-not run}, counts toward S4: $counts, head $HEAD_SHA"
+          echo "macos-share-minutes: $line"
+          echo "::notice title=macos-share-minutes::$line"
+          printf '### macOS share\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
   # The nightly's Linux half (mac-light, 2026-11-22): on a weekday night with the Linux share on, every id of the
   # Linux list runs here, one job each on the Linux share's runners (CI_LINUX_RUNS_ON, as check-linux.yml's suites),
   # unscoped, while `check` runs only the macOS share on a Mac. Each job's suite step is `nightly <id>`, the name

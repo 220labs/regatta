@@ -2938,6 +2938,34 @@ if "share.sh linux" not in j["suite"]["steps"][-1]["run"]: bad.append("suite's s
 for n in ("check, the macOS share", "check, the rest", "check, the scoped whole line"):
     st = [s for s in j["check"]["steps"] if s.get("name") == n][0]
     if (st.get("env") or {}).get("CI_SHARE_JOBS") != "${{ vars.CI_SHARE_JOBS }}": bad.append(n + " passes no CI_SHARE_JOBS")
+# the twin's macOS job (free CI's S4): advisory (gather never needs it, nothing requires it), on the shares' road alone,
+# behind plan's private-repo refusal, on no pull request (helloworld's nightly holds on any red or queued check of the
+# twin PR), on macos-latest, its share's own timeout inside the job's, and a last step that times it
+m = j.get("macos")
+if not m: bad.append("no macos job")
+else:
+    if m["needs"] != "plan": bad.append("macos needs plan")
+    if "macos" in j["gather"]["needs"]: bad.append("gather waits on the advisory macos job")
+    if m["runs-on"] != "macos-latest": bad.append("macos runs-on")
+    if free not in m["if"] or base not in m["if"]: bad.append("macos's if")
+    if not m["if"].startswith("github.event_name != 'pull_request' &&"): bad.append("macos runs on the twin PR, which the nightly waits on")
+    # a status function drops the implicit success(): a failed plan (a private repo's refusal) would run it, billed
+    if any(f in m["if"] for f in ("cancelled()", "always()", "failure()", "success()")): bad.append("macos's if runs past a failed plan")
+    if m["name"] == "check" or "'check'" in m["name"]: bad.append("macos is named check")
+    if "continue-on-error" in m: bad.append("job-level continue-on-error on macos: its step outcomes are the verdict")
+    if not 0 < int(m["timeout-minutes"]) <= 30: bad.append("macos's timeout")
+    runs = [st.get("run", "") for st in m["steps"]]
+    if not any("share.sh macos" in r and "--scoped" not in r for r in runs): bad.append("macos's share step")
+    # green whatever the share does: its verdict is the notice, not the job's colour
+    sh = [st for st in m["steps"] if "share.sh macos" in st.get("run", "")]
+    su = [st for st in m["steps"] if st.get("id") == "setup"]
+    if not sh or sh[0].get("continue-on-error") is not True or sh[0].get("id") != "share": bad.append("macos's share step can turn the job red")
+    elif not 0 < int(sh[0].get("timeout-minutes", 0)) < int(m["timeout-minutes"]): bad.append("macos's share outlives the job's timeout, which fails the job")
+    if not su or su[0].get("continue-on-error") is not True: bad.append("macos's setup step can turn the job red")
+    if "steps.share.outcome" not in str(m["steps"][-1].get("env")): bad.append("macos's minutes step reads no share outcome")
+    if (m["steps"][-1].get("env") or {}).get("HEAD_SHA") != "${{ github.sha }}": bad.append("macos's minutes step names no head")
+    if "macos-share-minutes" not in m["steps"][-1]["run"] or "always()" not in str(m["steps"][-1].get("if")): bad.append("macos's minutes step")
+    if any(st.get("name") == "check" for st in m["steps"]): bad.append("a macos step named check: share.sh reads the line from it")
 print(bad or "ok")
 PY
   check "$(python3 "$T/roads.py" "$M/../../.github/workflows/check.yml" 2>&1)" "ok" "check.yml: the shares' road beside the runner's, one verdict named check"

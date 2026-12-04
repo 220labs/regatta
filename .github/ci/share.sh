@@ -23,6 +23,7 @@
 #   share.sh whole [--scoped]  every command, Linux-list suites included, past a failure; --scoped
 #                           is the Macs' PR road while CI_LINUX_ELSEWHERE is not true
 #   share.sh rest [--scoped]   the same as macos, where the rest runs on Linux (the twin)
+#                           (the twin's `macos` job, macos-latest, runs `macos` itself, advisory: free CI's S4)
 #                           macos, whole and rest run up to CI_SHARE_JOBS commands at once (default
 #                           2, 1 = in series), each printed whole, in the line's order, once it ends
 #   share.sh macos-scope    the verdicts `macos --scoped` runs by, said, nothing run (it reads GitHub's
