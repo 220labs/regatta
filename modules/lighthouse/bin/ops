@@ -180,7 +180,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import issue_classes  # noqa: E402
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
+import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
 
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
@@ -1303,7 +1305,8 @@ def cmd_sample(a):
     path = append_row(row)
     print("ops sample: %s — %s" % (path, status_line(row, time.time())))
     # drain first: the picks may take minutes, and drain records only a fresh row
-    for line in (record_drain() + budget_alarms(row.get("budget"), row["as_of"]) + job_picks(upath)
+    for line in (record_drain() + budget_alarms(row.get("budget"), row["as_of"])
+                 + ops_s13.overdraw_closers(OPS, row.get("weeks"), row["as_of"]) + job_picks(upath)
                  + refresh_weeks(row.get("weeks"), time.time())):
         print(line)
     return 0
@@ -1548,7 +1551,7 @@ def advance(items, since, edge):
     return new, top or None, sorted(edge)
 
 
-def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=(), default_kind="other", head=None):
+def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=(), default_kind="other", head=None, openings_out=None):
     """The rows of one repo's read, and its state after: the cursor moved, the open set kept. `still`: the open
     numbers a reconcile read (read_repo's third), whose absence from it drops a card (`event: dropped`)."""
     first = not rs.get("since")
@@ -1570,6 +1573,11 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         comments, top_c, edge_c = advance(comments, csince or since, rs.get("comments_edge"))
         after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c}
     kinds = {n: (o.get("kind"), o.get("label")) for n, o in opened.items()}
+    by_issue = {}
+    for c in comments:
+        m = str(c.get("issue_url") or "").rstrip("/").rsplit("/", 1)
+        if len(m) == 2 and m[-1].isdigit():
+            by_issue.setdefault(m[-1], []).append(c)
     touched = set()
     for i in issues:
         n = str(i.get("number"))
@@ -1581,7 +1589,15 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         meta = {"number": i.get("number"), "kind": kind, "label": label, "created": epoch(i.get("created_at")),
                 "author": author_of(i, me, bots), "body_sha": body_sha(i.get("body")), "url": i.get("html_url")}
         prev = opened.get(n)
+        cls_id = None
+        if kind != "contact":
+            c = issue_classes.classify_title(i.get("title"))
+            cls_id = c["id"] if c else None
+        if cls_id:
+            meta["class_id"] = cls_id
         if i.get("state") == "open":
+            if prev and prev.get("close_hint"):
+                meta["close_hint"] = prev["close_hint"]
             if first:
                 event = "seen"
             elif prev is None:
@@ -1593,10 +1609,24 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
             opened[n] = meta
         else:
             # closed: a row when it was open here, or when it opened and closed between two passes
-            event = "closed" if prev is not None or (not first and (i.get("created_at") or "") > since) else None
+            both = (prev is None) and (not first) and ((i.get("created_at") or "") > since)
+            event = "closed" if prev is not None or both else None
             opened.pop(n, None)
         if event:
-            rows.append(dict(base, event=event, state=i.get("state"), updated=epoch(i.get("updated_at")), **meta))
+            extra = {}
+            if event == "closed" and kind != "contact":
+                hint = prev.get("close_hint") if isinstance(prev, dict) else None
+                out_kind, cls_id2, close_why = issue_classes.classify_close(i, by_issue.get(n, ()), cached_hint=hint)
+                extra["outcome"], extra["close_reason"] = out_kind, close_why
+                if cls_id2:
+                    extra["issue_class"] = cls_id2
+                if both and openings_out is not None:
+                    openings_out.append({"repo": key, "slug": slug, "issue": i, "event": "opened", "ts": meta["created"] or int(now)})
+            elif openings_out is not None and event in ("opened", "reopened") and kind != "contact":
+                ts = (meta["created"] if event == "opened" else epoch(i.get("updated_at"))) or int(now)  # the issue's time: a replay dedupes
+                openings_out.append({"repo": key, "slug": slug, "issue": i, "event": event, "ts": ts})
+            rows.append(dict(base, event=event, state=i.get("state"), updated=epoch(i.get("updated_at")), **meta, **extra))
+    ops_s13.update_open_hints(opened, by_issue)
     if still is not None:
         # an open card GitHub no longer lists as open, untouched by this pass's read: deleted, transferred, or closed
         # where `since` never showed it. Its row keeps the card's metadata; the card goes
@@ -1677,7 +1707,7 @@ def item_fields(item):
     return out
 
 
-def ingest(now=None, only=None):
+def ingest(now=None, only=None, openings=None):
     """(rows, summary, refused): one pass over the fleet — `only` a set of registry keys (S9's kick: one repo,
     no Projects). A torn registry ingests nothing; a fenced scope is skipped and named once; a read that fails
     writes its reason and the rest go on."""
@@ -1697,6 +1727,7 @@ def ingest(now=None, only=None):
     fenced_now, rows, unread, todo = set(), [], {}, {}
     base = {"seen": int(now)}
     sink = beacon_sink()
+    logbook_slug = (common.config_lines("helm/logbook-repo") or [None])[0]
     for key, entry in sorted(repos.items()):
         if only is not None and key not in only:
             continue
@@ -1749,7 +1780,8 @@ def ingest(now=None, only=None):
                 rows.append(dict(base, repo=key, slug=slug, scope=scope, skipped="unread", why=why))
             st_repos[key] = dict(rs, skip=why)
             continue
-        got, after = repo_rows(key, slug, scope, rs, issues, comments, me, now, still, bot_logins, dkind, head)
+        got, after = repo_rows(key, slug, scope, rs, issues, comments, me, now, still, bot_logins, dkind, head,
+                               openings_out=openings if openings is not None and logbook_slug and slug.lower() == logbook_slug.lower() else None)
         rows += got
         st_repos[key] = after
     projects, punread, ptrunc = 0, {}, {}
@@ -1808,6 +1840,9 @@ def ingest(now=None, only=None):
     st["as_of"] = int(now)
     # rows before the cursor: a crash between the two repeats a pass's rows next time, never loses them
     append_rows(rows)
+    # S13's openings on disk before the cursor moves past them: recurrence drains them under its own lock
+    if openings:
+        ops_s13.append_pending(OPS, openings)
     save_intake_state(st)
     events = sum(1 for r in rows if "event" in r)
     summary = "%d repos read, %d events, %d open issues%s%s%s%s%s" % (
@@ -1882,8 +1917,9 @@ def cmd_ingest(a):
     if lock is None:
         print("ops ingest: another pass holds %s; this one skipped" % (common.LOG_DIR / "intake.lock"))
         return 0
+    openings = []
     try:
-        rows, summary, refused, read = ingest()
+        rows, summary, refused, read = ingest(openings=openings)
     finally:
         lock.close()
     if refused:
@@ -1894,6 +1930,8 @@ def cmd_ingest(a):
     # lighthouse/ops.json; the land pass needs no gate, so it runs whatever classify said
     crc = run_classify()
     lrc = run_land()
+    for ln in ops_s13.run_recur(OPS):   # the openings ingest() kept in ops-recur-pending.jsonl
+        print(ln)
     if not read:
         print("ops ingest: no repo read at all — the fleet has none with a `github` key, or every read failed", file=sys.stderr)
         return NO_READ
@@ -2898,66 +2936,11 @@ def cmd_arm(a):
 
 
 def digest(days, now=None):
-    """The logged week's counts: by rung, kind and would; the caps' refusals; rung-1 candidates on published
-    paths (D4's fact); errors; the gate's spend."""
-    now = time.time() if now is None else now
-    every = read_verdicts(now - days * 86400)
-    rows = [r for r in every if "amends" not in r]   # a run's cost written back (S7) is no verdict
-    d = {"days": days, "verdicts": len(rows), "issues": len({r.get("key") for r in rows}), "by_rung": {}, "by_kind": {},
-         "by_would": {}, "refused": {}, "rung1_published": {"yes": 0, "no": 0, "unknown": 0}, "errors": 0,
-         "gate_usd": round(sum(float(r.get("gate_cost_usd") or 0) for r in rows), 4),
-         "run_usd": round(sum(float(r.get("run_cost_usd") or 0) for r in every), 4),
-         "takeable": sum(1 for r in rows if r.get("takeable")), "labelled": sum(1 for r in rows if r.get("laid")),
-         "land": {}}
-    try:
-        with open(land_log_file(), encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict) and num(e.get("ts")) and e["ts"] >= now - days * 86400 and isinstance(e.get("event"), str) \
-                        and not e.get("error"):
-                    d["land"][e["event"]] = d["land"].get(e["event"], 0) + 1
-    except FileNotFoundError:
-        pass
-    for r in rows:
-        if r.get("error"):
-            d["errors"] += 1
-            continue
-        for k, v in (("by_rung", str(r.get("rung"))), ("by_kind", str(r.get("kind"))), ("by_would", str(r.get("would")))):
-            d[k][v] = d[k].get(v, 0) + 1
-        for c, v in (r.get("caps") or {}).items():
-            if v != "ok":
-                d["refused"][c] = d["refused"].get(c, 0) + 1
-        if r.get("rung") == 1:
-            p = r.get("published") if r.get("published") in ("yes", "no") else "unknown"
-            d["rung1_published"][p] += 1
-    ratio, _ = common.cost_ratio()
-    d["gate_effective_usd"] = round(d["gate_usd"] * ratio, 4) if ratio else None
-    d["run_effective_usd"] = round(d["run_usd"] * ratio, 4) if ratio else None
-    return d
+    return ops_s13.digest(OPS, days, now)
 
 
 def cmd_digest(a):
-    d = digest(a.days)
-    if a.json:
-        print(json.dumps(d, indent=1, sort_keys=True))
-        return 0
-    names = {"0": "none", "1": "just happens", "2": "a skipper's ship", "3": "ask", "4": "alarm"}
-    print("ops digest: the last %d days — %d verdicts on %d issues, %d errors" % (d["days"], d["verdicts"], d["issues"], d["errors"]))
-    for k in sorted(d["by_rung"]):
-        print("  rung %s (%s): %d" % (k, names.get(k, k), d["by_rung"][k]))
-    print("  would:   %s" % (", ".join("%s %d" % kv for kv in sorted(d["by_would"].items())) or "none"))
-    print("  kinds:   %s" % (", ".join("%s %d" % kv for kv in sorted(d["by_kind"].items())) or "none"))
-    print("  refused: %s" % (", ".join("%s %d" % kv for kv in sorted(d["refused"].items())) or "none"))
-    p = d["rung1_published"]
-    print("  rung 1 on published paths (D4's fact): %d yes, %d no, %d unknown" % (p["yes"], p["no"], p["unknown"]))
-    print("  the gate: %s list (%s)" % (common.usd(d["gate_usd"]), "%s effective" % common.usd(d["gate_effective_usd"])
-                                         if d["gate_effective_usd"] is not None else "effective unknown: no ratio"))
-    print("  takeable (S7): %d confirmed, %d labelled; the fixes' runs %s" % (d["takeable"], d["labelled"], common.cost_text(d["run_usd"])))
-    print("  land:    %s" % (", ".join("%s %d" % kv for kv in sorted(d["land"].items())) or "none"))
-    return 0
+    return ops_s13.cmd_digest(OPS, a)
 
 
 def main(argv):

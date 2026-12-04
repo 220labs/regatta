@@ -1671,6 +1671,368 @@ PY
 else
   echo "  skip the nightly's parts: no check.yml beside this module"
 fi
+
+echo "ops (S13): class table, outcome split (recovery vs disposition), overdraw closer, recurrence"
+cat > "$T/s13_classes.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+from pathlib import Path
+lib = Path(sys.argv[1])
+sys.path.insert(0, str(lib))
+import issue_classes
+t = issue_classes.load_table()
+# verify all writer shapes map accurately
+assert issue_classes.classify_title("stall on h1: foo · S1 gone 2h", t)["id"] == "S1"
+assert issue_classes.classify_title("stall on h1: foo · S3 ended at max lifetime", t)["id"] == "S3"
+assert issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1", t)["id"] == "S5"
+assert issue_classes.is_owner_class(issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1", t), "stall on h1: foo · S5 launch stopped at G1", t)
+assert not issue_classes.is_owner_class(issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1r", t), "stall on h1: foo · S5 launch stopped at G1r", t)
+assert issue_classes.classify_title("Overdraw: acct-a past its week bar, the week to 2026-10-10", t)["id"] == "overdraw"
+assert issue_classes.classify_title("helloworld nightly: acme/pub held", t)["id"] == "nightly"
+assert issue_classes.classify_close({"title": "stall on h1: x · S3 max", "body": ""}, [{"body": "Cleared on h1: resolved."}]) == ("recovery", "S3", "cleared")
+assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": ""}, [{"body": "Cleared by tidy on h1: claude/x landed (abc)."}]) == ("recovery", "S1", "cleared")  # tidy's C9 close
+assert issue_classes.classify_close({"title": "main check red: demo", "body": "x\n\nRecovered: url"}) == ("recovery", "main_check", "recovered")
+assert issue_classes.classify_close({"title": "main check red: demo", "body": "x\n\nNo longer read: demo left helm's poll."}) == ("disposition", "main_check", "no")
+assert issue_classes.classify_close({"title": "CI budget: cci past its week share", "body": ""}, [{"body": "Superseded by #42."}]) == ("disposition", "budget", "superseded")
+assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": "", "state_reason": "not_planned"}, []) == ("disposition", "S1", "not_planned")
+assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": ""}, []) == ("disposition", "S1", "person")
+assert issue_classes.classify_close({"title": "Queue: repo/branch ended with nothing run", "body": ""}, [{"body": "Closed by the queue's sweep on h1: merged."}]) == ("recovery", "queue", "closed")
+assert issue_classes.classify_title("stall on host1: canary beat1 · start path dead (the canary fails)", t)["id"] == "canary"
+assert issue_classes.recur_eligible("stall on host1: canary beat1 · start path dead (the canary fails)", [{"name": "stall"}], t)
+assert issue_classes.recur_key("stall on host1: canary beat1 · start path dead (the canary fails)", t)[1] == "canary beat"
+assert issue_classes.classify_title("stall on host1: start path dead in a guarded repo", t)["id"] == "stall_guarded"
+assert issue_classes.classify_title("stall on host1: skipper won't start in a guarded repo", t)["id"] == "stall_guarded"
+assert issue_classes.classify_title("stall on h1: unsure in a guarded repo", t)["id"] == "stall_guarded"
+assert not issue_classes.recur_eligible("stall on host1: start path dead in a guarded repo", [{"name": "stall"}], t)
+assert not issue_classes.recur_eligible("stall on host1: skipper won't start in a guarded repo", [{"name": "stall"}], t)
+assert not issue_classes.recur_eligible("stall on h1: unsure in a guarded repo", [{"name": "stall"}], t)
+assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": ""},
+    [{"createdAt": "2026-11-01T10:00:00Z", "body": "The class moved: temp."},
+     {"createdAt": "2026-11-02T10:00:00Z", "body": "Cleared on h1: fixed."}]) == ("recovery", "S1", "cleared")
+assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": ""},
+    [{"created_at": "2026-11-01T10:00:00Z", "body": "The class moved: temp."},
+     {"created_at": "2026-11-01T10:00:00Z", "body": "Cleared on h1: fixed."}]) == ("recovery", "S1", "cleared")
+assert issue_classes.hint_from_comments("S1",
+    [{"createdAt": "2026-11-01T10:00:00Z", "body": "The class moved: temp."},
+     {"createdAt": "2026-11-01T10:00:00Z", "body": "Cleared on h1: fixed."}]) == ["recovery", "cleared"]
+print("ok")
+PY
+check "$(python3 "$T/s13_classes.py" "$C/lib")" "ok" "issue_classes: shared table classifies shapes and separates recovery from disposition"
+cat > "$T/s13_retire.py" <<'PY'
+import sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ops_s13
+def ask(status, data, why):
+    return types.SimpleNamespace(gh_api=lambda *a, **k: (status, data, why))
+assert ops_s13._bug_still_open(ask(404, None, "HTTP Error 404"), "acme/logbook", 7) == ("closed", None)
+assert ops_s13._bug_still_open(ask(0, None, "gh: Not Found (HTTP 404)"), "acme/logbook", 7) == ("closed", None)
+assert ops_s13._bug_still_open(ask(0, None, "gh: HTTP 502"), "acme/logbook", 7) == (None, None)
+assert ops_s13._bug_still_open(ask(200, {"state": "open"}, None), "acme/logbook", 7) == ("open", None)
+print("ok")
+PY
+check "$(python3 "$T/s13_retire.py" "$C/lib")" "ok" "recurring bug deleted or moved (404/410) reads closed on both gh roads (status, or helm ask's why)"
+PRB="$C/../../docs/issue-loop-2026-11-21/probes"
+if [ -f "$PRB/logbook_census.py" ] && [ -f "$PRB/recurrence.py" ]; then
+  cat > "$T/s13_issues.json" <<'JSON'
+[{"number": 1, "title": "stall on h1: step-a · S1 gone 2h", "labels": [{"name": "stall"}], "state": "CLOSED", "createdAt": "2026-11-01T10:00:00Z", "closedAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:00:00Z", "comments": [{"body": "Cleared on h1: done."}], "author": {"login": "bot"}},
+ {"number": 2, "title": "main check red: demo", "labels": [{"name": "bug"}], "state": "CLOSED", "createdAt": "2026-11-02T10:00:00Z", "closedAt": "2026-11-02T12:00:00Z", "updatedAt": "2026-11-02T12:00:00Z", "comments": [], "author": {"login": "bot"}, "body": "x\n\nNo longer read: demo left helm's poll."},
+ {"number": 3, "title": "stall on h2: step-a · S1 gone 5m", "labels": [{"name": "stall"}], "state": "OPEN", "createdAt": "2026-11-03T10:00:00Z", "closedAt": null, "updatedAt": "2026-11-03T10:00:00Z", "comments": [], "author": {"login": "bot"}},
+ {"number": 4, "title": "stall on h3: step-a · S1 gone 8m", "labels": [{"name": "stall"}], "state": "OPEN", "createdAt": "2026-11-04T10:00:00Z", "closedAt": null, "updatedAt": "2026-11-04T10:00:00Z", "comments": [], "author": {"login": "bot"}}]
+JSON
+  check "$(python3 "$PRB/logbook_census.py" "$T/s13_issues.json" --now 2026-11-05T00:00:00Z | tail -1)" \
+    "closed outcomes: 1 recovery, 1 disposition" "census script reads shared table and counts recovery vs disposition"
+  check "$(python3 "$PRB/logbook_census.py" "$T/s13_issues.json" --now 2026-11-05T00:00:00Z | grep '^whose:')" \
+    "whose: the owner's classes 0 (0.0 a day), a machine's road 3 (1.0 a day), bugs (no mention) 1" \
+    "census script excludes bug-labelled main_check from mine so rest stays accurate"
+  check "$(python3 "$PRB/recurrence.py" "$T/s13_issues.json" | tail -1 | grep -o '1 recurring bugs filed')" \
+    "1 recurring bugs filed" "recurrence script reads shared table cleanly"
+else
+  echo "  skip probe scripts: no docs/issue-loop-2026-11-21/probes beside this module"
+fi
+
+# Stateful fake ask gh API for overdraw closer & recurrence tests
+cat > "$T/s13gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, re, sys, urllib.parse
+T = os.environ["OPS_T"]
+sf = os.path.join(T, "s13_gh.json")
+cf = os.path.join(T, "s13_gh.log")
+st = json.load(open(sf)) if os.path.exists(sf) else {"next": 100, "issues": [], "comments": {}}
+args = sys.argv[1:]
+method = "GET"
+path = ""
+payload = None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--method": method = args[i + 1]; i += 2; continue
+    if a == "--input": payload = json.loads(sys.stdin.read()); i += 2; continue
+    if a.startswith("/"): path = a
+    i += 1
+with open(cf, "a") as f:
+    f.write(json.dumps({"method": method, "path": path, "body": payload}) + "\n")
+u = urllib.parse.urlparse(path)
+qs = urllib.parse.parse_qs(u.query)
+p = u.path
+if method == "GET" and p.endswith("/issues"):
+    state = (qs.get("state") or ["open"])[0]
+    labels = set((qs.get("labels") or [""])[0].split(",")) - {""}
+    res = []
+    for it in st["issues"]:
+        if state != "all" and it.get("state") != state: continue
+        it_labs = {l["name"] for l in it.get("labels") or []}
+        if labels and not (labels & it_labs): continue
+        res.append(it)
+    print(json.dumps(res))
+elif method == "GET" and re.search(r"/issues/\d+$", p):
+    num = int(p.rsplit("/", 1)[1])
+    it = next((x for x in st["issues"] if x["number"] == num), None)
+    if not it: sys.exit(1)
+    print(json.dumps(it))
+elif method == "GET" and re.search(r"/issues/\d+/comments$", p):
+    num = p.rsplit("/", 2)[1]
+    print(json.dumps(st["comments"].get(num, [])))
+elif method == "POST" and p.endswith("/issues") and os.environ.get("S13GH_FAIL_POST"):
+    print("HTTP 403: refused", file=sys.stderr); sys.exit(1)
+elif method == "POST" and p.endswith("/issues"):
+    num = st["next"]; st["next"] += 1
+    it = {"number": num, "state": "open", "title": payload["title"], "body": payload["body"],
+          "labels": [{"name": x} for x in payload.get("labels") or []], "html_url": "https://github.com/acme/logbook/issues/%d" % num}
+    st["issues"].append(it)
+    json.dump(st, open(sf, "w"))
+    print(json.dumps(it))
+elif method == "POST" and re.search(r"/issues/\d+/comments$", p):
+    num = p.rsplit("/", 2)[1]
+    cid = st["next"]; st["next"] += 1
+    st["comments"].setdefault(num, []).append({"id": cid, "body": payload["body"]})
+    json.dump(st, open(sf, "w"))
+    print(json.dumps({"id": cid}))
+elif method == "PATCH" and re.search(r"/issues/\d+$", p):
+    num = int(p.rsplit("/", 1)[1])
+    it = next((x for x in st["issues"] if x["number"] == num), None)
+    if not it: sys.exit(1)
+    it.update(payload)
+    json.dump(st, open(sf, "w"))
+    print(json.dumps(it))
+else:
+    print("{}")
+PY
+chmod +x "$T/s13gh"
+ln -sf "$C/../helm/bin/ask" "$TL/ask"
+export ASK_GH_API="$T/s13gh"
+rm -f "$T/s13_gh.json" "$T/s13_gh.log" "$T/logs/ci-budget-alarms.json" "$T/logs/drain.jsonl"
+
+# 1) Overdraw closer proof test (sampled > reset_at vs stale rolled cache)
+python3 -c 'import json,sys
+json.dump({"next": 50, "comments": {}, "issues": [
+  {"number": 49, "state": "open", "created_at": "2026-10-08T10:00:00Z",
+   "title": "Overdraw: acct-a past its week bar, the week to 2026-10-10",
+   "labels": [{"name": "overdraw"}, {"name": "budget"}], "body": "overdrawn"}
+]}, open(sys.argv[1], "w"))' "$T/s13_gh.json"
+echo '[{"label": "acct-a", "eligible": true, "sampled": 1791630000, "limits": {"seven_day": 0, "rolled_from": {"seven_day": {"percent": 85, "resets": 1791633600}}}}]' > "$T/s13_acct.json"
+stub account 'cat '"$T"'/s13_acct.json'
+smp sample > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][0]["state"])' "$T/s13_gh.json")" "open" \
+  "overdraw closer: stale rolled() cache (sampled <= reset_at) keeps issue open (sampled trap)"
+echo '[{"label": "acct-a", "eligible": true, "sampled": 1791640000, "limits": {"seven_day": 2, "seven_day_resets": 1792238400}}]' > "$T/s13_acct.json"
+smp sample > "$T/out" 2>&1
+has "$(cat "$T/out")" "overdraw acct-a: issue #49 closed on week reset" "overdraw closer: fresh sensor reading past week reset closes issue"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["issues"][0]["state"], "Cleared:" in d["comments"]["49"][0]["body"])' "$T/s13_gh.json")" \
+  "closed True" "…closed on GitHub with Cleared comment"
+n_before=$(wc -l < "$T/s13_gh.log" | tr -d ' ')
+smp sample > "$T/out" 2>&1
+check "$(wc -l < "$T/s13_gh.log" | tr -d ' ')" "$((n_before + 1))" "…next sample is idempotent (1 GET, 0 writes)"
+
+# 2) Recurrence in desk (3rd opening files 1 quiet recurring bug; 4th comments; exclusions honored) + outcome split in intake/digest
+rm -f "$T/logs/intake-state.json" "$T/logs/intake.jsonl" "$T/logs/ops-recur.json" "$T/logs/ops-recur.jsonl" "$AF" "$T/s13_gh.log"
+rm -f "$T/logs/ops-land.json" "$T/logs/ops-land.jsonl" "$T/logs/classify-state.json"
+# Pass 1: bootstrap logbook intake with empty open issues
+cat > "$T/repos.json" <<'EOF'
+{"machine_account": "acme-bot", "repos": {"alpha": {"github": "acme/alpha"}}, "scopes": {"lab": {"repos": ["alpha"]}}}
+EOF
+ghans '{"repos/acme/alpha/issues": [0, []], "repos/acme/logbook/issues?state=open": [0, []], "repos/acme/logbook/issues?sort=updated&direction=desc": [0, [{"id": 1, "number": 1, "state": "open", "updated_at": "2026-10-01T00:00:00Z"}]], "repos/acme/logbook/issues/comments": [0, []]}'
+ing > /dev/null 2>&1
+# Pass 2: unarmed, 3 openings of S1 key across hosts -> records would, files nothing
+ghans '{
+ "repos/acme/alpha/": [0, []],
+ "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 601, "number": 61, "state": "open", "title": "stall on h1: step-x 1234abcd · S1 gone 2h", "created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/61", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "a"},
+   {"id": 602, "number": 62, "state": "open", "title": "stall on h2: step-x deadbeef · S1 gone 15m", "created_at": "2026-10-03T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/62", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "b"},
+   {"id": 603, "number": 63, "state": "open", "title": "stall on h3: step-x 9999aaaa · S1 gone 30m", "created_at": "2026-10-04T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/63", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "c"},
+   {"id": 604, "number": 64, "state": "open", "title": "stall on h1: land-y · S5 launch stopped at G1r", "created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "d"},
+   {"id": 605, "number": 65, "state": "open", "title": "stall on h2: land-y · S5 launch stopped at G1r", "created_at": "2026-10-03T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "e"},
+   {"id": 606, "number": 66, "state": "open", "title": "stall on h3: land-y · S5 launch stopped at G1r", "created_at": "2026-10-04T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/66", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "f"},
+   {"id": 607, "number": 67, "state": "open", "title": "stall on h1: wait-z · S6 waiting on owner", "created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "g"},
+   {"id": 608, "number": 68, "state": "open", "title": "stall on h2: wait-z · S6 waiting on owner", "created_at": "2026-10-03T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "h"},
+   {"id": 609, "number": 69, "state": "open", "title": "stall on h3: wait-z · S6 waiting on owner", "created_at": "2026-10-04T10:00:00Z", "updated_at": "2026-10-04T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "i"}
+ ]]}'
+: > "$T/s13_gh.log"
+T_S13=$(python3 -c 'import datetime; print(int(datetime.datetime(2026,10,4,12,0,tzinfo=datetime.timezone.utc).timestamp()))')
+OPS_NOW="$T_S13" cls ingest > "$T/out" 2>&1
+check "$(wc -l < "$T/s13_gh.log" | tr -d ' ')" "0" "unarmed desk: recurrence logs would, writes nothing to GitHub"
+has "$(cat "$T/out")" "ops recur: would file for S1" "…names S1 would file"
+check "$(python3 -c 'import json,sys; print(sum(len(e.get("queue") or []) for e in json.load(open(sys.argv[1]))["keys"].values()))' "$T/logs/ops-recur.json")" "0" \
+  "…and queues nothing: arming later posts no backlog of a stale week"
+# Arm desk: the next opening judges its own week and files quietly (no mention, labels bug+recurring), ignores S5 landings & S6 owner class
+(unset LIGHTHOUSE_DESK; cls arm) > /dev/null 2>&1
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 600, "number": 60, "state": "open", "title": "stall on h5: step-x 5555eeee · S1 gone 1h", "created_at": "2026-10-04T11:00:00Z", "updated_at": "2026-10-04T11:00:00Z", "html_url": "https://github.com/acme/logbook/issues/60", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "k"}
+ ]]}'
+OPS_NOW="$T_S13" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys
+st=json.load(open(sys.argv[1]))
+bugs=[i for i in st["issues"] if i["number"] >= 50]
+b=bugs[0]
+print(len(bugs), b["title"], sorted(l["name"] for l in b["labels"]), "@Acme-Owner" in b["body"], "<!-- regatta-op: recur-" in b["body"])' "$T/s13_gh.json")" \
+  "1 Recurring S1: step-x ['bug', 'recurring'] False True" \
+  "armed desk: the first armed S1 opening, three before it in the week, files ONE quiet bug with labels bug+recurring, op marker, no @mention; S5/S6 excluded"
+BUG_NUM=$(python3 -c 'import json,sys; print([i["number"] for i in json.load(open(sys.argv[1]))["issues"] if i["number"]>=50][0])' "$T/s13_gh.json")
+# Pass 3: 4th opening comments on open recurring bug & files NOTHING new; also ingest closed issues (recovery vs disposition)
+ghans '{
+ "repos/acme/alpha/": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 610, "number": 70, "state": "open", "title": "stall on h4: step-x ffff1111 · S1 gone 1h", "created_at": "2026-10-05T10:00:00Z", "updated_at": "2026-10-05T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/70", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "j"},
+   {"id": 601, "number": 61, "state": "closed", "title": "stall on h1: step-x 1234abcd · S1 gone 2h", "created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-05T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "a"},
+   {"id": 604, "number": 64, "state": "closed", "title": "stall on h1: land-y · S5 launch stopped at G1r", "created_at": "2026-10-02T10:00:00Z", "updated_at": "2026-10-05T10:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "d"}
+ ]],
+ "repos/acme/logbook/issues/comments": [0, [
+   {"id": 801, "issue_url": "https://api.github.com/repos/acme/logbook/issues/61", "html_url": "u1", "created_at": "2026-10-05T09:59:00Z", "updated_at": "2026-10-05T09:59:00Z", "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "Cleared on h1: retry started."}
+ ]]}'
+OPS_NOW="$((T_S13 + 86400))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys
+st=json.load(open(sys.argv[1]))
+bugs=[i for i in st["issues"] if i["number"] >= 50]
+cs=st["comments"].get(sys.argv[2], [])
+print(len(bugs), len(cs), "#70" in cs[0]["body"], "@Acme-Owner" in cs[0]["body"])' "$T/s13_gh.json" "$BUG_NUM")" \
+  "1 1 True False" "4th opening comments quietly on open recurring bug #${BUG_NUM} and files nothing new"
+OPS_NOW="$((T_S13 + 86400))" cls digest --days 30 --json > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["outcomes"]["recovery"], d["outcomes"]["disposition"], d["recur"]["filed"], d["recur"]["commented"])' "$T/out")" \
+  "1 1 1 1" "digest records recoveries and dispositions apart and counts recurring bugs filed vs commented"
+# Findings 1, 5, 6, 9, 10: multi-pass close comment, unique op on repeated reopenings, retired closed recurring bug + short-lived closed opening, case-insensitive slug
+# Finding 9: comment arrives while #62 is still open; #62 closes in the next pass with empty comments -> still recovery
+ghans '{
+ "repos/acme/alpha/": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, []],
+ "repos/acme/logbook/issues/comments": [0, [
+   {"id": 802, "issue_url": "https://api.github.com/repos/acme/logbook/issues/62", "html_url": "u2", "created_at": "2026-10-05T11:00:00Z", "updated_at": "2026-10-05T11:00:00Z", "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "Cleared on h2: retry worked."}
+ ]]}'
+OPS_NOW="$((T_S13 + 90000))" cls ingest > /dev/null 2>&1
+n0=$(wc -l < "$T/logs/intake.jsonl" | tr -d ' ')
+# Finding 5: close #70 then reopen #70 at two distinct passes -> two distinct comments on BUG_NUM (unique op)
+ghans '{
+ "repos/acme/alpha/": [0, []],
+ "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 602, "number": 62, "state": "closed", "title": "stall on h2: step-x deadbeef · S1 gone 15m", "created_at": "2026-10-03T10:00:00Z", "updated_at": "2026-10-05T12:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "b"},
+   {"id": 610, "number": 70, "state": "closed", "title": "stall on h4: step-x ffff1111 · S1 gone 1h", "created_at": "2026-10-05T10:00:00Z", "updated_at": "2026-10-05T12:00:00Z", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "j"}
+ ]]}'
+OPS_NOW="$((T_S13 + 93600))" cls ingest > /dev/null 2>&1
+check "$(tail -n +"$((n0 + 1))" "$T/logs/intake.jsonl" | python3 -c 'import json,sys; rows=[json.loads(l) for l in sys.stdin]; print([(r["number"], r.get("outcome"), r.get("close_reason")) for r in rows])')" \
+  "[(62, 'recovery', 'cleared'), (70, 'disposition', 'person')]" "half-closed #62 keeps cached recovery hint across passes"
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 610, "number": 70, "state": "open", "title": "stall on h4: step-x ffff1111 · S1 gone 1h", "created_at": "2026-10-05T10:00:00Z", "updated_at": "2026-10-05T13:00:00Z", "html_url": "https://github.com/acme/logbook/issues/70", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "j"}
+ ]]}'
+OPS_NOW="$((T_S13 + 97200))" cls ingest > /dev/null 2>&1
+check "$(python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); cs=st["comments"].get(sys.argv[2], []); print(len(cs), cs[0]["id"] != cs[1]["id"])' "$T/s13_gh.json" "$BUG_NUM")" \
+  "2 True" "reopening #70 again posts a second comment (unique op includes episode timestamp)"
+# Finding 6 + Finding 1 + Finding 10: close BUG_NUM remotely, flip logbook-repo casing, then 3 new openings (including 1 opened+closed between passes)
+python3 -c 'import json,sys; p=sys.argv[1]; st=json.load(open(p))
+for it in st["issues"]:
+    if it["number"] == int(sys.argv[2]): it["state"] = "closed"; it["closed_at"] = "2026-10-06T00:00:00Z"
+json.dump(st, open(p, "w"))' "$T/s13_gh.json" "$BUG_NUM"
+cat > "$T/repos.json" <<'EOF'
+{"machine_account": "acme-bot", "repos": {"alpha": {"github": "acme/alpha"}, "lb": {"github": "acme/logbook"}}, "scopes": {"lab": {"repos": ["alpha", "lb"]}}}
+EOF
+printf '%s\n' AcMe/LoGbOoK > "$(cfg_own helm/logbook-repo)"
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues?state=open": [0, []], "repos/acme/logbook/issues?sort=updated&direction=desc": [0, [{"id": 1, "number": 1, "state": "open", "updated_at": "2026-10-01T00:00:00Z"}]], "repos/acme/logbook/issues/comments": [0, []]}'
+OPS_NOW="$((T_S13 + 2 * 86400 - 60))" cls ingest > /dev/null 2>&1
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 611, "number": 71, "state": "closed", "title": "stall on h1: step-x 1111abcd · S1 gone 5m", "created_at": "2026-10-06T01:00:00Z", "updated_at": "2026-10-06T02:00:00Z", "html_url": "https://github.com/acme/logbook/issues/71", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "x"},
+   {"id": 612, "number": 72, "state": "open", "title": "stall on h2: step-x 2222abcd · S1 gone 5m", "created_at": "2026-10-06T03:00:00Z", "updated_at": "2026-10-06T03:00:00Z", "html_url": "https://github.com/acme/logbook/issues/72", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "y"},
+   {"id": 613, "number": 73, "state": "open", "title": "stall on h3: step-x 3333abcd · S1 gone 5m", "created_at": "2026-10-06T04:00:00Z", "updated_at": "2026-10-06T04:00:00Z", "html_url": "https://github.com/acme/logbook/issues/73", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "z"}
+ ]]}'
+OPS_NOW="$((T_S13 + 2 * 86400))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); bugs=[i for i in st["issues"] if i["number"]>=50]; print(len(bugs), bugs[-1]["state"])' "$T/s13_gh.json")" \
+  "2 open" "retired closed recurring bug + short-lived closed opening + case-insensitive logbook files a new recurring bug"
+# Regression: unarmed openings queued as comments against an existing bug, then bug closes remotely, then armed flush with openings=[] files new bug
+NEW_BUG=$(python3 -c 'import json,sys; print([i["number"] for i in json.load(open(sys.argv[1]))["issues"] if i["number"]>=50][-1])' "$T/s13_gh.json")
+(unset LIGHTHOUSE_DESK; cls arm --off) > /dev/null 2>&1
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 621, "number": 81, "state": "open", "title": "stall on h1: step-x 4444abcd · S1 gone 5m", "created_at": "2026-10-06T10:00:00Z", "updated_at": "2026-10-06T10:00:00Z", "html_url": "https://github.com/acme/logbook/issues/81", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "a"},
+   {"id": 622, "number": 82, "state": "open", "title": "stall on h2: step-x 5555abcd · S1 gone 5m", "created_at": "2026-10-06T11:00:00Z", "updated_at": "2026-10-06T11:00:00Z", "html_url": "https://github.com/acme/logbook/issues/82", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "b"},
+   {"id": 623, "number": 83, "state": "open", "title": "stall on h3: step-x 6666abcd · S1 gone 5m", "created_at": "2026-10-06T12:00:00Z", "updated_at": "2026-10-06T12:00:00Z", "html_url": "https://github.com/acme/logbook/issues/83", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "c"}
+ ]]}'
+OPS_NOW="$((T_S13 + 2 * 86400 + 3600))" cls ingest > /dev/null 2>&1
+python3 -c 'import json,sys; p=sys.argv[1]; st=json.load(open(p))
+for it in st["issues"]:
+    if it["number"] == int(sys.argv[2]): it["state"] = "closed"; it["closed_at"] = "2026-10-06T09:00:00Z"
+json.dump(st, open(p, "w"))' "$T/s13_gh.json" "$NEW_BUG"
+(unset LIGHTHOUSE_DESK; cls arm) > /dev/null 2>&1
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []], "repos/acme/logbook/issues?state=all": [0, []]}'
+OPS_NOW="$((T_S13 + 2 * 86400 + 3660))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); bugs=[i for i in st["issues"] if i["number"]>=50]; print(len(bugs), bugs[-1]["state"])' "$T/s13_gh.json")" \
+  "2 closed" "unarmed openings queued nothing: arming with no new opening files and comments nothing"
+# recur.lock held: the pass's openings wait on disk (the intake cursor moved past them), and the next pass files from them
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(60)' "$T/logs/recur.lock" "$T/recur-held" &
+HOLD=$!
+for _ in $(seq 50); do [ -f "$T/recur-held" ] && break; sleep 0.1; done
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 624, "number": 84, "state": "open", "title": "stall on h4: step-x 7777abcd · S1 gone 5m", "created_at": "2026-10-06T13:00:00Z", "updated_at": "2026-10-06T13:00:00Z", "html_url": "https://github.com/acme/logbook/issues/84", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "d"}
+ ]]}'
+OPS_NOW="$((T_S13 + 2 * 86400 + 7200))" cls ingest > "$T/out" 2>&1
+kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null; rm -f "$T/recur-held"
+check "$(grep -c 'its openings wait in ops-recur-pending.jsonl' "$T/out") $(grep -c '"number": 84' "$T/logs/ops-recur-pending.jsonl")" "1 1" \
+  "recur.lock held: the opening waits in the pending file, never lost with the moved cursor"
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []], "repos/acme/logbook/issues?state=all": [0, []]}'
+OPS_NOW="$((T_S13 + 2 * 86400 + 7260))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); bugs=[i for i in st["issues"] if i["number"]>=50]; print(len(bugs), bugs[-1]["state"])' "$T/s13_gh.json") $(ls "$T/logs" | grep -c 'ops-recur-pending')" \
+  "3 open 0" "…the next pass drains it: the closed bug retired, a fourth opening since files a new one, the pending file gone"
+# a filing GitHub refuses: one POST, the pass ends (never a loop holding recur.lock), the file kept for the next pass
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 631, "number": 91, "state": "open", "title": "stall on h1: step-w 1111bbbb · S1 gone 5m", "created_at": "2026-10-06T14:00:00Z", "updated_at": "2026-10-06T14:00:00Z", "html_url": "https://github.com/acme/logbook/issues/91", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "a"},
+   {"id": 632, "number": 92, "state": "open", "title": "stall on h2: step-w 2222bbbb · S1 gone 5m", "created_at": "2026-10-06T15:00:00Z", "updated_at": "2026-10-06T15:00:00Z", "html_url": "https://github.com/acme/logbook/issues/92", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "b"},
+   {"id": 633, "number": 93, "state": "open", "title": "stall on h3: step-w 3333bbbb · S1 gone 5m", "created_at": "2026-10-06T16:00:00Z", "updated_at": "2026-10-06T16:00:00Z", "html_url": "https://github.com/acme/logbook/issues/93", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "c"}
+ ]]}'
+: > "$T/s13_gh.log"
+S13GH_FAIL_POST=1 OPS_NOW="$((T_S13 + 2 * 86400 + 18000))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["method"] == "POST" and json.loads(l)["path"].endswith("/issues")))' "$T/s13_gh.log") $(grep -c 'bug open failed' "$T/out") $(python3 -c 'import json,sys; print(sum(1 for e in json.load(open(sys.argv[1]))["keys"].values() for q in e.get("queue") or [] if q["kind"] == "file"))' "$T/logs/ops-recur.json")" \
+  "1 1 1" "a refused filing: one POST, the pass ends, the file kept for the next pass"
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []], "repos/acme/logbook/issues?state=all": [0, []]}'
+: > "$T/s13_gh.log"
+OPS_NOW="$((T_S13 + 2 * 86400 + 18060))" cls ingest > "$T/out" 2>&1
+check "$(python3 -c 'import json,sys; st=json.load(open(sys.argv[1])); print([i["title"] for i in st["issues"] if i["number"]>=50][-1])' "$T/s13_gh.json") $(grep -c '"method": "POST"' "$T/s13_gh.log")" \
+  "Recurring S1: step-w 1" "…the next pass looks its op up first, then files it once"
+# a filing refused while armed, then the desk turned off: the unarmed pass drops the queue, so a re-arm weeks on posts no stale episode
+ghans '{
+ "repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []],
+ "repos/acme/logbook/issues?state=all": [0, [
+   {"id": 641, "number": 95, "state": "open", "title": "stall on h1: step-v 1111cccc · S1 gone 5m", "created_at": "2026-10-06T17:00:00Z", "updated_at": "2026-10-06T17:00:00Z", "html_url": "https://github.com/acme/logbook/issues/95", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "a"},
+   {"id": 642, "number": 96, "state": "open", "title": "stall on h2: step-v 2222cccc · S1 gone 5m", "created_at": "2026-10-06T18:00:00Z", "updated_at": "2026-10-06T18:00:00Z", "html_url": "https://github.com/acme/logbook/issues/96", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "b"},
+   {"id": 643, "number": 97, "state": "open", "title": "stall on h3: step-v 3333cccc · S1 gone 5m", "created_at": "2026-10-06T19:00:00Z", "updated_at": "2026-10-06T19:00:00Z", "html_url": "https://github.com/acme/logbook/issues/97", "labels": [{"name": "stall"}], "user": {"login": "acme-bot"}, "author_association": "OWNER", "body": "c"}
+ ]]}'
+S13GH_FAIL_POST=1 OPS_NOW="$((T_S13 + 2 * 86400 + 30000))" cls ingest > "$T/out" 2>&1
+qfiles() { python3 -c 'import json,sys; print(sum(1 for e in json.load(open(sys.argv[1]))["keys"].values() for q in e.get("queue") or [] if q["kind"] == "file"))' "$T/logs/ops-recur.json"; }
+check "$(grep -c 'bug open failed' "$T/out") $(qfiles)" "1 1" "a refused filing while armed: the file kept"
+(unset LIGHTHOUSE_DESK; cls arm --off) > /dev/null 2>&1
+ghans '{"repos/acme/alpha/": [0, []], "repos/acme/logbook/issues/comments": [0, []], "repos/acme/logbook/issues?state=all": [0, []]}'
+OPS_NOW="$((T_S13 + 2 * 86400 + 30060))" cls ingest > "$T/out" 2>&1
+check "$(qfiles)" "0" "…the desk turned off: the unarmed pass drops the queue (a re-arm posts no stale episode)"
+printf '%s\n' acme/logbook > "$(cfg_own helm/logbook-repo)"
+unset ASK_GH_API
+rm -f "$TL/ask"
+
 unset USAGE_DATA
 rm -f "$(cfg_own helm/logbook-repo)" "$(cfg_own helm/mention)" "$AF"
 rm -f "$OJ"

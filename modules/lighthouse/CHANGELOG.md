@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `ops` (issue loop S13): adds `lib/issue_classes.json` & `lib/issue_classes.py` as the shared outage class table
+  (reused by the census and recurrence probe scripts) and `lib/ops_s13.py`: `ops sample` closes open `Overdraw:`
+  issues once fresh limits or `drain.jsonl` readings prove the week reset (stale `rolled()` caches kept open),
+  `ops ingest` records closed issues' `recovery` vs `disposition` outcomes apart in `intake.jsonl` and `ops digest`,
+  and desk recurrence files one quiet `bug` + `recurring` issue at a key's third opening in seven days outside
+  landings and owner classes (later openings comment on it; gated on `ops arm`, and an unarmed desk logs
+  `would` and queues nothing). A pass's openings wait in `ops-recur-pending.jsonl` until recurrence drains them
+  under `recur.lock`; a filing is looked up by its op before any POST, so a lost reply never files twice.
 - `account pick` (account-drain S3) computes the base walk and pressure from cached readings, with registry order
   for ties and the primary last. Drain mode `advise` logs the proposed order only, `on` uses it, and `off` leaves
   the walk alone. Ships keep their order. `--prefer LABEL` tries that row under every normal refusal, then walks on;
