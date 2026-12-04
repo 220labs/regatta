@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `helloworld nightly` (issue loop S13): closes open `helloworld nightly: <name> held` logbook issues once a subsequent `on-green` merge or up-to-date twin (`state: none`) proves recovery (idempotent, masked).
 - The auto-merge gate no longer reads the bare word `automerge` on a whole-line YAML comment or in a
   one-line `runs-on: ${{ … }}` value, which held every nightly publish from 2026-11-09 to 2026-12-02;
   the merge verbs still refuse anywhere, and the word anywhere else.

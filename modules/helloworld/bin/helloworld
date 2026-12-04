@@ -2128,6 +2128,29 @@ def logbook_issue(title, body, words_rx):
         os.unlink(fh.name)
 
 
+def close_held_night(name: str, note: str, words_rx: object) -> list[str]:
+    """Close open held-night logbook issue(s) for `name` once a publish or up-to-date twin proves recovery."""
+    lines, why = common.config_read(LOGBOOK_KEY)
+    slug = (lines or [""])[0]
+    if why or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", slug):
+        return []
+    title = masked(f"helloworld nightly: {name} held", words_rx)
+    comment = masked(note, words_rx)
+    open_, err = gh_json("issue", "list", "--repo", slug, "--state", "open", "--search", f'"{title}" in:title',
+                         "--json", "number,title,url")
+    if err or not isinstance(open_, list):
+        return [f"held night left open: {err or 'unreadable'}"]
+    out = []
+    for it in open_:
+        if not isinstance(it, dict) or it.get("title") != title or not it.get("number"):
+            continue
+        r = gh("issue", "close", str(it["number"]), "--repo", slug, "--comment", comment, "--reason", "completed")
+        ref = it.get("url") or f"#{it['number']}"
+        out.append(f"closed held night: {ref}" if not r.returncode
+                   else f"held night {ref} left open: {(r.stderr or '').strip()[:200]}")
+    return out
+
+
 class Tee:
     """stdout for the run's own log, kept too for the logbook's issue."""
     def __init__(self, out):
@@ -2222,8 +2245,16 @@ def nightly_one(repo, args, words_rx):
         words_rx = words_regex(out["words"])
     if rc or "state" not in out:
         return held(remote, "the gate refused the publish" if rc == 1 else f"publish --pr ended {rc}", said)
+    def close_recovered(note: str) -> None:
+        pub = public_name(remote)
+        names = [pub] if Path(repo).name == pub else [pub, Path(repo).name]
+        for nm in names:
+            for ln in close_held_night(nm, note, words_rx):
+                print("  " + ln)
+
     if out["state"] == "none":
         print("  nothing to publish: the twin's main has this tree")
+        close_recovered("Published: the twin's main already holds origin/main.")
         return 0
     if mode == "pr":
         print(f"  proposed: {out['url']} — the owner's merge is the publish")
@@ -2240,6 +2271,7 @@ def nightly_one(repo, args, words_rx):
             prs = {}
         if state == "MERGED":
             print(f"  {out['url']} is merged already")
+            close_recovered(f"Published: {out['url']} is already merged on the twin.")
             return 0
         if state is not None and state != "OPEN":
             return held(remote, f"the twin PR {out['url']} is {state.lower()}", said)
@@ -2268,6 +2300,7 @@ def nightly_one(repo, args, words_rx):
     if state != "MERGED":
         return held(remote, f"gh merged {out['url']}, but it reads {state or 'unread'}", said)
     print(f"  merged on green: {out['url']} (read back)")
+    close_recovered(f"Published: merged {out['url']} on green.")
     return 0
 
 

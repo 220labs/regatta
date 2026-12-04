@@ -1391,8 +1391,14 @@ case "\$*" in
     printf '{"state": "%s", "headRefOid": "%s", "statusCheckRollup": [%s]}\n' "\$st" "\${FAKE_HEAD:-\$(tip)}" "\$roll"; exit 0 ;;
   "pr merge"*) [ -n "\${FAKE_MERGE_FAIL:-}" ] && { echo "GraphQL: Protected branch rules not configured for this branch" >&2; exit 1; }
     git -C "$PUB3" update-ref refs/heads/main "\$(tip)"; touch "$T/ngh.merged"; exit 0 ;;
-  "issue list"*) echo '[]'; exit 0 ;;
+  "issue list"*) [ -f "$T/ngh.open" ] && cat "$T/ngh.open" || echo '[]'; exit 0 ;;
   "issue create"*) while [ \$# -gt 0 ]; do [ "\$1" = --body-file ] && cp "\$2" "$T/issue.body"; shift; done; echo https://github.com/acme/logbook/issues/3; exit 0 ;;
+  "issue close"*) [ -n "\${FAKE_CLOSE_FAIL:-}" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    num=\$3; python3 -c 'import json,sys
+p,n=sys.argv[1],int(sys.argv[2])
+try: d=json.load(open(p))
+except Exception: d=[]
+json.dump([i for i in d if i.get("number")!=n], open(p,"w"))' "$T/ngh.open" "\$num"; exit 0 ;;
 esac
 echo "fake gh: no answer for \$*" >&2; exit 1
 EOF
@@ -1500,6 +1506,26 @@ nclean
 check "$(night)" 0 "the next night with nothing new: quiet"
 has "$T/out" "nothing to publish: the twin's main has this tree" "  one line"
 check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^pr create')" 0 "  no PR"
+# issue loop S13: held night closes at the next published night (merged on green or up-to-date twin), never on mode: pr alone
+echo '[{"number": 3, "title": "helloworld nightly: acme/night held", "url": "https://github.com/acme/logbook/issues/3"}]' > "$T/ngh.open"
+nclean; setmode "mode: pr"
+printf 'print(1)  # /Users/someone\n' >> "$R3/tool.py"; rc3 "Tool: advance for mode pr"; up3
+check "$(night)" 0 "held night still open on mode: pr (PR proposed, not yet published)"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 0 "  issue close not called"
+nclean; setmode "mode: on-green" "main-check: ci/circleci: linux"
+check "$(night)" 0 "next published night: closes the held night issue"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/3" "  names the closed issue"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 1 "  closed once"
+nclean
+check "$(night)" 0 "subsequent clean night with nothing open: idempotent"
+check "$(cat "$T/ngh.log" 2>/dev/null | grep -c '^issue close')" 0 "  0 extra closes"
+echo '[{"number": 4, "title": "helloworld nightly: acme/night held", "url": "https://github.com/acme/logbook/issues/4"},
+       {"number": 5, "title": "helloworld nightly: '"$(basename "$R3")"' held", "url": "https://github.com/acme/logbook/issues/5"}]' > "$T/ngh.open"
+nclean
+check "$(night)" 0 "an up-to-date twin (state none) closes held night issues under both twin name and repo basename"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/4" "  closed twin-named issue"
+has "$T/out" "closed held night: https://github.com/acme/logbook/issues/5" "  closed basename-named issue (from nightly_at failure)"
+rm -f "$T/ngh.open"
 printf 'print(1)  # /Users/someone\nprint(4)  # Harbourview\n' > "$R3/tool.py"; rc3 "Tool: a second leak"; up3
 nclean
 check "$(night)" 1 "the gate refuses the publish: held"
