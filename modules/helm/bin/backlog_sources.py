@@ -887,7 +887,7 @@ class Sources:
                 tip = self.git(root, "rev-parse", "--verify", branch) or self.git(root, "rev-parse", "--verify", "origin/" + branch)
                 if not tip and not os.environ.get("PLAN_NO_GH"):
                     # no ref here: origin's own answer, never "landed" under any merged PR of that head name
-                    # (TODO.md [backlog-s4-reads]); a branch origin still holds keeps its tip, and an unread origin holds
+                    # (issue [backlog-s4-reads]); a branch origin still holds keeps its tip, and an unread origin holds
                     remote = self.git(root, "ls-remote", "origin", "refs/heads/" + branch)
                     tip = remote.split()[0] if remote and remote.split() else None if remote is not None else "unread"
                 raw = None if os.environ.get("PLAN_NO_GH") else run(["gh", "pr", "list", "--head", branch,

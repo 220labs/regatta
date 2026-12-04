@@ -63,7 +63,7 @@ class Guards(unittest.TestCase):
                     self.assertIsNotNone(st.guard(step(approval=word, **kw) if "approval" not in kw else step(**kw), self.root))
 
     def test_a_word_outside_the_class_needs_approve(self):
-        # a doc revised back to proposed after its sail: only approve lifts it (TODO.md [backlog-course-edges])
+        # a doc revised back to proposed after its sail: only approve lifts it (issue [backlog-course-edges])
         out = step(class_sails=False, word_why="doc is not answered")
         for word in ("standing sail", "sail", "raise"):
             with self.subTest(word=word):

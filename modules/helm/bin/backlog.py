@@ -700,7 +700,7 @@ def write_pass(doc, fence, now):
 
 def read_pass(fence, now):
     """The starter pass's public backlog, so the board's 5-minute pass builds nothing while the hourly pass runs here
-    (TODO.md [backlog-s4-reads]): whole while under PASS_MAX_AGE and fenced by the registry and guards that read now;
+    (issue [backlog-s4-reads]): whole while under PASS_MAX_AGE and fenced by the registry and guards that read now;
     judged again by refence() when they changed (its external rows then wait for a fresh build); None when absent,
     stale or unreadable, and the board builds its own."""
     if fence.torn or fence.blind:
