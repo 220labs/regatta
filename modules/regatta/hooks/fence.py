@@ -1157,11 +1157,16 @@ def _home_claude(box, cfg=None, token_env=None, until=None):
     pipe (Credential.pipe, CLAUDE_FD): the access token of the login's credential (of its keychain item and the dir's
     .credentials.json, the one that expires last: _claude_login; P3), or with TOKEN_ENV (the caller's own CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, no
     --claude-config) that token — never a refresh token, never a file or a variable the arm's shell could read
-    (F7). An access token that expires before UNTIL (the run's end, epoch seconds) refuses the arm: it holds no
+    (F7). On a `claude setup-token` login's home (a token row's), with no TOKEN_ENV, its `.oauth-token` is that token
+    (the core's token_login_env). An access token that expires before UNTIL (the run's end, epoch seconds) refuses the arm: it holds no
     refresh token and its proxy no refresh host, so it would fail mid-run."""
     d = os.path.join(box, "home", ".claude")
     os.makedirs(d, mode=0o700)
     src, svc, meta = claude_source(cfg)
+    if not token_env:
+        # a `claude setup-token` login's home holds no sign-in to copy: its token is the home's `.oauth-token`, which no
+        # run hands its children (the core's token_login_env, the one rule; token-children)
+        token_env = _common().token_login_env({"CLAUDE_CONFIG_DIR": src}) or None
     if token_env:
         var = "ANTHROPIC_API_KEY" if token_env.get("ANTHROPIC_API_KEY") else "CLAUDE_CODE_OAUTH_TOKEN"
         tok, values = token_env.get(var) or "", secret_strings(*token_env.values())

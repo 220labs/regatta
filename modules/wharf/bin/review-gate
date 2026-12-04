@@ -987,7 +987,8 @@ def ask_merge(findings, pairs, repo, row):
     # never fall through to a real `claude` later on PATH (which answers "Not logged in")
     cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *gate.claude_flags(row), "--output-format", "json",
            "--tools", "", "--setting-sources", "", "--no-session-persistence"]
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+    # without the nesting mark; a token login's token too; an older core without claude_env: as before
+    env = gate.claude_env() if hasattr(gate, "claude_env") else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     p = subprocess.run(cmd, input=PROMPT % (body_f, body_p), cwd=repo or None, env=env,
                        capture_output=True, text=True, timeout=OPUS_TIMEOUT)
     try:

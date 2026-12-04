@@ -174,6 +174,8 @@
   a required check that is not green rather than waiting, merges the signed head as the merge's `sha`, a held PR's
   `hold` label kept, so a head moved since is GitHub's 409 (an unheld PR is never labelled), and runs the carried pass after (a
   failure there never reads as a refusal). An unattended caller is refused.
+- review-gate's merge call (`review-gate.merge`) starts `claude -p` in `gate.claude_env()`, so on a token login it carries the
+  login's token (token-children); the council's Claude arm gets a token home's token from the core's fence.
 - overhead-roi S5: review-gate's two size thresholds are the live key `wharf/review-tiers` (`one=100,xhigh=1000`, a
   project-shaped limit, bounds in the code: one 0-300, xhigh 300-5000); a gated path's top effort and a principal build's
   tier stay code no value reaches, and a gated path off classes 1 and 2 keeps the small lane and its one round only

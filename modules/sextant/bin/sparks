@@ -186,6 +186,14 @@ def _core_load(name, path):
 
 gate = _core_load("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate"))
 
+
+def claude_env():
+    """The env for sparks' own `claude -p`: the gate's claude_env (a token login's token too), or, on an older core
+    without it, the environment as before (installed plugins are unpinned)."""
+    if hasattr(gate, "claude_env"):
+        return gate.claude_env()
+    return {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+
 HOME = Path.home()
 # The private values come through the config dir (the design's C3), never a literal here:
 #   sextant/sparks.json  the default config (a link into the vault); $SPARKS_CONFIG wins
@@ -586,7 +594,7 @@ def to_note(transcript, redacted=False, written=False):
     prompt = prompt.replace("{speaker}", CFG["speaker"] or "unknown")
     r = run([CLAUDE, "-p", prompt + transcript[:MAX_TRANSCRIPT],
              *flags, "--tools", "", "--allowedTools", "", "--output-format", "text",
-             *QUIET], timeout=900)
+             *QUIET], timeout=900, env=claude_env())
     if r.returncode != 0 or not r.stdout.strip():
         return None, (r.stderr or "empty reply").strip()[:400]
     return r.stdout.strip(), None
@@ -950,7 +958,7 @@ def route(note, repos):
     prompt = prompt_text("route_prompt", ROUTE_PROMPT).replace("{candidates}", listing).replace("{source}", CFG["source"])
     prompt = prompt.replace("{{", "{").replace("}}", "}") + note
     r = run([CLAUDE, "-p", prompt, *flags, *ROUTE_TOOLS, "--output-format", "text",
-             *QUIET], cwd=str(CFG["projects"]), timeout=900)
+             *QUIET], cwd=str(CFG["projects"]), timeout=900, env=claude_env())
     if r.returncode != 0:
         return None, f"the routing call failed ({(r.stderr or '').strip()[:200]})"
     d = last_json(r.stdout)

@@ -12,6 +12,7 @@ From Python (the core's loader, as for bin/jev):
     gate = common.load_source("gate", "<regatta checkout>/modules/regatta/bin/gate")
     row = gate.resolve("sparks.shape")             # None when off + skip; GateOff when off + fail
     cmd = ["claude", "-p", *gate.claude_flags(row)]  # --model, and --effort when the row sets one
+    subprocess.run(cmd, input=prompt, env=gate.claude_env())  # a token login's token too (claude_env)
     r = gate.classify("sparks.redact", {"s1": "…"}, "Is this sentence sensitive?",
                       {"yes": "…", "no": "…"}, context=DEFINITION, source="notes",
                       approved={"typesafe": "<owner>, 2026-10-04: …"})
@@ -698,6 +699,20 @@ def _claude_reply(res, items, labels):
     return out, None
 
 
+def claude_env(env=None):
+    """The environment a `claude -p` on a gate row starts in: ENV (os.environ) without Claude Code's nesting mark,
+    and, on a `claude setup-token` login, its CLAUDE_CODE_OAUTH_TOKEN read from the home's `.oauth-token` (the core's
+    token_login_env: a run's children never inherit the token, so CLAUDE_CONFIG_DIR alone would start them signed
+    out). For every script that starts `claude -p` itself (cmd = [..., *gate.claude_flags(row)]): pass env=claude_env().
+    Held in the returned dict alone, never logged. No core to read the rule: ENV as it is."""
+    e = {k: v for k, v in (os.environ if env is None else env).items() if k != "CLAUDECODE"}
+    try:
+        e.update(_jev_module().common.token_login_env(e))
+    except Exception:  # cq: broad-except a token rule that cannot run leaves ENV unchanged
+        pass
+    return e
+
+
 def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
     one = ({"type": "object", "additionalProperties": False, "required": ["label", "reason"],
             "properties": {"label": {"enum": list(labels)}, "reason": {"type": "string"}}}
@@ -707,7 +722,7 @@ def _classify_claude(row, items, ask, labels, context, timeout, reason=False):
     cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *claude_flags(row), "--output-format", "json",
            "--tools", "", "--setting-sources", "", "--no-session-persistence",
            "--json-schema", json.dumps(schema)]
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+    env = claude_env()
     prompt, cost, why = _claude_prompt(items, ask, labels, context, reason), 0.0, None
     for _ in range(2):  # one retry on a bad reply, then raise
         try:

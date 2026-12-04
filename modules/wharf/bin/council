@@ -771,7 +771,8 @@ CLAUDE_TOKEN_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 
 def claude_token(cfg):
     """The caller's own login token, which the Claude arm keeps when there is no --claude-config (dispatch pairs a
-    run's config dir with it), else None: the arm's credential is then the dir's, copied into its scratch home."""
+    run's config dir with it), else None: the arm's credential is then the dir's, copied into its scratch home, or on a
+    token row's home its `.oauth-token` (fence's _home_claude, the core's token_login_env)."""
     if cfg:
         return None
     # on the pipe reexec_clean read (fence.PIPED), never in this process's environment, where an arm would read it

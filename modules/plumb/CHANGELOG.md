@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `asks`' theme calls (`evolve.theme`) start `claude -p` in `gate.claude_env()`, so on a token login they carry its token
+  (token-children).
 - trim's fleet fence and usage-report's peer words skip a confidential scope's yard that is a shared node its berths
   name under the logins fence and that this host tells as a shared node (the core's `shared_yard`): no scope's node,
   so the shared node's open rows stay; a yard this host cannot tell stays fenced (logins-fenced-yard).

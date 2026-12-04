@@ -16,6 +16,18 @@
   memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
   statements against quality exits 0, 1 and 2.
 
+- A token login's children get its token (token-children): `common.token_login_env(env)` gives a child `claude` the
+  `CLAUDE_CODE_OAUTH_TOKEN` of a `claude setup-token` login, read from `<home>/.oauth-token` by `common.oauth_token_state`
+  (the core's reader; launchers reading `token_file` from `account pick --json` keep their own), when the env holds no
+  login credential and its `CLAUDE_CONFIG_DIR` is a token row's home in
+  lighthouse's accounts.json (an OAuth home with a stray file gets nothing). A run's children never inherit the token
+  (CLI 2.1.332). The gate's Claude classifier takes it, `gate.claude_env()` is the env for a script's own `claude -p` on a
+  gate row, and the fence's Claude arm (the council's) hands a token home's token on its pipe. `tests/token_children.py`:
+  a stub Messages API sees the token from a child started with `CLAUDE_CONFIG_DIR` alone, the real CLI too where one is
+  installed, and an AST walk fails a module's `claude -p` on a gate row's flags that skips `claude_env()`. A module on
+  an older core (installed plugins are unpinned) keeps its old environment where the gate has no `claude_env`, and
+  lighthouse's account its own reader where the core has no `oauth_token_state`; the suite walks every such call for
+  its `hasattr` and holds account's reader to the core's.
 - `common.repo_clones_on` is the clone rule (an explicit `hosts` list as written, else `repo_host_policy`; a repo no scope
   takes clones nowhere) and `common.configured_hosts` the host names this host's config gives; `regatta check`'s berth
   check knows a host by them too, so a registry that drops the open repos' `hosts` names no false berth fault

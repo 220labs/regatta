@@ -1898,6 +1898,10 @@ check "${PIPESTATUS[0]}" 0 "tests/classes.sh: the list covers every live path, c
 # suite clears its own environment and reads the tree, and is on autofinish_exclude beside classes.sh.
 bash "$M/tests/gate_sites.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/gate_sites.sh: every call site a module names resolves under an empty config"
+# A token login's children get its token: the core's token_login_env, the gate, the fence's Claude arm and every
+# claude -p a module builds on a gate row (token-children); fake tokens and a stub Messages API in its own temp root
+python3 -I "$M/tests/token_children.py" "$M" "$ROOT" | sed 's/^/  /'
+check "${PIPESTATUS[0]}" 0 "tests/token_children.py: a run's child claude on a token login carries its token, a stray file never"
 bash "$M/tests/flare.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/flare.sh: regatta flare files, retries and refuses as it says"
 bash "$M/tests/attribution.sh" | sed 's/^/  /'

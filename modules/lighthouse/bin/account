@@ -503,10 +503,10 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
+from stat import S_ISREG
 import time
 import uuid
 from pathlib import Path
@@ -2246,43 +2246,66 @@ def token_seat_id(tok):
 
 
 @functools.lru_cache(maxsize=64)
-def _oauth_token_state(path_str, mtime_ns, size, mode, uid):
-    p = Path(path_str)
-    if not stat.S_ISREG(mode):
-        return None, None, f"{p} is not a regular file"
-    if uid != os.getuid():
-        return None, None, f"{p} is not owned by uid {os.getuid()}"
-    if mode & 0o077:
-        return None, None, f"{p} has mode {oct(mode & 0o777)}, expected 0600"
-    if size <= 0 or size > 16384:
-        return None, None, f"{p} is empty" if size <= 0 else f"{p} is too large"
+def _oauth_token_state(home, key):
+    """The core's oauth_token_state (the one reader of the file's shape), cached per KEY, the file's lstat."""
     try:
-        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            raw = fh.read().strip()
-    except (OSError, UnicodeDecodeError) as e:
-        return None, None, f"{p} cannot be read ({getattr(e, 'strerror', None) or type(e).__name__})"
-    # one shape only, the one account-tokens writes: the token on one line, its mint the file's mtime (a shell
-    # reader, `account env`'s `$(tr -d '\r\n' < …)`, reads the same bytes)
-    tok, mint_ts = raw, mtime_ns / 1e9
-    if not tok or any(c.isspace() or ord(c) < 32 for c in tok):
-        return None, None, f"{p} holds no valid token"
-    return tok, mint_ts, None
+        reader = core().oauth_token_state
+    except (ImportError, AttributeError):
+        reader = _older_core_token_state   # installed plugins are unpinned: a core from before the shared reader
+    return reader(home)
 
 
-def read_oauth_token_state(home):
-    """→ (token, mint_ts, problem_or_None) for `<home>/.oauth-token`. Never prints or logs the token."""
+def _older_core_token_state(home):
+    """The reader account kept before the core's oauth_token_state, for a core that lacks it (the same checks and
+    messages as the core's). Never prints or logs the token; never raises."""
     h = Path(home)
-    if h.is_symlink():
-        return None, None, f"{h} is a symlink"
     p = h / OAUTH_FILE
     try:
+        if h.is_symlink():
+            return None, None, f"{h} is a symlink"
         st = p.lstat()
     except FileNotFoundError:
         return None, None, f"{p} missing"
     except OSError as e:
         return None, None, f"{p}: {e.strerror or e}"
-    return _oauth_token_state(str(p), st.st_mtime_ns, st.st_size, st.st_mode, st.st_uid)
+    if not S_ISREG(st.st_mode):
+        return None, None, f"{p} is not a regular file"
+    if st.st_uid != os.getuid():
+        return None, None, f"{p} is not owned by uid {os.getuid()}"
+    if st.st_mode & 0o077:
+        return None, None, f"{p} has mode {oct(st.st_mode & 0o777)}, expected 0600"
+    if st.st_size <= 0 or st.st_size > 16384:
+        return None, None, f"{p} is empty" if st.st_size <= 0 else f"{p} is too large"
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            tok = fh.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        return None, None, f"{p} cannot be read ({getattr(e, 'strerror', None) or type(e).__name__})"
+    if not tok or any(c.isspace() or ord(c) < 32 for c in tok):
+        return None, None, f"{p} holds no valid token"
+    return tok, st.st_mtime_ns / 1e9, None
+
+
+def read_oauth_token_state(home):
+    """→ (token, mint_ts, problem_or_None) for `<home>/.oauth-token`, read by the core's oauth_token_state (the shape
+    account-tokens writes). Never prints or logs the token."""
+    # a linked home is refused before any stat: an lstat of <home>/.oauth-token follows the home's own link, and a
+    # link into a shared drive must never be read from a hook outside claude-host (the token-children landing review)
+    try:
+        linked = Path(home).is_symlink()
+    except OSError:
+        linked = False
+    if linked:
+        return _oauth_token_state.__wrapped__(str(home), None)
+    try:
+        st = (Path(home) / OAUTH_FILE).lstat()
+        key = (False, st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_uid)
+    except OSError:
+        key = None   # missing or unreadable: asked afresh each time, never cached
+    if key is None:
+        return _oauth_token_state.__wrapped__(str(home), None)
+    return _oauth_token_state(str(home), key)
 
 
 def token_deliver_line(a):

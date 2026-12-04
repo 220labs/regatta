@@ -3023,6 +3023,107 @@ def account_rows(accounts, home=None, orca=None):
     return rows[:at] + extra + rows[at:]
 
 
+# A `claude setup-token` login (lighthouse's token_secret rows) keeps its token in `<home>/.oauth-token`, written by
+# lighthouse's account-tokens (0600, the mint as its mtime), and its home holds no other sign-in. A run on such a login
+# gets CLAUDE_CODE_OAUTH_TOKEN from its launcher, but Claude Code hands it to no child: inside a token run the variable
+# is absent from Bash and from hooks (CLI 2.1.332, a fake token and a stub Messages API, 2026-11-29), so a `claude -p`
+# a script starts there would sign in from a home with no credential. token_login_env is the one rule every such start
+# takes (the core's gate, the council's Claude arm through fence, and the scripts that start `claude -p` on a gate row,
+# by gate.claude_env); lighthouse's account reads the file through oauth_token_state too.
+OAUTH_FILE = ".oauth-token"
+# a caller's own credential, which stands: a child started with one signs in by it, never by the home's file
+LOGIN_TOKEN_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+def oauth_token_state(home):
+    """→ (token, mint_ts, problem_or_None) for `<home>/.oauth-token`, in the one shape account-tokens writes: a regular
+    file this uid owns, mode 0600, at most 16 KiB, the token on one line with no space or control character, its mint
+    the file's mtime; the home no link, the file opened without following one. Never prints or logs the token; never
+    raises."""
+    h = Path(home)
+    try:
+        if h.is_symlink():
+            return None, None, f"{h} is a symlink"
+    except OSError as e:
+        return None, None, f"{h}: {e.strerror or e}"
+    p = h / OAUTH_FILE
+    try:
+        st = p.lstat()
+    except FileNotFoundError:
+        return None, None, f"{p} missing"
+    except OSError as e:
+        return None, None, f"{p}: {e.strerror or e}"
+    if not stat.S_ISREG(st.st_mode):
+        return None, None, f"{p} is not a regular file"
+    if st.st_uid != os.getuid():
+        return None, None, f"{p} is not owned by uid {os.getuid()}"
+    if st.st_mode & 0o077:
+        return None, None, f"{p} has mode {oct(st.st_mode & 0o777)}, expected 0600"
+    if st.st_size <= 0 or st.st_size > 16384:
+        return None, None, f"{p} is empty" if st.st_size <= 0 else f"{p} is too large"
+    try:
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            tok = fh.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        return None, None, f"{p} cannot be read ({getattr(e, 'strerror', None) or type(e).__name__})"
+    # a shell reader (account env's `$(tr -d '\r\n' < …)`) reads the same bytes
+    if not tok or any(c.isspace() or ord(c) < 32 for c in tok):
+        return None, None, f"{p} holds no valid token"
+    return tok, st.st_mtime_ns / 1e9, None
+
+
+def token_row_of_home(cfg, home=None):
+    """The registry row (lighthouse's accounts.json, ACCOUNTS_FILE in tests) whose config dir is CFG and that is a token
+    login (provider claude, a non-empty `token_secret`), else None: an OAuth row, a dir no row names, or a registry that
+    does not read. A parked row (`enabled: false`) still counts: a run on it was started on its token. Never raises."""
+    if not cfg:
+        return None
+    home = home or Path.home()
+    try:
+        want = os.path.realpath(os.path.expanduser(str(cfg)))
+        f = Path(os.environ.get("ACCOUNTS_FILE") or CONFIG / "lighthouse" / "accounts.json")
+        rows = json.loads(f.read_text(encoding="utf-8")).get("accounts") or []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    if not isinstance(rows, list):   # a registry of another shape reads as none, never a TypeError (round 1)
+        return None
+    # account_rows raises TypeError on a row whose label does not hash: a hand-broken registry reads as none
+    try:
+        for a in account_rows(rows, home):
+            if a.get("provider", "claude") != "claude":
+                continue
+            d = account_home(a, home)
+            try:
+                same = d is not None and os.path.realpath(d) == want
+            except ValueError:   # a home holding a NUL (realpath raises on Python 3.10 on, not 3.9): that row alone is skipped
+                continue
+            if same:
+                sec = a.get("token_secret")
+                return a if isinstance(sec, str) and sec.strip() else None
+    except (TypeError, AttributeError):
+        return None
+    return None
+
+
+def token_login_env(env=None, home=None):
+    """{"CLAUDE_CODE_OAUTH_TOKEN": token} that a child `claude` started under ENV (default os.environ) needs, else {}:
+    only when ENV holds no login credential of its own (LOGIN_TOKEN_VARS) and its CLAUDE_CONFIG_DIR (the home folder's
+    .claude when unset) is a token row's home whose `.oauth-token` reads (oauth_token_state). An OAuth home with a stray
+    `.oauth-token` gets nothing: its sign-in is the dir's. Held in memory for the caller's start alone: never printed,
+    logged or written. Never raises."""
+    env = os.environ if env is None else env
+    if any(env.get(k) for k in LOGIN_TOKEN_VARS):
+        return {}
+    home = home or Path.home()
+    cfg = env.get("CLAUDE_CONFIG_DIR") or str(Path(home) / ".claude")
+    row = token_row_of_home(cfg, home)
+    if row is None:
+        return {}
+    tok, _, prob = oauth_token_state(os.path.expanduser(cfg))
+    return {"CLAUDE_CODE_OAUTH_TOKEN": tok} if tok and not prob else {}
+
+
 def cloned_repos(coding=None):
     """[Path] — each repo in the registry cloned on this host, in PROJECTS/<name>
     (not coding.parent: from a worktree that is a folder inside the checkout). Shared by bin/repos --branches,

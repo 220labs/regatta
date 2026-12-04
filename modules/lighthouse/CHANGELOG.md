@@ -16,6 +16,8 @@
   a label this host's registry lacks, a disabled row or another provider's is said on stderr and walked past.
   The hosts page reads a preference as no login pin.
 
+- `account` reads a token row's `.oauth-token` through the core's `oauth_token_state`, the reader the core's
+  `token_login_env` also uses (token-children).
 - `health --ff-only` (evolve-in-place): stages a tracked in_place record that holds origin's very bytes before
   the fast-forward, through sync.py's rule, and names it in the pass's line.
 - `secrets_guard` (comms S4): the existing file wall closes both mail rigs' per-account clients

@@ -6,6 +6,8 @@
   defects with `todo-md file` (an `issue [<key>]` or outbox receipt counting as recorded) where filing is on and keeping
   `TODO.md` otherwise (the issue loop's S4).
 
+- `evolve critic` (`evolve.critic`) starts `claude -p` in `gate.claude_env()`, so on a token login it carries its token
+  (token-children).
 - `scope-pass` names the fleet an open repo inherits (lighthouse/hosts and wharf-runs' message peers, less every
   confidential scope's yard and node) to the brief judge (scope-hosts-readers).
 - `evolve probes --board` skips a `keel list` row marked `branch_only` (helm's backlog Course doc,

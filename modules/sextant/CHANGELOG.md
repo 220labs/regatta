@@ -23,6 +23,8 @@
   lookups execute nothing, and `--chain --dry-run` and `--session-start --dry-run` now start
   dry passes (they started real ones before). Portable cases in `tests/intake.py`.
 - `sparks` runs whisper with `-mc 0` (no earlier text as the next window's prompt): two meeting recordings of 2026-11-25/27 fell into repetition loops with VAD on; rerun so, the 23-minute one came back loop-free.
+- `sparks`' shaping and routing calls (`sparks.shape`, `sparks.route`) start `claude -p` in `gate.claude_env()`, so on a
+  token login they carry its token (token-children).
 - `sparks`, `sextant-run` and the redaction bench load through the core's `common.load_source` (sparks falling back to the loader's own steps on a core without it); `soundings` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
 - `sparks`' memo launch merges its PR at the commit it pushed (`merge_pr_waiting`'s `head`), so a push onto that branch meanwhile is GitHub's 409, never merged (queue-no-eat R11).
 - `principal run --commit REF` passes the commit to `council run`, so a re-run's arms read the brief's commit, not a HEAD

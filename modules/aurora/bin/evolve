@@ -2197,7 +2197,8 @@ def _run_blinded_critic(rec, sc, require_model=False):
         cmd = [cbin, "-p", *gate_mod.claude_flags(row), "--output-format", "json",
                "--tools", "", "--setting-sources", "", "--no-session-persistence", "--json-schema", json.dumps(jschema)]
         p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300,
-                           env={k: v for k, v in os.environ.items() if k != "CLAUDECODE"})
+                           env=(gate_mod.claude_env() if hasattr(gate_mod, "claude_env")   # a token login's token too;
+                                else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}))   # an older core: as before
         res = json.loads(p.stdout)
         got = res.get("structured_output")
         if not isinstance(got, dict):
