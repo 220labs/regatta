@@ -681,6 +681,63 @@ class Course(unittest.TestCase):
                 deploy.assert_not_called()
                 self.assertEqual(before, self.git("rev-parse", "refs/heads/" + self.branch))
 
+    def test_an_unchanged_backlog_commits_pushes_and_deploys_nothing(self):
+        # S4 runs the pass hourly: a pass whose rewrite equals the tip leaves the branch, origin and page alone
+        args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=False)
+        def sheep(memo, plain, src):
+            self.keel.update_pin(src["key"], lambda _: {"space": "page", "branch": self.branch,
+                "repo_path": str(self.repo), "url": "https://spacesheep.dev/@sam/backlog"})
+            return "https://spacesheep.dev/@sam/backlog", src["sha"], True
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
+                patch.object(self.keel, "sheep", side_effect=sheep), patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.publish(args)
+        before = (self.git("rev-parse", "refs/heads/" + self.branch), self.git("rev-parse", "refs/remotes/origin/" + self.branch))
+        out = io.StringIO()
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
+                patch.object(self.keel, "sheep") as deploy, patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(out):
+            self.publish(args)
+        deploy.assert_not_called()
+        self.assertEqual(before, (self.git("rev-parse", "refs/heads/" + self.branch),
+                                  self.git("rev-parse", "refs/remotes/origin/" + self.branch)))
+        self.assertIn("unchanged", out.getvalue())
+        # a Save the pull committed after the last deploy: the same text, a tip the page does not show
+        st = c.load()
+        st["deployed"] = "0" * 40
+        c.save(st)
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
+                patch.object(self.keel, "sheep", side_effect=sheep) as deploy, patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.publish(args)
+        deploy.assert_called_once()
+        self.assertEqual(deploy.call_args.kwargs["src"]["sha"], before[0])
+        self.assertEqual(before, (self.git("rev-parse", "refs/heads/" + self.branch),
+                                  self.git("rev-parse", "refs/remotes/origin/" + self.branch)))
+        self.assertEqual(c.load()["deployed"], before[0])
+        # a Save keel committed but could not push: pushed before the page shows it, or nothing is shown
+        st = c.load()
+        st["origin_tip"] = "0" * 40
+        c.save(st)
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), patch.object(c, "pushed", return_value=False), \
+                patch.object(self.keel, "sheep") as deploy, patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(c.Refused, "push was refused"):
+            self.publish(args)
+        deploy.assert_not_called()
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
+                patch.object(self.keel, "sheep", side_effect=sheep) as deploy, patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.publish(args)
+        deploy.assert_called_once()
+        self.assertEqual(c.load()["origin_tip"], before[0])
+        doc = copy.deepcopy(self.doc)
+        doc["items"].append(self.item("four", "word"))
+        with patch.object(b, "build", return_value=doc), patch.object(self.keel, "sheep", side_effect=sheep) as deploy, \
+                patch.object(self.keel, "sheep_pull"), contextlib.redirect_stdout(io.StringIO()):
+            self.publish(args)
+        deploy.assert_called()
+        self.assertNotEqual(before[0], self.git("rev-parse", "refs/heads/" + self.branch))
+
     def test_first_publication_persists_identity_and_lists_without_a_checkout_copy(self):
         (self.keel.SHEEP_STATE / "sheep.json").unlink()
         args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=True)

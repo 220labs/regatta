@@ -327,7 +327,7 @@ def apply(doc, state, now):
             if i["group"] != "at_sea":
                 i.update(group="blocked", blocked=True, blocked_why="held on the Course doc" if w == "hold" else "killed: 90-day cooldown")
         elif w == "kill":
-            if i["group"] != "at_sea":
+            if i["group"] != "at_sea" and not i.get("barred"):   # the starter could never start it: no word to ask
                 i.update(group="word", word_why="kill cooldown ended; a new word is owed")
         elif w in ("approve", "sail", "raise"):
             i["approval"] = w
@@ -998,18 +998,36 @@ def publish(args):
                 state["cards"].append({"id": "branch tip", "why": "Course doc unparseable; Saves wait one pass"})
         tip = read_answers(keel, repo, branch, state, now)
         previous = git(repo, "show", tip + ":" + DOC, optional=True) or ""
-        doc = b.build(args.repo, None, course_state=state, fence=fence)
+        doc = b.build(args.repo, None, course_state=state, fence=fence, keep=getattr(args, "keep", None),
+                      fetch_entries=getattr(args, "fetch_entries", False), bar=getattr(args, "bar", None))
         if doc["fenced"]["items"] is None:
             raise Refused("helm backlog: sources fenced; Course rewrite held")
         leases = json.loads(json.dumps({k: state[k] for k in ("numbers", "asked")}))
         selected = choose(doc, state, now)
         dropped = [git(repo, "show", sha + ":" + DOC, optional=True) or "" for sha in state.get("dropped", [])]
         text = fence.scrub(render(doc, state, selected, previous, keel, dropped))
+        same = bool(previous) and text.rstrip("\n") == previous.rstrip("\n") and b.course_url(state.get("url")) \
+            and not state.get("publication_pending") and not state.get("dropped")
+        if same and state.get("deployed") == tip and state.get("origin_tip") == tip:
+            # An hourly pass over an unchanged backlog commits, pushes and deploys nothing (S4 runs it each hour).
+            # A Save the pull committed since the last deploy moved the tip: the page is redeployed, uncommitted.
+            save(state)
+            doc = b.public(apply(doc, state, time.time()), fence)
+            print(json.dumps(doc, ensure_ascii=False) if args.json else
+                  "Backlog Course unchanged; nothing committed or deployed; no build started.")
+            return
         # Persist leases before exposing their D-ids. A failure can leave an unused lease,
         # never an exposed number that a later pass silently gives another key.
         save(state)
-        base, tip = tip, commit(repo, branch, tip, text, "refresh the backlog Course doc")
-        push_or_rewind(repo, branch, base, tip, state, leases)
+        if not same:
+            base, tip = tip, commit(repo, branch, tip, text, "refresh the backlog Course doc")
+            push_or_rewind(repo, branch, base, tip, state, leases)
+        elif state.get("origin_tip") != tip:
+            # A Save keel committed but could not push: on origin before any page shows it (D1-A).
+            if not pushed(repo, branch, tip):
+                raise Refused("helm backlog: the Course push was refused (origin moved or unreachable); "
+                              "the page keeps its last version")
+            confirmed(state, tip)
         state.pop("dropped", None)  # on origin now, in this page's Open feedback
         state["publication_pending"] = True
         save(state)
@@ -1043,7 +1061,7 @@ def publish(args):
         for i, action in selected:
             if action == "sail":
                 state["numbers"][i["key"]].setdefault("published", published)
-        state.update(url=url, publication_pending=False)
+        state.update(url=url, publication_pending=False, deployed=tip)
         save(state)
         doc = b.public(apply(doc, state, published), fence)
         print(json.dumps(doc, ensure_ascii=False) if args.json else

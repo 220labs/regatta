@@ -1781,8 +1781,9 @@ process.stdout.write(view.html());
         self.assertEqual(i["decisions"], 0)
         i["after"] = ["claude/x/2026-01-01-gone landed"]
         merged = json.dumps([{"headRefOid": "abc", "mergedAt": "2026-01-02T00:00:00Z"}])
+        # pruned: no local or origin ref, and origin's own answer (ls-remote) holds no such branch (backlog S4)
         with patch.dict(os.environ, {"PLAN_NO_GH": ""}), patch.object(s, "run", return_value=merged), \
-             patch.object(r, "git", return_value=None):
+             patch.object(r, "git", side_effect=lambda root, *a: "" if a[0] == "ls-remote" else None):
             r.dependencies(i)
         self.assertFalse(i["blocked"], "a pruned branch with a merged PR has landed")
         with patch.dict(os.environ, {"PLAN_NO_GH": ""}), patch.object(s, "run", return_value=merged), \
@@ -1792,7 +1793,7 @@ process.stdout.write(view.html());
         # the house style writes a branch in backticks; a PR as `<repo>#N` when <repo> is the step's own
         i["after"], i["blocked"] = ["`claude/x/2026-01-01-gone` landed"], False
         with patch.dict(os.environ, {"PLAN_NO_GH": ""}), patch.object(s, "run", return_value=merged), \
-             patch.object(r, "git", return_value=None):
+             patch.object(r, "git", side_effect=lambda root, *a: "" if a[0] == "ls-remote" else None):
             r.dependencies(i)
         self.assertFalse(i["blocked"], "a backticked branch reads as the branch")
         pr = json.dumps({"mergedAt": "2026-01-02T00:00:00Z"})

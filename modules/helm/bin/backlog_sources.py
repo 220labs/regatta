@@ -181,6 +181,27 @@ def selected_brief(paths, branch):
     return max((p for p in paths if isinstance(p, str) and rule.fullmatch(p)), default=None)
 
 
+def plan_aside(parts):
+    """A doc that is no plan of record: a council's drafts, papers and rounds (any `council*` folder) and a bench's
+    blind arms (`docs/plumb/bench-*/`). Their steps repeat their entry doc's, and two once ranked ready."""
+    return any(x.startswith("council") for x in parts[:-1]) or (
+        len(parts) > 3 and parts[:2] == ("docs", "plumb") and parts[2].startswith("bench-"))
+
+
+def whole_shas(text):
+    """{id: sha} of each TODO item whole, as tidy's sort hashes it (todo-md's own reading of where an item ends)."""
+    td = load_peer("todo-md")
+    try:
+        lines, items = td.parse(text)
+    except (AttributeError, TypeError, ValueError, IndexError):   # no todo-md or no parse: no sha, no D2-B start
+        return {}
+    out = {}
+    for start, end, iid, _num, _width in items:
+        if iid and iid not in out:
+            out[iid] = hashlib.sha256("\n".join(lines[start:end]).rstrip().encode("utf-8")).hexdigest()[:16]
+    return out
+
+
 def project_names(seg):
     """Every name a project segment gives: each backticked one, a parenthesised one included, and each
     part of the prose outside backticks and parentheses split at `+`, `,`, `&`, `and` or a dash."""
@@ -189,10 +210,15 @@ def project_names(seg):
     return names + [t for t in (x.strip(" .;:") for x in re.split(r"[+,&\u2014\u2013]|\band\b", plain)) if t]
 
 
+# A queue entry that holds its item at sea: queued, or live in dispatch-queue's sense (its LIVE: claimed, waiting —
+# a claimed run keeping its reservation while it waits for a slot — and running).
+LIVE_ENTRY = ("queued", "transferring", "claimed", "waiting", "running")   # dispatch-queue's STATES, ended aside
+
+
 class Sources:
-    def __init__(self, common, fence, repos=None):
-        self.common, self.fence = common, fence
-        self.states, self.docs, self.items, self.sea = {}, {}, [], set()
+    def __init__(self, common, fence, repos=None, fetch_entries=False):
+        self.common, self.fence, self.fetch_entries = common, fence, bool(fetch_entries)
+        self.states, self.docs, self.items, self.sea, self.takeable = {}, {}, [], set(), {}
         self.repos = {}
         roots = [Path(p).expanduser().absolute() for p in repos] if repos else [common.PROJECTS / k for k in (fence.reg.get("repos") or {})]
         if not roots and not repos:
@@ -273,6 +299,8 @@ class Sources:
             return
         for p in sorted(set(root.glob("*.md")) | set(root.glob("docs/**/*.md"))):
             if "handoff" in p.relative_to(root).parts:  # the repo's own folders: a checkout under `handoff/` still reads
+                continue
+            if plan_aside(p.relative_to(root).parts):
                 continue
             if self.fence.source_hidden(p):
                 self.states["steps"] = "some source locations fenced; their item counts unavailable"
@@ -381,7 +409,8 @@ class Sources:
                          tier=tier, human=human, after=after, decisions=len(ds) + int(human) + int(irreversible),
                          blocked=s["status"] == "blocked", blocked_why=s["status_text"] if s["status"] == "blocked" else None,
                          class_sails=sails, word_why=reason, lines=int(n.group(1).replace(",", "")) if n else None)
-                i.update(doc=rel, step=s["id"], status=s["status"])
+                # the starter's guards read these whole, beyond the one reason word_why names
+                i.update(doc=rel, step=s["id"], status=s["status"], irreversible=irreversible, foreign=foreign, odd=bool(odd))
                 if s["status"] == "wip":
                     i["at_sea"] = True
                 self.add(i, key)
@@ -405,6 +434,7 @@ class Sources:
             return
         bodies = dict((m.group(1), m.group(2)) for m in re.finditer(
             r"^- \[([\w-]+)\] ([^\n]*(?:\n(?!- \[)[^\n]*)*)", full, re.M))
+        shas = whole_shas(full)
         seen = {}
         used = set()
         for line in text.splitlines():
@@ -431,8 +461,8 @@ class Sources:
                 if self.states.get("todo") in (None, "ok"):
                     self.states["todo"] = "some TODO items share a key"
             used.add(sid)
-            i = item(key, "todo", key + ":TODO.md[" + sid + "]", title,
-                     citations=citations(bodies.get(orig, title)), word_why="TODO item: two whole-item sorts are not built yet")
+            i = item(key, "todo", key + ":TODO.md[" + sid + "]", title, sha=shas.get(orig),
+                     citations=citations(bodies.get(orig, title)), word_why="TODO item: two whole-item sorts a day apart owed")
             self.add(i, key)
         self.states.setdefault("todo", "ok")
 
@@ -582,6 +612,11 @@ class Sources:
                 if not isinstance(rid, str) or not rid or rid == ":":
                     self.states[source] = "some rows unread"
                     continue
+                # D2-B: a TODO item two whole-item sorts a day apart called `auto` (tidy's C11 row), on its text as sorted
+                if source == "tidy" and r.get("class") == "C11" and isinstance(r.get("auto_sorts"), int) \
+                        and not isinstance(r.get("auto_sorts"), bool) and r["auto_sorts"] >= 2 \
+                        and isinstance(r.get("source_key"), str) and isinstance(r.get("sha"), str):
+                    self.takeable[r["source_key"]] = r["sha"]
                 i = item(repo, source, source + ":" + rid, str(r.get("title") or r.get("what") or rid),
                          citations=citations(str(r.get("source_key") or r.get("item_key") or "")),
                          at_sea=r.get("state") in ("running", "queued", "started"),
@@ -611,6 +646,24 @@ class Sources:
     def git(self, root, *args):
         return run(["git", "-C", root, *args])
 
+    def entry_brief(self, root, branch):
+        """A queued or running entry's branch with no ref here is fetched (its remote-tracking ref only) in the
+        starter's own non-dry pass, or its work cannot be read: "not at sea" would then be a guess, so the branches
+        read says unread."""
+        if not re.fullmatch(r"claude/[\w./-]+", branch) or ".." in branch:
+            if self.states.get("branches") in (None, "ok"):
+                self.states["branches"] = "some branch briefs unread"
+            return
+        for ref in (branch, "origin/" + branch):
+            if self.git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}"):
+                return
+        if not getattr(self, "fetch_entries", False) or self.git(
+                root, "fetch", "--quiet", "--no-tags", "--refmap=", "origin",
+                "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch)) is None \
+                or not self.git(root, "rev-parse", "--verify", "--quiet", "origin/%s^{commit}" % branch):
+            if self.states.get("branches") in (None, "ok"):
+                self.states["branches"] = "some branch briefs unread"
+
     def at_sea(self, key, root):
         if self.fence.hidden(key):
             return
@@ -637,12 +690,17 @@ class Sources:
         branches = set(refs.splitlines())
         pr_branches = {}
         for r in self.entries:
-            if isinstance(r, dict) and r.get("state") in ("queued", "running") and self.repo_identity(r.get("repo")) == key:
+            if isinstance(r, dict) and r.get("state") in LIVE_ENTRY and self.repo_identity(r.get("repo")) == key:
                 branch = r.get("branch")
                 topic = r.get("topic")
                 if branch:
+                    if not isinstance(branch, str):
+                        if self.states.get("branches") in (None, "ok"):
+                            self.states["branches"] = "some branch briefs unread"
+                        continue
                     branches.update([branch, "origin/" + branch])
-                elif topic:
+                    self.entry_brief(root, branch)
+                elif isinstance(topic, str) and topic:
                     branches.update(ref for ref in refs.splitlines() if re.sub(r"^\d{4}-\d{2}-\d{2}-", "", ref.rsplit("/", 1)[-1]) == topic)
         if seeds:
             branches.update(re.findall(r"·\s+(claude/\S+)\s+in\s+", seeds))
@@ -677,13 +735,15 @@ class Sources:
                 continue
             files = self.git(root, "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff/")
             if files is None:
-                self.states["branches"] = "some branch briefs unread"
+                if self.states.get("branches") in (None, "ok"):
+                    self.states["branches"] = "some branch briefs unread"
                 continue
             path = selected_brief(files.splitlines(), branch)
             if path:
                 text = self.git(root, "show", ref + ":" + path)
                 if text is None:
-                    self.states["branches"] = "some branch briefs unread"
+                    if self.states.get("branches") in (None, "ok"):
+                        self.states["branches"] = "some branch briefs unread"
                 elif text:
                     self.sea.update(brief_keys(text, key, docs, root=root))
         self.states.setdefault("branches", "ok")
@@ -825,6 +885,11 @@ class Sources:
                 root = self.repos[i["project"]]
                 # a branch built on another host is here as origin's ref alone: pruned only when neither is
                 tip = self.git(root, "rev-parse", "--verify", branch) or self.git(root, "rev-parse", "--verify", "origin/" + branch)
+                if not tip and not os.environ.get("PLAN_NO_GH"):
+                    # no ref here: origin's own answer, never "landed" under any merged PR of that head name
+                    # (TODO.md [backlog-s4-reads]); a branch origin still holds keeps its tip, and an unread origin holds
+                    remote = self.git(root, "ls-remote", "origin", "refs/heads/" + branch)
+                    tip = remote.split()[0] if remote and remote.split() else None if remote is not None else "unread"
                 raw = None if os.environ.get("PLAN_NO_GH") else run(["gh", "pr", "list", "--head", branch,
                     "--state", "merged", "--json", "headRefOid,mergedAt"], root)
                 try:
@@ -852,6 +917,8 @@ class Sources:
         for i in self.items:
             self.dependencies(i)
             i["at_sea"] = not i.get("failed_attempt", False) and (i["at_sea"] or i["key"] in self.sea)
+            if i["kind"] == "todo" and i.get("sha") and self.takeable.get(i["key"]) == i["sha"]:
+                i.update(takeable=True, class_sails=True, word_why=None)
         return self.items
 
     def ci(self):

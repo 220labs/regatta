@@ -31,6 +31,7 @@
     helm board --scope NAME                   # a confidential scope's own document, its cards whole, written inside it (scope_doc.py)
     helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4)
     helm backlog [publish|hold KEY|kill KEY] [--repo DIR]... [--scope SCOPE] [--course-repo DIR] [--json]  # rank; publish/hold/kill: the Course
+    helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed
     helm backlog --limit NAME       # a backlog live limit's trial read; no source reads
     helm limit skipper-wake         # the status-wake dial's trial read (helm/skipper-wake)
     helm tick [--dry-run] [--json]   # every stall on both Macs (bin/stalls.py, S1–S7), gated, acted on
@@ -1741,8 +1742,9 @@ def main(argv=None):
     g = s.add_mutually_exclusive_group()
     g.add_argument("--drain", action="store_true"); g.add_argument("--listen", action="store_true"); g.add_argument("--stats", action="store_true")
     s.add_argument("--json", action="store_true"); s.add_argument("--idle", type=float, default=7200.0); s.add_argument("--once", action="store_true")
-    s = sp.add_parser("backlog", help="backlog preview, Course publication and attended hold/kill; no starts")
-    s.add_argument("action", nargs="?", choices=("publish", "hold", "kill")); s.add_argument("key", nargs="?")
+    s = sp.add_parser("backlog", help="backlog preview, Course publication, attended hold/kill and the starter's pass")
+    s.add_argument("action", nargs="?", choices=("publish", "hold", "kill", "start")); s.add_argument("key", nargs="?")
+    s.add_argument("--dry-run", action="store_true", help="start: judge and log, start nothing, whatever helm/backlog-arm says")
     s.add_argument("--course-repo", help="repository holding the rolling Course branch; defaults to the current repo")
     s.add_argument("--repo", action="append"); s.add_argument("--scope"); s.add_argument("--json", action="store_true")
     s.add_argument("--limit", help="read a helm/backlog-* limit without collecting sources")
@@ -1826,7 +1828,7 @@ def main(argv=None):
     if a.cmd == "backlog":
         import backlog
         try:
-            backlog.command(a)
+            return backlog.command(a) or 0
         except backlog.LimitRefused:
             return 2
         except backlog.ScopeRefused as e:

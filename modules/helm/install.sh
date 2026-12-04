@@ -9,6 +9,10 @@
 #                overlay's --schedule writes it beside its other agents and loads them together)
 #   --schedule   write and load that plist
 #   --remove     unload it and delete the plist
+# and the backlog's starter (backlog S4): `helm backlog start` every hour at minute 25, after the queue sweep's
+# first pass of the hour; it acts only on weekly_host("backlog") and starts nothing until `helm/backlog-arm` says on:
+#   --plist-backlog | --schedule-backlog | --remove-backlog   the same three for that job
+# A landing's end on that host kickstarts it (wharf-runs' autofinish-run), so the next step need not wait the hour.
 # Nothing here runs by itself: the job exists only after someone runs --schedule (or the overlay's).
 #
 # Environment (the tests use it, so they never touch the real launchd):
@@ -17,6 +21,7 @@
 #                    systemd-launchctl beside this module, the plist loaded as a user timer, as dispatch's are)
 #   HELM_LABEL       the job's label                 (default dev.regatta.helm.ask-poll)
 #   HELM_LOG         the job's log file              (default ask-poll.log in the core's log dir)
+#   HELM_BACKLOG_LABEL  the starter's label          (default dev.regatta.helm.backlog); its log is backlog.log
 # An overlay that had the job under its own label passes that label and log, so the job is
 # replaced in place, never doubled. The plist records the path of the bin/ask it was installed
 # from: from a linked worktree it names the main checkout instead (as the core's install.sh
@@ -38,18 +43,22 @@ esac
 lc=${HELM_LAUNCHCTL:-$dlc}
 uid=$(id -u)
 plist="$la/$label.plist"
+blabel=${HELM_BACKLOG_LABEL:-dev.regatta.helm.backlog}
+bplist="$la/$blabel.plist"
 
-write_plist() {  # <out>: the plist, to a file or - for stdout
-  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" <<'PY'
+write_plist() {  # <out> [backlog]: the plist, to a file or - for stdout; backlog: the starter's job
+  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" "${2:-}" "$blabel" <<'PY'
 import os, plistlib, sys
-here, label, log, out = sys.argv[1:5]
+here, label, log, out, kind, blabel = sys.argv[1:7]
 sys.path.insert(0, os.path.join(here, "lib"))
 import find_core
 sys.path.insert(0, find_core.hooks())
 import common
+if kind == "backlog":
+    label, log = blabel, ""
 if not log:
     common.LOG_DIR.mkdir(parents=True, exist_ok=True)
-    log = str(common.LOG_DIR / "ask-poll.log")
+    log = str(common.LOG_DIR / ("backlog.log" if kind == "backlog" else "ask-poll.log"))
 home = os.path.expanduser("~")
 # The poll runs git, the spacesheep CLI and helm tick's ssh: Homebrew's and the user's own bin.
 env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % home}
@@ -67,6 +76,11 @@ plist = {
     "StandardOutPath": log,
     "StandardErrorPath": log,
 }
+if kind == "backlog":
+    # hourly, after the queue sweep's pass at the hour's start; the pass itself asks weekly_host("backlog")
+    plist.pop("StartInterval")
+    plist.update(ProgramArguments=["/usr/bin/python3", os.path.join(here, "libexec", "helm"), "backlog", "start"],
+                 StartCalendarInterval={"Minute": 25}, RunAtLoad=False)
 if out == "-":
     sys.stdout.buffer.write(plistlib.dumps(plist))
 else:
@@ -105,8 +119,26 @@ PY
     else
       echo "schedule:     off (sh $here/install.sh --schedule)"
     fi
+    if "$lc" print "gui/$uid/$blabel" >/dev/null 2>&1; then
+      echo "backlog:      loaded ($blabel, hourly at :25; starts only where helm/backlog-arm is on)"
+    else
+      echo "backlog:      off (sh $here/install.sh --schedule-backlog, on the weekly host)"
+    fi
     ;;
   --plist) write_plist - ;;
+  --plist-backlog) write_plist - backlog ;;
+  --schedule-backlog)
+    mkdir -p "$la"
+    write_plist "$bplist" backlog
+    "$lc" bootout "gui/$uid/$blabel" 2>/dev/null || true
+    "$lc" bootstrap "gui/$uid" "$bplist" 2>/dev/null || { sleep 2; "$lc" bootstrap "gui/$uid" "$bplist"; }
+    echo "helm: scheduled $blabel (hourly at :25; dry until helm/backlog-arm is on) — $bplist"
+    ;;
+  --remove-backlog)
+    "$lc" bootout "gui/$uid/$blabel" 2>/dev/null || true
+    rm -f "$bplist"
+    echo "helm: removed $blabel"
+    ;;
   --schedule)
     mkdir -p "$la"
     write_plist "$plist"
@@ -121,5 +153,5 @@ PY
     echo "helm: removed $label"
     ;;
   "") echo "helm: the plugin needs no install; --schedule adds the ask poll, --check says what is found" ;;
-  *) echo "usage: install.sh [--check | --plist | --schedule | --remove]" >&2; exit 2 ;;
+  *) echo "usage: install.sh [--check | --plist | --schedule | --remove | --plist-backlog | --schedule-backlog | --remove-backlog]" >&2; exit 2 ;;
 esac

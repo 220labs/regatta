@@ -111,6 +111,8 @@
   suites), and check-linux's suite step takes 60 minutes, its job 70 (queue-halves): the slower self-hosted runners
   ran the whole shard past its 40-minute step. Both halves keep rabbit-holes S8's 110-minute step (job 120), in
   check.yml's twin `suite` and `nightly-linux` jobs too.
+- `autofinish-run` kickstarts helm's backlog job at a landing's end on the backlog's host (where its plist is in the
+  login's LaunchAgents and `weekly_host("backlog")` says run), so a doc's next step need not wait the hour (backlog S4); a board land kicks it too.
 - The `/pickup` skill checks a repo's open logbook `bug` issues beside `TODO.md` when no branch fits and `todo-md route`
   says `issues`, and routes follow-ups found during pickup through `/todo` (the issue loop's S4).
 

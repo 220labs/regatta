@@ -4310,9 +4310,17 @@ def backlog_fresh():
 
     The build runs in a daemon thread, so a missed deadline ends with this process. A child read
     running then outlives its own timeout, which the ended process enforced; moving the build out
-    of the board's pass is issue [backlog-s4-reads]."""
+    of the board's pass is issue [backlog-s4-reads]; the starter's hourly pass, where it runs, writes the
+    backlog this reads first (backlog.read_pass)."""
     if os.environ.get("PLAN_NO_BACKLOG"):
         return backlog_empty("reader disabled")
+    try:   # the starter's hourly pass on this host wrote one: no build in the board's pass (backlog S4)
+        import backlog
+        doc = backlog.read_pass(backlog.Fence(helmlib._common()), time.time())
+        if doc is not None:
+            return doc
+    except (Exception, SystemExit) as e:   # cq: broad-except a pass that will not read leaves the board's own build
+        print("helm: the starter's backlog did not read (%s); the board builds its own" % type(e).__name__, file=sys.stderr)
     try:
         deadline = float(os.environ.get("HELM_BACKLOG_DEADLINE") or 90)
     except ValueError:

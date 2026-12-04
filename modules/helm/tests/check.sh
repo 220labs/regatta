@@ -33,6 +33,7 @@ echo "== main check"; bash "$D/test_main_check.sh" || rc=1
 echo "== lander tick"; bash "$D/test_lander_tick.sh" || rc=1   # stuck-ships S3: the tick's lander roads
 echo "== backlog"; python3 -B "$D/test_backlog.py" || rc=1
 python3 -B "$D/test_backlog_course.py" || rc=1
+python3 -B "$D/test_backlog_start.py" || rc=1
 node "$D/backlog_proof.js" || rc=1
 echo "== issues"; python3 -B "$D/test_issues.py" || rc=1
 echo "== bug writer"; python3 -B "$D/test_bug_writer.py" || rc=1   # the issue loop S2: issue_open's quiet road, the outbox

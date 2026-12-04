@@ -442,7 +442,8 @@ def _cyclic(key, parents):
 def estimate(i, prior, ratio, ci):
     human = i["human"]
     n = i["lines"] if i["lines"] is not None else prior["lines"].get(i["tier"] or i["kind"], 400)
-    cost = round(prior["fixed_list"] + prior["per_line_list"] * n, 2) if n else 0.0
+    # a run costs at least its fixed part: a `lines: 0` step is no free start (S4 spends on this figure)
+    cost = round(prior["fixed_list"] + prior["per_line_list"] * n, 2) if n or not human else 0.0
     minutes = 35 if not human and re.search(r"\b(linux|ci|circleci|runner)\b", i["title"], re.I) else 0
     price = ci.get("usd_per_minute")
     basis = "doc" if i["lines"] is not None else "prior" if i["tier"] in ("worker", "sr-worker", "human") else "prior (unmeasured)"
@@ -493,6 +494,8 @@ def rank(items, limits):
     for i in items:
         if i["at_sea"]:
             i["group"] = "at_sea"
+        elif i.get("barred"):
+            i["group"] = "blocked"
         elif i["decisions"] or not i["class_sails"]:
             i["group"] = "word"
         elif "group" not in i:
@@ -625,7 +628,11 @@ def refence(doc, fence):
                        counts_real=counts, items_real=len(items)), fence)
 
 
-def build(repos=None, scope=None, course_state=None, fence=None):
+def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None):
+    """The public backlog. KEEP, a dict, also receives the applied doc before its projection (`raw`, with each read
+    repo's root under `roots`) and the fence: the starter judges a start by fields the page never shows. BAR, the
+    starter's, is item, root, CI lanes -> why it could never start the item, or None: such an item is blocked before
+    rank() fills Sailing next, so it holds no slot the items behind it could take."""
     from backlog_sources import Sources
     import backlog_course
     common = fence.common if fence is not None else helmlib._common()
@@ -636,7 +643,7 @@ def build(repos=None, scope=None, course_state=None, fence=None):
         return empty("repository guards unreadable; every source fenced")
     limits = {k: limit_value(k, common) for k in LIMITS}
     prior = priors(common)
-    sources = Sources(common, fence, repos)
+    sources = Sources(common, fence, repos, fetch_entries=fetch_entries)
     items = fold(sources.collect())
     if fence.torn:  # a scope judge failed while walking: no partial output
         return empty("scope registry unreadable; every source fenced")
@@ -647,6 +654,11 @@ def build(repos=None, scope=None, course_state=None, fence=None):
     state = backlog_course.load() if course_state is None else course_state
     now = dt.datetime.now(dt.timezone.utc).timestamp()
     backlog_course.constrain(items, state, now)
+    if bar is not None:
+        for i in items:
+            why = None if i["blocked"] else bar(i, sources.repos.get(i["project"]), ci)
+            if why:   # `barred` (never public): blocked even where the item owes a word, so no page asks for one
+                i.update(blocked=True, blocked_why=why, barred=True)
     projects = rank(items, limits)
     doc = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(), "mode": "read-only preview",
                    "counts": {g: sum(i["group"] == g for i in items) for g in GROUPS},
@@ -658,7 +670,46 @@ def build(repos=None, scope=None, course_state=None, fence=None):
                                "tokens": {"auto_list_week": float(limits["week-list-usd"]), "auto_list_used": None, "in_flight_list": None, "ratio": ratio},
                                "infra": sources.infra(), "money": {"lanes": ci}},
                    "course": {"path": "docs/backlog/backlog.md", "url": sources.course_url(), "state": "not built"}}
-    return public(backlog_course.apply(doc, state, now), fence)
+    doc = backlog_course.apply(doc, state, now)
+    if keep is not None:
+        keep.update(raw=dict(doc, roots={k: str(v) for k, v in sources.repos.items()}), fence=fence)
+    return public(doc, fence)
+
+
+PASS_MAX_AGE = 2 * 3600   # the starter's pass is hourly: past two hours the board builds its own again
+
+
+def pass_path(common=None):
+    return (common or helmlib._common()).CONFIG / "state" / "helm" / "backlog-pass.json"
+
+
+def pass_sig(fence):
+    """What a public doc's fencing depended on: the registry snapshot and the guarded names."""
+    import hashlib
+    return hashlib.sha256(json.dumps([fence.reg, sorted(helmlib.GUARDED)], sort_keys=True, default=str).encode()).hexdigest()
+
+
+def write_pass(doc, fence, now):
+    p = pass_path(fence.common)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
+    tmp.write_text(json.dumps({"at": now, "sig": pass_sig(fence), "doc": doc}, ensure_ascii=False, sort_keys=True),
+                   encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def read_pass(fence, now):
+    """The starter pass's public backlog, so the board's 5-minute pass builds nothing while the hourly pass runs here
+    (TODO.md [backlog-s4-reads]): whole while under PASS_MAX_AGE and fenced by the registry and guards that read now;
+    judged again by refence() when they changed (its external rows then wait for a fresh build); None when absent,
+    stale or unreadable, and the board builds its own."""
+    if fence.torn or fence.blind:
+        return None
+    rec = read_json(pass_path(fence.common))
+    if not isinstance(rec, dict) or not isinstance(rec.get("doc"), dict) or not isinstance(rec.get("at"), (int, float)) \
+            or isinstance(rec["at"], bool) or not 0 <= now - rec["at"] < PASS_MAX_AGE:
+        return None
+    return public(rec["doc"], fence) if rec.get("sig") == pass_sig(fence) else refence(rec["doc"], fence)
 
 
 def empty(why):
@@ -693,10 +744,15 @@ class LimitRefused(Exception):
 
 def command(args):
     action = getattr(args, "action", None)
+    if getattr(args, "dry_run", False) and action != "start":
+        raise ScopeRefused("helm backlog: --dry-run is the starter's alone")
     if action:
         import backlog_course
-        if args.limit or args.scope or (action == "publish" and args.key):
+        if args.limit or args.scope or (action in ("publish", "start") and args.key):
             raise backlog_course.Refused("helm backlog: Course words take no --limit, --scope or extra key")
+        if action == "start":
+            import backlog_start
+            return backlog_start.run_pass(args)
         return backlog_course.publish(args) if action == "publish" else backlog_course.narrow(args)
     if args.limit:
         try:

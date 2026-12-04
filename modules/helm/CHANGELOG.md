@@ -13,7 +13,6 @@
 - `main_check_cases.py` counts `nightly comms` in `check.yml`'s nightly step list (`comms` S3).
 - The Engine room shows a typed pin's diverged hold as needing branch reconciliation, as a held pin's (model-pin-why's
   finish review).
-
 - Backlog bugs: every bug word is shown and none takes an askable word's slot; a hold on a bug keeps its release
   and `helm backlog hold` refuses a new one (the desk's); bug rows offer no Course answer; a duplicate Key re-keys
   every member by its issue; a scoped read lists an open scope's bugs; the desk's failures read as unread.
@@ -27,6 +26,18 @@
 - Backlog lists open logbook bugs with Size estimates, an issue link, the desk's verdict and what
   each waits on. Takeable bugs need no owner decision; Issue briefs and `ops:auto` fix pull
   requests mark existing work at sea. Source and target scopes are fenced before publication.
+- `helm backlog start [--dry-run]`, the backlog's starter (backlog S4): an hourly pass on `weekly_host("backlog")` (`install.sh
+  --schedule-backlog`; a landing's end there kickstarts it) runs the Course pass, then starts Sailing next's items whose
+  sail stood past the grace or that the owner answered, each guard judged afresh and every budget read live: the start
+  floor of every drawable arm (D4-A), each arm's room, the week envelope and project shares at the estimate of the last
+  week's starts, the backlog's own queued entries, the pass's starts and TODO starts. A start is the seed road, normal
+  and unpinned, the chain's last run. `helm/backlog-arm` stays off: the pass logs what it would start (the dry
+  fortnight) to `backlog/passes.jsonl` with a queue sample, and starts nothing.
+  The non-dry pass fetches any queued or running entry's missing branch into its remote-tracking ref (`origin/<branch>`);
+  the preview, the board's own build, standalone Course commands and `--dry-run` fetch no git refs and read a ref-less
+  branch as unread. `--dry-run`, a session's form, pulls, publishes, fetches and writes nothing.
+  Once the Course repo is bound, the starter's bar rides into the Course pass's own build (`publish` takes it), so an
+  item the starter could never start shows blocked on the page and its Sailing next slot goes to the item behind it.
 - The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
   (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
   page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and
@@ -37,6 +48,22 @@
   peer `<name>-agent`) by its guest's alias, `wharf-runs/node/agent-ssh` (never `node/ssh`, the Incus host's), when the
   core's `berth_shared_nodes` admits it for the scope and for every other confidential scope taking the repo; a
   hosts-fenced confidential scope naming that node is still refused (logins-fenced-yard).
+- A TODO item is takeable once tidy's sort called it `auto` twice a day apart on its text as it stands (D2-B).
+- The backlog skips council drafts, papers and rounds (a `council*` folder) and a bench's arms (`docs/plumb/bench-*/`):
+  their steps repeat their entry doc's, and two once ranked ready.
+- A `claude/<branch> landed` dependency with no local or origin ref asks origin (`ls-remote`): a branch origin still
+  holds keeps its tip, and an unread origin holds, rather than reading landed under any merged PR of that head name.
+- The board reads the starter's last pass (two hours, judged again when the registry or guards changed) instead of
+  building the backlog in every 5-minute ask poll.
+- An hourly Course pass whose rewrite equals the branch tip commits, pushes and deploys nothing while the page and
+  origin show that tip; a Save the pull committed since is pushed if keel could not, then redeployed, uncommitted.
+- A non-human step of `lines: 0` is estimated at its fixed cost, never $0.
+- `helm backlog --dry-run` without `start` is refused.
+- A start judges the arms dispatch would draw for its brief (the rotation window, the repo's scope, the brief's size, a
+  confidential scope's Claude arms), so a vendor arm outside the rotation never holds a Claude start; odds of all 0
+  read as Claude's, not unread. A claimed or waiting queue entry reads at sea. An item the starter could never start is
+  blocked before the rank fills Sailing next, so it holds no slot.
+- An arm's room is judged for the item's repo (`account limits --repo`): another tenant's login grants none.
 - A land whose autofinish-run neither landed nor refused (a crash, a timeout) reads "Land not confirmed", never
   "Land refused": read the PR before pressing again. An unattended run neither starts nor replaces the board's
   server, whose drains would carry its marker into every land.

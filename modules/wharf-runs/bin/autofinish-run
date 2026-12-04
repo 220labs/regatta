@@ -4070,6 +4070,28 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None):
         st["ended"], t.repo, t.branch, outcome, " gate=%s" % gate if gate else "",
         " pr=#%s" % pr if pr else "", sid[:8], t.tip[:7], st.get("rule"), st.get("by"), st.get("account") or "-",
         first[:300], "; " + "; ".join(extra) if extra else ""))
+    if outcome in common.LAUNCHED_OUTCOMES:
+        kick_backlog()
+
+
+BACKLOG_LABEL = "dev.regatta.helm.backlog"   # helm's install.sh --schedule-backlog (HELM_BACKLOG_LABEL)
+
+
+def kick_backlog():
+    """A landing's end on the backlog's host starts the starter's pass now (backlog S4), so a doc's next step need
+    not wait for the hour. Only where helm's job is installed (its plist in this login's LaunchAgents: a suite's moved
+    HOME has none) and weekly_host("backlog") runs here; quiet, and never the landing's outcome."""
+    label = os.environ.get("HELM_BACKLOG_LABEL") or BACKLOG_LABEL
+    try:
+        if not os.path.isfile(os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", label + ".plist")):
+            return
+        if common.weekly_host("backlog")[0] != "run":
+            return
+        lc = "launchctl" if sys.platform == "darwin" else str(common.tool("systemd-launchctl") or "launchctl")
+        subprocess.run([lc, "kickstart", "gui/%d/%s" % (os.getuid(), label)], capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=20)
+    except Exception:   # cq: broad-except the hourly job still runs; a landing is never failed by its kick
+        pass
 
 
 def automerge_at_end(t):
@@ -5588,6 +5610,7 @@ def board_record(t, facts, said):
             f.write(line + "\n")
     with contextlib.suppress(OSError):
         log("%s board land %s %s #%s at %s: %s" % (ended, t.repo, t.branch, facts["pr"], facts["head"][:8], said[:200]))
+    kick_backlog()   # a board land is a landing's end on this host too (backlog S4); it swallows its own errors
 
 
 def board_run_pr(t, bs, eid, facts, signed, pr_tool, refused):

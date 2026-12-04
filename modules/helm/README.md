@@ -16,7 +16,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/board.html`, `board.css`, `board.js` | the board's shell, read at each render and inlined with keel's foundation (tokens, art, fx) and the first snapshot: the sky strip with a boat per ship, the views (Decide, Fleet, Ships, Skippers, Reports, and the Engine room's slot) with their counts, find, the theme, the `?` keys sheet, the save strip; Fleet as the ships board (a lane per ship, a column per status), Ships as the ladder of ETAs, a ship's page with its facts, mode switch, ladder and tasks; the 30 s poll reconciles by key and never replaces a focused field or a draft; prices effective only (`$0.07e`, a spend `spent/total`). Without keel it is the plain page |
 | `bin/engine_adapter.js`, `engine.js`, `engine.css` | the Engine room, inlined with the shell: the adapter maps `engine.json` (the poll's `hosts --json`, `ops status --json`, `ops intake --json` and the two CI budget files, through the page's field allowlist, each source with its state and `at`) onto the view — the hosts, the fleet queue, the logins and CI, Intake, and what needs a hand — and a source that did not read says unread, never zero |
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
-| `bin/backlog.py`, `backlog_sources.py`, `backlog_course.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
+| `bin/backlog.py`, `backlog_sources.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
 | `bin/sendlib.py` | `regatta helm send`: a blueprint, a handoff branch or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session, `--detach` returns once laid |
 | `bin/dayview.py` | the Reports view's Day report: reads plumb's `day-report` folder on this Mac (usage-report's rendering Mac writes it), shows a day only while day-report's page still lists it and the fence and guarded list read as when it was written, and says why a day is unread |
@@ -142,8 +142,8 @@ their trial reader. The first read seeds `state/helm/backlog-priors.json` in the
 the measured tier medians (635/1,081 lines), fixed cost and per-line rate. The JSON names hours
 and week points as assumptions; asks during a build stay unmeasured. Calibration is a later step.
 The read-only preview includes the Course pass's accepted words and starts nothing, even with
-`backlog-arm` on. Sailing next previews the estimate envelope; actual spend, in-flight reservations
-and start guards arrive with the starter. The Course link reads `state/helm/backlog-course.json`'s
+`backlog-arm` on. Sailing next previews the estimate envelope; the starter (below) judges the live
+budgets and the guards. The Course link reads `state/helm/backlog-course.json`'s
 `url` when published; until then it names the pending `docs/backlog/backlog.md`. Every board answer
 button stays disabled.
 
@@ -153,7 +153,8 @@ no worktree; it refuses a checked-out Course branch. Each pass first pulls its p
 `keel sheep pull --write --plumb`, reads the answer-changing commits, rewrites the Course blob by
 git plumbing, publishes with `keel sheep`, and pushes only that branch. A failed pull holds the
 rewrite. The branch stays in mode `ask`; the rolling folder is excluded from autofinish, and its
-doc has no Action plan for the lookout to seed. Scheduling and starting work belong to S4.
+doc has no Action plan for the lookout to seed. A pass whose rewrite equals the branch tip commits,
+pushes and deploys nothing while the page shows that tip; after a Save the pull committed it redeploys, uncommitted.
 The Course pass opts into one commit per Save, so each word keeps its viewer and an accepted
 hold survives a later refused widening word. Other Keel pulls keep their ordinary batch behavior.
 Each Save is checked against the action, options and answer meaning on the page commit it names.
@@ -180,6 +181,38 @@ Kill holds for ninety days, then asks for a
 new word. `backlog-decisions-week` bounds new Needs-your-word requests over seven days; the page
 keeps already offered requests inside that allowance.
 The final Needs-your-word group recalculates its ranks and visible rows after applying words.
+
+`regatta helm backlog start [--dry-run [--repo DIR]...] [--json]` is the starter's pass (S4), run hourly at minute 25
+by `install.sh --schedule-backlog` and at once by a landing's end on that host (autofinish-run's
+kick). It acts only where `weekly_host("backlog")` says run, one pass at a time. It runs the Course
+pass once a first `publish` bound the Course repo, then takes Sailing next's items whose sail stood
+past the grace or that the owner answered sail, approve or raise. Each is judged afresh: a step of a
+`worker` or `sr-worker` tier, `not started`, no hands, no open `Reversible: no`, no kind segment naming
+another repo or a host, no decision owed, in a repo whose workflow.json names no physical work; a
+TODO item only when tidy's sort called it `auto` twice a day apart on its text as it stands (D2-B), or
+on your approve, at most `backlog-todo-starts` a pass. Then the budgets, read live: every arm the
+builder odds can draw passes its start floor for a normal entry (`dispatch-queue start-floor --check`,
+D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling above 0; the vendor's
+week spend under it has no reader yet); the week's `backlog-week-list-usd` and each project's share
+at the estimate of every start of the last seven days; the backlog's own queued entries (topic `bl-`,
+branch in `state/helm/backlog-started.json`) under `backlog-queue-max`; `backlog-starts-pass`; a
+read CI lane for an item that reaches CI. Any at-sea read that did not answer (branches, PRs, seeds, the
+queue) holds every start, as does an unread queue store or start record; a login whose last probe failed
+grants no room. A brief past pickup's own cap (60 lines, 4,000 characters) is not started, a seed
+pickup refused waits a day, and an item the starter seeded is not seeded again for 30 days. A word
+on an item outside D2's class (a doc revised back to proposed) starts it only if it is approve. With `backlog-arm` on (off by default) a start is
+`pickup seed bl-<slug> --file <brief> --no-start`, then `dispatch <branch> --repo <repo>`: unpinned,
+normal, under `REGATTA_UNATTENDED` with `DISPATCH_DEPTH` one below `DISPATCH_MAX_DEPTH`, so the run
+is its chain's last and its own `--next` meets dispatch's depth refusal. The brief carries `Task:
+Build S<n> of <doc>`, `Backlog: <key>` (at-sea and calibration read it) and "this step only". No
+doc is written. Off, the pass is the dry fortnight: it starts nothing. The non-dry pass fetches any
+queued or running entry's missing branch into its remote-tracking ref (`origin/<branch>`); the
+preview, the board's own build and `--dry-run` fetch no git refs and read a ref-less branch as unread.
+Every pass appends what it
+judged and a queue sample to the log dir's `backlog/passes.jsonl`, and writes the public backlog to
+`state/helm/backlog-pass.json` (its starts at sea), which the board reads for two hours instead of
+building its own. `--dry-run`, a session's form, pulls no Saves, takes no lock and publishes, records,
+logs, fetches and writes for the board nothing; `--repo` narrows a dry run only.
 
 `regatta helm backlog hold <key>` and `kill <key>` write the same answer on the Course branch;
 a `bug:` key is refused (a bug is the desk's: remove its `ops:takeable` label),
