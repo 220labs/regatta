@@ -4760,6 +4760,10 @@ check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/runner.tar.gz" "$DIST/fake-
 printf '[Service]\n' > "$U2/ci-runner-lnx1-rebuild.service"; : > "$T/ssh/podman"
 lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a runner with no weekly unit to read its pin from: refused"
 grep -q "no weekly rebuild unit of ci-runner-lnx1 to read its pin from: --runner install first" "$T/out"; check "$?:$(grep -c '^podman build' "$T/ssh/podman")" "0:0" "…saying so, nothing built"
+# the unit deleted by hand: the same refusal, never a silent stop under pipefail (the landing review)
+rm -f "$U2/ci-runner-lnx1-rebuild.service"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a runner whose weekly unit is gone: refused"
+grep -q "no weekly rebuild unit of ci-runner-lnx1 to read its pin from: --runner install first" "$T/out"; check "$?:$(grep -c '^podman build' "$T/ssh/podman")" "0:0" "…saying so, nothing built"
 cp "$T/unit.keep" "$U2/ci-runner-lnx1-rebuild.service"
 # a weekly rebuild and a seed's rebuild queue on one lock (flock, where the host has it)
 grep -qF 'exec flock "$(dirname "$0")/rebuild.lock" /bin/sh "$0" "$@"' "$RD/rebuild.sh"; check "$?" "0" "rebuild.sh holds the runner's rebuild lock"
@@ -5146,9 +5150,28 @@ except subprocess.TimeoutExpired:
   grep -q '^::warning title=job-time download (demo)::the suite downloaded 24.8 MB through no package manager' "$F/out"; check "$?" "0" "…the suite's own unnamed bytes still flagged"
   grep -qx '    npm run compile: 3.8 MB (downloaded at job time)' "$F/out"; check "$?" "0" "…and the nested call listed under its caller"
   WFL="$M/../../.github/workflows/check-linux.yml"
-  grep -qF 'cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start"' "$WFL"; check "$?" "0" "check-linux.yml reads the counters before any checkout"
-  grep -qF 'bash "$d/fetch-meter.sh" report "${{ matrix.id }}"' "$WFL"; check "$?" "0" "…and reports after the suite, whatever its verdict"
-  grep -qF 'exit "$rc"' "$WFL"; check "$?" "0" "…the suite's own exit the step's"
+  if [ -f "$WFL" ]; then
+    grep -qF 'cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start"' "$WFL"; check "$?" "0" "check-linux.yml reads the counters before any checkout"
+    grep -qF 'bash "$d/fetch-meter.sh" report "${{ matrix.id }}"' "$WFL"; check "$?" "0" "…and reports after the suite, whatever its verdict"
+  else echo "  skip the twin has no check-linux.yml"; fi
+  # the suite's exit is the step's, in both workflows: the share.sh line keeps its code, the meter's two lines follow
+  # it and never fail the step, and the step ends on that code (the landing review: a grep of `exit "$rc"` alone
+  # matched gather's last line, and the nightly had no case)
+  cat > "$F/exitshape.py" <<'PY'
+import sys, yaml
+import os
+for path, job in ((sys.argv[1], "suite"), (sys.argv[2], "nightly-linux")):
+    if not os.path.exists(path):   # the twin publishes check.yml, never check-linux.yml
+        print(job, "skip"); continue
+    run = yaml.safe_load(open(path))["jobs"][job]["steps"][-1]["run"]
+    ls = [x.strip() for x in run.strip().splitlines() if x.strip() and not x.strip().startswith("#")]
+    i = next((k for k, x in enumerate(ls) if "share.sh" in x and "linux" in x), -1)
+    ok = (i >= 0 and ls[i].startswith("rc=0;") and ls[i].endswith("|| rc=$?") and ls[-1] == 'exit "$rc"'
+          and any("fetch-meter.sh" in x and "mark suite || true" in x for x in ls[i + 1:-1])
+          and any("fetch-meter.sh" in x and "report" in x and x.endswith("|| true") for x in ls[i + 1:-1]))
+    print(job, "ok" if ok else "bad")
+PY
+  check "$(python3 "$F/exitshape.py" "$WFL" "$(dirname "$WFL")/check.yml" 2>&1 | tr '\n' ' ')" "$([ -f "$WFL" ] && echo "suite ok" || echo "suite skip") nightly-linux ok " "…the suite's own exit the step's, in check-linux.yml and the nightly"
 fi
 
 echo "check-linux.yml: the suites' runs-on from CI_LINUX_RUNS_ON, ubuntu-latest by default (linux-runner)"

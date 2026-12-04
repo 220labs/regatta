@@ -3391,7 +3391,8 @@ seed)
   # the runner's tarball is the one its install pinned, as the weekly rebuild's (its unit's ExecStart: /bin/sh
   # rebuild.sh <ctr> <tgz> <size> <sha> <seeds>), never this tool's newer pin: that one is the install's to roll out,
   # and a seed that took it would flip the runner's version until the next weekly build put the old one back
-  ex=$(sed -n 's/^ExecStart=//p' "$udir/$ctr-rebuild.service" 2>/dev/null | head -1)
+  # a unit deleted by hand: sed fails, and under pipefail the assignment would end the script before its refusal
+  ex=$(sed -n 's/^ExecStart=//p' "$udir/$ctr-rebuild.service" 2>/dev/null | head -1) || ex=""
   set -f; set -- $ex; set +f
   if [ "$#" -lt 6 ] || [ "$3" != "$ctr" ]; then
     echo "no weekly rebuild unit of $ctr to read its pin from: --runner install first" >&2; exit 9
