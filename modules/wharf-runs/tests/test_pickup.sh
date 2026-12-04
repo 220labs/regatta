@@ -22,6 +22,7 @@ hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: unexpected [$2]"; fail
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)
 require_process_probe test_pickup || exit $?
+require_tool test_pickup lsof "pickup finds a VS Code window by its listening port through it (its window cases)" || exit $?
 # words that wharf's own modules spell (branches.py's archive reason, session_status's waiting label, and
 # the peer-side form of an ssh command pickup prints): read from them, so this suite follows their scrub
 CONFIRMED="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import branches; print(branches.CONFIRMED)' "$WHOOKS")"
@@ -35,7 +36,7 @@ export ACCOUNTS_FILE="$T/no-accounts.json"   # no registry unless a case names o
 mkdir -p "$HOME/.claude/projects" "$HOME/.claude/sessions" "$HOME/projects"
 git config --global user.name Test; git config --global user.email t@example.com
 git config --global init.defaultBranch main; git config --global advice.detachedHead false
-unset CLAUDE_CONFIG_DIR CLAUDE_TRANSCRIPT_ARCHIVE PICKUP_NO_START PICKUP_NO_LAUNCH GH_TOKEN GITHUB_TOKEN PICKUP_KEEL
+unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN CLAUDE_TRANSCRIPT_ARCHIVE PICKUP_NO_START PICKUP_NO_LAUNCH GH_TOKEN GITHUB_TOKEN PICKUP_KEEL
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED  # a dispatch session runs this suite: open and next refuse under it
 unset VSCODE_PID PICKUP_VSCODE_WINDOW PICKUP_VSCODE_CLI  # a run inside VS Code must not probe its real windows
 # …nor find the real `code` on PATH: the caller's window is 1, no CLI, and a window `code` opens
@@ -52,6 +53,10 @@ export PICKUP_SSH="$T/ssh-down"
 # This machine is the laptop, wherever the suite runs: every peer case reads buildbox as the other
 # one, and on the build Mac the real name made buildbox "this machine" (26 failures, 2026-10-08).
 export PICKUP_HOST=laptop
+# UI cases exercise a real dispatch refusal, never the live launcher. Dispatch-success cases
+# below override this with their own stand-in.
+printf '#!/bin/sh\necho "dispatch: no room for this test run" >&2\nexit 2\n' > "$T/dispatch-refuse"
+chmod +x "$T/dispatch-refuse"; export PICKUP_DISPATCH="$T/dispatch-refuse"
 P() { python3 "$B/pickup" "$@" > "$T/out" 2>&1; echo $?; }
 # PSR: P as a sandboxed Mac session runs it — every `ps` refused at the exec with EPERM, each refusal a line
 # of $T/ps.refused (ps_refused.py; sandboxed-seed, docs/sandboxed-seed-2026-11-04.md)
@@ -274,6 +279,24 @@ check "$(CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=cli PICKUP_NO_START=1 
 has "$T/out" "not opened (PICKUP_NO_START) in $R: claude --name 'demo: alpha' '/pickup '\"'\"'$BA'\"'\"' --fresh'" "…a new Terminal window running it (R1)"
 # --account (multi-account design E4): a registry, a secondary config dir, a stub claude for the probe
 mkdir -p "$HOME/.acct-b"
+# both homes signed in (lighthouse's login guard: account never picks a home with no login), merged into what each
+# .claude.json holds; the logins file describes no row, so the primary is judged as before
+cat > "$T/signin.py" <<'SIGNIN'
+import json, sys
+home, cj, sub, u = sys.argv[1:5]   # the home folder given alone, its parts joined here
+p, d = home + "/" + cj, home + "/" + sub
+try:
+    cur = json.load(open(p))
+except (OSError, ValueError):
+    cur = {}
+cur = cur if isinstance(cur, dict) else {}
+cur["oauthAccount"] = {"accountUuid": u}
+json.dump(cur, open(p, "w"))
+json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(d + "/.credentials.json", "w"))
+SIGNIN
+python3 "$T/signin.py" "$HOME" .acct-b/.claude.json .acct-b u-acct-b
+python3 "$T/signin.py" "$HOME" .claude.json .claude u-acct-a
+echo '{"logins": {}}' > "$T/logins.json"; export ACCOUNT_LOGINS="$T/logins.json"
 printf '{"accounts":[{"label":"acct-b","home":"~/.acct-b","rules":{"week_max":70,"window_max":50}},{"label":"acct-a","home":"~/.claude","primary":true,"rules":{"week_max":95,"window_max":80}}]}' > "$T/accounts.json"
 cat > "$T/claude-usage" <<'STUB'
 #!/bin/sh
@@ -505,6 +528,8 @@ echo "{\"session\":\"$F\",\"branch\":\"$BA\",\"seen\":$(date +%s)}" > "$gd/claud
 rm -f "$HOME/.claude/sessions/$$.json"
 
 echo "next: a stage hands over to the next (docs/subagent-cache-2026-10-04.md D6–D7)"
+# Tabs are the road outside the worktree workflow; the seeded road is covered below.
+printf '{"checkpoint": false, "main": "main"}\n' > "$R/.claude/workflow.json"
 NX=7e7e7e7e-0000-4000-8000-00000000000a; NEW=8e8e8e8e-0000-4000-8000-00000000000b
 PN="$HOME/.claude/projects/$(slug "$WA")/$NX.jsonl"
 transcript "$PN" $NX "$WA" $BA "Alpha, stage one" "$WA" "$WA" "design alpha's next part"
@@ -763,8 +788,8 @@ rm_own "$HOME/.claude/ide/"*.lock; { kill $LS $LD; wait $LS $LD; } 2>/dev/null
 trap 'rm -rf "$T"' EXIT  # the listeners are gone: their pids may be anyone's by exit (review 2026-10-14)
 
 echo "next in a repo dispatch takes (D1, 2026-10-05): seeded, not a tab"
-# the contract dispatch requires, untracked on the primary; a stage branch of its own
-printf -- '- physical: none\n' > "$R/AGENTS.md"
+# Opt in on the primary; no contract file is required.
+printf '{"checkpoint": true, "main": "main"}\n' > "$R/.claude/workflow.json"
 BS=claude/laptop/2026-10-05-stage; WS="$R/.claude/worktrees/stage"
 git worktree add -q "$WS" -b $BS main && commit "$WS" s.txt 5e5e5e5e "stage one"
 cat > "$T/dispatch" <<SH
@@ -807,7 +832,6 @@ check "$(NS "stage six" --tab --dry-run)" "0" "dry run"
 has "$T/out" "seeded (dry run) — would commit the prompt as $BRIEF" "…says what it would do"
 check "$(NS "under the threshold")" "0" "under 120k, without --tab…"
 has "$T/out" "continue — this session is at" "…continue is unchanged"
-rm -f "$R/AGENTS.md"
 
 echo "the other machine: read over ssh (D6), its conversation carried as a fork (D7)"
 # the build Mac's home: demo cloned, beta in a worktree with a file never committed, its session's
@@ -930,7 +954,7 @@ check "$(git worktree list | grep -c omega)" "0" "no worktree made"
 has "$T/out" "→ new-tab: fresh, as asked" "from VS Code with other work: its tab opens at once (D2 b)"
 has "$T/out" "prompt=%2Fpickup%20%27claude%2F$HN%2F$TODAY-omega%27%20--fresh" "…pre-filled with /pickup '<branch>' --fresh"
 echo "a fresh session where dispatch takes the repo: dispatched, not a tab or a window (the owner, 2026-10-13)"
-printf -- '- physical: none\n' > "$R/AGENTS.md"; : > "$T/dispatch.calls"
+: > "$T/dispatch.calls"
 SP=claude/$HN/$TODAY-psi
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_DISPATCH="$T/dispatch" P seed psi --file "$SB" --no-fetch)" 0 "a seed, started…"
 has "$T/out" "dispatched $SP: a fresh session runs it unattended, not a tab" "…is dispatched"
@@ -976,6 +1000,9 @@ check "$(grep -c -- '--needs' "$T/dispatch.calls")" "0" "  passes none"
 check "$(CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=cli PICKUP_DISPATCH="$T/dispatch" P open "$SP" --fresh --note 'mind the cache' --no-fetch)" 0 "open --fresh from a terminal…"
 has "$T/dispatch.calls" "--note mind the cache" "…dispatched, the note passed on"
 hasnt "$T/out" "new Terminal window" "…no Terminal window"
+check "$(CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=cli PICKUP_DISPATCH="$T/dispatch" P open "$SP" --fresh --account acct-a --dry-run --no-fetch)" 0 "a fresh dispatch with a requested login…"
+has "$T/out" "--account acct-a --account-why" "…carries the login's reason to dispatch"
+has "$T/out" "pickup: preserve the explicitly requested login" "…names the pickup continuation"
 check "$(CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=cli PICKUP_DISPATCH="$T/dispatch" PICKUP_NO_START=1 P open alpha --fresh --no-fetch)" 0 "a branch with no brief…"
 has "$T/out" "not opened (PICKUP_NO_START)" "…opens its window as before"
 check "$(STUB_RS_FAIL=1 CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=cli PICKUP_DISPATCH="$T/dispatch" PICKUP_NO_START=1 P open "$SP" --fresh --no-fetch)" 0 "dispatch refusing (exit 2)…"
@@ -999,7 +1026,6 @@ echo "$(date +%s) buildbox $SP" > "$(git -C "$R" rev-parse --path-format=absolut
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_DISPATCH="$T/dispatch" P seeds --mine --open --no-fetch)" 0 "seeds --open (finish) after dispatch already sent it…"
 has "$T/out" "already dispatched" "…says so"
 check "$(grep -c "$SP" "$T/dispatch.calls")" "0" "…and does not send it twice"
-rm -f "$R/AGENTS.md"
 check "$(P list --no-fetch)" 0 "list"
 has "$T/out" "omega · $SN" "the seed is an open branch"
 has "$T/out" "seed — not started; brief docs/handoff/$TODAY-omega.md" "…marked as a seed"
@@ -1026,11 +1052,11 @@ echo "sandboxed-seed: helm send's seed from a sandboxed Mac session, every ps re
 # a live registry entry with a start to check, so the walk is reached: before the fix, the PermissionError killed the seed
 echo "{\"pid\":$$,\"sessionId\":\"5b5b5b5b-0000-4000-8000-000000000005\",\"cwd\":\"$R\",\"procStart\":\"$start\",\"status\":\"busy\"}" > "$HOME/.claude/sessions/$$.json"
 SXN=claude/$HN/$TODAY-sbxseed
-# the brief as helm send writes it (sendlib's BRIEF): its handoff lines make the one-block blueprint
+# the brief as helm send writes it (sendlib's BRIEF): its handoff lines make the one-step blueprint
 printf '# sbxseed — sent with helm send from laptop, %s\nTask: probe the node road\nTier: worker\nWhy: sent by a test to skipper · demo.\nStart here: the task above.\nDone means: the task done and committed.\nNot this: a landing.\n' "$TODAY" > "$T/sbx.md"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PSR seed sbxseed --file "$T/sbx.md" --repo "$R" --no-start --no-fetch)" 0 "helm send's form (--no-start), ps refused: seeded"
 has "$T/out" "seeded $SXN in demo — docs/handoff/$TODAY-sbxseed.md, 7 lines; pushed" "…laid and pushed, the line helm send reads"
-has "$T/out" "and its one-block blueprint docs/blueprints/$TODAY-sbxseed.md" "…with the blueprint the yard lays"
+has "$T/out" "and its one-step blueprint docs/blueprints/$TODAY-sbxseed.md" "…with the blueprint the yard lays"
 hasnt "$T/out" "PermissionError" "…never the sandbox's refusal"
 check "$(grep -c -- '-o lstart=' "$T/ps.refused")" "2" "…the live registry asked twice (before the seed and after), refused each time"
 git log -1 --format=%B $SXN > "$T/msg"
@@ -1119,6 +1145,22 @@ check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed measureme --file "$T
 check "$(PICKUP_NO_START=1 P brief "claude/$HN/$TODAY-measureme" --text "$(cat "$T/np1.md")" --repo "$NP" --no-fetch)" 1 "pickup brief naming the held step: refused"
 has "$T/out" "keel's hold refused" "…in the hold's words"
 check "$(PICKUP_NO_START=1 P brief "claude/$HN/$TODAY-measureme" --text "$(cat "$T/np1.md")" --repo "$NP" --no-fetch --unroute)" 0 "…but --unroute of it is not refused: a released start drops its Routed: line (round 3)"
+cat > "$T/np-save-none.json" <<'JSON'
+{"rel": "docs/roads.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "acct-owner", "data": {"items": {"D1": "still neither"}}}]}
+JSON
+cat > "$T/np-save-pick.json" <<'JSON'
+{"rel": "docs/roads.md", "saves": [{"seq": 1, "at": "2026-11-05T12:00:00Z", "from": "acct-owner", "data": {"items": {"D1": "B"}}}]}
+JSON
+check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed holdme-none --file "$T/np1.md" --save "$T/np-save-none.json" --repo "$NP" --no-fetch)" 1 "S5: pickup seed --save with a none Save: still refused by keel held"
+check "$(CLAUDE_UNATTENDED=1 CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed holdme-unatt --file "$T/np1.md" --save "$T/np-save-pick.json" --repo "$NP" --no-fetch)" 1 "S5: pickup seed --save refused to an unattended caller"
+has "$T/out" "an unattended run does not pass --save" "…saying why"
+check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed holdme-pick --file "$T/np1.md" --save "$T/np-save-pick.json" --repo "$NP" --no-fetch)" 0 "S5: pickup seed --save with a picked Save: seeded over the held base"
+git -C "$NP" ls-tree --name-only "claude/$HN/$TODAY-holdme-pick" -- docs/handoff/ > "$T/s5-ls.out"
+has "$T/s5-ls.out" "docs/handoff/$TODAY-holdme-pick.save" "…committing .save beside the brief"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import branches as b
+base = b.out(sys.argv[2], "merge-base", "main", sys.argv[3]); print(b.seed_task(sys.argv[2], base, sys.argv[3]) is not None)' "$WHOOKS" "$NP" "claude/$HN/$TODAY-holdme-pick")" "True" "S5: branches.seed_task still calls a seed carrying .save a seed"
+check "$(P seeds --repo "$NP" --no-fetch)" 0 "S5: pickup seeds over the .save seed"
+has "$T/out" "holdme-pick" "…lists the .save seed"
 echo "a routed seed is still a seed: its doc's Routed: line alone, named by Routed-By: (S2 landing review)"
 SR="$T/seedrouted"; mkdir -p "$SR/docs" && git -C "$SR" init -q && mkdir -p "$SR/.claude"
 echo '{"checkpoint": true, "main": "main"}' > "$SR/.claude/workflow.json"
@@ -1140,15 +1182,28 @@ has "$T/out" "routedok" "…lists the routed seed"
 hasnt "$T/out" "routedmore" "…never the one that wrote more than its line"
 echo "seed --beside: on another branch's tip, never on the branch (routed comments S3, the host rule)"
 FB=claude/$HN/$TODAY-fromb
+# the carries record's name held by something no write can append to (here a link to a folder, which
+# free_carried leaves): refused before the update-ref, no branch made (TODO.md carried-old-folder's fix, 2026-11-24)
+CDIR=$(git rev-parse --path-format=absolute --git-common-dir)
+mkdir -p "$T/not-a-record" "$CDIR/claude" && ln -s "$T/not-a-record" "$CDIR/claude/carried"
+check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_KEEL= PICKUP_NO_START=1 P seed fromc --file "$SB" --beside $BB)" 1 "--beside with a carries record it cannot write: refused"
+has "$T/out" "cannot be written" "…saying the record cannot be written"
+check "$(git rev-parse -q --verify "refs/heads/claude/$HN/$TODAY-fromc" || echo none)" "none" "…and before its update-ref: no half-made seed"
+rm "$CDIR/claude/carried"
+# a pre-2026-11-16 stash folder there: moved whole to carried-stash/legacy-<stamp>/, then the record is written
+mkdir -p "$CDIR/claude/carried/20261110-120000/docs" && printf 'an old discarded edit\n' > "$CDIR/claude/carried/20261110-120000/docs/d.md"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_KEEL= PICKUP_NO_START=1 P seed fromb --file "$SB" --beside $BB --dry-run)" 0 "--beside --dry-run"
+check "$(if test -d "$CDIR/claude/carried"; then echo 0; else echo 1; fi)" 0 "…a dry run moves nothing: the old stash folder is still there"
 has "$T/out" "on $BB's tip ($(git rev-parse --short=7 origin/$BB))" "…names the tip it would seed on (fetched: $BB is on origin only)"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_KEEL= PICKUP_NO_START=1 P seed fromb --file "$SB" --beside $BB)" 0 "--beside another host's branch, fetched: seeded"
+has "$T/out" "moved the old stash folder" "…saying it moved the old stash folder aside"
 check "$(git rev-parse $FB^)" "$(git rev-parse origin/$BB)" "…its one commit's parent is the branch's tip"
 check "$(git log --format=%s origin/$BB..$FB)" "Seed: fromb" "…one commit beyond it"
 check "$(git rev-parse origin/$BB)" "$(git -C "$T/buildbox" rev-parse $BB)" "…and the branch itself is untouched"
 git log -1 --format=%B $FB > "$T/msg"
 has "$T/msg" "Seeded-From: $BB $(git rev-parse origin/$BB)" "…its trailer names the branch and the tip"
 has "$(git rev-parse --git-common-dir)/claude/carried" "$FB seed $(git rev-parse origin/$BB) $BB" "…the carries pointer in the repo's carried file"
+check "$(cat "$CDIR"/claude/carried-stash/legacy-*/20261110-120000/docs/d.md)" "an old discarded edit" "…the old stash folder moved to carried-stash/legacy-<stamp>/, its contents kept"
 has "$T/out" "if $BB lands first, this branch's /finish rebases --onto origin/main" "…and says how its carried commits land"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import branches as b
 base = b.out(sys.argv[2], "merge-base", "main", sys.argv[3]); print(b.seed_task(sys.argv[2], base, sys.argv[3]) is not None)' "$WHOOKS" "$R" "$FB")" "True" "branches.seed_task: still a seed, though main..tip holds the branch's commits"
@@ -1202,29 +1257,96 @@ has "$T/out" "no blueprint beside the brief: docs/blueprints/$TODAY-fromw.md is 
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_KEEL= PICKUP_NO_START=1 P seed fromw2 --file "$T/brief-w.md" --no-fetch)" 0 "a plain seed off local main, behind origin's"
 has "$T/out" "local main is 1 behind origin" "…says so: it is off main"
 git update-ref refs/remotes/origin/main "$OLDOM"
+echo "seed: a brief's Course doc only on the caller's branch is carried, seeded beside that branch (seed-plan-base)"
+CW=claude/$HN/$TODAY-planner
+git worktree add -q "$T/wt-planner" -b $CW main
+mkdir -p "$T/wt-planner/docs" && printf '# Plan\n\n## Action plan\n\n### S1 — a step\nstatus: not started\n' > "$T/wt-planner/docs/plan-cw.md"
+git -C "$T/wt-planner" add docs/plan-cw.md && git -C "$T/wt-planner" commit -qm "the plan, on the caller's branch only"
+cwbrief() { printf '# %s — handoff from demo: tests, %s\n%s\nTier: Opus 5.5 high\nWhy: evidence\nStart here: a\nDone means: b\nNot this: c\n' "$1" "$TODAY" "$2" > "$T/brief-$1.md"; }
+CS() { (cd "$1" && shift && CLAUDE_CODE_SESSION_ID=$Q PICKUP_KEEL= PICKUP_NO_START=1 P seed "$@" --no-fetch --no-start --no-blueprint); }
+cwbrief cwseed 'Task: Build S1 of docs/plan-cw.md'
+check "$(CS "$T/wt-planner" cwseed --file "$T/brief-cwseed.md")" 0 "a Task: Build S1 of a doc on the caller's branch alone: seeded"
+SC=claude/$HN/$TODAY-cwseed
+check "$(git cat-file -t "$SC:docs/plan-cw.md" 2>&1)" "blob" "…the seed's branch has the doc"
+check "$(git rev-parse $SC^)" "$(git rev-parse $CW)" "…its one commit's parent is the caller's tip"
+git log -1 --format=%B $SC > "$T/msg"
+has "$T/msg" "Based on $CW's tip: the brief's Course doc docs/plan-cw.md is not on main, and the seed carries it from there." "…the seed commit says which base and why"
+has "$T/msg" "Seeded-From: $CW $(git rev-parse $CW)" "…with the --beside road's trailer"
+has "$T/out" "Based on $CW's tip" "…and pickup says so"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import branches as b
+base = b.out(sys.argv[2], "merge-base", "main", sys.argv[3]); print(b.seed_task(sys.argv[2], base, sys.argv[3]) is not None)' "$WHOOKS" "$R" "$SC")" "True" "…and it still reads as a seed"
+cwbrief cwsteps 'Task: the next step
+Steps: S1 of docs/plan-cw.md'
+check "$(CS "$T/wt-planner" cwsteps --file "$T/brief-cwsteps.md" --dry-run)" 0 "a Steps: line naming the doc: --dry-run"
+has "$T/out" "on $CW's tip ($(git rev-parse --short=7 $CW))" "…would seed on the caller's tip"
+cwbrief cwabs "Task: Build S1 of /srv/elsewhere/$(basename "$R")/.claude/worktrees/planner/docs/plan-cw.md"
+check "$(CS "$T/wt-planner" cwabs --file "$T/brief-cwabs.md" --dry-run)" 0 "a doc named by another Mac's worktree path: --dry-run"
+has "$T/out" "on $CW's tip" "…read as this repo's doc, found on the caller's tip"
+cwbrief cwmain 'Task: Build S1 of docs/plan-cw.md'
+check "$(CS "$R" cwmain --file "$T/brief-cwmain.md")" 1 "called from main, the doc on another branch alone: refused"
+has "$T/out" "the brief's Course doc docs/plan-cw.md is not on main" "…naming the doc"
+has "$T/out" "$CW has it: seed --beside $CW" "…and the branch that has it, never the seed made beside it, with the line that seeds beside it"
+check "$(git branch --list "*-cwmain" | wc -l | tr -d ' ')" "0" "…and no branch made"
+check "$(CS "$R" cwmain --file "$T/brief-cwmain.md" --beside $CW --dry-run)" 0 "…--beside that branch: seeds on its tip"
+cwbrief cwnone 'Task: Build S2 of docs/plan-nowhere.md'
+check "$(CS "$T/wt-planner" cwnone --file "$T/brief-cwnone.md")" 1 "a doc on no branch: refused"
+has "$T/out" "the brief's Course doc docs/plan-nowhere.md is not on main or $CW" "…naming the doc and where it looked"
+check "$(git branch --list "*-cwnone" | wc -l | tr -d ' ')" "0" "…and no branch made"
+printf '# draft\n' > "$T/wt-planner/docs/plan-draft.md"
+cwbrief cwdraft 'Task: Build S1 of docs/plan-draft.md'
+check "$(CS "$T/wt-planner" cwdraft --file "$T/brief-cwdraft.md")" 1 "a doc uncommitted in the caller's worktree: refused"
+has "$T/out" "docs/plan-draft.md is in $(cd "$T/wt-planner" && pwd -P) uncommitted: commit it, then seed" "…saying so"
+rm -f "$T/wt-planner/docs/plan-draft.md"
+check "$(CS "$R" cwbeside --file "$T/brief-cwnone.md" --beside $CW)" 1 "--beside a tip without the doc: refused"
+has "$T/out" "is not on $CW's tip" "…naming that tip"
+cwbrief cwother 'Task: Build S1 of /srv/elsewhere/another-repo/docs/plan.md'
+check "$(CS "$R" cwother --file "$T/brief-cwother.md" --dry-run)" 0 "another repo's doc: no Course doc of this seed's, seeded off main as before"
+has "$T/out" "on local main" "…on local main"
+cwbrief cwlink 'Task: Build S1 of [docs/plan-cw.md](../plan-cw.md)'
+check "$(CS "$T/wt-planner" cwlink --file "$T/brief-cwlink.md" --dry-run)" 0 "the doc written as a Markdown link: read as its path"
+has "$T/out" "on $CW's tip" "…and found on the caller's tip"
+cwbrief cwrec 'Task: Write the S1 record in docs/record/new-plan.md'
+check "$(CS "$R" cwrec --file "$T/brief-cwrec.md" --dry-run)" 0 "a Task naming a doc the build will write: no Course doc, seeded off main"
+has "$T/out" "on local main" "…on local main"
+cwbrief cwup 'Task: Build S2 of ../other-repo/docs/plan.md'
+check "$(CS "$R" cwup --file "$T/brief-cwup.md" --dry-run)" 0 "a ../ doc is another repo's: seeded off main"
+check "$(CS "$T/wt-planner" cwmainb --file "$T/brief-cwseed.md" --beside main)" 1 "--beside main asked for, the doc only on the caller's branch: refused, never re-picked"
+has "$T/out" "is not on main's tip" "…naming the base asked for"
+OLDOM2=$(git rev-parse refs/remotes/origin/main)
+OBLOB=$(printf '# landed plan\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$T/idx-om" git read-tree main
+GIT_INDEX_FILE="$T/idx-om" git update-index --add --cacheinfo "100644,$OBLOB,docs/plan-om.md"
+git update-ref refs/remotes/origin/main "$(git commit-tree "$(GIT_INDEX_FILE="$T/idx-om" git write-tree)" -p main -m 'the plan landed, on origin')"
+cwbrief cwom 'Task: Build S1 of docs/plan-om.md'
+check "$(CS "$T/wt-planner" cwom --file "$T/brief-cwom.md")" 1 "the doc on origin/main, local main behind it: refused"
+has "$T/out" "is on origin/main, and local main is" "…saying so"
+has "$T/out" "fast-forward local main" "…with the move that fixes it"
+hasnt "$T/out" "seed --beside origin" "…never origin/HEAD named as a branch"
+git update-ref refs/remotes/origin/main "$OLDOM2"
+git worktree remove --force "$T/wt-planner" && git branch -q -D $CW $SC && git push -q origin --delete $SC
 check "$(P seed export-raw --file "$SB" --no-fetch)" 1 "a topic ending in -raw (a /finish backup name): refused"
 check "$(P seed kappa --file "$SB" --repo "$SIB" --no-fetch)" 1 "a repo not on the worktree workflow: refused"
 has "$T/out" "sib is not on the worktree workflow" "…and says where it goes instead"
 check "$(WEEKLY_RUN=sextant CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed chi --file "$SB" --no-fetch)" 1 "WEEKLY_RUN: a seed without --no-start is refused (S7 /finish review, F1)"
 has "$T/out" "under WEEKLY_RUN=sextant a seed takes --no-start" "…and says why"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed phi --file "$SB" --no-start --no-fetch)" 0 "seed --no-start"
-has "$T/out" "start it: \`/pickup 'claude/$HN/$TODAY-phi' --fresh\` in a demo tab" "…prints the start line, the full name quoted"
+hasnt "$T/out" "start it: \`/pickup" "…no manual tab handoff in a workflow repo"
 hasnt "$T/out" "vscode://" "…and opens nothing"
 has "$T/out" "start it now, unattended: bash $B/dispatch 'claude/$HN/$TODAY-phi' --next --repo $R (Bash" "…and leads with dispatch (2026-10-04), --repo always: dispatch defaults to the launcher repo"
 IS=$(cd "$T/buildbox" && pwd -P)
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed sigma --file "$SB" --repo "$T/buildbox" --no-fetch)" 0 "seed in another repo"
 has "$T/out" "seeded claude/$HN/$TODAY-sigma in buildbox" "…is made there"
 check "$(git -C "$IS" log --format=%s main..claude/$HN/$TODAY-sigma)" "Seed: sigma" "…on that repo's main"
-has "$T/out" "start it: \`/pickup 'claude/$HN/$TODAY-sigma' --fresh\` in a buildbox window" "…prints its start line"
-has "$T/out" "a Terminal window that runs it at once" "…and what \"start it\" would cost"
-hasnt "$T/out" "not opened (PICKUP_NO_START)" "…and opens nothing without --start (D2's exception)"
+has "$T/out" "dispatch refused it (exit 2), so the tab or window instead" "…first tries dispatch in the target repo"
+has "$T/out" "not opened (PICKUP_NO_START) in $IS: claude --name 'buildbox: sigma'" "…then uses the existing window fallback on refusal"
+hasnt "$T/out" "start it: \`/pickup" "…no manual handoff based on a missing contract field"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed tau --file "$SB" --repo "$T/buildbox" --start --no-fetch)" 0 "--start: \"start it\""
 has "$T/out" "not opened (PICKUP_NO_START) in $IS: claude --name 'buildbox: tau'" "…a Terminal window in that repo"
 # the old names, aliases for a week (S1 of docs/wharf-rename-2026-10-16.md; S8 drops them)
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_LAUNCH=1 P seed rho --file "$SB" --repo "$T/buildbox" --launch --no-fetch)" 0 "alias --launch, under the old PICKUP_NO_LAUNCH"
 has "$T/out" "not opened (PICKUP_NO_START) in $IS: claude --name 'buildbox: rho'" "…starts as --start does, and the old env still opens nothing"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed omicron --file "$SB" --no-launch --no-fetch)" 0 "alias --no-launch"
-has "$T/out" "start it: \`/pickup 'claude/$HN/$TODAY-omicron' --fresh\` in a demo tab" "…prints the start line as --no-start does"
+has "$T/out" "start it now, unattended: bash $B/dispatch 'claude/$HN/$TODAY-omicron' --next" "…prints the dispatch line as --no-start does"
 hasnt "$T/out" "vscode://" "…and opens nothing"
 check "$(CLAUDE_CODE_SESSION_ID=$Q CLAUDE_CODE_ENTRYPOINT=sdk-cli P open sigma --repo "$T/buildbox" --fresh --dry-run --no-fetch)" 1 "from the phone, another repo's seed still stops"
 has "$T/out" "it is buildbox's: open that repo's window" "…rather than adopting another repo's worktree here"
@@ -1299,10 +1421,12 @@ echo "seed with a blueprint — the handoff as a one-block ship beside its brief
 SBP="$T/brief-bp.md"; BPN=claude/$HN/$TODAY-bluep
 printf '# bluep — handoff from demo: tests, %s\nTask: a one-block ship\nTier: Opus 5.5 high\nWhy: evidence\nStart here: a\nDone means: b\nNot this: c\n' "$TODAY" > "$SBP"
 check "$(CLAUDE_CODE_SESSION_ID=$Q PICKUP_NO_START=1 P seed bluep --file "$SBP" --no-fetch)" 0 "a complete brief seeds"
-has "$T/out" "and its one-block blueprint docs/blueprints/$TODAY-bluep.md" "…and says it wrote the blueprint"
+has "$T/out" "and its one-step blueprint docs/blueprints/$TODAY-bluep.md" "…and says it wrote the blueprint"
 check "$(git diff --name-only main $BPN | tr '\n' ' ')" "docs/blueprints/$TODAY-bluep.md docs/handoff/$TODAY-bluep.md " "…the brief and the blueprint, in the one commit"
 check "$(git log --format=%s main..$BPN)" "Seed: bluep" "…still one Seed: commit"
 git show $BPN:docs/blueprints/$TODAY-bluep.md | grep -q '^    provider: claude-code$'; check "$?" "0" "…whose block is claude-code"
+check "$(git show $BPN:docs/blueprints/$TODAY-bluep.md | grep -Ec '^(steps|blocks):')" "1" "…one step list"
+git show $BPN:docs/blueprints/$TODAY-bluep.md | grep -q '^steps:$'; check "$?" "0" "…written with steps, never the legacy key"
 SQ=$(python3 - "$WHOOKS" "$R" "$BPN" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); import branches
 repo, sn = sys.argv[2:4]
@@ -1824,6 +1948,16 @@ check "$(HK "$HC" 'host_alias("laptop") + " " + host_alias("buildbox")' 2>/dev/n
 rm "$HC/wharf-runs/ssh" "$HC/wharf-runs/dispatch-host"
 check "$(HK "$HC" 'repr(PEERS) + " " + host_alias("home") + " " + dispatch_where()' 2>&1)" "{} home on the dispatch host, the laptop when it does not answer" "no keys at all: no peers, home stays a name peer_alias refuses, no failure"
 check "$(HK "$HC" 'a_peer()' 2>&1)" "<host>" "…and a hint names a placeholder: this Mac is the laptop, and no peer is known"
+# two laptops (docs/two-laptops-2026-11-19.md): a move to a second one has no ssh alias either, by design D2
+pa='repr(peer_alias("otherbook"))'
+check "$(HK "$HC" "$pa" 2>&1 | tail -1)" "pickup_under_test.Stop: no ssh alias for otherbook (PEERS: none)" "a host no key names as a laptop: no ssh alias, refused"
+printf 'laptop\notherbook\n' > "$HC/regatta/laptops"
+check "$(PICKUP_HOST=buildbox HK "$HC" "$pa" 2>&1)" "None" "…named in regatta/laptops, seen from a Mac that is none: prepared here and finished there"
+check "$(HK "$HC" "$pa" 2>&1 | tail -1)" "pickup_under_test.Stop: no ssh alias for otherbook (PEERS: none)" \
+  "…seen from the other laptop: refused, as neither pulls from the other (no dead-end marker)"
+check "$(HK "$HC" 'repr(peer_alias("Laptop"))' 2>&1 | tail -1)" "pickup_under_test.Stop: Laptop is this machine — a move goes to the other one" \
+  "…this laptop's own name in another case: this machine, never a move to itself"
+rm "$HC/regatta/laptops"
 cd "$R"
 
 # `pickup transcript BRANCH` (dispatch-queue S10(h), D9): a requeued run's `transcript:` pointer, in the
@@ -1960,6 +2094,99 @@ python3 "$T/run_oserror.py" "$B/pickup" "$T/noexec-ps" > "$T/run_oserror.out" 2>
 check "$(sed -n 1p "$T/run_oserror.out")" "126 True True" "run: a file it may not exec: 126, the error in stderr"
 check "$(sed -n 2p "$T/run_oserror.out")" "127" "run: a missing program: 127"
 check "$(sed -n 3p "$T/run_oserror.out")" "True" "running: ps refused, kill(0) alive: alive, never read as dead"
+
+echo "carried_hint and archive_proof: shared between branches.py and pickup archive (drop-set-aside)"
+DSA="$T/dsa-repo"; mkdir -p "$DSA/.claude" && git -C "$DSA" init -q -b main && DSA=$(cd "$DSA" && pwd -P)
+echo '{"checkpoint": true, "main": "main"}' > "$DSA/.claude/workflow.json"
+gdsa() { GIT_COMMITTER_DATE="2026-01-01T00:00:00" GIT_AUTHOR_DATE="2026-01-01T00:00:00" git -C "$DSA" -c user.name=t -c user.email=t@t "$@"; }
+printf 'alpha\nbeta\n' > "$DSA/f.txt"; gdsa add -A && gdsa commit -qm init
+gdsa checkout -q -b claude/laptop/2026-01-01-archivable main
+printf 'alpha\nbeta\ncarried line\n' > "$DSA/f.txt"; gdsa commit -qam "archivable"
+gdsa checkout -q -b claude/laptop/2026-01-01-carrier main
+printf 'alpha\nbeta\ncarried line\ncarrier own line\n' > "$DSA/f.txt"; gdsa commit -qam "carrier"
+gdsa checkout -q -b claude/laptop/2026-01-01-unprovable main
+printf 'nowhere else\n' > "$DSA/u.txt"; gdsa add -A && gdsa commit -qm "unprovable"
+gdsa checkout -q -b claude/laptop/2026-01-01-zz-binary main
+printf '\000unrelated binary\n' > "$DSA/f.txt"; gdsa commit -qam "unrelated binary"
+gdsa checkout -q main
+check "$(python3 - "$B/pickup" "$DSA" <<'PY'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("pickup_dsa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pickup_dsa", l)); l.exec_module(m)
+import branches
+repo = sys.argv[2]
+bs = branches.collect(repo)
+tgt = branches.target(repo, "main")
+ba, bu = bs["claude/laptop/2026-01-01-archivable"], bs["claude/laptop/2026-01-01-unprovable"]
+_, fa = branches.classify(repo, ba, tgt)
+_, fu = branches.classify(repo, bu, tgt)
+same = (m.carried_hint(repo, ba.name, ba, tgt) == branches.carried_hint(repo, ba.name, ba, tgt)
+        and m.carried_hint(repo, bu.name, bu, tgt) is None)
+print(fa["archivable"], fu["archivable"], same)
+PY
+)" "True False True" "classify and pickup agree, even with an unrelated binary branch after a valid carrier"
+check "$(python3 "$B/pickup" archive claude/laptop/2026-01-01-unprovable --confirmed --repo "$DSA" --no-fetch > "$T/out" 2>&1; echo $?)" "1" \
+  "pickup archive --confirmed refuses the set-aside branch"
+has "$T/out" "is not on main — nothing shows its content is there" "…with its refusal line"
+check "$(python3 "$B/pickup" archive claude/laptop/2026-01-01-archivable --confirmed --repo "$DSA" --no-fetch > "$T/out" 2>&1; echo $?)" "0" \
+  "pickup archive --confirmed takes the drop-eligible branch"
+
+echo "token masking in fork_claude_session and pickup Terminal commands"
+check "$(python3 - "$B/pickup" "$T" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+l = importlib.machinery.SourceFileLoader("pickup_tok", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pickup_tok", l)); l.exec_module(m)
+import fork_claude_session as fcs
+th = pathlib.Path(sys.argv[2]) / "tok-home"
+th.mkdir(parents=True, exist_ok=True)
+val = "standin-oat-pickup"
+(th / ".oauth-token").write_text(val + "\n")
+# the JSON of account names the file, not the token itself; shell_env marks the token by that file
+env = m.shell_env({"env": {"CLAUDE_CONFIG_DIR": str(th)}, "token_file": str(th / ".oauth-token")})
+plain = m.shell_env({"env": {"CLAUDE_CONFIG_DIR": str(th)}})
+ok_env = env.get("CLAUDE_CODE_OAUTH_TOKEN") == str(th / ".oauth-token") and "CLAUDE_CODE_OAUTH_TOKEN" not in plain
+# Verify fork_claude_session reads CLAUDE_CODE_OAUTH_TOKEN from the file as the shell starts
+pfx = fcs._env_shell_prefix(env)
+ok_fcs = (val not in pfx) and (".oauth-token" in pfx) and pfx.startswith("CLAUDE_CODE_OAUTH_TOKEN=") \
+    and " exec env " in pfx and "CLAUDE_CODE_OAUTH_TOKEN" not in pfx.split(" exec ", 1)[1]   # never on the argv of env
+# Verify pickup._masked_env_prefix masks CLAUDE_CODE_OAUTH_TOKEN via file read
+mpfx = m._masked_env_prefix(env)
+ok_pickup = (val not in mpfx) and (".oauth-token" in mpfx) and ("CLAUDE_CODE_OAUTH_TOKEN=" in mpfx)
+import shlex, subprocess
+# The assignment reaches a child shell; arguments in its parent would expand before the assignment applies.
+got = [subprocess.run([shell, "-c", mpfx + "sh -c " + shlex.quote('printf %s "$CLAUDE_CODE_OAUTH_TOKEN"')],
+                      capture_output=True, text=True, check=True).stdout for shell in ("sh", "bash")]
+print(ok_env, ok_fcs, ok_pickup, all(value == val for value in got))
+PY
+)" "True True True True" "fork_claude_session and pickup mask CLAUDE_CODE_OAUTH_TOKEN via .oauth-token substitution"
+
+echo "own_login_env: a known row decides the credential, a leftover token file on an OAuth row is ignored"
+check "$(python3 - "$B/pickup" "$T" <<'PY'
+import importlib.machinery, importlib.util, json, os, pathlib, sys
+l = importlib.machinery.SourceFileLoader("pickup_own", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pickup_own", l)); l.exec_module(m)
+t = pathlib.Path(sys.argv[2]) / "own-login"
+oa, tk, lone = t / "oauth-home", t / "tok-home", t / "lone-home"
+for h in (oa, tk, lone):
+    h.mkdir(parents=True, exist_ok=True)
+    (h / ".oauth-token").write_text("x\n")
+rows = [{"label": "o", "home": str(oa)},
+        {"label": "k", "home": str(tk), "token_login": True, "token_file": str(tk / ".oauth-token")}]
+(t / "rows.json").write_text(json.dumps(rows))
+stub = t / "account"
+stub.write_text("#!/bin/sh\ncat '%s'\n" % (t / "rows.json"))
+stub.chmod(0o755)
+m.ACCOUNT = str(stub)
+got = []
+for h in (oa, tk, lone):
+    os.environ["CLAUDE_CONFIG_DIR"] = str(h)
+    got.append("CLAUDE_CODE_OAUTH_TOKEN" in m.own_login_env())
+m.ACCOUNT = None
+os.environ["CLAUDE_CONFIG_DIR"] = str(oa)
+got.append("CLAUDE_CODE_OAUTH_TOKEN" in m.own_login_env())
+print(*got)
+PY
+)" "False True True True" "an OAuth row's leftover file is ignored; a token row and a home no row answers for take the file"
 
 echo
 [ "$fails" -eq 0 ] && echo "all pickup tests pass" || { echo "$fails pickup test(s) FAILED"; exit 1; }

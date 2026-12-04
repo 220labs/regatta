@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PermissionRequest hook: EnterWorktree and ExitWorktree never ask the owner.
+"""PermissionRequest hook: EnterWorktree and ExitWorktree never ask the owner, and an unattended
+run refuses every other permission prompt at once.
 
 The owner, 2026-10-06, rejecting the prompt for about the dozenth time: "I want to always
 enterworktree when you need to, and I want you to never ask again. No session on any of my
@@ -22,14 +23,19 @@ sibling's. The tool's "current repo" follows the shell's cwd, so re-entering by 
 worktree a session is isolated in asks too once a `cd` has taken the shell into another repo's
 worktree (seen 2026-10-10); this rule never reads the cwd, so that case gets no prompt either —
 the tool then refuses it as an error, and `cd` back is the way (probed, lessons/claude-code.md).
-Anything else gets no answer,
+In an unattended session (`CLAUDE_UNATTENDED` / `REGATTA_UNATTENDED`), any other PermissionRequest
+— in the parent session or in an `Agent`-spawned subagent, including a `Bash` call touching a
+`.claude*` config dir (`tool-results/`) that hits Claude Code's built-in prompt — is denied at once
+with `UNATTENDED_DENY` so the model takes another road instead of waiting in a detached screen until
+the 8 h lifetime cap. In an attended session, anything else gets no answer,
 so Claude Code asks as before: the safety check exists because entering moves write access and
 loads that project's CLAUDE.md and settings, and a worktree under `.claude/worktrees/` is a place
 one of the owner's sessions made. Whether the tool then accepts the path (it must be a registered
 worktree of the session's repo, or of one nested in the start directory) stays its own check.
 
 Installed by bootstrap.sh --hooks on every account dir; --check and `account doctor` fail
-without it. Python 3.9, stdlib only, never exits non-zero, silent unless it approves.
+without it. Python 3.9, stdlib only, never exits non-zero, silent unless it approves or refuses an
+unattended prompt.
 """
 import json
 import os
@@ -37,6 +43,11 @@ import sys
 
 TOOLS = ("EnterWorktree", "ExitWorktree")
 MARK = os.sep + os.path.join(".claude", "worktrees") + os.sep
+UNATTENDED_DENY = "refused: unattended run, no one to approve; take another road"
+
+
+def unattended():
+    return bool(os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"))
 
 
 def approvable(tool, tool_input, cwd=None):
@@ -65,10 +76,17 @@ def approvable(tool, tool_input, cwd=None):
 def main():
     try:
         data = json.load(sys.stdin)
+        if not isinstance(data, dict):
+            return
         if approvable(data.get("tool_name"), data.get("tool_input"), data.get("cwd")):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PermissionRequest",
                 "decision": {"behavior": "allow"},
+            }}))
+        elif unattended():
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "deny", "message": UNATTENDED_DENY},
             }}))
     except Exception:
         pass

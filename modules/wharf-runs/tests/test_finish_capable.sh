@@ -21,6 +21,8 @@ from types import SimpleNamespace
 module, tmp = map(Path, sys.argv[1:])
 cfg, home = tmp / "config", tmp / "home"
 (cfg / "wharf-runs").mkdir()
+(cfg / "lighthouse").mkdir()
+(cfg / "lighthouse/ff-sweep").write_text("off\n")  # no real detached checkout pass (config_fixture's rule)
 (cfg / "home").write_text(str(module.parent.parent) + "\n")
 (cfg / "wharf-runs/label-prefix").write_text("\n  org.example.claude\r\n")
 os.environ.update(WHARF_RUNS_OS="Linux", HELLOWORLD_WORDLIST=str(tmp / "words"),
@@ -48,19 +50,28 @@ af = importlib.machinery.SourceFileLoader("af", str(module / "bin/autofinish-run
 real_load_bin = af.load_bin
 af.load_bin = lambda name: m if name == "dispatch-queue" else real_load_bin(name)
 af.self_host = lambda: "laptop"
+# the fixture repo has no origin, which the core reads as forge `none` (github-optional S4: its finish never leaves the
+# host); these cases are the fleet's, so it stands for a GitHub repo
+af.forge_of = lambda t: "github"
 native_platform = sys.platform
 m.sys.platform = "linux"
 m._HOST = "laptop"
 m.berth_candidates = lambda repo, host: (["laptop", "buildbox"], {})
 repo = tmp / "repo"
-(repo / ".git").mkdir(parents=True)
-entry = {"repo": str(repo), "branch": "claude/laptop/2026-11-04-ready", "kind": "finish",
-         "state": "queued", "priority": "normal", "needs": ["finish-queue"], "tip": "a" * 40,
+branch = "claude/laptop/2026-11-04-ready"
+# enqueue reads preparation evidence through Git. An empty .git can discover
+# the outer checkout when TMPDIR is inside it, hiding the failure seen in CI.
+subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
+subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test" + "@" + "example.invalid",
+                "commit", "-qm", "fixture: ready checkout", "--allow-empty"], check=True)
+tip = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+entry = {"repo": str(repo), "branch": branch, "kind": "finish",
+         "state": "queued", "priority": "normal", "needs": ["finish-queue"], "tip": tip,
          "finish": {"by": "sweep", "rule": "A"}}
 store = SimpleNamespace(name="fixture", view=lambda: ({"entry": entry}, False))
 m.rows = lambda *args: ([(store, "entry", entry)], [])
 m.after_said = lambda: {}
-m.stores = lambda: [store]
+m.stores = lambda *a, **k: [store]
 m.records = lambda: []
 m.claims_here = lambda: True
 m.dark_wake = lambda: False
@@ -198,7 +209,7 @@ features.symlink_to(cfg / "wharf-runs/missing-features")
 check("unreadable" in m.claimable(entry, "laptop"), "a dangling feature link holds finishes too")
 features.unlink()
 features.write_text("laptop:-finish-queue\n")
-# Exercise the real handed enqueue up to its dry output: no git, queue write or job.
+# Exercise the real handed enqueue up to its dry output: Git reads only, no queue write or job.
 tree = SimpleNamespace(warm_ended=True, path=str(repo), primary=str(repo), tip=entry["tip"],
                        branch=entry["branch"], ladder=(None, None, False, None))
 args = SimpleNamespace(on=None, by="handed", rule="C", dry=True, merge=False, digest=None,
@@ -214,7 +225,7 @@ args.on = "here"
 output = io.StringIO()
 with contextlib.redirect_stdout(output):
     result = af.enqueue(tree, args, "handed", "")
-check(result == 0 and "--pin laptop" in output.getvalue(), "explicit --on here stays pinned on a disabled host")
+check(result == 0 and "--pin laptop '--why=--on here'" in output.getvalue(), "explicit --on here stays pinned on a disabled host with its --why")
 args.on = None
 m.sys.platform = "linux"
 features.write_text("laptop:finish-queue\n")
@@ -234,11 +245,25 @@ features.unlink()
 output = io.StringIO()
 with contextlib.redirect_stdout(output):
     result = af.enqueue(tree, args, "handed", "")
-check(result == 0 and "--pin laptop" in output.getvalue(), "capable Linux handed finish stays pinned without a feature line")
+check(result == 0 and "--pin laptop '--why=" in output.getvalue(), "capable Linux handed finish stays pinned with its --why without a feature line")
 os.environ.update(WHARF_RUNS_LABEL="org.example.custom", EXPECT_LABEL="org.example.custom")
 m.finish_readiness.cache_clear()
 check(m.builtin_met("finish-queue", "laptop"), "schedule label override uses the real print argument shape")
 check(not (home / "bad-arguments").exists(), "every scheduler call validates verb, arity, uid and label")
 m.sys.platform = native_platform
+# a skills/ that cannot be searched (EACCES) reads as no /finish, never a traceback: account pick --for finish and
+# autofinish-run's kept login call has_finish on every Claude home (node-login-links' build review)
+import finish_capability
+locked = tmp / "locked-login"
+(locked / "skills/finish").mkdir(parents=True)
+(locked / "skills/finish/SKILL.md").touch()
+(locked / "skills").chmod(0)
+try:
+    if os.geteuid() == 0:
+        print("  skip an unsearchable skills/: root searches it anyway")
+    else:
+        check(finish_capability.has_finish(locked) is False, "an unsearchable skills/ reads as no /finish, never an OSError")
+finally:
+    (locked / "skills").chmod(0o755)
 print("all finish capability tests passed")
 PY

@@ -3,20 +3,28 @@
 the skill spends judgement only on its model steps (the head's blind draft, the fresh synthesis, the two
 `reviewer-high` passes). Stdlib, Python 3.9.
 
-    principal run --doc DOC --brief FILE --home REPO [--files PATH,…] [--arms ARM,…] [--research]
-                  [--approved VENDOR=QUOTE]… [--timeout S] [--again]
+    principal run --doc DOC --brief FILE --home REPO [--files PATH,…] [--commit REF] [--arms ARM,…] [--research]
+                  [--approved VENDOR=QUOTE]… [--timeout S] [--again] [--check]
         wharf's `council run` on the brief, recorded in the doc's folder, <stem>/council/: state.json (written
         before the council starts, so an interrupted run says so), the brief, receipt.md, and council's Receipt
         kept in state.json (the run dir is in the scratch root, which another host or a restart does not keep).
         The papers stay in council's run dir until examine: the head drafts blind beside this record. A refused
         run, or an arm that was refused, failed or timed out, is recorded and said, never fatal: exit 0 whatever
-        the council did, so the sounding goes on and its Receipt says so. --again moves an earlier record aside
+        the council did, so the sounding goes on and its Receipt says so (a council that would refuse every arm
+        stops the sounding earlier, at the preflight below). --again moves an earlier record aside
         (council-<time>/), an interrupted one's included.
+        --check, the preflight /sounding --principal runs before it spawns any head: run's own refusals (a record
+        there without --again, a brief that is no file) and `council run --check`'s (scope, fences, the run dir,
+        the arms' rows, tenancy and CLIs, macOS), with nothing written or copied — no record, no run dir, no model call. A line per
+        arm; exit 0 when at least one arm would start, 3 when none would (the refusal and the ways forward, picked by what refused,
+        printed, or "could not judge" when council's check did not answer), 2 a usage error. Any exit but 0
+        means: spawn nothing.
     principal examine --doc DOC --draft FILE [--research] [--approved VENDOR=QUOTE]… [--timeout S]
         Once the draft exists: each answered paper under a shuffled label (papers/A.md …; the key in state.json),
         then `council examine` of the draft against them, each critique under a shuffled label (critiques/A.md …),
         its first line saying which of its examiner's own labels is the draft and which papers/<label>.md.
-        Not run when no arm answered; recorded and said, exit 0. A guarded home needs --approved again here.
+        Not run when no arm answered; recorded and said, exit 0, and its `answered: 0` line tells the skill to
+        spawn no synthesis head unless the owner asks for one. A guarded home needs --approved again here.
     principal receipt --doc DOC
         The council's part of the doc's Receipt, printed and written to receipt.md: `council receipt`'s table and
         completion line (as recorded, when the run dir no longer reads), or, where the council refused before any
@@ -51,7 +59,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 DEFAULT_ARMS = ("opus", "codex", "antigravity")   # council's ARMS less antigravity-claude, off by default
 RANK = {"incomplete": 0, "complete with limitation": 1, "complete": 2}
 LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-# The council's arm calls are bounded by its own --timeout per call; this bounds the verb as a whole.
+# The council's arm calls are bounded per arm by council's own table (its ARM_TIMEOUT: the longest is the Gemini arm's
+# 3,000 s), or by --timeout here for every arm; this bounds the verb as a whole: three calls of the longest arm and a grace.
+ARM_MAX = 3000
 GRACE = 600
 
 
@@ -143,15 +153,18 @@ def save(rec, st):
 
 
 def call(argv, timeout):
-    """(rc, stdout, the last line of stderr) of a council verb; a council that cannot start is rc None."""
+    """(rc, stdout, stderr's last line) of a council verb, from its last `council:` line on where it printed one (a
+    refusal whose reason runs over lines, git's own refusal quoted: the build review); a council that cannot start
+    is rc None."""
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, "", "council did not end within %d s" % timeout
     except OSError as e:
         return None, "", "council does not start (%s)" % (e.strerror or e)
-    lines = [l for l in (p.stderr or "").splitlines() if l.strip()]
-    return p.returncode, p.stdout or "", (lines[-1] if lines else "")
+    lines = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
+    at = [i for i, l in enumerate(lines) if l.startswith("council:")]
+    return p.returncode, p.stdout or "", (" ".join(lines[at[-1]:]) if at else lines[-1] if lines else "")
 
 
 def why_of(err, rc):
@@ -343,6 +356,167 @@ def completion_of(st):
     return "incomplete", {a: "refused" for a in run.get("arms") or DEFAULT_ARMS}
 
 
+# What the owner can do when the preflight refuses, picked by what refused (round 1 of the landing's review: two
+# fixed ways read as the owner's pick even off macOS or with a CLI missing, where neither helps). The skill prints
+# these and spends nothing until one is picked.
+WAY_SCOPE = ("a scrubbed brief in a repo outside every confidential scope, as --home (the council copies the home "
+             "whole)")
+# a confidential scope's arms run where its council allowlist names their vendor and login (wharf's council since the
+# owner's revision of D2-B, 2026-11-16): where the refusal is about that list, it is the other way beside the brief
+WAY_ALLOWLIST = ("the scope's council allowlist, the owner's: `scopes set <scope> --council-arm PROVIDER=LOGIN`, once per "
+                 "vendor whose arm may read it, on the login account pick names")
+# a guarded repo is outside every confidential scope already: its text goes to a login its tenant owns, or with the
+# owner's quote per vendor (the finish review: WAY_SCOPE read literally kept the same home)
+WAY_GUARDED = ("a scrubbed brief in a repo outside every confidential scope and the guarded list, as --home, or a login "
+               "the repo's tenant owns where the arm's line names its tenant")
+WAY_QUOTE = ("the owner's quote for each vendor in this request, `--approved VENDOR=QUOTE` typed by the owner, then the "
+             "preflight again with it")
+WAY_FENCES = "`council fences` (the owner's: it re-probes the arms' fences on this Mac), where an arm's fence is what refused"
+WAY_SESSION = ("run the sounding from a session started outside every confidential scope (the spawn gate judges "
+               "the session's folders, its start folder included)")
+WAY_REGISTRY = "fix the scope registry (repos.json) so it reads, then run the preflight again"
+WAY_FIX = ("fix what each arm's line names (install its CLI, a Mac with a seatbelt, an attended caller for --approved), "
+           "then run the preflight again")
+# examine on `answered: 0` where an arm failed or timed out at run time, or the run itself stopped (the narrow
+# review's D2-A): the preflight passed, so its ways would not fix it, and a second run of the doc takes --again
+WAY_AGAIN = "`principal run --again` once what the Receipt's rows name is fixed"
+
+# Council's either-or refusals say "(or the registry cannot be read)" for a torn registry too (judge_home and
+# judge_file unscoped; jev's council_scope for a source no scope can be named for): the text alone cannot tell the
+# two apart (the narrow review's finding 1, D1-A), so the core's registry_unreadable() does. Since the council
+# allowlist, run and examine judge through council_scope, whose tear says "the scope registry cannot be read" first.
+EITHER = "or the registry cannot be read"
+REGISTRY_ONLY = ("scope registry does not read", "scope registry does not walk", "scope registry cannot be read")
+
+
+def registry_torn():
+    """The core's registry_unreadable(): True or False, None when the core will not load or answer."""
+    try:
+        return bool(core().registry_unreadable())
+    except (Exception, SystemExit):   # noqa: BLE001 — no answer (find_core exits 2 with no core): both ways
+        return None
+
+
+def ways_for(reasons):
+    """The ways forward for these refusal reasons, in order: the registry where only a registry that does not read
+    says so, a session outside the scope where the spawn gate refused a --start from inside one, the arm's own fix
+    for its other refusals, an unattended --approved and a torn fences verdict, `council fences` where a fences verdict
+    refused, for council's either-or refusal the registry
+    or the scrubbed brief by what the registry reads now (both where that cannot be read), the scope's council
+    allowlist and the scrubbed brief where that allowlist is what refused, the owner's quote where a guarded home has
+    none for the vendor, the scrubbed brief where a scope refused, a brief outside the guarded list too (or the
+    tenant's login) where a guarded repo or a tenant refused, the generic fix for anything else."""
+    ways, torn = [], []
+    for why in reasons:
+        w = (why or "").lower()
+        # a registry that does not read fails every gate closed, the spawn gate's included: fixed first. The spawn
+        # gate judges the caller's folders, not the home: a scrubbed brief from the same session is refused again
+        # (round 2 of the landing's review)
+        if any(t in w for t in REGISTRY_ONLY):
+            picks = [WAY_REGISTRY]
+        elif "no review that vouches" in w:
+            # spawn_why's prefix: the --start refusal is the session's; "its repo is in a confidential scope" is a
+            # caller in another scope's (a new session) or a home whose tree holds a review (the arm's fix); git that
+            # could not read the branch meets a new session again (the build review's rounds 1 and 2)
+            if "a --start from inside" in w:
+                picks = [WAY_SESSION]
+            elif "its repo is in a confidential scope" in w:
+                picks = [WAY_SESSION, WAY_FIX]
+            else:
+                picks = [WAY_FIX]
+        elif "--approved stands for the owner's yes" in w or "fences verdicts do not read" in w:
+            # an unattended caller's --approved (any home is refused), a torn verdict file `council fences` itself
+            # refuses: the arm's line names the fix (the build review)
+            picks = [WAY_FIX]
+        elif "council fences" in w or "fences verdict" in w:
+            # before the scope words: a broken case's quoted output may hold one (the build review)
+            picks = [WAY_FENCES]
+        elif EITHER in w:
+            if not torn:
+                torn.append(registry_torn())   # asked once: every reason judged against one read
+            picks = {True: [WAY_REGISTRY], False: [WAY_SCOPE]}.get(torn[0], [WAY_SCOPE, WAY_REGISTRY])
+        elif "council allowlist" in w:
+            picks = [WAY_ALLOWLIST, WAY_SCOPE]
+        elif "say-so" in w or "quote per vendor" in w:
+            # gate.vet: a guarded home with no quote for this vendor (the finish review)
+            picks = [WAY_QUOTE]
+        elif "confidential" in w:
+            picks = [WAY_SCOPE]
+        elif "guarded" in w or "tenant" in w:
+            picks = [WAY_GUARDED]
+        else:
+            picks = [WAY_FIX]
+        ways += [x for x in picks if x not in ways]
+    return ways or [WAY_FIX]
+
+
+def print_ways(ways):
+    print("The ways forward, the owner's pick:")
+    for i, w in enumerate(ways, 1):
+        print("  %d. %s" % (i, w))
+
+
+CHECK_REFUSED = 3   # its own code: a crash (1) or a usage error (2) is never read as "refused" (AGENTS.md's probe trap)
+
+
+def council_argv(cpath, a, arms):
+    argv = [sys.executable, cpath, "run", "--home", a.home, "--brief", os.path.abspath(a.brief), "--json"]
+    argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []   # unset: council's own bound per arm
+    argv += ["--arms", ",".join(arms)]   # always: what is sent is what is recorded and checked
+    argv += ["--files", a.files] if a.files else []
+    # a re-run's arms read the brief's commit, not a HEAD that has since gained the blind drafter's probes
+    argv += ["--commit", a.commit] if getattr(a, "commit", None) else []
+    argv += ["--research"] if a.research else []
+    for q in a.approved or ():
+        argv += ["--approved", q]
+    return argv
+
+
+def none_ready(n, reasons):
+    print("ready: 0 of %d — no arm would start: spawn nothing." % n)
+    print_ways(ways_for(reasons))
+    return CHECK_REFUSED
+
+
+def refused(why, arms):
+    for arm in arms:
+        print("%-20s refused: %s" % (arm, why))
+    return none_ready(len(arms), [why])
+
+
+def cmd_check_run(a, arms):
+    """`run --check`: council's own preflight (`council run --check`) on the same arguments, nothing written here."""
+    cpath = council_path()
+    if not cpath:
+        return refused("council is not installed (wharf's bin/council)", arms)
+    rc, out, err = call(council_argv(cpath, a, arms) + ["--check"], GRACE)
+    try:
+        d = json.loads(out) if rc in (0, 1) else None
+        rows = d["arms"] if isinstance(d, dict) and isinstance(d.get("arms"), dict) else None
+    except ValueError:
+        rows = None
+    if rows is None and not (rc == 2 and (err or "").startswith("council: refused:")):
+        # a crash, a timeout, an older council without --check (argparse's exit 2 says `council: error:`): no arm is
+        # known to start, so none does — said as the preflight's own failure, not the council's refusal, whose ways
+        # forward would not fix it (rounds 1 and 2)
+        why = "council's check did not answer (%s)" % why_of(err, rc)
+        for arm in arms:
+            print("%-20s not judged: %s" % (arm, why))
+        print("ready: unknown — the preflight could not judge: spawn nothing; fix the preflight (a wharf with "
+              "`council run --check`) and run it again")
+        return CHECK_REFUSED
+    if rows is None:
+        return refused(why_of(err, rc), arms)   # refused whole (exit 2): the home, the brief, the run dir
+    ready = [arm for arm in arms if (rows.get(arm) or {}).get("state") == "ready"]
+    for arm in arms:
+        r = rows.get(arm) or {"state": "refused", "why": "council's check has no row for it"}
+        print("%-20s %s" % (arm, "ready" if r.get("state") == "ready" else "%s: %s" % (r.get("state"), r.get("why"))))
+    if not ready:
+        return none_ready(len(arms), [(rows.get(arm) or {}).get("why") for arm in arms])
+    print("ready: %d of %d (nothing was copied): go on; each arm not ready is the Receipt's row" % (len(ready), len(arms)))
+    return 0
+
+
 def cmd_run(a):
     rec = folder(a.doc)
     if os.path.lexists(rec) and not a.again:
@@ -350,6 +524,12 @@ def cmd_run(a):
                     "starts its own" % rec)
     if not os.path.isfile(a.brief):
         raise Usage("--brief %s is no file" % a.brief)
+    arms = [x.strip() for x in a.arms.split(",") if x.strip()] if a.arms is not None else list(DEFAULT_ARMS)
+    if not arms:
+        # council reads an empty --arms as every arm: the preflight would judge none here and the record list none
+        raise Usage("--arms names no arm")
+    if a.check:
+        return cmd_check_run(a, arms)   # the arms run would send: one list for both
     if os.path.lexists(rec):
         aside, n = "%s-%s" % (rec, time.strftime("%Y%m%d-%H%M%S")), 1
         while os.path.lexists(aside):
@@ -362,7 +542,6 @@ def cmd_run(a):
     with open(os.path.join(rec, "brief.md"), "w") as f:
         # a brief holding a login's shape is never copied into the repo (council refuses it too, by kind)
         f.write("(the brief is not copied here: it holds %s)\n" % ", ".join(hit) if hit else defang(brief))
-    arms = [x.strip() for x in a.arms.split(",") if x.strip()] if a.arms else list(DEFAULT_ARMS)
     st = {"doc": os.path.abspath(a.doc), "run": {"arms": arms, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                                  "rc": None, "dir": None, "why": "interrupted: `principal run` did not finish"},
           "examine": None, "labels": {}, "left": {}}
@@ -371,14 +550,7 @@ def cmd_run(a):
     if not cpath:
         st["run"].update(why="council is not installed (wharf's bin/council)")
     else:
-        argv = [sys.executable, cpath, "run", "--home", a.home, "--brief", os.path.abspath(a.brief), "--json",
-                "--timeout", str(a.timeout)]
-        argv += ["--arms", ",".join(arms)]   # always: what is sent is what is recorded and checked
-        argv += ["--files", a.files] if a.files else []
-        argv += ["--research"] if a.research else []
-        for q in a.approved or ():
-            argv += ["--approved", q]
-        rc, out, err = call(argv, a.timeout * 3 + GRACE)
+        rc, out, err = call(council_argv(cpath, a, arms), (ARM_MAX if a.timeout is None else a.timeout) * 3 + GRACE)
         st["run"]["rc"] = rc
         try:
             d = json.loads(out).get("run")
@@ -434,16 +606,17 @@ def cmd_examine(a):
     elif not cpath:
         ex.update(rc=None, skipped=True, why="council is not installed (wharf's bin/council)")
     else:
-        argv = [sys.executable, cpath, "examine", "--run", run["dir"], "--draft", os.path.abspath(a.draft), "--json",
-                "--timeout", str(a.timeout)]
+        argv = [sys.executable, cpath, "examine", "--run", run["dir"], "--draft", os.path.abspath(a.draft), "--json"]
+        argv += ["--timeout", str(a.timeout)] if a.timeout is not None else []
         argv += ["--research"] if a.research else []
         for q in a.approved or ():
             argv += ["--approved", q]
-        rc, _, err = call(argv, a.timeout * 3 + GRACE)
+        rc, _, err = call(argv, (ARM_MAX if a.timeout is None else a.timeout) * 3 + GRACE)
         ex["rc"] = rc
         if rc != 0:
             ex["why"] = why_of(err, rc)
     st["examine"] = ex
+    readable = state is not None   # the read `answered` came from: the verdict below never contradicts its count
     state = run_json(run["dir"]) if run.get("dir") else None
     if state and ex.get("rc") == 0:
         dest = os.path.join(rec, "critiques")
@@ -456,6 +629,37 @@ def cmd_examine(a):
         st["labels"].pop("critiques", None)
         st["left"].pop("critiques", None)
     write_receipt(rec, st)
+    if not readable and run.get("dir"):
+        # the run dir is gone (a restart, another host): whether an arm answered is not known here (round 2)
+        print("answered: unknown — the run dir %s does not read here: no synthesis head; `principal run --again`"
+              % run["dir"])
+    else:
+        print("answered: %d%s" % (len(answered), "" if answered else
+                                  " — no arm answered: no synthesis head, unless the owner asks for one"))
+        if not answered:
+            # the preflight passed, so it printed no ways: the run's own rows say what to fix (round 2's review),
+            # each arm's state and reason above the ways; one that failed or timed out, or a run that stopped,
+            # is run again, never preflighted again (the narrow review's D2-A)
+            rows = [(arm, r) for arm, r in ((state or {}).get("arms") or {}).items() if isinstance(r, dict)]
+            refusals, again = [], False
+            for arm, r in rows:
+                print("%-20s %s: %s" % (arm, r.get("state") or "no state", r.get("why") or "no reason recorded"))
+                if r.get("state") in ("refused", "off"):
+                    # an off arm is the gate table's: a second run meets it again (the finish review)
+                    refusals.append(r.get("why"))
+                else:
+                    again = True
+            if not rows:
+                # no run dir: refused whole (council's exit 2) says why; a crash, a timeout, a council not
+                # installed or an interrupted `principal run` is run again
+                print("%-20s %s" % ("the run", run.get("why")))
+                if run.get("rc") == 2:
+                    refusals.append(run.get("why"))
+                else:
+                    again = True
+            print_ways((ways_for(refusals) if refusals else []) + ([WAY_AGAIN] if again else []))
+            if refusals:
+                print("  (this doc's record is there: the preflight and the run each take --again)")
     print("papers: %d, in %s" % (len(st["labels"].get("papers") or {}), os.path.join(rec, "papers")))
     if ex.get("rc") == 0:
         print("critiques: %d, in %s" % (len(st["labels"].get("critiques") or {}), os.path.join(rec, "critiques")))
@@ -569,14 +773,16 @@ def main(argv=None):
     r.add_argument("--brief", required=True)
     r.add_argument("--home", required=True)
     r.add_argument("--files")
+    r.add_argument("--commit")   # passed to council run: the home's commit the arms' copy is made from (default: HEAD)
     r.add_argument("--arms")
     r.add_argument("--again", action="store_true")
+    r.add_argument("--check", action="store_true")
     e = sub.add_parser("examine")
     e.add_argument("--draft", required=True)
     for x in (r, e):
         x.add_argument("--research", action="store_true")
         x.add_argument("--approved", action="append")
-        x.add_argument("--timeout", type=int, default=1200)
+        x.add_argument("--timeout", type=int, default=None)
     for x in (r, e, sub.add_parser("receipt"), sub.add_parser("check")):
         x.add_argument("--doc", required=True)
     a = p.parse_args(argv)

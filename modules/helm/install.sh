@@ -90,7 +90,9 @@ for name, lost in (("keel", "ask relay and the board's doc cards (keel)"),
                    ("harness", "no Orca read, no harness retry (wharf-runs)"),
                    ("wharf", "the tick applies no ship (wharf-runs)"),
                    ("blueprintlib.py", "helm task --done-when (wharf-runs)"),
+                   ("hail", "no hail fulfil/pull, no charter pass or rung (wharf-runs)"),
                    ("usage-report", "no session cost (plumb)"),
+                   ("day-report", "no Day report on the board (plumb)"),
                    ("tier_check.py", "no week line on the board (plumb)"),
                    ("attention.py", "a relay row is written by hand (plumb)")):
     p = helmlib.peer(name)

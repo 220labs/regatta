@@ -1,0 +1,1310 @@
+#!/usr/bin/env python3
+"""whatsapp-rig on a synthetic store: the columns the tool reads, nothing real.
+
+Every case runs the tool as a process against a scratch group container, config and state;
+the send link and the keystroke are stand-ins, one of which plays WhatsApp by writing the sent
+row into the store. No network, no app, no grant. Runs on macOS and Linux.
+"""
+import json
+import os
+import plistlib
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parent.parent / "bin" / "whatsapp-rig"
+EPOCH = 978307200
+NUM = "15550000003"      # the owner, a fictional number
+FRIEND = "15550000004"   # a person by phone id
+PAIRED = "15550000005"   # a private-id contact the contact store pairs with a number
+AT = "@"
+PHONE = "s.whatsapp.net"
+J_OWN = NUM + AT + PHONE
+J_FRIEND = FRIEND + AT + PHONE
+J_LID = "900000000000001" + AT + "lid"
+J_LID_PAIRED = "900000000000002" + AT + "lid"
+J_GROUP = "120000000000000001" + AT + "g.us"
+KEYS = {"road": "keys"}  # the keystroke road, for the cases written before the intent road
+# a caller nobody is at, as the rig reads one: the suite's own runs are attended unless a case says so
+UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+
+failed = 0
+passed = 0
+
+
+def check(label, got, want):
+    global failed, passed
+    if got == want:
+        passed += 1
+        print("ok    %s" % label)
+    else:
+        failed += 1
+        print("FAIL  %s: expected [%s] got [%s]" % (label, want, got))
+
+
+def contains(label, text, part, present=True):
+    check(label, part in text, present)
+
+
+def make_store(base: Path, now: float):
+    base.mkdir(parents=True)
+    c = sqlite3.connect(base / "ChatStorage.sqlite")
+    c.executescript("""
+      create table ZWACHATSESSION (Z_PK integer primary key, ZCONTACTJID text, ZPARTNERNAME text,
+        ZSESSIONTYPE integer, ZLASTMESSAGEDATE real, ZREMOVED integer);
+      create table ZWAMESSAGE (Z_PK integer primary key, ZCHATSESSION integer, ZISFROMME integer,
+        ZMESSAGEDATE real, ZMESSAGETYPE integer, ZTEXT text, ZFROMJID text, ZGROUPMEMBER integer,
+        ZMEDIAITEM integer);
+      create table ZWAGROUPMEMBER (Z_PK integer primary key, ZCONTACTNAME text, ZFIRSTNAME text,
+        ZMEMBERJID text);
+      create table ZWAMEDIAITEM (Z_PK integer primary key, ZTITLE text);
+      create table ZWAPROFILEPUSHNAME (Z_PK integer primary key, ZJID text, ZPUSHNAME text);
+    """)
+    t = now - EPOCH
+    chats = [(1, J_FRIEND, "Ada", 0, t - 50), (2, J_GROUP, "Harbour crew", 1, t - 40),
+             (3, J_LID, "Grace", 0, t - 30), (4, J_LID_PAIRED, "Linus", 0, t - 20),
+             (5, J_OWN, None, 0, t - 10), (6, "15550000006" + AT + PHONE, "Twin", 0, t - 60),
+             (7, "15550000007" + AT + PHONE, "Twin", 0, t - 70)]
+    c.executemany("insert into ZWACHATSESSION values (?,?,?,?,?,0)", chats)
+    c.execute("insert into ZWAGROUPMEMBER values (1, 'Bo', 'Bo', ?)", ("15550000008" + AT + PHONE,))
+    c.execute("insert into ZWAMEDIAITEM values (1, 'the dock at noon')")
+    msgs = [
+        (1, 1, 0, t - 3600, 0, "morning", J_FRIEND, None, None),
+        (2, 1, 1, t - 3500, 0, "idea: a tide clock", None, None, None),
+        (3, 2, 0, t - 3400, 0, "who has the keys", None, 1, None),
+        (4, 2, 0, t - 3300, 6, None, None, None, None),
+        (5, 2, 1, t - 3200, 1, None, None, None, 1),
+        (6, 1, 0, t - 3100, 0, "idea: not yours to file", J_FRIEND, None, None),
+        (7, 5, 1, t - 3000, 0, "a note to self", None, None, None),
+    ]
+    c.executemany("insert into ZWAMESSAGE values (?,?,?,?,?,?,?,?,?)", msgs)
+    c.commit()
+    c.close()
+    prefs = base / "Library" / "Preferences"
+    prefs.mkdir(parents=True)
+    with open(prefs / "group.net.whatsapp.WhatsApp.shared.plist", "wb") as f:
+        plistlib.dump({"OwnJabberID": J_OWN, "lid": "900000000000009" + AT + "lid"}, f)
+    k = sqlite3.connect(base / "ContactsV2.sqlite")
+    k.execute("create table ZWAADDRESSBOOKCONTACT (Z_PK integer primary key, ZLID text, ZWHATSAPPID text)")
+    k.execute("insert into ZWAADDRESSBOOKCONTACT values (1, ?, ?)", (J_LID_PAIRED, PAIRED + AT + PHONE))
+    k.commit()
+    k.close()
+
+
+def make_app(app: Path):
+    """A stand-in WhatsApp.app: only the Intents extension's Info.plist the rig reads."""
+    info = app / "Contents/PlugIns/Intents.appex/Contents/Info.plist"
+    info.parent.mkdir(parents=True)
+    with open(info, "wb") as f:
+        plistlib.dump({"NSExtension": {"NSExtensionPointIdentifier": "com.apple.intents-service",
+                                       "NSExtensionAttributes": {"IntentsSupported": ["INSendMessageIntent"]}}}, f)
+
+
+def make_shortcuts_stub(path: Path):
+    """A stand-in `shortcuts` that plays the app: `list` names the two shortcuts (SC_NAMES), `run`
+    writes the owner's row into the store where WhatsApp's intent would (SC_PLAY=1), to the number
+    the shortcut names or to SC_JID (a misroute). With SC_APP_MARK set it writes only while that file
+    exists (the app running); otherwise it exits 0 and the message only queues, as S1 saw. SC_EXIT
+    fails it after quoting its input on stderr, as a real error may; SC_SLEEP stalls it. SC_LATE_HOME
+    writes the row in the chat asked for too, that many seconds after a misroute, from a fresh process."""
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, plistlib, sqlite3, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "names = os.environ.get('SC_NAMES', 'whatsapp-rig self\\nwhatsapp-rig send').splitlines()\n"
+        "if args == ['list']:\n"
+        "    if os.environ.get('SC_LIST_FAIL'):\n"
+        "        sys.exit(1)\n"
+        "    print('\\n'.join(names))\n"
+        "    sys.exit(0)\n"
+        "assert args[0] == 'run' and args[2] == '-i' and len(args) == 4, args\n"
+        "name, src = args[1], Path(args[3])\n"
+        "assert name in names, name\n"
+        "body = src.read_text(encoding='utf-8')\n"
+        "if os.environ.get('SC_LOG'):\n"
+        "    with open(os.environ['SC_LOG'], 'a') as f:\n"
+        "        f.write(json.dumps({'name': name, 'input': body, 'path': str(src),\n"
+        "                            'mode': src.stat().st_mode & 0o777, 'dir_mode': src.parent.stat().st_mode & 0o777}) + '\\n')\n"
+        "if os.environ.get('SC_SLEEP'):\n"
+        "    time.sleep(float(os.environ['SC_SLEEP']))\n"
+        "if os.environ.get('SC_BADBYTES'):\n"
+        "    sys.stderr.buffer.write(bytes([255, 254]) + b' not text')\n"
+        "if os.environ.get('SC_EXIT'):\n"
+        "    print('the action failed on: ' + body, file=sys.stderr)\n"
+        "    sys.exit(int(os.environ['SC_EXIT']))\n"
+        "mark = os.environ.get('SC_APP_MARK')\n"
+        "if os.environ.get('SC_PLAY') != '1' or (mark and not Path(mark).exists()):\n"
+        "    sys.exit(0)\n"
+        "base = Path(os.environ['WHATSAPP_RIG_WHATSAPP_DIR'])\n"
+        "if name == 'whatsapp-rig self':\n"
+        "    with open(base / 'Library/Preferences/group.net.whatsapp.WhatsApp.shared.plist', 'rb') as f:\n"
+        "        target, text = plistlib.load(f)['OwnJabberID'], body\n"
+        "else:\n"
+        "    d = json.loads(body)\n"
+        "    target, text = d['to'] + '@s.whatsapp.net', d['text']\n"
+        "home = target\n"
+        "target = os.environ.get('SC_JID') or target\n"
+        "c = sqlite3.connect(base / 'ChatStorage.sqlite')\n"
+        "row = c.execute('select Z_PK from ZWACHATSESSION where ZCONTACTJID = ?', (target,)).fetchone()\n"
+        "if not row:\n"
+        "    c.execute('insert into ZWACHATSESSION (ZCONTACTJID, ZSESSIONTYPE, ZREMOVED) values (?, 0, 0)', (target,))\n"
+        "    row = c.execute('select max(Z_PK) from ZWACHATSESSION').fetchone()\n"
+        "c.execute('insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) '\n"
+        "          'values (?,1,?,0,?)', (row[0], time.time() - %d, text))\n"
+        "if os.environ.get('SC_ALSO_JID'):\n"
+        "    other = c.execute('select Z_PK from ZWACHATSESSION where ZCONTACTJID = ?', (os.environ['SC_ALSO_JID'],)).fetchone()\n"
+        "    c.execute('insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) '\n"
+        "              'values (?,1,?,0,?)', (other[0], time.time() - %d, text))\n"
+        "c.commit()\n"
+        "if os.environ.get('SC_LATE_HOME'):\n"
+        "    # a fresh interpreter, never os.fork(): a forked child died inside sqlite3.connect on macOS\n"
+        "    late = ('import sqlite3, sys, time\\n'\n"
+        "            'time.sleep(float(sys.argv[1]))\\n'\n"
+        "            'c = sqlite3.connect(sys.argv[2])\\n'\n"
+        "            'row = c.execute(\"select Z_PK from ZWACHATSESSION where ZCONTACTJID = ?\", (sys.argv[3],)).fetchone()\\n'\n"
+        "            'c.execute(\"insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) \"\\n'\n"
+        "            '          \"values (?,1,?,0,?)\", (row[0], time.time() - %d, sys.argv[4]))\\n'\n"
+        "            'c.commit()\\n')\n"
+        "    subprocess.Popen([sys.executable, '-c', late, os.environ['SC_LATE_HOME'], str(base / 'ChatStorage.sqlite'),\n"
+        "                      home, text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+        "                      stderr=subprocess.DEVNULL, start_new_session=True)\n"
+        "sys.exit(int(os.environ.get('SC_EXIT_AFTER', '0')))\n" % (EPOCH, EPOCH, EPOCH))
+    path.chmod(0o755)
+
+
+def add_message(base: Path, chat: int, mine: int, text: str, mtype: int = 0, when=None):
+    import time
+    c = sqlite3.connect(base / "ChatStorage.sqlite")
+    t = (when or time.time()) - EPOCH
+    c.execute("insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) "
+              "values (?,?,?,?,?)", (chat, mine, t, mtype, text))
+    c.commit()
+    c.close()
+
+
+def main():
+    import time
+    # resolved: the tool saves resolved paths, and a Mac's TMPDIR is a link into /private
+    scratch = Path(tempfile.mkdtemp(prefix="whatsapp-rig-")).resolve()
+    try:
+        run_cases(scratch, time.time())
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    print("%d passed, %d failed" % (passed, failed))
+    return 1 if failed else 0
+
+
+def run_cases(T: Path, now: float):
+    base = T / "container"
+    make_store(base, now)
+    cfgdir = T / "config"
+    (cfgdir / "whatsapp-rig").mkdir(parents=True)
+    inbox = T / "inbox"
+    inbox.mkdir()
+    stubs = T / "stubs"
+    stubs.mkdir()
+    make_app(T / "app")
+    make_shortcuts_stub(stubs / "shortcuts")
+    pgrep = stubs / "pgrep"
+    # the real pgrep is asked for this user's WhatsApp only: -x -u <uid> WhatsApp
+    pgrep.write_text('#!/bin/sh\n[ "$1" = -x ] && [ "$2" = -u ] && [ "$3" = "%d" ] && [ "$4" = WhatsApp ] || exit 2\n'
+                     'exit "${APP_EXIT:-0}"\n' % os.getuid())
+    pgrep.chmod(0o755)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("WHATSAPP_RIG_", "REGATTA_")) and k not in UNATTENDED}
+    env.update({"WHATSAPP_RIG_WHATSAPP_DIR": str(base), "REGATTA_CONFIG": str(cfgdir),
+                "REGATTA_STATE": str(T / "state"), "WHATSAPP_RIG_WHATSAPP_APP": str(T / "app"),
+                "HOME": str(T / "user"), "PATH": str(stubs) + os.pathsep + os.environ["PATH"],
+                "WHATSAPP_RIG_OPEN_WAIT": "0", "WHATSAPP_RIG_SEND_WAIT": "3", "TZ": "UTC",
+                "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def run(*args, cwd=None, **extra):
+        e = dict(env)
+        e.update(extra)
+        r = subprocess.run([sys.executable, str(TOOL)] + list(args), capture_output=True, text=True, env=e, cwd=cwd)
+        return r.returncode, r.stdout, r.stderr
+
+    # W1 — check on a store with no config: the store, the owner's id, the self chat; the app owed
+    rc, out, _ = run("check", WHATSAPP_RIG_WHATSAPP_APP=str(T / "no-app"))
+    check("W1 check fails with the app missing", rc, 1)
+    contains("W1 the store counted", out, "ok    the store: 7 chats, 7 messages")
+    contains("W1 the self chat found", out, "the chat with yourself: #5")
+    contains("W1 the app owed", out, "owed  the app")
+
+    # W2 — chats: newest first, ids and names, never a number
+    rc, out, _ = run("chats")
+    lines = out.strip().splitlines()
+    check("W2 chats exits 0", rc, 0)
+    contains("W2 newest first: self", lines[0], "self")
+    contains("W2 a group named", out, "Harbour crew")
+    contains("W2 no number printed", out, "1555000000", present=False)
+    rc, out, _ = run("chats", "--json")
+    rows = json.loads(out)
+    check("W2 json drops the jid", any("jid" in r for r in rows), False)
+    check("W2 json kinds", sorted({r["kind"] for r in rows}),
+          ["group", "person", "person (private id)", "self"])
+
+    # W3 — read: by name, by #N, sender names, media and system rows
+    rc, out, _ = run("read", "--chat", "ada")
+    check("W3 read by name, any case", rc, 0)
+    contains("W3 their line", out, "them: morning")
+    contains("W3 my line", out, "me: idea: a tide clock")
+    rc, out, _ = run("read", "--chat", "#2")
+    contains("W3 a group member by name", out, "Bo: who has the keys")
+    contains("W3 media with its caption", out, "me: [photo] the dock at noon")
+    contains("W3 system rows hidden", out, "[type 6]", present=False)
+    rc, out, _ = run("read", "--chat", "#2", "--all")
+    contains("W3 --all shows them", out, "[type 6]")
+    rc, out, _ = run("read", "--chat", "Ada", "--last", "1")
+    check("W3 --last 1 keeps the newest", out.strip().splitlines()[-1].endswith("idea: not yours to file"), True)
+    check("W3 --last 1 is one line", len(out.strip().splitlines()), 2)
+    since = time_iso(now - 3150)
+    rc, out, _ = run("read", "--chat", "Ada", "--since", since)
+    check("W3 --since cuts older", len(out.strip().splitlines()), 2)
+    rc, out, _ = run("read", "--chat", "self", "--json")
+    check("W3 self by word", json.loads(out)["messages"][0]["text"], "a note to self")
+
+    # W4 — refusals: unknown, ambiguous, a bad --since
+    rc, _, err = run("read", "--chat", "Nobody")
+    check("W4 unknown chat refused", rc, 2)
+    rc, _, err = run("read", "--chat", "Twin")
+    check("W4 two chats of one name refused", rc, 2)
+    contains("W4 names both ids", err, "#6, #7")
+    rc, _, err = run("read", "--chat", "Ada", "--since", "yesterday")
+    check("W4 bad --since refused", rc, 2)
+
+    # W5 — send, dry: who it reaches, never the number
+    rc, out, _ = run("send", "--self", "hello", "--dry-run")
+    check("W5 dry self", (rc, "yourself" in out, NUM in out), (0, True, False))
+    rc, _, err = run("send", "--to", "Harbour crew", "hi", "--dry-run")
+    check("W5 a group refused", (rc, "group" in err), (2, True))
+    rc, _, err = run("send", "--to", "Grace", "hi", "--dry-run")
+    check("W5 an unpaired private id refused", (rc, "private id" in err), (2, True))
+    rc, out, _ = run("send", "--to", "Linus", "hi", "--dry-run")
+    check("W5 a paired private id reachable", rc, 0)
+    rc, _, err = run("send", "--self", "   ")
+    check("W5 empty text refused", rc, 2)
+
+    # W6 — send, live through stand-ins: the link opened, Return pressed, proved in the store
+    log = T / "open.log"
+    opener = stubs / "open"
+    opener.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, sqlite3, time, urllib.parse, os\n"
+        "url = sys.argv[1]\n"
+        "open(%r, 'a').write(url + '\\n')\n"
+        "q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)\n"
+        "if os.environ.get('PLAY_APP') == '1':\n"
+        "    c = sqlite3.connect(%r)\n"
+        "    target = os.environ.get('PLAY_JID') or q['phone'][0] + '@' + 's.whatsapp.net'\n"
+        "    pk = c.execute('select Z_PK from ZWACHATSESSION where ZCONTACTJID = ?', (target,)).fetchone()\n"
+        "    if not pk and os.environ.get('PLAY_JID'):\n"
+        "        c.execute('insert into ZWACHATSESSION (ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE) values (?, ?, 0)', (target, 'You'))\n"
+        "        pk = (c.execute('select max(Z_PK) from ZWACHATSESSION').fetchone()[0],)\n"
+        "    chat = pk[0] if pk else 4\n"
+        "    c.execute('insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) values (?,1,?,0,?)', (chat, time.time() - %d, q['text'][0]))\n"
+        "    c.commit()\n" % (str(log), str(base / "ChatStorage.sqlite"), EPOCH))
+    opener.chmod(0o755)
+    osa = stubs / "osascript"
+    osa.write_text("#!/bin/sh\nprintf '%s\\n' sent\n")
+    osa.chmod(0o755)
+    osa_bad = stubs / "osascript-bad"
+    osa_bad.write_text("#!/bin/sh\nprintf '%s\\n' 'System Events got an error: osascript is not allowed assistive access. (-1719)' >&2\nexit 1\n")
+    osa_bad.chmod(0o755)
+    seam = {"WHATSAPP_RIG_OPEN": str(opener), "WHATSAPP_RIG_OSASCRIPT": str(osa)}
+    (cfgdir / "whatsapp-rig" / "config.json").write_text(json.dumps({"send": KEYS}))
+    rc, out, _ = run("send", "--self", "tide & time?", PLAY_APP="1", **seam)
+    check("W6 a played send is proved", (rc, "proved in the store" in out), (0, True))
+    outcome = json.loads((T / "state/whatsapp-rig/sends.jsonl").read_text().splitlines()[-1])
+    check("W6 proved send recorded once with its exit", (outcome["road"], outcome["exit"]), ("keys", 0))
+    url = log.read_text().splitlines()[-1]
+    contains("W6 the link carries the number", url, "phone=" + NUM)
+    contains("W6 the text is encoded whole", url, "text=tide%20%26%20time%3F")
+    contains("W6 stdout keeps the number out", out, NUM, present=False)
+    rc, out, _ = run("send", "--to", "Linus", "via the pair", PLAY_APP="1", **seam)
+    check("W6 a paired private id proved under its phone id", rc, 0)
+    contains("W6 the paired number used", log.read_text().splitlines()[-1], "phone=" + PAIRED)
+    rc, out, _ = run("send", "--to", "Ada", "never lands", PLAY_APP="0", **seam)
+    check("W6 an unproved send exits 3", (rc, out.startswith("not proved")), (3, True))
+    rc, _, err = run("send", "--self", "x", WHATSAPP_RIG_OPEN=str(opener),
+                     WHATSAPP_RIG_OSASCRIPT=str(osa_bad))
+    check("W6 a refused keystroke names Accessibility", (rc, "Accessibility" in err), (2, True))
+    rc, out, _ = run("send", "--self", "under my private id", PLAY_APP="1",
+                     PLAY_JID="900000000000009" + AT + "lid", **seam)
+    check("W6 a self chat under the own private id is proved", (rc, "proved in the store" in out), (0, True))
+    for said, name, words in (("away:Code", "another app in front", "another app kept the focus"),
+                              ("nowindow", "no window", "no window open"),
+                              ("box:12", "another draft in the box", "another draft"),
+                              ("", "a silent script", "not proved typed")):
+        osa_said = stubs / ("osascript-" + name.replace(" ", "-"))
+        osa_said.write_text("#!/bin/sh\nprintf '%s\\n' '" + said + "'\n")
+        osa_said.chmod(0o755)
+        t0 = time.time()
+        rc, _, err = run("send", "--self", "x", PLAY_APP="1", WHATSAPP_RIG_OPEN=str(opener),
+                         WHATSAPP_RIG_OSASCRIPT=str(osa_said))
+        check("W6 %s refuses, nothing typed" % name, (rc, words in err), (2, True))
+        check("W6 %s spends no proof wait" % name, time.time() - t0 < 10, True)
+
+    # W7 — ideas: own messages only, the cursor, the prefix, the inbox's dot-file rule
+    rc, _, err = run("ideas")
+    check("W7 no inbox configured refused", rc, 2)
+    (cfgdir / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": ["self"], "prefix": "idea:"}}))
+    rc, out, _ = run("ideas")
+    check("W7 first run files nothing", (rc, out.startswith("first run"), list(inbox.iterdir())), (0, True, []))
+    add_message(base, 5, 1, "self chat thought")
+    add_message(base, 1, 1, "IDEA: prefixed elsewhere")
+    add_message(base, 1, 0, "idea: their idea")
+    add_message(base, 1, 1, "plain chatter")
+    rc, out, _ = run("ideas", "--dry-run")
+    check("W7 dry run counts two", (rc, "2 would file" in out, list(inbox.iterdir())), (0, True, []))
+    rc, out, _ = run("ideas")
+    texts = sorted(p.read_text().strip() for p in inbox.iterdir())
+    check("W7 own ideas filed, prefix cut, theirs and chatter not", texts,
+          ["prefixed elsewhere", "self chat thought"])
+    check("W7 no dot-file left", [p.name for p in inbox.iterdir() if p.name.startswith(".")], [])
+    rc, out, _ = run("ideas")
+    check("W7 a second run files nothing new", (rc, "0 ideas filed" in out), (0, True))
+    shutil.rmtree(T / "state")
+    for p in inbox.iterdir():
+        p.unlink()
+    rc, out, _ = run("ideas", "--backfill", "1")
+    check("W7 --backfill 1 files the newest", [p.read_text().strip() for p in inbox.iterdir()],
+          ["prefixed elsewhere"])
+    (cfgdir / "whatsapp-rig" / "config.json").write_text("{not json")
+    rc, _, err = run("ideas")
+    check("W7 a config that does not read refused", (rc, "does not read" in err), (2, True))
+    (cfgdir / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": "self"}}))
+    rc, _, err = run("ideas")
+    check("W7 chats not a list refused", rc, 2)
+
+    # W8 — the store changed shape, or is missing
+    c = sqlite3.connect(base / "ChatStorage.sqlite")
+    c.execute("alter table ZWAMESSAGE rename column ZTEXT to ZBODY")
+    c.commit()
+    c.close()
+    rc, _, err = run("chats")
+    check("W8 a dropped column named", (rc, "ZWAMESSAGE lacks ZTEXT" in err), (2, True))
+    rc, out, _ = run("check", WHATSAPP_RIG_WHATSAPP_DIR=str(T / "nowhere"))
+    check("W8 no store: check fails", (rc, "FAIL  the store" in out), (1, True))
+
+    run_landing_cases(T, now, stubs, opener, osa, run)
+    run_job_cases(T, now, stubs, run)
+    run_intent_cases(T, now, stubs, run)
+
+
+def run_landing_cases(T: Path, now: float, stubs: Path, opener: Path, osa: Path, run):
+    """W9 — the landing review's fixes, on a fresh store of their own."""
+    import time
+    base = T / "c9"
+    make_store(base, now)
+    cfg = T / "config9"
+    (cfg / "whatsapp-rig").mkdir(parents=True)
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps({"send": KEYS}))
+    inbox = T / "inbox9"
+    inbox.mkdir()
+    state = T / "state9"
+    env9 = {"WHATSAPP_RIG_WHATSAPP_DIR": str(base), "REGATTA_CONFIG": str(cfg), "REGATTA_STATE": str(state)}
+
+    def r9(*args, **extra):
+        e = dict(env9)
+        e.update(extra)
+        return run(*args, **e)
+
+    def sql(q, *args):
+        c = sqlite3.connect(base / "ChatStorage.sqlite")
+        c.execute(q, args)
+        c.commit()
+        c.close()
+
+    # a bare number is a name, never a row: a contact saved as "1" is not chat #1
+    sql("update ZWACHATSESSION set ZPARTNERNAME = '1' where Z_PK = 6")
+    rc, out, _ = r9("send", "--to", "1", "hi", "--dry-run")
+    check("W9 a digit name reaches its own chat", (rc, "#6 1" in out, "Ada" in out), (0, True, False))
+    rc, out, _ = r9("send", "--to", "#1", "hi", "--dry-run")
+    check("W9 #1 is the row", (rc, "#1 Ada" in out), (0, True))
+
+    # the keys road reads the send wait before the link opens: a bad one refuses with nothing opened
+    marker = T / "keys-wait-opened"
+    wait_open = stubs / "open-wait"
+    wait_open.write_text("#!/bin/sh\ntouch '%s'\nexit 0\n" % marker)
+    wait_open.chmod(0o755)
+    for value in ("nan", "inf", "-1"):
+        rc, _, err = r9("send", "--self", "x", WHATSAPP_RIG_OPEN=str(wait_open), WHATSAPP_RIG_SEND_WAIT=value)
+        check("W9 keys road: SEND_WAIT=%s refuses before the link" % value,
+              (rc, "nothing sent" in err, marker.exists()), (2, True, False))
+    # an unproved keys record never stops the intake, whatever the send wait reads (its own store)
+    wbase, wcfg, wstate, winbox = (T / n for n in ("cw-store", "cw-config", "cw-state", "cw-inbox"))
+    make_store(wbase, now)
+    add_message(wbase, 5, 1, "a fresh thought")
+    (wcfg / "whatsapp-rig").mkdir(parents=True)
+    winbox.mkdir()
+    (wcfg / "whatsapp-rig" / "config.json").write_text(
+        json.dumps({"send": KEYS, "ideas": {"inbox": str(winbox), "chats": ["self"]}}))
+    (wstate / "whatsapp-rig").mkdir(parents=True)
+    (wstate / "whatsapp-rig" / "sent.json").write_text(
+        json.dumps([{"text": "a stray", "start": time.time() - 30, "jids": []}]))
+    rc, _, err = run("ideas", "--dry-run", "--backfill", "10", WHATSAPP_RIG_WHATSAPP_DIR=str(wbase), REGATTA_CONFIG=str(wcfg),
+                     REGATTA_STATE=str(wstate), WHATSAPP_RIG_SEND_WAIT="nan")
+    check("W9 ideas reads a bad send wait as the default", (rc, "Traceback" in err), (0, False))
+
+    # --last below 1 is refused, never the whole chat
+    rc, _, err = r9("read", "--chat", "Ada", "--last", "0")
+    check("W9 --last 0 refused", rc, 2)
+
+    # a failed link never prints the number or the text
+    bad_open = stubs / "open-bad"
+    bad_open.write_text("#!/bin/sh\nprintf 'No application knows how to open URL %s\\n' \"$1\" >&2\nexit 1\n")
+    bad_open.chmod(0o755)
+    rc, out, err = r9("send", "--self", "secret words", WHATSAPP_RIG_OPEN=str(bad_open),
+                      WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W9 a failed link refused", rc, 2)
+    contains("W9 no number in the refusal", out + err, NUM, present=False)
+    contains("W9 no text in the refusal", out + err, "secret", present=False)
+
+    # the chat with yourself keyed by your private id: a send landing there is proved
+    own_lid = "900000000000009" + AT + "lid"
+    sql("update ZWACHATSESSION set ZCONTACTJID = ? where Z_PK = 5", own_lid)
+    lid_open = stubs / "open-lid"
+    lid_open.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, sqlite3, time, urllib.parse\n"
+        "q = urllib.parse.parse_qs(urllib.parse.urlparse(sys.argv[1]).query)\n"
+        "c = sqlite3.connect(%r)\n"
+        "c.execute('insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) values (5,1,?,0,?)', (time.time() - %d, q['text'][0]))\n"
+        "c.commit()\n" % (str(base / "ChatStorage.sqlite"), EPOCH))
+    lid_open.chmod(0o755)
+    rc, out, _ = r9("send", "--self", "lid keyed", WHATSAPP_RIG_OPEN=str(lid_open), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W9 a self chat under your private id proves", (rc, "proved in the store" in out), (0, True))
+
+    # a store that stops reading after Return is "not proved" (3), never "refused" (2)
+    break_osa = stubs / "osascript-break"
+    break_osa.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sqlite3\n"
+        "c = sqlite3.connect(%r)\n"
+        "c.execute('alter table ZWAMESSAGE rename column ZFROMJID to ZFROMX')\n"
+        "c.commit()\n"
+        "print('sent')\n" % str(base / "ChatStorage.sqlite"))
+    break_osa.chmod(0o755)
+    rc, out, _ = r9("send", "--to", "Ada", "x", WHATSAPP_RIG_OPEN=str(opener), WHATSAPP_RIG_OSASCRIPT=str(break_osa),
+                    WHATSAPP_RIG_SEND_WAIT="2")
+    check("W9 a store broken after Return is not proved", (rc, out.startswith("not proved: the store did not read")),
+          (3, True))
+    sql("alter table ZWAMESSAGE rename column ZFROMX to ZFROMJID")
+
+    # the shape guard covers media captions and the contact store
+    sql("alter table ZWAMEDIAITEM rename column ZTITLE to ZTITLEX")
+    rc, _, err = r9("read", "--chat", "#2")
+    check("W9 a dropped caption column named", (rc, "ZWAMEDIAITEM lacks ZTITLE" in err), (2, True))
+    sql("alter table ZWAMEDIAITEM rename column ZTITLEX to ZTITLE")
+    k = sqlite3.connect(base / "ContactsV2.sqlite")
+    k.execute("alter table ZWAADDRESSBOOKCONTACT rename column ZLID to ZLIDX")
+    k.commit()
+    k.close()
+    rc, _, err = r9("send", "--to", "Linus", "hi", "--dry-run")
+    check("W9 a contact store change named, not 'private id only'",
+          (rc, "ZWAADDRESSBOOKCONTACT lacks ZLID" in err, "private id only" in err), (2, True, False))
+
+    # ideas: the rig's own sends are skipped, notes keep the message's time
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": ["self"]}}))
+    rc, out, _ = r9("ideas")
+    check("W9 ideas first run", rc, 0)
+    rc, out, _ = r9("send", "--self", "build done, PR merged", WHATSAPP_RIG_OPEN=str(lid_open),
+                    WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W9 a notice sent to self", rc, 0)
+    old = time.time() - 90 * 86400
+    add_message(base, 5, 1, "an old thought", when=old)
+    rc, out, _ = r9("ideas")
+    names = sorted(p.name for p in inbox.iterdir())
+    texts = [p.read_text().strip() for p in sorted(inbox.iterdir())]
+    check("W9 the rig's own send is not an idea", texts, ["an old thought"])
+    check("W9 a note keeps the message's time", abs(next(inbox.iterdir()).stat().st_mtime - old) < 2, True)
+
+    # an ideas chat that does not resolve refuses and keeps the cursor
+    cur = state / "whatsapp-rig" / "ideas.json"
+    before = cur.read_text()
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": ["self", "Nobody"]}}))
+    add_message(base, 5, 1, "kept for later")
+    rc, _, err = r9("ideas")
+    check("W9 an unresolved ideas chat refused", (rc, "does not resolve" in err), (2, True))
+    check("W9 the cursor kept", cur.read_text(), before)
+
+    # a cursor that does not read refuses, never a first run that drops ideas
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": ["self"]}}))
+    cur.write_text('{"aft')
+    rc, _, err = r9("ideas")
+    check("W9 a torn cursor refused", (rc, "does not read" in err), (2, True))
+    cur.write_text("[3]")
+    rc, _, err = r9("ideas")
+    check("W9 a cursor of the wrong shape refused", rc, 2)
+    cur.write_text(before)
+    rc, out, _ = r9("ideas")
+    check("W9 the kept idea filed once the chat resolves", (rc, "1 idea filed" in out), (0, True))
+    check("W9 no dot-file left in state", [p.name for p in cur.parent.iterdir() if p.name.startswith(".")], [])
+
+    # the owner's pick (2026-11-15): a cursor past the store's newest message (a rebuilt store)
+    # refuses, never files nothing
+    cur.write_text(json.dumps({"after": 480000}))
+    add_message(base, 5, 1, "after a re-link")
+    rc, _, err = r9("ideas")
+    check("W9 a cursor past the store refused", (rc, "past the store's newest message" in err), (2, True))
+    cur.write_text(before)
+
+    # a name that is the number itself never prints: a chat, a group sender
+    shaped = "\u202a+1 (555) 000\u20110042\u202c"
+    sql("update ZWACHATSESSION set ZPARTNERNAME = ? where Z_PK = 6", shaped)
+    sql("update ZWAGROUPMEMBER set ZCONTACTNAME = ?, ZFIRSTNAME = ? where Z_PK = 1", "+1 555-000-0043", None)
+    rc, out, _ = r9("chats", "--json")
+    names = [c["name"] for c in json.loads(out)]
+    check("W9 a phone-shaped chat name hidden", ("(number hidden)" in names, "0042" in out), (True, False))
+    rc, out, _ = r9("chats")
+    contains("W9 the chats table hides it too", out, "0042", present=False)
+    rc, out, _ = r9("read", "--chat", "#2", "--json")
+    check("W9 a phone-shaped sender hidden", ("(number hidden)" in out, "0043" in out), (True, False))
+    rc, out, _ = r9("send", "--to", "#6", "x", "--dry-run")
+    check("W9 a send label hides it", (rc, "0042" in out), (0, False))
+    sql("update ZWACHATSESSION set ZPARTNERNAME = ? where Z_PK = 6", "Studio 54")
+    rc, out, _ = r9("chats", "--json")
+    check("W9 a name with a few digits stays", "Studio 54" in out, True)
+
+    run_round2_cases(T, base, cfg, inbox, state, stubs, osa, lid_open, r9, sql)
+
+
+def run_round2_cases(T, base, cfg, inbox, state, stubs, osa, lid_open, r9, sql):
+    """W10 — the landing's second review round."""
+    import time
+    cur = state / "whatsapp-rig" / "ideas.json"
+    sent = state / "whatsapp-rig" / "sent.json"
+    for f in inbox.iterdir():
+        f.unlink()
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": ["self"]}}))
+    cur.unlink()
+    rc, _, _ = r9("ideas")
+    check("W10 a fresh first run", rc, 0)
+
+    # the chat with yourself as two rows (your number and your private id): ideas reads both
+    sql("insert into ZWACHATSESSION values (8, ?, NULL, 0, ?, 0)", J_OWN, time.time() - EPOCH - 5)
+    add_message(base, 5, 1, "thought in the lid self chat")
+    add_message(base, 8, 1, "thought in the phone-id self chat")
+    rc, out, _ = r9("ideas")
+    texts = sorted(p.read_text().strip() for p in inbox.iterdir())
+    check("W10 an idea in each self chat filed",
+          (rc, texts), (0, ["thought in the lid self chat", "thought in the phone-id self chat"]))
+    rc, out, _ = r9("check")
+    check("W10 check lists both self chats", ("#5" in out and "#8" in out), True)
+
+    # --backfill below 0 is refused; with a cursor it says it is ignored
+    rc, _, err = r9("ideas", "--backfill", "-1", "--dry-run")
+    check("W10 --backfill -1 refused", (rc, "--backfill takes 0 or more" in err), (2, True))
+    rc, out, _ = r9("ideas", "--backfill", "5", "--dry-run")
+    check("W10 --backfill with a cursor said ignored", (rc, "is ignored" in out), (0, True))
+
+    # --limit below 1 is refused
+    rc, _, _ = r9("chats", "--limit", "-2")
+    check("W10 chats --limit -2 refused", rc, 2)
+
+    # a broadcast chat is refused as one, never as "a private id only"
+    sql("insert into ZWACHATSESSION values (9, 'status@broadcast', 'Status', 0, 0, 0)")
+    rc, _, err = r9("send", "--to", "#9", "hi", "--dry-run")
+    check("W10 a broadcast refused by its kind", (rc, "of kind broadcast" in err, "private id" in err), (2, True, False))
+
+    # a proved send matches by its row only: the owner's later message in the same words is theirs
+    rc, out, _ = r9("send", "--self", "done", WHATSAPP_RIG_OPEN=str(lid_open), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W10 a notice proved", (rc, "proved in the store" in out), (0, True))
+    add_message(base, 5, 1, "done", when=time.time() + 3600)
+    for f in inbox.iterdir():
+        f.unlink()
+    rc, out, _ = r9("ideas")
+    texts = [p.read_text().strip() for p in inbox.iterdir()]
+    check("W10 the notice skipped, the owner's own 'done' filed", (rc, texts), (0, ["done"]))
+
+    # an unproved send's text matches only inside its window and its own chat
+    t0 = time.time() - 7200
+    sent.write_text(json.dumps([{"text": "far gone", "start": t0, "pk": None, "jids": [J_OWN]},
+                                {"text": "elsewhere", "start": time.time(), "pk": None, "jids": [J_FRIEND]}]))
+    add_message(base, 5, 1, "far gone")
+    add_message(base, 5, 1, "elsewhere")
+    for f in inbox.iterdir():
+        f.unlink()
+    rc, out, _ = r9("ideas")
+    texts = sorted(p.read_text().strip() for p in inbox.iterdir())
+    check("W10 an unproved record past its window or in another chat skips nothing", texts, ["elsewhere", "far gone"])
+
+    # the record is pruned by the cursor (a count cap guards only the file's size): what the cursor
+    # passed goes, the rest stays
+    top = json.loads(cur.read_text())["after"]
+    rows = [{"text": "n%d" % i, "start": time.time(), "pk": i % top + 1, "jids": [J_OWN]} for i in range(250)]
+    rows.append({"text": "pending", "start": time.time(), "pk": None, "jids": [J_OWN]})
+    rows.append({"text": "ahead", "start": time.time(), "pk": top + 1000, "jids": [J_OWN]})
+    sent.write_text(json.dumps(rows))
+    add_message(base, 5, 1, "nudge")
+    rc, out, _ = r9("ideas")
+    left = sorted(r["text"] for r in json.loads(sent.read_text()))
+    check("W10 the record pruned by the cursor", (rc, left), (0, ["ahead", "pending"]))
+
+    # the proof's wait counts from the Return: a slow keystroke step still gets its read
+    slow = stubs / "osascript-slow"
+    slow.write_text("#!/bin/sh\nsleep 3\nprintf '%s\\n' sent\n")
+    slow.chmod(0o755)
+    rc, out, _ = r9("send", "--self", "slow box", WHATSAPP_RIG_OPEN=str(lid_open), WHATSAPP_RIG_OSASCRIPT=str(slow),
+                    WHATSAPP_RIG_SEND_WAIT="2")
+    check("W10 a slow keystroke step still proved", (rc, "proved in the store" in out), (0, True))
+
+    # a second send of the same words a moment later is never proved by the first one's row
+    rc, out, _ = r9("send", "--self", "twice", WHATSAPP_RIG_OPEN=str(lid_open), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W10 the first 'twice' proved", (rc, "proved in the store" in out), (0, True))
+    quiet = stubs / "open-quiet"
+    quiet.write_text("#!/bin/sh\nexit 0\n")
+    quiet.chmod(0o755)
+    rc, out, _ = r9("send", "--self", "twice", WHATSAPP_RIG_OPEN=str(quiet), WHATSAPP_RIG_OSASCRIPT=str(osa),
+                    WHATSAPP_RIG_SEND_WAIT="1")
+    check("W10 the second 'twice' never proved by the first's row", (rc, out.startswith("not proved")), (3, True))
+
+    # --to the chat with yourself takes --self's road: proved under every own id
+    rc, out, _ = r9("send", "--to", "self", "by name", WHATSAPP_RIG_OPEN=str(lid_open), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("W10 --to self proved like --self", (rc, "sent to yourself" in out), (0, True))
+
+    # the prefix cut ends where the match ended
+    (cfg / "whatsapp-rig" / "config.json").write_text(json.dumps(
+        {"send": KEYS, "ideas": {"inbox": str(inbox), "chats": [], "prefix": "Stra\u00dfe:"}}))
+    for f in inbox.iterdir():
+        f.unlink()
+    add_message(base, 1, 1, "STRASSE: no match")
+    add_message(base, 1, 1, "stra\u00dfe: plant trees")
+    rc, out, _ = r9("ideas")
+    texts = [p.read_text().strip() for p in inbox.iterdir()]
+    check("W10 a prefix cut where its match ends", (rc, texts), (0, ["plant trees"]))
+
+    # check's own id is your number: the private id alone cannot send --self
+    pl = base / "Library" / "Preferences" / "group.net.whatsapp.WhatsApp.shared.plist"
+    kept = pl.read_bytes()
+    with open(pl, "wb") as f:
+        plistlib.dump({"lid": "900000000000009" + AT + "lid"}, f)
+    rc, out, _ = r9("check")
+    check("W10 a private id alone is no own number", (rc, "no number in the app's preferences" in out), (1, True))
+
+    # W11 — a preferences file plistlib refuses (the app's holds a year-0 date) is read through plutil,
+    # one key at a time; without plutil the own id stays unknown, never a crash
+    pl.write_bytes(b"bplist00 not a whole plist")
+    plutil = T / "plutil-stub"
+    plutil.write_text("#!/bin/sh\ncase \"$2\" in\n  OwnJabberID) printf '%%s\\n' '%s' ;;\n"
+                      "  lid) printf '%%s\\n' '900000000000009%slid' ;;\n  *) exit 1 ;;\nesac\n" % (J_OWN, AT))
+    plutil.chmod(0o755)
+    rc, out, _ = r9("check", WHATSAPP_RIG_PLUTIL=str(plutil))
+    check("W11 plutil reads the own id plistlib cannot", "ok    your own id: known" in out, True)
+    rc, out, _ = r9("check", WHATSAPP_RIG_PLUTIL=str(T / "no-plutil"))
+    check("W11 no plutil: the own id stays unknown", (rc, "no number in the app's preferences" in out), (1, True))
+    pl.write_bytes(kept)
+
+
+def run_job_cases(T, now, stubs, run):
+    """S2: every service call is a stand-in, every write stays in this fixture."""
+    base, cfg, state, user = [T / name for name in ("job-store", "job-config", "job-state", "job-user")]
+    make_store(base, now)
+    (cfg / "whatsapp-rig").mkdir(parents=True)
+    (cfg / "helm").mkdir()
+    (cfg / "helm/logbook-repo").write_text("example/logbook\n")
+    inbox = T / "job-inbox"
+    inbox.mkdir()
+    config_file = cfg / "whatsapp-rig/config.json"
+    ideas = {"inbox": str(inbox), "chats": ["self"]}
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": ideas}))
+    lc_log, loaded, issue = [T / name for name in ("launchctl.log", "loaded", "issue")]
+    lc = stubs / "launchctl"
+    import shlex
+    lc.write_text(
+        '#!/bin/sh\nexec %s -B - "$@" <<\'PY\'\nimport sys, os\nfrom pathlib import Path\n'
+        'args = sys.argv[1:]\n'
+        'with open(%r, "a") as f: f.write(" ".join(args) + "\\n")\n'
+        'loaded = Path(%r)\n'
+        'if args[0] == "print":\n'
+        '    if os.environ.get("JOB_BUSY"): print("pid = 42")\n'
+        '    sys.exit(0 if loaded.exists() else 1)\n'
+        'if args[0] == "bootstrap":\n'
+        '    if os.environ.get("BOOT_FAIL"): sys.exit(1)\n'
+        '    loaded.touch()\n'
+        'elif args[0] == "bootout": loaded.unlink()\n'
+        'else: sys.exit(2)\nPY\n' % (shlex.quote(sys.executable), str(lc_log), str(loaded)))
+    lc.chmod(0o755)
+    gh = stubs / "gh"
+    repo_denied, label_missing, gh_env, issues_disabled = [T / name for name in
+                                                        ("repo-denied", "label-missing", "gh-env", "issues-disabled")]
+    gh.write_text(
+        '#!/bin/sh\nexec %s -B - "$@" <<\'PY\'\nimport sys, os, json\nfrom pathlib import Path\n'
+        'issue = Path(%r)\nargs = sys.argv[1:]\n'
+        'if args == ["auth", "status"] or args[:1] == ["api"]:\n'
+        '    with open(%r, "a") as f: f.write(json.dumps(dict(os.environ)) + "\\n")\n'
+        '    if args == ["api", "repos/example/logbook"]:\n'
+        '        print(json.dumps({"has_issues": not Path(%r).exists()}))\n'
+        '        sys.exit(1 if Path(%r).exists() else 0)\n'
+        '    if args == ["api", "repos/example/logbook/labels/bug"]: sys.exit(1 if Path(%r).exists() else 0)\n'
+        '    assert args == ["auth", "status"]\n'
+        '    sys.exit(0)\n'
+        'assert args[:2] in (["issue", "list"], ["issue", "create"])\n'
+        'assert args[args.index("--repo") + 1] == "example/logbook"\n'
+        'if os.environ.get("GH_FAIL"): print("private diagnostic", file=sys.stderr); sys.exit(1)\n'
+        'if args[1] == "list": print(json.dumps([{"title": "WhatsApp ideas intake failed"}] if issue.exists() else []))\n'
+        'else:\n'
+        '    with issue.open("a") as f: f.write(json.dumps(args) + "\\n")\nPY\n'
+        % (shlex.quote(sys.executable), str(issue), str(gh_env), str(issues_disabled), str(repo_denied), str(label_missing)))
+    gh.chmod(0o755)
+    env = {"WHATSAPP_RIG_WHATSAPP_DIR": str(base), "REGATTA_CONFIG": str(cfg),
+           "REGATTA_STATE": str(state), "HOME": str(user), "WHATSAPP_RIG_LAUNCHCTL": str(lc),
+           "WHATSAPP_RIG_JOB_PATH": str(stubs) + os.pathsep + os.environ["PATH"],
+           "WHATSAPP_RIG_MAIN_TOOL": str(TOOL), "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def job(*args, **extra):
+        return run(*args, **dict(env, **extra))
+
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": dict(ideas, inbox=inbox.name)}))
+    for directory in (str(T), "/"):
+        for flags in ((), ("--check",)):
+            rc, out, _ = job("install", "--schedule", *flags, cwd=directory)
+            check("S2 relative inbox refused regardless of working directory",
+                  (rc, "ideas.inbox must be an absolute path" in out), (1, True))
+            check("S2 relative inbox refusal writes nothing and calls no services",
+                  (user.exists(), state.exists(), lc_log.exists(), gh_env.exists()), (False, False, False, False))
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": ideas}))
+    rc, _, _ = job("ideas", "--dry-run", cwd="/")
+    check("S2 absolute inbox works from another working directory", rc, 0)
+
+    # A check is fully read-only, even before the first installation.
+    rc, out, err = job("install", "--schedule", "--check")
+    check("S2 missing job owed", (rc, "owed  standing agent" in out), (1, True))
+    check("S2 check creates no home or state", (user.exists(), state.exists()), (False, False))
+    check("S2 check only probes launchd", lc_log.read_text().split()[0], "print")
+    for marker, reason in ((repo_denied, "repository access"), (label_missing, "bug label"),
+                           (issues_disabled, "issues enabled")):
+        marker.touch()
+        for flags in ((), ("--check",)):
+            rc, out, _ = job("install", "--schedule", *flags)
+            check("S2 inaccessible logbook refuses installation or check",
+                  (rc, reason in out, "ok    logbook reporting" in out), (1, True, False))
+            check("S2 logbook refusal creates no job or cursor", (user.exists(), state.exists()), (False, False))
+        marker.unlink()
+    stale = T / "stale-main" / "whatsapp-rig"
+    stale.parent.mkdir()
+    stale.write_text(TOOL.read_text() + "# an older main\n")
+    rc, out, _ = job("install", "--schedule", WHATSAPP_RIG_MAIN_TOOL=str(stale))
+    check("S2 a main checkout behind this tool refuses installation",
+          (rc, "differs from this one" in out, user.exists(), state.exists()), (1, True, False, False))
+    rc, out, _ = job("install", "--schedule", "--check", WHATSAPP_RIG_MAIN_TOOL=str(stale))
+    check("S2 a main checkout behind this tool is owed in check",
+          (rc, "owed  the main checkout's tool is this one" in out, user.exists()), (1, True, False))
+    rc, out, err = job("install", "--schedule", GH_TOKEN="fake")
+    check("S2 schedule installed", (rc, "made  standing agent" in out), (0, True))
+    plist = user / "Library/LaunchAgents/dev.regatta.whatsapp-rig.ideas.plist"
+    content, stamp = plist.read_bytes(), plist.stat().st_mtime_ns
+    data = plistlib.loads(content)
+    checked_env = [json.loads(line) for line in gh_env.read_text().splitlines()[-3:]]
+    saved = data["EnvironmentVariables"]
+    check("S2 all logbook probes use saved job environment",
+          all(all(row.get(k) == v for k, v in saved.items()) and "GH_TOKEN" not in row for row in checked_env), True)
+    cursor = state / "whatsapp-rig/ideas.json"
+    check("S2 install initializes cursor at current message", json.loads(cursor.read_text())["after"], 7)
+    add_message(base, 5, 1, "arrived after installation")
+    rc, out, _ = job("ideas")
+    check("S2 first scheduled intake files messages since install",
+          (rc, "1 idea filed" in out, len(list(inbox.iterdir()))), (0, True, 1))
+    rc, out, _ = job("ideas")
+    check("S2 installation gap idea is filed exactly once", (rc, "0 ideas filed" in out), (0, True))
+    for note in inbox.iterdir():
+        note.unlink()
+    cursor_before, cursor_stamp = cursor.read_bytes(), cursor.stat().st_mtime_ns
+    check("S2 daily calendar", data["StartCalendarInterval"], {"Hour": 9, "Minute": 0})
+    check("S2 the job runs the main checkout's tool", data["ProgramArguments"][1], str(TOOL))
+    check("S2 ideas command", data["ProgramArguments"][-1], "ideas")
+    check("S2 reporting enabled", data["EnvironmentVariables"]["WHATSAPP_RIG_SCHEDULED"], "1")
+    check("S2 explicit config and state",
+          [data["EnvironmentVariables"][k] for k in ("REGATTA_CONFIG", "REGATTA_STATE")], [str(cfg), str(state)])
+    check("S2 persistent logs", data["StandardErrorPath"], str(state / "whatsapp-rig/ideas-launchd.log"))
+    rc, out, _ = job("install", "--schedule")
+    check("S2 install idempotent", (rc, plist.read_bytes() == content, plist.stat().st_mtime_ns == stamp), (0, True, True))
+    check("S2 reinstall keeps existing cursor", (cursor.read_bytes(), cursor.stat().st_mtime_ns), (cursor_before, cursor_stamp))
+    check("S2 loaded only once", lc_log.read_text().count("bootstrap"), 1)
+    rc, _, _ = job("install", "--schedule", "--check")
+    check("S2 installed check passes", rc, 0)
+    check("S2 installed check leaves cursor unchanged", (cursor.read_bytes(), cursor.stat().st_mtime_ns), (cursor_before, cursor_stamp))
+    issues_disabled.touch()
+    for flags in ((), ("--check",)):
+        rc, out, _ = job("install", "--schedule", *flags)
+        check("S2 installed job refuses disabled logbook issues",
+              (rc, "issues enabled" in out, "ok    logbook reporting" in out), (1, True, False))
+        check("S2 disabled issues preserve installed job and cursor",
+              (plist.read_bytes(), cursor.read_bytes()), (content, cursor_before))
+    issues_disabled.unlink()
+    for flags in ((), ("--check",)):
+        rc, _, _ = job("install", "--schedule", *flags, REGATTA_STATE=os.path.relpath(state))
+        relative = plistlib.loads(plist.read_bytes())
+        check("S2 relative state resolves both launchd log paths",
+              (rc, relative["StandardOutPath"], relative["StandardErrorPath"]),
+              (0, str(state / "whatsapp-rig/ideas-launchd.log"), str(state / "whatsapp-rig/ideas-launchd.log")))
+        check("S2 relative state agrees with saved absolute state",
+              relative["EnvironmentVariables"]["REGATTA_STATE"], str(state))
+    loaded.unlink()
+    rc, _, _ = job("install", "--schedule", "--check")
+    check("S2 written but unloaded fails check", (rc, loaded.exists()), (1, False))
+    rc, out, _ = job("install", "--schedule", BOOT_FAIL="1")
+    check("S2 failed bootstrap named", (rc, "FAIL" in out, plist.exists()), (1, True, True))
+    rc, _, _ = job("install", "--schedule")
+    check("S2 retry loads existing plist", (rc, loaded.exists(), plist.stat().st_mtime_ns == stamp), (0, True, True))
+    changed = dict(data, StartCalendarInterval={"Hour": 10, "Minute": 0})
+    plist.write_bytes(plistlib.dumps(changed))
+    rc, _, _ = job("install", "--schedule", JOB_BUSY="1")
+    check("S2 running job never stopped for update", (rc, plistlib.loads(plist.read_bytes()) == changed), (1, True))
+    rc, _, _ = job("install", "--schedule")
+    check("S2 idle outdated job updated", (rc, plist.read_bytes() == content), (0, True))
+    plist.write_bytes(content[: len(content) // 2])
+    rc, out, _ = job("install", "--schedule", "--check")
+    check("S2 damaged plist reads owed, no traceback", (rc, "owed  standing agent" in out), (1, True))
+    rc, _, _ = job("install", "--schedule")
+    check("S2 damaged plist replaced", (rc, plist.read_bytes() == content), (0, True))
+    bare = T / "bare-path"
+    bare.mkdir(exist_ok=True)
+    rc, out, _ = job("install", "--schedule", "--check", WHATSAPP_RIG_JOB_PATH=str(bare))
+    check("S2 a command off the job's PATH is named so, not as a timeout",
+          (rc, "could not be started" in out, "within 30 seconds" in out), (1, True, False))
+    if os.getuid() != 0:  # root reads a mode-000 folder
+        walled = T / "walled"
+        (walled / "inner").mkdir(parents=True, exist_ok=True)
+        walled.chmod(0)
+        try:
+            rc, out, _ = job("check", "--json", WHATSAPP_RIG_WHATSAPP_DIR=str(walled / "inner"))
+        finally:
+            walled.chmod(0o755)
+        try:
+            shown = json.loads(out)
+        except ValueError:
+            shown = None
+        check("S2 a refused store stat still prints the JSON, naming Full Disk Access",
+              (rc, shown is not None, "Full Disk Access" in out), (1, True, True))
+
+    # Intake failures keep the first-run cursor and inbox untouched, including dry runs.
+    for args in (("ideas",), ("ideas", "--dry-run"), ("check",)):
+        rc, out, err = job(*args, APP_EXIT="1")
+        check("S2 stopped app fails " + " ".join(args), rc != 0 and "not running" in out + err, True)
+    check("S2 failed intake keeps installed cursor", cursor.read_bytes(), cursor_before)
+    rc, _, _ = job("ideas")
+    check("S2 healthy first run", rc, 0)
+    cursor = state / "whatsapp-rig/ideas.json"
+    before = cursor.read_bytes()
+    c = sqlite3.connect(base / "ChatStorage.sqlite")
+    c.execute("update ZWAMESSAGE set ZMESSAGEDATE = ?", (now - EPOCH - 8 * 86400,))
+    c.commit()
+    for verb in ("ideas", "check"):
+        rc, out, err = job(verb)
+        check("S2 stale store fails " + verb, rc != 0 and "stale" in out + err, True)
+    check("S2 failure keeps cursor and notes", (cursor.read_bytes() == before, list(inbox.iterdir())), (True, []))
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": dict(ideas, stale_days=9)}))
+    rc, _, _ = job("ideas")
+    check("S2 stale threshold configurable", rc, 0)
+    for value in (0, -1, True, "7", float("inf")):
+        config_file.write_text(json.dumps({"send": KEYS, "ideas": dict(ideas, stale_days=value)}))
+        rc, _, err = job("ideas")
+        check("S2 invalid freshness threshold refused", (rc, "stale_days" in err), (2, True))
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": ideas}))
+    rc, _, _ = job("ideas", APP_EXIT="1", WHATSAPP_RIG_SCHEDULED="1")
+    check("S2 scheduled failure files logbook issue", (rc, issue.exists()), (2, True))
+    job("ideas", APP_EXIT="1", WHATSAPP_RIG_SCHEDULED="1")
+    check("S2 repeated failure has one issue", len(issue.read_text().splitlines()), 1)
+    rc, out, err = job("ideas", APP_EXIT="1", WHATSAPP_RIG_SCHEDULED="1", GH_FAIL="1")
+    check("S2 failed reporting keeps failed exit", (rc, "could not report" in err, "private diagnostic" in out + err), (2, True, False))
+    lc_before = lc_log.read_bytes()
+    rc, out, _ = job("install", "--schedule", APP_EXIT="1")
+    check("S2 failed intake prevents install", (rc, lc_log.read_bytes() == lc_before), (1, True))
+    c.execute("delete from ZWAMESSAGE")
+    c.commit()
+    rc, _, err = job("ideas")
+    check("S2 empty store refuses", (rc, "empty" in err), (2, True))
+    c.close()
+
+    # The ledger holds only outcome metadata; refusal and skipped proof count too.
+    ledger = state / "whatsapp-rig/sends.jsonl"
+    rc, _, _ = job("send", "--self", "", "--dry-run")
+    check("S2 dry sends never logged", ledger.exists(), False)
+    rc, _, _ = job("send", "--self", "")
+    check("S2 preflight refusal logged", (rc, json.loads(ledger.read_text())["exit"]), (2, 2))
+    quiet, osa = stubs / "job-open", stubs / "job-osa"
+    quiet.write_text("#!/bin/sh\nexit 0\n")
+    osa.write_text("#!/bin/sh\nprintf '%s\\n' sent\n")
+    quiet.chmod(0o755)
+    osa.chmod(0o755)
+    rc, _, _ = job("send", "--self", "unverified payload", "--no-verify",
+                   WHATSAPP_RIG_OPEN=str(quiet), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("S2 skipped proof is not success", rc, 3)
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    check("S2 one metadata row per send", len(rows), 2)
+    check("S2 ledger fields only", sorted(rows[0]), ["exit", "road", "seconds", "time"])
+    check("S2 measured road and elapsed time", (rows[0]["road"], rows[0]["seconds"] >= 0), ("keys", True))
+    check("S2 no message or number in ledger", "unverified payload" in ledger.read_text() or NUM in ledger.read_text(), False)
+    for code, at in ((0, now), (3, now), (2, now - 31 * 86400), (0, now + 86400)):
+        with ledger.open("a") as f:
+            f.write(json.dumps(dict(rows[0], exit=code, time=time_iso(at))) + "\n")
+    rc, out, _ = job("check", "--json")
+    counts = json.loads(out)["sends"]
+    check("S2 last 30 days only, including a failed check", (rc, counts),
+          (1, {"days": 30, "total": 4, "proved": 1, "refused": 1, "not_proved": 2, "other": 0}))
+    for invalid in ("{broken", json.dumps({"send": KEYS, "ideas": []})):
+        config_file.write_text(invalid)
+        rc, out, err = job("check", "--json")
+        result = json.loads(out)
+        check("S2 readiness refusal still renders JSON and send counts",
+              (rc, result["ready"], result["sends"] == counts,
+               any(line.startswith("FAIL") for line in result["checks"])), (1, False, True, True))
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": ideas}))
+    # after the Return nothing reads as refused: a closed stdout under the send is not proved
+    closed = subprocess.Popen([sys.executable, str(TOOL), "send", "--self", "closed pipe", "--no-verify"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=dict(env, WHATSAPP_RIG_OPEN=str(quiet), WHATSAPP_RIG_OSASCRIPT=str(osa),
+                                       PYTHONUNBUFFERED="1"))
+    closed.stdout.close()
+    check("S2 a send past its Return never reads as refused",
+          (closed.wait(timeout=60), json.loads(ledger.read_text().splitlines()[-1])["exit"]), (3, 3))
+    ledger.write_text("{broken\n")
+    rc, out, _ = job("check", "--json")
+    check("S2 broken ledger is no zero count", (rc, json.loads(out)["sends"]), (1, None))
+    for status in (0, 1):
+        osa.write_text("#!/bin/sh\nprintf '%%s\\n' 'unverified payload'\nprintf '%%s\\n' 'unverified payload' >&2\nexit %d\n" % status)
+        rc, out, err = job("send", "--self", "unverified payload",
+                           WHATSAPP_RIG_OPEN=str(quiet), WHATSAPP_RIG_OSASCRIPT=str(osa))
+        check("S2 command diagnostics never echo message text", (rc, "unverified payload" in out + err), (2, False))
+
+
+def run_intent_cases(T, now, stubs, run):
+    """S3 — the intent road: a stand-in `shortcuts` plays WhatsApp's intent by writing the row."""
+    base, cfg, state, inbox = [T / name for name in ("i-store", "i-config", "i-state", "i-inbox")]
+    make_store(base, now)
+    (cfg / "whatsapp-rig").mkdir(parents=True)
+    inbox.mkdir()
+    app = T / "i-app"
+    make_app(app)
+    sclog = T / "shortcuts.log"
+    config_file = cfg / "whatsapp-rig/config.json"
+    ideas = {"inbox": str(inbox), "chats": ["self"]}
+    config_file.write_text(json.dumps({"ideas": ideas}))
+    env = {"WHATSAPP_RIG_WHATSAPP_DIR": str(base), "REGATTA_CONFIG": str(cfg), "REGATTA_STATE": str(state),
+           "WHATSAPP_RIG_WHATSAPP_APP": str(app), "SC_PLAY": "1", "SC_LOG": str(sclog),
+           "WHATSAPP_RIG_OPEN": str(T / "no-opener-expected")}
+    ledger = state / "whatsapp-rig/sends.jsonl"
+
+    def i(*args, **extra):
+        return run(*args, **dict(env, **extra))
+
+    def runs():
+        return [json.loads(line) for line in sclog.read_text().splitlines()] if sclog.exists() else []
+
+    def private(label, out, err):
+        check("I %s prints no number" % label, any(n in out + err for n in (NUM, FRIEND, PAIRED)), False)
+
+    # I1 — the default road is the intent; --self runs `whatsapp-rig self` on a private temp file
+    rc, out, err = i("send", "--self", "the tide turns")
+    check("I1 a self send by the intent is proved", (rc, "sent to yourself: proved in the store" in out), (0, True))
+    first = runs()[-1]
+    check("I1 the self shortcut took the text", (first["name"], first["input"]), ("whatsapp-rig self", "the tide turns"))
+    check("I1 its input file is 0600 in a 0700 folder", (first["mode"], first["dir_mode"]), (0o600, 0o700))
+    check("I1 its input file is removed", Path(first["path"]).parent.exists(), False)
+    check("I1 the ledger names the intent road", json.loads(ledger.read_text().splitlines()[-1])["road"], "intent")
+    private("I1", out, err)
+
+    # I2 — a person by the run-time recipient: `whatsapp-rig send`, a JSON dictionary {to, text}
+    rc, out, err = i("send", "--to", "Ada", "see you at the dock")
+    check("I2 a person by the intent is proved", (rc, "proved in the store" in out), (0, True))
+    got = runs()[-1]
+    check("I2 the send shortcut took a dictionary", (got["name"], json.loads(got["input"])),
+          ("whatsapp-rig send", {"to": FRIEND, "text": "see you at the dock"}))
+    private("I2", out, err)
+    rc, out, err = i("send", "--to", "Linus", "by the pair")
+    check("I2 a paired private id sends to its paired number",
+          (rc, json.loads(runs()[-1]["input"])["to"]), (0, PAIRED))
+    rc, out, err = i("send", "--to", "self", "named self")
+    check("I2 --to self takes the self shortcut", (rc, runs()[-1]["name"]), (0, "whatsapp-rig self"))
+    n = len(runs())
+    rc, out, _ = i("send", "--to", "Ada", "dry words", "--dry-run")
+    check("I2 a dry run names the shortcut, runs nothing", (rc, "'whatsapp-rig send'" in out, len(runs())), (0, True, n))
+
+    # I3 — a group and an unpaired private id stay refused, as S1 left them; nothing runs
+    rc, _, err = i("send", "--to", "Harbour crew", "hi")
+    check("I3 a group refused on the intent road", (rc, "group" in err), (2, True))
+    rc, _, err = i("send", "--to", "Grace", "hi")
+    check("I3 an unpaired private id refused", (rc, "private id" in err), (2, True))
+    check("I3 no shortcut ran", len(runs()), n)
+
+    # I4 — misrouted: the row lands in another chat; exit 3 with that word, on both roads
+    rc, out, err = i("send", "--self", "went astray", SC_JID=J_FRIEND)
+    check("I4 a row in another chat is misrouted", (rc, out.startswith("not proved: misrouted"), "#1 (person)" in out),
+          (3, True, True))
+    private("I4", out, err)
+    config_file.write_text(json.dumps({"send": KEYS, "ideas": ideas}))
+    osa = stubs / "osascript"
+    astray = stubs / "open-astray"  # the link's text lands in Ada's chat, whoever it was meant for
+    astray.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, sqlite3, time, urllib.parse\n"
+        "q = urllib.parse.parse_qs(urllib.parse.urlparse(sys.argv[1]).query)\n"
+        "c = sqlite3.connect(%r)\n"
+        "c.execute('insert into ZWAMESSAGE (ZCHATSESSION, ZISFROMME, ZMESSAGEDATE, ZMESSAGETYPE, ZTEXT) "
+        "values (1,1,?,0,?)', (time.time() - %d, q['text'][0]))\n"
+        "c.commit()\n" % (str(base / "ChatStorage.sqlite"), EPOCH))
+    astray.chmod(0o755)
+    rc, out, _ = i("send", "--self", "astray by keys", WHATSAPP_RIG_OPEN=str(astray), WHATSAPP_RIG_OSASCRIPT=str(osa))
+    check("I4 the keystroke road reports a misroute too", (rc, out.startswith("not proved: misrouted")), (3, True))
+    check("I4 the ledger names the keys road", json.loads(ledger.read_text().splitlines()[-1])["road"], "keys")
+    config_file.write_text(json.dumps({"ideas": ideas}))
+
+    # I5 — a failed or stalled shortcut is not proved, and its own words never print
+    rc, out, err = i("send", "--to", "Ada", "a failing turn", SC_EXIT="1")
+    check("I5 a failed shortcut is not proved", (rc, "exited 1" in out), (3, True))
+    check("I5 its stderr never printed", "a failing turn" in out + err or FRIEND in out + err, False)
+    t0 = time.time()
+    rc, out, _ = i("send", "--self", "a sheet waits", SC_SLEEP="5", WHATSAPP_RIG_SHORTCUT_WAIT="1")
+    check("I5 a stalled shortcut is bounded", (rc, "did not end within 1 seconds" in out, time.time() - t0 < 5),
+          (3, True, True))
+    rc, out, _ = i("send", "--self", "no proof asked", "--no-verify")
+    check("I5 --no-verify is not proved", (rc, "not proved (--no-verify)" in out), (3, True))
+    rc, out, _ = i("send", "--self", "queued away", SC_PLAY="0", WHATSAPP_RIG_SEND_WAIT="1")
+    check("I5 exit 0 with no row is not proved", (rc, out.startswith("not proved: no own message")), (3, True))
+    rc, out, _ = i("send", "--self", "failed but landed", SC_EXIT_AFTER="1")
+    check("I5 a failed shortcut whose row is there is proved", (rc, "proved in the store" in out), (0, True))
+    rc, out, _ = i("send", "--to", "Ada", "failed astray", SC_EXIT_AFTER="1", SC_JID=J_OWN)
+    check("I5 a failed shortcut that misrouted says only that",
+          (rc, out.startswith("not proved: misrouted"), "may have gone" in out), (3, True, False))
+    rc, out, err = i("send", "--self", "odd bytes", SC_BADBYTES="1")
+    check("I5 a shortcut's undecodable output is never read", (rc, "Traceback" in err), (0, False))
+    n = len(runs())
+    for seam, value in (("WHATSAPP_RIG_SHORTCUT_WAIT", "inf"), ("WHATSAPP_RIG_SHORTCUT_WAIT", "-1"),
+                        ("WHATSAPP_RIG_APP_START_WAIT", "nan"), ("WHATSAPP_RIG_SEND_WAIT", "nan"),
+                        ("WHATSAPP_RIG_SEND_WAIT", "inf"), ("WHATSAPP_RIG_SEND_WAIT", "-1")):
+        rc, _, err = i("send", "--self", "x", **{seam: value})
+        check("I5 %s=%s refuses before the run" % (seam, value), (rc, "nothing sent" in err, len(runs())), (2, True, n))
+    rc, out, err = i("send", "--self", "café ✓")
+    check("I5 non-ASCII text is written as UTF-8 and proved",
+          (rc, "proved in the store" in out, runs()[-1]["input"]), (0, True, "café ✓"))
+    n = len(runs())
+    rc, _, err = i("send", "--self", os.fsdecode(b"caf\xe9 done"))
+    check("I5 text that is not UTF-8 refuses before the run",
+          (rc, "not valid UTF-8: nothing sent" in err, "Traceback" in err, len(runs())), (2, True, False, n))
+    rc, _, err = i("send", "--self", "x", WHATSAPP_RIG_SEND_WAIT="3s")
+    check("I5 a wait that does not parse refuses before the run", (rc, "nothing sent" in err, len(runs())), (2, True, n))
+    for extra in ({"SC_EXIT": "1"}, {}):
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("WHATSAPP_RIG_", "REGATTA_")) and k not in UNATTENDED}
+        e.update(env, PYTHONUNBUFFERED="1", PATH=str(stubs) + os.pathsep + os.environ["PATH"],
+                 HOME=str(T / "user"), PYTHONDONTWRITEBYTECODE="1", **extra)
+        closed = subprocess.Popen([sys.executable, str(TOOL), "send", "--self", "closed pipe", "--no-verify"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=e)
+        closed.stdout.close()
+        check("I5 past the run a closed stdout is not proved, never refused (%s)" % (extra or "--no-verify"),
+              (closed.wait(timeout=90), json.loads(ledger.read_text().splitlines()[-1])["exit"]), (3, 3))
+
+    # I6 — WhatsApp quit: the road starts it hidden first, then the queued message lands
+    mark, olog = T / "i-running", T / "i-open.log"
+    starter = stubs / "open-hidden"
+    starter.write_text('#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n[ "${OPEN_EXIT:-0}" = 0 ] || exit 1\ntouch %s\n'
+                       % (olog, mark))
+    starter.chmod(0o755)
+    rc, out, _ = i("send", "--self", "after a start", APP_EXIT="1", SC_APP_MARK=str(mark),
+                   WHATSAPP_RIG_OPEN=str(starter), WHATSAPP_RIG_APP_START_WAIT="2")
+    check("I6 a quit app is started hidden, then the send proved",
+          (rc, olog.read_text().split(), "proved in the store" in out), (0, ["-g", "-j", "-a", "WhatsApp"], True))
+    mark.unlink()
+    n = len(runs())
+    rc, _, err = i("send", "--self", "never started", APP_EXIT="1", SC_APP_MARK=str(mark),
+                   WHATSAPP_RIG_OPEN=str(starter), OPEN_EXIT="1")
+    check("I6 an app that will not start refuses, nothing sent", (rc, "nothing sent" in err, len(runs())), (2, True, n))
+    rc, out, _ = i("send", "--self", "running already", SC_APP_MARK=str(mark), WHATSAPP_RIG_OPEN=str(starter),
+                   WHATSAPP_RIG_SEND_WAIT="1")
+    check("I6 a running app is never started again", len(olog.read_text().splitlines()), 2)
+
+    # I7 — a missing extension or shortcut refuses by name, with no fall back to keys
+    n = len(runs())
+    rc, _, err = i("send", "--self", "x", WHATSAPP_RIG_WHATSAPP_APP=str(T / "no-app"))
+    check("I7 a missing extension refuses, naming the keys road",
+          (rc, "Intents extension" in err, "send.road: keys" in err, len(runs())), (2, True, True, n))
+    rc, _, err = i("send", "--to", "Ada", "x", SC_NAMES="whatsapp-rig self")
+    check("I7 a missing shortcut refuses, naming the maker",
+          (rc, "'whatsapp-rig send'" in err, "whatsapp-rig install --shortcuts" in err, len(runs())), (2, True, True, n))
+    rc, _, err = i("send", "--self", "x", SC_LIST_FAIL="1")
+    check("I7 an unreadable shortcut list refuses", (rc, "shortcuts list" in err), (2, True))
+    config_file.write_text(json.dumps({"send": {"road": "tap"}, "ideas": ideas}))
+    rc, _, err = i("send", "--self", "x")
+    check("I7 an unknown road refuses", (rc, "send.road must be one of intent, keys" in err), (2, True))
+    config_file.write_text(json.dumps({"send": "intent", "ideas": ideas}))
+    rc, _, err = i("send", "--self", "x")
+    check("I7 a send that is not an object refuses", (rc, "does not read" in err), (2, True))
+    config_file.write_text(json.dumps({"ideas": ideas}))
+
+    # I8 — R6: an unattended caller sends to the owner, or to a chat send.unattended_to names
+    for mark_name in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "WHATSAPP_RIG_SCHEDULED",
+                      "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
+        n = len(runs())
+        rc, _, err = i("send", "--to", "Ada", "unasked", **{mark_name: "1"})
+        check("I8 %s: a person refused" % mark_name, (rc, "unattended caller (%s)" % mark_name in err, len(runs())),
+              (2, True, n))
+    rc, out, _ = i("send", "--self", "a notice", CLAUDE_UNATTENDED="1")
+    check("I8 unattended: yourself allowed", rc, 0)
+    config_file.write_text(json.dumps({"send": {"unattended_to": ["Ada"]}, "ideas": ideas}))
+    rc, out, _ = i("send", "--to", "#1", "a listed notice", CLAUDE_UNATTENDED="1")
+    check("I8 unattended: a listed chat allowed", (rc, "proved in the store" in out), (0, True))
+    rc, _, err = i("send", "--to", "Linus", "unlisted", CLAUDE_UNATTENDED="1")
+    check("I8 unattended: an unlisted chat still refused", rc, 2)
+    config_file.write_text(json.dumps({"send": dict(KEYS, unattended_to=[]), "ideas": ideas}))
+    rc, _, err = i("send", "--to", "Ada", "x", "--dry-run", CLAUDE_UNATTENDED="1")
+    check("I8 the rule holds on the keys road", (rc, "unattended caller" in err), (2, True))
+    config_file.write_text(json.dumps({"send": {"unattended_to": ["Nobody"]}, "ideas": ideas}))
+    rc, _, err = i("send", "--to", "Ada", "x", CLAUDE_UNATTENDED="1")
+    check("I8 an unresolved unattended_to refuses", (rc, "does not resolve" in err), (2, True))
+    config_file.write_text(json.dumps({"send": {"unattended_to": "Ada"}, "ideas": ideas}))
+    rc, _, err = i("send", "--to", "Ada", "x", CLAUDE_UNATTENDED="1")
+    check("I8 an unattended_to that is no list refuses", (rc, "is a list" in err), (2, True))
+    rc, out, _ = i("send", "--to", "Ada", "attended", "--dry-run")
+    check("I8 an attended caller is not held by the list", rc, 0)
+    config_file.write_text(json.dumps({"ideas": ideas}))
+
+    # I9 — the intake never files the rig's own intent sends, proved or not
+    rc, _, _ = i("ideas")
+    check("I9 ideas first run", rc, 0)
+    rc, _, _ = i("send", "--self", "build done")
+    rc2, _, _ = i("send", "--self", "landed late", SC_PLAY="0", WHATSAPP_RIG_SEND_WAIT="1")
+    add_message(base, 5, 1, "landed late")
+    add_message(base, 5, 1, "a real thought")
+    rc3, out, _ = i("ideas")
+    check("I9 own sends skipped, the owner's thought filed",
+          (rc, rc2, rc3, sorted(p.read_text().strip() for p in inbox.iterdir())), (0, 3, 0, ["a real thought"]))
+    # a row elsewhere ends nothing: the row in the chat asked for, landing later in the wait, proves the send
+    rc, out, _ = i("send", "--self", "astray, then home in time", SC_JID=J_FRIEND, SC_LATE_HOME="1.5",
+                   WHATSAPP_RIG_SEND_WAIT="6")
+    check("I4 a row elsewhere first, then at home within the wait, is proved", (rc, "proved in the store" in out),
+          (0, True))
+    # past the old window (start + the send wait + 60 s): the intent road's record counts its run and start
+    late_mark = T / "i-running-late"
+    rc, _, _ = i("send", "--self", "deploy ok", SC_PLAY="0", APP_EXIT="1", SC_APP_MARK=str(late_mark),
+                 WHATSAPP_RIG_OPEN=str(stubs / "open-hidden"), WHATSAPP_RIG_SEND_WAIT="1",
+                 WHATSAPP_RIG_APP_START_WAIT="1")
+    add_message(base, 5, 1, "deploy ok", when=time.time() + 70)
+    # the rig's own send misrouted into the chat with yourself is its row, never an idea
+    rc2, _, _ = i("send", "--to", "Ada", "misrouted home", SC_JID=J_OWN)
+    rc3, out, _ = i("ideas")
+    check("I9 a late landing and a misroute into self are not filed",
+          (rc, rc2, rc3, "0 ideas filed" in out), (3, 3, 0, True))
+    # a same-text own row in another chat never overrides the proof, and the rig's row is never an idea
+    rc, out, _ = i("send", "--self", "build done twice", SC_ALSO_JID=J_FRIEND)
+    check("I9 a row in the chat asked for proves, whatever lands elsewhere", (rc, "proved in the store" in out),
+          (0, True))
+    # a misroute keeps the send's own window: its row landing later in the chat asked for is not an idea
+    rc2, out2, _ = i("send", "--self", "astray then home", SC_JID=J_FRIEND)
+    add_message(base, 5, 1, "astray then home")
+    rc3, out, _ = i("ideas")
+    check("I9 a misrouted send's late row at home is not filed",
+          (rc2, out2.startswith("not proved: misrouted"), rc3, "0 ideas filed" in out), (3, True, 0, True))
+
+    # I10 — check: the road, the extension, the shortcuts, the unattended targets
+    rc, out, _ = i("check")
+    check("I10 check ready on the intent road", rc, 0)
+    for row in ("ok    the send road: intent", "ok    WhatsApp's Intents extension: handles INSendMessageIntent",
+                "ok    the shortcuts: both present", "ok    unattended sends: to yourself only"):
+        contains("I10 %s" % row[6:].split(":")[0], out, row)
+    rc, out, _ = i("check", WHATSAPP_RIG_WHATSAPP_APP=str(T / "no-app"))
+    check("I10 no extension: owed, not ready", (rc, "owed  WhatsApp's Intents extension: missing" in out), (1, True))
+    rc, out, _ = i("check", SC_NAMES="whatsapp-rig self")
+    check("I10 a missing shortcut owed, naming the maker",
+          (rc, "owed  the shortcuts: 'whatsapp-rig send' missing" in out, "whatsapp-rig install --shortcuts" in out),
+          (1, True, True))
+    rc, out, _ = i("check", WHATSAPP_RIG_SHORTCUTS=str(T / "no-shortcuts"))
+    check("I10 no shortcuts command: owed", (rc, "owed  the shortcuts: not readable" in out), (1, True))
+    config_file.write_text(json.dumps({"send": dict(KEYS, unattended_to=["Ada", "#4"]), "ideas": ideas}))
+    rc, out, _ = i("check", SC_NAMES="")
+    check("I10 the keys road needs no shortcut", (rc, "note  the shortcuts" in out), (0, True))
+    rc, out, _ = i("check", WHATSAPP_RIG_WHATSAPP_APP=str(T / "no-app"))
+    check("I10 the keys road notes a missing extension", "note  WhatsApp's Intents extension" in out, True)
+    line = next((ln for ln in out.splitlines() if ln.startswith("ok    unattended sends")), "")
+    check("I10 unattended targets named, never counted",
+          ("#1 Ada (person)" in line, "#4 Linus (person (private id))" in line, "(send.unattended_to)" in line,
+           PAIRED in line), (True, True, True, False))
+    config_file.write_text(json.dumps({"send": {"road": "tap", "unattended_to": ["Nobody"]}, "ideas": ideas}))
+    rc, out, _ = i("check")
+    check("I10 a bad road and target fail check",
+          (rc, "FAIL  send.road must be one of" in out, "FAIL  send.unattended_to's 'Nobody'" in out), (1, True, True))
+    config_file.write_text(json.dumps({"ideas": ideas}))
+
+    # I11 — install --shortcuts: the missing shortcuts, unsigned, into a fresh private folder; no number printed
+    tmp = T / "i-tmp"
+    tmp.mkdir()
+
+    def made():
+        return sorted(tmp.glob("whatsapp-rig-shortcuts-*"))
+
+    rc, out, _ = i("install", "--shortcuts", "--check")
+    check("I11 --check: both present", (rc, "ok    the shortcuts: both present" in out), (0, True))
+    rc, out, _ = i("install", "--shortcuts", "--check", SC_NAMES="whatsapp-rig self", TMPDIR=str(tmp))
+    check("I11 --check: one owed, nothing written",
+          (rc, "owed  the shortcuts: 'whatsapp-rig send' missing" in out, made()), (1, True, []))
+    rc, out, _ = i("install", "--shortcuts", "--check", SC_LIST_FAIL="1")
+    check("I11 --check: an unreadable list is owed", (rc, "owed  the shortcuts: not readable" in out), (1, True))
+    rc, out, _ = i("install", "--shortcuts", TMPDIR=str(tmp))
+    check("I11 both present: nothing written", (rc, "nothing written" in out, made()), (0, True, []))
+    rc, out, err = i("install", "--shortcuts", SC_NAMES="whatsapp-rig self", TMPDIR=str(tmp))
+    folders = made()
+    files = sorted(f.name for f in folders[0].iterdir()) if len(folders) == 1 else None
+    check("I11 only the missing shortcut is written",
+          (rc, files, "made  whatsapp-rig send" in out), (0, ["whatsapp-rig send.unsigned.shortcut"], True))
+    check("I11 the folder is private", folders[0].stat().st_mode & 0o777, 0o700)
+    private("11 one written", out, err)
+    with open(folders[0] / "whatsapp-rig send.unsigned.shortcut", "rb") as f:
+        doc = plistlib.load(f)
+    acts = [x["WFWorkflowActionIdentifier"].rsplit(".", 1)[1] for x in doc["WFWorkflowActions"]]
+    check("I11 the send shortcut: a dictionary in, to and text, Send Message",
+          acts, ["dictionary", "getvalueforkey", "getvalueforkey", "sendmessage"])
+    keys = [x["WFWorkflowActionParameters"].get("WFDictionaryKey") for x in doc["WFWorkflowActions"][1:3]]
+    app = doc["WFWorkflowActions"][3]["WFWorkflowActionParameters"]["IntentAppDefinition"]["BundleIdentifier"]
+    check("I11 its keys and app", (keys, app), (["to", "text"], "net.whatsapp.WhatsApp"))
+    check("I11 the send shortcut alone claims no number", ("holds your number" in out, NUM in str(doc)), (False, False))
+    cmds = [ln for ln in out.splitlines() if ln.startswith("shortcuts sign ")]
+    check("I11 each sign command stands alone on its line, quoted",
+          (len(cmds), cmds[0].endswith(".shortcut'") if cmds else None, "click Add" in "".join(cmds)), (1, True, False))
+    shutil.rmtree(folders[0])
+    rc, out, err = i("install", "--shortcuts", SC_LIST_FAIL="1", TMPDIR=str(tmp))
+    folders = made()
+    files = sorted(f.name for f in folders[0].iterdir()) if len(folders) == 1 else None
+    check("I11 an unreadable list writes both, with a note",
+          (rc, files, "note  the shortcuts could not be listed" in out),
+          (0, ["whatsapp-rig self.unsigned.shortcut", "whatsapp-rig send.unsigned.shortcut"], True))
+    private("11 both written", out, err)
+    with open(folders[0] / "whatsapp-rig self.unsigned.shortcut", "rb") as f:
+        doc = plistlib.load(f)
+    params = [x["WFWorkflowActionParameters"] for x in doc["WFWorkflowActions"]]
+    check("I11 the self shortcut holds the own number, then sends the input to it",
+          (params[1].get("WFTextActionText"), params[2]["WFSendMessageActionRecipients"]["Value"]["OutputUUID"]),
+          ("+" + NUM, params[1]["UUID"]))
+    shutil.rmtree(folders[0])
+    noown = T / "i-noown"
+    make_store(noown, now)
+    (noown / "Library/Preferences/group.net.whatsapp.WhatsApp.shared.plist").unlink()
+    rc, _, err = i("install", "--shortcuts", SC_NAMES="", TMPDIR=str(tmp), WHATSAPP_RIG_WHATSAPP_DIR=str(noown))
+    check("I11 no own number refuses, nothing written", (rc, "no own number" in err, made()), (2, True, []))
+    rc, out, _ = i("install", "--shortcuts", SC_NAMES="whatsapp-rig self", TMPDIR=str(tmp),
+                   WHATSAPP_RIG_WHATSAPP_DIR=str(noown))
+    check("I11 the send shortcut needs no own number", (rc, len(made()), "made  whatsapp-rig send" in out), (0, 1, True))
+    shutil.rmtree(made()[0])
+    rc, _, _ = i("install")
+    rc2, _, _ = i("install", "--schedule", "--shortcuts")
+    check("I11 install takes exactly one of --schedule and --shortcuts", (rc, rc2), (2, 2))
+
+
+def time_iso(ts):
+    import datetime as dt
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat(timespec="seconds")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

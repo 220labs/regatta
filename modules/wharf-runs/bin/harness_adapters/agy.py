@@ -12,7 +12,8 @@ records whose agy still runs. A conversation agy ran itself (its TUI, Orca) is n
 
     HARNESS_RUNS_DIR (default: Library/Logs/claude-weekly/harness-runs/ in the home folder, on Linux too: dispatch-rc reads it)
         agy-<stamp>-<name>-<id>.json      the record: run, thread (agy's conversation id), pid, proc_start, cwd,
-                                          branch, repo, model, effort, account, seen, sent, started, ended, exit,
+                                          branch, repo, model, effort (asked), effort_run (sent), account, seen,
+                                          sent, started, ended, exit,
                                           status, end_reason, last_message, turns, denied_actions, usage, mode,
                                           dispatched — the wrapper its only writer once agy runs
         agy-<stamp>-<name>-<id>.jsonl     agy's own events, as printed
@@ -22,7 +23,8 @@ records whose agy still runs. A conversation agy ran itself (its TUI, Orca) is n
     <id>: six hex characters, the .json made exclusively, so two starts in one second never collide.
 
 The command, every time: `agy --input-format stream-json --output-format stream-json --mode MODE --sandbox
---log-file <run>.agy.log [--model M] [--effort E] [--conversation <id>] -p=` in the worktree, with CLAUDECODE,
+--log-file <run>.agy.log [--model M] [--effort E] [--conversation <id>] -p=` in the worktree (E the level M's name
+fixes, and on Neon or Hydrogen M the id of the asked level: `model_for`, `effort_for`), with CLAUDECODE,
 CLAUDE_CONFIG_DIR and CLAUDE_CODE_SESSION_ID unset (an agy worker is no Claude Code session) and PLAN_HARNESS=agy.
 `-p` takes a value (1.4.2: "-p took "--input-format" as its prompt"), so `-p=` gives it an empty one and the
 prompt arrives as one NDJSON line on stdin, `{"event": "user", "message": {"role": "user", "content": PROMPT}}`:
@@ -40,20 +42,20 @@ Seen in four model runs on 1.4.2 (2026-10-17, a scratch repo, the owner's own lo
 - exit codes (agy's changelog): 0 done, 1 error or interrupted, 2 usage error, 3 a model or agent API failure.
 
 What bounds an unattended agy run, each checked before agy starts (exit 2, nothing started):
-- bin/harness's guard(): the contract's `physical: none`, the public-repo rule Codex meets (a plan login stays
+- bin/harness's guard(): the public-repo rule Codex meets (a plan login stays
   out of scripts in a public repo), the core's vendor_refusal (a confidential or guarded repo only on a login its
   tenant owns, `account pick --provider antigravity`), the spawn gate, the depth cap and the run cap.
 - this file: a `.claude/worktrees/` worktree on a claude/* branch, never a primary checkout, never main
   (_worktree); `account pick --provider antigravity --repo <checkout>` naming a login (_pick; an e-mail it names
-  is checked against agy's log before the prompt goes in, nothing sent otherwise — inert today, as no Antigravity
-  row names one); agy's hooks.json carrying the
+  from logins.json or the row is checked against agy's log before the prompt goes in, nothing sent otherwise); agy's hooks.json carrying the
   guards entry vendor-hooks writes, enabled (_guards_why: checkpoint and the secrets guard on every tool call);
   an agy whose --help lists --sandbox (sandbox_flag).
 - MODE: `accept-edits` (edits, every shell command soft-denied: the branch's probe, `ls` included), unless
   `<config>/wharf-runs/agy-mode` says `auto` (agy's edits-and-safe-commands mode; "not available for this
   account" on the owner's login in 1.4.2). Never `--dangerously-skip-permissions`: whether an unattended agy build
   may run commands is the owner's call (TODO.md [agy-mode]). `--sandbox` keeps a command off files outside the workspace while the model does not ask to leave it,
-  and git does not run inside it in a linked worktree (its git dir lies outside): the branch's probes.
+  and on this harness road git does not run inside it in a linked worktree (its git dir lies outside, and no
+  `--add-dir` is passed here; agybuild.py passes `git_dirs`): the branch's probes.
 
 The run record's `dispatched` is HARNESS_DISPATCHED (dispatch's run record, which counts the run's slot);
 harness_live() leaves such a run out, so dispatch-rc's count holds each run once.
@@ -67,6 +69,8 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -78,7 +82,7 @@ _FINAL = ("completed", "failed", "canceled")
 TEXT_CAP = 4000
 PROMPT_CAP = 160 * 1024   # bytes: under the ~187 KB where `agy -p` cut a prompt without a word (the brief's trap)
 MODES = ("accept-edits", "auto")
-WHO = re.compile(r"OAuth: authenticated successfully as (\S+)")
+WHO = re.compile(r'(?:OAuth: authenticated successfully|Print mode: authenticated|Headless auth: authenticated) as "?([^"\s]+)"?')
 
 
 def _home():
@@ -138,6 +142,8 @@ def mode():
 
 def sandbox_flag(agy=None):
     """None when this agy's --help lists --sandbox, else why not (the run refuses without it)."""
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+        return "agy sandbox is supported on macOS and Linux only"
     agy = agy or exe()
     if not agy:
         return "no agy here (.local/bin/agy in the home folder, PATH)"
@@ -150,8 +156,97 @@ def sandbox_flag(agy=None):
     return None
 
 
+def sandbox_log_why(log, stderr=""):
+    """Linux agy 1.5.2 can enable print-mode sandboxing after saying it is unavailable.
+    Require the startup message and refuse its failure message before sending any task.
+    macOS keeps its existing native sandbox road.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with open(log, errors="replace") as f:
+            text = f.read() + "\n" + stderr
+    except OSError:
+        text = stderr
+    if "terminal sandbox unavailable" in text.lower():
+        return ("agy Linux sandbox unavailable: on Ubuntu, install an AppArmor profile granting userns to "
+                "the agy binary (%s), then restart agy and retry; never run a sandbox-less build" % exe())
+    if "Print mode: enabling terminal sandbox for this session" not in text:
+        return "agy Linux sandbox startup was not confirmed: no task sent; check agy's native sandbox support"
+    return None
+
+
+def sandbox_probe(env, cwd=None):
+    """No model call: empty stdin, an init event and the native sandbox's startup diagnostics.
+    The flag alone is no Linux pre-flight: Ubuntu's userns restriction makes agy fail open.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="agy-sandbox.") as tmp:
+            log = os.path.join(tmp, "startup.log")
+            argv = _argv({}, log, None)
+            # the run's own init budget and a margin: a probe shorter than the run refused an agy the run would take
+            r = subprocess.run(argv, input="", capture_output=True, text=True, timeout=_init_wait() + 10, env=env,
+                               cwd=cwd or tmp)
+            why = sandbox_log_why(log, r.stderr)
+            if why:
+                return why
+            if r.returncode:
+                return "agy Linux sandbox probe did not exit successfully with empty stdin: no task sent"
+            events = []
+            for line in r.stdout.splitlines():
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    pass
+            if not any(isinstance(e, dict) and e.get("event") == "init" for e in events):
+                return "agy Linux sandbox probe produced no init with empty stdin: no task sent"
+    except (OSError, subprocess.TimeoutExpired):
+        return "agy Linux sandbox probe did not finish with empty stdin: no task sent"
+    return None
+
+
 def _gemini():
-    return os.environ.get("GEMINI_CLI_HOME") or os.path.join(_home(), ".gemini")
+    return ((None if sys.platform.startswith("linux") else os.environ.get("GEMINI_CLI_HOME"))
+            or os.path.join(_home(), ".gemini"))
+
+
+def builder_wall(owner_of=None, linux=None, receipt=None, cli="agy"):
+    """Linux: None where this uid is a builder user walled off from its owner, else why (the Argon design's D1, answered
+    B for Linux nodes on 2026-11-07). An agy run never runs as a node's own user, which holds the owner's knowledge
+    repos, the Claude logins, its .codex and the gh token: the wall is the kernel's, not a guard's word, so a uid that
+    can list or search its owner's home is refused before agy starts. The owner is the make receipt's
+    (`wharf-runs/builder-source`, builder-host's; dispatch-rc's builder_state reads the same file). The one rule for
+    both agy roads: this harness road (`dispatch BRANCH --harness agy`, `harness run --harness agy`) and the vendor
+    launcher's (agybuild.builder_wall, which passes its own OWNER_OF). A Mac's builder is judged by its host's own
+    make (builder-host check), so a Mac answers None here. RECEIPT: the receipt's path, the config dir's by default
+    (the harness road's tests name theirs in HARNESS_AGY_RECEIPT: a file in this user's own config dir is this user's
+    to write either way, so naming another grants nothing the wall did not). CLI names the vendor in the reasons alone:
+    the vendor road's Codex pre-flight meets this same wall on Linux (vendorlib.preflight, since linux-builder-host)."""
+    import pwd
+    if not (sys.platform.startswith("linux") if linux is None else linux):
+        return None
+    try:
+        import common
+        with open(receipt or os.path.join(str(common.CONFIG), "wharf-runs", "builder-source"), encoding="utf-8") as f:
+            owner = json.load(f)["owner"]
+        if not isinstance(owner, str) or not owner:
+            raise ValueError("no owner")
+    except (ImportError, OSError, ValueError, KeyError, TypeError):
+        return ("no %s builder user here: on Linux %s %s build runs only as a builder user walled off from the "
+                "node's own (D1-B; node-up makes the user, its builder host's receipt names the owner)"
+                % (cli, "an" if cli[:1] in "aeiou" else "a", cli))
+    try:
+        pw = (owner_of or pwd.getpwnam)(owner)
+    except KeyError:
+        return "%s builder: its owner %s is no user here" % (cli, owner)
+    if pw.pw_uid == os.getuid():
+        return "%s builder: this is the node's own user %s, never a builder (D1-B)" % (cli, owner)
+    if os.access(pw.pw_dir, os.R_OK) or os.access(pw.pw_dir, os.X_OK):
+        return ("%s builder: this user can read its owner %s's home %s; close it to others (chmod o-rwx) and take "
+                "this user out of the owner's groups, as node-up does" % (cli, owner, pw.pw_dir))
+    return None
 
 
 def _guards_why():
@@ -304,6 +399,7 @@ def _run_record(ctx, path, rec):
               "error": rec.get("error"), "topic": rec.get("name"), "repo": rec.get("repo"), "exit": rec.get("exit"),
               "native_login": rec.get("seen"), "denied_actions": rec.get("denied_actions") or None,
               "agy_log": rec.get("agy_log"), "mode": rec.get("mode"), "sandbox": rec.get("sandbox"),
+              "requested_effort": rec.get("effort"),
               "dispatched": rec.get("dispatched"), "usage": rec.get("usage"),
               "end_reason": (rec.get("end_reason") or ("gone: no end recorded" if not live else None)) if state in _FINAL else None,
               "ended_at": rec.get("ended")}
@@ -311,7 +407,9 @@ def _run_record(ctx, path, rec):
             "machine": ctx.machine if ctx else None, "cwd": rec.get("cwd"), "branch": rec.get("branch"),
             "pid": rec.get("pid") if live else None, "started_at": rec.get("started"),
             "updated_at": rec.get("updated") or rec.get("ended") or rec.get("started"), "state": state,
-            "attention": None, "model": rec.get("model"), "effort": rec.get("effort"), "title": rec.get("name"),
+            "attention": None, "model": rec.get("model"),
+            # the effort agy was sent (its name caps it), as codex.py reports the one observed; the asked one in native
+            "effort": rec.get("effort_run") or rec.get("effort"), "title": rec.get("name"),
             "attach": None, "native": {k: v for k, v in native.items() if v is not None}}
 
 
@@ -381,6 +479,21 @@ def _worktree(ctx, cwd):
     return branch, real(top)
 
 
+def git_dirs(cwd):
+    """The worktree's git folders (`--git-dir` and `--git-common-dir`, real paths) outside `cwd`, each once and none
+    already inside another: `agybuild.py` hands them via `--add-dir` paired with `git_trust` so builder turns can commit
+    in a linked worktree without leaving the sandbox."""
+    top = os.path.realpath(cwd)
+    raw = []
+    for flag in ("--git-dir", "--git-common-dir"):
+        p = _git(cwd, "rev-parse", "--path-format=absolute", flag)
+        if p:
+            rp = os.path.realpath(p)
+            if os.path.commonpath([rp, top]) != top and rp not in raw:
+                raw.append(rp)
+    return [p for p in raw if not any(p != q and os.path.commonpath([p, q]) == q for q in raw)]
+
+
 def _pick(ctx, req, cwd):
     """(label, e-mail or None) of the agy login bin/account picks for this repo; none → refused. The pick's own
     rules decide (a row's allow and deny lists, a tenant's logins, the vendor fence's `owns`)."""
@@ -428,6 +541,39 @@ def _fenced_why(repo):
                                            for n in fenced)) if fenced else None
 
 
+# agy's effort words, lowest first (`agy --help`, 1.5.x: low|medium|high|xhigh|max)
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+LEVELLED = re.compile(r"-(low|medium|high|xhigh)$")
+# Gemini 4 families whose catalog lists an -xhigh id (Neon and Hydrogen take low, medium, high and xhigh: agy 1.5.8's and
+# 1.5.12's notes, Antigravity's models page, read 2026-11-19); Argon and Carbon top at high (google-models S3)
+PICKS_XHIGH = re.compile(r"^(gemini-4-(?:neon|hydrogen))-(?:low|medium|high)$")
+
+
+def model_for(model, effort):
+    """The model id an agy turn is sent for `model` asked `effort`. On a family whose catalog lists an -xhigh id (Neon,
+    Hydrogen), an asked xhigh (or max, the nearest it has) picks that id: gemini-4-neon-high asked xhigh is sent as
+    gemini-4-neon-xhigh, as a gate's planned xhigh review asks. Below xhigh the name fixes the level, as on every
+    family (effort_for), so a typed -xhigh id is never lowered; any other model is kept as given."""
+    m = PICKS_XHIGH.match(model or "")
+    if m and effort in ("xhigh", "max"):
+        return m.group(1) + "-xhigh"
+    return model
+
+
+def effort_for(model, effort):
+    """The effort an agy turn is sent for `model`. A model whose name ends -low, -medium, -high or -xhigh fixes its own
+    level (`agy models`, 1.5.5: gemini-4-argon-{low,medium,high}, carbon-…, flash-…; Neon and Hydrogen add -xhigh), and
+    agy refuses any other beside it, higher or lower ("--model gemini-4-argon-high conflicts with --effort=xhigh",
+    argon-starved's first review, 2026-11-10; "… conflicts with --effort=medium", probed on agy 1.5.5 at this landing,
+    2026-11-11), so an asked effort is sent at the level of the id model_for sends (every argon-high build turn sends
+    `--effort high`; a neon-high turn asked xhigh runs gemini-4-neon-xhigh at `--effort xhigh`). A word agy's list
+    lacks and a model with no level in its name are kept as given."""
+    m = LEVELLED.search(model_for(model, effort) or "")
+    if m and effort in EFFORTS:
+        return m.group(1)
+    return effort
+
+
 def _argv(req, log, run_mode, conversation=None, add_dirs=()):
     argv = [exe(), "--input-format", "stream-json", "--output-format", "stream-json"]
     # A dispatched build must run shell tools headlessly. The interactive harness
@@ -437,9 +583,10 @@ def _argv(req, log, run_mode, conversation=None, add_dirs=()):
     for directory in add_dirs:
         argv += ["--add-dir", str(directory)]
     if req.get("model"):
-        argv += ["--model", req["model"]]
-    if req.get("effort"):
-        argv += ["--effort", req["effort"]]
+        argv += ["--model", model_for(req["model"], req.get("effort"))]
+    effort = effort_for(req.get("model"), req.get("effort"))
+    if effort:
+        argv += ["--effort", effort]
     if conversation:
         argv += ["--conversation", conversation]
     return argv + ["-p="]
@@ -495,6 +642,13 @@ def _wrap(path, argv, prompt, cwd):
 
 
 def _wrap_run(path, argv, prompt, cwd):
+    """The harness keeps its caller's home and temp folder, and the adapter's environment rules, through Box."""
+    import vendorbox
+    with vendorbox.Box(vendorbox.Spec("agy", cwd, temp=None)) as box:
+        return _stream_run(path, argv, prompt, cwd, box)
+
+
+def _stream_run(path, argv, prompt, cwd, box):
     """agy as the wrapper's child; the prompt goes in once agy's init came (and, when the pick named an e-mail, once
     agy's log names it); the record kept from the stream. An agy that prints no `init` within _init_wait() is
     killed and the run ended failed with that reason."""
@@ -502,8 +656,8 @@ def _wrap_run(path, argv, prompt, cwd):
     events = open(rec["events"], "a")
     err = open(rec["log"], "a")
     try:
-        p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
-                             encoding="utf-8", errors="replace", env=_child_env())
+        p = box.run(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
+                    encoding="utf-8", errors="replace", env=box.environ(_child_env(), mark=None, keep_dispatch=True))
     except OSError as e:
         _update(path, ended=time.time(), exit=127, end_reason="could not start %s: %s" % (argv[0], e))
         return
@@ -539,6 +693,13 @@ def _wrap_run(path, argv, prompt, cwd):
                 inited.append(True)
                 killed = bool(late)
             if killed:   # killed already: no prompt goes to a process past its deadline
+                continue
+            with open(rec["log"], errors="replace") as log:
+                why = sandbox_log_why(rec["agy_log"], log.read())
+            if why:
+                _update(path, refused=True, ending=why)
+                p.stdin.close()
+                p.terminate()
                 continue
             want = rec.get("email") or ""
             seen = _who(rec["agy_log"], _wait("HARNESS_AGY_WHO_WAIT", 5) if want else 0)
@@ -648,6 +809,10 @@ def _preflight(ctx, req):
     run_mode, why = mode()
     if why:
         ctx.fail("agy: %s — nothing started" % why, 2)
+    # Linux: the same wall the vendor launcher's road meets (D1-B); a node's own user never runs agy through here
+    why = builder_wall(receipt=os.environ.get("HARNESS_AGY_RECEIPT") or None)
+    if why:
+        ctx.fail("%s — nothing started" % why, 2)
     why = _guards_why()
     if why:
         ctx.fail("%s — nothing started" % why, 2)
@@ -658,16 +823,21 @@ def _preflight(ctx, req):
 
 
 def _start(ctx, req, cwd, name, account, email, run_mode, conversation=None):
+    why = sandbox_probe(_child_env(), cwd=cwd)
+    if why:
+        ctx.fail("agy sandbox: %s — nothing started" % why, 2)
     os.makedirs(_runs_dir(), exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base, rid = _claim(os.path.join(_runs_dir(), "%s-%s-%s" % (HARNESS, stamp, re.sub(r"[^A-Za-z0-9.-]+", "-", name))))
     path = base + ".json"
     _save(path, {"harness": HARNESS, "run": "agy-run-" + rid, "name": name, "cwd": cwd,
                  "repo": req.get("repo"), "branch": _git(cwd, "symbolic-ref", "--short", "-q", "HEAD"),
-                 "model": req.get("model"), "effort": req.get("effort"), "started": time.time(),
+                 "model": req.get("model"), "effort": req.get("effort"),
+                 "effort_run": effort_for(req.get("model"), req.get("effort")), "started": time.time(),
                  "events": base + ".jsonl", "log": base + ".log", "agy_log": base + ".agy.log",
                  "resumed_from": conversation, "account": account, "email": email, "sandbox": True, "mode": run_mode,
                  "dispatched": os.environ.get("HARNESS_DISPATCHED") or None})
+    getattr(ctx, "registered", lambda: None)()   # this record counts the run now: harness's own-cap reservation goes
     argv = _argv(req, base + ".agy.log", run_mode, conversation)
     _detach(lambda: _wrap(path, argv, req["prompt"], cwd))
     # the conversation id is agy's (its init event), read back, never made up here; the start counts once the
@@ -746,7 +916,9 @@ def resume(ctx, rec, req):
     name = req.get("name") or native.get("topic") or rec.get("title") or str(tid)[:8]
     name = re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-")[:60] or str(tid)[:8]
     req = dict(req, repo=req.get("repo") or native.get("repo"), model=req.get("model") or rec.get("model"),
-               effort=req.get("effort") or rec.get("effort"))
+               # the effort first asked (native's requested_effort): the record's `effort` is the one run, which the
+               # old model's name capped, and a resume on another model is capped again by its own name
+               effort=req.get("effort") or native.get("requested_effort") or rec.get("effort"))
     return _start(ctx, req, top, name, account, email, run_mode, conversation=tid)
 
 

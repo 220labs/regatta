@@ -3,8 +3,63 @@
 # flags. Never starts a real vendor, Claude, launchd, or a network connection.
 set -eu
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# in /tmp, never the login's busy $TMPDIR: the Codex fence walks a temp root that holds HOME or the checkout, a row
+# per entry, and the runner's ran past the argument limit (Errno 7, the reconcile's macOS check; test_harness's T too)
+T=$(mktemp -d "${TEST_VENDOR_TMPDIR:-/tmp}/test-vendor.XXXXXX"); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export HOME="$T/home" REGATTA_CONFIG="$T/config" CODEX_HOME="$T/codex"
 export PYTHONPYCACHEPREFIX="$T/pycache"
-mkdir -p "$HOME" "$REGATTA_CONFIG/wharf-runs"
-python3 "$(dirname "$0")/test_vendor.py" "$B" "$T"
+mkdir -p "$HOME" "$(cfg_own wharf-runs)"
+# builder-config-leak (2026-11-12): test_vendor.py run by itself, as a node's agy builder, took that login's live config
+# dir from its caller, and VendorTests' setUpClass left its features `laptop:codex` and its only `codex`. Run so, with
+# a live-looking dir outside its temp root, it now refuses before its first write and leaves the dir as it was.
+L="$T/live"; mkdir -p "$L/wharf-runs"
+printf 'node-x-antigravity:agy\n' > "$L/wharf-runs/features"; printf 'agy\n' > "$L/wharf-runs/only"
+r=0; out=$(REGATTA_CONFIG="$L" HOME="$T/live-home" python3 "$(dirname "$0")/test_vendor.py" "$B" "$T/direct" 2>&1) || r=$?
+got="$r|$(cat "$L/wharf-runs/features" "$L/wharf-runs/only" | tr '\n' ' ')|$(cd "$L" && find . -type f | sort | tr '\n' ' ')"
+if [ "$got" != "2|node-x-antigravity:agy agy |./wharf-runs/features ./wharf-runs/only " ] || [ "${out#*refused — REGATTA_CONFIG=}" = "$out" ]; then
+  echo "FAIL run by itself with a live config dir, test_vendor.py must refuse and write nothing: got [$got] $out"; exit 1
+fi
+echo "ok   run by itself with a live config dir outside its temp root: refused (exit 2), the dir as it was (builder-config-leak)"
+# Workers (ci-parallel, 2026-11-22): the cases are bound by process and git work, not CPU (one Python startup and
+# a git push after another), so TEST_VENDOR_JOBS slices (unset: 6) run at once, slice k of n each (test_vendor.py's
+# load_tests), each with a T, HOME, config dir and CODEX_HOME of its own, as the whole suite has. Named cases
+# ("$@", a hand run's class or case) and TEST_VENDOR_JOBS=1 run in one process, as before. Each slice's lines stream
+# as they come, prefixed `[k]`, so a cut shard (a step timeout's TERM, or a KILL) still shows how far each slice got
+# (check.sh streams a lone lane for that: TODO.md [runner-dispatch]; the landing review, 2026-11-22); a slice's exit
+# is its `rc` file, and a slice without one (killed) fails.
+# Which classes (test_vendor.py's load_tests): every class, on Linux too since vendor-linux (2026-11-22: VendorTests pins
+# the Linux builder wall to a Mac's answer, its MAC_WALL_SITE); TEST_VENDOR_CLASSES / TEST_VENDOR_EXCLUDE narrow a run.
+export TEST_VENDOR_EXCLUDE="${TEST_VENDOR_EXCLUDE-}" TEST_VENDOR_CLASSES="${TEST_VENDOR_CLASSES:-}"
+jobs="${TEST_VENDOR_JOBS:-6}"
+case "$jobs" in ''|*[!0-9]*|0) echo "FAIL TEST_VENDOR_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2;; esac
+if [ $# -gt 0 ] || [ "$jobs" = 1 ]; then
+  python3 "$(dirname "$0")/test_vendor.py" "$B" "$T" "$@"; exit $?
+fi
+pids=()
+# every slice's python (its pid file) and its printer: a TERM to the printer alone would leave the python running
+stop() {
+  for k in $(seq "$jobs"); do [ -s "$T/slice-$k/pid" ] && kill "$(cat "$T/slice-$k/pid")" 2>/dev/null; done
+  kill ${pids[@]+"${pids[@]}"} 2>/dev/null; wait; exit "$1"
+}
+# a trapped signal waits for the foreground command, never for `wait` (AGENTS.md Traps): stop every slice, then go
+trap 'stop 143' TERM
+trap 'stop 130' INT
+trap 'stop 129' HUP
+D="$(cd "$(dirname "$0")" && pwd)"
+for k in $(seq "$jobs"); do
+  W="$T/slice-$k"; mkdir -p "$W"
+  (
+    T="$W"; export HOME="$W/home" REGATTA_CONFIG="$W/config" CODEX_HOME="$W/codex" PYTHONPYCACHEPREFIX="$W/pycache"
+    export TEST_VENDOR_PART="$k/$jobs"
+    mkdir -p "$HOME" "$(cfg_own wharf-runs)"
+    rc=0; sh -c 'echo $$ > "$1/pid"; shift; exec "$@"' sh "$W" python3 "$D/test_vendor.py" "$B" "$W" 2>&1 || rc=$?
+    echo "$rc" > "$W/rc"
+  ) | sed -u "s/^/[$k] /" &
+  pids+=($!)
+done
+wait
+r=0; failed=""
+for k in $(seq "$jobs"); do [ "$(cat "$T/slice-$k/rc" 2>/dev/null)" = 0 ] || { r=1; failed="$failed $k"; }; done
+[ "$r" = 0 ] && echo "test_vendor: $jobs slices, all passed" || echo "FAIL test_vendor: slice(s)$failed of $jobs failed (lines [k] above)"
+exit $r

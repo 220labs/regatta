@@ -1,0 +1,1117 @@
+"""Backlog's rolling Course branch and answer ledger (S3). No build starts here.
+
+The branch has no worktree. Its commits are the word ledger; local state keeps the
+D-number leases, the consumed tip and grace clocks. All remote page work goes through keel.
+"""
+import contextlib
+import datetime as dt
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+import backlog as b
+import helmlib
+
+DOC = "docs/backlog/backlog.md"
+DAY = 86400
+LEASE = 14 * DAY  # a D-number is held per item key this long after its last pass
+OPTIONS = {"sail": ("sail", "hold", "kill"), "approve": ("approve", "hold", "kill"),
+           "raise": ("raise", "hold", "kill"), "release": ("release", "hold")}
+TITLE = re.compile(r"^(sail|approve|raise|release): .* · (.+)$")
+
+
+class Refused(b.ScopeRefused):
+    """Fixed, public diagnostic; never carries a path or subprocess output."""
+
+
+def state_path():
+    return helmlib._common().CONFIG / "state/helm/backlog-course.json"
+
+
+def load():
+    p = state_path()
+    if not os.path.lexists(p):
+        return {"version": 1, "numbers": {}, "next_id": 1, "words": {}, "asked": {}, "cards": []}
+    s = b.read_json(p)
+    if not isinstance(s, dict) or s.get("version") != 1 or not all(
+            isinstance(s.get(k), dict) for k in ("numbers", "words", "asked")):
+        raise Refused("helm backlog: Course state unreadable; no words taken")
+    ids = []
+    for key, row in s["numbers"].items():
+        if not isinstance(key, str) or not isinstance(row, dict) or not re.fullmatch(r"D[1-9]\d*", row.get("id", "")) \
+                or not isinstance(row.get("seen"), (int, float)) or row.get("action") not in OPTIONS:
+            raise Refused("helm backlog: Course number leases unreadable; no words taken")
+        ids.append(row["id"])
+    if len(ids) != len(set(ids)) or not isinstance(s.get("next_id"), int) or s["next_id"] <= max(
+            (int(x[1:]) for x in ids), default=0):
+        raise Refused("helm backlog: Course number leases unreadable; no words taken")
+    if s.get("branch") and (not isinstance(s.get("repo"), str) or not re.fullmatch(
+            r"claude/[\w.-]+/\d{4}-\d{2}-\d{2}-backlog", s["branch"]) or not re.fullmatch(
+                r"[0-9a-f]{40}|[0-9a-f]{64}", s.get("cursor", ""))):
+        raise Refused("helm backlog: Course branch state unreadable; no words taken")
+    if "origin_tip" in s and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(s["origin_tip"])):
+        raise Refused("helm backlog: Course branch state unreadable; no words taken")
+    if "dropped" in s and (not isinstance(s["dropped"], list) or not all(
+            isinstance(x, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", x) for x in s["dropped"])):
+        raise Refused("helm backlog: Course branch state unreadable; no words taken")
+    return s
+
+
+def save(state):
+    p = state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(".%s.%d" % (p.name, os.getpid()))
+    try:
+        tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def locked():
+    p = state_path().with_suffix(".lock")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def repository_env():
+    """The named repository wins over a caller's hook/index environment, for keel too."""
+    keep = {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"}
+    old = {k: v for k, v in os.environ.items() if k.startswith("GIT_") and k not in keep
+           and not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))}
+    try:
+        for k in old:
+            os.environ.pop(k, None)
+        yield
+    finally:
+        os.environ.update(old)
+
+
+def git(repo, *args, data=None, env=None, optional=False):  # cq: git-wrapper a fixed Refused, never git's stderr; a timeout counts as refused
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], input=data, env=env, text=True,
+                           capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        # A stalled push or fetch is a failed one: its caller's rewind must still run.
+        r = subprocess.CompletedProcess(args, 124, "", "")
+    if r.returncode and not optional:
+        raise Refused("helm backlog: Course git operation refused; no build started")
+    return None if r.returncode else r.stdout.strip()
+
+
+def unchecked(repo, branch):
+    if "branch refs/heads/" + branch in git(repo, "worktree", "list", "--porcelain").splitlines():
+        raise Refused("helm backlog: the Course branch has a worktree; release it before publishing")
+
+
+def commit(repo, branch, base, text, message):
+    """A compare-and-swap of just the Course blob, with a private index; never checkout."""
+    unchecked(repo, branch)
+    blob = git(repo, "hash-object", "-w", "--stdin", data=text)
+    with tempfile.TemporaryDirectory(prefix="backlog-index-") as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        git(repo, "read-tree", base, env=env)
+        git(repo, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, DOC), env=env)
+        tree = git(repo, "write-tree", env=env)
+    sha = git(repo, "commit-tree", tree, "-p", base, "-F", "-",
+              data="Helm: %s\n\nMarked-By: helm backlog\n" % message)
+    git(repo, "update-ref", "refs/heads/" + branch, sha, base)
+    return sha
+
+
+def snapshot(keel, repo, ref):
+    text = git(repo, "show", ref + ":" + DOC, optional=True)
+    return {it["id"]: it for it in keel.parse(text or "")[1]}
+
+
+def yolo(keel, answer):
+    answer = (answer or "").strip()
+    return answer.startswith("Taken unattended") or bool(keel.YOLO_ANSWER_RE.match(answer))
+
+
+def fixed_item(action, answer):
+    """A D-item as render writes it for `action`, holding `answer`: what a box read by title alone
+    (a doc that does not parse) is judged against, so `word` reads it as it reads a parsed one."""
+    return {"answer": answer, "options": list(zip("ABC", OPTIONS[action])),
+            "recommended": "B" if action in ("approve", "release") else "A"}
+
+
+def word(keel, it, action):
+    answer = (it.get("answer") or "").strip()
+    if not answer or yolo(keel, answer):
+        return None
+    if answer.lower() in OPTIONS[action]:
+        return answer.lower()
+    # A letter keeps the meaning this pass offered, never a rewritten option's meaning.
+    opts = dict(it.get("options") or [])
+    if opts != dict(zip("ABC", OPTIONS[action])):
+        return None
+    kind, pick = keel.pick_of(answer, it["options"])
+    if kind == "recommended":
+        pick = keel.rec_letter(it)
+    return dict(zip("ABC", OPTIONS[action])).get(pick)
+
+
+def salvage(keel, repo, sha, state, before, at, gap=None):
+    """Hold and kill from a commit whose doc does not parse, each box read by the title above it
+    (keel's gap_answers: a title two items share reads as no answer). Only narrowing words: they
+    need no owner commit, and a letter means the fixed option render writes for that action."""
+    text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    by_lease = {key: row for key, row in state["numbers"].items()}
+    for title, answer in keel.gap_answers(text).items():
+        m = TITLE.fullmatch(title or "")
+        row = by_lease.get(m.group(2)) if m else None
+        if not answer or not row or row["action"] != m.group(1) or yolo(keel, answer):
+            continue
+        if row["seen"] < at - LEASE:
+            continue  # the lease had expired when this commit was written: read_answers' window
+        if answer == " ".join((before.get(row["id"], {}).get("answer") or "").split()):
+            continue  # unchanged since the last doc that parsed
+        if gap and title in gap and gap[title][0] == answer and gap[title][1] != sha:
+            continue  # unchanged since an earlier unparseable commit: its word and time stand
+        # Read as a parsed box is (a plain word, a letter, "as recommended"), never by letter alone.
+        w = word(keel, fixed_item(row["action"], answer), row["action"])
+        if w is None and row["action"] == "sail":
+            w = "hold"  # a sail stands only while its box is empty, as read_answers holds it
+        if w in ("hold", "kill"):
+            state["words"][m.group(2)] = {"word": w, "at": at, "sha": sha}
+
+
+def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
+    """Record who wrote each box of an unparseable commit `sha`, and when (`at`): a box whose words
+    equal its last version (the doc before the gap, or an earlier gap commit) keeps that version's
+    author and time."""
+    text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    body = git(repo, "show", "-s", "--format=%B", sha)
+    parents = len(git(repo, "show", "-s", "--format=%P", sha).split())
+    lines = text.split("\n")
+    fence = keel.fenced(lines)
+    titles = [keel.split_title(m.group("rest"))[0] for k, m in
+              ((k, None if fence[k] else keel.item_match(line)) for k, line in enumerate(lines)) if m]
+    gap_shared.update(t for t in titles if titles.count(t) > 1)
+    was = {it["title"]: " ".join((it.get("answer") or "").split()) for it in before.values()}
+    for title, answer in keel.gap_answers(text).items():
+        if title is None or title in gap_shared:
+            continue
+        if title in gap and gap[title][0] == answer:
+            continue  # unchanged since an earlier gap commit: its author stands
+        if title not in gap and answer == was.get(title, ""):
+            continue  # unchanged since the last doc that parsed
+        gap[title] = (answer, sha, body, parents, at)
+
+
+def read_answers(keel, repo, branch, state, now):
+    tip = git(repo, "rev-parse", "refs/heads/" + branch)
+    cursor = state.get("cursor")
+    if not cursor or git(repo, "merge-base", "--is-ancestor", cursor, tip, optional=True) is None:
+        raise Refused("helm backlog: Course history changed; no words taken")
+    # The answers as of the newest commit at or before the cursor whose doc parses: a cursor left
+    # on an unparseable tip (its push refused) must not credit the commit fixing it with every
+    # answer already in the doc, a refused one included.
+    before, unparsed = {}, []
+    for sha in git(repo, "rev-list", "--first-parent", "-n", "200", cursor).splitlines():
+        try:
+            before = snapshot(keel, repo, sha)
+            break
+        except keel.Stop:
+            unparsed.append(sha)
+    # One lease window on every road: a page Save judges it in prepare_save, a GitHub edit here and
+    # in salvage, a session word in narrow (the landing's review, 2026-11-28: a late hold typed on
+    # GitHub was taken). Each word is judged at its own commit's time, so a hold typed while its
+    # lease was live stands when the next pass comes later (the landing's review, 2026-11-29).
+    by_id = {r["id"]: (key, r) for key, r in state["numbers"].items()}
+    # Boxes written in unparseable commits since `before`, by title: {title: (folded answer, sha,
+    # body, parents, commit time)}, and the titles two items shared there (no box can be read for
+    # them). The commit that fixes the doc never authors an answer it left as it was (build review,
+    # 2026-11-27). A cursor left on an unparseable commit seeds them from the commits a previous
+    # pass read after `before` (their narrowing words were salvaged then), so the fix is no author
+    # of what they wrote (the landing's review, 2026-11-30).
+    gap, gap_shared = {}, set()
+    for sha in reversed(unparsed):
+        gap_boxes(keel, repo, sha, before, gap, gap_shared, int(git(repo, "show", "-s", "--format=%ct", sha)))
+    for sha in git(repo, "rev-list", "--reverse", "--first-parent", cursor + ".." + tip).splitlines():
+        at = int(git(repo, "show", "-s", "--format=%ct", sha))
+        try:
+            after = snapshot(keel, repo, sha)
+        except keel.Stop:
+            gap_boxes(keel, repo, sha, before, gap, gap_shared, at)
+            # One unparseable commit never stops the ledger: a later commit that fixes the doc is read.
+            # Its narrowing words are taken now: the pass rewrites an unparseable tip whole, so a hold
+            # typed in the same edit would otherwise never become a word (build review, 2026-11-27).
+            salvage(keel, repo, sha, state, before, min(at, now), gap)
+            state["cards"].append({"id": "commit " + sha[:12],
+                                   "why": "Course doc unparseable in this commit; only hold and kill taken"})
+            continue
+        parents = git(repo, "show", "-s", "--format=%P", sha).split()
+        body = git(repo, "show", "-s", "--format=%B", sha)
+        confirmed = (keel.saved_items(body) or set()) if keel.saved_event(body) else set()
+        for ident, it in after.items():
+            old = before.get(ident, {})
+            if not it.get("answer") or (ident not in confirmed and
+                    (it.get("answer"), it["title"]) == (old.get("answer"), old.get("title"))):
+                continue
+            expected = by_id.get(ident)
+            title = TITLE.fullmatch(it["title"])
+            if not expected or not title or title.group(2) != expected[0] or title.group(1) != expected[1]["action"]:
+                state["cards"].append({"id": ident, "why": "answer title key differs from the D-number lease; refused"})
+                continue
+            if ident not in confirmed and " ".join(it["answer"].split()) == " ".join((old.get("answer") or "").split()):
+                continue  # a display-title edit never changes the answer's original author
+            key, row = expected
+            author, when = (sha, body, len(parents)), min(at, now)
+            folded = " ".join(it["answer"].split())
+            if ident not in confirmed and it["title"] in gap and gap[it["title"]][0] == folded:
+                # Typed in an unparseable commit: its author, and its time for the lease and the word.
+                author, when = gap[it["title"]][1:4], min(gap[it["title"]][4], now)
+            elif ident not in confirmed and it["title"] in gap_shared:
+                author = None  # written where its title was shared: no commit can be named its author
+            if row["seen"] < when - LEASE:
+                state["cards"].append({"id": ident, "why": "D-number lease had expired when written; refused"})
+                continue
+            w = word(keel, it, row["action"])
+            if not w and row["action"] == "sail" and not yolo(keel, it.get("answer")):
+                # An answer that picks no word still says "not as is": a sail stands only while its
+                # box is empty, so the item is held until released (keel's no-pick rule holds too).
+                state["cards"].append({"id": ident, "why": "no backlog word picked on a sail; held until released"})
+                w = "hold"
+            if not w:
+                state["cards"].append({"id": ident, "why": "no explicit backlog word picked; refused"})
+                continue
+            if w not in ("hold", "kill") and author is None:
+                state["cards"].append({"id": ident, "why": "answer written in an unparseable commit; retype it; refused"})
+                continue
+            if w not in ("hold", "kill") and not keel.owners_commit(author[1], author[2]):
+                state["cards"].append({"id": ident, "why": "sail, approve and raise require an owner commit; refused"})
+                continue
+            if w == "release":
+                state["words"].pop(key, None)  # an owner's release lifts a hold; the item is judged afresh
+                continue
+            state["words"][key] = {"word": w, "at": when, "sha": author[0] if author else sha}
+        before, gap, gap_shared = after, {}, set()
+    state["cursor"] = tip
+    state["cards"] = state["cards"][-40:]
+    return tip
+
+
+def constrain(items, state, now):
+    """Narrow raw candidates before rank spends sailing slots; eligibility is still available here."""
+    for i in items:
+        taken = state["words"].get(i["key"], {})
+        w = taken.get("word")
+        if w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
+            i.update(blocked=True, blocked_why="held on the Course doc" if w == "hold" else "killed: 90-day cooldown")
+        elif w == "kill":
+            i.update(decisions=max(1, i["decisions"]), word_why="kill cooldown ended; a new word is owed")
+
+
+def apply(doc, state, now):
+    """Apply local words before the caller's final public projection and scrub."""
+    grace = int(doc["limits"]["grace"]) * 60
+    for i in doc["items"]:
+        key = i["key"]
+        row, taken = state["numbers"].get(key, {}), state["words"].get(key, {})
+        w = taken.get("word")
+        i["approval"] = None
+        i["sail_after"] = None
+        if w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
+            if i["group"] != "at_sea":
+                i.update(group="blocked", blocked=True, blocked_why="held on the Course doc" if w == "hold" else "killed: 90-day cooldown")
+        elif w == "kill":
+            if i["group"] != "at_sea":
+                i.update(group="word", word_why="kill cooldown ended; a new word is owed")
+        elif w in ("approve", "sail", "raise"):
+            i["approval"] = w
+            if i["group"] not in ("at_sea", "blocked") and not i.get("blocked"):
+                i["group"] = "sailing"
+        elif row.get("action") == "sail" and i["group"] in ("sailing", "ready"):
+            since = row.get("published")
+            i["sail_after"] = since + grace if since is not None else None
+            if since is not None and now >= since + grace:
+                i["approval"] = "standing sail"
+    doc["items"].sort(key=lambda i: (b.GROUPS.index(i["group"]), i.get("approval") != "raise", i.get("rank", 0)))
+    for g in b.GROUPS:
+        rows = [i for i in doc["items"] if i["group"] == g]
+        for n, i in enumerate(rows, 1):
+            i["rank"] = n
+        if g == "word":
+            b.mark_shown(rows, doc["limits"])
+        doc["counts"][g] = doc["counts_real"][g] = len(rows)
+    doc["budgets"]["attention"]["used_decisions"] = sum(t > now - 7 * DAY for t in state["asked"].values())
+    url = b.course_url(state.get("url"))
+    doc["course"].update(url=url, state="published" if url else "not published")
+    return doc
+
+
+def choose(doc, state, now):
+    # Leases survive fourteen days after their last listing. Numbers grow monotonically,
+    # so even a late Save cannot acquire a retired number's new meaning.
+    state["numbers"] = {k: r for k, r in state["numbers"].items() if r["seen"] >= now - LEASE}
+    week = {k: t for k, t in state["asked"].items() if t > now - 7 * DAY}
+    room = max(0, int(doc["limits"]["decisions-week"]) - len(week))
+    cap = int(doc["limits"]["starts-pass"]) + int(doc["limits"]["decisions-week"])
+    selected = []
+    held = {k for k, t in state["words"].items() if t.get("word") == "hold"}
+    offered = sorted(doc["items"], key=lambda i: {"sailing": 0, "word": 1, "ready": 2}.get(
+        i["group"], 3 if i["key"] in held else 4))
+    for i in offered:
+        release = i["key"] in held and i["group"] == "blocked"
+        if i["group"] not in ("sailing", "word", "ready") and not release:
+            continue
+        if i.get("kind") == "bug" and not release:
+            # A logbook bug is the desk's to judge, not a Course answer's: apply() never lifts a bug's block and
+            # S10's starter takes only a labelled one, so an approve would spend a weekly ask that changes nothing
+            # (S9's landing review). Its row on the Backlog view still names what it waits on. A hold already on
+            # one still gets its release request: no hold is left with no answer that can lift it.
+            continue
+        # A release request sits outside the cap: a full page of sails, words and raises must
+        # never leave a hold with no answer that can lift it.
+        if not release and sum(a != "release" for _, a in selected) >= cap:
+            continue
+        if i["group"] == "sailing" and sum(a == "sail" for _, a in selected) >= int(doc["limits"]["starts-pass"]):
+            continue
+        key = i["key"]
+        if not re.fullmatch(r"[^\s*|`<>]+", key):
+            continue  # a scrubbed or malformed identity must never acquire an approval
+        # A held item stays on the page as a release request, so a forged hold costs one answer.
+        action = "release" if release else {"sailing": "sail", "word": "approve", "ready": "raise"}[i["group"]]
+        if action == "approve" and key not in week:
+            if not room:
+                continue
+            state["asked"][key] = week[key] = now
+            room -= 1
+        row = state["numbers"].get(key)
+        if row is None:
+            row = state["numbers"][key] = {"id": "D%d" % state["next_id"], "seen": now, "action": action}
+            state["next_id"] += 1
+        if row["action"] != action:
+            row.pop("published", None)
+        row.update(seen=now, action=action)
+        selected.append((i, action))
+    # A sail's grace runs from the showing it stands on: one left off this page starts afresh.
+    shown = {i["key"] for i, _ in selected}
+    for key, row in state["numbers"].items():
+        if key not in shown:
+            row.pop("published", None)
+    return selected
+
+
+def clean(value):
+    # No source text can manufacture a heading, D-item, link, or step line.
+    return re.sub(r"[\\`*_[\]<>|]", "", " ".join(str(value or "").split()))
+
+
+def parses(keel, text):
+    try:
+        keel.parse(text or "")
+        return True
+    except keel.Stop:
+        return False
+
+
+# The page header's fixed sentences: render writes them and carried() ends a note at them.
+INTRO = ("Sail, approve, raise and release need an owner commit. Hold lasts until released; kill cools down for 90 days.",
+         "The pass pulls Saves before each rewrite. Answer on this Course page or edit its branch by hand.",
+         "Hours and week points are priors; live start budgets are judged by the starter.",
+         "Needs-your-word allowance: %s / week; standing sail grace: %s minutes.")
+# Every refusal card's reason, as the passes append it: a Refused answers row is helm's only whole,
+# so a comment typed after one carries (a case holds each append site to this list).
+CARD_WHYS = ("answer title key differs from the D-number lease; refused",
+             "answer written in an unparseable commit; retype it; refused",
+             "Course doc unparseable in this commit; only hold and kill taken",
+             "Course doc unparseable; Saves wait one pass",
+             "D-number lease had expired when written; refused",
+             "no backlog word picked on a sail; held until released",
+             "no explicit backlog word picked; refused",
+             "sail, approve and raise require an owner commit; refused",
+             "Save's offered action or options changed; refused")
+# The lines render writes, per section: a note ends at the first of them, never at a blank line or
+# the owner's own list line, so a note of several paragraphs or bullets carries whole (finish
+# review, 2026-11-24, pick A). A row's shape counts as helm's only in the section render writes it
+# in, so an owner's `- D3: …` bullet in a note on the header stays the owner's (landing round 2).
+WRITTEN = {
+    # Whole lines only: an owner's note line that merely starts like one of them stays theirs.
+    "head": re.compile(r"^- \*\*D\d+ — "  # keel reads any such line as a D-item, so it is helm's
+                       r"|^  - [A-C] — (?:%s)\s*$" % "|".join(sorted({w for ws in OPTIONS.values() for w in ws})) +
+                       r"|^  Reversible: yes\s*$|^  ➤ (?:Recommended: [AB]|Answer:)\s*$|^  Estimate: .*\(prior\)\.\s*$"
+                       r"|^Status: \S+ — \d+ of \d+ decisions answered\s*$"
+                       r"|^Routed:[ \t]*\S+[ \t]+·[ \t]+page[ \t]+\S+[ \t]+·[ \t]+\S+[ \t]*$"  # keel's ROUTED_RE
+                       r"|^(?:%s)\s*$" % "|".join(re.escape(s).replace(re.escape("%s"), r"\S+") for s in INTRO)),
+    # A row's whole shape, so words appended to one are the owner's (finish review, 2026-12-02).
+    "## Other items": re.compile(r"^- (?:%s) · .* · \S+\s*$" % "|".join(b.GROUPS)),
+    "## Refused answers": re.compile(r"^- \S[^:]*: (?:%s)\s*$" % "|".join(re.escape(w) for w in CARD_WHYS)),
+}
+# A card's or an Other items row's start, whatever was typed after it: the Refused heading closes
+# hand-typed feedback by its first card's start, and only a row-shaped line is deduplicated below.
+CARD_START = re.compile(r"^- \S[^:]*: (?:%s)" % "|".join(re.escape(w) for w in CARD_WHYS))
+ROW_START = re.compile(r"^- (?:%s) · " % "|".join(b.GROUPS))
+ANSWER_ROW = re.compile(r"^\s*➤ Answer:")
+
+
+RENDERED_HEADINGS = {"# Backlog", "## Other items", "## Refused answers", "## Session word", "## Retained narrowing Save"}
+
+
+OWN_ITEM = re.compile(r"^- \*\*D\d+ — (?:sail|approve|raise|release): ")
+
+
+HEAD_END = re.compile(r"^%s\s*$" % re.escape(INTRO[3]).replace(re.escape("%s"), r"\S+"))
+
+
+def rendered_item(fence, lines, k):
+    """Line k opens a D-item render wrote: its title, then option rows and an Answer row before
+    the next item or heading. A title the owner pasted alone into feedback has neither."""
+    if fence[k] or not OWN_ITEM.match(lines[k]):
+        return False
+    rows = set()
+    for line in lines[k + 1:]:
+        if OWN_ITEM.match(line) or line.startswith("#"):
+            break
+        if re.match(r"^  - [A-C] — ", line):
+            rows.add("option")
+        elif re.match(r"^  ➤ Answer:", line):
+            rows.add("answer")
+            break
+    return rows == {"option", "answer"}
+
+
+def feedback_at(keel, lines):
+    """The first unfenced feedback marker after render's header ends, when Other items anchors
+    the page. Pasted D-items inside early or trailing feedback must not move its opening marker,
+    on an empty D-list too. Without that anchor, take keel's reading or a marker below the last
+    D-item render writes; a marker above the D-list or in a fence never opens feedback."""
+    fence = keel.fenced(lines)
+    other = next((k for k, l in enumerate(lines) if not fence[k] and l.rstrip() == "## Other items"), None)
+    if other is not None:
+        first = next((k for k, l in enumerate(lines) if k < other and not fence[k] and HEAD_END.match(l)), None)
+        if first is None:
+            first = next((k for k, l in enumerate(lines) if k < other and not fence[k] and OWN_ITEM.match(l)), -1)
+        return next((k for k, l in enumerate(lines) if k > first and not fence[k] and keel.is_feedback_marker(l)), None)
+    text = "\n".join(lines)
+    at = keel.parse(text)[2] if parses(keel, text) else None
+    if at is not None:
+        return at
+    last = max((k for k, l in enumerate(lines) if not fence[k] and OWN_ITEM.match(l)), default=-1)
+    return next((k for k, l in enumerate(lines) if k > last and not fence[k] and keel.is_feedback_marker(l)), None)
+
+
+def carried_anchors(lines, fence):
+    """Where carried() must close or skip: render's own blocks that end a hand-typed feedback
+    block, the end of render's header, and each D-item block (True where render wrote it)."""
+    other = next((k for k, l in enumerate(lines) if not fence[k] and l.rstrip() == "## Other items"), None)
+    # Render's own blocks end a hand-typed feedback block: a D-item it wrote below a marker typed
+    # inside the D-list, Other items, and the Refused answers heading below a marker typed under
+    # Other items. A title the owner pasted alone into feedback stays theirs.
+    closers = {other} if other is not None else set()
+    if other is not None:
+        closers |= {k for k in range(other) if rendered_item(fence, lines, k)}
+        refused = next((k for k, l in enumerate(lines) if k > other and not fence[k]
+                        and l.rstrip() == "## Refused answers"), None)
+        if refused is not None:
+            # render writes the heading only above a card; an owner's own stays theirs. A page comment
+            # on the heading sits between it and the first card, so look down to the next heading.
+            end = next((k for k in range(refused + 1, len(lines)) if not fence[k] and lines[k].startswith("#")),
+                       len(lines))
+            if any(not fence[k] and CARD_START.match(lines[k]) for k in range(refused + 1, end)):
+                closers.add(refused)
+    # A marker typed in render's header (under the title, among its fixed sentences) opens no
+    # feedback for keel, but its words are the owner's: carry them up to the next line render
+    # wrote there (build review, 2026-11-27). Inside an owner's note it is part of the note.
+    head_end = -1
+    if other is not None:
+        head_end = next((k for k, l in enumerate(lines) if k < other and not fence[k] and
+                         (HEAD_END.match(l) or OWN_ITEM.match(l))), other)
+    # Every other line render did not write is the owner's too, typed on GitHub as the page's intro
+    # invites: a paragraph under the header, Other items or Refused answers, an owner's own heading,
+    # and a D-item the owner added, carried whole (the landing's review, 2026-12-01, pick A). A D-item
+    # block runs from its title to the next title or heading. In render's own (rendered_item) only
+    # the lines render writes stay helm's: its rows, blanks and the answer box, which read_answers
+    # and no_pick_boxes own. A line typed between them, or words after a title's closing `**`, is
+    # the owner's (finish review, 2026-12-02, pick A). block[k]: True helm's, False the owner's
+    # whole line, a string the owner's tail of render's title.
+    block, cur, answering = {}, None, False
+    for k, line in enumerate(lines):
+        title = not fence[k] and re.match(r"^- \*\*D\d+ — ", line)
+        if title:
+            cur, answering = rendered_item(fence, lines, k), False
+        elif not fence[k] and line.startswith("#"):
+            cur = None
+        if cur is None:
+            continue
+        if not cur:
+            block[k] = False
+        elif title:
+            tail = re.match(r"^- \*\*D\d+ — [^*]*\*\*(.*)$", line)
+            block[k] = tail.group(1).strip() if tail and tail.group(1).strip() else True
+        else:
+            answering = answering or (not fence[k] and ANSWER_ROW.match(line) is not None)
+            block[k] = answering or (not fence[k] and (not line.strip() or WRITTEN["head"].match(line) is not None))
+    return closers, head_end, block
+
+
+def carried(keel, text):
+    """Every line on the previous page render did not write (notes, Open feedback, hand-typed
+    paragraphs, headings and D-items), as quoted lines: render rebuilds the page, and words taken
+    in from it must stay where the owner and a session can read them. Quoting keeps any carried
+    line from reading as a heading or a D-item."""
+    owner = re.compile(r"^\s*\*\*%s, [0-9-]+:\*\*" % keel.OWNER_RE)
+    out, section, note, feedback = [], "head", False, False
+    lines = (text or "").split("\n")  # keel's own indexing: splitlines() would drift on a stray \r
+    at, fence = feedback_at(keel, lines), keel.fenced(lines)
+    closers, head_end, block = carried_anchors(lines, fence)
+    loose = False  # the last line read outside feedback and notes was the owner's
+    in_head, outside = False, set()  # outside: indexes in out of lines carried from outside feedback and notes
+    for k, line in enumerate(lines):
+        if in_head:
+            if k < head_end and (fence[k] or not WRITTEN["head"].match(line)):
+                s = line.strip()
+                out.append(s if s.startswith(">") else ("> " + s if s else ""))
+                continue
+            in_head = False
+        if not feedback and not note and k < head_end and k != at and not fence[k] \
+                and keel.is_feedback_marker(line):
+            in_head = True
+            lead = keel.FEEDBACK_LEAD_RE.match(line)
+            rest = line[lead.end():].strip() if lead else ""
+            if rest:
+                out.append(rest if rest.startswith(">") else "> " + rest)
+            continue
+        if feedback and k in closers:
+            # A hand-typed marker can open feedback before helm's sections. Close it at their
+            # anchor and resume parsing notes, cards and any trailing feedback normally.
+            # The next marker reopens it: the page's anchors stand, so a D-item title pasted into
+            # the trailing feedback moves nothing (keel's own reading of the tail would).
+            feedback, note = False, False
+            at = next((j for j in range(k + 1, len(lines)) if not fence[j] and keel.is_feedback_marker(lines[j])), None)
+        if k == at or (feedback and not fence[k] and keel.is_feedback_marker(line)):
+            # A later marker while feedback is open reopens it (render's own heading included),
+            # never a quoted line (the landing's review, 2026-11-30).
+            # Any marker keel reads opens the section, not only render's own heading; a lead with
+            # words after it ("Open feedback: …") keeps them (landing round 2).
+            feedback, note = True, False
+            lead = keel.FEEDBACK_LEAD_RE.match(line)
+            line = line[lead.end():] if lead else ""
+            if not line.strip():
+                continue
+        # Apart from the earlier anchor, a heading the owner wrote inside feedback is theirs.
+        elif not feedback and not fence[k] and (line.startswith("## ") or line.startswith("# ")):
+            section, note = (line.strip() if line.startswith("## ") else "head"), False
+            loose = line.strip() not in RENDERED_HEADINGS
+            if loose:  # a heading the owner typed: quoted, so it never reads as one
+                out.append("> " + line.strip())
+            continue
+        if not feedback:
+            if note and WRITTEN.get(section, WRITTEN["head"]).match(line):
+                note = False  # the rows below a note are not the owner's
+            if owner.match(line):
+                note, loose = True, False
+            elif note and not line.strip():
+                out.append("")
+                continue
+            elif not note:
+                if k in block:
+                    if isinstance(block[k], str):
+                        line, loose = block[k], True  # the owner's words after render's title
+                    else:
+                        loose = not block[k]  # render's rows are helm's; an owner's line carries whole
+                elif not line.strip():
+                    if loose and out and out[-1]:
+                        out.append("")
+                    continue
+                else:
+                    loose = fence[k] or not WRITTEN.get(section, WRITTEN["head"]).match(line)
+                if not loose:
+                    continue
+                if not line.strip():
+                    if out and out[-1]:
+                        out.append("")
+                    continue
+                outside.add(len(out))
+        s = line.strip()
+        out.append(s if s.startswith(">") else ("> " + s if s else ""))
+    # A row-shaped line carried from outside feedback that the page's feedback already quotes was
+    # carried by an earlier pass: carried again, a row whose shape WRITTEN misreads would grow the
+    # page every pass. Only rows: an owner's own line that repeats an earlier one is new words
+    # (finish review round 2, 2026-12-02, pick A).
+    quoted = {l for i, l in enumerate(out) if i not in outside and l}
+    out = [l for i, l in enumerate(out) if i not in outside or l not in quoted
+           or not (ROW_START.match(l[2:]) or CARD_START.match(l[2:]))]
+    while out and not out[-1]:
+        out.pop()
+    while out and not out[0]:
+        out.pop(0)
+    return out
+
+
+def above_feedback(keel, text, heading, item):
+    """`text` with a section of helm's own (`heading`, one D-item) placed above the page's Open
+    feedback: carried() quotes that section as the owner's, so helm's block must precede its
+    opening marker to avoid carrying generated content into every later page."""
+    lines = text.rstrip("\n").split("\n")
+    at = feedback_at(keel, lines)
+    at = len(lines) if at is None else at
+    block = [heading, "", *item, ""]
+    if at and lines[at - 1].strip():
+        block.insert(0, "")
+    return "\n".join(lines[:at] + block + lines[at:]).rstrip("\n") + "\n"
+
+
+def no_pick_boxes(keel, state, text):
+    """[(id, action, words)] of every answer box on `text` that picked no word, whatever this pass
+    selects: the owner's words there carry to Open feedback even when their item leaves the page.
+    A doc that does not parse is read box by box under its titles (keel's gap_answers)."""
+    leased = {key: row for key, row in state["numbers"].items()}
+    if parses(keel, text):
+        boxes = [(it["title"], (it.get("answer") or "").strip(), it) for it in keel.parse(text)[1]]
+    else:
+        boxes = [(t, a, None) for t, a in keel.gap_answers(text).items() if t]
+    out, seen = [], set()
+    for title, raw, it in boxes:
+        m = TITLE.fullmatch(title or "")
+        row = leased.get(m.group(2)) if m else None
+        if not raw or not row or m.group(2) in seen or yolo(keel, raw):
+            continue
+        if word(keel, it or fixed_item(m.group(1), raw), m.group(1)) is None:
+            seen.add(m.group(2))
+            out.append((row["id"], m.group(1), raw))
+    return out
+
+
+def render(doc, state, selected, previous="", keel=None, dropped=()):
+    keep = carried(keel, previous) if previous and keel else []
+    for text in (dropped if keel else ()):
+        keep += [l for l in carried(keel, text) if l.strip() and l not in keep]
+    boxes, ids = [], set()
+    for text in ([previous] if previous and keel else []) + list(dropped if keel else ()):
+        for box in no_pick_boxes(keel, state, text):
+            once = (box[0], " ".join(box[2].split()))
+            if once not in ids:  # a dropped Save's box carries too, once per D-number and text
+                ids.add(once)
+                boxes.append(box)
+    for ident, action, raw in boxes:
+        # Words in a box that picked none are the owner's: the box empties, the text carries.
+        box = ["> %s, %s's answer box (no word picked):" % (ident, action)]
+        box += ["> " + l.strip() if l.strip() else "" for l in raw.splitlines()]
+        keep += [""] + box if keep else box
+    previous = {i["id"]: i for i in keel.parse(previous)[1]} if previous and keel and parses(keel, previous) else {}
+    lines = ["# Backlog", "", "Status: proposed — the rolling backlog; no build starts on this page.", "",
+             *INTRO[:3], INTRO[3] % (doc["limits"]["decisions-week"], doc["limits"]["grace"]), ""]
+    for i, action in selected:
+        key = i["key"]
+        row = state["numbers"][key]
+        old = previous.get(row["id"], {})
+        match = TITLE.fullmatch(old.get("title", ""))
+        answer = (old.get("answer") or "") if match and match.groups() == (action, key) else ""
+        taken = state["words"].get(key)
+        if answer and (not keel or not taken or word(keel, old, action) != taken.get("word")):
+            answer = ""  # the refusal card keeps the receipt; the owner can now give a fresh Save
+        lines += ["- **%s — %s: %s · %s**" % (row["id"], action, clean(i["title"]), key)]
+        est = i.get("est") or {}
+        if est:
+            cost = est.get("cost_eff")
+            lines += ["  Estimate: %s; %s lines; ~%s hours (prior)." % (
+                "$%.2fe" % cost if cost is not None else "effective cost unread", est.get("lines"), est.get("run_hours")), ""]
+        lines += ["  - %s — %s" % (letter, w) for letter, w in zip("ABC", OPTIONS[action])]
+        lines += ["", "  Reversible: yes", "", "  ➤ Recommended: " + ("B" if action in ("approve", "release") else "A"),
+                  "", "  ➤ Answer:", *("  " + l for l in answer.splitlines()), ""]
+    lines += ["## Other items", ""]
+    picked = {i["key"] for i, _ in selected}
+    for i in doc["items"]:
+        if i["key"] not in picked:
+            lines.append("- %s · %s · %s" % (i["group"], clean(i["title"]), clean(i["key"])))  # group: the fixed GROUPS word
+    if state["cards"]:
+        lines += ["", "## Refused answers", ""]
+        lines += ["- %s: %s" % (c["id"], c["why"]) for c in state["cards"]]
+    if keep:
+        lines += ["", "## Open feedback", "", *keep]  # last: keel appends new feedback at the end
+    text = "\n".join(lines) + "\n"
+    if keel:
+        derived = keel.keel_derive(text)
+        status = "Status: %s — %d of %d decisions answered" % ((derived["word"],) + derived["decisions"])
+        text = text.replace(lines[2], status, 1)
+        if state.get("page"):
+            page = state["page"]
+            text = keel.with_routed(text, page["at"], page["space"], state["branch"])
+    return text
+
+
+def ask_mode(repo, branch):
+    with helmlib.branch_modes_locked():
+        path = helmlib.branch_modes_file()
+        modes = b.read_json(path) if os.path.lexists(path) else {}
+        if not isinstance(modes, dict):
+            raise Refused("helm backlog: branch modes unreadable; Course publication held")
+        key = helmlib.branch_key(branch, str(repo))
+        if not key:
+            raise Refused("helm backlog: the Course branch's mode cannot be keyed")
+        modes[key] = {"mode": "ask", "ts": int(time.time())}
+        tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(modes, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+
+
+def origin_lacks(repo, head):
+    """True only when origin answered and holds no such branch (ls-remote's --exit-code 2)."""
+    try:
+        return subprocess.run(["git", "-C", str(repo), "ls-remote", "--exit-code", "--heads", "origin", head],
+                              capture_output=True, text=True, timeout=60).returncode == 2
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def restore_branch(repo, branch, state):
+    """The state names a branch this clone lost. A first pass refused before its first commit leaves
+    the branch at main's tip, which wharf reads as merged and a session start archives (build review,
+    2026-11-27). Make it again from origin's copy, else, where origin never had it, at the cursor."""
+    head, remote = "refs/heads/" + branch, "refs/remotes/origin/" + branch
+    cursor = state.get("cursor") or ""
+    if git(repo, "fetch", "--no-tags", "--refmap=", "origin", "+%s:%s" % (head, remote), optional=True) is not None:
+        far = git(repo, "rev-parse", remote)
+        git(repo, "update-ref", head, far, "0" * len(far))
+    elif origin_lacks(repo, head) and git(repo, "cat-file", "-e", cursor + "^{commit}", optional=True) is not None:
+        git(repo, "update-ref", head, cursor, "0" * len(cursor))
+    else:
+        raise Refused("helm backlog: the Course branch is missing here and origin's copy is unread; nothing written")
+
+
+def location(state, repo, now):
+    repo = Path(repo or helmlib.current_repo() or ".").resolve()
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    repo = common.parent if common.name == ".git" else common
+    if state.get("repo") and Path(state["repo"]).resolve() != repo.resolve():
+        raise Refused("helm backlog: this Course state belongs to another repository")
+    branch = state.get("branch")
+    if not branch:
+        host = helmlib._common().host_name()
+        if not re.fullmatch(r"[\w.-]+", host):
+            raise Refused("helm backlog: host has no valid Course branch name")
+        branch = "claude/%s/%s-backlog" % (host, dt.datetime.fromtimestamp(now, dt.timezone.utc).date())
+        if git(repo, "rev-parse", "--verify", "refs/heads/" + branch, optional=True):
+            raise Refused("helm backlog: a Course branch exists without its state; reconcile it first")
+        base = git(repo, "rev-parse", "refs/heads/main")
+        git(repo, "update-ref", "refs/heads/" + branch, base, "0" * len(base))
+        state.update(repo=str(repo), branch=branch, cursor=base)
+    elif git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch, optional=True) is None:
+        restore_branch(repo, branch, state)
+    unchecked(repo, branch)
+    return repo, branch
+
+
+def sync_branch(repo, branch, state, unpushed_ok=False):
+    """Fast-forward the Course branch from origin before a pass or a word reads or commits.
+    `unpushed_ok`: a branch origin has never seen (a first pass) is left as it is."""
+    unchecked(repo, branch)
+    head, remote = "refs/heads/" + branch, "refs/remotes/origin/" + branch
+    before = git(repo, "rev-parse", head)
+    if git(repo, "fetch", "--no-tags", "--refmap=", "origin", "+refs/heads/%s:%s" % (branch, remote),
+           optional=unpushed_ok) is None:
+        if origin_lacks(repo, head):
+            return
+        raise Refused("helm backlog: Course git operation refused; no build started")
+    far = git(repo, "rev-parse", remote)
+    if far == before or git(repo, "merge-base", "--is-ancestor", far, before, optional=True) is not None:
+        # Origin behind the local tip: confirm it only when it moved on from the tip last confirmed,
+        # never when it was rewound past it (a later replay on the rewound tip would read as moving
+        # on); this pass's own push takes origin forward again (the landing's review, 2026-11-30).
+        last = state.get("origin_tip")
+        if not last or git(repo, "merge-base", "--is-ancestor", last, far, optional=True) is not None:
+            confirmed(state, far)
+        return
+    if git(repo, "merge-base", "--is-ancestor", before, far, optional=True) is not None:
+        git(repo, "update-ref", head, far, before)
+        confirmed(state, far)
+        return
+    # Diverged. Local-only commits the cursor has already read (a keel Save commit whose push an
+    # owner's GitHub edit beat) hold no unread word: their words are in state. Take origin's branch
+    # and read from the fork, so the edit is read rather than jamming every pass. A local-only
+    # commit the cursor has not read is still refused: its word would be lost.
+    # Only origin moving on from the tip last confirmed there is adopted: a rewritten origin (a
+    # force-push that replays read commits or drops a hold) would have its words read twice, and a
+    # dropped hold lifted with no release (the landing's review, 2026-11-30).
+    fork = git(repo, "merge-base", before, far, optional=True)
+    cursor, last = state.get("cursor"), state.get("origin_tip")
+    if not fork or not cursor or git(repo, "merge-base", "--is-ancestor", before, cursor, optional=True) is None \
+            or not last or git(repo, "merge-base", "--is-ancestor", last, far, optional=True) is None:
+        raise Refused("helm backlog: the Course branch diverged from origin; nothing written")
+    git(repo, "update-ref", head, far, before)
+    state["cursor"], state["origin_tip"] = fork, far
+    # Their words are in state, but a Save's notes and Open feedback live only in its page text:
+    # the next publish carries them from this commit (landing round 4; reflog keeps it reachable).
+    # A list: a second adoption before a publish lands keeps the first one's words too (round 5).
+    if before not in state.setdefault("dropped", []):
+        state["dropped"].append(before)
+    save(state)
+
+
+def confirmed(state, sha):
+    """Record `sha` as origin's tip, read or pushed: sync_branch adopts only origin moving on from it."""
+    if state.get("origin_tip") != sha:
+        state["origin_tip"] = sha
+        save(state)
+
+
+def pushed(repo, branch, sha):
+    """Push the Course branch; a push git gave up on (its timeout) may still have landed: origin's tip says."""
+    if git(repo, "push", "origin", "refs/heads/%s:refs/heads/%s" % (branch, branch), optional=True) is not None:
+        return True
+    remote = git(repo, "ls-remote", "origin", "refs/heads/" + branch, optional=True) or ""
+    return remote.split()[:1] == [sha]
+
+
+def push_or_rewind(repo, branch, base, sha, state, leases=None):
+    """Put one Course commit on origin before any page shows it (D1-A, 2026-11-23). A refused push
+    (an owner's GitHub edit landed meanwhile, origin unreachable or stalled) moves the branch back
+    to `base` and the cursor with it, so the next pass fast-forwards onto the edit and reads it; a
+    local commit left past origin's tip would jam every later pass as diverged. `leases`: the
+    number leases and asks as they stood before this pass chose, put back so the live page's
+    titles still match them (`next_id` stays advanced: a number is never given twice)."""
+    if not pushed(repo, branch, sha):
+        git(repo, "update-ref", "refs/heads/" + branch, base, sha)
+        state["cursor"] = base
+        state.update(leases or {})
+        save(state)
+        raise Refused("helm backlog: the Course push was refused (origin moved or unreachable); "
+                      "the next pass reads origin's branch first")
+    state["cursor"] = sha
+    confirmed(state, sha)
+    save(state)
+
+
+def deployable(keel, repo):
+    """keel.sheep's own local refusals, asked before a pass marks a page pending (D2-A, 2026-11-23):
+    a deploy that cannot start must never leave `publication_pending` to hold every later pass."""
+    if keel.never_mirrored(keel.repo_name(repo), DOC):
+        raise Refused("helm backlog: the Course repository is never mirrored; nothing published")
+    if not keel.sheep_key():
+        raise Refused("helm backlog: no page key on this host; nothing published")
+    if not keel.sheep_bin():
+        raise Refused("helm backlog: no page CLI on this host; nothing published")
+
+
+def page_identity(keel, key, state, text, now):
+    """Resolve the original page before a rewrite; an absent pin is never permission to replace it."""
+    pin = keel.doc_page(key, text or "", write=False) or {}
+    previous = state.get("page") or {}
+    space = pin.get("space")
+    known = previous or state.get("url") or state.get("publication_pending") or keel.routed_line(text or "")
+    if (known and (not text or not space)) or previous and (
+            previous.get("key") != key or previous.get("space") != space):
+        raise Refused("helm backlog: published Course page identity unresolved; Save pull and rewrite held")
+    if space:
+        state["page"] = {"key": key, "space": space, "at": previous.get("at") or
+            dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+    return bool(space)
+
+
+def prepare_save(keel, repo, branch, state, text, sv):
+    """Validate each answer against its offered version; restore only retained narrowing items."""
+    data = sv.get("data") or {}
+    sha = data.get("sha")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or git(
+            repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + branch, optional=True) is None:
+        raise Refused("helm backlog: Save's offered page version unreadable; refused")
+    then = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    lines, historical, _ = keel.parse(then)
+    present = {it["id"]: it for it in keel.parse(text)[1]}
+    by_id = {row["id"]: (key, row) for key, row in state["numbers"].items()
+             if row["seen"] >= time.time() - LEASE}
+    allowed, rejected = {}, []
+    for it in historical:
+        lease = by_id.get(it["id"])
+        answer = (data.get("items") or {}).get(it["id"])
+        title = TITLE.fullmatch(it["title"])
+        if not isinstance(answer, str) or not answer.strip():
+            continue
+        old_action = title.group(1) if title else None
+        current = present.get(it["id"])
+        offered = word(keel, dict(it, answer=answer), old_action) if old_action else None
+        current_title = TITLE.fullmatch(current["title"]) if current else None
+        same_lease = lease and title and title.group(2) == lease[0]
+        stable = same_lease and current_title and current_title.groups() == (lease[1]["action"], lease[0]) and \
+            old_action == lease[1]["action"] and it["options"] == current["options"] and \
+            offered == word(keel, dict(current, answer=answer), lease[1]["action"])
+        narrowing = same_lease and offered in ("hold", "kill") and (not current or
+            current_title and current_title.groups() == (lease[1]["action"], lease[0]) and
+            offered == word(keel, dict(current, answer=answer), lease[1]["action"]))
+        if not stable and not narrowing:
+            rejected.append(it["id"])
+            continue
+        if not current and narrowing:
+            # A removed item still needs its original action lease before restoration.
+            if old_action != lease[1]["action"]:
+                rejected.append(it["id"])
+                continue
+            text = above_feedback(keel, text, "## Retained narrowing Save", lines[it["start"]:it["end"]])
+        allowed[it["id"]] = answer
+    if rejected and not allowed:
+        raise Refused("helm backlog: Save's offered action or options changed; widening refused")
+    for ident in rejected:
+        state["cards"].append({"id": ident, "why": "Save's offered action or options changed; refused"})
+    return text, dict(sv, data=dict(data, items=allowed))
+
+
+def pull(keel, key, repo, branch, state):
+    if not callable(getattr(keel, "recover_save_progress", None)):
+        raise Refused("helm backlog: keel cannot preserve individual Saves; Course rewrite held")
+    with contextlib.redirect_stdout(io.StringIO()):
+        keel.sheep_pull(key, write=True, plumb=True, separate_saves=True,
+            save_prepare=lambda text, sv: prepare_save(keel, repo, branch, state, text, sv))
+    # keel has taken the Saves off the pin: a refusal card lives nowhere else, so keep it now
+    save(state)
+
+
+def publish(args):
+    if args.scope:
+        raise Refused("helm backlog: scoped reads stay local; the shared Course pass takes no --scope")
+    keel = b.load_peer("keel")
+    if not keel:
+        raise Refused("helm backlog: keel not installed; Course publication skipped")
+    with locked(), repository_env():
+        now, state = time.time(), load()
+        target = Path(args.course_repo or state.get("repo") or helmlib.current_repo() or ".").resolve()
+        fence = b.Fence(helmlib._common())
+        if fence.source_hidden(target) or fence.hidden(helmlib._common().repo_key(str(target))):
+            raise Refused("helm backlog: the Course repository is fenced; nothing published")
+        repo, branch = location(state, target, now)
+        save(state)  # retain ownership even if the first source read or page publish fails
+        sync_branch(repo, branch, state, unpushed_ok=True)  # an owner's GitHub edit is read this pass
+        deployable(keel, repo)
+        ask_mode(repo, branch)
+        key = "%s@%s:%s" % (keel.repo_name(repo), branch, DOC)
+        exists = git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True)
+        if page_identity(keel, key, state, exists, now):
+            save(state)
+            if parses(keel, exists):
+                # A failed pull holds the rewrite: an unread Save never loses its page version.
+                pull(keel, key, repo, branch, state)
+            else:
+                # A hand edit left the tip unparseable, and keel cannot fold a Save onto it. This
+                # pass rewrites the doc whole; the page keeps its Saves for the next pass's pull.
+                state["cards"].append({"id": "branch tip", "why": "Course doc unparseable; Saves wait one pass"})
+        tip = read_answers(keel, repo, branch, state, now)
+        previous = git(repo, "show", tip + ":" + DOC, optional=True) or ""
+        doc = b.build(args.repo, None, course_state=state, fence=fence)
+        if doc["fenced"]["items"] is None:
+            raise Refused("helm backlog: sources fenced; Course rewrite held")
+        leases = json.loads(json.dumps({k: state[k] for k in ("numbers", "asked")}))
+        selected = choose(doc, state, now)
+        dropped = [git(repo, "show", sha + ":" + DOC, optional=True) or "" for sha in state.get("dropped", [])]
+        text = fence.scrub(render(doc, state, selected, previous, keel, dropped))
+        # Persist leases before exposing their D-ids. A failure can leave an unused lease,
+        # never an exposed number that a later pass silently gives another key.
+        save(state)
+        base, tip = tip, commit(repo, branch, tip, text, "refresh the backlog Course doc")
+        push_or_rewind(repo, branch, base, tip, state, leases)
+        state.pop("dropped", None)  # on origin now, in this page's Open feedback
+        state["publication_pending"] = True
+        save(state)
+        remote = git(repo, "config", "--get", "remote.origin.url", optional=True) or ""
+        match = keel.GITHUB_RE.match(remote)
+        def deploy():
+            with contextlib.redirect_stdout(io.StringIO()):
+                return keel.sheep(None, plain=True, src={"top": repo, "branch": branch, "rel": DOC,
+                    "slug": match.group(1) if match else None, "key": key, "repo": keel.repo_name(repo),
+                    "text": text, "sha": tip, "figs": {}})[0]
+        url = deploy()
+        # Keel writes the server's identity into its pin. Persist it before another operation
+        # can fail, and carry it in the branch so another host can find the same page.
+        if not page_identity(keel, key, state, text, now) or not b.course_url(url):
+            raise Refused("helm backlog: published Course page identity unreadable; rewrite held")
+        state["url"] = url
+        save(state)
+        routed = keel.with_routed(text, state["page"]["at"], state["page"]["space"], branch)
+        if routed != text:
+            # The first deploy assigned the identity. Pull even before this metadata-only
+            # rewrite: an owner can already Save on the newly published page.
+            pull(keel, key, repo, branch, state)
+            tip = read_answers(keel, repo, branch, state, time.time())
+            # git() strips its answer: give the Course doc its final newline back.
+            text = fence.scrub(keel.with_routed(git(repo, "show", tip + ":" + DOC) + "\n",
+                state["page"]["at"], state["page"]["space"], branch))
+            base, tip = tip, commit(repo, branch, tip, text, "retain the backlog Course page identity")
+            push_or_rewind(repo, branch, base, tip, state)
+            url = deploy()
+        published = time.time()
+        for i, action in selected:
+            if action == "sail":
+                state["numbers"][i["key"]].setdefault("published", published)
+        state.update(url=url, publication_pending=False)
+        save(state)
+        doc = b.public(apply(doc, state, published), fence)
+        print(json.dumps(doc, ensure_ascii=False) if args.json else
+              "Backlog Course published; no build started. " + str(doc["course"]["url"] or ""))
+
+
+def narrow(args):
+    from charterlib import unattended
+    if unattended():
+        raise Refused("helm backlog: hold and kill require an attended session; unattended caller refused")
+    if not args.key:
+        raise Refused("helm backlog: hold or kill needs an item key")
+    keel = b.load_peer("keel")
+    if not keel:
+        raise Refused("helm backlog: keel not installed; no answer written")
+    with locked(), repository_env():
+        state = load()
+        if not state.get("repo") or not state.get("branch"):
+            raise Refused("helm backlog: publish the Course doc before writing a word")
+        repo, branch = location(state, args.course_repo or state["repo"], time.time())
+        sync_branch(repo, branch, state)
+        row = state["numbers"].get(args.key)
+        if row and row["seen"] < time.time() - LEASE:
+            raise Refused("helm backlog: this item's D-number lease has expired; publish the Course doc before a word")
+        tip = git(repo, "rev-parse", "refs/heads/" + branch)
+        text = git(repo, "show", tip + ":" + DOC) + "\n"  # git() strips the doc's final newline
+        try:
+            items = keel.parse(text)[1]
+        except keel.Stop:
+            raise Refused("helm backlog: the Course doc on its branch does not parse; "
+                          "publish rewrites it, then give the word again")
+        it = next((i for i in items if row and i["id"] == row["id"]), None)
+        title = TITLE.fullmatch(it["title"]) if it else None
+        if it and (not title or title.group(2) != args.key or title.group(1) != row["action"]):
+            raise Refused("helm backlog: answer title key differs from the D-number lease; refused")
+        if not it:
+            doc = b.build(getattr(args, "repo", None), None, course_state=state)
+            item = next((i for i in doc["items"] if i["key"] == args.key), None)
+            if not item or not re.fullmatch(r"[^\s*|`<>]+", args.key):
+                raise Refused("helm backlog: item key is absent or fenced; no answer written")
+            if item.get("kind") == "bug" and state["words"].get(args.key, {}).get("word") != "hold":
+                raise Refused("helm backlog: a bug is the desk's; remove its ops:takeable label to stop it")
+            # Off the page, the lease's action may be stale (a release the owner already gave):
+            # judge the item as it stands now, a release only while a hold is on it.
+            action = ("release" if state["words"].get(args.key, {}).get("word") == "hold" else
+                      {"sailing": "sail", "word": "approve", "ready": "raise"}.get(item["group"], "approve"))
+            if not row:
+                row = state["numbers"][args.key] = {"id": "D%d" % state["next_id"], "seen": time.time(), "action": action}
+                state["next_id"] += 1
+            elif row["action"] != action:
+                row.pop("published", None)
+                row["action"] = action
+            piece = render(doc, state, [(item, row["action"])])
+            lines, items, _ = keel.parse(piece)
+            text = above_feedback(keel, text, "## Session word", lines[items[0]["start"]:items[0]["end"]])
+            save(state)
+        if args.action not in OPTIONS[row["action"]]:
+            # A held item's D-item offers release or hold: a kill written there reads as no word.
+            raise Refused("helm backlog: this item is held; release it before a kill")
+        ask_mode(repo, branch)
+        # Words in the box that pick no word are the owner's: they carry to Open feedback, as a
+        # rewrite carries them, before the session's word takes the box (the landing's review, 2026-11-30).
+        kept = "\n\n".join("%s, %s's answer box (no word picked):\n%s" % box
+                             for box in no_pick_boxes(keel, state, text) if box[0] == row["id"])
+        text = keel.merge(text, {"items": {row["id"]: args.action}, "comments": [], "feedback": kept})[0]
+        sha = commit(repo, branch, tip, text, args.action + " a backlog item")
+        if not pushed(repo, branch, sha):
+            git(repo, "update-ref", "refs/heads/" + branch, tip, sha)  # never left past origin's tip
+            raise Refused("helm backlog: the Course push was refused; no answer written, try again")
+        confirmed(state, sha)
+        print("Backlog %s committed; the next Course pass reads the word." % args.action)

@@ -8,7 +8,9 @@
 # is read-only, and the head-repo test says so first), not a draft, no `hold` label.
 # Drafts are the agents' work in progress (the session hook opens every PR as a draft and
 # `/finish` takes it out once the branch is curated), so "ready for review" is the signal.
-# Labelling `hold` takes auto-merge off again; removing it puts it back.
+# Labelling `hold` takes auto-merge off again; removing it puts it back. `lander-hold` is read
+# where `hold` is: the lander's own brake while a road's session pushes onto a ready PR (wharf-runs'
+# autofinish-run, stuck-ships S5); the lander never touches `hold`, the owner's.
 #
 # What a merge sets in motion is this repo's `live:` line in AGENTS.md; where main is served or
 # deployed by itself, say so here. The check is the gate, and `hold` is the brake.
@@ -42,7 +44,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.html_url }}
-          HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') }}
+          HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.labels.*.name, 'lander-hold') }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -75,10 +77,18 @@ jobs:
             fi
             # `hold` read live, not from this run's payload: a `labeled` run whose payload still says draft
             # lands in the draft group and skips, so it no longer cancels this run (2026-10-27)
-            if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx hold; then
-              echo "not armed: $PR carries hold (read live)"; exit 0
+            if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qxE 'hold|lander-hold'; then
+              echo "not armed: $PR carries hold or lander-hold (read live)"; exit 0
             fi
             # a /finish that merged first leaves nothing to arm: that is a launch, not a failure
-            gh pr merge --auto --rebase "$PR" || gh pr view "$PR" --json state -q .state | grep -qx MERGED
+            # armed at this run's head only: --match-head-commit is gh's expectedHeadOid, so a push since is refused
+            # here and its own run arms the newer head (regatta's queue-no-eat R11)
+            # a head moved since is no failure either: the newer push's own run arms it, as regatta's automerge says
+            if ! gh pr merge --auto --rebase --match-head-commit "$SHA" "$PR" \
+                 && ! gh pr view "$PR" --json state -q .state | grep -qx MERGED; then
+              # a head that will not read is no moved head: red, as a failed arming always was
+              h=$(gh pr view "$PR" --json headRefOid -q .headRefOid) && [ -n "$h" ] && [ "$h" != "$SHA" ] || exit 1
+              echo "not armed: the head moved past $SHA; the newer push's run arms it"; exit 0
+            fi
             echo "armed: $PR merges when the required check passes"
           fi

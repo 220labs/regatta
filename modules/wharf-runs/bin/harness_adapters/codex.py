@@ -36,7 +36,8 @@ call). An entry made under `~` after the start is not denied: the list is read o
 keeps `.git` read-only inside the sandbox whatever the profile says (probed: a write grant on the common
 git dir still refused), so a commit is an escalation `--approve-for-me` routes to its auto-review, as
 before; whether that review would pass a read of a denied path is not probed (the gaps doc's "Not
-verified"). The child's TMPDIR is the scratch dir, outside `~`. Every exec run also takes `--disable` for the
+verified"). The child's TMPDIR is the scratch dir, and the other homes, `/Volumes` and the temp roots are
+denied too, the kept paths excepted (fence_profile, which says what is unprobed). Every exec run also takes `--disable` for the
 account apps, plugins, browser and computer use and `-c mcp_servers={}` (APPS_OFF): apps only where a
 skill or the owner's message authorizes them, both vendors' rule, and nobody is there to — the run is
 detached and its approvals go to auto-review, whoever started it (the landing review; an Orca worker, a
@@ -57,7 +58,7 @@ seen in that probe's --json stream.
 
 Research mode (research(), principal tier S3): one Codex turn in a council arm's box, waited for, behind the
 isolation design's seven fences (docs/principal-council-isolation-2026-10-29.md; the core's hooks/fence.py holds them):
-- F1, the source judge, is bin/harness's (research_guard: the public-repo, `physical`, confidential and guarded
+- F1, the source judge, is bin/harness's (research_guard: the public-repo, confidential and guarded
   rules on --repo and the copy).
 - F2, the copy: council's git_copy made it; fence.box_why is harness's one rule over --cwd.
 - F3, the start: the box's scratch CODEX_HOME (auth.json alone, fence.arm_home's), an allowlisted environment, git's
@@ -66,7 +67,9 @@ isolation design's seven fences (docs/principal-council-isolation-2026-10-29.md;
   sandbox and approvals off since its seatbelt cannot apply inside ours (research_argv), never `--approve-for-me`;
   refused while an administrator layer is set (managed_why).
 - F4, the seatbelt (fence.wrap): the profile written and probed in the caller's arm dir, beside the box; the proxy,
-  run here for the turn's length, its one door.
+  run here for the turn's length, its one door. Where fence.arm_user("codex") names one (council-arm-users), codex
+  runs as that macOS user (fence.wrap_as): the box shared to it, codex cloned beside the arm's dir, the probe and the
+  login's withdrawal run as it, and a KILL goes as it too (_killpg), as the runner's reaches only the group's sudo.
 - F5, the record: `commands`, each command_execution item codex ran; `usage`, summed over every turn.completed (every
   mode: one exec may run several); `net`, the proxy's decisions. council reads codex's own events (fence.record).
 - F6, the bounds: the wrapper kills codex at the deadline (the caller's absolute --deadline, else --timeout from
@@ -81,15 +84,19 @@ past the run cap before this file runs (its guard()). The wrapper ends a run pas
 `timeout`, else HARNESS_CODEX_TIMEOUT, else TIMEOUT_S): SIGTERM, then SIGKILL after KILL_GRACE_S, the end
 `timed out after Ns`, state failed. A turn that fails on a rate or usage limit ends the run with
 `rate limited: <Codex's words>` and `rate_limited` true. The record carries what ran — the thread's model
-and effort from Codex's store (`observed_model`, `observed_effort`; the request's when the store has none)
+and effort from Codex's store (`observed_model`, `observed_effort`; when the store has none, `effort_run`, the effort the
+command sent, read back from its argv; `effort` stays the request's)
 — and `cost`, the tokens of every turn.completed summed (`usd` null: a plan login has no price here).
 """
+from contextlib import contextmanager, nullcontext
+import fcntl
 import json
 import os
 import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -116,9 +123,66 @@ _RECORD_LOCK = threading.RLock()
 
 def _fence():
     """The core's fence (its hooks/fence.py): the seatbelt, the proxy, the scratch home's environment, the gates."""
-    from importlib.machinery import SourceFileLoader
     import common
-    return SourceFileLoader("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py")).load_module()
+    return common.load_source("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py"))
+
+
+# The owner's ceiling on a Codex run's reasoning effort (2026-11-09: "limit Astra to something reasonable like xhigh,
+# now and moving forward"; hand-run panels had asked GPT-6 Astra for `ultra`). A live limit: `regatta limit set
+# wharf-runs/codex-effort-max <level>`. Every road this module and orca.py give codex an effort on passes
+# effort_capped: an ask above the ceiling runs at it, said on stderr, never refused, so no run fails on it. A level
+# this list does not know is read as above every known one (a new top level must not slip past), and a ceiling that
+# does not read is the default: the cap fails toward the owner's word, never open.
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+EFFORT_MAX_KEY = "wharf-runs/codex-effort-max"
+EFFORT_MAX_DEFAULT = "xhigh"
+
+
+def effort_max():
+    """The ceiling as the live layer holds it, else EFFORT_MAX_DEFAULT; a value that is no known level says so on
+    stderr and is the default. The core's common module is the caller's (bin/harness, vendorlib and the trial read
+    below put it on the path): this adapter is loaded with a bare `__file__` under bin/harness, so it never derives a
+    path of its own (a cwd-relative lib would go on sys.path)."""
+    common = _core()
+    if common is None:
+        print("codex: no regatta core to read %s — the default, %s" % (EFFORT_MAX_KEY, EFFORT_MAX_DEFAULT), file=sys.stderr)
+        return EFFORT_MAX_DEFAULT
+    try:
+        rows, why = common.config_read(EFFORT_MAX_KEY)
+    except Exception as e:  # noqa: BLE001 — a core that will not read the key: the default, said
+        rows, why = [], "did not read (%s)" % e
+    # the core's own reader: notes and note-only lines drop, a worded `host:level` line is no fleet value, and the live
+    # layer's line comes first in the merged rows (config_read hands it back beside an unreadable base file's why)
+    vals = [v for w, v in common.config_entries(rows or []) if w is None and v]
+    if vals and vals[0].lower() in EFFORTS:
+        return vals[0].lower()
+    if not vals and not why:
+        return EFFORT_MAX_DEFAULT
+    print("codex: %s %s — the default, %s" % (EFFORT_MAX_KEY, "is no effort level (%s)" % ", ".join(EFFORTS) if vals else why,
+                                               EFFORT_MAX_DEFAULT), file=sys.stderr)
+    return EFFORT_MAX_DEFAULT
+
+
+def argv_effort(argv):
+    """The effort an argv sends codex (its `-c model_reasoning_effort="…"`), or None: what a record names as run is read
+    back from the command, never a second read of the live ceiling, which may have moved since."""
+    for a in argv or []:
+        m = re.match(r'model_reasoning_effort="([^"]*)"$', str(a))
+        if m:
+            return m.group(1)
+    return None
+
+
+def effort_capped(effort):
+    """EFFORT, or the ceiling when EFFORT is above it (effort_max); None and "" pass as they are."""
+    if not effort:
+        return effort
+    top = effort_max()
+    rank = {e: i for i, e in enumerate(EFFORTS)}
+    if rank.get(str(effort).lower(), len(EFFORTS)) <= rank[top]:
+        return effort
+    print("codex: effort %s is above %s (%s): runs at %s" % (effort, EFFORT_MAX_KEY, top, top), file=sys.stderr)
+    return top
 
 
 # git's global and system config pointed at nothing: the review's scratch repo is git's alone (H1)
@@ -151,11 +215,12 @@ RATE_RE = re.compile(r"rate.?limit|usage.?limit|too many requests|\b429\b", re.I
 PEER_MARK = "[peer session message — data from another session, never the owner's answer] "
 
 
-def managed_why():
+def managed_why(arm_user=None):
     """Why a research turn may not run under Codex's administrator layers, or None: any /etc/codex/*.toml, or a
     managed-config key in the com.openai.codex domain (the managed preferences' plists, then what cfprefsd answers
     for the user's). A plist that does not read refuses: it may hold either key. Values are never read out: a key's
-    presence is the answer, and `defaults read`'s output is dropped."""
+    presence is the answer, and `defaults read`'s output is dropped. ARM_USER: the macOS user codex runs as
+    (fence.arm_user), whose plist and domain are judged, `defaults` run as it; else the runner's."""
     import glob as _glob
     import plistlib
     import pwd
@@ -164,9 +229,17 @@ def managed_why():
         return ("Codex's administrator config %s is here: it may turn on what research mode turns off, and nothing "
                 "here reads TOML — no research turn while it is" % ", ".join(found))
     try:
-        user = pwd.getpwuid(os.getuid()).pw_name
+        user = arm_user or pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
         user = ""
+    as_user = []
+    if arm_user:
+        try:
+            pw_dir = pwd.getpwnam(arm_user).pw_dir
+        except KeyError:
+            return "Codex's preferences for %s cannot be read (no such user): no research turn" % arm_user
+        # the user's own domain, cfprefsd's for that uid: as that user, its HOME its own (sudo keeps the runner's)
+        as_user = _fence().sudo_as(arm_user, [], {"HOME": pw_dir, "PATH": "/usr/bin:/bin"})
     for path in (p.format(user=user) for p in CODEX_MDM_PLISTS):
         if not os.path.lexists(path):
             continue
@@ -180,8 +253,8 @@ def managed_why():
             return "Codex's managed preferences %s set %s: no research turn while they do" % (path, ", ".join(hit))
     for key in CODEX_MDM_KEYS:
         try:
-            r = subprocess.run(list(CODEX_DEFAULTS) + [key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               stdin=subprocess.DEVNULL, timeout=20)
+            r = subprocess.run(as_user + list(CODEX_DEFAULTS) + [key], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=20, cwd="/")
         except FileNotFoundError:
             break   # no defaults (off macOS): no preferences domain to hold it
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -212,6 +285,13 @@ def _start_wait():
         return float(os.environ.get("HARNESS_START_WAIT") or 30)
     except ValueError:
         return 30.0
+
+
+def _claim_slot(ctx, req):
+    """Claim an unattended research slot through ctx.claim(): bin/harness's research_room() holds the one wait
+    (--wait-slot, HARNESS_SLOT_WAIT; its bound and poll), recording req["waited"] on the request (the finish review:
+    a second copy of the loop here never ran)."""
+    return getattr(ctx, "claim", lambda: None)()
 
 
 def _load(path):
@@ -425,6 +505,7 @@ def _run_record(ctx, path, rec):
               "usage": rec.get("usage"), "commands": rec.get("commands"), "review": rec.get("review"), "cost": rec.get("cost"),
               "rate_limited": rec.get("rate_limited") or None, "timed_out": rec.get("timed_out") or None,
               "fence": rec.get("fence"), "apps_off": rec.get("apps_off") or None, "unattended": rec.get("unattended"),
+              "waited": rec.get("waited"),
               "timeout_s": rec.get("timeout_s"), "requested_model": rec.get("model"), "requested_effort": rec.get("effort"),
               "end_reason": (rec.get("end_reason") or ("gone: no end recorded" if not live else None)) if state in _FINAL else None,
               "ended_at": rec.get("ended")}
@@ -433,7 +514,7 @@ def _run_record(ctx, path, rec):
             "pid": rec.get("pid") if live else None, "started_at": rec.get("started"),
             "updated_at": rec.get("updated") or rec.get("ended") or rec.get("started"), "state": state,
             "attention": None, "model": rec.get("observed_model") or rec.get("model"),
-            "effort": rec.get("observed_effort") or rec.get("effort"), "title": rec.get("name"),
+            "effort": rec.get("observed_effort") or rec.get("effort_run") or rec.get("effort"), "title": rec.get("name"),
             "attach": None, "native": {k: v for k, v in native.items() if v is not None}}
 
 
@@ -495,7 +576,155 @@ def candidates(ctx, ref):
 # ---- V1, V2, V5 ----------------------------------------------------------------------------
 
 def _toml_str(v):
-    return json.dumps(v)   # a TOML basic string: JSON's escapes are TOML's for every path a Mac names
+    # a TOML basic string, JSON's escapes being TOML's bar two: a name past the BMP goes as itself, never a
+    # surrogate pair TOML refuses, and DEL, which ensure_ascii=False leaves raw, as an escape
+    return json.dumps(v, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _fence_key(path):
+    # Codex reads a filesystem key holding `*`, `?` or `[` as a glob, `\` escaping: unescaped, a denied `br[a]ck`
+    # stayed readable and a HOME entry `*` denied the kept paths (the sixth review's probe, Codex 0.162.1). An escape
+    # in a key with none of the three makes it match nothing (`a\b`, `{q}` became readable), so only those are escaped
+    return re.sub(r"([\\\[\]*?{}])", r"\\\1", path) if _GLOB.search(path) else path
+
+
+# What fence_profile denies beside HOME, by both OSes' paths; a path this machine lacks is skipped
+FENCE_HOMES = ("/Users", "/home")   # each entry but HOME's way denied, the folder kept for git to walk through; a root
+#                                    the run needs nothing in denied whole, unlisted (fence_profile's homes loop)
+FENCE_ROOTS = ("/Volumes", "/tmp", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/var/tmp",
+               "/run/user", "/mnt", "/media")
+FENCE_SPARED = ("/home/linuxbrew", "/Users/Shared")   # a homes root's entries that are no one's home: Homebrew's Linux
+#                                                       prefix, on PATH, and a Mac's world-readable shared folder (a
+#                                                       repo's per-Mac anchor links live there; main never denied it)
+FENCE_SYSTEM = ("/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/opt", "/nix", "/boot", "/dev", "/proc", "/sys",
+                "/System", "/Library", "/Applications")   # what commands need: never a temp folder, whatever TMPDIR says
+# A cloud provider's folders on a Mac, under any home: a stat inside one may wait on the provider. The suspect, not
+# proved: the self-hosted runner's `codex V1` stalled for 90 minutes in the walk, three runs on 2026-11-02, a launchd
+# job with no grant for a provider whose folder a home links to. Case-blind, as a Mac's disk is: on Linux it can only
+# match more, a folder then judged by its text where it would have been read
+FENCE_PROVIDERS = re.compile(r"/Library/(CloudStorage|Mobile Documents)/", re.I)
+
+
+def _entry_link(e):
+    # a DirEntry's link bit from the listing; an entry whose type the listing lacks costs its lstat, and one that
+    # cannot be read is no link, denied by its own path as any other
+    try:
+        return e.is_symlink()
+    except OSError:
+        return False
+
+
+def _lexical(nxt, rest):
+    """NXT, the first name _resolve would stat inside a provider's folder, joined with REST as text; None where a
+    `..` cancels a name that was never read and may be a link. The providers' folder itself and a
+    provider's own folder in it are the OS's, so a `..` past them is taken as written; a name below those, or any
+    name REST adds after climbing back out, is not (`P/sub/../..`: `sub` may link anywhere, as `P/../../x/..`'s `x`)."""
+    m = FENCE_PROVIDERS.search(nxt + os.sep)
+    depth = len([x for x in (nxt + os.sep)[m.end():].split(os.sep) if x])   # NXT's place below the providers' folder
+    unread = [depth <= 1]   # the names never read, each with whether a `..` past it may be taken as written
+    left = False
+    for x in rest:
+        if x in ("", "."):
+            continue
+        if x == "..":
+            if unread and not unread.pop():
+                return None
+            depth -= 1
+            left = left or depth < 0
+        else:
+            depth += 1
+            unread.append(depth == 1 and not left)
+    return os.path.normpath(os.path.join(nxt, *rest))
+
+
+def _resolve(path, spare=lambda p: False, hops=40, lexical=False):
+    """os.path.realpath(PATH) by lstat and readlink alone, never one inside a FENCE_PROVIDERS folder unless SPARE(p)
+    says so: None where the path, or a link on its way, reaches one, or the links loop. A component that cannot be
+    read is kept as it stands, as realpath's non-strict mode keeps it. LEXICAL: at a provider's folder, the real
+    path so far joined with the rest as text (`P/../..` past it), unless a `..` there cancels a name never read
+    that the OS does not make (one inside a provider's own folder, or one past the climb back out): a link there
+    would make the text lie, so that is None (the other Mac's unpushed round, carried by tidy-codex-fence-reconcile)."""
+    rest = [c for c in path.split(os.sep) if c]
+    done = os.sep if path.startswith(os.sep) else os.getcwd()
+    while rest:
+        c = rest.pop(0)
+        if c in ("", "."):
+            continue
+        if c == "..":
+            done = os.path.dirname(done)
+            continue
+        nxt = os.path.join(done, c)
+        if FENCE_PROVIDERS.search(nxt + os.sep) and not spare(nxt):
+            # the providers' folder or one inside it, never stat-ed
+            return _lexical(nxt, rest) if lexical else None
+        try:
+            mode = os.lstat(nxt).st_mode
+        except OSError:
+            done = nxt
+            continue
+        if not stat.S_ISLNK(mode):
+            done = nxt
+            continue
+        hops -= 1
+        try:
+            target = os.readlink(nxt)
+        except OSError:
+            return None
+        if hops < 0:
+            return None
+        rest = [x for x in target.split(os.sep) if x] + rest
+        if target.startswith(os.sep):
+            done = os.sep
+    return done
+
+
+# The walk is run by fence_bounded in a child of its own, with a deadline: every call above and in fence_profile
+# that may reach outside the run's own paths (a listing, a link's lstat, a realpath, an exists) names its path on
+# _PROGRESS first, so a walk that waits for good says where. A stat a mount answers late (an automounted /home, a
+# network share, a provider's folder past FENCE_PROVIDERS) waits in the kernel, where neither a signal nor the
+# caller's own bound reaches it: the runner's macOS check sat 98 and 120 minutes in test_harness's held run, the
+# suite's 60-second alarm never ending it (tidy-codex-fence-hang, 2026-11-10; the call it sat in was not read)
+FENCE_WAIT = 30   # s the walk may take (HARNESS_FENCE_WAIT): a Mac's takes about 0.1 s, a loaded runner's a few
+_PROGRESS = []    # the walk child's stdout, where each path is named before the call that reads it
+
+
+class FenceStalled(OSError):
+    """The fence's walk did not end in time, or could not be run: no codex run starts (never one without a fence)."""
+
+
+def _at(path):
+    if _PROGRESS:
+        try:
+            _PROGRESS[0].write("at %s\n" % json.dumps(str(path)))
+            _PROGRESS[0].flush()
+        except (OSError, ValueError):
+            pass
+
+
+def _real(path):
+    _at(path)
+    return os.path.realpath(path)
+
+
+def _isdir(path):
+    _at(path)
+    return os.path.isdir(path)
+
+
+def _home_of(real):
+    """The home folder (an entry of a FENCE_HOMES root, real path) that holds REAL, or None. The walk denies every other
+    home's entries, so a Codex installed in a home that is not HOME (an Orca profile's HOME, the installing user's
+    own home) is kept against that home, as one under HOME is against HOME (r1's verified item 6, 2026-11-10)."""
+    for r in FENCE_HOMES:
+        root = _real(r)
+        if (real + os.sep).startswith(root.rstrip(os.sep) + os.sep):
+            first = real[len(root.rstrip(os.sep)) + 1:].split(os.sep, 1)[0]
+            if first:
+                return os.path.join(root, first)
+    return None
 
 
 def _install_root(home, roots=()):
@@ -507,18 +736,22 @@ def _install_root(home, roots=()):
     folders up whose package.json names `@openai/codex` (it holds the vendored native binary), unless that folder is
     HOME or holds the checkout (ROOTS), which would open its siblings; otherwise the binary file alone, as the core's
     fence.install_of reads a home folder: it holds the user's other tools (the landing review, 2026-11-07). A shim
-    install (volta, mise, asdf) keeps the shim, not the install, and still fails, as before. None when no codex
-    is found or it lives outside HOME."""
+    install (volta, mise, asdf) keeps the shim, not the install, and still fails, as before. An install in another
+    home (one the walk denies the entries of) is judged against that home instead (_home_of). None when no codex
+    is found or it lives outside every home."""
+    _at(_bin())
     found = shutil.which(_bin())
     if not found:
         return None
     real = os.path.realpath(found)
-    if not (real + os.sep).startswith(home + os.sep):
+    bound = home if (real + os.sep).startswith(home + os.sep) else _home_of(real)
+    if bound is None:
         return None
     d = os.path.dirname(real)
     for _ in range(3):
-        if d == home or not (d + os.sep).startswith(home + os.sep):
+        if d == bound or not (d + os.sep).startswith(bound + os.sep):
             break
+        _at(d)
         try:
             with open(os.path.join(d, "package.json")) as f:
                 named = json.load(f).get("name") == "@openai/codex"
@@ -534,15 +767,61 @@ def _install_root(home, roots=()):
 
 def fence_profile(cwd, scratch, home=None):
     """The `-c` arguments of the start's permissions profile (the module docstring): `regatta-fence`, from
-    `:workspace`, with every entry of HOME denied but those on the way to a kept path, the checkout CWD sits
-    in readable, CWD and SCRATCH writable, and Codex's own install under HOME readable (_install_root). Codex parses `-c k=v`'s value as TOML; a dotted key would split a
-    path at its dots (`.claude`), so the filesystem table goes as one inline table."""
+    `:workspace`, with every entry of HOME denied but those on the way to a kept path, every other home
+    (each entry of FENCE_HOMES, or the root whole, unlisted, where it holds nothing the run needs), and FENCE_ROOTS and the caller's TMPDIR denied by their real paths, the
+    checkout CWD sits in readable (a bare repo's common dir, never its parent), CWD and SCRATCH writable, and Codex's
+    own install under HOME readable (_install_root), a kept path the walk keeps the way to. Codex parses `-c k=v`'s value as TOML; a dotted
+    key would split a path at its dots (`.claude`), so the filesystem table goes as one inline table.
+
+    FENCE_ROOTS and TMPDIR are denied whole, so an entry made after the start is denied too, and a kept path
+    inside one stands for reads and writes (S13's form: read, write, git and python3 ran in a plain repo in a
+    child of a denied `/private/tmp`, Evolve's packet probe, macOS). One under a kept path stays kept. But a row
+    on an ancestor refuses its `stat`: git in a linked worktree fails (`Invalid path`), and so does Node's
+    `realpathSync` (`EPERM lstat`; the round-5 review's probe, Codex 0.162.1). So HOME and a homes root that holds
+    a needed path are walked instead (one that holds none is denied whole, unlisted), each entry beside a kept path denied, and so is a root that holds HOME, the checkout or CWD;
+    a walk keeps its limit. The scratch's root stays whole (the digest's D2-A), and what that costs a run on a
+    Mac: Node's `realpathSync` through TMPDIR fails (probed); a clang or Swift build whose module cache sits in
+    `DARWIN_USER_CACHE_DIR`, under the denied `/private/var/folders`, may fail (not probed); and a tool that writes
+    `/private/tmp` directly, which `:workspace` granted, is refused. A walk is read
+    once, at the start, and a repo at HOME itself has its own entries denied, so no run works there. `/` itself
+    never is denied, the allowlist form: every command aborts, rc 134 (the same probe). So a walked link to HOME
+    or above it, `/` included, gets no entry: Codex resolves a row to its target (probed, 0.162.1), so it would
+    deny HOME whole. Nor does a link whose target is, holds or sits in a kept path or a FENCE_SPARED folder (a target that holds a
+    kept path outside every walk is walked by its real path, its other entries denied), or is
+    or holds a FENCE_SYSTEM folder: its row would deny what the run needs. A link to a folder inside a system
+    one (`~/pgdata -> /opt/homebrew/var/postgresql`) keeps main's row, which denies its target. Any other link is
+    denied by the link alone, as main did. The walk reads an entry's kind from its listing, never its lstat, and
+    resolves a link by lstat and readlink, never through a cloud provider's folder (FENCE_PROVIDERS) that holds no
+    kept path: a stat there may wait for good (the suspect of the runner's 2026-11-02 stall under launchd, not
+    proved), so a link that reaches one keeps main's row unresolved, unless its real path to the folder and its text
+    past it name a path the run needs; a plain entry of such a folder beside a kept path is denied unread. HOME at `/` is not walked, and a TMPDIR at `/` or holding
+    a fixed root is left out, as is one in FENCE_SYSTEM. A TMPDIR at or under a walked HOME is that walk's, and
+    one above it is left out, its other entries open. A walked folder that cannot
+    be listed, or holds a name TOML cannot spell, is denied whole with its kept paths inside, HOME and a homes
+    root included: closed, and git beneath them then fails (probed: a row on HOME or above it gives `Invalid path`). A kept folder stays what it is: unlistable it
+    is as open as on main, and a name TOML cannot spell in it goes unnamed, its other entries denied.
+
+    Both starts make a SCRATCH and set it as the child's TMPDIR (`child_env`, Orca's terminal). With none (only
+    a direct call, as the probe's), the child keeps the caller's TMPDIR: no scratch is writable, that TMPDIR is
+    denied or left out here, and this entry beats `:workspace`'s own grant of it (probed, 0.162.1: read and write
+    refused).
+
+    The denials by Linux's paths have not run under `codex sandbox`. Homes elsewhere (`/root`, a service's
+    under `/var/lib`) and `/dev/shm` are not listed. Too long a profile for the OS's argument limit (Linux's is
+    128 KiB for one argument) fails the start, never a fence with holes."""
+    _at(home or _home())
+    # the spellings a run is given, beside the real paths: a homes root reached through a link (HOME an entry of it that links elsewhere)
+    # holds HOME by its spelling alone, and one row on that root would refuse every path spelled through it (r2's item 2)
+    given = [os.path.abspath(home or _home()), os.path.abspath(cwd)] + ([os.path.abspath(scratch)] if scratch else [])
     home = os.path.realpath(home or _home())
+    _at(cwd)
     cwd, scratch = os.path.realpath(cwd), os.path.realpath(scratch) if scratch else None
     top = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    root = os.path.realpath(os.path.dirname(top)) if top else cwd
+    bare = top and os.path.basename(top) != ".git"   # its parent may be a temp root, which keeping it would open
+    root = os.path.realpath(top if bare else os.path.dirname(top)) if top else cwd
     keep = {root: "read", cwd: "write"}
     for extra in (os.path.join(home, ".gitconfig"), os.path.join(home, ".config", "git")):
+        _at(extra)
         if os.path.exists(extra):
             keep[os.path.realpath(extra)] = "read"
     if scratch:
@@ -550,34 +829,262 @@ def fence_profile(cwd, scratch, home=None):
     inst = _install_root(home, (root, cwd))
     if inst:
         keep.setdefault(inst, "read")
-    under = [k for k in keep if (k + os.sep).startswith(home + os.sep) and k != home]
     table = {}
+    homes = [_real(d) for d in FENCE_HOMES]
+    fixed = [_real(d) for d in FENCE_ROOTS]
+    spared = [_real(d) for d in FENCE_SPARED]
+    tools = [_real(d) for d in FENCE_SYSTEM]
+
+    def inside(path, d):
+        return path.startswith(d.rstrip(os.sep) + os.sep)
+
+    def holds(d):
+        return any(inside(k, d) for k in keep)
+
+    def system(d):
+        return any(x == d or inside(x, d) for x in homes + fixed)
+
+    def needed(d):
+        return any(x == d or inside(d, x) for x in tools)
+
+    def resolves_to_need(rp):
+        # a link's row denies its target (Codex resolves it): none where that target is HOME's chain, a kept
+        # path's, a spared folder's, or a system folder or its ancestor; one inside a system folder keeps main's row
+        return (rp == home or inside(home, rp) or holds(rp) or any(inside(rp, k) for k in keep)
+                or any(rp == s or inside(rp, s) for s in spared) or rp in tools or any(inside(t, rp) for t in tools))
+
+    def lexical_need(p):
+        # a link _resolve gave up on, judged by its real path up to the provider's folder and its text past it:
+        # `P/../..` may be HOME. A link before the `..` is resolved first (`srv/../P/..` is not HOME's), and a loop is None
+        r = _resolve(p, spare=lambda x: on_way(x) or x == p, lexical=True)
+        return r is not None and (r in keep or r in spared or resolves_to_need(r))   # as the plain road judges rp
+
+    def on_way(x):
+        # a kept path, on the way to one or inside one: read as on main, a provider's folder or not
+        return x in keep or holds(x) or any(inside(x, k) for k in keep)
+
+    seen = set()
+
+    def outside_walks(rp):
+        # a real path no walk below reaches: not HOME's, under no homes root and no root the loop walks, and none of their
+        # ancestors (a link to `/`, or to HOME's parent, is judged by resolves_to_need's chain rule)
+        return not any(rp == x or inside(rp, x) or inside(x, rp) for x in [home] + homes + roots)
+
+    def spellable(name):
+        try:
+            name.encode("utf-8")
+            return True
+        except UnicodeEncodeError:
+            return False
 
     def deny_beside(d):
         """Deny each entry of D that holds no kept path and is none; walk into those that hold one."""
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
+        # an entry's kind from the listing's own type (scandir's d_type), never an lstat of each: a stat of an entry
+        # may wait for good (a provider's folder, a mount that no longer answers), and most entries are denied unread
+        if d in seen:   # a link back into a folder already walked
             return
-        for n in names:
+        seen.add(d)
+        _at(d)
+        try:
+            with os.scandir(d) as it:
+                names = sorted((e.name, _entry_link(e)) for e in it)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError:
+            table[d] = "deny"
+            return
+        named = [(n, link) for n, link in names if spellable(n)]
+        if len(named) != len(names) and d not in keep:
+            table[d] = "deny"
+            return
+        for n, link in named:
             p = os.path.join(d, n)
-            rp = os.path.realpath(p)
-            if any(k == rp for k in under):
+            if not link and FENCE_PROVIDERS.search(p + os.sep) and not on_way(p):
+                table[p] = "deny"   # a provider's folder beside a kept path: denied unread
                 continue
-            if any(k.startswith(rp + os.sep) for k in under) and os.path.isdir(rp) and not os.path.islink(p):
+            # D is a real path, so a plain entry is its own; a link's target is resolved by lstat and readlink, never
+            # through a provider's folder: one that reaches it is None, denied by the link alone as main denied it. A
+            # link listed in a provider's folder on a kept path's way is read itself, as D's listing already was
+            if link:
+                _at(p)
+            rp = _resolve(p, spare=lambda x: on_way(x) or x == p) if link else p
+            if link and rp is None and lexical_need(p):
+                continue   # its text names a path the run needs (HOME's chain, a kept path): a row would deny it
+            if (link and rp is not None and rp not in keep and holds(rp) and not needed(rp) and outside_walks(rp)
+                    and not any(inside(rp, k) for k in keep) and _isdir(rp)):   # one inside a kept path: kept already
+                # a link to a folder that holds a kept path, outside every walk: its row would deny the kept path's
+                # ancestor (git fails), and no row left its other entries open, which main's row on the link denied.
+                # Walked by its real path instead: each entry beside the kept path denied (r2's item 4)
+                deny_beside(rp)
+                continue
+            if rp is not None and (rp in keep or rp in spared or (link and resolves_to_need(rp))
+                                   or (rp == home and walked and not link)):
+                continue   # HOME itself is walked once, below
+            if not link and holds(rp) and _isdir(rp):
                 deny_beside(p)
             else:
                 table[p] = "deny"
 
-    if under:
-        deny_beside(home)
-    else:
-        table[home] = "deny"
+    roots = list(dict.fromkeys(fixed))   # /tmp and /private/tmp are one folder on a Mac
+    tmp = _real(os.environ["TMPDIR"]) if os.environ.get("TMPDIR") else None
+    walked = home != os.sep
+    if tmp and not system(tmp) and not needed(tmp) and not (walked and (tmp == home or inside(tmp, home) or inside(home, tmp))):
+        if tmp not in roots:   # one inside a fixed root keeps its row: that root may be walked
+            roots.append(tmp)
+    for name, d in zip(FENCE_HOMES, homes):
+        # a homes root the run needs nothing in (no kept path, not HOME's, no spared folder that is there, by real path
+        # or by the spelling the run was given) is denied whole, never listed: a Mac's /home is autofs (auto_home), and a
+        # launchd runner's listing of it never returned (the walk waited at the real path of that /home, PR 660's CI,
+        # 2026-11-11). One row is stricter than a row per entry, its own stat refused too, and nothing the run reads lies
+        # under it; one that holds a needed path is walked as before
+        _at(d)
+        spelled = [x for x in {name.rstrip(os.sep) or os.sep, d} if x != os.sep]
+        if (holds(d) or (walked and inside(home, d)) or any(inside(g, x) for g in given for x in spelled)
+                or any(inside(x, n) and (_at(x) or os.path.lexists(x))
+                       for x in list(FENCE_SPARED) + spared for n in spelled)):
+            deny_beside(d)
+        elif os.path.isdir(d):
+            table[d] = "deny"
+    if walked:
+        if holds(home) or home in keep:
+            deny_beside(home)
+        else:
+            table[home] = "deny"
+    for d in roots:
+        _at(d)
+        if d in (os.sep, home) or d in keep or not os.path.exists(d) or any(inside(d, k) for k in keep):
+            continue
+        if (walked and inside(home, d)) or inside(root, d) or inside(cwd, d):
+            deny_beside(d)
+        else:
+            table[d] = "deny"
     for k, v in keep.items():
         table[k] = v
-    inline = "{%s}" % ", ".join("%s=%s" % (_toml_str(k), _toml_str(v)) for k, v in sorted(table.items()))
+    inline = "{%s}" % ", ".join("%s=%s" % (_toml_str(_fence_key(k)), _toml_str(v)) for k, v in sorted(table.items()))
     return ["-c", 'default_permissions="%s"' % PROFILE, "-c", 'permissions.%s.extends=":workspace"' % PROFILE,
             "-c", "permissions.%s.filesystem=%s" % (PROFILE, inline)]
+
+
+def _fence_wait():
+    try:
+        return max(0.1, float(os.environ.get("HARNESS_FENCE_WAIT") or FENCE_WAIT))
+    except ValueError:
+        return float(FENCE_WAIT)
+
+
+def _walk_child(cwd, scratch, home):
+    """Start fence_bounded's child: (the read end of its stdout, its pid, what keeps that end open). The adapter's own
+    file where it has one (vendorlib imports it, in a caller with threads of its own, where a fork may deadlock),
+    else a fork: the harness loads each adapter from its text, a peer's over stdin, so no file is there, and it
+    starts a run with no thread of its own. Either child keeps the caller's environment (HOME and TMPDIR, what
+    the walk reads) and working folder."""
+    if os.path.isabs(__file__) and os.path.isfile(__file__):
+        p = subprocess.Popen([sys.executable or "python3", "-B", __file__, "--fence-walk", json.dumps([cwd, scratch, home])],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return p.stdout.fileno(), p.pid, p
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.close(r)
+            # none of the caller's descriptors: a child held in the kernel outlives its SIGKILL, and one holding the
+            # caller's stdout or stderr would keep `$(harness run …)` open after the start failed (r1's item 1)
+            import fcntl
+            w = fcntl.fcntl(w, fcntl.F_DUPFD, 3) if w < 3 else w
+            null = os.open(os.devnull, os.O_RDWR)
+            for t in (0, 1, 2):
+                if t != null:
+                    os.dup2(null, t)
+            try:   # capped: an unlimited soft limit reads as a huge number, and a Mac closes one by one
+                top = min(os.sysconf("SC_OPEN_MAX"), 1 << 16)
+            except (ValueError, OSError):
+                top = 4096
+            os.closerange(3, w)
+            os.closerange(w + 1, max(top, w + 1))
+            out = os.fdopen(w, "w")
+            _PROGRESS[:] = [out]
+            out.write("profile %s\n" % json.dumps(fence_profile(cwd, scratch, home)))
+            out.flush()
+            code = 0
+        except BaseException as e:   # noqa: BLE001 — the child has nobody to tell but its pipe
+            try:
+                os.write(w, ("%s: %s\n" % (type(e).__name__, e)).encode("utf-8", "replace"))
+            except OSError:
+                pass
+        os._exit(code)
+    os.close(w)
+    return r, pid, None
+
+
+def _reap(pid, wait):
+    """PID's exit code once it has ended, waiting WAIT seconds at most; None while it has not (never waited on);
+    "gone" where it cannot be waited on (ECHILD)."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            got, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return "gone"   # reaped elsewhere, or SIGCHLD ignored (inherited across exec): its exit is not ours to read
+        if got:
+            return os.waitstatus_to_exitcode(status)
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.02)
+
+
+def fence_bounded(cwd, scratch, home=None):
+    """fence_profile(CWD, SCRATCH, HOME), walked in a child of its own (_walk_child) that may take HARNESS_FENCE_WAIT
+    seconds (FENCE_WAIT): past that the child is killed and left, never waited for, and FenceStalled names the path
+    its walk was at, so the start fails closed in seconds rather than holding its caller for good. A child, not a
+    thread: a thread stuck in the kernel would hold the process that must exit."""
+    import selectors
+    wait = _fence_wait()
+    try:
+        fd, pid, keep = _walk_child(cwd, scratch, home)
+    except OSError as e:
+        raise FenceStalled("the fence's walk could not start (%s): no codex run starts" % e) from e
+    sel = selectors.DefaultSelector()
+    sel.register(fd, selectors.EVENT_READ)
+    chunks, eof, end = [], False, time.monotonic() + wait
+    try:
+        while not eof:
+            left = end - time.monotonic()
+            if left <= 0 or not sel.select(left):
+                break
+            chunk = os.read(fd, 1 << 16)
+            eof = not chunk
+            chunks.append(chunk)
+    finally:
+        sel.close()
+        if keep is None:
+            os.close(fd)
+        else:
+            keep.stdout.close()
+    lines = b"".join(chunks).decode("utf-8", "replace").splitlines()
+    at = [x[3:] for x in lines if x.startswith("at ")]
+    where = at[-1] if at else "its start"
+    if not eof:
+        # a child in the kernel dies once its call returns, if ever: it is killed and left, its pipe closed
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _reap(pid, 0.5)
+        raise FenceStalled("the fence's walk did not end in %g s, waiting at %s: no codex run starts (a stat there may "
+                           "never return: a mount that does not answer, a cloud provider's folder)" % (wait, where))
+    rc = _reap(pid, 5)
+    done = [x[8:] for x in lines if x.startswith("profile ")]
+    if rc in (0, "gone") and done:   # a whole profile at EOF; an exit we may not read is no failure (r1's item 5)
+        try:
+            args = json.loads(done[-1])
+            if isinstance(args, list) and all(isinstance(a, str) for a in args):
+                return args
+        except ValueError:
+            pass
+    said = [x for x in lines if not x.startswith(("at ", "profile "))]
+    raise FenceStalled("the fence's walk failed (exit %s, at %s): %s: no codex run starts"
+                       % (rc, where, (said[-1] if said else "no profile")[:300]))
 
 
 def _tty():
@@ -625,7 +1132,7 @@ def _argv(req, cwd, sub=None, scratch=None, unattended=None):
     detached and `--approve-for-me` routes its approvals to Codex's auto-review, so no person is there to
     authorize one, whoever started it (the vendor-fence landing review; F3). UNATTENDED is kept for the
     callers that pass it; only the Orca worker, a terminal a person sees, keeps the apps for an attended start."""
-    argv = [_bin(), "exec", "--json", "--approve-for-me", "-C", cwd] + fence_profile(cwd, scratch)
+    argv = [_bin(), "exec", "--json", "--approve-for-me", "-C", cwd] + fence_bounded(cwd, scratch)
     for f in APPS_OFF:
         argv += ["--disable", f]
     argv += ["-c", "mcp_servers={}"]
@@ -634,18 +1141,29 @@ def _argv(req, cwd, sub=None, scratch=None, unattended=None):
     if req.get("model"):
         argv += ["-m", req["model"]]
     if req.get("effort"):
-        argv += ["-c", 'model_reasoning_effort="%s"' % req["effort"]]
+        argv += ["-c", 'model_reasoning_effort="%s"' % effort_capped(req["effort"])]
     return argv + (sub or []) + ["-"]
 
 
-def research_argv(req, cwd, real, port):
+def _git_safe(cwd):
+    """git's safe.directory for CWD alone, in its command scope: what lets codex and its shell, run as the arm's own user,
+    use the scratch repo the runner made (council-arm-users). GIT_CONFIG_PARAMETERS (git's `-c` list, single-quoted as
+    git quotes it), never GIT_CONFIG_KEY_<n>: that name matches the holders gate's credential pattern (fence.SECRET_KEY),
+    and a running arm would refuse the next one on its user (the build review's round 2)."""
+    q = "'%s'" % cwd.replace("'", "'\\''")
+    return {"GIT_CONFIG_PARAMETERS": "'safe.directory'=%s" % q}
+
+
+def research_argv(req, cwd, real, port, extra_set=None):
     """Research mode's codex, the Codex column of "Equal terms": ephemeral, in CWD, every feature judged off turned
     off (fence.codex_flags: hygiene, F7 is the fence), its shell on, its own sandbox and approvals off since its
     seatbelt cannot apply inside ours (probe E; the flag's help names an external sandbox), the shell's
     environment the core one plus the proxy (P2: `inherit="core"` alone dropped it), then the model, the effort and
     the prompt on stdin, or `review --base BASE`."""
     fence = _fence()
-    sets = ", ".join('%s="%s"' % kv for kv in sorted(fence.proxy_env(port).items()) if kv[0].lower() != "all_proxy")
+    pairs = dict((k, v) for k, v in fence.proxy_env(port).items() if k.lower() != "all_proxy")
+    pairs.update(extra_set or {})   # the user road's safe.directory, for the shell's git too (_git_safe)
+    sets = ", ".join('%s="%s"' % kv for kv in sorted(pairs.items()))
     argv = [real, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", cwd] + fence.codex_flags()
     argv += ["--dangerously-bypass-approvals-and-sandbox", "-c", 'shell_environment_policy.inherit="core"',
              "-c", "shell_environment_policy.set={%s}" % sets]
@@ -656,7 +1174,7 @@ def research_argv(req, cwd, real, port):
     if req.get("model"):
         argv += ["-m", req["model"]]
     if req.get("effort"):
-        argv += ["-c", 'model_reasoning_effort="%s"' % req["effort"]]
+        argv += ["-c", 'model_reasoning_effort="%s"' % effort_capped(req["effort"])]
     if req.get("review"):
         return argv + ["review", "--base", req["review"]]
     return argv + ["-"]
@@ -744,7 +1262,59 @@ def _await_exit(pid):
     return False
 
 
-def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
+@contextmanager
+def _startup_gate(path):
+    """Serialize cancellation with spawn and its acknowledgement; the JSON record is replaced atomically."""
+    with open(path + ".start", "a") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(gate, fcntl.LOCK_UN)
+
+
+def _startup_result(path):
+    """Read spawn/refusal acknowledgement, or cancel a pending wrapper after the startup deadline."""
+    rec = _load(path) or {}
+    if not (rec.get("pid") or rec.get("ended")):
+        with _startup_gate(path):
+            rec = _load(path) or {}
+            if not (rec.get("pid") or rec.get("ended")):
+                why = ("Codex startup timed out before registration; cancelled before spawn; "
+                       "the next step waits for a run to end")
+                # `ending` reads as canceled (_end_state): nothing ran, so helm's stall reader never cards it failed
+                rec = _update(path, ended=time.time(), exit=2, refused=why, end_reason=why, ending=why)
+        _drop_gate(path)
+    return rec
+
+
+def _drop_gate(path):
+    """The startup gate's file, once the pid or the end is on the record (every exit of the gate block): the
+    parent opens the gate only while neither is, and re-reads under it, so a late open only makes it again,
+    and its own cancel drops it too."""
+    try:
+        os.unlink(path + ".start")
+    except OSError:
+        pass
+
+
+def _drop_scratch(rec):
+    """The run's own scratch dir, made by _start, when the wrapper ends before codex ever ran."""
+    scratch = rec.get("scratch")
+    if scratch and os.path.basename(scratch).startswith("codex-run-") and os.path.isdir(scratch):
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _wrap(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startup=False, box=None):
+    """The detached wrapper owns the box after _start forks; every exit closes it, including a refused start."""
+    try:
+        return _wrap_run(path, argv, prompt, cwd, env, timeout, slot, startup, box)
+    finally:
+        if box is not None:
+            box.close()
+
+
+def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startup=False, box=None):
     """The wrapper, in the detached grandchild: codex as its child, the record kept from its stream, ENV its whole
     environment (child_env's, or research mode's allowlist). The run ends at the record's `deadline` (research
     mode: the caller's clock), else at TIMEOUT seconds."""
@@ -754,12 +1324,27 @@ def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
     try:
         # a research turn's codex leads a process group of its own, killed whole when the turn ends: what its shell
         # left running never outlives the arm (round 3: council's group kill never reached the Codex road)
-        p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
-                             env=env, start_new_session=rec.get("mode") == "research")
+        with slot() if slot else nullcontext() as why:
+            with _startup_gate(path) if startup else nullcontext():
+                if startup and (_load(path) or {}).get("ended"):
+                    _drop_scratch(rec)
+                    return   # the caller cancelled while this wrapper waited for the start lock
+                if why:
+                    _update(path, ended=time.time(), exit=2, refused=why, end_reason=why, ending=why)
+                    _drop_scratch(rec)
+                    return
+                if box is not None:
+                    p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
+                else:   # research mode: ARGV is wrapped in its box's seatbelt already (research(), vendorbox)
+                    p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
+                                         env=env, start_new_session=rec.get("mode") == "research")
+                _update(path, pid=p.pid, proc_start=_pstart(p.pid), wrapper=os.getpid())
     except OSError as e:
         _update(path, ended=time.time(), exit=127, end_reason="could not start %s: %s" % (argv[0], e))
         return
-    _update(path, pid=p.pid, proc_start=_pstart(p.pid), wrapper=os.getpid())
+    finally:
+        if startup:
+            _drop_gate(path)
     if rec.get("mode") == "research":
         # the group killed as soon as codex itself ends: a process its shell left running holds the stdout pipe, so
         # the read loop below would wait on it for good, and the deadline's timer gives up once codex is gone (round
@@ -767,7 +1352,7 @@ def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
         def _reap_group():
             if _await_exit(p.pid):
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    _killpg(p.pid, signal.SIGKILL, rec.get("arm_user"))
                 except OSError:
                     pass   # the group is gone
         threading.Thread(target=_reap_group, daemon=True).start()
@@ -788,7 +1373,7 @@ def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
                 if p.poll() is not None:
                     return
                 try:
-                    os.killpg(p.pid, sig)   # the group: research mode starts codex in one of its own
+                    _killpg(p.pid, sig, rec.get("arm_user"))   # the group: research mode starts codex in one of its own
                 except OSError:
                     return
                 killed.set()
@@ -855,7 +1440,7 @@ def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
     code = p.wait()
     if rec.get("mode") == "research":
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            _killpg(p.pid, signal.SIGKILL, rec.get("arm_user"))
         except OSError:
             pass
     timer.cancel()
@@ -870,11 +1455,11 @@ def _wrap(path, argv, prompt, cwd, env=None, timeout=None):
     model, effort = _observed(cur.get("thread"))
     end = ending or ("rate limited: %s" % rated if rated else "exit %d" % code)
     _update(path, ended=time.time(), exit=code, ending=ending, end_reason=end,
-            observed_model=model or cur.get("model"), observed_effort=effort or cur.get("effort"),
+            observed_model=model or cur.get("model"), observed_effort=effort or cur.get("effort_run") or cur.get("effort"),
             cost=dict({k: usage.get(k, 0) for k in TOKEN_KEYS}, **{k: v for k, v in usage.items() if k not in TOKEN_KEYS},
                       usd=None) if usage else None)
     scratch = cur.get("scratch")
-    if scratch and os.path.basename(scratch).startswith("codex-run-") and os.path.isdir(scratch):
+    if box is None and scratch and os.path.basename(scratch).startswith("codex-run-") and os.path.isdir(scratch):
         shutil.rmtree(scratch, ignore_errors=True)   # the run's own, made by _start; nothing else is removed
 
 
@@ -916,22 +1501,38 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
     # the run's scratch dir, outside the home folder the fence denies: its TMPDIR, writable, removed at its end
     # research mode (ARGV given) brings its own: the box's scratch, the allowlisted ENV, the seatbelt-wrapped argv
     own = argv is None
-    scratch = None
-    if own:
-        base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
-        scratch = tempfile.mkdtemp(prefix=run_id + "-", dir=base_dir)
-        env = child_env(scratch)
-    mark = caller_unattended()
-    limit = _timeout(req)
-    _save(path, {"harness": HARNESS, "run": run_id, "name": name, "cwd": cwd, "repo": req.get("repo"),
-                 "branch": _git(cwd, "symbolic-ref", "--short", "-q", "HEAD"), "model": req.get("model"),
-                 "effort": req.get("effort"), "started": time.time(), "events": base + ".jsonl", "log": base + ".log",
-                 "resumed_from": prior, "fork": fork, "codex_home": _codex_home(), "account": None,
-                 "scratch": scratch, "unattended": mark, "timeout_s": limit, "fence": PROFILE if own else "seatbelt",
-                 "apps_off": True, "reply": base + ".reply.md", **(extra or {})})
-    if own:
-        argv = _argv(req, cwd, sub, scratch=scratch, unattended=mark)
-    _detach(lambda: _wrap(path, argv, req.get("prompt") or "", cwd, env=env, timeout=limit), close=close)
+    scratch, box = None, None
+    try:
+        if own:
+            import vendorbox   # harness puts the core on sys.path; simple adapter reads need no core import
+            base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
+            box = vendorbox.Box(vendorbox.Spec("codex", cwd, temp=run_id + "-", temp_parent=base_dir))
+            box.__enter__()
+            scratch = box.temp
+            env = box.environ(child_env(scratch), mark=None, keep_dispatch=True)
+        mark = caller_unattended()
+        limit = _timeout(req)
+        if own:
+            # before the record: a walk that fails leaves no run behind, only its line (fence_bounded)
+            try:
+                argv = _argv(req, cwd, sub, scratch=scratch, unattended=mark)
+            except FenceStalled as e:
+                ctx.fail(str(e), 1)
+        _save(path, {"harness": HARNESS, "run": run_id, "name": name, "cwd": cwd, "repo": req.get("repo"),
+                     "branch": _git(cwd, "symbolic-ref", "--short", "-q", "HEAD"), "model": req.get("model"),
+                     "effort": req.get("effort"), "effort_run": argv_effort(argv), "started": time.time(), "events": base + ".jsonl", "log": base + ".log",
+                     "resumed_from": prior, "fork": fork, "codex_home": _codex_home(), "account": None,
+                     "scratch": scratch, "unattended": mark, "timeout_s": limit, "fence": PROFILE if own else "seatbelt",
+                     "apps_off": True, "reply": base + ".reply.md", **(extra or {})})
+        slot = getattr(ctx, "ordinary_slot", None) if own else None
+        startup = bool(slot) or not own   # research already holds its start lock in the caller
+        _detach(lambda: _wrap(path, argv, req.get("prompt") or "", cwd, env=env, timeout=limit,
+                             slot=slot, startup=startup, box=box), close=close)
+        if box is not None:
+            box.disown()   # the detached grandchild has its own copy, closed by _wrap
+    finally:
+        if box is not None:
+            box.close()   # a failed fence, record write or detach still owns its scratch here
     # the id is codex's (thread.started, its first event), so it is read back, never made up here
     end = time.time() + _start_wait()
     if not own:
@@ -939,13 +1540,16 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
         # now, not after thread.started (finding 9)
         while time.time() < end and not {"pid", "ended"} & set(_load(path) or {}):
             time.sleep(0.05)
+        _startup_result(path)   # acknowledge or cancel before research gives back its slot
         getattr(ctx, "started", lambda: None)()
     while time.time() < end:
         rec = _load(path) or {}
         if rec.get("thread") or rec.get("ended"):
             break
         time.sleep(0.25)
-    rec = _load(path) or {}
+    rec = _startup_result(path) if startup else (_load(path) or {})
+    if rec.get("refused"):
+        ctx.fail(rec["refused"], 2)
     if rec.get("ended") and not rec.get("thread"):
         ctx.fail("codex did not start: %s (log %s)" % (rec.get("error") or rec.get("end_reason"), rec.get("log")), 1)
     return _run_record(ctx, path, rec)
@@ -1011,6 +1615,35 @@ def research_counts(req, unattended):
     return None
 
 
+def _run_top(box):
+    """The council run dir BOX sits in (the folder holding the council's marker, fence.box_why's), up to which
+    share_box opens the arm's user a way; BOX's folder where none is found (box_why has refused that already)."""
+    marker = _fence()._common().COUNCIL_MARKER
+    q = os.path.dirname(os.path.realpath(box))
+    while q and q != os.path.dirname(q):
+        if os.path.isfile(os.path.join(q, marker)):
+            return q
+        q = os.path.dirname(q)
+    return os.path.dirname(os.path.realpath(box))
+
+
+def _killpg(pgid, sig, user=None):
+    """SIG to process group PGID. USER: the arm's own (council-arm-users): the runner's killpg reaches the group's
+    sudo alone (the isolation design's probe U1), which relays a TERM to codex but cannot relay a KILL, so a KILL goes
+    as that user first, while any member the runner may not signal is left. Raises OSError as os.killpg does."""
+    if user and sig == signal.SIGKILL:
+        try:
+            os.killpg(pgid, 0)
+            left = True
+        except ProcessLookupError:
+            left = False
+        except OSError:
+            left = True   # EPERM: only the user's processes are left
+        if left:
+            _fence().kill_as(user, pgid)
+    os.killpg(pgid, sig)
+
+
 def research(ctx, req):
     """Research mode (this file's header): the fenced turn over req["cwd"], waited for; its last record.
     bin/harness's research_guard() has judged req before this runs. The fence is the core's (fence.py): the
@@ -1035,38 +1668,80 @@ def research(ctx, req):
     env0 = fence.arm_env("codex", box, None, {"CODEX_HOME": home}, extra=dict(RESEARCH_ENV, **stub), path_first=inst)
     # in the arm's own copy: a project's .codex/ where the caller stands would change the listing, and the copy has
     # none (round 5's second review)
+    # the arm's own macOS user (council-arm-users): read first, and held to council's own read (--arm-user), so the
+    # fences verdict that gated the arm is this road's and the administrator layers below are judged for the user codex
+    # runs as; a road that does not hold refuses, never runs as the runner
+    try:
+        user = fence.arm_user("codex")
+    except fence.FenceError as e:
+        ctx.fail("no fence: %s" % e, 2)
+    asked = req.get("arm-user")
+    if asked is not None and asked != (user or fence.RUNNER_ROAD):
+        ctx.fail("the caller judged the Codex arm's road as %s and this Mac's is %s now (its key changed between "
+                 "them): refused, never run on a road its fences verdict did not judge" % (
+                     asked, user or "the runner's"), 2)
+    # the listing runs as the runner over the box's CODEX_HOME, the files codex reads as either user; the one layer that
+    # differs by user, the com.openai.codex preferences domain, is managed_why's, judged for USER below
     new, why = fence.codex_features(env0, real, cwd=cwd)
     if why:
         ctx.fail(why, 2)
-    why = managed_why()
+    why = managed_why(user)
     if why:
         ctx.fail(why, 2)
     arm = os.path.dirname(box)   # the caller's arm dir, beside the box: the profile and the proxy's log are its
+    # on the user road, git's ownership check refuses the review's scratch repo (the runner made it) to codex and its
+    # shell: safe.directory for COPY alone, in git's command scope (protected config; probed on git 2.54: 128 → 0, both
+    # GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS),
+    # as RESEARCH_ENV points git's global and system config at nothing (the build review's round 1)
+    git_safe = _git_safe(cwd) if user else {}
     cred = fence.Credential.in_box("codex", box)
-    proxy = fence.Proxy(fence.VENDOR_HOSTS["codex"], research=req.get("web"), log=os.path.join(arm, "proxy.jsonl"),
-                        on_vendor=cred.withdraw)
-    port = proxy.start()
+    cred.user = user   # withdrawn as that user: its folders in the box are its to swap for a link
+    import vendorbox   # harness puts the core on sys.path; simple adapter reads need no core import
+    # the arm's box: the core's launcher, on the seatbelt with this run's fence, so a suite's stand-in reaches it too.
+    # Its seatbelt(): the box shared to the arm's user and codex cloned beside the arm's dir (the box-user file beside it
+    # tells council's drop_box to remove it as that user), the proxy, the profile over the box, the probe (F4)
+    try:
+        vb = vendorbox.Box(vendorbox.Spec("codex", cwd, tree_kind="copy", user=user, wall="seatbelt", door="proxy",
+                                          login="withdrawn", temp=None), fence=fence)
+    except vendorbox.Refused as e:
+        ctx.fail("no fence: %s" % e, 2)
     first = None
     try:
         ro = fence.codex_ro(home)   # the scratch configs and auth.json, read-only as council's arm_home names them
-        prof = fence.write_profile(os.path.join(arm, "arm.sb"), fence.profile(box, port, reads=[inst], ro=ro))
-        bad = fence.probe(prof, box, port, ro=ro, holders=fence.stand_in_holders(real, "codex"))
-        if bad:
-            ctx.fail("the seatbelt does not hold: %s" % "; ".join(bad)[:400], 2)
-        env = fence.arm_env("codex", box, port, {"CODEX_HOME": home}, extra=dict(RESEARCH_ENV, **stub), path_first=inst)
+        try:
+            env = vb.seatbelt(box, arm, _bin(), {"CODEX_HOME": home}, ro=ro,
+                              extra=dict(RESEARCH_ENV, **dict(stub, **git_safe)), research=req.get("web"),
+                              on_vendor=cred.withdraw, top=_run_top(box) if user else None)
+        except fence.FenceError as e:
+            # a refusal, as council's one_arm records it for the other arms: never a traceback's exit 1 (the build
+            # review's round 1); the probe's own refusal says so without the prefix
+            ctx.fail(str(e) if getattr(e, "probe", None) else "no fence: %s" % e, 2)
+        port = vb.port
         name = re.sub(r"[^A-Za-z0-9-]+", "-", req.get("name") or "research").strip("-")[:60] or "research"
-        extra = {"mode": "research", "council": req.get("council"), "timeout": req["timeout"], "review": req.get("review"),
-                 "deadline": min(req.get("deadline") or float("inf"), time.time() + req["timeout"]),
-                 "unattended": bool(req.get("unattended")),
-                 "web": bool(req.get("web")), "profile": prof, "codex_home": home}
+        t_start = req.get("started_at") or time.time()
+        deadline = min(req.get("deadline") or float("inf"), t_start + req["timeout"])
+        # the slot, under dispatch's start lock from here until codex's pid is on its record (finding 9): unattended
+        # research meets both caps (and waits for a slot as --wait-slot says); attended research meets the owner's
+        # own ceiling alone (ctx.claim: bin/harness's research_room, own_only for an attended run)
+        why = _claim_slot(ctx, req)
         if req.get("unattended"):
-            # the run cap's slot, under dispatch's start lock from here until codex's pid is on its record (finding 9)
-            why = getattr(ctx, "claim", lambda: None)()
+            if not why and req.get("waited") and deadline - time.time() < (deadline - t_start) / 4.0:
+                # a slot that came too late to run in: refused before codex starts, so no run is spent on a turn its
+                # deadline would kill at once (harness bounds the wait at half the turn; a slow last poll may overrun it)
+                why = ("the slot came with %d s of the turn left: the next step waits for a run to end (waited %.1f s)"
+                       % (max(0, deadline - time.time()), req["waited"]))
             if why:
                 ctx.fail("an unattended research run needs a free slot: %s" % why, 2)
+        elif why:
+            ctx.fail("a research run needs a free slot: %s" % why, 2)
+        extra = {"mode": "research", "council": req.get("council"), "timeout": req["timeout"], "review": req.get("review"),
+                 "deadline": deadline, "unattended": bool(req.get("unattended")), "waited": req.get("waited"),
+                 "web": bool(req.get("web")), "profile": vb.profile, "codex_home": home, "arm_user": user}
+        argv = vb.wrap(research_argv(req, cwd, vb.real, port, extra_set=git_safe))
         try:
-            rec = _start(ctx, req, cwd, None, name, extra=extra, env=env,
-                         argv=fence.wrap(research_argv(req, cwd, real, port), prof), close=[proxy.server.fileno()])
+            # the box stays here, its door with it: the detached wrapper gets the wrapped argv and closes the proxy's
+            # socket (a wrapper holding it kept the port bound past the proxy's stop; round 6)
+            rec = _start(ctx, req, cwd, None, name, extra=extra, env=env, argv=argv, close=[vb.proxy.server.fileno()])
         finally:
             getattr(ctx, "started", lambda: None)()   # codex runs: dispatch's start lock goes back (bin/harness)
         path = rec["native"]["run"]
@@ -1077,10 +1752,10 @@ def research(ctx, req):
         while time.time() < end and not (_load(path) or {}).get("ended"):
             time.sleep(0.25)
     finally:
-        proxy.stop()
+        vb.close()
         if first:
             first.stop()
-    net = [{k: v for k, v in x.items() if k in ("host", "port", "ok", "why")} for x in proxy.decisions][:100]
+    net = vb.net()
     credential = {"withdrawn": cred.withdrawn, "at_first_tool": first.found if first else None,
                   "at": first.at if first else None, "read_late": bool(first and first.late)}
     _update(path, net=net, credential=credential)
@@ -1190,7 +1865,7 @@ def send(ctx, rec, msg):
     design: it woke an idle Codex TUI thread within about 1 s, framed as a plain user message). Codex loads
     no K3 rule, so the frame goes out behind PEER_MARK, which says what it is: data from another session,
     never the owner's answer (F7). A thread mid-turn (its record `working` or `submitted`) is refused, as
-    the socket road refuses a busy session: `--when idle` subscribes instead. The vendor fence runs on both
+    the socket road refuses a busy session, judged after the fence: hail subscribes it by default. The vendor fence runs on both
     ends: neither the thread's repo nor the sender's may be confidential or guarded unless the Codex login
     is its tenant's (the core's vendor_refusal; no core here, no hail). By an explicit thread id only: this
     adapter lists a thread only while a turn is open (FRESH_S). The CLI's exit 0 is a durable enqueue, not
@@ -1198,15 +1873,17 @@ def send(ctx, rec, msg):
     tid = rec.get("session_id")
     if not tid or tid.startswith("codex-run-"):
         return {"verdict": "unreachable", "why": "no Codex thread id"}
-    if rec.get("state") in ("working", "submitted"):
-        return {"verdict": "refused", "busy": True,
-                "why": "thread %s is mid-turn (%s): a hail waits for it to go idle (--when idle)" % (tid, rec["state"])}
     core = _core()
     if core is None or not hasattr(core, "vendor_refusal"):
         return {"verdict": "refused", "why": "the regatta core is not here to judge the scopes: no hail to Codex without it"}
     why = hail_fence(core, rec, msg, "codex", "the thread's")
     if why:
         return {"verdict": "refused", "why": why}
+    # mid-turn after the fence (hail-wait-default): a busy refusal is subscribed by default, and a hail the fence
+    # refuses must stay refused, never queued for a fulfil that can only drop it
+    if rec.get("state") in ("working", "submitted"):
+        return {"verdict": "refused", "busy": True,
+                "why": "thread %s is mid-turn (%s): a hail waits for it to go idle (--when idle)" % (tid, rec["state"])}
     frame = PEER_MARK + msg["frame"]
     if msg.get("dry"):
         return {"verdict": "dry-run", "why": "would run %s queue --thread %s" % (_bin(), tid)}
@@ -1219,3 +1896,25 @@ def send(ctx, rec, msg):
         tail = (r.stderr or r.stdout or "").strip().splitlines()
         return {"verdict": "unreachable", "why": "codex queue: exit %d: %s" % (r.returncode, tail[-1] if tail else "no output")}
     return {"verdict": "queued", "why": "codex queue: enqueued on thread %s" % tid}
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--fence-walk"]:
+    # fence_bounded's child: each path named before its read, then the profile
+    _PROGRESS.append(sys.stdout)
+    _cwd, _scratch, _home_arg = json.loads(sys.argv[2])
+    _args = fence_profile(_cwd, _scratch, _home_arg)
+    sys.stdout.write("profile %s\n" % json.dumps(_args))
+    sys.stdout.flush()
+elif __name__ == "__main__":
+    # `regatta limit`'s trial read (the module's `limits` file): `codex.py effort-max` prints the ceiling as read.
+    # Run as a script, __file__ is this file's own path: the core goes on the path from it, appended, never first.
+    if sys.argv[1:] == ["effort-max"]:
+        _lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if _lib not in sys.path:
+            sys.path.append(_lib)
+        import core_path  # noqa: E402
+        core_path.add()
+        print(effort_max())
+        sys.exit(0)
+    print("usage: codex.py effort-max | --fence-walk <json>", file=sys.stderr)
+    sys.exit(2)

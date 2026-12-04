@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+- The `/embark` skill routes leftover mechanisms and answered sextant FAILED items through `todo-md route`, filing confirmed
+  defects with `todo-md file` (an `issue [<key>]` or outbox receipt counting as recorded) where filing is on and keeping
+  `TODO.md` otherwise (the issue loop's S4).
+
+- `scope-pass` names the fleet an open repo inherits (lighthouse/hosts and wharf-runs' message peers, less every
+  confidential scope's yard and node) to the brief judge (scope-hosts-readers).
+- `evolve probes --board` skips a `keel list` row marked `branch_only` (helm's backlog Course doc,
+  whose path is a pin key), rather than failing its link stage with "no such file".
+- `weekly-run`: a scope whose login is a token-backed Claude login (lighthouse's `token_secret` rows) runs with that
+  login's `CLAUDE_CODE_OAUTH_TOKEN`, read from the file `account pick --json` names (`token_file`), never printed;
+  an OAuth scope login drops an inherited token, which would outrank its config dir.
+- The night's trim step runs `trim advise --night --write` after the verdict and logs its one owner line as
+  `ADVISE <repo> <vertical> <day>: …`; embark-memo quotes those lines under "trim advises" (overhead-roi S9).
+- `evolve` and `scope-pass` load keel and the gate through the core's `common.load_source`, not load_module, which Python 3.15 removed (code-quality S4).
+- The embark skill says a sitting's `sheep wait` subscribes it and stops at once where the lookout's watch
+  reads the memo's page, the watch's hail then waking it (lookout-realtime S4).
+- `evolve reconcile` no longer parks a build because its target repo's contract lacks `physical: none`: the field
+  retired on 2026-11-07 (wharf-runs' CHANGELOG), and the rule-only router (sextant absent) parks on the target repo
+  only when it does not resolve (`wake_when` `repo_resolves`). Dispatch's budget, scope and lock gates, pickup seed's
+  workflow opt-in and checkpoint's live-write regexes still judge the build.
+- week-digest reads the transcript mirror (wharf's `tend --mirror`) as a second source: each mirrored session
+  is labelled `· from <host>` (`host` in `--json`, null for this host's), with one line per host giving the last
+  whole pull. A mirrored file is judged by the core's `mirror_fence` from its folder's name. On a core without that
+  rule the mirror is not read, and one line says so (transcript-mirror, embark 2026-11-02 D6).
+
+- `scope-pass check --judge` prints the judge's one-line reason with its label, on stderr and as `reason` in
+  `--json` (withheld there when it names the node), and record's held draft says it. The brief judge's context
+  names the owner's own fleet (wharf-runs/ssh, this host, the registry's `hosts` and `berths`, each name the scan
+  passes), and its question calls private addresses and OS or tool errors clean (scope-judge-override).
+- When `trim` is installed, the whole-night dry run names an absent, empty,
+  unreadable, or vertical-less `aurora/trim-repos` in one `NOTE` line so a silent
+  no-op cannot hide a missing framework-overhead refresh.
+- The `/embark` skill keeps `keel sheep wait` whatever `keel line`'s stderr says of the lookout, and says why: the
+  armed lookout hails the session its resolver names for a branch, and weekly-run's memo names none, so its pass never
+  finds the sitting (line-lookout, 2026-11-14).
+
+- The weekly branches pass (`skills/aurora/sections/branches.md`, `bin/embark-memo`, `bin/weekly-run`) proposes `drop`
+  only for a branch `pickup archive --confirmed` would accept (`archive would take it (…)`); every other branch it would
+  have dropped is marked `set aside — archive would refuse` in its own `## Set aside — archive would refuse` section (kept
+  from week to week, counted in `log.md`, never put to the owner as a `P<n>` item or counted in the memo's item count),
+  and `embark-memo` states the set-aside count in one line. The quiet-week shortcut checks the newest branches file
+  on one pinned commit of the vault's origin/main or main, so a newer uncommitted file cannot hide a retained list;
+  only a vault with neither committed ref falls back to its checkout. Failed ref lookups, listings and file reads return
+  an error instead of falling back to the checkout or reporting a zero count, so the weekly section still runs (drop-set-aside).
+  Its landing review: `/embark` re-runs the classifier on the owner's host before giving an archive line, and sets aside
+  a drop that no longer reads `archive would take it`; the pass drops carried set-aside rows whose branch is gone and
+  judges again one archive would now take; a P row counts as set aside only by its `➤ Answer:`, and only template rows
+  count inside the section; a non-strict listing of a path that is not a folder reads as empty again, as on main.
+
+- Scope passes parse `account pick` stdout separately from stderr, so a Drive timeout warning
+  does not discard a successful pick from its local copy and retain the caller's login.
+- aurora.sh's embark lint case leaves out keel's new trade-offs warning until the memo writes the table (TODO.md
+  [embark-tradeoffs]).
+
+- Embark guidance no longer treats a repo contract as a condition for recommendation standing; the owner can still move a doc deadline with `keel stand`.
+
+- `evolve reconcile` and `weekly-run` sextant rules (Evolve S6): the cycle barrier verifies each scope's pass receipt
+  (`complete | quiet | held | failed | not_due`, confidential scopes through `scope-pass receipt` and named in every
+  global record only by `common.scope_marker`, `quiet` verified against the collector manifest and never counted as
+  missing), waits before the Monday deadline with the cap's waiting words, proceeds at or past it with an explicit
+  incomplete view and revises the same cycle on a late receipt without re-firing an already-started `action_id`,
+  reconciles `action_id` starts (including crash recovery against git seed branches, the queue, run records and
+  soundings, plus prior rejections and 90-day kill cooldowns), invokes `sextant portfolio` or routes maintenance by
+  rule alone when `sextant` is absent, and writes `evolve-barrier-latest.json` in the log dir. `weekly-run` pre-approves
+  `sextant portfolio` and `soundings admit` for the `sextant` job while keeping `soundings add` denied.
+  The landing review: reconcile reads soundings' start ledger and queue by soundings' own path rule (the dispatch
+  queue's and open PRs' live reads are S7's), and the rule-only router reads usage-report's `cost` column, the loop's
+  `evolve-<action_id>` branches only, an unread meter as `unknown`, a finding with no paths as a proposal and a repo
+  not readably `physical: none` as parked.
 - `scope-pass check --judge`: the brief judge's clean list names counts of the agent sessions, transcripts
   and tool calls that made the text and of the scan's or fence's own refusals or hits, how long those
   sessions' steps took and when they ran, a decision's letter and the names of public tools and their public

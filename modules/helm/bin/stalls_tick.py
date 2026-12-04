@@ -8,21 +8,34 @@ docs/chain-manager-2026-10-11.md section 4 and E3; D4 = C, the owner 2026-10-14,
 
 What it may do (A1/A2), everything else raised (A3, a card and a line, nothing called):
     S1   a build step gone without an end: re-dispatched fresh from its brief with a note
+    S3   a run cut at its max lifetime: retried as S1 is (issue loop S13, docs/issue-loop-2026-11-21/settled.md
+         "the tick's retry, as for a run gone"); raised when its last reply ended on a closing line or its
+         D-items are open asks
     S2   a step whose --next the run cap refused: its next step started once the cap has room
-    S4   a launch stopped by the network, sleep or a usage limit: `autofinish-run <worktree> --by chain`
+    S4   a launch stopped by the network, sleep, a usage limit or the lifetime cap: `autofinish-run <worktree> --by chain`
+         (on a usage limit: `--skip-login <stopped login>`, or `--by lander --road limit` when origin lacks HEAD)
     S1   an Orca step whose worker exited with no worker_done: `harness retry <dispatch>`, which is
          Orca's `worker-start --task --retry-of` with the same placement — the Task's spec is its
          brief, so there is no note; the same two retries, keys and gates (B8)
     S6   an Orca worker's `question` naming `<doc> Dn`: `bin/ask relay <doc> <Dn>` once, with the
          plan's skipper road; after it the stall waits on the answer, which goes back to the worker
          by `orca orchestration reply --id <msg>` (not this tick's; B8)
+    S6   a run's RELAYED ask its typed skipper left unanswered 15 min while idle (typed-send's deaf rule,
+         stalls.typed_deaf): `bin/ask relay <doc> <Dn>` once, with the road of the scope's skipper live here;
+         with none here, `helm skipper --moved` on the scope's yard first (D1-B: the yard's tick starts the
+         skipper for the ask), each pass until that skipper is live, then the relay with its road — raised
+         when none is live YARD_START_WAIT after the first note
     ?    a run the rules cannot tell (stalls.py's `unsure`, action `classify`): `bin/gate classify`
          at site plan.stall answers yes (retry it as S1) or no (raise it). S3, S5, S6 and S7 are
-         never classified: their class already says a person decides (a gate, a WAITING line, a
-         lifetime cap, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
+         never classified: their class already says what happens (S3 its retry, a gate, a WAITING
+         line, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
+    S5   a landing stop of a lander road's class (login, G4, a review stop past its loop), and a ready PR `pr stuck`
+         lists: the lander's road (stuck-ships S3, bin/lander_tick.py), where the relaunch gate (autofinish's `armed`
+         or `landings`) is on here; there `--dry-run` also runs `pr stuck --dry-run`, which reads GitHub
 Two retries per step (D4 = C), keyed as stalls.py keys them: (host, repo, topic, brief blob) for a
 step — every checkpoint moves the tip — and (host, branch, tip) for a launch. Backoff BACKOFF:
-the first retry 10 min after the stall was first seen, the second 40 min after the first. Why
+the first retry 10 min after the stall was first seen (0 min on the first try of a usage-limit S4),
+the second 40 min after the first. Why
 those: a stall is restarted fresh, never continued in place (the warm cache is the 5-minute kind
 and a cold continuation rewrites it for nothing, the subagent-cache record), so waiting costs no cache;
 10 min is two of `ask poll`'s 5-minute ticks, so one misread tick never spends a build step, and a
@@ -34,24 +47,30 @@ The gates, before any call, first refusal wins (section 4's, with the backoff an
 classifier added; the cheap and permanent ones first, the live reads last):
     armed          ~/.local/state/stalls/armed, written only by `--arm` (refused under
                    CLAUDE_UNATTENDED); the first DRY_AFTER_ARM (3 h) after arming are dry
-    memory         stalls.jsonl: RETRIES performed for this key → raised; within the backoff → wait
+    memory         stalls.jsonl: RETRIES performed for this key → raised; within the backoff → wait; a retry
+                   whose run has not started, while the queue holds the branch and for at most
+                   QUEUE_WAIT_MAX after its put → wait, that retry not counted (Memory.queued_waiting; 2026-11-20)
     depth          the record's depth (B2) under DISPATCH_MAX_DEPTH, the retry's as dispatch counts
                    it; no depth (a run before B2) → raised
     the lock       a build step: hooks/checkpoint.py's held_by_other() rule, as `dispatch --next`
                    uses — any lock on its worktree younger than OWNER_TTL and not handed over
                    refuses, idle or dead (read on the run's own Mac by stalls.py's facts());
-                   a launch: autofinish armed here, and autofinish-run's own lock_refusal()
+                   a launch: autofinish armed (or its landings switch) here, and autofinish-run's own lock_refusal()
     the run cap    a step on this Mac: `dispatch-rc live --no-reap` under dispatch's cap, else wait
     the week       bin/autofinish's week_tight() with cached readings: its verdict "tight" refuses
-                   (the week), "none" refuses (`account pick` found no login with room); only a
-                   landing relaunch asks for the finish ceiling
+                   a build step (the week) but never a landing relaunch, as autofinish starts a
+                   landing on any week (the owner, 2026-11-17); "none" refuses either (`account pick`
+                   found no login with room); only a landing relaunch asks for the finish ceiling, and an uncurated usage-limit S4
+                   whose tip is on origin and whose host claims from the fleet queue skips this
+                   gate (until a local fallback refuses `no_account`) so a peer with room claims it
     the tools      dispatch and autofinish-run keep every guard of their own; a refusal is a
                    line, never a loop: it moves the backoff, and REFUSALS of them raise the stall —
                    bar a relaunch this Mac's own pick refused (`no_account`), which the week
                    check above then holds without calling the tool
 A re-dispatch keeps the run's skipper (the five DISPATCH_MANAGER*/DISPATCH_PLAN* values from its
 record), its depth (an S1 or classified re-run passes depth - 1: the same step, dispatch adds
-one; S2 passes it as recorded), model, effort, yolo and a bound pin; it runs where it ran — the
+one; S2 passes it as recorded), model, effort, yolo, a bound pin and its priority (prio_of: force as
+high); it runs where it ran — the
 laptop's worktree may hold commits its gone session never pushed — so `--on here` here and
 `--on <peer> --at @<now+120> --fallback here` for a peer's (never a bare ssh). Since dispatch-queue
 S12 `--on` is a preference, and the queue pins the step to that host at the put only when its worktree
@@ -59,6 +78,11 @@ there holds what origin lacks (dispatch-queue's held_here): a pin for that one s
 the steps after it, which a typed `--pin` would be. A skippered run
 gets `helm report --status blocked`, then `running` once its retry's record appears; `failed`
 never (helmlib.ENDED would close its asks and let S7 fire on its successors).
+
+The run-end digest (framework overhead S3, bin/digestlib.py): after the decisions, every skippered run this tick
+judges that ended is written once to its ship and the board — its outcome, the PR and its state, the check, the
+review loop's rounds, what is owed and by whom — and its skipper is hailed only where that is a decision no relay
+carried; a clean end wakes nobody. digest_pass(), below.
 
 The tick runs on the laptop and, since skipper-resilience S8, on each scope's yard (bin/ask poll_tick),
 each judging its own store; on a yard what it raises also goes out by the stall road — escalations.jsonl
@@ -94,6 +118,7 @@ sys.path.insert(0, str(HERE))
 import helmlib  # noqa: E402
 common = helmlib._common()   # the regatta core (lib/find_core.py); none is an ImportError naming it
 import stalls  # noqa: E402
+import lander_tick  # noqa: E402
 
 HELM = HERE.parent / "libexec" / "helm"   # off PATH (C1), beside this module's bin/
 
@@ -107,7 +132,13 @@ def peer_exe(name):
 RETRIES = 2                      # D4 = C: two per step
 BACKOFF = (10 * 60, 40 * 60)     # before retry 1, before retry 2 (header)
 DRY_AFTER_ARM = 3 * 3600         # the owner's precedent for autofinish (2026-10-05), D4-B's gate kept
+LANDER_ROADS = True              # stuck-ships S3: the tick roads a lander stop (lander_tick.py) where the relaunch
+                                 # gate is on; `autofinish-run lander armed` reads it, so a stop may end ⏳ (S7)
+QUEUE_WAIT_MAX = 6 * 3600        # a retry held uncounted in dispatch's queue at most this long after its put
 REFUSALS = 6                     # tool refusals of one stall before it is raised (a loop is never the answer)
+# typed-send D1-B: a yard asked to start its scope's skipper for a moved ask has this long to show a live one: a
+# start (TAKE_WITHIN, 5 min) on the yard's next pass, a pass of each tick, and a margin
+YARD_START_WAIT = 15 * 60
 # autofinish-run's refuse() line when this Mac's own pick finds no login with room (start_here): the wait a
 # usage-limit S4 owes, never the tool's verdict on the stall, so it is neither counted nor moves the backoff.
 # Only the refusal's own last line, only a relaunch, and never a peer's answer relayed ("… on <peer>"): the
@@ -121,19 +152,21 @@ ON_PEER_DELAY = 120              # --at for a run sent to a peer (dispatch's --o
 TOOL_TIMEOUT = float(os.environ.get("STALLS_TOOL_TIMEOUT") or 150)
 ORCA_RETRY_TIMEOUT = 330         # the orca adapter waits up to 300 s for worker-start ("exits 0 only once ready")   # dispatch's --fallback probe (10 s) and ssh; autofinish-run's 120 s
 LOG_WARN = 5 * 1024 * 1024       # R6
+YARD_NOTE_TIMEOUT = 60   # yard_note's ssh to the scope's yard (D1-B), budgeted beside the relay in the deadline guard
 # a run record's road (its keys keep their names) → the environment a retry gets: each value under
 # its new name and its old one until rename S8 (helmlib.ENV_NAMES; a peer's older checkout reads the old)
 DISPATCH_KEYS = {"manager": helmlib.ENV_NAMES["skipper"], "manager_host": helmlib.ENV_NAMES["skipper_host"],
                  "manager_account": helmlib.ENV_NAMES["skipper_account"], "plan": helmlib.ENV_NAMES["ship"],
-                 "plan_space": ("DISPATCH_PLAN_SPACE",)}
+                 "plan_space": ("DISPATCH_PLAN_SPACE",), "manager_typed": ("DISPATCH_SKIPPER_TYPED",),
+                 "manager_scope": ("DISPATCH_SKIPPER_SCOPE",)}
 # a caller's chain and skipper must never become the retry's: launchd's tick has none, a session
 # typing `helm tick` has its own (dispatch would name that session the retry's skipper)
-# DISPATCH_ARM, DISPATCH_COIN and DISPATCH_COIN_ROADS too: a retry sets its own arm below, and an inherited word or forced coin
+# DISPATCH_ARM (and its DISPATCH_ARM_STEP), DISPATCH_COIN and DISPATCH_COIN_ROADS too: a retry sets its own arm below, and an inherited word or forced coin
 # must never reach a re-dispatch (trim S6's landing review)
 STRIP_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE") + tuple(
     "DISPATCH_" + v for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF", "MANAGER", "MANAGER_ACCOUNT",
                               "MANAGER_HOST", "PLAN", "SKIPPER", "SKIPPER_ACCOUNT", "SKIPPER_HOST", "SHIP",
-                              "PLAN_SPACE", "TASK", "REPO", "PIN", "ARM", "COIN", "COIN_ROADS")) + tuple(
+                              "PLAN_SPACE", "TASK", "REPO", "PIN", "ARM", "ARM_STEP", "COIN", "COIN_ROADS", "SKIPPER_TYPED", "SKIPPER_SCOPE")) + tuple(
     "RUN_SEED_" + v for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF"))
 LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofinish-run picks its own, as start_runner lets it
 CLASSIFY_ASK = "Should this stalled run be started again, fresh from its brief, by an unattended agent?"
@@ -327,9 +360,29 @@ class Memory:
                 by_t[ln.get("t")] = ln
         return list(by_t.values())
 
+    def queued_waiting(self, key):
+        """The retries of this key that no follow-up has settled — no `started`, and neither refused nor spent at
+        fire time. decide() holds the stall on one while dispatch's queue still holds the branch. Every unsettled
+        retry, not only those whose dispatch said it queued (act()'s `queued`): a retry claimed at once and put back
+        when it fired (`queued again:`, written to its log, never to the tick's stdout), a peer's one-shot that
+        queued when it fired, and a hand re-dispatch all wait in the queue with no `queued` mark (the landing
+        review, 2026-11-21). The queue read decides; a retry the queue no longer holds counts."""
+        return [ln for ln in self.retries(key) if (_k(key), ln.get("t")) not in self.followed]
+
+    def started_at(self, key, retry_t):
+        """When the run of the retry at RETRY_T was seen started (its `started` follow-up), or None."""
+        for ln in self.by_key.get(_k(key), []):
+            if ln.get("action") == "started" and ln.get("retry_t") == retry_t:
+                return ln.get("t")
+        return None
+
     def refusals(self, key):
         return [ln for ln in self.by_key.get(_k(key), []) if ln.get("action") == "refused"
-                and (ln.get("tool") or ln.get("retry_t")) and not ln.get("no_account")]
+                and (ln.get("tool") or ln.get("retry_t")) and not ln.get("no_account") and not ln.get("yard_wait")]
+
+    def yard_waits(self, key):
+        """typed-send D1-B: the passes whose relay waited for the yard's skipper to come up (never refusals)."""
+        return [ln for ln in self.by_key.get(_k(key), []) if ln.get("yard_wait")]
 
     def classified(self, i):
         for ln in reversed(self.by_ident.get(i, [])):
@@ -397,11 +450,14 @@ def autofinish_mod():
 
 
 def week_refusal(repo, finish=False):
+    """Why the week stops this, or None. `finish`: a landing relaunch, which a tight week no longer stops — the
+    sweep starts a landing on any week (the owner, 2026-11-17: "remove budget guard from autofinish"); until
+    then only a usage-limit S4's relaunch passed it. No login with room stops either."""
     try:
         verdict, detail = autofinish_mod().week_tight(repo, finish=finish)
     except Exception as e:  # an odd answer is no account, never a crashed tick (bin/autofinish's rule)
         verdict, detail = "none", "the pick could not be read (%s)" % type(e).__name__
-    if verdict == "tight":
+    if verdict == "tight" and not finish:
         return "the week is tight (%s)" % (detail or "?")
     if verdict == "none":
         return "account pick: no login may run it now (%s)" % (detail or "?")
@@ -431,10 +487,11 @@ def run_cap(s):
     return busy, cap
 
 
-def decide(s, mem, t, mode_now, label=None):
+def decide(s, mem, t, mode_now, label=None, queued=None):
     """The verdict for one stall, through the gates in the header's order: {"action": raise | wait
     | refused | dry | go, "why", ["would", "what", "attempt"]}. `label` is the classifier's answer
-    for an unsure run (retry | raise), None before it is asked."""
+    for an unsure run (retry | raise), None before it is asked. `queued`: the tick's stalls.QueueRead, read
+    only when this key has an unsettled retry (a fresh one when None)."""
     if s["action"] == "raise":
         return {"action": "raise", "why": s["rule"]}
     if s["action"] == "classify" and label == "raise":
@@ -450,18 +507,62 @@ def decide(s, mem, t, mode_now, label=None):
             return {"action": "raise", "why": "bin/ask relay found no road to the skipper at %s (%s) — raised" % (
                 hm(nowhere[-1]["t"]), (nowhere[-1].get("verdict") or "?"))}
         if n:
+            if not s.get("orca_message"):   # typed-send's deaf rule: moved to the scope's skipper, whose answer is a commit
+                sk = (s.get("dispatch") or {}).get("manager")   # cut the session id only, never the fallback words
+                return {"action": "wait", "why": "relayed at %s to %s — its answer reaches the run as any skipper's does" % (
+                    hm(done[-1]["t"]), sk[:8] if sk else "the scope's skipper")}
             return {"action": "wait", "why": "relayed at %s — the answer goes back by `orca orchestration reply --id %s`" % (
                 hm(done[-1]["t"]), s.get("orca_message"))}
+        waits = mem.yard_waits(s["key"])
+        # a skipper clock subtracts braked time (modules/helm/AGENTS.md): the brake here holds the relay, the yard's
+        # (its last wait line's yard_braked) holds the start; the larger, as a yard that is this host counts both
+        # never `held`: that name is this module's lock test, which decide() calls further down
+        braked_s = max(helmlib.braked_within(float(waits[0].get("t") or t), t),
+                       float(waits[-1].get("yard_braked") or 0)) if waits else 0
+        y = (s.get("relay") or {}).get("yard") or {}
+        # only while this stall still goes the yard road: one that turned to a direct relay (a skipper came up here)
+        # shares the key, and its old wait lines must not raise it before that relay is tried
+        if y and waits and t - float(waits[0].get("t") or t) - braked_s >= YARD_START_WAIT:
+            # a fixed text: the log writes a line per changed verdict (R6), never one per pass
+            return {"action": "raise", "why": "skipper · %s did not come up on %s within %d min of %s — raised" % (
+                y.get("scope") or "?", y.get("host") or "its yard", YARD_START_WAIT // 60, hm(waits[0]["t"]))}
         refused = mem.refusals(s["key"])
         if len(refused) >= REFUSALS:
-            return {"action": "raise", "why": "refused %d times by bin/ask (last: %s) — raised" % (
-                len(refused), (refused[-1].get("why") or "")[:120])}
+            # the yard road's note logs its own tool (helm skipper --moved), never bin/ask (the landing's review)
+            tool = "helm skipper --moved" if refused[-1].get("tool") == "helm" else "bin/ask"
+            return {"action": "raise", "why": "refused %d times by %s (last: %s) — raised" % (
+                len(refused), tool, (refused[-1].get("why") or "")[:120])}
         if mode_now != "armed":
             return {"action": "dry", "would": "relay", "why": "not armed for action"}
         return {"action": "go", "what": "relay", "attempt": 1}
+    spent = [ln for ln in mem.by_key.get(_k(s["key"]), []) if ln.get("road_spent")]
+    if spent:
+        return {"action": "raise", "why": spent[-1].get("why") or "lander road spent — raised"}
+    if what in ("redispatch", "start"):
+        # a retry dispatch only queued (no room here, no login with room) has spent nothing yet: its run starts when
+        # a claim takes the entry, maybe hours later. Counted, the next tick's retry queued beside it, and the one
+        # after raised the stall to the owner while the queue still held the step (2026-11-20). So while the queue
+        # holds the branch and no `started` line follows that retry, the stall waits on it, uncounted. A queue that
+        # does not read holds nothing here: the stall counts as before, never waits unbounded with no raise (the
+        # landing review: the readers' rule holds a judge's call, but a raise withheld forever hides a dead build).
+        # Gone from the queue with no run seen (cancelled, dropped), it counts as any retry does, and the raise once
+        # retries that ran are spent stands.
+        # At most QUEUE_WAIT_MAX after the put: an entry held for good (a start hold, a lane switched off) or a
+        # finish of the branch would otherwise hold a dead build's raise for ever (the landing review, round 2)
+        waiting = [w for w in mem.queued_waiting(s["key"]) if t - (w.get("t") or 0) < QUEUE_WAIT_MAX]
+        if waiting:
+            q = queued if queued is not None else stalls.QueueRead()
+            if q(s.get("repo"), s.get("branch")) and not q.last_bad:
+                w = waiting[-1]
+                # no `seen` or rank in the text: a changed text is a new line (R6), and the queue's own words move
+                return {"action": "wait", "why": "retry %s of %d (%s) waits in dispatch's queue, its run not started "
+                        "— not counted" % (w.get("attempt") or "?", RETRIES, hm(w.get("t") or t))}
     if n >= RETRIES:
-        return {"action": "raise", "why": "%d retries spent on this %s (%s) — raised" % (
+        d = {"action": "raise", "why": "%d retries spent on this %s (%s) — raised" % (
             n, "launch's tip" if what == "relaunch" else "step", ", ".join(hm(x["t"]) for x in done))}
+        if what == "relaunch":
+            d["cap"] = "retries"   # stuck-ships S3: tick() sets the lander's key stuck instead, where its roads run
+        return d
     refused = mem.refusals(s["key"])
     if len(refused) >= REFUSALS:
         return {"action": "raise", "why": "refused %d times by its tool (last: %s) — raised" % (
@@ -473,10 +574,21 @@ def decide(s, mem, t, mode_now, label=None):
         run_at = depth if what == "redispatch" else depth + 1
         if run_at > max_depth():
             return {"action": "raise", "why": "it would be run %d of a chain past the cap of %d (dispatch's deep())" % (run_at, max_depth())}
-    # the backoff: from the first sight of this stall, the last retry of its key, or the last refusal
+    # the backoff: from the first sight of this stall, the last retry of its key, or the last refusal; a usage-limit
+    # landing relaunch acts at once on its first try (overhead S12: another host's or login's room is there now)
+    no_acct = [ln for ln in mem.by_key.get(_k(s["key"]), []) if ln.get("action") == "refused" and ln.get("no_account")]
+    lim_wait = [ln for ln in no_acct if ln.get("limit_wait")]
+    acct_wait = no_acct if s.get("limit") else lim_wait
+    # a retry that waited in the queue longer than its backoff backs off from when its run was seen started, not from
+    # its put: one started hours later and stalled at once would otherwise skip the settle the header gives the
+    # backoff for (the landing review). A run that started promptly keeps the put as its base, as before
     base = mem.first_t(ident(s)) if n == 0 else done[-1]["t"]
-    base = max([b for b in [base] + [r.get("t") for r in refused] if b] or [t])
-    due = base + BACKOFF[n]
+    seen = mem.started_at(s["key"], done[-1]["t"]) if n else None
+    if seen and seen - base > BACKOFF[n]:
+        base = seen
+    base = max([b for b in [base] + [r.get("t") for r in refused + acct_wait] if b] or [t])
+    wait_s = 0 if what == "relaunch" and s.get("limit") and n == 0 and not refused and not no_acct else BACKOFF[n]
+    due = base + wait_s
     if t < due:
         # the wait names what it waits to do, so a dry run's count of waits says which actions are due later
         return {"action": "wait", "why": "%s %d of %d due %s (backoff %d min)" % (what, n + 1, RETRIES, hm(due), BACKOFF[n] // 60)}
@@ -488,8 +600,12 @@ def decide(s, mem, t, mode_now, label=None):
         if not local_repo(s):
             return {"action": "refused", "why": "no checkout of %s on this Mac to dispatch from" % s.get("repo")}
     else:
-        if not common.autofinish_armed():
-            return {"action": "refused", "why": "autofinish is disarmed on this Mac: a relaunch waits for it"}
+        if not lander_tick.gate_open():
+            # stuck-ships S3: the relaunch gate is autofinish's `armed` or the `landings` switch (task-shape S3)
+            return {"action": "refused", "why": "autofinish is disarmed on this Mac (no armed or landings file): a relaunch waits for it"}
+        if s.get("by") in ("yolo", "dnd") and not common.autofinish_armed():
+            # a chain relaunch keeps a yolo or dnd `by`, and dispatch declines such a run on the landings switch alone
+            return {"action": "refused", "why": "a %s landing's relaunch waits for autofinish armed here (the landings switch alone is not its yes)" % s["by"]}
         if not s.get("worktree"):
             return {"action": "raise", "why": "no worktree to relaunch in"}
     if mode_now != "armed":
@@ -498,9 +614,12 @@ def decide(s, mem, t, mode_now, label=None):
         cap = run_cap(s)
         if cap and cap[0] >= cap[1]:
             return {"action": "wait", "why": "the run cap is full here (%d of %d)" % cap}
-    why = week_refusal(local_repo(s) or Path(s.get("worktree") or "."), finish=what == "relaunch")
-    if why:
-        return {"action": "refused", "why": why}
+    fleet_put = (what == "relaunch" and s.get("limit") and not no_acct
+                 and stalls._queue_claims_here(s.get("host")) and origin_holds_tip(s))
+    if not fleet_put:
+        why = week_refusal(local_repo(s) or Path(s.get("worktree") or "."), finish=what == "relaunch")
+        if why:
+            return {"action": "refused", "why": why}
     return {"action": "go", "what": what, "attempt": n + 1}
 
 
@@ -516,7 +635,7 @@ def skipper_road(s):
     return {k: d[k] for k in DISPATCH_KEYS if d.get(k)}
 
 
-ARM_WORD = re.compile(r"(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid):[0-4]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]")   # buildercoin's WORD_GRAMMAR (wharf-runs' test_builder_coin.sh holds it)
+ARM_WORD = re.compile(r"(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]")   # buildercoin's WORD_GRAMMAR (wharf-runs' test_builder_coin.sh holds it)
 
 
 def arm_word(d):
@@ -529,6 +648,19 @@ def arm_word(d):
         return None
     w = "%s:%s:%s:%d" % (a.get("name"), a.get("coin"), a.get("until"), bool(a.get("forced")))
     return w if ARM_WORD.fullmatch(w) else None
+
+
+def prio_of(d):
+    """The --priority a retry carries from the stopped run's record (dispatch's `prio`), or None for normal. Without it
+    the retry queued at normal behind the fleet while its run had been high (2026-11-20). `force` buys the owner one
+    run, which the stopped run spent: carried as high, as dispatch's own --next inherits it. `high` from an unattended caller (a session's
+    `helm tick` under REGATTA_UNATTENDED or CLAUDE_UNATTENDED) passes dispatch only when that caller's own run is high
+    (its caller-prio), which the tick cannot vouch for: none there, so dispatch never refuses the whole retry."""
+    p = d.get("prio")
+    p = "high" if p == "force" else p
+    if p == "high" and any(os.environ.get(k) for k in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")):
+        return None
+    return p if p in ("low", "high") else None
 
 
 def dispatch_cmd(s, what, attempt, t):
@@ -544,17 +676,23 @@ def dispatch_cmd(s, what, attempt, t):
         note = ("stalls: started (retry %d of %d) after S2 — the previous step's --next was refused by the run cap "
                 "(%s)." % (attempt, RETRIES, s.get("run")))
     argv = [exe, s["branch"], "--repo", str(local_repo(s)), "--note", note]
-    # the recorded model and effort are the stopped run's: the same step again keeps them, while S2 starts the
-    # NEXT step, whose brief's Tier: line decides (a principal tier's model and effort, principal tier S5). A run
+    # The same step keeps a reasoned model pin. An unreasoned default and S2's NEXT step let the brief's Tier:
+    # line decide again (a principal tier's model and effort, principal tier S5). A run
     # whose pair is its builder-rotation draw carries the draw instead (DISPATCH_ARM, below): typed, its retry
     # would run the arm unrecorded, and trim would read the landing as pinned
     arm = arm_word(d) if what == "redispatch" else None
-    if what == "redispatch" and d.get("model") and not arm:
+    pinned = what == "redispatch" and d.get("model_why") and not arm
+    if pinned and d.get("model"):
         argv += ["--model", str(d["model"])]
-    if what == "redispatch" and d.get("effort") and not arm:
+    if pinned and d.get("effort"):
         argv += ["--effort", str(d["effort"])]
+    if pinned:
+        argv += ["--model-why", str(d["model_why"])]
     if str(d.get("yolo") or "0") not in ("0", "", "False"):
         argv.append("--yolo")
+    prio = prio_of(d)
+    if prio:
+        argv += ["--priority", prio]
     if s.get("limit"):
         # stuck-ships S2 (revision 10): a build step stopped on a usage limit re-dispatches unpinned with
         # `--account auto`, never on the login (or host pin) that stopped it
@@ -569,6 +707,14 @@ def dispatch_cmd(s, what, attempt, t):
     env = tool_env(drop=LOGIN_ENV if s.get("limit") else ())
     if arm:
         env["DISPATCH_ARM"] = arm
+    elif what == "redispatch" and not pinned and not isinstance(d.get("arm"), dict):
+        # a step that never drew (a default, a legacy unreasoned pair, a failed draw) has no coin row of its own, so
+        # a plain draw would keep the branch's earlier step's arm (buildercoin's step_of): open this step's coin
+        env["DISPATCH_ARM_STEP"] = "new"
+    elif what != "redispatch":
+        # S2 starts the NEXT step (its --next was refused by the cap): a new step, its own coin, never the step
+        # before's arm, which a plain dispatch of the branch would keep (dispatch's step_new; coin-fixes)
+        env["DISPATCH_ARM_STEP"] = "new"
     # S1 and a classified retry are the same step again: dispatch adds one to DISPATCH_DEPTH
     env["DISPATCH_DEPTH"] = str(max(0, s["depth"] - 1) if what == "redispatch" else s["depth"])
     for k, v in skipper_road(s).items():
@@ -592,15 +738,166 @@ def relay_cmd(s):
         env.update((name, str(v)) for name in DISPATCH_KEYS[k])
     if s.get("session"):
         env["ASK_SESSION"] = str(s["session"])   # the asking worker's claude: the ASK's from: and its reply --to
+    if s.get("task_mode") in ("default", "dnd", "yolo", "ask"):
+        env["DISPATCH_MODE"] = s["task_mode"]   # typed-send's move: the run's mode is bin/ask's hint, never the tick's default
+    if r.get("as_run"):
+        # typed-send's move speaks as the run that asked (round 1's review): a dispatched run, ended a minute after its
+        # RELAYED line, so the skipper's reply carries --branch and --repo and a fresh run takes the answer
+        # (bin/ask's ends_at_its_line reads these two), as the run's own relay to its typed skipper did
+        env["DISPATCH_DEPTH"] = str(int(s.get("depth") or 0) or 1)
+        env["REGATTA_UNATTENDED"] = "dispatch"   # the run's marker: bin/ask's ends_at_its_line
+        if r.get("needs"):
+            env["DISPATCH_NEEDS"] = str(r["needs"])   # the run's needs, so the resume keeps them (round 2's review)
     return [exe, "relay", r.get("doc") or "", r.get("item") or "", "--task", r.get("task") or s.get("topic") or "run"], env
+
+
+_LOGIN_WORD = re.compile(r"[\w.@+][\w.@+-]{0,79}")
+
+
+def _skip_label(raw):
+    acct = str(raw or "").strip()
+    if not acct or acct in ("-", "oauth-token"):
+        return None
+    if _LOGIN_WORD.fullmatch(acct):
+        return acct
+    if acct.startswith(("/", "~")):
+        exe = common.tool("account")
+        if exe:
+            try:
+                r = common.run_group([str(exe), "limits", "--all", "--parked", "--json", "--cached"], 10)
+                rows = json.loads(r.stdout)
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                rows = None
+            real = os.path.realpath(os.path.expanduser(acct))
+            for a in rows if isinstance(rows, list) else ():
+                if (isinstance(a, dict) and a.get("label") and a.get("home")
+                        and os.path.realpath(os.path.expanduser(str(a["home"]))) == real
+                        and _LOGIN_WORD.fullmatch(str(a["label"]))):
+                    return str(a["label"])
+    return None
+
+
+def origin_holds_tip(s):
+    """Whether origin's branch holds the worktree's HEAD (overhead S12): `ls-remote` when it answers, else `not curated`."""
+    wt, br = s.get("worktree"), s.get("branch")
+    if not wt or not br:
+        return not s.get("curated")
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "ls-remote", "origin", "refs/heads/" + str(br)],
+                           capture_output=True, text=True, timeout=15,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return not s.get("curated")
+    if r.returncode != 0:
+        return not s.get("curated")
+    sha = (r.stdout.split() or [""])[0]
+    head = (stalls._git(Path(wt), "rev-parse", "HEAD") or "").strip() or s.get("tip")
+    return bool(sha and head and sha == head)
+
+
+def yard_note(s):
+    """typed-send D1-B: note S's ask on its scope's yard (`helm skipper --moved`, over the yard's ssh alias, or this
+    host's own helm when it is the yard). (the yard's live skipper as stalls' road fields, None, braked) or (None, why,
+    braked): why is None while the skipper is still coming up, the failure otherwise; braked is the yard's braked
+    seconds since the ask's first note there (0 where it does not read)."""
+    y = (s.get("relay") or {}).get("yard") or {}
+    args = ["skipper", "--moved", y.get("scope") or "", "--ref", y.get("ref") or "", "--from", s.get("host") or helmlib.host(),
+            "--run", s.get("run") or s.get("topic") or "run", "--json"] + (["--session", s["session"]] if s.get("session") else [])
+    if y.get("alias"):
+        import sendlib
+        rc, out, err = sendlib.remote(y["alias"], "helm", args, timeout=YARD_NOTE_TIMEOUT)
+    else:
+        exe = os.environ.get("STALLS_HELM") or str(HERE.parent / "libexec" / "helm")
+        rc, out, err = run_tool([exe] + args, tool_env(), YARD_NOTE_TIMEOUT)
+    if rc != 0:
+        return None, "helm skipper --moved on %s: %s" % (y.get("host") or "?", last_line(err) or last_line(out) or "exit %s" % rc), 0.0
+    try:
+        got = json.loads([x for x in (out or "").splitlines() if x.strip()][-1])
+        sk = got.get("skipper")
+    except (ValueError, AttributeError, IndexError):
+        return None, "helm skipper --moved on %s printed no JSON" % (y.get("host") or "?"), 0.0
+    try:   # the yard's braked seconds since the note (an older yard prints none: 0, the clock as before)
+        braked = max(0.0, float(got.get("braked") or 0))
+    except (TypeError, ValueError):
+        braked = 0.0
+    if not isinstance(sk, dict) or not sk.get("manager"):
+        return None, None, braked
+    road = {"manager": sk.get("manager"), "manager_host": sk.get("manager_host") or y.get("host"),
+            "manager_account": sk.get("manager_account"), "plan_space": sk.get("space"), "manager_scope": y.get("scope")}
+    return {k: v for k, v in road.items() if v}, None, braked
+
+
+def yard_drops(mem, t, write, mode_now):
+    """typed-send D1-B: drop a yard's moved row once its ask is no longer open on this host. Nothing else drops it
+    when the ask was answered here (the typed session came back) or the run is gone: bin/ask's moved_answered runs
+    only in the yard skipper's own session, so the row would keep, or start, a scope skipper there for the rest of
+    MOVED_FOR with no question to relay (the build review's round 2, 2026-11-29). Each note this host's relay act
+    made (its line's `yard`, within MOVED_FOR) is judged once a pass by the run's own ask.json read
+    (stalls.typed_open_asks); a ref no longer open sends one `helm skipper --moved … --drop`, logged as `yard-drop`
+    so it is never sent twice. Returns the pass's note lines."""
+    try:
+        import skipperlib
+        moved_for = skipperlib.MOVED_FOR
+    except (ImportError, AttributeError):
+        moved_for = 45 * 60
+    me = helmlib.host()
+    dropped = {(_k(ln.get("key")), (ln.get("yard") or {}).get("ref")) for ln in mem.lines if ln.get("action") == "yard-drop"}
+    noted = {}
+    for ln in mem.lines:
+        y = ln.get("yard")
+        if ln.get("action") != "yard-drop" and isinstance(y, dict) and y.get("ref") and y.get("scope") \
+                and ln.get("host") == me and t - float(ln.get("t") or 0) < moved_for:
+            noted[(_k(ln.get("key")), y["ref"])] = ln   # the newest note of a key and ref
+    out = []
+    for (k, ref), ln in sorted(noted.items(), key=lambda kv: kv[1].get("t") or 0):
+        if (k, ref) in dropped:
+            continue
+        y = ln["yard"]
+        o = y.get("open") if isinstance(y.get("open"), dict) else None
+        if o is None:
+            continue   # a note made before this field: left to MOVED_FOR, as before
+        wt = o.get("wt")
+        if wt and Path(wt).exists():
+            rows = stalls.typed_open_asks(wt, o.get("skipper"), o.get("session"))
+            if any("%s#%s" % (r.get("rel") or r.get("doc"), r.get("item")) == ref for r in rows):
+                continue   # still open here: the yard's row is the need that keeps its skipper
+        if not write or mode_now != "armed":
+            out.append("yard drops: would drop %s on %s's yard (no longer open here)" % (ref, y.get("scope")))
+            continue
+        # the note's session (yard_note's --session), which the yard's row holds: moved_drop matches on it
+        args = ["skipper", "--moved", y["scope"], "--ref", ref, "--drop", "--json"] + (
+            ["--session", y["session"]] if y.get("session") else [])
+        if y.get("alias"):
+            import sendlib
+            rc, so, err = sendlib.remote(y["alias"], "helm", args, timeout=YARD_NOTE_TIMEOUT)
+        else:
+            exe = os.environ.get("STALLS_HELM") or str(HERE.parent / "libexec" / "helm")
+            rc, so, err = run_tool([exe] + args, tool_env(), YARD_NOTE_TIMEOUT)
+        line = {"t": t, "host": me, "key": ln.get("key"), "key_kind": ln.get("key_kind"), "run": ln.get("run"),
+                "topic": ln.get("topic"), "action": "yard-drop", "yard": y, "rc": rc}
+        if rc != 0:
+            # tried once: the yard prunes the row at MOVED_FOR itself, so a refused drop costs no more than before
+            line["why"] = (last_line(err) or last_line(so) or "exit %s" % rc)[:200]
+        append(line)
+        mem.lines.append(line)
+        out.append("yard drops: %s %s on %s's yard%s" % ("dropped" if rc == 0 else "could not drop", ref, y["scope"],
+                                                        "" if rc == 0 else " (%s)" % line["why"]))
+    return out
 
 
 def relaunch_cmd(s):
     exe = os.environ.get("STALLS_AUTOFINISH_RUN") or peer_exe("autofinish-run")
     rule = s.get("af_rule") if s.get("af_rule") in tuple("ABCDELM") else "C"
-    # --by chain only: autofinish-run keeps a yolo launch yolo itself (its start()), so a retry
-    # here can never forget it
-    return [exe, s["worktree"], "--by", "chain", "--rule", rule], tool_env(drop=LOGIN_ENV)
+    # overhead S12: where this host's worktree holds curated work origin lacks, take the limit road here at once
+    # (another login with room on this host); else `--by chain` into the fleet queue, skipping the stopped login
+    if s.get("limit") and not origin_holds_tip(s):
+        return [exe, s["worktree"], "--by", "lander", "--road", "limit", "--rule", rule], tool_env(drop=LOGIN_ENV)
+    # --by chain: autofinish-run keeps a yolo or handed launch as one itself (its start()), so a retry never forgets it
+    argv = [exe, s["worktree"], "--by", "chain", "--rule", rule]
+    acct = _skip_label(s.get("af_account")) if s.get("limit") else None
+    if acct:
+        argv += ["--skip-login", acct]
+    return argv, tool_env(drop=LOGIN_ENV)
 
 
 def tool_timeout(s, what):
@@ -616,9 +913,18 @@ def run_tool(argv, env, timeout=None):
     return r.returncode, r.stdout, r.stderr
 
 
-def last_line(text):
+def last_line(text, limit=200):
     lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
-    return lines[-1][:200] if lines else ""
+    return lines[-1][:limit] if lines else ""
+
+
+def queued_only(text):
+    """True when dispatch's output ends with the queue holding the step and no run started: its queue_close line
+    (`queued <branch> (<prio>); the next step waits for a run to end`, stalls.PENDING_RE). A fire-time put-back
+    (`queued again: …`) goes to the run's log, not here; Memory.queued_waiting asks the queue for every unsettled
+    retry, so this mark records what dispatch said and gates nothing."""
+    last = last_line(text, limit=None)
+    return bool(last and stalls.PENDING_RE.search(last))
 
 
 def act(s, dec, t):
@@ -627,24 +933,62 @@ def act(s, dec, t):
     if what == "relaunch":
         argv, env = relaunch_cmd(s)
     elif what == "relay":
+        if (s.get("relay") or {}).get("yard"):
+            # D1-B: the yard's skipper first — noted there each pass until it is live, then this relay with its road
+            road, why, braked = yard_note(s)
+            y = s["relay"]["yard"]
+            if not road:
+                if why:
+                    return {"action": "refused", "tool": "helm", "rc": 1, "why": why}
+                return {"action": "refused", "yard_wait": True, "yard_braked": round(braked),
+                        "why": "skipper · %s is not live on %s yet — its start asked there for %s" % (y.get("scope"), y.get("host"), y.get("ref"))}
+            s = dict(s, dispatch=dict(s.get("dispatch") or {}, **road))
+        elif (s.get("relay") or {}).get("note"):
+            # the direct road (a scope skipper live here): the ask noted in this host's moved store first, the need
+            # that keeps that skipper through the belt, the rotation and the daily hand-over (skipperlib.holds_moved)
+            n = s["relay"]["note"]
+            try:
+                import skipperlib
+                skipperlib.moved_note(n.get("scope"), n.get("ref"), s.get("host") or helmlib.host(),
+                                      s.get("run") or s.get("topic") or "run", session=s.get("session"))
+            except Exception as e:   # cq: broad-except a note that could not be written never holds the relay back
+                print("helm tick: the moved ask %s was not noted for skipper · %s (%s)" % (n.get("ref"), n.get("scope"), e),
+                      file=sys.stderr)
         argv, env = relay_cmd(s)
     elif s.get("harness") == "orca":
         argv, env = orca_retry_cmd(s)
     else:
         argv, env = dispatch_cmd(s, what, attempt, t)
     rc, out, err = run_tool(argv, env, tool_timeout(s, what))
+    if rc == 2 and "--priority" in argv and "takes no other flag" in (err or ""):
+        # a finish of the branch waits in the queue: dispatch reads --priority as raising that finish in place and
+        # refuses it beside the retry's --note/--on (the landing review). The step still wants its retry: once more
+        # without the priority, at normal, rather than a refusal counted towards a misleading raise
+        i = argv.index("--priority")
+        argv = argv[:i] + argv[i + 2:]
+        rc, out, err = run_tool(argv, env, tool_timeout(s, what))
     shown = [Path(argv[0]).name] + argv[1:]
     if rc is None and "TimeoutExpired" in err:
         # it may have started the run before the timeout: spent, never a refusal that frees the retry
         return {"action": "retry", "what": what, "attempt": attempt, "cmd": shown,
                 "why": "%s timed out after %d s — counted as spent" % (shown[0], tool_timeout(s, what))}
     if rc != 0:
+        err_last = last_line(err, limit=None)
+        why_tail = (err_last or last_line(out) or "no output")[:200]
+        if dec.get("what") == "relaunch" and rc in (8, 9):
+            return {"action": "raise", "road_spent": True, "rc": rc, "cmd": shown,
+                    "why": "%s refused it (exit %s): %s — raised" % (shown[0], rc, why_tail)}
         line = {"action": "refused", "tool": shown[0], "rc": rc,
-                "why": "%s refused it (exit %s): %s" % (shown[0], rc, last_line(err) or last_line(out) or "no output")}
-        if dec.get("what") == "relaunch" and NO_ACCOUNT_RE.match(last_line(err) or ""):
+                "why": "%s refused it (exit %s): %s" % (shown[0], rc, why_tail)}
+        if dec.get("what") == "relaunch" and NO_ACCOUNT_RE.match(err_last):
             line["no_account"] = True   # Memory.refusals skips it: the next tick asks the pick again
+        elif dec.get("what") == "relaunch" and err_last.endswith(": the limit road waits"):
+            line["no_account"] = True
+            line["limit_wait"] = True
         return line
     line = {"action": "retry", "what": what, "attempt": attempt, "cmd": shown, "why": last_line(out) or "started"}
+    if what in ("redispatch", "start") and s.get("harness") != "orca" and queued_only(out):
+        line["queued"] = True   # a record of what dispatch said; Memory.queued_waiting asks the queue for every retry
     if what == "relay":
         # bin/ask exits 0 on every verdict: only a road that delivered is a relay (a `none` or
         # `unreachable` verdict, or a SendMessage it leaves to its caller, which the tick cannot make)
@@ -787,18 +1131,29 @@ def follow_up(mem, res, t, write, mode_now):
     return out
 
 
+def _owned_hosts(host):
+    if not host:
+        return set()
+    h = host.lower()
+    return {h, h + "-antigravity", h + "-codex"}
+
+
 def acted_elsewhere(res):
     """The hosts whose stalls this tick must not act on (stalls.self_judging, carried in the judge's
     result): each yard but this one; every host but this one while the registry does not read, and
-    on a yard (its own store only: a yard whose ssh row names the laptop must not act on its runs)."""
+    on a yard (its own store and local builder rows only: a yard whose ssh row names the laptop must not act on its runs)."""
     me = helmlib.host()
-    others = {s.get("host") for s in res.get("stalls", []) + res.get("unsure", []) if s.get("host") != me}
-    if res.get("registry_torn") or me in helmlib.yard_hosts()[0]:
+    mine = _owned_hosts(me)
+    others = {s.get("host") for s in res.get("stalls", []) + res.get("unsure", [])
+              if s.get("host") and str(s.get("host")).lower() not in mine}
+    if res.get("registry_torn") or (me and me.lower() in {y.lower() for y in helmlib.yard_hosts()[0]}):
         return others
-    return set(res.get("self_judging") or []) - {me}
+    sj = set(res.get("self_judging") or [])
+    sj_owned = {b for y in sj for b in _owned_hosts(y)}
+    return {y for y in sj if y.lower() not in mine} | {h for h in others if str(h).lower() in sj_owned}
 
 
-def tick(dry_run=False, peer=True):
+def tick(dry_run=False, peer=True, asks_only=False):
     """Judge, gate, act: {"mode", "mode_why", "decisions": [(stall, line)], "followups", "notes", …}.
     dry_run: the verdicts as an armed tick would reach them, nothing called past the judge and
     nothing written. While the studio brake holds (helmlib.brake_refusal, read here and returned as
@@ -824,7 +1179,9 @@ def tick(dry_run=False, peer=True):
         road_before = road_open()
     except Exception as e:   # noqa: BLE001
         road_before = (False, "the fence did not read (%s)" % e.__class__.__name__)
-    res = stalls.judge(peer=peer, orca_held=brake)
+    res = ({"hosts": [helmlib.host()], "stalls": [], "unsure": [], "notes": [],
+            "unread": {k: True for k in ("hosts", "launches", "orca", "skippers", "canary", "queue")}}
+           if asks_only else stalls.judge(peer=peer, orca_held=brake))
     # S8: the judge judges every store it read (the board shows a yard's stalls); the tick acts on none
     # of a host that runs its own tick, and on no peer's while the registry cannot tell (fail closed)
     left = acted_elsewhere(res)
@@ -837,17 +1194,26 @@ def tick(dry_run=False, peer=True):
                            1 for s in res["stalls"] + res["unsure"] if s.get("host") in left))])
     mem = Memory(read_log())
     write = not dry_run
-    followups = follow_up(mem, res, t, write, m)
+    followups = [] if asks_only else follow_up(mem, res, t, write, m)
     if followups:
         mem = Memory(mem.lines + followups)
     decisions = []
+    # judge()'s own reader when it ran this pass (one queue fetch per tick); read only if a stall has a retry the
+    # queue may hold (decide)
+    qread = (None if asks_only else stalls.LAST_QUEUE_READ) or stalls.QueueRead()
+    # stuck-ships S3: where the tick roads lander stops here (the relaunch gate on, the tick not disarmed), a stop of a
+    # road's class leaves decide() for its road, on the lander's key; elsewhere it is raised on its landing key as today
+    lander_live, lander_off = lander_tick.live(m, LANDER_ROADS)
+    road_stalls = [s for s in res["stalls"] if s.get("lander_road")] if lander_live else []
+    if road_stalls:
+        res = dict(res, stalls=[s for s in res["stalls"] if not s.get("lander_road")])
 
     # the unsure: a permanent raise first (no classifier spent on it), then the memo, then one call per repo
     unsure = []
     ask = []
     for s in res["unsure"]:
         i = ident(s)
-        pre = decide(s, mem, t, "dry", label="retry")   # "dry": the pre-check makes no live read
+        pre = decide(s, mem, t, "dry", label="retry", queued=qread)   # "dry": no live read bar the queue judge() read
         c = mem.classified(i)
         if pre["action"] == "raise":
             unsure.append((s, None, pre))
@@ -875,20 +1241,26 @@ def tick(dry_run=False, peer=True):
                     c["error"], CLASSIFY_AGAIN // 60)}
             else:
                 extra["classifier"] = c
-                dec = decide(s, mem, t, m, label=c["label"])
+                dec = decide(s, mem, t, m, label=c["label"], queued=qread)
         elif isinstance(c, dict):
-            dec = decide(s, mem, t, m, label=c.get("label"))
+            dec = decide(s, mem, t, m, label=c.get("label"), queued=qread)
         elif pre is not None:
             dec = pre
         else:
-            dec = decide(s, mem, t, m)
+            stuck = lander_live and s.get("class") == "S4" and s.get("key_kind") == "landing" and lander_tick.stuck_key(s)
+            # a stuck key relaunches nothing: the chain's start would only be refused (S1's STUCK_RC)
+            dec = {"action": "wait", "why": "the lander's key is stuck"} if stuck else decide(s, mem, t, m, queued=qread)
+        capped = dec.pop("cap", None) == "retries" and lander_live
         if m != "armed" and dec["action"] != "dry":
             dec = {"action": "dry", "would": dec["action"] if dec["action"] != "go" else dec.get("what"), "why": dec["why"]}
         if brake and dec["action"] == "go":
             # S11: no redispatch, start, relaunch or relay while the studio brake holds: dispatch and the
             # harness do not read it, and a relay to a frozen skipper is no delivery; the retry waits, unspent
             dec = {"action": "wait", "why": "held — the studio brake holds (%s)" % brake}
-        if dec["action"] == "go" and deadline and time.time() + tool_timeout(s, dec.get("what")) > deadline:
+        # a yard-road relay runs the yard's note (YARD_NOTE_TIMEOUT, an ssh) before the relay itself: both are budgeted,
+        # or a tick killed between them leaves a `firing` line that reads as a relay made
+        if dec["action"] == "go" and deadline and time.time() + tool_timeout(s, dec.get("what")) + (
+                YARD_NOTE_TIMEOUT if (s.get("relay") or {}).get("yard") else 0) > deadline:
             dec = {"action": "wait", "why": "no time left in this tick for %s (ask poll's timeout)" % dec["what"]}
         if dec["action"] == "go":
             if write:
@@ -898,6 +1270,9 @@ def tick(dry_run=False, peer=True):
                 append(firing)
                 mem = Memory(mem.lines + [firing])
             line = dict(base_line(s, t), **act(s, dec, t))
+            if (s.get("relay") or {}).get("yard"):
+                # a yard note made (or tried): yard_drops reads it back, with the session the note named (its row's)
+                line["yard"] = dict(s["relay"]["yard"], session=s.get("session"))
             if line["action"] == "refused":
                 line["retry_t"] = t   # voids its own `firing` line
             new = True
@@ -906,6 +1281,16 @@ def tick(dry_run=False, peer=True):
             last = mem.last(i)
             new = last is None or (last.get("action"), last.get("would"), last.get("why")) != (line.get("action"), line.get("would"), line.get("why"))
         line.update(extra)
+        lander_extra = None
+        if lander_live and s.get("class") == "S4" and s.get("key_kind") == "landing":
+            cs = lander_tick.chain_stuck(s, line, capped, dec.get("why") == "the lander's key is stuck", m, write, mem)
+            if cs:
+                line, ls, lline = cs
+                if dec["action"] != "go":
+                    last = mem.last(i)
+                    new = last is None or (last.get("action"), last.get("would"), last.get("why")) != (
+                        line.get("action"), line.get("would"), line.get("why"))
+                lander_extra = (ls, lline)
         if write and new and m == "armed" and s.get("key_kind") == "step":
             road = dict(skipper_road(s), session=s.get("session"))
             if line["action"] == "retry":
@@ -918,8 +1303,55 @@ def tick(dry_run=False, peer=True):
             append(line)
             mem = Memory(mem.lines + [line])
         decisions.append((s, line, new))
+        if lander_extra:
+            ld = []
+            mem = lander_tick._record(ld, mem, lander_extra[0], lander_extra[1], t, write)
+            decisions += ld
 
-    notes = list(res.get("notes") or []) + brake_lines
+    lander_notes = []
+    if lander_live:
+        ld, mem = lander_tick.road_decisions(road_stalls, mem, t, m, write, deadline, brake)
+        decisions += ld
+        # S4's rows, read on the repo's one owning host: a refinish request, or a ship the owner must see
+        # the tick's own mode: under the brake each road's drive() answers its pause, so a bound raise stands through
+        # it (the S3 fix round's round 2), and pr_rows asks `pr stuck --dry-run` there itself
+        pr_named = {}
+        # the branches this pass's own stalls drive: a DIRTY row of one is theirs (round 3 of the landing review); a
+        # queued entry is a queued step or relaunch (key_kind None), either of which moves the branch; and every landing
+        # judge_launches holds with no stall or that runs on a host now (res' launch_held: the follow-up's review)
+        pr_held = {(x.get("repo"), x.get("branch")) for x in list(road_stalls) + list(res.get("stalls") or [])
+                   + list(res.get("queued") or []) if isinstance(x, dict) and x.get("branch")
+                   and (x.get("key_kind") in (None, "landing") or x.get("lander_road"))}
+        pr_held |= {tuple(x) for x in res.get("launch_held") or () if isinstance(x, (list, tuple)) and len(x) == 2}
+        # the keys whose issue is open now: a DIRTY row keeps a raise that still stands at its head (raise_stands)
+        last_state = {}
+        for row in read_escalations():
+            last_state[row["ekey"]] = row.get("state")
+        pr_open = {k for k, v in last_state.items() if v in OPEN_STATES}
+        pd, mem, lander_notes, pr_unread = lander_tick.pr_decisions(stalls.repos(), mem, t, m, write, deadline, brake,
+                                                                    named=pr_named, held=pr_held, open_keys=pr_open)
+        decisions += pd
+        # a branch held only by a queue that did not read is no proof it is queued: its repo reads as unread for the
+        # pass, so lander_gap keeps a raised DIRTY row's issue as it stands (the landing review's pick A)
+        pr_unread = set(pr_unread or ()) | {stalls.repo_name(str(x.get("repo"))) for x in res.get("queued") or ()
+                                            if isinstance(x, dict) and x.get("why") == "unreadable queue" and x.get("repo")}
+        if pr_unread:
+            # repos pr stuck did not answer for: their lander keys' issues are not closed on an absence (lander_gap)
+            res = dict(res, unread=dict(res.get("unread") or {}, lander_repos=sorted(pr_unread)))
+        lander_notes += lander_tick.upkeep(stalls.repos(), m, write, deadline, brake, named=pr_named, unread=pr_unread)
+    elif LANDER_ROADS and any(s.get("lander_road") for s in res["stalls"]):
+        lander_notes.append("lander: no road here (%s) — its stops are raised as before" % lander_off)
+    if LANDER_ROADS and not lander_live:
+        # pr stuck not asked this pass (the relaunch gate off, the tick armed): its rows' issues are not closed on an
+        # absence, and reopened once the gate is back (the S3 fix round's round 2)
+        res = dict(res, unread=dict(res.get("unread") or {},
+                                    lander_repos=sorted({stalls.repo_name(str(r)) for r in stalls.repos()})))
+
+    try:
+        drops = [] if asks_only else yard_drops(mem, t, write, m)
+    except Exception as e:   # cq: broad-except a failed drop costs its line, never the tick's verdicts
+        drops = ["yard drops: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
+    notes = list(res.get("notes") or []) + brake_lines + lander_notes + drops
     try:
         size = log_path().stat().st_size
         if size > LOG_WARN:
@@ -931,8 +1363,17 @@ def tick(dry_run=False, peer=True):
         esc = escalate(res, decisions, mem, t, dry=dry_run, road_before=road_before, mode_now=m)
     except Exception as e:   # noqa: BLE001 — the road's fault costs its lines, never the tick's verdicts
         esc = ["escalations: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
+    try:
+        charters = [] if asks_only else charter_pass(dry=dry_run, road_before=road_before, mode_now=m)
+    except Exception as e:   # noqa: BLE001 — the pass's fault costs its lines, never the tick's verdicts
+        charters = ["charters: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
+    try:
+        digests = [] if asks_only else digest_pass(res, dry=dry_run, mode_now=m, decisions=decisions)
+    except Exception as e:   # noqa: BLE001 — the pass's fault costs its lines, never the tick's verdicts
+        digests = ["digests: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
     return {"mode": m, "mode_why": m_why, "as_of": t, "hosts": res["hosts"], "decisions": decisions,
-            "followups": followups, "notes": notes, "log": str(log_path()), "wrote": write, "escalations": esc,
+            "followups": followups, "notes": notes, "log": str(log_path()), "wrote": write, "escalations": esc, "charters": charters,
+            "digests": digests,
             "brake": brake, "orca_dead": res.get("orca_dead")}
 
 
@@ -942,7 +1383,7 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 # ---------------------------------------------------------------------------- the stall road (skipper-resilience S8)
 #
 # On a yard nobody watches the board, so what the tick raises reaches the owner by the ladder of its kind
-# (charterer S3: surfaces.json's notify.stall for a stall, notify.question for a block or a question; a kind
+# (charterer S3: surfaces.json's notify.stall for a stall, notify.question for a step or a question; a kind
 # with no ladder in the file reads the host's old `notify.<host>` row as one rung at ESCALATE_AFTER,
 # surfaces.HOST_ROW, sent by bin/ask's notice() as before the ladder). A ladder's machine rung — its
 # github-issue rung, or that host row — is the issue machine this block describes: an issue in the config's
@@ -956,7 +1397,7 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 # pass in a row that reads it answered (one misread never closes it): its issue closed then, no CLEAR_AFTER
 # waited, its other rungs offered to their channel's withdraw() and forgotten.
 # The issue machine's rows, in escalations.jsonl beside stalls.jsonl, O_APPEND:
-#     {t, yard, ekey, plan, block, key, key_kind, kind, src, class, rule, title, guarded, road, issue, state, why}
+#     {t, yard, ekey, plan, step, key, key_kind, kind, src, class, rule, title, guarded, road, issue, state, why}
 #     (ekey: kind and key in one string; plus was, was_class, was_open, was_tries, retried, transient,
 #     also (older followed issues still open), close_tries, close_left (what a first close left open),
 #     close_failed, close_failed_issues, reopened)
@@ -968,13 +1409,14 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 # One issue per key at a time. Three kinds are wanted, on this host's own store only:
 # (each `after` below is the default; the ladder's rungs set it, a skipper's question never under
 # RELAY_UNANSWERED; a message whose rungs have no road is unrouted once its first rung is due)
-#     stall  a decision whose verdict is raise (dry or not), first seen ESCALATE_AFTER ago — S3, S5, S6, S7,
+#     stall  a decision whose verdict is raise (dry or not), first seen ESCALATE_AFTER ago — S3 cut after a closing line or with open asks, S5, S6, S7,
 #            `skipper won't start`, `start path dead` (a canary beat that fails, orca-launcher S7: G2's
 #            raise is the hourly beat's window plus the tick plus these 10 minutes), a spent or refused retry, an unsure one the classifier refused — but
 #            never one raised to a live skipper (it hears it), nor a class in NEVER
-#     block  a block of a ship the yard holds (a lease here) that waits on the owner as a whole — gated on
+#     block  a step of a ship the yard holds (a lease here) that waits on the owner as a whole — gated on
 #            a decision doc (skipperlib.OWNER_PROGRESS) or a person's task whose deps are done — quiet
-#            ESCALATE_AFTER: the yard holds such a block by escalating it, and nothing else
+#            ESCALATE_AFTER: the yard holds such a step by escalating it, and nothing else (the kind keeps
+#            its old word: `step` is dispatch's next-step stall)
 #     ask    an open question on such a ship, by S5's owner rule (skipperlib.owners_ask): the owner's —
 #            escalated by `helm skipper --escalate`, or asked in mode ask or dnd — after ESCALATE_AFTER;
 #            the skipper's, once RELAY_UNANSWERED (the deaf rule's 15 minutes) passes from the relay that
@@ -989,13 +1431,39 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 # one that fails again stays on the board as a card (helm_render.road_cards), never in a loop. At most
 # ESCALATE_MAX issues open in one pass, and no call starts within ESCALATE_LEFT of the tick's kill time.
 
-ESCALATE_AFTER = 10 * 60      # a raised stall's first sight, a quiet owner's block: with the 5-minute tick, G2's 15 min
+ESCALATE_AFTER = 10 * 60      # a raised stall's first sight, a quiet owner's step: with the 5-minute tick, G2's 15 min
 RELAY_UNANSWERED = 15 * 60    # an open question on a yard's ship (skipperlib.DEAF's 15 minutes)
 NEVER = ("braked",)           # the brake is the owner's own hold: never escalated (no judge names this class yet; under the brake S11 holds the Orca read and the tick's own retries)
 OPEN_STATES = ("open", "class-changed")   # `unrouted` (no road by the config) and `closed` are not
 ESCALATE_MAX = 5              # issues opened in one pass at most: the rest wait for the next (a yard's first pass may hold dozens)
 ESCALATE_LEFT = 60            # no GitHub call with less of the tick's kill time (STALLS_DEADLINE) left
+PR_SRC = "prs"                # a `pr stuck` row's escalation source: read per repo (lander_gap), never by judge_launches
 CLEAR_AFTER = 10 * 60         # a key closes once it has been missing this long: one pass's glitch never closes and reopens it
+
+
+def lander_gap(row, unread, ek=None):
+    """A `pr stuck` row's lander key (stuck-ships S3, src `prs`) of a repo whose `pr stuck` did not read this pass:
+    its absence proves nothing. Scoped to that repo's pr rows (round 2: one repo's standing error kept every launches
+    issue open; the S3 fix round's round 1: and every road stall's lander key of that repo, which judge_launches reads
+    whatever pr stuck says). A rung entry holds no key: it is read from its ekey, ["stall", key_kind, key]."""
+    if not isinstance(row, dict) or row.get("src") != PR_SRC:
+        return False
+    kind, key = row.get("key_kind"), row.get("key")
+    if key is None and ek:
+        try:
+            parts = json.loads(ek)
+        except ValueError:
+            parts = None
+        if isinstance(parts, list) and len(parts) == 3 and parts[0] == "stall":
+            kind, key = parts[1], parts[2]
+    return (kind == lander_tick.KEY_KIND and isinstance(key, list) and len(key) > 1
+            and key[1] in set(unread.get("lander_repos") or ()))
+
+
+def src_moved(prev, w):
+    """True when an open escalation row's source is not the one its key is wanted from now: a road stall and a pr stuck
+    row of one branch share the key [lander, repo, branch], so the row is written again with the current source."""
+    return bool(w.get("src")) and prev.get("src") != w.get("src")
 
 
 def escalations_path():
@@ -1047,10 +1515,17 @@ def yard_here():
 
 
 def road_open(fresh=False):
-    """(True, None), or (False, why) when what leaves the machine cannot be vouched for: this host no yard,
-    the registry torn, or keel's gate unable to name every guarded repo."""
-    if not yard_here():
-        return False, "no yard"
+    """The notification road on yards, the laptop and workers with local standing records.
+    A torn registry or unread guarded list holds it; ordinary stall decisions remain the yard's."""
+    yards, torn = helmlib.yard_hosts()
+    if torn:
+        return False, "the registry did not read"
+    c = helmlib._common()
+    laptop = c.config_line("regatta/laptop") if c else None
+    if helmlib.host() not in yards and helmlib.host() != laptop:
+        import asklib
+        if not asklib.standing_records_here():
+            return False, "no yard"
     if helmlib.guard_unread(fresh=fresh):
         return False, "the guarded list did not read (keel's gate, its regatta/guarded or the registry's confidential scopes)"
     return True, None
@@ -1072,19 +1547,26 @@ def _shown_key(key):
     return json.dumps(key, ensure_ascii=False)
 
 
-def wanted(res, decisions, mem, t):
+def wanted(res, decisions, mem, t, fetch=True):
     """({ekey: what to escalate}, {"ships": bool, "plans": set, "errors": [...], "answered": set}) — the three
-    kinds above, each {kind, key, key_kind, src, class, rule, plan, block, since, after, ready, title, body,
+    kinds above, each {kind, key, key_kind, src, class, rule, plan, step, since, after, ready, title, body,
     guarded, ladder, floor, frozen}; what of the yard's ships could not be read this pass (no lease reader:
-    ships False; a ship unread: its id); and the ekeys read as answered, or no longer the owner's, this pass."""
+    ships False; a ship unread: its id); and the ekeys read as answered, or no longer the owner's, this pass.
+    FETCH False (a dry or refused pass) makes no D1-A fetch: such a pass calls nothing past the judge."""
     me = helmlib.host()
+    deadline = kill_time() or None
+    yard = yard_here()
+    mine = _owned_hosts(me)
     out = {}
     for s, line, _ in decisions:
         verdict = line.get("would") if line.get("action") == "dry" else line.get("action")
         cls = s.get("class") or "unsure"
-        if verdict != "raise" or s.get("host") != me or cls in NEVER or s.get("raise_to") in stalls.RAISE_TO_SKIPPER:
+        if not yard or verdict != "raise" or str(s.get("host") or "").lower() not in mine or cls in NEVER or s.get("raise_to") in stalls.RAISE_TO_SKIPPER:
             continue
         since = mem.first_t(ident(s)) or t
+        ds = line.get("dirty_since")   # a DIRTY row's carried start (lander_tick.dirty_since): the wait began then
+        if isinstance(ds, (int, float)) and not isinstance(ds, bool) and 0 < ds <= t:
+            since = min(since, ds)
         g = bool(s.get("guarded"))
         if g:   # K6: its class and host, nothing else of it
             title = "stall on %s: %s in a guarded repo" % (me, cls)
@@ -1098,18 +1580,29 @@ def wanted(res, decisions, mem, t):
             body += ["- evidence: %s" % " · ".join(ev)] if ev else []
             body += ["- why raised: %s" % line.get("why")] if line.get("why") else []
             body += ["- board: %s — `helm board` on %s" % (s.get("column") or stalls.column(s), me)]
-        src = "orca" if s.get("harness") == "orca" else {"landing": "launches", "skipper": "skippers", "canary": "canary"}.get(s.get("key_kind"), "runs")
+        src = "orca" if s.get("harness") == "orca" else {"landing": "launches", "lander": "launches", "skipper": "skippers",
+                                                        "canary": "canary", "queue": "queue",
+                                                        "queue-account": "queue"}.get(s.get("key_kind"), "runs")
+        if s.get("key_kind") == lander_tick.KEY_KIND and str(s.get("run") or "").startswith(lander_tick.PR_RUN):
+            src = PR_SRC   # a pr stuck row (its run `pr:<head>`): its absence counts only where pr stuck read its repo
         ek = _k(["stall", s.get("key_kind"), s.get("key")])
         out[ek] = {"kind": "stall", "key": s.get("key"), "key_kind": s.get("key_kind"), "src": src, "class": cls,
-                   "rule": s.get("rule"), "plan": s.get("plan"), "block": s.get("task") or s.get("topic"), "since": since,
+                   "rule": s.get("rule"), "plan": s.get("plan"), "step": s.get("task") or s.get("topic"), "since": since,
                    "after": ESCALATE_AFTER, "ready": t - since >= ESCALATE_AFTER, "title": title, "body": body, "guarded": g,
                    "ladder": "stall", "floor": 0, "frozen": 0}
-    unread = {"ships": True, "plans": set(), "answered": set()}
+    unread = {"ships": True, "plans": set(), "answered": set(), "document_answers": [], "live_reads": []}
     try:
         import leaselib
         import skipperlib
         ships = []
-        for p, r in leaselib.leases():
+        leased = set()
+        for p, r in leaselib.leases(include_ended=True):
+            leased.add(p)
+            if not yard:
+                unread["plans"].add(p)
+                continue
+            if leaselib.ended(p):
+                continue
             if isinstance(r, dict):
                 ships.append((p, r))
             else:
@@ -1121,21 +1614,29 @@ def wanted(res, decisions, mem, t):
     # merged tasks, each doc's answers)
     saved, skipperlib._PASS = skipperlib._PASS, {}
     try:
+        # Typed sessions' ships and shipless relays have no lease. Their local store is the
+        # standing record; only their fallback questions/steps are judged here. Never take a
+        # ship whose lease is torn, nor a leased ship on the laptop instead of its yard.
+        for pid in helmlib.list_plans():
+            if pid not in leased:
+                ships.append((pid, {"standing": True}))
         for pid, lease in ships:
-            if not _ship_wanted(out, pid, lease, me, t, skipperlib, unread.setdefault("errors", []), unread["answered"]):
+            if not _ship_wanted(out, pid, lease, me, t, skipperlib, unread.setdefault("errors", []), unread["answered"],
+                                deadline, unread["document_answers"], unread["live_reads"], fetch):
                 unread["plans"].add(pid)
     finally:
         skipperlib._PASS = saved
     return out, unread
 
 
-def _ship_wanted(out, pid, lease, me, t, sk, errors=None, answered=None):
-    """The block and ask kinds of one ship the yard holds, into OUT (wanted()'s); False when it did not read.
+def _ship_wanted(out, pid, lease, me, t, sk, errors=None, answered=None, deadline=None, document_answers=None, live_reads=None,
+                 fetch=True):
+    """The step and ask kinds of one ship the yard holds, into OUT (wanted()'s); False when it did not read.
     A ship's keys are merged only when all of it read: a raise half-way opens none of them. ANSWERED gains
     the ekey of each of its questions answered (closed, or answered in its doc): withdrawn once two passes in a row read it so."""
-    mine, done = {}, set()
+    mine, done, settled, observed = {}, set(), [], []
     try:
-        ok = _ship_wanted1(mine, pid, lease, me, t, sk, done)
+        ok = _ship_wanted1(mine, pid, lease, me, t, sk, done, deadline, settled, observed, fetch)
     except Exception as e:   # noqa: BLE001 — one malformed or unreadable ship costs its own keys, never the pass
         if errors is not None:
             errors.append(type(e).__name__)   # the class only: a guarded ship's text never reaches the log
@@ -1144,21 +1645,47 @@ def _ship_wanted(out, pid, lease, me, t, sk, errors=None, answered=None):
         out.update(mine)
         if answered is not None:
             answered.update(done)
+        if document_answers is not None:
+            document_answers.extend(settled)
+        if live_reads is not None:
+            live_reads.extend(observed)
     return ok
 
 
-def _ship_wanted1(out, pid, lease, me, t, sk, answered=None):
+STANDING_DAYS = 7   # helm_render's STALL_DAYS: HELM_STALL_DAYS overrides both
+
+
+def _too_old(since, t):
+    """A standing record's question or step opened before this many days ago: a board card, never a new
+    mention. Typed ships made before S2 have no lease and live on in the store; the first armed pass on
+    the laptop would otherwise mention every one of them (overhead S2's landing review)."""
+    try:
+        days = float(os.environ.get("HELM_STALL_DAYS") or STANDING_DAYS)
+    except ValueError:
+        days = STANDING_DAYS
+    try:
+        return t - float(since) > days * 86400
+    except (TypeError, ValueError):
+        return False
+
+
+def _ship_wanted1(out, pid, lease, me, t, sk, answered=None, deadline=None, document_answers=None, live_reads=None,
+                  fetch=True):
+    import asklib
+    asklib.read_budget(deadline)
     try:
         st = helmlib.state(pid)
     except (FileNotFoundError, ValueError):
         return False
     tasks = {x["id"]: x for x in st["tasks"]}
     ship = st.get("topic") or pid
+    standing = lease.get("standing", False)
     for task in st["tasks"]:
+        asklib.read_budget(deadline)
         settled = _k(["block", [me, pid, task["id"]]])
         if task["status"] in helmlib.ENDED:
             if answered is not None:
-                # ended: its block and its questions are settled (an escalated question of a done task included)
+                # ended: its step and its questions are settled (an escalated question of a done task included)
                 answered.add(settled)
                 answered.update(_k(["ask", [me, pid, a["ref"]]]) for a in task["asks"] if a.get("ref"))
             continue
@@ -1174,44 +1701,74 @@ def _ship_wanted1(out, pid, lease, me, t, sk, answered=None):
             cls, since = "gated", task.get("updated") or t
         elif answered is not None:
             answered.add(settled)   # no longer waiting on the owner (its gate answered, its person's task done)
+        observed = []
+        if cls and standing and not asklib.ask_fallback(st, deadline=deadline, observed=observed):
+            if live_reads is not None and observed:
+                live_reads.append((pid, task["id"], None, clock()))
+            continue
         if cls:
+            if standing:
+                since = max(float(since), float(task.get("live_at") or 0))
+            wait = RELAY_UNANSWERED if standing else ESCALATE_AFTER
             key = [me, pid, task["id"]]
             if g:   # K6: no ship, task, plan id or progress
-                title = "a guarded block on %s: waits on the owner (%s)" % (me, cls)
-                body = ["A block in a guarded repo on %s waits on you: open the board there (`helm board`)." % me, "",
+                title = "a guarded step on %s: waits on the owner (%s)" % (me, cls)
+                body = ["A step in a guarded repo on %s waits on you: open the board there (`helm board`)." % me, "",
                         "- class: waits on the owner (%s)" % cls]
             else:
                 asks = [a["ref"] for a in task["asks"] if a.get("open")]
                 title = "%s/%s on %s: waits on the owner (%s)" % (ship, task["id"], me, cls)
-                body = ["A block of ship %s on %s waits on you: %s." % (ship, me, prog or "a person's task"), "",
+                body = ["A step of ship %s on %s waits on you: %s." % (ship, me, prog or "a person's task"), "",
                         "- key: `%s`" % _shown_key(key), "- class: waits on the owner (%s)" % cls]
                 body += ["- open questions: %s" % ", ".join(asks)] if asks else []
                 body += ["- the ship: `helm show %s` on %s" % (pid, me)]
             out[_k(["block", key])] = {
                 "kind": "block", "key": key, "key_kind": "block", "src": "ships", "class": cls, "rule": "waits on the owner",
-                "plan": pid, "block": task["id"], "since": since, "after": ESCALATE_AFTER,
-                "ready": t - float(since) >= ESCALATE_AFTER, "guarded": g, "title": title, "body": body,
-                "ladder": "question", "floor": 0, "frozen": 0}
+                "plan": pid, "step": task["id"], "since": since, "after": wait,
+                "ready": t - float(since) >= wait, "stale": standing and _too_old(since, t),
+                "guarded": g, "title": title, "body": body,
+                "ladder": "question", "floor": RELAY_UNANSWERED if standing else 0, "frozen": 0}
             continue   # its questions are the doc's D-items this issue already names
         for a in task["asks"]:
-            if not a.get("open") or sk.doc_answer(a):
+            asklib.read_budget(deadline)
+            doc_answered = a.get("open") and asklib.ask_answered(task, a)
+            if not a.get("open") or doc_answered:
                 # answered in its doc already, or closed: nobody's to chase, and what chased it is withdrawn
                 if answered is not None and a.get("ref"):
                     answered.add(_k(["ask", [me, pid, a["ref"]]]))
+                if doc_answered and standing and document_answers is not None:
+                    document_answers.append((pid, task["id"], a["ref"]))
                 continue
+            observed, gone = [], []
+            if standing and not asklib.ask_fallback(st, a, deadline=deadline, observed=observed, gone=gone):
+                if live_reads is not None and observed:
+                    live_reads.append((pid, task["id"], a["ref"], clock()))
+                continue   # a live read inside the hold: this typed skipper still owns the ask
             # S5's rule (skipperlib.owners_ask): escalated by `helm skipper --escalate`, or asked in mode
             # ask or dnd, the question is the owner's — escalated after ESCALATE_AFTER; else the skipper's,
             # escalated once RELAY_UNANSWERED passes unanswered
             amode = sk.ask_mode(pid, task, a)
-            mode = "escalated" if a.get("escalated") else "mode %s" % amode if amode in sk.OWNER_MODES else None
+            mode = ("escalated" if a.get("escalated") else "mode %s" % amode if amode in sk.OWNER_MODES else
+                    "held on a no-pick" if sk.doc_held(a) else None)   # rabbit-holes S5: only the owner releases it
             # the skipper's clock starts at the relay that reached it (a re-hail after a hand-over too), as the
             # deaf rule's; the owner's at the question
-            opened = float((None if mode else a.get("relayed_at")) or a.get("opened") or t)
+            opened = float((None if mode or standing else a.get("relayed_at")) or a.get("opened") or t)
+            if standing:
+                opened = max(opened, float(a.get("live_at") or 0))
             # S13a: the skipper's clock, as the deaf rule's, is never charged the time the studio brake froze it
             frozen = 0 if mode else helmlib.braked_within(opened, t)
             key = [me, pid, a["ref"]]
             cls = "owner's (%s)" % mode if mode else "unanswered"
-            wait = ESCALATE_AFTER if mode else RELAY_UNANSWERED
+            wait = ESCALATE_AFTER if mode and not standing else RELAY_UNANSWERED
+            ready = t - opened - frozen >= wait
+            stale = standing and _too_old(opened, t)
+            if fetch and standing and gone and ready and not stale \
+                    and asklib.ask_answered(task, a, fetch=True, deadline=deadline):
+                if answered is not None and a.get("ref"):
+                    answered.add(_k(["ask", [me, pid, a["ref"]]]))
+                if document_answers is not None:
+                    document_answers.append((pid, task["id"], a["ref"]))
+                continue
             if g:   # K6: no ship, task, ref, holder or text
                 title = "a guarded question on %s: %s" % (me, "for the owner" if mode else "unanswered")
                 body = ["A question in a guarded repo on %s has waited %d min%s: open the board there (`helm board`)." % (
@@ -1220,16 +1777,17 @@ def _ship_wanted1(out, pid, lease, me, t, sk, answered=None):
                 title = "%s/%s on %s: %s %s" % (ship, task["id"], me, a["ref"], "for the owner" if mode else "unanswered")
                 body = ["A question on ship %s (%s) has waited %d min on %s%s." % (
                     ship, task["id"], (t - opened) // 60, me, " for you (%s)" % mode if mode else " with no answer from its skipper"), "",
-                        "- key: `%s`" % _shown_key(key), "- class: %s (lease gen %s)" % (cls, lease.get("gen")),
+                        "- key: `%s`" % _shown_key(key), "- class: %s" % cls + ("" if standing else " (lease gen %s)" % lease.get("gen")),
                         "- %s — Reversible: %s — Recommended: %s" % (a.get("summary") or a["ref"], a.get("reversible") or "unmarked",
                                                                     a.get("recommended") or "none")]
             out[_k(["ask", key])] = {
                 "kind": "ask", "key": key, "key_kind": "ask", "src": "ships", "class": cls,
-                "rule": "the owner's question" if mode else "a relay unanswered", "plan": pid, "block": task["id"],
-                "since": opened, "after": wait, "ready": t - opened - frozen >= wait, "guarded": g, "title": title, "body": body,
+                "rule": "the owner's question" if mode else "a relay unanswered", "plan": pid, "step": task["id"],
+                "since": opened, "after": wait, "guarded": g, "title": title, "body": body,
+                "ready": ready, "stale": stale,
                 # the ladder (charterer S3): every question the owner's to know of is a `question` message; one the
                 # skipper still holds is never pushed before its RELAY_UNANSWERED, whatever a rung's `after`
-                "ladder": "question", "floor": 0 if mode else RELAY_UNANSWERED, "frozen": frozen}
+                "ladder": "question", "floor": wait if standing else 0 if mode else RELAY_UNANSWERED, "frozen": frozen}
     return True
 
 
@@ -1254,7 +1812,8 @@ def rungs_path():
 
 def read_rungs():
     """{ekey: {"first", "t" (last pass present), "src", "plan", "fired": {class: [via…]}, "tries": {class: {via: n}},
-    "noroad": {class: [via…]} (said once to have no road, re-checked each pass), "missed", "answered"}}: which
+    "noroad": {class: [via…]} (said once to have no road, re-checked each pass), "asked": {class: [session…]} (the
+    charterers the `charterer` rung reached: a partial push asks only the rest), "missed", "answered"}}: which
     of a message's rungs other than its issue machine's have fired, per class, so each fires once per message
     and class: a new class (a skipper's question escalated to the owner) fires its rungs afresh, a class seen
     before never again. Forgotten once the message is gone CLEAR_AFTER with its source read, or answered. An
@@ -1278,7 +1837,7 @@ def _rungs_entry_reads(v):
         return isinstance(y, list) and all(isinstance(z, str) for z in y)
     return (isinstance(v, dict) and all(num(v.get(f)) for f in ("first", "t", "answered", "missed"))
             and all(v.get(f) is None or isinstance(v.get(f), str) for f in ("src", "plan"))
-            and per_class(v.get("fired"), vias) and per_class(v.get("noroad"), vias)
+            and per_class(v.get("fired"), vias) and per_class(v.get("noroad"), vias) and per_class(v.get("asked"), vias)
             and per_class(v.get("tries"), lambda y: isinstance(y, dict) and all(num(z) and z is not None for z in y.values())))
 
 
@@ -1364,13 +1923,66 @@ def escalate(res, decisions, mem, t, dry=False, road_before=(True, None), mode_n
     return lines
 
 
+def charter_pass(dry=False, road_before=(True, None), mode_now="armed"):
+    """The charter pass (charterer S4, charterlib.report_pass): lines. A yard's, behind the stall road's fence
+    and lock and its acting rule (armed past its dry hours, launchd's); any other tick prints `would …` and
+    calls nothing. Nothing on a host that is no yard."""
+    yards, torn = helmlib.yard_hosts()
+    me = (helmlib.host() or "").lower()
+    if not torn and me not in {y.lower() for y in yards}:
+        return []
+    ok_after, why_after = (False, "the registry did not read") if torn else road_open(fresh=True)
+    if not road_before[0] or not ok_after:
+        why = road_before[1] if not road_before[0] else why_after
+        return [] if why == "no yard" else ["charters: none this pass — %s" % why]
+    import charterlib
+    refusal = None if dry else act_refusal(mode_now)
+    if dry or refusal:
+        lines = charterlib.report_pass(dry=True)   # as escalate(): the refusal is said only beside a line it holds back
+        return lines + (["charters: nothing called — %s" % refusal] if refusal and lines else [])
+    with road_lock() as got:
+        if not got:
+            return ["charters: another tick holds the stall road — none this pass"]
+        return charterlib.report_pass()
+
+
+def digest_pass(res, dry=False, mode_now="armed", decisions=()):
+    """The run-end digest (framework overhead S3, digestlib): lines. Every end this tick judges — never one of a
+    host whose own tick judges it (acted_elsewhere's rule, over the ends) — is written once to its ship and the
+    board, and its skipper hailed only where a decision is owed; a hail or a Talk send waits for a tick that may act
+    (act_refusal), the local write does not."""
+    import digestlib
+    # the tick's own verdict on each end's stall, never the judge's first word: a retry the gates turned into a raise
+    # (retries spent, no depth, refusals, the classifier's no) is a decision owed, dry or not
+    raised = {(s.get("host"), s.get("run")): s for s, line, _ in decisions or ()
+              if line.get("action") == "raise" or (line.get("action") == "dry" and line.get("would") == "raise")}
+    ends = []
+    for e in res.get("ends") or []:
+        s = raised.get((e.get("host"), e.get("run")))
+        if s and (e.get("stall") or {}).get("action") != "raise":
+            e = dict(e, stall={"class": s.get("class"), "rule": s.get("rule"), "action": "raise",
+                               "raise_to": s.get("raise_to") or "owner"})
+        ends.append(e)
+    left = acted_elsewhere({"stalls": ends, "unsure": [], "registry_torn": res.get("registry_torn"),
+                            "self_judging": res.get("self_judging")})
+    return digestlib.digest_pass([e for e in ends if e.get("host") not in left], dry=dry,
+                                 refusal=None if dry else act_refusal(mode_now))
+
+
 def _escalate(res, decisions, mem, t, dry, keep=False):
     """seen (escalations-seen.json) holds, per key, [last pass it was present, first pass it was missing
     with its source read, whether the last miss read it answered]: a key closes once missing CLEAR_AFTER and
     on two passes in a row (or on two answered passes in a row, with no wait), so a stale
     memory (a stretch of refused or fenced passes) never closes it on one miss. keep: write it on a dry pass."""
     me = helmlib.host()
-    want, ships_unread = wanted(res, decisions, mem, t)
+    want, ships_unread = wanted(res, decisions, mem, t, fetch=not dry)   # a dry or refused pass fetches nothing
+    if not dry:
+        # Under the road lock, remember a document-only answer too. A later relay of this
+        # item starts a new hold; an unanswered replay still keeps its original opening time.
+        for pid, task, ref in ships_unread.get("document_answers") or ():
+            helmlib.append_event(pid, {"task": task, "answered": ref, "from": "document", "t": t})
+        for pid, task, ref, seen in ships_unread.get("live_reads") or ():
+            helmlib.append_event(pid, {"task": task, "ask_live": ref, "t": seen} if ref else {"task": task, "step_live": True, "t": seen})
     if ships_unread.get("errors"):
         lines_pre = ["escalations: %d ship(s) did not read (%s) — their keys kept" % (
             len(ships_unread["errors"]), ", ".join(sorted(set(ships_unread["errors"]))))]
@@ -1424,11 +2036,18 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
 
     roadc = {}
 
-    def road(via):
+    def road(via, w=None):
         """bin/ask's road for a rung, asked once per channel a pass (it reads the config dir): the host row's
-        is stall_road(), the backends notice() walks; a channel's is rung_road()."""
+        is stall_road(), the backends notice() walks; a channel's is rung_road(). The charterer's is also per
+        message W (charterer S4): its ship needs a charterer, and a guarded one has none."""
         if via not in roadc:
             roadc[via] = ask_mod().stall_road(me) if via == surfaces.HOST_ROW else ask_mod().rung_road(via)
+        if via == "charterer" and w is not None and roadc[via][0]:
+            k = (via, w.get("plan"), bool(w.get("guarded")))   # a ship's charterers, read once a pass per ship
+            if k not in roadc:
+                import charterlib
+                roadc[k] = charterlib.road(w)
+            return roadc[k]
         return roadc[via]
 
     def kind_of(row):
@@ -1468,11 +2087,12 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         push that fails is tried once more on the next pass; pushes share the pass's ESCALATE_MAX."""
         nonlocal pushes, opened
         ent = rungs.get(ek) if isinstance(rungs.get(ek), dict) else {"first": t}
-        for k in ("fired", "tries", "noroad"):
+        for k in ("fired", "tries", "noroad", "asked"):
             if not isinstance(ent.get(k), dict):
                 ent[k] = {}   # absent, or null in the file (read_rungs lets null by): an empty map
         done = ent["fired"].setdefault(w["class"], [])
         tries = ent["tries"].setdefault(w["class"], {})
+        asked = ent["asked"].setdefault(w["class"], [])   # the charterer sessions this class's push reached (charterer S4)
         ent.update(t=t, **{f: w.get(f) if isinstance(w.get(f), str) else None for f in ("src", "plan")})   # what read_rungs reads
         for k in ("missed", "answered"):
             ent.pop(k, None)   # present: neither a miss nor an answer to count
@@ -1487,7 +2107,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
                 if dry:
                     say(w, "would push", " via %s — held: %s" % (via, why))
                 continue
-            ok, why = road(via)
+            ok, why = road(via, w)
             if not ok and r.get("implicit"):
                 continue   # the charterer a file with no ladder implies: no road yet, nothing to say
             if not ok:
@@ -1508,10 +2128,12 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
                 held.add(ek)
                 continue
             opened += 1
-            n = ask_mod().push(via, w["title"], "\n".join(w["body"]))
+            n = ask_mod().push(via, w["title"], "\n".join(w["body"]), msg=dict(w, asked=list(asked)))
             delivered = n["road"] != "none"
+            asked.extend(x for x in n.get("asked") or [] if isinstance(x, str) and x not in asked)
             tries[via] = tries.get(via, 0) + 1
-            if delivered or tries[via] >= 2:
+            # a push that reached only some of a ship's charterers stays due: the rest are asked once more next pass
+            if (delivered and n.get("complete", True)) or tries[via] >= 2:
                 done.append(via)
             if delivered and via in surfaces.PHONE:
                 pushes += 1
@@ -1525,7 +2147,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
                     w.get("title"), via, n["said"], "tried once more next pass" if tries[via] < 2 else "not tried again"))
 
     def row_of(ek, w, state, road, issue, why, **kw):
-        r = {"t": t, "yard": me, "ekey": ek, "plan": w.get("plan"), "block": w.get("block"), "key": w.get("key"),
+        r = {"t": t, "yard": me, "ekey": ek, "plan": w.get("plan"), "step": helmlib.step_id(w), "key": w.get("key"),
              "key_kind": w.get("key_kind"), "kind": w.get("kind"), "src": w.get("src"), "class": w.get("class"),
              "rule": w.get("rule"), "title": w.get("title"), "guarded": bool(w.get("guarded")),
              "road": road, "issue": issue, "state": state, "why": why, "ladder": w.get("ladder")}
@@ -1542,6 +2164,8 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
     order = sorted(want.items(), key=(lambda kv: (-float(kv[1]["since"]), kv[0])) if cap is not None else (lambda kv: kv[0]))
     for ek, w in order:
         seen[ek] = [t, None]   # present: no absence to count
+        if w.get("stale") and (last.get(ek) or {}).get("state") not in OPEN_STATES:
+            continue   # a standing record's question or step past the horizon: a card, never a new rung (an open issue stays)
         kind = w.get("ladder") or "stall"
         lad = ladders.get(kind) or []
         fire_rungs(ek, w, lad)
@@ -1549,7 +2173,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         legacy = bool(gr and gr.get("legacy"))
         # a rung that can reach the owner this pass: a road here, and no presence to wait for (unread until S5).
         # A machine rung held for presence, with no other rung that can reach, is unrouted and said, never held mute
-        routable = any(road(r["via"])[0] and r.get("when") != "present" for r in lad)
+        routable = any(road(r["via"], w)[0] and r.get("when") != "present" for r in lad)
         if gr and (routable or gr.get("when") != "present"):
             w = dict(w, after=max(float(w.get("floor") or 0), gr["after"]), ready=t >= due(w, gr), rung=gr["at"])
             road_ok, road_why = road(gr["via"])
@@ -1560,7 +2184,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             # wait wanted() set), one row, re-checked each pass, opened once it has one. The reason names every
             # rung the owner wrote that has no road and each that does not read, never the implied charterer
             whys = [why if not ok else "%s: held until the owner is at the Mac (presence is read from charterer S5)" % r["via"]
-                    for r, (ok, why) in ((r, road(r["via"])) for r in lad if not r.get("implicit"))
+                    for r, (ok, why) in ((r, road(r["via"], w)) for r in lad if not r.get("implicit"))
                     if not ok or r.get("when") == "present"]
             whys += typos.get(kind) or []
             road_ok, gh_hold = False, None
@@ -1632,6 +2256,11 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         retry = is_open and same and prev.get("transient") and not prev.get("retried")
         if road_ok is None:
             continue   # a ladder with no github-issue rung: the open issue (a config changed since) closes as it clears
+        if is_open and same and not retry and not dry and src_moved(prev, w):
+            # a road stall and a pr stuck row of one branch share this key: its source is the one holding it now, so
+            # lander_gap judges the gap on it, never on the opener's (the S3 fix round's round 2)
+            prev = dict(prev, t=t, src=w["src"])
+            append_escalation({k: v for k, v in prev.items() if v is not None})
         if (is_open and same and not retry) or (not w["ready"] and not is_open):
             if dry and not w["ready"] and not is_open:
                 say(w, "would escalate", " (due %s)" % hm_due(float(w["since"]) + float(w.get("frozen") or 0) + w["after"]))
@@ -1739,13 +2368,14 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
     unread = res.get("unread") or {}
     gaps = {"runs": not res.get("hosts") or bool(unread.get("hosts")), "launches": bool(unread.get("launches")),
             "orca": bool(unread.get("orca")), "skippers": bool(unread.get("skippers")), "canary": bool(unread.get("canary")),
+            "queue": bool(unread.get("queue")),
             "ships": not ships_unread["ships"]}
     closed_now = set()   # the keys this pass closed: their rungs are withdrawn and forgotten now
     for ek, prev in sorted(last.items()):
         if prev.get("state") not in OPEN_STATES + ("unrouted",) or ek in want or prev.get("yard") not in (None, me):
             continue
         src = prev.get("src") or ("ships" if prev.get("kind") in ("block", "ask") else "runs")
-        if gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships":
+        if gaps.get(src) or prev.get("plan") in ships_unread["plans"] and src == "ships" or lander_gap(prev, unread, ek):
             continue   # its source unread this pass: a key missing from it may still be there
         v = seen.get(ek)
         last_p, absent, was_answer = (list(v) + [None, None, None])[:3] if isinstance(v, list) else (v, None, None)
@@ -1760,7 +2390,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             seen[ek] = [last_p, absent, ek in answered]
         if t - last_p < CLEAR_AFTER and not (was_answer and ek in answered):
             continue   # one pass's absence is no clear: a glitch would close and reopen it
-        # (an answered question, or a block that no longer waits on the owner, read so on two passes in a row,
+        # (an answered question, or a step that no longer waits on the owner, read so on two passes in a row,
         # closes then, with no CLEAR_AFTER waited: an answer is read, not an absence — charterer S3)
         why = "cleared" if prev.get("guarded") else cleared(prev, mem)
         note = None
@@ -1815,7 +2445,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             continue   # its issue's close held (quiet hours, the cap) or failed: withdrawn once it has closed
         done = [r for r in rows_all if r.get("ekey") == ek and r.get("state") == "rung" and r.get("pushed")
                 and float(r.get("t") or 0) >= float(ent.get("first") or 0)]   # this message's pushes, not an older one's
-        for r in done:
+        for r in list({x.get("via"): x for x in done}.values()):   # once per channel: a class move left two rows of one
             what = ask_mod().withdraw(r.get("via"), r)
             if what:
                 append_rung(dict(r, t=t, state="withdrawn", why=what, pushed=None))
@@ -1827,7 +2457,8 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         if not isinstance(v, dict):
             rungs.pop(ek, None)
             continue
-        if gaps.get(v.get("src") or "runs") or (v.get("src") == "ships" and v.get("plan") in ships_unread["plans"]):
+        if gaps.get(v.get("src") or "runs") or (v.get("src") == "ships" and v.get("plan") in ships_unread["plans"]) \
+                or lander_gap(v, unread, ek):
             continue   # its source unread this pass: the message may still be there, its rungs fired
         v.pop("answered", None)   # a plain miss between two answers: not two in a row
         if not v.get("missed"):
@@ -1912,7 +2543,7 @@ def road_faults(rows=None):
 
 def cleared(prev, mem=None):
     """What cleared an unguarded escalation, in a phrase for the closing comment."""
-    kind, pid, block = prev.get("kind"), prev.get("plan"), prev.get("block")
+    kind, pid, block = prev.get("kind"), prev.get("plan"), helmlib.step_id(prev)
     if kind == "stall":
         ls = (mem.by_key.get(_k(prev.get("key"))) if mem else None) or []
         if ls and ls[-1].get("action") == "started":
@@ -1925,15 +2556,17 @@ def cleared(prev, mem=None):
             return "its ship is gone from this host"
         t = next((x for x in st["tasks"] if x["id"] == block), None)
         if not t:
-            return "its block is gone from the ship"
+            return "its step is gone from the ship"
         if t.get("guarded"):
             return "cleared"   # guarded since its issue opened (K6): nothing of it in the comment
         if kind == "ask":
             a = next((x for x in t["asks"] if x["ref"] == (prev.get("key") or [None] * 3)[2]), None)
             if a and a.get("answered"):
+                if a.get("answer_from") == "document":
+                    return "answered in its doc"
                 return "answered%s" % (" by %s" % a["answer_from"] if a.get("answer_from") else "")
             if t["status"] in helmlib.ENDED:
-                return "its block ended (%s)" % t["status"]
+                return "its step ended (%s)" % t["status"]
             try:
                 import skipperlib
                 if a and skipperlib.doc_answer(a):
@@ -1942,8 +2575,8 @@ def cleared(prev, mem=None):
                 pass
             return "no longer open"
         if t["status"] in helmlib.ENDED:
-            return "the block ended (%s)" % t["status"]
-        return "the block is %s%s" % (t["status"], (" — %s" % t["progress"]) if t.get("progress") else "")
+            return "the step ended (%s)" % t["status"]
+        return "the step is %s%s" % (t["status"], (" — %s" % t["progress"]) if t.get("progress") else "")
     if kind in ("block", "ask"):
         return "its ship ended or left the yard"
     return "no longer judged a stall here"
@@ -2216,6 +2849,8 @@ def lines_of(r):
             w = str(line.get("would") or "?").split(" ")[0]
             would[w] = would.get(w, 0) + 1
     out += r.get("escalations") or []
+    out += r.get("charters") or []
+    out += r.get("digests") or []
     out += r["notes"]
     n_unsure = sum(1 for s, _, _ in r["decisions"] if s.get("class") is None)
     counts = ", ".join("%d %s" % (n, a) for a, n in sorted(by.items())) or "none"
@@ -2235,5 +2870,5 @@ def as_json(r):
             "stalls": [brief(s) for s, _, _ in r["decisions"] if s.get("class")],
             "unsure": [brief(s) for s, _, _ in r["decisions"] if not s.get("class")],
             "followups": r["followups"], "log": r["log"], "wrote": r["wrote"], "escalations": r.get("escalations") or [],
-            "brake": r.get("brake"),
+            "charters": r.get("charters") or [], "digests": r.get("digests") or [], "brake": r.get("brake"),
             "decisions": [dict(line, title=s.get("title"), rule=s.get("rule"), new=new) for s, line, new in r["decisions"]]}

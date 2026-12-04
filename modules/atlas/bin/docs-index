@@ -45,7 +45,8 @@ moves and banners it, unless an unmerged branch edits it (the skip set); a chart
 — the four undated docs predate the shape, and the run that picks their topic rewrites them.
 
 What `move` rewrites, and what it never touches (D2's reply): in every live file of the repo —
-tracked text that is not a record, not log.md and not sextant/ — `docs/<name>` becomes
+tracked text that is not a record nor in the skip lists below (log.md, sextant/, a dated
+evidence folder, the stamped privacy-grant hosts) — `docs/<name>` becomes
 `docs/record/<name>`, and a relative Markdown link that resolved to the record is re-pointed;
 in the moved record itself, its own relative links are re-based from docs/ to docs/record/.
 Another record's text is never edited: a record left in docs/ that links to a moved one heals
@@ -73,12 +74,18 @@ LINK_RE = re.compile(r"\]\(<?([^)>\s#]+)(#[^)>\s]*)?>?\)")
 MODE_RE = re.compile(r"^mode:\s*(\S+)\s*$", re.M)
 BANNER_HEAD = "> **Record.**"
 CHART_MAX = 120
-NOT_LIVE = ("log.md",)
+# bin/claude-host.c, bin/sextant-host.c: the privacy-grant hosts, stamped whole-file (wharf-runs'
+# rc-hosts: "a comment counts"), so a rewrite of one comment puts every Mac's grants due again;
+# the unattended charts run is told to relink until check is ok (#691's review, 2026-12-02).
+NOT_LIVE = ("log.md", "bin/claude-host.c", "bin/sextant-host.c")
 # sextant/: dated entries, records of their week. templates/: copies installed elsewhere and
 # byte-compared there (bootstrap.sh --check cmp's the pre-push hooks) — a rewrite would fail the
 # check on both Macs until every copy is reinstalled (review 2026-10-04). bench/design-2026-10-04/:
 # captured evidence, kept as the models wrote it (docs/xhigh-design-test-2026-10-04.md).
 NOT_LIVE_DIRS = ("sextant/", "templates/", "bench/design-2026-10-04/")
+# docs/<topic>-<date>/ at any depth under docs/: a dated evidence folder (probes, their output,
+# a review as written), a record of its day as much as the doc beside it (#691's review).
+NOT_LIVE_DIR_RE = re.compile(r"^docs/(?:[^/]+/)*[^/]+-\d{4}-\d{2}-\d{2}/")
 
 
 def git(repo, *args, check=False):
@@ -193,9 +200,8 @@ def keel_module():
     the core, no set is known and every record needs a row of its own, as before sets existed."""
     if not _KEEL:
         try:
-            from importlib.machinery import SourceFileLoader
             path = atlaslib.tool("keel")
-            _KEEL.append(SourceFileLoader("keel_mod", str(path)).load_module() if path else None)
+            _KEEL.append(atlaslib.core().load_source("keel_mod", str(path)) if path else None)
         except Exception:
             _KEEL.append(None)
     return _KEEL[0]
@@ -495,7 +501,8 @@ def tracked_text(repo):
 
 
 def live(f):
-    return not (is_record_path(f) or f in NOT_LIVE or f.startswith(NOT_LIVE_DIRS))
+    return not (is_record_path(f) or f in NOT_LIVE or f.startswith(NOT_LIVE_DIRS)
+                or NOT_LIVE_DIR_RE.match(f))
 
 
 def rebase_links(text, old_dir, new_dir, repo, moved):

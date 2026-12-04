@@ -201,3 +201,13 @@
 .engine-line.pointer .lbl2 { font: var(--t-label); letter-spacing: .09em; text-transform: uppercase; color: var(--graphite); }
 .engine-line.pointer a.go { margin-left: auto; color: var(--ink); font-weight: 600; text-decoration: none; }
 @media (max-width: 520px) { .engine-line.pointer a.go { margin-left: 0; } }
+
+/* board-fixes (2026-11-14): the machines that build lead the Hosts list; the CI runners and the quiet hosts follow */
+.eroom .hgrp { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 22px 0 10px; }
+.eroom .hgrp .lbl { margin: 0; }
+.eroom .hgrp .why { font: var(--t-small); color: var(--graphite); }
+.eroom details.hgrp { display: block; }
+.eroom details.hgrp > summary { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; cursor: pointer; list-style: none; margin-bottom: 10px; }
+.eroom details.hgrp > summary::-webkit-details-marker { display: none; }
+.eroom details.hgrp > summary::before { content: "▸"; color: var(--graphite); }
+.eroom details.hgrp[open] > summary::before { content: "▾"; }

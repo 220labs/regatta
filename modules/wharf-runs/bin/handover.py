@@ -4,7 +4,6 @@
 No writes, network, or change to the attended Stop rules. Dispatch also checks the run, review,
 mode, switches and origin; the finish re-reads these facts on its own host for its prompt.
 """
-import importlib.machinery
 import json
 import posixpath
 import re
@@ -13,6 +12,32 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 def git(top, *args):
@@ -30,15 +55,57 @@ def keel_module(path=None):
         path = common.tool("keel")
     if not path:
         raise ValueError("keel is not installed")
-    return importlib.machinery.SourceFileLoader("handover_keel", str(path)).load_module()
+    return _load_source("handover_keel", str(path))
 
 
-def facts(top, branch, base, keel=None, session=None):
+def prepared_intent(top):
+    peer = Path(__file__).resolve().parent / "build-review"
+    br = _load_source("handover_intent", str(peer))
+    return br.prepared_intent(top)
+
+
+def prepared_carried(top):
+    """The briefs the preparation carries beside its intent (earlier chained steps', older ones it took)."""
+    peer = Path(__file__).resolve().parent / "build-review"
+    br = _load_source("handover_intent", str(peer))
+    return br.prepared_carried(top) if hasattr(br, "prepared_carried") else []
+
+
+def _doc_asks(k, top, fork, branch, texts, out):
+    """Each changed doc's D-items into `out`'s open and landing lists (facts' item judgement, kept apart
+    so facts stays under the quality gate's long-function bound)."""
+    blanks = getattr(k, "blanks", None)   # an older keel without scaffold blanks reads none
+    for name, text in texts.items():
+        # A `keel choice` scaffold with a blank left is open whatever its items read: an unfilled item line parses as
+        # no item, and an answered one may keep a blank row. Under docs/ only, as autofinish's `_open_d_items` holds
+        # it (the finish review of ad-hoc-decisions S2: the handed and yard roads read this list alone).
+        if blanks and name.startswith("docs/") and blanks(text):
+            out["open"].append("%s (a scaffold blank)" % name)
+            continue
+        lines, items, _ = k.parse(text)
+        before = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (fork, name)], capture_output=True, timeout=30)
+        old = set()
+        if before.returncode == 0:   # absent at the fork: every item is the branch's
+            old = {it["id"] for it in k.parse(before.stdout.decode("utf-8"))[1]}
+        for it in items:
+            key = "%s %s" % (name, it["id"])
+            landing = it["id"] not in old and k.landing_subject(it["title"], branch, implicit=k.build_digest(text))
+            if k.yolo_settled(it, lines):
+                if landing and not answer_lands(it):   # the owner said hold: their word stands
+                    out["open"].append(key + " (answered: " + (it["answer"] or "a reply").strip()[:60] + ")")
+                continue
+            target = "landing" if (landing and not k.reopened(it, lines)) else "open"
+            out[target].append(key)
+            out["titles"][key] = it["title"]
+
+
+def facts(top, branch, base, keel=None, session=None, intent=None):
     """Only branch-added/changed asks count. An unreadable doc is a hold, never an empty list. A D-item
     reads as an obsolete landing question only where this branch added it: one the doc held at the fork
     point (an owner's, from main) is the owner's decision, open as on main."""
     top = Path(top)
     k = keel or keel_module()
+    intent = intent if intent is not None else prepared_intent(top)
     names = git(top, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base + "...HEAD", "--", "*.md")
     fork = git(top, "merge-base", base, "HEAD")
     out = {"open": [], "landing": [], "stamps": [], "owed": [], "wip": set(), "titles": {}, "top": str(top.absolute()),
@@ -59,26 +126,47 @@ def facts(top, branch, base, keel=None, session=None):
             out["asked"] = [r for r in mine if r.get("verdict") != "dry-run"]
     except (OSError, ValueError):
         pass   # a title-only relay with no readable record holds
-    for name in filter(None, names.split("\0")):
-        text = (top / name).read_text()
-        lines, items, _ = k.parse(text)
-        before = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (fork, name)], capture_output=True, timeout=30)
-        old = set()
-        if before.returncode == 0:   # absent at the fork: every item is the branch's
-            old = {it["id"] for it in k.parse(before.stdout.decode("utf-8"))[1]}
-        for it in items:
-            key = "%s %s" % (name, it["id"])
-            landing = it["id"] not in old and k.landing_subject(it["title"], branch, implicit=k.build_digest(text))
-            if k.yolo_settled(it, lines):
-                if landing and not answer_lands(it):   # the owner said hold: their word stands
-                    out["open"].append(key + " (answered: " + (it["answer"] or "a reply").strip()[:60] + ")")
-                continue
-            target = "landing" if (landing and not k.reopened(it, lines)) else "open"
-            out[target].append(key)
-            out["titles"][key] = it["title"]
+    texts = {name: (top / name).read_text() for name in filter(None, names.split("\0"))}
+    # the briefs an earlier chained step's preparation carried hold as main held them on the branch (round 2's item 8)
+    saved = ([intent] + list(prepared_carried(top))) if intent else []
+    for rel, text in saved:
+        texts.setdefault(rel, text)
+    _doc_asks(k, top, fork, branch, texts, out)
     # Every step the brief names that its doc does not mark done. Only waived() may excuse one,
     # and only as a status mark: an unstarted or missing step is unfinished work, and holds.
-    for _, doc, step, why in k.landing_open(top, base):
+    open_steps = list(k.landing_open(top, base))
+    # A done step that names a must `not met:` (keel-requirements S6, D2-B) is refused by G4's `keel landing`: it holds
+    # here too, never as a waivable stamp (a done step is no `wip`). An older keel without landing_unmet reads none.
+    cuts = [(doc, sid, "done, but names %s, a must, not met — %s" % (rid, why or "no reason given"))
+            for _, doc, sid, rid, why in (k.landing_unmet(top, base) if hasattr(k, "landing_unmet") else ())]
+    # Preparation removed the original brief from the branch's tree. The caller
+    # supplies its validated source text; never open a source-host receipt path.
+    seen = {(doc, sid) for _, doc, sid, _ in open_steps}
+    for rel, text in saved:
+        # `Steps:` lines only, as G4 reads a brief on the tree: brief_steps also counts a `keel step <doc> S<n>` command
+        # the text mentions, so after curation a step that never held the hand-over held it (the D5-A round's build
+        # review); an older keel without brief_step_pairs keeps the old reader
+        for doc, sid in (k.brief_step_pairs(text) if hasattr(k, "brief_step_pairs") else k.brief_steps(text)):
+            if doc.startswith("/") and "/docs/" in doc:
+                doc = doc[doc.index("/docs/") + 1:]
+            if (doc, sid) in seen:
+                continue
+            seen.add((doc, sid))
+            try:
+                doc_lines = (top / doc).read_text().split("\n")
+                steps = {x["id"]: x for x in k.keel_parse(doc_lines)["steps"]}
+            except (OSError, UnicodeDecodeError):
+                open_steps.append((rel, doc, sid, DOC_ABSENT))
+                continue
+            step = steps.get(sid)
+            if step is None:
+                open_steps.append((rel, doc, sid, "no such step in its Action plan"))
+            elif step["status"] not in ("done", "superseded"):
+                open_steps.append((rel, doc, sid, step["status_text"] or "no status"))
+            elif step["status"] == "done" and hasattr(k, "must_cuts"):
+                cuts += [(doc, sid, "done, but names %s, a must, not met — %s" % (rid, why or "no reason given"))
+                         for rid, why in k.must_cuts(top / doc, doc_lines, step)]
+    for _, doc, step, why in open_steps:
         if why == DOC_ABSENT and any((top / d).exists() for d in (doc, doc.rstrip(".,;:)"))):
             why = "the brief names %s, which is on this branch but does not read as its Course doc" % doc
         elif why != DOC_ABSENT:
@@ -88,6 +176,9 @@ def facts(top, branch, base, keel=None, session=None):
                 st = None
             if st and st.get("status") == "wip":   # keel's word for started and not done: built, its stamp owed
                 out["wip"].add((doc, step))
+        out["stamps"].append("%s %s — %s" % (doc, step, why))
+        out["owed"].append((doc, step, why))
+    for doc, step, why in dict.fromkeys(cuts):
         out["stamps"].append("%s %s — %s" % (doc, step, why))
         out["owed"].append((doc, step, why))
     return out
@@ -251,7 +342,7 @@ def judge(text, data, ending):
                 rest = re.sub(re.escape(doc) + r"(?:#|:\s*|\s+)" + ref + r"\b", " ", rest)
         if re.sub(r"\b(?:and|the)\b|[\s,;.&()]+", "", rest, flags=re.I):
             return "its relayed or waiting question says more than its landing question: " + (line or "")
-    elif kind == "pending" and not stamp_only(line, data["stamps"], top=data.get("top", "")) and not (not data["stamps"] and stamp_line(line)):
+    elif kind in ("pending", "lander") and not stamp_only(line, data["stamps"], top=data.get("top", "")) and not (not data["stamps"] and stamp_line(line)):
         return "its last reply waits on its own work: " + (line or "")
     return ""
 
@@ -284,6 +375,72 @@ def finish_note(top, branch, base, keel=None, owed=None):
     return "\n".join(notes)
 
 
+FIX_ROUND_HEAD = re.compile(r"^## Fix round\b")
+SECTION_HEAD = re.compile(r"^#{1,2} ")   # a level-1 heading (a next step's brief written after it) ends a section too
+D_SECTION = re.compile(r"^## D-list\b")   # a stop's D-items, in keel's `- **D<n> — …**` lines under their own heading
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+HEADING_ITEM = re.compile(r"^#{3,6}\s+\**D\d+\**\s*[—–\-.:]")   # a D-item written as a heading: keel reads none
+BLOB = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def fix_round(text):
+    """True when a brief's last `#` or `##` section is a `## Fix round …` one, bar a `## D-list` a stop may write after
+    it (its D-items in keel's `- **D<n> — …**` lines, which keel reads; a heading-form item, `## D<n>` or `### D<n>`,
+    keel never reads, so it makes no fix round and the switch, a person, decides): the section /finish's review stop appends to the branch's brief (or writes as a
+    new brief) before it stops (the finish skill, step 1; autofinish-run's fix_round_line). A brief with no such
+    section, or one whose fix round is followed by another `#` or `##` section (a next step written over it), is no
+    fix round.
+    Fenced code is skipped as CommonMark fences it (a backtick or tilde run of three or more, closed only by a run of
+    the same character at least as long with nothing after it), so a quoted heading never counts."""
+    heads, fence, heading_item, in_round = [], None, False, False
+    for line in (text or "").splitlines():
+        m = FENCE.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = None
+            continue
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            continue
+        if SECTION_HEAD.match(line):
+            heads.append(line)
+            if FIX_ROUND_HEAD.match(line):
+                heading_item, in_round = False, True   # judged from the last fix round's head on
+            elif not D_SECTION.match(line):
+                in_round = False
+        elif in_round and HEADING_ITEM.match(line):
+            heading_item = True
+    while heads and D_SECTION.match(heads[-1]):
+        heads.pop()
+    return bool(heads and FIX_ROUND_HEAD.match(heads[-1])) and not heading_item
+
+
+def fix_round_brief(top, ref, topic, blob=None):
+    """Whether the brief at `ref` stands for a fix round (framework-overhead S11): True, False, or None when `ref` is
+    not readable in `top` (a tip this clone has not fetched yet: the caller judges again where it is). Without `blob`,
+    the brief dispatch reads at `ref` (its own `brief_re`: the newest docs/handoff/<date>-<topic>.md) is a fix round's
+    (fix_round). With `blob`, the brief a run started from (dispatch's DISPATCH_BRIEF): that blob is a fix round's and
+    some commit up to `ref` wrote it as the topic's brief, so a round that later appends to its own brief keeps it.
+    What will not read is no fix round: the landing switch then decides, as before."""
+    pat = re.compile(r"^docs/handoff/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s\.md$" % re.escape(topic))
+    try:
+        listed = git(top, "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    try:
+        names = sorted(n for n in listed.splitlines() if pat.match(n))
+        if not names:
+            return False
+        if blob is None:
+            return fix_round(git(top, "show", "%s:%s" % (ref, names[-1])))
+        if not BLOB.fullmatch(str(blob)) or not fix_round(git(top, "cat-file", "blob", blob)):
+            return False
+        raw = git(top, "log", "-m", "--raw", "--no-abbrev", "--format=", ref, "--", *names)   # -m: a merge may write it
+        return any(len(f) >= 4 and f[3] == blob for f in (line.split() for line in raw.splitlines()))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+
+
 def next_action(why):
     """One next action for every retained refusal, including failures outside the ask judge. Read on dispatch's
     own phrases, in order: the specific causes first, a path or a parenthesised detail never a cause."""
@@ -294,6 +451,8 @@ def next_action(why):
     head = re.sub(r"\([^()]*\)|\S+/\S+", " ", why)
     checks = (
         (r"no such step", "make each step the brief's Steps line names exist in its Course doc, then resume the build"),
+        (r"a must, not met", "build the must the done step names not met, or set the step back and park it "
+                             "(keel-requirements D2-B), then retry the hand-over"),
         (r"\bopen steps?\b", "finish each open step and mark it done (keel step <doc> <S> done --stamp), then retry the hand-over"),
         (r"review loop|review record", "fix the review loop's unfixed findings in the build, then retry the hand-over"),
         (r"waits for a run to end|refused twice|runs are busy|\bcap\b", "wait for run capacity, then retry the hand-over"),

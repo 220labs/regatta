@@ -16,11 +16,29 @@ M="$(cd "$D/.." && pwd)"
 rc=0
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import common' "$M/lib" \
   || { echo "FAIL: the core does not load here (its line above)"; rc=1; }
+# Full Google Chrome dies on a Mac builder login with no display session (renderrelay's note): fall back to render_shell.
+if [ -z "${KEEL_CHROME:-}" ] && [ "$(uname -s)" = Darwin ] && [ -f "$M/../keel/bin/keel" ]; then
+  kc=$(python3 -c 'import importlib.machinery as M, importlib.util as U, subprocess, sys
+s = U.spec_from_loader("m", M.SourceFileLoader("m", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); c = m.chrome_path(); ok = not c
+try: ok = ok or b"</html>" in subprocess.run([c, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--dump-dom", "about:blank"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+except (OSError, subprocess.TimeoutExpired): pass
+print("" if ok else (m.render_shell() or "/nonexistent/no-chrome"))' "$M/../keel/bin/keel" 2>/dev/null) && [ -n "$kc" ] && export KEEL_CHROME="$kc"
+fi
 echo "== peers"; bash "$D/peers.sh" || rc=1
 echo "== hooks"; bash "$D/hooks.sh" || rc=1
 echo "== landing cards"; bash "$D/landing.sh" || rc=1
+echo "== feedback intake"; bash "$D/test_feedback.sh" || rc=1
+echo "== vendor records"; bash "$D/test_vendor_records.sh" || rc=1
 echo "== main check"; bash "$D/test_main_check.sh" || rc=1
-# test_ask, test_helm, test_board, test_engine and the extension share nothing (each its own mktemp dir; the suites their own config dir
+echo "== lander tick"; bash "$D/test_lander_tick.sh" || rc=1   # stuck-ships S3: the tick's lander roads
+echo "== backlog"; python3 -B "$D/test_backlog.py" || rc=1
+python3 -B "$D/test_backlog_course.py" || rc=1
+node "$D/backlog_proof.js" || rc=1
+echo "== issues"; python3 -B "$D/test_issues.py" || rc=1
+echo "== bug writer"; python3 -B "$D/test_bug_writer.py" || rc=1   # the issue loop S2: issue_open's quiet road, the outbox
+echo "== skipper token"; python3 -B "$D/test_skipper_token.py" || rc=1
+echo "== skipper wake"; python3 -B "$D/test_skipper_wake.py" || rc=1
+# test_ask, test_helm, test_board, test_engine, test_charter, test_digest, test_scope_doc and the extension share nothing (each its own mktemp dir; the suites their own config dir
 # and HOME, the extension npm's cache in the caller's HOME): side by side,
 # each printed whole in this order once it ends (suite-time, 2026-10-23)
 O=$(mktemp -d); pids=()
@@ -41,10 +59,10 @@ vscode() {
   mkdir "$O/vscode-build" && tar -C "$M/vscode" --exclude=./node_modules --exclude=./out --exclude='*.vsix' -cf - . \
     | tar -C "$O/vscode-build" -xf - && cd "$O/vscode-build" && npm ci --no-audit --no-fund --ignore-scripts && npm run check
 }
-for s in test_ask test_helm test_board test_engine; do bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); done
+for s in test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc; do bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); done
 vscode > "$O/vscode" 2>&1 & pids+=($!)
 i=0
-for s in test_ask test_helm test_board test_engine vscode; do
+for s in test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc vscode; do
   wait "${pids[$i]}" || rc=1; i=$((i+1))
   echo "== $s"; cat "$O/$s"; rm -f "$O/$s"
 done

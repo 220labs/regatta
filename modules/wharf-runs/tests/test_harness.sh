@@ -9,16 +9,36 @@
 # agent is started. Codex's research mode (principal tier S3): its profile, --review, the timeout, the
 # refusals judged by --repo, the unattended bound and dispatch-rc's count of a running one. Last, on a Mac with `claude`: the real list against `claude agents --json`.
 #   bash modules/wharf-runs/tests/test_harness.sh
+#   TEST_HARNESS_PART=portable|darwin bash …   (one part; test_harness_mac.sh is the darwin one)
 set -u
+# Two parts (harness-linux, 2026-11-22), so a Mac runner runs only what needs a Mac. `darwin`: Codex's research mode,
+# whose every turn runs under the real sandbox-exec seatbelt (harness refuses it elsewhere, "no seatbelt here", by
+# design, so off macOS its cases fail, or pass a refusal for the wrong reason), and the two live cases, the real list
+# against `claude agents --json` and `codex sandbox` under the fence's profile. `portable`: every other case, which
+# passes on Linux. Unset: both on a Mac, the portable part elsewhere (a direct Linux run read as main red once:
+# main-red-harness, 2026-11-11). TEST_HARNESS_OFF_MAC=1 runs the darwin part off a Mac anyway, to watch it fail.
+part="${TEST_HARNESS_PART:-}"
+case "$part" in ""|portable|darwin) ;; *) echo "FAIL TEST_HARNESS_PART must be portable or darwin, or unset: got [$part]"; exit 2;; esac
+if [ "$(uname)" != Darwin ] && [ -z "${TEST_HARNESS_OFF_MAC:-}" ] && [ "$part" != portable ]; then
+  echo "  --   test_harness: the darwin part skipped off macOS (research mode needs sandbox-exec; TEST_HARNESS_OFF_MAC=1 runs it anyway)"
+  [ -z "$part" ] || exit 0
+  part=portable
+fi
+want() { [ -z "$part" ] || [ "$part" = "$1" ]; }
 # an unattended /finish runs this check: the cases are an attended caller unless they say — and harness's
 # unattended() reads every marker (the core's unattended_caller; the council's second landing review, finding 12)
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED DISPATCH_DEPTH DISPATCH_MAX_DEPTH
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
-T=$(mktemp -d); T=$(cd "$T" && pwd -P)
+# not under $TMPDIR: the stub starts build their profile with CW in $T, and the root holding it is walked, a row per
+# entry in one argument (a Mac's $TMPDIR, 9,080 entries: 775 KB of a 1 MiB limit; the sixth review)
+# A sandbox may supply its own root, outside a linked worktree, as test_vendor.sh does.
+# an empty T would make the trap's rm the caller's cwd: a root that refuses the folder stops the suite here
+T=$(mktemp -d "${TEST_HARNESS_TMPDIR:-/tmp}/test-harness.XXXXXX") && T=$(cd "$T" && pwd -P) && [ -n "$T" ] || { echo "FAIL: no scratch folder under ${TEST_HARNESS_TMPDIR:-/tmp}" >&2; exit 2; }
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # F4's start probe reads every process of this user (finding 1): a stand-in names none (fence.sh has the live cases)
 : > "$T/holders-none"; export REGATTA_FENCE_HOLDERS="$T/holders-none"
-PIDS=()
-trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "$T"' EXIT
+PIDS=(); LT=; PT=   # the live block's folders, named in the trap: never a caller's
+trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}" ${LT:+"$LT"} ${PT:+"$PT"}' EXIT
 fails=0
 # a recursive delete under HOME goes through here: only under the suite's own $T (the core's home_rm lint)
 rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
@@ -159,6 +179,7 @@ s = socket.create_connection((h, int(p)), timeout=5); s.sendall(b"CONNECT chatgp
   echo "env: RU=${REGATTA_UNATTENDED:-unset} CU=${CLAUDE_UNATTENDED:-unset} SID=${CLAUDE_CODE_SESSION_ID:-unset} PH=${PLAN_HARNESS:-unset} TMP=${TMPDIR:-unset}" >> "$STUB_CODEX_CALLS" ) 2>/dev/null
 python3 -c 'import json, os, sys; print(json.dumps({"type": "stub", "argv": sys.argv[1], "stdin": sys.argv[2], "cwd": os.getcwd(),
   "env": {k: os.environ.get(k) for k in ("CODEX_HOME", "HOME", "HTTPS_PROXY")}, "names": sorted(os.environ)}))' "$*" "$in"
+[ -z "${STUB_CODEX_LATE:-}" ] || sleep "$STUB_CODEX_LATE"   # a start that keeps its caller waiting
 echo '{"type":"thread.started","thread_id":"'"${STUB_CODEX_THREAD:-th-000001}"'"}'
 echo '{"type":"turn.started"}'
 if [ -n "${STUB_CODEX_RATE:-}" ]; then
@@ -166,6 +187,7 @@ if [ -n "${STUB_CODEX_RATE:-}" ]; then
 fi
 # a TERM waits for the sleep in hand before its trap runs: 0.2 s steps, not 1 s, as test_dispatch's stub
 if [ -n "${STUB_CODEX_HOLD:-}" ]; then trap 'exit 143' TERM; i=0; while [ $i -lt 4500 ]; do sleep 0.2; i=$((i+1)); done; fi   # 4500 steps, about 15 min: a counter, as dash has no SECONDS
+[ -z "${STUB_CODEX_TURN:-}" ] || sleep "$STUB_CODEX_TURN"
 [ -n "${STUB_CODEX_CMD:-}" ] && echo '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","exit_code":0}}'
 echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"DONE"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -183,13 +205,15 @@ runs =os.path.join(os.environ["HOME"], "Library", "Logs", "claude-weekly", "run-
 lstart = lambda pid: " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
                                              env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.split())
 if a and a[0] == "--cap":   # bin/dispatch's cap alone (research mode asks it unattended)
+    if os.environ.get("STUB_CAP_SEEN"):
+        open(os.environ["STUB_CAP_SEEN"], "a").write(".\n")
     print(os.environ.get("STUB_DISPATCH_CAP") or "99"); sys.exit(0)
 if os.environ.get("STUB_DISPATCH_FAIL"):
     print("FAILED: %s" % os.environ["STUB_DISPATCH_FAIL"]); sys.exit(1)
 if a[0] == "--start":
     prompt, wt, name = a[1:4]
     sid = a[a.index("--session-id") + 1] if "--session-id" in a else a[a.index("--resume") + 1]
-    p = subprocess.Popen(["sleep", "120"], start_new_session=True)
+    p = subprocess.Popen(["sleep", "3600"], start_new_session=True)
     open(os.environ["STUB_PIDS"], "a").write("%d\n" % p.pid)
     open(os.environ["STUB_PIDS"] + ".sid", "w").write("%d\n" % os.getsid(0))   # dispatch's own session
     topic = re.sub(r"-+", "-", re.sub(r"[^A-Za-z0-9-]", "-", name)).strip("-").lower()
@@ -218,12 +242,12 @@ PY
 chmod +x "$T/orca" "$T/cbin/codex" "$T/dispatch"
 
 # one live process per registry entry and live run: `sleep`s, so pid and start time are real
-sleeper() { sleep 600 & PIDS+=($!); disown $!; }   # disowned: no "Terminated" lines at the end
+sleeper() { sleep 3600 & PIDS+=($!); disown $!; }   # disowned: no "Terminated" lines at the end
 for i in $(seq 1 18); do sleeper; done
 DEAD=$(sh -c 'echo $$')   # a pid that has exited
 P=$(printf '%s,' "${PIDS[@]}")
 REPO="$T/repo"; git init -q "$REPO"; git -C "$REPO" checkout -q -b claude/laptop/2026-10-14-fixture
-printf -- '- physical: none\n' > "$REPO/AGENTS.md"   # bin/harness run's rule, as dispatch's
+printf -- '# Test repository\n' > "$REPO/AGENTS.md"   # an ordinary contract
 
 python3 - "$HD" "$P" "$DEAD" "$REPO" <<'PY'
 import json, os, re, subprocess, sys, time
@@ -292,7 +316,94 @@ run("older", topic="e-twice", session="s-e-old", pid=dead, ended=int(time.time()
 run("newer", topic="e-twice", session="s-e-new", pid=dead, ended=int(time.time()) - 60, end_reason="idle 60 min")
 PY
 
-H() { python3 "$B/harness" "$@"; }
+# every harness call is bounded: past H_LIMIT s (a slower Mac's knob) the call is left, exit 142, so a start that waits
+# for good fails its case in a minute rather than the job's 90 (the runner's `codex V1`, 2026-11-02). Not an alarm the
+# call inherits: a call stuck in the kernel never acts on one, and the runner's check sat 98 and 120 minutes in the held
+# run's block with that alarm set (tidy-codex-fence-hang, 2026-11-10). The supervisor waits, and at the bound writes to
+# $T/bounds.log what the call was doing (its processes' state, a macOS `sample`'s top of stack, the Python stack
+# faulthandler prints on SIGABRT), which the suite prints at its end as a failure; H_BOUND_QUIET=1 for a case that
+# expects the bound. The call's stderr passes through it whole, so a case reads it as before
+cat > "$T/bounded.py" <<'PY'
+import os, signal, subprocess, sys, threading, time
+limit, argv = float(sys.argv[1]), [sys.executable] + sys.argv[2:]
+# stdout and stderr both through pipes of this process's own: a process the call leaves holding either (a child
+# stuck in the kernel past its SIGKILL) then holds a pipe to this process alone, never the caller's `$(…)` (r1's item 3)
+p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, PYTHONFAULTHANDLER="1"))
+tail = []
+def pump(src, dst, keep):   # passed on whole; stderr's last chunks kept for the bound's note
+    while True:
+        b = os.read(src.fileno(), 1 << 16)
+        if not b:
+            return
+        os.write(dst, b)
+        if keep:
+            tail.append(b)
+            del tail[:-32]
+pumps = [threading.Thread(target=pump, args=(p.stdout, 1, False), daemon=True),
+         threading.Thread(target=pump, args=(p.stderr, 2, True), daemon=True)]
+for t in pumps:
+    t.start()
+def drained():   # the rest of its output; a process it left holding a pipe keeps this call 1 s at most
+    end = time.monotonic() + 1
+    for t in pumps:
+        t.join(max(0, end - time.monotonic()))
+try:
+    rc = p.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+    rc = None
+if rc is not None:
+    drained()
+    os._exit(rc if rc >= 0 else 128 - rc)
+if os.environ.get("H_BOUND_QUIET") == "1":   # a case that expects the bound: left at once, nothing noted
+    p.kill()
+    os._exit(142)
+note = ["past %g s: %s" % (limit, " ".join(os.path.basename(a) if i < 2 else a for i, a in enumerate(argv))[:400])]
+def run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "%s: %s\n" % (cmd[0], e)
+pids, i = [str(p.pid)], 0
+while i < len(pids):
+    pids += run(["pgrep", "-P", pids[i]]).split()
+    i += 1
+note += ["  ps " + x for x in run(["ps", "-o", "pid=,ppid=,stat=,etime=,command=", "-p", ",".join(pids)]).splitlines()]
+if sys.platform == "darwin":
+    for pid in pids[:4]:
+        out = os.path.join(os.path.dirname(sys.argv[0]), "sample.%s.txt" % pid)
+        run(["sample", pid, "1", "-file", out])
+        try:
+            rep = open(out, errors="replace").read()
+        except OSError:
+            continue
+        top = rep.split("Sort by top of stack", 1)[-1].split("Binary Images", 1)[0].strip().splitlines()[1:9]
+        note += ["  top of stack, %s: %s" % (pid, x.strip()) for x in top]
+try:
+    p.send_signal(signal.SIGABRT)   # faulthandler's Python stack, where the call can still run a handler
+    p.wait(timeout=3)
+except (OSError, subprocess.TimeoutExpired):
+    note.append("  no Python stack: it did not end on SIGABRT (a call in the kernel answers no signal)")
+    try:
+        p.kill()
+    except OSError:
+        pass
+drained()
+note += ["  stderr " + x for x in b"".join(tail).decode("utf-8", "replace").splitlines()[-40:]]
+with open(os.path.join(os.path.dirname(sys.argv[0]), "bounds.log"), "a") as f:
+    f.write("\n".join(note) + "\n")
+os._exit(142)
+PY
+H() { python3 "$T/bounded.py" "${H_LIMIT:-60}" "$B/harness" "$@"; }
+# jget FILE EXPR: a Python expression over the JSON in FILE (d), printed
+jget() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2" 2>&1; }
+# a repo with one commit, its contract, and a claude/* worktree beside it at DIR-wt
+mkrepo() {
+  mkdir -p "$(dirname "$1")"; git init -q -b main "$1"; printf -- '%s\n' "$2" > "$1/AGENTS.md"
+  git -C "$1" add AGENTS.md; git -C "$1" -c user.email=t@t -c user.name=t commit -qm init
+  git -C "$1" worktree add -q -b claude/laptop/2026-10-14-w "$1-wt"
+}
+
+if want portable; then   # the portable part, to the live list
 J="$T/list.json"
 H list --json > "$J"; rc=$?
 st() { python3 -c 'import json,sys; r=[x for x in json.load(open(sys.argv[1])) if x["session_id"]==sys.argv[2]]; print(len(r) and (r[0]["state"]+(" "+r[0]["attention"]["kind"] if r[0]["attention"] else "")) or "absent")' "$J" "$1"; }
@@ -381,6 +492,10 @@ say = lambda t, model="claude-opus-5-5", **kw: dict(type="assistant", message={"
 nrr = say("No response requested.", model="<synthetic>")
 err = say("API Error: Connection dropped", model="<synthetic>", isApiErrorMessage=True)
 rows = {"plain": [say("hand over"), nrr], "error": [say("hand over"), err, nrr],
+        "quoted-limit": [say("You've hit your 5-hour limit")],
+        "synthetic-limit": [say("You've hit your 5-hour limit", model="<synthetic>")],
+        "flagged-limit": [say("You've hit your 5-hour limit", isApiErrorMessage=True)],
+        "sidechain-limit": [say("Working"), say("You've hit your 5-hour limit", model="<synthetic>", isSidechain=True)],
         "nulltext": [say("hand over"), dict(type="assistant", message={"model": "x", "content": [{"type": "text", "text": None}]})]}[sys.argv[2]]
 r = ad.last_reply("s-x", records=rows)
 print("%s|%s" % (r["text"], r["api_error"]))
@@ -388,10 +503,31 @@ PY
 }
 check "$(lr plain)" "hand over|False" "a reply then that entry: the reply, no API error"
 check "$(lr error)" "API Error: Connection dropped|True" "an API error then that entry: the error's words, still flagged (the S3 landing review)"
+check "$(lr quoted-limit)" "You've hit your 5-hour limit|False" "an ordinary reply quoting a limit has no error provenance"
+check "$(lr synthetic-limit)" "You've hit your 5-hour limit|True" "a synthetic limit stop counts as an error without the API error flag"
+check "$(lr flagged-limit)" "You've hit your 5-hour limit|True" "a flagged limit stop keeps its error provenance"
+check "$(lr sidechain-limit)" "Working|False" "a sidechain limit cannot replace the main reply or its error provenance"
 check "$(lr nulltext)" "hand over|False" "a text block whose text is null: read as empty, the reply before kept"
 check "$(b1 s-e-idle 1)" "completed False False False False float" "status() of an ended run: its end, no process"
 check "$(b1 s-unknown 1)" "completed False False False False NoneType" "status() of an unknown id: completed, nothing read (B1's)"
 check "$(cd / && HARNESS_LAUNCHER=/nonexistent b1 stdin)" "14 working" "as source over stdin with no dispatch-rc: the registry alone answers (alive only, so the reused pid too)"
+pt_out=$(python3 - "$B/harness_adapters/claude_code.py" "$HD" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+loader = importlib.machinery.SourceFileLoader("ad", sys.argv[1])
+ad = importlib.util.module_from_spec(importlib.util.spec_from_loader("ad", loader)); loader.exec_module(ad)
+proj = os.path.join(sys.argv[2], ".claude", "projects", "-pt")
+subd = os.path.join(proj, "s-pt", "subagents"); os.makedirs(subd, exist_ok=True)
+tu = lambda tid, name, cmd, ts, **kw: dict(type="assistant", timestamp=ts, message={"content": [{"type": "tool_use", "id": tid, "name": name, "input": {"command": cmd}}]}, **kw)
+tr = lambda tid, ts, **kw: dict(type="user", timestamp=ts, message={"content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}, **kw)
+open(os.path.join(proj, "s-pt.jsonl"), "w").write(json.dumps(tu("t0", "Agent", "spawn", "2026-11-16T09:45:43Z")) + "\n")
+open(os.path.join(subd, "agent-a2b2e92a.jsonl"), "w").write(json.dumps(tu("t1", "Bash", "cp /a /b", "2026-11-16T09:49:21Z", isSidechain=True)) + "\n")
+p1 = ad.status("s-pt")["pending_tool"]
+open(os.path.join(subd, "agent-a2b2e92a.jsonl"), "a").write(json.dumps(tr("t1", "2026-11-16T09:49:25Z", isSidechain=True)) + "\n")
+p2 = ad.status("s-pt")["pending_tool"]
+print(p1["tool"], p1["call"], p1["subagent"], p2)
+PY
+)
+check "$pt_out" "Bash cp /a /b agent-a2b2e92a None" "status() pending_tool: reads subagents/agent-*.jsonl unanswered tool_use, and clears once tool_result arrives"
 
 echo "the peer, over a fake ssh"
 mkdir -p "$T/peer/.claude/sessions"
@@ -423,23 +559,12 @@ check "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' 
 has "$T/err" "buildbox did not answer" "... and the peer named"
 HARNESS_HOST=buildbox H list --host all --json > /dev/null 2>&1; check "$?" 0 "from the build Mac, all is the build Mac alone (no ssh back)"
 
-# jget FILE EXPR: a Python expression over the JSON in FILE (d), printed
-jget() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2" 2>&1; }
-# a repo with one commit, its contract, and a claude/* worktree beside it at DIR-wt
-mkrepo() {
-  mkdir -p "$(dirname "$1")"; git init -q -b main "$1"; printf -- '%s\n' "$2" > "$1/AGENTS.md"
-  git -C "$1" add AGENTS.md; git -C "$1" -c user.email=t@t -c user.name=t commit -qm init
-  git -C "$1" worktree add -q -b claude/laptop/2026-10-14-w "$1-wt"
-}
 TODAY=$(date +%Y-%m-%d)
 
 echo "run: the rules every harness shares (exit 2, nothing started)"
-mkrepo "$T/live" "- physical: a sweep"
-H run --prompt x --cwd "$T/live-wt" > /dev/null 2>"$T/err"; check "$?" 2 "a repo whose contract is not physical: none: refused"
-has "$T/err" "must say \`physical: none\`" "  saying why (dispatch's rule, which --start leaves to its caller)"
-mkrepo "$T/projects/site" "- physical: none"
-mkrepo "$T/projects/oss/lib" "- physical: none"
-mkrepo "$T/projects/overlay" "- physical: none"
+mkrepo "$T/projects/site" "# Test repository"
+mkrepo "$T/projects/oss/lib" "# Test repository"
+mkrepo "$T/projects/overlay" "# Test repository"
 # the overlay is named by a config dir's marker (B14b): the suite's, plus the marker and the core's keys
 rm -rf "$T/config-ovl"; cp -R "$T/config" "$T/config-ovl"; echo "$T/projects/overlay" > "$T/config-ovl/regatta/overlay"
 for k in guarded orca-deny log-dir; do [ -e "$T/config-ovl/regatta/$k" ] || echo "$T/$k" > "$T/config-ovl/regatta/$k"; done
@@ -449,9 +574,20 @@ echo site > "$T/config/wharf-runs/public-repos"   # the repos Codex stays out of
 H run --harness codex --prompt x --cwd "$T/projects/site-wt" > /dev/null 2>"$T/err"; check "$?" 2 "Codex in site (a worktree of it): refused"
 has "$T/err" "a public repo" "  naming the rule"
 H run --harness codex --prompt x --cwd "$T/projects/oss/lib-wt" > /dev/null 2>&1; check "$?" 2 "Codex in a repo under oss/: refused"
-REGATTA_CONFIG="$T/config-ovl" H run --harness orca --agent codex --name t --prompt x --repo "$T/projects/overlay" > /dev/null 2>&1; check "$?" 2 "an Orca codex worker in the overlay's checkout: refused"
-REGATTA_CONFIG="$T/config-ovl" H run --harness codex --runner orca --name t --prompt x --repo "$T/projects/overlay" > /dev/null 2>&1; check "$?" 2 "codex through Orca (--runner orca) in the overlay's checkout: refused"
+# Orca's two codex roads meet the same rule (codex_in()'s agent arm): their exit alone proves nothing, as guard's later refusals exit 2 too
+REGATTA_CONFIG="$T/config-ovl" H run --harness orca --agent codex --name t --prompt x --repo "$T/projects/oss/lib" > /dev/null 2>"$T/err"; check "$?" 2 "an Orca codex worker in a repo under oss/: refused"
+has "$T/err" "a public repo" "  by the public-repo rule"
+H run --harness codex --runner orca --name t --prompt x --repo "$T/projects/site" > /dev/null 2>"$T/err"; check "$?" 2 "codex through Orca (--runner orca) in a repo public-repos names: refused"
+has "$T/err" "a public repo" "  by the public-repo rule"
 check "$(wc -c < "$STUB_CODEX_CALLS" | tr -d ' ')/$(grep -c worktree "$STUB_ORCA_CALLS")" "0/0" "  codex never ran, Orca made no worktree"
+# the overlay's own checkout is private, not public (the owner, 2026-11-24): Codex builds its work as any private repo's,
+# so no public-repo refusal there, while oss/ above keeps it; the probe is public_repo itself, nothing started
+pub() { REGATTA_CONFIG="$1" python3 -B -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("harness_probe", sys.argv[1]); h = u.module_from_spec(u.spec_from_loader("harness_probe", l)); l.exec_module(h)
+print(h.public_repo(sys.argv[2]))' "$B/harness" "$2" 2>>"$T/err"; }
+check "$(pub "$T/config-ovl" "$T/projects/overlay")" "False" "the overlay's checkout: not a public repo for Codex"
+check "$(pub "$T/config-ovl" "$T/projects/oss/lib")" "True" "  a repo under oss/ with the same config: still public"
+check "$(pub "$T/config" "$T/projects/site")" "True" "  a repo public-repos names: still public"
 mv "$T/config/wharf-runs/public-repos" "$T/config/public-repos.keep"
 H run --harness codex --prompt x --cwd "$T/projects/oss/lib-wt" > /dev/null 2>"$T/err"; check "$?" 2 "no public-repos key: oss/ still refused"
 has "$T/err" "wharf-runs/public-repos is not set" "  with one stderr line saying the key is missing"
@@ -459,11 +595,11 @@ mv "$T/config/public-repos.keep" "$T/config/wharf-runs/public-repos"
 H run --prompt x > /dev/null 2>&1; check "$?" 2 "no --cwd or --repo: refused"
 
 echo "claude-code V1: dispatch --start, detached, under the harness's own session id"
-H run --prompt "do the thing" --cwd "$T/projects/site-wt" --name v1-probe --model sonnet --effort medium --json > "$T/run.json" 2>"$T/err"
+H run --prompt "do the thing" --cwd "$T/projects/site-wt" --name v1-probe --model sonnet --effort medium --model-why "measure this pair" --account acct-a --account-why "owns this fixture" --json > "$T/run.json" 2>"$T/err"
 check "$?" 0 "run exits 0 (claude-code in site: only Codex stays out)"
 SID=$(jget "$T/run.json" 'd["session_id"]')
-has "$STUB_DISPATCH_CALLS" "--start do the thing $T/projects/site-wt v1-probe --session-id $SID --model sonnet --effort medium" \
-    "dispatch --start PROMPT DIR NAME --session-id <ours> --model --effort"
+has "$STUB_DISPATCH_CALLS" "--start do the thing $T/projects/site-wt v1-probe --session-id $SID --model sonnet --effort medium --account acct-a --model-why measure this pair --account-why owns this fixture" \
+    "dispatch --start PROMPT DIR NAME --session-id <ours>, with model and login pin reasons"
 check "$(jget "$T/run.json" '(d["harness"], d["state"], d["native"]["topic"], d["branch"])')" \
       "('claude-code', 'submitted', 'v1-probe', 'claude/laptop/2026-10-14-w')" "the record, read back: submitted (no registry entry yet), its run's topic and branch"
 kill -0 "$(jget "$T/run.json" 'd["pid"]')" 2>/dev/null; check "$?" 0 "  the run outlives the call that started it"
@@ -475,7 +611,7 @@ STUB_DISPATCH_FAIL="3 other runs are busy" H run --prompt x --cwd "$T/projects/s
 check "$?" 1 "dispatch says FAILED: exit 1"
 has "$T/err" "3 other runs are busy" "  with dispatch's own line"
 H run --branch claude/laptop/2026-10-14-seeded --repo "$REPO" --on buildbox --json > "$T/seed.json" 2>"$T/err"; check "$?" 0 "--branch: a seeded run"
-has "$STUB_DISPATCH_CALLS" "claude/laptop/2026-10-14-seeded --repo $(cd "$REPO" && pwd -P) --pin buildbox" "  is dispatch BRANCH --repo --pin: the record names that machine, so a pin (dispatch-queue S12: --on is a preference)"
+has "$STUB_DISPATCH_CALLS" "claude/laptop/2026-10-14-seeded --repo $(cd "$REPO" && pwd -P) --pin buildbox --why harness --on names this host" "  is dispatch BRANCH --repo --pin --why: the record names that machine, so a pin with its reason (dispatch-queue S12: --on is a preference)"
 check "$(jget "$T/seed.json" '(d["state"], d["session_id"], d["title"], d["machine"])')" "('submitted', None, 'seeded', 'buildbox')" \
       "  submitted, no id until it fires (status finds it by topic), on the host named"
 H run --branch claude/laptop/2026-10-14-seeded --repo "$REPO" --on here --json > "$T/seedh.json" 2>/dev/null
@@ -483,8 +619,8 @@ check "$(jget "$T/seedh.json" 'd["machine"]')" "laptop" "  --on here: this Mac's
 H run --prompt x --cwd "$T/projects/site-wt" --on buildbox > /dev/null 2>&1; check "$?" 2 "--on with --prompt: refused (a peer's runs start through a seeded branch)"
 
 echo "claude-code V2: dispatch --start --resume [--fork]"
-H resume s-e-idle --prompt "go on" --json > "$T/res.json" 2>"$T/err"; check "$?" 0 "continue an ended run"
-has "$STUB_DISPATCH_CALLS" "--start go on $REPO e-idle --resume s-e-idle" "  dispatch --start in its directory, named by its topic, --resume ID"
+H resume s-e-idle --prompt "go on" --model sonnet --model-why "repeat the measurement" --json > "$T/res.json" 2>"$T/err"; check "$?" 0 "continue an ended run"
+has "$STUB_DISPATCH_CALLS" "--start go on $REPO e-idle --resume s-e-idle --model sonnet --model-why repeat the measurement" "  dispatch --start in its directory, named by its topic, --resume ID and model reason"
 check "$(jget "$T/res.json" '(d["session_id"], d["native"]["resumed_from"])')" "('s-e-idle', 's-e-idle')" "  the same session, resumed_from naming it"
 H resume s-e-cancel --prompt again --fork --json > "$T/fork.json" 2>"$T/err"; check "$?" 0 "--fork an ended run"
 NEW=$(jget "$T/fork.json" 'd["session_id"]')
@@ -498,7 +634,7 @@ H resume s-nothing --prompt x > /dev/null 2>&1; check "$?" 1 "continuing nothing
 RB=$(git -C "$REPO" symbolic-ref --short HEAD); git -C "$REPO" checkout -q -b not-claude
 H resume s-e-cancel --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "continue in a directory not on a claude/* branch: refused, as run is"
 has "$T/err" "not a claude/* branch" "  saying why"
-git -C "$REPO" checkout -q "$RB"
+git -C "$REPO" checkout -q -b "$RB"
 
 echo "claude-code V5: dispatch --end, then the record's end"
 echo x > "$T/projects/site-wt/abc.txt"
@@ -514,8 +650,9 @@ has "$T/err" "no dispatch run" "  saying so"
 H stop s-busy --host buildbox > /dev/null 2>&1; check "$?" 1 "stop on a peer: refused (this Mac only)"
 
 echo "orca V1: Orca makes the worktree; the branch is named Atlas's way before any worker starts"
-mkrepo "$T/scratch" "- physical: none"
+mkrepo "$T/scratch" "# Test repository"
 : > "$STUB_ORCA_CALLS"
+TODAY=$(date +%Y-%m-%d)  # read again just before the run: a suite that crosses local midnight read the old date (landing-rest, 2026-11-20)
 STUB_ORCA_PREFIX="claude/laptop/claude-laptop-" H run --harness orca --agent claude --repo "$T/scratch" --name probe \
   --prompt "reply DONE and stop" --model opus --effort high --json > "$T/o.json" 2>"$T/err"
 check "$?" 0 "run --harness orca exits 0"
@@ -602,6 +739,38 @@ check "$(env -u HARNESS_ORCA HARNESS_ORCA_PLATFORM=linux PATH="$T/orca-path" "$(
 check "$(env -u HARNESS_ORCA HARNESS_ORCA_PLATFORM=linux PATH="$T/no-such-dir" "$(command -v python3)" "$T/app_up.py" "$B" bin)" "None" "  Linux: no orca-ide, no CLI"
 check "$(env -u HARNESS_ORCA HARNESS_ORCA_PLATFORM=darwin PATH="$T/orca-path" "$(command -v python3)" "$T/app_up.py" "$B" bin)" "orca" "  macOS: orca on PATH, as before"
 
+echo "orca: --full on an orchestration call where this Orca's help lists it (the concise view of Orca 1.4.259 at the latest)"
+mkdir -p "$T/orca-full"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$STUB_FULL_CALLS"\ncase "$*" in *--help*) [ -n "$STUB_FULL_HELP" ] && printf "  %%s  print the whole record\\n" "$STUB_FULL_HELP"; exit 0;; esac\nif [ -n "$STUB_FULL_OUT" ]; then printf "%%s\\n" "$STUB_FULL_OUT"; else echo {}; fi\nexit "${STUB_FULL_RC:-0}"\n' > "$T/orca-full/orca"
+chmod +x "$T/orca-full/orca"
+cat > "$T/full.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("orca_full", sys.argv[1] + "/harness_adapters/orca.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m._call(None, ["orchestration", "task-list", "--run", "r1"]); m._call(None, ["orchestration", "run-show", "--run", "r1"]); m._call(None, ["status"])
+PY
+full_calls() { : > "$T/full.calls"; env HARNESS_ORCA="$T/orca-full/orca" STUB_FULL_CALLS="$T/full.calls" STUB_FULL_HELP="$1" python3 "$T/full.py" "$B" >/dev/null 2>&1; tr '\n' '|' < "$T/full.calls"; }
+check "$(full_calls --full)" "orchestration task-list --help|orchestration task-list --run r1 --json --full|orchestration run-show --run r1 --json --full|status --json|" \
+      "  help lists --full: every orchestration call gets it, probed once, a non-orchestration call none"
+check "$(full_calls '')" "orchestration task-list --help|orchestration task-list --run r1 --json|orchestration run-show --run r1 --json|status --json|" \
+      "  an older Orca without the flag: nothing new on any call"
+check "$(full_calls --full-tree)" "orchestration task-list --help|orchestration task-list --run r1 --json|orchestration run-show --run r1 --json|status --json|" \
+      "  a longer flag in the help (--full-tree) is not --full"
+cat > "$T/full_start.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("orca_fs", sys.argv[1] + "/harness_adapters/orca.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+res, err = m._call(None, ["orchestration", "worker-start", "--spec", "p"])
+print("err" if err else "ok", err.split(": ", 1)[-1] if err else res.get("state"))
+PY
+full_start() { : > "$T/full.calls"; env HARNESS_ORCA="$T/orca-full/orca" STUB_FULL_CALLS="$T/full.calls" STUB_FULL_HELP="$1" STUB_FULL_OUT="$2" STUB_FULL_RC="$3" python3 "$T/full_start.py" "$B" 2>&1; }
+check "$(full_start --full '{"ok":true,"result":{"dispatchId":"d1","state":"start_failed","lastError":"no login"}}' 1)" "err failed (exit 1: no login)" \
+      "  --full: a failed worker-start (ok:true, exit 1) is a failure, never the Dispatch it names"
+check "$(full_start --full '{"ok":true,"result":{"dispatchId":"d1","state":"outcome_unknown","turnStart":"unobserved"}}' 1)" "ok outcome_unknown" \
+      "  --full: Orca's unobserved turn start (exit 1) stays a start, never resent"
+check "$(full_start '' '{"ok":true,"result":{"dispatchId":"d1","state":"ready"}}' 1)" "ok ready" \
+      "  without --full the envelope's ok decides, as before"
+
 echo "orca V2: a chat worker's next turn goes by orchestration send"
 H resume "$DID" --prompt "and again" --json > "$T/or.json" 2>"$T/err"; check "$?" 0 "continue exits 0"
 has "$STUB_ORCA_CALLS" "orchestration send --to dispatch:$DID --from term_shell --subject bin/harness resume --body and again --type dispatch" \
@@ -642,9 +811,14 @@ has "$STUB_CODEX_CALLS" "--disable apps" "  attended too: the account apps off, 
 grep -q -- "--ephemeral" "$STUB_CODEX_CALLS"; check "$?" 1 "  no --ephemeral unless asked"
 has "$STUB_CODEX_CALLS" "env: RU=unset CU=unset SID=unset PH=codex TMP=$HARNESS_CODEX_SCRATCH/codex-run-" \
   "  the child: no marker (attended), no CLAUDE_CODE_SESSION_ID (helmlib.harness() misread it), PLAN_HARNESS=codex, TMPDIR its scratch"
-cx_state() {   # the thread's state once it reads $2, or what it read last (4 s)
+mkdir -p "$T/caller-tmp"; : > "$STUB_CODEX_CALLS"
+TMPDIR="$T/caller-tmp" STUB_CODEX_THREAD=th-aaaa00t1 HC run --harness codex --cwd "$CW" --name cxt --prompt x > /dev/null 2>"$T/err"
+check "$?" 0 "a caller with a TMPDIR of its own starts"
+has "$STUB_CODEX_CALLS" "TMP=$HARNESS_CODEX_SCRATCH/codex-run-" "  exec: the child's TMPDIR is the scratch, never the caller's (:workspace makes the inherited one writable)"
+has "$STUB_CODEX_CALLS" "\"$(cd "$T/caller-tmp" && pwd -P)\"=\"deny\"" "  and the caller's own TMPDIR denied"
+cx_state() {   # the thread's state once it reads $2, or what it read last ($3 tries, 0.2 s apart: 4 s by default)
   local s="" i
-  for i in $(seq 1 20); do
+  for i in $(seq 1 "${3:-20}"); do
     s=$(H status "$1" --harness codex --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])' 2>/dev/null)
     [ "$s" = "$2" ] && break; sleep 0.2
   done; echo "$s"
@@ -656,6 +830,7 @@ check "$(jget "$T/cst.json" '(d["cost"]["input_tokens"], d["cost"]["output_token
   "  cost: the turns' usage summed, no price for a plan login (F11)"
 check "$(H status th-aaaa0001 --harness codex --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["model"], d["effort"])')" "gpt-6 high" \
   "  the model and effort it ran with (the request's, where Codex's store has no thread)"
+cx_state th-aaaa00t1 completed > /dev/null   # the caller's-TMPDIR case's run: its wrapper removes its scratch too
 check "$(ls "$HARNESS_CODEX_SCRATCH" | grep -c codex-run-)" 0 "  the run's scratch dir removed at its end"
 H run --harness codex --cwd "$T/scratch" --prompt x > /dev/null 2>&1; check "$?" 2 "--cwd on main: refused"
 
@@ -668,6 +843,8 @@ has "$STUB_DISPATCH_CALLS" "--slots" "  the cap asked: dispatch --slots"
 has "$STUB_CODEX_CALLS" "--disable apps --disable plugins" "  the account apps and plugins off"
 has "$STUB_CODEX_CALLS" "--disable computer_use --disable in_app_browser -c mcp_servers={} --ephemeral -" "  computer use, the browser and every MCP server off; --ephemeral asked for"
 has "$STUB_CODEX_CALLS" "env: RU=dispatch CU=dispatch SID=unset PH=codex" "  the child carries the marker under both names, the caller's session id dropped"
+has "$STUB_CODEX_CALLS" "PH=codex TMP=$HARNESS_CODEX_SCRATCH/codex-run-" "  research (--ephemeral): the same road, TMPDIR its scratch"
+grep -Eq "\"$HARNESS_CODEX_SCRATCH/codex-run-[^\"]*\"=\"write\"" "$STUB_CODEX_CALLS"; check "$?" 0 "    behind the same fence, the scratch writable"
 : > "$STUB_CODEX_CALLS"
 CLAUDE_UNATTENDED=dispatch STUB_CODEX_THREAD=th-uuuu0005 H run --harness codex --cwd "$CW" --name cxo1 --prompt x > /dev/null 2>"$T/err"
 check "$?" 0 "only the old name set (CLAUDE_UNATTENDED): still an unattended caller"
@@ -696,6 +873,11 @@ PY
 None" "caller_unattended: launchd's start (no session, no terminal app, no tty) is unattended; the new name before the old"
 
 echo "codex: bounded — a timeout, a rate limit (vendor-fence, F6)"
+H_BOUND_QUIET=1 H_LIMIT=2 HARNESS_START_WAIT=30 STUB_CODEX_LATE=4 STUB_CODEX_THREAD=th-tttt0005 HC run --harness codex --cwd "$CW" --name late --prompt x > /dev/null 2>&1
+check "$?" 142 "the suite's own bound: a harness call past H_LIMIT ends, exit 142, and fails its case (the runner's 90-minute hang)"
+# its detached run goes on past the 142: ended before the next cases count live runs (20 s: its 4 s stub sleep and a
+# loaded Mac's start; 4 s left it live into the stall cases below, a third S1 card, a run of this branch's own)
+cx_state th-tttt0005 completed 100 > /dev/null
 STUB_CODEX_THREAD=th-tttt0006 STUB_CODEX_HOLD=1 HC run --harness codex --cwd "$CW" --name tmo --prompt x --timeout 1 --json > /dev/null 2>"$T/err"
 check "$?" 0 "--timeout 1: started"
 check "$(cx_state th-tttt0006 failed)" "failed" "  past its timeout: failed"
@@ -719,12 +901,131 @@ STUB_CODEX_THREAD=th-bbbb0002 STUB_CODEX_HOLD=1 HC run --harness codex --cwd "$C
 HP=$(jget "$T/h.json" 'd["pid"]')
 check "$(jget "$T/h.json" 'd["state"]')/$(kill -0 "$HP" 2>/dev/null && echo alive)" "working/alive" "a live run: working, its codex alive after the call returned"
 check "$(H list --harness codex --json | python3 -c 'import json,sys; print([r["session_id"] for r in json.load(sys.stdin)])')" "['th-bbbb0002']" "  listed"
-rc_live() { python3 "$B/dispatch-rc" live --no-reap "" "" 2>/dev/null; }
+rc_live() { python3 "$T/bounded.py" 60 "$B/dispatch-rc" live --no-reap "" "" 2>/dev/null; }   # bounded as H is
 check "$(( $(rc_live) - $(DISPATCH_RC_VENDORS=0 rc_live) ))" 1 "  dispatch-rc's run count holds it: one slot of the cap (vendor-fence, F6)"
 H resume th-bbbb0002 --prompt x > /dev/null 2>&1; check "$?" 2 "  not continued beside itself"
 H stop th-bbbb0002 --json > "$T/hst.json" 2>"$T/err"; check "$?" 0 "stop exits 0"
 check "$(jget "$T/hst.json" '(d["state"], d["stop_reason"])')/$(kill -0 "$HP" 2>/dev/null && echo alive || echo gone)" \
       "('canceled', 'stopped by harness stop')/gone" "  SIGTERM after the start-time check: canceled, the process gone"
+
+echo "codex: a start whose fence walk never returns (the runner's held-run hang, tidy-codex-fence-hang)"
+# A readable git config makes the fence walk the scratch HOME, even when /tmp's parent listing is denied.
+# Only a process that imports this site file and lists HOME meets the stalled listing. Without the walk's own bound
+# (codex.fence_bounded) the start waits in it until the suite's bound, 142, and that bound's note fails the suite too
+: > "$HD/.gitconfig"
+mkdir -p "$T/stall"; cat > "$T/stall/sitecustomize.py" <<'PY'
+import os, time
+_at = os.environ.get("FENCE_STALL_AT")
+if _at:
+    class Stalled:   # an object, not a function: Python 3.9's pathlib keeps os.scandir as a class attribute, which
+        def __init__(self, real):   # would bind a function as a method (the harness then refused, exit 2)
+            self.real = real
+        def __call__(self, p=".", *a, **k):
+            if os.fspath(p) == _at:
+                if os.environ.get("FENCE_STALL_HOLD"):   # a call in the kernel outlives its SIGKILL: a sleep of 30 s
+                    import subprocess                    # with the walk's own descriptors stands in for it
+                    h = subprocess.Popen(["sleep", "30"])
+                    with open(os.environ["FENCE_STALL_HOLD"], "a") as f:
+                        f.write("%d\n" % h.pid)
+                while True:
+                    time.sleep(3600)
+            return self.real(p, *a, **k)
+    os.scandir = Stalled(os.scandir)
+PY
+: > "$STUB_CODEX_CALLS"; RN0=$(ls "$T/hruns" | grep -c '^codex-.*\.json$'); SN0=$(ls "$HARNESS_CODEX_SCRATCH" | wc -l | tr -d ' ')
+ST0=$(date +%s)
+H_LIMIT=20 HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$HOME" PYTHONPATH="$T/stall" STUB_CODEX_THREAD=th-ssss0009 \
+  HC run --harness codex --cwd "$CW" --name stall --prompt x --json > /dev/null 2>"$T/err"
+check "$?" 1 "a walk that waits for good at a listing: the start fails, exit 1 (never the suite's bound, 142)"
+check "$(( $(date +%s) - ST0 < 15 ))" 1 "  in the walk's own seconds (HARNESS_FENCE_WAIT=2), not the caller's minute"
+has "$T/err" "the fence's walk did not end in 2 s, waiting at \"$HOME\": no codex run starts" "  naming the folder it waited at"
+check "$(wc -c < "$STUB_CODEX_CALLS" | tr -d ' ')" 0 "  codex never ran: no run without its fence"
+check "$(ls "$T/hruns" | grep -c '^codex-.*\.json$')/$(ls "$HARNESS_CODEX_SCRATCH" | wc -l | tr -d ' ')" "$RN0/$SN0" "  no run record left, its scratch removed"
+cat > "$T/fence-compare.py" <<'PY'
+import codex, json, os, re, sys
+
+def fixture_profile(args, root):
+    # Other suites create and remove siblings under the shared temp root between these walks.
+    # Ignore only those siblings; keep the fixture, its ancestors, other roots and profile flags.
+    rows = {json.loads(k): v for k, v in re.findall(r'("(?:[^"\\]|\\.)*")="(\w+)"', args[-1])}
+    parents = {os.path.realpath(p) for p in codex.FENCE_ROOTS + codex.FENCE_HOMES}
+    parents = {p for p in parents if root.startswith(p + os.sep)}
+    def sibling(path):
+        return (any(path.startswith(p + os.sep) for p in parents) and path != root
+                and not path.startswith(root + os.sep) and not root.startswith(path + os.sep))
+    scope = {k: v for k, v in rows.items() if not sibling(k)}
+    assert scope[os.path.realpath(sys.argv[1])] == "write", scope
+    return args[:-1], args[-1].split("=", 1)[0], scope
+
+if __name__ == "__main__":
+    root = os.path.realpath(sys.argv[2])
+    print(fixture_profile(codex.fence_bounded(sys.argv[1], None), root) ==
+          fixture_profile(codex.fence_profile(sys.argv[1], None), root))
+PY
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B "$T/fence-compare.py" "$CW" "$T")" True \
+  "fence_bounded: the fixture's full permissions and profile flags, walked in its child"
+cat > "$T/eof.py" <<'PY'
+# eof.py SECONDS CMD…: CMD's stdout read through a pipe of this process's own until its end, SECONDS at most; prints
+# "<exit or none>/<1 if the pipe ended in time>". A holder left on the pipe is left, never waited for: the case fails by name
+import os, selectors, subprocess, sys, time
+limit = float(sys.argv[1]); p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+sel = selectors.DefaultSelector(); sel.register(p.stdout, selectors.EVENT_READ); end = time.monotonic() + limit; eof = False
+while not eof and time.monotonic() < end:
+    if sel.select(max(0, end - time.monotonic())):
+        eof = not os.read(p.stdout.fileno(), 1 << 16)
+try:
+    rc = p.wait(timeout=max(0.1, end - time.monotonic()))
+except subprocess.TimeoutExpired:
+    p.kill(); rc = None
+print("%s/%d" % (rc, eof)); sys.stdout.flush(); os._exit(0)
+PY
+check "$(CLAUDE_CODE_SESSION_ID=sess-attended HARNESS_FENCE_WAIT=2 FENCE_STALL_AT="$HOME" FENCE_STALL_HOLD="$T/stub.pids" PYTHONPATH="$T/stall" \
+  STUB_CODEX_THREAD=th-ssss0010 python3 "$T/eof.py" 15 python3 "$B/harness" run --harness codex --cwd "$CW" --name stall2 --prompt x --json)" "1/1" \
+  "  a walk child left holding on past its kill holds none of the caller's pipes: \$(harness run) ends in seconds (r1's item 1)"
+rm_own "$HD/.gitconfig"
+cat > "$T/holder.py" <<'PY'
+import subprocess, time
+subprocess.Popen(["sleep", "10"])   # a descendant left with the call's stdout, as a call in the kernel past its kill
+time.sleep(60)
+PY
+ST0=$(date +%s)
+BO=$(H_BOUND_QUIET=1 python3 "$T/bounded.py" 2 "$T/holder.py"); BRC=$?
+check "$BRC/$(( $(date +%s) - ST0 < 8 ))" "142/1" "the suite's bound: a descendant holding the call's stdout never holds the caller's \$(...) (r1's item 3)"
+cat > "$T/chld.py" <<'PY'
+import signal, sys, types
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # inherited across exec: waitpid then meets ECHILD
+import codex
+m = types.ModuleType("codex_text"); m.__file__ = "codex.py"   # loaded from its text, as the harness does: the fork road
+exec(compile(open(codex.__file__).read(), "codex.py", "exec"), m.__dict__)
+print(len(codex.fence_bounded(sys.argv[1], None)), len(m.fence_bounded(sys.argv[1], None)))
+PY
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B "$T/chld.py" "$CW" 2>&1)" "6 6" \
+  "fence_bounded with SIGCHLD ignored: the whole profile taken on both roads, never failed with exit None (r1's item 5)"
+IH="$T/ifx"; IP="$IH/u/.npm-global/lib/node_modules/@openai/codex"
+mkdir -p "$IH/prof" "$IH/u/proj" "$IH/u/.ssh" "$IP/bin" "$IH/u/.npm-global/bin"
+echo '{"name": "@openai/codex"}' > "$IP/package.json"
+printf '#!/bin/sh\n' > "$IP/bin/codex.js"; chmod +x "$IP/bin/codex.js"
+ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$IH/u/.npm-global/bin/codex"
+git -C "$IH/u/proj" init -q
+cat > "$T/inst.py" <<'PY'
+import sys, codex
+ih = sys.argv[1]; codex.FENCE_HOMES = (ih,)
+prof = " ".join(codex.fence_profile(ih + "/u/proj", None, home=ih + "/prof"))
+pkg = ih + "/u/.npm-global/lib/node_modules/@openai/codex"
+print("%s/%s" % ('"%s"="read"' % pkg in prof, '"%s"="deny"' % (ih + "/u/.ssh") in prof))
+PY
+check "$(HARNESS_CODEX="$IH/u/.npm-global/bin/codex" PYTHONPATH="$B/harness_adapters" python3 -B "$T/inst.py" "$IH" 2>&1)" "True/True" \
+  "a Codex installed in another home than HOME (an Orca profile's): its package kept readable, that home's .ssh still denied (r1's item 6)"
+mkdir -p "$T/ahome/x" "$T/ahome/y"
+cat > "$T/ahome.py" <<'PY'
+import sys, codex
+root = sys.argv[1]; codex.FENCE_HOMES = (root,)
+prof = " ".join(codex.fence_profile(sys.argv[2], None))
+print('"%s"="deny"' % root in prof, '"%s/x"="deny"' % root in prof)
+PY
+check "$(H_BOUND_QUIET=1 FENCE_STALL_AT="$T/ahome" PYTHONPATH="$T/stall:$B/harness_adapters" python3 "$T/bounded.py" 20 "$T/ahome.py" "$T/ahome" "$CW" 2>&1; echo "rc=$?")" \
+  "True False
+rc=0" "a homes root the run needs nothing in is denied whole, never listed: a listing there that never returns (a Mac's autofs /home under launchd, PR 660's CI) holds no start"
 
 echo "codex V2: exec resume and exec fork"
 : > "$STUB_CODEX_CALLS"
@@ -736,6 +1037,7 @@ cx_state th-aaaa0001 completed > /dev/null
 STUB_CODEX_THREAD=th-cccc0003 HC resume th-aaaa0001 --prompt again --fork --json > "$T/cf.json" 2>"$T/err"; check "$?" 0 "--fork"
 has "$STUB_CODEX_CALLS" "} fork th-aaaa0001 -" "  exec fork THREAD: headless in 0.162.1"
 check "$(jget "$T/cf.json" '(d["session_id"], d["native"]["resumed_from"], d["native"]["fork"])')" "('th-cccc0003', 'th-aaaa0001', True)" "  a new thread, forked from the old"
+check "$(grep -o "TMP=$HARNESS_CODEX_SCRATCH/codex-run-[^ ]*" "$STUB_CODEX_CALLS" | sort -u | wc -l | tr -d ' ')" 2 "  resume and fork: each child's TMPDIR its own scratch, two distinct paths"
 git -C "$CW" checkout -q --detach
 HC resume th-aaaa0001 --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "a thread whose worktree left its claude/* branch: not resumed there (run's rule, F5)"
 has "$T/err" "not a claude/* branch" "  saying why"
@@ -779,11 +1081,19 @@ echo "codex --runner orca: an Orca codex worker, in a terminal of ours behind th
 printf '{"agentDefaultArgs": {"codex": "--approve-for-me", "antigravity": "--dangerously-skip-permissions"}}\n' > "$T/orca-settings.json"
 export HARNESS_ORCA_SETTINGS="$T/orca-settings.json"
 : > "$STUB_ORCA_CALLS"
+TODAY=$(date +%Y-%m-%d)  # read again just before the run: a suite that crosses local midnight read the old date (landing-rest, 2026-11-20)
 HC run --harness codex --runner orca --repo "$T/scratch" --name cxo --prompt x --json > "$T/cxo.json" 2>"$T/err"; check "$?" 0 "run --harness codex --runner orca (another agent's bypass flag refuses no codex worker)"
 has "$STUB_ORCA_CALLS" "terminal create --worktree id:repo-1::$STUB_ORCA_WS/$TODAY-cxo --title $TODAY-cxo --command env -u CLAUDE_CODE_SESSION_ID -u CLAUDECODE PLAN_HARNESS=codex TMPDIR=$HARNESS_CODEX_SCRATCH/codex-worker-" \
     "  a terminal of ours in the worktree: no Claude session in its env, its own TMPDIR"
 has "$STUB_ORCA_CALLS" "$HARNESS_CODEX --approve-for-me -C $STUB_ORCA_WS/$TODAY-cxo -c 'default_permissions=\"regatta-fence\"'" \
     "  running codex behind the fence's permissions profile, never Orca's own launch"
+cat > "$T/orca_tmp.py" <<'PY'
+import re, sys
+line = [x for x in open(sys.argv[1]) if "terminal create" in x and "TMPDIR=" in x][-1]
+tmp = re.search(r"TMPDIR=(\S+)", line).group(1)
+print('"%s"="write"' % tmp in line.replace('\\"', '"'))
+PY
+check "$(python3 -B "$T/orca_tmp.py" "$STUB_ORCA_CALLS")" True "  the worker's TMPDIR is the scratch its profile keeps writable"
 check "$(grep 'worker-start' "$STUB_ORCA_CALLS" | grep -c -- '--agent')/$(grep -c 'worker-start.*--terminal term_own_' "$STUB_ORCA_CALLS")" "0/2" \
     "  worker-start --terminal (refused once while Orca learns the agent), never --agent codex"
 check "$(jget "$T/cxo.json" '(d["harness"], d["branch"])')" "('orca', 'claude/laptop/$TODAY-cxo')" "  the record is the orca adapter's"
@@ -820,6 +1130,9 @@ PY
 )" "Orca's default args for codex hold --yolo None" "  read from Orca's own store (the active profile's settings document); a Claude worker is not this check's"
 unset HARNESS_ORCA_SETTINGS
 
+fi   # the portable part, to the live list
+
+if want darwin; then   # the darwin part: the live list
 echo "the real list against claude agents --json"
 if command -v claude > /dev/null 2>&1 && [ "$(uname)" = Darwin ] && [ -d "$REAL_HOME/.claude/sessions" ]; then
   # sessions start and end between the two reads: compare, then once more on a difference
@@ -837,6 +1150,9 @@ print("same: %d" % len(a) if a == b else "differ: harness only %s, agents only %
 else
   echo "  skip no claude here (CI): the real comparison runs on a Mac"
 fi
+fi   # the darwin part: the live list
+
+if want portable; then   # the portable part, to research mode
 
 echo "pick and the continue guard (review 2026-10-15)"
 check "$(python3 - "$B/harness" "$T/projects/site" <<'PY'
@@ -873,7 +1189,7 @@ check "$(guarded CLAUDE_UNATTENDED)" "2 ok 2 ok ok" "  the old marker name alone
 echo "the spawn gate (confidential-reach S6's fourth landing review, item 6): a start around dispatch asks it"
 # an open repo, and a confidential scope's checkout under the projects folder the core reads (common.PROJECTS)
 S6P=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.PROJECTS)' "$B/../lib")
-git init -q "$S6P/s6node"; git init -q -b main "$T/s6open"; printf -- '- physical: none\n' > "$T/s6open/AGENTS.md"
+git init -q "$S6P/s6node"; git init -q -b main "$T/s6open"; printf -- '# Test repository\n' > "$T/s6open/AGENTS.md"
 git -C "$T/s6open" add -A; git -C "$T/s6open" -c user.email=t@t -c user.name=t commit -qm init
 printf '{"repos": {"s6node": {}}, "scopes": {"node": {"repos": ["s6node"], "confidential": true}}}\n' > "$T/s6-reg.json"
 cat > "$T/s6guard.py" <<'PY'
@@ -972,6 +1288,7 @@ PY
 chmod +x "$T/account"
 export HARNESS_ACCOUNT="$T/account" STUB_ACCOUNT_CALLS="$T/account.calls" HARNESS_ORCA_START_WAIT=10 HARNESS_ORCA_OWN="$T/own.json"
 : > "$STUB_ORCA_CALLS"; : > "$STUB_ACCOUNT_CALLS"
+TODAY=$(date +%Y-%m-%d)  # read again just before the run: a suite that crosses local midnight read the old date (landing-rest, 2026-11-20)
 H run --harness orca --repo "$T/scratch" --name acct --prompt "reply DONE" --account auto --ship shop/b7 \
   --model sonnet --effort high --json > "$T/oa.json" 2>"$T/err"
 check "$?" 0 "run --harness orca --account auto --ship: exits 0"
@@ -1071,6 +1388,14 @@ m.git_out(sys.argv[2], "status", "--porcelain")
 print(r["files_changed"])
 PY
 )/$([ -e "$T/fsm-ran" ] && echo ran || echo never)" "None/never" "  a research record's cwd is never read by git, and no repo's fsmonitor runs from git_out"
+fi   # the portable part, to research mode
+
+if want darwin; then   # the darwin part: research mode, under the real seatbelt
+if [ "$part" = darwin ]; then   # run alone: what the portable part's sections left that research mode's cases read
+  mkrepo "$T/scratch" "# Test repository"; mkrepo "$T/projects/site" "# Test repository"
+  echo site > "$(cfg_own wharf-runs/public-repos)"   # a public repo, so research mode's refusal of one is that refusal
+  CW="$T/scratch-wt"; export HARNESS_CODEX_SCRATCH="$T/cxs"; mkdir -p "$HARNESS_CODEX_SCRATCH"
+fi
 echo "codex research mode: one fenced, read-only turn over a copy, judged by --repo and the copy (principal tier S3)"
 # a dot-free scratch root of its own: the copy's path is a key of codex's profile, split at dots
 RS=$(mktemp -d "${TMPDIR:-/tmp}/harness-research-XXXXXX"); RS=$(cd "$RS" && pwd -P)
@@ -1084,6 +1409,10 @@ if sys.argv[1] == "pick":
                       "owns": not os.environ.get("STUB_RESEARCH_FOREIGN")}))
 PY
 chmod +x "$RS/account"; export HARNESS_ACCOUNT="$RS/account"
+# the Codex arm's road pinned to the runner's here (`<host>:-`): a Mac with a `codex` user takes it as the arm's by
+# default (council-arm-users), and these cases are the runner's road's but where they say not
+HN=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())' "$B/../../regatta/hooks")
+mkdir -p "$(cfg_own regatta)"; echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
 # a copy as wharf's council lays one out: <run>/arms/<arm>/copy, the run dir 0700 and marked
 RR="$RS/run"; CP="$RR/arms/a/box/copy"; mkdir -p "$CP"; chmod 700 "$RR"; : > "$RR/.council-run"
 # the box's scratch CODEX_HOME, as council's fence.arm_home makes it: auth.json alone
@@ -1115,7 +1444,11 @@ PY
 }
 : > "$STUB_CODEX_CALLS"
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt "a paper" --name rs1 --json > "$T/rs.json" 2>"$T/err"
-check "$?" 0 "a research run in a copy outside ~ and the repo: exit 0, in the foreground"
+rc=$?
+check "$rc" 0 "a research run in a copy outside ~ and the repo: exit 0, in the foreground"
+# a refusal here fails every research case after it (#664's macOS share, 2026-11-11, its cause never printed): print
+# its words, which the log otherwise never shows
+[ "$rc" = 0 ] || sed 's/^/    its stderr: /' "$T/err"
 check "$(jget "$T/rs.json" '(d["state"], d["last_message"], d["native"]["mode"], d["native"]["usage"], d["cwd"])')" \
   "('completed', 'DONE', 'research', {'input_tokens': 1, 'output_tokens': 1}, '$CP')" "  ended when it returns: the reply, the mode, the usage, the copy as cwd"
 check "$(stubev 'd["argv"].split(" --disable ")[0]')" "exec --json --ephemeral --skip-git-repo-check -C $CP" \
@@ -1146,6 +1479,57 @@ check "$(stubev 'd["argv"].endswith(" review --base main") and "--dangerously-by
 hasnt "$STUB_CODEX_CALLS" "codex plugin list" "no \`codex plugin list\` gate: the shell is the arm's, whatever the account holds (F7 fences its connectors)"
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --text-only > /dev/null 2>"$T/err"; check "$?" 1 "--text-only is no flag now: no text-only road"
 has "$T/err" "unexpected '--text-only'" "  saying so"
+echo "codex research mode on the arm's own user (council-arm-users): council's read of the road and harness's agree"
+n0=$(nrec)
+H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --arm-user nobody > /dev/null 2>"$T/err"
+check "$?/$(nrec)" "2/$n0" "council judged the road as a user's and this Mac's key says the runner's: refused before codex starts"
+has "$T/err" "judged the Codex arm's road as nobody" "  naming both reads"
+echo "$HN:no-such-user-x" > "$(cfg_own regatta/council-codex-user)"
+H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x > /dev/null 2>"$T/err"
+check "$?/$(nrec)" "2/$n0" "a key naming no user on this Mac: refused, never run as the runner"
+has "$T/err" "no such user" "  saying so"
+echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
+H run --harness codex --name t --prompt x --repo "$T/scratch" --arm-user nobody > /dev/null 2>"$T/err"
+check "$?" 2 "--arm-user outside research mode: refused"
+has "$T/err" "--arm-user is research mode's" "  saying so"
+check "$(cxa '
+import os, signal, subprocess
+p = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+seen = []
+m._fence = lambda: type("F", (), {"kill_as": staticmethod(lambda u, g: seen.append((u, g == q.pid)))})
+m._killpg(p.pid, signal.SIGTERM, "nobody")
+p.wait()
+q = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+m._killpg(q.pid, signal.SIGKILL, "nobody")
+q.wait()
+try:
+    m._killpg(q.pid, signal.SIGKILL, "nobody")
+    gone = "sent"
+except ProcessLookupError:
+    gone = "gone"
+print(seen, gone)')" "[('nobody', True)] gone" \
+  "_killpg(): a KILL goes as the arm's user first while its group lives (the runner's reaches only sudo); a TERM does not (sudo relays it); a group gone asks no sudo"
+GR="$RS/gsafe"; git init -q -b main "$GR" && git -C "$GR" commit -q --allow-empty -m one; GR=$(cd "$GR" && pwd -P)
+check "$(cxa '
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[4])   # the core, for the adapter _fence()
+gr = sys.argv[3]
+g = m._git_safe(gr)
+argv = m.research_argv({"review": "main"}, gr, "/x/codex", 4242, extra_set=g)
+env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
+plain = subprocess.run(["git", "-C", gr, "rev-parse", "HEAD"], env=env, capture_output=True).returncode
+safe = subprocess.run(["git", "-C", gr, "rev-parse", "HEAD"], env=dict(env, **g), capture_output=True).returncode
+setline = [a for a in argv if a.startswith("shell_environment_policy.set=")][0]
+print(plain, safe, "GIT_CONFIG_PARAMETERS=" in setline, "HTTPS_PROXY" in setline, [n for n in g if m._fence().SECRET_KEY.search(n)])' "$GR" "$B/../../regatta/hooks")" "128 0 True True []" \
+  "_git_safe(): on the user road the scratch repo the runner made is safe.directory for codex and its shell (git refuses a repo another user owns: 128, then 0), beside the proxy in the shell's set; no name the holders gate reads as a credential (round 2)"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s/msudo.log\nexit "${STUB_MSUDO_RC:-1}"\n' "$RS" > "$RS/msudo"; chmod +x "$RS/msudo"; : > "$RS/msudo.log"
+check "$(REGATTA_FENCE_SUDO="$RS/msudo" cxa '
+import sys; sys.path.insert(0, sys.argv[3])   # the core, for the adapter _fence()
+print(m.managed_why("nobody"))
+import os; os.environ["STUB_MSUDO_RC"] = "0"
+print("domain sets" in (m.managed_why("nobody") or ""))' "$B/../../regatta/hooks")/$(grep -c -- '^-n -u nobody -- /usr/bin/env -i HOME=[^ ]* PATH=/usr/bin:/bin /usr/bin/defaults read com.openai.codex config_toml_base64$' "$RS/msudo.log")" "None
+True/2" \
+  "managed_why(): on the user road the com.openai.codex domain is read as the arm's user, its HOME its own (the runner's domain is not the one codex reads there); a key there refuses"
 echo "codex research mode: F7, the login withdrawn at codex's first request to chatgpt.com"
 STUB_CODEX_VENDOR=1 STUB_CODEX_CMD=1 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --json > "$T/r7.json" 2>"$T/err"
 check "$?" 0 "a turn whose codex asks chatgpt.com first, then runs a command"
@@ -1194,7 +1578,7 @@ H run --harness codex --mode research --repo "$T/scratch" --cwd "$RR/arms/b/box/
 check "$?/$(nrec)" "2/$n0" "refused: a box with no scratch CODEX_HOME (codex never starts from the login's own)"; has "$T/err" "no scratch CODEX_HOME" "  saying why"
 # a folder under ~, in the home repo or in another repo is no council arm's box: the one rule over --cwd since S3 (the
 # core's fence.box_why; the ~, home-repo, other-repo and dot rules it replaced read what the seatbelt holds now)
-mkdir -p "$RS/h/copy"; git init -q -b main "$RS/homerepo"; printf -- '- physical: none\n' > "$RS/homerepo/AGENTS.md"; mkdir -p "$RS/homerepo/sub"
+mkdir -p "$RS/h/copy"; git init -q -b main "$RS/homerepo"; printf -- '# Test repository\n' > "$RS/homerepo/AGENTS.md"; mkdir -p "$RS/homerepo/sub"
 git init -q -b main "$RS/other"; mkdir -p "$RS/other/sub"
 for c in "$RS/h/copy" "$RS/homerepo/sub" "$RS/other/sub"; do
   H run --harness codex --mode research --repo "$T/scratch" --cwd "$c" --prompt x > /dev/null 2>"$T/err"
@@ -1367,7 +1751,7 @@ DR="$RS/dot.run"; mkdir -p "$DR/arms/a/box/copy"; chmod 700 "$DR"; : > "$DR/.cou
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$DR/arms/a/box/copy" --prompt x > /dev/null 2>&1
 check "$?" 0 "  a run dir with a dot in its path: runs (S3: no dot rule)"
 # finding 4: the guarded-source rule, on --repo and on the prompt file
-echo scratch > "$REGATTA_CONFIG/regatta/guarded"; n0=$(nrec)
+echo scratch > "$(cfg_own regatta/guarded)"; n0=$(nrec)
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x > /dev/null 2>"$T/err"
 check "$?" 2 "refused: a guarded --repo without the owner's quote (bin/gate's vet)"; has "$T/err" "--approved" "  naming --approved"
 check "$(nrec)" "$n0" "  codex never ran"
@@ -1381,10 +1765,10 @@ check "$?" 2 "  a caller at DISPATCH_MAX_DEPTH: refused, as every other Codex st
 CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --council g1:arms \
   --approved "Sam, 2026-10-28: yes" > /dev/null 2>"$T/err"
 check "$?" 2 "  --approved from an unattended caller: refused (the quote is the owner's yes)"; has "$T/err" "unattended" "  saying why"
-git init -q -b main "$RS/gnotes"; printf 'a guarded note\n' > "$RS/gnotes/brief.md"; echo gnotes > "$REGATTA_CONFIG/regatta/guarded"
+git init -q -b main "$RS/gnotes"; printf 'a guarded note\n' > "$RS/gnotes/brief.md"; echo gnotes > "$(cfg_own regatta/guarded)"
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt-file "$RS/gnotes/brief.md" > /dev/null 2>"$T/err"
 check "$?" 2 "refused: a prompt file from a guarded repo, whatever --repo says"
-rm -f "$REGATTA_CONFIG/regatta/guarded"
+rm -f "$(cfg_own regatta/guarded)"
 H run --harness codex --cwd "$CW" --prompt x --approved q > /dev/null 2>&1; check "$?" 2 "--approved outside research mode: refused"
 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 90000 > /dev/null 2>&1
 check "$?" 2 "refused: a --timeout past a day (dispatch-rc reads only the last day's records)"
@@ -1447,7 +1831,57 @@ STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode r
   --timeout 60 --council q1:arms > /dev/null 2>"$T/err"
 check "$?" 2 "unattended, the last slot held by a queue claim: refused (its reservation counts)"
 has "$T/err" "the next step waits for a run to end" "  in the cap's own waiting words"
-rm -f "$CL/q-test.t1.json"
+hasnt "$T/err" "(waited " "  a plain harness call (no --wait-slot) refuses at once without waiting"
+HARNESS_SLOT_POLL=0.05 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+  --prompt x --timeout 60 --wait-slot 0.25 --council q1w-exp:arms > /dev/null 2>"$T/err"
+check "$?" 2 "  --wait-slot bound expires while the slot stays held: refused"
+has "$T/err" "the next step waits for a run to end" "    in the cap's own waiting words"
+has "$T/err" "(waited " "    naming how long it waited"
+# the same wait asked through HARNESS_SLOT_WAIT; set but empty reads as unset; a bad value names the variable, exit 2
+HARNESS_SLOT_WAIT=0.25 HARNESS_SLOT_POLL=0.05 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+  --prompt x --timeout 60 --council q1e-exp:arms > /dev/null 2>"$T/err"
+check "$?" 2 "  HARNESS_SLOT_WAIT asks the wait too: its bound expires, refused"
+has "$T/err" "(waited " "    naming how long it waited"
+HARNESS_SLOT_WAIT= STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+  --prompt x --timeout 60 --council q1e-empty:arms > /dev/null 2>"$T/err"
+check "$?" 2 "  HARNESS_SLOT_WAIT set but empty: no wait, refused at once"
+hasnt "$T/err" "(waited " "    without waiting"
+HARNESS_SLOT_WAIT=-5 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+  --prompt x --timeout 60 --council q1e-neg:arms > /dev/null 2>"$T/err"
+check "$?" 2 "  HARNESS_SLOT_WAIT=-5: refused"
+has "$T/err" "HARNESS_SLOT_WAIT must be a finite, non-negative number" "    naming the variable, not a flag"
+rm -f "$T/cap.seen"
+( STUB_CAP_SEEN="$T/cap.seen" HARNESS_SLOT_POLL=0.05 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+    --prompt x --timeout 60 --wait-slot 5 --council q1w-free:arms --json > "$T/q1w-free.json" 2>"$T/err"
+  echo "$?" > "$T/q1w-free.rc" ) &
+W_FREE=$!
+( while kill -0 "$W_FREE" 2>/dev/null && { [ ! -f "$T/cap.seen" ] || [ "$(wc -l < "$T/cap.seen")" -lt 3 ]; }; do sleep 0.02; done
+  rm -f "$CL/q-test.t1.json" ) &
+FREE_PID=$!
+wait "$W_FREE" "$FREE_PID" 2>/dev/null
+check "$(cat "$T/q1w-free.rc")/$(jget "$T/q1w-free.json" '(d["state"], d["native"].get("waited", 0) >= 0.1)')" "0/('completed', True)" \
+  "  --wait-slot: a slot frees during the wait, the arm runs and records waited"
+# two waiters and one free slot: one takes the slot and runs, the other keeps waiting (never both past the cap)
+CP2="$RR/arms/b/box/copy"; mkdir -p "$CP2"; cp "$CP/AGENTS.md" "$CP2/AGENTS.md"; mkhome "$RR/arms/b/box"
+printf '{"qid": "q-test", "at": %d, "pid": %d}\n' "$(date +%s)" "$$" > "$CL/q-test.t1.json"
+rm -f "$T/cap1.seen" "$T/cap2.seen"
+( STUB_CAP_SEEN="$T/cap1.seen" STUB_CODEX_TURN=7 HARNESS_SLOT_POLL=0.15 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research \
+    --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --wait-slot 5 --council q1w-two1:arms --json > "$T/two1.json" 2>"$T/two1.err"
+  echo "$?" > "$T/two1.rc" ) &
+W1=$!
+( STUB_CAP_SEEN="$T/cap2.seen" STUB_CODEX_TURN=7 HARNESS_SLOT_POLL=0.15 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research \
+    --repo "$T/scratch" --cwd "$CP2" --prompt x --timeout 60 --wait-slot 5 --council q1w-two2:arms --json > "$T/two2.json" 2>"$T/two2.err"
+  echo "$?" > "$T/two2.rc" ) &
+W2=$!
+( while kill -0 "$W1" 2>/dev/null && kill -0 "$W2" 2>/dev/null && { [ ! -f "$T/cap1.seen" ] || [ ! -f "$T/cap2.seen" ] || [ "$(wc -l < "$T/cap1.seen")" -lt 3 ] || [ "$(wc -l < "$T/cap2.seen")" -lt 3 ]; }; do sleep 0.05; done
+  rm -f "$CL/q-test.t1.json" ) &
+FREE_PID=$!
+wait "$W1" "$W2" "$FREE_PID" 2>/dev/null
+check "$(sort "$T/two1.rc" "$T/two2.rc" | tr '\n' '/')" "0/2/" \
+  "  two waiters and one free slot: one runs (0), the other keeps waiting until its bound expires (2)"
+cat "$T/two1.err" "$T/two2.err" > "$T/two.err"
+has "$T/two.err" "(waited " "    the waiter that did not get the slot reports its waited time"
+rm -f "$CL/q-test.t1.json" "$T/cap.seen" "$T/cap1.seen" "$T/cap2.seen" "$T/q1w-free.rc"
 LK="$HD/Library/Caches/run-seed/start.lock"; mkdir -p "$LK"
 ( sleep 3 & echo $! > "$LK/pid" )   # an orphan: launchd reaps it, so it reads as gone once it ends
 t0=$(date +%s)
@@ -1514,9 +1948,11 @@ print(fresh, old)
 PY
 )" "1 0" "dispatch-rc's research count skips a record older than a research turn lives (none is pruned)"
 rm -rf "$RS"
+fi   # the darwin part: research mode
 
+if want portable; then   # the portable part, to the live fence
 echo "the vendor fence: a confidential or guarded repo only on a login its tenant owns (vendor-fence, F1)"
-mkrepo "$T/projects/conf" "- physical: none"
+mkrepo "$T/projects/conf" "# Test repository"
 # an umbrella scope sorts first: a fence that took scope_of_repo's first match would read the repo open (AGENTS.md's trap)
 printf '{"repos": {}, "scopes": {"all": {"repos": ["*"]}, "conf": {"confidential": true, "repos": ["%s"]}}}\n' "$T/projects/conf" > "$T/conf.json"
 cat > "$T/account-v" <<'PY'
@@ -1564,6 +2000,326 @@ CLAUDE_REPOS_JSON="$T/guarded.json" HC run --harness codex --cwd "$T/projects/co
 has "$T/err" "is guarded" "  named guarded"
 unset CLAUDE_REPOS_JSON HARNESS_ACCOUNT STUB_ACCOUNT_CALLS
 
+echo "the fence: the other homes, the volumes, the temp roots (Evolve's packet probe, PR 314's D1-A; stand-in roots, any OS)"
+cat > "$T/fp.py" <<'PY'
+# fp.py <adapters> <cwd> <scratch or -> <home> <homes,…> <roots,…> [spared…] ("real" keeps the module's): one `access path` a row
+# FP_BAD names a folder that lists one name TOML cannot spell, which a Mac's disk refuses to hold
+import os, re, sys
+sys.path.insert(0, sys.argv[1])
+import codex
+class Odd:   # the name a Mac's disk refuses, as scandir would list it
+    name = "a\udcffb"
+    def is_symlink(self):
+        return False
+class Listing:
+    def __init__(self, d, real=os.scandir):
+        self.d, self.it = d, real(d)
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        self.it.close()
+    def __iter__(self):
+        yield from self.it
+        if self.d == os.environ.get("FP_BAD"):
+            yield Odd()
+os.scandir = Listing
+# FP_BLOCK, a pattern: a stat, lstat or listing of a path it matches raises past every `except OSError`, as a wait on a
+# cloud provider never returns (the self-hosted runner's launchd job, 2026-11-02)
+BLOCK = os.environ.get("FP_BLOCK")
+class Blocked(BaseException):
+    pass
+def blocking(name, real):
+    def call(path, *a, **k):
+        if BLOCK and re.search(BLOCK, str(path)):
+            raise Blocked("%s waited on the provider: %s" % (name, path))
+        return real(path, *a, **k)
+    return call
+for name in ("lstat", "stat", "listdir", "scandir"):
+    setattr(os, name, blocking(name, getattr(os, name)))
+if sys.argv[5] != "real":
+    codex.FENCE_HOMES = tuple(x for x in sys.argv[5].split(",") if x)
+    codex.FENCE_ROOTS = tuple(x for x in sys.argv[6].split(",") if x)
+    codex.FENCE_SPARED = tuple(x for x in sys.argv[7:])
+args = codex.fence_profile(sys.argv[2], None if sys.argv[3] == "-" else sys.argv[3], home=sys.argv[4])
+for k, v in re.findall(r'"([^"]*)"="(\w+)"', args[-1]):
+    print(v, k)
+PY
+FX="$T/fx"; mkdir -p "$FX"; FX="$(cd "$FX" && pwd -P)"
+ME="$FX/homes/me"; FR2="$ME/projects/r"; WT2="$FX/t3/trees/w"; SC2="$FX/t2/run/s"
+mkdir -p "$ME/.ssh" "$FX/homes/other/p" "$FX/vol/usb" "$FX/t1/a" "$FX/t2/sib" "$FX/t3/sib" "$SC2" "$FX/caller" "$FR2" "$FX/homes/brew/bin"
+: > "$ME/.gitconfig"; : > "$FX/homes/.localized"
+git init -q -b main "$FR2"; git -C "$FR2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$FR2" worktree add -q -b claude/laptop/w2 "$WT2"
+ln -s "$FX/t1" "$FX/t1-link"; ln -s "$FX/caller" "$FX/caller-link"; ln -s "$FX/homes" "$FX/homes-link"; ln -s / "$FX/root-link"
+ln -s "$FX/vol" "$ME/vol-link"; ln -s / "$ME/root-link"; ln -s "$ME" "$FX/homes/me-link"; ln -s "$FX/homes" "$ME/up-link"
+mkdir -p "$FX/ext/w" "$FX/ext/secret"; ln -s "$FX/ext" "$ME/ext-link"; ln -s "$FX/ext/secret" "$FX/homes/sec-link"
+ln -s /usr "$ME/usr-link"; ln -s "$FR2/.git" "$ME/git-link"
+FO="$T/fx-out/me"; mkdir -p "$FO"
+FXR="$FX/vol,$FX/t1-link,$FX/t2,$FX/t3,$FX/none"
+# fp writes $T/t.rows: a case that expects a row absent must not pass on a crash
+fp() {
+  TMPDIR="${FTMP:-}" python3 -B "$T/fp.py" "$B/harness_adapters" "$1" "$2" "${3:-$ME}" "${4:-$FX/homes}" "${5:-$FXR}" "${FSPARED:-$FX/homes/brew}" > "$T/t.rows" 2>"$T/fp.err" ||
+    { echo "  FAIL fence_profile crashed: $(tail -1 "$T/fp.err")"; fails=$((fails+1)); }
+}
+row() { grep -Fxq -- "$1" "$2"; check "$?" "$3" "$4"; }
+fp "$WT2" "$SC2"
+row "deny $FX/homes/other" "$T/t.rows" 0 "another home denied"
+row "deny $FX/homes/.localized" "$T/t.rows" 0 "  each entry of the homes root"
+row "deny $FX/homes" "$T/t.rows" 1 "  never the homes root itself, while it lists: git walks through it"
+row "deny $ME" "$T/t.rows" 1 "  nor HOME, which holds a kept path"
+row "deny $ME/.ssh" "$T/t.rows" 0 "HOME's own entries still denied, as main did"
+row "read $ME/.gitconfig" "$T/t.rows" 0 "  its git config still readable"
+row "deny $FX/vol" "$T/t.rows" 0 "a volumes root with no kept path: denied whole"
+row "deny $FX/t1" "$T/t.rows" 0 "a temp root with no kept path: denied whole, by its real path"
+row "deny $FX/t1-link" "$T/t.rows" 1 "  never by the link (/tmp's form on a Mac)"
+row "deny $FX/none" "$T/t.rows" 1 "a root this machine lacks: no entry"
+row "write $SC2" "$T/t.rows" 0 "a kept path under a denied root: the scratch stays writable"
+row "deny $FX/t2" "$T/t.rows" 0 "  its root denied whole, so an entry made after the start is denied too (D1-B)"
+row "deny $FX/t2/sib" "$T/t.rows" 1 "  no walk: no row per entry, so a full temp root stops no start"
+row "write $WT2" "$T/t.rows" 0 "the worktree under another denied root: writable"
+row "deny $FX/t3" "$T/t.rows" 1 "  that root walked, never denied whole: under a row on it git in a linked worktree fails (round 5's probe)"
+row "deny $FX/t3/sib" "$T/t.rows" 0 "  what sits beside the worktree in it denied"
+row "read $FR2" "$T/t.rows" 0 "the checkout it belongs to: readable"
+row "deny /" "$T/t.rows" 1 "  and / is never denied: every command aborts, rc 134 (the probe)"
+row "deny $ME/vol-link" "$T/t.rows" 0 "a link in HOME keeps its row, as main did"
+row "deny $ME/root-link" "$T/t.rows" 1 "  bar a link to /, whose target holds every kept path"
+row "deny $FX/homes/me-link" "$T/t.rows" 1 "a link in a homes root to HOME: no row (HOME would be denied whole if Codex resolves it)"
+row "deny $ME/up-link" "$T/t.rows" 1 "  nor a link in HOME to a folder above it"
+row "deny $FX/homes/sec-link" "$T/t.rows" 0 "another home behind a link: denied by the link, as main did"
+row "deny $ME/usr-link" "$T/t.rows" 1 "a link in HOME to a system folder: no row (Codex resolves a row to its target, probed)"
+row "deny $ME/git-link" "$T/t.rows" 1 "  nor one to a folder inside a kept path (the checkout's .git)"
+fp "$FX/ext/w" "$SC2"
+row "deny $ME/ext-link" "$T/t.rows" 1 "a link in HOME to a folder holding a kept path: no row (it would deny the kept path)"
+row "write $FX/ext/w" "$T/t.rows" 0 "  the kept path stands"
+row "deny $FX/ext" "$T/t.rows" 1 "  and its target is not denied by real path from HOME"
+LK="$T/lk"; mkdir -p "$LK/homes/other" "$LK/data/u/proj" "$LK/h2/me" "$LK/opt/brew" "$LK/hm/proj" "$LK/h4" "$LK/x/ext/w" "$LK/nr"
+ln -s "$LK/data/u" "$LK/homes/u"; ln -s "$LK/opt/brew" "$LK/h2/brew"; ln -s "$LK/x/ext" "$LK/h4/ext-link"; : > "$LK/x/ext/secret"; : > "$LK/h4/.gitconfig"
+for g in "$LK/data/u/proj" "$LK/hm/proj" "$LK/x/ext/w"; do git -C "$g" init -q; done
+fp "$LK/data/u/proj" - "$LK/homes/u" "$LK/homes" "$LK/nr"
+row "deny $LK/homes" "$T/t.rows" 1 "a homes root holding HOME through a link (its entry links elsewhere): walked, never denied whole (r2's item 2)"
+row "deny $LK/homes/other" "$T/t.rows" 0 "  its other entries denied"
+FSPARED="$LK/h2/brew" fp "$LK/hm/proj" - "$LK/hm" "$LK/h2" "$LK/nr"
+row "deny $LK/h2" "$T/t.rows" 1 "a homes root holding a spared folder through a link: walked, never denied whole"
+row "deny $LK/h2/me" "$T/t.rows" 0 "  its other entries denied"
+fp "$LK/x/ext/w" - "$LK/h4" "$LK/nr" "$LK/nr"
+row "deny $LK/x/ext/secret" "$T/t.rows" 0 "a link in HOME to a folder that holds the checkout, outside every walk: its other entries denied, as main's row on the link denied them (r2's item 4)"
+row "deny $LK/x/ext" "$T/t.rows" 1 "  never the checkout's ancestor itself"
+fp "$WT2" "$SC2" "" "" "$FXR,$FX/root-link"
+row "deny /" "$T/t.rows" 1 "a fixed root that is a link to /: no row"
+LH="$FX/homes/lh"; mkdir -p "$LH/s" "$FX/dots"; : > "$FX/dots/gitconfig"; ln -s "$FX/dots/gitconfig" "$LH/.gitconfig"
+fp "$WT2" "$LH/s" "$LH"
+row "deny $LH/.gitconfig" "$T/t.rows" 1 "a link at a kept path gets no row (a dotfiles .gitconfig)"
+row "read $FX/dots/gitconfig" "$T/t.rows" 0 "  its target readable"
+HV="$FX/vol/me"; mkdir -p "$HV/.ssh" "$HV/w"
+fp "$WT2" "$SC2" "$HV"
+row "deny $FX/vol" "$T/t.rows" 1 "a fixed root that holds HOME: not denied whole (git could not stat HOME)"
+row "deny $FX/vol/usb" "$T/t.rows" 0 "  walked instead, what sits beside HOME denied"
+row "deny $HV" "$T/t.rows" 0 "  and HOME, with no kept path in it, denied as main did"
+fp "$HV/w" "$SC2" "$HV"
+row "write $HV/w" "$T/t.rows" 0 "  with one, HOME walked: the kept path stands"
+row "deny $HV/.ssh" "$T/t.rows" 0 "  and its entries denied"
+fp "$WT2" "$SC2" "$FX/t1"
+row "deny $FX/t1" "$T/t.rows" 0 "HOME at a fixed root, no kept path in it: denied"
+row "deny $FX/homes/brew" "$T/t.rows" 1 "a spared entry of a homes root stays open (Homebrew's Linux prefix)"
+FSPARED="$FX/homes-link/brew" fp "$WT2" "$SC2" "" "$FX/homes-link"
+row "deny $FX/homes/brew" "$T/t.rows" 1 "  by its real path: spared where the homes root is a link"
+row "deny $FX/homes/other" "$T/t.rows" 0 "  and that root's other homes denied by the real path"
+row "deny $FX/homes-link/other" "$T/t.rows" 1 "  never by the link's spelling"
+# the sixth review: a link into a spared folder, a link inside a system folder, and names Codex reads as globs
+ln -s "$FX/homes/brew/bin" "$ME/brew-link"; ln -s /usr/share "$ME/share-link"
+mkdir -p "$ME/br[a]ck" "$ME/p*"
+fp "$WT2" "$SC2"
+row "deny $ME/brew-link" "$T/t.rows" 1 "a link into a spared folder: no row (Codex would resolve it onto the prefix)"
+row "deny $ME/share-link" "$T/t.rows" 0 "a link to a folder inside a system one keeps main's row (only the system folder or its ancestor is spared)"
+row 'deny '"$ME"'/br\\[a\\]ck' "$T/t.rows" 0 "a name Codex reads as a glob: escaped, so the row matches the entry alone (a file; a folder's contents stay open on Linux, TODO.md [codex-fence])"
+row 'deny '"$ME"'/p\\*' "$T/t.rows" 0 "  and a '*' one, which unescaped denied the kept paths beside it"
+row "deny $ME/.ssh" "$T/t.rows" 0 "  a plain name beside them stays as written"
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B -c 'import codex; print(codex._fence_key("/a\\b{q}"), codex._fence_key("/x[1]{y}"))')" '/a\b{q} /x\[1\]\{y\}' \
+  "  a key with no glob character is never escaped (an escape there matched nothing, probed)"
+rm -rf "$ME/brew-link" "$ME/share-link" "$ME/br[a]ck" "$ME/p*"
+# the runner hang (2026-11-02): a link into a cloud provider's folder, walked, is judged by readlink alone; a stat there
+# waited for good under launchd, so FP_BLOCK fails the case on any stat, lstat or listing of one
+PV="$ME/Library/CloudStorage/Prov-a"; IC="$ME/Library/Mobile Documents/cloud-docs"; mkdir -p "$PV/f" "$IC"
+ln -s "$PV" "$ME/Drive"; ln -s "$ME/Drive" "$FX/t3/drive2"; ln -s "$IC" "$ME/iCloud"; ln -s "Library/CloudStorage/Prov-a/f" "$ME/rel-drive"
+FP_BLOCK='/Library/(CloudStorage|Mobile Documents)(/|$)' fp "$WT2" "$SC2"
+grep -q Blocked "$T/fp.err"; check "$?" 1 "a walk past links into a provider's folder never stats inside it"
+row "deny $ME/Drive" "$T/t.rows" 0 "  the link denied by its own path, as main denied it"
+row "deny $FX/t3/drive2" "$T/t.rows" 0 "  a link to that link, in a walked temp root, the same"
+row "deny $ME/iCloud" "$T/t.rows" 0 "  the other provider folder's link too"
+row "deny $ME/rel-drive" "$T/t.rows" 0 "  and a relative one"
+row "deny $ME/Library" "$T/t.rows" 0 "  the folder holding them denied as before"
+row "deny $ME/.ssh" "$T/t.rows" 0 "  and the rest of HOME"
+SY="$ME/Library/CloudStorage/Prov-b"; mkdir -p "$SY/sib"; git init -q -b main "$SY/r"; ln -s "$SY" "$ME/sync"
+git -C "$SY/r" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init; git -C "$SY/r" worktree add -q -b claude/laptop/pw "$SY/r-wt"
+FP_BLOCK='/Prov-a' fp "$SY/r-wt" "$SC2"
+grep -q Blocked "$T/fp.err"; check "$?" 1 "a checkout inside a provider's folder: its chain is read, the other provider's never"
+row "write $SY/r-wt" "$T/t.rows" 0 "  the worktree there writable"
+row "deny $ME/sync" "$T/t.rows" 1 "  a link to the folder holding it gets no row (it would deny the kept path)"
+row "deny $SY/sib" "$T/t.rows" 0 "  what sits beside it denied"
+row "deny $PV" "$T/t.rows" 0 "  the other provider's folder denied unread"
+ln -s "$ME" "$SY/home-link"; ln -s /usr "$SY/usr-link"; ln -s r-wt "$SY/wt-link"; ln -s .. "$SY/up"
+ln -s "Library/CloudStorage/Prov-a/../../.." "$ME/viaprov"
+mkdir -p "$FX/outside/sub"; ln -s "$FX/outside/sub" "$ME/srvlink"; ln -s "srvlink/../Library/CloudStorage/Prov-a/../../.." "$ME/diverge"
+ln -s "$ME/.ssh" "$SY/ssh-link"; ln -s "Library/CloudStorage/Prov-a/../Prov-b/r-wt" "$ME/towt"
+# a `..` past a name inside a provider's own folder, or past one after climbing back out, is never read: either name may
+# be a link, so the text may lie (the other Mac's unpushed round, carried); and a chain past _resolve's 40 links
+ln -s "Library/CloudStorage/Prov-a/f/../../../.." "$ME/inlie"; ln -s "Library/CloudStorage/Prov-a/../../../srvlink/.." "$ME/outlie"
+CH="$ME/chain"; mkdir -p "$CH"; ln -s "$PV" "$CH/l0"; for i in $(seq 1 44); do ln -s "$CH/l$((i - 1))" "$CH/l$i"; done; ln -s "$CH/l44" "$ME/long-link"
+FP_BLOCK='/Prov-a' fp "$SY/r-wt" "$SC2"
+grep -q Blocked "$T/fp.err"; check "$?" 1 "links in that provider's folder are read, the other provider's never (the round-7 review)"
+for l in "$SY/home-link" "$SY/usr-link" "$SY/wt-link" "$SY/up" "$ME/viaprov"; do
+  row "deny $l" "$T/t.rows" 1 "  no row for ${l##*/}: its target is HOME, a system folder, the worktree or a folder holding it"
+done
+row "deny $ME/diverge" "$T/t.rows" 0 "  a link whose text reads HOME only past a link before its '..' keeps its row (its real target is elsewhere)"
+row "deny $SY/ssh-link" "$T/t.rows" 0 "  a link there to what the run does not need keeps its row"
+row "deny $ME/towt" "$T/t.rows" 1 "  a link whose text past a provider's folder names the worktree itself gets no row, as a plain one (the reconcile's review)"
+row "deny $ME/inlie" "$T/t.rows" 0 "  a link whose text reads HOME only past a name inside a provider's folder keeps its row (that name may be a link)"
+row "deny $ME/outlie" "$T/t.rows" 0 "  and one whose text reads HOME past a name after leaving it (srvlink/.. is outside/, so main's row)"
+row "deny $ME/long-link" "$T/t.rows" 0 "  a 46-link chain into a provider's folder: denied by the link past 40 links, never resolved"
+mkdir -p "$FX/t3/dead-mount"
+FP_BLOCK='/t3/dead-mount$' fp "$WT2" "$SC2"
+grep -q Blocked "$T/fp.err"; check "$?" 1 "a walked folder's plain entries are typed by the listing, never an lstat each (a mount that no longer answers)"
+row "deny $FX/t3/dead-mount" "$T/t.rows" 0 "  and denied unread"
+rm -rf "$ME/Library" "$ME/Drive" "$FX/t3/drive2" "$ME/iCloud" "$ME/rel-drive" "$ME/sync" "$FX/t3/dead-mount" "$ME/viaprov" "$ME/srvlink" "$ME/diverge" "$FX/outside" "$ME/inlie" "$ME/outlie" "$ME/towt" "$ME/long-link" "$ME/chain"
+BG="$FX/t2/x.git"; git clone -q --bare "$FR2" "$BG"; git --git-dir="$BG" worktree add -q -b claude/laptop/bw "$FX/t3/bw"
+fp "$FX/t3/bw" "$SC2"
+row "read $BG" "$T/t.rows" 0 "a bare repo's worktree: its common dir readable"
+row "read $FX/t2" "$T/t.rows" 1 "  never the temp root it sits in (keeping its parent opened the root)"
+row "deny $FX/t2/sib" "$T/t.rows" 0 "  that root walked, as it holds the checkout: what sits beside it denied"
+fp "$WT2" -
+row "deny $FX/t2" "$T/t.rows" 0 "no scratch: the root still denied whole"
+check "$(grep -c '^write ' "$T/t.rows")" 1 "  only the worktree writable"
+FTMP="$FX/caller-link" fp "$WT2" "$SC2"
+row "deny $FX/caller" "$T/t.rows" 0 "the caller's TMPDIR denied, by its real path"
+row "deny $FX/caller-link" "$T/t.rows" 1 "  never by the link"
+FTMP="$FX/t2/run" fp "$WT2" "$SC2"
+row "deny $FX/t2/run" "$T/t.rows" 0 "a TMPDIR that holds the scratch: denied whole"
+row "write $SC2" "$T/t.rows" 0 "  the scratch still writable"
+FTMP=/ fp "$WT2" "$SC2"
+row "deny /" "$T/t.rows" 1 "TMPDIR=/: left out (denying / aborts every command)"
+FTMP="$FX" fp "$WT2" "$SC2" "$FO"
+row "deny $FX" "$T/t.rows" 1 "a TMPDIR that holds a fixed root is a system folder: left out (HOME beside it)"
+FTMP="$FX/homes" fp "$WT2" "$SC2" "$FO"
+row "deny $FX/homes" "$T/t.rows" 1 "  one at a homes root too: that root stays walked"
+fp "$WT2" "$SC2" "$FX"
+row "deny $FX/caller" "$T/t.rows" 0 "a HOME that holds a fixed root is still walked, its entries denied as main did"
+FTMP="$ME" fp "$WT2" "$SC2"
+row "deny $ME" "$T/t.rows" 1 "a TMPDIR at HOME: HOME stays walked, never denied whole"
+row "deny $ME/.ssh" "$T/t.rows" 0 "  its entries still denied"
+FTMP="$ME/projects" fp "$WT2" "$SC2"
+row "deny $ME/projects" "$T/t.rows" 1 "a TMPDIR under HOME holding the checkout: the HOME walk's, no row above it"
+row "read $FR2" "$T/t.rows" 0 "  the checkout readable"
+R3="$FX/r3"; git init -q -b main "$R3"; git -C "$R3" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$R3" worktree add -q -b claude/laptop/w3 "$R3/trees/w3"
+FTMP="$R3" fp "$R3/trees/w3" "$SC2"
+check "$(grep -c "^deny $R3/" "$T/t.rows")" 0 "a TMPDIR at the checkout's root, the worktree inside it: never walked, its .git stays readable"
+row "write $R3/trees/w3" "$T/t.rows" 0 "  the worktree writable"
+rm_own "$R3"
+FTMP="$T/fx-out" fp "$WT2" "$SC2" "$FO"
+row "deny $T/fx-out" "$T/t.rows" 1 "a TMPDIR above HOME: left out"
+row "deny $FO" "$T/t.rows" 0 "  HOME itself still denied"
+FTMP="$FX/caller" fp "$WT2" "$SC2" /
+row "deny $FX/caller" "$T/t.rows" 0 "HOME=/ is not walked, so a TMPDIR under it keeps its own row"
+FTMP=/usr fp "$WT2" "$SC2"
+row "deny /usr" "$T/t.rows" 1 "a TMPDIR in the system folders: left out"
+row "write $WT2" "$T/t.rows" 0 "  the profile still built"
+FTMP=/usr/local fp "$WT2" "$SC2"
+row "deny /usr/local" "$T/t.rows" 1 "  at any depth"
+FTMP="$WT2/tmp" ; mkdir -p "$FTMP"; fp "$WT2" "$SC2"; FTMP=
+row "deny $WT2/tmp" "$T/t.rows" 1 "a TMPDIR inside the worktree: kept with it"
+fp "$WT2" "$SC2" /
+row "deny /usr" "$T/t.rows" 1 "HOME=/: never walked (it would deny the system)"
+row "write $WT2" "$T/t.rows" 0 "  the profile still built"
+LK="$ME/locked"; mkdir -p "$LK/in/s" "$LK/sib"
+if [ "$(id -u)" != 0 ]; then
+  chmod 311 "$LK"
+  fp "$WT2" "$LK/in/s"
+  chmod 755 "$LK"
+  row "deny $LK" "$T/t.rows" 0 "a walked folder that cannot be listed: denied whole"
+  row "write $LK/in/s" "$T/t.rows" 0 "  its kept path still kept"
+fi
+FP_BAD="$LK" fp "$WT2" "$LK/in/s"
+row "deny $LK" "$T/t.rows" 0 "a name TOML cannot spell: its folder denied whole"
+row "write $LK/in/s" "$T/t.rows" 0 "  its kept path still kept"
+cat > "$T/fp_toml.py" <<'PY'
+# fp_toml.py <adapters> <cwd> <scratch> <home> <a stand-in homes root>: a walked root's odd names still make valid TOML
+import sys
+sys.path.insert(0, sys.argv[1])
+import codex
+codex.FENCE_HOMES, codex.FENCE_ROOTS = (sys.argv[5],), ()
+args = codex.fence_profile(sys.argv[2], sys.argv[3], home=sys.argv[4])
+value = args[-1].split("=", 1)[1]
+want = ("\U0001F680 notes", "del\x7fname", 'quo"te', "new\nline")
+try:
+    import tomllib
+except ImportError:   # before 3.11: each row as written, and neither shape TOML refuses
+    ok = all(codex._toml_str(sys.argv[5] + "/" + n) + '="deny"' in value for n in want)
+    print("clean" if ok and "\\ud" not in value and "\x7f" not in value else "bad")
+else:
+    rows = tomllib.loads("t = " + value)["t"]
+    print("clean" if all(sys.argv[5] + "/" + n in rows for n in want) else "missing %r" % sorted(rows))
+PY
+mkdir -p "$FX/t5/s"
+for n in "$(printf '\360\237\232\200') notes" "$(printf 'del\177name')" 'quo"te' "$(printf 'new\nline')"; do : > "$FX/t5/$n"; done
+check "$(python3 -B "$T/fp_toml.py" "$B/harness_adapters" "$WT2" "$FX/t5/s" "$ME" "$FX/t5")" clean "odd names in a walked root (past the BMP, DEL, a quote, a newline): valid TOML, each denied"
+# a repo at HOME itself: main kept it writable and denied the rest of HOME, and so does this
+HR="$FX/homes/dot"; mkdir -p "$HR/.ssh"; : > "$HR/.gitconfig"; git init -q -b main "$HR"
+fp "$HR" - "$HR"
+row "write $HR" "$T/t.rows" 0 "CWD is HOME: writable"
+row "deny $HR/.ssh" "$T/t.rows" 0 "  its other entries denied, as main did"
+FP_BAD="$HR" fp "$HR" - "$HR"
+row "deny $HR/.ssh" "$T/t.rows" 0 "  and with a name TOML cannot spell beside them: the kept folder stays walked"
+row "deny $FX/homes/other" "$T/t.rows" 0 "  the other homes too"
+HN="$FX/homes/bare"; mkdir -p "$HN/.ssh"; git init -q -b main "$HN"
+fp "$HN" - "$HN"
+row "deny $HN/.ssh" "$T/t.rows" 0 "CWD is HOME with no git config: its entries denied too (main denied none)"
+FE="$FX/elsewhere/me"; mkdir -p "$FE"
+fp "$WT2" "$SC2" "$FE"
+row "deny $FE" "$T/t.rows" 0 "a HOME outside every homes root, no kept path in it: denied whole, as main did"
+cat > "$T/fp_real.py" <<'PY'
+# the brief's list, written out so a root dropped from the module's fails here: each this machine has is denied
+# whole by its real path, or walked if it holds HOME, and / never; both OSes, one case
+import os, subprocess, sys
+adapters, cwd, scratch, home = sys.argv[1:5]
+sys.path.insert(0, adapters)
+import codex
+rows = dict(reversed(x.split(" ", 1)) for x in subprocess.check_output(
+    [sys.executable, "-B", sys.argv[5], adapters, cwd, scratch, home, "real", ""], text=True).splitlines())
+kept = [k for k, v in rows.items() if v != "deny"]
+bad = []
+for d in map(os.path.realpath, ("/Volumes", "/tmp", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/var/tmp", "/run/user", "/mnt", "/media")):
+    if os.path.exists(d) and rows.get(d) != "deny" and not os.path.realpath(home).startswith(d + os.sep):
+        bad.append(d)
+for d in map(os.path.realpath, ("/Users", "/home")):
+    if rows.get(d) == "deny":
+        # denied whole, never listed (a root the run needs nothing in; a Mac's autofs /home, whose listing never returns
+        # to a launchd runner): closed, and wrong only where it holds HOME or a kept path
+        if os.path.realpath(home).startswith(d + os.sep) or any(k.startswith(d + os.sep) for k in kept):
+            bad.append("a homes root holding a needed path denied whole: " + d)
+        continue
+    try:
+        names = os.listdir(d) if os.path.isdir(d) else []
+    except OSError:
+        # a Mac's /home automount refuses a launchd job's listing (EPERM; the self-hosted runner, 2026-11-03, the other
+        # Mac's unpushed round), and fence_profile then denies the root whole: closed, as its docstring says
+        if rows.get(d) != "deny":
+            bad.append("an unlistable homes root left open: " + d)
+        continue
+    if d in rows:
+        bad.append("the homes root itself: " + d)
+    for n in names:
+        p = os.path.join(d, n)
+        if p not in rows and p not in codex.FENCE_SPARED and os.path.realpath(p) != "/" and not any(k.startswith(os.path.realpath(p) + os.sep) for k in kept):
+            bad.append(p)
+print(" ".join(sorted(set(bad))) + ("/ denied" if rows.get("/") else "") or "clean")
+PY
+check "$(python3 -B "$T/bounded.py" 60 "$T/fp_real.py" "$B/harness_adapters" "$WT2" "$SC2" "$ME" "$T/fp.py")" clean "the real roots: each one this machine has denied, / never"
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B -c 'import codex; print(sorted(codex.FENCE_ROOTS + codex.FENCE_HOMES))')" \
+  "['/Users', '/Volumes', '/home', '/media', '/mnt', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/run/user', '/tmp', '/var/tmp']" \
+  "  the list itself, on a machine that has few of them"
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B -c 'import codex; print(codex.child_env("/s", {"TMPDIR": "/x", "TERM_PROGRAM": "t"})["TMPDIR"], codex.child_env(None, {"TMPDIR": "/x", "TERM_PROGRAM": "t"})["TMPDIR"])')" "/s /x" \
+  "child_env: the scratch replaces the caller's TMPDIR; with no scratch the caller's stays (fence_profile's docstring says what it does then)"
+
 echo "the fence keeps a home-installed Codex readable (npm's user prefix on a Linux node: its helper re-runs Codex inside the sandbox)"
 NH="$T/npmh"; NP="$NH/.local/lib/node_modules/@openai/codex"; mkdir -p "$NP/bin" "$NH/.local/bin" "$NH/.ssh" "$T/nscratch"
 printf '{"name": "@openai/codex"}\n' > "$NP/package.json"; printf '#!/bin/sh\n' > "$NP/bin/codex.js"; chmod +x "$NP/bin/codex.js"
@@ -1576,7 +2332,7 @@ out=$(nprof "$NH/.local/bin/codex")
 case "$out" in *"\"$NPR\"=\"read\""*) r=kept;; *) r="missing: $out";; esac; check "$r" kept "  the npm package folder (its package.json) is read, through the bin link"
 case "$out" in *"/.ssh\"=\"deny\""*) r=denied;; *) r="open: $out";; esac; check "$r" denied "  the rest of the home stays denied (.ssh)"
 out=$(nprof "$T/no-such-codex")
-case "$out" in *node_modules*) r="kept: $out";; *) r=none;; esac; check "$r" none "  no codex found: nothing extra kept"
+case "$out" in *"node_modules/@openai/codex\"=\"read\""*) r="kept: $out";; *) r=none;; esac; check "$r" none "  no codex found: nothing extra kept"
 printf '#!/bin/sh\n' > "$NH/.local/bin/codex-solo"; chmod +x "$NH/.local/bin/codex-solo"; printf 'x\n' > "$NH/.local/bin/othertool"
 NBR=$(cd "$NH/.local/bin" && pwd -P)
 out=$(nprof "$NH/.local/bin/codex-solo")
@@ -1589,35 +2345,144 @@ case "$out" in *"\"$NPJ\"=\"read\""*) r="opened: $out";; *) r=closed;; esac; che
 case "$out" in *"\"$NPJ/sibling\"=\"deny\""*) r=denied;; *) r="open: $out";; esac; check "$r" denied "  the checkout's sibling stays denied"
 mkdir -p "$T/outside/bin"; printf '#!/bin/sh\n' > "$T/outside/bin/codex"; chmod +x "$T/outside/bin/codex"
 out=$(nprof "$T/outside/bin/codex")
-case "$out" in *outside*) r="kept: $out";; *) r=none;; esac; check "$r" none "  an install outside the home: nothing extra kept"
+case "$out" in *"outside/bin/codex\"=\"read\""*) r="kept: $out";; *) r=none;; esac; check "$r" none "  an install outside the home: nothing extra kept"
 unset NH NP NR NPR NBR NPJ
 
+echo "orca._login_terminal: token login execs via account run without putting secret on terminal create"
+check "$(HARNESS_ORCA_OWN="$T/orca-own.json" python3 - "$B/harness_adapters" <<'PY'
+import sys, types
+sys.path.insert(0, sys.argv[1])
+import orca
+calls = []
+orig_must = orca._must
+orca._must = lambda ctx, args, timeout=60: (calls.append(args), {"handle": "term-1"})[1]
+orca._account_tool = lambda ctx: "/path/to/account"
+ctx = types.SimpleNamespace(fail=lambda msg, rc=1: (_ for _ in ()).throw(RuntimeError(msg)))
+val = "standin-oat-orca"
+h1 = orca._login_terminal(ctx, "path:/wt", "w1", {"CLAUDE_CONFIG_DIR": "/h/.claude-acct-t", "CLAUDE_CODE_OAUTH_TOKEN": val},
+                          {"model": "sonnet", "effort": "high"}, label="seat-t")
+cmd1 = calls[-1][calls[-1].index("--command") + 1]
+h2 = orca._login_terminal(ctx, "path:/wt", "w2", {"CLAUDE_CONFIG_DIR": "/h/.claude-w"}, {"model": "sonnet"}, label="seat-w")
+cmd2 = calls[-1][calls[-1].index("--command") + 1]
+# the zero-argument _env of the adapter (every _call uses it) is intact beside _login_env
+assert isinstance(orca._env(), dict) and orca._login_env({"env": {}, "token_file": "/f"}) == {"CLAUDE_CODE_OAUTH_TOKEN": "/f"}
+print(h1 == "term-1", val not in cmd1, "/path/to/account run seat-t --model sonnet --effort high" in cmd1,
+      "-u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=/h/.claude-w claude --model sonnet" in cmd2)
+PY
+)" "True True True True" "  orca._login_terminal delegates token rows to account run without exposing secret"
+
+echo "one-sandbox S4: a build's command is refused a concurrent arm's box (the Codex arm shares the builders' user)"
+# By the rows, never a vendor sandbox run (the design's review item 21): two processes, each holding an arm's box under
+# a council run root, one made before a build's start and one after it, while the build's rows (fence_profile) are
+# read in a third; the run root is one of the build's fixed roots and holds no worktree, so it is denied whole and a
+# box made after the start is denied too. Council's own default root is one of those fixed roots.
+cat > "$T/armhold.py" <<'PY'
+import os, shutil, sys
+run = os.path.join(sys.argv[1], "council-%d" % os.getpid())
+box = os.path.join(run, "arms", "codex", "box")
+os.makedirs(os.path.join(box, "copy"))
+open(os.path.join(box, "copy", "brief.md"), "w").write("the arm's copy\n")
+print(box, flush=True)
+try:
+    sys.stdin.read()   # held until the case lets go
+finally:
+    shutil.rmtree(run, ignore_errors=True)
+PY
+cat > "$T/twoproc.py" <<'PY'
+import os, subprocess, sys, codex
+root, wt, hold = sys.argv[1], sys.argv[2], sys.argv[3]
+fixed = codex.FENCE_ROOTS
+codex.FENCE_ROOTS = (root,)
+
+def arm():
+    p = subprocess.Popen([sys.executable, hold, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    return p, p.stdout.readline().strip()
+
+def nearest(prof, path):
+    """The row nearest PATH, itself or a folder above it: what Codex applies to a read of it."""
+    p = os.path.realpath(path)
+    while True:
+        for v in ("deny", "read", "write"):
+            if '"%s"="%s"' % (p, v) in prof:
+                return v
+        if p == os.sep:
+            return None
+        p = os.path.dirname(p)
+
+arms = []
+try:
+    arms.append(arm())
+    prof = " ".join(codex.fence_profile(wt, None))   # the build's start, while the first arm runs
+    arms.append(arm())
+    print(nearest(prof, arms[0][1]), nearest(prof, arms[1][1]), all(os.path.isfile(b + "/copy/brief.md") for _, b in arms),
+          nearest(prof, wt))
+finally:
+    for p, _ in arms:
+        p.communicate("")
+print(("/private/tmp" if os.path.isdir("/private/tmp") else "/tmp") in fixed, [os.path.exists(b) for _, b in arms])
+PY
+mkdir -p "$T/council-root"
+check "$(PYTHONPATH="$B/harness_adapters" python3 -B "$T/twoproc.py" "$T/council-root" "$CW" "$T/armhold.py" 2>&1)" "deny deny True write
+True [False, False]" \
+  "  both arms' boxes, made before and after the build's start, lie under a denied row; the build's own worktree stays writable; council's default run root is a fixed root"
+
+fi   # the portable part, to the live fence
+
+if want darwin; then   # the darwin part: the live fence
 echo "the fence, live: codex sandbox under the start's permissions profile (no model call)"
 if command -v codex > /dev/null 2>&1 && [ "$(uname)" = Darwin ]; then
-  # a home with a key in it, and a repo under it with a worktree inside the repo
-  FH="$T/fhome"; mkdir -p "$FH/.ssh" "$FH/.codex" "$T/fscratch"; echo SECRET > "$FH/.ssh/id_test"
-  FR="$FH/projects/r"; git init -q -b main "$FR"; printf -- '- physical: none\n' > "$FR/AGENTS.md"
+  # a home with a key in it, and a repo under it with a worktree inside the repo; in a folder of its own in
+  # /private/tmp, since the root holding HOME is walked and a Mac's busy $TMPDIR (8127 entries on one) made a
+  # profile seatbelt refused, "Argument list too long" (round 5's check)
+  LT=$(mktemp -d /private/tmp/fence-live-XXXXXX)
+  FH="$LT/fhome"; mkdir -p "$FH/.ssh" "$FH/.codex" "$LT/fscratch"; echo SECRET > "$FH/.ssh/id_test"; echo SECRET > "$FH/br[a]ck"; : > "$FH/p*"   # glob names: the sixth review
+  echo SIBLING > "$LT/fsibling"
+  FR="$FH/projects/r"; git init -q -b main "$FR"; printf -- '# Test repository\n' > "$FR/AGENTS.md"
   git -C "$FR" add -A; git -C "$FR" -c user.email=t@t -c user.name=t commit -qm init
   FW="$FR/trees/w"; git -C "$FR" worktree add -q -b claude/laptop/w "$FW"
   HOME="$FH" python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import codex; print(json.dumps(codex.fence_profile(sys.argv[2], sys.argv[3])))' \
-    "$B/harness_adapters" "$FW" "$T/fscratch" > "$T/fence.json"
-  sbx() { python3 - "$T/fence.json" "$@" <<'PY'
+    "$B/harness_adapters" "$FW" "$LT/fscratch" > "$T/fence.json"
+  # HOME here sits under $LT, so the temp root holding $LT is walked: a real HOME's profile for what comes after the build
+  HOME="$REAL_HOME" python3 -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import codex; print(json.dumps(codex.fence_profile(sys.argv[2], sys.argv[3])))' \
+    "$B/harness_adapters" "$FW" "$LT/fscratch" > "$T/fence2.json"
+  # made after the profile was built (D1-B's point), in a temp root that holds no kept path: the one holding $T is walked
+  TR="$(cd "$LT" && pwd -P)"; for PD in /private/tmp /private/var/tmp; do case "$TR/" in "$PD"/*) ;; *) break ;; esac; done
+  PT=$(mktemp "$PD/fence-XXXXXX"); echo LATE > "$PT"
+  sbx() { python3 - "${FJSON:-$T/fence.json}" "$@" <<'PY'
 import json, os, subprocess, sys
 argv = ["codex", "sandbox"] + json.load(open(sys.argv[1])) + ["--"] + sys.argv[2:]
-r = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, HOME=os.environ["FH"], CODEX_HOME=os.environ["FH"] + "/.codex"))
-print(r.returncode, (r.stdout.strip().splitlines() or [""])[-1])
+r = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, HOME=os.environ["FH"], CODEX_HOME=os.environ["FH"] + "/.codex", TMPDIR=os.environ["FS"],
+                                                    GIT_CONFIG_GLOBAL="/dev/null"))   # the fixture's own sits in the denied $T
+print(r.returncode, (r.stdout.strip().splitlines() or r.stderr.strip().splitlines() or [""])[-1])
 PY
   }
-  export FH
-  check "$(sbx cat "$FH/.ssh/id_test" | cut -d' ' -f1)" 1 "  the home folder's .ssh key unreadable under the fence"
-  check "$(sbx cat "$FW/AGENTS.md")" "0 - physical: none" "  the worktree readable"
+  refused() { case "$1" in "1 "*"Operation not permitted"*) echo refused ;; *) echo "$1" ;; esac; }   # never a missing path's rc 1
+  export FH FS="$LT/fscratch"
+  check "$(refused "$(sbx cat "$FH/.ssh/id_test")")" refused "  the home folder's .ssh key unreadable under the fence"
+  check "$(refused "$(sbx cat "$FH/br[a]ck")")" refused "  an entry named like a glob unreadable (its row escaped)"
+  check "$(refused "$(sbx cat "$LT/fsibling")")" refused "  a file beside the scratch in its temp root unreadable"
+  check "$(refused "$(FJSON="$T/fence2.json" sbx cat "$PT")")" refused "  one made after the profile was built in a temp root holding no kept path"
+  rm -f "$PT"; PT=
+  check "$(FJSON="$T/fence2.json" sbx cat "$FW/AGENTS.md")" "0 # Test repository" "  the control: that profile loads, the worktree readable"
+  check "$(FJSON="$T/fence2.json" sbx git -C "$FW" rev-parse --abbrev-ref HEAD)" "0 claude/laptop/w" \
+    "  git in a linked worktree under a temp root (that root walked; a row on it gave Invalid path, round 5)"
+  check "$(refused "$(sbx ls /private/var/tmp)")" refused "  /private/var/tmp refused"
+  if [ -d /Users/Shared ]; then check "$(sbx ls -d /Users/Shared)" "0 /Users/Shared" "  /Users/Shared readable: no one's home, spared as main left it"; fi
+  OH=$(for d in /Users/*; do case "$d" in (/Users/Shared|"$REAL_HOME") ;; (*) [ -d "$d" ] && echo "$d" && break ;; esac; done)
+  if [ -n "$OH" ]; then check "$(refused "$(sbx ls "$OH")")" refused "  another home refused"; fi
+  check "$(refused "$(sbx ls /Volumes)")" refused "  /Volumes refused"
+  check "$(sbx cat "$FW/AGENTS.md")" "0 # Test repository" "  the worktree readable"
   check "$(sbx git -C "$FW" rev-parse --abbrev-ref HEAD)" "0 claude/laptop/w" "  git runs in it"
-  check "$(sbx touch "$FW/new" "$T/fscratch/new" | cut -d' ' -f1)/$(sbx touch "$FR/x" | cut -d' ' -f1)" "0/1" "  the worktree and the scratch dir writable, the checkout above read-only"
+  check "$(sbx touch "$FW/new" "$LT/fscratch/new" | cut -d' ' -f1)/$(sbx touch "$FR/x" | cut -d' ' -f1)" "0/1" "  the worktree and the scratch dir writable, the checkout above read-only"
   check "$(HOME="$FH" CODEX_HOME="$FH/.codex" codex sandbox -- cat "$FH/.ssh/id_test" 2>/dev/null)" "SECRET" "  the control: without the profile the same read succeeds"
-  unset FH
+  unset FH FS
 else
   echo "  skip no codex here, or not macOS (seatbelt): the live fence runs on a Mac with Codex"
 fi
+fi   # the darwin part: the live fence
 
+if [ -s "$T/bounds.log" ]; then   # a call the bound left: what it was doing (bounded.py)
+  echo "  FAIL a harness call ran past its bound:"; sed 's/^/    /' "$T/bounds.log"; fails=$((fails + 1))
+fi
 [ "$fails" = 0 ] && echo "test_harness: all passed" || echo "test_harness: $fails FAILED"
 [ "$fails" = 0 ]

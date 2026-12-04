@@ -50,6 +50,7 @@ file's own git, road 3 not asked. Python 3.9, stdlib.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -393,16 +394,121 @@ def reflog_fork(repo, branch, tip, main):
     return fork
 
 
+# An `--after` word: BRANCH, of the run's own repo, or REPO:BRANCH, a predecessor in another repo (chrome-run-gaps,
+# 2026-11-19: a scope repo's step waited on a regatta branch, judged in its own clone, which never held it, and read
+# "waiting not on origin yet" after the regatta PR merged). REPO is the queue's repo word (dispatch-queue's
+# repo_word): relative to the projects folder, which differs per host, or absolute. A branch holds no `:`, so the
+# last one splits them; no `..` part, so the word names a checkout under its own spelling only.
+AFTER_RE = re.compile(r"(?:(/?[A-Za-z0-9._-][A-Za-z0-9._/-]{0,199}):)?(claude/[A-Za-z0-9._/-]{1,200})")
+
+
+def after_word(word):
+    """(repo word or "", branch) of an `--after` word, or None when it is neither form."""
+    m = AFTER_RE.fullmatch(str(word or ""))
+    if not m or (m.group(1) and ".." in m.group(1).split("/")):
+        return None
+    return (m.group(1) or "").rstrip("/"), m.group(2)
+
+
+def after_repo(word, repo):
+    """The checkout an `--after` word's predecessor is judged in: REPO (the run's own) for a bare branch, else the
+    word's repo, relative to the core's projects folder (the home folder's projects without a core)."""
+    w = after_word(word)
+    if not w or not w[0]:
+        return str(repo)
+    if w[0].startswith("/"):
+        return str(after_here(w[0]))
+    return str(_projects() / w[0])
+
+
+def _projects():
+    c = core()
+    return Path(getattr(c, "PROJECTS", None) or Path.home() / "projects")
+
+
+def after_here(path):
+    """PATH, an absolute repo spelling, as this host spells it: one that exists here is itself; one under another
+    host's projects folder (a brief written on another Mac, `/Users/<them>/projects/regatta`) is the same part under
+    this host's projects folder, which a brief's other host never shares (the landing review). Else PATH unchanged."""
+    p = Path(path)
+    if p.exists():
+        return p
+    base = _projects()
+    parts = p.parts
+    for i in range(1, len(parts) - 1):   # left to right, the first that exists: a repo may hold a folder of that name
+        if parts[i] == base.name:
+            cand = base.joinpath(*parts[i + 1:])
+            if cand.exists():
+                return cand
+    return p
+
+
+def after_canon(word, repo):
+    """WORD as the queue spells it for a run of REPO: the bare branch when it names REPO itself, else REPO:BRANCH with
+    the repo relative to the core's projects folder (absolute outside it), as dispatch-queue's repo_word writes it — so
+    a brief's absolute spelling and the entry's word compare equal on any host (the build review). A word that does
+    not parse comes back as it is."""
+    w = after_word(word)
+    if not w or not w[0]:
+        return word
+    try:
+        p = Path(after_repo(word, repo)).resolve()
+        if p == Path(repo).resolve():
+            return w[1]
+        base = _projects().resolve()
+    except (OSError, RuntimeError):   # a link loop: the word as typed, which enqueue judges
+        return word
+    try:
+        rel = str(p.relative_to(base))
+    except ValueError:
+        rel = str(p)
+    return "%s:%s" % (rel, w[1])
+
+
+BRANCH_IN = re.compile(r"claude/[A-Za-z0-9._/-]{1,200}")
+
+
+def brief_afters(text, repo):
+    """The predecessors a brief's `After:` line text names, in order, each as the queue spells it (after_canon). A whole
+    REPO:BRANCH token is a predecessor in another repo; any other token gives each claude/* name in it, bare, as before
+    chrome-run-gaps (`#822:claude/x`, `~/…:claude/x`, a bare URL). Tokens split at spaces and at `,` `;` `+` `|`, so
+    `claude/a,claude/b` is two names (the landing review: the grep kept only the last); a markdown link's URL counts only where its text names no claude/* branch, so a URL never adds a bare name beside its text's REPO:BRANCH, and quotes,
+    backticks, stars, brackets and parens around a token are no part of it."""
+    out = []
+    for line in str(text or "").splitlines():
+        # a link's text names the predecessor where it names any claude/* branch; else its URL does (the second review:
+        # `[the needs-chrome branch](…/tree/claude/x)` named one, and dropping every URL dropped it)
+        line = re.sub(r"\[([^\]]*)\]\(([^)]*)\)",
+                      lambda m: m.group(1) if BRANCH_IN.search(m.group(1)) else "%s %s" % (m.group(1), m.group(2)), line)
+        for tok in re.split(r"[\s,;+|]+", line):
+            while True:   # until stable: "`R:claude/x`." keeps its backtick past one pass (the finish review)
+                t = tok.strip("`*()[]\"'<>").rstrip(".:!?")
+                if t == tok:
+                    break
+                tok = t
+            if not tok:
+                continue
+            if after_word(tok) and ":" in tok:
+                names = [after_canon(tok, repo)]
+            else:
+                names = [m.rstrip(".") for m in BRANCH_IN.findall(tok)]
+            for n in names:
+                if n and n not in out:
+                    out.append(n)
+    return out
+
+
 def _sha_of(s):
     return (s.get("sha") if isinstance(s, dict) else s) or ""
 
 
-def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
+def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required_tip=""):
     """(verdict, why, new_sighting) for BRANCH of REPO against origin/<main> (the module's header). SIGHTINGS:
     {"sha", "fork"} (or a bare sha) seen on the branch while main lacked it; SEEN: the tip recorded at enqueue
     whatever it was (it tells a branch deleted from origin from one never pushed). GITHUB: ask road 3 — always
     when FETCH (the default); "cached" asks it at most once per GH_RECHECK per branch, through the proof file
-    (helm's state(), which never fetches)."""
+    (helm's state(), which never fetches). REQUIRED_TIP: a finish's queued tip, included among the candidates
+    and known tips; a content proof must hold that tip, never just an older local copy."""
     if not (Path(repo) / ".git").exists() and not _out(repo, "rev-parse", "--git-dir"):
         return "unknown", "no clone of the repo here", None
     import time  # noqa: PLC0415
@@ -419,7 +525,7 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
         # every tip known to this reader, for roads 0, 2 and 3: a sighting or SEEN recorded but not here leaves
         # them unable to say the branch did nothing since (the third review: with every ref gone, a PR matched
         # by name alone proved work it never held)
-        recorded = [x for x in [_sha_of(s) for s in sightings] + [seen] if x]
+        recorded = [x for x in [_sha_of(s) for s in sightings] + [seen, required_tip] if x]
         missing = [x for x in recorded if not _exists(repo, x)]
         known = list(dict.fromkeys(tips + archived + [x for x in recorded if x not in missing]))
         # road 0: a landing this Mac proved before (the proof file), while the branch has done nothing since
@@ -432,6 +538,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
         if local:
             cands.append((local, reflog_fork(repo, branch, local, m)))
         cands += [(_sha_of(s), (s.get("fork") if isinstance(s, dict) else None) or None) for s in sightings if _sha_of(s)]
+        if required_tip:
+            cands.append((required_tip, None))
         new = None
         if live and not _anc(repo, live, m):
             new = {"sha": live, "fork": _must(repo, "merge-base", live, m).strip()}
@@ -456,6 +564,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None):
                 # a tip that descends from this candidate with work beyond it: the branch went on after the work
                 # that landed, and a successor started now would lack it (the third review)
                 if at and any(t != sha and _anc(repo, sha, t) and changed(repo, sha, t) for t in tips):
+                    at = None
+                if at and required_tip and (required_tip in missing or not held_by(repo, required_tip, sha)):
                     at = None
             except Unknown as x:
                 cand_unknown = cand_unknown or str(x)
@@ -515,9 +625,19 @@ def reset():
 
 if __name__ == "__main__":
     # landed.py judge REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]: one line, `<verdict> <why>`;
+    # BRANCH may be an --after word, OTHER:BRANCH, judged in OTHER's clone (after_repo);
     # landed.py sighting REPO BRANCH: the JSON enqueue records; landed.py main REPO: the main's name;
     # exit 0 landed, 3 waiting or gone, 4 unknown (never 1: a crash exits 1, AGENTS.md's probe trap)
     a = sys.argv[1:]
+    if len(a) >= 3 and a[0] == "canon":   # landed.py canon REPO WORD...: each --after word as the queue spells it
+        for w in a[2:]:
+            print(after_canon(w, a[1]))
+        sys.exit(0)
+    if len(a) == 2 and a[0] == "brief-afters":   # landed.py brief-afters REPO < the After: lines' text: one name a line
+        # bytes, never the locale's decoding: a non-UTF-8 byte in a brief crashed a UTF-8 shell's read (the finish review)
+        for n in brief_afters(sys.stdin.buffer.read().decode("utf-8", "surrogateescape"), a[1]):
+            print(n)
+        sys.exit(0)
     if len(a) == 2 and a[0] == "main":
         print(main_name(a[1]))
         sys.exit(0)
@@ -525,6 +645,9 @@ if __name__ == "__main__":
         print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]", file=sys.stderr)
         sys.exit(2)
     verb, repo, br, rest = a[0], a[1], a[2], a[3:]
+    if verb == "judge" and after_word(br):
+        # an --after word as dispatch carries it: REPO:BRANCH is judged in that repo's clone here (after_repo)
+        repo, br = after_repo(br, repo), after_word(br)[1]
     fetch, seen, sights = "--no-fetch" not in rest, "", []
     for i, x in enumerate(rest):
         if x == "--seen" and i + 1 < len(rest):

@@ -2,6 +2,129 @@
 
 ## Unreleased
 
+- `sparks` restores intake stdin and both log streams even when its caller closed standard
+  descriptors. A held intake pass lock stays quiet on a hand run unless verbose, and says
+  the whole pass is left to its owner; background runs keep their dated status line.
+- The weekly schedule suite checks its recorded capped child PID and leaves an unrelated
+  matching process alive, so sibling suites cannot make its cleanup assertion fail. The main
+  check prints the schedule's failing assertions and log tail instead of only its final count.
+
+- An intake argv word starting `~` expands as `notify`'s command does (an unknown user's word
+  fails its own entry, never the pass, and a label the log cannot encode is an invalid entry); an empty intake list opens
+  no log; a wrong `intake` value in the config (`{}`, `null`, `false`) is logged as an invalid list,
+  as the same value in `SPARKS_INTAKE` was.
+- `sparks` runs the private config's `intake` argv commands before listing the inbox, after its
+  host check and under its pass lock. Each gets 60 seconds under one deadline, startup included;
+  stdout and stderr go to the log, and a failure leaves the pass running. SIGINT, SIGTERM, SIGHUP
+  and SIGQUIT kill the intake's process group before the lock goes (one the caller ignored, as
+  nohup does, stays ignored), a descendant in its process group never outlives its leader (a pass
+  started with SIGCHLD ignored included), and cleanup never waits on a
+  blocked exec. `SPARKS_INTAKE` supplies a JSON override, and `'[]'` takes no lock; dry runs and
+  lookups execute nothing, and `--chain --dry-run` and `--session-start --dry-run` now start
+  dry passes (they started real ones before). Portable cases in `tests/intake.py`.
+- `sparks` runs whisper with `-mc 0` (no earlier text as the next window's prompt): two meeting recordings of 2026-11-25/27 fell into repetition loops with VAD on; rerun so, the 23-minute one came back loop-free.
+- `sparks`, `sextant-run` and the redaction bench load through the core's `common.load_source` (sparks falling back to the loader's own steps on a core without it); `soundings` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- `sparks`' memo launch merges its PR at the commit it pushed (`merge_pr_waiting`'s `head`), so a push onto that branch meanwhile is GitHub's 409, never merged (queue-no-eat R11).
+- `principal run --commit REF` passes the commit to `council run`, so a re-run's arms read the brief's commit, not a HEAD
+  holding the blind drafter's probes.
+- The portfolio's `_repo_policy` no longer reads a contract's `physical:` line or a candidate's `physical` key (the
+  field retired on 2026-11-07); of the target repo, `can_build` now asks only that it resolve, and a refusal says so.
+- The architects' shared body teaches a step written in parts: a bold title, one sentence and every field on its first line,
+  `status:` last, then its parts as sub-bullets of at most 30 words, which the Course page draws as a card (keel-requirements S2).
+- google-models: the portfolio's Gemini default model, where the rate table names none, is `gemini-4-neon` (the
+  typed agy build's), was `gemini-4-argon`.
+- renders-plan S2: the decks carry the plan. `pitch check` gains `plan.carried`: each deck of a document holding
+  `## The plan` shows its four anchors on screen (the total, the first step's date, the date to answer by, the date we
+  will know by), and no slide, notes included, holds a whole date or money figure the body lacks; the anchors stand as
+  the deck's pins, so `claims.table` asks no entry of a plan's deck. Failing roots `mixed` and `stale`; `undated`
+  fires it too. The title rule passes a plan's sentences: some seventy plan verbs in their base form only, a numbered
+  plural subject (`Steps 1 and 2 ship by 14 March`) unless a noun follows its verb, `May` after a day read as the month
+  (the design's 70 held-out labels all refused now), and a refused title whose verb is known is told where the verb
+  must sit, and keeps the `extra_verbs` road only where another word may be the verb (renders S7 (a)). `/captain` gives each part of the plan its slide;
+  `/pitch`'s occasion table sends a reader alone the captain page, one who asks for something short the commodore
+  re-cut to the plan (D2-C), and offers a room the silent read; method.md sections 1 and 2 follow, name their
+  investor-sourced rows, and hold "Formats accumulate" (D3); config.md notes `layout.head_px` for a long title.
+  The build review's round of 2026-11-21: a colon is a kicker only with a space after it and a plan word before it
+  (`Members left: 12 of 40` and `8:30` pass, as on main); the steps are the table headed as the template heads it, and
+  a non-review's other tables state no step; `$1.2 million` is `$1.2M`; a rate `a month` explains its figure; time in
+  words is a cost; steps that cost no money name no money total; a malformed slide is the builder's refusal, not a
+  crash; a non-review's date to answer by is its earliest; `pitch review` takes `--config`. Its second round: a dash
+  between spaces is a kicker too, and a head holding its own verb (`Staff left: 3 of 12`) never one; a numbered subject's
+  verb takes no closing year, bare month or time phrase as its object; steps that cost no money do not add up to money
+  `It costs` spends; a total set apart after its parts counts once; a cell naming only a rate is a finding; a long
+  cost wraps on a phone. Its last fix round undoes four regressions against main: a colon or dash, spaced or not, is a
+  kicker unless a digit stands on both sides (`Plan—the next three months` is refused again, `Release 1 - 2 ships in
+  March` passes again); a head ending on its plan word (`Costs review:`) is a kicker, not a clause; with no step money,
+  `It costs` spends only a figure it opens with or takes `of` or `from`; and money after `at` is a rate only after a
+  count or before its unit (`Phase 2 developer at $2.4K` is the step's amount). Its review: a head holding an auxiliary
+  (`Can't launch:`) is no kicker, and the date to answer by is the need's earliest from the review on, never a date
+  it refers to. The finish review: a closing ISO date or year-month is a closing year, a one-letter head (`S5`) is no
+  plural subject and is told it names a step, a kicker's head counts toward a short title, a preposition between a
+  count and its time word is no time spent (`two quotes by Friday`; `two on-call shifts` still is), a free word
+  leading an unknown cost states none (`nothing; the shelf is donated` still does), a count times a figure (`2x $600`, `$1.2 million × 2`)
+  is a rate unless `=` or an amount set apart first gives the step's amount, and in `It costs` a part after the first
+  colon is no total; the sum of the parts before it is, wherever a colon stands (`$1.2K for tags, $2.4K for the page.
+  Total: $3.6K`), and after the colon so is a figure named the total (`Total: $3.6K`, `$3.6K in all`), else behind
+  a plain label the figure a spend word names (`The grant: $9K, of which we spend $3.6K`); what the money is drawn
+  on (`Within the $9K grant:`, `$3.6K of the $9K grant`) and a rate never are, even where they equal the steps' sum,
+  while a bare `of` before a figure is the spend's own (`A spend of $3.6K:`) and a rate is no part. A curly
+  apostrophe in a kicker's head is the straight one, a pronoun and its verb are no kicker (`We launch — on 12 May`), a noun-like subject (`People review cycle`) holds a noun-like verb
+  to its object, a Title Case `May` after a label's number (`Step 3 May Slip a Week`) is the auxiliary, a closed
+  `## The plan ##` is the plan, and `plan.carried` holds a slide's ordinal or capitalised date (`by 29th March`,
+  `BY 4 DECEMBER`) to the body; it ends the body at the first open-feedback marker keel reads after the last
+  D-item (or, after one, a lead that says feedback goes `below`), and a range (`6–20 June`, `$1.3–1.7K`,
+  `$1,200–1,500`) states both its ends. Its edges are TODO.md [renders-s2-edges].
+- renders-plan S2's landing review: `plan.dated` refuses a month-first or ordinal date in the need or the
+  `We will know by` label (write the day first), a month then a count (`the April 12-hour shift`) excepted;
+  a step whose first cell is `-` is a step; `plan.carried` reads every fence but the deck's as stated, a date
+  the body writes as an ordinal included, and no HTML comment; a title opening with a plan verb used as a
+  noun keeps the `extra_verbs` road in its advice.
+- renders-plan S1: the captain review puts the plan first (D1-A). `skills/captain/TEMPLATE.md` and `SKILL.md` hold five
+  sections (The answer, The plan, Where things stand, Why not another way, Decisions), the plan's seven parts, a new test
+  for a line (could the person who does step 1 start from it tomorrow), one capped step for an open question, and the deck
+  fence behind a `---` rule above the open-feedback line, so keel's answer form no longer shows the slides as feedback.
+  `pitch check` and `pitch review` gain `plan.block` and `plan.dated` (from the design's `plan_check.py`, its cells split by
+  `_cells`, an unreadable title date read as before the cutover) and `captain.contrast`; `review.sections` and
+  `review.options` follow the cutover, `review.plan_from` (2026-12-01 by default), so an older review checks as before.
+  `pitch memo` gives the plan's steps table a class and its nowrap and 560 px CSS, only where `## The plan` is. Three
+  plan-first passing roots (`plan`, `pilot`, `spike`) and four failing ones.
+- council-arms-whole: `principal run` and `principal examine` no longer pass `--timeout` unless asked: council bounds each arm
+  itself (1800 s for Claude and Codex, 3000 s for Gemini), where the 1200 s every arm had ended the first real sounding's Codex arm.
+- `/sounding --principal` runs a preflight before any spawn: `principal run --check` asks wharf's `council run
+  --check` and, when no arm would start (a confidential scope's home, broken fences, no CLI, off macOS), exits 3
+  with each arm's reason and the ways forward, picked by what refused (a torn registry told from a confidential scope by the
+  core's `registry_unreadable()`; a scope's council allowlist where that list refused), and the skill stops with nothing spent. No synthesis head is spawned on `principal
+  examine`'s `answered: 0` unless the owner asks; examine prints each arm's state and reason there, and the ways
+  forward, `principal run --again` for an arm that failed or timed out (principal-preflight, 2026-11-16).
+- The architects' shared body gains `## Requirements` after Goals (a design carries it, a proposal may, research does not):
+  the R family in the Legend, the line grammar, `meets:` on the step line, the priority rule and the section's own cap
+  (keel-requirements S5).
+- Align the sounder's shared architect instructions with blueprint step terminology.
+
+- The captain template's D-items and the sounding brief carry the trade-offs table, a row per option with when its
+  outcome shows (wharf's `agents/architect.md`; d-tradeoffs, 2026-11-08).
+
+- Sounding candidates no longer require a `physical:` contract field; proposal readiness, local checkout and queue caps still gate starts. Shared architect guidance drops that repo-wide held class.
+
+- `sextant portfolio` and `soundings admit` (Evolve S6): `portfolio` reads `candidates.json` and the North Star
+  through S4's `sextant north-star check|show --json` (never parsing `north-star.json` directly), merges open-scope
+  shared causes while keeping confidential scopes fenced and blocking cross-scope merges that touch them, applies
+  `.studio-brake`, `<25%` headroom and 4-week `error_budgets` freezes, checks each provider's week-to-date loop spend
+  (`claude` across hosts from `usage-report` CSVs with a missing loop host marked `unknown`, `codex` and `gemini`
+  from the gate token log or S13's harness/agy records and `rates.json`, an unread provider marked `unknown`, refused
+  and red on G6), writes and reconciles `RESERVATION` rows in plumb's state, ranks within each goal with non-scalar
+  `goal_tradeoffs`, displacement, `framework_share`, one deterministic counterfactual `control` slot per week and a
+  five-decision memo cap, and writes `plan.json`. `soundings admit` admits unattended soundings under `fcntl.flock`
+  (its lock in this host's state, `SOUNDINGS_LOCK_DIR`, never beside the queue in the vault) with an append-only `START` ledger (`soundings-starts.jsonl`, dropped entries refunding no quota), enforcing 2
+  admitted per rolling 7 days, 3 scheduled or launched per 7 days and 5 open while keeping the cap's waiting words.
+  The landing review: the Claude meter reads usage-report's `cost`, `day` and `project` columns and only the loop's
+  `evolve-<action_id>` branches, an unread usage folder is `unknown`; eligibility fails closed (unread headroom parks,
+  a repo not readably `physical: none` is not built, a torn workflow.json lands held, a candidate naming no paths is
+  proposed, `./` is dropped without eating a leading dot, the two predicate libs are Ring 0); a same-cycle re-run no
+  longer counts its own held reservations twice and releases what it stops starting; an ask credit is kept only for
+  a candidate that starts, keyed by its action so its own re-run keeps it; a control slot is taken only while the
+  5-decision memo has room; and `admit` repairs a start row whose queue entry was never saved, for the proposal
+  that row names only, still under the week and open caps.
 - `bin/principal` refuses `$PRINCIPAL_COUNCIL` to an unattended caller, as council refuses its own override, and its
   `check` reads a row's `timed out` as the record's `timeout` (the finish review).
 - `sextant north-star init|show|check` (Evolve S4): the deployment's North Star in `sextant/north-star.json` of the regatta config dir, a link to wherever the owner keeps it, never validated by the core's config check. `init` writes only what is decided: the builds cap (3 a week, $45 list), the soundings cap (2 a week), the three weekly ceilings in the owner's units (Claude $10 effective, Codex $150 list, Gemini $350 list; `show` prints the other column at the week's ratio; a provider key it does not know, or one left out, makes the file unusable, as a ceiling only narrows), one control slot a week and `meta.trials_in_flight` 1, both marked in their provenance as the design's defaults, no framework-share reservation, goals from a Markdown file's Goals bullets (outcome only), the ventures' status and gates; it refuses to overwrite without `--force` (which keeps the replaced file beside it as `north-star.json.prev`, an older one moved to `.prev.1`, `.prev.2` …), refuses a link into a folder that is missing (an unmounted drive) and writes through the config dir's link. `show` prints each ceiling in both columns from `cost-ratio.json` (a list figure for a Claude ceiling, an effective one for the others), never inventing a column: a ceiling whose ratio key (`ratio_key`, the provider's own by default; Gemini's is `agy-gemini`) the file does not name reads unknown, not pay-per-use. `init` exits 5 when it refused and wrote nothing. `check` exits 0 (a goal has an outcome, measure, horizon and a numeric priority: strategic allocation permitted), 3 (none, or no file: maintenance only, strategic allocation blocked) or 4 (unreadable, off-shape, or a link that leads nowhere). `status()` and `memo_line()` are the entry points for the barrier and the memo. Replaces the strategy record's `sextant goals --check`, `launch --arm` and `north-star.md`.

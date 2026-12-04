@@ -97,6 +97,7 @@ ROOT = Path(os.environ.get("KNOWLEDGE_NUMBERS_ROOT") or (
 KNOWLEDGE = {n for n in (LAYER_NAME, VAULT_NAME) if n}
 WEEK = 7 * 24 * 3600
 CONFIDENTIAL = "(confidential)"   # a confidential scope's project, counted, never named (S4)
+UNREADABLE = "(registry unreadable)"   # memory links not judged: a torn registry names no confidential scope
 
 
 def git(repo, *args):
@@ -180,8 +181,8 @@ def course_goals(now, root=None, projects=None):
         if "course" not in data:
             out = []
             for r in listing():
-                if not r.get("keel"):
-                    continue
+                if not r.get("keel") or r.get("branch_only"):
+                    continue  # a branch-only Course row's path is a pin key, which `keel parse` cannot read
                 d = keel_json("parse", r["path"]) or {}
                 m = FIRST_ANSWER.search((d.get("keel") or {}).get("line") or "")
                 out.append((r, m and dt.datetime.strptime(m.group(1), "%Y-%m-%d").timestamp(),
@@ -293,9 +294,15 @@ def memory_homes():
     """{registry key: the memory/ folder that repo's memory links into} for each repo of a scope
     flagged confidential: its knowledge repo's, the scope's anchor (knowledge-layers D1). Every
     other repo's home is the vault's memory/. The same rule as atlas's knowledge-home, read by flag
-    through the core's scope readers; {} when the registry cannot be read. A confidential scope with
-    no anchor (a glob first) has no home: its repos map to None, unlinked wherever they link."""
-    repos, scopes = common.scope_registry()
+    through the core's scope readers; {} with no registry file, None when one is there and cannot be
+    read: a torn registry reads as no scopes, which would judge a confidential repo linked into the
+    vault as linked (AGENTS.md's trap: a fence that reads the registry through scope_registry()
+    fails open on a torn file). A confidential scope with no anchor (a glob first) has no home: its
+    repos map to None, unlinked wherever they link."""
+    reg, torn = common.read_registry()   # the registry and registry_unreadable()'s verdict, from one parse
+    if torn:
+        return None
+    repos, scopes = (reg or {}).get("repos") or {}, (reg or {}).get("scopes") or {}
     out = {}
     for s in scopes.values():
         if not (isinstance(s, dict) and s.get("confidential") is True):
@@ -315,7 +322,8 @@ def memory_unlinked(now, dirs=None, fence=None):
     project on two logins counts once, unlinked if any login's memory is. A slug no ~/projects dir
     (or one under a folder of repos) accounts for is listed as the slug. With `fence` (the core's
     gather_fence), a confidential scope's project is listed as `(confidential)`, once per project,
-    and one outside the scope asked for not at all."""
+    and one outside the scope asked for not at all. A registry that cannot be read lists
+    `(registry unreadable)` alone: which home a memory belongs in is unknown, so no link is judged."""
     if VAULT is None:  # no vault named (atlas/vault): nothing to link into, so nothing to count
         return []
     names = {}
@@ -324,6 +332,9 @@ def memory_unlinked(now, dirs=None, fence=None):
             names.setdefault(slug(top), str(top.relative_to(PROJECTS)))  # shallower path wins
     vault_memory = (VAULT / "memory").resolve()
     homes = memory_homes()
+    if homes is None:
+        print("knowledge-numbers: the registry cannot be read — memory links not judged", file=sys.stderr)
+        return [UNREADABLE]
     folders = {}  # (real projects dir, repo slug) -> any folder of it has a transcript this week
     for d in (dirs if dirs is not None else claude_dirs()):
         # Real path: a second login dir and Orca's profile link `projects` to ~/.claude's, so
@@ -460,7 +471,7 @@ def this_host():
 
 def ship_records(plans):
     """[{plan, ship, bp, tasks, last, sessions, cancelled}] — every blueprint with an `orca_run`, in
-    every plan.json under `plans`. `tasks` are its blocks' plan tasks, `last` each task's newest status
+    every plan.json under `plans`. `tasks` are its steps' plan tasks, `last` each task's newest status
     event ({task: (status, t)}) from the plan's events.jsonl: plan.json holds no status."""
     out = []
     try:
@@ -488,14 +499,14 @@ def ship_records(plans):
         for ship, bp in (plan.get("blueprints") or {}).items():
             if not isinstance(bp, dict) or not bp.get("orca_run"):
                 continue
-            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("blocks") or {})}
+            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("steps", bp.get("blocks")) or {})}
             last = {}
             for ev in events:
                 if ev.get("task") in tasks and ev.get("status") and ev.get("t") is not None:
                     if ev["task"] not in last or ev["t"] >= last[ev["task"]][1]:
                         last[ev["task"]] = (ev["status"], ev["t"])
-            # a ship worker's session: one that reported on a build block. `helm report` stamps whoever ran
-            # it, so the skipper (`by`, or the plan's `manager` record) and a launch block's lander are left out (review, 2026-10-19)
+            # a ship worker's session: one that reported on a build step. `helm report` stamps whoever ran
+            # it, so the skipper (`by`, or the plan's `manager` record) and a launch step's lander are left out (review, 2026-10-19)
             skipper = {str(x)[:8] for x in (bp.get("by"), (plan.get("manager") or {}).get("session")) if x}
             sessions = {str(e["session"])[:8] for e in events
                         if e.get("task") in tasks and e.get("session") and not str(e["task"]).startswith("launch-")} - skipper
@@ -524,11 +535,11 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
         if ships is None:
             raise NotMeasured("no plans directory at %s" % plans)
         ships = [x for x in ships if not x["cancelled"]]
-        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every block ended in the
+        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every step ended in the
         # plan (done, landed or launched). Counted since the first ship, as the target is ("3 by 2026-10-31").
         built = [x for x in ships if x["bp"].get("ended")]
         week = sum(1 for x in built if x["bp"]["ended"] >= since)
-        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every block ended)" % (
+        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every step ended)" % (
             len(built), len(ships), week)
 
     def g2():

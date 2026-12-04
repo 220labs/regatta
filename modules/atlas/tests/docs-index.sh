@@ -114,6 +114,18 @@ has "$T/c6" "ERROR bin/late names a record by the path it left" "  names the fil
 check "$(DI relink)" "rewrote bin/late" "relink fixes it"
 has "$R/bin/late" "docs/record/pickup-b-2026-09-25.md and [B](../docs/record/pickup-b-2026-09-25.md)" "  the path and the link"
 rm "$R/bin/late"
+mkdir -p "$R/docs/probe-2026-10-02/out"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/claude-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/sextant-host.c"
+printf 'evidence: docs/pickup-b-2026-09-25.md and [B](../../pickup-b-2026-09-25.md)\n' > "$R/docs/probe-2026-10-02/out/deps.txt"
+cp "$R/bin/claude-host.c" "$T/host.before"; cp "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"
+DI check --strict > "$T/c7"; check $? 0 "the stamped hosts and a dated evidence folder naming a moved record: no ERROR"
+check "$(DI relink)" "" "  relink rewrites none of them"
+cmp -s "$R/bin/claude-host.c" "$T/host.before" && cmp -s "$R/bin/sextant-host.c" "$T/host.before"; check $? 0 "  bin/claude-host.c and bin/sextant-host.c: byte for byte as written"
+cmp -s "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"; check $? 0 "  docs/<topic>-<date>/: byte for byte as written"
+printf 'undated: docs/pickup-b-2026-09-25.md\n' > "$R/docs/handoff/plain.txt"
+check "$(DI relink)" "rewrote docs/handoff/plain.txt" "  an undated docs/ folder is still live"
+rm -r "$R/bin/claude-host.c" "$R/bin/sextant-host.c" "$R/docs/probe-2026-10-02" "$R/docs/handoff/plain.txt"
 check "$(DI move pickup-a-2026-09-29.md; echo "rc=$?")" "refused pickup-a-2026-09-29.md: already in docs/record/
 rc=1" "moving one already moved: refused, exit 1"
 

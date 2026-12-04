@@ -4,6 +4,7 @@
 # network. On a Mac some cases read the overlay's peers (atlas's docs-index, helm's helm_render
 # (plan_render before rename S5), plumb's knowledge-numbers) through the core's tool().
 #   bash modules/keel/tests/check.sh
+# The stand sweep shares modules/wharf-runs/bin/autofinish's records rule: changes there reach this suite.
 set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 rc=0
@@ -13,7 +14,16 @@ if command -v claude >/dev/null 2>&1; then
   # write of this suite could then fail EAGAIN on a loaded runner (docs/runner-interference-2026-11-02.md)
   out=$(claude plugin validate --strict "$D/.." 2>&1 </dev/null) || { echo "plugin.json: claude plugin validate --strict fails"; printf '%s\n' "$out"; rc=1; }
 fi
+# Full Google Chrome dies on a Mac builder login with no display session (renderrelay's note): fall back to render_shell.
+if [ -z "${KEEL_CHROME:-}" ] && [ "$(uname -s)" = Darwin ]; then
+  kc=$(python3 -c 'import importlib.machinery as M, importlib.util as U, subprocess, sys
+s = U.spec_from_loader("m", M.SourceFileLoader("m", sys.argv[1])); m = U.module_from_spec(s); s.loader.exec_module(m); c = m.chrome_path(); ok = not c
+try: ok = ok or b"</html>" in subprocess.run([c, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--dump-dom", "about:blank"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+except (OSError, subprocess.TimeoutExpired): pass
+print("" if ok else (m.render_shell() or "/nonexistent/no-chrome"))' "$D/../bin/keel" 2>/dev/null) && [ -n "$kc" ] && export KEEL_CHROME="$kc"
+fi
 echo "== landing lint"; bash "$D/landing.sh" || rc=1
+echo "== plan merge"; bash "$D/plan_merge.sh" || rc=1
 echo "== keel"; bash "$D/keel.sh" || rc=1
 # the other four share nothing (each its own mktemp dir and state dirs): side by side once keel.sh
 # is done, each printed whole in this order once it ends (suite-time, 2026-10-23)
@@ -29,7 +39,8 @@ for s in paste-paths owed test_lookout sheep_gate; do
   wait "${pids[$i]}" || rc=1; i=$((i+1))
   echo "== $s"; cat "$O/$s"; rm -f "$O/$s"
 done
-# sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8) and picks (rabbit-holes S3)
-# after them: alone, until someone shows they share nothing with the four
-for s in sheep_control routed ui decision picks; do echo "== $s"; bash "$D/$s.sh" || rc=1; done
+# sheep_control and routed (S2) came after that audit, ui (helm-ui S10), decision (S8), picks (rabbit-holes S3) and
+# course (S9) after them, watch_job (lookout-realtime S5), then scope_pages (sheep-teams S4), sheep_trust (hooks-everywhere)
+# beside sheep_control: alone, until someone shows they share nothing with the four
+for s in sheep_control sheep_trust routed ui decision picks course watch_job scope_pages; do echo "== $s"; bash "$D/$s.sh" || rc=1; done
 exit $rc

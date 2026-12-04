@@ -1,0 +1,1098 @@
+#!/usr/bin/env python3
+"""S2 of docs/queue-no-eat-2026-11-16.md: the reducer. apply_op learns `settle` and the states parked, landing and done;
+a ledger entry carries its job id, step, lease number and history; a step's budget parks it; a put over a parked, live,
+landing or done job follows the put rules; and an entry that is not done is never removed. ledger.py's transitions,
+ported, asked of the real reducer; then the lease number through a write round and the moves log, `mine`'s job id, the
+person's flag, and the switch (protocol_ready with S1's review note, ledger_ready).
+
+Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-in launchctl:
+    python3 test_queue_ledger.py DISPATCH_QUEUE T
+Every name is synthetic. Deletes stay under T."""
+import copy
+import importlib.machinery
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+QB, T = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))   # the core's suite guard
+import own_config
+own_config.own(T, "test_queue.sh")
+B = Path(QB).parent
+sys.dont_write_bytecode = True   # no __pycache__ beside bin/dispatch-queue (AGENTS.md: a tree scan meets it on CI)
+q = importlib.machinery.SourceFileLoader("dq_ledger", QB).load_module()
+# the repo as enqueue writes it (repo_word: the real path): a Mac's temp folder is /var, which resolves to /private/var,
+# so an entry written with the unresolved path reads as another repo's, a clash (AGENTS.md: a repo path compared as a string)
+REPO = Path(q.repo_word(T / "repo"))
+QGIT = ["git", "--git-dir=%s" % (T / "queue.git")]
+URL = str(T / "queue.git")
+CTX = ["--cap", "3", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(B / "dispatch")]
+SHA = "a" * 40
+fails = []
+
+
+def ok(truth, why):
+    print(("  ok   " if truth else "  FAIL ") + why)
+    if not truth:
+        fails.append(why)
+
+
+def own(p):
+    """P, only when it lies under this suite's T: no delete here reaches past it."""
+    p = Path(p)
+    assert str(p.resolve()).startswith(str(T.resolve()) + os.sep), "outside T: %s" % p
+    return p
+
+
+def reset():
+    for ref in (q.REF, q.HOSTS_REF):
+        subprocess.run(QGIT + ["update-ref", "-d", ref], capture_output=True)
+    for p in (q.qdir(), q.logdir() / "queue.jsonl"):
+        p = own(p)
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.exists():
+            p.unlink()
+    q._FRESH.clear(); q._DOWN.clear()
+
+
+def branch(topic):
+    return "claude/laptop/2026-11-23-" + topic
+
+
+def job(topic, **kw):
+    """A ledger entry of TOPIC, as a put from S3's code writes it."""
+    e = {"id": topic + "-put1", "key": "repo--" + topic, "repo": str(REPO), "branch": branch(topic), "topic": topic,
+         "state": "queued", "priority": "normal", "queued_at": 100, "put_at": 100, "by": "sess-put", "from": "laptop",
+         "attempts": 0, "session": "", "args": [], "env": {}, "needs": ["keep"],
+         "job_id": "job-" + topic, "step": 1, "step_since": 0, "history": [], "lease_n": 0}
+    e.update(kw)
+    return e
+
+
+def apply(entries, op):
+    return q.apply_op(entries, op)
+
+
+def claimed(topic, host="laptop", hw=0, **kw):
+    """{key: entry}, the entry of TOPIC claimed by HOST and running (lease 1 above HW)."""
+    E = {"repo--" + topic: job(topic, **kw)}
+    k = "repo--" + topic
+    r = apply(E, {"op": "claim", "key": k, "host": host, "at": 200, "job": "lab." + topic, "hw": hw})
+    assert r == (True, "claimed"), r
+    apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "sess-run", "started": 210}})
+    return E, k
+
+
+def settle(E, k, host="laptop", n=None, jid=None, **kw):
+    op = {"op": "settle", "key": k, "host": host, "n": E[k]["lease_n"] if n is None else n,
+          "job_id": E[k]["job_id"] if jid is None else jid, "at": 300}
+    op.update(kw)
+    return apply(E, op)
+
+
+print("  the ledger's states, read from today's words")
+ok(q.ledger_state({"state": "relayed"}) == "parked", "relayed reads as parked, for its answer")
+ok(q.ledger_state({"state": "ended", "outcome": "launched"}) == "landing", "ended, launched: landing")
+ok(q.ledger_state({"state": "ended", "outcome": "cancelled"}) == "done", "ended, cancelled: done")
+ok(q.ledger_state({"state": "ended", "outcome": "died"}) == "parked" and q.ledger_state({"state": "ended"}) == "parked",
+   "ended by any other outcome, or none yet: parked")
+ok(q.ledger_state({"state": "claimed"}) == "reserved" and q.ledger_state({"state": "waiting"}) == "running",
+   "claimed is the reservation, waiting a run")
+ok(q.park_of({"state": "relayed"}).get("wake") == "answer", "  a relayed build's park wakes on its answer")
+ok(q.ledger(job("a")) and not q.ledger({"id": "x", "state": "queued"}) and not q.ledger({"job_id": ""}),
+   "a ledger entry is one with a job id")
+
+print("  a claim takes the key's next lease number, never below its high-water mark (R6, R7)")
+E, k = claimed("l1", hw=4)
+ok(E[k]["lease_n"] == 5 and E[k]["job"] == "lab.l1", "lease 5 above a high-water 4 (%s)" % E[k]["lease_n"])
+E[k]["lease_n"] = 9
+apply(E, {"op": "set", "key": k, "fields": {"state": "queued", "claimed_by": None, "running_on": None}})
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 220, "hw": 3})
+ok(E[k]["lease_n"] == 10, "  a lower high-water number never lowers the entry's own (%s)" % E[k]["lease_n"])
+L = {"repo--old": {"id": "o", "branch": branch("old"), "repo": str(REPO), "state": "queued"}}
+apply(L, {"op": "claim", "key": "repo--old", "host": "laptop", "at": 1, "hw": 7})
+ok("lease_n" not in L["repo--old"], "  an entry with no job id takes no lease number of its own (today's)")
+
+print("  settle: the fence names the job, the lease and the holder (R7)")
+E, k = claimed("l2")
+before = copy.deepcopy(E[k])
+ok(settle(E, k, n=2, outcome="failed", cls="host") == (False, "stale"), "an older lease number: stale")
+ok(settle(E, k, jid="job-other", outcome="failed", cls="host") == (False, "stale"), "another job's id: stale")
+ok(settle(E, k, host="buildbox", outcome="failed", cls="host") == (False, "stale"), "another host: stale")
+op = {"op": "settle", "key": k, "host": "laptop", "n": 1, "outcome": "failed", "cls": "host", "at": 300}
+ok(apply(E, op) == (False, "stale"), "no job id at all: stale (R7: every word names its job)")
+ok(E[k] == before, "  a stale word changes nothing")
+ok(apply({"x": {"id": "x", "state": "running", "running_on": "laptop"}},
+         dict(op, key="x", job_id="j")) == (False, "not a ledger entry"), "  an entry with no job id takes no settle")
+
+print("  built: only with its tip read back from origin (R4); its next step, its landing, or a park for a person")
+E, k = claimed("l3")
+ok(settle(E, k, outcome="built") == (False, "no proof"), "built with no proof: refused")
+ok(settle(E, k, outcome="built", proof={"tip": SHA}) == (False, "no proof"), "  a tip not read back from origin: refused")
+ok(settle(E, k, outcome="launched", proof={"head": SHA}) == (False, "no proof"), "launched with no pull request: refused")
+E2, k2 = claimed("l3b")
+apply(E2, {"op": "set", "key": k2, "fields": {"state": "claimed"}})
+ok(settle(E2, k2, outcome="built", proof={"tip": SHA, "tip_on_origin": True}) == (False, "no run"),
+   "built from a claim that never started: no run")
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(r == (True, "parked") and E[k]["park"]["wake"] == "landed" and E[k]["tip"] == SHA and not E[k].get("running_on"),
+   "built with no next step and no landing named: parked for a person, waking when it lands (%s)" % (r,))
+ok(E[k]["history"][-1]["outcome"] == "built" and E[k]["history"][-1]["n"] == 1, "  its attempt is in its history")
+E, k = claimed("l4", args=["--note", "first"])
+r = apply(E, {"op": "put", "key": k, "entry": job("l4", id="l4-put2", by="sess-run", args=["--note", "second"])})
+ok(r == (True, "next recorded") and E[k]["state"] == "running" and E[k]["next"]["args"] == ["--note", "second"],
+   "the holder's own --next over its running job: the job's next step, kept with its arguments (%s)" % (r,))
+for _ in range(2):
+    E[k]["history"].append({"i": len(E[k]["history"]), "cls": "host", "host": "x", "outcome": "failed"})
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(r == (True, "queued") and E[k]["step"] == 2 and E[k]["args"] == ["--note", "second"] and "next" not in E[k]
+   and E[k]["job_id"] == "job-l4" and not E[k].get("running_on") and not q.step_counted(E[k]),
+   "built with its next step: step 2 queued in the same write, its arguments, the same job, a budget of its own (%s)" % (r,))
+E, k = claimed("l5")
+E[k].update(args=["--mode", "yolo", "--note", "x"], env={"DISPATCH_DEPTH": "1"}, after=[{"branch": branch("pre")}])
+r = settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish={"by": "handed", "rule": "A"})
+ok(r == (True, "queued") and E[k]["kind"] == "finish" and E[k]["tip"] == SHA and "finish-queue" in E[k]["needs"]
+   and "keep" in E[k]["needs"], "built with its landing named (S4's): the finish queued in the same write")
+ok(q.finish_bad(E[k]) is None and not E[k]["args"] and not E[k]["env"] and "after" not in E[k],
+   "  a finish no flags, env or --after of the build's (finish_bad: %s)" % q.finish_bad(E[k]))
+E, k = claimed("l5c", host="buildbox", pinned_why="its worktree holds what origin lacks")
+E[k]["host"] = "buildbox"   # a held pin
+apply(E, {"op": "put", "key": k, "entry": job("l5c", id="l5c-put2", by="sess-run", **{"from": "buildbox", "host": ""})})
+for _ in range(3):
+    E[k]["attempts"] = E[k].get("attempts", 0) + 1
+E[k].update(last_refusal="a wait", login_requeues=1)
+settle(E, k, host="buildbox", outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(not E[k].get("host") and not E[k].get("pinned_why") and E[k].get("prefer") == "buildbox" and E[k]["attempts"] == 0
+   and "last_refusal" not in E[k] and "login_requeues" not in E[k],
+   "  a held pin ends with the built proof: the next step prefers its host, with a fresh put's counters (%s)"
+   % {f: E[k].get(f) for f in ("host", "pinned_why", "prefer", "attempts")})
+E, k = claimed("l5d")
+E[k]["attempts"] = 4
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish={"by": "handed", "rule": "A"})
+ok(E[k]["attempts"] == 0, "  the landing made at a built settle starts at attempts 0 (no queue-stuck card for a run not run)")
+E, k = claimed("l5e")
+apply(E, {"op": "put", "key": k, "entry": job("l5e", id="l5e-put2", by="sess-run", args=["--note", "nxt"])})
+settle(E, k, outcome="failed", cls="host")
+apply(E, {"op": "put", "key": k, "entry": job("l5e", id="l5e-put3", by="sess-other")})
+ok(E[k].get("next", {}).get("args") == ["--note", "nxt"], "  a recorded next step rides a re-put of the queued job")
+apply(E, {"op": "claim", "key": k, "host": "buildbox", "at": 900, "hw": 0})
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s2"}})
+settle(E, k, host="buildbox", outcome="asked")
+apply(E, {"op": "put", "key": k, "entry": job("l5e", id="l5e-put4"), "wake": "answer"})
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 950, "hw": 0})
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s3"}})
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(E[k]["step"] == 2 and E[k]["args"] == ["--note", "nxt"], "  …and its park's wake put: the built settle takes it (%s)" % E[k].get("args"))
+E, k = claimed("l5b", host="buildbox", pin_kind="typed", pin_why="a live system only there")
+E[k]["host"] = "buildbox"   # its typed pin
+apply(E, {"op": "put", "key": k, "entry": job("l5b", id="l5b-put2", by="sess-run", needs=[], **{"from": "buildbox"})})
+settle(E, k, host="buildbox", outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(E[k]["step"] == 2 and E[k].get("host") == "buildbox" and E[k].get("pin_kind") == "typed" and "keep" in E[k]["needs"],
+   "  its next step keeps the run's typed pin, and the keep need a non-ledger --next lacked (%s)"
+   % {f: E[k].get(f) for f in ("host", "pin_kind", "needs")})
+E, k = claimed("l6")
+r = settle(E, k, outcome="launched", proof={"head": SHA, "pr": 7})
+ok(r == (True, "landing") and E[k]["state"] == "landing" and E[k]["head"] == SHA and E[k]["pr"] == 7,
+   "launched with its head and pull request: landing (%s)" % (r,))
+E, k = claimed("l7")
+ok(settle(E, k, outcome="asked", code="D2 open") == (True, "parked") and E[k]["park"]["wake"] == "answer",
+   "asked: parked, waking on its answer")
+
+print("  a failure's class (R3) and the step's budget (R12)")
+E, k = claimed("f1")
+r = settle(E, k, outcome="failed", cls="wait", until=900)
+ok(r == (True, "queued") and E[k]["not_before"] == 900 and not q.step_counted(E[k]), "a wait: queued until its time, no budget spent")
+E, k = claimed("f2")
+r = settle(E, k, outcome="failed", cls="job", code="no brief")
+ok(r == (True, "parked") and E[k]["park"]["cls"] == "job", "a job fault: parked (D3-B's remedy run is S11's)")
+E, k = claimed("f3")
+r = settle(E, k, outcome="failed", cls="some new word")
+ok(r == (True, "queued") and E[k]["history"][-1]["cls"] == "unknown", "a class off the list reads as unknown (R3)")
+ok(E[k]["refused_by"].get("laptop") == 300 and E[k]["not_before"] > 300, "  unknown: its host skipped, and a backoff")
+E, k = claimed("f4")
+settle(E, k, outcome="failed", cls="host", code="dirty worktree")
+ok(E[k]["refused_until"]["laptop"] == 300 + q.SKIP and not E[k].get("not_before"), "a host fault skips its host the hour")
+for i in range(2):
+    apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400 + i, "hw": 0})
+    apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s"}})
+    settle(E, k, outcome="failed", cls="host", code="dirty worktree")
+ok(E[k]["refused_until"]["laptop"] == 300 + 4 * q.SKIP, "  doubled per such end there (%s)" % E[k]["refused_until"])
+E, k = claimed("f5", host="buildbox")
+E[k]["host"] = "buildbox"
+settle(E, k, host="buildbox", outcome="failed", cls="host")
+ok("buildbox" not in (E[k].get("refused_by") or {}) and E[k]["not_before"] > 300, "  a pinned job's only host waits instead of skipping it")
+
+
+def spend(E, k, cls, times, host="laptop"):
+    r = None
+    for i in range(times):
+        apply(E, {"op": "claim", "key": k, "host": host, "at": 500 + i, "hw": 0})
+        apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s"}})
+        r = settle(E, k, host=host, outcome="failed", cls=cls, code="c")
+        E[k].pop("refused_by", None); E[k].pop("refused_until", None); E[k].pop("not_before", None)
+        if r != (True, "queued"):
+            break
+    return r
+
+
+E = {"repo--b1": job("b1")}
+r = spend(E, "repo--b1", "host", 5)
+ok(r == (True, "parked") and E["repo--b1"]["park"]["cls"] == "budget" and len(E["repo--b1"]["history"]) == 5,
+   "five host faults of one step: parked, its budget spent (%s)" % (r,))
+E = {"repo--b2": job("b2")}
+ok(spend(E, "repo--b2", "arm", 20) == (True, "queued") and not q.step_counted(E["repo--b2"]),
+   "twenty arm faults spend nothing, nor does any hard cap count them (R12)")
+E = {"repo--b3": job("b3")}
+ok(spend(E, "repo--b3", "unfinished", 3) == (True, "parked") and E["repo--b3"]["park"]["cls"] == "budget",
+   "a third cut unfinished parks the step")
+E = {"repo--b4": job("b4")}
+spend(E, "repo--b4", "unfinished", 1)
+ok(E["repo--b4"].get("continue") is True, "  one cut: queued to continue (S11)")
+E = {"repo--b5": job("b5")}
+spend(E, "repo--b5", "wait", 30)
+ok(E["repo--b5"]["state"] == "queued", "thirty waits spend nothing")
+E = {"repo--b7": job("b7")}
+for j in range(60):
+    k7 = "repo--b7"
+    apply(E, {"op": "claim", "key": k7, "host": "laptop", "at": 600 + j, "hw": 0})
+    apply(E, {"op": "set", "key": k7, "fields": {"state": "running", "session": "s"}})
+    settle(E, k7, outcome="failed", cls="host" if j % 8 == 0 else "arm", code="c")
+    for f in ("refused_by", "refused_until", "not_before"):
+        E[k7].pop(f, None)
+    if E[k7]["state"] != "queued":
+        break
+ok(E["repo--b7"]["state"] == "parked" and len(E["repo--b7"]["history"]) <= q.HISTORY_KEEP,
+   "arm faults between host faults never push the counted ones out of the trimmed history: it parks at five (%s, %d kept)"
+   % (E["repo--b7"]["state"], len(E["repo--b7"]["history"])))
+E = {"repo--b6": job("b6", history=[{"i": j, "cls": "host", "host": "x", "outcome": "failed"} for j in range(40)],
+                    step_since=40)}
+E["repo--b6"]["history"] = E["repo--b6"]["history"][-q.HISTORY_KEEP:]
+ok(not q.step_counted(E["repo--b6"]) and q.next_i(E["repo--b6"]) == 40, "  a trimmed history keeps its numbering and its budget")
+
+print("  the put rules (R6): a parked job, a live one, a landing, a done one")
+E, k = claimed("p1")
+settle(E, k, outcome="failed", cls="job", code="no brief")
+n0 = E[k]["lease_n"]
+r = apply(E, {"op": "put", "key": k, "entry": job("p1", id="p1-put2", lease_n=0)})
+ok(r[0] is False and r[1].startswith("busy parked:") and E[k]["state"] == "parked",
+   "a plain re-put of a parked job: refused, said busy (%s)" % (r,))
+ok(apply(E, {"op": "put", "key": k, "entry": job("p1", id="p1-put3"), "wake": "answer"})[0] is False,
+   "  a wake that is not the park's own: refused")
+r = apply(E, {"op": "put", "key": k, "entry": job("p1", id="p1-put4", args=["--note", "fixed"]), "person": True})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and "park" not in E[k] and E[k]["args"] == ["--note", "fixed"]
+   and E[k]["job_id"] == "job-p1" and E[k]["lease_n"] == n0 and not q.step_counted(E[k]),
+   "a person's put: the park cleared, the same job and lease number, its budget started again (%s)" % (r,))
+E, k = claimed("p2")
+settle(E, k, outcome="asked")
+for _ in range(1):
+    E[k]["history"].append({"i": 99, "cls": "host", "host": "x", "outcome": "failed"})
+r = apply(E, {"op": "put", "key": k, "entry": job("p2", id="p2-put2"), "wake": "answer"})
+ok(r == (True, "replaced") and E[k]["state"] == "queued" and len(q.step_counted(E[k])) == 1,
+   "its own named wake clears the park and keeps the budget (%s)" % (r,))
+E = {"repo--p3": job("p3", state="relayed", ran_on="laptop")}
+ok(apply(E, {"op": "put", "key": "repo--p3", "entry": job("p3", id="p3-put2")})[1].startswith("busy parked"),
+   "a relayed ledger build: parked for its answer, a plain put refused")
+ok(apply(E, {"op": "put", "key": "repo--p3", "entry": job("p3", id="p3-put3"), "wake": "answer"}) == (True, "replaced"),
+   "  its answer's wake starts it again")
+E, k = claimed("p4")
+settle(E, k, outcome="launched", proof={"head": SHA, "pr": 9})
+ok(apply(E, {"op": "put", "key": k, "entry": job("p4", id="p4-put2"), "person": True})[1].startswith("busy landing"),
+   "a landing: busy, a person's put included")
+E, k = claimed("p5")
+r = apply(E, {"op": "put", "key": k, "entry": job("p5", id="p5-put2", by="sess-other", **{"from": "buildbox"})})
+ok(r == (False, "busy running on laptop"), "another host's put over a live job: busy (kept by S3's outbox) (%s)" % (r,))
+E2, k2 = claimed("p5b")
+apply(E2, {"op": "put", "key": k2, "entry": job("p5b", id="p5b-put2", by="sess-other"), "replace": True})
+r = apply(E2, {"op": "cancel", "key": k2, "by": "sess-put"})
+ok(r == (True, "replaced") and E2[k2]["id"] == "p5b-put2" and E2[k2]["state"] == "queued",
+   "the putting session's cancel while a person's --replace waits: the person's word is queued (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": job("p5", id="p5-put3", by="sess-other"), "replace": True})
+ok(r == (True, "replace recorded") and E[k]["state"] == "running" and E[k]["job_id"] == "job-p5",
+   "a person's --replace over a live job waits for its run (%s)" % (r,))
+n0 = E[k]["lease_n"]
+r = settle(E, k, outcome="failed", cls="host")
+ok(r == (True, "replaced") and E[k]["id"] == "p5-put3" and E[k]["state"] == "queued" and E[k]["lease_n"] == n0
+   and not E[k].get("running_on"), "  …and replaces the job once that run settles, its lease number carried (%s)" % (r,))
+E, k = claimed("p6")
+apply(E, {"op": "cancel", "key": k, "by": "sess-put"})
+r = apply(E, {"op": "put", "key": k, "entry": job("p6", id="p6-put2", job_id="job-p6b", lease_n=0)})
+ok(r == (True, "queued") and E[k]["job_id"] == "job-p6b" and E[k]["lease_n"] == 1,
+   "a put over a done job: a new job, the lease number carried (%s)" % (E[k].get("lease_n"),))
+E = {"repo--p7": job("p7", lease_n=6, not_before=5000, history=[{"i": 0, "cls": "host", "host": "x"}])}
+r = apply(E, {"op": "put", "key": "repo--p7", "entry": job("p7", id="p7-put2", job_id="job-new", lease_n=0)})
+ok(r == (True, "replaced") and E["repo--p7"]["job_id"] == "job-p7" and E["repo--p7"]["lease_n"] == 6
+   and E["repo--p7"]["not_before"] == 5000 and len(E["repo--p7"]["history"]) == 1,
+   "a put over a queued job: the same job goes on, its history, wait and lease number kept (%s)" % (r,))
+legacy = {k_: v for k_, v in job("p7", id="p7-put3").items() if k_ not in q.LEDGER_FIELDS and k_ != "needs"}
+r = apply(E, {"op": "put", "key": "repo--p7", "entry": legacy})
+ok(r == (True, "replaced") and E["repo--p7"]["job_id"] == "job-p7" and "keep" in E["repo--p7"]["needs"],
+   "  a put without the ledger's fields (the switch off here) keeps them too (%s)" % (r,))
+r = apply(E, {"op": "put", "key": "repo--p7", "entry": job("p7", id="p7-put4"), "person": True})
+ok(r == (True, "replaced") and "not_before" not in E["repo--p7"] and not q.step_counted(E["repo--p7"]),
+   "  a person's put starts its budget again and drops its wait")
+E, k = claimed("p7b")
+settle(E, k, outcome="failed", cls="host")
+r = apply(E, {"op": "put", "key": k, "entry": job("p7b", id="p7b-put2", by="sess-other")})
+ok(r == (True, "replaced") and E[k]["refused_by"].get("laptop") == 300 and E[k]["refused_until"].get("laptop") == 300 + q.SKIP,
+   "  a plain re-put from the failing host keeps the skip its settle set (%s)" % E[k].get("refused_until"))
+E = {"repo--pc": job("pc", kind="finish", tip=SHA, state="ended", outcome="cancelled", finish={"by": "typed", "rule": "A"})}
+r = apply(E, {"op": "put", "key": "repo--pc", "entry": job("pc", id="pc-put2", kind="finish", tip=SHA,
+                                                         finish={"by": "sweep", "rule": "A"}, unattended=True)})
+ok(r[0] is False and "cancelled" in r[1], "a sweep's put of a cancelled landing's tip: held for a person (tomb_holds) (%s)" % (r,))
+E = {"repo--pc": job("pc", kind="finish", tip=SHA, state="done", proof={"road": "cancelled"}, finish={"by": "typed", "rule": "A"})}
+r = apply(E, {"op": "put", "key": "repo--pc", "entry": job("pc", id="pc-put3", kind="finish", tip=SHA,
+                                                         finish={"by": "sweep", "rule": "A"}, unattended=True)})
+ok(r[0] is False, "  …and so after the ledger's own cancel (%s)" % (r,))
+r = apply(E, {"op": "put", "key": "repo--pc", "entry": job("pc", id="pc-put4", kind="finish", tip=SHA,
+                                                         finish={"by": "typed", "rule": "A"})})
+ok(r == (True, "queued"), "  a person's launch follows the cancel (%s)" % (r,))
+E = {"repo--pe": job("pe", kind="finish", tip=SHA, state="ended", outcome="died", died_n=1, finish={"by": "typed", "rule": "A"})}
+apply(E, {"op": "unpark", "key": "repo--pe", "person": True})
+ok("outcome" not in E["repo--pe"] and "died_n" not in E["repo--pe"], "an unpark drops the tombstone's words")
+E["repo--pe"].update(state="done", proof={"road": "landed"}, outcome="died")
+r = apply(E, {"op": "put", "key": "repo--pe", "entry": job("pe", id="pe-put2", kind="finish", tip=SHA,
+                                                         finish={"by": "lander", "rule": "A"}, unattended=True)})
+ok(r[0] is False and "landed" in r[1], "a landed tip is never started again, an old outcome or a lander's road notwithstanding (%s)" % (r,))
+E = {"repo--pg": job("pg", kind="finish", tip=SHA, state="ended", outcome="stopped", gate="no-landing",
+                    finish={"by": "typed", "rule": "A"})}
+apply(E, {"op": "cancel", "key": "repo--pg", "by": "owner", "person": True})
+r = apply(E, {"op": "put", "key": "repo--pg", "entry": job("pg", id="pg-put2", kind="finish", tip=SHA,
+                                                         finish={"by": "chain", "rule": "A"}, unattended=True)})
+ok(r[0] is False and "cancelled" in r[1], "a person's cancel of a stopped landing holds its tip from a chain relaunch (%s)" % (r,))
+E, k = claimed("pr")
+apply(E, {"op": "put", "key": k, "entry": job("pr", id="pr-A", by="p-a", args=["--note", "A"]), "replace": True})
+apply(E, {"op": "requeue", "key": k, "host": "laptop", "at": 400})
+apply(E, {"op": "put", "key": k, "entry": job("pr", id="pr-B", by="p-b", args=["--note", "B"]), "replace": True, "person": True})
+ok("replace" not in E[k] and E[k]["args"] == ["--note", "B"], "a person's newer put over the queued job drops an older waiting --replace")
+E, k = claimed("rq")
+apply(E, {"op": "put", "key": k, "entry": job("rq", id="rq-P", job_id="job-rqP", by="p-a", args=["--note", "P"]), "replace": True})
+r = apply(E, {"op": "requeue", "key": k, "host": "laptop", "at": 400})
+ok(r == (True, "requeued") and E[k]["id"] == "rq-P" and E[k]["job_id"] == "job-rqP" and "replace" not in E[k]
+   and E[k]["state"] == "queued" and "requeued_from" not in E[k] and "requeued_at" not in E[k] and E[k]["seen_at"] == 400,
+   "a run handed back while a person's --replace waits: the person's word takes the key, never the old job again (%s)" % (r,))
+E, k = claimed("rf")
+apply(E, {"op": "put", "key": k, "entry": job("rf", id="rf-P", job_id="job-rfP", by="p-a"), "replace": True})
+r = apply(E, {"op": "refuse", "key": k, "host": "laptop", "at": 400, "why": "a fire-time refusal", "keep_on": "laptop"})
+ok(r == (True, "queued") and E[k]["id"] == "rf-P" and "replace" not in E[k] and E[k].get("running_on") == "laptop",
+   "  …and after a fire-time refusal, the mark of a run outside the queue kept (%s)" % (r,))
+E, k = claimed("rc", host="buildbox")
+apply(E, {"op": "put", "key": k, "entry": job("rc", id="rc-P", job_id="job-rcP", by="p-a"), "replace": True})
+apply(E, {"op": "cancel", "key": k, "by": "sess-put"})
+ok(E[k]["id"] == "rc-P" and E[k].get("running_on") == "buildbox" and E[k].get("prefer") == "buildbox",
+   "the putting session's cancel of a live job: the person's replacement waits on the host the cancelled run may still be on (%s)"
+   % {f: E[k].get(f) for f in ("running_on", "prefer", "state")})
+E, k = claimed("pp")
+E[k].update(host="buildbox", pinned_why="its worktree holds what origin lacks", after=["pre"], priority="high", queued_at=50)
+settle(E, k, outcome="failed", cls="job", code="no brief")
+E[k].update(host="buildbox", pinned_why="its worktree holds what origin lacks")   # a parked job keeps its pin (ledger_park)
+for how in ({"person": True}, {"wake": None}):
+    E2 = copy.deepcopy(E)
+    if "wake" in how:
+        E2[k]["park"]["wake"] = "answer"
+        how = {"wake": "answer"}
+    r = apply(E2, dict({"op": "put", "key": k, "entry": job("pp", id="pp-put2", by="sess-other", queued_at=900)}, **how))
+    e = E2[k]
+    ok(r == (True, "replaced") and e["state"] == "queued" and "park" not in e and e.get("host") == "buildbox"
+       and e.get("pinned_why") and e.get("after") == ["pre"] and e.get("priority") == "high"
+       and e.get("queued_at") == (900 if "person" in how else 50)
+       and e["job_id"] == "job-pp", "a %s put clearing a park keeps the held pin, `after` and the better rank; a wake keeps "
+       "the place, a person's word takes its own time (S3's landing review, round 3) (%s)"
+       % ("person's" if "person" in how else "wake's", {f: e.get(f) for f in ("host", "after", "priority", "queued_at")}))
+for st in ("done",):
+    E = {"repo--pd": job("pd", branch=branch("other"), state=st, proof={"road": "landed"})}
+    ok(apply(E, {"op": "put", "key": "repo--pd", "entry": job("pd", id="pd-put2")}) == (True, "queued"),
+       "a done ledger job of another branch frees its key, as a tombstone does")
+    E = {"repo--pd": job("pd", state=st, proof={"road": "landed"})}
+    ok(apply(E, {"op": "put", "key": "repo--pd", "entry": job("pd", id="pd-m"), "absent": True}) == (True, "queued"),
+       "  and a migration's put lands over it")
+E = {"repo--p8": job("p8", branch=branch("other"), state="relayed")}
+ok(apply(E, {"op": "put", "key": "repo--p8", "entry": job("p8", id="p8-put2")})[1].startswith("busy parked: another branch's job"),
+   "another branch's parked ledger job holds the key: busy, never replaced, nor a clash dispatch reads as its one-shot road (S3)")
+E = {"repo--p9": job("p9", state="relayed")}
+ok(apply(E, {"op": "put", "key": "repo--p9", "entry": job("p9", id="p9-m"), "absent": True}) == (False, "present"),
+   "  a migration's put never lands over a parked ledger job")
+E = {}
+r = apply(E, {"op": "put", "key": "repo--pa", "entry": job("pa", lease_n=0), "hw": 3, "seed_n": 5})
+ok(r == (True, "queued") and E["repo--pa"]["lease_n"] == 5, "a new job starts at its key's high-water mark, the log's included (R6)")
+
+print("  removal: only from done (R1, R2)")
+for st, kw in (("queued", {}), ("running", {"running_on": "laptop"}), ("parked", {"park": {"reason": "r"}}),
+               ("landing", {}), ("relayed", {}), ("ended", {"outcome": "died"})):
+    E = {"repo--r": job("r", state=st, **kw)}
+    r = apply(E, {"op": "remove", "key": "repo--r", "why": "its run ended"})
+    ok(r[0] is False and r[1].startswith("refused: an entry leaves only from done") and "repo--r" in E,
+       "a %s job is never removed (%s)" % (st, r[1]))
+E = {"repo--r": job("r", state="done", proof={"road": "cancelled"})}
+ok(apply(E, {"op": "remove", "key": "repo--r"}) == (True, "removed"), "a done job may leave")
+E = {"repo--r": job("r", state="ended", outcome="cancelled")}
+ok(apply(E, {"op": "remove", "key": "repo--r"}) == (True, "removed"), "  so may a cancelled tombstone (done by reading)")
+E = {"repo--r": job("r", state="transferring")}
+ok(apply(E, {"op": "remove", "key": "repo--r", "migration": "r-put1", "transferred": True}) == (True, "removed"),
+   "  a transfer into its scope's store moves the job, by the migration's own drop")
+E = {"repo--r": job("r")}
+ok(apply(E, {"op": "remove", "key": "repo--r", "cond": {"id": "an-older-put"}}) == (False, "moved"),
+   "  a stale removal reads moved, as before, so the outbox drops it as stale")
+E = {"repo--r": {"id": "x", "branch": branch("r"), "repo": str(REPO), "state": "running"}}
+ok(apply(E, {"op": "remove", "key": "repo--r"}) == (True, "removed"), "an entry with no job id: today's removal")
+
+print("  prove, cancel, unpark")
+E, k = claimed("w1")
+settle(E, k, outcome="launched", proof={"head": SHA, "pr": 4})
+r = apply(E, {"op": "prove", "key": k, "proof": {"head": "b" * 40}, "by": "laptop"})
+ok(r == (True, "parked") and E[k]["park"]["code"] == "head moved", "merged at a head its landing did not ready: parked (R5)")
+E, k = claimed("w2")
+ok(apply(E, {"op": "prove", "key": k, "proof": {"head": SHA}}) == (False, "busy running"), "  a live job is never proved")
+settle(E, k, outcome="launched", proof={"head": SHA, "pr": 4})
+r = apply(E, {"op": "prove", "key": k, "proof": {"head": SHA, "pr": 4}})
+ok(r == (True, "done") and E[k]["proof"]["road"] == "landed", "merged at its head: done, landed")
+ok(apply(E, {"op": "remove", "key": k}) == (True, "removed"), "  …and only now may it leave")
+E, k = claimed("w3")
+ok(apply(E, {"op": "cancel", "key": k, "by": "sess-other"})[0] is False, "a cancel by another session: refused")
+r = apply(E, {"op": "cancel", "key": k, "by": "sess-put"})
+ok(r == (True, "done") and E[k]["proof"]["road"] == "cancelled" and E[k]["history"][-1]["outcome"] == "cancelled",
+   "the putting session's cancel: done, cancelled, its live attempt ended with it")
+E, k = claimed("w4")
+settle(E, k, outcome="failed", cls="job")
+ok(apply(E, {"op": "unpark", "key": k, "wake": "answer"})[0] is False, "unpark by a wake that is not its own: refused")
+ok(apply(E, {"op": "unpark", "key": k, "person": True}) == (True, "queued"), "  a person's unpark: queued")
+
+print("  claim and listing: the keep need, the retry time, bad_args")
+q.QUEUE_PROTOCOL, _p = 2, q.QUEUE_PROTOCOL
+ok(not q.builtin_met("keep", "laptop"), "code on protocol 2 meets no `keep`: it would claim a ledger job it cannot end")
+q.QUEUE_PROTOCOL = 3
+ok(q.builtin_met("keep", "laptop") and q.builtin_met("keep", "a-peer"), "  from LEDGER_PROTOCOL on, it meets it for every host")
+ok(q.claimable(job("n3", not_before=1e20), "laptop") == "not before its retry time",
+   "  a retry time no clock reads still holds, and never crashes the claim")
+ok(q.claimable(job("n2", not_before=q.now() + 600), "laptop").startswith("not before its retry time"),
+   "  a ledger step's retry time keeps every host off it")
+q.QUEUE_PROTOCOL = 2
+ok("keep" in q.claimable(job("n5"), "laptop"), "  on protocol 2 the claim refuses a ledger job for want of keep")
+q.QUEUE_PROTOCOL = _p
+fb = q.vendor_fallback_fields(job("n4", needs=["codex", "keep"], arm_need="codex", args=["--needs", "codex"],
+                                  env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}))
+ok("keep" not in (fb.get("args") or []) and q.bad_args(dict(job("n4"), **fb)) is None,
+   "a vendor fallback of a ledger build writes no --needs keep (%s)" % fb.get("args"))
+ok(q.bad_args(job("n1", args=["--needs", "agy"], needs=["agy", "keep"])) is None,
+   "  a ledger entry's keep need is no dispatch flag (bad_args)")
+ok(q.bad_args({"id": "x", "args": ["--needs", "agy"], "needs": ["agy", "keep"]}) is not None,
+   "  …while an entry with no job id that names it still differs")
+
+print("  the switch (S1's protocol_ready, with its review's note) and ledger_ready")
+t = q.now()
+rows = {"a": {"at": t, "protocol": 2}, "b": {"at": t - q.RETIRE_FLOOR - 60, "protocol": 1}}
+ok(q.protocol_ready(rows, {}, 2, t) == (True, []), "a host unseen past the floor counts as retired")
+live = {"repo--x": {"state": "running", "running_on": "b", "seen_at": t - 60}}
+ok(q.protocol_ready(rows, {}, 2, t, entries=live) == (False, [("b", "protocol 1")]),
+   "  …but not while its runs still beat entries (its sampler stopped): its row's protocol holds it")
+ok(q.protocol_ready({"a": {"at": t, "protocol": 2}}, {}, 2, t, writers={"c": t - 60}) == (False, [("c", "it writes the queue with no row")]),
+   "a host that writes the queue with no row holds the switch")
+ok(q.protocol_ready({"a": {"at": t, "protocol": 2}}, {}, 2, t, writers={"c": t - q.RETIRE_FLOOR - 60})[0] is True,
+   "  …until its last write is past the floor")
+ok(q.protocol_ready({"a": {"at": t, "protocol": 2}}, {}, 2, t,
+                    entries={"repo--y": {"state": "queued", "from": "d", "put_at": t - 5}})[1] == [("d", "it writes the queue with no row")],
+   "  a recent put names its writer too")
+ok(q.protocol_ready(rows, {}, 2, t, writers={"b": t - 60}) == (False, [("b", "protocol 1")])
+   and q.protocol_ready(rows, {}, 2, t, entries={"repo--z": {"state": "queued", "from": "b", "put_at": t - 120}})[0] is False,
+   "  a stale row whose host still writes the queue (the moves log, a fresh put) is judged by its protocol")
+ok(q.protocol_ready({"a": {"at": t, "protocol": 2}}, {"c": {"retired": True}}, 2, t, writers={"c": t})[0] is True,
+   "  a retired writer is no writer")
+q.QUEUE_PROTOCOL, _p = 2, q.QUEUE_PROTOCOL
+q._LEDGER.clear()
+ok(q.LEDGER_PROTOCOL == 3 and q.ledger_ready()[0] is False,
+   "code on protocol 2 writes no ledger field: the ledger is written from protocol 3, S3's (%s)" % (q.ledger_ready(),))
+q.QUEUE_PROTOCOL = _p
+q._LEDGER.clear()
+ok(q.QUEUE_PROTOCOL == 3, "this code speaks protocol 3 (queue-no-eat S3: every caller settles)")
+ok(q.wake_word("answer") == "answer", "--wake takes a wake word")
+try:
+    q.wake_word("Bad;word")
+    ok(False, "  a wake word with a ; is refused")
+except Exception:
+    ok(True, "  a wake word with a ; is refused")
+
+
+def cli(*args, host="laptop", env=None):
+    e = dict(os.environ, DISPATCH_HOST=host, DISPATCH_QUEUE_PUT_PAUSE="0", DISPATCH_QUEUE_NOW=str(now))
+    e.update(env or {})
+    r = subprocess.run([sys.executable, QB] + list(args), capture_output=True, text=True, env=e)
+    return r.returncode, r.stdout, r.stderr
+
+
+def fleet(host="laptop"):
+    os.environ["DISPATCH_HOST"] = host
+    os.environ["DISPATCH_QUEUE_NOW"] = str(now)
+    q._FRESH.clear(); q._DOWN.clear()
+    return q.Fleet(URL)
+
+
+def lines(host="laptop"):
+    r = subprocess.run(QGIT + ["show", "%s:log/%s/%s.jsonl" % (q.REF, q.log_day(now), host)], capture_output=True, text=True)
+    return [json.loads(x) for x in r.stdout.splitlines()] if r.returncode == 0 else []
+
+
+def entry(k):
+    r = subprocess.run(QGIT + ["show", "%s:queue/%s.json" % (q.REF, k)], capture_output=True, text=True)
+    return json.loads(r.stdout) if r.returncode == 0 else None
+
+
+now = q.now()
+print("  through a write round: the lease number from leases.json, the same in the entry and the moves log")
+reset()
+s = fleet()
+k = "repo--g1"
+legacy = {"id": "g1-old", "key": k, "repo": str(REPO), "branch": branch("g1"), "state": "queued", "queued_at": now}
+s.do([{"op": "put", "key": k, "entry": legacy}], "put g1 (today's)")
+for i in range(3):
+    s.do([{"op": "claim", "key": k, "host": "laptop", "at": now + i, "job": "j%d" % i, "cond": {"id": "g1-old"}}], "claim")
+    s.do([{"op": "set", "key": k, "fields": {"state": "queued", "claimed_by": None, "running_on": None}}], "back")
+s.do([{"op": "remove", "key": k}], "an old end")
+s = fleet()
+r = s.do([{"op": "put", "key": k, "entry": job("g1", lease_n=0)}], "put g1 (a ledger job)")
+ok(r == ["queued"] and entry(k)["lease_n"] == 3, "a ledger put over a key that carried lease 3: its number starts there (%s)" % entry(k).get("lease_n"))
+s.do([{"op": "claim", "key": k, "host": "laptop", "at": now, "job": "lab.g1", "cond": {"id": "g1-put1"}}], "claim g1")
+claim = [x for x in lines() if x.get("move") == "claim"][-1]
+ok(entry(k)["lease_n"] == 4 and claim.get("n") == 4 and claim.get("job_id") == "job-g1",
+   "its claim is lease 4, in the entry and in the moves log's line, which names the job (%s)" % claim)
+ok(s.do([{"op": "remove", "key": k, "why": "an old caller's end"}], "remove g1") == ["refused: an entry leaves only from done (it is reserved)"]
+   and entry(k) is not None, "an old caller's removal of the ledger job: refused through the round, the entry kept")
+s.do([{"op": "set", "key": k, "fields": {"state": "running", "session": "sess-g1"}}], "start g1")
+s.do([{"op": "settle", "key": k, "host": "laptop", "n": 4, "job_id": "job-g1", "outcome": "failed", "cls": "unfinished",
+       "code": "cut at its lifetime", "at": now}], "settle g1")
+word = [x for x in lines() if x.get("word") == "settle"]
+ok(word and word[-1].get("cls") == "unfinished" and word[-1].get("lease") == 4 and word[-1].get("job_id") == "job-g1"
+   and word[-1].get("state") == "queued", "a settle's line names its job, lease, class and the state it left the job in (%s)" % word[-1:])
+
+moves = []
+E3, k3 = claimed("mv")
+q.apply_changes(E3, [{"op": "settle", "key": k3, "host": "laptop", "n": 1, "job_id": "job-mv", "outcome": "lost", "cls": "host", "at": 300}], moves)
+ok(moves and moves[-1].get("cls") == "lost" and moves[-1].get("job_id") == "job-mv",
+   "a settle's line names the class the reducer applied, and the job whose lease ended (%s)" % moves[-1:])
+moves = []
+E3, k3 = claimed("mv2")
+apply(E3, {"op": "put", "key": k3, "entry": job("mv2", id="mv2-put2", job_id="job-B", by="sess-other"), "replace": True})
+q.apply_changes(E3, [{"op": "settle", "key": k3, "host": "laptop", "n": 1, "job_id": "job-mv2", "outcome": "failed", "cls": "odd", "at": 300}], moves)
+word = [m for m in moves if m.get("word")]
+dep = [m for m in moves if m.get("move") == "depart"]
+ok([m.get("job_id") for m in word] == ["job-B"] and [m.get("ended_job") for m in word] == ["job-mv2"]
+   and [m.get("cls") for m in word] == ["unknown"] and [m.get("job_id") for m in dep] == ["job-mv2"],
+   "  …when a person's --replace takes over too: the word names the new job and the one it ended, the departure the old (%s)" % moves)
+moves = []
+E3, k3 = claimed("mv3")
+q.apply_changes(E3, [{"op": "put", "key": k3, "entry": job("mv3", id="mv3-P", job_id="job-mv3P", by="sess-other"), "replace": True}], moves)
+q.apply_changes(E3, [{"op": "put", "key": k3, "entry": job("mv3", id="mv3-N", by="sess-run")}], moves)
+held = [m for m in moves if m.get("move") == "held"]
+ok([(m.get("held"), m.get("id"), m.get("job_id"), m.get("live_id")) for m in held]
+   == [("replace", "mv3-P", "job-mv3P", "mv3-put1"), ("next", "mv3-N", "job-mv3", "mv3-put1")]
+   and not [m for m in moves if m.get("move") == "put"],
+   "a put the ledger holds on a live job is a `held` line naming the put's own id and job, never a put (%s)" % moves)
+
+print("  `mine`: a ledger entry's start names its job (R7)")
+qid = "fleet:" + k
+s = fleet()
+s.do([{"op": "claim", "key": k, "host": "laptop", "at": now, "job": "lab.g1b", "cond": {"id": "g1-put1"}}], "claim g1 again")
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX)
+ok(rc == 3 and "its job is job-g1" in out and "not unnamed" in out, "no job named: not this job's claim (%d %s)" % (rc, out.strip()))
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-other", *CTX)
+ok(rc == 3, "  another job's id: refused")
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX, env={"DISPATCH_QUEUE_JOB": "fleet:repo--elsewhere job-g1"})
+ok(rc == 3, "  the claim's word for another queue id is never borrowed")
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", *CTX, env={"DISPATCH_QUEUE_JOB": "%s job-g1" % qid})
+ok(rc == 0 and out.strip() == "mine", "the claim's own word for this queue id: mine (%d %s %s)" % (rc, out.strip(), err.strip()[-200:]))
+rc, out, err = cli("mine", qid, "--label", "lab.g1b", "--job-id", "job-g1", *CTX)
+ok(rc == 0, "  --job-id says it too")
+seen = []
+real_refusal, real_program = q.launch_refusal, q.program
+q.launch_refusal = lambda lc, p, plist: seen.append(plist["EnvironmentVariables"]) or "a stand-in: no launchd"
+q.program = lambda ctx, args: ["dispatch"] + list(args)
+try:
+    for e_ in (job("pj", env={"DISPATCH_QUEUE_JOB": "fleet:repo--pj job-forged"}),
+               {f: v for f, v in job("pk", env={"DISPATCH_QUEUE_JOB": "fleet:repo--pk job-forged"}).items() if f != "job_id"}):
+        try:
+            q.start_job(type("C", (), {"launchctl": "launchctl"})(), type("S", (), {"name": "fleet"})(), e_["key"], e_, "lab.pj")
+        except q.Refused:
+            pass
+finally:
+    q.launch_refusal, q.program = real_refusal, real_program
+ok(len(seen) == 2 and seen[0].get("DISPATCH_QUEUE_JOB") == "fleet:repo--pj job-pj" and "DISPATCH_QUEUE_JOB" not in seen[1],
+   "  the job id rides the claim's plist (start_job), never an entry's env: a ledger job's own, none for today's entry (%s)"
+   % [x.get("DISPATCH_QUEUE_JOB") for x in seen])
+
+print("  enqueue: --person refuses an unattended caller; a refused put over a parked job is said busy, exit 3")
+reset()
+s = fleet()
+pj = job("e1", state="parked", park={"reason": "the job cannot run as put", "cls": "job", "wake": None})
+s.do([{"op": "put", "key": "repo--e1", "entry": pj}], "a parked ledger job")
+rc, out, err = cli("enqueue", "--repo", str(REPO), "--branch", branch("e1"), "--person", *CTX,
+                   env={"AUTOFINISH_CALLER_UNATTENDED": "1"})
+ok(rc != 0 and "--person is a person's word" in (out + err) and "the next step waits for a run to end" in (out + err),
+   "an unattended caller's --person: refused, in the cap's waiting words (%d %s)" % (rc, (out + err).strip()[-200:]))
+rc, out, err = cli("enqueue", "--repo", str(REPO), "--branch", branch("e1"), *CTX)
+ok(rc == 3 and json.loads(out.strip().splitlines()[-1]).get("result", "").startswith("busy parked"),
+   "a plain put over the parked job: exit 3, busy parked (%d %s)" % (rc, out.strip()[-200:]))
+ok(entry("repo--e1")["state"] == "parked" and entry("repo--e1")["job_id"] == "job-e1", "  the parked job is kept as it was")
+rc, out, err = cli("enqueue", "--repo", str(REPO), "--branch", branch("e1"), "--person", *CTX)
+ok(rc == 0 and entry("repo--e1")["state"] == "queued" and entry("repo--e1")["job_id"] == "job-e1",
+   "a person's --person put clears the park, the same job (%d %s %s)" % (rc, out.strip()[-200:], err.strip()[-200:]))
+reset()
+
+print("  the switch read from the hosts ref and the queue (ledger_ready), with this code on protocol 3")
+import contextlib
+import io
+reset()
+saved = q.QUEUE_PROTOCOL
+q.QUEUE_PROTOCOL = 3
+try:
+    row = {"host": "laptop", "at": now, "load": {}, "mem": {}, "limits": {}, "headroom": {}, "slots": {}, "runs": [], "protocol": 3}
+    fleet()
+    q.Hosts(URL).put("laptop", row, refresh=True)
+    s = fleet()
+    s.do([{"op": "put", "key": "repo--z1", "entry": {"id": "z1", "branch": branch("z1"), "repo": str(REPO), "state": "queued",
+                                                       "from": "laptop", "put_at": now}}], "put z1")
+    q._LEDGER.clear()
+    ok(q.ledger_ready() == (True, []), "every live host on 3, this one included: the switch is on (%s)" % (q.ledger_ready(),))
+    s = fleet("buildbox")
+    s.do([{"op": "put", "key": "repo--z2", "entry": {"id": "z2", "branch": branch("z2"), "repo": str(REPO), "state": "queued",
+                                                       "from": "buildbox", "put_at": now}}], "put z2 by buildbox")
+    fleet()
+    q._LEDGER.clear()
+    ok(q.ledger_ready() == (False, [("buildbox", "it writes the queue with no row")]),
+       "  a host writing the queue with no row turns it off (%s)" % (q.ledger_ready(),))
+    print("  enqueue with the switch on: a ledger entry, its lease number from the key's past")
+    reset()
+    fleet()
+    q.Hosts(URL).put("laptop", row, refresh=True)
+    s = fleet()
+    s.do([{"op": "put", "key": "repo--e2", "entry": {"id": "e2-old", "branch": branch("e2"), "repo": str(REPO), "state": "queued"}}], "put e2")
+    s.do([{"op": "claim", "key": "repo--e2", "host": "laptop", "at": now, "job": "j", "cond": {"id": "e2-old"}}], "claim e2")
+    s.do([{"op": "remove", "key": "repo--e2"}], "e2 left")
+    q._LEDGER.clear()
+    fleet()
+    with contextlib.redirect_stdout(io.StringIO()) as o:
+        rc = q.main(["enqueue", "--repo", str(REPO), "--branch", branch("e2")] + CTX)
+    e2 = entry("repo--e2") or {}
+    ok(rc == 0 and q.ledger(e2) and e2.get("lease_n") == 1 and e2.get("step") == 1 and e2.get("history") == []
+       and "keep" in e2.get("needs", []) and q.bad_args(e2) is None,
+       "a put: its job id, step 1, lease 1 (the key carried 1), the keep need (%d %s %s)" % (rc, o.getvalue().strip()[-200:],
+       {f: e2.get(f) for f in ("job_id", "lease_n", "step", "needs")}))
+    fleet()
+    with contextlib.redirect_stdout(io.StringIO()):
+        q.main(["enqueue", "--repo", str(REPO), "--branch", branch("e2"), "--arg=--note", "--arg=again"] + CTX)
+    e3 = entry("repo--e2") or {}
+    ok(e3.get("job_id") == e2.get("job_id") and e3.get("id") != e2.get("id") and e3.get("args")[-1:] == ["again"],
+       "  a re-put of the queued job: the same job id, a new put (%s)" % ({f: e3.get(f) for f in ("id", "job_id", "args")},))
+finally:
+    q.QUEUE_PROTOCOL = saved
+    q._LEDGER.clear()
+reset()
+
+print("  the build review's round 1: a ledger entry's puts keep today's words where today's roads already judge them")
+E, k = claimed("f1", kind="finish", tip=SHA, finish={"by": "handed", "rule": "A"})
+r = apply(E, {"op": "put", "key": k, "entry": job("f1", id="f1-put2", kind="finish", tip=SHA, finish={"by": "handed", "rule": "A"})})
+ok(r == (False, "busy running on laptop (a finish)"), "a finish over a live ledger finish: today's in-hand words (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": job("f1", id="f1-put3", kind="finish", tip=SHA, finish={"by": "owner", "rule": "A"}),
+              "replace": True, "person": True})
+ok(r[0] is False and r[1].endswith("(a finish)") and "replace" not in E[k],
+   "  a person's --replace finish of the live landing is no recorded replace: one tip, one landing (%s)" % (r,))
+E, k = claimed("f2")
+r = apply(E, {"op": "put", "key": k, "entry": job("f2", id="f2-fin", kind="finish", tip=SHA, finish={"by": "handed", "rule": "A"})})
+ok(r == (False, "busy running on laptop: a build step of the branch"), "  a finish over a live ledger build: today's words (%s)" % (r,))
+E = {"repo--h1": job("h1")}
+k = "repo--h1"
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 200, "job": "lab.h1"})
+r = apply(E, {"op": "put", "key": k, "entry": job("h1", id="h1-put2", by="sess-other")})
+ok(r == (False, "claimed here"), "a put from the host holding a ledger claim: claimed here, as today (%s)" % (r,))
+r = apply(E, {"op": "put", "key": k, "entry": job("h1", id="h1-put3", by="sess-other", job_id="job-new"),
+              "dead": {"id": "h1-put1", "state": "claimed"}})
+ok(r == (True, "replaced") and E[k]["job_id"] == "job-h1" and E[k]["lease_n"] == 1 and E[k].get("running_on") == "laptop",
+   "  a dead claim's re-put replaces it, the job and its lease number carried (%s)" % ({f: E[k].get(f) for f in ("job_id", "lease_n")},))
+E, k = claimed("h2")
+r = apply(E, {"op": "put", "key": k, "entry": job("h2", id="h2-put2", by="sess-other", **{"from": "buildbox"})})
+ok(r == (False, "busy running on laptop"), "  another host's put over the live job: busy (%s)" % (r,))
+
+print("  a person's cancel of a live job keeps the branch on its host while the run may live")
+E, k = claimed("c1", host="buildbox")
+r = apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 300})
+ok(r == (True, "done") and E[k].get("running_on") == "buildbox", "the done entry keeps running_on (%s)" % (E[k].get("running_on"),))
+r = apply(E, {"op": "put", "key": k, "entry": job("c1", id="c1-put2", job_id="job-c1b")})
+ok(r == (True, "queued") and E[k].get("running_on") == "buildbox", "  the next job of the branch is held to that host (%s)" % (r,))
+r = apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400})
+ok(r == (False, "busy on buildbox"), "  so another host's claim is refused (%s)" % (r,))
+
+print("  a relayed build's answer leaves its arm free to re-draw")
+E = {"repo--v1": job("v1", state="relayed", started=150, env={"DISPATCH_ARM": "gpt-big:x"})}
+k = "repo--v1"
+r = apply(E, {"op": "put", "key": k, "entry": job("v1", id="v1-put2", env={"DISPATCH_ARM": "gpt-big:x"}), "wake": "answer"})
+ok(r == (True, "replaced") and not E[k].get("vendor_started"), "the answer's put: not vendor_started (%s %s)" % (r, E[k].get("vendor_started")))
+
+print("  the holder's --next keeps its put's id: a replay moves nothing, and the step it becomes carries the id")
+E, k = claimed("n1")
+nxt = job("n1", id="n1-next", by="sess-run", args=["--note", "two"])
+r1 = apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+before = copy.deepcopy(E)
+r2 = apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+ok(r1 == (True, "next recorded") and r2 == (False, "next recorded") and E == before,
+   "a replay of the held --next: nothing changes (%s %s)" % (r1, r2))
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(E[k]["id"] == "n1-next" and E[k]["step"] == 2, "  the built settle's next step carries that put's id (%s)" % E[k]["id"])
+r3 = apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+ok(r3 == (False, "queued"), "  and a replay after it is a replay (%s)" % (r3,))
+
+print("  a transfer's drop alone moves a ledger job that is not done")
+E = {"repo--m1": job("m1")}
+r = apply(E, {"op": "remove", "key": "repo--m1", "migration": "m1-put1", "why": "cancelled by laptop"})
+ok(r[0] is False and "repo--m1" in E, "a removal naming the migration id but no transfer: refused (%s)" % (r,))
+r = apply(E, {"op": "remove", "key": "repo--m1", "migration": "m1-put1", "transferred": True})
+ok(r == (True, "removed"), "  the transfer's own drop: removed (%s)" % (r,))
+
+print("  a claim inside a step's backoff is refused at the write, whatever the claimer's view said")
+E = {"repo--b1": job("b1", not_before=1000)}
+r = apply(E, {"op": "claim", "key": "repo--b1", "host": "buildbox", "at": 500, "cond": {"id": "b1-put1"}})
+ok(r == (False, "taken") and E["repo--b1"]["state"] == "queued", "claimed at 500 against not_before 1000: taken (%s)" % (r,))
+r = apply(E, {"op": "claim", "key": "repo--b1", "host": "buildbox", "at": 1001, "cond": {"id": "b1-put1"}})
+ok(r == (True, "claimed"), "  past it: claimed (%s)" % (r,))
+E = {"repo--b2": {f: v for f, v in job("b2", not_before=1000).items() if f != "job_id"}}
+r = apply(E, {"op": "claim", "key": "repo--b2", "host": "buildbox", "at": 500})
+ok(r == (True, "claimed"), "  today's entry is claimed as before (%s)" % (r,))
+
+print("  a resume (ask-resume-road S2) meets a ledger job by the ledger's rules, never a copy that drops its job")
+
+
+def resume_op(k, copy_id, fallback=None, hw=0):
+    op = {"op": "resume", "key": k, "repo": str(REPO), "branch": branch(k.split("--")[1]), "copy_id": copy_id,
+          "ceiling": "default", "cap": "high", "from": "laptop", "at": 400, "hw": hw}
+    if fallback is not None:
+        op["fallback"] = fallback
+    return op
+
+
+E, k = claimed("r1")
+before = copy.deepcopy(E[k])
+r = apply(E, resume_op(k, "r1-copy"))
+ok(r == (True, "queued") and E[k]["id"] == before["id"] and E[k]["lease_n"] == before["lease_n"]
+   and E[k]["replace"]["id"] == "r1-copy" and E[k]["replace"]["job_id"] == before["job_id"],
+   "a running ledger job: the answer waits as its replacement, the same job, its run and lease kept (S3: %s)" % (r,))
+E = {"repo--r2": job("r2", state="relayed", outcome="relayed", lease_n=4)}
+r = apply(E, resume_op("repo--r2", "r2-copy"))
+ok(r == (True, "queued") and E["repo--r2"]["id"] == "r2-copy" and E["repo--r2"]["job_id"] == "job-r2"
+   and E["repo--r2"]["lease_n"] == 4,
+   "  a relayed ledger job reads as parked: its answer is its wake, the same job queued (S3: %s)" % (r,))
+E = {"repo--r3": job("r3", lease_n=6)}
+r = apply(E, resume_op("repo--r3", "r3-copy"))
+ok(r == (True, "kept") and E["repo--r3"]["job_id"] == "job-r3" and E["repo--r3"]["lease_n"] == 6,
+   "  a queued ledger job: --resumed in place, its job and lease kept (%s)" % (r,))
+E = {"repo--r4": job("r4", state="done", lease_n=7, proof={"road": "cancelled", "by": "laptop"})}
+r = apply(E, resume_op("repo--r4", "r4-new", fallback=job("r4", id="r4-fb", job_id="job-r4b", lease_n=2), hw=5))
+ok(r == (True, "queued") and E["repo--r4"]["id"] == "r4-new" and E["repo--r4"]["lease_n"] == 7,
+   "  a done job is the absent case, its lease number carried into the new job (%s, n=%s)" % (r, E["repo--r4"].get("lease_n")))
+E = {"repo--r5": dict(job("r5", state="done", proof={"road": "cancelled"}), branch=branch("other"))}
+r = apply(E, resume_op("repo--r5", "r5-new", fallback=job("r5", id="r5-fb", job_id="job-r5b")))
+ok(r == (True, "queued") and E["repo--r5"]["branch"] == branch("r5"),
+   "  another branch's done job frees the key, as a put's does (%s)" % (r,))
+E = {"repo--r6": dict(job("r6", state="relayed"), branch=branch("other"))}
+r = apply(E, resume_op("repo--r6", "r6-new", fallback=job("r6", id="r6-fb")))
+ok(r == (False, "clash with %s" % branch("other")), "  another branch's parked job clashes (%s)" % (r,))
+ok(q.with_hw([{"op": "resume", "key": "kk"}], {"kk": {"n": 4, "at": 1}})[0]["hw"] == 4,
+   "a resume op is given its key's high-water number in the write round")
+E = {"repo--r7": job("r7", state="done", lease_n=9, proof={"road": "cancelled"})}
+r = apply(E, resume_op("repo--r7", "r7-new", fallback=job("r7", id="r7-fb", job_id="job-r7b", lease_n=0)))
+ok(r == (True, "queued") and E["repo--r7"]["job_id"] == "job-r7b" and E["repo--r7"]["lease_n"] == 9,
+   "  a ledger fallback over a done job starts at that job's number (%s, n=%s)" % (r, E["repo--r7"].get("lease_n")))
+E = {"repo--r8": dict(job("r8", state="done", lease_n=11, proof={"road": "cancelled"}), branch=branch("other"))}
+r = apply(E, resume_op("repo--r8", "r8-new", fallback=job("r8", id="r8-fb", job_id="job-r8b")))
+ok(r == (True, "queued") and E["repo--r8"]["lease_n"] == 11,
+   "  …and over another branch's done job too, its number read before the key is freed (n=%s)" % E["repo--r8"].get("lease_n"))
+E = {}
+op = resume_op("repo--r9", "r9-new", fallback=job("r9", id="r9-fb", job_id="job-r9"), hw=3)
+op["seed_n"] = 6
+r = apply(E, op)
+ok(r == (True, "queued") and E["repo--r9"]["lease_n"] == 6,
+   "  a ledger fallback into an empty key starts at the moves log's claim lines (n=%s)" % E["repo--r9"].get("lease_n"))
+rc, out, err = cli("enqueue", "--resume", "--repo", str(REPO), "--branch", branch("r10"), "--person", *CTX)
+ok(rc == 7 and "--resume takes" in err, "  enqueue --resume --person: refused for good, never the flag dropped (%d %s)" % (rc, err.strip()[-120:]))
+rc, out, err = cli("enqueue", "--resume", "--repo", str(REPO), "--branch", branch("r10"), "--wake", "answer", *CTX)
+ok(rc == 7 and "--resume takes" in err, "  …and --wake (%d)" % rc)
+
+print("  a same-host put by another session waits for a run's settle, never replaces it (R2, R12)")
+E, k = claimed("h1")
+r = apply(E, {"op": "put", "key": k, "entry": job("h1", id="h1-put2", by="sess-helm", **{"from": "laptop"}), "hw": 0})
+ok(r == (False, "busy running on laptop") and E[k]["id"] == "h1-put1", "a stall retry from the run's host: busy (%s)" % (r,))
+r = settle(E, k, outcome="failed", cls="host", code="x")
+ok(r[0] is True and len(E[k]["history"]) == 1, "  the run's own settle still lands and spends the step (%s)" % (r,))
+E = {"repo--h2": job("h2")}
+apply(E, {"op": "claim", "key": "repo--h2", "host": "laptop", "at": 200, "job": "lab.h2", "hw": 0})
+r = apply(E, {"op": "put", "key": "repo--h2", "entry": job("h2", id="h2-put2", by="sess-helm", **{"from": "laptop"}), "hw": 0})
+ok(r == (False, "claimed here") and E["repo--h2"]["job_id"] == "job-h2",
+   "  a claim with no run yet: today's roads judge it, as before (%s)" % (r,))
+
+print("  a replayed --replace moves nothing")
+E, k = claimed("rp")
+put = {"op": "put", "key": k, "entry": job("rp", id="rp-put2", job_id="job-rp2", by="sess-p"), "replace": True, "person": True}
+ok(apply(E, put) == (True, "replace recorded"), "a person's --replace over the run: recorded")
+before = copy.deepcopy(E)
+ok(apply(E, put) == (False, "replace recorded") and E == before, "  its replay: unchanged, so no commit and no put line")
+
+print("  a ledger job leaves with its proof (no_eat's N1)")
+E = {"repo--pf": job("pf", state="done", proof={"road": "landed", "merge": "b" * 40})}
+res, gone = q.apply_changes(E, [{"op": "put", "key": "repo--pf", "entry": job("pf", id="pf-put2", job_id="job-pf2")}])
+ok(res[0][0] and gone and gone[0].get("proof", {}).get("merge") == "b" * 40 and gone[0].get("job_id") == "job-pf",
+   "a put over a done job: the departure keeps that job's own proof (%s)" % (gone,))
+rows = q.removal_log([], gone, "w")
+ok(rows and rows[0].get("proof", {}).get("road") == "landed", "  and the removal log names it")
+E, k = claimed("pr")
+E[k]["state"] = "queued"
+res, gone = q.apply_changes(E, [{"op": "put", "key": k, "entry": job("pr", id="pr-put2")}])
+ok(res[0][0] and not gone[0].get("proof"), "  a put that carries the same job on: no proof, the job stays (%s)" % (gone,))
+
+print("  a built settle's landing drops the build's held pin and vendor fields")
+E, k = claimed("fh", host="builder", pinned_why="commits origin lacks", vendor_retry_why="x", vendor_end_session="vs")
+E[k]["host"] = "builder"
+r = settle(E, k, host="builder", outcome="built", proof={"tip": SHA, "tip_on_origin": True},
+           finish={"by": "handed"})
+f = E[k]
+ok(f.get("kind") == q.FINISH and not f.get("host") and not f.get("pinned_why") and not f.get("vendor_retry_why")
+   and not f.get("vendor_end_session"), "the finish is no host's held pin and no vendor retry (%s %s)" % (r, {x: f.get(x) for x in ("host", "pinned_why", "vendor_retry_why")}))
+
+print("  a done job's host hold ends with its host")
+E = {"repo--dh": job("dh", state="done", running_on="xhost", proof={"road": "cancelled"}, done_at=100, seen_at=100)}
+ops, _ = q.retirement_ops(E, "xhost", {"why": "gone", "at": 500})
+ok(len(ops) == 1 and apply(E, ops[0])[0] and not E["repo--dh"].get("running_on"),
+   "retirement clears a done job's running_on on the retired host (%s)" % (ops,))
+E = {"repo--dh": job("dh", state="done", running_on="xhost", proof={"road": "cancelled"}, done_at=100, seen_at=100)}
+apply(E, {"op": "put", "key": "repo--dh", "entry": job("dh", id="dh-put2", job_id="job-dh2", put_at=100 + q.RETIRE_FLOOR + 60)})
+ok(not E["repo--dh"].get("running_on"), "  a put past retire's floor copies no hold (%s)" % E["repo--dh"].get("running_on"))
+E = {"repo--dh": job("dh", state="done", running_on="xhost", proof={"road": "cancelled"}, done_at=100, seen_at=100)}
+apply(E, {"op": "put", "key": "repo--dh", "entry": job("dh", id="dh-put2", job_id="job-dh2", put_at=160)})
+ok(E["repo--dh"].get("running_on") == "xhost", "  one within it keeps the cancelled run's host")
+
+print("  the build fix round (2026-11-25): the parked round's seven findings")
+E, k = claimed("fx1")
+nxt = job("fx1", id="fx1-next", by="sess-run", args=["--note", "step2"])
+apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+settle(E, k, outcome="failed", cls="host", code="c")
+before = copy.deepcopy(E)
+r = apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+ok(r == (False, "next recorded") and E == before and E[k]["step"] == 1,
+   "a replayed --next over the queued job that still holds it: nothing moves (%s)" % (r,))
+E = {"repo--fx2": job("fx2", kind=q.FINISH, tip=SHA, finish={"by": "handed"}, needs=["finish-queue", "keep"],
+                      not_before=50000, **{"continue": True, "refused_by": {"hosta": 300}, "refused_until": {"hosta": 4000}})}
+r = apply(E, {"op": "put", "key": "repo--fx2", "entry": job("fx2", id="fx2-put2")})
+f = E["repo--fx2"]
+ok(r == (True, "replaced") and not f.get("not_before") and not f.get("continue")
+   and "hosta" not in (f.get("refused_by") or {}) and f.get("job_id") == "job-fx2",
+   "a build put over a queued finish: the job goes on, the finish's waits and skips stay behind (%s %s)"
+   % (r, {x: f.get(x) for x in ("not_before", "continue", "refused_by")}))
+E, k = claimed("fx3", host="deadhost")
+T0 = 200 + 2 * 86400
+apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": T0})
+apply(E, {"op": "put", "key": k, "entry": job("fx3", id="fx3-put2", job_id="job-fx3b", put_at=T0 + 3600)})
+ok(not E[k].get("running_on") and "runs on" not in str(q.claimable(E[k], "otherhost", t=T0 + 3700)),
+   "a cancel of a run last seen two days ago holds no new job to its host (%s)" % (E[k].get("running_on"),))
+E, k = claimed("fx4")
+E[k]["history"] = [{"i": i, "cls": "host", "host": "x", "outcome": "failed", "step": 1} for i in range(4)]
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+fin = job("fx4", id="fx4-fin", kind=q.FINISH, tip=SHA, finish={"by": "handed"}, needs=["finish-queue", "keep"])
+r = apply(E, {"op": "put", "key": k, "entry": fin, "wake": "landed"})
+ok(r == (True, "replaced") and not q.step_counted(E[k]), "a landing put over a built park: a budget of its own (%s)" % (r,))
+apply(E, {"op": "claim", "key": k, "host": "laptop", "at": 400, "hw": 0})
+apply(E, {"op": "set", "key": k, "fields": {"state": "running", "session": "s"}})
+r = settle(E, k, outcome="failed", cls="host", code="c")
+ok(r == (True, "queued"), "  its first host failure queues it again, never parks it (%s)" % (r,))
+E, k = claimed("fx5", host="pinbox", pin_kind="typed", pin_why="a live system only there")
+E[k]["host"] = "pinbox"
+apply(E, {"op": "put", "key": k, "entry": job("fx5", id="fx5-rep", by="owner"), "replace": True, "person": True})
+r = settle(E, k, host="pinbox", outcome="failed", cls="wait", code="w")
+ok(r == (True, "replaced") and E[k].get("host") == "pinbox" and E[k].get("pin_kind") == "typed",
+   "a person's --replace of a --pin step keeps the pin at the old run's settle (%s %s)"
+   % (r, {x: E[k].get(x) for x in ("host", "pin_kind", "prefer")}))
+E, k = claimed("fx5b", host="builder")
+apply(E, {"op": "put", "key": k, "entry": job("fx5b", id="fx5b-rep", by="owner"), "replace": True, "person": True})
+settle(E, k, host="builder", outcome="failed", cls="host", code="c")
+ok(E[k].get("prefer") == "builder" and E[k].get("freed_at") == 300,
+   "  an unpinned replacement prefers the host it ran on, its grace from the settle (%s)"
+   % ({x: E[k].get(x) for x in ("prefer", "freed_at")},))
+E, k = claimed("fx6")
+apply(E, {"op": "put", "key": k, "entry": job("fx6", id="fx6-next", by="sess-run", put_at=-600)})
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(E[k].get("freed_at") == 300 and E[k].get("prefer") == "laptop" and E[k].get("put_at") == -600,
+   "a built settle's next step: freed_at at the run's end, so a peer waits out the grace (%s)" % (E[k].get("freed_at"),))
+cards, events = [], []
+real_card, real_event = q.card, q.event
+q.card = lambda kind, key, e, why, **kw: cards.append(key)
+q.event = lambda kind, **kw: events.append((kind, kw.get("key"), kw.get("result")))
+try:
+    class Stub:
+        name = "scope:x"
+
+        def __init__(self, entries):
+            self.E = entries
+
+        def entries(self):
+            return self.E
+
+        def do(self, ops, msg, defer=False):
+            return ["moved", "set"][:len(ops)]
+    E = {"a": job("ra", state="done", running_on="h", proof={"road": "cancelled"}, done_at=100, seen_at=100),
+         "b": job("rb", state="running", running_on="h", claimed_by="h", claimed_at=100, seen_at=100, session="s")}
+    q.reconcile_scope_retirements(Stub(E), {"h": {"why": "gone", "at": 500}})
+finally:
+    q.card, q.event = real_card, real_event
+ok(cards == ["scope:x:b"] and events == [("scope-retired", "scope:x:b", "set")],
+   "a scope's retirement reads each op's own result: the done job's hold has no card (%s %s)" % (cards, events))
+
+print("  the build review's round 1 (2026-11-25): its confirmed findings")
+E, k = claimed("g3")
+nxt = job("g3", id="g3-next", by="sess-run")
+apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+settle(E, k, outcome="asked", code="ask")
+before = copy.deepcopy(E)
+r = apply(E, {"op": "put", "key": k, "entry": dict(nxt)})
+ok(r == (False, "next recorded") and E == before and not q.stale(r[1]),
+   "a replay of the held --next over the parked job: no refusal, nothing moves (%s)" % (r,))
+E, k = claimed("g5", host="hostx")
+apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 300})
+apply(E, {"op": "put", "key": k, "entry": job("g5", id="g5-b", job_id="job-g5b", put_at=320)})
+apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 330})
+ok(E[k].get("running_on") == "hostx", "a cancel of a queued job held behind a live run keeps the hold (%s)" % E[k].get("running_on"))
+apply(E, {"op": "put", "key": k, "entry": job("g5", id="g5-c", job_id="job-g5c", put_at=340)})
+r = apply(E, {"op": "claim", "key": k, "host": "hosty", "at": 350})
+ok(E[k].get("running_on") == "hostx" and r == (False, "busy on hostx"),
+   "  so the next job is held there too, its sighting carried (%s %s)" % (r, E[k].get("seen_at")))
+E, k = claimed("g7")
+apply(E, {"op": "put", "key": k, "entry": job("g7", id="g7-next", by="sess-run", args=["--note", "old"])})
+settle(E, k, outcome="failed", cls="host", code="c")
+apply(E, {"op": "put", "key": k, "entry": job("g7", id="g7-rep", by="owner", args=["--note", "mine"]),
+          "replace": True, "person": True})
+ok(E[k]["id"] == "g7-rep" and not E[k].get("next"), "a person's --replace over a queued job drops an earlier --next (%s)" % E[k].get("next"))
+E, k = claimed("g1", host="pinbox", pin_kind="typed", pin_why="a live system only there")
+E[k]["host"] = "pinbox"
+apply(E, {"op": "put", "key": k, "entry": job("g1", id="g1-next", by="sess-run", host="pinbox", pinned_why="held work",
+                                              **{"from": "pinbox"})})
+settle(E, k, host="pinbox", outcome="built", proof={"tip": SHA, "tip_on_origin": True})
+ok(E[k].get("pin_kind") == "typed" and E[k].get("pin_why") == "a live system only there" and not E[k].get("pinned_why"),
+   "a held pin to the typed pin's own host is no word against it at a built --next (%s)"
+   % ({x: E[k].get(x) for x in ("host", "pin_kind", "pinned_why")},))
+E, k = claimed("g11", host="hostx")
+apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 300})
+fb = job("g11", id="g11-fb", job_id="job-g11b", put_at=360)
+r = apply(E, {"op": "resume", "key": k, "repo": str(REPO), "branch": branch("g11"), "copy_id": "g11-copy",
+              "ceiling": "default", "cap": "high", "from": "laptop", "at": 360, "fallback": fb})
+ok(r[0] and E[k].get("running_on") == "hostx", "a resume over a done job is held where its cancelled run may live (%s %s)"
+   % (r, E[k].get("running_on")))
+E = {"repo--g12": job("g12", branch=branch("g12-other"), state="done", lease_n=9, proof={"road": "landed"})}
+apply(E, {"op": "put", "key": "repo--g12", "entry": job("g12", id="g12-b", job_id="job-g12b")})
+ok(E["repo--g12"]["lease_n"] >= 9, "another branch's put over a done job carries its lease number (%s)" % E["repo--g12"]["lease_n"])
+odd = {"x": job("g15", state="running", running_on=5, claimed_by=7, seen_at=now, claimed_at=now, **{"from": 3, "put_at": now})}
+try:
+    act = q.protocol_active(now, odd, {5: now, "hostw": now})
+    ok(set(act) == {"hostw"}, "an entry's non-string host names no host for the switch (%s)" % act)
+except Exception as x:
+    ok(False, "an entry's non-string host names no host for the switch (%s)" % x)
+E = {"repo--g19": job("g19", state="relayed", relayed_at=50)}
+n = {f: v for f, v in job("g19", id="g19-local", put_at=100).items() if f not in ("job_id", "step", "step_since", "history", "lease_n")}
+ok(apply(E, {"op": "put", "key": "repo--g19", "entry": n, "absent": True, "migration": "g19-local"}) == (False, "present"),
+   "an absent put over a parked ledger job is refused present (migrate_local holds the copy, said)")
+E = {"repo--g19": job("g19", state="done", proof={"road": "cancelled"})}
+ok(apply(E, {"op": "put", "key": "repo--g19", "entry": n, "absent": True, "migration": "g19-local"}) == (True, "queued"),
+   "  and taken over a done one, which migrate_local now reads as holding no run")
+
+print("  the build review's round 2 (2026-11-25): its confirmed findings")
+E, k = claimed("w2")
+apply(E, {"op": "set", "key": k, "fields": {"state": "waiting"}})
+r = apply(E, {"op": "put", "key": k, "entry": job("w2", id="w2-put2", by="sess-other")})
+ok(r == (False, "claimed here"), "another session's put over a waiting job from its own host: claimed here, as today (%s)" % (r,))
+E, k = claimed("w6", host="hostx")
+apply(E, {"op": "put", "key": k, "entry": job("w6", id="w6-rep", by="owner"), "replace": True, "person": True})
+E[k].update(state="queued", claimed_by=None, session="")   # a held queued job (a dead claim's re-put) with the replace
+r = apply(E, {"op": "cancel", "key": k, "by": "sess-put", "at": 400})
+ok(r == (True, "replaced") and E[k].get("running_on") == "hostx",
+   "the putting session's cancel of a held queued job: the replacement keeps the hold (%s %s)" % (r, E[k].get("running_on")))
+E, k = claimed("w7")
+moves = []
+q.apply_changes(E, [{"op": "put", "key": k, "entry": {f: v for f, v in job("w7", id="w7-rep", by="owner").items() if f != "job_id"},
+                     "replace": True, "person": True}], moves)
+held_lines = [m for m in moves if m.get("move") == "held"]
+ok(held_lines and "job_id" not in held_lines[0] and held_lines[0].get("live_job") == "job-w7",
+   "a held --replace with no job id of its own never names the live job as its job (%s)" % held_lines)
+ok("parked" in str(q.claimable(job("w8", migrate_parked="scope=x"), "laptop")),
+   "a local copy held behind its parked store job is no claim here")
+
+print("  the landing review (2026-11-26): its confirmed findings")
+E = {"repo--v1": job("v1", id="v1-putB", job_id="job-v1b")}
+r = apply(E, {"op": "cancel", "key": "repo--v1", "person": True, "by": "owner", "job_id": "job-v1a", "cond": {"id": "v1-putA"}})
+ok(r[0] is False and E["repo--v1"]["state"] == "queued", "a replayed cancel naming an older job never ends the newer one (%s)" % (r,))
+r = apply(E, {"op": "prove", "key": "repo--v1", "job_id": "job-v1a", "proof": {"head": SHA}})
+ok(r == (False, "another job") and E["repo--v1"]["state"] == "queued", "  nor does a late prove of it (%s)" % (r,))
+E["repo--v1"].update(state=q.PARKED, park={"reason": "x", "cls": "person", "wake": "answer", "at": 1})
+r = apply(E, {"op": "unpark", "key": "repo--v1", "wake": "answer", "cond": {"id": "v1-putA"}})
+ok(r == (False, "moved") and E["repo--v1"]["state"] == q.PARKED, "  nor an unpark by a wake meant for an earlier put (%s)" % (r,))
+ok(apply(E, {"op": "unpark", "key": "repo--v1", "wake": "answer", "job_id": "job-v1b", "cond": {"id": "v1-putB"}}) == (True, "queued"),
+   "  while the word naming this job still acts")
+E, k = claimed("v3", host="hostx")
+apply(E, {"op": "cancel", "key": k, "by": "owner", "person": True, "at": 300})
+apply(E, {"op": "put", "key": k, "entry": job("v3", id="v3-b", job_id="job-v3b", put_at=320)})
+r = apply(E, {"op": "prove", "key": k, "proof": {"head": SHA}, "at": 330})
+ok(r == (True, "done") and E[k].get("running_on") == "hostx", "a prove of a queued job held behind a live run keeps the hold, as cancel does (%s %s)"
+   % (r, E[k].get("running_on")))
+apply(E, {"op": "put", "key": k, "entry": job("v3", id="v3-c", job_id="job-v3c", put_at=340)})
+r = apply(E, {"op": "claim", "key": k, "host": "hosty", "at": 350})
+ok(r == (False, "busy on hostx"), "  so the next job is held there too (%s)" % (r,))
+E, k = claimed("v4")
+apply(E, {"op": "put", "key": k, "entry": job("v4", id="v4-next", by="sess-run", args=["--note", "step 2"])})
+settle(E, k, outcome="asked", code="ask")
+r = apply(E, {"op": "prove", "key": k, "proof": {"head": SHA}, "at": 400})
+ok(r == (True, "queued") and E[k]["id"] == "v4-next" and E[k]["step"] == 2 and not E[k].get("next"),
+   "a prove of a job with its --next waiting takes it as the next step, never drops it (%s %s)" % (r, E[k].get("id")))
+ok(q.bad_args(job("v5", args=["--needs", "gpu,keep"], needs=["gpu", "keep"])) is None,
+   "a typed keep on a ledger entry is the queue's own need, not a mismatch (bad_args)")
+
+
+class _Loc:
+    """A queue-local store holding one copy, parked behind its store job by an earlier sweep."""
+    name, scope = "local=s", "s"
+
+    def __init__(self, e):
+        self.E, self.ops = {e["key"]: e}, []
+
+    def entries(self):
+        return dict(self.E)
+
+    def _read(self):
+        return dict(self.E)
+
+    @contextlib.contextmanager
+    def locked(self):
+        yield
+
+    def do(self, ops, why, defer=True):
+        self.ops += ops
+        return ["set"] * len(ops)
+
+
+class _Down:
+    name, url = "scope=s", "https://example.invalid/s.git"
+
+    def entries(self):
+        raise q.Unreachable("the store did not answer (a test)")
+
+
+loc = _Loc(job("v2", migrate_parked="scope=s", migrate_held="parked there"))
+saved = (q.local_stores, q.common.read_registry, q.scope_stores, q.scopes_by_word, q.common.confidential_scopes,
+         q.features, q.records, q.event)
+q.local_stores, q.common.read_registry = (lambda: [loc]), (lambda: ({"scopes": {}}, False))
+q.scope_stores, q.scopes_by_word = (lambda reg: {"s": (_Down(), None)}), (lambda sc: {"s": ["s"]})
+q.common.confidential_scopes, q.features, q.records = (lambda reg=None: {}), (lambda: {}), (lambda: {})
+q.event = lambda kind, **kw: None
+try:
+    q.migrate_local("laptop")
+finally:
+    (q.local_stores, q.common.read_registry, q.scope_stores, q.scopes_by_word, q.common.confidential_scopes,
+     q.features, q.records, q.event) = saved
+cleared = [o for o in loc.ops if "migrate_parked" in (o.get("fields") or {}) and not o["fields"]["migrate_parked"]]
+ok(not cleared, "a sweep whose store does not answer keeps the copy's parked hold (%s)" % loc.ops)
+
+print("%d failed" % len(fails) if fails else "all passed")
+sys.exit(1 if fails else 0)

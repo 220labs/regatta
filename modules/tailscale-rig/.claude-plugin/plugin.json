@@ -1,0 +1,11 @@
+{
+  "name": "tailscale-rig",
+  "version": "0.1.0",
+  "description": "The fleet's tailnet from a session: check the CLI and credentials, read this host's node id and fleet drift without a secret, and list or manage devices through Tailscale's API.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}

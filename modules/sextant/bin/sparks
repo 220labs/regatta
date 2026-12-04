@@ -31,6 +31,12 @@ device (the section "Apple Notes" below). With `"voice_memos"` (2026-10-16) it f
 recording of this Mac's Voice Memos library into its inbox — an Action Button set to Voice Memo,
 on a phone or a watch, is then the whole capture (the section "Voice Memos"); `"notify"` texts the
 owner when a recording arrives and when it is filed (the section "notify").
+`"intake": [{"command": ["<command>", "ideas"], "label": "ideas"}]` runs before the
+inbox is listed, on this config's host and under its lock. Each argv runs without a shell,
+for at most 60 seconds, with stdout and stderr in the Sparks log; a failure never stops the
+pass. Under the launcher these commands inherit its Full Disk Access, so configure only
+trusted commands that report counts, never private message text. No launcher rebuild is needed.
+`--dry-run` reports the planned intake without running it; `SPARKS_INTAKE` overrides the list as JSON.
 
 **This file is the mechanism; the content is not here.** Which folders and the prompts that
 shape and route the note come from a config file: $SPARKS_CONFIG, else `sextant/sparks.json` in the
@@ -156,7 +162,6 @@ import sys
 import tempfile
 import time
 import unicodedata
-from importlib.machinery import SourceFileLoader
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -166,7 +171,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  host name, the GitHub client, tool() and the config dir
-gate = SourceFileLoader("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate")).load_module()
+def _core_load(name, path):
+    """The core's load_source, or a first load's own steps on an older core that lacks it (installed plugins,
+    unpinned: code-quality S4's landing review)."""
+    if hasattr(common, "load_source"):
+        return common.load_source(name, path)
+    import importlib.machinery
+    import importlib.util
+    ld = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(mod)  # cq: path-load an older core has no load_source
+    return mod
+
+
+gate = _core_load("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate"))
 
 HOME = Path.home()
 # The private values come through the config dir (the design's C3), never a literal here:
@@ -237,6 +255,7 @@ def load_config():
         "apple_notes": cfg.get("apple_notes") if isinstance(cfg.get("apple_notes"), dict) else None,
         "voice_memos": cfg.get("voice_memos") if isinstance(cfg.get("voice_memos"), dict) else None,
         "notify": cfg.get("notify") if isinstance(cfg.get("notify"), dict) else None,
+        "intake": cfg.get("intake", []),
     }
 
 
@@ -461,8 +480,13 @@ def to_wav(src, dest):
 
 
 def transcribe(wav):
+    """`-mc 0` (2026-11-28): whisper feeds none of its own earlier text back as the next window's
+    prompt. With that context, one bad window seeds the next and the run locks into a loop — Recording
+    70 (a 2 h 51 min meeting) came back as its first few minutes and then "and, and, and…", Recording
+    74 (23 min) lost stretches to "I think I think…"; VAD was on for both. Rerun with -mc 0, 74 came
+    back loop-free at 20,025 bytes against 11,863."""
     vad = ["--vad", "-vm", VAD] if VAD and Path(VAD).is_file() else []
-    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-nt", "-np", str(wav)], timeout=3600)
+    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-mc", "0", "-nt", "-np", str(wav)], timeout=3600)
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:400]
     return " ".join(r.stdout.split()), None
@@ -1087,7 +1111,8 @@ def launch_git(name, meta, path, content, title, key, pending=False):
             # where `base` has automerge.yml, up to 3 min for the automerge that launches it once
             # `check` passes — a token that is no admin is refused until then
             has_am = git(repo, "cat-file", "-e", f"{base}:{common.AUTOMERGE_YML}").returncode == 0
-            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am)
+            # head: the commit pushed above, so a push onto the branch meanwhile is a 409, never merged (R11)
+            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am, head=commit)
             state = "merged"  # or not: the read-back below decides, a lost reply included
             if not ok:
                 git(repo, "fetch", "-q", "origin", main, timeout=90)
@@ -1930,6 +1955,201 @@ def audio_in_inbox():
                   key=lambda p: p.stat().st_mtime)
 
 
+# Signals that end a pass: each kills the intake group before the pass lock is released.
+INTAKE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+def intake_entries():
+    """The configured list, or None when SPARKS_INTAKE does not parse."""
+    try:
+        return json.loads(os.environ["SPARKS_INTAKE"]) if "SPARKS_INTAKE" in os.environ else CFG["intake"]
+    except ValueError:
+        return None
+
+
+def intake_valid(entry):
+    """(label, argv) for a runnable entry, else None."""
+    label = entry.get("label") if isinstance(entry, dict) else None
+    command = entry.get("command") if isinstance(entry, dict) else None
+    if (not isinstance(label, str) or not label.strip() or
+            not isinstance(command, list) or not command or not command[0] or
+            any(not isinstance(a, str) or "\0" in a for a in command)):
+        return None
+    try:
+        label.encode("utf-8")  # the log is UTF-8: a lone surrogate would stop the pass at report()
+        for a in command:  # and expanduser's pwd lookup of such a word would raise
+            a.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    # A leading tilde expands as notify's command does, so an argv under the home folder starts.
+    # os.path's expanduser leaves an unknown ~user word as it is (pathlib's raises), so such a
+    # word fails at exec as one entry, never the pass.
+    return " ".join(label.split())[:100], [os.path.expanduser(a) if a.startswith("~") else a for a in command]
+
+
+def intake_exec(command, fh, errors, mask):
+    """Fork worker: release the inherited pass lock before any potentially blocked exec."""
+    try:
+        for lock in LOCK:
+            os.close(lock.fileno())
+        try:
+            os.setpgid(0, 0)
+        except PermissionError:  # macOS may answer so once the parent's setpgid won: the group stands
+            if os.getpgrp() != os.getpid():
+                raise
+        for sig in INTAKE_SIGNALS:  # a signal the pass's caller ignored stays ignored (nohup)
+            if signal.getsignal(sig) is not signal.SIG_IGN:
+                signal.signal(sig, signal.SIG_DFL)
+        for sig in (signal.SIGPIPE, signal.SIGXFSZ):  # Python's own ignores, not the caller's
+            signal.signal(sig, signal.SIG_DFL)
+        null = os.open(os.devnull, os.O_RDONLY)
+        if null != 0:
+            os.dup2(null, 0)
+            os.close(null)
+        os.dup2(fh.fileno(), 1)
+        os.dup2(fh.fileno(), 2)
+        for fd in (0, 1, 2):  # dup2(fd, fd) preserves CLOEXEC when a caller closed a stream
+            os.set_inheritable(fd, True)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        os.execvp(command[0], command)
+    except (OSError, ValueError) as exc:
+        # the errno travels too: the parent rebuilds the exact OSError subclass from it
+        os.write(errors, f"{type(exc).__name__}:{getattr(exc, 'errno', None) or ''}".encode())
+    finally:
+        os._exit(127)
+
+
+def intake_command(command, fh, timeout=60):
+    """One deadline for startup and execution; the supervisor never waits in an exec pipe."""
+    child, interrupted = None, None
+    deadline = time.monotonic() + timeout
+    errors, writer = os.pipe()  # CLOEXEC: successful exec closes the error writer
+    os.set_blocking(errors, False)
+    # A signal the pass inherited as ignored (nohup) is left so: the caller chose it.
+    signals = tuple(s for s in INTAKE_SIGNALS if signal.getsignal(s) is not signal.SIG_IGN)
+
+    def stop():
+        # macOS answers EPERM for a group whose members are all unreaped zombies.
+        try:
+            os.killpg(child, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            try:
+                os.kill(child, signal.SIGKILL)  # cancelled before its group was established
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            os.waitpid(child, os.WNOHANG)  # a kernel-stuck child may not reap yet
+        except ChildProcessError:
+            pass
+
+    def cancel(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None:
+            for sig in signals:
+                signal.signal(sig, signal.SIG_IGN)
+            stop()
+            raise SystemExit(128 + signum)
+        # Only fork itself precedes knowing the PID; startup happens in that child.
+
+    previous = {sig: signal.signal(sig, cancel) for sig in signals}
+    # A pass started with SIGCHLD ignored would have the kernel reap the child, so waitpid
+    # raised ECHILD: no exit code, and the straggler kill below never ran.
+    chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    mask = None
+    try:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        child = os.fork()
+        if child == 0:
+            os.close(errors)
+            intake_exec(command, fh, writer, mask)
+        os.close(writer)
+        writer = None
+        try:
+            os.setpgid(child, child)  # both sides establish the group before any exec
+        except (PermissionError, ProcessLookupError):
+            pass  # already exec'd or exited; the worker set its own group first
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        mask = None
+        if interrupted is not None:
+            cancel(interrupted, None)
+        while True:
+            left = deadline - time.monotonic()
+            pid, status = os.waitpid(child, os.WNOHANG)
+            if not pid and left <= 0:
+                stop()
+                raise subprocess.TimeoutExpired(command, timeout)
+            if pid:
+                try:
+                    os.killpg(child, signal.SIGKILL)  # a straggler must not outlive the leader
+                except (ProcessLookupError, PermissionError):
+                    pass
+                error = os.read(errors, 100)
+                if error:
+                    name, _, number = error.decode(errors="replace").partition(":")
+                    if number.isdigit():  # OSError(errno, …) is the errno's own subclass: NotADirectoryError…
+                        raise OSError(int(number), os.strerror(int(number)))
+                    raise ValueError() if name == "ValueError" else OSError()
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(min(.02, left))
+    finally:
+        os.close(errors)
+        if writer is not None:
+            os.close(writer)
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        signal.signal(signal.SIGCHLD, chld)
+        if interrupted is not None:
+            raise SystemExit(128 + interrupted)
+
+
+def intake(dry=False):
+    """Trusted argv from the private config, under this pass's lock and launcher's grants.
+    Stream output to disk, not memory; stop the process group on a timeout so a child cannot
+    keep importing after the pass resumes. Diagnostics never repeat command arguments."""
+    def report(message, fh=None):
+        line = f"{dt.datetime.now():%Y-%m-%d %H:%M} sparks intake: {message}"
+        print(line, file=fh, flush=True)
+
+    entries = intake_entries()
+    if dry:
+        if not isinstance(entries, list):
+            report("invalid intake list — a real pass skips it")
+            return
+        good = sum(1 for e in entries if intake_valid(e))
+        if len(entries) - good:
+            report(f"{len(entries) - good} invalid entry(ies) — a real pass skips them")
+        if good:
+            report(f"would run {good} configured command(s) (60 s each)")
+        return
+    try:
+        CFG["log"].parent.mkdir(parents=True, exist_ok=True)
+        with CFG["log"].open("a", encoding="utf-8") as fh:
+            if not isinstance(entries, list):
+                report("invalid intake list — skipped", fh)
+                return
+            for n, entry in enumerate(entries, 1):
+                valid = intake_valid(entry)
+                if not valid:
+                    report(f"entry {n}: invalid label or argv — skipped", fh)
+                    continue
+                label, command = valid
+                try:
+                    try:
+                        rc = intake_command(command, fh)
+                    except subprocess.TimeoutExpired:
+                        report(f"{label}: timed out after 60 s — pass continues", fh)
+                        continue
+                    if rc:
+                        report(f"{label}: exit {rc} — pass continues", fh)
+                except (OSError, ValueError) as exc:
+                    report(f"{label}: could not start ({type(exc).__name__}) — pass continues", fh)
+    except OSError as exc:
+        stamp(f"intake log unavailable ({type(exc).__name__}) — intake skipped, pass continues")
+
+
 def session_start():
     """The SessionStart hook: silent, instant, and it never touches iCloud itself — an
     unattended run can stall on a macOS permission dialog there (dream SKILL, 2026-09-16), so
@@ -1944,7 +2164,7 @@ def session_start():
         return 0
     CFG["log"].parent.mkdir(parents=True, exist_ok=True)
     with open(CFG["log"], "a") as fh:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--chain"],
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--chain", *(["--dry-run"] if "--dry-run" in sys.argv else [])],
                          stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, start_new_session=True,
                          cwd=str(HOME))
     return 0
@@ -1965,7 +2185,7 @@ def chain():
     for c in ([None] if IN else []) + CFG["also"]:
         env = dict(os.environ, SPARKS_CONFIG=str(c)) if c else None
         try:  # output goes straight to the log this child already writes to
-            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--background"],
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--background", *(["--dry-run"] if "--dry-run" in sys.argv else [])],
                            env=env, cwd=str(HOME), timeout=3 * 3600)
         except subprocess.TimeoutExpired:
             stamp(f"{c or CONFIG}: a pass ran over 3 h — stopped, the next run retries")
@@ -2317,8 +2537,20 @@ def main():
     background = "--background" in sys.argv  # started by the hook: quiet unless there is work
     if background:
         sys.stdout.reconfigure(line_buffering=True)  # the log is a file: show progress as it happens
+    dry = "--dry-run" in sys.argv
+    # Any configured value but the empty default reaches intake(), so a wrong one ({}, null,
+    # false) is logged as invalid, as the same value in SPARKS_INTAKE is.
+    if CFG["intake"] != [] or "SPARKS_INTAKE" in os.environ:
+        planned = intake_entries()
+        # An empty list is no intake: it takes no lock, opens no log and says nothing.
+        if planned != []:
+            if not dry and not hold_lock():
+                stamp("another pass is filing — leaving it to that one") if background else \
+                    log("another sparks pass is filing — leaving it to that one")
+                return 0
+            intake(dry)
     signal.signal(signal.SIGALRM, on_alarm)
-    signal.alarm(20)  # a stat or listing stuck on a permission dialog ends here, lock not yet held
+    signal.alarm(20)  # bound the inbox probe too: a stat or listing can stall on a permission dialog
     try:
         present = IN.is_dir()
     except PermissionError:  # TCC can refuse the stat itself, not only the listing
@@ -2338,7 +2570,6 @@ def main():
         stamp(msg, once="unreadable") if background else print(f"sparks: {msg}")
         return 0
     signal.alarm(0)
-    dry = "--dry-run" in sys.argv
     if CFG["apple_notes"] and os.environ.get("SPARKS_NOTES") != "1":
         if background:  # the job, run by a sextant-host built before SPARKS_NOTES: nothing files
             stamp("apple_notes is set, but this sextant-host predates SPARKS_NOTES — Notes is not read "

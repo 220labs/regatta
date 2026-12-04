@@ -4,6 +4,7 @@
     sextant north-star init [--goals FILE] [--ventures DIR] [--force]   write the file from what is decided
     sextant north-star show [--json]                                    the file, ceilings in both columns
     sextant north-star check [--json]                                   judge it; the exit code says what it permits
+    sextant portfolio --candidates FILE [--out FILE] [--cycle W] [--json]  stateless portfolio plan from candidates + North Star
 
 The file is `sextant/north-star.json` in the regatta config dir ($REGATTA_CONFIG, else
 the core's default config dir), $NORTH_STAR over it; the config dir holds a link to wherever the owner keeps
@@ -575,6 +576,46 @@ def cmd_check(a):
     return res["exit"]
 
 
+def cmd_portfolio(a):
+    import portfoliolib  # noqa: PLC0415
+    cpath = Path(a.candidates).expanduser()
+    try:
+        raw = json.loads(cpath.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"sextant portfolio: --candidates {a.candidates}: {e}", file=sys.stderr)
+        return EXIT_BAD
+    try:
+        now_dt = portfoliolib.parse_now(a.now)
+        plan = portfoliolib.run_portfolio(
+            common, Path(__file__).resolve(), raw, cycle=a.cycle, now_dt=now_dt, rule_only=False
+        )
+    except portfoliolib.PortfolioError as e:
+        print(f"sextant portfolio: {e}", file=sys.stderr)
+        return e.code
+    if a.out:
+        try:
+            portfoliolib.atomic_write_json(Path(a.out).expanduser(), plan)
+        except OSError as e:
+            print(f"sextant portfolio: cannot write {a.out} ({e})", file=sys.stderr)
+            return EXIT_REFUSED
+    if a.json or not a.out:
+        print(json.dumps(plan, indent=2, ensure_ascii=False))
+    else:
+        rc = {k: len(v) for k, v in plan["routes"].items()}
+        lines = [
+            f"portfolio {plan['cycle']} (North Star {plan['north_star']['revision'] or 'none'}: "
+            f"{'strategic' if plan['north_star']['strategic'] else 'maintenance only'})",
+            f"routes: build {rc['build']}, sound {rc['sound']}, pin {rc['pin']}, "
+            f"propose {rc['propose']}, park {rc['park']}, kill {rc['kill']}; "
+            f"G6 {plan['g6']}; framework share {plan['framework_share']['pct']}%",
+            f"wrote {Path(a.out).expanduser()}",
+        ]
+        if plan["north_star"]["memo_line"]:
+            lines.insert(1, plan["north_star"]["memo_line"])
+        print("\n".join(lines))
+    return EXIT_OK
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sextant", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
@@ -585,10 +626,18 @@ def main(argv=None):
     i.add_argument("--force", action="store_true", help="replace a file that exists")
     ns.add_parser("show", help="print the file, ceilings in both columns").add_argument("--json", action="store_true")
     ns.add_parser("check", help="judge the file; exit 0 permits strategic allocation, 3 maintenance only, 4 unusable").add_argument("--json", action="store_true")
+    pf = sub.add_parser("portfolio", help="select the cycle's portfolio plan from candidates.json and the North Star")
+    pf.add_argument("--candidates", required=True, metavar="FILE", help="reconciled candidates JSON from evolve reconcile")
+    pf.add_argument("--out", metavar="FILE", help="write plan.json here")
+    pf.add_argument("--cycle", metavar="YYYY-Www", help="cycle id override")
+    pf.add_argument("--now", metavar="ISO", help="evaluation timestamp override")
+    pf.add_argument("--json", action="store_true", help="print plan JSON to stdout")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else 0
+    if a.cmd == "portfolio":
+        return cmd_portfolio(a)
     if a.cmd != "north-star" or not a.verb:
         ap.print_usage(sys.stderr)
         return EXIT_USAGE

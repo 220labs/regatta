@@ -1,0 +1,46 @@
+# wharf-runs' suites, one stem per line, in the order check.sh runs them: check.sh reads this file, and build-review's
+# `vouchable` looks a stem up in it (a tests-only fix to <stem>.sh after the last review is no new code). A suite is
+# added here and to one shard in check.sh; a change to this file is always reviewed (it is no suite).
+orca-host
+orca-serve-agent
+node
+peers
+cold_prompt
+test_check
+test_check_ci
+test_build_review
+test_builder_coin
+test_builder_host
+test_orca_runtime
+test_headroom
+test_harness
+test_harness_mac
+test_agy
+test_vendor
+test_vendor_mac
+test_hail
+test_clock
+test_canary_probe
+test_rc_hosts
+test_rc_hosts_mac
+test_berth
+test_autofinish_run
+test_lander
+test_pickup
+test_seed_from
+test_door
+test_autofinish
+test_dispatch
+test_typed_send
+test_handover
+test_queue
+test_priority
+test_after
+test_rank
+test_finish_queue
+test_finish_capable
+test_systemd
+test_kick_socket
+test_wharf
+test_shards
+test_tidy
