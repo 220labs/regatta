@@ -6186,6 +6186,18 @@ def held_steps(top, ref, pairs, handed=None, handed_texts=None):
     return found, notes
 
 
+def hold_cause(top, since, then, ref, rel, item, moved, texts):
+    """Why a held box reads a pick the owner never wrote (keel held's line). The landing review's round 1: where the
+    item was marked `Pick: any` since, the mark changed the reading; a mark turned `any` or a removed one is named as
+    such, any other change is the options', and only a Save handed for this doc hides it. The marks are read only
+    where the box moved, so an unmoved hold costs no `git show`."""
+    if moved and rel not in (texts or {}):
+        was_any, now_any = box_mode(top, since, then, item) == "any", box_mode(top, ref, rel, item) == "any"
+        if was_any != now_any:
+            return "the item was marked `Pick: any`" if now_any else "the item's `Pick: any` mark was removed"
+    return "the options changed"
+
+
 def held_cmd(brief=None, doc=None, steps=(), repo=None, ref="HEAD", save=None):
     """`keel held`: exit 3 when a step the brief (or `doc` and `steps`) names waits on a no-pick answer, one
     `held:` line each; 4 when none does but a named step could not be judged (an UNJUDGED note: its doc another
@@ -6266,13 +6278,7 @@ def held_cmd(brief=None, doc=None, steps=(), repo=None, ref="HEAD", save=None):
         then = d if since == SAVE_SHA else path_then(top, since, ref, d)   # #504's review round 3: a doc moved since the hold began
         moved = bool(shown) and since != SAVE_SHA and box_pick(top, since, then, item) is None and \
             box_answer(top, ref, d, item, texts=handed_texts) == box_answer(top, since, then, item)
-        # the landing review's round 1: where the item was marked `Pick: any` since, the mark changed the reading
-        # (the finish review: a mark turned `any` or a removed one is named as such, any other mark change is the
-        # options', and only a Save handed for this doc hides it)
-        was_any, now_any = box_mode(top, since, then, item) == "any", box_mode(top, ref, d, item) == "any"
-        mark_moved = moved and d not in (handed_texts or {}) and was_any != now_any
-        cause = ("the options changed" if not mark_moved else
-                 "the item was marked `Pick: any`" if now_any else "the item's `Pick: any` mark was removed")
+        cause = hold_cause(top, since, then, ref, d, item, moved, handed_texts)
         # round 3: no "or a Save" here — a Save still on the page is not in git, and the lookout's seed for it
         # meets this hold before its run takes it in; that road is rabbit-holes S5's. The second fix round (items 15
         # and 16): no recipe for the release, which a builder reads, and the roads that release named
