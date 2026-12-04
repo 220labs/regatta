@@ -622,7 +622,8 @@ def left_cites(tm, repo, ids):
         for m in mark.finditer(text):
             before = text[max(0, m.start() - 80):m.start()]
             head = re.search(r"(?:^|\n)[ \t]*- $", before)
-            cited = rel == "TODO.md" or re.search(r"\bTODO\b", before[-40:])
+            # the word right before the id, with only blanks, comment leaders and string joins between
+            cited = rel == "TODO.md" or re.search(r"\bTODO(?:\.md)?`?(?:[\s#/*'\"+]|\\\\)*$", before)
             if cited and not head and not done.search(before):
                 out.append("%s:%d [%s]" % (rel, tm.line_of(text, m.start()), m.group(1)))
     return out
@@ -710,7 +711,7 @@ def move(tm, repo, src, limit=None, dry=False):  # cq: long-function the move's 
     since = (start_at - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     recent = (start_at - dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     done, found, stopped = {}, 0, None
-    record = os.path.join(os.path.dirname(os.path.abspath(src)), tm.MOVED)
+    record = os.path.join(os.path.dirname(os.path.realpath(src)), tm.MOVED)
     for start in range(0, len(jobs), BATCH):
         try:
             with tm.OutboxLock(a):   # one batch at a time: a review's filing waits seconds, never the whole move

@@ -372,7 +372,7 @@ no finding classed A or B (B is the logbook's lowest)
 see `the issue` [alpha] x
 True
 False
-['src/a.py:2 [alpha]', 'src/a.py:2 [alpha]', 'src/a.py:3 [alpha]']
+['src/a.py:2 [alpha]', 'src/a.py:2 [alpha]']
 4 4
 True True
 (a) (b) (j)

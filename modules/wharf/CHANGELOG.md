@@ -42,8 +42,10 @@
   edited while the move runs stays listed, named; a mention left by hand exits 3. `move --dry-run` reads the destination
   and the logbook as the real run does; a live move refuses a manifest outside the repo (its record goes beside it, on
   `autofinish_exclude`), and `manifest` refuses a missing `--out` or `--report` folder before any paid call. `--limit`
-  counts what can be filed, a citation-shaped word in a code span or a fenced block keeps its words in the issue, and a
-  mention outside `TODO.md` counts as left by hand only with a `TODO` word just before it.
+  counts what can be filed, a `TODO.md [<id>]` quoted in a code span or a fenced block reads `issue [<id>]` in the
+  issue, as the live file will, while any other citation-shaped word in code keeps its words, and a mention outside
+  `TODO.md` counts as left by hand only with a `TODO` word just before it (blanks, comment leaders or a string join
+  between).
 - `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
   `hosts` inherits its scope's berths; `github-repo` writes no `hosts` for a new repo every scope that takes it leaves
   open (scope-hosts-readers).
