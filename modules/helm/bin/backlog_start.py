@@ -211,6 +211,80 @@ def physical(root):
     return None if v in (None, False, "none", "") else "its repo's contract names physical work"
 
 
+def git_out(root, *args):
+    """(returncode, stdout) of a bounded git call in ROOT; (124, "") when it did not run."""
+    try:
+        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=60)
+        return p.returncode, p.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 124, ""
+
+
+def main_ref(root):
+    w = b.read_json(Path(root) / ".claude" / "workflow.json")
+    return "origin/" + (w.get("main") if isinstance(w, dict) and isinstance(w.get("main"), str) else "main")
+
+
+def done_reader():
+    """A per-pass reader of what is built outside the working tree: (root, doc) -> {step id: where it reads done},
+    from the doc's copy on origin's main and on every unmerged claude/* ref (a curated landing's open PR carries no
+    brief), each line judged by keel's own parse_step, never a grep dialect (Apple git's `-E` has no `\\s`); None
+    where a read failed, which holds the step. One for-each-ref per repo and one fixed-string grep per doc."""
+    refs_of, docs, peers = {}, {}, {}
+
+    def read(root, doc):
+        if (root, doc) in docs:
+            return docs[(root, doc)]
+        if "keel" not in peers:   # loaded at the first read: a pass with no step to judge loads nothing
+            peers["keel"] = b.load_peer("keel")
+        keel = peers["keel"]
+        if root not in refs_of:
+            base = main_ref(root)
+            rc, out = git_out(root, "for-each-ref", "--format=%(refname)", "--no-merged=" + base,
+                              "refs/heads/claude/", "refs/remotes/origin/claude/")
+            refs_of[root] = [base] + out.split() if rc == 0 else None
+        refs, found = refs_of[root], None
+        if refs is not None and keel is not None and hasattr(keel, "parse_step"):
+            found = {}
+            for k in range(0, len(refs), 200):   # base first: its reading names the place
+                rc, out = git_out(root, "grep", "-I", "-n", "-F", "-e", "**S", *refs[k:k + 200], "--", doc)
+                if rc not in (0, 1):
+                    found = None
+                    break
+                for line in out.splitlines():
+                    ref, sep, rest = line.partition(":" + doc + ":")
+                    step = keel.parse_step(rest.partition(":")[2]) if sep else None
+                    if step and step["status"] == "done":
+                        found.setdefault(step["id"], ref.replace("refs/remotes/", "").replace("refs/heads/", ""))
+        docs[(root, doc)] = found
+        return found
+    return read
+
+
+def done_elsewhere(i, root, read):
+    """Why step I reads built on another ref (READ, done_reader's), else None."""
+    if i["kind"] != "step":
+        return None
+    found = read(root, i["doc"])
+    if found is None:
+        return "its doc's copies on other branches do not read"
+    return "it reads done on %s" % found[i["step"]] if i["step"] in found else None
+
+
+def built_elsewhere(i, root, read=None):
+    """Why item I may already be built outside this checkout's working tree, else None. The working tree is what the
+    backlog reads: a checkout behind origin's main holds every start in its repo (a merge it has not taken may have
+    built the item), and a step that reads `done` on another ref is not started (done_elsewhere)."""
+    base = main_ref(root)
+    rc, _ = git_out(root, "merge-base", "--is-ancestor", base, "HEAD")
+    if rc == 1:
+        return "its checkout is behind %s: a merge it has not taken may have built it" % base
+    if rc != 0:
+        return "its checkout's place against %s does not read" % base
+    return done_elsewhere(i, root, read or done_reader())
+
+
 def guard(i, root):
     """Why item I may not start, or None: judged afresh, whatever word it carries."""
     if "<scope>" in i["key"] or "<scope>" in i["project"]:
@@ -285,6 +359,15 @@ class Budget:
         self.queued += 1
         self.spent += cost
         self.by_project[i["project"]] += cost
+
+    def give_back(self, i):
+        """A start whose seed refused queued nothing and spent nothing: its slot and money go back for the next item."""
+        cost = float(i["est"]["cost_list"] or 0)
+        self.starts -= 1
+        self.todos -= i["kind"] == "todo"
+        self.queued -= 1
+        self.spent -= cost
+        self.by_project[i["project"]] -= cost
 
 
 BRIEF_LINES, BRIEF_CHARS = 60, 4000   # pickup's own caps on a brief (pickup's BRIEF_LINES, BRIEF_CHARS)
@@ -401,10 +484,15 @@ def started_rows(now):
 def pre_bar(started, now):
     """build()'s BAR: why the starter could never start item I as things stand (its repo's contract, an unread CI lane,
     the start record, its TODO text, pickup's brief cap), judged before rank() so a refused item never holds a Sailing
-    next slot pass after pass. run_pass judges each again at the start."""
+    next slot pass after pass. run_pass judges each again at the start. A step that could take a slot is also judged
+    against the doc's copies on other refs (done_elsewhere), so a step built elsewhere gives its slot away."""
+    read = done_reader()
+
     def bar(i, root, lanes):
-        if i["kind"] not in ("step", "todo") or i["at_sea"] or not root:
-            return None
+        if i["kind"] == "bug":   # main's S9 ranks a takeable bug first; its start road is issue loop S10's
+            return "the starter takes no bug until issue loop S10"
+        if i["kind"] not in ("step", "todo") or i["at_sea"] or not root or i["human"]:
+            return None   # a human step never takes a Sailing slot: it stays the owner's word (hands)
         why = physical(root)
         if not why and i["est"].get("ci_minutes") and (lanes.get(i["project"]) or {}).get("state") != "ok":
             why = "its CI lane is unread"
@@ -415,6 +503,9 @@ def pre_bar(started, now):
         if not why:
             text = todo_text(root, i) if i["kind"] == "todo" else None
             why = "its TODO item did not read" if i["kind"] == "todo" and text is None else brief_fits(i, text)
+        if not why and i["kind"] == "step" and i.get("tier") in TIERS and i.get("status") == "not started" \
+                and not i.get("decisions"):
+            why = done_elsewhere(i, root, read)
         return why
     return bar
 
@@ -469,7 +560,7 @@ def run_pass(args, reads=None, now=None):
                 why = "its seed was refused within the day"
             if not why and any(r["key"] == i["key"] and r.get("state") in ("started", "seeded") for r in started):
                 why = "the starter seeded it within %d days: a run that landed it would have closed it" % (KEEP // DAY)
-            why = why or whole or budget.refuse(i)
+            why = why or whole or built_elsewhere(i, root) or budget.refuse(i)
             text = todo_text(root, i) if not why and i["kind"] == "todo" else None
             if not why and i["kind"] == "todo" and text is None:
                 why = "its TODO item did not read"
@@ -486,6 +577,8 @@ def run_pass(args, reads=None, now=None):
                     save_started(started)   # each start at once: a crash never seeds one item twice
                     if branch:
                         moved.add(i["key"])
+                    else:
+                        budget.give_back(i)
                     if refused:
                         row["verdict"] = "seeded" if branch else "refused"
                     row.update(branch=branch and fence.scrub(branch), why=refused and fence.scrub(refused))

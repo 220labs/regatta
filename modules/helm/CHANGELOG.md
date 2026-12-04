@@ -38,6 +38,11 @@
   branch as unread. `--dry-run`, a session's form, pulls, publishes, fetches and writes nothing.
   Once the Course repo is bound, the starter's bar rides into the Course pass's own build (`publish` takes it), so an
   item the starter could never start shows blocked on the page and its Sailing next slot goes to the item behind it.
+  A bug (issue loop S9's) is barred until S10 builds its start road, so a takeable bug holds no slot; a human step
+  stays the owner's word. A start is held where the repo's checkout is behind origin's main, or where the step reads
+  `done` on origin's main or an unmerged `claude/*` ref (a curated landing carries no brief), each line judged by
+  keel's own step parse (no grep dialect: Apple git's `-E` has no `\s`) and barred before rank so its slot goes to
+  the next item; a refused seed gives its slot and budget back to the next item.
 - The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
   (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
   page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and

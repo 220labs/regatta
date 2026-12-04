@@ -237,6 +237,9 @@ class Pass(unittest.TestCase):
         self.build = stack.enter_context(patch.object(b, "build", side_effect=self.fake_build))
         self.start = stack.enter_context(patch.object(st, "start", side_effect=self.fake_start))
         stack.enter_context(patch.object(st, "todo_text", return_value="- [fix-it] the item whole"))
+        # the fixture's repo has no git: the read of what origin and other branches built has its own cases (Elsewhere)
+        self.elsewhere = stack.enter_context(patch.object(st, "built_elsewhere", return_value=None))
+        stack.enter_context(patch.object(st, "done_reader", return_value=lambda root, doc: {}))
 
     def fake_build(self, repos, scope, keep=None, **kw):
         keep.update(raw={"items": copy.deepcopy(self.items), "limits": dict(self.limits), "projects": self.projects,
@@ -418,8 +421,33 @@ class Pass(unittest.TestCase):
         self.assertIn("CI lane is unread", st.pre_bar([], now)(ci, root, {}))
         self.assertIsNone(st.pre_bar([], now)(ci, root, {"demo": {"state": "ok"}}))
         self.assertIsNone(st.pre_bar([], now)(dict(step(), at_sea=True), root, {}))
+        # a bug (main's S9) has no start road until issue loop S10: barred, so it holds no Sailing next slot
+        self.assertIn("no bug until issue loop S10", st.pre_bar([], now)(dict(step(), kind="bug", key="bug:k"), root, {}))
+        # a human step stays the owner's word (hands), even in a repo whose contract names physical work
+        (Path(root) / ".claude").mkdir(exist_ok=True)
+        (Path(root) / ".claude/workflow.json").write_text('{"physical": "bench work"}')
+        self.assertIsNone(st.pre_bar([], now)(step(human=True), root, {}))
+        self.assertIn("physical work", st.pre_bar([], now)(step(), root, {}))
+        (Path(root) / ".claude/workflow.json").unlink()
         self.run_pass()
         self.assertTrue(callable(self.build.call_args.kwargs.get("bar")))
+
+    def test_a_refused_seed_gives_its_budget_back_to_the_next_item(self):
+        self.items = [step(), step(key="demo:docs/route.md#S3", step="S3")]
+        self.limits["queue-max"] = "1"
+        def refuse_first(i, root, text=None):
+            self.started.append(i["key"])
+            return (None, "the seed refused (exit 2)") if i["step"] == "S2" else ("claude/h/2026-12-03-" + st.slug(i), None)
+        self.start.side_effect = refuse_first
+        rec = self.run_pass()
+        self.assertEqual([r["verdict"] for r in rec["items"]], ["refused", "start"])
+        self.assertEqual(self.started, ["demo:docs/route.md#S2", "demo:docs/route.md#S3"])
+
+    def test_a_start_built_elsewhere_is_skipped(self):
+        self.elsewhere.return_value = "it reads done on origin/claude/h/x"
+        rec = self.run_pass()
+        self.assertEqual(self.whys(rec), ["it reads done on origin/claude/h/x"])
+        self.assertEqual(self.started, [])
 
     def test_a_refused_seed_is_recorded_free_and_waits_a_day(self):
         self.start.side_effect = lambda i, root, text=None: (self.started.append(i["key"]), (None, "the seed refused (exit 2)"))[1]
@@ -629,6 +657,101 @@ class LiveShapes(unittest.TestCase):
                 self.assertEqual(st.Reads().queue(), want)
 
 
+class Elsewhere(unittest.TestCase):
+    """built_elsewhere on real git: a checkout behind origin's main holds every start; a step stamped done on origin's
+    main or on an unmerged claude/* ref (a curated landing's open PR carries no brief) is not started again."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="backlog-else-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        cfg = self.root / "gitconfig"
+        cfg.write_text("[user]\nname = T\nemail = test\n[init]\ndefaultBranch = main\n")
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_SYSTEM=os.devnull,
+                        GIT_CONFIG_NOSYSTEM="1")
+        self.origin, self.repo = self.root / "origin.git", self.root / "repo"
+        self.git("init", "-q", "--bare", str(self.origin))
+        self.git("init", "-q", "-b", "main", str(self.repo))
+        self.write("not started")
+        self.git("-C", str(self.repo), "remote", "add", "origin", str(self.origin))
+        self.git("-C", str(self.repo), "push", "-q", "origin", "main")
+        self.git("-C", str(self.repo), "fetch", "-q", "origin")
+        patcher = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg), "GIT_CONFIG_SYSTEM": os.devnull})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], env=self.env, check=True, capture_output=True)
+
+    def write(self, status, msg="doc"):
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/route.md").write_text("# Route\n\n## Action plan\n\n- **S2 — The CI lane** · session `worker` "
+                                                 "· status: %s\n" % status)
+        self.git("-C", str(self.repo), "add", "-A")
+        self.git("-C", str(self.repo), "commit", "-q", "-m", msg)
+
+    def test_a_clean_checkout_with_no_other_copy_passes(self):
+        self.assertIsNone(st.built_elsewhere(step(), str(self.repo)))
+        self.assertIsNone(st.built_elsewhere(todo(), str(self.repo)))
+
+    def test_a_step_done_on_an_unmerged_branch_is_not_started(self):
+        self.git("-C", str(self.repo), "checkout", "-q", "-b", "claude/h/2026-12-03-route-s2")
+        self.write("done 2026-12-03 claude/h/2026-12-03-route-s2")
+        self.git("-C", str(self.repo), "push", "-q", "origin", "claude/h/2026-12-03-route-s2")
+        self.git("-C", str(self.repo), "checkout", "-q", "main")
+        self.git("-C", str(self.repo), "branch", "-q", "-D", "claude/h/2026-12-03-route-s2")
+        self.git("-C", str(self.repo), "fetch", "-q", "origin")
+        why = st.built_elsewhere(step(), str(self.repo))
+        self.assertIn("reads done on origin/claude/h/2026-12-03-route-s2", why)
+        self.assertIsNone(st.built_elsewhere(step(key="demo:docs/route.md#S3", step="S3"), str(self.repo)))
+        # the pre-rank bar reads the same, so the step gives its Sailing next slot away
+        self.assertIn("reads done on", st.pre_bar([], time.time())(step(), str(self.repo), {}))
+
+    def test_a_local_head_and_keels_own_status_spellings_count(self):
+        # keel's parse_step reads `status : Done …` as done (no grep dialect: Apple git's -E has no \\s)
+        self.git("-C", str(self.repo), "checkout", "-q", "-b", "claude/h/2026-12-03-local")
+        self.write("x")
+        (self.repo / "docs/route.md").write_text((self.repo / "docs/route.md").read_text()
+                                                 .replace("· status: x", "· status : Done 2026-12-03"))
+        self.git("-C", str(self.repo), "commit", "-q", "-am", "S2 done, spelled oddly")
+        self.git("-C", str(self.repo), "checkout", "-q", "main")
+        self.assertIn("reads done on claude/h/2026-12-03-local", st.built_elsewhere(step(), str(self.repo)))
+
+    def test_a_grep_that_fails_holds(self):
+        read = st.done_reader()
+        with patch.object(st, "git_out", side_effect=lambda root, *a: (0, "") if a[0] == "for-each-ref" else (128, "")):
+            self.assertIn("do not read", st.done_elsewhere(step(), str(self.repo), read))
+
+    def test_a_checkout_behind_origin_holds_every_start(self):
+        work = self.root / "other"
+        self.git("clone", "-q", str(self.origin), str(work))
+        (work / "docs/route.md").write_text((work / "docs/route.md").read_text().replace("not started", "done"))
+        self.git("-C", str(work), "commit", "-q", "-am", "S2 done")
+        self.git("-C", str(work), "push", "-q", "origin", "main")
+        self.git("-C", str(self.repo), "fetch", "-q", "origin")
+        for item in (step(), todo()):
+            with self.subTest(item["kind"]):
+                self.assertIn("behind origin/main", st.built_elsewhere(item, str(self.repo)))
+
+    def test_more_refs_than_one_grep_takes_are_all_read(self):
+        # 205 unmerged refs that read not started fill the first grep; the done one sorts last, in the second
+        self.git("-C", str(self.repo), "checkout", "-q", "-b", "side")
+        self.git("-C", str(self.repo), "commit", "-q", "--allow-empty", "-m", "side work")
+        for n in range(205):
+            self.git("-C", str(self.repo), "update-ref", "refs/heads/claude/h/2026-12-03-n%03d" % n, "HEAD")
+        self.git("-C", str(self.repo), "checkout", "-q", "-b", "claude/h/2026-12-03-zz-last")
+        self.write("done 2026-12-03")
+        self.git("-C", str(self.repo), "checkout", "-q", "main")
+        refs = subprocess.run(["git", "-C", str(self.repo), "for-each-ref", "--no-merged=origin/main", "refs/heads/claude/"],
+                              capture_output=True, text=True, env=self.env).stdout.splitlines()
+        self.assertEqual(len(refs), 206)
+        self.assertIn("reads done on claude/h/2026-12-03-zz-last", st.built_elsewhere(step(), str(self.repo)))
+
+    def test_no_origin_reads_as_unread_never_as_clean(self):
+        self.git("-C", str(self.repo), "remote", "remove", "origin")
+        self.assertIn("does not read", st.built_elsewhere(step(), str(self.repo)))
+
+
 class PassSnapshot(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="backlog-snap-")
@@ -803,6 +926,7 @@ class SourcesS4(unittest.TestCase):
                 patch.object(b.helmlib, "_common", return_value=self.c), \
                 patch.object(s.Sources, "gh_prs", return_value=[]), \
                 patch.object(s, "load_peer", side_effect={"keel": self.keel, "todo-md": self.todo_md}.get), \
+                patch.object(b, "load_peer", side_effect={"keel": self.keel, "todo-md": self.todo_md}.get), \
                 patch.object(s, "peer_read", side_effect=peer), patch.object(b, "peer_read", side_effect=peer):
             # plain preview and Sources(fetch_entries=False) leave origin untouched and mark branches unread
             r = s.Sources(self.c, self.fence)

@@ -198,7 +198,9 @@ at the estimate of every start of the last seven days; the backlog's own queued 
 branch in `state/helm/backlog-started.json`) under `backlog-queue-max`; `backlog-starts-pass`; a
 read CI lane for an item that reaches CI. Any at-sea read that did not answer (branches, PRs, seeds, the
 queue) holds every start, as does an unread queue store or start record; a login whose last probe failed
-grants no room. A brief past pickup's own cap (60 lines, 4,000 characters) is not started, a seed
+grants no room. A repo whose checkout is behind origin's main holds its starts, and a step that reads `done`
+(keel's own parse) on origin's main or an unmerged `claude/*` ref is barred before rank, as is every bug until
+issue loop S10. A brief past pickup's own cap (60 lines, 4,000 characters) is not started, a seed
 pickup refused waits a day, and an item the starter seeded is not seeded again for 30 days. A word
 on an item outside D2's class (a doc revised back to proposed) starts it only if it is approve. With `backlog-arm` on (off by default) a start is
 `pickup seed bl-<slug> --file <brief> --no-start`, then `dispatch <branch> --repo <repo>`: unpinned,
