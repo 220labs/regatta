@@ -2463,7 +2463,7 @@ def lint(text, strict=False, path=None):
 # whose recommendation is led by two letters or more (`A, C`, `A + C`), never a conditional or "A, then C". Warnings, on
 # a marked item: more than four options (the phone, every vendor's questionnaire); a set not written `A + C` in listed
 # order (a comma above all: today's keel reads `A, C` as A, so a stale host flags A alone); every option recommended.
-PICK_SINCE = "2026-11-29"
+PICK_SINCE = "2026-12-04"
 
 
 def doc_dated(path, since):

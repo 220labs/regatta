@@ -2528,7 +2528,7 @@ lacks "$T/anyset.out" "Traceback" "  …and nothing raised"
 
 echo "keel-answer-shapes S2: a raw set the owner commits on GitHub holds nothing; lint's dated rules"
 A2="$T/anyrepo"; git init -q "$A2"; mkdir -p "$A2/docs"
-cat > "$A2/docs/shares-2026-11-30.md" <<'EOF'
+cat > "$A2/docs/shares-2026-12-04.md" <<'EOF'
 # Shares — which checks run where (design, 2026-11-30)
 
 - **D1 — which shares run on a pull request**
@@ -2554,7 +2554,7 @@ cat > "$A2/docs/shares-2026-11-30.md" <<'EOF'
 
 - **S1 — build it** — the work · session `worker` · after: D1 · status: not started
 EOF
-grep -v '^  Pick: any$' "$A2/docs/shares-2026-11-30.md" > "$A2/docs/plain-2026-11-30.md"
+grep -v '^  Pick: any$' "$A2/docs/shares-2026-12-04.md" > "$A2/docs/plain-2026-12-04.md"
 git -C "$A2" add -A; git -C "$A2" commit -qm "Docs: the design" -m "$AGENT"
 # status --json reads a GitHub origin (locate()); --no-fetch reads the local ref, which models the published doc
 git -C "$A2" remote add origin https://github.com/owner/any.git
@@ -2568,30 +2568,30 @@ s = re.sub(r"(  ➤ Answer:\n)(?:  .*\n)*", lambda m: m.group(1) + "  " + a + "\
 open(p, "w").write(s)
 PY
 }
-check "$(grep -c '^  Pick: any$' "$A2/docs/plain-2026-11-30.md")" "0" "the unmarked copy holds no mark"
-box shares-2026-11-30.md "A, C"; box plain-2026-11-30.md "A, C"
-GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
+check "$(grep -c '^  Pick: any$' "$A2/docs/plain-2026-12-04.md")" "0" "the unmarked copy holds no mark"
+box shares-2026-12-04.md "A, C"; box plain-2026-12-04.md "A, C"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-12-04.md"
 git -C "$A2" update-ref refs/remotes/origin/main HEAD
-ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "a raw set the owner committed on GitHub, on a marked item: no hold"
-ka held docs/plain-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "…the same words on an unmarked item: held, as before"
-ka status docs/shares-2026-11-30.md --json --no-fetch > "$T/astatus.out" 2>&1
+ka held docs/shares-2026-12-04.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "a raw set the owner committed on GitHub, on a marked item: no hold"
+ka held docs/plain-2026-12-04.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "…the same words on an unmarked item: held, as before"
+ka status docs/shares-2026-12-04.md --json --no-fetch > "$T/astatus.out" 2>&1
 has "$T/astatus.out" '"picks": {"D1": "set"}' "status --json: picks gives the class set"
 has "$T/astatus.out" '"held": []' "…holds nothing"
 has "$T/astatus.out" '"sets": {"D1": ["A", "C"]}' "…and sets gives its letters"
-ka status docs/plain-2026-11-30.md --json --no-fetch > "$T/astatus.out" 2>&1
+ka status docs/plain-2026-12-04.md --json --no-fetch > "$T/astatus.out" 2>&1
 has "$T/astatus.out" '"picks": {"D1": "none"}' "an unmarked doc's status reads the same words as no pick"
 lacks "$T/astatus.out" '"sets"' "an unmarked doc's status carries no sets key"
 pj() { ka parse "docs/$1" | python3 -c 'import json,sys; i=json.load(sys.stdin)["items"][0]; print(i["pick"], i["pick_mode"], i["set"])'; }
-check "$(pj shares-2026-11-30.md)" "set any ['A', 'C']" "keel parse: the class, the mode and the set"
-check "$(pj plain-2026-11-30.md)" "none one None" "…an unmarked item's mode is one, and it has no set"
-box shares-2026-11-30.md "AC"
-GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
-ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "letters run together on a marked item: no pick, held"
-box shares-2026-11-30.md "A + C"
-GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
-ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "…the owner's set after it releases the hold"
+check "$(pj shares-2026-12-04.md)" "set any ['A', 'C']" "keel parse: the class, the mode and the set"
+check "$(pj plain-2026-12-04.md)" "none one None" "…an unmarked item's mode is one, and it has no set"
+box shares-2026-12-04.md "AC"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-12-04.md"
+ka held docs/shares-2026-12-04.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "letters run together on a marked item: no pick, held"
+box shares-2026-12-04.md "A + C"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-12-04.md"
+ka held docs/shares-2026-12-04.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "…the owner's set after it releases the hold"
 # lint: the rules bind a doc dated PICK_SINCE or later, never an older one
-cat > "$A2/docs/rules-2026-11-30.md" <<'EOF'
+cat > "$A2/docs/rules-2026-12-04.md" <<'EOF'
 # Rules (design, 2026-11-30)
 
 - **D1 — a marked set, written with a comma**
@@ -2692,9 +2692,9 @@ cat > "$A2/docs/rules-2026-11-30.md" <<'EOF'
 
   ➤ Answer:
 EOF
-cp "$A2/docs/rules-2026-11-30.md" "$A2/docs/rules-2026-11-20.md"
+cp "$A2/docs/rules-2026-12-04.md" "$A2/docs/rules-2026-11-20.md"
 git -C "$A2" add -A; git -C "$A2" commit -qm "Docs: rules" -m "$AGENT"
-ka lint docs/rules-2026-11-30.md > "$T/alint.out" 2>&1; check "$?" "1" "lint fails a dated doc that breaks the pick-any rules"
+ka lint docs/rules-2026-12-04.md > "$T/alint.out" 2>&1; check "$?" "1" "lint fails a dated doc that breaks the pick-any rules"
 has "$T/alint.out" "D1 (line 12): write the recommended set as \`A + C\` — a comma reads as its first letter alone" "…a warning on a comma in a recommended set"
 has "$T/alint.out" "D2 (line 24): a pick-any item's ➤ Recommended: is its letters in listed order joined by a plus" "…an error on a marked pick that is no set"
 has "$T/alint.out" "D3 (line 34): the recommendation 'A + B' names more than one option on a pick-one item" "…an error on an unmarked item led by a set"
