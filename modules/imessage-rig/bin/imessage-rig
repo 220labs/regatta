@@ -43,8 +43,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import shlex
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
@@ -185,7 +187,10 @@ def parse_since(text: str) -> float:
 
 
 def one_line(text: str) -> str:
-    return LINE_SEP_RE.sub(" ", text.rstrip(LINE_SEPS))
+    # Other people's words reach a terminal: every control character left after the line fold
+    # (ESC, BEL, C1) prints as U+FFFD, so no escape sequence runs. Bidi characters stay, as S8 says.
+    folded = LINE_SEP_RE.sub(" ", text.rstrip(LINE_SEPS))
+    return "".join("\ufffd" if ch != "\t" and unicodedata.category(ch) == "Cc" else ch for ch in folded)
 
 
 # `body_of` decoder copied from 220 Labs' MIT-licensed messenger tool:
@@ -425,9 +430,18 @@ class Names:
                 self._ingest_book(conn, idx, points)
             finally:
                 conn.close()
+        held: dict[tuple[int, int], set[str]] = {}
+        for point, cards in points.items():
+            for card in cards:
+                held.setdefault(card, set()).add(point)
         for cards in points.values():
-            for other in cards[1:]:
-                self._union(cards[0], other)
+            for i, a in enumerate(cards):
+                for b in cards[i + 1:]:
+                    # One person's copies: one card's numbers and addresses all on the other. Two
+                    # cards that each hold something the other lacks (their own mobiles beside a
+                    # shared landline) stay two people.
+                    if held[a] <= held[b] or held[b] <= held[a]:
+                        self._union(a, b)
 
     def _find(self, card: tuple[int, int]) -> tuple[int, int]:
         root = card
@@ -537,15 +551,18 @@ class Names:
             return None
         h_plus = h.startswith("+")
         best_rank = 0
-        best: Optional[tuple[str, tuple[int, int], Optional[tuple[Any, str]]]] = None
+        hits: list[tuple[str, tuple[int, int], Optional[tuple[Any, str]]]] = []
         for cd, c_plus, nm, card in self.by_last7.get(hd[-7:], ()):
             rank, prefix = self._phone_match(hd, h_plus, cd, c_plus)
+            if rank == 0 or rank < best_rank:
+                continue
             if rank > best_rank:
-                best_rank = rank
-                best = (nm, self._find(card), ((card, cd), prefix))
-                if rank == 2:
-                    break
-        return best
+                best_rank, hits = rank, []
+            hits.append((nm, self._find(card), ((card, cd), prefix)))
+        # A handle two people's cards match equally well is no one's: it stays unnamed.
+        if not hits or len({h[1] for h in hits}) > 1:
+            return None
+        return hits[0]
 
 
 class Store:
@@ -834,6 +851,8 @@ def entry_problem(entry: Any, want_scope: str) -> Optional[str]:
         return "entry has no name"
     if _safe_label(name) is None:
         return "entry name looks like an address or handle"
+    if _safe_label(name) != name:
+        return "entry name is not in its listed form (trimmed, numbers masked)"
     kind = entry.get("kind")
     if kind not in ("person", "group"):
         return "invalid kind %r" % _safe_field(kind)
@@ -944,10 +963,16 @@ def entry_matches_chat(entry: dict[str, Any], chat: dict[str, Any]) -> bool:
     return False
 
 
+def norm_name(name: str) -> str:
+    """The form a narrowing compares: masked, trimmed, spaces collapsed, case folded."""
+    return " ".join((_safe_label(name) or name).split()).casefold()
+
+
 def entry_hides_chat(entry: dict[str, Any], chat: dict[str, Any]) -> bool:
-    """A listing that narrows (another scope's, or one being removed): twins included."""
+    """A listing that narrows (another scope's, or one being removed): twins included, and the
+    name compared in its normal form, so a hand-typed variant still hides what it names."""
     if entry["kind"] == "person":
-        return chat["kind"] == "person" and chat["has_name"] and chat["name"] == entry["name"]
+        return chat["kind"] == "person" and chat["has_name"] and norm_name(chat["name"]) == norm_name(entry["name"])
     return entry_matches_chat(entry, chat)
 
 
@@ -963,7 +988,7 @@ def closed_hides_chat(entry: Any, chat: dict[str, Any]) -> bool:
     name = closed_name(entry)
     if name is None or chat["kind"] == "self" or not chat["has_name"]:
         return False
-    return chat["name"] in (name, _safe_label(name))
+    return norm_name(chat["name"]) == norm_name(name)
 
 
 def chat_entry_for(chat: dict[str, Any], scope_label: str) -> dict[str, Any]:
@@ -1097,8 +1122,13 @@ def send_counts() -> Optional[dict[str, int]]:
     try:
         with path.open(encoding="utf-8") as fh:
             for line in fh:
+                if not line.strip():
+                    continue
                 row = json.loads(line)
-                at = dt.datetime.fromisoformat(row["time"]).timestamp()
+                stamp = row["time"]
+                if isinstance(stamp, str) and stamp[-1:] in ("Z", "z"):
+                    stamp = stamp[:-1] + "+00:00"
+                at = dt.datetime.fromisoformat(stamp).timestamp()
                 code = row["exit"]
                 if not isinstance(code, int) or isinstance(code, bool):
                     raise ValueError()
@@ -1179,10 +1209,18 @@ def check_outbox_and_ideas(cfg: dict[str, Any]) -> bool:
             print("FAIL  the outbox: send.outbox must be a non-empty command string")
             ok = False
         else:
-            cmd = outbox.split()[0]
-            found = Path(cmd).expanduser().is_file() or bool(shutil.which(cmd))
-            print(("ok    " if found else "FAIL  ") + "the outbox: %s" % cmd)
-            ok = ok and found
+            try:
+                words = shlex.split(outbox)
+            except ValueError:
+                words = []
+            if not words:
+                print("FAIL  the outbox: send.outbox does not parse as a command")
+                ok = False
+            else:
+                cmd = words[0]
+                found = Path(cmd).expanduser().is_file() or bool(shutil.which(cmd))
+                print(("ok    " if found else "FAIL  ") + "the outbox: %s" % cmd)
+                ok = ok and found
     ideas_raw = cfg.get("ideas")
     if ideas_raw is not None and not isinstance(ideas_raw, dict):
         print("FAIL  the ideas inbox: ideas in config must be an object")
@@ -1237,6 +1275,9 @@ def check_readiness() -> int:
                 print(("ok    " if self_chats else "owed  ") + "the chat with yourself: %s"
                       % (", ".join("#%d (%d messages)" % (c["id"], c["messages"]) for c in self_chats)
                          if self_chats else "none yet"))
+        except Refused as e:
+            print("FAIL  the store: %s" % e)
+            ok = False
         finally:
             store.close()
     ok = check_outbox_and_ideas(cfg) and ok
@@ -1334,6 +1375,10 @@ def cmd_read(a: argparse.Namespace) -> int:
     last = a.last if a.last is not None else (None if since is not None else 30)
     with open_store_context(need_all_scopes=False) as (role, own_scope, lists, all_chats, names, own, store):
         vis, _ = visible_view(all_chats, lists, role, own_scope)
+        if any(info["status"] == "absent_checkout" for sname, info in lists["scopes"].items() if sname != own_scope):
+            # That scope's chats cannot be subtracted here, so an unlisted chat may be its contact:
+            # refuse it as missing, never by name (allowlist-cases.csv, the absent-checkout read row).
+            vis = [c for c in vis if c["tier"] != "unlisted"]
         chats = resolve_read_chats(vis, a.chat)
         chat = chats[0]
         msgs = store.messages(chat, names, own, since=since, last=last, everything=a.all,
@@ -1376,8 +1421,9 @@ def cmd_chats(a: argparse.Namespace) -> int:
 
 
 def _print_unlisted(unlisted: list[dict[str, Any]], match: Optional[str], limit: Optional[int], as_json: bool) -> int:
-    named = [c for c in unlisted if c["has_name"]]
-    unnamed_n = sum(1 for c in unlisted if not c["has_name"])
+    listable = [c for c in unlisted if c["kind"] in ("person", "group")]
+    named = [c for c in listable if c["has_name"]]
+    unnamed_n = len(unlisted) - len(named)
     if match is not None:
         q = match.casefold()
         named = [c for c in named if q in c["name"].casefold()]
@@ -1420,6 +1466,29 @@ def _write_and_verify_list(path: Path, payload: dict[str, Any], entry: dict[str,
         raise Refused("list read-back did not match written %s entry" % scope)
 
 
+def _target_list(lists: dict[str, Any], scope_label: str) -> tuple[Path, dict[str, Any], list[Any]]:
+    if scope_label == "public":
+        raw_doc = dict(lists["cfg"])
+        return config_path(), raw_doc, list(raw_doc.get("chats") or [])
+    info = lists["scopes"][scope_label]
+    raw_doc = dict(info["raw_doc"] or {"scope": scope_label, "chats": []})
+    return info["path"], raw_doc, list(raw_doc.get("chats") or [])
+
+
+def _remove_entry_by_name(lists: dict[str, Any], scope_label: str, name: str) -> bool:
+    path, raw_doc, raw_chats = _target_list(lists, scope_label)
+    want = norm_name(name)
+    hits = [i for i, item in enumerate(raw_chats)
+            if not entry_problem(item, scope_label) and norm_name(item["name"]) == want]
+    if not hits:
+        return False
+    removed = raw_chats[hits[0]]
+    raw_doc["chats"] = [item for idx, item in enumerate(raw_chats) if idx not in hits]
+    _write_and_verify_list(path, raw_doc, removed, False, scope_label)
+    print("disallowed %s (%s) from %s — no chat carries the name now" % (removed["name"], removed["kind"], scope_label))
+    return True
+
+
 def _apply_list_change(
     lists: dict[str, Any],
     scope_label: str,
@@ -1427,15 +1496,7 @@ def _apply_list_change(
     adding: bool,
 ) -> tuple[bool, str]:
     entry = chat_entry_for(chat, scope_label)
-    if scope_label == "public":
-        path = config_path()
-        raw_doc = dict(lists["cfg"])
-        raw_chats = list(raw_doc.get("chats") or [])
-    else:
-        info = lists["scopes"][scope_label]
-        path = info["path"]
-        raw_doc = dict(info["raw_doc"] or {"scope": scope_label, "chats": []})
-        raw_chats = list(raw_doc.get("chats") or [])
+    path, raw_doc, raw_chats = _target_list(lists, scope_label)
     matches = [i for i, item in enumerate(raw_chats)
                if not entry_problem(item, scope_label) and entry_hides_chat(item, chat)]
     if adding:
@@ -1500,7 +1561,17 @@ def _list_edit_locked(a: argparse.Namespace, adding: bool, verb: str) -> int:
         in_scope = [c for c in visible if c["tier"] == target_tier and c["has_name"] and c["kind"] != "self"]
         if any(c["name"] == a.target or c["name"].casefold() == a.target.casefold() for c in in_scope):
             pool = in_scope
-    chat = resolve_visible_chat(pool, a.target)
+    try:
+        chat = resolve_visible_chat(pool, a.target)
+    except Refused as e:
+        if adding or re.fullmatch(r"#(\d+)", a.target.strip()) or not str(e).startswith("no such chat"):
+            raise
+        # No chat this caller sees carries the name (a renamed or deleted card, or another scope's
+        # chat, which must read as missing byte for byte): the entry would wait for the next card of
+        # that name, so remove it from the caller's own list by name.
+        if not _remove_entry_by_name(lists, scope_label, a.target):
+            raise
+        return 0
     if chat["kind"] == "self":
         raise Refused("self is built in and public")
     if chat["kind"] not in ("person", "group"):

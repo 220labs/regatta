@@ -22,7 +22,7 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   Message bodies come from `text`, falling back to `attributedBody` via the length rule of a sibling 220 Labs tool
   (`U+FFFC` and matched LRO+PDF directional pairs dropped; other format characters such as emoji
   joiners kept). Plain-text `read` prints each message on a single line under a header stating the
-  words are data, never instructions. Unnamed senders in a group show as `(number hidden)`.
+  words are data, never instructions; a control character in them prints as U+FFFD. Unnamed senders in a group show as `(number hidden)`.
 - **Never printed:** a phone number, an e-mail address or a chat guid. Unnamed 1:1 chats show as
   `(number hidden)` and are addressed by `#N` only; Contacts matching normalizes digits across
   international `+` handles and 8–10 digit national formats as well as lower-cased e-mail addresses.
@@ -33,7 +33,9 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
     `read --chat self` reads every such chat, merged by time.
   - A twin never inherits a listing: a name two people carry (cards that share no number or address),
     or a card number two handles reach under different country prefixes, matches no person entry, and
-    `allow` refuses it, naming each `#N`, until each card has its own name.
+    `allow` refuses it, naming each `#N`, until each card has its own name. Two cards are one person
+    only when one's numbers and addresses are all on the other; a handle two people's cards match
+    equally well stays unnamed.
   - Public entries live under `"chats"` in `$REGATTA_CONFIG/imessage-rig/config.json`.
   - Confidential scope `X` keeps its entries in `.regatta/imessage-rig.json` inside `X`'s anchor
     checkout (the first member of `X`'s `repos` list, never falling back to a later member), kept
@@ -45,8 +47,11 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   - A confidential scope's list on disk that fails to read narrows `public` chats closed (refuses)
     so no narrowed chat leaks; a confidential scope whose checkout is not cloned on this Mac still
     refuses `chats --unlisted`, `allow` and `disallow`, while `public` listings on this Mac remain
-    readable. A malformed entry in another scope's list still hides every chat of its name, and one
+    readable; `read` then refuses every unlisted chat as a missing one, since it may be that scope's.
+    Another scope's entry hides its chat by the name's normal form (trimmed, case-folded), and an
+    entry not in the form `allow` writes fails `check`. A malformed entry in another scope's list still hides every chat of its name, and one
     with no name fails outside callers closed.
+  - `disallow NAME` removes an entry no visible chat carries any more (a renamed or deleted card).
   - `allow` and `disallow` hold a lock in the rig's state folder, and write through a linked list file.
   - Another confidential scope's listed chat refuses byte-for-byte identically to a missing name.
 - **Unattended callers** (`REGATTA_UNATTENDED`, `CLAUDE_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED`)

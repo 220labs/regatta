@@ -47,6 +47,7 @@ SECRETS = [
     OWN_MAIL, UNLISTED_MAIL, "any;-;", "any;+;",
     "grp_climbing", "grp_acme", "grp_beta", "grp_lookalike", "grp_splittwin",
     "grp_nl_listed", "grp_nl_unlisted",
+    "555" + "0000201", "555" + "0000202", "555" + "0000203", "8765" + "4321",
 ]
 
 passed = 0
@@ -284,6 +285,7 @@ def run_cases(T: Path, now: float) -> None:
         "IMESSAGE_RIG_BOOKS": str(books_dir),
         "IMESSAGE_RIG_APP": str(app_dir),
         "GIT_CONFIG_GLOBAL": str(gitcfg),
+        "PYTHONDONTWRITEBYTECODE": "1",  # no __pycache__ beside find_core or the core's common off a Mac
         "TZ": "UTC",
     })
 
@@ -377,8 +379,10 @@ def run_cases(T: Path, now: float) -> None:
     check("open disallow another scope's group #N matches missing byte-for-byte",
           run("disallow", "#%d" % ids["acme_launch"])[2],
           run("disallow", "#%d" % ids["acme_launch"], IMESSAGE_RIG_DB=str(empty_db))[2])
+    listed_cfg = rig_cfg.read_text(encoding="utf-8")
     _, _, both_allow = run("allow", "Both Listed", "--scope", "public")
-    _, _, both_dis = run("disallow", "Both Listed")
+    _, both_dis_out, both_dis = run("disallow", "Both Listed")
+    rig_cfg.write_text(listed_cfg)  # the same list for the missing-name run
     # Remove Both Listed from DB in missing fixture to prove byte-for-byte parity
     ec2 = sqlite3.connect(empty_db)
     ec2.execute("delete from chat where ROWID = ?", (ids["both"],))
@@ -386,8 +390,10 @@ def run_cases(T: Path, now: float) -> None:
     ec2.close()
     check("open allow Both Listed matches missing name byte-for-byte",
           both_allow, run("allow", "Both Listed", "--scope", "public", IMESSAGE_RIG_DB=str(empty_db))[2])
+    _, miss_out, miss_err = run("disallow", "Both Listed", IMESSAGE_RIG_DB=str(empty_db))
     check("open disallow Both Listed matches missing name byte-for-byte",
-          both_dis, run("disallow", "Both Listed", IMESSAGE_RIG_DB=str(empty_db))[2])
+          (both_dis_out, both_dis), (miss_out, miss_err))
+    rig_cfg.write_text(listed_cfg)
 
     # open allow/disallow attended & unattended & --scope own & unnamed
     rc, _, _ = run("allow", "Unlisted Friend", "--scope", "own")
@@ -1427,6 +1433,112 @@ def run_landing_fix_cases(
     rc, _, err = run("allow", "Unlisted Friend", cwd=acme_repo, PATH=str(stub) + os.pathsep + base_env.get("PATH", ""))
     check("allow refuses when git cannot read the scope's checkout",
           (rc, "kept out of git" in err, acme_list_path.read_text() == before), (2, True, True))
+
+    # 10. Round two. With acme's checkout absent here, read refuses every unlisted chat as missing.
+    books_dir = Path(base_env["IMESSAGE_RIG_BOOKS"])
+    reg = json.loads(Path(base_env["CLAUDE_REPOS_JSON"]).read_text())
+    reg["scopes"]["acme"]["repos"] = ["/" + "nowhere-" + "acme-anchor"] + reg["scopes"]["acme"]["repos"]
+    absent_reg = T / "absent-reg.json"
+    absent_reg.write_text(json.dumps(reg))
+    for ref in ("#%d" % ids["sam"], "Sam Sample", "#%d" % ids["unlisted_mail"]):
+        rc, _, err = run("read", "--chat", ref, CLAUDE_REPOS_JSON=str(absent_reg))
+        check("absent checkout: read %s refuses as missing" % ref,
+              (rc, err.startswith("imessage-rig: no such chat"), "Sam Sample" in err and ref != "Sam Sample"), (2, True, False))
+    check("absent checkout: a public listing still reads",
+          run("read", "--chat", "Jane Example", CLAUDE_REPOS_JSON=str(absent_reg))[0], 0)
+
+    # 11. Another scope's hand-typed variant of a name still hides the chat, and check names it.
+    for variant in ("sam sample ", "Sam  Sample"):
+        acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=[
+            {"name": variant, "kind": "person", "scope": "acme"}])))
+        rc, out, _ = run("chats", "--unlisted", "--match", "Sam")
+        check("acme's %r hides Sam Sample from open callers" % variant, (rc, "Sam Sample" in out), (0, False))
+        if variant != variant.strip():
+            rc, out, _ = run("check", cwd=acme_repo)
+            check("check inside acme fails on %r" % variant, (rc, "not in its listed form" in out), (1, True))
+    acme_list_path.write_text(saved_acme)
+
+    # 12. Two same-named cards sharing a landline stay two people; one handle two people match is unnamed.
+    hh_books = T / "household-books"
+    shutil.copytree(books_dir, hh_books)
+    land, mob_a, mob_b = "+1" + "555" + "0000201", "+1" + "555" + "0000202", "+1" + "555" + "0000203"
+    alice_p, bob_p, bare = "+65" + "8765" + "4321", "+35" + "8765" + "4321", "8765" + "4321"
+    b = sqlite3.connect(hh_books / "AddressBook-v22.abcddb")
+    b.executemany("insert into ZABCDRECORD values (?,?,?,?)",
+                  [(31, "John", "Smith", None), (32, "John", "Smith", None), (33, "Alice", "Alpha", None), (34, "Bob", "Beta", None)])
+    b.executemany("insert into ZABCDPHONENUMBER values (?,?)",
+                  [(31, mob_a), (31, land), (32, mob_b), (32, land), (33, alice_p), (34, bob_p)])
+    b.commit()
+    b.close()
+    hh_db = db_copy("household.db")
+    c = sqlite3.connect(hh_db)
+    for rowid, handle in ((51, mob_a), (52, mob_b), (53, land), (80, bare), (81, alice_p)):
+        c.execute("insert into handle values (?, ?)", (rowid, handle))
+        c.execute("insert into chat values (?, ?, 45, ?, null, 'SMS')", (rowid, "any;-;" + handle, handle))
+        c.execute("insert into chat_handle_join values (?, ?)", (rowid, rowid))
+    c.commit()
+    c.close()
+    env_hh = {"IMESSAGE_RIG_DB": str(hh_db), "IMESSAGE_RIG_BOOKS": str(hh_books)}
+    rc, _, err = run("allow", "#51", "--scope", "public", **env_hh)
+    check("shared landline: two John Smith cards stay twins", (rc, "#51, #52" in err), (2, True))
+    rows = {r["id"]: r["name"] for r in json.loads(run("chats", "--unlisted", "--json", **env_hh)[1])["chats"]}
+    check("a landline two people hold and a bare number two cards match stay unnamed",
+          (53 in rows, 80 in rows, rows.get(81)), (False, False, "Alice Alpha"))
+    check("allow Alice's own chat; the bare number stays unread",
+          (run("allow", "#81", "--scope", "public", **env_hh)[0], run("read", "--chat", "#80", **env_hh)[0]), (0, 2))
+    rig_cfg.write_text(saved_cfg)
+
+    # 13. Control characters print as U+FFFD; bidi stays.
+    cc_db = db_copy("controls.db")
+    c = sqlite3.connect(cc_db)
+    c.execute("update message set text = ? where ROWID = ?", ("A\x1b]0;t\x07B\x9bC\u202eD", ids["jane"]))
+    c.commit()
+    c.close()
+    rc, out, _ = run("read", "--chat", "Jane Example", IMESSAGE_RIG_DB=str(cc_db))
+    check("read prints no control character",
+          (rc, any(ch in out for ch in "\x1b\x07\x9b"), "\ufffd]0;t\ufffdB\ufffdC\u202eD" in out), (0, False, True))
+
+    # 14. check: blank lines and a Z time in sends.jsonl, an outbox path with a space, a store failing mid-check.
+    state = T / "state" / "imessage-rig"
+    state.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (state / "sends.jsonl").write_text(json.dumps({"time": stamp, "exit": 0}) + "\n\n")
+    spaced = T / "Application Support" / "outbox"
+    spaced.parent.mkdir(parents=True)
+    spaced.write_text("#!/bin/sh\nexit 0\n")
+    spaced.chmod(0o755)
+    rc, out, _ = run("check", IMESSAGE_RIG_OUTBOX="'%s' --flag" % spaced)
+    check("check reads a blank line and a Z time, and a quoted outbox path with a space",
+          (rc, "1 tried, 1 proved" in out, "ok    the outbox: %s" % spaced in out), (0, True, True))
+    (state / "sends.jsonl").unlink()
+    rc, out, _ = run("check", IMESSAGE_RIG_DB=str(T / "broken-view.db"))
+    check("a store failing mid-check still reports the outbox, registry and lists",
+          (rc, "FAIL  the store" in out, "the registry:" in out, "the shared list" in out), (1, True, True, True))
+
+    # 15. A kind-other chat is counted, never proposed.
+    oth_db = db_copy("other-kind.db")
+    c = sqlite3.connect(oth_db)
+    c.execute("insert into chat values (90, 'any;-;club', 45, 'club', 'Book club', 'iMessage')")
+    c.executemany("insert into chat_handle_join values (?, ?)", [(90, 2), (90, 3)])
+    c.commit()
+    c.close()
+    rc, out, _ = run("chats", "--unlisted", "--match", "Book", IMESSAGE_RIG_DB=str(oth_db))
+    check("chats --unlisted never proposes a kind-other chat", (rc, "Book club" in out), (0, False))
+
+    # 16. disallow removes an entry no chat carries now (the card was renamed).
+    ren_books = T / "renamed-books"
+    shutil.copytree(books_dir, ren_books)
+    b = sqlite3.connect(ren_books / "AddressBook-v22.abcddb")
+    b.execute("update ZABCDRECORD set ZFIRSTNAME = 'Janet' where Z_PK = 1")
+    b.commit()
+    b.close()
+    rc, out, _ = run("disallow", "Jane Example", IMESSAGE_RIG_BOOKS=str(ren_books))
+    check("disallow removes a renamed card's stale entry",
+          (rc, "no chat carries the name now" in out, "Jane Example" in rig_cfg.read_text()), (0, True, False))
+    rc, _, err = run("disallow", "Nobody Listed", IMESSAGE_RIG_BOOKS=str(ren_books))
+    check("disallow of a name neither listed nor carried keeps the missing-name refusal",
+          (rc, err.startswith("imessage-rig: no such chat")), (2, True))
+    rig_cfg.write_text(saved_cfg)
 
     # 9. The fixture's git_init never commits into an inherited GIT_DIR.
     host = T / "host-repo"
