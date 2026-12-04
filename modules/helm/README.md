@@ -30,6 +30,17 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `hooks/talk_nudge.py` | SessionStart: tells a session on a Talk host how to listen for the owner's Session-tab messages |
 | `vscode/` | the VS Code extension `220labs.regatta`: the board (read from the file helm's poll writes; `helm board` only on its refresh button, or every 30 minutes at most while no board file exists; a title-bar action and a "Board on spacesheep" top row open the published board when `state.json` or `helm/board-url` names one) and the navigator's meetings in their own sidebar; it exports helm's notes on sessions (`RegattaApi`, apiVersion 1) for Sheepfold's rows and reads Sheepfold's session labels, marks and openers when that is installed, each whole without the other. `npm ci && npm run check` there builds the `.vsix`; `tests/check.sh` runs it |
 
+Backlog includes the configured logbook's open bugs as `bug:<Key>`, fenced by the head's `Repo`.
+Rows link to the issue and show the desk's verdict and waiting reason. The desk's local
+`ops-verdicts.jsonl` supplies the verdict; an unavailable log says unread. Lighthouse absent skips
+this source with a note. A bug is takeable only with its `ops:takeable` label, which a desk verdict may veto
+but never stands in for; pending confirmations, cap refusals and failed attempts stay visible, and the
+Course doc never asks a word for a bug, bar the release of a hold already on one.
+A bug naming no registered repo is counted on the source's state. Size estimates use 20, 100,
+400 and 1,081 lines for xs, s, m and l respectively, as assumptions. Issue briefs and `ops:auto`
+fix pull requests mark existing work at sea; an `Issue:` line counts only qualified (`owner/name#N`, a key),
+never a bare `#N`. This source starts nothing.
+
 Decide's Open feedback box saves comments about the whole document, independently of decision answers.
 Save appends them under the doc's Open feedback through keel, with the owner's name and date. A live session
 holding the worktree takes feedback through `ask apply`; pending feedback holds landing until committed. Feedback apply
@@ -170,7 +181,9 @@ new word. `backlog-decisions-week` bounds new Needs-your-word requests over seve
 keeps already offered requests inside that allowance.
 The final Needs-your-word group recalculates its ranks and visible rows after applying words.
 
-`regatta helm backlog hold <key>` and `kill <key>` write the same answer on the Course branch.
+`regatta helm backlog hold <key>` and `kill <key>` write the same answer on the Course branch;
+a `bug:` key is refused (a bug is the desk's: remove its `ops:takeable` label),
+bar answering the release of a hold already on one.
 They refuse every unattended marker, including dispatch's depth and ship markers. Approve, raise
 and sail are page answers or hand edits; a session cannot give them by CLI. The word ledger is the
 branch's history; the CLI fetches and fast-forwards its branch before reading and committing a word.

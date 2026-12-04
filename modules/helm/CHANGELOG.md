@@ -2,10 +2,27 @@
 
 ## Unreleased
 
+- Backlog keeps a duplicate bug Key's issue identity across scoped reads, including when another member is
+  fenced. A label confirmed by the desk's read-back and later removed says removed even after a lost write
+  reply; the README describes the Course exception for releasing an existing bug hold.
+
 - `main_check_cases.py` counts `nightly comms` in `check.yml`'s nightly step list (`comms` S3).
 - The Engine room shows a typed pin's diverged hold as needing branch reconciliation, as a held pin's (model-pin-why's
   finish review).
 
+- Backlog bugs: every bug word is shown and none takes an askable word's slot; a hold on a bug keeps its release
+  and `helm backlog hold` refuses a new one (the desk's); bug rows offer no Course answer; a duplicate Key re-keys
+  every member by its issue; a scoped read lists an open scope's bugs; the desk's failures read as unread.
+- Backlog bugs: takeable needs the `ops:takeable` label (an unarmed desk's verdict says "label not written"); the
+  Course doc asks no word for a bug; the todo skill's `Issue: owner/name#N [key]` line marks work at sea and a
+  bare `#N` no longer does; a bug with no known target is counted on the source's state, not as confidential.
+- Backlog rejects malformed bug headers before legacy fallback, matches issue/PR labels and
+  qualified GitHub references regardless of case, and honors explicit PR issue identities over number-only matching.
+- Backlog source fencing matches GitHub repository slugs regardless of casing. Failed bugs
+  stay under Needs your word even when earlier fix labels, briefs or pull requests remain.
+- Backlog lists open logbook bugs with Size estimates, an issue link, the desk's verdict and what
+  each waits on. Takeable bugs need no owner decision; Issue briefs and `ops:auto` fix pull
+  requests mark existing work at sea. Source and target scopes are fenced before publication.
 - The board's Reports view has a second segment, Day report: plumb's `report.json` for each of the last days
   (`bin/dayview.py`), with a day switch, tiles, Needs you, Your sessions, Dispatched by reason and Logbook, and the
   page's stable link. Only the fields `helm_render`'s `DAY_ALLOW` names reach the page; confidential scopes and

@@ -35,6 +35,9 @@ check "$(py 'import helmlib; print(helmlib.peer("keel"), helmlib.peer("dispatch-
       "None None None" "peer() and harness_adapter(): None for keel, dispatch-rc and the adapter"
 check "$(py 'import helmlib; print(helmlib._sheep_gate, helmlib.GUARDED)')" \
       "None ('transcripts',)" "no keel: the guarded list is the core's (regatta/guarded)"
+mkdir -p "$T/config/helm"; echo example/logbook > "$T/config/helm/logbook-repo"
+check "$(py 'import backlog_sources as s, helmlib; from types import SimpleNamespace as N; r=N(common=helmlib._common(), fence=N(reg={}, key_hidden=lambda k: False), states={}); s.Sources.bugs(r); print(r.states["bugs"])')" \
+      "lighthouse ops absent; bugs skipped" "backlog bugs without lighthouse name the skipped source"
 mkdir -p "$T/config/wharf-runs"
 echo buildbox:buildbox-ssh > "$T/config/wharf-runs/ssh"
 check "$(py 'import asklib; print(asklib.peer_hosts(), asklib.peer_alias("buildbox"))')" \

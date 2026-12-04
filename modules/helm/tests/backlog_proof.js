@@ -80,4 +80,15 @@ view.click({ target: { closest: function () { return { getAttribute: function ()
 assert.equal(redraws, 1);
 doc.budgets = {}; doc.course = {}; doc.fenced = { items: null };
 assert(!view.html().includes('NaN'), 'unread inputs remain unknown');
+doc.items = [{ kind: 'bug', group: 'blocked', key: 'bug:route-fix', project: 'demo', title: 'Route',
+  issue_ref: 'example/logbook#42', issue_url: 'https://github.com/example/logbook/issues/42',
+  desk_verdict: 'rung 1 <script>bad</script>', wait_why: 'second verdict a day apart' }];
+const bugHtml = view.html();
+assert(bugHtml.includes('href="https://github.com/example/logbook/issues/42"'));
+assert(bugHtml.includes('Desk: rung 1 &lt;script&gt;bad&lt;/script&gt;'));
+assert(bugHtml.includes('Waiting on: second verdict a day apart'));
+doc.items[0].issue_url = 'javascript:alert(1)';
+assert(!view.html().includes('href="javascript:'), 'an issue URL is validated before linking');
+doc.items[0].at_sea = true;
+assert(view.html().includes('Waiting on: existing fix'));
 console.log('backlog view: escaped fields, four portholes, hulls, disabled answers, Course link and keys passed');

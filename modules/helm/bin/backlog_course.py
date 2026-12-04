@@ -343,8 +343,8 @@ def apply(doc, state, now):
         rows = [i for i in doc["items"] if i["group"] == g]
         for n, i in enumerate(rows, 1):
             i["rank"] = n
-            if g == "word":
-                i["shown"] = n <= int(doc["limits"]["decisions-week"])
+        if g == "word":
+            b.mark_shown(rows, doc["limits"])
         doc["counts"][g] = doc["counts_real"][g] = len(rows)
     doc["budgets"]["attention"]["used_decisions"] = sum(t > now - 7 * DAY for t in state["asked"].values())
     url = b.course_url(state.get("url"))
@@ -366,6 +366,12 @@ def choose(doc, state, now):
     for i in offered:
         release = i["key"] in held and i["group"] == "blocked"
         if i["group"] not in ("sailing", "word", "ready") and not release:
+            continue
+        if i.get("kind") == "bug" and not release:
+            # A logbook bug is the desk's to judge, not a Course answer's: apply() never lifts a bug's block and
+            # S10's starter takes only a labelled one, so an approve would spend a weekly ask that changes nothing
+            # (S9's landing review). Its row on the Backlog view still names what it waits on. A hold already on
+            # one still gets its release request: no hold is left with no answer that can lift it.
             continue
         # A release request sits outside the cap: a full page of sails, words and raises must
         # never leave a hold with no answer that can lift it.
@@ -1078,6 +1084,8 @@ def narrow(args):
             item = next((i for i in doc["items"] if i["key"] == args.key), None)
             if not item or not re.fullmatch(r"[^\s*|`<>]+", args.key):
                 raise Refused("helm backlog: item key is absent or fenced; no answer written")
+            if item.get("kind") == "bug" and state["words"].get(args.key, {}).get("word") != "hold":
+                raise Refused("helm backlog: a bug is the desk's; remove its ops:takeable label to stop it")
             # Off the page, the lease's action may be stale (a release the owner already gave):
             # judge the item as it stands now, a release only while a hold is on it.
             action = ("release" if state["words"].get(args.key, {}).get("word") == "hold" else

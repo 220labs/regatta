@@ -21,6 +21,100 @@ BRIEF_TASK = re.compile(r"^Task:\s*build\s+(?:step\s+)?(?P<ids>S\d+(?:\s*(?:,|an
 # the step's doc on a Task line: the first dated doc name, as the design's rank.py read it, else the first `.md`
 TASK_DATED = re.compile(r"/?(?:[\w.-]+/)*[\w-]+-\d{4}-\d{2}-\d{2}\.md")
 TASK_ANY = re.compile(r"/?(?:[\w.-]+/)*[\w-]+\.md")
+BUG_LINES = {"xs": 20, "s": 100, "m": 400, "l": 1081}  # estimates, not measured sizes
+
+
+def issue_identity(value):
+    """Only qualified GitHub slugs ignore case; unqualified bug keys keep their spelling."""
+    m = re.fullmatch(r"(bug:)?([\w.-]+/[\w.-]+)(#[1-9]\d*)", value)
+    return (m.group(1) or "") + m.group(2).casefold() + m.group(3) if m else value
+
+
+def label_names(labels):
+    names = (x.get("name") if isinstance(x, dict) else x for x in labels or [])
+    return {name.casefold() for name in names if isinstance(name, str)}
+
+
+def bug_head(ops, body):
+    """A parsed head, {} for legacy prose, or None for malformed structured metadata."""
+    head = ops.head_fields(body)
+    if head is not None:
+        return head if head.get("Repo") else None
+    fields = {name.casefold() for name in ops.HEAD_KEYS}
+    for line in str(body or "").replace("\r\n", "\n").split("\n"):
+        if not line.strip():
+            break
+        name, sep, _ = line.partition(":")
+        if sep and name.strip().casefold() in fields:
+            return None
+    return {}
+
+
+def issue_keys(text):
+    """Issue references outside quoted examples. Only qualified references count: a bare `#N` may name any
+    repo's own tracker (twin issues share numbers), so it never marks a logbook bug at sea. The todo skill's
+    line, `Issue: <owner/name>#<n> [<key>]`, yields both the reference and its key."""
+    out, fence = set(), None
+    for line in text.splitlines():
+        mark = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if mark:
+            token = mark.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+            continue
+        m = re.fullmatch(r"Issue:\s*(.+?)\s*", line) if fence is None else None
+        if not m:
+            continue
+        ref = m.group(1).strip("`<>")
+        cite = re.fullmatch(r"issue \[([\w-]+)\]", ref)
+        tail = None if cite else re.fullmatch(r"(\S+?)\s*\[([\w-]+)\]", ref)
+        for one in [cite.group(1)] if cite else [tail.group(1).strip("`<>"), tail.group(2)] if tail else [ref]:
+            url = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([1-9]\d*)", one)
+            one = (url.group(1) + "#" + url.group(2)) if url else one.removeprefix("bug:")
+            if re.fullmatch(r"[\w-]+|[\w.-]+/[\w.-]+#[1-9]\d*", one):
+                out.add(issue_identity("bug:" + one))
+    return out
+
+
+def bug_judgement(v, head, labels, repo):
+    """One logbook bug's standing from its head, its labels and the desk's newest verdict on it:
+    (failed, takeable, word, desk line, wait reason). Split out of Sources.bugs for the length ratchet."""
+    size = head.get("Size")
+    # S7's row names `target` and leaves it None when the desk refused the place; rows before S7 and alarm rows
+    # carry no `target` at all, and are reduced like a verdict on an earlier Repo (the narrow round's review)
+    placeless = bool(v) and not v.get("error") and "target" in v and v["target"] is None
+    if v and not v.get("error") and not placeless and v.get("target") != repo:
+        v = {"target": v.get("target")}  # a verdict on an earlier Repo: its caps and rung judge nothing here
+    # The desk's decision is reused, never reclassified here. Its latest refusal beats an old label.
+    caps = v.get("caps") if isinstance(v.get("caps"), dict) else {}
+    waits = [str(x) for x in caps.values() if x != "ok"]
+    failed = "ops:failed" in labels
+    safe = size in ("xs", "s") and head.get("Auto") == "yes" and head.get("Reversible") == "yes"
+    # Takeable needs the issue's own `ops:takeable` label, as S10's starter and ops land read it: a verdict
+    # only vetoes. An unarmed desk logs `takeable` with no label (laid false), and a label the owner removed
+    # leaves that verdict newest (S9's landing review).
+    labelled = "ops:takeable" in labels
+    takeable = safe and labelled and not failed and not waits and not v.get("error") and not v.get("unlabel") and (
+        not v or v.get("target") == repo and (v.get("takeable") is True or v.get("rung") == 1))
+    confirmed = v.get("takeable") is True and not labelled and v.get("target") == repo
+    unlaid = confirmed and not v.get("laid") and not v.get("label_error")
+    desk = ("desk verdict unread" if not v or v.get("error") or v.get("rung") is None else
+            "rung %s · %s · %s" % (v["rung"], v.get("would") or "unread", v.get("rung_why") or "")) \
+        if v or not takeable else "takeable (ops:takeable)"
+    wait = ("failed attempt; needs you" if failed else "; ".join(waits) if waits else
+            "Size unread" if size not in BUG_LINES else "Auto, Size or Reversible needs your word" if not safe else
+            "desk verdict unread" if v.get("error") else "desk refused its place" if placeless else
+            "desk must judge current Repo" if v and v.get("target") != repo else
+            "backlog starter and budgets" if takeable else
+            "desk confirmed; label not written (desk unarmed)" if unlaid else
+            "desk's label write failed" if confirmed and v.get("label_error") and not v.get("laid") else
+            "desk's label since removed" if confirmed else
+            "second desk verdict a day apart" if v.get("rung") == 1 else
+            "desk verdict unread" if not v else v.get("rung_why") or "desk review")
+    word = failed or not safe or v.get("rung") in (2, 3, 4)
+    return failed, takeable, word, desk, wait
 
 
 def match_doc(m):
@@ -32,6 +126,7 @@ def match_doc(m):
 
 def brief_keys(text, repo, docs, root=None):
     out = set(re.findall(r"^Backlog:\s*(\S+)", text, re.M))
+    out.update(issue_keys(text))
     for pat in (BRIEF_STEPS, BRIEF_TASK):
         for m in pat.finditer(text):
             doc = match_doc(m)
@@ -149,6 +244,7 @@ class Sources:
         self.states["queue"] = "ok" if has_entries and not self.queue.get("unreadable") else "unread or peer absent"
         self.entries = self.queue["entries"] if has_entries else []  # known at-sea entries still hold on a partial read
         self.prs = {}
+        self.bug_aliases = {}
 
     def add(self, i, repo=None, scope=None, origin=None):
         if origin and self.fence.hidden(origin):
@@ -340,6 +436,109 @@ class Sources:
             self.add(i, key)
         self.states.setdefault("todo", "ok")
 
+    def bug_verdicts(self):
+        path = self.common.LOG_DIR / "ops-verdicts.jsonl"
+        if self.fence.source_hidden(path):
+            self.states["bug_verdicts"] = "source location fenced; verdicts unavailable"
+            return {}
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            self.states["bug_verdicts"] = "unread (the desk's local verdict log is unavailable)"
+            return {}
+        out = {}
+        self.states["bug_verdicts"] = "ok"
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                self.states["bug_verdicts"] = "some verdict rows unread"
+                continue
+            if isinstance(row, dict) and isinstance(row.get("key"), str) and "amends" not in row:
+                key = issue_identity(row["key"])
+                out.pop(key, None)
+                out[key] = row  # append order breaks whole-second ties; cost amendments are no verdict
+        return out
+
+    def bugs(self):
+        words, why = self.common.config_read("helm/logbook-repo")
+        slug = (words or [None])[0]
+        if why or not isinstance(slug, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
+            self.states["bugs"] = "logbook unread or not configured"
+            return
+        origins = [k for k, v in (self.fence.reg.get("repos") or {}).items()
+                   if isinstance(v, dict) and isinstance(v.get("github"), str) and v["github"].casefold() == slug.casefold()]
+        # a scoped read leaves the shared logbook out only when it is confidential, never merely out of view
+        if any(self.fence.key_hidden(k) and not self.fence.out_of_view(k) for k in [slug, *origins]):
+            self.states["bugs"] = "logbook source fenced; item counts unavailable"
+            return
+        ops = load_peer("ops")
+        if ops is None or not hasattr(ops, "head_fields"):
+            self.states["bugs"] = "lighthouse ops absent; bugs skipped"
+            return
+        raw = None if os.environ.get("PLAN_NO_GH") else run(["gh", "api", "--paginate", "--slurp",
+                    "repos/" + slug + "/issues?state=open&labels=bug&per_page=100"])
+        try:
+            pages = json.loads(raw) if raw is not None else None
+        except ValueError:
+            pages = None
+        if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+            self.states["bugs"] = "logbook bugs unread"
+            return
+        self.states["bugs"] = "ok"
+        verdicts, seen, keyed, untargeted = self.bug_verdicts(), {}, {}, 0
+        for row in (r for page in pages for r in page):
+            if not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] <= 0 or not isinstance(row.get("labels"), list):
+                self.states["bugs"] = "some bugs unread"
+                continue
+            labels = label_names(row["labels"])
+            if row.get("state") != "open" or "pull_request" in row or "bug" not in labels or labels & set(ops.ALARM_KINDS):
+                continue
+            head = bug_head(ops, row.get("body"))
+            if head is None:
+                # a malformed head is no confidential item: counted on the source's own state (S9's landing review)
+                untargeted += 1
+                continue
+            target = head.get("Repo") or (origins[0] if len(origins) == 1 else None)
+            registered = target in (self.fence.reg.get("repos") or {})
+            if not registered:
+                untargeted += 1  # no head and no registered logbook, or an unregistered Repo: unknown, not hidden
+                continue
+            ref = issue_identity(slug + "#" + str(row["number"]))
+            sid = head.get("Key", "")
+            key = "bug:" + (sid if re.fullmatch(r"[\w-]{1,24}", sid) else ref)
+            # Identity is shared across views, even when another member's target is fenced or out of view.
+            seen.setdefault(key, set()).add(ref)
+            repo = self.repo_identity(target)
+            if not repo or self.fence.key_hidden(repo):
+                if not (repo and self.fence.outside(repo)):  # out of a scoped read's view: left out uncounted
+                    self.fence.fenced_items += 1
+                continue
+            size = head.get("Size")
+            aliases = {ref} | {issue_identity(k + "#" + str(row["number"])) for k in origins}
+            v = next((v for k, v in reversed(verdicts.items()) if k in aliases), {})
+            failed, takeable, word, desk, wait = bug_judgement(v, head, labels, repo)
+            i = item(repo, "bug", key, str(row.get("title") or ref), lines=BUG_LINES.get(size),
+                     size=size if size in BUG_LINES else None,
+                     class_sails=not word, decisions=int(word), blocked=not takeable,
+                     blocked_why=wait if not takeable and not word else None, word_why=wait if word else None,
+                     failed_attempt=failed, at_sea=not failed and "ops:auto" in labels,
+                     issue_ref=ref, issue_url="https://github.com/" + slug + "/issues/" + str(row["number"]),
+                     desk_verdict=desk, wait_why=wait)
+            keyed.setdefault(key, []).append(i)
+            self.add(i, repo)
+            self.bug_aliases.setdefault("bug:" + ref, i["key"])
+        for key, members in keyed.items():
+            if len(seen[key]) > 1:
+                for conflict in members:
+                    conflict.update(class_sails=False, decisions=1, blocked=True, blocked_why=None,
+                                    word_why="duplicate Key; needs repair", wait_why="duplicate Key; needs repair")
+                    # Every visible member takes its own reference; no hidden member's fields leave the source.
+                    conflict["key"] = conflict["source"] = "bug:" + conflict["issue_ref"]
+                    self.bug_aliases["bug:" + conflict["issue_ref"]] = conflict["key"]
+        if untargeted and self.states["bugs"] == "ok":
+            self.states["bugs"] = "%d bugs name no known target repo" % untargeted
+
     def external(self):
         d = peer_read("soundings", ["list", "--json"])
         rows = d.get("entries") if isinstance(d, dict) else None
@@ -450,7 +649,14 @@ class Sources:
         for p in prs:
             if not isinstance(p, dict):
                 continue
-            self.sea.update(brief_keys(str(p.get("body") or ""), key, docs, root=root))
+            keys = brief_keys(str(p.get("body") or ""), key, docs, root=root)
+            self.sea.update(keys)
+            labels = label_names(p.get("labels"))
+            topic = str(p.get("headRefName") or "").rsplit("/", 1)[-1]
+            bug = re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}-)?bl-bug-([1-9]\d*)-[\w-]+", topic)
+            if "ops:auto" in labels and bug and not any(k.startswith("bug:") for k in keys):
+                self.sea.update(i["key"] for i in self.items if i["kind"] == "bug" and i["project"] == key
+                                and i["issue_ref"].endswith("#" + bug.group(1)))
             # An open PR may have no local ref (a different builder or a fork). Read its brief
             # directly as data through GitHub, never by fetching or checking out the branch.
             if p.get("number") and self.git(root, "cat-file", "-e", str(p.get("headRefOid")) + "^{commit}") is None:
@@ -486,7 +692,7 @@ class Sources:
         # gh is an executable, not a Regatta peer; never fetch the repository to read a PR.
         if os.environ.get("PLAN_NO_GH"):
             return None
-        text = run(["gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", "number,headRefName,headRefOid,body,headRepository,headRepositoryOwner"], root)
+        text = run(["gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", "number,headRefName,headRefOid,body,headRepository,headRepositoryOwner,labels"], root)
         try:
             return json.loads(text) if text is not None else None
         except ValueError:
@@ -639,11 +845,13 @@ class Sources:
             self.steps(key, root)
             self.todos(key, root)
         self.external()
+        self.bugs()
         for key, root in self.repos.items():
             self.at_sea(key, root)
+        self.sea = {self.bug_aliases.get(k, k) for k in map(issue_identity, self.sea)}
         for i in self.items:
             self.dependencies(i)
-            i["at_sea"] |= i["key"] in self.sea
+            i["at_sea"] = not i.get("failed_attempt", False) and (i["at_sea"] or i["key"] in self.sea)
         return self.items
 
     def ci(self):

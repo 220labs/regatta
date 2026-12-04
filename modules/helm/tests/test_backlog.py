@@ -91,6 +91,7 @@ class Backlog(unittest.TestCase):
         (root / "registry.json").write_text('{"repos":{},"scopes":{}}')
         cls.core = b.helmlib._common()
         cls.keel = b.load_peer("keel")
+        cls.ops = b.load_peer("ops")
         if cls.keel is None:
             raise RuntimeError("backlog cases require the real keel parser")
 
@@ -115,6 +116,496 @@ class Backlog(unittest.TestCase):
     def reader(self):
         with patch.object(s, "load_peer", return_value=self.keel), patch.object(s, "peer_read", return_value=None):
             return s.Sources(self.c, self.fence)
+
+    def bug(self, number=42, target="demo", size="s", labels=("bug",), key="route-fix"):
+        return {"number": number, "state": "open", "title": "demo: repair route",
+                "labels": [{"name": x} for x in labels],
+                "body": "Repo: %s\nSize: %s\nAuto: yes\nReversible: yes\nKey: %s\n\nEvidence\n" % (target, size, key)}
+
+    def bugs(self, rows, verdicts=(), slug="example/logbook"):
+        p = self.c.CONFIG / "helm/logbook-repo"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(slug + "\n")
+        self.c.LOG_DIR.mkdir(exist_ok=True)
+        (self.c.LOG_DIR / "ops-verdicts.jsonl").write_text("".join(json.dumps(v) + "\n" for v in verdicts))
+        r = self.reader()
+        calls = []
+        def gh(args, cwd=None):
+            self.assertEqual(args, ["gh", "api", "--paginate", "--slurp",
+                                   "repos/" + slug + "/issues?state=open&labels=bug&per_page=100"])
+            calls.append(args)
+            return json.dumps(rows)
+        with patch.object(s, "load_peer", return_value=self.ops), patch.object(s, "run", side_effect=gh):
+            r.bugs()
+        self.assertEqual(len(calls), 1)
+        return r
+
+    def test_bugs_pages_size_verdict_and_attention(self):
+        verdict = {"key": "example/logbook#42", "target": "demo", "rung": 1, "would": "lay",
+                   "takeable": True, "caps": {"week_share": "ok"}, "rung_why": "clear small bug"}
+        rows = [[self.bug(labels=("bug", "ops:takeable"))], [self.bug(43, size="xs", key="tiny-fix", labels=("bug", "ops:takeable"))]]
+        r = self.bugs(rows, [verdict, dict(verdict, amends=1, run_cost_usd=4)])
+        self.assertEqual([i["key"] for i in r.items], ["bug:route-fix", "bug:tiny-fix"])
+        for i in r.items:
+            self.assertTrue(i["class_sails"])
+            self.assertEqual(i["decisions"], 0)
+            self.assertFalse(i["blocked"])
+            i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        self.assertLess(r.items[1]["est"]["lines"], r.items[0]["est"]["lines"])
+        self.assertEqual(r.items[0]["est"]["lines_from"], "Size s")
+        out = b.public(dict(b.empty("ok"), items=r.items), self.fence)
+        self.assertEqual(out["items"][0]["issue_url"], "https://github.com/example/logbook/issues/42")
+        self.assertIn("clear small bug", out["items"][0]["desk_verdict"])
+        self.assertTrue(out["items"][0]["wait_why"])
+        self.assertEqual(b.refence(out, self.fence)["items"], [], "cached external scope evidence must be read anew")
+
+    def test_bugs_wait_for_confirmation_caps_and_failed_attempt(self):
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 1, "would": "lay", "pass": 1, "caps": {}}
+        r = self.bugs([[self.bug()]], [v])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertIn("day apart", r.items[0]["wait_why"])
+        capped = dict(v, would="none", caps={"week_share": "weekly budget full"})
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]], [v, capped])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertIn("weekly budget full", r.items[0]["wait_why"])
+        r = self.bugs([[self.bug(labels=("bug", "ops:failed"))]], [v])
+        self.assertFalse(r.items[0]["class_sails"])
+        self.assertIn("failed", r.items[0]["wait_why"])
+
+    def test_bugs_unknown_verdict_and_invalid_size_never_sail(self):
+        r = self.bugs([[self.bug(size="unknown")]])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertIn("unread", r.items[0]["desk_verdict"])
+        self.assertIn("Size", r.items[0]["wait_why"])
+        with patch.object(s, "run", return_value=None), patch.object(s, "load_peer", return_value=self.ops):
+            r.bugs()
+        self.assertIn("unread", r.states["bugs"])
+
+    def test_bugs_fence_target_source_and_filter_closed_alarms_and_prs(self):
+        rows = [[self.bug(target="sealed-repo"), self.bug(43, target="unknown", key="unknown"),
+                 dict(self.bug(44), state="closed"), dict(self.bug(45), pull_request={}),
+                 self.bug(46, labels=("bug", "stall")), self.bug(47, target="demo/transcripts", key="private")]]
+        r = self.bugs(rows)
+        self.assertEqual(r.items, [])
+        # only the sealed target is confidential; an unregistered Repo is unknown, counted on the source's state
+        self.assertEqual(self.fence.fenced_items, 1)
+        self.assertEqual(r.states["bugs"], "2 bugs name no known target repo")
+        self.reg["repos"]["log-source"] = {"github": "example/logbook"}
+        self.reg["scopes"]["sealed-scope"]["repos"].append("log-source")
+        r.fence = b.Fence(self.c)
+        with patch.object(s, "run") as gh:
+            r.bugs()
+        gh.assert_not_called()
+        self.assertIn("fenced", r.states["bugs"])
+
+    def test_bugs_source_fence_matches_slug_casing_in_both_directions(self):
+        for configured, registered in (("example/logbook", "example/logbook"),
+                                       ("Example/Logbook", "example/logbook"),
+                                       ("example/logbook", "Example/Logbook"),
+                                       ("EXAMPLE/LOGBOOK", "Example/Logbook")):
+            with self.subTest(configured=configured, registered=registered):
+                p = self.c.CONFIG / "helm/logbook-repo"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(configured + "\n")
+                # An open alias first must not hide a confidential alias of the same GitHub repository.
+                self.reg["repos"].update({"log-open": {"github": configured}, "log-source": {"github": registered}})
+                self.reg["scopes"]["sealed-scope"]["repos"] = ["sealed-repo", "log-source"]
+                self.fence = b.Fence(self.c)
+                r = self.reader()
+                row = dict(self.bug(), title="Synthetic confidential title")
+                with patch.object(s, "load_peer", return_value=self.ops), \
+                        patch.object(s, "run", return_value=json.dumps([[row]])) as gh:
+                    r.bugs()
+                gh.assert_not_called()
+                self.assertEqual(r.items, [])
+                self.assertIn("fenced", r.states["bugs"])
+                self.assertNotIn(row["title"], json.dumps(b.public(dict(b.empty("ok"), items=r.items), self.fence)))
+
+    def test_bugs_malformed_headers_never_use_the_legacy_target(self):
+        self.reg["repos"]["demo"]["github"] = "example/logbook"
+        original = self.bug(target="sealed-repo")["body"]
+        bodies = [original, original.replace("\n\n", "\nUnknown: x\n\n", 1),
+                  original.replace("\n\n", "\nRepo: demo\n\n", 1),
+                  "Unknown: x\n" + original, original.replace("Repo: ", "Repo:", 1),
+                  original.replace("Repo: sealed-repo\n", "")]
+        legacy = dict(self.bug(43), body="Old issue without a header", title="Legacy issue")
+        for body in bodies:
+            with self.subTest(body=body.split("\n\n")[0]):
+                row = dict(self.bug(), body=body, title="Synthetic private target title")
+                r = self.bugs([[row, legacy]])
+                self.assertEqual([i["issue_ref"] for i in r.items], ["example/logbook#43"])
+                for i in r.items:
+                    i["est"] = b.estimate(i, b.PRIORS, .01, {})
+                public = json.dumps(b.public(dict(b.empty("ok"), items=r.items), self.fence))
+                self.assertNotIn(row["title"], public)
+                self.assertNotIn("/issues/42", public)
+                self.assertIn("Legacy issue", public)
+
+    def collect_bugs_with_prs(self, reader, prs):
+        def git(root, *args):
+            return "" if args[0] == "for-each-ref" else None
+        with patch.object(reader, "git", side_effect=git), patch.object(reader, "gh_prs", return_value=prs), \
+                patch.object(s, "peer_read", return_value=""), patch.object(reader, "steps"), patch.object(reader, "todos"), \
+                patch.object(reader, "external"), patch.object(reader, "bugs"):
+            return reader.collect()
+
+    def test_bugs_issue_and_pr_labels_are_case_insensitive(self):
+        for labels, expected in [(("Bug", "Ops:Takeable"), "sailing"),
+                                 (("bUg", "OPS:AUTO", "Ops:Failed"), "word"),
+                                 (("Bug", "StAlL"), None)]:
+            with self.subTest(labels=labels):
+                r = self.bugs([[self.bug(labels=labels)]])
+                if expected is None:
+                    self.assertEqual(r.items, [])
+                    continue
+                self.assertEqual(len(r.items), 1)
+                i = r.items[0]
+                i["est"] = b.estimate(i, b.PRIORS, .01, {})
+                b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+                self.assertEqual(i["group"], expected)
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]])
+        prs = [{"body": "", "headRefName": "claude/testhost/2026-11-06-bl-bug-42-route-fix",
+                "labels": [{"name": "Ops:auto"}]}]
+        self.assertTrue(self.collect_bugs_with_prs(r, prs)[0]["at_sea"])
+
+    def test_bugs_qualified_identities_are_case_insensitive(self):
+        for slug, verdict_ref in (("Example/Logbook", "example/logbook#42"),
+                                  ("example/logbook", "Example/Logbook#42")):
+            with self.subTest(slug=slug, verdict_ref=verdict_ref):
+                v = {"key": verdict_ref, "target": "demo", "rung": 1, "would": "none",
+                     "caps": {"week_share": "weekly budget full"}}
+                r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]], [v], slug=slug)
+                self.assertTrue(r.items[0]["blocked"])
+                self.assertIn("weekly budget full", r.items[0]["wait_why"])
+        for slug, ref in (("Example/Logbook", "example/logbook#42"),
+                          ("example/logbook", "Example/Logbook#42"),
+                          ("example/logbook", "https://github.com/Example/Logbook/issues/42")):
+            with self.subTest(slug=slug, ref=ref):
+                r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]], slug=slug)
+                self.assertTrue(self.collect_bugs_with_prs(r, [{"body": "Issue: " + ref}])[0]["at_sea"])
+        # Split so todo-md lint never reads the fixture as a citation of a TODO id.
+        self.assertEqual(s.issue_keys("Issue: issue " + "[Route-Fix]"), {"bug:Route-Fix"})
+
+    def test_bugs_auto_pr_respects_explicit_issue_identity(self):
+        for body, expected in (("Issue: example/demo#42", False),
+                               ("Issue: https://github.com/example/demo/issues/42", False),
+                               ("Issue: example/logbook#43", False),
+                               ("Issue: bug:other-fix", False),
+                               ("Issue: example/logbook#42", True),
+                               ("Issue: https://github.com/Example/Logbook/issues/42", True),
+                               ("", True), ("> Issue: example/demo#42", True)):
+            with self.subTest(body=body):
+                r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]])
+                prs = [{"body": body, "headRefName": "claude/testhost/2026-11-06-bl-bug-42-route-fix",
+                        "labels": [{"name": "ops:auto"}]}]
+                i = self.collect_bugs_with_prs(r, prs)[0]
+                self.assertEqual(i["at_sea"], expected)
+                i["est"] = b.estimate(i, b.PRIORS, .01, {})
+                b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+                self.assertEqual(i["group"], "at_sea" if expected else "sailing")
+
+    def test_failed_bugs_override_labels_briefs_and_prs_through_rendering(self):
+        self.git("init", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-m", "base")
+        self.git("checkout", "-b", "claude/testhost/2026-11-06-manual-fix")
+        folder = self.repo / "docs/handoff"
+        folder.mkdir()
+        (folder / "2026-11-06-manual-fix.md").write_text("Task: repair route\nIssue: example/logbook#42\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "existing fix brief")
+        prs = [{"body": "Issue: example/logbook#42", "headRefName": "claude/testhost/2026-11-06-bl-bug-42-route-fix",
+                "labels": [{"name": "ops:auto"}]}]
+        for labels in (("bug", "ops:failed"), ("bug", "ops:auto", "ops:failed"),
+                       ("bug", "ops:auto", "ops:takeable", "ops:failed")):
+            with self.subTest(labels=labels):
+                r = self.bugs([[self.bug(labels=labels)]])
+                with patch.object(r, "gh_prs", return_value=prs), patch.object(s, "peer_read", return_value=""), \
+                        patch.object(r, "steps"), patch.object(r, "todos"), patch.object(r, "external"), patch.object(r, "bugs"):
+                    items = r.collect()
+                self.assertIn("bug:route-fix", r.sea, "existing briefs and PRs still report their work")
+                i = items[0]
+                self.assertFalse(i["at_sea"])
+                i["est"] = b.estimate(i, b.PRIORS, .01, {})
+                b.rank(items, {k: str(v) for k, v in b.LIMITS.items()})
+                self.assertEqual(i["group"], "word")
+                self.assertEqual(i["decisions"], 1)
+                doc = b.public(dict(b.empty("ok"), items=items), self.fence)
+                rendered = subprocess.run(["node", "-e", """
+const fs = require('fs'), vm = require('vm');
+global.window = {};
+vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+const doc = JSON.parse(fs.readFileSync(0, 'utf8'));
+const view = window.BACKLOG_VIEW({D: () => doc, esc: x => String(x == null ? '' : x)});
+process.stdout.write(view.html());
+""", str(BIN / "backlog.js")], input=json.dumps(doc), capture_output=True, text=True, timeout=10)
+                self.assertEqual(rendered.returncode, 0, rendered.stderr)
+                self.assertIn("Needs your word · 1</h2>", rendered.stdout)
+                self.assertIn("Waiting on: failed attempt; needs you", rendered.stdout)
+                self.assertNotIn("Waiting on: existing fix", rendered.stdout)
+        self.assertEqual(self.git("status", "--short"), "")
+
+    def test_bugs_issue_brief_and_auto_pr_are_at_sea(self):
+        self.git("init", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-m", "base")
+        self.git("checkout", "-b", "claude/testhost/2026-11-06-manual-fix")
+        folder = self.repo / "docs/handoff"
+        folder.mkdir()
+        (folder / "2026-11-06-manual-fix.md").write_text("Task: repair route\nIssue: example/logbook#42\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "human fix brief")
+        r = self.bugs([[self.bug(), self.bug(43, key="other-fix")]])
+        prs = [{"body": "", "headRefName": "claude/testhost/2026-11-06-bl-bug-43-other-fix",
+                "labels": [{"name": "ops:auto"}]}]
+        with patch.object(r, "gh_prs", return_value=prs), patch.object(s, "peer_read", return_value=""), \
+                patch.object(r, "steps"), patch.object(r, "todos"), patch.object(r, "external"), patch.object(r, "bugs"):
+            items = r.collect()
+        self.assertTrue(all(i["at_sea"] for i in items))
+        self.assertEqual(self.git("status", "--short"), "")
+
+    def test_landing_review_fixes(self):
+        # an unarmed desk's takeable verdict (no label) never sails, and says why
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 1, "would": "lay", "pass": 2,
+             "takeable": True, "laid": False, "caps": {}}
+        r = self.bugs([[self.bug()]], [v])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertIn("label not written", r.items[0]["wait_why"])
+        # a failed classification reads as unread, never "rung None"
+        r = self.bugs([[self.bug()]], [{"key": "example/logbook#42", "rung": None,
+                                        "would": "none", "error": "gate: x"}])  # ops' failed() row: no target
+        self.assertEqual(r.items[0]["desk_verdict"], "desk verdict unread")
+        self.assertEqual(r.items[0]["wait_why"], "desk verdict unread")
+        # a verdict on an earlier Repo neither owes a word nor shows its caps
+        old = {"key": "example/logbook#42", "target": "old-repo", "rung": 2, "caps": {"repos": "old-repo is not in repos"}}
+        r = self.bugs([[self.bug()]], [old])
+        self.assertEqual(r.items[0]["decisions"], 0)
+        self.assertIn("current Repo", r.items[0]["wait_why"])
+        # a headless bug in an unregistered logbook is unknown, not confidential
+        r = self.bugs([[dict(self.bug(), body="The scheduled intake failed. Run check.")]])
+        self.assertEqual((r.items, self.fence.fenced_items), ([], 0))
+        self.assertIn("no known target", r.states["bugs"])
+        # a duplicate Key shows its repair, not the old blocked reason
+        r = self.bugs([[self.bug(), self.bug(43)]])
+        self.assertTrue(all(i["blocked_why"] is None for i in r.items))
+        for i in r.items:
+            i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertIn("duplicate Key", b.markdown(dict(b.empty("ok"), items=r.items)))
+        # a raw Size outside the table is never published
+        self.assertIsNone(self.bugs([[self.bug(size="huge")]]).items[0]["size"])
+
+    def test_round_two_landing_review_fixes(self):
+        # an armed desk's label, since removed, never reads "desk unarmed"
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 1, "pass": 2, "takeable": True, "laid": True, "caps": {}}
+        self.assertEqual(self.bugs([[self.bug()]], [v]).items[0]["wait_why"], "desk's label since removed")
+        self.assertEqual(self.bugs([[self.bug()]], [dict(v, laid=False, label_error="x")]).items[0]["wait_why"],
+                         "desk's label write failed")
+        # a place refusal (target None) says so
+        self.assertEqual(self.bugs([[self.bug()]], [{"key": "example/logbook#42", "target": None, "rung": None,
+                                                     "would": "none"}]).items[0]["wait_why"], "desk refused its place")
+        # a duplicate Key: a brief for #43 never puts #42 at sea
+        r = self.bugs([[self.bug(), self.bug(43)]])
+        self.assertNotIn("bug:route-fix", {i["key"] for i in r.items})
+        self.assertEqual({r.bug_aliases.get(k, k) for k in s.issue_keys("Issue: example/logbook#43 [route-fix]")} &
+                         {i["key"] for i in r.items}, {"bug:example/logbook#43"})
+        # bug words never take an askable word's shown slot, and are all shown
+        words = [dict(self.bugs([[self.bug(n, labels=("bug", "ops:failed"), key="f%d" % n)]]).items[0]) for n in range(42, 53)]
+        todo = s.item("demo", "todo", "demo:TODO.md[t1]", "a todo", word_why="w")
+        items = words + [todo]
+        for i in items:
+            i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank(items, {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertTrue(all(i["shown"] for i in items if i["group"] == "word"))
+        # the view offers no Course answer for a bug
+        js = (Path(s.__file__).parent / "backlog.js").read_text()
+        self.assertIn("i.kind === 'bug') return []", js)
+
+    def test_bugs_label_readback_distinguishes_removal_from_a_failed_write(self):
+        # A lost POST reply sets label_error even when the desk's read-back proves the label landed.
+        v = {"key": "example/logbook#42", "target": "demo", "rung": 1, "takeable": True,
+             "caps": {}, "label_error": "reply lost"}
+        for laid, labels, wait in ((True, ("bug",), "desk's label since removed"),
+                                   (False, ("bug",), "desk's label write failed"),
+                                   (True, ("bug", "ops:takeable"), "backlog starter and budgets")):
+            with self.subTest(laid=laid, labels=labels):
+                i = self.bugs([[self.bug(labels=labels)]], [dict(v, laid=laid)]).items[0]
+                self.assertEqual(i["wait_why"], wait)
+                self.assertEqual(i["blocked"], "ops:takeable" not in labels)
+                self.assertEqual(i["decisions"], 0)
+
+    def test_bugs_duplicate_keys_keep_their_identity_across_scopes(self):
+        self.reg["repos"]["other-open"] = {}
+        self.reg["scopes"]["open-demo"] = {"repos": ["demo"]}
+        for other in ("other-open", "sealed-repo"):
+            for reverse, extra in ((False, False), (True, False), (False, True), (True, True)):
+                rows = [dict(self.bug(target=other), title="Other issue's title"), self.bug(43),
+                        self.bug(45, key="unique-fix", labels=("bug", "ops:takeable"))]
+                if extra:
+                    rows.append(self.bug(44))
+                if reverse:
+                    rows.reverse()
+                for scope in (None, "open-demo"):
+                    with self.subTest(other=other, reverse=reverse, extra=extra, scope=scope):
+                        self.fence = b.Fence(self.c, scope=scope)
+                        r = self.bugs([rows[:2], rows[2:]])
+                        visible = {"example/logbook#43"}
+                        if extra:
+                            visible.add("example/logbook#44")
+                        if scope is None and other == "other-open":
+                            visible.add("example/logbook#42")
+                        conflicts = [i for i in r.items if i["issue_ref"] in visible]
+                        self.assertEqual({i["key"] for i in conflicts}, {"bug:" + ref for ref in visible})
+                        self.assertEqual({i["issue_ref"] for i in conflicts}, visible)
+                        for i in conflicts:
+                            self.assertEqual(i["source"], i["key"])
+                            self.assertEqual(r.bug_aliases[i["key"]], i["key"])
+                            self.assertEqual(i["wait_why"], "duplicate Key; needs repair")
+                            self.assertEqual((i["class_sails"], i["decisions"], i["blocked"], i["blocked_why"]),
+                                             (False, 1, True, None))
+                        self.assertEqual(next(i for i in r.items if i["issue_ref"] == "example/logbook#45")["key"],
+                                         "bug:unique-fix")
+                        if "example/logbook#42" not in visible:
+                            self.assertNotIn("Other issue's title", json.dumps(r.items))
+                            self.assertNotIn("bug:example/logbook#42", r.bug_aliases)
+
+    def test_bug_documentation_keeps_the_hold_release_exception(self):
+        readme = " ".join((BIN.parent / "README.md").read_text().split())
+        for phrase in ("never asks a word for a bug, bar the release of a hold already on one",
+                       "a `bug:` key is refused", "remove its `ops:takeable` label",
+                       "bar answering the release of a hold already on one"):
+            self.assertTrue(phrase in readme, phrase)
+
+    def test_a_held_bug_keeps_its_release(self):
+        import backlog_course as bc
+        r = self.bugs([[self.bug(size="m")]])
+        i = r.items[0]
+        i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+        i["group"] = "blocked"
+        doc = {"items": r.items, "limits": {k: str(v) for k, v in b.LIMITS.items()}}
+        state = {"asked": {}, "numbers": {}, "next_id": 1, "words": {i["key"]: {"word": "hold"}}}
+        self.assertEqual([(x["key"], a) for x, a in bc.choose(doc, state, 1_800_000_000)], [(i["key"], "release")])
+
+    def test_scoped_read_lists_bugs_of_an_open_scope(self):
+        self.reg["scopes"]["open-demo"] = {"repos": ["demo"]}
+        self.fence = b.Fence(self.c, scope="open-demo")
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable")), self.bug(43, target="sealed-repo", key="x")]])
+        self.assertEqual([i["key"] for i in r.items], ["bug:route-fix"])
+        self.assertEqual(r.states["bugs"], "ok")
+
+    def assert_logbook_fenced_in_every_read(self):
+        for scope in (None, "open-demo"):
+            self.reg["scopes"]["open-demo"] = {"repos": ["demo"]}
+            self.fence = b.Fence(self.c, scope=scope)
+            p = self.c.CONFIG / "helm/logbook-repo"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("example/logbook\n")
+            r = self.reader()
+            with patch.object(s, "load_peer", return_value=self.ops), patch.object(s, "run") as gh:
+                r.bugs()
+            gh.assert_not_called()
+            self.assertIn("fenced", r.states["bugs"], scope)
+
+    def test_a_scoped_read_keeps_a_guarded_logbook_fenced(self):
+        self.reg["repos"]["transcripts"] = {"github": "example/logbook"}
+        self.assertTrue(b.helmlib.guarded("transcripts", include_scopes=False))
+        self.assert_logbook_fenced_in_every_read()
+
+    def test_a_scoped_read_keeps_a_logbook_living_in_a_sealed_folder_fenced(self):
+        (self.c.PROJECTS / "sealed-repo" / "log").mkdir(parents=True)
+        os.symlink(self.c.PROJECTS / "sealed-repo" / "log", self.c.PROJECTS / "log-source")
+        self.reg["repos"]["log-source"] = {"github": "example/logbook"}
+        self.assert_logbook_fenced_in_every_read()
+
+    def test_a_verdict_row_without_target_is_reduced(self):
+        # rows before S7 and alarm rows carry no `target`; only S7's explicit None is a place refusal
+        r = self.bugs([[self.bug()]], [{"key": "example/logbook#42", "rung": 2, "caps": {"week_share": "ok"}}])
+        self.assertEqual((r.items[0]["decisions"], r.items[0]["wait_why"]), (0, "desk must judge current Repo"))
+        r = self.bugs([[self.bug()]], [{"key": "example/logbook#42", "target": None, "rung": 2, "would": "skipper",
+                                        "caps": {"place": "a guarded repo"}}])
+        self.assertEqual(r.items[0]["wait_why"], "a guarded repo")
+
+    def test_course_never_asks_a_word_for_a_bug(self):
+        import backlog_course as bc
+        r = self.bugs([[self.bug(size="m")]])
+        i = r.items[0]
+        i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertEqual(i["group"], "word")
+        doc = {"items": r.items, "limits": {k: str(v) for k, v in b.LIMITS.items()}}
+        state = {"asked": {}, "numbers": {}, "next_id": 1, "words": {}}
+        bc.choose(doc, state, 1_800_000_000)
+        self.assertNotIn(i["key"], state["asked"])
+        self.assertNotIn(i["key"], state["numbers"])
+
+    def test_issue_line_of_the_todo_skill_and_no_bare_number(self):
+        self.assertEqual(s.issue_keys("Issue: example/logbook#42 [route-fix]"),
+                         {"bug:example/logbook#42", "bug:route-fix"})
+        self.assertEqual(s.issue_keys("Issue: #42"), set())
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]])
+        self.assertNotIn("bug:#42", r.bug_aliases)
+
+    def test_issue_brief_refs_ignore_fenced_examples(self):
+        for ref in ("bug:route-fix", "route-fix", "issue [route-fix]"):
+            self.assertEqual(s.brief_keys("Issue: " + ref, "demo", []), {"bug:route-fix"})
+        text = "```\nIssue: bug:route-fix\n```\n> Issue: bug:other-fix\n"
+        self.assertEqual(s.brief_keys(text, "demo", []), set())
+
+    def test_bugs_duplicate_keys_and_legacy_issues_stay_visible(self):
+        self.reg["repos"]["demo"]["github"] = "example/logbook"
+        r = self.bugs([[self.bug(), self.bug(43), dict(self.bug(44), body="Old issue without a head")]])
+        self.assertEqual({i["key"] for i in r.items}, {"bug:example/logbook#42", "bug:example/logbook#43", "bug:example/logbook#44"})
+        self.assertTrue(all(not i["class_sails"] for i in r.items))
+        self.assertIn("duplicate Key", r.items[0]["wait_why"])
+
+    def test_bugs_do_not_reuse_a_verdict_for_another_target(self):
+        v = {"key": "example/logbook#42", "target": "other", "rung": 1, "takeable": True}
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]], [v])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertEqual(r.items[0]["decisions"], 0)
+        self.assertIn("current Repo", r.items[0]["wait_why"])
+        r.items[0]["est"] = b.estimate(r.items[0], b.PRIORS, .01, {})
+        b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertEqual(r.items[0]["group"], "blocked")
+        self.reg["repos"]["demo"]["github"] = "example/logbook"
+        newer = dict(v, key="demo#42", target="demo", takeable=False, caps={"week_share": "weekly budget full"})
+        r = self.bugs([[self.bug(labels=("bug", "ops:takeable"))]], [v, newer])
+        self.assertTrue(r.items[0]["blocked"])
+        self.assertIn("weekly budget full", r.items[0]["wait_why"])
+
+    def test_bugs_rank_before_steps_and_all_sizes_are_estimates(self):
+        rows = [[self.bug(n, size=size, key="size-" + size, labels=("bug", "ops:takeable"))
+                 for n, size in enumerate(("xs", "s", "m", "l"), 42)]]
+        r = self.bugs(rows)
+        self.assertEqual([i["decisions"] for i in r.items], [0, 0, 1, 1])
+        step = b.item("demo", "step", "demo:docs/route.md#S1", "one line", class_sails=True, lines=1)
+        r.items.append(step)
+        for i in r.items:
+            i["est"] = b.estimate(i, b.PRIORS, .01, {})
+        b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
+        self.assertEqual([i["kind"] for i in r.items[:3]], ["bug", "bug", "step"])
+        self.assertEqual([i["est"]["lines"] for i in r.items if i["kind"] == "bug"], [20, 100, 400, 1081])
+
+    def test_bugs_pr_read_selects_labels_and_remote_issue_brief(self):
+        r = self.bugs([[self.bug()]])
+        import base64
+        def gh(args, cwd=None):
+            if args[1:3] == ["pr", "list"]:
+                self.assertIn("labels", args[-1].split(","))
+                return "[]"
+            if args[1:3] == ["pr", "view"]:
+                return json.dumps({"files": [{"path": "docs/handoff/2026-11-06-repair.md"}]})
+            self.assertEqual(args[1], "api")
+            return json.dumps({"encoding": "base64", "content": base64.b64encode(
+                b"Issue: https://github.com/example/logbook/issues/42\n").decode()})
+        with patch.object(s, "run", side_effect=gh), patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PLAN_NO_GH", None)
+            self.assertEqual(r.gh_prs(self.repo), [])
+            r.pr_briefs({"number": 5, "headRepositoryOwner": {"login": "acct-owner"},
+                         "headRepository": {"name": "demo"}, "headRefOid": "abcd1234",
+                         "headRefName": "claude/testhost/2026-11-06-repair"}, self.repo, "demo", [])
+        self.assertEqual({r.bug_aliases.get(k, k) for k in r.sea}, {"bug:route-fix"})
 
     def test_real_keel_steps_and_estimates(self):
         r = self.reader()

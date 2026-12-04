@@ -363,6 +363,25 @@ class Fence:
             return False
         return not any(n != self.scope and self.matches(repo, n, s) for n, s in self.conf.items()) and not self.torn
 
+    def out_of_view(self, key):
+        """A key a scoped read leaves out only because the chosen scope does not hold it: outside() by name, and
+        none of key_hidden()'s other legs (the guarded names a shared read keeps, where its checkout lives, the
+        name its resolved location has). The bug source's logbook gate reads it (S9's narrow round)."""
+        if not self.outside(key) or (self.shared and helmlib.guarded(key, include_scopes=False)):
+            return False
+        base = getattr(self.common, "PROJECTS", None)
+        if not base:
+            return True
+        root = Path(base).expanduser() / key
+        if self.source_hidden(root):
+            return False
+        try:
+            resolved = self.common.repo_key(str(root.resolve()))
+        except Exception:  # cq: broad-except any failure to resolve fails closed (torn), as key_hidden does
+            self.torn = True
+            return False
+        return not resolved or resolved == key or not self.hidden(resolved) or self.outside(resolved)
+
     def take(self, repo=None, scope=None):
         if self.hidden(repo, scope) and self.outside(repo, scope):
             return False
@@ -426,7 +445,10 @@ def estimate(i, prior, ratio, ci):
     cost = round(prior["fixed_list"] + prior["per_line_list"] * n, 2) if n else 0.0
     minutes = 35 if not human and re.search(r"\b(linux|ci|circleci|runner)\b", i["title"], re.I) else 0
     price = ci.get("usd_per_minute")
-    return {"lines": n, "lines_from": "doc" if i["lines"] is not None else "prior" if i["tier"] in ("worker", "sr-worker", "human") else "prior (unmeasured)",
+    basis = "doc" if i["lines"] is not None else "prior" if i["tier"] in ("worker", "sr-worker", "human") else "prior (unmeasured)"
+    if i["kind"] == "bug" and i.get("size") in ("xs", "s", "m", "l"):
+        basis = "Size " + i["size"]
+    return {"lines": n, "lines_from": basis,
             "cost_list": cost, "cost_eff": round(cost * ratio, 4) if ratio is not None else None,
             "week_points": round(cost / prior["week_point_list"], 2),
             "runs": 0 if human else 1, "run_hours": 0 if human else prior["hours"][0 if n < 300 else 1 if n < 1000 else 2],
@@ -452,7 +474,7 @@ def rank(items, limits):
         raise ValueError("backlog calculated shares must be finite")
     spent = {p: 0.0 for p in projects}
     pools = {p: sorted([i for i in items if i["project"] == p and i["class_sails"] and not i["decisions"]
-                       and not i["blocked"] and not i["at_sea"]], key=lambda i: (i["est"]["cost_list"], i["key"])) for p in projects}
+                       and not i["blocked"] and not i["at_sea"]], key=lambda i: (i["kind"] != "bug", i["est"]["cost_list"], i["key"])) for p in projects}
     order = []
     while any(pools.values()):
         for p in projects:
@@ -479,8 +501,8 @@ def rank(items, limits):
     words = sorted((i for i in items if i["group"] == "word"), key=lambda i: (i.get("word_why") == "step status unread", i["kind"] != "step", i["human"],
                                                                                 i["est"]["cost_list"], i["key"]))
     for n, i in enumerate(words):
-        i["shown"] = n < int(limits["decisions-week"])
         i["rank"] = n + 1
+    mark_shown(words, limits)
     for g in GROUPS:
         group = sorted((i for i in items if i["group"] == g), key=lambda i: (i.get("rank", 10**9), i["est"]["cost_list"], i["key"]))
         for n, i in enumerate(group, 1):
@@ -492,13 +514,25 @@ def rank(items, limits):
              "items": sum(i["project"] == p for i in items), "synthetic": False} for p in projects]
 
 
+def mark_shown(words, limits):
+    """The decisions-week cap shows the words the Course can ask. A bug is never asked there (the desk judges it),
+    so every bug word is shown and none takes an askable word's slot (S9's landing review)."""
+    n = 0
+    for i in words:
+        if i.get("kind") == "bug":
+            i["shown"] = True
+        else:
+            i["shown"] = n < int(limits["decisions-week"])
+            n += 1
+
+
 # The only fields permitted in stdout, backlog.json and the inlined snapshot. New raw fields
 # require a deliberate addition here. Scope scrubbing runs AFTER this projection, including keys.
 EST_FIELDS = "lines lines_from cost_list cost_eff week_points runs run_hours checks ci_minutes money_usd decisions_before asks_during".split()
-ITEM_FIELDS = "key project kind title source tier after human blocked blocked_why at_sea word_why group rank shown origins approval sail_after".split()
+ITEM_FIELDS = "key project kind title source tier after human blocked blocked_why at_sea word_why group rank shown origins approval sail_after issue_ref issue_url desk_verdict wait_why size".split()
 VOCAB_KEYS = frozenset(("group", "kind", "lines_from", "origins", "tier"))
 # The words those fields take; a value outside this list is scrubbed like any text.
-VOCAB = frozenset(GROUPS + ("step", "todo", "proposal", "evolve", "tidy", "doc", "prior", "prior (unmeasured)",
+VOCAB = frozenset(GROUPS + ("step", "todo", "bug", "proposal", "evolve", "tidy", "doc", "prior", "prior (unmeasured)",
                             "worker", "sr-worker", "principal-worker", "human"))
 SCHEMA_KEYS = frozenset(EST_FIELDS + ITEM_FIELDS + list(GROUPS) + list(LIMITS) + list(PRIORS["accuracy"]) + """as_of mode items_real counts counts_real fenced repos items projects name share_list spent_list synthetic
     limits accuracy sources budgets attention allowance_decisions used_decisions tokens auto_list_week auto_list_used
@@ -549,7 +583,7 @@ def doc_hidden(i, fence):
     return fence.source_hidden(root / m.group(2))
 
 
-EXTERNAL_KINDS = ("proposal", "evolve", "tidy")
+EXTERNAL_KINDS = ("proposal", "evolve", "tidy", "bug")
 
 
 def refence(doc, fence):

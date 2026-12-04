@@ -31,19 +31,23 @@
         port('Money', 'CI lane read at run time', prices || 'Lane and price unread', null) + '</div>';
     }
     function options(i) {
-      if (i.group === 'at_sea' || i.group === 'blocked') return [];
+      if (i.group === 'at_sea' || i.group === 'blocked' || i.kind === 'bug') return [];  // a bug is the desk's, never the Course's
       return i.group === 'sailing' ? [['Sail', true], ['Hold'], ['Kill']] : i.group === 'ready' ? [['Raise'], ['Hold'], ['Kill']] : [['Approve'], ['Hold', true], ['Kill']];
     }
     function course(d) { return (d.course || {}).url || '#backlog-course'; }
     function row(i, d) {
       var e = i.est || {}, opts = options(i), courseLink = '<a class="bl-opt" href="' + esc(course(d)) + '">answer on the Course doc →</a>';
+      var bug = i.kind === 'bug' ? '<div class="bl-deck">' +
+        (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*$/.test(i.issue_url || '') ?
+          '<a href="' + esc(i.issue_url) + '">' + esc(i.issue_ref) + '</a>' : esc(i.issue_ref || 'Issue unread')) +
+        '<br>Desk: ' + esc(i.desk_verdict || 'unread') + '<br>Waiting on: ' + esc(i.at_sea ? 'existing fix' : i.blocked_why || i.wait_why || 'desk review') + '</div>' : '';
       return '<details class="bl-hull" data-k="bl-' + esc(i.key) + '" data-bl-key="' + esc(i.key) + '"' + (open[i.key] ? ' open' : '') + '><summary>' +
         '<span class="bl-title">' + esc(i.rank) + ' · ' + esc(i.title) + '</span><span class="bl-source">' + esc(i.project) + ' · ' + esc(i.source) + '</span>' +
         '<span class="bl-chips"><span class="bl-chip">' + (e.decisions_before ? esc(e.decisions_before) + ' decisions first' : 'no decisions owed before start') + '</span>' +
         '<span class="bl-chip">' + esc(eff(e.cost_eff)) + ' · ' + esc(e.lines) + ' lines (' + esc(e.lines_from) + ')</span>' +
         '<span class="bl-chip">' + esc(e.runs) + ' run · ~' + esc(e.run_hours) + ' h · ' + esc(e.checks) + ' checks</span></span></summary>' +
         '<div class="bl-opts">' + opts.map(function (o) { return '<button type="button" class="bl-opt" disabled title="answer on the Course doc">' + (o[1] ? '✓ ' : '') + o[0] + '</button>'; }).join('') + (opts.length ? courseLink : '') + '</div>' +
-        '<div class="bl-deck">' + esc(i.blocked_why || i.word_why || 'Attention-free and unblocked by its source.') + '<br>' +
+        bug + '<div class="bl-deck">' + esc(i.blocked_why || i.word_why || 'Attention-free and unblocked by its source.') + '<br>' +
         'Cost uses the landing fixed cost plus the ledger rate per estimated line. Hours and week points (' + esc(e.week_points) + ') are assumptions; asks during a build are unmeasured. CI: ' + esc(e.ci_minutes) + ' min, ' +
         (e.money_usd == null ? 'price unread' : '$' + esc(e.money_usd)) + '.<br>Item key: ' + esc(i.key) + '</div></details>';
     }
