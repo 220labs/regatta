@@ -294,13 +294,32 @@ MESSAGE_PATTERNS = [
 ]
 CREDIT_NAME = re.compile(r"(?:^|[{,\s])name:\s*(?:\"([^\"]+)\"|'([^']+)'|([^,}\n#]+?))\s*(?:[,}#]|$)")
 MASK_IN_AGENT = {"private word", "e-mail address"}
-# A workflow that merges a PR by itself, by its name or by what it runs (review 2026-10-09:
-# auto-merge.yml, or a pr.yml running `gh pr merge --auto`, passed a name-only check), and
-# Mergify, which needs no workflow at all.
-AUTOMERGE = re.compile(r"auto[-_]?merge|merge\s+--auto|enablePullRequestAutoMerge|gh\s+pr\s+merge|"
-                       r"pulls\.merge|/pulls/[^/\s]+/merge", re.I)
+# A workflow that merges a PR by itself, by what it runs or by its name (below), and Mergify, which
+# needs no workflow at all. A workflow's text is judged in two parts. The merge verbs match anywhere, a comment included, as
+# before. The bare word ("automerge", "auto-merge") is not read on a whole-line YAML comment or in a
+# one-line `runs-on: ${{ … }}` value, which only picks a runner. Nothing else is stripped: a `#` after
+# text may sit inside a quoted or block scalar that runs, and an expression in `run:` or `if:` can act
+# on the word, so both still count (the landing review, 2026-12-03: four merging shapes passed a wider
+# strip). check.yml's automerge lane (its comments and `CI_RUNS_ON_AUTOMERGE`, carry-quick-lane,
+# 2026-11-08) refused every nightly publish from 2026-11-09 to 2026-12-02; the twin stood still, and
+# check's dry replay grew to 1,317 commits: 6.5 min on a Mac, hours on a loaded node.
+AUTOMERGE_VERB = re.compile(r"merge\s+--auto|enablePullRequestAutoMerge|gh\s+pr\s+merge|"
+                            r"pulls\.merge|/pulls/[^/\s]+/merge", re.I)
+AUTOMERGE_WORD = re.compile(r"auto[-_]?merge", re.I)
+YAML_LINE_COMMENT = re.compile(r"^[ \t]*#[^\n]*$", re.M)
+RUNS_ON_EXPRESSION = re.compile(r"^([ \t]*runs-on:[ \t]*)\$\{\{[^\n]*?\}\}[ \t]*$", re.M)
 MERGIFY = {".mergify.yml", ".github/mergify.yml", ".mergify/config.yml", ".kodiak.toml", ".github/.kodiak.toml",
            ".bulldozer.yml"}
+# The name check: the bare word or a verb anywhere in a workflow's path (review 2026-10-09: auto-merge.yml,
+# or a pr.yml running `gh pr merge --auto`, passed a name-only check), one list with the content check's.
+AUTOMERGE = re.compile(AUTOMERGE_WORD.pattern + "|" + AUTOMERGE_VERB.pattern, re.I)
+
+
+def merges_itself(text):
+    """True when a workflow's text could merge a PR by itself (see AUTOMERGE_VERB above)."""
+    if AUTOMERGE_VERB.search(text):
+        return True
+    return bool(AUTOMERGE_WORD.search(RUNS_ON_EXPRESSION.sub(r"\1", YAML_LINE_COMMENT.sub("", text))))
 
 
 class Refused(Exception):
@@ -1633,7 +1652,7 @@ def automerge_in(repo, ref):
         if n in MERGIFY:
             return n
         if n.startswith(".github/workflows/") and (
-                AUTOMERGE.search(n) or AUTOMERGE.search(git(repo, "cat-file", "-p", f"{ref}:{n}").stdout)):
+                AUTOMERGE.search(n) or merges_itself(git(repo, "cat-file", "-p", f"{ref}:{n}").stdout)):
             return n
     return None
 

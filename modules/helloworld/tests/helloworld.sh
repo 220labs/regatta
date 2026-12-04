@@ -740,6 +740,35 @@ git -C "$R" checkout -q -B ghscript main; mkdir -p "$R/.github/workflows"; print
 echo .github/workflows/land.yml >> "$R/.helloworld/allowlist.txt"; git -C "$R" add -A; git -C "$R" commit -qm ghscript
 git -C "$R" push -q -f origin ghscript:main 2>/dev/null
 check "$(prun)" 2 "a workflow that merges through github-script's pulls.merge: refused"
+# The bare word on a whole-line comment or in a runs-on expression runs nothing (check.yml's automerge lane held every
+# nightly from 2026-11-09 to 2026-12-02); every shape main refused by content still refuses.
+cat > "$T/merges.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+sp = u.spec_from_loader("helloworld", m.SourceFileLoader("helloworld", sys.argv[1]))
+mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+cases = [
+    ("# judged on the automerge lane\non: pull_request\n", False),
+    ("jobs:\n  c:\n    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || '\"ubuntu-latest\"') }}\n", False),
+    ("    run: make check  # the auto-merge lane's carry\n", True),
+    ("      run: \"echo build #1 && ./scripts/automerge.sh\"\n", True),
+    ("      run: |\n        echo \"step #1\"; ./scripts/automerge.sh\n", True),
+    ("    - {name: \"Merge #1\", uses: pascalgn/automerge-action@v0}\n", True),
+    ("      run: |\n        echo \"${{ format('PR #{0}', github.event.number) }}\"\n    - uses: pascalgn/automerge-action@v0\n    - run: echo ${{ github.sha }}\n", True),
+    ("    if: ${{ contains(github.event.pull_request.labels.*.name, 'automerge') }}\n", True),
+    ("    run: ${{ vars.AUTOMERGE_CMD }}\n", True),
+    ("    run: echo ${{ oops\n    - uses: pascalgn/automerge-action@v0\n    - run: echo ${{ github.sha }}\n", True),
+    ("    run: gh pr merge --auto --rebase\n", True),
+    ("    run: gh pr merge --squash\n", True),
+    ("    with: {script: \"github.rest.pulls.merge({})\"}\n", True),
+    ("    run: curl -X PUT $API/pulls/7/merge\n", True),
+    ("    # gh pr merge --auto, kept for later\n", True),
+    ("    run: ./scripts/automerge.sh\n", True),
+    ("    - uses: pascalgn/automerge-action@v0\n", True),
+    ("    run: echo ${{ github.sha }} && ./auto-merge.sh\n", True),
+]
+print(" ".join("ok" if mod.merges_itself(t) == want else f"FAIL[{t.strip()}]" for t, want in cases))
+PY
+check "$(python3 "$T/merges.py" "$B/helloworld")" "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok" "the bare word on a comment line or a runs-on expression passes; every merge shape main refused still refuses"
 git -C "$R" push -q -f origin main:main 2>/dev/null; git -C "$R" checkout -q main
 check "$(pubrefs)" "$before" "after every refusal, the public repo is unchanged"
 check "$([ -e "$T/gh.args" ] && echo opened || echo none)" none "  and no PR was opened"

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The auto-merge gate no longer reads the bare word `automerge` on a whole-line YAML comment or in a
+  one-line `runs-on: ${{ … }}` value, which held every nightly publish from 2026-11-09 to 2026-12-02;
+  the merge verbs still refuse anywhere, and the word anywhere else.
 - Without GitHub (github-optional S3, 2026-10-24): on a private repo whose forge is `none`, `check` at
   its default ref and `publish` refuse in one line naming `check --ref HEAD`; `publish --pr` says it
   needs GitHub when the twin is elsewhere.
