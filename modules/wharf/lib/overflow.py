@@ -10,8 +10,8 @@ while the primaries cannot serve.
 
 The rule, judged once a tick (every minute, the ops desk's job):
   start  one or two runners a tick, up to the host's slots, while a Linux-share job has waited START_WAIT or more
-         with no primary runner online and idle (any idle primary holds every start for a job of the share's
-         labels, a burst bigger than the idle primaries included: the owner's word, the overflow only while the
+         with no primary runner online and idle that carries it (an idle primary of the job's arch holds every start
+         for a job of the share's labels, a burst bigger than the idle primaries included: the owner's word, the overflow only while the
          primaries are all busy or unavailable; docs/runner-overflow-2026-11-17.md D1-A) and no overflow runner up and idle to
          take it, one start a waiting job; with no primary online (all offline, or none registered) the overflow
          takes the whole share once two ticks at least 30 s apart, each within GAP of the last, read it so (a one-job primary reads offline between its
@@ -27,9 +27,12 @@ The rule, judged once a tick (every minute, the ops desk's job):
 
 Which jobs are the Linux share: the labels the share's runs-on asks for (the repository variable
 CI_LINUX_RUNS_ON, which check-linux.yml's `suite` jobs run on), read by the caller and passed in; a queued job
-whose labels are all among them is a share job. A primary is a runner of the repo on no overflow host that carries
+whose labels are all among them, GitHub's architecture labels aside (linux-fast.json adds one to every share job),
+is a share job, and an idle primary holds its start only when it carries the job's arch too. A primary is a runner of the repo on no overflow host that carries
 every one of them, and an overflow runner is counted only when it carries them too, so a label either side has
-beyond the share (an arch, a capability another runs-on asks for) changes nothing, and a Mac's runner is neither.
+beyond the share (an arch, a capability another runs-on asks for) never makes a runner either, and a Mac's runner is
+neither. A job's arch label does decide who serves it: an idle primary holds only a job it carries, and a share job
+of an arch no overflow runner that has not failed carries is none of the overflow's (it holds no quiet stop).
 
 A unit that failed with the entry's own exit 3 (a runner that can take no job, a version GitHub retired:
 RestartPreventExitStatus) is neither up nor down, as a start would only undo that; the caller reads it as FAILED
@@ -55,6 +58,7 @@ this repo's (`known`) whose unit stays but GitHub no longer lists is `dropped`, 
 """
 import datetime as dt
 
+ARCH = {"x64", "arm", "arm64"}   # GitHub's automatic architecture labels, as .github/ci/linux-routing.py's AUTOMATIC
 START_WAIT = 60      # s a Linux-share job waits before an overflow runner starts for it (the brief's 60 s)
 QUIET = 5 * 60       # s the primaries are idle with nothing queued before an overflow runner stops
 PER_TICK = 2         # runners started or stopped in one tick at most
@@ -170,10 +174,18 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
         # no runner off the overflow hosts carries it, and an overflow runner that has not failed does
         return (not any(labels <= runner_labels(r) for n, r in by_name.items() if n not in host_of)
                 and any(labels <= runner_labels(by_name[n]) for n in ours if n not in failed))
+    def in_share(labels):
+        # GitHub's architecture labels aside: linux-fast.json narrows every share job to one (x64-light, 2026-12-03),
+        # and a job of the share's labels plus an arch is still the share's, served by whichever runner carries both;
+        # one of an arch no overflow runner that has not failed carries is none of the overflow's (the heavy suites'
+        # ARM64 jobs beside X64 overflow runners), so it neither holds the quiet stop nor reads as slots full
+        return labels - ARCH <= share and (not labels & ARCH or any(labels <= runner_labels(by_name[n])
+                                                                    for n in ours if n not in failed))
+
     linux = [j for j in jobs if isinstance(j, dict) and lowered(j.get("labels"))
-             and (lowered(j.get("labels")) <= share or ours_only(lowered(j.get("labels"))))]
+             and (in_share(lowered(j.get("labels"))) or ours_only(lowered(j.get("labels"))))]
     # a job waits for the overflow once it has waited START_WAIT and nothing free can take it: a job of the share's
-    # labels while no primary is idle (D1-A: an idle primary holds the start), and no overflow runner up and idle
+    # labels while no primary is idle (D1-A: an idle primary that carries it holds the start), and no overflow runner up and idle
     # carries it (GitHub will hand it the job); one only an overflow runner can carry, whatever the primaries do
     free = [by_name[n] for n in up if by_name[n].get("status") == "online" and not by_name[n].get("busy")]
     # up but offline on GitHub (booting, or between one-job containers): a carrier on its way for one reading; on
@@ -187,7 +199,8 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
     # free runner that alone carries a job's label is never given to a plain share job ahead of it
     waited, need, taken = [], [], set()
     aged = [(at, lab) for at, lab in ((stamp(j.get("created_at")), lowered(j.get("labels"))) for j in linux)
-            if at is not None and now - at >= START_WAIT and not (idle and lab <= share)]
+            if at is not None and now - at >= START_WAIT
+            and not (in_share(lab) and any(lab <= runner_labels(r) for r in idle))]
     for at, lab in sorted(aged, key=lambda x: (sum(1 for r in free if x[1] <= runner_labels(r)),
                                                 sum(1 for n in ours if n not in failed and x[1] <= runner_labels(by_name[n])),
                                                 x[0])):
@@ -313,7 +326,8 @@ def judge(runners, jobs, units, slots, state, now, share, owned=None):
         return t
     if quiet:
         t.why = "quiet for %d of %d s (%s)" % (now - since, QUIET, counts)
-    elif linux and idle:
+    elif linux and any(any(lowered(j.get("labels")) <= runner_labels(r) for r in idle) for j in linux):
+        # an idle primary of the other arch takes none of them, so the why says the job is young, not served
         t.why = "a Linux-share job queued, a primary idle to take it (%s)" % counts
     elif linux:
         t.why = "a Linux-share job queued under %d s (%s)" % (START_WAIT, counts)

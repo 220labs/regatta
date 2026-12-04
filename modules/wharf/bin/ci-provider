@@ -3960,7 +3960,8 @@ def by_variable(value):
     with at most a hosted image behind it (`${{ fromJSON(vars.A || vars.B) }}`, `${{ vars.A }}`). Inside
     fromJSON, `matrix.runs_on` alone may lead the chain (`fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON
     || …)`): the Linux jobs' temporary routing (heavy-suites-fast, `.github/ci/linux-fast.json`), whose
-    helper narrows the variable's labels only with GitHub's automatic ones (ARM64) and refuses any other,
+    helper narrows the variable's labels only with GitHub's automatic ones (ARM64 for the heavy suites, X64 for
+    the rest: `rest_labels`, x64-light) and refuses any other,
     so the variable's labels are all caps can strand. literal_runs_on still lists that form as unread, so a
     label its text names keeps caps' refusal and install's keep in any repo; what caps does not judge is
     whether some runner still carries the variable's labels plus the automatic one; any other matrix key

@@ -149,7 +149,7 @@ Linux share. The rule (`lib/overflow.py`), judged once a minute:
 
 - **start** one or two runners a tick, up to the host's `wharf/linux-runner-slots` (every runner up on the host
   counts, another repo's too), while a Linux-share job has waited 60 s or more with no primary online and idle
-  (any idle primary holds the start, however many jobs wait: the primaries first, the overflow only while they
+  (any idle primary that carries the job's labels, its architecture label included, holds the start, however many jobs wait: the primaries first, the overflow only while they
   are all busy or unavailable, docs/runner-overflow-2026-11-17.md D1) and no overflow runner up and idle to take
   it (one free runner a job, the job fewest free runners carry first, a tie the older); each waiting job gets one
   start at most, by a runner that carries its labels, the job with the fewest such runners first; with no primary
@@ -175,7 +175,10 @@ Linux share. The rule (`lib/overflow.py`), judged once a minute:
 The Linux share is what `CI_LINUX_RUNS_ON` asks for (check-linux.yml's `suite` jobs run on it): a queued job
 whose labels are all among its labels is a share job, a primary is a runner on no overflow host that carries
 every one of them, and an overflow runner counts only when it carries them too, so a label either side has
-beyond them (an arch, a capability) changes nothing and a Mac's runner is neither; a queued job only an
+beyond them (a capability) changes nothing and a Mac's runner is neither; a job's architecture label
+(`.github/ci/linux-fast.json` adds one to every share job since x64-light, 2026-12-03) is set aside to judge it
+a share job, yet only a primary of that arch holds its start, and a job of an arch no live overflow runner carries
+is none of the overflow's; a queued job only an
 overflow runner can carry (a label no primary has) counts as a share job too, so a runner is started for it
 whatever the primaries do, and none stopped while it waits; a runner left alone as failed (below) is no carrier,
 so a job only such a runner could take holds nothing. Unset, or a hosted image's

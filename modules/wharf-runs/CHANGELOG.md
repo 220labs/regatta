@@ -96,7 +96,7 @@
   does: the handed and yard roads read that list alone, so a done build carrying a blank doc no longer hands over.
 - `test_check.sh`'s workflow model expands a matrix whose keys or `include` are expressions, reads a job id holding a
   hyphen and text with expressions inside it, so it judges the nightly's Linux jobs one per suite: a heavy id on the
-  lane's labels plus `.github/ci/linux-fast.json`'s, any other on the lane's alone.
+  lane's labels plus `.github/ci/linux-fast.json`'s, any other on the lane's plus its `rest_labels` (the lane's alone where it has none).
 - dispatch denies a Claude run `gh`'s writes, no longer every `gh` call: `Bash(gh:*)` left its literal `denied=(…)`
   line, and after the path fence it appends wharf's `hooks/run_gh.py claude-rules --core … --repo …` (each verb by
   the command's start, after a space and by a path, and the registry's gh fence for a run outside a confidential

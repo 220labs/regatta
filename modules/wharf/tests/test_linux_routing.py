@@ -32,17 +32,44 @@ class LinuxRouting(unittest.TestCase):
         # Synthetic inventory with the brief's label topology; no runner API or live change.
         # the expected set and labels come from the policy itself, its one home (the brief)
         fast = {v.lower() for v in BASE + self.policy["labels"]}
-        slow = {v.lower() for v in BASE + ["X64"]}
+        slow = {v.lower() for v in BASE + (self.policy.get("rest_labels") or ["X64"])}
         overrides = {r["id"]: json.loads(r["runs_on"]) for r in self.rows()}
-        self.assertEqual(set(overrides), set(self.policy["suites"]))
+        heavy = set(self.policy["suites"])
+        self.assertEqual(set(overrides), set(self.ids) if self.policy.get("rest_labels") else heavy)
         for suite in self.ids:
             labels = {v.lower() for v in overrides.get(suite, BASE)}
-            self.assertTrue(labels <= fast, suite)
-            self.assertEqual(labels <= slow, suite not in overrides, suite)
+            # a heavy suite's labels match only the fast pool's runners; with rest_labels, a light suite's only
+            # the slow pool's (x64-light: the fast pool is the heavy suites' alone)
+            self.assertEqual(labels <= fast, suite in heavy or not self.policy.get("rest_labels"), suite)
+            self.assertEqual(labels <= slow, suite not in heavy, suite)
 
-    def test_scoping_never_adds_unselected_suites(self):
+    def test_scoping_gives_rows_only_to_listed_ids(self):
+        self.policy["rest_labels"] = []
         self.assertEqual([r["id"] for r in self.rows(ids=["helm", "atlas"])], ["helm"])
         self.assertEqual(self.rows(ids=["atlas"]), [])
+        self.policy["rest_labels"] = ["X64"]
+        self.assertEqual([r["id"] for r in self.rows(ids=["helm", "atlas"])], ["helm", "atlas"])
+        self.assertEqual([r["id"] for r in self.rows(ids=["atlas"])], ["atlas"])
+        # never a row for an id outside the list, light or heavy
+        for ids in (["atlas"], ["helm"], ["helm", "atlas"]):
+            self.assertLessEqual({r["id"] for r in self.rows(ids=ids)}, set(ids))
+
+    def test_rest_labels_send_light_suites_to_their_own_pool(self):
+        self.policy["rest_labels"] = ["X64"]
+        light = next(i for i in self.ids if i not in self.policy["suites"])
+        heavy = self.policy["suites"][0]
+        got = {r["id"]: json.loads(r["runs_on"]) for r in self.rows(ids=[heavy, light])}
+        self.assertEqual(got, {heavy: BASE + self.policy["labels"], light: BASE + ["X64"]})
+        # a lane already naming X64 keeps its list as it is, no label twice, a heavy suite's included
+        self.assertEqual(json.loads(self.rows(BASE + ["x64"], ids=[light])[0]["runs_on"]), BASE + ["x64"])
+        self.assertEqual(json.loads(self.rows(BASE + ["X64"], ids=[heavy])[0]["runs_on"]), BASE + ["X64"])
+        # the key absent reads as empty: light suites keep the bare lane
+        del self.policy["rest_labels"]
+        self.assertEqual([r["id"] for r in self.rows(ids=[heavy, light])], [heavy])
+        self.policy["rest_labels"] = ["X64"]
+        # the one switch still undoes both pools
+        self.policy["enabled"] = False
+        self.assertEqual(self.rows(), [])
 
     def test_single_switch_restores_every_base_runner(self):
         self.policy["enabled"] = False
@@ -59,8 +86,10 @@ class LinuxRouting(unittest.TestCase):
         lane = ["Linux", "linux-share"]
         heavy = self.policy["suites"][0]
         light = next(i for i in self.ids if i not in self.policy["suites"])
-        self.assertEqual({r["id"]: json.loads(r["runs_on"]) for r in self.rows(lane, ids=[heavy, light])},
-                         {heavy: lane + self.policy["labels"]})
+        want = {heavy: lane + self.policy["labels"]}
+        if self.policy.get("rest_labels"):
+            want[light] = lane + self.policy["rest_labels"]
+        self.assertEqual({r["id"]: json.loads(r["runs_on"]) for r in self.rows(lane, ids=[heavy, light])}, want)
 
     def test_an_older_pr_head_without_the_helper_runs_on_the_lane(self):
         # check-linux's workflow comes from the merge commit, its checkout from the head: a head forked before
@@ -84,7 +113,9 @@ class LinuxRouting(unittest.TestCase):
     def test_bad_configuration_fails_instead_of_widening(self):
         for key, value in (("enabled", "true"), ("suites", ["unknown"]), ("labels", []),
                            ("suites", ["helm", "helm"]), ("labels", ["ARM64", "arm64"]),
-                           ("labels", ["ARM64", "fast"]), ("labels", ["linux-share"])):
+                           ("labels", ["ARM64", "fast"]), ("labels", ["linux-share"]),
+                           ("rest_labels", ["arm64"]), ("rest_labels", ["slow"]), ("rest_labels", "X64"),
+                           ("rest_labels", ["X64", "x64"])):
             with self.subTest(key=key, value=value):
                 policy = copy.deepcopy(self.policy)
                 policy[key] = value

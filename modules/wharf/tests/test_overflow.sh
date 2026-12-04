@@ -318,6 +318,26 @@ fresh; runners box-1:online:idle ovf-1:offline:idle:extra ovf-2:offline:idle:ext
 tick > /dev/null; check "$(moves)" "" "overflow runners with a capability the box lacks: the idle box is still a primary, nothing started"
 fresh; runners box-1:online:busy:arm ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle; queued 90
 tick > /dev/null; check "$(moves)" "start ci-runner-ovf-1.service" "primaries on ARM64, overflow on X64: the busy box is a primary, one start for one job"
+# x64-light (2026-12-03): linux-fast.json adds an architecture label to every share job; it is still the share's
+rm -rf "$S/ovf-ci.units"; fresh; runners box-1:online:busy ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle
+qjobs 90:self-hosted,Linux,suite,X64
+tick > /dev/null; check "$(moves)" "start ci-runner-ovf-1.service" "a share job with an arch label waits, every primary busy: one start"
+rm -rf "$S/ovf-ci.units"; fresh; runners box-1:online:idle:arm ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle
+qjobs 90:self-hosted,Linux,suite,X64
+tick > /dev/null; check "$(moves)" "start ci-runner-ovf-1.service" "…an idle primary of the other arch holds no start for it"
+rm -rf "$S/ovf-ci.units"; fresh; runners box-1:online:idle ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle
+qjobs 90:self-hosted,Linux,suite,X64
+tick > /dev/null; check "$(moves)" "" "…an idle primary of its arch holds it, as for a bare share job"
+grep -q "a primary idle to take it" "$T/out"; check "$?" 0 "…and the tick says an idle primary takes it"
+rm -rf "$S/ovf-ci.units"; fresh; runners box-1:online:idle:arm ovf-1:offline:idle ovf-2:offline:idle ovf-3:offline:idle
+qjobs 20:self-hosted,Linux,suite,X64
+tick > /dev/null; check "$(moves)" "" "…a young job beside an idle primary of the other arch: nothing started yet"
+grep -q "under 60 s" "$T/out" && ! grep -q "a primary idle to take it" "$T/out"; check "$?" 0 "…and the why names the wait, never the other arch's primary"
+rm -rf "$S/ovf-ci.units"; unit ovf-1 active; rm -f "$ST/ci-overflow.json"; fresh
+runners box-1:online:busy:arm box-2:online:idle ovf-1:online:idle ovf-2:offline:idle ovf-3:offline:idle
+qjobs 600:self-hosted,Linux,suite,ARM64
+tick > /dev/null; backdate 1000; tick > /dev/null
+check "$(moves)" "stop ci-runner-ovf-1.service" "…a job of an arch no overflow runner carries holds no quiet stop of an idle one"
 rm -rf "$S/ovf-ci.units"; unit ovf-2 active
 fresh; runners box-1:online:busy ovf-1:offline:idle:bare ovf-2:online:idle ovf-3:offline:idle; queued 90 90
 tick > /dev/null; check "$(moves)" "start ci-runner-ovf-3.service" "an overflow runner without the share's labels is never started; the share's jobs still count"

@@ -1257,7 +1257,7 @@ if judged != 2:   # each runner road's synchronize, carried
 # Actions only) keep the whole line's parts on the Mac and no Linux job
 # A hand start is a night too (night-dispatch, 2026-11-23): the weekday split by default, `whole` the Macs' whole line
 # heavy-suites-fast (2026-12-02): the nightly's Linux jobs take linux-routing.py's rows, so a heavy id runs on the
-# lane's labels plus linux-fast.json's, any other id on the lane's alone (and every id on the lane's once it is off)
+# lane's labels plus linux-fast.json's, any other id on the lane's plus its rest_labels (and every id on the lane's once it is off)
 ci = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))), "ci")
 fast = json.load(open(os.path.join(ci, "linux-fast.json")))
 lane = ["self-hosted", "lx"]
@@ -1266,8 +1266,12 @@ night_ids = [fast["suites"][0], next(i for i in known if i and i not in fast["su
 routing = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(night_ids)], capture_output=True,
                          text=True, check=True, env=dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane))).stdout.strip()
 plan_out = {"ids": json.dumps(night_ids), "routing": routing}
+# x64-light (2026-12-03): any other id takes the lane's labels plus linux-fast.json's rest_labels, where it has any
 def night_lane(i):
-    return lane + [l for l in fast["labels"] if l not in lane] if fast["enabled"] and i in fast["suites"] else lane
+    if not fast["enabled"]:
+        return lane
+    extra = fast["labels"] if i in fast["suites"] else fast.get("rest_labels", [])
+    return lane + [l for l in extra if l not in lane]
 for event, cron, whole, elsewhere, target, want_mac, want_linux in (
         ("schedule", "17 9 * * 1-6", None, "true", "actions", "check (nightly the macOS share)", True),
         ("schedule", "17 9 * * 0", None, "true", "actions", "check (nightly 1/3)", False),

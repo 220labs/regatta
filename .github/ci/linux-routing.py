@@ -7,6 +7,10 @@ workflow's usual fallback. Extra labels narrow the configured lane, preserving a
 its existing capabilities. They must be GitHub's automatic labels (ARM64, X64,
 ARM), which no runner's caps holds: wharf's ci-provider reads these jobs'
 runs-on by the variable's labels alone, so a custom label here would go unjudged.
+
+`rest_labels` (optional, the same kind) narrows every other suite the same way, so the light suites stay off the
+fast pool and the heavy ones never queue behind them there (x64-light, 2026-12-03: 67 heavy jobs waited while
+the ARM64 runners ran light ones). Absent or empty, the other suites keep the bare lane, as before.
 """
 import json
 import os
@@ -32,17 +36,27 @@ def include_rows(ids, raw_runs, policy, known):
             or not words(policy.get("suites")) or not set(policy["suites"]) <= known
             or not words(policy.get("labels"))):
         raise ValueError("linux-fast.json needs enabled (boolean), known suites and extra labels")
-    custom = sorted(v for v in policy["labels"] if v.lower() not in AUTOMATIC)
+    rest = policy.get("rest_labels", [])
+    if rest != [] and not words(rest):
+        raise ValueError("linux-fast.json's rest_labels must be distinct labels, or empty")
+    if {v.lower() for v in rest} & {v.lower() for v in policy["labels"]}:
+        raise ValueError("linux-fast.json's rest_labels must not share a label with labels: the pools would overlap")
+    custom = sorted(v for v in policy["labels"] + rest if v.lower() not in AUTOMATIC)
     if custom:
-        raise ValueError("linux-fast.json's labels must be GitHub's architecture labels (X64, ARM, ARM64), not %s"
-                         % ", ".join(custom))
+        raise ValueError("linux-fast.json's labels and rest_labels must be GitHub's architecture labels"
+                         " (X64, ARM, ARM64), not %s" % ", ".join(custom))
     base = json.loads(raw_runs) if raw_runs else "ubuntu-latest"
     if not ((isinstance(base, str) and base) or words(base)):
         raise ValueError("CI_LINUX_RUNS_ON must be an image or a nonempty label list")
     if not policy["enabled"] or not isinstance(base, list) or (len(base) == 1 and HOSTED_IMAGE.match(base[0])):
         return []
-    labels = base + [v for v in policy["labels"] if v.lower() not in {b.lower() for b in base}]
-    return [{"id": i, "runs_on": json.dumps(labels)} for i in ids if i in policy["suites"]]
+    have = {b.lower() for b in base}
+    # a lane already pinned to an architecture keeps its list: a second one would match no runner at all
+    pinned = bool(have & AUTOMATIC)
+    fast = base + ([] if pinned else [v for v in policy["labels"] if v.lower() not in have])
+    other = base + ([] if pinned else [v for v in rest if v.lower() not in have])
+    return [{"id": i, "runs_on": json.dumps(fast if i in policy["suites"] else other)}
+            for i in ids if i in policy["suites"] or rest]
 
 
 def main():

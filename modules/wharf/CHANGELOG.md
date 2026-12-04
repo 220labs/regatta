@@ -5,6 +5,12 @@
 - `hooks/sync.py`: session start runs keel's `sheep` `hooks_heal` before its sessionpipe notes, so a login dir never
   hooked or an ungated entry is gated, and regatta's Codex entries trusted through Codex, instead of a note an unattended
   run never reads (hooks-everywhere, 2026-11-28). A sheep without it only notes, as before.
+- `.github/ci/linux-fast.json`'s `rest_labels` narrows every suite outside its list to those architecture labels
+  (x64-light, 2026-12-03: `["X64"]`, so the heavy suites alone use the ARM64 pool); a lane already pinned to an
+  architecture keeps its list, and `enabled` false undoes both. The overflow tick reads a share job's labels
+  without GitHub's architecture labels, and an idle primary holds a start only when it carries the job's arch;
+  a share job of an arch no overflow runner carries holds no quiet stop, and the why line names an idle primary only
+  where one carries a queued job.
 - `/finish` step 1: a check red with no CI line red, or a failed UNRUN command, goes through wharf-runs' `check
   --main-red` before it counts as failed; a land verdict counts as passed and its `main-red.md` heads the report and PR
   body (the finish-stops study's D2-B). The owner's closing line names a red the compare did not clear.
