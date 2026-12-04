@@ -27,3 +27,10 @@ node_modules/
 *.zip
 *.db
 *.sqlite
+
+# dreams/ and evolve/: Evolve's scope-pass records, written in place on main (workflow.json in_place).
+# Ignored so wharf's `pr route` keeps this repo on the plain PR road once a records PR lands them:
+# a tracked, unignored in_place path is the vault's shape, which knowledge-commit cannot land here.
+# The records still land by plumbing (scope-pass / evolve record), which .gitignore does not stop.
+/dreams/
+/evolve/
