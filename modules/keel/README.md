@@ -222,7 +222,11 @@ Install: `claude plugin install keel@regatta` once it is listed (it needs the co
 From a clone: `sh modules/keel/install.sh --check` says which peers are found and the lookout watch's job;
 `--schedule` writes that job once, a launchd plist in the home folder's `Library/LaunchAgents` (on Linux wharf-runs'
 `systemd-launchctl` loads it as an enabled user unit that restarts always), alive only while the lookout is armed;
-`keel lookout --arm` and `--disarm` load and unload it; `--remove` deletes it (lookout-realtime S5).
+`keel lookout --arm` and `--disarm` load and unload it; `--remove` deletes it (lookout-realtime S5). No host owes
+`--schedule` by hand: the watch follows the arm, so `--arm` and each ask poll's pass (`--if-due`, about every 5 minutes)
+write and load the job where it is missing or its keel moved (`watchjob.ensure`; the config key `keel/watch-auto` set to
+`off` turns that off on a host: a one-line file `keel/watch-auto` in the regatta config dir, `$REGATTA_CONFIG` where
+set, holding `off`; deleting the file turns it back on at the next pass).
 
 ## Without GitHub
 

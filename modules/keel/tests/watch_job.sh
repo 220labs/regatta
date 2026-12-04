@@ -11,12 +11,13 @@ T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"
 K="$(cd "$(dirname "$0")/.." && pwd)"; B="$K/bin"; WR="$(cd "$K/../wharf-runs/bin" && pwd)"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-unset XPC_SERVICE_NAME DISPATCH_LAUNCHD_DOMAIN KEEL_WATCH_LABEL KEEL_WATCH_OS KEEL_WATCH_LAUNCHCTL
+unset XPC_SERVICE_NAME DISPATCH_LAUNCHD_DOMAIN KEEL_WATCH_LABEL KEEL_WATCH_OS KEEL_WATCH_LAUNCHCTL KEEL_WATCH_AUTO SPACESHEEP_CONFIG_DIR
 unset $(compgen -v | grep '^DISPATCH_')
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
 lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export MEMO_STATE_DIR="$T/state" KEEL_WATCH_LAUNCH_DIR="$T/agents" KEEL_WATCH_LOG="$T/watch.log" KEEL_WATCH_RETRY=0
 ARMED="$MEMO_STATE_DIR/lookout-armed"; LABEL=dev.regatta.keel.lookout-watch; PL="$KEEL_WATCH_LAUNCH_DIR/$LABEL.plist"; U=$(id -u)
 pl() { python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(eval(sys.argv[2]))' "$PL" "$1"; }
@@ -124,6 +125,108 @@ check "$([ -f "$PL" ] && echo y)" "" "…the plist gone"
 has "$T/lc.calls" "bootout gui/$U/$LABEL" "…the job booted out"
 sh "$K/install.sh" --check > "$T/out" 2>&1
 has "$T/out" "watch job:    off (sh $K/install.sh --schedule)" "--check once removed: off"
+
+echo "the watch follows the arm (watchjob.ensure: --arm and each --if-due pass write a missing job)"
+# on a suite's own state or agents folder ensure writes nothing (auto_ok), so every case above held without it
+: > "$T/lc.calls"
+out=$("$B/keel" lookout --arm 2>&1)
+check "$(echo "$out" | tail -1 | cut -d'(' -f1)" "watch job: not installed " "a suite's own paths: --arm writes no job (KEEL_WATCH_AUTO unset)"
+check "$([ -f "$PL" ] && echo y)" "" "…no plist"
+out=$(KEEL_WATCH_AUTO=0 python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "KEEL_WATCH_AUTO=0: ensure does nothing"
+"$B/keel" lookout --disarm > /dev/null 2>&1; : > "$T/lc.calls"
+export KEEL_WATCH_AUTO=1   # the real paths' road, on the suite's stand-ins
+out=$("$B/keel" lookout --arm 2>&1); check "$?" 0 "--arm with no job: exit 0"
+check "$(echo "$out" | tail -1)" "watch job: written and loaded ($LABEL), alive while $ARMED exists" "…the job written and loaded"
+check "$(pl 'p["KeepAlive"]')" "{'PathState': {'$ARMED': True}}" "…watching this host's armed file"
+check "$(cat "$T/lc.calls")" "bootout gui/$U/$LABEL armed
+bootstrap gui/$U $PL" "…booted out, then loaded"
+: > "$T/lc.calls"
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "ensure with the job loaded: nothing to do"
+check "$(cat "$T/lc.calls")" "print gui/$U/$LABEL" "…one print, no load"
+rm -f "$LC/loaded" "$LC/running"; : > "$T/lc.calls"   # a job gone from the launcher (a logout, a bootout by hand)
+printf '{"ts": %s}\n' "$(date +%s)" > "$MEMO_STATE_DIR/lookout-at"   # the pass not due: ensure runs, the pass returns
+out=$("$B/keel" lookout --if-due 2>&1); check "$?" 0 "the --if-due pass with the job unloaded: exit 0"
+check "$out" "watch job: loaded ($LABEL)" "…loads it again, the pass itself not due"
+check "$(cat "$T/lc.calls")" "print gui/$U/$LABEL
+print gui/$U/$LABEL
+bootstrap gui/$U $PL" "…print, then load's own print and bootstrap"
+rm -f "$PL"; : > "$T/lc.calls"   # a host armed before the job existed
+out=$("$B/keel" lookout --if-due 2>&1)
+check "$out" "watch job: written and loaded ($LABEL), alive while $ARMED exists" "the --if-due pass with no plist: written and loaded"
+check "$([ -f "$PL" ] && echo y)" y "…the plist written"
+python3 - "$PL" <<'PY'
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb")); p["ProgramArguments"][1] = "/gone/checkout/modules/keel/bin/keel"
+plistlib.dump(p, open(sys.argv[1], "wb"))
+PY
+: > "$T/lc.calls"
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$(echo "$out" | cut -d: -f1-2)" "watch job: rewritten and reloaded" "a job of a moved checkout's keel: rewritten and reloaded"
+check "$(pl 'p["ProgramArguments"][1] != "/gone/checkout/modules/keel/bin/keel"')" True "…its program this checkout's keel again"
+echo "  the off switch: the config key keel/watch-auto (helm's poll carries REGATTA_CONFIG, not the shell's variables)"
+sh "$K/install.sh" --remove > "$T/out" 2>&1
+has "$T/out" "keel: the lookout is armed, so its next pass writes the job again" "--remove on an armed host: says the next pass writes it again"
+mkdir -p "$(cfg_own keel)"; printf 'off\n' > "$(cfg_own keel/watch-auto)"; : > "$T/lc.calls"
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "keel/watch-auto off: ensure does nothing, KEEL_WATCH_AUTO=1 too"
+check "$([ -f "$PL" ] && echo y)" "" "…no plist"
+check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
+sh "$K/install.sh" --remove > "$T/out" 2>&1
+lacks "$T/out" "next pass writes the job again" "--remove with the key off: no such notice"
+rm -f "$(cfg_own keel/watch-auto)"
+out=$(KEEL_WATCH_AUTO=off python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "KEEL_WATCH_AUTO=off reads as 0"
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: written and loaded ($LABEL), alive while $ARMED exists" "the key gone: written and loaded again"
+python3 - "$PL" <<'PY2'
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb")); p["ProgramArguments"][1] = "/gone/checkout/modules/keel/bin/keel"
+p["EnvironmentVariables"]["SPACESHEEP_CONFIG_DIR"] = "/kept/spacesheep"
+plistlib.dump(p, open(sys.argv[1], "wb"))
+PY2
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$(echo "$out" | cut -d: -f1-2)" "watch job: rewritten and reloaded" "a moved job rewritten by a caller without SPACESHEEP_CONFIG_DIR…"
+check "$(pl 'p["EnvironmentVariables"].get("SPACESHEEP_CONFIG_DIR")')" "/kept/spacesheep" "…keeps the old job's carried variable"
+python3 - "$PL" <<'PY3'
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb")); p["ProgramArguments"][1] = "/gone/checkout/modules/keel/bin/keel"
+plistlib.dump(p, open(sys.argv[1], "wb"))
+PY3
+: > "$T/realrec.calls"
+out=$(real python3 "$K/lib/watchjob.py" ensure 2>&1); check "$?" 1 "a moved job's rewrite that jobguard refuses: exit 1"
+case "$out" in *"not loaded, the old job kept"*) r=kept ;; *) r="$out" ;; esac
+check "$r" kept "…says the old job is kept"
+check "$(pl 'p["ProgramArguments"][1]')" "/gone/checkout/modules/keel/bin/keel" "…the old plist's bytes back, so the next pass tries again"
+check "$(wc -c < "$T/realrec.calls" | tr -d ' ')" 0 "…the real launcher's word never run"
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$(echo "$out" | cut -d: -f1-2)" "watch job: rewritten and reloaded" "…the next pass rewrites it"
+rm -f "$PL"; mkdir -p "$T/moved-home/.local/state/memo"; : > "$T/moved-home/.local/state/memo/lookout-armed"; : > "$T/lc.calls"
+out=$(env -u MEMO_STATE_DIR -u KEEL_WATCH_LAUNCH_DIR -u KEEL_WATCH_AUTO HOME="$T/moved-home" python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "a moved HOME with no stand-in variable: ensure writes nothing"
+check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
+check "$([ -e "$T/moved-home/Library" ] && echo y)" "" "…no plist under the moved HOME"
+rm -f "$PL"; mkdir -p "$(cfg_own keel/watch-auto)"; : > "$T/lc.calls"   # a key there that cannot be read as a file
+out=$(python3 "$K/lib/watchjob.py" ensure 2>&1)
+check "$out" "watch job: nothing to do (not armed, already loaded, or not on the real paths)" "an unreadable keel/watch-auto: ensure writes nothing (an off may be in it)"
+check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
+rmdir "$(cfg_own keel/watch-auto)"
+printf '{"ts": %s}\n' "$(date +%s)" > "$MEMO_STATE_DIR/lookout-at"; : > "$T/lc.calls"
+"$B/keel" lookout --dry-run --if-due > "$T/out" 2>&1
+lacks "$T/out" "watch job:" "a --dry-run --if-due pass: no watch job line"
+check "$([ -f "$PL" ] && echo y)" "" "…no plist written"
+check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
+python3 "$K/lib/watchjob.py" ensure > /dev/null 2>&1
+"$B/keel" lookout --disarm > /dev/null 2>&1; : > "$T/lc.calls"
+out=$("$B/keel" lookout --if-due 2>&1)
+check "$out" "" "a disarmed host's --if-due: nothing, no job written or loaded"
+check "$(wc -c < "$T/lc.calls" | tr -d ' ')" 0 "…no launcher call"
+out=$(MEMO_STATE_DIR="$T/other2" KEEL_WATCH_AUTO=1 "$B/keel" lookout --arm 2>&1)
+check "$(echo "$out" | tail -1)" "watch job: the installed one ($PL) watches another armed file; left alone" "an arm of another state dir leaves an installed job alone, ensure too"
+MEMO_STATE_DIR="$T/other2" "$B/keel" lookout --disarm > /dev/null 2>&1
+unset KEEL_WATCH_AUTO
+sh "$K/install.sh" --remove > /dev/null 2>&1
 
 echo "a Linux node: wharf-runs' systemd-launchctl over a stand-in systemctl"
 unset KEEL_WATCH_LAUNCHCTL; export KEEL_WATCH_OS=Linux

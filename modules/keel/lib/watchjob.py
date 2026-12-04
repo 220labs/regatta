@@ -6,6 +6,11 @@ armed host, kept running by the host's job manager, alive only while the lookout
     python3 watchjob.py schedule   write it to LaunchAgents and load it (install.sh --schedule)
     python3 watchjob.py remove     unload it and delete the plist (install.sh --remove)
     python3 watchjob.py check      one line: loaded, running, or not installed (install.sh --check)
+    python3 watchjob.py ensure     on an armed host, write and load the job where it is missing (`ensure`)
+
+The watch follows the arm (2026-12-04): `keel lookout --arm` and each ask poll's pass (`--if-due`, about every 5
+minutes, before the pass's own 15-minute due check) call `ensure`, so every armed host runs the watch with no install
+step; it writes only on the real paths, and the config key `keel/watch-auto` set to `off` turns it off (`auto_ok`).
 
 One definition on both systems, a launchd plist in the home folder's Library/LaunchAgents: a standing job,
 written once (AGENTS.md's Background Task Management trap), loaded by launchd at each login. `KeepAlive`'s
@@ -223,6 +228,99 @@ def unload(armed=None):
     return 1, "watch job: %s bootout failed (exit %d): %s" % (lc, rc, out[:200])
 
 
+OFF_WORDS = ("0", "off", "false", "no")
+
+
+def _real_home():
+    """Whether HOME is the login's own, by the password database as jobguard judges it: a process with a moved HOME
+    would write its scratch plist and boot out the real label, even where no jobguard is found."""
+    try:
+        import pwd
+        return os.path.realpath(str(Path.home())) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def auto_ok():
+    """Whether `ensure` may write the job by itself: on the real paths only (no MEMO_STATE_DIR, no
+    KEEL_WATCH_LAUNCH_DIR), so a suite's armed temp state never writes a job beside the real one. A host turns it
+    off with the config key `keel/watch-auto` reading `off` (or 0, false, no): the key, not a variable, because
+    the caller that matters is helm's ask poll, whose job carries no variable of the owner's shell but does carry
+    REGATTA_CONFIG (watch-follows-arm's landing review). KEEL_WATCH_AUTO=0 turns it off for one shell, =1 lets a
+    suite's stand-ins through; the key is read either way."""
+    v = (os.environ.get("KEEL_WATCH_AUTO") or "").strip().lower()
+    if v in OFF_WORDS:
+        return False
+    if v != "1" and (os.environ.get("MEMO_STATE_DIR") or os.environ.get("KEEL_WATCH_LAUNCH_DIR")):
+        return False
+    if v != "1" and not _real_home():   # a moved HOME (a suite's, a copy of keel's) is no real path either
+        return False
+    try:
+        lines, why = _common().config_read("keel/watch-auto")
+    except (Exception, SystemExit):   # cq: broad-except an unreadable config writes no job, the safe side
+        return False
+    if why:   # the key there but unreadable (no access, Drive not downloaded): an owner's off may be in it
+        return False
+    return (lines or [""])[0].strip().lower() not in OFF_WORDS
+
+
+def ensure(armed=None):
+    """The watch follows the arm (the owner, 2026-12-04: "make this configuration automatic, for all developer
+    machines"): on an armed host, the job written where it is missing or its program moved (a main checkout moved, a
+    job from another keel), and loaded where it is not; `--arm` and each ask poll's pass (about every 5 minutes) call it.
+    (rc, line), line None where nothing was done; a plist watching another armed file is left alone, as `load` does."""
+    if not auto_ok():
+        return 0, None
+    armed = Path(str(armed or armed_file()))
+    if not armed.exists():
+        return 0, None
+    lc = launchctl()
+    if not lc:
+        return 0, None
+    p = installed()
+    want = definition()
+    if p is not None and not watches(p, armed):
+        return 0, None
+    if p is None or p.get("ProgramArguments") != want["ProgramArguments"]:
+        if p is not None:   # a rewrite keeps what the old job carried and this caller lacks (helm's poll carries little)
+            old_env = p.get("EnvironmentVariables") or {}
+            env = want.setdefault("EnvironmentVariables", {})
+            for k in CARRY:
+                if k not in env and old_env.get(k):
+                    env[k] = old_env[k]
+        path = plist_path()
+        try:
+            before = path.read_bytes() if p is not None else None
+        except OSError:
+            before = None
+        try:
+            launch_dir().mkdir(parents=True, exist_ok=True)
+            path.write_bytes(plistlib.dumps(want))
+        except OSError as x:
+            return 1, "watch job: could not write %s: %s" % (path, x)
+        why = guard(lc, path)
+        if why:
+            # the old bytes back where the old job stays loaded, so the next pass sees the move and tries again
+            try:
+                if before is not None:
+                    path.write_bytes(before)
+            except OSError:
+                pass
+            return 1, "watch job: %s — not loaded%s" % (why, ", the old job kept" if before is not None else
+                                                       ", written")
+        dom = domain()
+        _run(lc, "bootout", "%s/%s" % (dom, LABEL))   # a job of the old program stops before the new one loads
+        rc, out = _bootstrap(lc, dom, path)
+        if rc:
+            return 1, "watch job: %s bootstrap failed (exit %d): %s" % (lc, rc, out[:200])
+        return 0, "watch job: %s (%s), alive while %s exists" % (
+            "written and loaded" if p is None else "rewritten and reloaded: its program moved to %s" %
+            want["ProgramArguments"][1], LABEL, armed)
+    if _run(lc, "print", "%s/%s" % (domain(), LABEL), timeout=30)[0] == 0:
+        return 0, None
+    return load(armed)
+
+
 def schedule():
     lc = launchctl()
     if not lc:
@@ -253,6 +351,9 @@ def remove():
         _run(lc, "bootout", "%s/%s" % (domain(), LABEL))
     plist_path().unlink(missing_ok=True)
     print("keel: removed %s%s" % (LABEL, " (the plist only: %s)" % why if why else ""))
+    if Path(str(armed_file())).exists() and auto_ok():
+        print("keel: the lookout is armed, so its next pass writes the job again: `keel lookout --disarm`, or the "
+              "config key keel/watch-auto set to off, keeps it gone")
     return 0
 
 
@@ -273,13 +374,18 @@ def check():
 
 
 def main(argv):
-    verbs = {"plist": None, "schedule": schedule, "remove": remove, "check": check}
+    verbs = {"plist": None, "schedule": schedule, "remove": remove, "check": check, "ensure": None}
     if len(argv) != 1 or argv[0] not in verbs:
-        print("usage: watchjob.py plist | schedule | remove | check", file=sys.stderr)
+        print("usage: watchjob.py plist | schedule | remove | check | ensure", file=sys.stderr)
         return 2
     if argv[0] == "plist":
         sys.stdout.buffer.write(plistlib.dumps(definition()))
         return 0
+    if argv[0] == "ensure":
+        rc, line = ensure()
+        print(line or "watch job: nothing to do (not armed, already loaded, or not on the real paths)",
+              file=sys.stderr if rc else sys.stdout)
+        return rc
     return verbs[argv[0]]()
 
 

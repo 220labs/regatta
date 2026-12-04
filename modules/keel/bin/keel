@@ -20558,10 +20558,14 @@ def lookout_arm(on):
             f.unlink()
         print("lookout: disarmed (%s gone) — a pass only says what it would do" % f)
     # the watch's standing job (lookout-realtime S5, lib/watchjob.py): loaded or started on arm, unloaded on
-    # disarm, the file written or gone first; a job that watches another armed file is left alone
+    # disarm, the file written or gone first; a job that watches another armed file is left alone. Since
+    # 2026-12-04 the arm also writes a missing job (watchjob.ensure, on the real paths only), so no host owes
+    # install.sh --schedule
     try:
         wj = load_lib("watchjob")
-        rc, line = (wj.load if on else wj.unload)(f)
+        rc, line = wj.ensure(f) if on else (0, None)
+        if line is None:
+            rc, line = (wj.load if on else wj.unload)(f)
     except Exception as x:   # the arm stands without its job: the 15-minute pass still runs (R4)
         rc, line = 1, "watch job: could not be judged: %s: %s" % (type(x).__name__, x)
     print(line, file=sys.stderr if rc else sys.stdout)
@@ -22033,6 +22037,18 @@ def lookout(dry=False, if_due=False, only=None):
     if if_due:
         if not lookout_armed():
             return []
+        # the watch follows the arm (2026-12-04): each armed host's poll (before the 15-minute due check) writes or
+        # loads the watch's job where it is missing, so a host armed before the job existed, or whose job went, gets
+        # it back; the config key keel/watch-auto set to off stops it (watchjob.auto_ok)
+        # a --dry-run pass writes nothing, the watch's job included
+        rc, line = 0, None
+        if not dry:
+            try:
+                rc, line = load_lib("watchjob").ensure()
+            except Exception as x:   # cq: broad-except the pass runs without its watch, as before (R4)
+                rc, line = 1, "watch job: could not be judged: %s: %s" % (type(x).__name__, x)
+        if line:
+            print(line, file=sys.stderr if rc else sys.stdout)
         try:
             last = float(json.loads(stamp.read_text()).get("ts") or 0)
         except (OSError, ValueError, AttributeError):

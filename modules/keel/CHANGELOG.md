@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The lookout watch follows the arm: `keel lookout --arm` and each ask poll's pass (`--if-due`, about every 5
+  minutes) write and load the watch's standing job where it is missing, unloaded, or runs a keel that moved
+  (`watchjob.ensure`), so every armed host, Mac or Linux node, runs the realtime watch with no `install.sh --schedule`
+  step (the owner, 2026-12-04: no host had it until it was run by hand). It writes only on the real paths: a
+  `MEMO_STATE_DIR` or `KEEL_WATCH_LAUNCH_DIR` of a suite's own leaves it off; the config key `keel/watch-auto` set to
+  `off` turns it off on a host (a key, since helm's poll carries no variable of the owner's shell; `KEEL_WATCH_AUTO=0`
+  only for one shell), and `install.sh --remove` on an armed host says the next pass writes it again; a job that
+  watches another armed file is left alone, as `--arm`'s load did.
 - `sheep pull --write` and `sheep wait` commit a page take-in on a `claude/*` branch themselves, as the owner's: the
   file alone, through serve's compare-and-swap commit road, with the plumbed road's `Saved-By:`, `Saved-Items:` and
   `Taken-By:` trailers and no agent's. A session's own commit of the take-in carried its agent trailer, so

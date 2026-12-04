@@ -6,10 +6,12 @@
 #   --schedule   write it to the home folder's Library/LaunchAgents and load it: a standing job, written once, that runs
 #                `keel lookout watch` only while the lookout is armed (`keel lookout --arm` and `--disarm` load
 #                and unload it; on Linux wharf-runs' systemd-launchctl loads it as an enabled user unit)
-#   --remove     unload it and delete the plist
-# Nothing here runs by itself: the job exists only after someone runs --schedule. lib/watchjob.py holds the job,
-# and its header the variables a suite stands in. The hooks are wired by the overlay's bootstrap.sh --hooks until
-# the plugin carries hooks.json (the design's D3-B).
+#   --remove     unload it and delete the plist (on an armed host the next pass writes it again: disarm, or set the
+#                config key keel/watch-auto to off)
+# --schedule is no host's step since 2026-12-04: the watch follows the arm, so `keel lookout --arm` and each ask poll's
+# pass write and load a missing job themselves (lib/watchjob.py's ensure); --schedule stays for a host set by hand.
+# lib/watchjob.py holds the job, and its header the variables a suite stands in. The hooks are wired by the overlay's
+# bootstrap.sh --hooks until the plugin carries hooks.json (the design's D3-B).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 case "${1:-}" in
