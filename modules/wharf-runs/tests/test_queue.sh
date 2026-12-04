@@ -1052,6 +1052,22 @@ echo "  a preferred host the config would never let take it holds nothing"
 claim_as buildbox
 check "$(qget repo--p7 state claimed_by)" "claimed buildbox" "a need the preferred host lacks: the host that meets it claims at once"
 qreset
+echo "  a host's own feature, built in (host-store): its preference lapses at its cap, and the entry waits for that host"
+"${Q5[@]}" --branch claude/laptop/2026-11-30-pst --prefer buildbox --needs buildbox-store > "$T/out" 2>&1
+check "$?" "0" "buildbox-store, which no features line names: queued, buildbox meets it built in"
+DISPATCH_HOST=buildbox python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
+check "$(qget repo--pst state claimed_by)" "queued None" "the preferred host at its cap claims nothing…"
+check "$([ "$(qget repo--pst prefer_off)" != None ] && echo set)" "set" "  …and lets its preference go, as for any entry"
+DISPATCH_HOST=laptop DISPATCH_QUEUE_NOW=$(( $(date +%s) + GR + 5 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--pst state claimed_by)" "queued None" "  yet the other host, with room and past the grace, never claims it: buildbox-store is buildbox's alone"
+DISPATCH_HOST=laptop python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+has "$T/out" "laptop lacks buildbox-store" "  …and says so in the listing"
+claim_as buildbox
+check "$(qget repo--pst state claimed_by)" "claimed buildbox" "  the host it names claims it once it has room"
+qreset
+"${Q5[@]}" --branch claude/laptop/2026-11-30-pst2 --needs ghost-store > "$T/out" 2>&1
+check "$?" "3" "a store need of a host this copy names nowhere (no line, berth or clone host): refused at enqueue, never queued"
+has "$T/out" "no host meets this run" "  saying so"
 echo "  --pin keeps today's hard pin; a pin outranks a preference"
 "${Q5[@]}" --branch claude/laptop/2026-10-31-p8 --pin laptop > /dev/null 2>&1
 DISPATCH_HOST=buildbox DISPATCH_QUEUE_NOW=$(( $(date +%s) + 7200 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
@@ -2033,7 +2049,24 @@ has "$T/err" "--needs takes lower-case feature names" "  saying how"
 rm -f "$(cfg_own wharf-runs/queue-repo)"
 "$B/dispatch" $BRN --repo "$T/repo" --needs feat-a --dry-run > /dev/null 2> "$T/err"
 has "$T/err" "--needs ignored — no queue home here" "no queue home: the need is said and dropped"
+# host-store: a brief's own `needs:` line joins --needs on a plain dispatch, not only pickup seed's road
+nbrief() {   # TOPIC NEEDS-LINE: a branch in $T/repo whose brief opens with a `---` block holding that needs: line
+  git -C "$T/repo" checkout -q -b "claude/laptop/2026-11-30-$1" main
+  mkdir -p "$T/repo/docs/handoff"; printf -- '---\nneeds: %s\n---\n# %s brief\n' "$2" "$1" > "$T/repo/docs/handoff/2026-11-30-$1.md"
+  git -C "$T/repo" add docs; git -C "$T/repo" commit -qm "seed: $1"; git -C "$T/repo" checkout -q main
+}
+nbrief bn 'Feat-B, feat-a'; nbrief bnbad 'feat-b, Bad Name!'
+"$B/dispatch" claude/laptop/2026-11-30-bn --repo "$T/repo" --dry-run > /dev/null 2> "$T/err"
+has "$T/err" "--needs ignored — no queue home here" "a brief's needs: line with no typed --needs: it reaches --needs (said and dropped here, with no queue home)"
+"$B/dispatch" claude/laptop/2026-11-30-bnbad --repo "$T/repo" --dry-run > /dev/null 2> "$T/err"; check "$?" "2" "a brief whose needs: line is not names: refused, never routed to any host"
+has "$T/err" "its needs: line (feat-b, bad name!) is not lower-case feature names" "  saying which line"
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+"$B/dispatch" claude/laptop/2026-11-30-bnbad --repo "$T/repo" --dry-run > /dev/null 2>&1; check "$?" "2" "  with a queue home too"
+# a fired one-shot reads the brief before the cleanup trap: its refusal removes its own plist (codex_refuse's road)
+FL=org.example.claude.dispatch.bnbad.t1; mkdir -p "$JD"; : > "$JD/$FL.plist"
+DISPATCH_LABEL=$FL "$B/dispatch" claude/laptop/2026-11-30-bnbad --repo "$T/repo" > /dev/null 2> "$T/err"; check "$?" "2" "a fired one-shot whose brief's needs: line is not names: refused…"
+has "$T/err" "its needs: line (feat-b, bad name!)" "  …on that line"
+check "$([ -e "$JD/$FL.plist" ] && echo kept || echo gone)" "gone" "  …and its plist removed, so no job fires it again"
 WEEKLY_RUN=t "$B/dispatch" claude/laptop/2026-10-27-wk --repo "$T/repo" --at reset --if-room --needs feat-a > /dev/null 2> "$T/err"
 check "$?:$(grep -c 'under WEEKLY_RUN=t only' "$T/err")" "2:1" "WEEKLY_RUN refuses the one shape with --needs"
 rm -f "$FEAT"

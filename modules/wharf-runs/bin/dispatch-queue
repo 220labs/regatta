@@ -12,6 +12,7 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            line on stdout: key, qid, store, result, rank, claimed
                                            --needs: features a claiming host's `wharf-runs/features` line must name; a
                                            need no host that may take the repo meets exits 3 and is never queued.
+                                           `<host>-store` is built in: that host alone meets it, with no line
                                            --after: the claim skips it until B2 is proved on origin/<main> (S9)
                                            --pin: only HOST claims it (S12: kept for what needs that host: a
                                            live system only it reaches); --prefer: HOST claims it first, any
@@ -502,6 +503,12 @@ AGY_NEED = "agy"
 # know, so it never claims one (it reads an unknown need as unmet); code meets it only from LEDGER_PROTOCOL on (builtin_met)
 KEEP_NEED = "keep"
 BUILTIN_NEEDS = {FINISH_NEED, KEEP_NEED}
+# host-store (2026-11-30): host H meets `H-store` with no features line, and no other host does. A run whose data or model
+# store never leaves one host needs that host's own feature: a preference lapses at the host's cap, a need never does, so
+# the entry waits for it. Built in, not a line, so every host's copy judges it the same once regatta's main reaches it
+# (the fleet's features table is the overlay's, and a line one host's copy lacked would refuse the enqueue there). A
+# builder row's own name differs (`skiff-codex-store`), so a builder user on that machine never meets its owner's
+STORE_SUFFIX = "-store"
 _AGY = []
 
 
@@ -539,7 +546,10 @@ def builtin_met(n, h):
     """Darwin keeps its grant; elsewhere this host needs install --check's three prerequisites.
     A peer still judges itself on its own claim, never by this host's schedule or login dirs.
     Explicit feature grants and -finish-queue are applied by eligibility, before this probe.
+    A host's own `<host>-store` (STORE_SUFFIX) is met by that host alone, by name, whoever judges.
     """
+    if isinstance(h, str) and h and n == h + STORE_SUFFIX:
+        return not (h == host_name() and any(only_here()))   # an `only` host meets no need built in (fleet_closed)
     if n not in BUILTIN_NEEDS:
         return False
     if n == KEEP_NEED:
@@ -7021,7 +7031,8 @@ def listed_hold(e, floor=None, fleet=False, scope=None):
 # ---- eligibility: what a host may claim (S5; docs/dispatch-queue-contract-2026-10-25.md "Eligibility") ----
 # Names are lower-case and opaque. The feature lines are the claiming host's own config, one line per host
 # (`wharf-runs/features`, `<host>:<name>,<name>`): a need is met by a host whose line names it, and a host
-# with no line meets only built-in needs. -finish-queue disables even a built-in or explicit grant.
+# with no line meets only built-in needs (finish-queue, keep, and its own `<host>-store`). -finish-queue disables
+# even a built-in or explicit grant.
 NEED_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 _BERTH = []
 

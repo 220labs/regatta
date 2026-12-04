@@ -198,8 +198,18 @@
 #               opaque names, each host's in the config's `wharf-runs/features` (`<host>:<name>,<name>`; a
 #               host with no line meets none). The entry carries them; a host claims it only if its line
 #               names every one. A need no host that may take the repo meets is refused at enqueue, never
-#               queued (dispatch-queue enqueue exits 3; here exit 2, the cap's waiting words). `pickup seed`
-#               passes a brief's `needs:` line on. No queue home: said and dropped. One name is not opaque:
+#               queued (dispatch-queue enqueue exits 3; here exit 2, the cap's waiting words). A brief carries
+#               them as a `needs: a,b` line in a leading `---` block (its first line `---`, closed by another),
+#               which every road that reads the brief joins to --needs: this one, --next, `pickup seed`, the
+#               yard's send (host-store, 2026-11-30); a line that is not names refuses the dispatch. Only the
+#               branch's newest brief is read, so a later step's or fix round's own brief repeats the line. A run that
+#               must stay on one host (its data or model store never leaves it) needs that host's own feature,
+#               `<host>-store`, which dispatch-queue builds in (that host alone meets it, no line needed): unlike a
+#               preference it never lapses, so at its cap the host's entry waits, and unlike --pin it needs no ssh
+#               road from the dispatching host (a host its copy's features line, berths or clone hosts name is
+#               judged; a repo's scope berths or clone hosts must still let that host take it). A need no host
+#               this copy names meets is refused at enqueue, never claimed. No queue home: said and dropped. One
+#               name is not opaque:
 #               `chrome` also starts the run's claude with --chrome (Claude in Chrome, the extension), allows its
 #               tools and puts the extension's check first in its prompt (needs-chrome); a render that needs only
 #               a Chrome binary names another feature.
@@ -1505,8 +1515,10 @@ if [ "$start" = 0 ] && [ "$resume_entry" = 0 ]; then
         brief_named+=("$b")   # every name the brief gives, typed too: the raise counts none of them as a flag
         case " ${afters[*]-} " in *" $b "*) ;; *) [ "$b" = "$branch" ] || { afters+=("$b"); brief_afters+=("$b"); };; esac
       done < <(printf '%s\n' "$bw")
-      # typed-send: the brief's own `needs:` names (its leading `---` block, as wharf's brief_needs reads it), which
-      # pickup passes on as --needs, are no typed flag either: the yard's start_sent derives them from the same brief
+      # the brief's own `needs:` names (its leading `---` block, as wharf's brief_needs reads it), comma-joined: they
+      # join --needs below on every road that reads the brief here (host-store), and are no typed flag (typed-send:
+      # the yard's start_sent derives them from the same brief). A line that is not names prints `!` and the line,
+      # which refuses below: dropped, the run could reach a host that lacks what it needs
       brief_needs=$(git -C "$repo" show "$ref:$trel" 2>/dev/null | python3 -c 'import re, sys
 lines = sys.stdin.read().splitlines()
 if lines and lines[0].strip() == "---":
@@ -1515,7 +1527,10 @@ if lines and lines[0].strip() == "---":
             break
         k, _, v = x.partition(":")
         if k.strip().lower() == "needs" and v.strip():
-            print(" ".join(n for n in re.split(r"[,\s]+", v.strip().lower().strip("[]")) if n))
+            line = v.strip().lower()
+            names = [n for n in re.split(r"[,\s]+", line.strip("[]")) if n]
+            ok = names and all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", n) for n in names)
+            print(",".join(sorted(set(names))) if ok else "!" + line)
             break' 2>/dev/null) || brief_needs=""
     fi
     break
@@ -2069,6 +2084,22 @@ if { [ -n "$waitwhy" ] || [ "$replace" = 1 ]; } && [ "$cancel" = 0 ] && [ -z "$o
   echo "dispatch: $([ -n "$waitwhy" ] && echo --wait)$([ -n "$waitwhy" ] && [ "$replace" = 1 ] && echo " and ")$([ "$replace" = 1 ] && echo --replace) ignored — no queue home here (wharf-runs/queue-repo), so nothing is queued to wait on or take over" >&2
   waitwhy=""; replace=0
 fi
+# A brief's own `needs:` line holds its run to the hosts whose features line names each, on every road that reads the
+# brief here (a plain dispatch, --next, a re-dispatch), as pickup seed's and the yard's roads already did; until then
+# those roads dropped it (host-store, 2026-11-30: a step whose data stays on one host, preferred there, was claimed
+# elsewhere once that host's preference lapsed at its cap). Only the branch's newest brief is read (the loop above), so a
+# fix round's brief dated after the seed holds the run only where it repeats the line. Joined after the finish raise
+# above, which counts typed flags only; a line that does not read refuses rather than route the run to any host. A
+# fired one-shot or a claimed entry reads the brief here too, before the cleanup trap: its refusal settles the entry
+# and removes its job, as codex_refuse's does (the file's rule at the top: an early exit must not leave a claim held)
+case "$brief_needs" in
+  '!'*) echo "dispatch: $branch's brief — its needs: line (${brief_needs#!}) is not lower-case feature names, a,b (wharf-runs/features names each host's); not dispatched" >&2
+        [ -n "$fromq" ] && [ "$dry" = 0 ] \
+          && python3 "$Q" failed "$fromq" --label "${DISPATCH_LABEL:-}" --why "FAILED: refused for good, its brief's needs: line is not feature names" "${qctx[@]}" >&2
+        [ -n "${DISPATCH_LABEL:-}" ] && { rm_job "$DISPATCH_LABEL"; "$LC" bootout "$DOM/$DISPATCH_LABEL" 2>/dev/null; }
+        exit 2;;
+  ?*) needs="$(printf '%s\n' ${needs//,/ } ${brief_needs//,/ } | sort -u | paste -sd , -)";;
+esac
 # --person (queue-no-eat S3) speaks to the queue's parked job: with no queue home nothing is parked, so it is said and
 # dropped; with --at or a typed --on HOST it is refused below with --wait and --replace (S3's review: dropped silently)
 if [ "$person" = 1 ] && [ "$cancel" = 0 ] && [ -z "$on$at" ] && ! queue_on; then
@@ -2564,7 +2595,7 @@ typed_road() {
     # the harness's own need (codex/agy, added above with a queue home) is no typed --needs: the yard derives it
     local tneeds="$needs"
     [ -n "$harness_need" ] && tneeds=$(printf '%s\n' ${needs//,/ } | grep -vxF -e "$harness_need" | paste -sd , -)
-    for nm in $brief_needs; do tneeds=$(printf '%s\n' ${tneeds//,/ } | grep -vxF -e "$nm" | paste -sd , -); done
+    for nm in ${brief_needs//,/ }; do tneeds=$(printf '%s\n' ${tneeds//,/ } | grep -vxF -e "$nm" | paste -sd , -); done
     [ "$origin_typed" = 1 ] && f+=(--origin); [ -n "$tneeds" ] && f+=(--needs); { [ "$prio_given" = 0 ] || [ "$prio" = normal ]; } || f+=(--priority)
     [ "$account_typed" = 1 ] && [ "$account" != auto ] && f+=(--account); [ "$force" = 1 ] && f+=(--force)
     [ -n "$model_why" ] && f+=(--model-why)   # a typed model's reason: no sent block carries it, today's road does (model-pin-why)

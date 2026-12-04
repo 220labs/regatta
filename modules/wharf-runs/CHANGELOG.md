@@ -5,6 +5,14 @@
 - `check_scope.py` (evolve-in-place's landing review): a path under an in_place entry the base's own .gitignore ignores
   (`pr route`'s local state: a scope pass's records PR) reaches no suite, as docs/ does, judged by wharf's `pr`
   base_ignores; share.sh's macOS scope names the base as `CHECK_SCOPE_BASE=HEAD^1`. Regatta's records PRs ran the whole line.
+- `dispatch` (host-store): a brief's `needs:` line (its leading `---` block) joins `--needs` on every road that
+  reads the brief here, a plain dispatch, `--next` and a re-dispatch included; only `pickup seed` and the yard's send
+  carried it before. The branch's newest brief is read, so a later step's or fix round's own brief repeats the line.
+  A step whose data stays on one host, preferred there, was claimed by another host once that host sat at its cap and
+  the preference lapsed (2026-11-30); a need on that host's own feature never lapses, so the entry waits for it.
+  `dispatch-queue` builds that feature in: host H alone meets `H-store`, with no `wharf-runs/features` line, so every
+  host's copy judges it alike (`needs: host-a-store` for `host-a`). A `needs:` line that is not names refuses the dispatch, and on a
+  fired one-shot or a claimed entry settles it (`FAILED: refused for good`) and removes its job.
 - A shared named node may walk a confidential scope's login (the owner, 2026-12-02: an employer's login may serve
   Regatta and the other open scopes there): `yard-node`'s payload and `add` no longer refuse it, and such a login runs
   the node's open repos only. A shared node carrying a repo of that login's own scope (checked via `scope_of_repo` so
