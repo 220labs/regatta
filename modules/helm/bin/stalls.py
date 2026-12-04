@@ -34,7 +34,7 @@ What is read:
 
 A stall record — the shape B3 acts on and its classifier (D4 = C, `bin/gate classify`) reads:
     class      S1…S7, or None in `unsure` (the rules could not tell; B3's classifier's input)
-    action     retry (A1, S1) | start (A1, S2) | relaunch (A2, S4) | relay (an Orca question, S6) |
+    action     retry (A1, S1, S3) | start (A1, S2) | relaunch (A2, S4) | relay (an Orca question, S6) |
                raise (A3) | classify (unsure)
     raise_to   owner | skipper, for a raise (`manager` before rename S5, and the owner's name before
                the scrub: stalls.jsonl keeps both, read forever — only the skipper's is matched)
@@ -150,7 +150,7 @@ SLEEP_AFTER = 2 * 600   # two of dispatch-queue's sweeps, as its queue-silent ca
 GONE_ENDS = re.compile(r"^(?:tidied: its claude was gone|claude exited by itself)")
 LIMIT_END = "its last turn hit a usage limit"
 
-ACTIONS = {"S1": "retry", "S2": "start", "S4": "relaunch"}
+ACTIONS = {"S1": "retry", "S2": "start", "S3": "retry", "S4": "relaunch"}
 WONT_START = "skipper won't start"   # skipper-resilience S5's class: a scope's skipper failed three starts (raised)
 CANARY_DEAD = "start path dead"      # orca-launcher S7's class: a canary beat is outside its window, or its run reached no first turn (raised)
 CANARY_TIMEOUT = 135                 # `clock canary check`: two Orca CLI reads of 60 s each and two 5 s sysctl
@@ -1075,7 +1075,17 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                     ev.append("cut before reading its check pid %s%s" % (c.get("pid"), ", out %s" % c["out"] if c.get("out") else ""))
             if cut.get("limit"):
                 ev.append("cut at a usage limit: %s" % cut["limit"])
-            stalls.append(_stall("S3", host, st, name, "max lifetime", ev, now, since))
+            # the cap fires whatever the session's status, inside a closing line's idle minute (autofinish-run's
+            # cut_reason): a run that ended done, handed over, waiting or asking is raised as before S13, never
+            # retried from its brief — the closing-line rules below never see an S3
+            said = kind or ("handed" if _handed_reply(text, kind) else None)
+            closed = bool(said) or (repo, st.get("branch")) in asked
+            if closed:
+                ev.append("raised, never retried: %s" % (
+                    "its last reply ended on a closing line (%s)" % said if said else "its D-items are open asks"))
+            stalls.append(_stall("S3", host, st, name, "max lifetime", ev, now, since, owner=f.get("owner"),
+                                 **({"action": "raise"} if closed else {}),
+                                 **({"limit": True} if cut.get("limit") else {})))
             continue
         if not ended and alive:
             state = s.get("state")

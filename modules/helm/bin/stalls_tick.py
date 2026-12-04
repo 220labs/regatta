@@ -8,6 +8,9 @@ docs/chain-manager-2026-10-11.md section 4 and E3; D4 = C, the owner 2026-10-14,
 
 What it may do (A1/A2), everything else raised (A3, a card and a line, nothing called):
     S1   a build step gone without an end: re-dispatched fresh from its brief with a note
+    S3   a run cut at its max lifetime: retried as S1 is (issue loop S13, docs/issue-loop-2026-11-21/settled.md
+         "the tick's retry, as for a run gone"); raised when its last reply ended on a closing line or its
+         D-items are open asks
     S2   a step whose --next the run cap refused: its next step started once the cap has room
     S4   a launch stopped by the network, sleep, a usage limit or the lifetime cap: `autofinish-run <worktree> --by chain`
          (on a usage limit: `--skip-login <stopped login>`, or `--by lander --road limit` when origin lacks HEAD)
@@ -24,8 +27,8 @@ What it may do (A1/A2), everything else raised (A3, a card and a line, nothing c
          when none is live YARD_START_WAIT after the first note
     ?    a run the rules cannot tell (stalls.py's `unsure`, action `classify`): `bin/gate classify`
          at site plan.stall answers yes (retry it as S1) or no (raise it). S3, S5, S6 and S7 are
-         never classified: their class already says a person decides (a gate, a WAITING line, a
-         lifetime cap, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
+         never classified: their class already says what happens (S3 its retry, a gate, a WAITING
+         line, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
     S5   a landing stop of a lander road's class (login, G4, a review stop past its loop), and a ready PR `pr stuck`
          lists: the lander's road (stuck-ships S3, bin/lander_tick.py), where the relaunch gate (autofinish's `armed`
          or `landings`) is on here; there `--dry-run` also runs `pr stuck --dry-run`, which reads GitHub
@@ -1406,7 +1409,7 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 # One issue per key at a time. Three kinds are wanted, on this host's own store only:
 # (each `after` below is the default; the ladder's rungs set it, a skipper's question never under
 # RELAY_UNANSWERED; a message whose rungs have no road is unrouted once its first rung is due)
-#     stall  a decision whose verdict is raise (dry or not), first seen ESCALATE_AFTER ago — S3, S5, S6, S7,
+#     stall  a decision whose verdict is raise (dry or not), first seen ESCALATE_AFTER ago — S3 cut after a closing line or with open asks, S5, S6, S7,
 #            `skipper won't start`, `start path dead` (a canary beat that fails, orca-launcher S7: G2's
 #            raise is the hourly beat's window plus the tick plus these 10 minutes), a spent or refused retry, an unsure one the classifier refused — but
 #            never one raised to a live skipper (it hears it), nor a class in NEVER

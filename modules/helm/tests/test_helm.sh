@@ -1413,10 +1413,17 @@ PY
   has "$(got "print([x['title'] for x in d['stalls'] if x['topic']=='gone-step'][0])")" "gone-step · S1 gone 2h" "  its title says how long"
   check "$(got "s=[x for x in d['stalls'] if x['class']=='S2'][0]; print(s['action'], any(e.startswith('runs busy now: ') for e in s['evidence']))")" "start True" \
     "  S2: start, with dispatch-rc live --no-reap's count"
-  check "$(got "s=[x for x in d['stalls'] if x['class']=='S3'][0]; print([e for e in s['evidence'] if e.startswith('cut ')])")" \
+  # S3 whose run had written its done line: the cap cut it inside the idle minute — raised, never retried (issue loop
+  # S13). A newer record on done-step's branch, judged once and removed: the shared fixture's counts below stay
+  rec 6b-lifedone.json done-step started=$((now-3000)) ended=$((now-1800)) "end_reason=max lifetime 8.0 h"
+  ld=$(STALLS_PEERS=buildbox=fake STALLS_SSH="$T/ssh-ok" python3 "$B/stalls.py" --json)
+  rm -f "$R/6b-lifedone.json"
+  check "$(echo "$ld" | python3 -c "import json,sys; d=json.load(sys.stdin); s=[x for x in d['stalls'] if x['topic']=='done-step'][0]; print(s['class'], s['action'], [e for e in s['evidence'] if e.startswith('raised, never retried')])")" \
+    "S3 raise ['raised, never retried: its last reply ended on a closing line (done)']" "  S3 cut inside a done line's idle minute: raised, never a retry of finished work"
+  check "$(got "s=[x for x in d['stalls'] if x['topic']=='lifetime-step'][0]; print([e for e in s['evidence'] if e.startswith('cut ')])")" \
     "['cut its check pid 4242, out /tmp/ck5', 'cut at a usage limit: You have hit a limit']" "  S3: what the cap cut, from the record's cut (yard-followups)"
-  check "$(got "s=[x for x in d['stalls'] if x['class']=='S3'][0]; print(s['host'], s['action'], s['column'], s['since'] > 0)")" "buildbox raise Needs Sam True" \
-    "  S3: read on buildbox through ssh, its digit-string start typed, raised"
+  check "$(got "s=[x for x in d['stalls'] if x['topic']=='lifetime-step'][0]; print(s['host'], s['action'], s['column'], s['since'] > 0, s.get('limit'))")" "buildbox retry Blocked True True" \
+    "  S3: read on buildbox through ssh, its digit-string start typed, retried like S1 (issue loop S13)"
   check "$(got "s=[x for x in d['stalls'] if x['class']=='S4'][0]; print(s['action'], s['key'][1], s['key'][2] == '$tip', s['worktree'].endswith('/net'))")" \
     "relaunch claude/t/2026-10-14-net-launch True True" "  S4: relaunch, keyed (host, branch, tip), the last stop of its branch counts"
   check "$(got "print(sorted(x['rule'] for x in d['stalls'] if x['class']=='S5'))")" "['S4 stop, but the tip moved since (1111111 → ${tip:0:7})', 'WAITING line', 'gate G1r']" "  S5: a gate (the review's G1r too, its branch's last stop); a WAITING line that quotes an API error is no S4 (R4); nor a network stop on a tip that moved"
@@ -4752,10 +4759,25 @@ import stalls
 real_lb = stalls._load_bin; stalls._load_bin = lambda name: None
 out.append("noruns:%s" % sorted(k for k, v in stalls.judge(peer=False)["unread"].items() if v))
 stalls._load_bin = real_lb
+# S3 max lifetime retries, raises once spent, and closes on proof once cleared (issue loop S13)
+del calls[:]
+s3_stub = dict(stall("S3", "s3-life", action="retry", branch="claude/t/life", repo="demo"), depth=1)
+m0 = st.Memory([])
+d0 = st.decide(s3_stub, m0, 100000, "armed")
+m2 = st.Memory([{"key_kind": "step", "key": s3_stub["key"], "action": "retry", "run": "r", "t": 100100},
+                {"key_kind": "step", "key": s3_stub["key"], "action": "retry", "run": "r", "t": 100200}])
+d2 = st.decide(s3_stub, m2, 101500, "armed")
+st.escalate({"hosts": [me]}, [(s3_stub, d2, True)], m2, 101500, mode_now="armed")
+s3i = last_of("s3-life")["issue"]
+run([], 101800); run([], 102500)
+s3c1 = sum(1 for c in calls if c[:2] == ("closed", s3i))
+run([], 103000)
+s3c2 = sum(1 for c in calls if c[:2] == ("closed", s3i))
+out.append("s3:%s:%s:%d:%d" % ("redispatch 1 of 2" in (d0.get("why") or ""), d2.get("action"), s3c1, s3c2))
 print(" ".join(out))
 PY
 check "$(env -u CLAUDE_CODE_SESSION_ID HOME="$S8/home" REGATTA_CONFIG="$S8/cfg" STALLS_ESCALATIONS="$S8/unit.jsonl" STALLS_STATE_DIR="$S8/unit-st" PLANS_DIR="$S8/empty" python3 "$S8/unit.py" "$B"
-)" "from:True was:2 card:True late:0:True unrouted:0 routed:5:True unread:1 moved-clear:True guarded-since:cleared older:True:True faults:['c1'] absent:0:1 partial:1:2 back-partial:True:True:True back-carded:True:True ship:False half:False:{}:['KeyError'] yard:['laptop-x'] banner:banner failed: FileNotFoundError noruns:['canary', 'launches', 'orca', 'queue', 'skippers']" \
+)" "from:True was:2 card:True late:0:True unrouted:0 routed:5:True unread:1 moved-clear:True guarded-since:cleared older:True:True faults:['c1'] absent:0:1 partial:1:2 back-partial:True:True:True back-carded:True:True ship:False half:False:{}:['KeyError'] yard:['laptop-x'] banner:banner failed: FileNotFoundError noruns:['canary', 'launches', 'orca', 'queue', 'skippers'] s3:True:raise:1:1" \
   "a second move's from-class; a followed issue closed once more then carded; no call near the kill time; unrouted calls nothing, then 5 a pass; an unread source keeps its keys; a move whose new issue never opened closes the first at its clear; a block guarded since says nothing; a second move carries the older open issue and its clear closes it; a banner retry is no card, a closed card names the issue left open and ages out; refused passes keep the absence clock; a close retry closes only what failed; back before that retry reopens its own and closes the followed; back after a carded close carries it; a ship that raises costs its keys, all of them, and names its error's class; a yard acts on its own store; no osascript fails the banner; no wharf-runs reads as nothing read"
 
 echo "  the notify ladder (charterer S3): rungs per kind, quiet hours, the cap, withdraw on answer"

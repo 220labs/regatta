@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `stalls.py` (issue loop S13): `S3` (`max lifetime`) retries via `ACTIONS` (`"S3": "retry"`, carrying `owner` and `cut.limit` when present) so the tick retries lifetime ends and closes escalated S3 issues on proof as it closes `S1` run-gone issues; a run the cap cut after a closing line or with open asks is still raised, never retried.
 - The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
   account-drain S3): a preference walks on at fire time.
 
