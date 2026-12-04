@@ -81,7 +81,10 @@ tenant folder, and each workspace holding one, in that profile. A tenant's login
 any repo no other tenant holds — so make your private repos a tenant of your own logins, as above,
 and they are off an organisation's seat. Nothing bans a repo from a login: there is no deny list
 (a row's old `"repos": {"deny": …}` is read by nothing since 2026-11-03, bar an entry naming a vault no tenant holds, which keeps
-the vault off that row until one does, and `account doctor` names it), and which login takes free work first is the registry's order. An entry is a repo key or a
+the vault off that row until one does, and `account doctor` names it). Free work follows the registry's order in drain
+mode `off` or `advise`; `on` tries own rows, open secondaries, then loans, by pressure within those groups, with the
+primary last and registry order for ties. `advise` logs that proposed order without applying it. `account pick --prefer
+LABEL` tries that row under every normal refusal before walking on, in every mode. Ships keep their order. An entry is a repo key or a
 glob (`*` spans `/`).
 
 To keep the list apart from the registry (in a private drive, say), write the tenants file

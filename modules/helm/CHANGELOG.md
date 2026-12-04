@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
+  account-drain S3): a preference walks on at fire time.
+
 - Backlog keeps a duplicate bug Key's issue identity across scoped reads, including when another member is
   fenced. A label confirmed by the desk's read-back and later removed says removed even after a lost write
   reply; the README describes the Course exception for releasing an existing bug hold.

@@ -3119,19 +3119,35 @@ grep -q "^ACCOUNT_OVERDRAW_PICK=" "$T/env.calls"; check "$?" "1" "  and never th
 STUB_ACCT=f DISPATCH_LOG="$T/acct-over2.log" AR
 check "$(grep -c 'overdraw-log' "$T/acct.calls")" "0" "a pick with room: nothing logged"
 : > "$T/acct.calls"
-ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account-why "test: exercise the named login" --account acct-c > /dev/null 2>&1
+ACCOUNT_OVERDRAW_PICK='{"account":"acct-c","week":95}' DISPATCH_LOG="$T/acct-over3.log" DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox "$B/dispatch" $BR --repo "$T/repo" --headless --account-why "test: exercise the named login" --account-pin acct-c > /dev/null 2>&1
 has "$T/acct.calls" 'overdraw-log stdin {"account":"acct-c","week":95}' "a launcher's overdraw (ACCOUNT_OVERDRAW_PICK) is logged at the start too"
 : > "$T/env.calls"
 STUB_ACCT=none CLAUDE_CONFIG_DIR="$HOME/.claude-pro" DISPATCH_LOG="$HOME/acct4.log" AR
 has "$HOME/acct4.log" "== account: no account registry here — the login this run was started with" "exit 4 (no registry): as before"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.claude-pro$" "$T/env.calls"; check "$?" "0" "  the caller's login kept"
 : > "$T/env.calls"
-DISPATCH_LOG="$HOME/acct5.log" AR --account-why "test: exercise the named login" --account acct-c
-has "$HOME/acct5.log" "== account acct-c ($HOME/.acct-c): as asked" "--account LABEL: that row"
+STUB_ACCT=f DISPATCH_LOG="$HOME/acct5.log" AR --account-why "test: exercise the named login" --account acct-c
+has "$HOME/acct5.log" "== account acct-c ($HOME/.acct-c): week 10% < 90%" "--account LABEL: the preferred row"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  its config dir"
-has "$T/acct.calls" "account limits acct-c --repo $T/repo --json" "  read with the repo, so its tenancy counts"
+has "$T/acct.calls" "--prefer acct-c" "  the guarded walk takes the preference at fire time"
+# a resumed session's transcript sits in one login's dir: a named login on --start --resume stays a bind (keel's wake)
+: > "$T/acct.calls"
+DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-resume.log" "$B/dispatch" --start go "$T/repo" "again · acctres" \
+  --resume 11111111-2222-4333-8444-555555555556 --account-why "test: the transcript's login" --account acct-c --headless > /dev/null 2>&1
+has "$T/acct.calls" "account limits acct-c" "a --start --resume naming a login judges that row as a bind"
+hasnt "$T/acct.calls" "--prefer acct-c" "  never a preference the walk could leave"
+# a named login made a preference asks no overdraw: main's named road refused past the soft bar (the S3 build review)
+: > "$T/acct.calls"
+STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-startpref.log" "$B/dispatch" --start go "$T/repo" "again · acctpref" \
+  --account-why "test: a named login" --account acct-c --headless > /dev/null 2>&1
+has "$T/acct.calls" "--prefer acct-c" "a --start naming a login prefers it at the pick"
+hasnt "$T/acct.calls" "--overdraw" "  and asks no overdraw, which only its own auto may"
+: > "$T/acct.calls"
+STUB_ACCT=f DISPATCH_LOG="$T/acct-highpref.log" AR --priority high --account-why "test: a named login" --account acct-c > /dev/null 2>&1
+has "$T/acct.calls" "--prefer acct-c" "a high build naming a login prefers it"
+hasnt "$T/acct.calls" "--overdraw" "  and asks no overdraw either"
 : > "$T/claude.calls"
-STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account-why "test: exercise the named login" --account acct-c
+STUB_LIMITS=denied DISPATCH_LOG="$HOME/acct6.log" AR --account-why "test: exercise the named login" --account-pin acct-c
 has "$HOME/acct6.log" "FAILED: --account acct-c: repo is own's: it runs on acct-a only (tenants) — run it on a login named there, or with no --account (pick walks to one); not running" "a named account in another tenant's repo: refused"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 STUB_LIMITS=ending DISPATCH_LOG="$T/acct7e.log" AR --account-why "test: exercise the named login" --account acct-c --force
@@ -3154,8 +3170,8 @@ STUB_NOISE="account: a warning" STUB_ACCT=acct-a CLAUDE_CONFIG_DIR="$HOME/.claud
 has "$HOME/acctn2.log" "== account acct-a: week 20% < 95%" "  bound still picks the row"
 grep -q "^CLAUDE_CONFIG_DIR=" "$T/env.calls"; check "$?" "1" "  on the default dir, not the caller's"
 : > "$T/env.calls"
-STUB_NOISE="account: a warning" DISPATCH_LOG="$HOME/acctn3.log" AR --account-why "test: exercise the named login" --account acct-c
-has "$HOME/acctn3.log" "== account acct-c ($HOME/.acct-c): as asked" "  --account LABEL still runs there"
+STUB_NOISE="account: a warning" STUB_ACCT=f DISPATCH_LOG="$HOME/acctn3.log" AR --account-why "test: exercise the named login" --account acct-c
+has "$HOME/acctn3.log" "== account acct-c ($HOME/.acct-c): week 10% < 90%" "  --account LABEL still runs there"
 grep -q "^CLAUDE_CONFIG_DIR=$HOME/.acct-c$" "$T/env.calls"; check "$?" "0" "  with its config dir"
 : > "$T/claude.calls"
 STUB_ACCT=junk DISPATCH_LOG="$HOME/acctn4.log" AR
@@ -3167,7 +3183,7 @@ for badpick in crashed empty invalid; do
   check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started ($badpick)"
 done
 : > "$T/claude.calls"
-STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account-why "test: exercise the named login" --account claude-x
+STUB_LIMITS=fail DISPATCH_LOG="$HOME/acctn5.log" AR --account-why "test: exercise the named login" --account-pin claude-x
 has "$HOME/acctn5.log" "FAILED: --account claude-x: account: no such label claude-x; not running" "a failed --account quotes its stderr"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" --force >/dev/null 2>&1; check "$?" "2" "--force without --account LABEL is refused"
@@ -3276,7 +3292,7 @@ STUB_ACCT=tok AR --needs chrome --dry-run > "$T/acct-tok3.log" 2>&1
 has "$T/acct.calls" "--chrome" "  --needs chrome passes --chrome to account pick"
 has "$T/acct-tok3.log" "account acct-c" "  and walks past the token row onto an OAuth row"
 : > "$T/claude.calls"
-STUB_LIMITS=tok AR --account acct-tok --needs chrome --dry-run > "$T/acct-tok4.log" 2>&1
+STUB_LIMITS=tok AR --account-pin acct-tok --needs chrome --dry-run > "$T/acct-tok4.log" 2>&1
 has "$T/acct-tok4.log" "DRY RUN: refused — --account acct-tok: token login cannot serve Claude in Chrome (--needs chrome)" \
   "  --account <token-row> --needs chrome is refused cleanly"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
@@ -3331,10 +3347,10 @@ STUB_ACCT=f STUB_ROOM=full DISPATCH_LOG="$T/room3.log" PR $PA
 has "$T/room3.log" "FAILED: no account may run this now — acct-p: no Fable on its plan (pro): --room fable; acct-a: Fable's week 100% ≥ 95%" "no login with Fable room: refused, each login's reason"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  nothing started"
 : > "$T/acct.calls"
-STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account-why "test: exercise the named login" --account acct-c
+STUB_LIMITS=nofable DISPATCH_LOG="$T/room4.log" PR $PA --account-why "test: exercise the named login" --account-pin acct-c
 has "$T/room4.log" "== tier principal-architect: fable xhigh; asked, not what ran: acct-c has no Fable on its plan (pro), so this run is not Fable at xhigh as its tier asks" "a named --account whose plan lacks Fable: the tier line says what ran"
 has "$T/acct.calls" "account limits acct-c --repo $T/repo --json --cached" "  read from its cached limits"
-STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account-why "test: exercise the named login" --account acct-c
+STUB_LIMITS=fable DISPATCH_LOG="$T/room5.log" PR $PA --account-why "test: exercise the named login" --account-pin acct-c
 has "$T/room5.log" "== tier principal-architect: fable xhigh; on acct-c, Fable on its plan (its week 37%)" "a named --account with Fable on its plan: said so"
 STUB_ROOM=none DISPATCH_LOG="$T/room6.log" PR $PA
 has "$T/room6.log" "== tier principal-architect: fable xhigh; on the login this run was started with (no account pick), its Fable room unknown" "no registry: the tier line says the room is unknown"
@@ -6008,7 +6024,7 @@ nr=$(grep -c '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl")
 python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
 check "$(( $(grep -c '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl") - nr )) $(grep '"event": "no-room"' "$HA/Library/Logs/claude-weekly/queue.jsonl" | tail -1 | python3 -c 'import json, sys; print(len(json.loads(sys.stdin.read())["keys"]))')" \
   "1 3" "item 18: a full host's pass: one no-room line naming the three entries, not one each"
-check "$(sed -n '/^queue_args() {/,/^}/p' "$B/dispatch" | grep -o -- '--arg=--[a-z-]*' | sed 's/^--arg=//' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')" \
+check "$(sed -n '/^queue_args() {/,/^}/p' "$B/dispatch" | grep -o -- '--arg=--[a-z-]*' | sed 's/^--arg=//' | grep -v '^--login-pin$' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')" \
   "$(qload '" ".join(sorted(set(q.FLAGS) - {"--login-pin", "--resumed"}))')" "item 17: every user flag is carried by queue_args and accepted by FLAGS"
 # the other two roads of the same flags: the --on command and the one-shot's plist (which carries the mode
 # as DISPATCH_MODE in its environment); a flag FLAGS names that one of them drops is dropped silently there
@@ -6023,7 +6039,7 @@ def road(start, end):
     return set(re.findall(r"--[a-z][a-z-]*", m.group(0))) if m else set()
 on = road(r'cmd="\$\{skenv# \}', r'cmd="\$cmd --dry-run"')
 pl = road(r'args="<string>\$jobbin</string>', r'<string>--priority</string>')
-user_flags = set(q.FLAGS) - {"--login-pin", "--resumed"}
+user_flags = set(q.FLAGS) - {"--login-pin", "--login-prefer", "--resumed"}
 print("on: %s; plist: %s" % (" ".join(sorted(user_flags - on)) or "-", " ".join(sorted(user_flags - {"--mode"} - pl)) or "-"))
 PY
 check "$(python3 "$T/roads.py" "$QB" "$B/dispatch")" "on: -; plist: -" "  …and the --on command and the plist carry every one too (the plist's mode in its environment)"
@@ -7445,7 +7461,11 @@ e = {"id": "e-lim-high", "key": key, "repo": q.repo_word(wt), "branch": br, "top
      "priority": "high", "state": "running", "running_on": "laptop", "claimed_by": "laptop",
      "claimed_at": t0 - 300, "seen_at": t0 - 10, "session": sid, "host": "", "queued_at": t0 - 400,
      "after": ["claude/laptop/2026-11-14-pred"],
-     "args": ["--model", "opus", "--priority", "high", "--after", "claude/laptop/2026-11-14-pred"], "env": {}}
+     "account": "acct-a", "account_why": "a stand-in reason",
+     # the preference before --after, which no real entry's args hold (the validator refuses it) and which ends
+     # login_preferred's flag walk
+     "args": ["--model", "opus", "--priority", "high", "--account", "acct-a", "--login-prefer",
+              "--account-why", "a stand-in reason", "--after", "claude/laptop/2026-11-14-pred"], "env": {}}
 f.do([{"op": "put", "key": key, "entry": e}], "seed")
 
 proc = subprocess.Popen(["sleep", "60"])
@@ -7571,6 +7591,8 @@ proc.kill(); proc.wait()
 
 rec_after = d.load(st_path)
 ent_after = q.Fleet(q_url).entries().get(key) or {}
+assert not ent_after.get("account") and "--account" not in ent_after.get("args", []), ent_after
+assert not ent_after.get("account_why") and "--account-why" not in ent_after.get("args", []), ent_after
 ex_lines = [json.loads(line) for line in open(os.path.join(ha, "exhaustion.jsonl")) if line.strip()]
 pick_env = dict(os.environ, ACCOUNTS_FILE=accts_file, ACCOUNT_LOGINS=logins_file)
 pick = subprocess.run([sys.executable, acct_path, "pick", "--json"], env=pick_env, capture_output=True, text=True)

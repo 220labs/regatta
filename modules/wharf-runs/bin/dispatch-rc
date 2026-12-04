@@ -3766,7 +3766,8 @@ def power_start():
 
 def requeue_limit(path, st, lim, why="limit"):
     """End and re-queue a build run whose last turn hit a usage limit (`dispatch --requeue <topic> --repo <repo>
-    --why limit`), keeping its priority so another login or host can take it. WHY "login" is the same for a login
+    --why limit`), keeping its priority so another login or host can take it. The queue drops an account preference
+    on this road; only an explicit login bind stays. WHY "login" is the same for a login
     signed out or past its end date (login_stop_end). True when it re-queued and ended the
     run; None while another requeue holds the host lock or the stop cleared (re-read next pass); False for a probe, a landing
     (`finish-…`) or `--start` run (no `brief`), or when no queue home is set."""

@@ -7767,12 +7767,18 @@ qrows = stalls.judge_queue_accounts("testhost", q, 1700000600)
 qrows[0]["title"] = stalls.title(qrows[0], 1700000600)
 print("queue-acct:", len(qrows), qrows[0]["class"], qrows[0]["topic"], qrows[0]["action"], qrows[0]["raise_to"],
       qrows[0]["suggested"], qrows[0]["key_kind"])
+# account-drain S3: a preference (--login-prefer) walks on at fire time and waits on no login, so it is no card;
+# a later --login-pin binds again, and a note's text is no routing word
+print("queue-prefer:", stalls._entry_preferred(["--account", "acct-cool", "--login-prefer"]),
+      stalls._entry_preferred(["--account", "acct-cool", "--login-prefer", "--login-pin"]),
+      stalls._entry_preferred(["--note", "--login-prefer", "--account", "acct-cool"]))
 PY
 check "$(REGATTA_CONFIG="$SLC" STALLS_REPOS="$SLR" STALLS_DISPATCH_QUEUE="$SL/dq-cool" STALLS_ACCOUNT="$SL/acct-cool" SURFACES_HOST=testhost python3 "$SL/check_s2.py" "$B" "$SLR")" \
 "launches: ('S5', 'limit') ('S5', 'limit') ('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap') ('S5', 'WAITING line') ('S5', 'login')
 cuts: ('S4', 'stopped: the network, sleep, a usage limit or the lifetime cap') ('S5', 'cut at the lifetime cap with work origin lacks: for the owner')
 s1-limit: True None True True True bound True
-queue-acct: 1 S6 cool-step raise owner dispatch claude/t/2026-11-02-cool-step --account auto queue-account" \
+queue-acct: 1 S6 cool-step raise owner dispatch claude/t/2026-11-02-cool-step --account auto queue-account
+queue-prefer: True False False" \
   "S5 files limit stops outside NET_RE as limit; a lifetime-cap cut is S4 while origin holds its head, the owner's S5 once not; S1 limit stops re-dispatch unpinned with --account auto; queued cooling-down --account listed as owner S6"
 # a cut mid-cherry-pick is the owner's; a cut whose check the cap cut still runs waits, for as long as dispatch-rc's
 # check grace and read time, then is the owner's; a cut another host ran waits as long, then is S4 (finish-turn-end)

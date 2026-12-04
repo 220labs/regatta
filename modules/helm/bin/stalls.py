@@ -2065,6 +2065,23 @@ def _entry_account(args):
     return vals[-1].strip() if vals else ""
 
 
+def _entry_preferred(args):
+    """account-drain S3: `--login-prefer` marks the login a preference, which walks on at fire time and never waits on
+    it; a later `--login-pin` binds. A free-text value (a note, a reason) is no routing word, as in dispatch-queue's
+    login_preferred."""
+    if not isinstance(args, list):
+        return False
+    pref = False
+    for i, f in enumerate(args):
+        if i and args[i - 1] in ("--note", "--model-why", "--account-why"):
+            continue
+        if f == "--login-prefer":
+            pref = True
+        elif f == "--login-pin":
+            pref = False
+    return pref
+
+
 def judge_queue_accounts(host, queued, now):
     """S6, raised (stuck-ships S2, revision 10): a queued build entry bound by `--account LABEL` to a login that is
     cooling down, listed once per (host, qid, label) as the owner's, suggesting `dispatch <branch> --account auto`."""
@@ -2103,7 +2120,7 @@ def judge_queue_accounts(host, queued, now):
         if not e.get("host") and str(e.get("from") or "").lower() != host.lower():
             continue
         acct = _entry_account(e.get("args"))
-        if acct and acct not in ("auto", "bound"):
+        if acct and acct not in ("auto", "bound") and not _entry_preferred(e.get("args")):
             cands.append((e, acct))
     if not cands:
         return []

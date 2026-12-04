@@ -130,7 +130,9 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
   hour (2026-11-11), with --refused-at EPOCH carrying the account result's observation time; without it
   the text's end is unknown. A carried --account LABEL is also stored as `account`: a login constraint independent
   of --pin's host or --prefer's host preference; each host skips it unless the login is set up and signed in there.
-  Named entries carry --login-pin so older claim readers reject them before starting a run.
+  Dispatch marks a preference with --login-prefer: every eligible host may claim it and its fire-time walk tries
+  that login first. A limit requeue drops it. Explicit and older binds carry --login-pin instead. Both markers make
+  older claim readers reject the entry before starting a run with different routing rules.
   S2 of docs/queue-no-eat-2026-11-16.md: --person is a person's word (refused to an unattended caller, in the cap's
   waiting words): it clears a parked ledger job and starts its step's budget again; --wake WORD clears a park whose
   named wake is WORD (answer, landed, a remedy's code). A put over a parked or landing ledger job that neither clears
@@ -561,6 +563,7 @@ FLAGS = {"--model": r"[A-Za-z0-9.\[\]_-]{1,40}", "--effort": r"low|medium|high|x
          "--background": r"allow|deny", "--account": r"[A-Za-z0-9_.@-]{1,60}", "--mode": r"default|ask|dnd|yolo",
          "--priority": r"low|normal|high|force", "--yolo": None, "--if-room": None, "--force": None, "--headless": None,
          "--login-pin": None,   # older claim readers reject independently pinned logins before starting them
+         "--login-prefer": None,   # older claim readers must not turn an account preference into a bind
          # a confidential origin by its marker only: the entry is pushed, and a scope's name never is (S5)
          "--origin": r"confidential:[0-9a-f]{8}",
          # the entry's needs again as a flag (S5): a host whose claimable predates S5 skips an entry carrying a flag
@@ -5140,6 +5143,8 @@ def apply_op(entries, op):
             cur["args"] = op["args"]
             for field in ("model_why", "account_why"):
                 cur[field] = (pair_values(cur["args"], "--" + field.replace("_", "-")) or [""])[-1]
+        if op.get("drop_account"):
+            cur["account"] = cur["account_why"] = ""
         if op.get("arm_step") and ARM_STEP.fullmatch(str(op["arm_step"])) and (cur.get("env") or {}).get("DISPATCH_ARM"):
             cur["env"] = dict(cur["env"], DISPATCH_ARM_STEP=op["arm_step"])
         if op.get("force"):
@@ -7522,7 +7527,7 @@ def eligibility(e, h, feats=None):
         account = entry_account(e)
         if not isinstance(account, str) or (account and not re.fullmatch(FLAGS["--account"], account)):
             return "account is not a login label"
-        why_login = login_here(account) if account else None
+        why_login = login_here(account) if account and not login_preferred(e) else None
         if why_login:
             return why_login
     needs = e.get("needs") or []
@@ -7567,9 +7572,36 @@ def eligibility(e, h, feats=None):
 
 
 def entry_account(e):
-    """The login constraint, including entries put before it had its own field."""
+    """The named login (preference or constraint), including entries put before it had its own field."""
     args = e.get("args") if isinstance(e.get("args"), list) else []   # an entry is data any host may put
     return e.get("account") or (flag_values(args, "--account") or [""])[-1]
+
+
+def login_preferred(e):
+    """Only a flag in argument position counts: a note saying --login-prefer is no routing word."""
+    args, i, preferred = e.get("args") or [], 0, False
+    while isinstance(args, list) and i < len(args):
+        flag = args[i]
+        if flag == "--login-prefer":
+            preferred = True
+        elif flag == "--login-pin":
+            preferred = False
+        if not isinstance(flag, str) or flag not in FLAGS:
+            break
+        i += 2 if FLAGS[flag] is not None else 1
+    return preferred
+
+
+def unprefer_login(args):
+    """A stopped preference becomes auto, so the exhausted login cannot bind the next claim."""
+    out, i = [], 0
+    while i < len(args):
+        flag = args[i]
+        n = 2 if FLAGS.get(flag) is not None else 1
+        if flag not in ("--account", "--login-prefer", "--account-why"):   # the preference's reason goes with it
+            out.extend(args[i:i + n])
+        i += n
+    return out
 
 
 def vendor_login_refusal(args, env, arm_need=""):
@@ -7587,6 +7619,8 @@ def vendor_login_refusal(args, env, arm_need=""):
 def login_pin_args(args):
     """Older readers must reject a named-login entry before they can claim it with the old classifier."""
     out = list(args or [])
+    if login_preferred({"args": out}):
+        return out
     i, marked = 0, False
     while i < len(out):
         flag = out[i]
@@ -13774,7 +13808,7 @@ def cmd_requeue(a, ctx):
                 k = key_of(str(Path(st["repo"]).resolve()), br)
                 es = [{"key": k, "running_on": h, "session": st.get("session"), "state": "running", "synth": True}]
         e = es[0] if es else None
-        login_pinned = bool((e and (e.get("pin_kind") == "login"
+        login_pinned = bool((e and not login_preferred(e) and (e.get("pin_kind") == "login"
                                     or (flag_values(e.get("args") or [], "--account") or [""])[-1] not in ("", "auto", "bound")))
                             or st.get("pin"))
         if (e and (e.get("host") or "").lower() == h and (not limit or login_pinned)) or (limit and login_pinned):
@@ -13850,6 +13884,9 @@ def cmd_requeue(a, ctx):
                   **({"keep_priority": True} if limit else {"force": True}), **({"login": True} if login else {})}
             if not e.get("synth"):
                 op["args"] = run_flags(e.get("args"), st, (e.get("env") or {}).get("DISPATCH_ARM"))
+                if limit and login_preferred(e):
+                    op["args"] = unprefer_login(op["args"])
+                    op["drop_account"] = True
                 # the cut run's step goes on kept from its first started session: a --next's `new` left in the entry
                 # would end the step's walk at the requeued run's row, should it never start
                 if (e.get("env") or {}).get("DISPATCH_ARM") and arm_word(st) and kept_first(st):

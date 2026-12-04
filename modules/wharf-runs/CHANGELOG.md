@@ -15,6 +15,17 @@
   agy builder) until tenancy reads and `--label` restores it. With tenancy handed, such a login a tenant on the Mac
   confines is held the same way, as the handover carries no Codex confinement, and every such login is held where a
   tenant's confinement does not read (account's tenant_closed, one predicate with `trim_tenant`; TODO.md [node-employer-codex]).
+- `dispatch --account LABEL` (account-drain S3) prefers that login at fire time and walks on when it has no room.
+  Queue eligibility accepts hosts without the preferred login; a usage-limit requeue clears the preference from
+  both arguments and account metadata. `--account-pin LABEL` keeps an explicit bind; probes, forced named picks,
+  bound work and older queued binds retain their existing rules. New preference entries refuse older claim readers.
+  Both named forms take `--account-why`, and the preference's reason leaves with it at that requeue; an `--on HOST`
+  call carrying `--login-pin` first checks the peer knows it (exit 3, as for the reason flags).
+  A named login on `--start --resume` stays a bind (the transcript is that login's); `--account-pin` refuses
+  `auto` and `bound`.
+  A preference asks no overdraw (only the caller's own auto does), and clock's gates read `--account-pin` beside
+  `--account` (its reason, given twice, a confidential pass's login).
+
 - A diverged hold stays held until a read of origin answers: the sweep keeps it over an unread verdict, a silent origin
   marks a local reason unread, a put from another session keeps it on a typed pin, and `repin` refuses it; held_here's
   origin half is `origin_verdict`, and its fetch writes no FETCH_HEAD (model-pin-why's fourth landing).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """account — which login a session runs on: an ordered registry of accounts, walked by one pick.
 
-    account pick [--kind K] [--provider P] [--room fable] [--bound] [--remote-control] [--chrome] [--repo PATH|KEY] [--ship KEY] [--pinned] [--allow-overage] [--overdraw [--job TEXT]] [--for finish] [--json]   the first account with room; exit 3 if none; --pinned: --repo's worktree pin first
+    account pick [--kind K] [--provider P] [--room fable] [--bound] [--prefer LABEL] [--remote-control] [--chrome] [--repo PATH|KEY] [--ship KEY] [--pinned] [--allow-overage] [--overdraw [--job TEXT]] [--for finish] [--json]   the first account with room; exit 3 if none; --pinned: --repo's worktree pin first
     account overdraw-log                                         the pick's `overdraw` object on stdin, logged once its job started: overdraw.jsonl and the logbook
     account ships [--release KEY]                               the ships pinned to a login here; --release unpins one
     account pin [WORKTREE [LABEL | --release]] [--json]          a worktree's login here: every session `orca-claude` starts in it runs on LABEL (orca-logins S6); with no LABEL its pin, with none every pin
@@ -47,6 +47,12 @@ The registry: {"accounts": [{label, provider, home, rules, token_secret?, primar
 "capabilities": {provider: [kind, …]}}. Order is the walk order for free work; the one row with
 `primary: true` runs account-bound work (Remote Control, connectors, Artifact, Chrome, routines,
 every VS Code panel session). A step is free unless the caller says --bound.
+
+The drain walk (account-drain S3) orders ordinary picks from cached readings: own rows first, open secondaries
+before loans, pressure within that order, the primary last and registry order for ties. A loan holds back all room
+above its static lend bar until the controller supplies held room. In drain mode `advise` this order is logged only
+(`kind: walk`, no repo); `on` uses it, `off` keeps the registry's walk. Ships keep their existing order.
+`--prefer LABEL` tries that row first under every ordinary refusal, in every mode, then walks on.
 
 Token-backed Claude rows (`"token_secret": "<spec>"` in the registry): long-lived 1-year
 `claude setup-token` logins, delivered from the vault's `_secrets` folder into `<home>/.oauth-token`
@@ -5965,13 +5971,66 @@ def token_cap_refusal(remote_control=False, chrome=False):
     return None
 
 
+def walk_order(reg, rows, repo, own, t, finish=False):
+    """R12: own rows, then open secondaries, then loans; pressure within each, primary last.
+    Only cached limits order the walk. Its ordinary live probes and refusals still decide each start.
+    Until S4 supplies held room, a loan holds everything above its static lend bar.
+    """
+    def rank(a):
+        if a.get("primary"):
+            return (3, 0, 0)
+        loan = lends_for(reg, a, repo, own)
+        base = 0 if (own and own[1] == a["label"]) or own_tenant(reg, a, repo) else 2 if loan else 1
+        lim, at = limits(a, cached=True, reg=reg)
+        if not lim or not at or not may_overdraw(a, quiet=True) or not drain_rule(a):
+            return (base, 1, 0)
+        wk, end = lim.get("seven_day"), lim.get("seven_day_resets")
+        span = lim.get("seven_day_window_s") or SEVEN_DAY_S
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+               for v in (wk, end, at, span)) or not 0 < end - min(at, t) <= span:
+            return (base, 1, 0)
+        target = DRAIN_TO["landing" if finish else "build"]
+        available = min(target, lend_value(a)) if loan else target
+        pressure = max(0, available - wk) / ((end - min(at, t)) / 3600)
+        return (base, 0, -pressure)
+    # Python's stable sort leaves the owner's order as the tie-break, including rows with no reading/lift.
+    return sorted(rows, key=rank)
+
+
+def walk_note(rows, mode):
+    """An advisory or applied order, without a repo or any scope's work, once per order each log gap."""
+    try:
+        p = Path(core().LOG_DIR) / "drain.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        order = [a["label"] for a in rows]
+        with open(p, "a+b") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            at = int(now())
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - DRAIN_LOG_TAIL))
+            for line in reversed(f.read().decode("utf-8", "replace").splitlines()):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and r.get("kind") == "walk" and r.get("order") == order
+                        and r.get("mode") == mode and isinstance(r.get("at"), (int, float))
+                        and abs(at - r["at"]) < DRAIN_LOG_GAP):
+                    return
+            f.seek(0, os.SEEK_END)
+            f.write((json.dumps({"kind": "walk", "at": at, "host": drain_host(), "mode": mode,
+                                 "granted": mode == "on", "order": order}) + "\n").encode("utf-8"))
+    except (OSError, ValueError):   # a log failure cannot change a pick
+        pass
+
+
 def pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, allow_overage=False, room=None,
-         overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False):
+         overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False, prefer=None, walk=True):
     """_pick, and its walk's first drain line logged (drain_note: the lift `on` granted, or `advise` would have)."""
     _DRAIN_PICKS.clear()
     try:
         res = _pick(reg, kind, provider, bound, cached, repo, allow_overage, room, overdraw, finish, skip, landing,
-                    remote_control, chrome)
+                    remote_control, chrome, prefer, walk)
     except Short:
         drain_note(None)
         raise
@@ -5980,7 +6039,7 @@ def pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, al
 
 
 def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, allow_overage=False, room=None,
-          overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False):
+          overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False, prefer=None, walk=True):
     """→ (row, reason, skipped[(label, why)]). Raises Short(skipped) when none may run.
     repo: the path the step runs in; a row the repo is routed off (tenants) is skipped unprobed.
     landing: `--for finish`, receipt or not: a Claude row whose home lacks the /finish skill is skipped unprobed
@@ -6007,6 +6066,27 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
         raise Short([("registry", f"{own[0]}: no run picks a seat until it does")])
     if own and not any(a["label"] == own[1] for a in rows):
         raise Short([(own[1], f"scope {own[0]} runs on {own[1]}, which is no enabled {prov} account in {REGISTRY}")])
+    mode, _ = drain_mode()
+    if walk and not bound and mode != "off":
+        # Do not even read a fenced row's cache for ordering. The loop below still reports its refusal.
+        allowed = [a for a in rows if (not own or own[1] == a["label"]) and not denied(a, repo)
+                   and not confined_out(reg, a, repo, bare=True)]
+        try:
+            ordered = walk_order(reg, allowed, repo, own, t, finish)
+        except (OSError, ValueError, TypeError, OverflowError):
+            ordered = None   # unread ordering data changes no live walk, even in advise
+        if ordered is not None:
+            if prefer:
+                ordered.sort(key=lambda a: a["label"] != prefer)
+            walk_note(ordered, mode)
+            if mode == "on":
+                rows = ordered + [a for a in rows if a not in allowed]
+    if prefer and not bound:
+        if not any(a["label"] == prefer for a in rows) and "--json" not in sys.argv:   # a --json caller may merge stderr
+            # a preference walks on (R17): a label this host's registry lacks (a node holds only its signed-in rows),
+            # a disabled row or another provider's is said once, never an exit that would skip the host for an hour
+            print(f"account: --prefer {prefer}: no enabled {prov} row here — walking on", file=sys.stderr)
+        rows = sorted(rows, key=lambda a: a["label"] != prefer)
 
     def ordered_over():
         return [o[1] for o in sorted(over_ranked, key=lambda x: x[0])]
@@ -7670,7 +7750,7 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
                     # and as pick walks it: another row with room runs before an unread tenant login (tenant-unknown-last)
                     try:
                         alt = pick(reg, kind, provider, False, cached, repo, allow_overage, room, finish=finish,
-                                   skip=skip, landing=landing, remote_control=remote_control, chrome=chrome)
+                                   skip=skip, landing=landing, remote_control=remote_control, chrome=chrome, walk=False)
                     except Short:
                         alt = None
                     if alt and alt[0]["label"] != a["label"] and not alt[1].startswith("limits unknown"):
@@ -7692,7 +7772,7 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
         elif pinned:
             moved = f"{pinned.get('label')} is no row any more"
         a, why, skipped = alt or pick(reg, kind, provider, False, cached, repo, allow_overage, room, finish=finish,
-                                      skip=skip, landing=landing, remote_control=remote_control, chrome=chrome)
+                                      skip=skip, landing=landing, remote_control=remote_control, chrome=chrome, walk=False)
         if pin:
             ships[key] = {"label": a["label"], "at": int(now())}
             write_json(SHIPS, ships)
@@ -9045,6 +9125,7 @@ def main(argv):
     p.add_argument("--provider")
     p.add_argument("--room", help="fable: only a row whose plan carries Fable with room in its week (header, \"Room\")")
     p.add_argument("--bound", action="store_true")
+    p.add_argument("--prefer", metavar="LABEL", help="try this login first, then the ordinary walk with every refusal kept")
     p.add_argument("--remote-control", action="store_true", help="skip token logins, which cannot serve Remote Control")
     p.add_argument("--chrome", action="store_true", help="skip token logins, which cannot serve Claude in Chrome")
     p.add_argument("--repo")
@@ -9552,6 +9633,8 @@ def main(argv):
     skip = [x.strip() for x in re.split(r"[,\n]", args.skip) if x.strip()]
     if args.pinned and (args.ship or args.bound or not args.repo):
         sys.exit("account: --pinned takes --repo (the session's start folder), and neither --ship nor --bound")
+    if args.prefer and (args.ship or args.bound or args.pinned):
+        sys.exit("account: --prefer takes neither --ship, --bound nor --pinned")
     if args.pinned and (args.kind or args.provider or args.room or skip or args.allow_overage or args.overdraw
                         or args.purpose != "build"):
         # a pin answers before them, so each would be dropped unsaid (the landing review of orca-logins S6, pick A)
@@ -9571,7 +9654,7 @@ def main(argv):
         else:
             a, why, skipped = pick(reg, args.kind, args.provider, args.bound, args.cached, args.repo,
                                    args.allow_overage, args.room, overdraw=args.overdraw, finish=finish, skip=skip,
-                                   landing=landing, remote_control=args.remote_control, chrome=args.chrome)
+                                   landing=landing, remote_control=args.remote_control, chrome=args.chrome, prefer=args.prefer)
         if a.get("provider") == "antigravity" and not (isinstance(a.get("email"), str) and a["email"].strip()):
             _, lg_err = _logins_for_row()
             if lg_err:

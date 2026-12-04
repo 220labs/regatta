@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `account pick` (account-drain S3) computes the base walk and pressure from cached readings, with registry order
+  for ties and the primary last. Drain mode `advise` logs the proposed order only, `on` uses it, and `off` leaves
+  the walk alone. Ships keep their order. `--prefer LABEL` tries that row under every normal refusal, then walks on;
+  a label this host's registry lacks, a disabled row or another provider's is said on stderr and walked past.
+  The hosts page reads a preference as no login pin.
+
 - `health --ff-only` (evolve-in-place): stages a tracked in_place record that holds origin's very bytes before
   the fast-forward, through sync.py's rule, and names it in the pass's line.
 - `secrets_guard` (comms S4): the existing file wall closes both mail rigs' per-account clients

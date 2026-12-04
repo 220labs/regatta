@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 HOST = "laptop"
 
@@ -68,6 +69,35 @@ class ClaimFloor(unittest.TestCase):
         self.assertEqual(self.q.claim_floor_read(), ("low", None))
         for p in ("low", "normal", "high", "force"):
             self.assertIsNone(self.claimable(priority=p), p)
+
+    def test_account_preference_is_no_login_constraint(self):
+        q = self.q
+        args = ["--account", "acct-x", "--login-prefer", "--note", "keep me"]
+        self.assertTrue(q.login_preferred({"args": args}))
+        self.assertFalse(q.login_preferred({"args": args + ["--login-pin"]}))
+        self.assertFalse(q.login_preferred({"args": ["--note", "--login-prefer", "--account", "acct-x"]}))
+        self.assertEqual(q.login_pin_args(args), args, "a preferred login gains no compatibility pin")
+        self.assertEqual(q.unprefer_login(args), ["--note", "keep me"])
+        self.assertIn("--login-pin", q.login_pin_args(["--account", "acct-x"]), "older explicit binds still hold")
+        with patch.object(q, "login_here", return_value="not set up on this host"):
+            self.assertIsNone(self.claimable(args=args, account="acct-x"), "another login here may run the preference")
+            self.assertIn("not set up", self.claimable(args=["--account", "acct-x", "--login-pin"], account="acct-x"))
+
+    def test_stopped_account_preference_clears_both_fields(self):
+        q = self.q
+        args = ["--account", "acct-x", "--login-prefer", "--account-why", "a probe of its plan", "--priority", "high"]
+        entry = dict(id="pref", state="running", session="s1", running_on=HOST, account="acct-x",
+                     account_why="a probe of its plan", args=args, priority="high", env={})
+        entries = {"pref": entry}
+        changed, why = q.apply_op(entries, dict(op="requeue", key="pref", host=HOST, at=10,
+                                               args=q.unprefer_login(args), drop_account=True, keep_priority=True,
+                                               cond={"id": "pref", "session": "s1"}))
+        self.assertTrue(changed, why)
+        self.assertEqual(entry["state"], "queued")
+        self.assertEqual(entry["account"], "")
+        # the reason goes with the login: a refire holding --account-why alone is refused ("goes with --account")
+        self.assertEqual(entry["account_why"], "")
+        self.assertEqual(entry["args"], ["--priority", "high"])
 
     def test_force_floor_takes_force_and_pins_only(self):
         self.base.write_text("%s:force\n" % HOST)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dispatch BRANCH [--repo DIR] [--at WHEN] [--on auto|HOST|here | --pin HOST|here --why TEXT] [--fallback here] [--note TEXT]
-#                 [--model M] [--effort E] [--model-why TEXT] [--account auto|bound|LABEL [--account-why TEXT] [--force]] [--headless] [--background allow|deny] [--yolo] [--if-room]
+#                 [--model M] [--effort E] [--model-why TEXT] [--account auto|bound|LABEL | --account-pin LABEL [--account-why TEXT] [--force]] [--headless] [--background allow|deny] [--yolo] [--if-room]
 #                 [--mode default|ask|dnd|yolo] [--priority low|normal|high|force] [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person]
 #                 [--needs a,b] [--skipper] [--harness claude|agy|codex]
 #                 [--after BRANCH2]... [--probe] [--dry-run]
@@ -26,7 +26,7 @@
 # dispatch --start PROMPT DIR NAME [--session-id ID] [--resume ID [--fork]] [--allow TOOL]... [--undeny TOOL]...
 #                   [--model M] [--effort E] [--model-why TEXT] [--priority normal|high|force] [--life finish] [--headless] [--dry-run]
 # Prefer Tier: worker/sr-worker/principal-worker in the brief: the live odds choose the builder.
-# A typed --model or --effort requires --model-why TEXT; a named --account requires --account-why TEXT.
+# A typed --model or --effort requires --model-why TEXT; a named --account or --account-pin requires --account-why TEXT.
 # --why remains the host pin's reason. System continuations record their own reason; old queued entries still run.
 #
 # Start a seeded claude/* branch (pickup seed: its brief is docs/handoff/*-<topic>.md on the
@@ -91,8 +91,9 @@
 #   --account   which login runs it (work-account E5, docs/work-account-2026-10-06.md section 3): `auto`,
 #               the default for a seeded run, asks `bin/account pick --repo <repo>` AT FIRE TIME on the host
 #               that runs it — the limits that matter are the ones when the run starts — so a second login's row
-#               first in the walk takes it unless the repo is routed off it; LABEL takes that row,
-#               refused past its rules unless --force, and in a repo routed off it always. Exit 3 from the pick (nobody may
+#               first in the walk takes it unless the repo is routed off it; LABEL prefers that row,
+#               then walks on under every ordinary refusal. --account-pin LABEL binds it explicitly;
+#               --force and per-login probes keep their named-row judgement. Exit 3 from the pick (nobody may
 #               run) is `FAILED:` with each row's reason, no retry — with a queue home, `queued again` when a reset
 #               would free a row (pick_account's resets()), as a named LABEL past its limits is. No registry (exit 4): the default login,
 #               as before. A crashed pick or invalid answer refuses the start (SHORT: the queue keeps
@@ -100,10 +101,9 @@
 #               is exported to the run (the runner keeps it), and
 #               trust is read from that dir. --next inherits the running session's account when it is an
 #               enabled secondary (`account which`; a default-dir session's step stays auto); --start and --probe keep the caller's login unless --account is given.
-#               With a queue home LABEL pins only the login, independently of --pin's host or --on's preference.
-#               Any eligible host with that login set up and signed in may claim it; a host without it skips it.
-#               A --next keeps its inherited login without adding a host pin (2026-11-11; the owner:
-#               "I asked to pin to log in, not to the host. These should be independent pins.").
+#               With a queue home LABEL is a preference on every eligible host; a usage-limit stop drops it.
+#               --account-pin LABEL keeps a login constraint independently of the host; older queued binds keep
+#               their constraint. --next carries its inherited login as a preference, without adding a host pin.
 #               A refusal naming a known cooldown end skips the entry here only until that end.
 #               `--at reset` with a LABEL is that row's weekly reset, else this Mac's default login's.
 #               `bound` (the owner, 2026-10-10: "design sessions should be pinned to [the primary]") is `account pick --bound`
@@ -892,7 +892,7 @@ own_full() {
 origin_re='^([A-Za-z0-9][A-Za-z0-9._-]*|confidential:[0-9a-f]{8})$'
 needs_re='^[a-z0-9][a-z0-9._-]{0,39}(,[a-z0-9][a-z0-9._-]{0,39})*$'   # dispatch-queue's NEED_RE, comma-joined
 branch=""; repo="$primary"; repo_given=""; at=""; on=""; cancel=0; next=0; note=""; origin=""; model="opus"; effort="high"; model_given=0; effort_given=0; probe=0; dry=0; headless=0; end=""; bg=""; yolo=0; mode=""; mode_given=0; handed=0; fix_round=0; fix_blob=""
-account=""; account_typed=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
+account=""; account_typed=0; account_hard=0; model_why=""; account_why=""; force=0; fallback=""; on_here=0; on_typed=0; on_default=0; at_default=0; on_auto=0; ifroom=0; hardpin=0; on_seen=0
 xml_text() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 start=0; lprompt=""; ldir=""; lname=""; lsid=""; lresume=""; lfork=0; extra_allow=(); undeny=()
 whyby=""; why_probe=""   # the run record's `why` (the issue loop's S6): a --start's caller's --why-by; run_rc's probe
@@ -974,8 +974,10 @@ while [ $# -gt 0 ]; do
     # the login loader's job (jobguard.py's header): every run job's plist launchd does not hold, loaded as
     # LaunchAgents' were at login; nothing to parse, so it goes before the rest of the flags are read
     --load-jobs) exec python3 "$here/bin/jobguard.py" load "$LC" "$DOM";;
-    --account) account="${2:-}"; account_typed=1; [ -n "$account" ] || { echo "dispatch: --account takes auto or a label" >&2; exit 2; }; shift 2;;
-    --login-pin) shift;;   # queue compatibility marker: older claim readers reject it before starting a run
+    --account) account="${2:-}"; account_typed=1; account_hard=0; [ -n "$account" ] || { echo "dispatch: --account takes auto or a label" >&2; exit 2; }; shift 2;;
+    --account-pin) account="${2:-}"; account_typed=1; account_hard=1; case "$account" in ''|auto|bound) echo "dispatch: --account-pin takes a label" >&2; exit 2;; esac; shift 2;;
+    --login-pin) account_hard=1; shift;;   # an explicit bind, including older queue entries
+    --login-prefer) account_hard=0; shift;;   # queue compatibility: older claim readers reject preferences
     --force) force=1; shift;;
     --dry-run) dry=1; shift;;
     --on) on="${2:-}"; on_seen=1; [ "$(lc "$on")" = auto ] || on_named=1; [ "$(lc "$on")" = here ] && { on=""; on_here=1; on_typed=1; }; [ "$(lc "$on")" = auto ] && { on=""; on_auto=1; }; shift 2;;
@@ -1261,6 +1263,9 @@ if { [ "${#extra_allow[@]}${#undeny[@]}${lsid}${lresume}" != 00 ] || [ "$lfork" 
   echo "dispatch: --session-id, --resume, --fork, --allow and --undeny go with --start only" >&2; exit 2
 fi
 if [ "$lfork" = 1 ] && [ -z "$lresume" ]; then echo "dispatch: --fork goes with --resume ID" >&2; exit 2; fi
+# a resumed (or forked) session's transcript is in one login's config dir: a named login there is a bind, never the
+# preference account-drain S3 makes of --account, or the walk could start it on a login that cannot read it
+if [ -n "$lresume" ]; then case "$account" in ''|auto|bound) ;; *) account_hard=1;; esac; fi
 if [ -n "$lresume" ] && [ "$lfork" = 0 ] && [ -n "$lsid" ]; then
   echo "dispatch: --resume keeps the session's own id; --session-id goes with --fork only" >&2; exit 2
 fi
@@ -1307,7 +1312,7 @@ if [ "$acct_reason_owed" = 1 ]; then
     # (AGENTS.md's dispatch-refusal trap; a probe's refuse exit is never 1)
     echo "dispatch: --account LABEL: refused for now — the registry does not read here (exit $acct_rc), so whether the login is a confidential scope's own cannot be judged. End with the WAITING line — the next step waits for a run to end and for repos.json to read; dispatch it again then" >&2; exit 2
   else
-    echo "dispatch: --account LABEL pins the login; pass --account-why TEXT, or use auto" >&2; exit 2
+    echo "dispatch: --account LABEL (a preference) or --account-pin LABEL names the login; pass --account-why TEXT, or use auto" >&2; exit 2
   fi
 fi
 [ -n "$branch" ] || { echo "dispatch: BRANCH required" >&2; exit 2; }
@@ -3091,6 +3096,9 @@ queue_args() {
   [ "$mode_given" = 1 ] && [ -n "$mode" ] && [ "$mode" != yolo ] && qa+=(--arg=--mode "--arg=$mode")
   [ -n "$bg" ] && qa+=(--arg=--background "--arg=$bg")
   [ -n "$acct" ] && qa+=(--arg=--account "--arg=$acct")
+  if [ -n "$acct" ] && [ "$acct" != auto ] && [ "$acct" != bound ]; then
+    if [ "$account_hard$force$probe" = 000 ]; then qa+=(--arg=--login-prefer); else qa+=(--arg=--login-pin); fi
+  fi
   case "$acct" in ''|auto|bound) ;; *) qa+=(--arg=--account-why "--arg=$(acct_why)");; esac
   [ "$force" = 1 ] && qa+=(--arg=--force)
   [ -n "$needs" ] && qa+=(--arg=--needs "--arg=$needs")   # beside --needs itself: a host that predates S5 skips the flag it does not know
@@ -3926,6 +3934,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     [ -n "$mode" ] && [ "$mode" != yolo ] && { [ "$harness" != agy ] || [ "$mode_given" = 1 ]; } && cmd="$cmd --mode $mode"
     [ -n "$bg" ] && cmd="$cmd --background $bg"
     [ -n "$account" ] && cmd="$cmd --account $(printf '%q' "$account")"
+    [ "$account_hard" = 0 ] || cmd="$cmd --login-pin"
     case "$account" in ''|auto|bound) ;; *) cmd="$cmd --account-why $(printf '%q' "$(acct_why)")";; esac
     [ "$force" = 1 ] && cmd="$cmd --force"
     [ "$prio" = normal ] || cmd="$cmd --priority $prio"
@@ -3945,6 +3954,10 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # --fallback here take the run (exit 3), as for bound
     case "$cmd" in *" --model-why "*|*" --account-why "*)
       guard="${guard}"'grep -qs -- "--model-why" "$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)/modules/wharf-runs/bin/dispatch" || { echo "dispatch on $(hostname -s) predates --model-why: pull its regatta main" >&2; exit 3; }; ';;
+    esac
+    # likewise a peer from before account-drain S3, which knows no --login-pin
+    case "$cmd" in *" --login-pin"*)
+      guard="${guard}"'grep -qs -- "--login-pin" "$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home" 2>/dev/null)/modules/wharf-runs/bin/dispatch" || { echo "dispatch on $(hostname -s) predates --account-pin: pull its regatta main" >&2; exit 3; }; ';;
     esac
     remote=1
     # the repo must be there too: one cloned only here (2026-10-13) falls back like an old peer, and so
@@ -4079,6 +4092,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
   [ "$ifroom" = 1 ] && args="$args<string>--if-room</string>"
   [ -n "$bg" ] && args="$args<string>--background</string><string>$bg</string>"
   [ -n "$account" ] && args="$args<string>--account</string><string>$account</string>"
+  [ "$account_hard" = 0 ] || args="$args<string>--login-pin</string>"
   case "$account" in ''|auto|bound) ;; *) args="$args<string>--account-why</string><string>$(xml_text "$(acct_why)")</string>";; esac
   [ "$force" = 1 ] && args="$args<string>--force</string>"
   [ -n "$typed_needs" ] && args="$args<string>--needs</string><string>$typed_needs</string>"   # the fire adds the arm's again
@@ -4993,6 +5007,10 @@ chrome_onboard() {
 # caller's login unless --account was given.
 pick_account() {
   local want="$account" out rc line err
+  local prefer=()
+  case "$want" in ''|auto|bound) ;; *)
+    if [ "$account_hard$force$probe" = 000 ]; then prefer=(--prefer "$want"); want=auto; fi;;
+  esac
   [ -n "$want" ] || { [ "$start$probe" = 00 ] && want=auto; } || return 0
   [ -n "$want" ] || return 0
   # Lighthouse is optional. Distinguish an absent peer from a present tool whose pick failed.
@@ -5024,9 +5042,11 @@ pick_account() {
     # ranks, which start at normal; a normal or low build waits for a login under its bar
     local over=()
     if [ "$want" = auto ]; then
-      case "$start:$prio" in 1:*|*:high|*:force) over=(--overdraw --job "$branch");; esac
+      # the caller's own auto only: a named login made a preference (account-drain S3) asks no overdraw, as main's
+      # named road (account limits) refused past the soft bar unless --force
+      case "$start:$prio:${#prefer[@]}" in 1:*:0|*:high:0|*:force:0) over=(--overdraw --job "$branch");; esac
     fi
-    out=$(python3 - "$core" "$finish_pick" "$ACCT" pick ${bound[@]+"${bound[@]}"} ${chpick[@]+"${chpick[@]}"} ${room:+--room "$room"} --repo "$repo" --json ${cached[@]+"${cached[@]}"} ${over[@]+"${over[@]}"} 2>"$err" <<'PY'
+    out=$(python3 - "$core" "$finish_pick" "$ACCT" pick ${bound[@]+"${bound[@]}"} ${chpick[@]+"${chpick[@]}"} ${room:+--room "$room"} --repo "$repo" --json ${cached[@]+"${cached[@]}"} ${over[@]+"${over[@]}"} ${prefer[@]+"${prefer[@]}"} 2>"$err" <<'PY'
 import os, subprocess, sys
 cmd = sys.argv[3:]
 if sys.argv[2] != "1":

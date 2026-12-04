@@ -1107,7 +1107,10 @@ def queue_view(d):
         args = e.get("args") if isinstance(e.get("args"), list) else []
         # the last --account, as dispatch keeps it (repin reads it so too)
         acct = ([str(args[i + 1]) for i, f in enumerate(args[:-1]) if f == "--account"] or [""])[-1]
-        v["pin_login"] = acct not in ("", "auto", "bound")
+        # a preference (--login-prefer, account-drain S3) walks on at fire time: no login pin; a later --login-pin binds
+        marks = [f for i, f in enumerate(args) if f in ("--login-prefer", "--login-pin")
+                 and not (i and args[i - 1] in ("--note", "--model-why", "--account-why"))]
+        v["pin_login"] = acct not in ("", "auto", "bound") and (marks or [""])[-1] != "--login-prefer"
         if "by" in v:
             # the waiter's session, its first 8 as a run's row gives it; anything else is no id
             b = str(v["by"] or "")[:8]

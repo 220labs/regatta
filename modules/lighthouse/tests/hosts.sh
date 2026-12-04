@@ -353,6 +353,7 @@ q = {"entries": [
      "args": ["--account", "acct-hidden"],
      "pinned_why": "commits origin lacks in its worktree here (abc1234567)", "by": "someone@example.invalid"},
     {"qid": "fleet:open--i", "key": "open--i", "topic": "i", "repo": "open", "state": "queued", "host": "beta",
+     "args": ["--account", "acct-hidden", "--login-prefer"],
      "pinned_why": "uncommitted work in " + sys.argv[2] + "/wt on claude/alpha/2026-11-01-i", "pin_kind": "weird"},
     {"qid": "fleet:open--j", "key": "open--j", "topic": "j", "repo": "open", "state": "queued", "host": "beta",
      "pinned_why": "a reason no held_here writes yet"},
@@ -381,6 +382,7 @@ check "$(qe fleet:open--a 'e["start_hold"], e["start_hold_on"]')" "('held: below
 check "$(qe fleet:open--a 'e["finish_hold"]')" "a finish below normal is held (priority low)" "the page keeps the landing floor's hold, its head only"
 check "$(qe fleet:open--a 'e["host"], e["pin_kind"], e["pin_why"], e["by"], e["pin_login"]')" "('alpha', 'typed', 'live key in <path> see <url>', '0123abcd', False)" "a typed pin: its host, its kind, its pin_why scrubbed of paths and URLs, the session's first 8; its run names no login"
 check "$(qe fleet:open--h 'e["pin_login"]')" "True" "a run that names a login: pin_login true (repin never moves it), the label never passed"
+check "$(qe fleet:open--i 'e["pin_login"]')" "False" "a login it only prefers (--login-prefer, account-drain S3): no login pin"
 hasnt "$v" "acct-hidden" "  the login's label is nowhere in the page's queue"
 check "$(qe fleet:open--h 'e["pin_kind"], e["pinned_why"], e["by"]')" "('', 'commits origin lacks in its worktree there', None)" "a held pin: no kind, its why in fixed words (no commit), and a by that is no id dropped"
 check "$(qe fleet:open--i 'e["pin_kind"], e["pinned_why"]')" "(None, 'uncommitted work in its worktree there')" "a kind the page does not know reads null; a why naming a path and a branch is the fixed words alone"
