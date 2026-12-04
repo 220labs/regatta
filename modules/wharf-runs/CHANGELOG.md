@@ -33,6 +33,9 @@
   `dispatch-queue` builds that feature in: host H alone meets `H-store`, with no `wharf-runs/features` line, so every
   host's copy judges it alike (`needs: host-a-store` for `host-a`). A `needs:` line that is not names refuses the dispatch, and on a
   fired one-shot or a claimed entry settles it (`FAILED: refused for good`) and removes its job.
+- `autofinish-run` stamps `dials` (`wharf-runs/landing-road`, `wharf-runs/build-review-rounds` for 0-round docs landings,
+  and `wharf-runs/landing-audit` on yard launches) onto `finisher-rotation.jsonl` rows and launched yard records so
+  `trim collect` and `trim judge` match landing-road and 0-round docs cohorts by dial stamp (overhead-roi S10, R3).
 - A shared named node may walk a confidential scope's login (the owner, 2026-12-02: an employer's login may serve
   Regatta and the other open scopes there): `yard-node`'s payload and `add` no longer refuse it, and such a login runs
   the node's open repos only. A shared node carrying a repo of that login's own scope (checked via `scope_of_repo` so

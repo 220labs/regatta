@@ -2729,6 +2729,7 @@ def rotation_row(t, st, outcome, gate, pr):
            "pushed": st.get("pushed"), "base": st.get("base"), "base_tip": st.get("base_tip"),
            "cost_usd": cost.get("cost_usd"), "agents_cost_usd": cost.get("agents_cost_usd"),
            "touched_48h": None, "fix_48h": None, "settled": None, "landing": None, "main_red": main_red_of(t, st),
+           "dials": landing_dials(t.primary),
            # the scope that let it rotate, and whether it is confidential: trim counts such a row in its arm
            # tallies only, never naming it (trimlib's collect_fence)
            "scope": scope.get("scope"), "confidential": bool(scope.get("confidential"))}
@@ -2899,7 +2900,7 @@ def rotation(argv):
         # into the file as it is then, matched by session, branch and PR
         now, done, lands = time.time(), {}, {}
         for r in rows:
-            if rotation_fence(r.get("primary") or ""):
+            if r.get("by") == YARD or rotation_fence(r.get("primary") or ""):
                 continue
             key = (r.get("session"), r.get("branch"), r.get("pr"))
             if r.get("outcome") == "stopped" and r.get("gate") == "no-landing" and r.get("landing") is None:
@@ -2925,6 +2926,7 @@ def rotation(argv):
                 with open(tmp, "w") as f:
                     f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
                 os.replace(tmp, path)
+    rows = [r for r in rows if r.get("by") != YARD]
     open_rows = [r for r in rows if not rotation_fence(r.get("primary") or "")]
     shown = [r for r in open_rows if not args.since or str(r.get("ts") or "") >= args.since]
     arms, hosts = {}, {}
@@ -7257,6 +7259,38 @@ def landing_road(h=None, band=None):
     return words[band], why
 
 
+def landing_road_stamp(h=None):
+    words, _ = landing_road_words(h)
+    vals = set(words.values())
+    return next(iter(vals)) if len(vals) == 1 else ",".join("%s=%s" % (b, words[b]) for b in ROAD_BANDS)
+
+
+def landing_dials(primary):
+    """Overhead dials read on a finish or yard landing (`wharf-runs/landing-road`, plus `build-review-rounds` for 0-round docs)."""
+    dials = {LANDING_ROAD_KEY: landing_road_stamp()}
+    try:
+        # build-review's own default and grammar: a value its loop refuses is stamped as the default it runs instead
+        br = yard_br()
+        default_rds = br.DEFAULT_ROUND_WORDS
+    except Exception:  # cq: broad-except no build-review reads: no rounds stamp, never a guessed one
+        return dials
+    try:
+        import limit_values  # noqa: PLC0415
+        proj = os.path.basename(str(primary or "").rstrip("/")).lower() or "*"
+        entries, why = common.config_read_project("wharf-runs/build-review-rounds")
+        raw = None if why else limit_values.project_value(entries, proj, default_rds)
+        try:
+            words = br.round_band_words(raw or default_rds)
+        except ValueError:
+            words = br.round_band_words(default_rds)
+        vals = set(words.values())
+        dials["wharf-runs/build-review-rounds"] = (
+            str(next(iter(vals))) if len(vals) == 1 else ",".join("%s=%s" % (b, words[b]) for b in ROAD_BANDS))
+    except (OSError, ValueError, TypeError, AttributeError, ImportError):
+        dials["wharf-runs/build-review-rounds"] = default_rds
+    return dials
+
+
 def landing_road_cmd(argv):
     """`landing-road [--host H] [--band B|any]`: the road this host (or H) reads, its why on stderr. With no band, the value
     as read (one word where every band reads it, else each band's: the limits trial read); --band any prints yard where
@@ -7565,9 +7599,11 @@ def yard_try(t, args, hold):
         before = None
     sid = str(uuid.uuid4())
     m = main_of(t)
+    aud_sh = (cov.get("audit") or {}).get("share") if isinstance((cov or {}).get("audit"), dict) else None
+    ydials = dict(landing_dials(t.primary), **({"wharf-runs/landing-audit": str(aud_sh)} if aud_sh is not None else {}))
     st = {"started": now_iso(), "session": sid, "tip": t.tip, "by": YARD, "rule": args.rule, "window": None,
           "account": None, "ended": None, "outcome": None, "pr": None, "gate": None, "land_mode": t.ladder[1],
-          "handover": True, "priority": getattr(args, "priority", None)}
+          "handover": True, "priority": getattr(args, "priority", None), "dials": ydials}
     write_state(t, st)
     log("%s run %s %s started session=%s tip=%s rule=%s by=%s account=- — %s: %s" % (
         st["started"], t.repo, t.branch, sid[:8], t.tip[:7], args.rule, YARD, YARD_MARK, cov.get("why")))
@@ -7706,16 +7742,43 @@ def yard_stop(t, st, gate, why):
     return 0
 
 
+def yard_stamp_row(t, st):
+    """Append a `by: yard` dial-stamp row to `finisher-rotation.jsonl` on a launched yard landing (overhead-roi S10; R3)."""
+    if st.get("outcome") != "launched":
+        return
+    fenced_rot, scope_rot = rotation_gate(t.primary)
+    if fenced_rot:
+        return
+    row = {"ts": st["ended"], "host": os.environ.get("DISPATCH_HOST") or common.host_name(),
+           "repo": t.repo, "primary": t.primary, "slug": slug(t), "main": main_of(t), "branch": t.branch,
+           "tip": st.get("end_tip") or t.tip, "session": st["session"], "started": st.get("started"),
+           "by": YARD, "rule": st.get("rule"), "account": None, "coin": None, "forced": False,
+           "arm": None, "model": None, "effort": None, "models_returned": [], "models_unrequested": [],
+           "voided": None, "outcome": "launched", "gate": None, "pr": st.get("pr"), "hold": None,
+           "pushed": st.get("pushed"), "base": st.get("base"), "base_tip": st.get("base_tip"),
+           "cost_usd": 0.0, "agents_cost_usd": 0.0, "touched_48h": None, "fix_48h": None, "settled": None,
+           "landing": None, "main_red": None, "dials": dict(st.get("dials") or landing_dials(t.primary)),
+           "scope": scope_rot.get("scope"), "confidential": bool(scope_rot.get("confidential"))}
+    with rotation_lock() as path:
+        with open(path, "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def yard_record(t, st, first):
     """`autofinished` and the day's log for a yard run's end, in record()'s shapes."""
     line = record_line(st["ended"], st["outcome"], t.branch, st.get("gate"), st.get("pr"), first, t.tip)
     os.makedirs(os.path.join(t.common, "claude"), exist_ok=True)
     with open(os.path.join(t.common, "claude", RECORD), "a") as f:
         f.write(line + "\n")
+    try:
+        lost = ""
+        yard_stamp_row(t, st)
+    except Exception as e:  # cq: broad-except a lost row is said, never a lost record (record()'s rule)
+        lost = "; no rotation row: %s" % type(e).__name__
     log(common.RUN_END % (
         st["ended"], t.repo, t.branch, st["outcome"], " gate=%s" % st["gate"] if st.get("gate") else "",
         " pr=#%s" % st["pr"] if st.get("pr") else "", st["session"][:8], t.tip[:7], st.get("rule"), YARD, "-",
-        first[:300], ""))
+        first[:300], lost))
 
 
 def start(t, args):
