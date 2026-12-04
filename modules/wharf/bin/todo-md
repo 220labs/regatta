@@ -4,7 +4,8 @@
   todo-md lint [<repo>] [--base <ref>]   fail on an item without an id, a duplicate id, a numbered
                                          citation anywhere, a citation of an id TODO.md lacks in a live
                                          file, no `TODO.md merge=union` in .gitattributes, or an item a
-                                         committed todo-moved.json says `move` filed; with --base, also
+                                         todo-moved.json in the repo (not ignored) says `move` filed, or
+                                         such a record that does not read; with --base, also
                                          an item done on <ref> that a union merge brought back
   todo-md list [<repo>]                  one line per item: its id, a tab, its title
   todo-md check-id <id> [<repo>]         exit 0 when <id> may name a new item: the shape, not in the list,
@@ -477,9 +478,31 @@ def moved_back(repo, ids):
     for rel in repo_files(repo):
         if os.path.basename(rel) != MOVED:
             continue
-        got = read_json(os.path.join(repo, rel), {})
+        got = read_moved(os.path.join(repo, rel)) or {}
         out += [(i, rel) for i in sorted(ids) if isinstance(got.get(i), int)]
     return out
+
+
+def read_moved(path):
+    """A move record's {id: issue number}; {} where there is none, None where one stands and does not read so (a
+    merge's conflict markers, a list): a guard reading nothing there would pass every item brought back."""
+    if not os.path.lexists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(got, dict) or not all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                                            for k, v in got.items()):
+        return None
+    return got
+
+
+def moved_unread(repo):
+    """The move records in the repo that do not read as {id: issue number}."""
+    return [rel for rel in repo_files(repo) if os.path.basename(rel) == MOVED
+            and read_moved(os.path.join(repo, rel)) is None]
 
 
 def cmd_lint(repo, base=None):
@@ -511,6 +534,9 @@ def cmd_lint(repo, base=None):
                              "item, give it another id (a done id is never reused)")
             if iid:
                 ids.add(iid)
+        for rel in moved_unread(repo):
+            fails.append(f"{rel}: a move record that does not read as {{id: issue number}} (a merge's conflict markers?): "
+                         "the moved-back guard cannot judge TODO.md by it; repair it from git history")
         for iid, rel in moved_back(repo, ids):
             fails.append(f"TODO.md: [{iid}] was moved into the logbook ({rel}) and is listed again: a merge brought it "
                          "back, or a move did not finish (run it again); else delete it, carrying anything new into "

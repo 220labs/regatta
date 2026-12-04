@@ -60,7 +60,9 @@ chmod +x "$T/claude"
 
 # the repo: six items, each sort's case, and live and record citations in every shape the lint reads
 R="$P/open"; git init -q "$R"; mkdir -p "$R/docs" "$R/src" "$R/modules/x/bin"; : > "$R/modules/x/bin/tool"
-M="$R/.m"; mkdir -p "$M"; printf '.m/\n' > "$R/.gitignore"   # a live move's manifest lies in its repo; this one is ignored
+# a live move's manifest lies in a folder of its repo that git does not ignore, or lint never reads its record
+M="$R/mv"; mkdir -p "$M"; printf '.m/\n' > "$R/.gitignore"
+st() { git status --porcelain -- . ':(exclude)mv'; }   # the repo bar the move's own folder
 LONG=$(python3 -c 'print("; ".join("(%d) the finding number %d goes wrong in a way that takes a whole long line to say, CLASSAWORD" % (i, i) for i in range(1, 41)))')
 LONG="$LONG (41) it shares a note with $C [eta], CLASSAWORD"
 {
@@ -90,9 +92,9 @@ creates() { grep -c '"method": "POST", "path": "/repos/synthetic/logbook/issues"
 gh_reset; : > "$T/model.log"
 
 echo "== manifest: the dry sort"
-before=$(git status --porcelain; cat TODO.md src/code.py)
+before=$(st; cat TODO.md src/code.py)
 out=$("$TM" manifest --out "$M/manifest.json" --report "$T/manifest.md" 2>&1); check "$?" 0 "manifest sorts every item"
-check "$(git status --porcelain; cat TODO.md src/code.py)" "$before" "  the repo untouched"
+check "$(st; cat TODO.md src/code.py)" "$before" "  the repo untouched"
 check "$(wc -l < "$T/calls" | tr -d ' ')" 0 "  nothing asked of GitHub"
 n0=$(wc -l < "$T/model.log" | tr -d ' '); out=$("$TM" manifest --out "$T/no-such/manifest.json" 2>&1)
 check "$?|$(wc -l < "$T/model.log" | tr -d ' ')" "2|$n0" "a manifest whose folder is missing: refused before any model call"
@@ -115,17 +117,23 @@ cp "$M/manifest.json" "$T/manifest.sorted"   # a move restamps the manifest; a r
 echo "== move: dry"
 out=$("$TM" move --manifest "$M/manifest.json" --dry-run 2>&1); check "$?" 0 "move --dry-run"
 has "$out" "would file 3 issues in synthetic/logbook (1 with a first comment, 2 of cited ids first); nothing written" "  said"
-check "$(grep -c '"method": "GET"' "$T/calls" | tr -d ' ')|$(grep -vc '"method": "GET"' "$T/calls" | tr -d ' ')|$(git status --porcelain)" \
+check "$(grep -c '"method": "GET"' "$T/calls" | tr -d ' ')|$(grep -vc '"method": "GET"' "$T/calls" | tr -d ' ')|$(st)" \
   "2|0|" "  the destination and the logbook read as the real run reads them, nothing written, no edit"
 cp "$M/manifest.json" "$T/outside.json"; : > "$T/calls"
 out=$("$TM" move --manifest "$T/outside.json" 2>&1); check "$?|$(wc -l < "$T/calls" | tr -d ' ')" "2|0" "a live move's manifest outside the repo: refused, no call"
 has "$out" "a move's record goes beside its manifest, where lint reads it" "  said"
+mkdir -p .m && cp "$M/manifest.json" .m/manifest.json; : > "$T/calls"
+out=$("$TM" move --manifest .m/manifest.json 2>&1); check "$?|$(wc -l < "$T/calls" | tr -d ' ')" "2|0" "a live move's manifest in an ignored folder: refused, no call"
+has "$out" "lies in a folder git ignores" "  said"; rm -rf .m
+printf '{"alpha": 1}\n<<<<<<< HEAD\n' > "$M/todo-moved.json"; : > "$T/calls"
+out=$("$TM" move --manifest "$M/manifest.json" 2>&1); check "$?|$(wc -l < "$T/calls" | tr -d ' ')" "3|0" "a move record that does not read: refused, never written over"
+has "$out" "does not read as {id: issue number}" "  said"; rm -f "$M/todo-moved.json"
 
 echo "== move: a refused write stops it"
 gh_reset; gh_set fail_create 1
 out=$("$TM" move --manifest "$M/manifest.json" 2>&1); check "$?" 3 "the first create refused: exit 3"
 has "$out" "STOPPED at the first write the logbook refused — alpha: the issue's create:" "  named"
-check "$(creates)|$(q 'len(i)')|$(git status --porcelain)" "1|0|" "  no later write tried, TODO.md as it was"
+check "$(creates)|$(q 'len(i)')|$(st)" "1|0|" "  no later write tried, TODO.md as it was"
 gh_reset; gh_set fail_comment 1
 out=$("$TM" move --manifest "$M/manifest.json" 2>&1); check "$?" 3 "a refused comment stops it too"
 has "$out" "delta: #2's first comment:" "  named"
@@ -169,7 +177,7 @@ holder=$!
 for _ in $(seq 100); do [ -e "$T/held" ] && break; sleep 0.1; done
 out=$(REGATTA_BUG_LOCK_WAIT=1 "$TM" move --manifest "$M/manifest.json" 2>&1); check "$?" 3 "a held outbox stops the move: exit 3"
 has "$out" "STOPPED" "  said, not a crash"
-check "$(creates)|$(git status --porcelain)" "0|" "  nothing filed, TODO.md as it was"
+check "$(creates)|$(st)" "0|" "  nothing filed, TODO.md as it was"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
 echo "== move: what it leaves"
@@ -305,15 +313,24 @@ echo "== move: a mention the rewrite cannot read"
 git checkout -q -- . ; gh_reset; cp "$T/manifest.sorted" "$M/manifest.json"; rm -f "$M/todo-moved.json"
 printf 'x = "%s " "[eta]"\n' "$C" > src/split.py
 printf 'echo "case [eta] a fixture id"\n' > src/fixture.sh
+printf 'y = ("%s " \\\n     "[eta]")\n' "$C" > src/split2.py
+printf '# TODO [eta]: re-check on Linux\n[eta]: https://example.com/eta\n' > src/colon.py
 out=$("$TM" move --manifest "$M/manifest.json" 2>&1); check "$?" 3 "a mention left by hand: exit 3, never 0"
 has "$out" "left by hand, a mention the rewrite does not read: src/split.py:1 [eta]" "  named"
 hasnt "$out" "src/fixture.sh" "  an id with no TODO word before it is no citation"
-rm -f src/split.py src/fixture.sh
+has "$out" "src/split2.py:2 [eta]" "  a line joined by one backslash is named"
+has "$out" "src/colon.py:1 [eta]" "  a colon after the id is named"
+hasnt "$out" "src/colon.py:2" "  a reference-link definition is not"
+rm -f src/split.py src/split2.py src/colon.py src/fixture.sh
 
 echo "== lint: a moved item a merge brought back"
 git checkout -q -- . ; mkdir -p docs/move && printf '{"alpha": 1}\n' > docs/move/todo-moved.json
 out=$("$TM" lint 2>&1); check "$?" 1 "the lint fails it"
 has "$out" "[alpha] was moved into the logbook" "  named"
+rm -rf docs/move
+mkdir -p docs/move && printf '{"alpha": 1}\n=======\n' > docs/move/todo-moved.json
+out=$("$TM" lint 2>&1); check "$?" 1 "a move record that does not read fails the lint"
+has "$out" "docs/move/todo-moved.json: a move record that does not read" "  named"
 rm -rf docs/move
 
 echo "== the pieces: findings, head, citations"
@@ -358,6 +375,8 @@ print(ti.neutral(tm, "see %s [ab], (`issue\n  [ab]` reads #12)" % cite) == "see 
 print(ti.unlinked("see #12\n```\ngrep -n '#12' f\n```\nand `#3`") == "see #\u200b12\n```\ngrep -n '#12' f\n```\nand `#3`")
 n = len(ti.split_findings(ti.neutral(tm, block)))
 print(n == len(ti.split_findings(ti.neutral(tm, ti.cite_issue(tm, block, {"ab"})))), "Findings (%d):" % n in body, "item [ab]" in body, ti.TEXT_NOTE % ti.sha_of(ti.neutral(tm, block)) in body)
+print(ti.neutral(tm, "don`t; see %s [ab] and later `x` y" % cite) == "don`t; see item [ab] and later `x` y")
+print(ti.unlinked("https://h/a#12 [l](https://h/p#3) #4\n~~~\ngrep '#5' f\n~~~\n") == "https://h/a#12 [l](https://h/p#3) #\u200b4\n~~~\ngrep '#5' f\n~~~\n")
 PY
 U="$P/units"; git init -q "$U"; mkdir -p "$U/src"
 printf '# see (%s\n# [alpha]) and TODO [alpha]\n# once [alpha] lands; issue [alpha] stays\n' "$C" > "$U/src/a.py"
@@ -381,8 +400,10 @@ True True
 True
 True
 True True True True
+True
+True
 OUT
-check "$got" "$(cat "$T/want")" "a call is no finding mark; a piece classed none is no finding; a code span closes; restamp takes the rewrite alone; leftovers are named; the owner's name is the config's; a finding keeps its mark, a range cuts nothing, a short first piece leads into the next; an issue lists the findings the manifest classed, its text's sha on it; a fenced block keeps its #N; a quoted citation stays as quoted"
+check "$got" "$(cat "$T/want")" "a call is no finding mark; a piece classed none is no finding; a code span closes; restamp takes the rewrite alone; leftovers are named; the owner's name is the config's; a finding keeps its mark, a range cuts nothing, a short first piece leads into the next; an issue lists the findings the manifest classed, its text's sha on it; a fenced block keeps its #N; a quoted citation stays as quoted; a stray backtick opens no span; a URL and a ~~~ fence keep their #N"
 python3 - "$B/../../regatta/settings/models.json" "$T/off.json" <<'PY'
 import json, sys
 t = json.load(open(sys.argv[1]))

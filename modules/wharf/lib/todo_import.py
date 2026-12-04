@@ -67,7 +67,8 @@ PATH_RE = re.compile(r"(?<![\w/.~-])((?:modules|docs|tests|bin|lib|libexec|hooks
                      r"\.github|\.circleci|\.claude|\.helloworld)/[\w./-]*[\w-])")
 STAYS = ("owner", "task", "watch", "split")
 TEXT_NOTE = "item text %s"   # the sha of the item's neutral text an issue was written from, on its Found line
-CODE_RE = re.compile(r"(^[ \t]*```.*?^[ \t]*```|`(?:(?!\n[ \t]*\n)[^`])+`)", re.M | re.S)
+CODE_RE = re.compile(r"(^[ \t]*```.*?^[ \t]*```|^[ \t]*~~~.*?^[ \t]*~~~|`(?:(?!\n[ \t]*\n)[^`])+`)", re.M | re.S)
+FENCE_RE = re.compile(r"(^[ \t]*```.*?^[ \t]*```|^[ \t]*~~~.*?^[ \t]*~~~)", re.M | re.S)
 MARK_RE = re.compile(r"\((?:\d{1,2}|[a-z])\)\s")   # a finding's number or letter, as the list's bundles write it
 
 
@@ -455,7 +456,9 @@ def neutral(tm, text):
     move rewrote the list's citations."""
     text = cite_issue(tm, text, {m.group(1) for m in tm.CITE_RE.finditer(text)})
     # a code span or a fenced block quotes text: a citation-shaped word there is an example, never the list's own
-    parts = CODE_RE.split(text)
+    # an unpaired backtick ("don`t") opens no span, as split_part reads it, or it would pair with a later one
+    outside = FENCE_RE.sub("", text)
+    parts = (CODE_RE if outside.count("`") % 2 == 0 else FENCE_RE).split(text)
     return "".join(p if k % 2 else re.sub(
         r"(?<![/\w.])issue((?:[ \t]+\n?[ \t]*|\n[ \t]*)\[[a-z0-9-]+\])(?![(\[:])", r"item\1", p)
         for k, p in enumerate(parts))
@@ -465,8 +468,8 @@ def unlinked(text):
     """TEXT with each `#N` outside a code span or a fenced block broken by a zero-width space: GitHub would link it to
     the logbook's own issue N (or, after `owner/repo`, post a cross-reference on that repo), and in the list it named
     neither."""
-    return re.sub(r"(^[ \t]*```.*?^[ \t]*```|`[^`\n]*`)|(?<!&)#(?=\d)", lambda m: m.group(1) or "#\u200b", text,
-                  flags=re.M | re.S)
+    return re.sub(r"(^[ \t]*```.*?^[ \t]*```|^[ \t]*~~~.*?^[ \t]*~~~|`[^`\n]*`|https?://\S+|\]\([^)]*\))"
+                  r"|(?<!&)#(?=\d)", lambda m: m.group(1) or "#\u200b", text, flags=re.M | re.S)
 
 
 def finding_of(tm, block):
@@ -614,7 +617,8 @@ def left_cites(tm, repo, ids):
     suite's fixture id or a label that happens to match is no citation."""
     if not ids:
         return []
-    mark = re.compile(r"\[(%s)\](?![(:\[])" % "|".join(map(re.escape, sorted(ids))))
+    # a colon after the id is a citation's too (`# TODO [x]: later`); only a reference-link definition is none
+    mark = re.compile(r"\[(%s)\](?![(\[])(?!:[ \t]*https?://)" % "|".join(map(re.escape, sorted(ids))))
     done = re.compile(r"issue`?(?:[ \t]+\n?[ \t]*|\n[ \t]*)$")
     out = []
     for rel in live_files(tm, repo):
@@ -623,7 +627,7 @@ def left_cites(tm, repo, ids):
             before = text[max(0, m.start() - 80):m.start()]
             head = re.search(r"(?:^|\n)[ \t]*- $", before)
             # the word right before the id, with only blanks, comment leaders and string joins between
-            cited = rel == "TODO.md" or re.search(r"\bTODO(?:\.md)?`?(?:[\s#/*'\"+]|\\\\)*$", before)
+            cited = rel == "TODO.md" or re.search(r"\bTODO(?:\.md)?`?[\s#/*'\"+\\]*$", before)
             if cited and not head and not done.search(before):
                 out.append("%s:%d [%s]" % (rel, tm.line_of(text, m.start()), m.group(1)))
     return out
@@ -681,6 +685,14 @@ def move(tm, repo, src, limit=None, dry=False):  # cq: long-function the move's 
         # the move's record goes beside the manifest, and lint reads it from the repo alone
         tm.die("%s lies outside %s: a move's record goes beside its manifest, where lint reads it; keep the manifest "
                "in the repo (--dry-run reads any)" % (src, repo))
+    record = os.path.join(os.path.dirname(os.path.realpath(src)), tm.MOVED)
+    if not dry and tm.read_moved(record) is None:
+        tm.die("%s does not read as {id: issue number}: a move would write over every earlier id; repair it from git "
+               "history first" % record, 3)
+    if not dry and subprocess.run(["git", "-C", repo, "check-ignore", "-q", record]).returncode == 0:
+        # lint lists the repo's files without the ignored ones, so a record there would guard nothing
+        tm.die("%s lies in a folder git ignores: lint never reads a move's record there; keep the manifest in a "
+               "tracked folder (--dry-run reads any)" % src)
     rows, held = {}, []
     start_at = dt.datetime.now(dt.timezone.utc)
     # the dry run reads what the real one reads (both reads), so its count is the real run's
@@ -711,7 +723,6 @@ def move(tm, repo, src, limit=None, dry=False):  # cq: long-function the move's 
     since = (start_at - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     recent = (start_at - dt.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     done, found, stopped = {}, 0, None
-    record = os.path.join(os.path.dirname(os.path.realpath(src)), tm.MOVED)
     for start in range(0, len(jobs), BATCH):
         try:
             with tm.OutboxLock(a):   # one batch at a time: a review's filing waits seconds, never the whole move

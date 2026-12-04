@@ -37,13 +37,14 @@
   refuses, a second run files nothing twice (each issue's marker is looked up in every issue, again under each batch's
   lock), and a mention of a moved id the rewrite does not read is named by file and line. The owner's items, tasks,
   watch notes and split votes stay. An issue writes a citation as `item [<id>]` and breaks each `#N` link, and
-  `todo-md lint` fails an item a committed `todo-moved.json` says was moved (a merge brought it back). An issue carries
-  the sha of the item's text, so a run that finds it after the item changed adds the new text as a comment, and an item
+  `todo-md lint` fails an item a `todo-moved.json` in the repo says was moved (a merge brought it back), and a record
+  that does not read (a merge's conflict markers); a live move refuses such a record, and a manifest in an ignored
+  folder. An issue carries the sha of the item's text, so a run that finds it after the item changed adds the new text as a comment, and an item
   edited while the move runs stays listed, named; a mention left by hand exits 3. `move --dry-run` reads the destination
   and the logbook as the real run does; a live move refuses a manifest outside the repo (its record goes beside it, on
   `autofinish_exclude`), and `manifest` refuses a missing `--out` or `--report` folder before any paid call. `--limit`
   counts what can be filed, a `TODO.md [<id>]` quoted in a code span or a fenced block reads `issue [<id>]` in the
-  issue, as the live file will, while any other citation-shaped word in code keeps its words, and a mention outside
+  issue, what the live file holds once that id moves (an unpaired backtick opens no span), while any other citation-shaped word in code keeps its words, and a mention outside
   `TODO.md` counts as left by hand only with a `TODO` word just before it (blanks, comment leaders or a string join
   between).
 - `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
