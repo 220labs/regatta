@@ -323,8 +323,15 @@ def read_config_raw() -> tuple[dict[str, Any], Optional[str]]:
     return data, None
 
 
+def no_controls(text: str) -> str:
+    """Control characters a terminal acts on (ESC, BEL, C1) as U+FFFD; tab and line breaks stay."""
+    return "".join("\ufffd" if ch not in "\t\n\r" and unicodedata.category(ch) == "Cc" else ch for ch in text)
+
+
 def _safe_label(text: Optional[str]) -> Optional[str]:
-    s = (text or "").strip()
+    # A name is anyone's to set (a group's, by any member): no control character survives it, so no
+    # print, refusal, JSON or list entry carries an escape sequence.
+    s = no_controls(text or "").strip()
     if not s:
         return None
     if PHONE_SHAPED.fullmatch(s) and sum(ch.isdigit() for ch in s) >= 5:
@@ -360,9 +367,9 @@ class Names:
         self.root = root
         self.stores_found = 0
         self.cards = 0
-        # A card is (book index, Z_PK); cards sharing a number or an address are one person
-        # (the same contact synced into two sources), joined in `_parent`.
-        self.emails: dict[str, tuple[str, tuple[int, int]]] = {}
+        # A card is (book index, Z_PK); two cards are one person when one's numbers and addresses are
+        # all on the other (the same contact synced into two sources), joined in `_parent` by `_load`.
+        self.emails: dict[str, list[tuple[str, tuple[int, int]]]] = {}
         self.by_last7: dict[str, list[tuple[str, bool, str, tuple[int, int]]]] = {}
         self._parent: dict[tuple[int, int], tuple[int, int]] = {}
         self._load()
@@ -442,6 +449,17 @@ class Names:
                     # shared landline) stay two people.
                     if held[a] <= held[b] or held[b] <= held[a]:
                         self._union(a, b)
+        # Unions are transitive: a third card (a shared landline's own card, a family card holding
+        # every number) can chain two people together. A joined group in which two cards are not
+        # copies of one another (neither's points all on the other) is split back into single cards.
+        groups: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for card in held:
+            groups.setdefault(self._find(card), []).append(card)
+        for members in groups.values():
+            if any(not (held[a] <= held[b] or held[b] <= held[a])
+                   for i, a in enumerate(members) for b in members[i + 1:]):
+                for card in members:
+                    self._parent[card] = card
 
     def _find(self, card: tuple[int, int]) -> tuple[int, int]:
         root = card
@@ -497,8 +515,7 @@ class Names:
                 if not key:
                     continue
                 points.setdefault("e:" + key, []).append((idx, owner))
-                if key not in self.emails:
-                    self.emails[key] = (nm, (idx, owner))
+                self.emails.setdefault(key, []).append((nm, (idx, owner)))
         except sqlite3.Error as e:
             raise Refused("the Contacts store does not read (%s)" % e)
 
@@ -544,8 +561,13 @@ class Names:
         if not h:
             return None
         if "@" in h:
-            hit = self.emails.get(h.lower())
-            return (hit[0], self._find(hit[1]), None) if hit else None
+            cards = self.emails.get(h.lower())
+            if not cards:
+                return None
+            # An address two people's cards hold is no one's: it stays unnamed.
+            if len({self._find(card) for _, card in cards}) > 1:
+                return None
+            return (cards[0][0], self._find(cards[0][1]), None)
         hd = digits_only(h)
         if len(hd) < 7:
             return None
@@ -778,7 +800,7 @@ class Store:
             "mine": mine,
             "item_type": item_t,
             "associated_message_type": assoc_t,
-            "text": display,
+            "text": no_controls(display) if display else display,
         }
 
 
@@ -985,6 +1007,10 @@ def closed_name(entry: Any) -> Optional[str]:
 def closed_hides_chat(entry: Any, chat: dict[str, Any]) -> bool:
     """A closed entry in another scope's list still narrows by its name, whatever its kind:
     a narrowing that does not read narrows everything it could name (AGENTS.md's trap)."""
+    eid = entry.get("id") if isinstance(entry, dict) else None
+    if (isinstance(eid, str) and GROUP_ID_RE.fullmatch(eid) and chat["kind"] == "group"
+            and chat["id_digest"] == eid):
+        return True  # its id still names the group, renamed or not
     name = closed_name(entry)
     if name is None or chat["kind"] == "self" or not chat["has_name"]:
         return False
@@ -1626,7 +1652,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         return a.fn(a)
     except Refused as e:
-        print("imessage-rig: %s" % e, file=sys.stderr)
+        print("imessage-rig: %s" % one_line(str(e)), file=sys.stderr)
         return 2
     except OSError:
         print("imessage-rig: a store or file could not be accessed", file=sys.stderr)
