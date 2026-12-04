@@ -79,6 +79,11 @@
       "name": "comms",
       "source": "./modules/comms",
       "description": "One book of accounts and contacts for every comms rig, with the caller and send rules that decide what goes out, drafts or refuses."
+    },
+    {
+      "name": "imessage-rig",
+      "source": "./modules/imessage-rig",
+      "description": "Your iMessage from a session: listed chats, read and send through Messages on the Mac, and your own ideas into Sparks."
     }
   ]
 }

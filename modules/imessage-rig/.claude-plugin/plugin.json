@@ -1,0 +1,11 @@
+{
+  "name": "imessage-rig",
+  "version": "0.1.0",
+  "description": "Your iMessage from a session: listed chats, read and send through Messages on the Mac, and your own ideas into Sparks.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}
