@@ -283,7 +283,7 @@ for i in "${!lanes[@]}"; do
   if [ "${#lanes[@]}" = 1 ]; then
     # One lane (a shard's job, or WHARF_RUNS_CHECK_LANES=1) prints as it runs: a job cut at its timeout dies by
     # the runner's kill, never reaching stop_lanes' dump, and a buffered lane showed nothing past `== lanes:`
-    # (six Linux dispatch-shard cuts on a slow self-hosted runner, 2026-11-20/21; TODO.md [runner-dispatch]).
+    # (six Linux dispatch-shard cuts on a slow self-hosted runner, 2026-11-20/21; issue [runner-dispatch]).
     echo "== lane 1 of 1: ${lanes[$i]} (printed as it runs)"
     stream_lane "${pids[$i]}" "$log"
     wait "${pids[$i]}"; lrc=$?

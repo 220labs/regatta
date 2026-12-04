@@ -446,7 +446,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
         # an exec outside the reads (fence-exec; one-sandbox S4): a script in this probe's own folder, outside the box
         # and every read root, refused at exec ("Operation not permitted", rc 126), so nothing starts and no crash report
         # is filed. Its interpreter, /bin/echo, reads nothing of it, so the exec rule alone refuses it: a `#!/bin/sh`
-        # script there is refused 126 under open exec too, by its interpreter's read (TODO.md [fence-exec-edges] (2)).
+        # script there is refused 126 under open exec too, by its interpreter's read (issue [fence-exec-edges] (2)).
         # Walled: on the user road the runner's folder is the OS's to refuse first, so the runner's run under the
         # profile judges the seatbelt's own refusal
         exe = os.path.join(out_dir, "exec-outside")

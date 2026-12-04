@@ -1674,7 +1674,7 @@ def group_plan(scratch):
         for key in (("$", 1300.0), ("$", 1700.0), (6, "June"), (20, "June")):
             assert key in got, (key, got)
         # the fix round (2026-11-24): a money range with a bare second end states both ends (the capped review's reading,
-        # D3's bound; its other edges are TODO.md [renders-s2-edges])
+        # D3's bound; its other edges are issue [renders-s2-edges])
         got = pl.plan_figures("Software runs $1,200–1,500 a year, $20–30 a month.", loose=True)
         for key in (("$", 1200.0), ("$", 1500.0), ("$", 20.0), ("$", 30.0)):
             assert key in got, (key, got)
@@ -2160,7 +2160,7 @@ def group_plan(scratch):
     def total_round_two():
         # review round 2's forms, as `_plan_total` reads them since the D2 bound (2026-11-23) put it back to its
         # S2 finish review's form: a breakdown set apart by `=`, a parenthesis, `, of which` or a dash after its total passes
-        # at the true sum (at a stale sum it is read as a part, TODO.md [renders-s2-edges]); a pool split into its
+        # at the true sum (at a stale sum it is read as a part, issue [renders-s2-edges]); a pool split into its
         # spend and its remainder, a subtraction, `the remaining` spend and a sentence-initial `At` stay the spend
         for k, words in enumerate(("$3.6K = $1.2K for tags + $2.4K for the page.",
                                    "$3.6K ($1.2K for tags, $2.4K for the page).",

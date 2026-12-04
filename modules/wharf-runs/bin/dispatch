@@ -441,7 +441,7 @@
 #            node's queue or of a scope's shared store, no spawn (its claim refuses a note from inside the scope), across
 #            a spawn and a non-spawn entry of one key (nothing judges a spawn's note), or past a typed pin the put moves (a
 #            guarded resume's note names that host's worktree); a claimed or waiting entry's is not kept yet
-#            either, as on main (TODO.md [dispatch-keep-note]).
+#            either, as on main (issue [dispatch-keep-note]).
 #   --origin the confidential scope a seed came out of (`pickup seed --from`, confidential-reach S5): the
 #            core's scope_marker() `confidential:<8 hex>` as the seed commit carries it, or a scope's name.
 #            A marker is read back against this host's registry (common.scope_of_marker) and refused
@@ -2448,7 +2448,7 @@ if [ "$cancel" = 1 ]; then
   # which its sender reads apart from the 2 any dispatch exits on a usage error or a repo it lacks. A cancel that waits
   # in the outbox, or a store that did not read, exits 0 as on main, its line said: keel's lookout, the one caller,
   # reads any other exit as refused and would never record a stop that lands (engine-room-s4's fix round; dispatch-queue's
-  # own branch road answers 4, and TODO.md [engine-room-s4-review] (13) is teaching the lookout a pending stop)
+  # own branch road answers 4, and issue [engine-room-s4-review] (13) is teaching the lookout a pending stop)
   if [ "$qrc" = 2 ] && [ -z "$here_unattended" ] && [ -n "${DISPATCH_CANCEL_BY:-}" ]; then exit 5; fi
   [ "$qrc" = 2 ] && exit 2
   exit 0
@@ -3442,7 +3442,7 @@ p["Label"] = label
 env = p.setdefault("EnvironmentVariables", {})
 # the put stays the source job's (overhead-roi S3): a re-arm is the same request judged again, so on a host with no queue
 # home its record keeps the first put, never the new fire (up to SPAWN_REARMS x SPAWN_REARM_S late); where the re-armed
-# fire enqueues (queue_fire), the queue puts the entry at that fire, as before (TODO.md [overhead-roi-s1-left])
+# fire enqueues (queue_fire), the queue puts the entry at that fire, as before (issue [overhead-roi-s1-left])
 env.update(DISPATCH_LABEL=label, DISPATCH_YEAR=str(t.tm_year), DISPATCH_SPAWN_HELD=n)
 p["StartCalendarInterval"] = {"Month": t.tm_mon, "Day": t.tm_mday, "Hour": t.tm_hour, "Minute": t.tm_min}
 with open(dst, "wb") as f:

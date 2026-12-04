@@ -4839,8 +4839,8 @@ def landing_briefs(where, base=None):
     # texts on one path (this host's and origin's, landingready keeps both) each hold their steps (overhead-s7's D3-A
     # round 2: a set rebuilt per append dropped origin's, and an open step it named passed G4). The tree's copy wins
     # even over a saved text that owes more (D5-A's owes_more is --mark's): a brief reseeded on the path for another
-    # task must not inherit the last loop's obligations, and no text tells it from a same-day next brief (TODO.md
-    # [overhead-s7-next])
+    # task must not inherit the last loop's obligations, and no text tells it from a same-day next brief
+    # (issue [overhead-s7-next])
     tree = {rel for rel, _ in briefs}
     for extra in saved:
         if extra not in briefs and extra[0] not in tree:
@@ -12885,7 +12885,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
             # this host neither writes to it nor makes a second page for the doc (S2's one page); only a page this
             # Mac made itself is let go (the S4 fix round's round 2). Nothing redeploys this host's commits there:
             # the lookout's redeploy reaches this same Stop, and its Save road drains only asks.json's keys, which no
-            # confidential repo reaches (round 3; TODO.md [sheep-teams-s4-left])
+            # confidential repo reaches (round 3; issue [sheep-teams-s4-left])
             raise Stop("spacesheep: %s's page %s is its Routed: line's, checked into team %s on another host — this "
                        "host neither writes to it nor makes a second page; only a deploy on that host updates it"
                        % (rel, pin.get("url") or lost, block["team"]))

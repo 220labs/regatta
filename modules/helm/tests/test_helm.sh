@@ -6201,7 +6201,7 @@ print([helmlib._tokened(b, t) for b in ("waits on tax return", "waits on tax ret
   "['waits on guarded-1', 'waits on guarded-1 to land', 'waits on guarded-2', 'waits on taxes']" \
   "public: a guarded id is swapped whole, a space in it included, in both blocker forms (the S9 review: a first-word match leaked it)"
 
-echo "helm yard-on: name a host a scope's yard once its tick drives and no blueprint ship of the scope is in flight here (TODO.md [arm-yard] (b))"
+echo "helm yard-on: name a host a scope's yard once its tick drives and no blueprint ship of the scope is in flight here (issue [arm-yard] (b))"
 YO="$T/yo"; mkdir -p "$YO/bin" "$YO/plans" "$(cfg_own lighthouse)"
 printf 'laptop\nyardbox\n' > "$(cfg_own lighthouse/hosts)"
 echo '{"repos": {"demo": {}, "other": {}}, "scopes": {"s1": {"repos": ["demo"]}, "s2": {"repos": ["other"]}}}' > "$YO/repos.json"

@@ -210,7 +210,7 @@ A new page that missed the Team holds that Team on the Mac for 6 hours (`team-ho
 removing it lifts the hold sooner). `keel line` owes no page where `keel sheep` would refuse one: a CLI below the
 floor, a held Team, another checkout's Team page under the doc's key, or a Routed page another host made. Saves come back through `keel sheep pull --write` (and
 `--plumb`), but on a Team page only a viewer `keel/owner-viewers` lists counts, and a comment only by the owner's address (`keel/owner-email`); the lookout does not pull them yet, as helm's poll leaves out every confidential repo
-(TODO.md [sheep-teams-s4-left]). The thread judges, the lookout's tiers and the note passes keep `never_mirrored`'s
+(issue [sheep-teams-s4-left]). The thread judges, the lookout's tiers and the note passes keep `never_mirrored`'s
 fence, so none of the scope's words reach a model provider. Guarded names, `transcripts`
 and the layer's `rules/` stay fenced in such a scope too. `control_heal()` appends eligible repos on an
 existing pairing even while its name or service needs repair; an unread policy or a listed private

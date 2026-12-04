@@ -570,8 +570,8 @@ class Terminal(unittest.TestCase):
         if got != "interrupt\n" and sys.platform.startswith("linux"):
             # a self-hosted Linux runner's stand-in once died (EOF) and once never answered (the job's 40-minute
             # cap), while every Mac and the local Linux image pass: the evidence goes in the log, and the case
-            # waits on TODO.md [terminal-int-linux] rather than reddening every core PR
-            self.skipTest("TODO.md [terminal-int-linux]: got %r; %s" % (got, signal_report(p.pid)))
+            # waits on issue [terminal-int-linux] rather than reddening every core PR
+            self.skipTest("issue [terminal-int-linux]: got %r; %s" % (got, signal_report(p.pid)))
         self.assertEqual(got, "interrupt\n")
         self.assertTrue(Path(temp).is_dir(), "an interrupted turn can continue in the terminal")
         out, err = p.communicate("continue\n", timeout=10)

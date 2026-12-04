@@ -175,7 +175,7 @@
 # from the same ref as the check line (origin/main's, else main's), so a branch's own line file cannot widen what
 # its green means; attended, the checkout's. Not seen: a branch that changes check.yml to run less than main's
 # declaration says (share.sh's road reads the branch's check.yml and has no such gap), and a branch that adds a
-# share.sh, which takes the road over as on main (TODO.md [ci-line-guard-hardening]). The `--builder` road
+# share.sh, which takes the road over as on main (issue [ci-line-guard-hardening]). The `--builder` road
 # takes the same line once it takes CI (regatta#683).
 #
 # Why the slots (2026-10-19): with five checks running on the laptop, Claude Code killed rename S3's

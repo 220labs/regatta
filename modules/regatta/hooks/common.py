@@ -3469,7 +3469,7 @@ def token():
 # drop a merged PR's head, which sync.py's prune_gone follows. bin/repos --github checks it;
 # bin/github-repo sets it on every repo it creates. pr merge follows a repo whose owner chose merge
 # commits only (merge_method reads its settings at each merge); `repos --github --apply` still sets
-# this policy on every registry repo bar a twin (TODO.md [foreign-org-repos] (1)).
+# this policy on every registry repo bar a twin (issue [foreign-org-repos] (1)).
 MERGE_POLICY = {"allow_merge_commit": False, "allow_squash_merge": False,
                 "allow_rebase_merge": True, "delete_branch_on_merge": True}
 
@@ -3638,7 +3638,7 @@ def merge_method(slug, tok=None):
     own refusal still speaks; a rebase known off with merge commits not known on refuses here.
 
     REST may leave the fields out for a token without admin (a push-only collaborator: the machine account,
-    an org repo the owner does not administer, TODO.md [foreign-org-repos] (2); recollection, not probed), so
+    an org repo the owner does not administer, issue [foreign-org-repos] (2); recollection, not probed), so
     a field REST leaves out is read from GraphQL's rebaseMergeAllowed / mergeCommitAllowed /
     squashMergeAllowed, which read access sees."""
     st, repo = api("GET", f"/repos/{slug}", tok=tok)

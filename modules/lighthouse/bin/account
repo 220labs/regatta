@@ -213,7 +213,7 @@ with credits left goes first. `rules.overdraw` narrows and fails closed: `false`
 with no key every row may be but the primary; any other value lifts nothing, said once on stderr (`may_overdraw`). The
 pick only decides, and its answer carries `overdraw`, which the caller hands to `account overdraw-log` once its job
 starts (`overdraw.jsonl` and one logbook issue per login and UTC reset week through helm's `ask.issue_note`, fenced
-scopes unnamed on GitHub; TODO.md [overdraw-followups]).
+scopes unnamed on GitHub; issue [overdraw-followups]).
 
 The drain line (account-drain S2, docs/account-drain-2026-11-25.md; the owner's D2-A: the clock lifts every week bar,
 hard included, in a login's last hours): where `judge` refuses a row on its week bar alone, it judges the week again
@@ -6710,7 +6710,7 @@ def adopt_skills(p, target):
     """A login dir's real `skills/` folder that holds only `synced/` (or nothing): a Claude login's first run
     makes `skills/synced/` before anything links the dir, and a real folder there cuts the login off the shared
     skills for good, /finish included ("Unknown command: /finish" on three nodes' logins, 2026-11-07..08:
-    TODO.md [account-link-real-dirs]). Moves each of its synced/ entries (a bucket's folder and its `.bucket-*`
+    issue [account-link-real-dirs]). Moves each of its synced/ entries (a bucket's folder and its `.bucket-*`
     marker) into the shared `<target>/synced/`, keeping a name already there (the login's copy stays behind),
     renames the folder `skills.pre-link-<date>` (never deleted: what was kept is there) and links p → target, as
     the owner's hand fix did. → the line to print, or None when the folder holds anything else (today's
@@ -7032,7 +7032,7 @@ def cmd_setup(reg, record=True, peer=None):
             cmd_add(reg, a["label"], False, say_login=False)
         elif not is_default(a) and not via_orca(a):
             # a dir a login's first run made, which no add ever linked: its links, a synced-only skills/
-            # folder adopted (TODO.md [account-link-real-dirs]); only what changed or is left is printed
+            # folder adopted (issue [account-link-real-dirs]); only what changed or is left is printed
             lines, bad = link_dir(a, a["home"], quiet=True)
             for line in lines:
                 print(line)

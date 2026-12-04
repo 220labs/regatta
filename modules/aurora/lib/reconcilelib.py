@@ -392,7 +392,7 @@ def _read_recorded_findings(homes, days, records_ref, primary_branch=None):
     deletes its head and sync.py archives the local copy (`refs/archive/…`, then `branch -D`), so the branch's
     archived refs and then the anchor's own primary branch are read next, committed blobs only (S6's third
     landing, round 1). The receipt itself is read on this host alone (`_verify_open_scope`), so a pass that ran
-    on another yard still reads `missing` until S7 reads receipts across hosts (TODO.md [evolve-s6])."""
+    on another yard still reads `missing` until S7 reads receipts across hosts (issue [evolve-s6])."""
     ref = records_ref if isinstance(records_ref, str) and records_ref.strip() else None
     if ref and ref != "main":
         for h in homes:

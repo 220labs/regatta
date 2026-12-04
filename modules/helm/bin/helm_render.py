@@ -4310,7 +4310,7 @@ def backlog_fresh():
 
     The build runs in a daemon thread, so a missed deadline ends with this process. A child read
     running then outlives its own timeout, which the ended process enforced; moving the build out
-    of the board's pass is TODO.md [backlog-s4-reads]."""
+    of the board's pass is issue [backlog-s4-reads]."""
     if os.environ.get("PLAN_NO_BACKLOG"):
         return backlog_empty("reader disabled")
     try:

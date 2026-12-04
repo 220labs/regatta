@@ -161,7 +161,7 @@ def home(wt):
             # the guards inside the turn read the launcher's config dir and registry, never the box's empty HOME's
             env.update(reporting)
             # No PYTHONNOUSERSITE here: child_env passes every key to the turn, whose python3 needs the builder's user
-            # site (PyYAML, turn()'s PYTHONUSERBASE). The gate's own interpreter is TODO.md [sheep-builders] (3).
+            # site (PyYAML, turn()'s PYTHONUSERBASE). The gate's own interpreter is issue [sheep-builders] (3).
             env.update(GEMINI_CLI_HOME=str(gemini),
                        GIT_CONFIG_GLOBAL=os.environ.get("GIT_CONFIG_GLOBAL") or str(Path.home() / ".gitconfig"),
                        REGATTA_CONFIG=os.environ.get("REGATTA_CONFIG") or str(common.CONFIG),

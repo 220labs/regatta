@@ -22,7 +22,7 @@ laptop (docs/orca-s1-2026-11-19.md, findings 1, 2, 3 and 14), and the call is on
   `claude`, exec'd with argv unchanged. Orca's other variables (its hooks, its chat's protocol) stay: its view needs
   them. A refusal, or an `account` that cannot answer, exits 3 and starts nothing: a session in a tenant's or a
   scope's repo never runs on Orca's selection instead (Orca's model helper, passed through above, still does, as
-  it does without this wrapper: TODO.md [orca-claude-s3]). No registry on this host (`account` exit 4) starts as Orca would,
+  it does without this wrapper: issue [orca-claude-s3]). No registry on this host (`account` exit 4) starts as Orca would,
   unchanged.
 
 The receipt: one JSON line per call in the log (`ORCA_CLAUDE_LOG`, else `orca-claude.log` in the home's

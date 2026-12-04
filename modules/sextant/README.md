@@ -78,7 +78,7 @@ malformed entry or 60-second timeout (startup and execution together) adds one s
 continue. A timeout kills the command's process group. SIGINT, SIGTERM, SIGHUP or SIGQUIT sent to
 the pass kills that group before it exits and releases its lock; cleanup never waits indefinitely to reap a child. A pass
 started by `--chain` (the launchd job's road) is not covered yet: the chain forwards no signal
-(TODO.md [sparks-chain-cancel]).
+(issue [sparks-chain-cancel]).
 `--dry-run` reports the planned intake
 without running it; lookup calls such as `--inboxes` never run intake. `SPARKS_INTAKE` overrides
 the list as JSON (`[]` disables it for a run).

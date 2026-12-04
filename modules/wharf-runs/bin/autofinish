@@ -3315,8 +3315,8 @@ def _open_d_items(wt, main):
             continue
         # An unfilled `keel choice` scaffold parses as no item, and keel status reads it blank. Only
         # under docs/, where `keel choice` writes: a TODO.md or CHANGELOG.md that names the token in
-        # prose is no decision (the S2 landing review: TODO.md's own [blank-readers] text held every
-        # branch that touched it).
+        # prose is no decision (the S2 landing review: the text of issue [blank-readers], then a TODO.md
+        # item, held every branch that touched it).
         if d.get("blanks") and f.startswith("docs/"):
             msg = f"{f} (a scaffold blank)"
             unsettled.append(msg)

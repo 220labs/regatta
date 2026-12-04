@@ -2887,7 +2887,7 @@ def push_error(stderr):
 # (push_held, re-judged under the push lock).
 # Recovering from a side ref (nothing reads it back; the branch is the Stop's): after a host's death,
 # `git fetch origin +refs/wip/<branch>:refs/remotes/wip/<branch>` and branch from it. Nothing prunes
-# it, and it keeps the last mid-turn head, one a later amend dropped too (TODO.md [run-push-followups] (ab)).
+# it, and it keeps the last mid-turn head, one a later amend dropped too (issue [run-push-followups] (ab)).
 WIP_NS = "refs/wip/"
 WIP_PUSHED = "wip-pushed"   # the HEAD the side ref was last offered at (its mtime: the PUSH_EVERY spacing)
 MIDTURN_OFF_ENV = "CLAUDE_HOOK_NO_MIDTURN_PUSH"   # the suites: no detached push behind every Bash case

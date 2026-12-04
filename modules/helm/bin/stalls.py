@@ -1718,7 +1718,7 @@ def judge_after_cards(host, now, queued=None):
 # dispatch-queue's sweep cards for an entry no host takes: `queue-unclaimed` (every host the config names says it may
 # not) and `queue-stuck` (refused past three attempts). Until 2026-11-19 they reached queue.jsonl alone, which no pass
 # read: a node's builders lost their own features file, and a step pinned to one sat 40 h with both cards written and
-# nothing on the board (TODO.md [up-drops-builders]).
+# nothing on the board (issue [up-drops-builders]).
 STUCK_CARDS = ("queue-unclaimed", "queue-stuck")
 # A refusal that is one of dispatch's own waits is no fault: the step starts once a login, the week, a run slot, the
 # memory or the Fable room frees, by itself. Only those, as dispatch words them; any other refusal — a failed

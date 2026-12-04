@@ -982,7 +982,7 @@ def settle_landed(repo, main):
     there is `stopped`, `died` or `never-started` and whose pull request into main merged after it:
     a stop that landed later by another road (a typed /finish, the other Mac) leaves the branch's
     head on the Mac it stopped on, and helm's stalls raised it for good (83 such on 2026-10-31, the
-    lines written by hand then; TODO.md [arm-yard]). Sync is the one writer, once: the line makes the
+    lines written by hand then; issue [arm-yard]). Sync is the one writer, once: the line makes the
     branch's last entry a launch. Only a branch whose GitHub copy the fetch pruned is asked (the
     repos delete a branch on merge), so an open stop costs no request. Returns the branch names."""
     import common  # noqa: E402

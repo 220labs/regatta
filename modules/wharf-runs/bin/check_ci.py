@@ -8,7 +8,7 @@ summary `PENDING CI — <why>` and exits PENDING (76, which check turns into its
 Why: a vendor build's fallback to the local line took hours on a loaded node and failed on main's own reds
 (the issue loop's S2 and S5 builds, 2026-11-27). A repo with no CI road for this checkout (none of the above) still
 runs its local line, the only check it has. A refused gh read on the road is tried again (patient) before it reads
-PENDING. A local input that already failed on this tree is a red, FAILED, whatever CI then says. No "main's red" excuse: a red on a suite main's nightly fails too stays this branch's (TODO.md
+PENDING. A local input that already failed on this tree is a red, FAILED, whatever CI then says. No "main's red" excuse: a red on a suite main's nightly fails too stays this branch's (issue
 [builder-main-reds]: check-linux runs only the suites a change reaches, so "a suite the change does not reach" is
 never a red one).
 

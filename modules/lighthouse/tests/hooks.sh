@@ -346,7 +346,7 @@ with patch.dict(os.environ, REGATTA_CONFIG=str(bcfg), REGATTA_STATE=str(bstate),
 sg = previous
 # A walk over the anchor root reads its custody files, whatever git ignores: rg's globs, `.ignore`
 # files and flags override ignore rules (the S4 landing review's round 2), so every walker is refused
-# there once a custody file exists (TODO.md [comms-anchor-walks]).
+# there once a custody file exists (issue [comms-anchor-walks]).
 import subprocess
 subprocess.run(["git", "init", "-q", str(anchor)], check=True)
 (anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")

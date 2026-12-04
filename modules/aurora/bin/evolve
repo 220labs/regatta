@@ -1694,7 +1694,7 @@ def cycle_for_day(day, cycle=None):
     # A pass is named by the week its Monday barrier closes: the ISO week of the next day, so a Sunday or a
     # Monday pass carries the same week (S6's landing review: a Sunday pass stamped its own week and every
     # barrier read it failed). The barrier runs Monday, where now's week is that week; --record-action takes
-    # the plan's --cycle; health's clock is TODO.md [evolve-s6] (a).
+    # the plan's --cycle; health's clock is issue [evolve-s6] (a).
     return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
 
 

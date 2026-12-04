@@ -725,7 +725,7 @@ def running(pid, proc_start):
     whose start cannot be read (ps refused, timed out, or blank with exit 0) reads as running: no proof
     of the same process, the side the lock and next's hold refuse on (sandboxed-seed); a blank with exit 1
     is ps finding no such process, not running. On macOS only: on Linux the registry's procStart is
-    /proc/<pid>/stat's start in clock ticks, which never matches lstart (TODO.md [linux-procstart])."""
+    /proc/<pid>/stat's start in clock ticks, which never matches lstart (issue [linux-procstart])."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

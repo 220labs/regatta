@@ -1499,7 +1499,7 @@ fixture
 check "$(setup_saves 2)" 1 "…twice → owed, never a loop"
 has "$T/out" "work: first-start keys owed — a Claude Code save took the keys twice from $F/.claude.json — run setup again" "…saying so"
 
-echo "setup — a dir a login's first run made: its own skills/ adopted, rules linked (TODO.md [account-link-real-dirs])"
+echo "setup — a dir a login's first run made: its own skills/ adopted, rules linked (issue [account-link-real-dirs])"
 # what a Claude login's first run leaves before anything links its dir: a real skills/ holding only synced/, a bucket's
 # folder beside its .bucket-* marker; one bucket the shared folder holds already, with its own copy
 SH="$P1/skills/synced"; G="$F/skills.pre-link-2026-10-07"

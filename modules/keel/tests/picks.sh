@@ -463,7 +463,7 @@ cases = [
     ("none", topic, "name it by `<topic>` alone, as the branch does"),
     # rabbit-holes S6 (D6-B): the closed classifier. Every road accepts only a listed shape; the picks above that now
     # read none (a free tail: "B, but don't touch the docs", "Go with B but skip the docs part") are the closed
-    # design's, and keel's README lists the real ones. TODO.md [rabbit-holes-d6b]'s phrases, each as the item reads it:
+    # design's, and keel's README lists the real ones. issue [rabbit-holes-d6b]'s phrases, each as the item reads it:
     # refusals and hedges behind a condition carve-out or after the open lead: none
     ("none", cv, "B, but I want to scrap it"), ("none", cv, "B, but don't actually do it"), ("none", cv, "B. Do not build it."),
     ("none", cv, "B, but not in this form"), ("none", cv, "B — or neither"), ("none", cv, "B, I object"),

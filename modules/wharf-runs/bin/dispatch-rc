@@ -262,7 +262,7 @@ NUDGE_KINDS = ("server_error",)
 # The error kinds a per-login probe reads as "this login's start is dead" (S6): a rejected credential.
 # A rate_limit, a server_error or invalid_request reached the API, so the start took its first turn; read
 # as dead, a login spent at 04:30 or an outage at the wake shut every login out until the next day's
-# probe (S6's finish review, 2026-10-27). A deny-list: a kind not yet seen still beats (TODO.md [orca-s6-canary] (o)).
+# probe (S6's finish review, 2026-10-27). A deny-list: a kind not yet seen still beats (issue [orca-s6-canary] (o)).
 PROBE_DEAD_KINDS = ("authentication_failed",)
 # What the session is told, once, in one place (a post from the receiver's side carries no sender: the
 # frame says who and why). %s: the error's kind and the first 60 characters of its text. Probed

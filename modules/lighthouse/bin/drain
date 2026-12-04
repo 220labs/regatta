@@ -98,8 +98,8 @@ LEND_KEYS = ("week_lend_hard_max", "lend_max")
 TARGET = {"open": 2, "lend": 5}
 G2_TARGET, G3_TARGET, G4_TODAY = 3, 5, 28
 # G4's "today" came from dry_hours.py, which applied no lend bar and set the primary and the scoped row aside, while
-# drain counts a lend row open under its bar: two measures. Until the baseline is restated by drain's rule (TODO.md
-# [drain-edges]), G4 prints its hours and leaves `met` unmeasured, with this note.
+# drain counts a lend row open under its bar: two measures. Until the baseline is restated by drain's rule
+# (issue [drain-edges]), G4 prints its hours and leaves `met` unmeasured, with this note.
 G4_TODAY_RULE = "today was counted without lend bars (dry_hours.py), so no verdict until it is restated by drain's rule"
 BUILD_STOP = re.compile(r"hit a usage limit \(You.ve hit your [\w-]+(?: \w+)? limit")
 LAND_STOP = re.compile(r"^\S+ run \S+ \S+ \S+ gate=\S+.*?account=\S+ — You.ve hit your [\w-]+(?: \w+)? limit", re.M)

@@ -2271,7 +2271,7 @@ PY
 check "$(python3 "$T/s5-old.py" "$B/keel" "$P")" "an answer on main: a run starts from one only on a doc routed within 14 days
 an ask on main: a run starts from one only on a doc routed within 14 days" "an answer or a T1 ask on main to a doc with no Routed: line (an --on-main memo): a card, no run (S5's finish review)"
 # T1 on the landed doc (a state of its own: the answer's run holds the doc for 2 h); an offer still open
-# on the page goes with the seed's --routing, never its blocker (TODO.md [routed-s4] (b))
+# on the page goes with the seed's --routing, never its blocker (issue [routed-s4] (b))
 fresh state-landed-ask
 echo act-plain > "$T/claude-label"
 rthread sp-l l1 "write the intro section, two paragraphs"
@@ -2315,7 +2315,7 @@ has "$T/out" "comment demo@main:docs/d.md comments:" "no standing skipper here: 
 has "$T/out" "new comments, no answer; no run starts for them" "…carded as before"
 check "$(hails)" "$NH" "…nobody hailed"
 unset ASK_MANAGER_DIR ASK_SESSIONS_DIR PLAN_HOST
-# the stop road on a rule-3 seed's branch: its run here is stopped, the one that replied starting: (TODO.md [routed-s4] (a))
+# the stop road on a rule-3 seed's branch: its run here is stopped, the one that replied starting: (issue [routed-s4] (a))
 fresh state-seedstop
 echo '{"comments": []}' > "$T/srv/comments-sp-l.txt"   # the landed page's threads are done with: no noise in this state
 BSS=claude/laptop/2026-10-21-landed-rabc123

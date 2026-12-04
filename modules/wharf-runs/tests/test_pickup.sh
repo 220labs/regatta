@@ -1241,7 +1241,7 @@ has "$T/out" "$GB is gone from origin" "…never seeded from the stale local bra
 check "$(git branch --list "*-fromg" | wc -l | tr -d ' ')" "0" "…and no branch made"
 check "$(P seed fromg --file "$SB" --beside $GB --dry-run --no-fetch) $(grep -c 'gone from origin' "$T/out")" "0 0" "…while --no-fetch seeds from what this machine has, as the refusal says"
 git update-ref -d "refs/heads/$GB"
-# the --beside wording (routed S4's fix, TODO.md [routed-s4] (e)): local main behind origin's says nothing of a seed off a
+# the --beside wording (routed S4's fix, issue [routed-s4] (e)): local main behind origin's says nothing of a seed off a
 # branch's tip, which carries none of main's lag; and a blueprint already on that branch is "already on" it, not on main
 OLDOM=$(git rev-parse refs/remotes/origin/main)
 git update-ref refs/remotes/origin/main "$(git commit-tree "main^{tree}" -p main -m 'main moves on, on origin')"

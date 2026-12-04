@@ -43,7 +43,7 @@ clamps. limit's own guard (`regatta limit set`) refuses for 24 h a move that und
 same key, and counts a row with no session, written from a host it reads as this one, as reef's own: reef's step
 against a hand set made from a session or from another host is refused until that change is a day old, retried each
 cooldown (a clamp, every sweep), while one typed in a terminal here holds only reef's one cooldown; a session, or a
-terminal on another host, that undoes a reef move within 24 h needs `--over` (TODO.md [reef-limit-guard]). While a limit is held the other is still judged, bar growth past held check slots, which keeps the order. One turn at a time per host (a lock beside the ledger): a turn that overlaps another exits 0.
+terminal on another host, that undoes a reef move within 24 h needs `--over` (issue [reef-limit-guard]). While a limit is held the other is still judged, bar growth past held check slots, which keeps the order. One turn at a time per host (a lock beside the ledger): a turn that overlaps another exits 0.
 
 The rule, one step a turn, at most one change (or tried change) per host a COOLDOWN, judged over the samples of the
 last WINDOW taken since that change (at least MIN_POINTS of them, so the load the last change made is what is

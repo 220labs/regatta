@@ -461,7 +461,7 @@ b = "claude/x/2026-10-27-unfiltered"; st = branch(b)
 gh = GH([dict(MERGED, head={"ref": "claude/x/someone-else"})]); cp.publish(st, b, "sess")
 case("L16", tip(b) == git("rev-parse", "HEAD") and not (st / "spent.json").exists())
 
-# settle_landed (TODO.md [arm-yard]): a stop whose PR merged after it gets its `launched` line, once
+# settle_landed (issue [arm-yard]): a stop whose PR merged after it gets its `launched` line, once
 af = Path(repo, ".git", "claude", common.AUTOFINISHED); af.parent.mkdir(exist_ok=True)
 for b in ("claude/x/2026-10-20-landed-later", "claude/x/2026-10-30-landed-before"):
     branch(b)

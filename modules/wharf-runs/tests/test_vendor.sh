@@ -26,7 +26,7 @@ echo "ok   run by itself with a live config dir outside its temp root: refused (
 # load_tests), each with a T, HOME, config dir and CODEX_HOME of its own, as the whole suite has. Named cases
 # ("$@", a hand run's class or case) and TEST_VENDOR_JOBS=1 run in one process, as before. Each slice's lines stream
 # as they come, prefixed `[k]`, so a cut shard (a step timeout's TERM, or a KILL) still shows how far each slice got
-# (check.sh streams a lone lane for that: TODO.md [runner-dispatch]; the landing review, 2026-11-22); a slice's exit
+# (check.sh streams a lone lane for that: issue [runner-dispatch]; the landing review, 2026-11-22); a slice's exit
 # is its `rc` file, and a slice without one (killed) fails.
 # Which classes (test_vendor.py's load_tests): every class, on Linux too since vendor-linux (2026-11-22: VendorTests pins
 # the Linux builder wall to a Mac's answer, its MAC_WALL_SITE); TEST_VENDOR_CLASSES / TEST_VENDOR_EXCLUDE narrow a run.

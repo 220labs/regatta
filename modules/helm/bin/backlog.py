@@ -249,7 +249,7 @@ class Fence:
         if scope in self.conf:
             # Read only from inside the scope, on every host, its yard included: a session's stdout is
             # mirrored unless its folder is a confidential root (sheep_gate), and a backlog key is no path
-            # the gate's text scan knows. The yard's unattended road is S4's job (TODO.md [backlog-s4-reads]).
+            # the gate's text scan knows. The yard's unattended road is S4's job (issue [backlog-s4-reads]).
             # The folder must be one sheep_gate itself holds (a worktree outside its checkout is not, nor a
             # folder a `*` glob entry takes), and inside the scope: by itself, or by its checkout when the
             # folder sits at or under that checkout, so a subfolder of the scope's repo reads.

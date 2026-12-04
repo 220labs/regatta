@@ -827,7 +827,7 @@ check "$(python3 "$KP" parse "$T/memo.md" | python3 -c 'import json,sys; print([
 grep -q '^  \*\*From the dream.s section "D1.s diff", as written:\*\*$' "$T/memo.md"; check $? 0 "  the section D1 quotes is copied under it"
 grep -q '^  > +- D9 — a new line' "$T/memo.md"; check $? 0 "    as a blockquote, which keel reads as prose"
 grep -q "^- The dream's D2 (P2) — answered in the vault: \[dreams/2026-10-18.md#L" "$T/memo.md"; check $? 0 "  the venture item: one pointer line, no D-item"
-check "$(grep -c 'venture file catches up' "$T/memo.md")" 0 "    and no title: a title can name the venture (TODO.md [embark-on-helm] (2))"
+check "$(grep -c 'venture file catches up' "$T/memo.md")" 0 "    and no title: a title can name the venture (issue [embark-on-helm] (2))"
 grep -qF "]($EV/rules/x.md)" "$T/memo.md"; check $? 0 "  a relative link made absolute"
 check "$(grep -c '^| commits on main | 128 (208) | ↓ |$' "$T/memo.md")" 1 "  the numbers carry an arrow against last week"
 check "$(grep -cE '^  \*\*C3 carried — 1\*\*$|^  \*\*C6 abandoned — 1\*\*$' "$T/memo.md")" 2 "  the branches item: a table per class"
@@ -840,7 +840,7 @@ grep -q '^- demo (coding): trim: align `build-review-rounds` — reads 2 where t
   && grep -q "^## trim advises — the night's line, a repo each$" "$T/memo.md" && ! grep -q '^- quiet (coding)' "$T/memo.md"; check $? 0 "  trim's advice: the night's ADVISE line under its own heading, no D-item"
 grep -q '^## Open feedback$' "$T/memo.md"; check $? 0 "  Open feedback last"
 check "$(git -C "$EG" worktree list | wc -l | tr -d ' ')" 1 "  a dry run makes no worktree"
-echo "  audience views (Evolve S2, TODO.md [embark-on-helm] (2) and (12))"
+echo "  audience views (Evolve S2, issue [embark-on-helm] (2) and (12))"
 printf '# Lantern Works\n' > "$EV/ventures/lantern-works.md"
 cp "$EV/dreams/2026-10-18.md" "$T/dream.bak"
 python3 - "$EV/dreams/2026-10-18.md" <<'PYV'
@@ -899,7 +899,7 @@ import sys; p = sys.argv[1]; s = open(p).read().split("\n"); s[2] = "an answer t
 PYW
 python3 "$D/bin/embark-memo" --vault "$EV" --layer "$EL" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/pub2.md" --vault-out "$T/whole2.md" --date 2026-10-19 2> /dev/null
 grep -qE '^- A FAILED line — about a venture or the vault: in \[the vault.s copy\]' "$T/pub2.md"; check $? 0 \
-  "  the kept copy differs from a fresh build: its pointers name the item, never a D-number the copy may give another (TODO.md [embark-on-helm] (15))"
+  "  the kept copy differs from a fresh build: its pointers name the item, never a D-number the copy may give another (issue [embark-on-helm] (15))"
 echo "  a paste kept whole, a branches row, a Numbers row (the S2 landing's third review)"
 cp "$EV/dreams/2026-10-18.md" "$T/dream.bak"; cp "$EV/dreams/2026-10-18-branches.md" "$T/branches.bak"
 python3 - "$EV/dreams/2026-10-18.md" "$EV/dreams/2026-10-18-branches.md" <<'PYV'

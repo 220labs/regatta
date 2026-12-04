@@ -2131,7 +2131,7 @@ mkdir -p "$ME/br[a]ck" "$ME/p*"
 fp "$WT2" "$SC2"
 row "deny $ME/brew-link" "$T/t.rows" 1 "a link into a spared folder: no row (Codex would resolve it onto the prefix)"
 row "deny $ME/share-link" "$T/t.rows" 0 "a link to a folder inside a system one keeps main's row (only the system folder or its ancestor is spared)"
-row 'deny '"$ME"'/br\\[a\\]ck' "$T/t.rows" 0 "a name Codex reads as a glob: escaped, so the row matches the entry alone (a file; a folder's contents stay open on Linux, TODO.md [codex-fence])"
+row 'deny '"$ME"'/br\\[a\\]ck' "$T/t.rows" 0 "a name Codex reads as a glob: escaped, so the row matches the entry alone (a file; a folder's contents stay open on Linux, issue [codex-fence])"
 row 'deny '"$ME"'/p\\*' "$T/t.rows" 0 "  and a '*' one, which unescaped denied the kept paths beside it"
 row "deny $ME/.ssh" "$T/t.rows" 0 "  a plain name beside them stays as written"
 check "$(PYTHONPATH="$B/harness_adapters" python3 -B -c 'import codex; print(codex._fence_key("/a\\b{q}"), codex._fence_key("/x[1]{y}"))')" '/a\b{q} /x\[1\]\{y\}' \

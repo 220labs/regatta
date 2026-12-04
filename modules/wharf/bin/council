@@ -1279,7 +1279,7 @@ def agy_result(rec, code, tail, log, timeout, research=False):
         return dict(rec, state="failed", why="the record (F5): %s" % r["bad"][0])
     text = res.get("response") or ""
     up = r.get("upstream") or {}
-    # an upstream error agy got past (TODO [council-user-road] (11): a 503 at step 22, a whole answer after it, and still
+    # an upstream error agy got past (issue [council-user-road] (11): a 503 at step 22, a whole answer after it, and still
     # `status: ERROR`): the run's LAST step is a reply that stands after the error's step (F5's upstream.ended_on_reply),
     # the response is not empty, and agy did not run to its own print-timeout (an ERROR at the deadline is a cut answer)
     cut = isinstance(res.get("duration_seconds"), (int, float)) and res["duration_seconds"] >= timeout - 15

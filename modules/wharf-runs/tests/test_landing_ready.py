@@ -1151,7 +1151,7 @@ class LandingReadyTests(unittest.TestCase):
 
     def test_a_same_day_next_brief_over_an_open_steps_path_keeps_it_owed(self):
         # D5-A's other side: the overwritten text owes S8, still open, so --mark reads it beside the tree's text and,
-        # reading two steps, vouches for neither (G4 reads the tree's copy alone on its path: TODO.md [overhead-s7-next])
+        # reading two steps, vouches for neither (G4 reads the tree's copy alone on its path: issue [overhead-s7-next])
         k = br.keel()
         rel = self.brief.relative_to(self.wt).as_posix()
         self.brief.write_text("Steps: S8 of docs/plan.md\n")
