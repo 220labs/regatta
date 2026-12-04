@@ -445,7 +445,10 @@ def memo_answered(bp, rec=None, mode=None):
             # Older Keel versions still require this retired argument. Never read a contract.
             return memo.dnd_held(it, lines, "- physical: none") is None
         rec = " ".join((it.get("recommended") or "").split())
-        return bool(rec) and not memo.CONDITIONAL_RE.search(rec) and not memo.reopened(it, lines)
+        # keel yolo's stops: no pick, a conditional one, a reopened item, and (keel-answer-shapes S2) a `Pick: any` item
+        # whose pick is no set; a keel without the mark has none to stop on
+        no_set = hasattr(memo, "pick_any") and memo.pick_any(it) and memo.rec_set(it) is None
+        return bool(rec) and not memo.CONDITIONAL_RE.search(rec) and not memo.reopened(it, lines) and not no_set
 
     def answered(rel, items):
         # the pinned branch's copy first; when it does not settle every item, doc_path's places too:

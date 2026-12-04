@@ -165,6 +165,7 @@
   clean loops on either road ("the audit share: …"), drawn from a hash of the loop record's own session id and start, so
   the branch cannot steer it and every host draws alike; `covers --json` carries `audit` {share, draw, audited}. The
   lean and standard presets set it to 20, thorough to 100. A share that does not read audits every loop.
+- `bin/wharf`: in mode yolo a gate whose open `Pick: any` item recommends no set waits on the owner, as keel yolo stops on it; an older keel without the mark reads as before (keel-answer-shapes S2, 2026-11-29).
 - `bin/check` (check-fallback-load): the `--ci` road's local fallback now asks the CPU as well as memory. A 5-minute
   load average over `CHECK_FALLBACK_LOAD` per core (default 1.5) is no room: no local line, `INTERRUPTED 0/0 by no
   room`, exit 75, as headroom's exit 3 already did. A 4-vCPU node at load 11 with memory to spare had sent two

@@ -777,6 +777,24 @@ for reader in (m, old):
 PY
 )" "(True, 'taken unattended (dnd): D2 A')
 (True, 'taken unattended (dnd): D2 A')" "the current Wharf caller takes the same dnd pick with current and older Keel interfaces"
+# keel-answer-shapes S2: mode yolo stops where keel yolo does, on a Pick: any item whose pick is no set
+printf '# Marked\n\n- **D1 — which shares**\n  - A — one\n  - B — two\n  - C — three\n\n  Pick: any\n\n  Reversible: yes\n\n  ➤ Recommended: %%s\n\n  ➤ Answer:\n' > "$T/marked.tmpl"
+check "$(python3 - "$B/wharf" "$T/marked.tmpl" "$T" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("wharf_set", sys.argv[1])
+w = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(w)
+tmpl = Path(sys.argv[2]).read_text()
+for rec in ("A + C", "A, then C"):
+    doc = Path(sys.argv[3]) / "marked.md"
+    doc.write_text(tmpl % rec)
+    w.doc_path = lambda *a: doc
+    print(rec, "|", w.memo_answered({}, mode="yolo")("marked.md", ["D1"]))
+PY
+)" "A + C | (True, 'taken unattended (yolo): D1 A + C')
+A, then C | (False, None)" "mode yolo: a recommended set is taken; a pick-any item whose pick is no set waits, as keel yolo stops on it"
 rm -f "$CR/AGENTS.md"
 # skipper-modes S3b: a blueprint's mode is a file any run can write, and a raise is a yes to merge
 wm() { python3 - "$B/wharf" "$1" <<'PY'

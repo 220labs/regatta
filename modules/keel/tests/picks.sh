@@ -5,8 +5,10 @@
 # `Design-pass:` commit, never a builder's reply. The classifier's cases are the hand-check's set
 # (docs/rabbit-holes-2026-11-02/out/answers-handcheck.md): its 5 true no-picks and its false positives, each
 # answer's words kept, names and hosts made generic. And S8's hold: a land and split's step waits on a fresh
-# architect's design pass of its `## Split from S<n> into S<m>` section (keel held, the Course card). Scratch repos only;
-# no network.
+# architect's design pass of its `## Split from S<n> into S<m>` section (keel held, the Course card).
+# keel-answer-shapes S2 (docs/keel-answer-shapes-2026-11-25.md): a `Pick: any` item's set, its closed grammar (the
+# design's reference reader's cases), the tool takes, lint's dated rules and a raw set committed on GitHub holding
+# nothing. Scratch repos only; no network.
 #   bash modules/keel/tests/picks.sh
 set -u
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
@@ -1080,6 +1082,10 @@ for old in (False, True):
         assert k.pick_of(it["answer"], it["options"], it["shape"]) == ("letter", "B")
         assert k.answered(it, lines) and k.yolo_settled(it, lines) and not k.nopick_marked(it, lines)
         assert " ".join(note.split()) in " ".join(it["answer"].split())
+        # S1's landing review, round 2's claim: a second intake (keel pull's) and a later Save never reopen the tap
+        assert k.mark_nopicks(memo.read_text())[1] == []
+        again, report = k.merge(memo.read_text(), {"items": {}}, today="2026-11-26")
+        assert not report["reopened"] and k.item_pick_of(k.parse(again)[1][0]) == ("letter", "B")
 for marker in ("= recommended", "= recommended (accept all)", "= RECOMMENDED (accept all)"):
     new, report = k.merge(doc % "", {"items": {"D1": marker}}, today="2026-11-25")
     lines, items, _ = k.parse(new)
@@ -1889,6 +1895,50 @@ PY2
 git -C "$R" commit -qam "builder: a third option" -m "$AGENT"
 k held docs/x/d.md S1 > "$T/held.out" 2>&1; check "$?" "3" "a moved doc whose options changed under the owner's words: held"
 has "$T/held.out" "only because the options changed since the answer" "…saying the options changed, as unmoved"
+# the landing review's round 1: a builder's `Pick: any` under the owner's two letters names the mark, not the options
+git -C "$R" checkout -q -b marked-since "$BASE"
+answer "A, B"; git -C "$R" commit -qam "the owner's A, B"
+check "$(held S1)" "3" "the owner's A, B on an unmarked item holds"
+python3 - "$R/docs/d.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("  Reversible: yes\n", "  Pick: any\n\n  Reversible: yes\n", 1))
+PY2
+git -C "$R" commit -qam "builder: mark the item" -m "$AGENT"
+check "$(held S1)" "3" "a builder's mark releases nothing"
+has "$T/held.out" "read as A + B only because the item was marked \`Pick: any\` since the answer" "…naming the mark as what changed"
+lacks "$T/held.out" "only because the options changed" "…never the options"
+# the finish review: a builder's `Pick: one` beside a new option is no `Pick: any` mark; the options changed
+git -C "$R" checkout -q -b one-since "$NOPICKED"
+python3 - "$R/docs/d.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("  - B — another road\n", "  - B — another road\n  - C — I don't like any of these options, the finish should be like any other task\n", 1)
+open(p, "w").write(s.replace("  Reversible: yes\n", "  Pick: one\n\n  Reversible: yes\n", 1))
+PY2
+git -C "$R" commit -qam "builder: a third option, marked pick-one" -m "$AGENT"
+check "$(held S1)" "3" "a builder's third option with a Pick: one mark: held"
+has "$T/held.out" "only because the options changed since the answer" "…saying the options changed"
+lacks "$T/held.out" "marked \`Pick: any\`" "…never a Pick: any mark"
+# the finish review's round 2: a builder's removal of the mark under an owner's words names the removal
+git -C "$R" checkout -q -b unmarked-since "$BASE"
+python3 - "$R/docs/d.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("  Reversible: yes\n", "  Pick: any\n\n  Reversible: yes\n", 1))
+PY2
+git -C "$R" commit -qam "the item marked" -m "$AGENT"
+answer "go with B"; git -C "$R" commit -qam "the owner's go with B"
+check "$(held S1)" "3" "the owner's go with B on a marked item holds"
+python3 - "$R/docs/d.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("  Pick: any\n\n", "", 1))
+PY2
+git -C "$R" commit -qam "builder: unmark the item" -m "$AGENT"
+check "$(held S1)" "3" "a builder's removal of the mark releases nothing"
+has "$T/held.out" "read as B only because the item's \`Pick: any\` mark was removed since the answer" "…naming the removal"
+lacks "$T/held.out" "the item was marked \`Pick: any\`" "…never an added mark"
 # round 3: an owner's two-paragraph pick in a gap is the owner's, as a one-line one is
 git -C "$R" checkout -q -b gap2p "$BASE"
 python3 - "$R/docs/d.md" <<'PY2'
@@ -2228,6 +2278,437 @@ printf 'Task: build S2\nSteps: S2 of %s/docs/s.md\n' "$T/split-design" > "$RD/do
 git -C "$RD" add -A; git -C "$RD" commit -qm "Docs: seed" -m "$AGENT"
 (cd "$RD" && python3 "$B/keel" held --brief docs/handoff/2026-11-28-s2.md) > "$T/sheld.out" 2>&1
 check "$?" "0" "a seed's brief naming the design worktree's doc, its design pass made there: released"
+
+echo "keel-answer-shapes S2: a Pick: any item reads a set, by a closed grammar; an unmarked item reads as before"
+cat > "$T/anyset.py" <<'PY'
+import contextlib, importlib.util, io, os, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+sys.argv = ["keel"]
+loader = SourceFileLoader("keel", os.environ["KEEL"])   # exec_module: Python 3.15 removed load_module
+k = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(k)
+out = []
+def ok(cond, what):
+    out.append(("ok   " if cond else "FAIL ") + what)
+DASH = "—"
+doc = """# Shares
+
+- **D1 — which shares run on a pull request**
+  - A — the Linux share
+  - B — the Mac share
+  - C — the twin's gate
+  - D — the nightly digest
+
+%s
+
+  Reversible: yes
+
+  ➤ Recommended: %s
+
+  ➤ Answer:
+  %s
+
+---
+"""
+MARK = "  Pick: any"
+def item(answer="", rec="A + C", mark=MARK):
+    lines, items, _ = k.parse(doc % (mark, rec, answer))
+    return items[0], lines
+# the mark: a line of its own, read from the agent's lines outside a fence; anything else leaves the item pick-one
+for line, want in [("  Pick: any", "any"), ("  **Pick:** any", "any"), ("  - Pick: any", "any"), ("  *Pick*: Any", "any"),
+                   ("  Pick: one", "one"), ("  Pick: some", None), ("  **Pick: C.** the cheap one", None),
+                   ("  Pick: any of them", None), ("  Pick: any, I think", None), ("", None),
+                   ("  ```\n  Pick: any\n  ```", None)]:
+    it, _ = item(mark=line)
+    ok(it.get("pick_mode") == want, "the mark %r reads %s" % (line, want))
+it, _ = item(mark="", answer="Pick: any")
+ok("pick_mode" not in it, "a Pick: line in the owner's box is no mark")
+it, _ = item(mark="")
+ok("pick_mode" not in it, "an unmarked item parses with no pick_mode key: its dict is what it was (R2)")
+# the reference reader's grammar (the design's probes/set_reader.py, its 56 cases of the owner's words), over A to D
+CASES = [
+    ("A, C", "set", "AC"), ("A,C", "set", "AC"), ("A and C", "set", "AC"), ("A + C", "set", "AC"),
+    ("A & C", "set", "AC"), ("A, B and D", "set", "ABD"), ("A, B, and D", "set", "ABD"), ("C, A", "set", "AC"),
+    ("a, c", "set", "AC"), ("A, c", "set", "AC"), ("**A, C**", "set", "AC"), ("A, C please", "set", "AC"),
+    ("A, C — as recommended", "set", "AC"), ("A, not C", "set", "A"), ("A only", "set", "A"), ("B", "set", "B"),
+    ("A+C", "set", "AC"), ("[A, C]", "set", "AC"),
+    ("none", "set", ""), ("none of them", "set", ""), ("none of these", "set", ""), ("None.", "set", ""),
+    ("= recommended", "recommended", None), ("= recommended (accept all)", "recommended", None),
+    ("as recommended", "recommended", None), ("yes", "recommended", None),
+    ("AC", "none", None), ("A C", "none", None), ("A/C", "none", None), ("all but B", "none", None),
+    ("all", "none", None), ("all of them", "none", None), ("all four", "none", None), ("All, thanks", "none", None),
+    ("all three", "none", None), ("both", "none", None), ("neither", "none", None), ("[]", "none", None),
+    ("A + C — do not ship", "none", None), ("A + C, but not yet", "none", None),
+    ("B > A > C", "none", None), ("A, E", "none", None), ("A, A", "none", None),
+    ("A, C, but skip D", "none", None), ("A, C?", "none", None), ("A, C — but cap it at 7 days", "none", None),
+    ("none of these work, redesign it", "none", None), ("None of A, B, C", "none", None),
+    ("A simple cron job", "none", None), ("I think A and C", "none", None), ("a cron job, and C", "none", None),
+    ("A: yes, B: no, C: yes, D: no", "none", None), ("A if the probe passes, else B", "none", None),
+    ("not now", "none", None), ("7", "none", None), ("everything", "none", None),
+    # this build's own: a word that stands for letters beside a go-ahead, an option's words alone, a choice verb
+    ("yes, all of them", "none", None), ("yes all", "none", None), ("the Mac share", "none", None),
+    ("go with B", "none", None), ("B — the Mac share", "set", "B"), ("Other — A + C", "set", "AC"),
+    # round 1 of the build review: a list after an exclusion, a lowercase letter beside go-ahead or delegation words
+    ("A, not C, D", "none", None), ("A, not B, C", "none", None), ("A + D, not B, C", "none", None),
+    ("A, not B and C", "none", None), ("A + C, not B", "set", "AC"), ("yes a", "none", None), ("ok a", "none", None),
+    ("go ahead a", "none", None), ("your call, a", "none", None), ("a, your call", "none", None),
+    ("you decide a", "none", None), ("your call", "recommended", None),
+    # the landing review's round 1: a delay word after several letters may put off the last one alone; a set of one
+    # keeps the pick-one tail; a joiner after I or A is letters, never the pronoun or the article
+    ("A + C, B later", "none", None), ("A, C and D later", "none", None), ("A + C, D whenever", "none", None),
+    ("A + C and D, not urgent", "none", None), ("A + C, D low priority", "none", None),
+    ("A and C, D when you can", "none", None), ("A, C, D to start with", "none", None), ("A, C, B — later", "none", None),
+    ("B later", "set", "B"), ("A and B", "set", "AB"),
+    # the finish review: a comparing, choosing or judging phrase after several letters may be the last one's alone;
+    # an approval stays a set
+    ("A, C is better", "none", None), ("A, C is my pick", "none", None), ("A, C it is", "none", None),
+    ("B, D is my choice", "none", None), ("A and C is better", "none", None), ("A + C is the one", "none", None),
+    ("A, C is fine", "set", "AC"), ("B is better", "set", "B"),
+    ("A, C seems best", "none", None), ("A, C is right", "none", None), ("A, C seems right", "none", None),
+    ("A, C looks right", "none", None), ("A, C is enough", "none", None), ("A, C, the recommended one", "none", None),
+    ("A, C sounds good", "set", "AC"),
+]
+bad = []
+for a, cls, want in CASES:
+    it, _ = item(a)
+    got = k.item_pick_of(it)
+    if got != (cls, None if want is None else k.set_text(list(want))):
+        bad.append("%r: %s" % (a, got))
+ok(not bad, "the set grammar: %d answers on a marked item read as the reference reader's%s"
+   % (len(CASES), "" if not bad else " — " + "; ".join(bad)))
+# an unmarked item: every one of them reads as the pick-one classifier, which never says `set`
+moved = []
+for a, _, _ in CASES:
+    it, _ = item(a, rec="A", mark="")
+    if k.item_pick_of(it) != k.pick_of(it["answer"], it["options"], it["shape"]) or k.item_pick(it) == "set":
+        moved.append(a)
+ok(not moved, "the same answers on an unmarked item read as pick_of without a mode, no `set` class%s"
+   % (": %s" % moved if moved else ""))
+for a, want in [("A, C", ("none", None)), ("A + C", ("none", None)), ("B", ("letter", "B")), ("none", ("none", None))]:
+    it, _ = item(a, rec="A", mark="")
+    ok(k.item_pick_of(it) == want, "unmarked %r reads %s, as before" % (a, want))
+# a tool's take, closed harder: a chat tap's letters first, each ticked chip's whole label; a skipper's relay; yolo's take
+labels = {l: lab for l, lab, _ in k.light_options({"options": item()[0]["options"], "recommended": None})}
+tap = lambda body: k.CHAT_ANSWER % ("2026-11-30 10:00Z", body)   # noqa: E731
+relay = lambda body: "Relayed from skipper-1 (skipper, 2026-11-30): " + body   # noqa: E731
+for a, want, what in [
+        (tap("A + C %s %s; %s" % (DASH, labels["A"], labels["C"])), ("set", "A + C"), "a tap of two chips, letters first"),
+        (tap("B %s %s" % (DASH, labels["B"])), ("set", "B"), "a tap of one chip"),
+        (tap("none %s None of these" % DASH), ("set", "none"), "a tap of the None chip"),
+        (tap("A + C %s %s; %s\n\n**%s, 2026-11-30:** cap it" % (DASH, labels["A"], labels["C"], k.OWNER)),
+         ("set", "A + C"), "a tap with the owner's signed note after it"),
+        (tap("A + C %s %s" % (DASH, labels["A"])), ("none", None), "a tap whose labels miss a letter's chip"),
+        (tap("C + A %s %s; %s" % (DASH, labels["C"], labels["A"])), ("none", None), "a tap out of listed order"),
+        (tap("A %s %s, C %s %s" % (DASH, labels["A"], DASH, labels["C"])), ("none", None), "a chip per pick (today's misread)"),
+        (tap("A + C %s do not ship" % DASH), ("none", None), "a tap with words for labels"),
+        (tap("none %s None of these, really" % DASH), ("none", None), "a None chip with words after it"),
+        (tap("none %s None of these (Recommended)" % DASH), ("set", "none"), "a None chip with its Recommended tag"),
+        (tap("Other %s A + C" % DASH), ("set", "A + C"), "Other's typed words, by the set grammar"),
+        (tap("Other %s %s, %s" % (DASH, labels["A"], labels["C"])), ("none", None),
+         "Other's typed chip labels, no letters: no set (the reference reader's)"),
+        (relay("A + C %s session s-1" % DASH), ("set", "A + C"), "a skipper's relay of a set"),
+        (relay("none %s session s-1" % DASH), ("set", "none"), "a skipper's relay of none"),
+        (relay("A, C %s session s-1" % DASH), ("none", None), "a relay not as tools write it"),
+        (relay("A + C %s session s-1, but not yet" % DASH), ("none", None), "a relay with words after the session"),
+        (relay("A + E %s session s-1" % DASH), ("none", None), "a relay naming an unlisted letter"),
+        (k.YOLO_ANSWER % ("2026-11-30", "A + C"), ("set", "A + C"), "keel yolo's take of a recommended set"),
+        (k.YOLO_ANSWER % ("2026-11-30", "A + C — the cheap pair"), ("set", "A + C"), "…with the recommendation's reason"),
+        (k.YOLO_ANSWER % ("2026-11-30", "the cheap pair"), ("recommended", None), "…of a recommendation that is no set"),
+        ('%s, in the managing session\'s chat, 2026-11-30, picked "%s":' % (k.OWNER, labels["B"]), ("set", "B"),
+         "a chat relay's one picked chip, a set of one")]:
+    it, _ = item(a)
+    ok(k.item_pick_of(it) == want, "%s: %s" % (what, k.item_pick_of(it)))
+# the landing review's round 1: the delegation record road refuses words that stand for letters on a marked item
+for q, want in [("your call, all", ("none", None)), ("your call, a", ("none", None)), ("you decide, all of this", ("none", None)),
+                ("up to you, all of that", ("none", None)), ("your call", ("recommended", None))]:
+    it, _ = item('Delegated in chat, 2026-11-30: "%s"' % q)
+    ok(k.item_pick_of(it) == want, "a delegation record %r on a marked item reads %s: %s" % (q, want, k.item_pick_of(it)))
+# …and `I and J` or `A and C` are letters: the pronoun and article tests skip a joiner before a capital
+ten = list("ABCDEFGHIJ")
+ok(k._rec_set_of("I and J", ten) == ("I", "J") and k._rec_set_of("I + J", ten) == ("I", "J"),
+   "a recommended set I and J reads I + J: %s" % (k._rec_set_of("I and J", ten),))
+lead = [k._set_lead(r, article=True) for r in ("A and C", "A and B and D", "**A** and **C**", "A small fix first")]
+ok([x and x[0] for x in lead] == [["A", "C"], ["A", "B", "D"], ["A", "C"], None],
+   "lint's set lead reads A and C as two letters, A small fix as the article: %s" % lead)
+# round 1: the pronoun I on an item of nine options; the mark written right under the Recommended line
+nine = doc.replace("  - D — the nightly digest\n", "  - D — the nightly digest\n" + "".join(
+    "  - %s — road %s\n" % (x, x.lower()) for x in "EFGHI"))
+got = [k.item_pick_of(k.parse(nine % (MARK, "A + C", a))[1][0]) for a in ("I agree", "I approve", "A and I agree", "I")]
+ok(got == [("none", None), ("none", None), ("set", "A"), ("set", "I")],
+   "the pronoun I is no letter before a word (I agree; A and I agree names A), a lone I is: %s" % got)
+it = k.parse((doc % ("", "A + C", "")).replace("  ➤ Recommended: A + C\n", "  ➤ Recommended: A + C\n  Pick: any\n"))[1][0]
+ok(it.get("pick_mode") == "any" and it["recommended"] == "A + C" and k.rec_set(it) == ("A", "C"),
+   "a mark right under the Recommended line marks the item and is no word of its pick: %r" % it["recommended"])
+# round 1: lint's pick-one rule reads listed letters only, never the pronoun or the article
+for rec in ("B, I think — cheapest", "B and A small fix", "C and E"):
+    lines, items, _ = k.parse(doc % ("", rec, ""))
+    e, _ = k.pick_lint(items[0], lines, k.fenced(lines))
+    ok(not e, "lint: a pick-one recommendation %r names one option: %s" % (rec, e))
+ok(k.EMBARK_REASONS.index("no set") == k.EMBARK_REASONS.index("no pick") + 1, "embark lists no set among the item reasons")
+lines, items, _ = k.parse((doc % (MARK, "A + C", "")).replace("  ➤ Recommended: A + C\n\n", ""))
+ok(k.item_pick_of(dict(items[0], answer=relay("A + C %s session s-1" % DASH))) == ("none", None),
+   "an old-shape item (no Recommended line) reads no relay, as for a letter")
+# intake: a set is a pick; a refusal reopens it, the reply naming the letters to type; a set after it is Picked.
+new, report = k.merge(doc % (MARK, "A + C", ""), {"items": {"D1": "all of them"}}, today="2026-11-30")
+ok(report["reopened"] == ["D1"] and "answers again with any of A, B, C, D joined by a plus (`A + B`), or `none`" in new,
+   "intake reopens a refused set, naming the letters to type")
+ok(any(k.NOPICK_RE.match(x) for x in new.split("\n")),
+   "…on the no-pick reopen line every reader matches")
+again, report = k.merge(new, {"items": {"D1": "A, C"}}, today="2026-11-30")
+ok(not report["reopened"] and "> **Picked.** A + C" in again, "the owner's set after it is taken in: Picked. A + C")
+new, report = k.merge(doc % (MARK, "A + C", ""), {"items": {"D1": "A + C"}}, today="2026-11-30")
+it = k.parse(new)[1][0]
+ok(not report["reopened"] and k.answered(it, k.parse(new)[0]) and k.item_pick(it) == "set", "a set at intake: answered, no reopen")
+# the recommendation's readers
+for rec, want_set, want_letter in [("A + C", ("A", "C"), ""), ("A, C", ("A", "C"), ""), ("C + A", ("A", "C"), ""),
+                                   ("B", ("B",), "B"), ("B — the Mac only", ("B",), "B"), ("none", (), ""),
+                                   ("A + C — the cheap pair", ("A", "C"), ""), ("A, then C", None, ""),
+                                   ("A if the probe passes, else C", None, ""), ("all of them", None, ""),
+                                   ("none until the probe runs", None, ""), ("A + E", None, "")]:
+    it, _ = item(rec=rec)
+    ok(k.rec_set(it) == want_set and k.pick_letter(it) == want_letter,
+       "recommended %r: the set %s, the page's one letter %r" % (rec, k.rec_set(it), k.pick_letter(it)))
+it, _ = item(rec="A, C", mark="")
+ok(k.rec_set(it) is None and k.pick_letter(it) == "A", "unmarked, `A, C` stays the letter A, as before (lint errors on it)")
+# the stand and the modes take a recommended set (D2-A), and refuse a marked item whose pick is no set
+it, lines = item(rec="A + C")
+ok(k.standable([it], lines)[0] == [it] and k.dnd_held(it, lines) is None and k.decision_tier(it, lines) == ("safe", ""),
+   "a recommended set stands, and dnd and the tier take it as a letter")
+it, lines = item(rec="A, then C")
+ok(k.standable([it], lines)[1] == [["D1", "no set"]], "the stand refuses a pick-any item whose pick is no set")
+ok("pick-any item whose pick is no set" in (k.dnd_held(it, lines) or ""), "…and dnd holds it")
+ok(k.decision_tier(it, lines) == ("yours", "no set"), "…and its tier is yours")
+memo = Path(os.environ["T"]) / "noset.md"
+memo.write_text(doc % (MARK, "A, then C", ""))
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = k.yolo(memo, dry=True, today="2026-11-30")
+ok(rc == 3 and "pick-any item whose pick is no set" in buf.getvalue(), "…and plain yolo stops on it, in a dry run")
+before = memo.read_text()
+with contextlib.redirect_stdout(io.StringIO()):
+    rc = k.yolo(memo, today="2026-11-30")
+ok(rc == 3 and memo.read_text() == before, "…and a real run stops there too, writing nothing")
+memo.write_text(doc % (MARK, "A + C", ""))
+with contextlib.redirect_stdout(io.StringIO()):
+    rc = k.yolo(memo, today="2026-11-30")
+it = k.parse(memo.read_text())[1][0]
+ok(rc == 0 and k.item_pick_of(it) == ("set", "A + C"), "yolo takes a recommended set, and its take reads as the set")
+# status and stats
+memo.write_text(doc % (MARK, "A + C", "C, A"))
+ok(k.pick_sets(memo) == {"D1": ["A", "C"]} and k.pick_status(memo)[0] == {"D1": "set"}, "status's sets and picks")
+ok(k.pick_stats(memo) == {"kept": 1, "overruled": 0, "n4": 1, "o4": 0}, "pick_stats: the recommended set taken is kept")
+memo.write_text(doc % (MARK, "A + C", "A + B"))
+ok(k.pick_stats(memo) == {"kept": 0, "overruled": 1, "n4": 1, "o4": 1}, "pick_stats: A + B against A + C is overruled, never kept")
+memo.write_text(doc % (MARK, "A + C", "none"))
+ok(k.pick_sets(memo) == {"D1": []} and (k.pick_stats(memo) or {}).get("overruled") == 1, "the empty set: sets [], overruled")
+for go in ("yes", "as recommended", "your call"):
+    memo.write_text(doc % (MARK, "A + C", go))
+    ok(k.pick_stats(memo) is None, "pick_stats: a go-ahead %r names no letter, left out as on an unmarked item" % go)
+# R11: the unverified-claim check keeps every recommended letter's trade-offs row
+nv = doc.replace("%s\n\n  Reversible", "  | | Gets | Costs | Outcome when |\n  | --- | --- | --- | --- |\n"
+                 "  | A | x | y | landing |\n  | B | x | y | landing |\n  | C | x | rests on R2 | landing |\n"
+                 "  | D | x | y | landing |\n\n%s\n\n  Reversible").replace(
+    "\n---\n", "\n## Requirements\n\n- **R2 · must** — the gate is fast.\n\n## Not verified\n\n"
+               "- R2: the gate's time on a loaded Mac.\n")
+for rec, mark, n, what in [("A + C", MARK, 1, "a set naming C: C's row counts"), ("A + B", MARK, 0, "a set without C: C's row drops"),
+                           ("A", "", 0, "unmarked A: C's row drops, as before"), ("C", "", 1, "unmarked C: C's row counts, as before")]:
+    errs = [e for e in k.lint(nv % (mark, rec, ""))[0] if "not verified" in e]
+    ok(len(errs) == n, "lint's unverified check, %s (%d)" % (what, len(errs)))
+    if n:
+        marked = "drop the item's `Pick: any` mark" in errs[0]
+        ok(marked == bool(mark), "…its advice %s the mark's removal" % ("names" if mark else "never names"))
+print("\n".join(out))
+PY
+KEEL="$B/keel" T="$T" python3 "$T/anyset.py" > "$T/anyset.out" 2>&1
+sed 's/^/  /' "$T/anyset.out"
+check "$(grep -c '^ok   ' "$T/anyset.out")" "91" "pick-any: every case as written"
+lacks "$T/anyset.out" "FAIL" "  …and none failed"
+lacks "$T/anyset.out" "Traceback" "  …and nothing raised"
+
+echo "keel-answer-shapes S2: a raw set the owner commits on GitHub holds nothing; lint's dated rules"
+A2="$T/anyrepo"; git init -q "$A2"; mkdir -p "$A2/docs"
+cat > "$A2/docs/shares-2026-11-30.md" <<'EOF'
+# Shares — which checks run where (design, 2026-11-30)
+
+- **D1 — which shares run on a pull request**
+  - A — the Linux share
+  - B — the Mac share
+  - C — the twin's gate
+
+  | | Gets | Costs or risks | Outcome when |
+  | --- | --- | --- | --- |
+  | A | Linux cover | CI minutes | at the landing |
+  | B | Mac cover | a runner | at the landing |
+  | C | the twin | the gate's time | at the landing |
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A + C
+
+  ➤ Answer:
+
+## Action plan — the steps
+
+- **S1 — build it** — the work · session `worker` · after: D1 · status: not started
+EOF
+grep -v '^  Pick: any$' "$A2/docs/shares-2026-11-30.md" > "$A2/docs/plain-2026-11-30.md"
+git -C "$A2" add -A; git -C "$A2" commit -qm "Docs: the design" -m "$AGENT"
+# status --json reads a GitHub origin (locate()); --no-fetch reads the local ref, which models the published doc
+git -C "$A2" remote add origin https://github.com/owner/any.git
+ka() { (cd "$A2" && python3 "$B/keel" "$@"); }
+box() {  # <file> <text>: the box's words
+  python3 - "$A2/docs/$1" "$2" <<'PY'
+import re, sys
+p, a = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s = re.sub(r"(  ➤ Answer:\n)(?:  .*\n)*", lambda m: m.group(1) + "  " + a + "\n", s, count=1)
+open(p, "w").write(s)
+PY
+}
+check "$(grep -c '^  Pick: any$' "$A2/docs/plain-2026-11-30.md")" "0" "the unmarked copy holds no mark"
+box shares-2026-11-30.md "A, C"; box plain-2026-11-30.md "A, C"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
+git -C "$A2" update-ref refs/remotes/origin/main HEAD
+ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "a raw set the owner committed on GitHub, on a marked item: no hold"
+ka held docs/plain-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "…the same words on an unmarked item: held, as before"
+ka status docs/shares-2026-11-30.md --json --no-fetch > "$T/astatus.out" 2>&1
+has "$T/astatus.out" '"picks": {"D1": "set"}' "status --json: picks gives the class set"
+has "$T/astatus.out" '"held": []' "…holds nothing"
+has "$T/astatus.out" '"sets": {"D1": ["A", "C"]}' "…and sets gives its letters"
+ka status docs/plain-2026-11-30.md --json --no-fetch > "$T/astatus.out" 2>&1
+has "$T/astatus.out" '"picks": {"D1": "none"}' "an unmarked doc's status reads the same words as no pick"
+lacks "$T/astatus.out" '"sets"' "an unmarked doc's status carries no sets key"
+pj() { ka parse "docs/$1" | python3 -c 'import json,sys; i=json.load(sys.stdin)["items"][0]; print(i["pick"], i["pick_mode"], i["set"])'; }
+check "$(pj shares-2026-11-30.md)" "set any ['A', 'C']" "keel parse: the class, the mode and the set"
+check "$(pj plain-2026-11-30.md)" "none one None" "…an unmarked item's mode is one, and it has no set"
+box shares-2026-11-30.md "AC"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
+ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "3" "letters run together on a marked item: no pick, held"
+box shares-2026-11-30.md "A + C"
+GIT_COMMITTER_NAME=GitHub git -C "$A2" commit -qam "Update shares-2026-11-30.md"
+ka held docs/shares-2026-11-30.md S1 > "$T/aheld.out" 2>&1; check "$?" "0" "…the owner's set after it releases the hold"
+# lint: the rules bind a doc dated PICK_SINCE or later, never an older one
+cat > "$A2/docs/rules-2026-11-30.md" <<'EOF'
+# Rules (design, 2026-11-30)
+
+- **D1 — a marked set, written with a comma**
+  - A — one
+  - B — two
+  - C — three
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A, C
+
+  ➤ Answer:
+
+- **D2 — a marked item whose pick is an order**
+  - A — one
+  - B — two
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A, then B
+
+  ➤ Answer:
+
+- **D3 — a pick-one item recommending two**
+  - A — one
+  - B — two
+
+  Reversible: yes
+
+  ➤ Recommended: A + B
+
+  ➤ Answer:
+
+- **D4 — a bad pick word on a pick-one item, five options, an order**
+  - A — one
+  - B — two
+  - C — three
+  - D — four
+  - E — five
+
+  Pick: some
+
+  Reversible: yes
+
+  ➤ Recommended: A, then C
+
+  ➤ Answer:
+
+- **D5 — every option, the plus**
+  - A — one
+  - B — two
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A + B
+
+  ➤ Answer:
+
+- **D6 — a conditional on a pick-one item is no set**
+  - A — one
+  - B — two
+
+  Reversible: yes
+
+  ➤ Recommended: A and B if the probe passes, else B
+
+  ➤ Answer:
+
+- **D7 — one option under the mark**
+  - A — one
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+- **D8 — five options under the mark**
+  - A — one
+  - B — two
+  - C — three
+  - D — four
+  - E — five
+
+  Pick: any
+
+  Reversible: yes
+
+  ➤ Recommended: A + C
+
+  ➤ Answer:
+EOF
+cp "$A2/docs/rules-2026-11-30.md" "$A2/docs/rules-2026-11-20.md"
+git -C "$A2" add -A; git -C "$A2" commit -qm "Docs: rules" -m "$AGENT"
+ka lint docs/rules-2026-11-30.md > "$T/alint.out" 2>&1; check "$?" "1" "lint fails a dated doc that breaks the pick-any rules"
+has "$T/alint.out" "D1 (line 12): write the recommended set as \`A + C\` — a comma reads as its first letter alone" "…a warning on a comma in a recommended set"
+has "$T/alint.out" "D2 (line 24): a pick-any item's ➤ Recommended: is its letters in listed order joined by a plus" "…an error on a marked pick that is no set"
+has "$T/alint.out" "D3 (line 34): the recommendation 'A + B' names more than one option on a pick-one item" "…an error on an unmarked item led by a set"
+has "$T/alint.out" "D4 (line 45): \`Pick: some\` is no pick mark" "…an error on a bad Pick word"
+lacks "$T/alint.out" "D4 (line 49): the recommendation" "…never on an order, \"A, then C\""
+has "$T/alint.out" "D5 (line 61): every option recommended" "…a warning on every option recommended"
+lacks "$T/alint.out" "D6 (line 71): the recommendation" "…never on a conditional"
+has "$T/alint.out" "D7 (line 75): \`Pick: any\` over 0 options — a set takes two to four" "…an error on one option under the mark (keel reads no option run of one)"
+has "$T/alint.out" "D8 (line 86): \`Pick: any\` over 5 options — four at most" "…a warning past four options"
+ka lint docs/rules-2026-11-20.md > "$T/alint.out" 2>&1
+has "$T/alint.out" "D7 (line 76): option-shaped line is not read as an option" "a doc dated before PICK_SINCE: its older rules still read"
+lacks "$T/alint.out" "pick" "  …and none of the pick-any rules (R2)"
+lacks "$T/alint.out" "Pick" "  …not a word of them"
+
 echo
 [ $fails -eq 0 ] && echo "picks: all passed" || echo "picks: $fails failed"
 exit $((fails > 0))

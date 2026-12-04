@@ -331,6 +331,12 @@ STOP_RE = re.compile(r"^(#{1,6}\s|---\s*$)")
 # `Reversible: yes`, `**Reversible:** no — deletes the table`, `- *Reversible*: yes.` A `yes` must stand
 # alone (`yes, as long as …` is a hedge: unmarked, so memo yolo stops); a `no` may carry its reason
 REVERSIBLE_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Reversible[*_]*\s*:[*_]*\s*[*_]*(yes|no)\b(.*)$", re.I)
+# keel-answer-shapes S2 (docs/keel-answer-shapes-2026-11-25.md, R1, D1-D): `Pick: any` on a line of its own above
+# `Reversible:` lets an item take any of its options, or none; without it, or under `Pick: one`, it takes one. The
+# whole line is the mark (`**Pick:** any`, `- Pick: any` too): `Pick: C.` or `**Pick: B.** Open scopes …`, prose that
+# older docs hold, is none, and lint errors on any other `Pick:` line in a doc dated PICK_SINCE or later.
+PICK_MARK_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Pick[*_]*\s*:[*_]*\s*[*_]*(any|one)[*_]*\s*$", re.I)
+PICK_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Pick[*_]*\s*:", re.I)
 YOLO_ANSWER = "Taken unattended (" + OWNER.replace("%", "%%") + "'s yolo, %s): %s"
 DND_ANSWER = "Taken unattended (" + OWNER.replace("%", "%%") + "'s dnd, %s): %s"   # `keel yolo --dnd`'s (skipper-modes S2)
 # keel yolo's pick, under --yolo or --dnd (skipper-modes S2): never the owner's. bin/dispatch's launch gate
@@ -899,7 +905,8 @@ def parse(text):
                 rec_line = j
                 body_end = j
                 k = j + 1
-                while k < len(lines) and lines[k].strip() and not block_stop(lines[k]) and not options_at(lines, k):
+                while k < len(lines) and lines[k].strip() and not block_stop(lines[k]) and not options_at(lines, k) \
+                        and not PICK_MARK_RE.match(lines[k]):   # the pick mark is never the recommendation's words
                     recommended += " " + lines[k].strip()
                     k += 1
                 rec_end = j = k
@@ -972,6 +979,12 @@ def parse(text):
         own_end = answer_line if answer_line is not None else item["end"]
         marks = [REVERSIBLE_RE.match(lines[k]) for k in range(i + 1, own_end) if not fence[k]]
         item["reversible"] = next((reversible_mark(m) for m in marks if m), None)
+        # the pick mark, read as Reversible is (the agent's lines, outside fences; the first counts). Set only where a
+        # mark is written, so an unmarked item parses to exactly the dict it did before (R2: every old doc's parse)
+        mode = next((m.group(1).lower() for m in (PICK_MARK_RE.match(lines[k]) for k in range(i + 1, own_end)
+                                                  if not fence[k]) if m), None)
+        if mode:
+            item["pick_mode"] = mode
         items.append(item)
         i = item["end"]
     seen = {}
@@ -1654,47 +1667,288 @@ def _own_pick(a, options, letters):
     return ("letter", stated) if stated else ("none", None)
 
 
-def pick_of(answer, options, shape=None):
+# ----------------------------------------------------------------------------- a set (pick-any)
+# keel-answer-shapes S2 (docs/keel-answer-shapes-2026-11-25.md, R3 to R6, D1-D and D2-A): an item marked `Pick: any`
+# (PICK_MARK_RE) takes any of its options, or none. Only a marked item reaches these roads; an unmarked one reads as it
+# did. The answer is class `set`, its value the set as every tool writes it: the letters in listed order joined by
+# ` + ` (`A + C`), one letter alone (`B`), or `none` for the empty set. The grammar is closed, as the pick-one roads are
+# (D6-B): a false `none` costs the owner one more answer, a false set builds what nobody chose. The owner's own words:
+#   a set      listed letters joined by a plus, a comma, `&` or `and` (`A + C`, `A,C`, `A, B and D`, `C, A`, `[A, C]`,
+#              `**A, C**`, lowercase only where the letters stand alone: `a, c`), one letter alone (`B`, `B only`), then
+#              the pick-one roads' closed tail (_tail_ok: "please", "as recommended", another listed letter refused,
+#              "A, not C"; one letter's own option words echoed)
+#   none       `none`, `none of them`, `none of these`, `none of the above`, then the closed tail
+#   recommended the page's markers and the pick-one roads' recommendation words, delegation and go-ahead, never beside a
+#              word that stands for letters (SET_WORDS_RE: "yes, all of them" is no recommendation)
+# Refused, each reading `none` (intake reopens it, naming the letters to type): letters run together (`AC`) or spaced
+# (`A C`), a slash, `all` in any wording, an exclusion or an order, an unlisted or repeated letter, words after the set
+# outside the closed tail, a question mark; and every other pick-one road (a choice verb, an option's words alone, the
+# stated pick): a single letter on a marked item is a set of one only in the shapes above. A tool's take is closed
+# harder: a chat tap `A + C — <label>; <label>` (each ticked chip's whole label, in listed order) or
+# `none — None of these`, a skipper's relay `A + C — session <id>`, keel yolo's take of a recommended set.
+SET_SEP_RE = re.compile(r"\s*(?:,\s*and\b|,|\+|&|\band\b)\s*", re.I)
+SET_LETTER_RE = re.compile(r"[*_]{0,2}([A-Za-z])[*_]{0,2}(?![\w'’]|-\w)")   # "AC", "A's", "A-OK": no letter
+SET_OPEN_RE = re.compile(r"[\s(\[*_]*")
+SET_CLOSE_RE = re.compile(r"[*_)\]]*")
+SET_NONE_RE = re.compile(r"none(?:\s+of\s+(?:them|these|the\s+above))?(?![\w'’-])", re.I)
+SET_CANON_RE = re.compile(r"none|[A-Z](?: \+ [A-Z])*")
+# a word that stands for letters: the council's settlement refuses it, since every such road leaked a false pick
+SET_WORDS_RE = re.compile(r"\b(?:all|both|every\w*|each|neither|nor|any|whole)\b", re.I)
+# a delay word, which after a set of two or more may put off its last letter alone ("A + C, B later"); a set of one keeps
+# the pick-one tail, where "B later" reads B
+SET_DELAY_RE = re.compile(r"\b(?:later|whenever|when\s+you\s+can|not\s+urgent|no\s+rush|no\s+hurry|low\s+priority|"
+                          r"not\s+a\s+priority|for\s+now|to\s+(?:start|begin))\b", re.I)
+# a comparing, choosing or judging phrase after two or more letters ("is better", "is my pick", "it is", "seems best",
+# "looks right", "is enough", "the recommended one") may be the last letter's alone ("A, C is better" can say "A? no,
+# C is better"), so the set reads none, erring to no pick; an approval stays a set ("A, C is fine", "A, C sounds good")
+# (the landing's finish review, both rounds)
+SET_ONE_RE = re.compile(r"\b(?:it\s+is|it['’]s\s+it|is\s+(?:better|best|enough|the\s+one|my\s+(?:pick|choice))|"
+                        r"seems\s+best|(?:is|seems|looks|sounds)\s+right|the\s+recommended\s+one)\b", re.I)
+SET_LONE_RE = re.compile(r"(?<![\w'’-])([A-Za-z])(?![\w'’-])")   # a lone letter, either case
+# a recommended set's end: the line's end or a reason after a dash, a colon, a semicolon, a parenthesis or a sentence's
+# full stop, never a comma ("A, then C" is a pick-one item's order, principles.md)
+REC_SET_END_RE = re.compile(r"\s*(?:$|[—–:;(]|\.(?:\s|$)|\s-\s)")
+NONE_CHIP = "None of these"   # the questionnaire's empty-set chip (S4 offers it last)
+
+
+def pick_any(it):
+    """The item is marked `Pick: any`."""
+    return it.get("pick_mode") == "any"
+
+
+def set_text(named):
+    """The set as every tool writes it: `A + C` in the order given (listed order), `none` for the empty set."""
+    return " + ".join(named) if named else "none"
+
+
+def set_letters(value):
+    """[letters] of a set's value (`A + C` → [A, C], `none` → [])."""
+    return [] if value in (None, "", "none") else value.split(" + ")
+
+
+def _set_joined(a, end):
+    """A joiner and a capital letter follow `end`: "I and J", "A and C" are letters, never the pronoun or the
+    article (the landing review's round 1: the pronoun test read `I and J` as "I and …", the article test `A and C`)."""
+    s = SET_SEP_RE.match(a, end)
+    if not s or not s.group().strip():
+        return False
+    m = SET_LETTER_RE.match(a, s.end())
+    return bool(m and m.group(1).isupper())
+
+
+def _set_lead(a, i=0, article=False):
+    """([letters as written], end) of the run of single letters at `a[i:]`'s start, joined by SET_SEP_RE, with
+    emphasis or brackets around them; None when it opens with no such letter. A joiner counts only before a letter. The
+    pronoun "I" before a word or an apostrophe ends the run ("A and I agree" names A), as _lead reads it; with `article`,
+    so does "A" before a lowercase word ("B and A small fix")."""
+    i = SET_OPEN_RE.match(a, i).end()
+    named, end = [], i
+    while True:
+        m = SET_LETTER_RE.match(a, i)
+        if not m or (m.group(1) in ("I", "A") and not _set_joined(a, m.end()) and (
+                (m.group(1) == "I" and re.match(r"[*_]*(?:\s+[a-z]|['’])", a[m.end(1):]))
+                or (article and m.group(1) == "A" and re.match(r"[*_]*\s+[a-z]", a[m.end(1):])))):
+            break
+        named.append(m.group(1))
+        end = m.end()
+        s = SET_SEP_RE.match(a, end)
+        if not s or not SET_LETTER_RE.match(a, s.end()):
+            break
+        i = s.end()
+    if not named:
+        return None
+    return named, SET_CLOSE_RE.match(a, end).end()
+
+
+def _set_read(a, options, letters):
+    """The listed letters (a tuple, listed order; () for the empty set) of the owner's own words that are a set in the
+    grammar above, else None."""
+    a = a.strip()
+    if not a or "?" in a:
+        return None
+    n = SET_NONE_RE.match(a)
+    if n:
+        return () if _tail_ok(a[n.end():], "", letters, "*") else None
+    hit = _set_lead(a)
+    if not hit:
+        return None
+    named, end = hit
+    tail = a[end:]
+    if tail.strip(" .!") and any(x.islower() for x in named):
+        return None   # a lowercase letter only where the letters stand alone ("a, c"), never in a sentence ("a cron job")
+    up = [x.upper() for x in named]
+    if len(set(up)) != len(up) or any(x not in letters for x in up):
+        return None
+    texts = dict(options)
+    if len(up) == 1:
+        tail = re.sub(r"^\s+only\b", "", tail, count=1, flags=re.I)
+    own = texts.get(up[0], "") if len(up) == 1 else ""
+    rest = [x for x in letters if x not in up]   # a refused letter beside the set is one it does not name ("A, not C")
+    if len(up) > 1 and SET_DELAY_RE.search(tail):
+        return None   # "A + C, B later": the delay may be the last letter's alone, so no set (the landing review, round 1)
+    if len(up) > 1 and SET_ONE_RE.search(tail):
+        return None   # "A, C is better": the phrase may be the last letter's alone (the landing's finish review)
+    if any(o.group(2) for o in PICK_TAIL_OTHER_RE.finditer(tail)):
+        return None   # "A, not B, C", "A, not B and C": the letter after the refused one may be one more pick (round 1)
+    if not _tail_ok(tail, own, rest, "", " ".join(texts.get(x, "") for x in up)):
+        return None
+    return tuple(x for x in letters if x in up)
+
+
+def _set_canon(head, letters):
+    """The letters of a tool's own spelling of a set (SET_CANON_RE: listed letters, listed order, none twice), else None."""
+    if not SET_CANON_RE.fullmatch(head):
+        return None
+    named = [] if head == "none" else head.split(" + ")
+    if any(x not in letters for x in named) or named != [x for x in letters if x in named]:
+        return None
+    return tuple(named)
+
+
+def _tap_labels(rest, named, options):
+    """`rest` is the ticked chips' whole labels (light_letter), one per letter of `named` in order, joined by `; `."""
+    if len(named) == 1:
+        return light_letter(rest, options) == named[0]
+    i = rest.find("; ")
+    while i >= 0:   # a label may hold `; ` itself: try each split
+        if light_letter(rest[:i], options) == named[0] and _tap_labels(rest[i + 2:], named[1:], options):
+            return True
+        i = rest.find("; ", i + 1)
+    return False
+
+
+def _set_tap(payload, options, letters):
+    """The letters of a chat tap on a marked item, `A + C — <label>; <label>` or `none — None of these`, the whole
+    payload; else None."""
+    head, sep, rest = payload.partition(" — ")
+    named = _set_canon(head, letters) if sep else None
+    if named is None:
+        return None
+    if not named:   # the None chip, its Recommended tag optional as a letter chip's is (light_letter)
+        return () if rest in (NONE_CHIP, NONE_CHIP + RECOMMENDED_TAG) else None
+    return named if _tap_labels(rest, named, options) else None
+
+
+def _set_own(a, options, letters):
+    """(class, value) of the owner's own words on a marked item: a set, the recommendation, or none."""
+    a = PICK_ITEM_PREFIX_RE.sub("", PICK_OTHER_RE.sub("", a, count=1), count=1).strip()
+    if not a:
+        return "none", None
+    if REC_TAKEN_RE.fullmatch(a):
+        return "recommended", None
+    s = _set_read(a, options, letters)
+    if s is not None:
+        return "set", set_text(s)
+    if SET_WORDS_RE.search(a) or any(m.group(1).upper() in letters for m in SET_LONE_RE.finditer(a)):
+        return "none", None   # "yes, all of them", "yes a", "your call, a": words beside letters, never the recommendation
+    cls, _ = _own_pick(a, options, letters)
+    return ("recommended", None) if cls == "recommended" else ("none", None)
+
+
+def rec_set(it):
+    """The letters (a tuple, listed order; () for `none`) a marked item's ➤ Recommended: names: the set's capitals at its
+    start, each listed once, then the line's end or a reason after REC_SET_END_RE; None when it names no set (a
+    condition, an order, prose, no Recommended line) or the item is unmarked."""
+    if not pick_any(it) or it.get("recommended") is None:
+        return None
+    return _rec_set_of(it["recommended"], [o[0] for o in it.get("options") or []])
+
+
+def _rec_set_of(text, letters):
+    """rec_set's reading of one recommendation's text (keel yolo's take of it too)."""
+    rec = " ".join((text or "").split())
+    if CONDITIONAL_RE.search(rec):
+        return None
+    n = SET_NONE_RE.match(rec)
+    if n and REC_SET_END_RE.match(rec, n.end()):
+        return ()
+    hit = _set_lead(rec)
+    if not hit or not REC_SET_END_RE.match(rec, hit[1]):
+        return None
+    named = hit[0]
+    if any(x not in letters for x in named) or len(set(named)) != len(named):
+        return None   # a lowercase letter is none of the listed capitals
+    return tuple(x for x in letters if x in named)
+
+
+def rec_set_spelling(it):
+    """How a marked item's recommended set is written, against `A + C` in listed order (R3): None when it is so (or names
+    no set or one letter), else "comma" (today's keel reads `A, C` as A alone: a stale host misreads it) or "spelling"."""
+    s = rec_set(it)
+    if not s:
+        return None
+    head = " ".join(it["recommended"].split())
+    head = head[:_set_lead(head)[1]].strip(" *_[]()")
+    if head == set_text(s):
+        return None
+    return "comma" if "," in head else "spelling"
+
+
+def pick_of(answer, options, shape=None, mode=None):
     """(class, letter) of one answer against its item's listed options [(letter, text)]: class "letter",
     "recommended" or "none", or (None, None) when there is no answer or no option to pick. Each pick is a closed
-    shape on the lists above; whatever matches none of them is none."""
+    shape on the lists above; whatever matches none of them is none. `mode` "any", a `Pick: any` item's (item_pick_of
+    passes it), reads by the set's roads instead: class "set", its value `A + C`, `B` or `none` (set_text), never
+    "letter"."""
     a = (answer or "").strip()
     if not a or not options:
         return None, None
     letters = [o[0] for o in options]
+    marked = mode == "any"
+    own = _set_own if marked else _own_pick
     m = PICK_TAKEN_RE.match(a)
     if m:
         body = a[m.end():].strip()
         if CHAT_ANSWER_RE.match(a):
             if PICK_OTHER_RE.match(body):   # typed words keep the ordinary closed classifier
-                return _own_pick(body, options, letters)
+                return own(body, options, letters)
             note_re = PICK_TAP_NOTE_OLD_RE if shape == "old" else PICK_TAP_NOTE_RE
-            t = PICK_TAP_RE.fullmatch(note_re.split(body, maxsplit=1)[0])
+            payload = note_re.split(body, maxsplit=1)[0]
+            if marked:   # the ticks, letters first: `A + C — <label>; <label>`, `none — None of these`
+                s = _set_tap(payload, options, letters)
+                return ("set", set_text(s)) if s is not None else ("none", None)
+            t = PICK_TAP_RE.fullmatch(payload)
             return ("letter", t.group(1)) if t and light_letter(t.group(2), options) == t.group(1) else ("none", None)
         elif YOLO_ANSWER_RE.match(a):   # keel yolo's take is the ➤ Recommended pick by construction
+            if marked:   # a recommended set, read as rec_set reads it; any other recommendation stays the recommendation
+                s = _rec_set_of(body, letters)
+                return ("set", set_text(s)) if s is not None else ("recommended", None)
             hit = _lead(body, letters)
             text = next((t for x, t in options if hit and x == hit[0]), "")
             return ("letter", hit[0]) if hit and _tail_ok(hit[1], text, letters, hit[0]) else ("recommended", None)
         else:
-            r = RELAY_PICK_RE.fullmatch(body)
             # a skipper's --pick: its letter and its session alone, its reason in helm's ask log only, so any words
             # after the session (the owner's same-line correction on a page Save) read by the closed shapes (landing review). Never in an old-shape item (no ➤ Recommended:), whose
-            # parse joins the box's lines with a space, so a line the owner added would read as the reason (round 2)
-            if r and r.group(1) in letters and shape != "old" and relayed_take(a):
-                return "letter", r.group(1)
-        return _own_pick(body, options, letters)   # a relay, someone else's take: its words, by the same shapes
+            # parse joins the box's lines with a space, so a line the owner added would read as the reason (round 2).
+            # On a marked item the letters are a set as tools write it (`A + C — session <id>`, `none — session <id>`)
+            if marked:
+                head, sep, rest = body.partition(" — ")
+                s = _set_canon(head, letters) if sep and re.fullmatch(r"session [\w-]{1,64}", rest) else None
+                if s is not None and shape != "old" and relayed_take(a):
+                    return "set", set_text(s)
+            else:
+                r = RELAY_PICK_RE.fullmatch(body)
+                if r and r.group(1) in letters and shape != "old" and relayed_take(a):
+                    return "letter", r.group(1)
+        return own(body, options, letters)   # a relay, someone else's take: its words, by the same shapes
     m = PICK_CHAT_RE.match(a)
     if m:   # the owner's words relayed from a chat: the chip `picked` in the header, or the quote after it, and nothing more
         rest = a[m.end():]
         if m.group(1):
-            return _chip_pick(m.group(1), options, letters) if PICK_CHAT_NOTE_RE.match(rest) else ("none", None)
+            if not PICK_CHAT_NOTE_RE.match(rest):
+                return "none", None
+            cls, letter = _chip_pick(m.group(1), options, letters)   # a tapped chip is its letter by construction
+            return ("set", letter) if marked and cls == "letter" else (cls, letter)
         q = PICK_CHAT_QUOTE_RE.match(rest)
-        return _own_pick(q.group(1), options, letters) if q else ("none", None)
+        return own(q.group(1), options, letters) if q else ("none", None)
     d = PICK_DELEGATED_RE.match(a)
     if d:
         q = PICK_CHAT_QUOTE_RE.match(a[d.end():])
+        if q and marked and (SET_WORDS_RE.search(q.group(1)) or any(
+                x.group(1).upper() in letters for x in SET_LONE_RE.finditer(q.group(1)))):
+            return "none", None   # "your call, all", "your call, a": words beside letters (the landing review, round 1)
         return ("recommended", None) if q and _delegates(q.group(1), letters) else ("none", None)
-    return _own_pick(a, options, letters)
+    return own(a, options, letters)
 
 
 def _chip_pick(chip, options, letters):
@@ -1708,9 +1962,14 @@ def _chip_pick(chip, options, letters):
     return ("letter", hits.pop()) if len(hits) == 1 else ("none", None)
 
 
+def item_pick_of(it):
+    """(class, letter) of a parsed item's answer (pick_of), its pick mark read: a marked item's set is ("set", "A + C")."""
+    return pick_of(it.get("answer"), it.get("options") or [], it.get("shape"), it.get("pick_mode"))
+
+
 def item_pick(it):
     """The pick class of a parsed item's answer (pick_of), or None."""
-    return pick_of(it.get("answer"), it.get("options") or [], it.get("shape"))[0]
+    return item_pick_of(it)[0]
 
 
 # Intake's reopen of a no-pick answer (D3-A): `keel pull` and every Save (merge) write it under an item whose
@@ -1722,6 +1981,10 @@ NOPICK_RE = re.compile(r"^\s*>\s*\*\*Reopened\.\*\*\s+no listed option picked\b"
 NOPICK_REPLY = ("> **Reopened.** no listed option picked — %s answers again with a letter (on the page or on GitHub; "
                 "the letter alone, an instruction in a comment), "
                 "or a fresh architect's design pass revises %s; a builder's reply releases nothing")
+# …and on a `Pick: any` item (keel-answer-shapes R5): the letters to type, joined by a plus, or `none`
+NOPICK_SET_REPLY = ("> **Reopened.** no listed option picked — %s answers again with any of %s joined by a plus (`%s`), "
+                    "or `none` (on the page or on GitHub; the letters alone, an instruction in a comment), "
+                    "or a fresh architect's design pass revises %s; a builder's reply releases nothing")
 DESIGN_PASS_RE = re.compile(r"^Design-pass:[ \t]*(\S+)[ \t]+(D\d+(?:[ \t]*,[ \t]*D\d+)*)\b[^\n]*$", re.M | re.I)
 
 
@@ -1817,6 +2080,15 @@ def nopick_marked(it, lines):
     return intake_state(it, lines)[1] == "reopen"
 
 
+def nopick_reply(it):
+    """Intake's reopen line for one item: a marked item's names its letters to type (NOPICK_SET_REPLY)."""
+    letters = [o[0] for o in it.get("options") or []]
+    if pick_any(it) and letters:
+        return NOPICK_SET_REPLY % (WHO, ", ".join(letters), set_text(letters[:2] if len(letters) > 1 else letters),
+                                   it["id"])
+    return NOPICK_REPLY % (WHO, it["id"])
+
+
 def mark_nopicks(text, ids=None, others=(), before=None):
     """(text, reopened ids, picked ids): intake's lines under each item of `ids` (every item when None), after
     its last line of replies, at its indent — the no-pick reopen under an answer that picks none (unless the
@@ -1838,13 +2110,14 @@ def mark_nopicks(text, ids=None, others=(), before=None):
     for it in items:
         if ids is not None and it["id"] not in ids:
             continue
-        pk, letter = pick_of(it.get("answer"), it.get("options") or [], it.get("shape"))
+        pk, letter = item_pick_of(it)
         last = intake_state(it, lines)[1]
         if pk == "none" and last != "reopen":
-            todo.append((it, NOPICK_REPLY % (WHO, it["id"]), "reopen"))
+            todo.append((it, nopick_reply(it), "reopen"))
         elif pk and pk != "none" and (last == "reopen" or it["id"] in was_none) and it["id"] not in others \
                 and not taken_answer(it.get("answer") or ""):
-            what = letter or ("the recommendation" if pk == "recommended" else "a listed option")
+            what = ("none of its options" if pk == "set" and letter == "none" else letter) \
+                or ("the recommendation" if pk == "recommended" else "a listed option")
             todo.append((it, (PICKED_REPLY if last == "reopen" else PICKED_BARE_REPLY) % (what, WHO, it["id"]), "picked"))
     mask = fence_mask(lines) if any(FENCE_LINE_RE.match(x) for x in lines) else set()
     for it, reply, _ in sorted(todo, key=lambda x: x[0]["start"], reverse=True):
@@ -2103,6 +2376,7 @@ def lint(text, strict=False, path=None):
         for x in ids_in(lines[a:b]) & known:  # a lead lists on its own line too
             unverified.setdefault(x, a + 1)
     by = written_by(lines)
+    pick_dated = doc_dated(path, PICK_SINCE)
     is_build = build_digest(text)
     gate_landing = is_build or dispatched_build()
     branch = git(Path(path).parent, "branch", "--show-current", check=False).stdout.strip() if path and gate_landing else ""
@@ -2123,19 +2397,26 @@ def lint(text, strict=False, path=None):
             # so every denial main had stands (the second landing review). A table with no outcome column is no
             # trade-offs table here: a per-option cost table keeps main's denials (the finish review)
             tbl, mine = tradeoffs(it, lines, fence), pick_letter(it)
+            # keel-answer-shapes R11: a marked item keeps the row of every letter its recommended set names (`none`, or
+            # no set, keeps them all)
+            keep = set(rec_set(it) or ()) if pick_any(it) else ({mine} if mine else set())
             opts = dict(it["options"])
             drop = set()
-            if tbl and mine and tbl["when"] is not None:
-                drop = {tbl["start"] + 2 + n for n, (l, _) in enumerate(tbl["rows"]) if l in opts and l != mine}
+            if tbl and keep and tbl["when"] is not None:
+                drop = {tbl["start"] + 2 + n for n, (l, _) in enumerate(tbl["rows"]) if l in opts and l not in keep}
             own = [l for k, l in enumerate(lines[it["start"]:top], it["start"]) if k not in drop]
             for a, b in sections(lines, lambda t, n=it["id"]: bool(re.match(r"^(?:\d+(?:\.\d+)*\.?\s+)?\**%s\b" % n, t))):
                 own = own + lines[a:b]
             hit = sorted(ids_in(own) & set(unverified), key=id_key)
             if hit:
-                errors.append("%s (line %d): the pick %r rests on %s, listed as not verified (line %d) — "
-                              "probe it, or make the pick conditional: `➤ Recommended: none until <probe>` or "
-                              "`➤ Recommended: A if <probe> shows X, else B`"
-                              % (it["id"], it["start"] + 1, pick[:40], ", ".join(hit), min(unverified[x] for x in hit)))
+                # a marked item takes no condition (R7), so its advice is the probe or the mark's removal
+                fix = ("probe it, or drop the item's `Pick: any` mark and make the pick conditional: "
+                       "`➤ Recommended: none until <probe>`" if pick_any(it) else
+                       "probe it, or make the pick conditional: `➤ Recommended: none until <probe>` or "
+                       "`➤ Recommended: A if <probe> shows X, else B`")
+                errors.append("%s (line %d): the pick %r rests on %s, listed as not verified (line %d) — %s"
+                              % (it["id"], it["start"] + 1, pick[:40], ", ".join(hit), min(unverified[x] for x in hit),
+                                 fix))
         if is_prefill(it, lines, by) or (path and is_new_prefill(it, lines, by, path)):
             warnings.append("%s (line %d): an architect doc's `➤ Answer:` holds text (%r) — if it isn't %s, "
                             "empty it; the pick goes on `➤ Recommended:` (agents/architect.md)"
@@ -2151,6 +2432,10 @@ def lint(text, strict=False, path=None):
         if not done:
             # d-tradeoffs: an answered or settled item is the owner's now, so it stays quiet
             warnings.extend(tradeoff_warnings(it, lines, fence))
+        if pick_dated and (strict or not done):
+            pe_, pw_ = pick_lint(it, lines, fence)
+            errors.extend(pe_)
+            warnings.extend(pw_)
         if strict and item_pick(it) == "none":
             # rabbit-holes D3-A: a builder that reads a no-pick answer as a pick builds a design nobody chose. The
             # second fix round (item 8): said as it stands — reopened at intake while the reopen binds, never met
@@ -2170,6 +2455,62 @@ def lint(text, strict=False, path=None):
     # a set's component carries no Receipt of its own: the entry holds the set's (the shared body's set shape)
     pe, pw = principal_lint(text) if strict and not set_component(path) else ([], [])
     return errors + ke + re_ + fe + pe, warnings + kw + rw + fw + pw + kind_warnings(text, path)
+
+
+# keel-answer-shapes S2 (R7, R8): how a doc dated PICK_SINCE or later writes a pick-any item, so no older doc's lint moves
+# (R2). Errors: a `Pick:` line that is not `Pick: any` or `Pick: one` alone; a marked item with fewer than two options, or
+# whose ➤ Recommended: is no set (rec_set: a condition or an order is a pick-one item's, principles.md); an unmarked item
+# whose recommendation is led by two letters or more (`A, C`, `A + C`), never a conditional or "A, then C". Warnings, on
+# a marked item: more than four options (the phone, every vendor's questionnaire); a set not written `A + C` in listed
+# order (a comma above all: today's keel reads `A, C` as A, so a stale host flags A alone); every option recommended.
+PICK_SINCE = "2026-11-29"
+
+
+def doc_dated(path, since):
+    """The doc's file name carries a date (`<topic>-<date>.md`, SET_STEM_RE) of `since` or later."""
+    m = SET_STEM_RE.match(Path(path).stem) if path else None
+    return bool(m and m.group("date") >= since)
+
+
+def pick_lint(it, lines, fence):
+    """(errors, warnings) of one item under the pick-any rules above."""
+    errors, warnings = [], []
+    at = "%s (line %%d)" % it["id"]
+    own_end = it["answer_line"] if it["answer_line"] is not None else it["end"]
+    for k in range(it["start"] + 1, own_end):
+        if not fence[k] and PICK_LINE_RE.match(lines[k]) and not PICK_MARK_RE.match(lines[k]):
+            errors.append((at + ": `%s` is no pick mark — write `Pick: any` on a line of its own above `Reversible:` "
+                           "(any of the options, or none), or nothing (one of them)")
+                          % (k + 1, " ".join(lines[k].split())[:40]))
+    rec = " ".join((it["recommended"] or "").split())
+    letters = [o[0] for o in it["options"]]
+    line = (it["rec_line"] if it["rec_line"] is not None else it["start"]) + 1
+    if pick_any(it):
+        s = rec_set(it)
+        if len(letters) < 2:
+            errors.append((at + ": `Pick: any` over %d option%s — a set takes two to four")
+                          % (it["start"] + 1, len(letters), "" if len(letters) == 1 else "s"))
+        if s is None:
+            errors.append((at + ": a pick-any item's ➤ Recommended: is its letters in listed order joined by a plus "
+                           "(`A + C`) or `none`, %r is no set — a condition or an order is a pick-one item's")
+                          % (line, rec[:40]))
+        if len(letters) > 4:
+            warnings.append((at + ": `Pick: any` over %d options — four at most: a phone shows four rows, and no "
+                             "vendor's questionnaire takes a fifth (principles.md, test 5)") % (it["start"] + 1, len(letters)))
+        spelt = rec_set_spelling(it)
+        if spelt:
+            warnings.append((at + ": write the recommended set as `%s`%s") % (
+                line, set_text(s), " — a comma reads as its first letter alone on an older keel" if spelt == "comma"
+                else ", its letters in listed order joined by ` + `"))
+        if s and len(letters) > 1 and len(s) == len(letters):
+            warnings.append((at + ": every option recommended — if you would take them all, do not ask: build them "
+                             "and report") % line)
+    elif rec and not CONDITIONAL_RE.search(rec):
+        hit = _set_lead(rec, article=True)
+        if hit and len(hit[0]) > 1 and all(x in letters for x in hit[0]):
+            errors.append((at + ": the recommendation %r names more than one option on a pick-one item — recommend "
+                           "one letter, or mark the item `Pick: any` above `Reversible:`") % (line, rec[:40]))
+    return errors, warnings
 
 
 # The principal tier's S4 (docs/principal-tier-2026-10-26.md, "The receipt and the invocation", G2): a principal
@@ -5422,6 +5763,21 @@ def pick_status(memo):
     return picks, sorted(held, key=id_key)
 
 
+def pick_sets(memo):
+    """{Dn: [letters]} for `status --json`'s `sets`: each marked item whose answer reads as a set (class `set`; [] for
+    `none`), beside `picks`. Never raises: {} where it cannot read."""
+    try:
+        _, items, _ = parse(Path(memo).read_text())
+    except (OSError, UnicodeDecodeError, Stop):
+        return {}
+    out = {}
+    for it in items:
+        cls, val = item_pick_of(it)
+        if cls == "set":
+            out[it["id"]] = set_letters(val)
+    return out
+
+
 def brief_steps(brief):
     """[(doc, step)] a brief names: its `Steps:` lines (BRIEF_STEPS_RE) and each `keel step <doc> S<n>` it
     asks the build to run, a doc's path as written (`~` expanded; brief_doc_rel resolves it against a checkout).
@@ -5510,8 +5866,8 @@ UNJUDGED = "could not tell: "   # a held_steps note for a named step the hold co
 
 
 def box_pick(top, ref, rel, item, texts=None):
-    """The letter the box of `item` (`D3`, or `<file> D3`) picks at `ref` — None when it picks none, or the doc does not
-    read there."""
+    """The letter the box of `item` (`D3`, or `<file> D3`) picks at `ref`, or a marked item's set (`A + C`, `none`) — None
+    when it picks none, or the doc does not read there."""
     where, d = item.rsplit(" ", 1) if " " in item else (rel, item)
     body = (texts or {}).get(where)
     if body is None:
@@ -5523,8 +5879,21 @@ def box_pick(top, ref, rel, item, texts=None):
         it = next((x for x in parse(body)[1] if x["id"] == d), None)
     except Stop:
         return None
-    pk = pick_of(it.get("answer"), it.get("options") or [], it.get("shape")) if it else (None, None)
-    return pk[1] if pk[0] == "letter" else None
+    pk = item_pick_of(it) if it else (None, None)
+    return pk[1] if pk[0] in ("letter", "set") else None
+
+
+def box_mode(top, ref, rel, item):
+    """The pick mark (`any`, `one`, or None) of `item` at `ref`, as box_pick finds the item; None where it does not read."""
+    where, d = item.rsplit(" ", 1) if " " in item else (rel, item)
+    show = git(top, "show", "%s:%s" % (ref, where), check=False)
+    if show.returncode:
+        return None
+    try:
+        it = next((x for x in parse(show.stdout)[1] if x["id"] == d), None)
+    except Stop:
+        return None
+    return it.get("pick_mode") if it else None
 
 
 def path_then(top, then, ref, rel):
@@ -5897,6 +6266,13 @@ def held_cmd(brief=None, doc=None, steps=(), repo=None, ref="HEAD", save=None):
         then = d if since == SAVE_SHA else path_then(top, since, ref, d)   # #504's review round 3: a doc moved since the hold began
         moved = bool(shown) and since != SAVE_SHA and box_pick(top, since, then, item) is None and \
             box_answer(top, ref, d, item, texts=handed_texts) == box_answer(top, since, then, item)
+        # the landing review's round 1: where the item was marked `Pick: any` since, the mark changed the reading
+        # (the finish review: a mark turned `any` or a removed one is named as such, any other mark change is the
+        # options', and only a Save handed for this doc hides it)
+        was_any, now_any = box_mode(top, since, then, item) == "any", box_mode(top, ref, d, item) == "any"
+        mark_moved = moved and d not in (handed_texts or {}) and was_any != now_any
+        cause = ("the options changed" if not mark_moved else
+                 "the item was marked `Pick: any`" if now_any else "the item's `Pick: any` mark was removed")
         # round 3: no "or a Save" here — a Save still on the page is not in git, and the lookout's seed for it
         # meets this hold before its run takes it in; that road is rabbit-holes S5's. The second fix round (items 15
         # and 16): no recipe for the release, which a builder reads, and the roads that release named
@@ -5904,8 +6280,8 @@ def held_cmd(brief=None, doc=None, steps=(), repo=None, ref="HEAD", save=None):
               "given on the doc's page or on GitHub (an answer typed into a session's checkout releases nothing), or "
               "a fresh architect's design pass, which this run does not make; a builder's reply releases nothing%s" % (
                   d, sid, item, since[:7], WHO,
-                  "" if not shown else "; the box's words are %s's own, read as %s only because the options changed "
-                  "since the answer" % (WHO, shown) if moved else "; the box's %s was not %s's own take-in, so the answer "
+                  "" if not shown else "; the box's words are %s's own, read as %s only because %s "
+                  "since the answer" % (WHO, shown, cause) if moved else "; the box's %s was not %s's own take-in, so the answer "
                   "is written again in other words (\"%s, confirmed\")" % (shown, WHO, shown)))
     unjudged = [n for n in notes if n.startswith(UNJUDGED)]
     if not found and unjudged:   # round 5: the last line is what dispatch and pickup quote as the reason
@@ -7699,6 +8075,8 @@ def decision_tier(it, lines, physical=None):
         return "yours", "no pick"
     if CONDITIONAL_RE.search(rec):
         return "yours", "conditional"
+    if pick_any(it) and rec_set(it) is None:
+        return "yours", "no set"
     if it["reversible"] is None:
         return "yours", "unmarked"
     own = it["answer_line"] if it["answer_line"] is not None and it["answer_line"] > it["start"] else it["end"]
@@ -7710,7 +8088,12 @@ def decision_tier(it, lines, physical=None):
 
 
 def pick_letter(it):
-    """The option letter the recommendation names (`B`, `B — why`), else '' (prose, a condition, no options)."""
+    """The option letter the recommendation names (`B`, `B — why`), else '' (prose, a condition, no options). A marked
+    item's is its recommended set's when that is one letter: `A, C` names no one letter there (rec_set gives the set;
+    today's keel flagged A alone, readers.md)."""
+    if pick_any(it):
+        s = rec_set(it)
+        return s[0] if s and len(s) == 1 else ""
     m = REC_LETTER_RE.match(" ".join((it["recommended"] or "").split()))
     return m.group(1) if m and m.group(1) in dict(it["options"]) and not CONDITIONAL_RE.search(it["recommended"]) else ""
 
@@ -10139,7 +10522,8 @@ def list_memos(root, limit=12):
 
 def pick_stats(path):
     """{kept, overruled, n4, o4} over the items the owner answered with a letter against a bare pick: kept
-    when his letter is the Recommended one (or the form's `= recommended` take), overruled otherwise;
+    when his letter is the Recommended one (or the form's `= recommended` take), overruled otherwise (a pick-any item's
+    set against the recommended set, whole);
     n4 and o4 the same for items with four or more options. Conditional picks, yolo's and the stand's
     picks and answers that name no letter are left out. None when nothing counts (G5 of the entry)."""
     p = Path(path)
@@ -10155,6 +10539,15 @@ def pick_stats(path):
             continue
         if re.match(r"^=\s*recommended\b", ans, re.I):
             kept = True
+        elif pick_any(it):
+            # keel-answer-shapes R11: a set against the recommended set, whole (`A + B` against `A + C` is overruled);
+            # only a set is counted: a go-ahead naming no letter (`yes`, `as recommended`) is left out, as on an
+            # unmarked item (the finish review)
+            cls, val = item_pick_of(it)
+            want = rec_set(it)
+            if want is None or cls != "set":
+                continue
+            kept = tuple(set_letters(val)) == want
         else:
             a, r = LETTER_RE.match(ans), LETTER_RE.match(rec)
             if not (a and r):
@@ -11226,7 +11619,7 @@ def pull(memo):
         print("answers not compared: %s" % e)
         return 1
     changed = [k for k in a1 if a1[k] != a0.get(k)]
-    picks = {it["id"]: pick_of(it["answer"], it["options"], it.get("shape")) for it in parse(after)[1]}
+    picks = {it["id"]: item_pick_of(it) for it in parse(after)[1]}
     for k in changed:
         cls, letter = picks.get(k, (None, None))
         print("  %s → %s%s" % (k, a1[k] or "(empty)", " (pick: %s%s)" % (cls, " " + letter if letter else "") if cls else ""))
@@ -16552,6 +16945,8 @@ def standable(open_items, lines):
             left.append([it["id"], "no pick"])
         elif CONDITIONAL_RE.search(rec):
             left.append([it["id"], "conditional"])
+        elif pick_any(it) and rec_set(it) is None:
+            left.append([it["id"], "no set"])   # keel-answer-shapes S2: a pick-any item stands only on a recommended set
         else:
             take.append(it)
     return take, left
@@ -16895,6 +17290,11 @@ DND_HOLDS = (
 )
 
 
+# a `Pick: any` item whose ➤ Recommended: is no set (keel-answer-shapes S2, D2-A): the modes take a recommended set as
+# they take a letter, and nothing else on a marked item
+NO_SET_WHY = "a pick-any item whose pick is no set (%s) — its letters joined by a plus (`A + C`) or `none`"
+
+
 def dnd_held(it, lines, physical=None):
     """The held class of one open item under `yolo --dnd`, or None when its pick may be taken: no
     pick, a conditional or reopened one, unmarked, or one of DND_HOLDS in its lines.
@@ -16906,6 +17306,8 @@ def dnd_held(it, lines, physical=None):
         return "no ➤ Recommended: pick"
     if CONDITIONAL_RE.search(rec):
         return "its pick is conditional (%s) — a probe nobody ran" % rec[:60]
+    if pick_any(it) and rec_set(it) is None:
+        return NO_SET_WHY % rec[:60]
     if it["reversible"] is None:
         return "not marked Reversible: yes|no"
     body = MODEL_COST_RE.sub(" ", "\n".join(lines[it["start"]:it["end"]]))
@@ -16977,6 +17379,8 @@ def yolo(memo, dry=False, today=None, dnd=False):
                 why = "no ➤ Recommended: pick"
             elif CONDITIONAL_RE.search(rec):
                 why = "its pick is conditional (%s) — a probe nobody ran" % rec[:60]
+            elif pick_any(it) and rec_set(it) is None:
+                why = NO_SET_WHY % rec[:60]
             if why:
                 print("stopped at %s (line %d) — %s: %s" % (it["id"], it["start"] + 1, it["title"][:70], why))
                 print("nothing written: the run stops here and %s answers the list" % WHO)
@@ -17722,10 +18126,10 @@ def stamp(memo, stood=None):
 # ----------------------------------------------------------------------------- cli
 
 # The reasons an open item stays the owner's whatever the sweep does, in the order /embark lists them (review
-# D4-A): the five an item carries, then the ones a doc does. Anything else is named too — nothing is dropped.
+# D4-A): the six an item carries, then the ones a doc does. Anything else is named too — nothing is dropped.
 EMBARK_BESIDE = "code beside it (the lander's, after G4)"
 EMBARK_UNREAD = "what is beside it unread (the sweep holds it)"
-EMBARK_REASONS = ("Reversible: no", "unmarked", "conditional", "reopened", "no pick",
+EMBARK_REASONS = ("Reversible: no", "unmarked", "conditional", "reopened", "no pick", "no set",
                   "on main", "over ten items", "no link", "voided", "a scaffold blank", EMBARK_BESIDE,
                   EMBARK_UNREAD, "unparseable")
 EMBARK_HOURS = 72
@@ -23203,6 +23607,9 @@ def main(argv=None):
                 if ks:
                     res["keel"] = ks
                 res["picks"], res["held"] = pick_status(a.memo)
+                sets = pick_sets(a.memo)
+                if sets:   # keel-answer-shapes R6: a marked item's set, its letters; absent where no item reads one
+                    res["sets"] = sets
                 print(json.dumps(res, ensure_ascii=False))
             else:
                 print(status_line(res))
@@ -23347,7 +23754,11 @@ def main(argv=None):
             nmb = req_not_met(keel_parse(lines)["steps"], memo) if reqs else {}   # S6: as `met` reads, the doc's own steps
             print(json.dumps({"items": [dict({k: v for k, v in it.items() if k in ("id", "title", "body", "recommended", "answer", "shape", "options", "reversible")},
                                              answered=answered(it, lines), settled=yolo_settled(it, lines),
-                                             reopened=reopened(it, lines), pick=item_pick(it)) for it in items],
+                                             reopened=reopened(it, lines), pick=item_pick(it),
+                                             # keel-answer-shapes R6: the item's mode, `one` when unmarked, and its set
+                                             pick_mode=it.get("pick_mode", "one"),
+                                             set=set_letters(item_pick_of(it)[1]) if item_pick(it) == "set" else None)
+                                        for it in items],
                               # an unfilled scaffold parses as no item: a reader that holds open items holds on this
                               "blanks": len(blanks(text)),
                               "steps": [{k: v for k, v in x.items() if k != "line"} for x in kd["steps"]],
