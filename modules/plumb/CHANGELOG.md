@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- trim's fleet fence and usage-report's peer words skip a confidential scope's yard that is a shared node its berths
+  name under the logins fence and that this host tells as a shared node (the core's `shared_yard`): no scope's node,
+  so the shared node's open rows stay; a yard this host cannot tell stays fenced (logins-fenced-yard).
 - `knowledge-numbers` skips keel's `branch_only` Course rows, whose path is a pin key: it counted each published backlog page
   as a Course doc and ran a failing `keel parse` on it every run.
 - `day-report` reads S6's `why` as dispatch writes it (`{kind, ref, by}`, no text): issue, step and task place the run

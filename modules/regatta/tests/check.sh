@@ -1269,6 +1269,79 @@ printf 'p gh/p\n' > "$NK/clones"
 check "$(YH "$T/yn2.json" 'print(common.nodes_here(r, me="me-agent")[0], common.scope_yard_hosts("sec", r, me="me-agent")[1])')" \
   "{'me-agent': None} []" "    a shared node (no confidential repo cloned): no scope's yard"
 rm -r "$T/config/wharf-runs"
+# a scope fenced by its logins may be driven from a shared node its berths name (logins-fenced-yard,
+# 2026-12-03): a node folder with no scope and the guest's ssh, the shared node this Mac drives with its guest's
+# alias (node/agent-ssh), this host as one; never an open scope's node, another scope's, the shared node by its
+# node/ssh alone (the Incus host's), nor without the fence or the berth
+printf '{"repos": {"k": {}, "o": {}, "p": {}},\n "scopes": {"lf": {"file": "l", "repos": ["k"], "confidential": true, "fence": "logins", "berths": ["laptop", "Box-Agent"], "yard": "box-agent"},\n  "hf": {"file": "h", "repos": ["o"], "confidential": true, "berths": ["box-agent"], "yard": "box-agent"},\n  "opn": {"file": "p", "repos": ["p"], "fence": "logins", "berths": ["box-agent"]}}}\n' > "$T/ys.json"
+NK="$T/config/wharf-runs/node"; FD="$T/config/wharf-runs/nodes/box"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, sorted(s)); print(common.scope_yard_hosts("lf", r)[1], common.scope_yard_hosts("hf", r)[1], common.scope_yard_hosts("opn", r)[1])')" \
+  "{'box-agent': None} ['box-agent']
+['box-agent'] [] []" "  a logins-fenced scope's yard: a scope-less node folder its berths name; not a hosts-fenced scope's, not an open one's"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_hosts("lf", r, confidential=False)[1])')" "[]" \
+  "    …a write that opens the scope drops it (the fence is a confidential scope's)"
+out=$(CLAUDE_REPOS_JSON="$T/ys.json" "$RG" check)
+echo "$out" | grep -qx "  ok  scope lf yard: box-agent (a shared node its berths name, fenced by its logins)"; check $? 0 "    regatta check: ok, said so"
+echo "$out" | grep -qx -- "  --  scope hf yard: box-agent is not a host lighthouse/hosts lists (laptop, studio) — the node of no scope here"; check $? 0 "    …a hosts-fenced scope naming it: still a finding"
+printf 'laptop\nstudio\nbox-agent\n' > "$T/config/lighthouse/hosts"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_hosts("lf", r)[0], common.scope_yard_hosts("hf", r)[0])')" \
+  "['laptop', 'studio', 'box-agent'] ['laptop', 'studio']" "    a listed shared node: in the hosts its berths allow, out of the others'"
+printf 'laptop\nstudio\n' > "$T/config/lighthouse/hosts"
+sed 's/"berths": \["laptop", "Box-Agent"\]/"berths": ["laptop"]/' "$T/ys.json" > "$T/ys2.json"
+check "$(YH "$T/ys2.json" 'print(common.scope_yard_hosts("lf", r)[1])')" "[]" "    berths that do not name it: none"
+sed 's/"fence": "logins", "berths": \["laptop", "Box-Agent"\]/"fence": "logins", "berths": "box-agent"/' "$T/ys.json" > "$T/ys3.json"
+check "$(YH "$T/ys3.json" 'print(common.scope_yard_hosts("lf", r)[1])')" "[]" "    berths that do not read (a string): none"
+mkdir -p "$NK"; echo box > "$NK/name"; echo box-host > "$NK/ssh"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_hosts("lf", r)[1])')" "['box-agent']" \
+  "    the shared node's own keys beside its folder: still the yard (they say no scope's too)"
+rm "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_hosts("lf", r)[1])')" "[] []" \
+  "    …the folder with no ssh: none (its ssh is the guest's; the node's own is the Incus host's)"
+rm -r "$T/config/wharf-runs/nodes"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, sorted(s), common.scope_yard_hosts("lf", r)[1])')" "{'box-agent': None} [] []" \
+  "    …the shared node's name and ssh alone: none (node/ssh is the Incus host's)"
+echo box-guest > "$NK/agent-ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_hosts("lf", r)[1], common.scope_yard_hosts("hf", r)[1])')" "['box-agent'] ['box-agent'] []" \
+  "    …with its guest's alias in node/agent-ssh: the logins-fenced scope's yard, not the hosts-fenced one's"
+rm "$NK/agent-ssh"; ln -s "$T/gone" "$NK/agent-ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, w, sorted(s)); print(common.nodes_here(r))')" "{'box-agent': None} None []
+({'box-agent': None}, None, {})" \
+  "    …a guest alias that will not read: none shared, no reason, and a caller not asking for SHARED reads as before"
+rm -r "$NK"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"; echo opn > "$FD/scope"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_hosts("lf", r)[1])')" "[] []" \
+  "    an open scope's node folder: never shared, never the yard"
+mkdir -p "$T/config/wharf-runs/nodes/box2"; echo box > "$T/config/wharf-runs/nodes/box2/name"; echo box-guest > "$T/config/wharf-runs/nodes/box2/ssh"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_hosts("lf", r)[1])')" "[] []" \
+  "    …beside a scope-less folder of the same peer: still not shared"
+echo hf > "$FD/scope"; rm "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_hosts("lf", r)[1], sorted(h))')" "[] [] ['hf']" \
+  "    …nor beside another confidential scope's held folder of the same peer"
+rm -r "$T/config/wharf-runs/nodes/box2"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_hosts("lf", r)[1], common.scope_yard_hosts("hf", r)[1])')" "[] ['box-agent']" \
+  "    another confidential scope's node: its own scope's alone"
+printf 'x\n' > "$T/config/wharf-runs/nodes/stray"; rm "$FD/scope"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), bool(w))')" "[] True" \
+  "    a node entry that does not read: nothing shared (fails closed)"
+rm -r "$T/config/wharf-runs/nodes"; mkdir -p "$NK"; : > "$NK/scope"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_hosts("lf", r, me="box-agent")[1], common.scope_yard_hosts("hf", r, me="box-agent")[1])')" "['box-agent'] []" \
+  "    this host as a shared node (an empty payload scope): its own yard check agrees"
+rm -r "$T/config/wharf-runs"
+# shared_yard: positive evidence only, for the readers that fence every confidential `-agent` yard (plumb's)
+SY='s = set(); p, w, h = common.nodes_here(r, shared=s); sy = lambda n, sc: common.shared_yard(n, sc, p, s)'
+FD="$T/config/wharf-runs/nodes/box"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]), sy("hf", r["scopes"]["hf"]), sy("opn", dict(r["scopes"]["opn"], yard="box-agent")))')" \
+  "True False False" "  shared_yard: a logins-fenced scope's berthed yard this host tells shared; not a hosts-fenced scope's, not an open one's"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", dict(r["scopes"]["lf"], yard="lf-agent", berths=["lf-agent"])), sy("lf", dict(r["scopes"]["lf"], berths=["laptop"])), sy("lf", dict(r["scopes"]["lf"], berths="box-agent")), sy("lf", dict(r["scopes"]["lf"], yard=["box-agent"])))')" \
+  "False False False False" "    …never its own node's peer, a yard its berths lack, berths or a yard that do not read"
+echo lf > "$FD/scope"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]))')" "False" "    …nor the scope's own node named otherwise (its folder's scope)"
+rm -r "$T/config/wharf-runs"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]))')" "False" "    …nor a yard this host cannot tell (no folder, no guest alias): fenced as before"
+# scope_yard_hosts' SHARED_OUT names the berthed shared nodes apart; a held own folder keeps its reason
+mkdir -p "$T/config/wharf-runs/nodes/box" "$T/config/wharf-runs/nodes/lf"; echo box-guest > "$T/config/wharf-runs/nodes/box/ssh"; echo lf > "$T/config/wharf-runs/nodes/lf/scope"
+check "$(YH "$T/ys.json" 'c = []; h, n, w = common.scope_yard_hosts("lf", r, shared_out=c); print(n, c, "no ssh" in (w or ""))')" \
+  "['box-agent'] ['box-agent'] True" "  scope_yard_hosts: SHARED_OUT holds the berthed shared node; a held own folder's reason stays"
+rm -r "$T/config/wharf-runs"
 check "$(YH "$T/yd3.json" 'h, n, w = common.scope_yard_hosts("one"); print(h, n, "does not read" in w)')" "['laptop', 'studio'] [] True" \
   "  a torn registry: the hosts only, said why"
 rm -r "$T/config/lighthouse"

@@ -4215,7 +4215,11 @@ d["scopes"].update({"vault": {"repos": ["vaultrepo"], "yard": "vaultbox-agent", 
                     "vault2": {"repos": ["vault2repo"], "yard": "yardhost", "confidential": True},
                     "opennode": {"repos": ["openrepo"], "yard": "vaultbox-agent"},
                     "vault3": {"repos": ["secret*", sys.argv[2]], "confidential": True},
-                    "opencase": {"repos": ["caserepo"], "yard": "vaultbox-Agent"}})
+                    "opencase": {"repos": ["caserepo"], "yard": "vaultbox-Agent"},
+                    "lfscope": {"repos": ["lfrepo", "bothrepo"], "yard": "sharebox-agent", "confidential": True,
+                                "fence": "logins", "berths": ["Sharebox-Agent"]},
+                    "hfscope": {"repos": ["hfrepo", "bothrepo"], "yard": "sharebox-agent", "confidential": True,
+                                "berths": ["sharebox-agent"]}})
 json.dump(d, open(sys.argv[1], "w"))
 PY
 cp "$CLAUDE_REPOS_JSON" "$S7/repos.keep"; python3 "$S7/reg.py" "$CLAUDE_REPOS_JSON" "$S7/absrepo"
@@ -4276,6 +4280,17 @@ check "$(ya dock yardhost '' absent)" "ok yard-alias" "  orca-host absent: a Mac
 has "$(ya dock yardhost secretx)" "(a confidential scope holds it) is confidential" "  a confidential scope's glob over a key the registry lacks: confidential (the core's entry_takes)"
 has "$(ya dock yardhost "$S7/absrepo")" "(a confidential scope holds it) is confidential" "  a confidential scope's absolute entry: confidential (the core's entry_takes)"
 check "$(ya opencase vaultbox-Agent)" "ok vault-alias" "  an -Agent yard in another case: still a node's peer, the node folder's ssh (never wharf-runs/ssh's row)"
+# the shared node this Mac drives (wharf-runs/node/name, no folder): a logins-fenced scope's yard when its berths
+# name it, reached by its guest's alias, node/agent-ssh, never node/ssh, the Incus host's (logins-fenced-yard,
+# 2026-12-03); a hosts-fenced scope, or a repo a hosts-fenced scope also takes, stays refused
+NN="$(cfg_own wharf-runs/node)"; mkdir -p "$NN"; echo sharebox > "$NN/name"; echo share-host > "$NN/ssh"
+has "$(ya lfscope sharebox-agent lfrepo)" "refused scope lfscope is confidential" "the shared node with its host's ssh alone: refused (never the Incus host)"
+echo share-guest > "$NN/agent-ssh"
+check "$(ya lfscope sharebox-agent lfrepo)" "ok share-guest" "  …with its guest's alias: the logins-fenced scope's yard, by node/agent-ssh"
+has "$(ya hfscope sharebox-agent hfrepo)" "refused scope hfscope is confidential: its yard sharebox-agent is reached only by a node folder's own ssh" \
+    "  a hosts-fenced scope naming the same node: refused"
+has "$(ya lfscope sharebox-agent bothrepo)" "refused scope lfscope is confidential" "  a repo a hosts-fenced scope also takes: refused (a fence walks every scope)"
+rm -r "$NN"
 out=$(HELM_SEND_DIR=/dev/null/send dest sendrepo); has "$out" "refused the send dir /dev/null/send takes no file" "a send dir that takes no file: refused before anything is seeded"
 : > "$S7/ssh.calls"
 printf '{"plan": "plan-rec", "ship": "s", "blocks": ["b"], "scope": "vault", "yard": "vaultbox-agent", "alias": "stale-alias"}\n' > "$S7/send/send-plan-rec.json"

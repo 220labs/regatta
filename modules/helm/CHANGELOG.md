@@ -32,6 +32,10 @@
   guarded repos are counted, never named. A day that did not read, or was written under another fence or guarded
   list, says why. Only the Mac that renders usage-report writes the reports, so another Mac's board says unread.
   No push (issue loop S16, D3-C).
+- `helm send` reaches a logins-fenced scope's yard on the shared node this Mac drives (`wharf-runs/node/name`,
+  peer `<name>-agent`) by its guest's alias, `wharf-runs/node/agent-ssh` (never `node/ssh`, the Incus host's), when the
+  core's `berth_shared_nodes` admits it for the scope and for every other confidential scope taking the repo; a
+  hosts-fenced confidential scope naming that node is still refused (logins-fenced-yard).
 - A land whose autofinish-run neither landed nor refused (a crash, a timeout) reads "Land not confirmed", never
   "Land refused": read the PR before pressing again. An unattended run neither starts nor replaces the board's
   server, whose drains would carry its marker into every land.

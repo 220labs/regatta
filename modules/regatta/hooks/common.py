@@ -2096,10 +2096,16 @@ def scope_yards(path=None):
 #    flags) and only where this host's name is `<scope>-agent`, the name such a node's folder gives.
 # The shared node a Mac drives (`wharf-runs/node/name`, its guest `<name>-agent`) is told too, as no
 # scope's. Either road holds only for a confidential scope (an open scope's yard is a Mac, as before), and
-# a scope never gets another scope's node. Anything that will not read — the registry, a node folder, a
+# a scope never gets another scope's node. One road widens it: a scope fenced by its logins (scope_fence)
+# may name as its yard a shared node its `berths` name (berth_shared_nodes; logins-fenced-yard,
+# 2026-12-03), the node yard-node already lets carry its repos, told by a scope-less node folder (its `ssh` is
+# the guest's alias) or by the shared node a Mac drives where its `wharf-runs/node/agent-ssh` names its guest's
+# alias (what helm send dials; `wharf-runs/node/ssh` is the Incus host's, never the guest's) — never an open
+# scope's node, a held folder's, nor one an older render tells by its clones. Anything that will not read — the registry, a node folder, a
 # key — tells no node, with its reason: the check fails closed, as send's node_peers does.
 NODES_DIR, NODE_ROLE = "wharf-runs/nodes", "agent"   # orca-host's names: a node's peer is `<name>-agent`
 NODE_KEY = "wharf-runs/node/"   # the shared node's keys on a Mac; a named node's payload on the node itself
+NODE_GUEST_SSH = NODE_KEY + "agent-ssh"   # the shared node's `<name>-agent` guest's alias on a Mac (node/ssh is its host's)
 
 
 def _node_key(key):
@@ -2110,7 +2116,15 @@ def _node_key(key):
     return config_read(key)
 
 
-def nodes_here(reg, confidential=None, me=None):
+def _guest_share():
+    """nodes_here's word on the shared node a Mac drives: True where NODE_GUEST_SSH names its guest's alias, False
+    where the key will not read (no share, and none for a folder of the same peer), None where it is absent
+    (neutral: no reachable guest, yet no word against a folder that names one)."""
+    guest, why = _node_key(NODE_GUEST_SSH)
+    return False if why else (True if (guest or [""])[0].strip() else None)
+
+
+def nodes_here(reg, confidential=None, me=None, shared=None):
     """({peer: scope or None}, why, held): every node this host can tell, its peer lower-cased, each with the
     confidential scope it is the own node of — None for a shared node, an open scope's, or a folder with no
     `ssh`, which helm send cannot reach (that confidential scope's reason goes in HELD, {scope: why}).
@@ -2118,7 +2132,11 @@ def nodes_here(reg, confidential=None, me=None):
     host_name()) on a named node. REG: a registry read_registry() parsed (never torn); CONFIDENTIAL:
     {scope: True|False} for a flag a write is about to change (never on the clones road). WHY: None, or
     why the nodes here cannot be told — then nothing is told (fails closed: a folder or key that will not
-    read could be any scope's). Never raises."""
+    read could be any scope's). SHARED: a set this call fills with the peers told as a shared node, no
+    scope's by its own word, that this host reaches (a folder with no `scope` and an `ssh`, the shared node a Mac
+    drives with its guest's alias in NODE_GUEST_SSH (read only for a caller asking), or this host itself with an
+    empty payload `scope`) and that no other road tells otherwise (an open scope's node, a held folder's, an older
+    render told by its clones, a guest alias that will not read); left empty when WHY. Never raises."""
     flagged = dict(confidential_scopes(reg=reg or {}))   # the registry's own flags
     conf = dict(flagged)
     for name, flag in (confidential or {}).items():
@@ -2127,13 +2145,21 @@ def nodes_here(reg, confidential=None, me=None):
             conf[name] = sc
         elif flag is False:
             conf.pop(name, None)
-    out, whys, held = {}, [], {}
+    out, whys, held, apart, nope = {}, [], {}, set(), set()
 
-    def tell(peer, owner):
+    def tell(peer, owner, share=False):
         peer = peer.lower()
         if peer in out and out[peer] != owner:
             whys.append("two nodes here give the peer %s, of %s and %s" % (peer, out[peer] or "no scope", owner or "no scope"))
         out[peer] = owner
+        # shared only where no road tells the peer otherwise (an open or held folder, the clones road); None is neutral
+        if share is not None:
+            (apart if share and owner is None else nope).add(peer)
+
+    def done(got, why, kept):
+        if shared is not None and not why:
+            shared.update(p for p in apart - nope if out.get(p) is None)
+        return got, why, kept
 
     root = CONFIG / NODES_DIR
     try:
@@ -2160,23 +2186,24 @@ def nodes_here(reg, confidential=None, me=None):
                 whys.append("%s %s" % (root / name / k, why))
                 break
         else:
-            owner = (got["scope"] or [None])[0]
-            owner = owner if owner in conf else None
+            named = (got["scope"] or [None])[0]
+            owner = named if named in conf else None
             if owner and not (got["ssh"] or [""])[0]:
                 held[owner] = "%s names scope %s and no ssh (the Host alias this host reaches it by)" % (root / name, owner)
                 owner = None
-            tell("%s-%s" % ((got["name"] or [name])[0], NODE_ROLE), owner)
+            tell("%s-%s" % ((got["name"] or [name])[0], NODE_ROLE), owner,
+                 share=not named and bool((got["ssh"] or [""])[0]))
     keys = {}
     for k in ("name", "scope", "clones"):
         keys[k], why = _node_key(NODE_KEY + k)
         if why:
             return {}, "%s %s" % (CONFIG / (NODE_KEY + k), why), {}
     if keys["name"]:   # the shared node this Mac drives: no scope's (yard-node's fence)
-        tell("%s-%s" % (keys["name"][0], NODE_ROLE), None)
+        tell("%s-%s" % (keys["name"][0], NODE_ROLE), None, share=_guest_share() if shared is not None else None)
     me = (me or host_name()).lower()
     if keys["scope"] is not None:   # a named node, by its payload's own word: empty is a shared one
         owner = (keys["scope"] or [None])[0]
-        tell(me, owner if owner in conf else None)
+        tell(me, owner if owner in conf else None, share=not owner)
     elif keys["clones"]:   # a named node rendered before the key: its clones, on the registry's own flags
         owners = set()
         for line in keys["clones"]:
@@ -2194,26 +2221,69 @@ def nodes_here(reg, confidential=None, me=None):
         tell(me, owner if owner in conf and me == ("%s-%s" % (owner, NODE_ROLE)).lower() else None)
     if whys:
         return {}, "; ".join(whys), {}
-    return out, None, held
+    return done(out, None, held)
 
 
-def scope_yard_hosts(scope, reg=None, confidential=None, me=None):
+def berth_shared_nodes(sc, peers, shared):
+    """The shared nodes scope SC may be driven from: for a confidential scope fenced by its logins
+    (scope_fence), each peer SHARED holds (nodes_here's SHARED, a node of no scope's) that PEERS still tells
+    as no scope's and SC's `berths` name, case-blind; [] for any other scope. The owner's 2026-11-11 word on
+    such a scope, "its infrastructure anywhere", as yard-node's carry rule reads it: a shared node its berths
+    name may carry its repos, so it may also be its yard (logins-fenced-yard, 2026-12-03). A berths value
+    that does not read names none. Sorted, lower-cased."""
+    if scope_fence(sc) != "logins":
+        return []
+    b = sc.get("berths")
+    berths = {x.strip().lower() for x in b if isinstance(x, str) and x.strip()} if isinstance(b, list) else set()
+    return sorted(p for p in shared if p in berths and p in peers and peers[p] is None)
+
+
+def shared_yard(name, sc, peers, shared):
+    """Is scope NAME's (SC) yard a shared node this host tells, its berths naming it: the scope fenced by its logins
+    (scope_fence), its yard not its own node's peer (`<name>-agent`), and the yard among berth_shared_nodes(SC, PEERS,
+    SHARED) (nodes_here's peers and SHARED, from one call). For the readers that fence every confidential `-agent` yard
+    as that scope's own node (plumb's trim and usage-report): such a yard is no scope's node, and fencing it would drop
+    the shared node's every open row (logins-fenced-yard's review, 2026-12-03). Positive evidence only: a yard this host
+    cannot tell as shared (no scope-less folder, no guest alias, a scope's own node named otherwise, another scope's
+    node) is False, and the reader fences it as before; anything that does not read is False."""
+    if not isinstance(sc, dict) or scope_fence(sc) != "logins" or not isinstance(name, str):
+        return False
+    yard = sc.get("yard")
+    if not isinstance(yard, str) or not yard.strip():
+        return False
+    yard = yard.strip().lower()
+    return yard != ("%s-%s" % (name, NODE_ROLE)).lower() and yard in berth_shared_nodes(sc, peers or {}, shared or set())
+
+
+def scope_yard_hosts(scope, reg=None, confidential=None, me=None, shared_out=None):
     """(hosts, nodes, why): the hosts SCOPE may name as its yard on this host. HOSTS: `lighthouse/hosts`'
     lines, less any a node here is told as that is not SCOPE's own node. NODES: SCOPE's own node, by the rules above (nodes_here's peers, lower-cased, whose
-    scope is SCOPE); [] for an open scope. WHY: None, or why no node could be told here (nodes_here's, or
+    scope is SCOPE), then, for a scope fenced by its logins, each shared node here its berths name
+    (berth_shared_nodes; a listed one passes in HOSTS too); [] for an open scope. WHY: None, or why no node could be told here (nodes_here's, or
     SCOPE's held folder). REG: a registry read_registry() parsed already (None reads repos_json() once);
     CONFIDENTIAL: the flag a write is about to leave on SCOPE (scopes set --confidential/--open), else the
-    registry's; ME: this host's name, else host_name(). Never raises."""
+    registry's; ME: this host's name, else host_name(); SHARED_OUT: a list the call fills with the shared nodes NODES
+    holds (berth_shared_nodes'), so a caller can word them apart from the scope's own. WHY is judged on the scope's own
+    nodes alone: a berthed shared node never hides its held folder's reason. Never raises."""
     hosts = config_lines("lighthouse/hosts") or []
     if reg is None:
         reg, torn = read_registry()
         if torn:
             return hosts, [], "the registry %s does not read, so no scope's node can be told" % repos_json()
     flag = {} if confidential is None else {scope: confidential}
-    peers, why, held = nodes_here(reg or {}, confidential=flag, me=me)
+    shared = set()
+    peers, why, held = nodes_here(reg or {}, confidential=flag, me=me, shared=shared)
     nodes = [p for p, s in peers.items() if s == scope]
-    hosts = [h for h in hosts if peers.get(h.lower(), scope) == scope]   # a listed node: its own scope's only
-    return hosts, nodes, why or (None if nodes else held.get(scope))
+    sc = ((reg or {}).get("scopes") or {}).get(scope)
+    if isinstance(sc, dict) and confidential is not None:
+        sc = dict(sc, confidential=confidential)   # judged with the flag the write leaves, as the node folders are
+    carried = [p for p in berth_shared_nodes(sc, peers, shared) if p not in nodes]
+    if shared_out is not None:
+        shared_out.extend(carried)
+    held_why = None if nodes else held.get(scope)   # the scope's own nodes alone (logins-fenced-yard's review)
+    # a listed node: its own scope's only, or a shared node the scope's berths name
+    hosts = [h for h in hosts if peers.get(h.lower(), scope) == scope or h.lower() in carried]
+    return hosts, nodes + carried, why or held_why
 
 
 def scope_sessions(scope):

@@ -230,7 +230,8 @@ def yard_rows():
     """One row per scope of the registry: its yard (the registry's `yard`), or none. A yard is a host
     `lighthouse/hosts` lists — the fleet's list of Macs, which may list a node too: a host a node here is
     told as passes only as its own scope's — or a confidential scope's own node
-    (common.scope_yard_hosts' rule: its node folder here, or this host being it), else it is a finding: `wharf
+    (common.scope_yard_hosts' rule: its node folder here, or this host being it), or, for a scope fenced by
+    its logins, a shared node here its berths name (common.berth_shared_nodes), else it is a finding: `wharf
     apply --yard` would send ships to a host nothing else here knows. One exception, a note: a
     confidential scope's yard named as a node's peer (`<name>-agent`) that no node here tells at all (no
     folder gives that peer, nor the shared node's `name`, this host is not it, and nothing failed to read;
@@ -248,16 +249,19 @@ def yard_rows():
     reg = reg or {}
     hosts = common.config_lines("lighthouse/hosts") or []
     conf = common.confidential_scopes(reg=reg)
-    peers, why, held = common.nodes_here(reg)
+    shared = set()
+    peers, why, held = common.nodes_here(reg, shared=shared)
     bad = 0
     for name, sc in (reg.get("scopes") or {}).items():
         yard = sc.get("yard") if isinstance(sc, dict) else None
         yard = yard if isinstance(yard, str) and yard else None
         key = (yard or "").lower()   # a node's peer is matched case-blind, as helm send matches it
         nodes = [x for x, s in peers.items() if s == name]
-        listed = yard in hosts and peers.get(key, name) == name   # a listed node: its own scope's only
-        if not yard or listed or key in nodes:
-            print("  ok  scope %s yard: %s%s" % (name, yard or "none", " (its own node)" if key in nodes else ""))
+        berthed = common.berth_shared_nodes(sc, peers, shared)   # a logins-fenced scope's shared node its berths name
+        listed = yard in hosts and (peers.get(key, name) == name or key in berthed)   # a listed node: its own scope's only
+        if not yard or listed or key in nodes or key in berthed:
+            print("  ok  scope %s yard: %s%s" % (name, yard or "none", " (its own node)" if key in nodes else
+                                                 " (a shared node its berths name, fenced by its logins)" if key in berthed else ""))
             continue
         told = why or (None if nodes else held.get(name))
         if name in conf and not told and key not in peers and key.endswith("-" + common.NODE_ROLE):

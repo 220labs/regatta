@@ -36,7 +36,8 @@
                           flag SCOPE confidential (a node nothing outside it reads) or open, name
                           the account label its runs start on, and the host its ships are driven
                           from (its yard: a host lighthouse/hosts lists, a confidential scope's
-                          own node — the core's scope_yard_hosts — or none, written as
+                          own node or, for one fenced by its logins, a shared node its berths
+                          name — the core's scope_yard_hosts — or none, written as
                           null); each flag optional, at least one given; writes repos.json in
                           place, its layout kept, and proves the file then parses to exactly that
                           change
@@ -46,6 +47,14 @@
   scopes set SCOPE --sheep-publish pages|status|all --sheep-team SLUG | --no-sheep
                           name a confidential scope's publishing policy and Team on the owner's
                           account, or remove the block (no Team; sessions send status); both values required together
+  scopes set SCOPE [--fence logins|hosts] [--berth HOST [--berth-repos GLOB,…]] [--dry-run]
+                          `logins` writes `"fence": "logins"` on a confidential scope with no `login` (the
+                          core's scope_fence: its runs held to its tenant's logins, its infrastructure
+                          anywhere), `hosts` removes it; --berth adds HOST to the scope's `berths` and to
+                          the own `hosts` list of each repo it takes that has one (bar `hosts: []`), each
+                          repo said (--berth-repos: only those its globs match); a repo with no list is
+                          named, never given one. With --yard, refused:
+                          the yard is judged on them in a call of its own (logins-fenced-yard)
   scopes set SCOPE --ops-mode dnd|yolo
                           how far a fix branch of SCOPE lands by itself (the issue loop's S6, R7;
                           lighthouse-ops-sense D4-B): `dnd` stops it at a ready PR on the held slice,
@@ -115,6 +124,7 @@ Python 3.9, stdlib only.
 """
 import datetime
 import fcntl
+import fnmatch
 import json
 import os
 import posixpath
@@ -556,6 +566,86 @@ def set_key(text, name, key, value):
     return out
 
 
+def set_repo_hosts(text, key, hosts):
+    """repos.json's text with repos.<key>.hosts replaced by the list HOSTS, written on one line as json.dumps
+    writes it, the rest of the file byte for byte. Only an existing `hosts` list is replaced (berth_edit's rule:
+    a repo with none inherits its scope's berths). Raises ValueError when the edit would not parse to exactly that."""
+    want = json.loads(text)
+    entry = (want.get("repos") or {}).get(key)
+    if not isinstance(entry, dict) or not isinstance(entry.get("hosts"), list):
+        raise ValueError(f"repo {key} has no hosts list to write")
+    entry["hosts"] = list(hosts)
+    k0, v0, v1, _ = spans(text)[2]["repos"][3][key][3]["hosts"]
+    out = text[:v0] + json.dumps(list(hosts)) + text[v1:]
+    if json.loads(out) != want:
+        raise ValueError(f"the edit of repo {key}'s hosts did not parse back to the change alone — nothing written")
+    return out
+
+
+def berth_edit(text, name, host, only=None):
+    """(text, notes): scope NAME's `berths` with HOST added (case-blind, at the end; a scope with no berths is
+    refused: its missing list inherits the fleet, which [HOST] would narrow to HOST alone), and HOST added to the own `hosts` list of each repo the scope takes that has one, bar `hosts: []`
+    (GitHub-only); ONLY, a list of globs, narrows that to the repos one matches (a host whose GitHub login cannot
+    read the rest: `--berth-repos`). A repo with no list inherits the berths, which is no clone on a shared node
+    (yard-node's hosted_fenced): said in NOTES, never given a list here. logins-fenced-yard, 2026-12-03."""
+    data = json.loads(text)
+    scope = data["scopes"][name]
+    berths = scope.get("berths")
+    if berths is None:
+        raise ValueError(f"scope {name} has no berths: it inherits every host, and --berth would narrow it to {host} "
+                         f"alone — write its whole list by hand first — nothing written")
+    if not isinstance(berths, list):
+        raise ValueError(f"scope {name}'s berths is no list — fix it by hand first")
+    berths = list(berths)
+    new, notes = text, []
+    if host.lower() not in {b.lower() for b in berths if isinstance(b, str)}:
+        new = set_key(new, name, "berths", berths + [host])
+    repos = data.get("repos") or {}
+    for key in members(scope, repos):
+        hosts = repos[key].get("hosts") if isinstance(repos.get(key), dict) else None
+        if only is not None and not any(fnmatch.fnmatchcase(key, g) for g in only):
+            notes.append(f"  repo {key}: not in --berth-repos, left as it is")
+        elif hosts == []:
+            notes.append(f"  repo {key}: hosts [] (GitHub-only), left as it is")
+        elif not isinstance(hosts, list):
+            notes.append(f"  repo {key}: no hosts list (it inherits the berths; a shared node clones it only once its own list names {host})")
+        elif host.lower() not in {h.lower() for h in hosts if isinstance(h, str)}:
+            new = set_repo_hosts(new, key, hosts + [host])
+            notes.append(f"  repo {key}: hosts + {host}")
+    return new, notes
+
+
+def shared_yard_refusal(name, fence, want):
+    """Why `scopes set NAME --fence …|--open|--confidential` must not write, or None: NAME's yard is a shared node
+    its berths name under the logins fence, admitted here today as one (scope_yard_hosts' SHARED_OUT), and the
+    flags this call leaves would no longer admit it, so helm send and `regatta check` would refuse it unsaid
+    (logins-fenced-yard's review, 2026-12-03). Only that road is judged: a yard of any other kind keeps what main did.
+    A registry that does not read is set_flags' to refuse."""
+    reg, torn = common.read_registry(REGISTRY.resolve())
+    sc = ((reg or {}).get("scopes") or {}).get(name) if not torn else None
+    yard = sc.get("yard") if isinstance(sc, dict) else None
+    if not isinstance(yard, str) or not yard.strip():
+        return None
+    yard, carried = yard.strip(), []
+    common.scope_yard_hosts(name, reg=reg, shared_out=carried)
+    if yard.lower() not in carried:
+        return None   # not admitted here as a berthed shared node before this call: nothing this call takes away
+    after = dict(sc)
+    if fence == "logins":
+        after["fence"] = "logins"
+    elif fence == "hosts":
+        after.pop("fence", None)
+    if want is not None:
+        after["confidential"] = bool(want)
+    hosts, nodes, _ = common.scope_yard_hosts(name, reg=dict(reg, scopes=dict(reg["scopes"], **{name: after})),
+                                              confidential=want)
+    if yard in hosts or yard.lower() in nodes:
+        return None
+    return (f"scope {name}'s yard {yard} is a shared node its berths name, a yard only while the scope is confidential "
+            f"and fenced by its logins; this call would leave it no yard helm send or `regatta check` accepts — "
+            f"`scopes set {name} --yard none` (or another yard) first")
+
+
 def flag_line(name, scope):
     on = scope.get("confidential") is True
     login = scope.get("login")
@@ -565,16 +655,29 @@ def flag_line(name, scope):
     arms = common.council_key(scope)
     council = (" — council " + ", ".join(f"{p} on {l}" for p, l in sorted(arms.items()))) if arms else ""
     ops = f" — ops_mode {scope['ops_mode']}" if "ops_mode" in scope else ""
-    return f"{'[x]' if on else '[ ]'} {name}" + (f" — login {login}" if login else "") + yard + publishing + council + ops
+    fence = f" — fence {scope['fence']}" if "fence" in scope else ""
+    b = scope.get("berths")
+    berths = (" — berths " + ", ".join(str(x) for x in b)) if isinstance(b, list) and b else ""
+    return f"{'[x]' if on else '[ ]'} {name}" + (f" — login {login}" if login else "") + yard + publishing + council + ops + fence + berths
 
 
 def flag_edit(text, name, confidential=None, login=None, drop_login=False, yard=None,
               sheep_publish=None, sheep_team=None, drop_sheep=False, hint=None, council=None, drop_council=False,
-              ops_mode=None):
+              ops_mode=None, fence=None, berth=None, notes=None, only=None):
     """The registry text with one scope's flags changed and validated, before any write. HINT:
     the fix to name when the block needs a confidential scope (configure takes no flags). COUNCIL:
-    {provider: login} merged into the scope's `council` key; DROP_COUNCIL removes it."""
+    {provider: login} merged into the scope's `council` key; DROP_COUNCIL removes it. FENCE: `logins` writes
+    `"fence": "logins"` (the core's scope_fence), `hosts` removes the key (the default). BERTH: a host added by
+    berth_edit, its lines appended to NOTES."""
     new = text
+    if fence is not None:
+        if fence not in ("logins", "hosts"):
+            raise ValueError(f"--fence takes logins or hosts, not {fence!r}")
+        new = set_key(new, name, "fence", "logins" if fence == "logins" else None)
+    if berth is not None:
+        new, lines = berth_edit(new, name, berth, only)
+        if notes is not None:
+            notes.extend(lines)
     if confidential is not None:
         new = set_key(new, name, "confidential", True if confidential else None)
     if login:
@@ -603,6 +706,12 @@ def flag_edit(text, name, confidential=None, login=None, drop_login=False, yard=
     elif drop_council:
         new = set_key(new, name, "council", None)
     scope = json.loads(new)["scopes"][name]
+    if fence == "logins" and scope.get("confidential") is not True:
+        raise ValueError(f"scope {name} is open: `\"fence\": \"logins\"` holds a confidential scope only — nothing written")
+    if scope.get("fence") == "logins" and scope.get("login") and (fence == "logins" or login):
+        # yard-node's shared-node fence refuses that login, and account tenancy admits it alone: every claim refuses
+        raise ValueError(f"scope {name} names a login ({scope['login']}): a scope fenced by its logins sets none — "
+                         f"`--no-login` first — nothing written")
     misnamed = common.guarded_scope_problem(name, scope)
     if misnamed and (confidential or council):
         # said where this edit makes it or arms it; an --open, a --no-council or any other flag still goes through
@@ -647,18 +756,20 @@ def ops_mode_refusal(old, new, environ=None):
 
 
 def set_flags(path, name, confidential=None, login=None, drop_login=False, dry=False, yard=None,
-              sheep_publish=None, sheep_team=None, drop_sheep=False, council=None, drop_council=False, ops_mode=None):
+              sheep_publish=None, sheep_team=None, drop_sheep=False, council=None, drop_council=False, ops_mode=None,
+              fence=None, berth=None, only=None):
     """Write scope `name`'s flags into the registry file at `path`. → the lines to print. `yard`:
     a host, `none` (written as null), or None to leave the key as it is."""
     text = path.read_text(encoding="utf-8")
+    notes = []
     new, scope = flag_edit(text, name, confidential, login, drop_login, yard,
                            sheep_publish, sheep_team, drop_sheep, council=council, drop_council=drop_council,
-                           ops_mode=ops_mode)
+                           ops_mode=ops_mode, fence=fence, berth=berth, notes=notes, only=only)
     if new == text:
-        return [f"  {flag_line(name, scope)} — unchanged"]
+        return [f"  {flag_line(name, scope)} — unchanged"] + notes
     if not dry:
         write_registry(path, new)
-    return [f"{'would write' if dry else 'wrote'} {path}: {flag_line(name, scope)}"]
+    return [f"{'would write' if dry else 'wrote'} {path}: {flag_line(name, scope)}"] + notes
 
 
 def write_registry(path, text):
@@ -1110,8 +1221,10 @@ def main(argv):
                 print("scopes set: --ops-mode takes dnd or yolo, once", file=sys.stderr)
                 return 2
         known = {"--confidential", "--open", "--login", "--no-login", "--yard", "--dry-run",
-                 "--sheep-publish", "--sheep-team", "--no-sheep", "--council-arm", "--no-council", "--ops-mode"}
-        values = ("--login", "--yard", "--sheep-publish", "--sheep-team", "--council-arm", "--ops-mode")
+                 "--sheep-publish", "--sheep-team", "--no-sheep", "--council-arm", "--no-council", "--ops-mode",
+                 "--fence", "--berth", "--berth-repos"}
+        values = ("--login", "--yard", "--sheep-publish", "--sheep-team", "--council-arm", "--ops-mode", "--fence", "--berth",
+                  "--berth-repos")
         stray = [a for i, a in enumerate(rest) if a not in known and not (i and rest[i - 1] in values)]
         if ("--confidential" in rest and "--open" in rest) or ("--login" in rest and (not login or login.startswith("-"))) \
                 or ("--yard" in rest and (not yard or yard.startswith("-"))) \
@@ -1122,6 +1235,28 @@ def main(argv):
         if argv[1] not in scopes:
             print(f"scopes set: no scope {argv[1]} — the registry has {', '.join(scopes)}", file=sys.stderr)
             return 1
+        fence = berth = only = None
+        if "--berth-repos" in rest:
+            i = rest.index("--berth-repos") + 1
+            v = rest[i] if i < len(rest) else ""
+            only = [g.strip() for g in v.split(",") if g.strip()]
+            if rest.count("--berth-repos") > 1 or not only or v.startswith("-") or "--berth" not in rest:
+                print("scopes set: --berth-repos takes GLOB[,GLOB…], once, beside --berth", file=sys.stderr)
+                return 2
+        for flag in ("--fence", "--berth"):
+            if flag in rest:
+                i = rest.index(flag) + 1
+                v = rest[i] if i < len(rest) else ""
+                if rest.count(flag) > 1 or not v or v.startswith("-") or (flag == "--fence" and v not in ("logins", "hosts")) \
+                        or (flag == "--berth" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", v)):
+                    print("scopes set: --fence takes logins or hosts, --berth a host name, each once", file=sys.stderr)
+                    return 2
+                fence, berth = (v, berth) if flag == "--fence" else (fence, v)
+        if (fence or berth) and yard:
+            # the yard is judged against the registry as it stands; a berth or fence this call writes is not in it yet
+            print("scopes set: write --fence and --berth first, then --yard in a call of its own (it is judged on them)",
+                  file=sys.stderr)
+            return 2
         if yard and yard != "none":
             # a yard is a Mac the fleet knows (lighthouse's list, read through the core), or a confidential
             # scope's own node (the core's scope_yard_hosts: its node folder here, or this host being that node),
@@ -1129,23 +1264,33 @@ def main(argv):
             reg, torn = common.read_registry(REGISTRY.resolve())
             sc = ((reg or {}).get("scopes") or {}).get(argv[1])
             secret = want if want is not None else isinstance(sc, dict) and sc.get("confidential") is True
+            carried = []
             if torn:
                 hosts, nodes = common.config_lines("lighthouse/hosts") or [], []
                 why = f"the registry {REGISTRY} does not read, so no node of {argv[1]}'s can be told"
             else:
-                hosts, nodes, why = common.scope_yard_hosts(argv[1], reg=reg or {}, confidential=want)
+                hosts, nodes, why = common.scope_yard_hosts(argv[1], reg=reg or {}, confidential=want, shared_out=carried)
             if yard not in hosts and yard.lower() not in nodes:   # a node's peer is matched case-blind
-                if nodes:
-                    node = f", nor {argv[1]}'s own node ({', '.join(nodes)})"
+                own = [n for n in nodes if n not in carried]
+                if own or carried:
+                    node = (f", nor {argv[1]}'s own node ({', '.join(own)})" if own else "") + \
+                           (f", nor a shared node its berths name ({', '.join(carried)})" if carried else "") + \
+                           (f" ({why})" if why else "")
                 elif why:
                     node = f", nor a node of {argv[1]}'s told here: {why}"
                 elif secret:
                     node = (f", nor a node of {argv[1]}'s told here (a folder {common.CONFIG / common.NODES_DIR}/<name>/"
-                            f" whose `scope` is {argv[1]} and `ssh` its alias, or this host as that node)")
+                            f" whose `scope` is {argv[1]} and `ssh` its alias, or this host as that node), nor a"
+                            f" shared node its `berths` name with `\"fence\": \"logins\"` on the scope")
                 else:
                     node = f"; {argv[1]} is open, and an open scope's yard is never a node"
                 print(f"scopes set: {yard} is not a host {common.CONFIG / 'lighthouse/hosts'} lists"
                       f" ({', '.join(hosts) or 'it lists none'}){node} — a yard is one of them, or none", file=sys.stderr)
+                return 1
+        if (fence or want is not None) and not yard:
+            refused = shared_yard_refusal(argv[1], fence, want)
+            if refused:
+                print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
                 return 1
         if ops_mode:
             sc = scopes[argv[1]] if isinstance(scopes.get(argv[1]), dict) else {}
@@ -1161,7 +1306,8 @@ def main(argv):
         try:
             lines = set_flags(REGISTRY.resolve(), argv[1], want, login, "--no-login" in rest, "--dry-run" in rest, yard,
                               sheep.get("--sheep-publish"), sheep.get("--sheep-team"), "--no-sheep" in rest,
-                              council=council or None, drop_council="--no-council" in rest, ops_mode=ops_mode)
+                              council=council or None, drop_council="--no-council" in rest, ops_mode=ops_mode,
+                              fence=fence, berth=berth, only=only)
         except (ValueError, TypeError) as e:
             print(f"✗ scopes set: {e}", file=sys.stderr)
             return 1

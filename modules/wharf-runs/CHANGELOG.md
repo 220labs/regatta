@@ -57,6 +57,9 @@
   written in argparse's `=` form (a `--builder` partial wrote none), counts tracked changes only, names the UNRUN
   commands, and is read again after check_ci.py merges origin/main; a local input killed from outside reads as no
   verdict, a summary line names its command exactly, and a compare killed outright leaves a checkout the next one sweeps.
+- `yard-node up` clones on a shared node each repo of a scope fenced by its logins whose `berths` name the node
+  and whose own registry `hosts` list names it too, held by a handed tenant (`hosted_fenced`): the registry's word
+  for what a per-Mac `carry` line said; berths alone still add nothing (logins-fenced-yard).
 - A node's `yard-link.timer` pass (`node-up.py clones`) runs the overlay's `--config` again where the overlay's clone
   moved since its last run there (`regatta/.config-at`, which `up` writes too), inside `up`'s put-backs: the node's
   pause, its own walk, never the Macs' kick keys, and this node's own `wharf-runs/features` rows as node-up last

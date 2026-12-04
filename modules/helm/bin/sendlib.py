@@ -267,15 +267,50 @@ def yard_alias(scope, yard, key=None, laid=False):
                 raise Refused("scope %s's yard %s is the node %s, whose folder names no ssh (wharf-runs/nodes/%s/ssh: "
                               "the Host alias this Mac's ssh config gives it)" % (scope, yard, node["folder"], node["folder"]))
             return node["ssh"]
+        shared = shared_alias(c, reg, scope, sc, yard, key, conf)
+        if shared:
+            return shared
         if confidential:
             raise Refused("scope %s is confidential: its yard %s is reached only by a node folder's own ssh "
                           "(wharf-runs/nodes/<name>/ssh, peer <name>-agent), and no folder here names it — never "
-                          "wharf-runs/ssh" % (scope if scope in conf else "%s's send of %s (a confidential scope holds it)"
+                          "wharf-runs/ssh; a scope fenced by its logins also by the shared node's guest alias, "
+                          "wharf-runs/node/agent-ssh, where its berths name it" % (scope if scope in conf else "%s's send of %s (a confidential scope holds it)"
                                               % (scope, key), yard))
     alias = alias_of(yard)
     if not alias:
         raise Refused("scope %s's yard %s has no ssh alias here (wharf-runs/ssh: %s:<alias>)" % (scope, yard, yard))
     return alias
+
+
+def shared_alias(c, reg, scope, sc, yard, key, conf):
+    """The ssh alias of the shared node's guest this Mac drives (`wharf-runs/node/name`, peer `<name>-agent`,
+    reached by `wharf-runs/node/agent-ssh`, the core's NODE_GUEST_SSH: `wharf-runs/node/ssh` is the Incus host's,
+    never the guest's) when YARD is that peer and SCOPE (SC) may be driven from it (the core's berth_shared_nodes:
+    fenced by its logins, its berths naming the node; logins-fenced-yard, 2026-12-03), and every other
+    confidential scope of CONF taking repo KEY admits it too (a fence walks every scope); else None. A node folder
+    naming the same peer was matched first. A core without the rule, or a key that will not read, gives None, and
+    the caller refuses."""
+    if not hasattr(c, "berth_shared_nodes") or not hasattr(c, "NODE_GUEST_SSH"):
+        return None
+    shared = set()
+    peers, why, _ = c.nodes_here(reg, shared=shared)
+    y = yard.lower()
+    if why or y not in c.berth_shared_nodes(sc, peers, shared):
+        return None
+    for name, other in conf.items():
+        if name == scope or not key:
+            continue
+        try:
+            takes = c.scope_of_repo(key, reg={"scopes": {name: other}})[0]
+        except TypeError:   # a confidential scope whose repos is no list: held
+            return None
+        if takes and y not in c.berth_shared_nodes(other, peers, shared):
+            return None
+    name, nwhy = c.config_read(c.NODE_KEY + "name")
+    guest, gwhy = c.config_read(c.NODE_GUEST_SSH)
+    if nwhy or gwhy or not name or not guest or ("%s-%s" % (name[0], c.NODE_ROLE)).lower() != y:
+        return None
+    return guest[0].strip() or None
 
 
 # The yard's side of every call, read by `sh -s -- <tool> <args>` there: the yard's own tool, found by

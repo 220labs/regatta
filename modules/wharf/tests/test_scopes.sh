@@ -789,6 +789,67 @@ yn "…a shared node (its scope empty), whatever its clones hold → exit 1" 1 "
 rm "$NK/scope"; printf 'layer gh/layer\n' > "$NK/clones"
 yn "…an older render (clones, no scope key) carrying an open scope's repo, this host not named <scope>-agent: no node → exit 1" 1 "$HN is not a host .*nor a node of atlas's told here" atlas --confidential --yard "$HN" --dry-run
 rm -r "$F/cfg/wharf-runs"
+# --fence and --berth (logins-fenced-yard, 2026-12-03): a confidential scope fenced by its logins, a shared node
+# added to its berths and to its repos' own hosts lists, then that node passes as its yard
+FB="$F/fb.json"
+printf '{"repos": {"lf-a": {"hosts": ["laptop"]}, "lf-b": {"hosts": ["laptop"]}, "lf-c": {}, "lf-d": {"hosts": []}, "opn": {}},\n "scopes": {"lf": {"file": "l", "repos": ["lf-*"], "confidential": true, "berths": ["laptop"]},\n  "lg": {"file": "g", "repos": ["opn"], "confidential": true, "login": "lab"},\n  "op": {"file": "o", "repos": []}}}\n' > "$FB"
+SB() { REGATTA_CONFIG="$F/cfg" CLAUDE_REPOS_JSON="$FB" python3 "$B/scopes" "$@" 2>&1; }
+cp "$FB" "$F/fb-before.json"
+out=$(SB set lf --fence logins --berth box-agent --dry-run); rc=$?
+if [ $rc -eq 0 ] && cmp -s "$FB" "$F/fb-before.json" && printf '%s' "$out" | grep -q "fence logins — berths laptop, box-agent" \
+   && printf '%s' "$out" | grep -q "repo lf-a: hosts + box-agent" && printf '%s' "$out" | grep -q "repo lf-c: no hosts list" \
+   && printf '%s' "$out" | grep -q "repo lf-d: hosts \[\] (GitHub-only)"; then echo "  ok   scopes set --fence logins --berth --dry-run: each repo said, nothing written"
+else echo "  FAIL --fence/--berth dry run (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(SB set lf --fence logins --berth box-agent --berth-repos 'lf-a,lf-c'); rc=$?
+if [ $rc -eq 0 ] && python3 - "$FB" <<'PYC'
+import json, sys
+d = json.load(open(sys.argv[1])); r, s = d["repos"], d["scopes"]["lf"]
+sys.exit(0 if s.get("fence") == "logins" and s.get("berths") == ["laptop", "box-agent"] and r["lf-a"]["hosts"] == ["laptop", "box-agent"]
+         and r["lf-b"]["hosts"] == ["laptop"] and "hosts" not in r["lf-c"] and r["lf-d"]["hosts"] == [] else 1)
+PYC
+then echo "  ok   …written: the fence, the berth, lf-a's hosts; lf-b outside --berth-repos, lf-c with no list, lf-d GitHub-only left"
+else echo "  FAIL --fence/--berth write (rc $rc): $out"; fails=$((fails+1)); fi
+out=$(SB set lf --fence logins --berth Box-Agent --berth-repos 'lf-a,lf-c'); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "— unchanged" && echo "  ok   …again, the host in capitals: unchanged (idempotent, its own check)" \
+  || { echo "  FAIL --berth again (rc $rc): $out"; fails=$((fails+1)); }
+cp "$FB" "$F/fb-mid.json"
+out=$(SB set op --fence logins); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "op is open" && echo "  ok   --fence logins on an open scope: exit 1, nothing written" \
+  || { echo "  FAIL --fence logins on an open scope (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lg --fence logins); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "names a login (lab)" && echo "  ok   …on a scope with a login: exit 1, naming it" \
+  || { echo "  FAIL --fence logins on a scope with a login (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --login acct-x); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "names a login (acct-x)" && echo "  ok   …a login added to a scope fenced by its logins: exit 1" \
+  || { echo "  FAIL --login on a logins-fenced scope (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set op --berth box-agent); rc=$?
+[ $rc -eq 1 ] && cmp -s "$FB" "$F/fb-mid.json" && printf '%s' "$out" | grep -q "op has no berths" && echo "  ok   --berth on a scope with no berths (it inherits every host): exit 1, nothing written" \
+  || { echo "  FAIL --berth with no berths (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --fence logins --yard box-agent); rc1=$?; SB set lf --fence wide >/dev/null; rc2=$?; SB set lf --berth-repos 'lf-a' >/dev/null; rc3=$?
+SB set lf --berth 'a b' >/dev/null; rc4=$?
+[ "$rc1 $rc2 $rc3 $rc4" = "2 2 2 2" ] && cmp -s "$FB" "$F/fb-mid.json" && echo "  ok   --fence with --yard, a bad fence, --berth-repos alone, a bad host: exit 2, nothing written" \
+  || { echo "  FAIL bad --fence/--berth forms ($rc1 $rc2 $rc3 $rc4): $out"; fails=$((fails+1)); }
+mkdir -p "$F/cfg/wharf-runs/nodes/box"; echo box-guest > "$F/cfg/wharf-runs/nodes/box/ssh"
+out=$(SB set lf --yard box-agent --dry-run); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "yard box-agent" && echo "  ok   then --yard on the shared node its berths name: exit 0" \
+  || { echo "  FAIL --yard on the berthed shared node (rc $rc): $out"; fails=$((fails+1)); }
+out=$(SB set lf --yard other-agent --dry-run); rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "nor a shared node its berths name (box-agent)" && ! printf '%s' "$out" | grep -q "own node" \
+  && echo "  ok   …another yard: refused, the berthed node named as shared, never as lf's own" \
+  || { echo "  FAIL --yard other-agent beside a berthed shared node (rc $rc): $out"; fails=$((fails+1)); }
+SB set lf --yard box-agent >/dev/null; cp "$FB" "$F/fb-yard.json"
+out=$(SB set lf --fence hosts); rc1=$?; out2=$(SB set lf --open); rc2=$?
+[ "$rc1 $rc2" = "1 1" ] && cmp -s "$FB" "$F/fb-yard.json" && printf '%s' "$out" | grep -q "yard box-agent is a shared node" \
+  && printf '%s' "$out2" | grep -q -- "--yard none" && echo "  ok   with that yard written, --fence hosts and --open: exit 1, nothing written, the way out named" \
+  || { echo "  FAIL --fence hosts/--open under a shared yard ($rc1 $rc2): $out / $out2"; fails=$((fails+1)); }
+out=$(SB set lf --fence logins); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "— unchanged" && echo "  ok   …--fence logins, which keeps it: unchanged" \
+  || { echo "  FAIL --fence logins under a shared yard (rc $rc): $out"; fails=$((fails+1)); }
+SB set lf --yard none >/dev/null
+out=$(SB set lf --fence hosts); out=$(SB set lf --yard box-agent --dry-run); rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "nor a shared node its .berths. name" && echo "  ok   …after --fence hosts: refused, the logins road named" \
+  || { echo "  FAIL --yard after --fence hosts (rc $rc): $out"; fails=$((fails+1)); }
+rm -r "$F/cfg/wharf-runs"
 cp "$F/before.json" "$F/repos.json"
 G="$T/gitreg"; git init -q -b main "$G"; cp "$F/before.json" "$G/repos.json"
 git -C "$G" add repos.json; git -C "$G" -c user.email=t@t -c user.name=t commit -q -m r

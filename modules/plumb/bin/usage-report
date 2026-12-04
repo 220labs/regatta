@@ -3845,10 +3845,14 @@ def _peers_read(parsed=None):
             for v in sc["council"].values():
                 if isinstance(v, str) and v.strip():
                     logins.add(v.strip().casefold())
-    nodes, nwhy, held = common.nodes_here(reg)
+    shared = set()   # the shared nodes this host tells (nodes_here's SHARED)
+    nodes, nwhy, held = common.nodes_here(reg, shared=shared)
     peers = {p.casefold() for p, s in nodes.items() if s}
-    peers |= {sc["yard"].strip().casefold() for sc in conf.values() if isinstance(sc.get("yard"), str)
-              and sc["yard"].strip().lower().endswith("-" + common.NODE_ROLE)}
+    # bar a logins-fenced scope's yard this host tells as a shared node its berths name, no scope's node (the core's
+    # shared_yard; logins-fenced-yard): one this host cannot tell stays fenced
+    peers |= {sc["yard"].strip().casefold() for n, sc in conf.items() if isinstance(sc.get("yard"), str)
+              and sc["yard"].strip().lower().endswith("-" + common.NODE_ROLE)
+              and not (hasattr(common, "shared_yard") and common.shared_yard(n, sc, nodes, shared))}
     folder_bad = False
     root = Path(common.CONFIG) / common.NODES_DIR
     try:

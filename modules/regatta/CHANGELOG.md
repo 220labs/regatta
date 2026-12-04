@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A confidential scope fenced by its logins may name as its yard a shared node its `berths` name
+  (`berth_shared_nodes`, logins-fenced-yard): `scope_yard_hosts` and `regatta check`'s yard rows admit it,
+  and `nodes_here(…, shared=set())` fills the peers told as a shared node this host reaches (a node folder with no
+  `scope` and an `ssh`, the shared node a Mac drives with its guest's alias in `wharf-runs/node/agent-ssh`, never
+  `node/ssh`, the Incus host's; this host with an empty payload scope), and that no other road tells otherwise; never
+  an open scope's node, a held folder's, one an older render tells by its clones, or another scope's. The guest key
+  is read only for a caller asking for `shared`. `shared_yard(name, sc, peers, shared)` serves a reader that fences
+  every confidential `-agent` yard: such a yard is no scope's node only where this host tells it as a shared node the
+  berths name (positive evidence; one it cannot tell stays fenced). `scope_yard_hosts(…, shared_out=[])` names those
+  shared nodes apart from the scope's own, whose held folder keeps its reason.
 - The core's quality check forwards captured `WAIVER shellcheck` lines on success and failure, keeping
   memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
   statements against quality exits 0, 1 and 2.

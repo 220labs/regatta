@@ -17,6 +17,12 @@
 - `/finish` step 1: a check red with no CI line red, or a failed UNRUN command, goes through wharf-runs' `check
   --main-red` before it counts as failed; a land verdict counts as passed and its `main-red.md` heads the report and PR
   body (the finish-stops study's D2-B). The owner's closing line names a red the compare did not clear.
+- `scopes set SCOPE --fence logins|hosts` writes or removes `"fence": "logins"` (refused on an open scope, and wherever
+  the edit leaves a `login` beside it), and `--berth HOST [--berth-repos GLOB,…]` adds HOST to the scope's `berths` and to each of
+  its repos' own `hosts` lists, each repo said; a repo with no list is named, never given one, and `hosts: []` is
+  left; a scope with no `berths` (it inherits every host) is refused. With `--yard` in the same call it refuses: the yard is judged on them in a call of its own. `set`'s line
+  shows the fence and the berths (logins-fenced-yard). `--fence hosts`, `--open` or `--confidential` refuses, nothing
+  written, where the scope's yard is a shared node its berths name that the flags left would no longer admit.
 - check-linux keeps a run going when a newer push carries its patch (landing-churn, 2026-12-02): the concurrency
   group is per head, the trigger of a head whose previous head's run is still going posts `pending`, "waits on run
   N", when `pr carry` keeps the patch, and that run's gather forwards a green to the PR's head (the run still its
