@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `health --ff-only` (evolve-in-place): stages a tracked in_place record that holds origin's very bytes before
+  the fast-forward, through sync.py's rule, and names it in the pass's line.
 - `secrets_guard` (comms S4): the existing file wall closes both mail rigs' per-account clients
   and tokens, both comms books, proposed contacts and hash keys, in configured and default
   directories and confidential scopes' anchor checkouts. File tools, relative reads, globs,

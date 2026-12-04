@@ -406,6 +406,169 @@ git -C "$P" fetch -q origin
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import sync; from pathlib import Path
 print(sync.ff_in_place_blockers(Path(sys.argv[2]), "origin/main"))' "$M/hooks" "$P" 2>&1)" "['dreams/sub']" \
   "  a file where origin adds a folder holds main, named by the file"
+# evolve-in-place's landing review (2026-12-03): a scope pass's same-day re-record rewrites its tracked receipt in
+# place and lands that copy through a records PR; the primary then holds origin's very bytes as local dirt, which
+# git's ff refuses over. sync stages such a file first; a file with other bytes still holds main.
+rm -f "$P/dreams/sub"; git -C "$P" fetch -q origin; git -C "$P" merge -q --ff-only origin/main
+printf '{"at": 1}\n' > "$T/ig-w/dreams/r-receipt.json"
+git -C "$T/ig-w" add -f dreams/r-receipt.json && git -C "$T/ig-w" commit -qm rec1 && git -C "$T/ig-w" push -q origin main
+git -C "$P" pull -q --ff-only origin main
+printf '{"at": 2}\n' > "$T/ig-w/dreams/r-receipt.json"
+git -C "$T/ig-w" commit -qam rec2 && git -C "$T/ig-w" push -q origin main
+printf '{"at": 2}\n' > "$P/dreams/r-receipt.json"
+syncrun ig5
+check "$(cat "$P/dreams/r-receipt.json")|$(git -C "$P" status --porcelain)|$(on_origin ig)" "{\"at\": 2}||$(origin_main ig)" \
+  "  a tracked in_place record holding origin's bytes is staged and main fast-forwards"
+grep -q "took in dreams/r-receipt.json" "$T/ig5.out"; check $? 0 "  and the pass says so"
+printf '{"at": 3}\n' > "$T/ig-w/dreams/r-receipt.json"
+git -C "$T/ig-w" commit -qam rec3 && git -C "$T/ig-w" push -q origin main
+printf '{"at": 9}\n' > "$P/dreams/r-receipt.json"
+before=$(on_origin ig); syncrun ig6
+check "$(cat "$P/dreams/r-receipt.json")|$(on_origin ig)" "{\"at\": 9}|$before" "  other bytes stay, and main with them"
+# the landing review's second round: the settle stages, never checks out, so a refused merge leaves origin's bytes and a
+# glob-named file, a staged text or a mode-only change is never touched
+cat > "$T/settle.py" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import sync
+from pathlib import Path
+T = Path(sys.argv[2])
+def g(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout
+def fresh(name, files):
+    up, w = T / (name + "-up.git"), T / name
+    g(T, "init", "-q", "--bare", str(up))
+    g(T, "clone", "-q", str(up), str(w))
+    for f, b in files.items():
+        (w / f).parent.mkdir(parents=True, exist_ok=True)
+        (w / f).write_text(b)
+    g(w, "add", "-A")
+    g(w, "commit", "-qm", "one")
+    g(w, "push", "-q", "origin", "HEAD:main")
+    return up, w
+def land(up, name, files):
+    o = T / (name + "-o")
+    g(T, "clone", "-q", str(up), str(o))
+    for f, b in files.items():
+        (o / f).write_text(b)
+    g(o, "commit", "-qam", "two")
+    g(o, "push", "-q", "origin", "HEAD:main")
+out = []
+up, w = fresh("glob", {"dreams/[a].md": "one\n", "dreams/a.md": "one\n"})
+land(up, "glob", {"dreams/[a].md": "two\n"})
+g(w, "fetch", "-q")
+(w / "dreams/[a].md").write_text("two\n")
+(w / "dreams/a.md").write_text("mine\n")
+out.append(sync.ff_settle_in_place(w, "origin/main", entries=["dreams"]) == ["dreams/[a].md"]
+           and (w / "dreams/a.md").read_text() == "mine\n")
+up, w = fresh("mixed", {"dreams/r.json": "1\n", "dreams/s.md": "1\n"})
+land(up, "mixed", {"dreams/r.json": "2\n", "dreams/s.md": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("2\n")
+(w / "dreams/s.md").write_text("mine\n")
+sync.ff_settle_in_place(w, "origin/main", entries=["dreams"])
+refused = subprocess.run(["git", "-C", str(w), "merge", "-q", "--ff-only", "origin/main"], capture_output=True).returncode
+back = sync.ff_unsettle_in_place(w, "origin/main", ["dreams/r.json"])
+out.append(refused != 0 and back == ["dreams/r.json"] and g(w, "show", ":dreams/r.json") == "1\n"
+           and (w / "dreams/r.json").read_text() == "2\n" and (w / "dreams/s.md").read_text() == "mine\n")
+up, w = fresh("mm", {"dreams/m.json": "1\n"})
+land(up, "mm", {"dreams/m.json": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/m.json").write_text("staged\n")
+g(w, "add", "dreams/m.json")
+(w / "dreams/m.json").write_text("2\n")
+out.append(sync.ff_settle_in_place(w, "origin/main", entries=["dreams"]) == []
+           and g(w, "show", ":dreams/m.json") == "staged\n")
+up, w = fresh("mode", {"dreams/tool.sh": "x\n", "other.txt": "1\n"})
+land(up, "mode", {"other.txt": "2\n"})
+g(w, "fetch", "-q")
+os.chmod(w / "dreams/tool.sh", 0o755)
+out.append(sync.ff_settle_in_place(w, "origin/main", entries=["dreams"]) == []
+           and os.stat(w / "dreams/tool.sh").st_mode & 0o111 != 0)
+up, w = fresh("st-xbit", {"dreams/r.sh": "1\n"})
+o = T / "st-xbit-o"
+g(T, "clone", "-q", str(up), str(o))
+(o / "dreams/r.sh").write_text("2\n")
+os.chmod(o / "dreams/r.sh", 0o755)
+g(o, "commit", "-qam", "two")
+g(o, "push", "-q", "origin", "HEAD:main")
+g(w, "fetch", "-q")
+(w / "dreams/r.sh").write_text("2\n")
+os.chmod(w / "dreams/r.sh", 0o654)
+out.append(sync.ff_settle_in_place(w, "origin/main", entries=["dreams"]) == [])
+up, w = fresh("st-race", {"dreams/r.json": "1\n"})
+land(up, "st-race", {"dreams/r.json": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("2\n")
+def racing(repo, *a, **kw):
+    if "update-index" in a:
+        (w / "dreams/r.json").write_text("3-racing\n")
+    return sync.git_paths(repo, *a, **kw)
+sync.ff_settle_in_place(w, "origin/main", run=racing, entries=["dreams"])
+moved = subprocess.run(["git", "-C", str(w), "merge", "-q", "--ff-only", "origin/main"], capture_output=True).returncode
+out.append(moved == 0 and (w / "dreams/r.json").read_text() == "3-racing\n")
+# the fourth round: origin moves between the staging and the give-back; the record's blob, not the newer ref's, judges it
+up, w = fresh("moved", {"dreams/r.json": "1\n", "dreams/s.md": "1\n"})
+land(up, "moved", {"dreams/r.json": "2\n", "dreams/s.md": "2\n"})
+g(w, "fetch", "-q")
+tip2 = g(w, "rev-parse", "origin/main").strip()
+(w / "dreams/r.json").write_text("2\n")
+(w / "dreams/s.md").write_text("mine\n")
+sync.ff_settle_in_place(w, tip2, entries=["dreams"])
+o = T / "moved-o"
+g(o, "pull", "-q")
+(o / "dreams/r.json").write_text("3\n")
+g(o, "commit", "-qam", "three")
+g(o, "push", "-q", "origin", "HEAD:main")
+g(w, "fetch", "-q")
+refused = subprocess.run(["git", "-C", str(w), "merge", "-q", "--ff-only", tip2], capture_output=True).returncode
+back = sync.ff_unsettle_in_place(w, "origin/main", ["dreams/r.json"])
+out.append(refused != 0 and back == ["dreams/r.json"] and g(w, "show", ":dreams/r.json") == "1\n"
+           and not sync.ff_settle_journal(w).exists())
+# a pass killed after the staging: the next settle gives its leftover back before it judges
+up, w = fresh("killed", {"dreams/r.json": "1\n"})
+land(up, "killed", {"dreams/r.json": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("2\n")
+sync.ff_settle_in_place(w, "origin/main", entries=["dreams"])   # staged, and the pass dies before its merge
+o = T / "killed-o"
+g(o, "pull", "-q")
+(o / "dreams/r.json").write_text("3\n")
+g(o, "commit", "-qam", "three")
+g(o, "push", "-q", "origin", "HEAD:main")
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("3\n")
+again = sync.ff_settle_in_place(w, "origin/main", entries=["dreams"])
+moved = subprocess.run(["git", "-C", str(w), "merge", "-q", "--ff-only", "origin/main"], capture_output=True).returncode
+sync.ff_settle_forget(w)
+out.append(again == ["dreams/r.json"] and moved == 0 and not g(w, "status", "--porcelain")
+           and not sync.ff_settle_journal(w).exists())
+# the finish review: a record that cannot be written stages nothing (a file where .git/claude would be, root too)
+up, w = fresh("unrec", {"dreams/r.json": "1\n"})
+land(up, "unrec", {"dreams/r.json": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("2\n")
+(w / ".git" / "claude").write_text("not a folder\n")
+out.append(sync.ff_settle_in_place(w, "origin/main", entries=["dreams"]) == [] and g(w, "show", ":dreams/r.json") == "1\n")
+# and an index read that does not answer (health's 124: a timeout, a failed fork) keeps the record for the next pass
+up, w = fresh("unread", {"dreams/r.json": "1\n"})
+land(up, "unread", {"dreams/r.json": "2\n"})
+g(w, "fetch", "-q")
+(w / "dreams/r.json").write_text("2\n")
+sync.ff_settle_in_place(w, "origin/main", entries=["dreams"])
+def stalled(repo, *a, **kw):
+    if "rev-parse" in a and "--verify" in a:
+        return subprocess.CompletedProcess(a, 124, "", "timed out")
+    return sync.git_paths(repo, *a, **kw)
+kept = sync.ff_unsettle_in_place(w, "origin/main", ["dreams/r.json"], run=stalled)
+held = sync.ff_journal_read(sync.ff_settle_journal(w))
+back = sync.ff_unsettle_in_place(w, "origin/main", [])
+out.append(kept == [] and "dreams/r.json" in held and back == ["dreams/r.json"] and g(w, "show", ":dreams/r.json") == "1\n")
+print(" ".join("ok" if x else "no" for x in out))
+PY
+check "$(python3 "$T/settle.py" "$M/hooks" "$T" 2>&1)" "ok ok ok ok ok ok ok ok ok ok" \
+  "  a glob-named file, a refused merge (given back), a staged text, a mode-only change, a group-only x bit, a racing write, origin moved before the give-back, a killed pass's staging, an unwritable record, an unread give-back"
+rm -f "$T/settle.py"
 cat > "$T/itw.py" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])

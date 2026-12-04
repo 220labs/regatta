@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- sync.py (evolve-in-place): a tracked in_place record this checkout holds with origin's very bytes is staged
+  before the fast-forward, so main moves; any other local change stays and git refuses over it as before. A record
+  that cannot be written stages nothing, and an index read that does not answer keeps the record for the next pass.
 - `hooks/sync.py`: session start runs keel's `sheep` `hooks_heal` before its sessionpipe notes, so a login dir never
   hooked or an ungated entry is gated, and regatta's Codex entries trusted through Codex, instead of a note an unattended
   run never reads (hooks-everywhere, 2026-11-28). A sheep without it only notes, as before.

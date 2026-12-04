@@ -109,6 +109,103 @@ class Checkout(unittest.TestCase):
                 self.assertEqual((self.repo / "dreams" / "d.md").read_text(), "draft\n")
                 self.unchanged()
 
+    def test_a_tracked_in_place_record_rewritten_to_origins_bytes_never_holds_main(self):
+        # a scope pass's same-day re-record rewrites its tracked receipt in place and lands that copy through its records
+        # PR: the primary holds origin's very bytes as local dirt, which git's ff refuses over (evolve-in-place's landing
+        # review, 2026-12-03); other bytes still hold main, and the file keeps them
+        (self.up / ".gitignore").write_text("/dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        (self.up / "dreams").mkdir()
+        (self.up / "dreams" / "d-receipt.json").write_text('{"at": 1}\n')
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "add", "-f", "dreams/d-receipt.json")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        for mine, moves in (('{"at": 2}\n', True), ('{"at": 9}\n', False)):
+            with self.subTest(moves=moves):
+                landed = '{"at": %d}\n' % (2 if moves else 3)
+                (self.up / "dreams" / "d-receipt.json").write_text(landed)
+                cmd("-C", self.up, "commit", "-qam", "again")
+                cmd("-C", self.up, "push", "-q", "origin", "main")
+                (self.repo / "dreams" / "d-receipt.json").write_text(mine)
+                self.before = cmd("-C", self.repo, "rev-parse", "HEAD")
+                ff._SYNC.clear()
+                cause, behind, _ = self.inspect()
+                if moves:
+                    self.assertEqual((cause, behind), (None, 0))
+                    self.assertEqual(cmd("-C", self.repo, "status", "--porcelain"), "")
+                else:
+                    self.assertEqual(cause, "fast-forward failed")
+                    self.unchanged()
+                self.assertEqual((self.repo / "dreams" / "d-receipt.json").read_text(), mine)
+
+    def test_a_merge_refused_after_the_settle_gives_its_staging_back(self):
+        # the landing review's third round: a record staged at origin's bytes beside another that holds the merge goes
+        # back to HEAD's entry, so a later pass judges it afresh rather than holding main over its own staging
+        (self.up / ".gitignore").write_text("/dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        (self.up / "dreams").mkdir()
+        for f in ("r.json", "s.md"):
+            (self.up / "dreams" / f).write_text("1\n")
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "add", "-f", "dreams/r.json", "dreams/s.md")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        for f in ("r.json", "s.md"):
+            (self.up / "dreams" / f).write_text("2\n")
+        cmd("-C", self.up, "commit", "-qam", "two")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        (self.repo / "dreams" / "r.json").write_text("2\n")
+        (self.repo / "dreams" / "s.md").write_text("mine\n")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[0], "fast-forward failed")
+        self.assertEqual(cmd("-C", self.repo, "show", ":dreams/r.json"), "1")
+        (self.repo / "dreams" / "s.md").write_text("2\n")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertEqual(cmd("-C", self.repo, "status", "--porcelain"), "")
+
+    def test_a_fetch_between_the_settle_and_the_merge_moves_main_to_the_tip_it_judged(self):
+        # the landing review's fourth round: a fetch elsewhere moves origin/<main> after the settle staged its blob;
+        # the merge and any give-back use the one tip the pass read, so main moves to it and nothing stays staged
+        (self.up / ".gitignore").write_text("/dreams/\n")
+        (self.up / ".claude").mkdir()
+        (self.up / ".claude" / "workflow.json").write_text('{"checkpoint": true, "in_place": ["dreams/"]}')
+        (self.up / "dreams").mkdir()
+        (self.up / "dreams" / "r.json").write_text("1\n")
+        cmd("-C", self.up, "add", ".gitignore", ".claude/workflow.json")
+        cmd("-C", self.up, "add", "-f", "dreams/r.json")
+        cmd("-C", self.up, "commit", "-qm", "home")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        ff._SYNC.clear()
+        self.assertEqual(self.inspect()[:2], (None, 0))
+        (self.up / "dreams" / "r.json").write_text("2\n")
+        cmd("-C", self.up, "commit", "-qam", "two")
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+        judged = cmd("-C", self.up, "rev-parse", "HEAD")
+        (self.repo / "dreams" / "r.json").write_text("2\n")
+        real = ff.settle_in_place
+
+        def settle_then_fetch(repo, ref):
+            took = real(repo, ref)
+            (self.up / "dreams" / "r.json").write_text("3\n")
+            cmd("-C", self.up, "commit", "-qam", "three")
+            cmd("-C", self.up, "push", "-q", "origin", "main")
+            cmd("-C", self.repo, "fetch", "-q")
+            return took
+        ff._SYNC.clear()
+        with patch.object(ff, "settle_in_place", settle_then_fetch):
+            cause, _, _ = self.inspect()
+        self.assertIsNone(cause)
+        self.assertEqual(cmd("-C", self.repo, "rev-parse", "HEAD"), judged)
+        self.assertEqual(cmd("-C", self.repo, "diff", "--cached", "--name-only"), "")
+
     def test_an_ignored_file_outside_in_place_or_the_same_bytes_never_holds_main(self):
         # the landing review's pick A: only an in_place path origin adds with other bytes holds main; an ignored file
         # outside in_place (an info/exclude'd overlay origin starts tracking) and a byte-identical draft go by git's

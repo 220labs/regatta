@@ -7,8 +7,11 @@ CLAUDE.md four commits stale, silently.
 
 Per repo, in its PRIMARY checkout only (a session in a worktree still moves the primary's
 main, never its own branch): fetch with prune; if HEAD is main and the tree is clean,
-fast-forward to origin/main; say what moved. Never rebases, resets or stashes — a main with
-commits origin lacks is reported, not touched. Also deletes local claude/* branches whose
+fast-forward to origin/main; say what moved. Never rebases, stashes or resets the tree — a main with
+commits origin lacks is reported, not touched (the one reset is ff_unsettle_in_place's, of an index entry its own
+settle staged). Beside carried.py's discard and git's own index refresh, the one
+index write is ff_settle_in_place's staging of an in_place record that already holds origin's bytes, given back
+when the merge does not go through. Also deletes local claude/* branches whose
 upstream is gone (merged on GitHub, auto-deleted there) and no worktree holds — the one
 deletion here, of a branch GitHub already removed. A repo whose forge (common.forge) is `none`
 is passed over as one with no origin: nothing fetched, nothing said (github-optional S3).
@@ -405,6 +408,138 @@ def ff_in_place_blockers(repo, ref, run=None, entries=None):
                 continue   # the same bytes: the merge changes nothing of it
         out.append(p)
     return out
+
+
+def ff_settle_journal(repo, run=None):
+    """The file that records what `ff_settle_in_place` staged, path to blob, under the checkout's git dir
+    (`claude/ff-settled.json`): written before each staging, so a pass killed or timed out between the staging and
+    the merge leaves the record, and the next pass gives its own leftover back rather than read it as the owner's
+    staged text (the landing review's fourth round). None where the git dir cannot be read."""
+    gd = (run or git_paths)(repo, "rev-parse", "--absolute-git-dir")
+    return None if gd.returncode or not (gd.stdout or "").strip() else Path(gd.stdout.strip()) / "claude" / "ff-settled.json"
+
+
+def ff_journal_read(path):
+    try:
+        v = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return {k: b for k, b in v.items() if isinstance(k, str) and isinstance(b, str)} if isinstance(v, dict) else {}
+
+
+def ff_journal_write(path, rec):
+    """Write the settle's record whole (atomically), or remove it when empty. True once the record on disk says `rec`;
+    False where it could not be written (a read-only or full .git/claude), so a caller stages nothing unrecorded."""
+    if path is None:
+        return False
+    try:
+        if rec:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(rec, sort_keys=True))
+            os.replace(tmp, path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def ff_settle_forget(repo, run=None):
+    """After a merge that went through: the staged entries are HEAD's now, and the record of them is dropped."""
+    ff_journal_write(ff_settle_journal(repo, run), {})
+
+
+def ff_settle_in_place(repo, ref, run=None, entries=None):
+    """Stage each tracked in_place file this checkout holds modified with exactly `ref`'s entry, so a fast-forward to
+    `ref` finds its index already at those bytes and goes through rather than refusing with "Your local changes …
+    would be overwritten". A scope pass's same-day record rewrites its tracked receipt in place and lands that copy
+    through its records PR, so the primary then holds origin's very bytes as local dirt (evolve-in-place's landing
+    review, 2026-12-03: regatta's hooks checkout would stop fast-forwarding). Staged, never checked out (the review's
+    second round): the index takes exactly `ref`'s entry (`--cacheinfo`), so a write landing meanwhile stays working
+    dirt, never dropped. Only a regular file origin changed, whose index still holds HEAD's blob (a staged text stays
+    the owner's), whose working bytes and owner's executable bit equal `ref`'s entry; every path is literal, never a
+    glob. Any other change stays, and git refuses over it as before. A caller stages only once nothing else holds the
+    merge, and hands a refused merge's paths to `ff_unsettle_in_place` (the third round). The paths staged."""
+    run = run or git_paths
+    entries = in_place_entries(repo) if entries is None else entries
+    if not entries:
+        return []
+    journal = ff_settle_journal(repo, run)
+    if ff_journal_read(journal):   # an earlier pass's staging, never given back: give it back first
+        ff_unsettle_in_place(repo, ref, [], run=run)
+    lit = "--literal-pathspecs"
+    names = ("diff", "--name-only", "-z", "--no-renames")
+    work = run(repo, lit, *names, "--diff-filter=M", "HEAD", "--", *entries)
+    theirs = run(repo, lit, *names, "--diff-filter=M", "HEAD", ref, "--", *entries)
+    held = run(repo, lit, *names, "--cached", "HEAD", "--", *entries)
+    if work.returncode or theirs.returncode or held.returncode:
+        return []
+    changed = set((theirs.stdout or "").split("\0")) - {""}
+    staged = set((held.stdout or "").split("\0")) - {""}
+    same = []
+    for p in (work.stdout or "").split("\0"):
+        if not p or p not in changed or p in staged or not any(p == e or p.startswith(e + "/") for e in entries):
+            continue
+        here = Path(repo) / p
+        if here.is_symlink() or not here.is_file():
+            continue
+        tree = run(repo, lit, "ls-tree", "-z", ref, "--", p)
+        meta = (tree.stdout or "").split("\t", 1)[0].split()
+        if tree.returncode or len(meta) != 3 or meta[1] != "blob" or meta[0] not in ("100644", "100755"):
+            continue
+        if bool(here.stat().st_mode & 0o100) != (meta[0] == "100755"):   # git reads the owner's x bit alone
+            continue
+        mine = run(repo, lit, "hash-object", "--", p)
+        if not mine.returncode and mine.stdout.strip() == meta[2]:
+            same.append((p, meta[0], meta[2]))
+    put, rec = [], ff_journal_read(journal)
+    for p, mode, blob in same:
+        if journal is None:
+            break   # no record could be kept: stage nothing a killed pass could leave behind
+        rec[p] = blob
+        if not ff_journal_write(journal, rec):   # recorded before the staging, so a kill between them is given back
+            rec.pop(p, None)
+            break   # unrecorded (the finish review): a killed pass would leave a staging read as the owner's
+        if run(repo, lit, "update-index", "--cacheinfo", f"{mode},{blob},{p}").returncode == 0:
+            put.append(p)
+        else:
+            rec.pop(p, None)
+            ff_journal_write(journal, rec)
+    return put
+
+
+def ff_unsettle_in_place(repo, ref, paths, run=None):
+    """After a merge that did not go through, give each path `ff_settle_in_place` staged its HEAD entry back in the
+    index, where the index still holds the blob the settle staged (its record; `ref`'s for a path it lacks), so the
+    next pass judges it afresh rather than skipping it as the owner's staged text and holding main (the landing
+    review's third round). Every path the record holds is given back too, so a staging a killed or timed-out pass
+    left is not lost; a path whose entry has changed since is someone's newer word and leaves the record. A reset
+    that fails (a held index.lock) keeps its path in the record for the next pass (the fourth round). Working bytes
+    are never touched. The paths given back."""
+    run = run or git_paths
+    lit = "--literal-pathspecs"
+    journal = ff_settle_journal(repo, run)
+    rec = ff_journal_read(journal)
+    back = []
+    for p in dict.fromkeys([*paths, *rec]):
+        now = run(repo, lit, "rev-parse", "-q", "--verify", f":{p}")
+        if now.returncode not in (0, 1):   # unread (health's 124: a timeout, a failed fork): keep it for the next pass
+            continue
+        want = rec.get(p)
+        if want is None:
+            theirs = run(repo, lit, "rev-parse", "-q", "--verify", f"{ref}:{p}")
+            if theirs.returncode not in (0, 1):
+                continue
+            want = None if theirs.returncode else theirs.stdout.strip()
+        if now.returncode or not want or now.stdout.strip() != want:
+            rec.pop(p, None)
+            continue
+        if run(repo, lit, "reset", "-q", "HEAD", "--", p).returncode == 0:
+            back.append(p)
+            rec.pop(p, None)
+    ff_journal_write(journal, rec)
+    return back
 
 
 def ff_keep_ignored(blockers):
@@ -993,6 +1128,51 @@ def forge_of(repo):
         return "github"
 
 
+def ff_main(repo, main, name, behind):
+    """The primary's fast-forward to origin's main once nothing gated holds it: one tip read for every step, the
+    in_place blockers, the settle and its give-back (ff_settle_in_place). The notes it says."""
+    notes = []
+    # one tip for every step: a fetch landing meanwhile (health's, another worktree's) moves
+    # origin/<main>, and a give-back judged against a newer ref would skip what was staged (the
+    # landing review's fourth round)
+    tip = ((git(repo, "rev-parse", "-q", "--verify", f"origin/{main}^{{commit}}").stdout or "").strip()
+           or f"origin/{main}")
+    try:
+        blockers = ff_in_place_blockers(repo, tip)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        blockers = None   # could not judge: the merge keeps every ignored file
+    landed, moved = [], None
+    try:
+        if not blockers:   # staged only right before a merge that may go through
+            try:
+                landed = ff_settle_in_place(repo, tip)
+            except (subprocess.SubprocessError, OSError, ValueError):
+                landed = []   # its record keeps what it staged; the finally below gives it back
+            moved = git_paths(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
+                              *ff_keep_ignored(blockers), tip, env=dict(os.environ, LC_ALL="C"))
+    finally:
+        try:
+            if moved is not None and moved.returncode == 0:
+                ff_settle_forget(repo)
+            elif not blockers:
+                ff_unsettle_in_place(repo, tip, landed)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            pass   # the record stays, and the next pass gives the staging back
+    kept = blockers or (ignored_in_the_way(moved.stderr) if moved.returncode else [])
+    if moved is not None and moved.returncode == 0:
+        notes.append(f"{name}: main +{behind} from origin")
+        if landed:
+            notes.append(f"{name}: took in {', '.join(landed[:5])}{' …' if len(landed) > 5 else ''} — "
+                         "this checkout held origin's main's very bytes")
+    elif kept:
+        notes.append(f"{name}: main could not fast-forward to origin — origin's main tracks "
+                     f"{', '.join(kept[:5])}{' …' if len(kept) > 5 else ''}, which this checkout "
+                     f"holds untracked or git-ignored: move each aside (or land it), then it moves")
+    else:
+        notes.append(f"{name}: main could not fast-forward to origin")
+    return notes
+
+
 def sync(repo, cwd=None):
     """One repo. Returns (notes for the owner, notes for the model), each possibly empty. `cwd` is
     where the session opens: a worktree it is in is never tended."""
@@ -1041,22 +1221,7 @@ def sync(repo, cwd=None):
             if gated_dirt(repo):
                 notes.append(f"{name}: main is {behind} behind origin, left alone — the tree is dirty")
             else:
-                try:
-                    blockers = ff_in_place_blockers(repo, f"origin/{main}")
-                except (subprocess.SubprocessError, OSError, ValueError):
-                    blockers = None   # could not judge: the merge keeps every ignored file
-                moved = None if blockers else git_paths(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
-                                                  *ff_keep_ignored(blockers), f"origin/{main}",
-                                                  env=dict(os.environ, LC_ALL="C"))
-                kept = blockers or (ignored_in_the_way(moved.stderr) if moved.returncode else [])
-                if moved is not None and moved.returncode == 0:
-                    notes.append(f"{name}: main +{behind} from origin")
-                elif kept:
-                    notes.append(f"{name}: main could not fast-forward to origin — origin's main tracks "
-                                 f"{', '.join(kept[:5])}{' …' if len(kept) > 5 else ''}, which this checkout "
-                                 f"holds untracked or git-ignored: move each aside (or land it), then it moves")
-                else:
-                    notes.append(f"{name}: main could not fast-forward to origin")
+                notes.extend(ff_main(repo, main, name, behind))
         elif ahead and not behind:
             notes.append(f"{name}: main has {ahead} commit{'s' if ahead != 1 else ''} origin lacks — push it")
         elif ahead and behind:

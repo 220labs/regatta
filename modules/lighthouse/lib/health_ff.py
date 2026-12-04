@@ -241,6 +241,42 @@ def in_place_blockers(repo, ref):
     return None if isinstance(v, list) and v else []
 
 
+def settle_in_place(repo, ref):
+    """sync.py's ff_settle_in_place through this file's git(): each tracked in_place file held modified here with
+    exactly `ref`'s entry is staged, so the merge goes through rather than refusing over it (evolve-in-place's
+    landing review, 2026-12-03). Nothing without sync.py, or where the rule fails: git then refuses over the file,
+    as before. The paths staged."""
+    mod = _SYNC.get("sync")
+    try:
+        if mod and hasattr(mod, "ff_settle_in_place") and hasattr(mod, "ff_unsettle_in_place"):
+            return mod.ff_settle_in_place(Path(repo), ref, run=git)
+    except Exception:  # noqa: BLE001  # cq: broad-except a rule that fails leaves git's own refusal
+        pass
+    return []
+
+
+def unsettle_in_place(repo, ref, paths):
+    """sync.py's ff_unsettle_in_place through this file's git(): a merge that did not go through gives the staged
+    paths their HEAD entry back, so the next pass judges them afresh (the landing review's third round)."""
+    mod = _SYNC.get("sync")
+    try:
+        if mod and hasattr(mod, "ff_unsettle_in_place"):   # the record's paths too, where paths is empty
+            mod.ff_unsettle_in_place(Path(repo), ref, paths, run=git)
+    except Exception:  # noqa: BLE001  # cq: broad-except the record stays, and the next settle gives it back
+        pass
+
+
+def forget_settled(repo):
+    """sync.py's ff_settle_forget through this file's git(): after a merge that went through, the record of what
+    the settle staged is dropped (the landing review's fourth round)."""
+    mod = _SYNC.get("sync")
+    try:
+        if mod and hasattr(mod, "ff_settle_forget"):
+            mod.ff_settle_forget(Path(repo), run=git)
+    except Exception:  # noqa: BLE001  # cq: broad-except a stale record is given back only where it still matches
+        pass
+
+
 def in_the_way(stderr):
     """The untracked or ignored paths a refused merge names under git's untracked-files message (sync.py's
     ignored_in_the_way, read here without it); [] for any other refusal, local changes to tracked files included."""
@@ -318,20 +354,27 @@ def inspect(repo, now):
         if (git(repo, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != main
                 or again is None or again):
             return "checkout changed", behind, "checkout changed during pass — left"
-        blockers = in_place_blockers(repo, "origin/%s" % main)
+        # one tip for every step: a fetch meanwhile moves origin/<main>, and a give-back judged against a newer ref
+        # would skip what was staged (the landing review's fourth round)
+        tip = git(repo, "rev-parse", "-q", "--verify", "origin/%s^{commit}" % main).stdout.strip() or "origin/%s" % main
+        blockers = in_place_blockers(repo, tip)
+        took = [] if blockers else settle_in_place(repo, tip)
         if blockers:
             return "fast-forward failed", behind, ("origin/%s tracks %s, held here untracked or git-ignored — "
                                                    "move it aside, or land it; left" % (main, ", ".join(blockers[:5])))
         moved = git(repo, "-c", "core.quotePath=false", "merge", "-q", "--ff-only",
-                    *(["--no-overwrite-ignore"] if blockers is None else []), "origin/%s" % main)
+                    *(["--no-overwrite-ignore"] if blockers is None else []), tip)
         if moved.returncode:
+            unsettle_in_place(repo, tip, took)
             kept = in_the_way(moved.stderr)
             if kept:
                 return "fast-forward failed", behind, ("origin/%s tracks %s, held here untracked or git-ignored — "
                                                        "move it aside, or land it; left" % (main, ", ".join(kept[:5])))
             return "fast-forward failed", behind, "could not fast-forward (diverged, or git busy) — left"
+        forget_settled(repo)
         after = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
-        return None, 0, "%s → %s" % (before, after)
+        return None, 0, "%s → %s%s" % (before, after, "; took in %s%s, which held origin's bytes" % (", ".join(took[:5]), " …" if len(took) > 5 else "")
+                                       if took else "")
     return None, 0, "current"
 
 
@@ -493,7 +536,9 @@ def track(repo, result, old, now, host, ask_factory=helm_ask, guard=None):
                 "names it.\n\n" % (host, cause, distance) if hidden else
                 "Primary checkout `%s` on `%s` cannot catch up: %s. %s (%s).\n\n" % (repo, host, cause, distance, detail))
         body = (what + "Blocked for over two hours. The ten-minute `health --ff-only` pass retries and closes this alarm "
-                "when the checkout catches up. Resolve dirt, branch or history by hand; no reset is attempted.")
+                "when the checkout catches up. Resolve dirt, branch or history by hand; no reset of the tree is attempted "
+                "(only an in_place record holding origin's bytes is staged, and that staging given back when the "
+                "merge does not go through).")
         pending.add(cause)
         try:
             number, why = raise_alarm(ask_factory(), title, body)
