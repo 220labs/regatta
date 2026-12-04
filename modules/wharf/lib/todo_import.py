@@ -610,6 +610,15 @@ def apply_local(tm, repo, remove, cite):
     return changed
 
 
+def ignored(repo, path):
+    """True where git ignores PATH in REPO, or cannot say in time: a move's record there would guard nothing."""
+    try:
+        return subprocess.run(["git", "-C", repo, "check-ignore", "-q", path], timeout=30,
+                              stdin=subprocess.DEVNULL).returncode != 1
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
 def left_cites(tm, repo, ids):
     """["file:line [id]"] of every live mention of an id in IDS that is not `issue [<id>]`: a citation wrapped onto a
     new comment line, split across strings or written `TODO [<id>]`, which the rewrite does not read and the lint
@@ -689,7 +698,7 @@ def move(tm, repo, src, limit=None, dry=False):  # cq: long-function the move's 
     if not dry and tm.read_moved(record) is None:
         tm.die("%s does not read as {id: issue number}: a move would write over every earlier id; repair it from git "
                "history first" % record, 3)
-    if not dry and subprocess.run(["git", "-C", repo, "check-ignore", "-q", record]).returncode == 0:
+    if not dry and ignored(repo, record):
         # lint lists the repo's files without the ignored ones, so a record there would guard nothing
         tm.die("%s lies in a folder git ignores: lint never reads a move's record there; keep the manifest in a "
                "tracked folder (--dry-run reads any)" % src)
