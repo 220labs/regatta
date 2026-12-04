@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `checkpoint.publish_wip`'s push runs with no stdin and `GIT_TERMINAL_PROMPT=0`, so a credential prompt
+  fails rather than waiting out the timeout; the side ref's header names the vendor reader, its lease and
+  the recovery refs.
+
 - check.yml's `macos (advisory)` job (free CI S4, docs/free-ci-2026-11-03.md): the twin runs the macOS share on
   `macos-latest` too, after `plan`, never read by `gather` and on no pull request (helloworld's nightly holds on any red
   or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;
@@ -52,6 +56,13 @@
   issue, what the live file holds once that id moves (an unpaired backtick opens no span), while any other citation-shaped word in code keeps its words, and a mention outside
   `TODO.md` counts as left by hand only with a `TODO` word just before it (blanks, comment leaders or a string join
   between).
+- `checkpoint.publish_wip` accepts an explicit remote lease and a separate, content-addressed
+  recovery ref for vendor snapshots. A stale host's publication cannot replace a successor's side ref.
+
+- `checkpoint.publish_wip` accepts a caller-made snapshot commit and an unspaced final offer, so vendor
+  builds reuse its forced side ref and push lock without moving a branch. A ready PR's end hold still
+  holds its branch while allowing its recovery side ref; spacing is rechecked under the push lock.
+
 - `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
   `hosts` inherits its scope's berths; `github-repo` writes no `hosts` for a new repo every scope that takes it leaves
   open (scope-hosts-readers).

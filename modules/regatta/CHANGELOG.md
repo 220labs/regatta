@@ -19,6 +19,9 @@
   memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
   statements against quality exits 0, 1 and 2.
 
+- The fence environment fixture sets and checks its allowed `LC_ALL`, so a caller's locale
+  cannot change the expected environment key list.
+
 - A token login's children get its token (token-children): `common.token_login_env(env)` gives a child `claude` the
   `CLAUDE_CODE_OAUTH_TOKEN` of a `claude setup-token` login, read from `<home>/.oauth-token` by `common.oauth_token_state`
   (the core's reader; launchers reading `token_file` from `account pick --json` keep their own), when the env holds no

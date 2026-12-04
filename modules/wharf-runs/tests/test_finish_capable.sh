@@ -107,7 +107,7 @@ check((home / "probes").read_text().splitlines() == ["print"], "many entries use
 (home / "schedule-off").touch()
 check(m.builtin_met("finish-queue", "laptop"), "the current pass retains its snapshot")
 # The sweep wrapper refreshes even when the module is reused; its inner claim shares that snapshot.
-m._sweep = lambda a, ctx: [m.builtin_met("finish-queue", "laptop") for _ in range(3)]
+m._sweep = lambda a, ctx, **_: [m.builtin_met("finish-queue", "laptop") for _ in range(3)]
 m.words_tend = lambda: None
 check(m.cmd_sweep(None, None) == [False] * 3, "next sweep refreshes readiness once")
 check(len((home / "probes").read_text().splitlines()) == 2, "one probe for the whole next sweep")

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Vendor checkpoints, the landing review's round: a live turn's snapshot stays local (no hook, clean filter,
+  signer or push) and publishes after the turn's trust check; the trust digest covers hooks and code-running
+  config keys by value, so a sibling's `push -u` no longer taints a turn. The queue's two vendor holds end
+  `died` with a card after six sweeps or an hour; rescue refuses records with no trust digest, skips settled
+  ends and unchanged worktrees, and merges its keys into the record on disk. Divergent or conflicting
+  snapshots go to a recovery ref and the build starts from the tip; a cut continuation is never restored.
+  A signal stop is never swallowed, the launcher's state is written under its lock, a restart owing
+  retirement is held, a superseded completion consumes its snapshot, and a setext heading no longer reads as
+  a conflict marker (one `CONFLICT_RE`, in vendorlib).
+
+- Vendor requeues and automatic retries keep their claim while a completed snapshot's retirement
+  publication is owed. Finalization records that failure, deferred queue operations keep the same hold,
+  and acknowledged retirement releases the retry without spending it early.
+
 - `check_scope.py` (evolve-in-place's landing review): a path under an in_place entry the base's own .gitignore ignores
   (`pr route`'s local state: a scope pass's records PR) reaches no suite, as docs/ does, judged by wharf's `pr`
   base_ignores; share.sh's macOS scope names the base as `CHECK_SCOPE_BASE=HEAD^1`. Regatta's records PRs ran the whole line.
@@ -23,6 +37,15 @@
   agy builder) until tenancy reads and `--label` restores it. With tenancy handed, such a login a tenant on the Mac
   confines is held the same way, as the handover carries no Codex confinement, and every such login is held where a
   tenant's confinement does not read (account's tenant_closed, one predicate with `trim_tenant`; TODO.md [node-employer-codex]).
+- A hard-crashed vendor keeps its queue claim until that sweep confirms rescue publication, including
+  untracked-only work and failures before an end marker. Dead-run rescue takes the final-offer road.
+  Restarts reconcile pending retirement before selecting snapshots, and already-incorporated snapshots
+  record adoption so a completed turn retires them on both restore paths.
+
+- `run-vendor --discard-wip` retires both remote and unpublished local snapshots through the durable
+  completion receipt. A failed retirement holds the start until publication succeeds, with dead-worktree
+  rescue retrying it; finalization and later builds cannot bring discarded work back.
+
 - `dispatch --account LABEL` (account-drain S3) prefers that login at fire time and walks on when it has no room.
   Queue eligibility accepts hosts without the preferred login; a usage-limit requeue clears the preference from
   both arguments and account metadata. `--account-pin LABEL` keeps an explicit bind; probes, forced named picks,
@@ -65,6 +88,18 @@
   written in argparse's `=` form (a `--builder` partial wrote none), counts tracked changes only, names the UNRUN
   commands, and is read again after check_ci.py merges origin/main; a local input killed from outside reads as no
   verdict, a summary line names its command exactly, and a compare killed outright leaves a checkout the next one sweeps.
+- Automatic vendor retries retain their claim until the snapshot reaches origin; deferred retry
+  operations cannot replay an unpaid receipt. Resumed turns retire the adopted snapshot even without
+  a new mid-turn receipt, and failed retirement publications remain durable for finalization and rescue.
+  Reading a side ref grants no replacement lease until adoption succeeds or saved work is explicitly
+  discarded. Merge drivers install before a restored turn captures git trust. The record-reader fixtures
+  now pass the vendor run record and verify snapshot recovery without rewriting the brief.
+
+- Vendor snapshots handle file/directory and directory/symlink replacements without recursively
+  staging protected children or following a replaced directory outside the worktree. Existing submodule
+  pointers, staged deletions and the builder's own index remain intact. Restoration accepts replaced tracked
+  directories while preserving ignored local files; both vendors cover these cases.
+
 - `yard-node up` clones on a shared node each repo of a scope fenced by its logins whose `berths` name the node
   and whose own registry `hosts` list names it too, held by a handed tenant (`hosted_fenced`): the registry's word
   for what a per-Mac `carry` line said; berths alone still add nothing (logins-fenced-yard).
@@ -74,6 +109,22 @@
   wrote them; bounded, one at a time with `up`, a failure said once. `yard-node words` also pushes the Drive vault's
   `regatta/fleet/` values into each node's config dir at the same path, by the word list's rules (hash-compared,
   0600, never over a later edit there), the vault read in a bounded child (config-on-move, 2026-12-02).
+- Vendor snapshot publication uses an explicit remote lease, so a returning dead host cannot
+  replace a successor's work. A conflicting snapshot stays on a separate recovery ref. Saved
+  edits merge over unrelated descendant commits and dispatch's `--after` merge, preserving the
+  advanced tip and holding on conflicts. The checkpoint helper joins both autofinish gate lists.
+
+- Vendor builds checkpoint uncommitted and untracked work to `refs/wip/<branch>` during long turns and
+  on termination, through wharf's existing side-ref push lock and cadence. A temporary index leaves
+  the builder's HEAD and index untouched; protected paths and conflict markers remain fenced. A cut
+  continuation is saved before its reset. The record and end line name the snapshot and its file/line
+  counts; failed publication keeps a local ref for retry. The queue sweep rescues dead vendor worktrees,
+  and the next build restores unfinished work by default, with its source in the prompt (`--discard-wip`
+  opts out). Codex and Antigravity cases cover spacing, caps, signals, crashes, continuation cuts,
+  cross-clone restoration, exclusions, unchanged indexes, renames and failed publication.
+  Vendor requeues skip Claude's cut-turn commit and brief rewrite; a deferred queue entry waits
+  for its stopped vendor's snapshot to reach origin before another host may continue it.
+
 - The host policy's readers (scope-hosts-readers): rc-hosts, blueprintlib's `hosts_of`, yard-node's `registry_owed` and
   builder-host's printed registry row read the core's `repo_host_policy`, so a registry without the open repos' `hosts`
   retires no Remote Control host and refuses no blueprint host, and `berths: []` admits nobody. berth keeps an unread

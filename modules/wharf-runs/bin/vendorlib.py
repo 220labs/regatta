@@ -33,6 +33,12 @@ def model_for(cli):
     return agybuild.MODEL if cli == "antigravity" else MODEL
 
 
+# A git conflict marker line: seven `<` or `>` then a space or the line's end. Never a bare `=======`, which a setext
+# heading, an RST rule or unittest's separator also is (one Markdown file refused every vendor snapshot). The one
+# definition: run-vendor's commit refusal and vendorcheckpoint's snapshot refusal both read it.
+CONFLICT_RE = re.compile(rb"^(?:<{7}|>{7})(?: |\r?$)", re.M)
+
+
 class Refused(RuntimeError):
     pass
 
@@ -86,7 +92,7 @@ def scope_named(name, text):
     return n in t if len(n) >= 5 else re.search(r"(?<![a-z])" + re.escape(n), t) is not None
 
 
-def fence(wt, cli, origin="", text=None, paths=False, text_limit=MESSAGE_CAP):
+def fence(wt, cli, origin="", text=None, paths=False, text_limit=MESSAGE_CAP, snapshot=False):
     primary = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     if origin or os.environ.get("DISPATCH_ORIGIN_MARK"):
         raise Held("an origin marker: no vendor build")
@@ -108,7 +114,7 @@ def fence(wt, cli, origin="", text=None, paths=False, text_limit=MESSAGE_CAP):
         raise Held("an origin marker in a reviewed brief: no vendor build")
     # The hook-trust / permission bypass trusts only regatta's handler and optional sheep-gated reporting: a project's own .codex/ or
     # .gemini/ (hooks or config the builder could write in one turn and the next would load) never reaches a vendor turn.
-    for dot in (".codex", ".gemini"):
+    for dot in (() if snapshot else (".codex", ".gemini")):
         if git(wt, "ls-files", "--", dot) or git(wt, "status", "--porcelain", "--ignored", "--", dot):
             raise Held("vendor fence: the checkout holds a %s/ path" % dot)
     f = codex._fence()

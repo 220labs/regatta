@@ -3672,7 +3672,71 @@ def vendor_default_next(rec):
     return VENDOR_NEXT.get(rec.get("outcome"), "inspect the failure and dispatch again")
 
 
-def vendor_end_op(k, e, rec, repo, h, qid):
+def vendor_recovery(e, rec):
+    """Queue recovery receipts and the snapshot summary that must survive its reason cap."""
+    fields, note = {}, ""
+    snapshot = rec.get("snapshot")
+    if isinstance(snapshot, dict) and snapshot.get("consumed"):
+        snapshot = None
+    if isinstance(snapshot, dict):
+        fields["vendor_snapshot"] = snapshot
+        if snapshot.get("ref") and snapshot.get("sha"):
+            note = "snapshot %s at %s (%s files, +%s/-%s lines)" % (
+                snapshot["ref"], snapshot["sha"][:12], snapshot.get("files", 0),
+                snapshot.get("added", 0), snapshot.get("deleted", 0))
+    elif "vendor_snapshot" in e:
+        fields["vendor_snapshot"] = None
+    completion = rec.get("snapshot_completion")
+    if isinstance(completion, dict) or "vendor_snapshot_completion" in e:
+        fields["vendor_snapshot_completion"] = completion
+    return fields, note
+
+
+# A vendor claim held for a snapshot origin has not acknowledged waits this long at most, in sweeps and seconds,
+# whichever is spent first; then it ends `died` with a card naming rescue's last reason. A gone record, an unsafe tree,
+# a moved branch or a remote that keeps refusing would otherwise hold the claim for good (the landing review's item 3).
+VENDOR_WAIT_BOUND = (6, 3600)
+VENDOR_WAIT_FIELDS = ("vendor_wait_n", "vendor_wait_since", "vendor_wait_why")
+
+
+def vendor_wait(e, t, why):
+    """The fields that keep E waiting one more sweep for its vendor snapshot, or None once VENDOR_WAIT_BOUND is spent."""
+    n = int(_num(e.get("vendor_wait_n"))) + 1
+    since = int(_num(e.get("vendor_wait_since"))) or int(t)
+    if n > VENDOR_WAIT_BOUND[0] or int(t) - since >= VENDOR_WAIT_BOUND[1]:
+        return None
+    return {"vendor_wait_n": n, "vendor_wait_since": since, "vendor_wait_why": str(why)[:300]}
+
+
+def vendor_wait_spent(e, why):
+    """The card's words for a vendor claim whose bounded wait for its snapshot ran out."""
+    return ("its vendor run's unfinished work was not confirmed on origin after %d sweeps or %d min, and the claim ended "
+            "died: %s. Fetch refs/wip/%s (and any refs/wip/claude/recovery-*) from origin, or read the worktree on %s, "
+            "before dispatching it again" % (VENDOR_WAIT_BOUND[0], VENDOR_WAIT_BOUND[1] // 60, str(why)[:300],
+                                             e.get("branch"), e.get("running_on") or "its host"))
+
+
+def vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited):
+    """A failed vendor run's retry held on this host while its snapshot is unpublished: waiting one more sweep, or, once
+    VENDOR_WAIT_BOUND is spent, the claim ended died with a card naming WAITED (rescue's last reason)."""
+    t = now()
+    wait = vendor_wait(e, t, waited)
+    if wait:
+        return {"op": "set", "key": k, "cond": cond, "fields": dict(wait, **{
+            "state": "waiting", "running_on": h, "vendor_snapshot": recovery.get("vendor_snapshot"), "seen_at": t,
+            "vendor_snapshot_completion": recovery.get("vendor_snapshot_completion"), "end_why": why,
+            "vendor_next": ("retry waits for vendor snapshot retirement to reach origin" if retirement_owed
+                            else "retry waits for the vendor snapshot to reach origin")})}
+    card("queue-gone", qid, e, vendor_wait_spent(e, waited))
+    free = None
+    if ledger(e) and e.get("kind") != FINISH:
+        free = {f: v for f, v in free_fields(e, repo, h, t, qid).items() if f not in ("running_on", "freed_at")}
+        free.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # its next claim's wait starts afresh
+    return end_op(k, e, cond, outcome="died", why=("vendor snapshot unconfirmed: " + str(waited))[:200],
+                  at=int(_num(rec.get("ended"))) or t, fields=free)
+
+
+def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     """Keep a vendor end; its first failure releases the same entry for one retry.
 
     The observed claim identity makes replay and a racing sweep harmless, even
@@ -3688,6 +3752,10 @@ def vendor_end_op(k, e, rec, repo, h, qid):
     retry = rec["outcome"] == "failed" and rec.get("turns", 0) > 0 and not e.get("vendor_retries")
     full_why = str(rec.get("end_reason") or "unknown vendor end")
     why = " ".join(full_why.split())[:200]   # one line, end_op's cap: the record and the PR comment keep the whole text
+    recovery, note = vendor_recovery(e, rec)
+    snapshot, completion = recovery.get("vendor_snapshot"), recovery.get("vendor_snapshot_completion")
+    if note:
+        why = why[:max(0, 198 - len(note))] + "; " + note
     next_move = VENDOR_NEXT.get(outcome, "inspect the failure and dispatch again")
     if retry:
         next_move = "re-queued once on the same vendor arm"
@@ -3697,6 +3765,17 @@ def vendor_end_op(k, e, rec, repo, h, qid):
               "running_on": None, "claimed_by": None, "claimed_at": None, "job": None,
               "outcome": rec["outcome"], "end_why": why, "tip": rec.get("tip"),
               "vendor_end_session": rec["session"], "vendor_next": next_move}
+    fields.update(recovery)
+    cond = {"id": e.get("id"), "session": e.get("session"), "state": e.get("state"),
+            "running_on": e.get("running_on"), "claimed_by": e.get("claimed_by"), "claimed_at": e.get("claimed_at")}
+    retirement_owed = isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")
+    if retry and ((isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed):
+        # Keep the claim until rescue publishes the work. The next sweep reads the repaired
+        # record and releases the retry; neither untracked-only work nor an offline end may escape.
+        # Bounded: past VENDOR_WAIT_BOUND it ends died with a card, never a hold with no exit
+        waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
+                  or (completion or {}).get("note") or "origin has not acknowledged the vendor snapshot")
+        return vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited)
     if retry:
         args, i = [], 0
         old = e.get("args") or []
@@ -3716,6 +3795,7 @@ def vendor_end_op(k, e, rec, repo, h, qid):
         else:
             model_why = None
         fields.update(free_fields(e, repo, h, now(), qid))
+        fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
         # The owner's draw-override (`claude`) lets the sweep's redraw_op take the retry as the draw's Opus fallback:
         # vendor_started stays off for it alone (the brief's one exception to "the draw stands")
         try:
@@ -3728,8 +3808,6 @@ def vendor_end_op(k, e, rec, repo, h, qid):
                       # the retry's own stamp, which a claim keeps (it restamps event_at): helm's stuck judge reads the
                       # newest hand-back by it, a retry being no refusal (stalls' _refused_last), as fallback_at
                       vendor_retry_at=now())
-    cond = {"id": e.get("id"), "session": e.get("session"), "state": e.get("state"),
-            "running_on": e.get("running_on"), "claimed_by": e.get("claimed_by"), "claimed_at": e.get("claimed_at")}
     if not ledger(e):
         return {"op": "set", "key": k, "fields": fields, "cond": cond}
     end_at = int(_num(rec.get("ended"))) or None   # the run's own end, never the settling sweep's time (S3's review)
@@ -3869,7 +3947,8 @@ def ledger_park(cur, t, reason, cls, code, by, wake=None):
 def ledger_restart(cur, person):
     """A park cleared or a step begun: its waits go, and a person's word (or a new step) starts the budget again."""
     for f in ("park", "not_before", "continue", "refused_by", "refused_until", "failed_on", "host_fails",
-              "outcome", "died_n", "gate", "ended_at", "end_why"):   # a tombstone's words say nothing of the next run
+              "outcome", "died_n", "gate", "ended_at", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
+              *VENDOR_WAIT_FIELDS):   # the next run owns its end
         cur.pop(f, None)
     if person:
         cur["step_since"] = next_i(cur)
@@ -4150,7 +4229,8 @@ def ledger_to_finish(cur, finish, tip):
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}))
     for f in ("after", "arm_need", "after_clear_at", "vendor_retries", "vendor_started", "vendor_retry_why",
-              "vendor_retry_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why"):
+              "vendor_retry_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
+              *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
         # a held pin was the build's worktree's work, which the built proof put on origin (as the --next road drops
@@ -4728,6 +4808,17 @@ def apply_op(entries, op):
     """(changed, result) — OP applied to ENTRIES in place."""
     k, kind = op.get("key"), op.get("op")
     cur = entries.get(k)
+    fields = op.get("fields") or {}
+    snapshot = fields.get("vendor_snapshot")
+    if (kind in ("set", "settle") and fields.get("state") == "queued" and fields.get("vendor_retries")
+            and isinstance(snapshot, dict) and not snapshot.get("consumed") and not snapshot.get("pushed")):
+        # Older deferred ends may already contain a queued retry. Recompute from the
+        # ended record on the next sweep, never replay an unpaid publication receipt.
+        return False, "vendor snapshot publication is owed"
+    completion = fields.get("vendor_snapshot_completion")
+    if (kind in ("set", "settle") and fields.get("state") == "queued" and fields.get("vendor_retries")
+            and isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")):
+        return False, "vendor snapshot retirement publication is owed"
     if cur and cur.get("state") == TRANSFERRING and kind != "claim" and op.get("migration") != cur.get("id") \
             and not (cur.get("local_owner") and op.get("fallback") == cur.get("id")):
         return False, "busy transferring to its scope's queue"
@@ -6570,6 +6661,7 @@ def hold_waits(op):
                 return "its requeue is running"
         except (TypeError, ValueError):
             pass
+    rec = None
     if hold.get("record"):
         try:
             rec = json.loads(Path(hold["record"]).read_text())
@@ -6587,6 +6679,12 @@ def hold_waits(op):
     wt, br = hold.get("wt") or "", hold.get("branch") or ""
     if not br or not wt or not os.path.isdir(wt):
         return None   # no worktree here to push from: the branch is as origin has it
+    if (rec or {}).get("mode") == "vendor":
+        try:
+            import vendorcheckpoint
+            vendorcheckpoint.requeue(Path(hold["record"]))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as ex:
+            return "vendor snapshot is owed: " + str(ex)[:300]
     if no_origin(wt):
         return None   # forge none: no origin to hold the tip; the local branch is the run's copy, pinned here
     tip = hold.get("tip")
@@ -11927,7 +12025,8 @@ def cmd_sweep(a, ctx):
     try:
         if ctx is not None:
             drop_leaks(ctx)   # a suite's job in the real launchd, booted out before this pass judges anything
-        return _sweep(a, ctx)
+        rescued = vendor_tend()   # only acknowledged publication permits a dead vendor claim to move
+        return _sweep(a, ctx, vendor_rescued=rescued)
     finally:
         _SWEEPING[0] = False
         if ctx is not None:
@@ -11938,7 +12037,21 @@ def cmd_sweep(a, ctx):
         rotation_tend()   # this host's builder rows on the hosts ref (coin-fixes); never raises
 
 
-def _sweep(a, ctx):
+def vendor_tend() -> set[tuple]:
+    """Builder logins have no Claude SessionStart: the queue sweep rescues their dead worktrees."""
+    try:
+        source = rc_mod().builder_refresh()
+        if source and source[0] not in ("ok", "made"):   # made: refreshed from the owner's publication this pass
+            event("vendor-rescue", why="builder registry is not current: %s" % source[1])
+            return set()
+        import vendorcheckpoint
+        return vendorcheckpoint.rescue(logdir() / "run-seed-runs")
+    except Exception as ex:  # cq: broad-except one rescue never stops queue maintenance
+        event("vendor-rescue", why=str(ex)[:300])
+        return set()
+
+
+def _sweep(a, ctx, vendor_rescued=()):
     """The outbox, this host's own entries reconciled against its records (the claimer alone returns its
     own claim), other hosts' silent claims carded (never re-claimed: an unmoved tip proves nothing), then
     a claim — every SWEEP seconds from the queue-sweep job (`jobs` installs it), by hand `dispatch --sweep`."""
@@ -12069,6 +12182,22 @@ def _sweep(a, ctx):
                     ops.append(spent_op(k, e, gone, t, RELAYED))
                     event("relayed-gone", key=qid, host=h, why=gone)
                     continue
+            rec = run_of(qid, e, recs) if mine and st in (*LIVE, "queued") else None
+            vendor_gave_up = None
+            vendor_key = rec and (rec.get("session"), rec.get("wt"), rec.get("branch"))
+            if (rec and rec.get("mode") == "vendor" and not rec.get("ended") and not rec_alive(rec)
+                    and vendor_key not in (vendor_rescued or ())):
+                # A crash writes no end marker. Neither an earlier published receipt nor
+                # held_here's tracked-only probe proves its final, possibly untracked work safe.
+                # Bounded (VENDOR_WAIT_BOUND): then the died road below, with a card naming rescue's last reason
+                said = (getattr(vendor_rescued, "why", None) or {}).get(vendor_key) or "rescue did not confirm its publication"
+                wait = vendor_wait(e, t, said)
+                if wait:
+                    ops.append({"op": "set", "key": k, "cond": claim_condition(e), "fields": dict(wait, **{
+                        "state": "waiting", "seen_at": t,
+                        "vendor_next": "dead vendor claim waits for rescue to confirm publication"})})
+                    continue
+                vendor_gave_up = said
             if st in LIVE and mine:
                 rec = run_of(qid, e, recs)
                 cond = claim_condition(e)
@@ -12080,7 +12209,9 @@ def _sweep(a, ctx):
                 elif rec and rec.get("ended"):
                     # its record's `closing` (dispatch-rc's finish: the kind of the run's last reply), so a RELAYED
                     # run whose dispatch died (or was reaped) keeps its entry `relayed`, as queue_ended would have
-                    vendor_op = vendor_end_op(k, e, rec, str(repo_path(e.get("repo") or "/nonexistent")), h, qid)
+                    vendor_op = vendor_end_op(k, e, rec, str(repo_path(e.get("repo") or "/nonexistent")), h, qid,
+                                              rescue_why=(getattr(vendor_rescued, "why", None) or {}).get(
+                                                  (rec.get("session"), rec.get("wt"), rec.get("branch"))))
                     ops.append(vendor_op or (relayed_end(k, e, dict(cond, session=rec.get("session")), rec.get("closing"),
                                            str(repo_path(e.get("repo") or "/nonexistent")), h, qid,
                                            at=int(_num(rec.get("ended"))) or t)
@@ -12101,8 +12232,11 @@ def _sweep(a, ctx):
                     if ledger(e) and e.get("kind") != FINISH:
                         free = {f: v for f, v in free_fields(e, str(repo_path(e.get("repo") or "/nonexistent")), h, t,
                                                              qid).items() if f not in ("running_on", "freed_at")}
+                        free.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # its next claim's wait starts afresh
                     ops.append(end_op(k, e, cond, outcome="died", why="its claude is gone with no end recorded", fields=free))
-                    if not ledger(e) or e.get("kind") == FINISH:
+                    if vendor_gave_up:
+                        card("queue-gone", qid, e, vendor_wait_spent(e, vendor_gave_up))
+                    elif not ledger(e) or e.get("kind") == FINISH:
                         card("queue-gone", qid, e, "its run on %s (session %s) died with no end recorded; dispatch it "
                              "again if its work is unfinished, after fetching refs/wip/%s from origin where it exists"
                              % (h, rec.get("session"), e.get("branch")))
@@ -13631,13 +13765,20 @@ def continue_section(st, h, when, why, commits, wip, files, reply, left=()):
     return "\n".join(lines)
 
 
-def cut_run(cp, st, h, when, why, out):
+def cut_run(cp, st, h, when, why, out, record=None):
     """Steps 3–4 for one ended run: its turn's dirt committed through checkpoint's path, then the brief's section,
     committed as the host's word. Never fetches. The new tip, or None when the worktree is gone."""
     wt, br, sid = st.get("wt") or "", st.get("branch") or "", str(st.get("session") or "")
     if not wt or not os.path.isdir(wt):
         out.append("  %s: its worktree %s is gone — nothing to commit" % (br, wt or "(none)"))
         return None
+    if st.get("mode") == "vendor":
+        import vendorcheckpoint
+        if record is None:
+            raise Refused("vendor requeue needs its run record for the snapshot receipt")
+        tip = vendorcheckpoint.requeue(Path(record))
+        out.append("unfinished vendor work saved on its side ref; no cut-turn commit or brief rewrite")
+        return tip
     wip, files = None, []
     if cp is None:
         out.append("  %s: checkpoint.py not found here — what its turn left stays uncommitted in %s" % (br, wt))
@@ -13962,8 +14103,13 @@ def cmd_requeue(a, ctx):
             continue
         lines = []
         try:
-            tip = cut_run(cp, st, h, when, why, lines)      # (3, 4)
+            tip = (cut_run(cp, st, h, when, why, lines, record=o[2]) if st.get("mode") == "vendor"
+                   else cut_run(cp, st, h, when, why, lines))      # (3, 4)
         except Exception as x:   # this run's commit or section failed: the others go on; its branch is pushed as it is
+            if st.get("mode") == "vendor":
+                said.append("owed %s: its vendor snapshot is not published (%s); the sweep retries before requeue"
+                            % (st.get("topic"), x))
+                continue
             lines.append("its commit or section failed (%s: %s)" % (type(x).__name__, x))
             tip = git_in(st.get("wt") or ".", "rev-parse", "-q", "--verify", "refs/heads/" + st["branch"])[1] or None
         pushed = False

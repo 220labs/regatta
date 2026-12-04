@@ -2878,16 +2878,22 @@ def push_error(stderr):
 # (3) a rewrite's race with the child had to be fenced by reading command text (REWRITE_RE). A side
 # ref is none of a branch: no PR, no automerge, no CI, and not a name branch scanners (autofinish,
 # pickup, sync, helm's board) read as work. The child force-pushes it (`+<sha>:refs/wip/<branch>`):
-# it holds only this checkout's newest head, which a rewrite is allowed to replace. The branch itself
+# it holds only this checkout's newest head, which a rewrite is allowed to replace. A vendor launcher's
+# snapshot (wharf-runs' vendorcheckpoint.py, through publish_wip's head=) is pushed under an explicit lease
+# instead (`--force-with-lease=<ref>:<the remote it last saw>`), never forced, so an old host never replaces a
+# successor's work; work that loses the lease, or that a restore cannot apply, goes to an immutable sibling,
+# `refs/wip/claude/recovery-<sha>` (an absent-ref lease). The branch itself
 # is pushed by the Stop, SessionEnd and `push --end` alone, as before, never forced, and the
 # `pushed` marker and `@{u}` stay the real branch's, so the Stop's paging of the answer docs needs no
 # memory of the mid-turn push. Every repo's pre-push template allows `refs/wip/claude/**` (a push,
 # never a deletion); a repo whose copy predates that refuses the child, which logs it once per HEAD.
 # A rebase or merge under way, /finish, /move and another session's lock still stop the child
 # (push_held, re-judged under the push lock).
-# Recovering from a side ref (nothing reads it back; the branch is the Stop's): after a host's death,
-# `git fetch origin +refs/wip/<branch>:refs/remotes/wip/<branch>` and branch from it. Nothing prunes
-# it, and it keeps the last mid-turn head, one a later amend dropped too (issue [run-push-followups] (ab)).
+# Recovering from a side ref: a Claude run's is read back by hand (the branch is the Stop's): after a host's death,
+# `git fetch origin +refs/wip/<branch>:refs/remotes/wip/<branch>` and branch from it. A vendor build's next run
+# reads its snapshot back itself (vendorcheckpoint's restore) and retires it to the branch's head once the work is
+# committed; a recovery ref is read by hand. Nothing prunes either, and a Claude side ref keeps the last mid-turn
+# head, one a later amend dropped too (issue [run-push-followups] (ab)).
 WIP_NS = "refs/wip/"
 WIP_PUSHED = "wip-pushed"   # the HEAD the side ref was last offered at (its mtime: the PUSH_EVERY spacing)
 MIDTURN_OFF_ENV = "CLAUDE_HOOK_NO_MIDTURN_PUSH"   # the suites: no detached push behind every Bash case
@@ -2921,7 +2927,7 @@ def end_held(state):
     return None
 
 
-def push_held(state, session):
+def push_held(state, session, side_ref=False):
     """Why this checkout's branch must not be pushed now, or None: the same holds SessionEnd's
     push keeps (a rebase or merge under way, /finish rewriting it, the branch moved on, another
     session's lock). `session` None skips the lock."""
@@ -2936,7 +2942,7 @@ def push_held(state, session):
         pass
     if common.moved(state):
         return "it moved on elsewhere (/move)"
-    why = end_held(state)
+    why = None if side_ref else end_held(state)
     if why:
         return why
     owner = read_owner(state)
@@ -3209,37 +3215,52 @@ def wip_offered(state):
         return ""
 
 
-def publish_wip(state, branch, session, lock_wait):  # session None: push_held skips the lock check, as on the other road
+def publish_wip(state, branch, session, lock_wait, *, head=None, spaced=True, expected=None, recovery=False):  # session None skips the owner check
     """The mid-turn child's push (D1-B): this checkout's HEAD onto origin's `refs/wip/<branch>`, forced (the
     side ref holds the newest head only, which a rewrite may replace), never the branch, its upstream or
     its `pushed` marker. Returns (exit code, one line). 0 when it pushed, had nothing to add or stepped back
     (WIP_PUSHED inside PUSH_EVERY, another push of this checkout under way); 3 when it did not push (held,
     refused, timed out). The HEAD is marked offered before the attempt, so a refusing origin (a repo whose
-    pre-push predates the side ref) is tried again at the next commit, not every PUSH_EVERY for a turn."""
+    pre-push predates the side ref) is tried again at the next commit, not every PUSH_EVERY for a turn.
+    A supplied head is a vendor launcher's off-branch snapshot object; spaced=False is its final offer.
+    Neither moves the branch or index. Its recovery side ref bypasses only END_HELD, which still holds
+    the branch back from a ready PR, and spacing is judged again under the shared push lock.
+    expected supplies an explicit remote lease ('' requires absence). recovery writes an immutable,
+    content-addressed sibling ref when a vendor's old work conflicts with a successor's side ref."""
     if forge_here() == "none":
         return 0, "not pushed: this repo's forge is none"  # as publish(): no remote to use (github-optional S3)
+    snapshot = head is not None   # a caller-made commit-tree object: never move HEAD or the builder's index
     ref = origin_ref(branch)
-    head = git("rev-parse", "HEAD", check=False).stdout.strip()
-    if not ref or not head:
+    head = head or git("rev-parse", "HEAD", check=False).stdout.strip()
+    target = WIP_NS + "claude/recovery-" + head if recovery else wip_ref(branch)
+    if recovery and (not snapshot or expected != ""):
+        return 3, "not pushed: a recovery ref requires a snapshot and an absent-ref lease"
+    if (not ref and not snapshot) or not head:
         return 3, f"not pushed: {branch} is not on origin"
     marker = state / WIP_PUSHED
     try:
-        if time.time() - marker.stat().st_mtime < PUSH_EVERY:
+        if spaced and time.time() - marker.stat().st_mtime < PUSH_EVERY:
             return 0, f"not pushed: {branch} was offered within PUSH_EVERY"
     except OSError:
         pass
-    if git("rev-list", "--count", f"{ref}..HEAD", check=False).stdout.strip() in ("", "0"):
+    if not snapshot and git("rev-list", "--count", f"{ref}..HEAD", check=False).stdout.strip() in ("", "0"):
         return 0, f"nothing to push: origin has {branch} at {head[:8]}"
     lock = push_lock(state, lock_wait)
     if lock is None:
         return 0, f"↷ push of {branch} stepped back: another push from this checkout is under way"
     try:
-        why = push_held(state, session)  # last, under the lock: a rebase or /finish begun since still stops it
+        if spaced and marker.exists() and time.time() - marker.stat().st_mtime < PUSH_EVERY:
+            return 0, f"not pushed: {branch} was offered within PUSH_EVERY"
+        why = push_held(state, session, side_ref=snapshot)  # an END_HELD branch still permits its recovery side ref
         if why:
             return 3, f"not pushed: {branch} — {why}"
         marker.write_text(head + "\n")
         try:
-            r = subprocess.run(["git", "push", "-q", "origin", f"+{head}:{wip_ref(branch)}"], cwd=ROOT,
+            lease = [f"--force-with-lease={target}:{expected}"] if expected is not None else []
+            spec = f"{head}:{target}" if lease else f"+{head}:{target}"
+            # no terminal and no stdin: a credential prompt or a helper reading stdin must fail, never wait out the timeout
+            r = subprocess.run(["git", "push", "-q", *lease, "origin", spec], cwd=ROOT, stdin=subprocess.DEVNULL,
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
                                capture_output=True, text=True, timeout=PUSH_TIMEOUT)
         except subprocess.TimeoutExpired:
             return 3, f"⚠ push of {branch} to its side ref timed out — origin unreachable?"
@@ -3247,7 +3268,7 @@ def publish_wip(state, branch, session, lock_wait):  # session None: push_held s
         lock.close()
     if r.returncode:
         return 3, f"⚠ push of {branch} to its side ref failed: {push_error(r.stderr)[:160]}"
-    return 0, f"pushed {branch} to {wip_ref(branch)}: {head[:8]}"
+    return 0, f"pushed {branch} to {target}: {head[:8]}"
 
 
 def offer_stamp(state):

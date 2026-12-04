@@ -47,12 +47,12 @@ with patch.dict(os.environ, {}, clear=True), patch.object(q.common, "config_line
     assert child.call_count == 1
 # Even a writes-only early return, or a failed sweep, must start the upkeep.
 q.primary_ff_soon, q.words_tend = Mock(), Mock()
-q._sweep = lambda a, ctx: 0
+q._sweep = lambda a, ctx, **_: 0   # cmd_sweep passes vendor_rescued= since vendor-checkpoints
 assert q.cmd_sweep(None, None) == 0
 assert q.primary_ff_soon.call_count == 1
 
 
-def failed(a, ctx):
+def failed(a, ctx, **_):
     raise RuntimeError("offline")
 
 

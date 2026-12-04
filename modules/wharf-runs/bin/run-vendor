@@ -191,7 +191,7 @@ class Diverging(v.Held):
     S2)."""
 
 
-CONFLICT_RE = re.compile(rb"^(?:<{7}|>{7})(?: |\r?$)", re.M)
+CONFLICT_RE = v.CONFLICT_RE   # one definition (vendorlib), shared with the snapshot refusal
 VENDORS = {"codex": ("Codex", "noreply@openai.com"), "antigravity": ("Antigravity", "noreply@google.com")}
 _VENDORS = []
 
@@ -217,7 +217,7 @@ def merge_drivers(wt):
     planmerge.settle already settles a conflict confined to plan headers without them, but a conflict beside one sends
     the header to a merge run, and TODO.md and CHANGELOG.md merge as git's plain union, not by item (an item both sides
     edited differently now conflicts, as in an owner's clone, where union kept both copies). Written to the clone's
-    common config between this run's turns, never during one; but every worktree of the clone shares that file, and
+    common config before this run's first turn, including a restored turn; every worktree of the clone shares that file, and
     agybuild's git_trust hashes it per turn, so the first install on a clone (or a changed driver line) can hold a
     sibling run's agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead). Quiet: a
     failure is no stop, the attributes then merge as text and union, as before."""
@@ -1077,6 +1077,7 @@ def run(a):
         stop_owner = threading.Event()
         # merge_run holds the worktree's lock for its own run: the pause and the writes under one lock, as one step
         merge_owner = {"session": sid, "pause": threading.Event(), "lock": threading.Lock()}
+        state_lock = threading.RLock()
 
         def merge_disk():
             # Keep keys another writer added (dispatch-rc end_run's `ending`):
@@ -1092,8 +1093,9 @@ def run(a):
                     state[k] = val
 
         def save_state():
-            merge_disk()
-            v.save(record, state)
+            with state_lock:
+                merge_disk()
+                v.save(record, state)
 
         def keep_owner():
             while not stop_owner.wait(30):
@@ -1121,7 +1123,7 @@ def run(a):
                      model=a.model, effort=a.effort,
                      origin_slug=origin_slug,
                      mode="vendor", cli=v.CLIS[a.cli], agent=a.cli, turns=0, rounds=0, launcher_commits=0,
-                     conversation=None, cost={"openai": {}, "anthropic": {"input_tokens": 0, "output_tokens": 0}},
+                     conversation=None, completed_turn=0, cost={"openai": {}, "anthropic": {"input_tokens": 0, "output_tokens": 0}},
                      started=int(time.time()))
         save_state()
         # Keep the decision relay and ship across checks and --next, while
@@ -1190,9 +1192,13 @@ def run(a):
                 return mod.grant_count(str(wt), r, d.get("repo"), "build")
             return found
 
+        # The turn's callbacks and the checkpoint watcher write and dump STATE from their own threads: every write
+        # and its save under state_lock ("dictionary changed size during iteration" killed one or the other)
         def pid(p):
-            state.update(turn_pid=p)
-            save_state()
+            started = v.codex._pstart(p)
+            with state_lock:
+                state.update(turn_pid=p, turn_proc_start=started)
+                save_state()
 
         def redesign_road():
             """The question's road on an exit 5 (rabbit-holes S2), as dispatch's build prompt has a Claude build take it:
@@ -1225,13 +1231,15 @@ def run(a):
         cost_phase = "initial_build"
 
         def usage(cost):
-            v.add_cost(state["cost"], cost)
-            v.add_cost(state.setdefault("overhead_cost", {}).setdefault(cost_phase, {}), cost)
-            save_state()
+            with state_lock:
+                v.add_cost(state["cost"], cost)
+                v.add_cost(state.setdefault("overhead_cost", {}).setdefault(cost_phase, {}), cost)
+                save_state()
 
         def thread(t):
-            state["conversation"] = t
-            save_state()
+            with state_lock:
+                state["conversation"] = t
+                save_state()
 
         def dirty_files():
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt),
@@ -1300,15 +1308,20 @@ def run(a):
         def model_turn(prompt):
             ident = v.limits_gate(a.cli, wt)
             state["turns"] += 1
-            result = v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort,
-                            conversation=state["conversation"], origin=a.origin, on_pid=pid,
-                            on_usage=usage, on_thread=thread, timeout=remaining, home=home,
-                            _identity=ident)
+            with checkpoints.during_turn():
+                try:
+                    result = v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort,
+                                    conversation=state["conversation"], origin=a.origin, on_pid=pid,
+                                    on_usage=usage, on_thread=thread, timeout=remaining, home=home,
+                                    _identity=ident)
+                except subprocess.TimeoutExpired as ex:
+                    ex.turn_cap = True   # the turn's own cap: the end reads it as the time cap, never a git timeout
+                    raise
             state["last_builder_call"] = int(time.time())
             # `effort` is the one asked for (the arm's); `effort_run` the one the turn was sent, which an agy model's
             # name caps (argon-high runs high, whatever is asked)
             state.update(conversation=result["conversation"], last_answer=result["last_answer"],
-                         turn_pid=None, effort_run=result.get("effort") or a.effort)
+                         turn_pid=None, completed_turn=state["turns"], effort_run=result.get("effort") or a.effort)
             save_state()
             return result
 
@@ -1321,6 +1334,23 @@ def run(a):
             of what is left may reach origin as the first turn's work (the fix round's review)."""
             rec = state["continued"][key]
             pushed = rec.get("pushed")
+            # Half-finished work is recoverable off-branch before any reset or clean.
+            # A refused snapshot leaves the worktree intact for inspection.
+            # A fresh commit, so its Reason line marks it never-restorable to another host too; its receipt is marked
+            # before the reset, and a clean end (or rescue) retires it from the side ref under a recovery ref
+            try:
+                saved = checkpoints.snapshot("cut continuation", fresh=True)
+                if saved:
+                    rec["snapshot"] = checkpoints.discarded(saved)
+                    save_state()
+            except v.Tainted:
+                raise
+            except (v.Refused, OSError, subprocess.SubprocessError) as ex:
+                if str(ex).startswith("launcher stopped by signal"):
+                    raise   # a stop stays a stop, never a hold (quiet()'s rule)
+                held = v.Held("continuation kept in the worktree: its snapshot failed: " + str(ex))
+                held.no_push = True
+                raise held from ex
 
             def quiet(*args):
                 """v.git, its refusal dropped (the proof below judges what is left), but never a stop: main's signal
@@ -1394,6 +1424,7 @@ def run(a):
                 try:
                     commit_dirty()
                     push()
+                    checkpoints.completed()
                     # the head a failed continuation goes back to: an agy turn may commit (it holds the git dirs)
                     state["continued"][key]["pushed"] = v.git(wt, "rev-parse", "HEAD")
                     save_state()
@@ -1445,6 +1476,7 @@ def run(a):
                 raise v.Held("builder held: " + result["last_answer"][-500:])
             commit_dirty()
             push()
+            checkpoints.completed()
 
         def merge_turn(prompt, seconds, started=None):
             """merge_run's runner on a builder row (D1-B): one fresh turn of the build's own CLI and model on the open
@@ -1703,7 +1735,6 @@ def run(a):
                 # could not end leaves its merge open, and may still be working in it (merge_run's time-out hold)
                 raise v.Held("held: a merge is already open in this worktree (a merge run that may still run left "
                              "it): a person ends that session and resets the worktree")
-            merge_drivers(wt)
             try:
                 git_id(wt, a.cli, "merge", "--no-edit", merging)   # the sha read above, the merge run's tip
             except v.Refused as refused:
@@ -1754,10 +1785,20 @@ def run(a):
         # second `end --outcome held` reopens a held record and replaces its reason with the stop's (the D5-A round)
         review_ended = False
         main = v.main_name(wt)   # the main checkout's workflow.json, as dispatch's after_merge reads it
+        import vendorcheckpoint
+        checkpoints = None
+        checkpoint_final = False
         try:
+            merge_drivers(wt)   # install before any restored turn captures its git trust digest
+            checkpoints = vendorcheckpoint.Checkpoints(wt, a.cli, state, save_state, lock=state_lock)
             home = homes.enter_context(v.vendor_home(a.cli, wt))
+            restored = checkpoints.restore(discard=getattr(a, "discard_wip", False))
+            recovered = checkpoints.recovery_note()   # a snapshot kept, not restored: the builder starts from the tip
             # a plan-header conflict settles by keel's rule, any other goes to one merge run; one neither settles holds
-            merge_main()
+            # Restored work is still uncommitted. Let the builder finish that turn first;
+            # preparation/check then merges current main through the usual road.
+            if not restored:
+                merge_main()
             # Launcher housekeeping is not a builder commit. A vendor that
             # fails before committing still gets its one vendor retry.
             base_tip = v.git(wt, "rev-parse", "HEAD")
@@ -1795,6 +1836,10 @@ def run(a):
                            "it by themselves (keel.sh's cases that name the Mac's Chrome by path cannot, and are not "
                            "yours to fix). ")
             prompt += closing_prompt
+            if restored:
+                prompt += "\n\n" + restored
+            elif recovered:
+                prompt += "\n\n" + recovered
             # A retry over a branch that already holds its build (the run before failed mid review loop) resumes:
             # the turn is told the build is there, and a turn that finds nothing to add is no failure, so the
             # loop starts at the check (vendor-end-loud's landing review: the one retry was spent on "committed nothing")
@@ -1812,7 +1857,7 @@ def run(a):
             if state.get("vendor_retry_why"):
                 prompt += "\n\nVendor retry after failed run: " + state["vendor_retry_why"]
             build_turn(prompt)
-            if v.git(wt, "rev-parse", "HEAD") == base_tip and not resuming:
+            if v.git(wt, "rev-parse", "HEAD") == base_tip and not resuming and not restored:
                 raise v.Refused("the builder committed nothing: " + (state.get("last_answer") or "")[-300:])
             n = 0
             diverged = False   # an exit 5 ended the record diverging itself: no end after the loop
@@ -2021,7 +2066,7 @@ def run(a):
                             raise   # a stop stays a stop (`stopped`), as the narrow round's handler keeps it
                         why = "%s; the restored brief was not pushed: %s" % (why, ex)
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
-            why = str(ex)
+            why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
             exit_code = 1   # a clean end refused after the loop set 0 is no success
             # No vendor ran yet (the launcher's fetch failed, a blip): a wait the next fire retries, never a lost
@@ -2032,6 +2077,15 @@ def run(a):
                 exit_code, why = 4, "refused for now: before any vendor turn: " + why
             # a tainted turn (vendorlib.Tainted): no more git here, so no review record's end and no push
             tainted = isinstance(ex, v.Tainted)
+            state["checkpoint_unsafe"] = tainted or bool(getattr(ex, "no_push", False))
+            if checkpoints and state.get("turns") and not state["checkpoint_unsafe"]:
+                try:
+                    checkpoints.attempt("run ended: " + outcome)
+                except v.Tainted:
+                    tainted = state["checkpoint_unsafe"] = True
+                except v.Refused as stop:   # a second signal during the last save: the end is still recorded
+                    state["checkpoint_error"] = str(stop)[:500]
+                checkpoint_final = True
             with contextlib.suppress(v.Refused):
                 if (not before_turn and not finish_only and (not docs_only or review_started) and not tainted
                         and not review_ended):
@@ -2042,12 +2096,20 @@ def run(a):
                     push()
         finally:
             stop_owner.set(); owner_thread.join()
+            if checkpoints and state.get("turns") and not tainted and not state.get("checkpoint_unsafe") and not checkpoint_final:
+                try:
+                    checkpoints.attempt("run ended: " + outcome)
+                except v.Tainted:
+                    tainted = state["checkpoint_unsafe"] = True
+                except v.Refused as stop:   # a stop during the last save: the end is still recorded
+                    state["checkpoint_error"] = str(stop)[:500]
             if not tainted and state.get("rounds") and not state.get("last_round"):
                 with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                     state["last_round"] = last_round_line(wt, branch) or state.get("last_round")
             tip = None
-            with contextlib.suppress(v.Refused, OSError):
-                tip = v.git(wt, "rev-parse", "HEAD")
+            if not tainted:
+                with contextlib.suppress(v.Refused, OSError):
+                    tip = v.git(wt, "rev-parse", "HEAD")
             state.update(ended=int(time.time()), exit=exit_code, outcome=outcome,
                          end_reason=why, turn_pid=None, tip=tip,
                          built=bool(tip and base_tip and tip != base_tip))   # this run committed: a retry resumes it
@@ -2060,6 +2122,13 @@ def run(a):
             stopped = why.startswith("launcher stopped by signal") or bool(state.get("ending"))
             if state.get("ending"):
                 state["end_reason"] = state["ending"]
+            if state.get("snapshot") and not state["snapshot"].get("consumed"):
+                saved_line = "snapshot " + vendorcheckpoint.label(state["snapshot"])
+                state["end_reason"] += "; " + saved_line
+                why += "; " + saved_line
+            elif state.get("checkpoint_error"):
+                why += "; snapshot unavailable: " + state["checkpoint_error"]
+                state["end_reason"] += "; snapshot unavailable: " + state["checkpoint_error"]
             state["stopped"] = stopped   # trim counts a stop as no arm's failure (the end row carries it)
             state["retry_claude"] = False   # kept for older readers: the vendor draw stands
             state["retry_vendor"] = outcome == "failed" and not stopped and state["turns"] > 0
@@ -2151,6 +2220,9 @@ def report_end(worktree, record, cli, origin=""):
                 if state["outcome"] == "failed" and state.get("retry_vendor")
                 else VENDOR_NEXT.get(state["outcome"], "inspect the failure and dispatch again"))
         lines = ["Reason: " + str(state.get("end_reason") or "unknown vendor end")[:1000]]
+        if state.get("snapshot") and not state["snapshot"].get("consumed"):
+            import vendorcheckpoint
+            lines.append("Snapshot: " + vendorcheckpoint.label(state["snapshot"]))
         # Captured while this run owned the tree, before any retry could write a newer round.
         line = state.get("last_round")
         lines.append("Last round: `%s` (`refs/build-review/%s`)." % (line or "no round recorded", tree.branch))
@@ -2174,10 +2246,12 @@ def main():
     ap.add_argument("--report-end", action="store_true", help="report a non-clean end on its existing PR")
     ap.add_argument("--coin", action="store_true", help="a coin draw's pre-flight uses the current builder on a fence refusal")
     ap.add_argument("--next", action="store_true")
+    ap.add_argument("--discard-wip", action="store_true", help="start without restoring unfinished side-ref work")
     ap.add_argument("--timeout", type=int, default=7200)
     def stopped(signum, frame):
         raise v.Refused("launcher stopped by signal %d" % signum)
-    signal.signal(signal.SIGTERM, stopped)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, stopped)
     args = ap.parse_args()
     if args.report_end:
         report_end(args.worktree, args.record, args.cli, args.origin)

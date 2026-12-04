@@ -429,12 +429,13 @@ PY
 fi
 
 echo "the arm's environment: an allowlist"
-check "$(SSH_AUTH_SOCK=/x CLAUDE_CODE_OAUTH_TOKEN=t ORCA_PANE_KEY=p CLAUDECODE=1 CLAUDE_CODE_MESSAGING_SOCKET=/m GH_TOKEN=g F <<'PY'
+check "$(LC_ALL=C SSH_AUTH_SOCK=/x CLAUDE_CODE_OAUTH_TOKEN=t ORCA_PANE_KEY=p CLAUDECODE=1 CLAUDE_CODE_MESSAGING_SOCKET=/m GH_TOKEN=g F <<'PY'
 e = fence.arm_env("claude", "/b", 4321, {"CLAUDE_CONFIG_DIR": "/b/cfg"}, path_first="/opt/cli")
+assert e["LC_ALL"] == "C"
 print(sorted(e))
 print(e["HOME"], e["TMPDIR"], e["https_proxy"], e["HTTPS_PROXY"], e["PATH"].split(":")[0], e["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"])
 PY
-)" "['ALL_PROXY', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'LANG', 'LOGNAME', 'NO_PROXY', 'PATH', 'REGATTA_COUNCIL_ARM', 'SHELL', 'TMPDIR', 'USER', 'all_proxy', 'http_proxy', 'https_proxy', 'no_proxy']
+)" "['ALL_PROXY', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'LANG', 'LC_ALL', 'LOGNAME', 'NO_PROXY', 'PATH', 'REGATTA_COUNCIL_ARM', 'SHELL', 'TMPDIR', 'USER', 'all_proxy', 'http_proxy', 'https_proxy', 'no_proxy']
 /b/home /b/tmp http://127.0.0.1:4321 http://127.0.0.1:4321 /opt/cli 1" \
   "nothing of the caller's but its names: no ssh agent, login token, Orca pane, nesting mark, messaging socket or GitHub token"
 

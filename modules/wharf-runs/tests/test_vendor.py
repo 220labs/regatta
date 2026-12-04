@@ -705,6 +705,8 @@ else:
 if 'You are its merge turn' in prompt: mode='merge'
 if mode=='resume' and 'are not yet read' in prompt: mode='continue'   # vendor-foreground's one continuation
 wt=pathlib.Path(flags['-C']); f=wt/'f.py'
+if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
+    exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
 effort=next((x.split('=',1)[1].strip('"') for x in conf if x.startswith('model_reasoning_effort=')),None)
 with open(os.environ['AUDIT'],'a') as out: out.write(json.dumps({'mode':mode,'prompt':prompt,'effort':effort,
     'head':subprocess.check_output(['git','-C',str(wt),'rev-parse','HEAD'],text=True).strip()})+'\n')
@@ -1504,6 +1506,96 @@ class VendorEndTests(unittest.TestCase):
             self.assertLessEqual(len(op["fields"][k]), 200)
             self.assertNotIn("\n", op["fields"][k])
 
+    def test_snapshot_survives_the_queue_cards_reason_cap(self):
+        saved = dict(ref='refs/wip/claude/laptop/build',sha='c'*40,files=7,added=23,deleted=4,pushed=True)
+        op = self.op(self.entry(),self.record(end_reason='x'*1200,snapshot=saved))
+        self.assertEqual(op['fields']['vendor_snapshot'],saved)
+        for key in ('end_why','vendor_retry_why'):
+            why = op['fields'][key]
+            self.assertLessEqual(len(why),200)
+            self.assertIn(saved['ref']+' at '+saved['sha'][:12],why)
+            self.assertIn('7 files, +23/-4 lines',why)
+
+    def test_automatic_retry_waits_for_snapshot_publication(self):
+        for ledger in (False, True):
+            with self.subTest(ledger=ledger):
+                e = self.entry()
+                if ledger:
+                    e.update(job_id='fixture-job',step=1,lease_n=1)
+                saved = dict(ref='refs/wip/claude/laptop/build',sha='c'*40,files=1,added=1,deleted=0,pushed=False)
+                rec = self.record(snapshot=saved)
+                op = self.op(e,rec)
+                self.assertEqual(self.q.apply_op({'shop/build':e},op),(True,'set'))
+                self.assertEqual(e['state'],'waiting')
+                self.assertEqual(e['running_on'],'laptop')
+                self.assertNotIn('vendor_retries',e)
+                for host in ('laptop','buildbox'):
+                    self.assertEqual(self.q.claimable(e,host),'it is waiting')
+                saved['pushed'] = True
+                ready = self.op(e,rec)
+                self.assertEqual(ready['fields']['state'],'queued')
+                changed,result = self.q.apply_op({'shop/build':e},ready)
+                self.assertTrue(changed,result)
+                self.assertEqual(e['state'],'queued')
+                self.assertEqual(e['vendor_retries'],1)
+
+    def test_deferred_automatic_retry_cannot_replay_an_unpaid_receipt(self):
+        # A queued op an older launcher already wrote must meet the gate in the CAS too.
+        for ledger in (False, True):
+            with self.subTest(ledger=ledger):
+                e = self.entry()
+                if ledger:
+                    e.update(job_id='fixture-job',step=1,lease_n=1)
+                saved = dict(ref='refs/wip/claude/laptop/build',sha='c'*40,pushed=True)
+                op = self.op(e,self.record(snapshot=saved))
+                op['fields']['vendor_snapshot']['pushed'] = False
+                original = copy.deepcopy(e)
+                self.assertEqual(self.q.apply_op({'shop/build':e},json.loads(json.dumps(op))),
+                                 (False,'vendor snapshot publication is owed'))
+                self.assertEqual(e,original)
+                path = T/(self._testMethodName+str(ledger)+'.json')
+                path.write_text(json.dumps(op))
+                store = SimpleNamespace(ob_files=lambda: [path],
+                    do=lambda ops,*args,**kwargs: [self.q.apply_op({'shop/build':e},o)[1] for o in ops])
+                self.q.flush(store,replay=True)
+                self.assertEqual(e,original,'a real outbox replay cannot free this retry either')
+
+    def test_a_failed_final_snapshot_also_holds_an_automatic_retry(self):
+        op = self.op(self.entry(),self.record(checkpoint_error='conflict markers in new file'))
+        self.assertEqual(op['fields']['state'],'waiting')
+
+    def test_automatic_retry_waits_for_completion_publication(self):
+        for ledger in (False, True):
+            with self.subTest(ledger=ledger):
+                e = self.entry()
+                if ledger:
+                    e.update(job_id='fixture-job',step=1,lease_n=1)
+                completion = dict(snapshot='c'*40,head='d'*40,consumed=False)
+                rec = self.record(snapshot_completion=completion)
+                op = self.op(e,rec)
+                self.assertEqual(self.q.apply_op({'shop/build':e},op),(True,'set'))
+                self.assertEqual(e['state'],'waiting')
+                self.assertEqual(e['running_on'],'laptop')
+                self.assertNotIn('vendor_retries',e)
+                completion['consumed'] = True
+                ready = self.op(e,rec)
+                stale = copy.deepcopy(ready)
+                stale['fields']['vendor_snapshot_completion']['consumed'] = False
+                before = copy.deepcopy(e)
+                self.assertEqual(self.q.apply_op({'shop/build':e},stale),
+                                 (False,'vendor snapshot retirement publication is owed'))
+                self.assertEqual(e,before)
+                path = T/(self._testMethodName+str(ledger)+'.json')
+                path.write_text(json.dumps(stale))
+                store = SimpleNamespace(ob_files=lambda: [path],
+                    do=lambda ops,*args,**kwargs: [self.q.apply_op({'shop/build':e},o)[1] for o in ops])
+                self.q.flush(store,replay=True)
+                self.assertEqual(e,before,'deferred retirement receipts cannot release the retry either')
+                changed,result = self.q.apply_op({'shop/build':e},ready)
+                self.assertTrue(changed,result)
+                self.assertEqual(e['state'],'queued')
+                self.assertEqual(e['vendor_retries'],1)
+
     def test_the_default_next_move_follows_the_outcome(self):
         self.assertIn("resolve the hold", self.q.vendor_default_next({"outcome": "held"}))
         self.assertIn("remaining findings", self.q.vendor_default_next({"outcome": "cap"}))
@@ -1570,6 +1662,101 @@ class VendorEndTests(unittest.TestCase):
                 current = dict(e, **{field: value})
                 self.assertEqual(self.q.apply_op({"shop/build": current}, op), (False, "moved"))
                 self.assertEqual(current["state"], "waiting")
+
+    def sweep_dead_vendor(self, entries, rec, rescued=(), cards=None):
+        store = SimpleNamespace(name='fixture', offline=False, entries=lambda: entries,
+            do=lambda ops, message: [self.q.apply_op(entries, op)[1] for op in ops])
+        ctx = SimpleNamespace(launchctl='fixture')
+        values = dict(primary_ff_soon=None, drop_leaks=None, vendor_tend=rescued if hasattr(rescued, 'why') else set(rescued),
+            words_tend=None, rotation_tend=None, host_name='laptop', claims_here=True,
+            retirement_view={}, reconcile_retired_scopes=None, kick_hold=None,
+            rc_mod=SimpleNamespace(builder_refresh=lambda: None,refresh_soon=lambda: None),
+            drain_land=[], migrate_local=[], kl=SimpleNamespace(watchdog=lambda *args: None),
+            records=[rec], rec_alive=False, stores=[store], now=100, outbox_ops=[], claim=[],
+            free_fields={'running_on':None,'freed_at':100}, redraw_op=None, eligibility=None,
+            kicks_dir=T/'no-dead-vendor-kicks', sample_soon=None, poll_tend=None,
+            close_cards=[], answers_sweep=None, card=None, event=None)
+        with contextlib.ExitStack() as mocks:
+            for name,value in values.items():
+                mocks.enter_context(patch.object(self.q,name,return_value=value))
+            if cards is not None:
+                mocks.enter_context(patch.object(self.q,'card',side_effect=lambda kind,qid,e,why,*a,**k: cards.append(why)))
+            self.assertEqual(self.q.cmd_sweep(ctx,ctx),0)
+
+    def test_a_dead_vendor_claim_waits_a_bounded_time_then_dies_naming_rescues_reason(self):
+        import vendorcheckpoint as c
+        sweeps, _ = self.q.VENDOR_WAIT_BOUND
+        for ledger in (False,True):
+            with self.subTest(ledger=ledger):
+                e = dict(self.entry(),state='running',queued_at=100)
+                if ledger:
+                    e.update(job_id='fixture-job',step=1,lease_n=1)
+                entries = {'shop/build':e}
+                rec = self.record(queue='fixture:shop/build',started=12,wt=str(T/'dead-vendor-bound'),
+                    snapshot=dict(ref='refs/wip/claude/laptop/build',sha='c'*40,pushed=False))
+                rec.pop('ended')
+                rescued = c.Rescued()
+                rescued.why[(rec['session'],rec['wt'],rec['branch'])] = 'fixture: origin refused the push'
+                cards = []
+                for n in range(1,sweeps+1):
+                    self.sweep_dead_vendor(entries,rec,rescued=rescued,cards=cards)
+                    self.assertEqual((e['state'],e['vendor_wait_n']),('waiting',n))
+                    self.assertIn('origin refused',e['vendor_wait_why'])
+                self.assertEqual(cards,[])
+                self.sweep_dead_vendor(entries,rec,rescued=rescued,cards=cards)
+                if ledger:
+                    self.assertEqual(e['state'],'queued')
+                    self.assertIsNone(e.get('vendor_wait_n'),'the next claim waits afresh')
+                else:
+                    self.assertNotIn('shop/build',entries)
+                self.assertEqual(len(cards),1,cards)
+                self.assertIn('fixture: origin refused the push',cards[0])
+
+    def test_a_vendor_retry_hold_is_bounded_by_time_and_stamps_its_sweep(self):
+        e = self.entry()
+        rec = self.record(checkpoint_error='fixture: push refused')
+        with patch.object(self.q,'now',return_value=5000):
+            op = self.op(e,rec)
+        self.assertEqual(op['fields']['state'],'waiting')
+        self.assertEqual(op['fields']['seen_at'],5000,'a held claim is seen, never a quiet one')
+        self.assertEqual((op['fields']['vendor_wait_n'],op['fields']['vendor_wait_since']),(1,5000))
+        cards = []
+        e.update(vendor_wait_n=1,vendor_wait_since=5000-self.q.VENDOR_WAIT_BOUND[1])
+        with patch.object(self.q,'now',return_value=5000), \
+                patch.object(self.q,'card',side_effect=lambda kind,qid,e,why,*a,**k: cards.append(why)):
+            op = self.op(e,rec)
+        self.assertEqual(op['op'],'remove')
+        self.assertIn('unconfirmed',op['why'])
+        self.assertIn('fixture: push refused',cards[0])
+
+    def test_dead_vendor_claim_waits_for_this_sweeps_publication_confirmation(self):
+        for ledger in (False,True):
+            for state in ('running','claimed','waiting','queued'):
+                for previous_push in (False,True):
+                    with self.subTest(ledger=ledger,state=state,previous_push=previous_push):
+                        e = dict(self.entry(),state=state,queued_at=100)
+                        if ledger:
+                            e.update(job_id='fixture-job',step=1,lease_n=1)
+                        entries = {'shop/build':e}
+                        rec = self.record(queue='fixture:shop/build',started=12,wt=str(T/'dead-vendor'),
+                            snapshot=dict(ref='refs/wip/claude/laptop/build',sha='c'*40,pushed=previous_push))
+                        rec.pop('ended')
+                        claim = {k:e[k] for k in ('running_on','claimed_by','claimed_at','job','session')}
+                        self.sweep_dead_vendor(entries,rec)
+                        self.assertIn('shop/build',entries,'a skipped or failed rescue must retain the claim')
+                        self.assertEqual(e['state'],'waiting')
+                        self.assertEqual({k:e[k] for k in claim},claim)
+                        self.assertFalse(e.get('history'),'holding publication spends no ledger attempt')
+                        for host in ('laptop','buildbox'):
+                            self.assertEqual(self.q.claimable(e,host),'it is waiting')
+                        key = (rec['session'],rec['wt'],rec['branch'])
+                        self.sweep_dead_vendor(entries,rec,rescued={key})
+                        if ledger:
+                            self.assertEqual(e['state'],'queued')
+                            self.assertFalse(e.get('running_on'))
+                            self.assertEqual(len(e['history']),1)
+                        else:
+                            self.assertNotIn('shop/build',entries)
 
     def test_held_and_cap_end_without_retry_and_stops_are_unchanged(self):
         for outcome in ("held", "cap"):
@@ -2456,6 +2643,22 @@ sys.exit(m.main())
         self.assertIn("judging the first turn", r.stdout)
         # round 2's second review: its half-done edits are discarded, never committed as the first turn's work
         self.assertTrue(s["continued"]["1"].get("discarded"), s["continued"])
+        saved = s['continued']['1']['snapshot']
+        self.assertTrue(saved['pushed'],saved)
+        self.assertIs(saved['restorable'],False,saved)
+        # the clean end retires it from the side ref (the next build never restores it) and keeps it under its
+        # recovery ref, on origin too
+        self.assertEqual(s['snapshot']['sha'],saved['sha'],'end handling must keep the discarded continuation')
+        self.assertTrue(s['snapshot']['consumed'],s['snapshot'])
+        side = cmd('git','--git-dir',self.root/'origin.git','show','-s','--format=%H%n%B',saved['ref']).stdout
+        self.assertEqual(side.split()[0],s['snapshot']['completed_head'],'the side ref holds the head it retired to')
+        self.assertNotIn('Regatta-Vendor-Snapshot: 1',side)
+        recovery = 'refs/wip/claude/recovery-'+saved['sha']
+        self.assertEqual(s['snapshot']['recovery_ref'],recovery)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',recovery).stdout.strip(),saved['sha'])
+        self.assertEqual(v.git(self.wt,'show',saved['sha']+':f.py'),'half')
+        self.assertEqual(v.git(self.wt,'show',saved['sha']+':stray.txt'),'half')
+        self.assertIn(saved['ref']+' at '+saved['sha'],r.stdout)
         log = cmd("git", "-C", self.wt, "log", "-p", "--format=%s", "-n", "8").stdout
         self.assertNotIn("+half", log)
         self.assertNotIn("stray.txt", log)
@@ -2487,6 +2690,12 @@ sys.exit(m.main())
         self.assertNotIn("judging the first turn", r.stdout)
         log = cmd("git", "-C", self.wt, "log", "-p", "--format=%s", "-n", "5").stdout
         self.assertNotIn("+half", log, "the cut continuation's edit is never committed")
+        saved = s['snapshot']
+        self.assertTrue(saved['pushed'],saved)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+        self.assertEqual(v.git(self.wt,'show',saved['sha']+':f.py'),'half')
+        self.assertIn(saved['ref']+' at '+saved['sha'],s['end_reason'])
+        self.assertIn(saved['ref']+' at '+saved['sha'],r.stdout)
 
     def test_a_turn_its_commit_refuses_is_judged_as_before_without_a_continuation(self):
         # round 2's review: conflict markers left by the first turn refuse its commit, so no continuation is sent and
@@ -3781,7 +3990,9 @@ First step description.
         state = json.loads(self.record.read_text())
         self.assertEqual(state["outcome"], "failed")
         self.assertFalse(state["retry_claude"], "a stop is no failure to retry")
-        self.assertEqual((state["ending"], state["end_reason"]), ("requeued by the fixture",) * 2)
+        self.assertEqual(state["ending"], "requeued by the fixture")
+        self.assertTrue(state["end_reason"].startswith(state["ending"] + "; snapshot "), state)
+        self.assertIn(state["snapshot"]["sha"], state["end_reason"])
 
     def test_a_standing_redesign_question_falls_back_to_claude(self):
         # rabbit-holes S2's review: only dispatch's build prompt reads a Redesign? answer, so while the branch's round
@@ -4024,6 +4235,7 @@ First step description.
         q=importlib.machinery.SourceFileLoader("vendor_readers_queue",str(B / "dispatch-queue")).load_module()
         st={"session":"vendor-reader", "mode":"vendor", "started":1, "manager":"skipper",
             "wt":str(self.wt), "repo":str(self.repo), "branch":"claude/laptop/build", "topic":"build",
+            "agent":getattr(self,'foreground_cli','codex'),
             "last_answer":v.common.WAITING_PREFIX + "D3 needs an answer"}
         runs=self.root / "runs"; runs.mkdir()
         (runs / "bad.json").write_text("{")
@@ -4035,9 +4247,19 @@ First step description.
             with patch.object(rc,"checks_on",return_value=[]):
                 self.assertEqual(rc.cut_at_cap(st)["limit"],st["last_answer"])
             st["last_answer"]="Vendor's unfinished work, from its record."
+            import vendorcheckpoint
+            # a run from after vendor checkpoints: a turn ran and its last git check is recorded
+            st.update(turns=1,completed_turn=0,checkpoint_trust=vendorcheckpoint.code_trust(self.wt))
+            record = runs/'run.json'
+            record.write_text(json.dumps(st))
+            before = self.brief.read_text()
+            (self.wt/'reader-wip.txt').write_text(st['last_answer'])
             with patch.object(q,"rc_mod",return_value=rc):
-                q.cut_run(None,st,"buildbox","2099-01-01","fixture",[])
-            self.assertIn(st["last_answer"],self.brief.read_text())
+                q.cut_run(None,st,"buildbox","2099-01-01","fixture",[],record=record)
+            saved = json.loads(record.read_text())['snapshot']
+            self.assertTrue(saved['pushed'],saved)
+            self.assertEqual(self.brief.read_text(),before,'vendor requeues preserve the saved brief')
+            self.assertEqual(v.git(self.wt,'show',saved['sha']+':reader-wip.txt'),st['last_answer'])
             self.assertEqual(rc.last_answer(st["session"],dict(st,last_answer="")),"")
 
     def test_vendor_review_credit_is_opt_in(self):
@@ -5255,6 +5477,8 @@ if mode=='resume' and 'are not yet read' in prompt: mode='continue'   # vendor-f
 # a reviewer gets no git dir to write; the builder's commits in a linked worktree need its git folders
 assert ('--add-dir' not in flags) if review else (flags.get('--add-dir') and all(pathlib.Path(d).is_dir() for d in flags['--add-dir'])), (mode, flags)
 wt=pathlib.Path(os.getcwd()); f=wt/'f.py'
+if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
+    exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
 with open(os.environ['AUDIT'],'a') as audit: audit.write(json.dumps({'mode':mode,'prompt':prompt,'conversation':conv,'home':str(home),
     'model':flags['--model'],'effort':flags.get('--effort'),
     'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),
@@ -5733,12 +5957,13 @@ class AntigravityTests(unittest.TestCase):
         launcher=importlib.machinery.SourceFileLoader('agy_fixture_launcher',str(B/'run-vendor')).load_module()
         out, err = io.StringIO(), io.StringIO()
         args=['run-vendor',str(self.wt),'--cli','antigravity','--record',str(self.record),'--brief',str(self.brief),*flags]
-        old_handler = __import__('signal').getsignal(__import__('signal').SIGTERM)
+        old_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
         try:
             with patch.dict(os.environ, env), patch.object(sys,'argv',args), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc=launcher.main()
         finally:
-            __import__('signal').signal(__import__('signal').SIGTERM,old_handler)
+            for sig, handler in old_handlers.items():
+                signal.signal(sig,handler)
         return subprocess.CompletedProcess(args,rc,out.getvalue(),err.getvalue())
 
     def test_a_builder_rows_conflict_is_resolved_by_its_own_agy_turn(self):
@@ -6952,7 +7177,9 @@ class AntigravityTests(unittest.TestCase):
                 if selection=='neon-coin': env['DISPATCH_ARM']='neon-high:6:2099-01-01:0'
                 if selection=='hydrogen-coin': env['DISPATCH_ARM']='hydrogen-high:7:2099-01-01:0'
                 if selection=='hydrogen-xhigh-coin': env['DISPATCH_ARM']='hydrogen-xhigh:8:2099-01-01:0'
-                r=cmd(dispatch,'claude/laptop/build','--repo',self.repo,*flags,env=env,timeout=240)
+                # A checkpointed fire also publishes/consumes its side ref and hands over after
+                # the clean end line. Keep that cleanup inside the fixture's bounded wait under load.
+                r=cmd(dispatch,'claude/laptop/build','--repo',self.repo,*flags,env=env,timeout=600)
                 text=log.read_text() if log.exists() else r.stdout+r.stderr
                 self.assertEqual(r.returncode,0,text)
                 self.assertIn('vendor end: clean',text)
@@ -8754,6 +8981,1217 @@ class LinuxCodexWallTests(unittest.TestCase):
     def test_a_mac_builder_has_no_such_wall(self):
         self.plat('darwin')
         self.assertEqual(v.preflight('codex', check_feature=False), 'guards reached')
+
+
+CHECKPOINT_STUB = r'''
+import hashlib, signal
+case = os.environ['CHECKPOINT_CASE']
+record = pathlib.Path(os.environ['CHECKPOINT_RECORD'])
+if case == 'resume':
+    assert f.read_text() == 'unfinished\n', f.read_text()
+    assert (wt/'new file.txt').read_text() == 'untracked\n'
+    assert 'Restored unfinished vendor work from refs/wip/claude/laptop/build at ' in prompt
+    # The normal stub finishes this restored turn and the normal check/review loop follows.
+else:
+    f.write_text('unfinished\n')
+    (wt/'new file.txt').write_text('untracked\n')
+    if case == 'mid':
+        for rel in ('.env', 'nested/.env.live', '_secrets/key', '.codex/config.json', '.gemini/settings.json'):
+            p = wt/rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('private\n')
+        subprocess.run(['git','-C',str(wt),'add','f.py'], check=True)
+        f.write_text('unfinished unstaged\n')
+        index = pathlib.Path(subprocess.check_output(['git','-C',str(wt),'rev-parse','--git-path','index'],text=True).strip())
+        if not index.is_absolute(): index = wt/index
+        before = (subprocess.check_output(['git','-C',str(wt),'rev-parse','HEAD']), index.read_bytes())
+        origin = os.environ['CHECKPOINT_ORIGIN']
+        def published():
+            r = subprocess.run(['git','--git-dir',origin,'rev-parse','--verify','refs/wip/claude/laptop/build'],capture_output=True)
+            return r.stdout.strip() if r.returncode == 0 else b''
+        def side():
+            # a live turn's snapshot is local: the object and refs/vendor-checkpoints/<branch>, published after the turn
+            r = subprocess.run(['git','-C',str(wt),'rev-parse','--verify','refs/vendor-checkpoints/claude/laptop/build'],capture_output=True)
+            return r.stdout.strip() if r.returncode == 0 else b''
+        until = time.monotonic()+15
+        while not side() and time.monotonic()<until: time.sleep(.03)
+        first = side(); assert first, 'no mid-turn snapshot was kept'
+        assert not published(), 'a live turn pushed: its git dir may hold a hook planted since the trust check'
+        f.write_text('later work\n')
+        time.sleep(.12)
+        assert side() == first, 'snapshotted more often than PUSH_EVERY'
+        while side() == first and time.monotonic()<until: time.sleep(.03)
+        assert side() != first, 'the long turn did not get a second snapshot'
+        assert not published(), 'a live turn pushed its second snapshot'
+        assert before == (subprocess.check_output(['git','-C',str(wt),'rev-parse','HEAD']), index.read_bytes()), 'snapshot moved HEAD or index'
+        pathlib.Path(os.environ['CHECKPOINT_PROOF']).write_text('two spaced snapshots, HEAD and index unchanged')
+    if case == 'completed':
+        until = time.monotonic()+15
+        while not json.loads(record.read_text()).get('snapshot') and time.monotonic()<until: time.sleep(.05)
+        assert json.loads(record.read_text()).get('snapshot'), 'no mid-turn snapshot'
+    if case == 'signal':
+        os.kill(json.loads(record.read_text())['pid'], signal.SIGTERM)
+        time.sleep(30)
+    if case == 'cap': time.sleep(30)
+    if case == 'plant':
+        # a hook planted while the turn runs, after the watcher's last trust check: no launcher git may run it
+        common = pathlib.Path(subprocess.check_output(['git','-C',str(wt),'rev-parse','--path-format=absolute',
+                                                       '--git-common-dir'],text=True).strip())
+        marker = os.environ['CHECKPOINT_PROOF']
+        for name in ('reference-transaction', 'pre-push', 'post-index-change', 'post-commit'):
+            hook = common/'hooks'/name
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text('#!/bin/sh\necho %s >> "%s"\n' % (name, marker)); hook.chmod(0o755)
+        time.sleep(2.5)   # two watcher passes at PUSH_EVERY 1
+        sys.exit(7)
+    if case != 'completed': sys.exit(7)
+'''
+
+
+class CheckpointCases:
+    """Real git objects and local origins, both real CLI adapters, no provider calls."""
+    def checkpoint(self):
+        import vendorcheckpoint as cp
+        state = json.loads(self.record.read_text())
+        state.update(branch='claude/laptop/build', wt=str(self.wt), mode='vendor', agent=self.checkpoint_cli)
+        # a run from after vendor checkpoints, one turn in, its last git check recorded (during_turn's)
+        state.setdefault('turns', 1); state.setdefault('completed_turn', 0)
+        state.setdefault('checkpoint_trust', cp.code_trust(self.wt))
+        v.save(self.record, state)
+        return cp.Checkpoints(self.wt, self.checkpoint_cli, state, lambda: v.save(self.record, state))
+
+    def checkpoint_launch(self, case, *flags):
+        import vendorcheckpoint as cp
+        stub = self.root/'checkpoint.py'; stub.write_text(CHECKPOINT_STUB)
+        launcher = v.common.load_source('checkpoint_launcher', str(B/'run-vendor'))
+        original = cp.hook
+        def fast_hook():
+            h = original(); h.PUSH_EVERY = 1
+            return h
+        real_turn, real_clock = v.turn, time.monotonic
+        epoch, started = real_clock(), [None]
+        def cap_clock():
+            return epoch if started[0] is None else epoch + real_clock() - started[0]
+        def cap_turn(*args, **kwargs):
+            on_pid = kwargs['on_pid']
+            def pid(n):
+                started[0] = real_clock()
+                on_pid(n)
+            kwargs['on_pid'] = pid
+            return real_turn(*args,**kwargs)
+        out, err = io.StringIO(), io.StringIO()
+        args = ['run-vendor', str(self.wt), '--cli', self.checkpoint_cli, '--record', str(self.record), '--brief', str(self.brief), *flags]
+        signals = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        env = dict(CHECKPOINT_STUB=str(stub), CHECKPOINT_CASE=case, CHECKPOINT_RECORD=str(self.record),
+                   CHECKPOINT_ORIGIN=str(self.root/'origin.git'), CHECKPOINT_PROOF=str(self.root/'proof'), CLEAN_REVIEWS='1')
+        try:
+            with contextlib.ExitStack() as setup_clock:
+                if case == 'cap':
+                    # The cap judges the running stub, regardless of fixture setup and fence-walk load.
+                    setup_clock.enter_context(patch.object(time,'monotonic',side_effect=cap_clock))
+                    setup_clock.enter_context(patch.object(v,'turn',side_effect=cap_turn))
+                with patch.object(cp, 'hook', fast_hook), patch.dict(os.environ, env), patch.object(sys, 'argv', args), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = launcher.main()
+        finally:
+            for s, handler in signals.items(): signal.signal(s, handler)
+        return subprocess.CompletedProcess(args, rc, out.getvalue(), err.getvalue())
+
+    def assert_snapshot(self, result):
+        state = json.loads(self.record.read_text())
+        self.assertIn('snapshot', state, result.stdout+result.stderr+repr(state))
+        rec = state['snapshot']
+        self.assertTrue(rec['pushed'], rec)
+        self.assertIn(rec['ref']+' at '+rec['sha'], state['end_reason'])
+        self.assertIn(rec['ref']+' at '+rec['sha'], result.stdout)
+        got = cmd('git','--git-dir',self.root/'origin.git','rev-parse',rec['ref'])
+        self.assertEqual(got.stdout.strip(),rec['sha'])
+        self.assertGreaterEqual(rec['files'],2)
+        self.assertGreaterEqual(rec['added'],2)
+        return rec
+
+    def test_mid_turn_snapshots_are_spaced_and_leave_head_and_index_alone(self):
+        before = v.git(self.wt,'rev-parse','HEAD')
+        r = self.checkpoint_launch('mid')
+        rec = self.assert_snapshot(r)
+        self.assertTrue((self.root/'proof').is_file(),r.stdout+r.stderr)
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),before)
+        files = v.git(self.wt,'ls-tree','-r','--name-only',rec['sha']).splitlines()
+        self.assertIn('new file.txt',files)
+        self.assertFalse(v.codex._fence().leave_names(files),files)
+        self.assertFalse(any(p.startswith(('.codex/','.gemini/')) for p in files),files)
+        self.assertEqual(v.git(self.wt,'show',rec['sha']+':f.py'),'later work')
+
+    def test_time_cap_saves_uncommitted_work(self):
+        before = v.git(self.wt,'rev-parse','HEAD')
+        r = self.checkpoint_launch('cap','--timeout','20')
+        rec = self.assert_snapshot(r)
+        self.assertNotEqual(r.returncode,0)
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),before)
+        self.assertEqual(v.git(self.wt,'show',rec['sha']+':f.py'),'unfinished')
+
+    def test_signal_stop_saves_uncommitted_work(self):
+        r = self.checkpoint_launch('signal')
+        self.assert_snapshot(r)
+        state = json.loads(self.record.read_text())
+        self.assertTrue(state['stopped'],state)
+        self.assertFalse(state['retry_vendor'],state)
+
+    def test_cli_crash_saves_uncommitted_work(self):
+        r = self.checkpoint_launch('crash')
+        self.assert_snapshot(r)
+        self.assertEqual(json.loads(self.record.read_text())['outcome'],'failed')
+
+    def test_resume_on_another_clone_restores_before_the_first_turn(self):
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n'); (self.wt/'new file.txt').write_text('untracked\n')
+        rec = cp.snapshot('host lost')
+        clone = self.root/'other-clone'
+        r = cmd('git','clone',self.root/'origin.git',clone); self.assertEqual(r.returncode,0,r.stderr)
+        v.git(clone,'checkout','-B','main','origin/main')
+        self.repo = clone
+        self.wt = clone/'.claude/worktrees/retry'
+        v.git(clone,'worktree','add','--no-track','-b','claude/laptop/build',str(self.wt),'origin/claude/laptop/build')
+        self.brief = self.wt/'docs/handoff/2026-11-04-build.md'
+        state = json.loads(self.record.read_text()); state['repo'] = str(clone); self.record.write_text(json.dumps(state))
+        r = self.checkpoint_launch('resume')
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        state = json.loads(self.record.read_text())
+        self.assertEqual(state['restored_snapshot']['sha'],rec['sha'])
+        self.assertFalse(state.get('checkpoint_unsafe'),state)
+        self.assertTrue(state['tip'],'driver installation must precede the restored turn trust digest')
+        self.assertTrue(state['restored_snapshot']['consumed'],state)
+        body = cmd('git','--git-dir',self.root/'origin.git','show','-s','--format=%B',rec['ref']).stdout
+        self.assertNotIn('Regatta-Vendor-Snapshot: 1',body)
+
+    def test_conflict_markers_are_refused_without_touching_the_index(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n')
+        with self.assertRaisesRegex(v.Refused,'conflict markers'): cp.snapshot('cut')
+        self.assertEqual(v.git(self.wt,'diff','--cached','--name-only'),'')
+        r = cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify',cp.cp.wip_ref(cp.branch))
+        self.assertNotEqual(r.returncode,0)
+
+    def test_dead_worktree_is_rescued_but_a_live_or_locked_one_is_left(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        state = cp.state
+        state.update(pid=None,turn_pid=None,started=1)
+        (self.wt/'f.py').write_text('unfinished\n')
+        state['pid'] = os.getpid(); v.save(self.record,state)
+        c.rescue(self.root)
+        self.assertNotIn('snapshot',json.loads(self.record.read_text()))
+        state['pid'] = None; v.save(self.record,state)
+        with (cp.gd/'vendor.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            c.rescue(self.root)
+            self.assertNotIn('snapshot',json.loads(self.record.read_text()))
+        c.rescue(self.root)
+        saved = json.loads(self.record.read_text())['snapshot']
+        self.assertTrue(saved['pushed'],saved)
+        self.assertEqual(saved['reason'],'dead-worktree rescue')
+        os.utime(cp.gd/cp.cp.WIP_PUSHED,(1,1))
+        c.rescue(self.root)
+        self.assertEqual(json.loads(self.record.read_text())['snapshot']['sha'],saved['sha'],
+                         'an unchanged old worktree never republishes a new snapshot over a successor host')
+
+    def test_dead_rescue_confirms_untracked_work_after_a_recent_offer(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        (self.wt/'untracked.txt').write_text('unpublished work\n')
+        q = v.common.load_source('checkpoint_dead_pin',str(B/'dispatch-queue'))
+        self.assertIsNone(q.held_here(str(self.repo),cp.branch),'untracked-only work has no existing held pin')
+        cp.state.update(pid=None,turn_pid=None,started=1)
+        v.save(self.record,cp.state)
+        (cp.gd/cp.cp.WIP_PUSHED).write_text('recent mid-turn offer\n')
+        confirmed = c.rescue(self.root)
+        self.assertIn((cp.state['session'],str(self.wt),cp.branch),confirmed)
+        saved = json.loads(self.record.read_text())['snapshot']
+        self.assertTrue(saved['pushed'])
+        self.assertEqual(v.git(self.wt,'show',saved['sha']+':untracked.txt'),'unpublished work')
+
+    def test_failed_dead_rescue_confirms_nothing_until_publication_succeeds(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        (self.wt/'untracked.txt').write_text('unpublished work\n')
+        cp.state.update(pid=None,turn_pid=None,started=1)
+        v.save(self.record,cp.state)
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        self.assertEqual(c.rescue(self.root),set())
+        self.assertFalse(json.loads(self.record.read_text())['snapshot']['pushed'])
+        hook.unlink()
+        self.assertIn((cp.state['session'],str(self.wt),cp.branch),c.rescue(self.root))
+
+    def test_discard_opt_out_and_ignored_file_restore_guard(self):
+        cp = self.checkpoint()
+        (self.wt/'new file.txt').write_text('untracked\n')
+        cp.snapshot('cut')
+        (self.wt/'new file.txt').unlink()
+        self.assertIsNone(cp.restore(discard=True))
+        self.assertFalse((self.wt/'new file.txt').exists())
+        (self.wt/'.gitignore').write_text('new file.txt\n')
+        v.git(self.wt,'add','.gitignore'); v.git(self.wt,'commit','-qm','ignore local file')
+        # A path staged explicitly despite .gitignore must be saved too.
+        cp = self.checkpoint()
+        (self.wt/'new file.txt').write_text('saved\n')
+        v.git(self.wt,'add','-f','new file.txt'); cp.snapshot('new cut')
+        v.git(self.wt,'reset','-q','HEAD','--','new file.txt')
+        (self.wt/'new file.txt').write_text('local ignored\n')
+        with self.assertRaisesRegex(v.Held,'local file blocks'): cp.restore()
+        self.assertEqual((self.wt/'new file.txt').read_text(),'local ignored\n')
+
+    def test_changed_dead_host_preserves_a_successors_snapshot(self):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        cp = self.checkpoint()
+        head = v.git(self.wt,'rev-parse','HEAD')
+        (self.wt/'f.py').write_text('old host work\n')
+        old = cp.snapshot('old host')
+        successor = self.root/'successor'
+        r = cmd('git','clone','--branch',cp.branch,self.root/'origin.git',successor)
+        self.assertEqual(r.returncode,0,r.stderr)
+        other = c.Checkpoints(successor,self.checkpoint_cli,{},lambda: None)
+        self.assertIn(old['sha'],other.restore())
+        (successor/'f.py').write_text('successor work\n')
+        newer = other.snapshot('successor')
+        self.assertTrue(newer['pushed'],newer)
+        (self.wt/'f.py').write_text('changed old host work\n')
+        cp.state.update(pid=None,turn_pid=None,started=1)
+        cp.state.pop('checkpoint_remote',None)   # older receipts must be protected too
+        v.save(self.record,cp.state)
+        os.utime(cp.gd/cp.cp.WIP_PUSHED,(1,1))
+        c.rescue(self.root)
+        saved = json.loads(self.record.read_text())['snapshot']
+        self.assertFalse(saved['pushed'],saved)
+        self.assertTrue(saved['recovery_pushed'],saved)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',old['ref']).stdout.strip(),newer['sha'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['recovery_ref']).stdout.strip(),saved['sha'])
+        self.assertEqual(v.git(self.wt,'show',saved['recovery_ref']+':f.py'),'changed old host work')
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+
+    def test_a_successor_racing_the_remote_read_is_protected_by_the_lease(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('first snapshot\n')
+        old = cp.snapshot('first')
+        successor = v.git(self.wt,'commit-tree','HEAD^{tree}','-p','HEAD','-m','fixture: successor')
+        publish, raced = cp.cp.publish_wip, []
+        def race(*args, **kwargs):
+            if not kwargs.get('recovery'):
+                self.assertEqual(kwargs['expected'],old['sha'])
+                r = cmd('git','--git-dir',self.root/'origin.git','update-ref',old['ref'],successor)
+                self.assertEqual(r.returncode,0,r.stderr)
+            result = publish(*args,**kwargs)
+            if not kwargs.get('recovery'): raced.append(result)
+            return result
+        # The bare origin needs the successor object before moving its ref.
+        v.git(self.wt,'push','-q','origin',successor+':refs/wip/claude/fixture-successor')
+        (self.wt/'f.py').write_text('racing old host work\n')
+        with patch.object(cp.cp,'publish_wip',side_effect=race):
+            saved = cp.snapshot('racing rescue')
+        self.assertEqual(raced[0][0],3,raced)
+        self.assertFalse(saved['pushed'],saved)
+        self.assertTrue(saved['recovery_pushed'],saved)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',old['ref']).stdout.strip(),successor)
+
+    def test_a_legacy_dead_host_without_a_receipt_preserves_unknown_remote_work(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        successor = v.git(self.wt,'rev-parse','HEAD')
+        v.git(self.wt,'push','-q','origin',successor+':'+cp.cp.wip_ref(cp.branch))
+        (self.wt/'f.py').write_text('unrecorded old work\n')
+        cp.state.update(pid=None,turn_pid=None,started=1)
+        v.save(self.record,cp.state)
+        c.rescue(self.root)
+        saved = json.loads(self.record.read_text())['snapshot']
+        self.assertTrue(saved['recovery_pushed'],saved)
+        self.assertFalse(saved['pushed'],saved)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),successor)
+
+    def test_failed_push_is_retried_from_its_local_object_after_a_discard(self):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        cp = self.checkpoint()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('unfinished\n')
+        rec = cp.snapshot('cut continuation')
+        self.assertFalse(rec['pushed'],rec)
+        self.assertEqual(v.git(self.wt,'rev-parse',c.SAVED_REFS+cp.branch),rec['sha'])
+        v.git(self.wt,'checkout','--','f.py')
+        hook.unlink()
+        os.utime(cp.gd/cp.cp.WIP_PUSHED,(1,1))
+        cp.state.update(pid=None,turn_pid=None,started=1); v.save(self.record,cp.state)
+        c.rescue(self.root)
+        saved = json.loads(self.record.read_text())['snapshot']
+        self.assertEqual(saved['sha'],rec['sha'])
+        self.assertTrue(saved['pushed'],saved)
+        self.assertIn(saved['ref']+' at '+saved['sha'],json.loads(self.record.read_text())['end_reason'])
+
+    def test_rename_snapshot_preserves_both_paths_and_counts(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').rename(self.wt/'renamed\nfile.py')
+        v.git(self.wt,'add','-A')
+        rec = cp.snapshot('rename in progress')
+        self.assertTrue(rec['pushed'],rec)
+        self.assertEqual(rec['files'],2)
+        self.assertEqual(v.git(self.wt,'show',rec['sha']+':renamed\nfile.py'),'start')
+
+    def test_staged_deletion_stays_deleted_without_changing_the_index(self):
+        cp = self.checkpoint()
+        v.git(self.wt,'rm','f.py')
+        before = v.git(self.wt,'diff','--cached','--raw')
+        rec = cp.snapshot('file deleted mid-turn')
+        self.assertTrue(rec['pushed'],rec)
+        self.assertNotIn('f.py',v.git(self.wt,'ls-tree','-r','--name-only',rec['sha']).splitlines())
+        self.assertEqual(rec['deleted'],1)
+        self.assertEqual(v.git(self.wt,'diff','--cached','--raw'),before)
+
+    def test_a_file_becoming_a_directory_never_stages_its_protected_children(self):
+        cp = self.checkpoint()
+        head = v.git(self.wt,'rev-parse','HEAD')
+        (self.wt/'f.py').unlink()
+        (self.wt/'f.py').mkdir()
+        for rel in ('safe.txt', '.env.live', '_secrets/key'):
+            path = self.wt/'f.py'/rel
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text('unfinished\n')
+        saved = cp.snapshot('file became a directory')
+        self.assertTrue(saved['pushed'],saved)
+        files = v.git(self.wt,'ls-tree','-r','--name-only',saved['sha']).splitlines()
+        self.assertIn('f.py/safe.txt',files)
+        self.assertFalse(v.codex._fence().leave_names(files),files)
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+        self.assertEqual(v.git(self.wt,'diff','--cached','--name-only'),'')
+        shutil.rmtree(self.wt/'f.py')
+        v.git(self.wt,'checkout','--','f.py')
+        self.assertIn(saved['sha'],cp.restore())
+        self.assertEqual((self.wt/'f.py/safe.txt').read_text(),'unfinished\n')
+        self.assertFalse((self.wt/'f.py/.env.live').exists())
+        self.assertFalse((self.wt/'f.py/_secrets').exists())
+
+    def test_a_directory_becoming_a_file_or_link_snapshots_without_following_it(self):
+        cp = self.checkpoint()
+        folder = self.wt/'folder'
+        folder.mkdir()
+        (folder/'old.txt').write_text('old\n')
+        (self.wt/'.gitignore').write_text('*.ignored\n')
+        v.git(self.wt,'add','folder','.gitignore'); v.git(self.wt,'commit','-qm','fixture: tracked directory')
+        head = v.git(self.wt,'rev-parse','HEAD')
+        target = self.root/'outside'
+        target.mkdir()
+        (target/'old.txt').write_text('outside worktree\n')
+        for kind in ('file','link'):
+            with self.subTest(kind=kind):
+                shutil.rmtree(folder)
+                if kind == 'file':
+                    folder.write_text('unfinished\n')
+                else:
+                    folder.symlink_to(target,target_is_directory=True)
+                saved = cp.snapshot('directory became a '+kind)
+                self.assertTrue(saved['pushed'],saved)
+                files = v.git(self.wt,'ls-tree','-r','--name-only',saved['sha']).splitlines()
+                self.assertIn('folder',files)
+                self.assertNotIn('folder/old.txt',files)
+                self.assertEqual(v.git(self.wt,'show',saved['sha']+':folder'),
+                                 'unfinished' if kind == 'file' else str(target))
+                self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+                self.assertEqual(v.git(self.wt,'diff','--cached','--name-only'),'')
+                folder.unlink()
+                v.git(self.wt,'checkout','--','folder')
+                (folder/'keep.ignored').write_text('ignored local work\n')
+                with self.assertRaisesRegex(v.Held,'local file blocks'): cp.restore()
+                self.assertEqual((folder/'keep.ignored').read_text(),'ignored local work\n')
+                (folder/'keep.ignored').unlink()
+                self.assertIn(saved['sha'],cp.restore())
+                self.assertEqual(folder.is_symlink(),kind == 'link')
+                self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+                self.assertEqual(v.git(self.wt,'diff','--cached','--name-only'),'')
+                folder.unlink()
+                v.git(self.wt,'checkout','--','folder')
+
+    def test_an_existing_submodule_is_not_deleted_by_a_snapshot(self):
+        cp = self.checkpoint()
+        commit = v.git(self.wt,'rev-parse','HEAD')
+        (self.wt/'sub').mkdir()
+        v.git(self.wt,'update-index','--add','--cacheinfo','160000,'+commit+',sub')
+        v.git(self.wt,'commit','-qm','fixture: tracked submodule')
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('cut with a tracked submodule')
+        self.assertTrue(saved['pushed'],saved)
+        self.assertTrue(v.git(self.wt,'ls-tree',saved['sha'],'--','sub').startswith('160000 commit '+commit))
+
+    def test_a_first_spaced_snapshot_rechecks_a_racing_offer(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        publish = cp.cp.publish_wip
+        def raced(*args, **kwargs):
+            self.assertTrue(kwargs['spaced'])
+            (cp.gd/cp.cp.WIP_PUSHED).write_text('another offer\n')
+            return publish(*args,**kwargs)
+        with patch.object(cp.cp,'publish_wip',side_effect=raced):
+            saved = cp.snapshot('mid-turn',spaced=True)
+        self.assertFalse(saved['pushed'])
+        self.assertIn('within PUSH_EVERY',saved['push_note'])
+        self.assertNotEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify',saved['ref']).returncode,0)
+
+    def test_an_older_snapshot_does_not_restore_over_a_later_curation(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n'); cp.snapshot('old cut')
+        v.git(self.wt,'checkout','--','f.py')
+        stamp = '@%d +0000' % (time.time()+5)
+        r = cmd('git','-C',self.wt,'commit-tree','HEAD^{tree}','-p','main','-m','fixture: later curation',
+                env=dict(os.environ,GIT_AUTHOR_DATE=stamp,GIT_COMMITTER_DATE=stamp))
+        self.assertEqual(r.returncode,0,r.stderr)
+        v.git(self.wt,'update-ref','HEAD',r.stdout.strip())
+        self.assertIsNone(cp.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        # never dropped by a clock compare: kept under its recovery ref, and the first prompt names it
+        self.assert_recovered(cp,'diverges from the branch')
+
+    def test_a_watcher_taint_reaches_the_launcher_without_more_git(self):
+        cp = self.checkpoint()
+        cp.cp.PUSH_EVERY = .01
+        observed = threading.Event()
+        def tainted(*args, **kwargs):
+            observed.set()
+            raise v.Tainted('fixture: git trust changed')
+        import vendorcheckpoint as c
+        with patch.object(cp,'snapshot',side_effect=tainted), \
+                patch.object(c,'code_trust',wraps=c.code_trust) as trust:
+            with self.assertRaises(v.Tainted), cp.during_turn():
+                self.assertTrue(observed.wait(5),'the checkpoint watcher never ran')
+            self.assertEqual(trust.call_count,1,'after the watcher taints, the launcher runs no more git')
+
+    def test_unreadable_git_trust_is_held_without_any_snapshot_git(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        cp.trust = 'fixture baseline'
+        with patch.object(c,'code_trust',side_effect=PermissionError('fixture: hook unreadable')) as trust, \
+                patch.object(cp,'command') as git:
+            with self.assertRaises(v.Tainted): cp.snapshot('mid-turn')
+            with self.assertRaises(v.Tainted): cp.snapshot('end')
+            self.assertEqual(trust.call_count,1)
+            git.assert_not_called()
+        cp = self.checkpoint()
+        with patch.object(c,'code_trust',side_effect=PermissionError('fixture: hook unreadable')), \
+                self.assertRaises(v.Tainted), cp.during_turn():
+            self.fail('an unreadable baseline must refuse before starting the CLI')
+
+    def test_requeue_saves_a_snapshot_without_committing_or_rewriting_the_brief(self):
+        cp = self.checkpoint()
+        state = cp.state
+        state.update(pid=None,turn_pid=None,ended=10,ending='requeued by fixture')
+        v.save(self.record,state)
+        head, brief = v.git(self.wt,'rev-parse','HEAD'), self.brief.read_bytes()
+        (self.wt/'f.py').write_text('unfinished\n')
+        q = v.common.load_source('checkpoint_requeue',str(B/'dispatch-queue'))
+        out = []
+        self.assertEqual(q.cut_run(None,state,'laptop','now','by hand',out,record=self.record),head)
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+        self.assertEqual(self.brief.read_bytes(),brief)
+        self.assertTrue(json.loads(self.record.read_text())['snapshot']['pushed'])
+        self.assertIn('no cut-turn commit',out[0])
+
+    def test_requeue_replay_waits_for_the_vendor_snapshot_and_retries_a_failed_push(self):
+        cp = self.checkpoint()
+        state = cp.state
+        state.update(pid=None,turn_pid=None,ended=10,ending='requeued by fixture')
+        v.save(self.record,state)
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        (self.wt/'f.py').write_text('unfinished\n')
+        head = v.git(self.wt,'rev-parse','HEAD')
+        q = v.common.load_source('checkpoint_owed',str(B/'dispatch-queue'))
+        op = {'key':'shop/build','hold':{'wt':str(self.wt),'branch':'claude/laptop/build','record':str(self.record),'tip':head}}
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        self.assertIn('vendor snapshot is owed',q.hold_waits(op))
+        self.assertFalse(json.loads(self.record.read_text())['snapshot']['pushed'])
+        hook.unlink()
+        self.assertIsNone(q.hold_waits(op))
+        self.assertTrue(json.loads(self.record.read_text())['snapshot']['pushed'])
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+
+    def test_a_completed_turn_consumes_its_snapshot_before_curation(self):
+        r = self.checkpoint_launch('completed')
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        state = json.loads(self.record.read_text())
+        self.assertTrue(state['snapshot']['consumed'],state)
+        cp = self.checkpoint()
+        side = cmd('git','--git-dir',self.root/'origin.git','show','-s','--format=%B',cp.cp.wip_ref(cp.branch)).stdout
+        self.assertNotIn('Regatta-Vendor-Snapshot: 1',side)
+        self.assertIsNone(cp.restore(),'a completed and curated build never restores a stale partial turn')
+
+    def adopted_checkpoint(self, keep_receipt=False):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        old = self.checkpoint()
+        old.state['turns'] = 7
+        (self.wt/'f.py').write_text('adopted unfinished work\n')
+        saved = old.snapshot('old host turn seven')
+        if not keep_receipt:
+            (old.gd/'vendor-snapshot.json').unlink()
+        state = dict(session='resumed',branch=old.branch,wt=str(self.wt),mode='vendor',
+                     agent=self.checkpoint_cli,turns=0,started=100)
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: v.save(self.record,state))
+        self.assertIn(saved['sha'],cp.restore())
+        v.git(self.wt,'commit','-qam','fixture: completed adopted work')
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        state.update(turns=1,completed_turn=1)
+        return cp,saved
+
+    def test_a_short_resumed_turn_retires_its_adopted_snapshot_without_a_receipt(self):
+        cp,saved = self.adopted_checkpoint()
+        self.assertFalse((cp.gd/'vendor-snapshot.json').exists())
+        cp.completed()
+        self.assertTrue(cp.state['restored_snapshot']['consumed'])
+        self.assertTrue(cp.state['snapshot_completion']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+
+    def test_a_short_resumed_turn_retires_a_receipt_from_another_turn_number(self):
+        cp,saved = self.adopted_checkpoint(keep_receipt=True)
+        self.assertEqual(cp.receipt()['turn'],7)
+        cp.completed()
+        self.assertTrue(cp.receipt()['consumed'])
+        self.assertTrue(cp.state['restored_snapshot']['consumed'])
+        self.assertNotEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+
+    def owed_completion(self):
+        cp,saved = self.adopted_checkpoint()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        cp.completed()
+        self.assertFalse(cp.state['snapshot_completion']['consumed'])
+        self.assertFalse(cp.state['restored_snapshot']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+        hook.unlink()
+        return cp,saved
+
+    def test_clean_finalization_retries_a_failed_completion_publication(self):
+        import vendorcheckpoint as c
+        cp,saved = self.owed_completion()
+        state = json.loads(self.record.read_text())
+        state.pop('snapshot_completion')   # the owed completion must survive outside in-memory state too
+        resumed = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: v.save(self.record,state))
+        resumed.snapshot('clean finalization')
+        self.assertTrue(resumed.completion()['consumed'])
+        self.assertTrue(state['restored_snapshot']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+
+    def test_failed_completion_keeps_its_own_snapshot_unconsumed_until_acknowledged(self):
+        cp = self.checkpoint()
+        cp.state['turns'] = 1
+        (self.wt/'f.py').write_text('finished turn work\n')
+        saved = cp.snapshot('mid-turn')
+        v.git(self.wt,'commit','-qam','fixture: completed turn')
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        cp.state['completed_turn'] = 1
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        cp.completed()
+        self.assertFalse(cp.receipt().get('consumed'))
+        self.assertFalse(cp.completion()['consumed'])
+        hook.unlink()
+        cp.snapshot('clean finalization')
+        self.assertTrue(cp.receipt()['consumed'])
+        self.assertTrue(cp.completion()['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+
+    def test_rescue_retries_a_failed_completion_publication(self):
+        import vendorcheckpoint as c
+        cp,saved = self.owed_completion()
+        cp.state.update(pid=None,turn_pid=None,ended=200)
+        v.save(self.record,cp.state)
+        os.utime(cp.gd/cp.cp.WIP_PUSHED,(1,1))
+        c.rescue(self.root)
+        state = json.loads(self.record.read_text())
+        self.assertTrue(state['snapshot_completion']['consumed'])
+        self.assertTrue(state['restored_snapshot']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+
+    def test_requeue_waits_for_completion_publication(self):
+        import vendorcheckpoint as c
+        cp,saved = self.owed_completion()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        cp.state.update(pid=None,turn_pid=None,ended=200,outcome='failed',turns=1,exit=1)
+        v.save(self.record,cp.state)
+        head = v.git(self.wt,'rev-parse','HEAD')
+        with self.assertRaisesRegex(v.Refused,'retirement.*publication is owed'):
+            c.requeue(self.record)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+        hook.unlink()
+        self.assertEqual(c.requeue(self.record),head)
+        self.assertTrue(json.loads(self.record.read_text())['snapshot_completion']['consumed'])
+
+    def test_finalization_records_owed_completion_publication(self):
+        cp,saved = self.owed_completion()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        self.assertIsNone(cp.attempt('run ended: failed'))
+        state = json.loads(self.record.read_text())
+        self.assertIn('retirement publication is owed',state['checkpoint_error'])
+        self.assertFalse(state['snapshot_completion']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+        hook.unlink()
+        self.assertIsNone(cp.attempt('dead-worktree rescue'))
+        self.assertIsNone(cp.state['checkpoint_error'])
+        self.assertTrue(cp.completion()['consumed'])
+
+    def test_completion_retry_never_overwrites_a_successors_snapshot(self):
+        cp,saved = self.owed_completion()
+        successor = v.git(self.wt,'commit-tree','HEAD^{tree}','-p','HEAD','-m','fixture: successor')
+        v.git(self.wt,'push','-q','--force-with-lease='+saved['ref']+':'+saved['sha'],
+              'origin',successor+':'+saved['ref'])
+        cp.retry_pending(spaced=False)
+        self.assertTrue(cp.completion()['superseded'])
+        self.assertFalse(cp.completion()['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),successor)
+
+    def test_a_refused_restore_grants_no_lease_to_replace_the_refused_snapshot(self):
+        import vendorcheckpoint as c
+        old = self.checkpoint()
+        (self.wt/'f.py').write_text('remote unfinished work\n')
+        saved = old.snapshot('remote cut')
+        (self.wt/'f.py').write_text('different local work\n')
+        state = dict(session='refused-adopter')
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: None)
+        with self.assertRaisesRegex(v.Held,'local work differs'): cp.restore()
+        self.assertEqual(state['checkpoint_observed'],saved['sha'])
+        self.assertEqual(cp.expected_remote(),'')
+        kept = cp.snapshot('rescue after refused restoration')
+        self.assertFalse(kept['pushed'])
+        self.assertTrue(kept['recovery_pushed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+
+    def test_discard_observes_and_authorizes_replacement_of_the_remote_snapshot(self):
+        import vendorcheckpoint as c
+        old = self.checkpoint()
+        (self.wt/'f.py').write_text('discarded remote work\n')
+        saved = old.snapshot('remote cut')
+        v.git(self.wt,'checkout','--','f.py')
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='discarder'),lambda: None)
+        self.assertIsNone(cp.restore(discard=True))
+        self.assertEqual(cp.state['checkpoint_observed'],saved['sha'])
+        self.assertEqual(cp.expected_remote(),v.git(self.wt,'rev-parse','HEAD'))
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        (self.wt/'f.py').write_text('new work after explicit discard\n')
+        replacement = cp.snapshot('replacement work')
+        self.assertTrue(replacement['pushed'],replacement)
+        self.assertNotIn('recovery_ref',replacement)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),replacement['sha'])
+
+    def test_discard_retires_an_unpublished_local_snapshot(self):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        old = self.checkpoint()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('discarded unfinished work\n')
+        saved = old.snapshot('unpublished cut')
+        self.assertFalse(saved['pushed'])
+        hook.unlink()
+        v.git(self.wt,'checkout','--','f.py')
+        state = dict(session='discarder',turns=0)
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: v.save(self.record,state))
+        self.assertIsNone(cp.restore(discard=True))
+        cp.snapshot('clean finalization')
+        self.assertTrue(cp.receipt().get('consumed'),'finalization must never re-offer discarded local work')
+        self.assertEqual(v.git(self.wt,'rev-parse',c.SAVED_REFS+cp.branch),saved['sha'],
+                         'retirement keeps the old local object available for inspection')
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+        self.assertIsNone(cp.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+
+    def test_discard_publication_must_finish_before_a_new_turn(self):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        old = self.checkpoint()
+        (self.wt/'f.py').write_text('discarded remote work\n')
+        saved = old.snapshot('published cut')
+        v.git(self.wt,'checkout','--','f.py')
+        state = dict(session='discarder',turns=0)
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: v.save(self.record,state))
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        with self.assertRaisesRegex(v.Refused,'discard.*publication is owed'):
+            cp.restore(discard=True)
+        self.assertFalse(cp.completion()['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),saved['sha'])
+        restart = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='default-restart'),lambda: None)
+        with self.assertRaisesRegex(v.Refused,'retirement.*publication is owed'):
+            restart.restore()
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        hook.unlink()
+        state.update(pid=None,turn_pid=None,started=1,mode='vendor',agent=self.checkpoint_cli,
+                     wt=str(self.wt),branch=cp.branch)
+        v.save(self.record,state)
+        os.utime(cp.gd/cp.cp.WIP_PUSHED,(1,1))
+        c.rescue(self.root)
+        state = json.loads(self.record.read_text())
+        self.assertTrue(state['snapshot_completion']['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),
+                         v.git(self.wt,'rev-parse','HEAD'))
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,lambda: v.save(self.record,state))
+        self.assertIsNone(cp.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+
+    def test_default_restart_waits_for_an_unpublished_local_discard(self):
+        import vendorcheckpoint as c
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/claude/laptop/build')
+        old = self.checkpoint()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('discarded local work\n')
+        saved = old.snapshot('unpublished cut')
+        self.assertFalse(saved['pushed'])
+        v.git(self.wt,'checkout','--','f.py')
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='discarder'),lambda: None)
+        with self.assertRaises(v.Refused): cp.restore(discard=True)
+        restart = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='default-restart'),lambda: None)
+        before = v.git(self.wt,'rev-parse','HEAD'),v.git(self.wt,'diff','--cached','--raw')
+        with self.assertRaisesRegex(v.Refused,'retirement.*publication is owed'):
+            restart.restore()
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        self.assertEqual((v.git(self.wt,'rev-parse','HEAD'),v.git(self.wt,'diff','--cached','--raw')),before)
+        hook.unlink()
+        self.assertIsNone(restart.restore())
+        self.assertTrue(restart.completion()['consumed'])
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+
+    def test_a_cut_fix_restores_over_the_launchers_brief_restore_commit(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('cut fix turn')
+        v.git(self.wt,'checkout','--','f.py')
+        with self.brief.open('a') as f: f.write('\nRestored dispatch brief.\n')
+        v.git(self.wt,'add',str(self.brief)); v.git(self.wt,'commit','-qm','Docs: restore the dispatch brief for a stopped build')
+        branch = v.git(self.wt,'rev-parse','HEAD')
+        command = cp.command
+        def old_git(*args, **kwargs):
+            return b'git version 2.37.1\n' if args == ('version',) else command(*args,**kwargs)
+        with patch.object(cp,'command',side_effect=old_git), self.assertRaisesRegex(v.Held,'git 2.38'):
+            cp.restore()
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        prompt = cp.restore()
+        self.assertIn(saved['sha'],prompt)
+        self.assertEqual((self.wt/'f.py').read_text(),'unfinished\n')
+        self.assertIn('Restored dispatch brief.',self.brief.read_text())
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),branch)
+
+    def test_an_unrelated_descendant_keeps_its_work_and_restores_the_snapshot(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('cut before another commit')
+        v.git(self.wt,'checkout','--','f.py')
+        (self.wt/'unrelated.txt').write_text('new committed work\n')
+        v.git(self.wt,'add','unrelated.txt'); v.git(self.wt,'commit','-qm','fixture: unrelated descendant')
+        head = v.git(self.wt,'rev-parse','HEAD')
+        self.assertIn(saved['sha'],cp.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'unfinished\n')
+        self.assertEqual((self.wt/'unrelated.txt').read_text(),'new committed work\n')
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+        self.assertEqual(v.git(self.wt,'diff','--cached','--name-only'),'')
+
+    def test_an_after_merge_keeps_both_parents_work_and_restores_the_snapshot(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('cut before --after')
+        v.git(self.wt,'checkout','--','f.py')
+        (self.repo/'after.txt').write_text('dependency work\n')
+        self.git('add','after.txt'); self.git('commit','-qm','fixture: dependency')
+        v.git(self.wt,'merge','--no-ff','-m','fixture: --after merge','main')
+        head = v.git(self.wt,'rev-parse','HEAD')
+        self.assertEqual(len(v.git(self.wt,'rev-list','--parents','-n','1',head).split()),3)
+        self.assertIn(saved['sha'],cp.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'unfinished\n')
+        self.assertEqual((self.wt/'after.txt').read_text(),'dependency work\n')
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+
+    def test_a_conflicting_descendant_holds_without_changing_its_work(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        cp.snapshot('cut before conflict')
+        (self.wt/'f.py').write_text('different committed work\n')
+        v.git(self.wt,'commit','-qam','fixture: conflicting descendant')
+        head = v.git(self.wt,'rev-parse','HEAD')
+        self.assertIsNone(cp.restore(),'no hold: a conflicting snapshot goes to its recovery ref')
+        self.assertEqual((self.wt/'f.py').read_text(),'different committed work\n')
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+        self.assertEqual(v.git(self.wt,'status','--porcelain'),'')
+        self.assert_recovered(cp,'conflicts with the advanced branch')
+
+    def test_incorporated_saved_changes_are_skipped_even_with_other_committed_work(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('cut before incorporation')
+        v.git(self.wt,'commit','-qam','fixture: incorporates saved change')
+        (self.wt/'unrelated.txt').write_text('new committed work\n')
+        v.git(self.wt,'add','unrelated.txt'); v.git(self.wt,'commit','-qm','fixture: other work')
+        with patch.object(cp,'restore_tree') as restore:
+            self.assertIsNone(cp.restore())
+        restore.assert_not_called()
+        self.finish_incorporated_snapshot(cp,saved)
+
+    def finish_incorporated_snapshot(self, cp, saved):
+        self.assertEqual(cp.state['restored_snapshot']['sha'],saved['sha'])
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        cp.state.update(turns=1,completed_turn=1)
+        cp.completed()
+        cp.snapshot('clean finalization')
+        self.assertTrue(cp.receipt()['consumed'])
+        side = cmd('git','--git-dir',self.root/'origin.git','show','-s','--format=%B',saved['ref']).stdout
+        self.assertNotIn('Regatta-Vendor-Snapshot: 1',side)
+
+    def test_matching_tree_adopts_its_snapshot_for_retirement(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('incorporated work\n')
+        saved = cp.snapshot('cut before incorporation')
+        v.git(self.wt,'commit','-qam','fixture: incorporates saved tree')
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        self.assertIsNone(cp.restore())
+        self.finish_incorporated_snapshot(cp,saved)
+
+    def test_sweep_calls_rescue_before_claiming_and_still_tends_on_refusal(self):
+        q = v.common.load_source('checkpoint_queue',str(B/'dispatch-queue'))
+        calls = []
+        with patch.object(q,'primary_ff_soon'), patch.object(q,'vendor_tend',side_effect=lambda: calls.append('rescue')), \
+                patch.object(q,'_sweep',side_effect=lambda *args,**kwargs: calls.append('claim') or 0), \
+                patch.object(q,'words_tend'), patch.object(q,'rotation_tend'):
+            self.assertEqual(q.cmd_sweep(None,None),0)
+        self.assertEqual(calls,['rescue','claim'])
+
+    def test_rescue_refuses_a_stale_builder_registry(self):
+        import vendorcheckpoint as cp
+        q = v.common.load_source('checkpoint_registry',str(B/'dispatch-queue'))
+        rc = SimpleNamespace(builder_refresh=lambda: ('waiting','registry copy unreadable'))
+        with patch.object(q,'rc_mod',return_value=rc), patch.object(q,'event') as event, patch.object(cp,'rescue') as rescue:
+            q.vendor_tend()
+        rescue.assert_not_called()
+        self.assertIn('not current',event.call_args.kwargs['why'])
+
+
+    # ---- the landing review's fix round (2026-12-04) ----
+
+    def assert_recovered(self, cp, why):
+        rec = cp.state['snapshot_recovery']
+        self.assertIn(why, rec['why'])
+        self.assertTrue(rec['pushed'], rec)
+        self.assertEqual(rec['ref'], 'refs/wip/claude/recovery-' + rec['sha'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',rec['ref']).stdout.strip(), rec['sha'])
+        self.assertEqual(json.loads(self.record.read_text())['snapshot_recovery']['ref'], rec['ref'])
+        self.assertIn(rec['ref'], cp.recovery_note())
+        return rec
+
+    def test_a_hook_planted_during_the_turn_never_runs(self):
+        r = self.checkpoint_launch('plant')
+        state = json.loads(self.record.read_text())
+        self.assertFalse((self.root/'proof').exists(), 'a planted hook ran: ' + (self.root/'proof').read_text()
+                         if (self.root/'proof').exists() else '')
+        self.assertTrue(state['checkpoint_unsafe'], state)
+        side = cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify','refs/wip/claude/laptop/build')
+        self.assertNotEqual(side.returncode, 0, 'a tainted turn published its snapshot: ' + r.stdout)
+
+    def test_live_turn_plumbing_runs_no_hook_filter_or_signer(self):
+        # the trust check passed, then the turn planted code in the git dir: the snapshot's own git still runs none of it
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        common = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))
+        marker = self.root/'ran'
+        for name in ('reference-transaction','post-index-change','pre-push','post-commit'):
+            hook = common/'hooks'/name
+            hook.parent.mkdir(parents=True,exist_ok=True)
+            hook.write_text('#!/bin/sh\necho %s >> "%s"\n' % (name, marker)); hook.chmod(0o755)
+        signer = self.root/'signer'
+        signer.write_text('#!/bin/sh\necho gpg >> "%s"\nexit 1\n' % marker); signer.chmod(0o755)
+        for key, value in (('filter.planted.clean','sh -c "echo filter >> %s; cat"' % marker),
+                           ('filter.planted.required','true'),('commit.gpgSign','true'),('gpg.program',str(signer))):
+            v.git(self.wt,'config',key,value)
+        (self.wt/'.gitattributes').write_text('* filter=planted\n')
+        (self.wt/'f.py').write_text('unfinished\n')
+        (self.wt/'linked').symlink_to('f.py')
+        cp.trust = c.code_trust(self.wt)
+        cp.in_turn = True
+        with patch.object(c,'code_trust',return_value=cp.trust):
+            rec = cp.snapshot('mid-turn',local=True)
+        self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else '')
+        self.assertFalse(rec['pushed'])
+        self.assertEqual(v.git(self.wt,'rev-parse',c.SAVED_REFS+cp.branch),rec['sha'])
+        self.assertEqual(v.git(self.wt,'show',rec['sha']+':f.py'),'unfinished')
+        self.assertTrue(v.git(self.wt,'ls-tree',rec['sha'],'--','linked').startswith('120000 '))
+        side = cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify',rec['ref'])
+        self.assertNotEqual(side.returncode,0,'a live turn snapshot is never pushed')
+
+    def test_a_sibling_branch_write_mid_turn_does_not_taint_but_a_hook_does(self):
+        cp = self.checkpoint()
+        common = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))
+        with cp.during_turn():
+            v.git(self.repo,'config','branch.claude/laptop/other.remote','origin')   # a sibling's push -u
+            v.git(self.repo,'config','branch.claude/laptop/other.merge','refs/heads/other')
+            cp.trusted()
+        self.assertFalse(cp.tainted)
+        # outside a live turn, another process's change to a code key is adopted, never the turn's
+        v.git(self.repo,'config','merge.fixture.driver','true %A')
+        cp.trusted()
+        self.assertEqual(cp.state['checkpoint_trust'],cp.trust)
+        with self.assertRaises(v.Tainted), cp.during_turn():
+            hook = common/'hooks/pre-push'
+            hook.parent.mkdir(parents=True,exist_ok=True)
+            hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+
+    def test_rescue_compares_against_the_runs_last_check_not_its_turn_start(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        with cp.during_turn():
+            (self.wt/'f.py').write_text('unfinished\n')
+        v.git(self.repo,'config','branch.claude/laptop/other.remote','origin')   # hours later, a sibling's push -u
+        cp.state.update(pid=None,turn_pid=None,started=1); v.save(self.record,cp.state)
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        self.assertIn(key,c.rescue(self.root))
+        hook = Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))/'hooks/pre-push'
+        hook.parent.mkdir(parents=True,exist_ok=True)
+        hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('changed after the run\n')
+        rescued = c.rescue(self.root)
+        self.assertNotIn(key,rescued)
+        self.assertIn('changed since the run',rescued.why[key])
+
+    def test_rescue_and_requeue_refuse_a_record_without_a_trust_digest(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        state = {k: val for k, val in cp.state.items() if k != 'checkpoint_trust'}
+        state.update(pid=None,turn_pid=None,started=1,ended=10,checkpoint_error='fixture: final snapshot failed')
+        v.save(self.record,state)
+        rescued = c.rescue(self.root)
+        self.assertNotIn(key,rescued)
+        self.assertIn('no git trust digest',rescued.why[key])
+        with self.assertRaisesRegex(v.Held,'no git trust digest'):
+            c.requeue(self.record)
+        side = cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify','refs/wip/claude/laptop/build')
+        self.assertNotEqual(side.returncode,0)
+
+    def test_rescue_skips_a_pre_feature_record_and_a_taint_hold(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        old = {k: val for k, val in cp.state.items() if k not in ('checkpoint_trust','completed_turn')}
+        old.update(pid=None,turn_pid=None,started=1)
+        v.save(self.record,old)
+        rescued = c.rescue(self.root)
+        self.assertNotIn(key,rescued)
+        self.assertIn('before vendor checkpoints',rescued.why[key])
+        held = dict(cp.state,pid=None,turn_pid=None,started=1,ended=10,outcome='held',
+                    end_reason='held: an agy turn changed the git dir\'s config or hooks',checkpoint_error='x')
+        v.save(self.record,held)
+        rescued = c.rescue(self.root)
+        self.assertNotIn(key,rescued)
+        self.assertIn('unsafe worktree',rescued.why[key])
+        with self.assertRaisesRegex(v.Held,'unsafe worktree'):
+            c.requeue(self.record)
+        side = cmd('git','--git-dir',self.root/'origin.git','rev-parse','--verify','refs/wip/claude/laptop/build')
+        self.assertNotEqual(side.returncode,0)
+
+    def test_a_gone_worktree_confirms_and_a_settled_end_is_never_resnapshot(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        (self.wt/'f.py').write_text('unfinished\n')
+        cp.state.update(pid=None,turn_pid=None,started=1,ended=10,outcome='failed')
+        cp.attempt('run ended: failed')
+        self.assertTrue(cp.state['snapshot']['pushed'])
+        v.save(self.record,cp.state)
+        before = self.record.read_bytes()
+        with patch.object(c.Checkpoints,'attempt',side_effect=AssertionError('re-snapshot of a settled end')):
+            self.assertIn(key,c.rescue(self.root))
+            self.assertIn(key,c.rescue(self.root))
+        self.assertEqual(self.record.read_bytes(),before,'nothing changed: nothing written')
+        gone = dict(cp.state,wt=str(self.root/'removed-worktree'),ended=None,snapshot=None)
+        v.save(self.record,gone)
+        self.assertIn((gone['session'],gone['wt'],gone['branch']),c.rescue(self.root))
+
+    def test_a_dead_worktree_rescued_once_is_skipped_while_unchanged(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        key = (cp.state['session'],str(self.wt),cp.branch)
+        (self.wt/'f.py').write_text('unfinished\n')
+        cp.state.update(pid=None,turn_pid=None,started=1); v.save(self.record,cp.state)
+        self.assertIn(key,c.rescue(self.root))
+        first = json.loads(self.record.read_text())
+        self.assertTrue(first['snapshot']['pushed'])
+        self.assertTrue(first['rescue_fingerprint'])
+        with patch.object(c.Checkpoints,'attempt',side_effect=AssertionError('re-snapshot of an unchanged worktree')):
+            self.assertIn(key,c.rescue(self.root))
+        time.sleep(.01)
+        (self.wt/'f.py').write_text('changed unfinished\n')
+        self.assertIn(key,c.rescue(self.root))
+        self.assertNotEqual(json.loads(self.record.read_text())['snapshot']['sha'],first['snapshot']['sha'])
+
+    def test_rescue_writes_only_its_own_keys_over_a_later_writer(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        cp.state.update(pid=None,turn_pid=None,started=1,end_reason='vendor run died'); v.save(self.record,cp.state)
+        real = c.Checkpoints.attempt
+        def later_writer(self_cp, *args, **kwargs):
+            d = json.loads(record.read_text())
+            d.update(handover='fixture: a later --handover', end_reason='requeued by fixture: REQUEUED')
+            v.save(record,d)
+            return real(self_cp,*args,**kwargs)
+        record = self.record
+        with patch.object(c.Checkpoints,'attempt',autospec=True,side_effect=later_writer):
+            c.rescue(self.root)
+        d = json.loads(self.record.read_text())
+        self.assertEqual(d['handover'],'fixture: a later --handover')
+        self.assertTrue(d['end_reason'].startswith('requeued by fixture: REQUEUED; snapshot refs/wip/'),d['end_reason'])
+        self.assertTrue(d['snapshot']['pushed'])
+
+    def test_a_setext_heading_is_no_conflict_marker(self):
+        cp = self.checkpoint()
+        (self.wt/'README.md').write_text('Title\n=======\n\nSection\n-------\n')
+        rec = cp.snapshot('markdown heading')
+        self.assertTrue(rec['pushed'],rec)
+        (self.wt/'f.py').write_text('<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n')
+        with self.assertRaisesRegex(v.Refused,'conflict markers in f.py'): cp.snapshot('real conflict')
+
+    def test_a_divergent_snapshot_is_recovered_and_the_build_starts_from_the_tip(self):
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('unfinished\n')
+        saved = cp.snapshot('old cut')
+        v.git(self.wt,'checkout','--','f.py')
+        # an older snapshot time than the curation's, as another host's clock may give: still kept, never dropped
+        r = cmd('git','-C',self.wt,'commit-tree','HEAD^{tree}','-p','main','-m','fixture: rewritten branch',
+                env=dict(os.environ,GIT_AUTHOR_DATE='@1000000000 +0000',GIT_COMMITTER_DATE='@1000000000 +0000'))
+        self.assertEqual(r.returncode,0,r.stderr)
+        v.git(self.wt,'update-ref','HEAD',r.stdout.strip())
+        head = v.git(self.wt,'rev-parse','HEAD')
+        self.assertIsNone(cp.restore())
+        self.assertEqual(v.git(self.wt,'rev-parse','HEAD'),head)
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        rec = self.assert_recovered(cp,'diverges from the branch')
+        self.assertEqual(rec['sha'],saved['sha'])
+        self.assertEqual(cp.expected_remote(),saved['sha'],'its published copy may be replaced once kept')
+        again = self.checkpoint()   # a second start meets the same snapshot: its recovery ref is already on origin
+        self.assertIsNone(again.restore())
+        self.assertTrue(again.state['snapshot_recovery']['pushed'],again.state['snapshot_recovery'])
+
+    def test_a_cut_continuation_is_retired_at_a_clean_end_and_never_restored(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        cp.state.update(turns=2,completed_turn=1)
+        (self.wt/'f.py').write_text('half-done continuation\n')
+        saved = cp.discarded(cp.snapshot('cut continuation',fresh=True))
+        self.assertTrue(saved['pushed'])
+        v.git(self.wt,'checkout','--','f.py')   # discard_continuation's reset
+        head = v.git(self.wt,'rev-parse','HEAD')
+        cp.completed()
+        self.assertTrue(cp.receipt()['consumed'])
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),head)
+        recovery = 'refs/wip/claude/recovery-'+saved['sha']
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',recovery).stdout.strip(),saved['sha'])
+        nxt = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='next build'),lambda: None)
+        self.assertIsNone(nxt.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+
+    def test_another_host_never_restores_a_cut_continuation_left_on_the_side_ref(self):
+        import vendorcheckpoint as c
+        cp = self.checkpoint()
+        (self.wt/'f.py').write_text('half-done continuation\n')
+        saved = cp.snapshot('cut continuation',fresh=True)   # the launcher died before its clean end retired it
+        v.git(self.wt,'checkout','--','f.py')
+        (cp.gd/'vendor-snapshot.json').unlink()
+        nxt = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='other host'),lambda: None)
+        self.assertIsNone(nxt.restore())
+        self.assertEqual((self.wt/'f.py').read_text(),'start\n')
+        self.assertEqual(nxt.state['snapshot_recovery']['sha'],saved['sha'])
+        self.assertIn('cut continuation',nxt.recovery_note())
+
+    def test_a_signal_during_completion_stops_the_run(self):
+        cp,saved = self.adopted_checkpoint()
+        with patch.object(cp.cp,'publish_wip',side_effect=v.Refused('launcher stopped by signal 15')):
+            with self.assertRaisesRegex(v.Refused,'launcher stopped by signal 15'):
+                cp.completed()
+        with patch.object(cp,'snapshot',side_effect=v.Refused('launcher stopped by signal 15')):
+            with self.assertRaisesRegex(v.Refused,'launcher stopped by signal 15'):
+                cp.attempt('run ended: failed')
+
+    def test_every_state_write_holds_the_launchers_lock(self):
+        import vendorcheckpoint as c
+        lock = threading.RLock()
+        state = json.loads(self.record.read_text())
+        state.update(branch='claude/laptop/build',wt=str(self.wt),mode='vendor',agent=self.checkpoint_cli,turns=1)
+        saves = []
+        def save():
+            self.assertTrue(lock._is_owned(),'a save outside the state lock')
+            saves.append(json.dumps(state))
+        cp = c.Checkpoints(self.wt,self.checkpoint_cli,state,save,lock=lock)
+        (self.wt/'f.py').write_text('unfinished\n')
+        with cp.during_turn():
+            cp.snapshot('mid-turn',local=True)
+        cp.attempt('run ended: failed')
+        self.assertGreater(len(saves),3)
+
+    def test_a_restart_with_owed_retirement_is_held_on_this_host(self):
+        import vendorcheckpoint as c
+        cp,saved = self.owed_completion()
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        restart = c.Checkpoints(self.wt,self.checkpoint_cli,dict(session='restart'),lambda: None)
+        with self.assertRaisesRegex(v.Held,'retirement publication is owed'):
+            restart.restore()
+
+    def test_a_superseded_completion_consumes_its_snapshot_for_good(self):
+        cp = self.checkpoint()
+        v.git(self.wt,'push','-q','origin','HEAD:refs/heads/'+cp.branch)
+        cp.state['turns'] = 1
+        hook = self.root/'origin.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n'); hook.chmod(0o755)
+        (self.wt/'f.py').write_text('finished turn work\n')
+        saved = cp.snapshot('mid-turn')
+        self.assertFalse(saved['pushed'])
+        v.git(self.wt,'commit','-qam','fixture: completed turn')
+        cp.state['completed_turn'] = 1
+        cp.completed()
+        self.assertFalse(cp.completion()['consumed'])
+        hook.unlink()
+        successor = v.git(self.wt,'commit-tree','HEAD^{tree}','-p','HEAD','-m','fixture: successor')
+        v.git(self.wt,'push','-q','origin',successor+':'+saved['ref'])
+        cp.retry_pending(spaced=False)
+        self.assertTrue(cp.completion()['superseded'])
+        self.assertTrue(cp.receipt()['consumed'])
+        with patch.object(cp,'offer',side_effect=AssertionError('re-offered a superseded snapshot')):
+            cp.retry_pending(spaced=False)
+        self.assertEqual(cmd('git','--git-dir',self.root/'origin.git','rev-parse',saved['ref']).stdout.strip(),successor)
+
+    def test_rescue_runs_on_a_registry_the_sweep_just_refreshed(self):
+        import vendorcheckpoint as cp
+        q = v.common.load_source('checkpoint_registry_made',str(B/'dispatch-queue'))
+        rc = SimpleNamespace(builder_refresh=lambda: ('made','the registry copy refreshed from the owner\'s publication'))
+        with patch.object(q,'rc_mod',return_value=rc), patch.object(q,'event'), \
+                patch.object(cp,'rescue',return_value=cp.Rescued()) as rescue:
+            q.vendor_tend()
+        rescue.assert_called_once()
+
+
+class CodexCheckpointTests(CheckpointCases, unittest.TestCase):
+    checkpoint_cli = 'codex'
+    setUpClass = classmethod(VendorTests.setUpClass.__func__)
+    setUp = VendorTests.setUp
+
+
+class AntigravityCheckpointTests(CheckpointCases, unittest.TestCase):
+    checkpoint_cli = 'antigravity'
+    platform = 'darwin'
+    setUpClass = classmethod(AntigravityTests.setUpClass.__func__)
+    setUp = AntigravityTests.setUp
 
 
 class StandsPreflightTests(unittest.TestCase):

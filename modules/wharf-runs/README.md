@@ -556,6 +556,62 @@ google-models S3). On Neon and Hydrogen a turn asked `xhigh` (a review the gate 
 `hydrogen-xhigh` coin arm runs `gemini-4-hydrogen-xhigh` itself, every turn at `--effort xhigh`.
 The launcher owns fetch, the initial merge, explicit branch pushes, checks,
 fresh reviews and the verifier, then resumes the builder thread for fixes.
+While a builder turn runs, the launcher saves its current files as a local snapshot commit under
+`refs/vendor-checkpoints/<branch>`, at most once per checkpoint `PUSH_EVERY` (600 seconds), and publishes
+it to `refs/wip/<branch>` on origin only after the turn, behind the trust check: a Codex or Antigravity turn
+can write the git dir, so while it lives no launcher git may run a hook, a clean filter or a signer it planted
+(every snapshot call runs under `core.hooksPath=/dev/null`, blobs are hashed with `hash-object --no-filters`,
+`commit-tree` with `--no-gpg-sign`). The trust check covers the hooks dirs and the config keys that run code,
+by value: a change during a live turn holds it, one another process makes between turns is adopted, and
+rescue or requeue compares against the run's last check. These snapshots include untracked files and use
+a temporary index and `commit-tree`; the builder's HEAD and index stay as they were. The scope fence
+still applies, protected paths and `.codex/` / `.gemini/` stay out, and conflict markers refuse a snapshot.
+A cap, signal, refused continuation or crash takes a final snapshot before end handling or a reset.
+Its ref, commit, file count and added/deleted line counts appear in the run record and end line.
+A failed push retains the commit under `refs/vendor-checkpoints/<branch>` locally and records that publication is owed.
+Each queue sweep rescues dead vendor worktrees before claiming work, respecting live process, launcher
+and session locks and the turn's git trust proof; it also retries an owed snapshot push. A record with no
+trust digest, a taint hold, or one from before vendor checkpoints is never pushed; a settled end and a
+worktree unchanged since its confirmed rescue are not snapshotted again, and rescue writes only its own
+keys over the record as it is on disk.
+An automatic retry retains its claim while publication is owed, including when the end is replayed
+from the outbox. It becomes claimable after the sweep confirms publication in the ended run's record.
+A hard-crashed run without an end marker also keeps its claim until that sweep confirms its final
+snapshot or a clean published tree. A skipped or failed rescue grants no release; this covers untracked work. Both holds are bounded
+(`VENDOR_WAIT_BOUND`, six sweeps or an hour, whichever comes first): then the claim ends `died` with a card
+naming rescue's last reason. A worktree that is gone confirms at once.
+Vendor publications lease the last observed or successfully published side ref. If another host
+has replaced it, the old host keeps its work separately at `refs/wip/claude/recovery-<sha>`
+(locally and on origin when reachable), and leaves the successor's snapshot intact.
+
+The next vendor build restores unfinished side-ref work before its first turn and tells the builder
+where it came from. Completed turns replace their consumed snapshot with their committed head on the
+side ref, so curation cannot make a later build restore an obsolete partial turn. This also retires
+an adopted snapshot when the resumed turn is too short to create a new receipt. A failed completion
+push keeps an owed receipt and local head ref for finalization or rescue to retry; consumption is
+recorded after origin acknowledges it. A restart reconciles that receipt before selecting any saved work
+and holds while retirement is still owed. Manual requeue and automatic retry keep the same hold,
+including deferred queue operations, until publication succeeds or a successor replaces the old offer.
+Finalization records an unpaid retirement as a checkpoint error. Already-incorporated snapshots
+record adoption for the next turn to retire, including when the merged snapshot adds nothing to an advanced branch.
+Reading a remote ref grants no replacement lease when
+restoration refuses; explicitly discarding saved work observes and authorizes that replacement.
+Merge drivers install before the first turn captures its trust digest, including a restored turn. A branch
+past the snapshot's base merges the saved edits over its current tip, including an `--after` merge
+or restored briefs (git 2.38 or newer, checked before this restoration). Already incorporated changes
+need no restoration. Conflicting changes and divergent history never hold and are never dropped: the
+snapshot goes to `refs/wip/claude/recovery-<sha>` (locally and on origin), the run's record names it
+(`snapshot_recovery`), one line of the first prompt tells the builder, and the build starts from the
+branch tip. Different local edits still hold for inspection. An existing local snapshot newer than origin's
+copy is retained. `run-vendor --discard-wip` retires saved work through the same durable publication
+receipt as completion, replacing the side ref with the current branch head under its observed lease.
+An owed discard publication holds the build before its first turn; the sweep retries it, so finalization
+or a later host cannot resurrect an old unpublished receipt. A restored turn finishes
+before the launcher's usual merge of current main. Completed turns still commit and push on the
+branch. A cut continuation's half-finished files are snapshotted (`Reason: cut continuation`) before its
+reset and are never restored: a clean end or rescue retires them from the side ref, keeping them under a
+recovery ref, and another host that finds one there recovers it instead of restoring it. A restart whose
+retirement publication is still owed is held, so no other host restores the obsolete snapshot.
 The initial merge and check's later merge settle header-only plan conflicts through keel's
 merge reader even when the builder cannot reach its configured driver. Status counts the merged
 steps and Routed keeps the branch's own line (one inherited unchanged yields to main's); any other conflict goes to
