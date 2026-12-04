@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `trim judge` (overhead-roi S10, `lib/judge.py`): evaluates every grouped overhead dial change in `limits.jsonl` /
+  synced `limit-changes.jsonl` and each module's `limits` file git history against the dial stamps the landings' build
+  rounds, finish/yard records and review gates read (`held`, `revert` or `thin`, in `trim judge`, `trim report`'s
+  `## Dial changes — judged` section and one summary line per change; `--write` files `judge.json`, re-fenced by
+  `--filed`). `trim collect` keeps each round's, finish/yard record's and finish gate's `dials` and `audit` stamps on
+  the landing's `overhead` record (grading `landing-s1` on non-build finish reviews alone, joining `audit` across
+  multi-round finishes so a fix commit's round-2 `False` never hides round 1's `True`, and excluding stamps from
+  redacted confidential rows), and `trim advise` surfaces an un-reverted `revert` verdict as a one-word `take` line while
+  holding new loosenings back. Refuses any confidential scope's repo and torn registries, fails closed on unreadable
+  node folders, and strips confidential nodes, scope/builder logins, scopes and project words from every output.
 - `asks`' theme calls (`evolve.theme`) start `claude -p` in `gate.claude_env()`, so on a token login they carry its token
   (token-children).
 - trim's fleet fence and usage-report's peer words skip a confidential scope's yard that is a shared node its berths

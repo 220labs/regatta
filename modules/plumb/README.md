@@ -102,6 +102,20 @@ the night ledger, never a night whose live values went unread. A confidential
 scope's repo is refused, and its rows, nodes and project lines (by registry key or
 folder name) never reach a line.
 
+`trim judge` (overhead-roi S10, `lib/judge.py`) evaluates every change of a
+`# group: overhead` dial in `limits.jsonl` / synced `limit-changes.jsonl` and in
+each module's `limits` file git history against the dial stamps the landings'
+loops, finish/yard records and review gates read (`dials` and `audit`, carried
+onto open ledger rows by `trim collect`), never by merge date alone: old vs new
+cohorts, mechanism, the three rails (`rework`, `landing-s1`, `escapes`) and the
+finish audit sample (`audit: true` on finish reviews). Each change gets `held`,
+`revert` or `thin` in `trim judge`, in `trim report`'s `## Dial changes — judged` section and
+in one summary line (`--write` files `judge.json`, re-fenced at read by
+`--filed`); an active `revert` becomes a `revert` tightening line in `trim advise`
+and holds new loosenings back. Any confidential scope's repo and any torn registry
+are refused (exit 3), unreadable node folders fail closed (exit 4), and
+confidential nodes, builder logins, scopes and project words never enter a line.
+
 The put is the earliest any road gives at or before the first build's start: this
 login's queue log, or a build run's record (dispatch's `put_at`, read only on the
 host that ran it; a claimed finish's put, or a retry's, is never the landing's, a
