@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `settings/models.json` gains the sites `todo.kind` and `todo.class` (wharf's `todo-md manifest`, the issue loop's
+  S15).
+
 - A confidential scope fenced by its logins may name as its yard a shared node its `berths` name
   (`berth_shared_nodes`, logins-fenced-yard): `scope_yard_hosts` and `regatta check`'s yard rows admit it,
   and `nodes_here(…, shared=set())` fills the peers told as a shared node this host reaches (a node folder with no

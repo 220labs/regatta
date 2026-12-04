@@ -35,7 +35,7 @@ done
 p=$(python3 "$M/../regatta/bin/regatta" which pr)
 [ "$p" = "$M/libexec/pr" ] && echo "  ok   regatta which pr: $p" || { echo "  FAIL regatta which pr: $p"; rc=1; }
 
-for s in peers test_pr test_pr_local_pass test_forge test_restack test_stuck test_review_gate test_repos test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_finish_stuck_rebase test_todo_md test_quality test_list_merge test_agents test_council test_council_arm_user test_tend test_carried test_checkpoint; do
+for s in peers test_pr test_pr_local_pass test_forge test_restack test_stuck test_review_gate test_repos test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_finish_stuck_rebase test_todo_md test_todo_import test_quality test_list_merge test_agents test_council test_council_arm_user test_tend test_carried test_checkpoint; do
   echo "== $s"
   # a suite still off the allowlist (test_runner_user, test_runner_daemon) is absent from the public twin, with its subject; any other
   # missing suite still fails through bash

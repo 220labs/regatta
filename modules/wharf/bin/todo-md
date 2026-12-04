@@ -3,8 +3,9 @@
 
   todo-md lint [<repo>] [--base <ref>]   fail on an item without an id, a duplicate id, a numbered
                                          citation anywhere, a citation of an id TODO.md lacks in a live
-                                         file, or no `TODO.md merge=union` in .gitattributes; with --base,
-                                         also an item done on <ref> that a union merge brought back
+                                         file, no `TODO.md merge=union` in .gitattributes, or an item a
+                                         committed todo-moved.json says `move` filed; with --base, also
+                                         an item done on <ref> that a union merge brought back
   todo-md list [<repo>]                  one line per item: its id, a tab, its title
   todo-md check-id <id> [<repo>]         exit 0 when <id> may name a new item: the shape, not in the list,
                                          never in it before (a done id is never reused)
@@ -27,6 +28,12 @@
                                          again, then sent; --all (the ask poll's, no session) every one, naming
                                          no destination
   todo-md limit [wharf/bug-file-max]     the loop's cap as `file` reads it (`regatta limit`'s trial read)
+  todo-md manifest [<repo>] --out FILE.json [--report FILE.md]
+                                         dry: every item sorted (two sorts of whose it is, one of each finding's
+                                         class) and its paths read against origin/main; nothing filed or edited
+  todo-md move [<repo>] --manifest FILE.json [--limit N] [--dry-run]
+                                         file the manifest's defect items as `imported` logbook issues, cited ids
+                                         first, then take them out of TODO.md and rewrite their live citations
 
 <repo> defaults to the current directory. Exit 0 ok, 1 a finding (lint) or nothing to act on, 2 usage. route and
 file: 1 is the TODO.md road alone, nothing written; 3 a part held (a key another defect holds, a check that failed,
@@ -460,6 +467,21 @@ def cmd_check_id(repo, iid):
     return 0
 
 
+MOVED = "todo-moved.json"   # `move`'s record, {id: issue number}, beside its manifest
+
+
+def moved_back(repo, ids):
+    """[(id, record)] of the items in IDS a move record in the repo (committed or not yet) says went to the logbook: a
+    rebase or a union merge brings one back where main edited it meanwhile, and it would then live in both."""
+    out = []
+    for rel in repo_files(repo):
+        if os.path.basename(rel) != MOVED:
+            continue
+        got = read_json(os.path.join(repo, rel), {})
+        out += [(i, rel) for i in sorted(ids) if isinstance(got.get(i), int)]
+    return out
+
+
 def cmd_lint(repo, base=None):
     fails = []
     gone = done_on(repo, base) if base else set()
@@ -489,6 +511,10 @@ def cmd_lint(repo, base=None):
                              "item, give it another id (a done id is never reused)")
             if iid:
                 ids.add(iid)
+        for iid, rel in moved_back(repo, ids):
+            fails.append(f"TODO.md: [{iid}] was moved into the logbook ({rel}) and is listed again: a merge brought it "
+                         "back, or a move did not finish (run it again); else delete it, carrying anything new into "
+                         "its issue")
         if not union_ok(repo):
             fails.append(".gitattributes: no `TODO.md merge=union` line, so two branches that each add an item conflict")
     # only where the repo keeps a list: the public twin has the modules' CHANGELOGs and neither a TODO.md nor a
@@ -552,17 +578,12 @@ def cmd_list(repo):
     return 0
 
 
-def cmd_done(repo, iid):
-    if re.fullmatch(r"#?\d+", iid):
-        die(f"items have ids since 2026-10-31, not numbers: `todo-md list {repo}` names them; "
-            "a list still numbered is converted with `todo-md migrate`")
-    tp = todo_path(repo)
-    if not os.path.isfile(tp):
-        die(f"no TODO.md in {repo}", 1)
-    lines, items = parse(read_todo(tp))
+def without_item(text, iid):
+    """(TEXT without item IID and the blank line that went with it, the item's line count); (TEXT, 0) when it has none."""
+    lines, items = parse(text)
     hit = [it for it in items if it[2] == iid]
     if not hit:
-        die(f"no item [{iid}] in {tp}", 1)
+        return text, 0
     start, end, *_ = hit[0]
     block = lines[start:end]
     trail = 0
@@ -574,13 +595,23 @@ def cmd_done(repo, iid):
         cut_end = end
     if end == len(lines) and start > 0 and lines[start - 1].strip() == "":
         start -= 1
-    new = lines[:start] + lines[cut_end:]
-    text = "\n".join(new)
-    if not text.endswith("\n"):
-        text += "\n"
+    new = "\n".join(lines[:start] + lines[cut_end:])
+    return (new if new.endswith("\n") else new + "\n"), end - start
+
+
+def cmd_done(repo, iid):
+    if re.fullmatch(r"#?\d+", iid):
+        die(f"items have ids since 2026-10-31, not numbers: `todo-md list {repo}` names them; "
+            "a list still numbered is converted with `todo-md migrate`")
+    tp = todo_path(repo)
+    if not os.path.isfile(tp):
+        die(f"no TODO.md in {repo}", 1)
+    text, cut = without_item(read_todo(tp), iid)
+    if not cut:
+        die(f"no item [{iid}] in {tp}", 1)
     with open(tp, "w", encoding="utf-8") as fh:
         fh.write(text)
-    print(f"done: [{iid}] deleted from {tp} ({end - start} lines)")
+    print(f"done: [{iid}] deleted from {tp} ({cut} lines)")
     left = []
     for rel in repo_files(repo):
         if is_record(rel):
@@ -1727,6 +1758,44 @@ def guarded_run(fn, *args):
         return 4
 
 
+def importer():
+    """lib/todo_import.py (manifest, move), after the core: core() puts this module's lib on the path."""
+    core()
+    import todo_import
+    return todo_import
+
+
+def cmd_import(verb, rest):
+    """manifest's and move's arguments."""
+    flags = {"manifest": ("--out", "--report"), "move": ("--manifest", "--limit")}[verb]
+    got, dry, pos = {}, False, []
+    it = iter(rest)
+    for a in it:
+        if a in flags:
+            got[a] = next(it, None) or die("%s needs a value" % a)
+        elif a == "--dry-run" and verb == "move":
+            dry = True
+        elif a.startswith("-"):
+            die(f"unknown flag {a}")
+        else:
+            pos.append(a)
+    if len(pos) > 1 or flags[0] not in got:
+        die("usage: todo-md manifest [<repo>] --out FILE.json [--report FILE.md] | move [<repo>] --manifest FILE.json "
+            "[--limit N] [--dry-run]")
+    if "--limit" in got and not got["--limit"].isdigit():
+        die("--limit takes a count")
+
+    def run():
+        repo = top(pos[0] if pos else ".")
+        if verb == "manifest":
+            report = got.get("--report")
+            return importer().manifest(sys.modules[__name__], repo, os.path.abspath(got["--out"]),
+                                       os.path.abspath(report) if report else None)
+        return importer().move(sys.modules[__name__], repo, os.path.abspath(got["--manifest"]),
+                               int(got["--limit"]) if "--limit" in got else None, dry)
+    return guarded_run(run)
+
+
 def top(path):
     """The checkout's root when <repo> is a folder inside one, so a lint from a subfolder judges the repo's
     TODO.md rather than finding none (round 4's review); the path itself otherwise. A path that is no folder
@@ -1812,6 +1881,8 @@ def main(argv):
         if len(pos) > 1 or not src:
             die("usage: todo-md file [<repo>] --json FILE|- [--loop ID] [--dry-run]")
         return guarded_run(lambda: cmd_file(top(pos[0] if pos else "."), src, loop, dry))
+    if verb in ("manifest", "move"):
+        return cmd_import(verb, rest)
     if verb == "drain" and rest in ([], ["--all"]):
         if rest and session_marks():
             die("drain --all is the ask poll's, which runs in no session: a session drains what its fence allows (drain)")
@@ -1834,7 +1905,8 @@ def main(argv):
             return 0
         return guarded_run(run)
     die(f"usage: todo-md lint|list [<repo>] | check-id <id> [<repo>] | done <id> [<repo>] | migrate [<repo>] [--ids FILE] [--dry-run]"
-        " | route [<repo>] [--check] [--to D] | file [<repo>] --json FILE|- [--loop ID] [--dry-run] | drain [--all] | limit [wharf/bug-file-max]")
+        " | route [<repo>] [--check] [--to D] | file [<repo>] --json FILE|- [--loop ID] [--dry-run] | drain [--all] | limit [wharf/bug-file-max]"
+        " | manifest [<repo>] --out F [--report F] | move [<repo>] --manifest F [--limit N] [--dry-run]")
 
 
 if __name__ == "__main__":

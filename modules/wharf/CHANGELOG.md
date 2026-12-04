@@ -30,6 +30,20 @@
   its own share; a head that does not wait stops this PR's older runs in the new `supersede` job (`actions: write`, no
   checkout, never in a cancelled run), as cancel-in-progress did. A rebase onto a
   moved main, a dropped brief or a step stamp no longer starts the Linux share from zero. docs/landing-churn-2026-12-02.md.
+- The issue loop's S15: `todo-md manifest` sorts `TODO.md`'s items dry (two item sorts and one class a finding through the
+  gate's new `todo.kind` and `todo.class`, named paths read against main, a report of ids and verdicts alone), and
+  `todo-md move` files the manifest's defect items as `bug` + `imported` logbook issues, cited ids first, then takes
+  them out of `TODO.md` and rewrites their live citations to `issue [<id>]`. It stops at the first write the logbook
+  refuses, a second run files nothing twice (each issue's marker is looked up in every issue, again under each batch's
+  lock), and a mention of a moved id the rewrite does not read is named by file and line. The owner's items, tasks,
+  watch notes and split votes stay. An issue writes a citation as `item [<id>]` and breaks each `#N` link, and
+  `todo-md lint` fails an item a committed `todo-moved.json` says was moved (a merge brought it back). An issue carries
+  the sha of the item's text, so a run that finds it after the item changed adds the new text as a comment, and an item
+  edited while the move runs stays listed, named; a mention left by hand exits 3. `move --dry-run` reads the destination
+  and the logbook as the real run does; a live move refuses a manifest outside the repo (its record goes beside it, on
+  `autofinish_exclude`), and `manifest` refuses a missing `--out` or `--report` folder before any paid call. `--limit`
+  counts what can be filed, a citation-shaped word in a code span or a fenced block keeps its words in the issue, and a
+  mention outside `TODO.md` counts as left by hand only with a `TODO` word just before it.
 - `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
   `hosts` inherits its scope's berths; `github-repo` writes no `hosts` for a new repo every scope that takes it leaves
   open (scope-hosts-readers).
