@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `check_scope.py` (evolve-in-place's landing review): a path under an in_place entry the base's own .gitignore ignores
+  (`pr route`'s local state: a scope pass's records PR) reaches no suite, as docs/ does, judged by wharf's `pr`
+  base_ignores; share.sh's macOS scope names the base as `CHECK_SCOPE_BASE=HEAD^1`. Regatta's records PRs ran the whole line.
 - A shared named node may walk a confidential scope's login (the owner, 2026-12-02: an employer's login may serve
   Regatta and the other open scopes there): `yard-node`'s payload and `add` no longer refuse it, and such a login runs
   the node's open repos only. A shared node carrying a repo of that login's own scope (checked via `scope_of_repo` so

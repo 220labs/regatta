@@ -8,7 +8,12 @@ The rules are `check`'s header (its scope paragraphs): a module's suite runs whe
 uses (its plugin.json dependencies, followed through, or a module its files name by path, one hop);
 a change outside modules/ (bar docs/ and .github/, though .github/ci/ counts: the shares' scripts and list,
 which wharf's and wharf-runs' suites test; free CI's S2, 2026-11-04) runs the whole line; check.yml and
-check-linux.yml run wharf's suite, which reads them. Moved out of `check`'s heredoc
+check-linux.yml run wharf's suite, which reads them. A path under an in_place entry the base's own .gitignore
+ignores (wharf's `pr route` calls such an entry local state: a scope pass's records, landed through their own
+records PR) reaches no suite either, as docs/ does (evolve-in-place's landing review, 2026-12-04: regatta's records PRs
+ran the whole line); the base is CHECK_SCOPE_BASE, else the <base> argument where it names a commit, and the judge is
+`pr`'s base_ignores, the one pr route, review-gate and build-review read; anything that does not read keeps the
+whole line. Moved out of `check`'s heredoc
 (2026-10-30) so the Linux PR trigger (.github/workflows/check-linux.yml) asks the same question.
 
 A repo's own scope map (check-scope-repos, 2026-11-24; regatta#159's reader on today's code) scopes a line that
@@ -64,6 +69,32 @@ def suite_of(c):
         if m and m.group(1) in mods: return m.group(1)
     return None
 notes = []   # said after the verdicts, whatever they are
+def local_state():
+    """The base's in_place entries its own .gitignore ignores, each as `<entry>/`; [] where any of it does not read
+    (no commit, no workflow.json, a judge that fails), which keeps the whole line for such a path."""
+    ref = os.environ.get("CHECK_SCOPE_BASE") or base
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=60)
+        if git("rev-parse", "-q", "--verify", ref + "^{commit}").returncode:
+            return []
+        wf = git("show", ref + ":.claude/workflow.json")
+        entries = json.loads(wf.stdout).get("in_place") if wf.returncode == 0 else None
+        if not entries or not isinstance(entries, list) or any(not isinstance(e, str) or not e.strip("/") for e in entries):
+            return []
+        import importlib.machinery, importlib.util
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "wharf", "libexec", "pr")
+        ld = importlib.machinery.SourceFileLoader("check_scope_pr", src)
+        pr = importlib.util.module_from_spec(importlib.util.spec_from_loader("check_scope_pr", ld))
+        ld.exec_module(pr)  # cq: path-load wharf's pr has no .py name to import by
+        return [e.strip("/") + "/" for e in pr.base_ignores(ref, list(entries), cwd=wt)]
+    except (Exception, SystemExit):  # noqa: BLE001  # cq: broad-except a judge that fails keeps the whole line
+        return []
+_LOCAL = []
+def local_path(p):
+    """p lies under an in_place entry the base ignores (read once, and only for a path nothing else placed)"""
+    if not _LOCAL:
+        _LOCAL.append(local_state())
+    return any(p.startswith(e) for e in _LOCAL[0])
 def say(line, verdicts):
     one = lambda t: re.sub(r"[\r\n]+", " ", t)   # a map's key or a path may hold a line break: one line each, always
     print("SCOPE\t" + one(line))
@@ -138,6 +169,7 @@ for p in changed:
         if rootmd: roots = True
         # with a map, this leniency is the map's to give: a path it leaves unplaced runs the whole line below
         if (rootmd or p.startswith("docs/") or (p.startswith(".github/") and not p.startswith(".github/ci/"))) and not mapsrc: continue
+        if not mapsrc and not placed and local_path(p): continue
     if placed: mapped.append(p)
     else: why_all = why_all or p
 if why_all:

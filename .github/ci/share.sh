@@ -221,7 +221,7 @@ macos_scope() {
             && reason="$wf changed: the CI or the scope that runs the line"
     fi
     if [ -z "$reason" ]; then
-        verdicts="$(CHECK_CMDS="$(printf '%s\n' "$pairs" | cut -f2-)" \
+        verdicts="$(CHECK_CMDS="$(printf '%s\n' "$pairs" | cut -f2-)" CHECK_SCOPE_BASE=HEAD^1 \
                     python3 "$repo/modules/wharf-runs/bin/check_scope.py" "$repo" "the pull request's base" "$changed")" \
             || reason="check_scope.py could not judge the change"
     fi

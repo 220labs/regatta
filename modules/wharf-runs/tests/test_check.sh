@@ -449,6 +449,18 @@ sc() { CHECK_CMDS="$(printf '%s\n' "bash always.sh" "bash modules/c/tests/check.
 check "$(sc tools/t.sh | head -1)" "SCOPE	the whole line: tools/t.sh changed, outside modules/" "check_scope.py with no CHECK_MAP_SRC: the module rule alone, the checkout's map unread"
 check "$(CHECK_MAP_SRC=m CHECK_MAP="$(cat "$R/.claude/check-scope.json")" sc tools/t.sh | tr '\n' '|')" \
   "SCOPE	2 of 2 script(s): tools/t.sh changed since main|RUN	not a module's suite: runs every time|RUN	tools/t.sh changed, which m gives it|" "…given the map, its verdicts"
+# an in_place entry the base's own .gitignore ignores is local state (pr route's judge): a records PR's paths under it
+# reach no suite, as docs/ does; the same entry tracked and not ignored is the vault's, and runs the whole line
+L="$T/lstate"; mkdir -p "$L/modules/c/tests" "$L/.claude"; : > "$L/modules/c/tests/check.sh"
+printf '{"in_place": ["dreams/"]}\n' > "$L/.claude/workflow.json"; printf '/dreams/\n' > "$L/.gitignore"
+( cd "$L" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm one ) > /dev/null 2>&1
+lc() { CHECK_CMDS="bash modules/c/tests/check.sh" python3 "$B/check_scope.py" "$L" "$@"; }
+check "$(lc HEAD dreams/2026-12-04.md | tr '\n' '|')" "SCOPE	0 of 1 script(s):  changed since HEAD|SKIP	no change under modules/c or what it uses since HEAD|" \
+  "check_scope.py: a path under an in_place entry the base ignores reaches no suite"
+check "$(CHECK_SCOPE_BASE=HEAD lc "the pull request's base" dreams/2026-12-04.md | sed -n 2p | cut -f1)" "SKIP" "…the base named by CHECK_SCOPE_BASE (share.sh's road)"
+check "$(lc "the pull request's base" dreams/2026-12-04.md | head -1)" "SCOPE	the whole line: dreams/2026-12-04.md changed, outside modules/" "…a base that names no commit: the whole line"
+printf '' > "$L/.gitignore"; ( cd "$L" && git add -A && git -c user.name=t -c user.email=t@t commit -qm two ) > /dev/null 2>&1
+check "$(lc HEAD dreams/2026-12-04.md | head -1)" "SCOPE	the whole line: dreams/2026-12-04.md changed, outside modules/" "…an in_place entry the base does not ignore: the whole line"
 # keys: a command led by an assignment names its script; the whole command names it too
 N="$T/nomods"; mkdir -p "$N/docs"
 nc() { CHECK_CMDS="$(printf '%s\n' "V=1 bash x/one.sh --fast" "python3 two.py check ." "bash three.sh")" CHECK_MAP_SRC=m CHECK_MAP="$1" \
