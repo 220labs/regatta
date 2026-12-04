@@ -240,6 +240,9 @@ def fence(recs):
     return kept, confined, False
 
 
+VENDOR_WORDS = (("codex", "codex"), ("agy", "antigravity"), ("antigravity", "antigravity"), ("gemini", "antigravity"))
+
+
 def run_rows(m, live, logins):
     out = []
     for st in live:
@@ -249,6 +252,11 @@ def run_rows(m, live, logins):
                "state": state, "session": str(st.get("session") or "")[:8]}
         if st.get("prio") in ("low", "normal", "high", "force"):
             row["prio"] = st["prio"]
+        if row["login"] is None and st.get("mode") == "vendor":
+            # a vendor run's record names no login: its provider's word, so the desk's plan charges it against every
+            # row of that provider as account's run_on does (account-drain S4's review); a name only, never a path
+            words = " ".join(str(st.get(k) or "") for k in ("agent", "cli")).lower()
+            row["vendor"] = next((p for w, p in VENDOR_WORDS if w in words), "unknown")
         out.append(row)
     return out
 
@@ -260,17 +268,20 @@ DRAIN_CHUNK = 262144     # bytes of drain.jsonl read at a time, from its end bac
 
 
 def drain_view(h, env):
-    """{mode, lifts, granted}: this host's `lighthouse/drain` mode as account's judge reads it (`account drain-mode`;
-    `off` with `unread` where it does not answer, as judge reads such a line), and the `lift` rows account's pick wrote
-    to the log dir's drain.jsonl in the last day: those it would have granted (lifts) and those it did (granted). Counts
-    only: a lift row names a login, never a repo. lifts None where the log does not read."""
+    """{mode, lifts, granted, granted_by, starved}: this host's `lighthouse/drain` mode as account's judge reads it
+    (`account drain-mode`; `off` with `unread` where it does not answer, as judge reads such a line), and the `lift`
+    rows account's pick wrote to the log dir's drain.jsonl in the last day: those it would have granted (lifts) and
+    those it did (granted). S4: granted_by counts the granted `lift` rows and the started `lend` rows (overdraw-log's) per login whose pick was in no
+    confidential scope (`fenced` false: a row without it, or fenced, is never named by login), and granted_last the
+    newest one's stamp, for the desk's back-off (R15); starved, the stamps of account's `starved` rows (own work refused on a lend row while its loans stood: R10),
+    numbers only. lifts None where the log does not read."""
     rc, out = run("account", "drain-mode", env=dict(env, DRAIN_HOST=h))
     word = out.strip()
     mode = word[len("mode="):] if rc == 0 and word.startswith("mode=") else None
     view = {"mode": mode if mode in ("on", "advise", "off") else "off"}
     if view["mode"] != mode:
         view["unread"] = True
-    since, lifts, granted = now() - DRAIN_DAY, 0, 0
+    since, lifts, granted, by, last, starved = now() - DRAIN_DAY, 0, 0, {}, {}, []
     try:
         rows = day_rows(common.LOG_DIR / "drain.jsonl", since)
     except FileNotFoundError:
@@ -281,7 +292,18 @@ def drain_view(h, env):
         if r.get("kind") == "lift":
             lifts += 1
             granted += r.get("granted") is True
-    return dict(view, lifts=lifts, granted=granted)
+        # a lend counts once its job started (overdraw-log's `started` row): a pick's own lend row may be a judge's
+        if (r.get("kind") in ("lift", "lend") and r.get("granted") is True and r.get("fenced") is False
+                and (r.get("kind") == "lift" or r.get("started") is True)
+                and isinstance(r.get("account"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", r["account"])):
+            by[r["account"]] = by.get(r["account"], 0) + 1
+            if isinstance(r.get("at"), (int, float)) and not isinstance(r.get("at"), bool):
+                last[r["account"]] = max(last.get(r["account"], 0), int(r["at"]))
+        # account's own starved row; the desk's copy of a host's (drain record's, with its stamp) is never sent back
+        if (r.get("kind") == "starved" and "stamp" not in r and isinstance(r.get("at"), (int, float))
+                and not isinstance(r.get("at"), bool)):
+            starved.append(int(r["at"]))
+    return dict(view, lifts=lifts, granted=granted, granted_by=by, granted_last=last, starved=sorted(starved)[-50:])
 
 
 def day_rows(path, since):

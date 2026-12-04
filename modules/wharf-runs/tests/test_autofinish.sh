@@ -967,6 +967,20 @@ rm -f "$HOME/.claude/usage-probe.json"; AP smallrepo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" b-ok)" "start (B)" "the primary with no reading: starts, whatever the default login's own week (tier_check) reads"
 pool 85 6 10 10; rm -f "$HOME/.claude/usage-probe.json"; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "an overdraw lifted ahead of a primary with no cached reading is no tight week: the fresh pick decides (overdraw round 2)"
+cat > "$T/week_lend.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("autofinish_week", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+od = {"account": "acct-c", "bar": "week 30% >= 20% (lend bar)", "lend": sys.argv[2] == "lend", "skipped": []}
+m.account = lambda *a, **k: (0, {"account": "acct-c", "primary": False, "reason": "lend line 93%", "overdraw": od,
+                                 "env": {"CLAUDE_CONFIG_DIR": "/x/acct-c"}})
+print(m.week(sys.argv[3], fresh=len(sys.argv) > 4)[0], sorted(m._picked) if len(sys.argv) > 4 else "")
+PY
+check "$(python3 "$T/week_lend.py" "$B/autofinish" lend "$T/demo" 2>&1 | tail -1)" "None " \
+  "a loan by held room (overdraw.lend) is no tight week: the login runs under its own week ceiling (account-drain S4)"
+check "$(python3 "$T/week_lend.py" "$B/autofinish" over "$T/demo" 2>&1 | tail -1)" "tight " "…while a week overdraw still reads tight"
+check "$(python3 "$T/week_lend.py" "$B/autofinish" lend "$T/demo" fresh 2>&1 | tail -1)" "None []" \
+  "…and a fresh judge hands the loan's login to no runner: autofinish-run's own --overdraw pick logs it"
 printf '#!/bin/sh\necho nope\nexit 1\n' > "$T/acct-broken"; chmod +x "$T/acct-broken"
 AUTOFINISH_ACCOUNT="$T/acct-broken" AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "an unreadable pick: starts, the runner's own pick decides (no week pause, 2026-11-17)"

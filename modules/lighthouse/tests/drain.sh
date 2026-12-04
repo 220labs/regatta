@@ -221,7 +221,7 @@ check "$(j g2.limit_moves) $(j g2.budgets_changes) $(j g2.walk_moves) $(j g2.reg
   "G2: two limit moves (three edits in 25 min are one; reef's, a run cap's and an old one left out), the two budgets changes 17 min apart one move, one walk move"
 check "$(j g2.per_week) $(j g2.met)" "0.9 True" "…per week, against 3"
 check "$(j g3.builds) $(j g3.landings) $(j g3.total)" "2 1 3" "G3: two builds re-queued (session ab's retry counted once), one landing stopped (a finish's dispatch log and an old day left out)"
-has "$(j g3.notes)" "unmeasured until S4" "…the lend row's starved own work is S4's"
+check "$(j g3.own_refused_while_lent)" "0" "…own work refused on a lend row while loans stood: S4's starved rows, none here"
 check "$(j g4.samples) $(j g4.dry_samples) $(j g4.hours_per_week)" "11 2 30.5" "G4: two of eleven samples with no open Claude login eligible (samples with no Claude login not counted)"
 check "$(j g4.met)" "None" "G4 gives no verdict while its today was counted by another rule (dry_hours.py, no lend bars)"
 drn report --days 30 --now "$NOW" > "$T/out" 2>&1
@@ -504,8 +504,8 @@ echo "drain record: a fleet that did not read is unknown, an old host row left o
 printf '#!/bin/sh\nprintf "%%s\\\\n" %s\n' "'{\"hosts\": {}, \"ref\": {\"unreadable\": \"no queue home\"}}'" > "$T/tools/hosts"
 check "$(st hosts "$T/tools")" "(None, None, 'the hosts ref does not read (no queue home)')" "an unread hosts ref: runs unknown, never zero"
 printf '#!/bin/sh\nprintf "%%s\\\\n" %s\n' "'{\"hosts\": {\"here\": {\"runs\": [{\"login\": \"acct-open\"}]}}, \"ref\": {\"unreadable\": \"no queue home here\"}}'" > "$T/tools/hosts"
-check "$(st hosts "$T/tools")" "({'acct-open': 1}, 0, 'runs unread on the fleet (no queue home here)')" \
-  "a host with no queue home: its own row's runs counted, the fleet's said unseen"
+check "$(st hosts "$T/tools")" "(None, None, 'the hosts ref does not read (no queue home here)')" \
+  "a host with no queue home: its own row alone is no fleet, so the runs are unknown, never its count (drain-edges)"
 now_iso=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat())')
 printf '#!/bin/sh\nprintf "%%s\\\\n" %s\n' "'{\"hosts\": {\"alpha\": {\"at\": \"$now_iso\", \"runs\": [{\"login\": \"acct-open\"}]}, \"gamma\": {\"at\": \"2020-01-01T00:00:00+00:00\", \"runs\": [{\"login\": \"acct-open\"}]}}}'" > "$T/tools/hosts"
 check "$(st hosts "$T/tools")" "({'acct-open': 1}, 0, 'rows over 120 min old left out: gamma')" "a host row hours old counts no runs, and says so"

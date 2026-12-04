@@ -156,6 +156,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            counted; a torn registry sends nothing), as rotation/<host>.json beside hosts/
                                            on refs/regatta/hosts; exit 0 pushed or unchanged, 3 nothing may leave, 6 not
                                            written. `get`: every copy, one JSON object; a draw reads a step's arm there
+    dispatch-queue drain put | get [--cached] | copy
+                                           the account drain's plan (account-drain S4): `put` (the desk's `drain apply`
+                                           alone, LIGHTHOUSE_DESK=1) writes drain.json at refs/regatta/hosts' root; `copy`
+                                           (each sweep's, detached) copies it to the log dir's drain-copy.json, which
+                                           account reads; exit 0, 2 refused, 4 the ref does not read, 6 not written
     Every verb: exit 5 for a crash, never 1, which dispatch reads as "the queue alone refused it".
     dispatch-queue requeue TOPIC|--all [--repo R] [--why W] [--dry-run] CTX
                                            S10: this host's busy runs (or TOPIC's) ended, their work committed and
@@ -2241,6 +2246,39 @@ class Hosts(Fleet):
         return _sha(self.git("commit-tree", root, "-m", "hosts: lane switches\n\n%swrite %s"
                              % (said[:300] + "\n" if said else "", uuid.uuid4().hex)), "the commit")
 
+    def drain_raw(self, sha):
+        """The drain plan at the root of SHA (DRAIN_FILE) as written, None for none: Unreachable when git itself fails,
+        Torn when the file is no JSON object (switches_raw's rules; drain_refusal judges what it holds)."""
+        if not sha:
+            return None
+        r = self.git("ls-tree", sha, "--", DRAIN_FILE)
+        if r.returncode != 0:
+            raise Unreachable("the drain plan did not list (%s)" % ((r.stderr or "").strip().splitlines() or ["exit %d" % r.returncode])[-1][:160])
+        if not r.stdout.strip():
+            return None
+        r = self.gitb("show", "%s:%s" % (sha, DRAIN_FILE))
+        if r.returncode != 0:
+            raise Unreachable("the drain plan did not read (%s)" % ((r.stderr or b"").decode("utf-8", "replace").strip().splitlines() or ["exit %d" % r.returncode])[-1][:160])
+        try:
+            raw = json.loads(r.stdout.decode("utf-8"))
+            assert isinstance(raw, dict)
+        except (ValueError, AssertionError, TypeError):
+            raise Torn("the drain plan (%s) does not parse" % DRAIN_FILE)
+        return raw
+
+    def drain_commit(self, base, raw):
+        """A hosts commit of BASE's tree with DRAIN_FILE at its root holding RAW; every other entry kept, as every writer
+        of this ref keeps what it did not write (switch_commit's rule)."""
+        top = [e for e in self.root_entries(base) if e.split(b"\t", 1)[-1] != DRAIN_FILE.encode()]
+        blob = _sha(self.git("hash-object", "-w", "--no-filters", "--stdin", input=json.dumps(raw, sort_keys=True) + "\n"),
+                    "the drain plan")
+        top.append(b"100644 blob %s\t%s" % (blob.encode("ascii"), DRAIN_FILE.encode()))
+        rr = self.gitb("mktree", "-z", input=b"\0".join(sorted(top, key=lambda e: e.split(b"\t", 1)[-1])) + b"\0")
+        root = _sha(subprocess.CompletedProcess(rr.args, rr.returncode, rr.stdout.decode("ascii", "replace"),
+                                                rr.stderr.decode("utf-8", "replace")), "the hosts root tree")
+        return _sha(self.git("commit-tree", root, "-m", "hosts: drain plan by %s\n\nwrite %s"
+                             % (str(raw.get("by") or "?")[:64], uuid.uuid4().hex)), "the commit")
+
     def listing(self, sha):
         """{host: blob sha} of the rows at SHA: hosts/<host>.json blobs; Torn when the tree does not list."""
         return {n[:-len(".json")]: b for n, (_, t, b) in self.entries_at(sha).items() if t == "blob" and n.endswith(".json")}
@@ -2848,6 +2886,8 @@ ROT_MAX = 2 * 1024 * 1024   # a host's copy larger than this is no copy (shippab
 # fleet-switch (2026-11-20): each host's lanes, on or off in real time, from any host (`dispatch host`; the section
 # "Lane switches" below). A file at the hosts ref's root, which every writer of that ref keeps as it is
 SWITCH_FILE = "switches.json"
+# account-drain S4: the desk's drain plan, one file at the root beside the switches (the section "The drain plan" below)
+DRAIN_FILE = "drain.json"
 LANES = ("builds", "finishes")
 LANE_WORD = {"builds": "build", "finishes": "finish"}
 BUILDER_SUFFIXES = ("-codex", "-antigravity")   # builder-host's rows, `<host>-VENDOR` (its VENDORS)
@@ -3142,6 +3182,170 @@ def rotation_tend():
         stamp.touch()
         subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "rotation", "put"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:  # noqa: BLE001  # cq: broad-except a failed start never stops the sweep
+        pass
+
+
+# ---- The drain plan (account-drain S4, docs/account-drain-2026-11-25.md: "Held room") ----
+# The desk's `drain apply` (lighthouse's bin/drain, on lighthouse/ops-host) puts each account's held room, rate,
+# committed runs and backed-off drain_to as DRAIN_FILE at the hosts ref's root; every writer of that ref keeps it
+# (root_entries). Each host's sweep copies it to the log dir's DRAIN_COPY, which account's lend_bar and drain line read
+# (no git in a pick): a copy torn there lifts nothing, an entry past its reset is none, and one whose plan is two
+# hours old lends nothing and only narrows. Names and numbers only: account labels, never a repo, a scope or a path.
+DRAIN_COPY = "drain-copy.json"
+DRAIN_MAX = 256 * 1024
+DRAIN_TEND = 5 * 60      # s: the sweep's copy at most this often
+DRAIN_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+DRAIN_KEYS = {"labels", "lend", "held", "weeks", "rate", "committed", "drain_to", "resets"}
+DRAIN_HELD_LEN = 49      # held room at each whole hour, 0 to 48 before the reset
+
+
+def drain_refusal(raw):
+    """Why RAW is no drain plan a host may read, or None: {v: 1, at, by, accounts: {key: entry}}, each entry's fields
+    the plan's (DRAIN_KEYS), numbers in range, labels registry labels. A put refuses it before any fetch."""
+    def n(v, lo, hi):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return "the plan is no {v: 1, …} object"
+    if not (isinstance(raw.get("at"), int) and not isinstance(raw.get("at"), bool) and raw["at"] > 0):
+        return "at is the publish time, a whole epoch"
+    if not (isinstance(raw.get("by"), str) and SWITCH_NAME.fullmatch(raw["by"])):
+        return "by names the desk's host"
+    if set(raw) - {"v", "at", "by", "accounts"}:
+        return "unknown keys: %s" % ", ".join(sorted(set(raw) - {"v", "at", "by", "accounts"}))
+    accs = raw.get("accounts")
+    if not isinstance(accs, dict) or len(accs) > 64:
+        return "accounts is an object of at most 64 entries"
+    for k, e in accs.items():
+        if not (isinstance(k, str) and DRAIN_LABEL.fullmatch(k)) or not isinstance(e, dict) or set(e) - DRAIN_KEYS:
+            return "account %r is no entry of %s" % (str(k)[:40], ", ".join(sorted(DRAIN_KEYS)))
+        if not (isinstance(e.get("labels"), list) and e["labels"]
+                and all(isinstance(x, str) and DRAIN_LABEL.fullmatch(x) for x in e["labels"])):
+            return "%s: labels is a list of registry labels" % k
+        held = e.get("held")
+        if held is not None and not (isinstance(held, list) and len(held) == DRAIN_HELD_LEN and all(n(x, 0, 200) for x in held)):
+            return "%s: held is null or %d numbers from 0 to 200" % (k, DRAIN_HELD_LEN)
+        dt = e.get("drain_to")
+        bad = [f for f, ok in (
+            ("lend", isinstance(e.get("lend"), bool)),
+            ("weeks", isinstance(e.get("weeks"), int) and not isinstance(e.get("weeks"), bool) and e["weeks"] >= 0),
+            ("rate", e.get("rate") is None or n(e["rate"], 0.01, 100)),
+            ("committed", e.get("committed") is None or (isinstance(e["committed"], int) and not isinstance(e["committed"], bool)
+                                                         and 0 <= e["committed"] <= 1000)),
+            ("drain_to", isinstance(dt, dict) and set(dt) == {"build", "landing"} and n(dt["build"], 50, 97) and n(dt["landing"], 50, 99)),
+            ("resets", n(e.get("resets"), 1, 10 ** 11))) if not ok]
+        if bad:
+            return "%s: %s does not read" % (k, ", ".join(bad))
+    if len(json.dumps(raw)) > DRAIN_MAX:
+        return "the plan is over %d bytes" % DRAIN_MAX
+    return None
+
+
+def drain_copy_path():
+    return Path(common.LOG_DIR) / DRAIN_COPY
+
+
+def write_drain_copy(body):
+    """The sweep's copy, whole or not at all (a reader never meets half a file)."""
+    p = drain_copy_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(".%s.%d" % (DRAIN_COPY, os.getpid()))
+    tmp.write_text(json.dumps(dict(body, copied=now()), sort_keys=True) + "\n")
+    os.replace(tmp, p)
+
+
+def cmd_drain(a, ctx):
+    """`drain put` (stdin: the plan; the desk's `drain apply` alone: LIGHTHOUSE_DESK=1, no session) | `drain get
+    [--cached]` | `drain copy` (the sweep's: the hosts ref's plan into the log dir's copy). One JSON line each. Exit 0;
+    2 a plan refused before any fetch or a caller refused; 4 the ref does not read (get, copy); 6 not written (put)."""
+    url = home()
+    if a.drain_verb == "put":
+        if os.environ.get("LIGHTHOUSE_DESK") != "1" or any(os.environ.get(k) for k in (
+                "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_UNATTENDED", "REGATTA_UNATTENDED")):
+            raise Refused("dispatch-queue drain put: the desk's `drain apply` alone puts the plan (a live write: in a "
+                          "session `drain plan`, `log` and `report` only)")
+        try:
+            raw = json.loads(sys.stdin.read())
+        except ValueError as x:
+            raise Refused("dispatch-queue drain put: the plan does not read (%s)" % str(x)[:120])
+        why = drain_refusal(raw)
+        if why:
+            raise Refused("dispatch-queue drain put: %s" % why)
+        desk, dwhy = common.config_read("lighthouse/ops-host")   # the desk's host alone, as drain's desk_refusal reads it
+        if dwhy or not desk or desk[0].lower() != host_name() or raw["by"].lower() != host_name():
+            raise Refused("dispatch-queue drain put: this host is %s, the plan's %s, lighthouse/ops-host's %s: the desk's "
+                          "host alone puts the plan" % (host_name(), raw["by"], (desk or ["none"])[0] if not dwhy else dwhy))
+        if not url:
+            raise Refused("dispatch-queue drain put: no queue home here (wharf-runs/queue-repo), so no hosts ref", 6)
+        hs, last = Hosts(url), ""
+        for i in range(TRIES):
+            try:
+                base = hs.fetch()
+                st, last = hs.push(hs.drain_commit(base, raw), base)
+            except (Unreachable, Torn) as x:
+                st, last = "down", str(x)
+            if st == "ok":
+                write_drain_copy({"drain": raw, "sha": None})
+                print(json.dumps({"result": "pushed", "accounts": len(raw["accounts"])}, sort_keys=True))
+                return 0
+            if st in ("down", "refused"):
+                break
+            time.sleep(random.uniform(0.2, 0.8) * (i + 1))
+        event("drain-put-failed", why=str(last)[:200])
+        print(json.dumps({"result": "not written", "why": str(last)[:200]}, sort_keys=True))
+        return 6
+    out = {"drain": None, "sha": None, "offline": None, "unreadable": None}
+    if not url:
+        out["unreadable"] = "no queue home here (wharf-runs/queue-repo)"
+        print(json.dumps(out, sort_keys=True))
+        return 4
+    hs = Hosts(url)
+    try:
+        try:
+            if a.cached:
+                raise Unreachable("a cached read")
+            sha = switch_fetch(hs, url, 30)
+        except Unreachable as x:
+            out["offline"] = None if a.cached else str(x)
+            sha = hs.cached()
+            if not sha:
+                raise Torn("the hosts ref was never fetched here (%s)" % x)
+        out["sha"] = sha
+        raw = hs.drain_raw(sha)
+        why = drain_refusal(raw) if raw is not None else None
+        if why:
+            raise Torn("the drain plan does not read: %s" % why)
+        out["drain"] = raw
+    except (Torn, Unreachable) as x:
+        out["unreadable"] = str(x)
+    if a.drain_verb == "copy":
+        if out["sha"] is None:   # no ref read at all: the copy here stands, and ages out by the plan's own time
+            print(json.dumps(dict(out, copied=False), sort_keys=True))
+            return 4
+        # a plan that does not read is copied as torn: a reader lifts nothing on it, never on an older good copy
+        write_drain_copy({"drain": out["drain"], "sha": out["sha"], "torn": out["unreadable"]})
+        print(json.dumps(dict(out, copied=True), sort_keys=True))
+        return 0
+    print(json.dumps(out, sort_keys=True))
+    return 4 if out["unreadable"] else 0
+
+
+def drain_tend():
+    """The sweep's copy of the drain plan, at most every DRAIN_TEND, detached (rotation_tend's shape): off under the
+    suites' BUILDERCOIN_PUBLISH=off or DRAIN_COPY=off, and where no home is. Never raises."""
+    try:
+        if os.environ.get("BUILDERCOIN_PUBLISH") == "off" or os.environ.get("DRAIN_COPY") == "off" or not home():
+            return
+        stamp = qdir() / "drain-copy.stamp"
+        try:
+            if 0 <= time.time() - stamp.stat().st_mtime < DRAIN_TEND:
+                return
+        except OSError:
+            pass
+        qdir().mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+        subprocess.Popen([sys.executable, str(HERE / "dispatch-queue"), "drain", "copy"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(qdir()))
     except Exception:  # noqa: BLE001  # cq: broad-except a failed start never stops the sweep
         pass
 
@@ -12035,6 +12239,7 @@ def cmd_sweep(a, ctx):
         # list all the same (node-lands' landing review, finding 9). words_tend never raises
         words_tend()
         rotation_tend()   # this host's builder rows on the hosts ref (coin-fixes); never raises
+        drain_tend()      # the desk's drain plan copied here for account (account-drain S4); never raises
 
 
 def vendor_tend() -> set[tuple]:
@@ -16605,6 +16810,10 @@ def main(argv=None):
     ro.add_argument("--refresh", action="store_true")
     ro.add_argument("--branch", default="")
     ro.add_argument("--cached", action="store_true")
+    dr = sub.add_parser("drain")
+    ctxargs(dr)
+    dr.add_argument("drain_verb", choices=("put", "get", "copy"))
+    dr.add_argument("--cached", action="store_true")
     sw = sub.add_parser("switch")
     ctxargs(sw)
     sw.add_argument("switch_verb", nargs="?", choices=("on", "off", "list"))
@@ -16669,6 +16878,8 @@ def main(argv=None):
             return cmd_retire(a, a)
         if a.verb == "switch":
             return cmd_switch(a, a)
+        if a.verb == "drain":
+            return cmd_drain(a, a)
         if a.verb == "fresh":
             return cmd_fresh(a, a)
         if a.verb == "list":

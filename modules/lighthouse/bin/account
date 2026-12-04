@@ -221,13 +221,13 @@ against `bar(h) = max(static bar, drain_to − rate × h)`, h the hours from the
 reset (a stale reading has a larger h, so it only narrows against itself judged now; a stamp later than now is read
 as now; past the reset rolled() has zeroed the week and the static bar stands, with nothing to revert; a reading the
 line cannot read lifts nothing and the static verdict stands). drain_to is 97 for a build, 99 for a landing (a pick holding a launcher's
-receipt, as the finish ceiling reads it; a bare `--for finish` is a build's); rate is 1.5 points
-an hour until S4 publishes each login's recorded burn, capped by what its 5-hour bar lets through
-(`window bar × DRAIN_FULL_WINDOW ÷ 5 h`, the full window being the smallest the design measured until S4 publishes each
-login's). Above the static bar a start must fit: its need (3 points for a build with its review, 1 for a landing) plus
+receipt, as the finish ceiling reads it; a bare `--for finish` is a build's), or lower where the desk's plan backed it
+off (S4, below); rate is the plan's recorded burn for the login, else 1.5 points an hour, capped by what its 5-hour bar
+lets through (`window bar × DRAIN_FULL_WINDOW ÷ 5 h`, the full window being the smallest the design measured). Above
+the static bar a start must fit: its need (3 points for a build with its review, 1 for a landing) plus
 what this host's live runs on the login still commit (3 each, read once from dispatch-rc's run records with no
 reaping; a vendor run's record, which names no login, counts against every row of the provider its agent names, or
-every non-Claude row where it names none)
+every non-Claude row where it names none; the plan's fleet count where it is more)
 under the lifted bar, and, where the reading carries a 5-hour figure, the same points in window points under the
 window's bar; the reason says the committed count. Every refusal before the week stands (the login guard, the login's
 end, a cooldown, paid overage, a ceiling rule that does not read), as do the 5-hour rules after it, the lend bar, a
@@ -253,6 +253,24 @@ another's repo as `week N% ≥ M% (lend bar…)`, and neither week pace nor `--o
 ship (which moves on past it) and `limits --repo` (whose `lends` tells dispatch's `--next` to walk) all judge it; a
 pick with no repo counts as another's, while `limits` with no repo never judges it. No key, no bar; a key that is
 present but no number from 0 to 100 lends nothing (0), said on stderr outside `--json`: it only narrows.
+
+Held room (account-drain S4, docs/account-drain-2026-11-25.md, "Held room"): the ops desk's `drain apply` publishes a
+plan at the hosts ref's root (drain.json; every host's sweep copies it into the log dir, `drain-copy.json`, so no pick
+runs git): per account its labels, whether it lends, its held curve (twice the most it spent in the final h hours of
+any of its last four weeks, h = 0…48), its recorded weeks, its burn rate, the fleet's committed runs on it and its
+drain_to backed off after a week met its limit past a lift (R15); each entry expires at its week's reset, a plan
+stamped over ten minutes ahead of this host's clock does not read, and one published over two hours ago lends nothing
+and only narrows the drain line (its lower drain_to, a faster rate, never its fleet count). Past its static lend bar, `lend_bar` asks `lend_line`: in the week's last 48 h
+(at the reading's own sample time) a lend row with two recorded weeks may take another's work under
+`lend(h) = max(static lend bar, drain_to − held(h))`, its need and the committed runs (this host's or the fleet's,
+whichever is more; an unread fleet count lends nothing) fitting there and in the 5-hour window. Under the same mode
+line as the drain line: `on` grants it to a caller that logs the loan (pick --lend, or --overdraw: the reason says
+so, and the answer carries `overdraw` with `lend: true`, logged by the caller as an overdraw is; any other pick, and
+limits, meet the static bar), `advise` refuses as before, and both have pick log one `lend` row per login
+and grant each DRAIN_LOG_GAP (no repo; `fenced` says whether the pick's repo was in a confidential scope, and only an
+unfenced grant reaches the desk by login); `off` lifts nothing. A copy or an entry that does not read lifts nothing,
+the drain line included (R6). A pick that ends on no row, where a lend row's own work was refused by its week (and
+the drain line would not have lifted it) while a `lend` row stands for that week, writes one `starved` row (R10), whose stamp alone hosts exports for the desk's G3.
 
 The per-login canary (docs/orca-launcher-2026-10-24.md, S6): the credential reads `loggedIn: true` for
 a login whose interactive start blanks, so `pick` asks the start itself. A Mac that runs unattended work
@@ -5668,9 +5686,18 @@ def drain_line(a, lim, t, at=None, kind="build", finish=False):
     # the bar that refused: the hard one where the week is at or past it, else the soft one (which pace did not lift)
     soft, soft_why, hard, hard_why, _ = _ceiling_state(a, lim, t, finish)
     static, static_why = (hard, hard_why) if hard is not None and wk >= hard else (soft, soft_why)
+    # S4: the desk's plan gives the login's recorded rate, its backed-off drain_to and the fleet's runs on it; an entry
+    # that does not read lifts nothing (R6), none (absent, expired, two hours old) leaves S2's defaults
+    pub, unread = plan_entry(a, lim)
+    if unread:
+        return None
     wbar = window_bar(a, lim, t)
-    rate = DRAIN_RATE if wbar is None else min(DRAIN_RATE, wbar / 100 * DRAIN_FULL_WINDOW / 5)
-    bar = max(static, DRAIN_TO[kind] - rate * h)
+    base = pub["rate"] if pub and pub.get("rate") is not None else DRAIN_RATE
+    if pub and pub.get("aged"):   # a plan the desk has not renewed: its back-off and a faster rate narrow, nothing widens
+        base, pub = max(DRAIN_RATE, base), dict(pub, committed=None)
+    rate = base if wbar is None else min(base, wbar / 100 * DRAIN_FULL_WINDOW / 5)
+    drain_to = min(DRAIN_TO[kind], pub["drain_to"][kind]) if pub else DRAIN_TO[kind]
+    bar = max(static, drain_to - rate * h)
     need = DRAIN_NEED[kind]
     win_pt = 100 / DRAIN_FULL_WINDOW   # window points a week point takes
     if bar < wk + need or (wbar is not None and lim["five_hour"] + need * win_pt > wbar):
@@ -5678,26 +5705,48 @@ def drain_line(a, lim, t, at=None, kind="build", finish=False):
     runs, _ = live_runs_on(a)
     if runs is None:
         return None
-    committed = runs * DRAIN_NEED["build"]
+    fleet = pub.get("committed") if pub else None
+    n = runs if fleet is None else max(runs, fleet)   # the fleet's count holds this host's runs of its last sample
+    committed = n * DRAIN_NEED["build"]
     if wk + need + committed > bar:
         return None
     if wbar is not None and lim["five_hour"] + (need + committed) * win_pt > wbar:
         return None
     bar = _pct(bar)
-    live = f"{runs} live run{'' if runs == 1 else 's'} on it here"
+    live = f"{runs} live run{'' if runs == 1 else 's'} on it here" + ("" if fleet is None else f", {fleet} in the fleet")
     why = (f"drain line {bar}%: {h:.1f} h to its reset at {_pct(rate)} points an hour, over the static {static}% "
            f"{static_why}; {need} for a {kind} and {committed} committed ({live}) fit")
     return {"bar": bar, "why": why, "kind": kind, "week": wk, "static": static, "h": round(h, 2), "rate": _pct(rate),
-            "need": need, "committed": committed, "runs": runs, "sampled": sample_t, "resets": end}
+            "need": need, "committed": committed, "runs": runs, "fleet": fleet, "drain_to": drain_to,
+            "sampled": sample_t, "resets": end}
 
 
-def drain_note(picked):
+def drain_note(picked, repo=None):
     """pick's log of its walk's first drain line (header, "The drain line"): one `lift` row in the log dir's
     drain.jsonl, at most one per login, kind and grant each DRAIN_LOG_GAP. No repo and no reason text: drain.jsonl is
-    read by the report, and a fenced scope's repo is named nowhere. → the row written, or None; never raises."""
+    read by the report, and a fenced scope's repo is named nowhere; `fenced` says whether REPO is in a confidential
+    scope (or that could not be told), so hosts counts only the others' lifts by login (S4). → the row written, or
+    None; never raises."""
     if not _DRAIN_PICKS:
         return None
     s = _DRAIN_PICKS[0]
+    return log_once(lambda at, host: dict(_drain_row(s, at, host, picked), fenced=repo_fenced(repo)),
+                    lambda r: r.get("kind") == "lift" and r.get("account") == s["account"]
+                    and r.get("start") == s["kind"] and r.get("granted") == s["granted"])
+
+
+def repo_fenced(repo):
+    """Whether REPO is in a confidential scope, every scope walked; True where the registry does not read. No repo: no."""
+    try:
+        reg, torn = core().read_registry()
+        return bool(torn) or (bool(repo) and bool(core().fenced_scopes(str(repo), reg or {})))
+    except Exception:   # noqa: BLE001  # cq: broad-except never known open
+        return True
+
+
+def log_once(make, same):
+    """One row MAKE(at, host) appended to the log dir's drain.jsonl unless a row SAME matches within DRAIN_LOG_GAP of
+    now, both ways (a later stamp that won the lock, or a clock stepped back). → the row, or None; never raises."""
     try:
         c = core()
         p = Path(c.LOG_DIR) / "drain.jsonl"
@@ -5717,11 +5766,10 @@ def drain_note(picked):
                     r = json.loads(l)
                 except ValueError:
                     continue
-                if (isinstance(r, dict) and r.get("kind") == "lift" and r.get("account") == s["account"]
-                        and r.get("start") == s["kind"] and r.get("granted") == s["granted"]
-                        and isinstance(r.get("at"), (int, float)) and abs(at - r["at"]) < DRAIN_LOG_GAP):
+                if (isinstance(r, dict) and same(r) and isinstance(r.get("at"), (int, float))
+                        and abs(at - r["at"]) < DRAIN_LOG_GAP):
                     return None
-            row = _drain_row(s, at, host, picked)
+            row = make(at, host)
             f.seek(0, os.SEEK_END)
             f.write((json.dumps(row) + "\n").encode("utf-8"))
         return row
@@ -5766,6 +5814,15 @@ def lend_value(a):
     return v
 
 
+def lend_reads(a):
+    """Whether row a's lend key is present and reads as a number from 0 to 100: held room lifts only such a bar, never
+    the 0 lend_value makes of one that does not read (AGENTS.md's narrowing trap)."""
+    k = _lend_key(a)
+    v = rules_of(a).get(k) if k is not None else None
+    return (k is not None and not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+            and 0 <= v <= 100)
+
+
 def lends_for(reg, a, repo, own=False):
     """True when row a has a lend bar and the repo at path is not its own (its scope's login or its tenant's
     repos): the bar judges that repo's work there. own: the caller's scope_login_of(repo), read once
@@ -5778,10 +5835,15 @@ def lends_for(reg, a, repo, own=False):
     return not ((own and own[1] and own[1] == a["label"]) or own_tenant(reg, a, repo))
 
 
-def lend_bar(reg, a, lim, repo, own=False):
+def lend_bar(reg, a, lim, repo, own=False, at=None, finish=False, held=True):
     """Why row a, under its week ceiling, still may not run repo: its week is at or past its hard lend bar (lend_value)
     and the repo is not its own (lends_for), else None (header, "The lend bar"). No key, no bar; a week with no
-    figure is judge's to refuse, never this one's. pick, pick_for_ship's pinned row, lift and limits_json all ask it."""
+    figure is judge's to refuse, never this one's. pick, pick_for_ship's pinned row, lift and limits_json all ask it.
+    Past the bar, the desk's held room may lift it (lend_line, header "Held room"): granted in mode `on` (None), noted
+    in _LEND_SEEN in `on` and `advise` for the pick's log; AT, the reading's sample time, is what the lift judges by,
+    and with none nothing is lifted. finish: a landing's drain_to. held=False: the static bar alone (lift's overdraw
+    pass, which never passes a lend bar), and a key that does not read is never lifted."""
+    _LEND_SEEN.pop(a.get("label"), None)
     wk = (lim or {}).get("seven_day")
     k = _lend_key(a)
     if k is None or isinstance(wk, bool) or not isinstance(wk, (int, float)):
@@ -5794,8 +5856,239 @@ def lend_bar(reg, a, lim, repo, own=False):
     t = a.get("tenant")
     whose = f"{t}'s" if isinstance(t, str) else "its own scope's"
     by = ", budgets.json" if k in (a.get("budgeted") or ()) else ""
-    return (f"week {wk}% ≥ {bar}% (lend bar{by}: past it, {whose} work only); "
-            f"resets {when(lim.get('seven_day_resets'))}")
+    refusal = (f"week {wk}% ≥ {bar}% (lend bar{by}: past it, {whose} work only); "
+               f"resets {when(lim.get('seven_day_resets'))}")
+    try:
+        mode, _ = drain_mode()
+        line = (None if mode == "off" or not held or not lend_reads(a)
+                else lend_line(a, lim, now(), at, bar, "landing" if finish else "build"))
+    except Exception:   # noqa: BLE001  # cq: broad-except the static bar stands
+        line = None
+    if line is None:
+        return refusal
+    # granted in `on` to a caller that logs the loan's `overdraw` alone (pick --lend or --overdraw): any other caller
+    # (a plain pick that reads only the label, limits) meets the static bar, its would-grant logged as advise's is
+    granted = mode == "on" and bool(_LEND_OK)
+    _LEND_SEEN[a["label"]] = dict(line, account=a["label"], provider=a.get("provider"), mode=mode, granted=granted,
+                                  refusal=refusal)
+    return None if granted else refusal
+
+
+# ---------------------------------------------------------------------------- held room (header, "Held room")
+
+DRAIN_COPY_NAME = "drain-copy.json"   # the sweep's copy of the desk's plan, in the log dir (dispatch-queue's drain copy)
+DRAIN_PLAN_MAX_AGE = 2 * 3600         # s: a plan published longer ago than this lends nothing and only narrows
+DRAIN_PLAN_SKEW = 600                 # s: a plan stamped this far ahead of this host's clock still reads
+LEND_HOURS = 48                       # h: a lend row lends its held room in its week's last 48 hours only (R8)
+LEND_MIN_WEEKS = 2                    # recorded weeks the held figure needs (R9)
+PLAN_RESET_SLACK = 3600               # s: an entry's reset and a reading's this close are one week
+STARVED_READ_MAX = 16 * 1024 * 1024   # bytes of drain.jsonl starved_note reads back at most
+_DRAIN_COPY = []
+_LEND_SEEN = {}                       # label → the lend line lend_bar last granted or would grant that row
+_LEND_PICKS = []                      # this pick's lend lines, in walk order (the first is logged)
+_STARVED = []                         # this pick's own-work refusals on lend rows: (row, reading), judged at its end
+_LEND_OK = []                         # [True] once the caller logs a loan's `overdraw` (pick --lend, or --overdraw)
+
+
+def _plan_entry_reads(e):
+    """Whether entry E holds what account reads, each field in range (dispatch-queue's drain_refusal, the reader's half)."""
+    def n(v, lo, hi):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+    if not isinstance(e, dict):
+        return False
+    held, dt, c = e.get("held"), e.get("drain_to"), e.get("committed")
+    return (isinstance(e.get("labels"), list) and isinstance(e.get("lend"), bool)
+            and (held is None or (isinstance(held, list) and len(held) == LEND_HOURS + 1 and all(n(x, 0, 200) for x in held)))
+            and isinstance(e.get("weeks"), int) and not isinstance(e.get("weeks"), bool)
+            and (e.get("rate") is None or n(e["rate"], 0.01, 100))
+            and (c is None or (isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 1000))
+            and isinstance(dt, dict) and n(dt.get("build"), 50, 97) and n(dt.get("landing"), 50, 99)
+            and n(e.get("resets"), 1, 10 ** 11))
+
+
+def drain_copy():
+    """({label: entry, or None for one that does not read}, None) of the desk's plan as this host's sweep copied it,
+    read once a process: {} for no copy or no plan (S2's defaults stand, nothing is lent); an entry of a plan published
+    over DRAIN_PLAN_MAX_AGE ago carries `aged` (it lends nothing, and only narrows the drain line: S4's review); (None,
+    why) where the copy or the plan does not read (R6: nothing is lifted)."""
+    if not _DRAIN_COPY:
+        try:
+            p = Path(core().LOG_DIR) / DRAIN_COPY_NAME
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            d = {}
+        except Exception as e:   # noqa: BLE001  # cq: broad-except a copy that does not read lifts nothing
+            d = {"torn": f"the plan's copy does not read ({type(e).__name__})"}
+        plan = d.get("drain") if isinstance(d, dict) else None
+        if not isinstance(d, dict) or d.get("torn"):
+            got = None, str((d or {}).get("torn") if isinstance(d, dict) else "the plan's copy is no object")
+        elif plan is None:
+            got = {}, None
+        elif (not isinstance(plan, dict) or plan.get("v") != 1 or not isinstance(plan.get("accounts"), dict)
+              or isinstance(plan.get("at"), bool) or not isinstance(plan.get("at"), (int, float))):
+            got = None, "the plan does not read"
+        elif now() - plan["at"] < -DRAIN_PLAN_SKEW:
+            got = None, "the plan is stamped ahead of this host's clock"
+        else:
+            aged = now() - plan["at"] > DRAIN_PLAN_MAX_AGE
+            out = {}
+            for e in plan["accounts"].values():
+                ok = _plan_entry_reads(e)
+                for lab in (e.get("labels") if isinstance(e, dict) and isinstance(e.get("labels"), list) else []):
+                    if isinstance(lab, str):
+                        out[lab] = (dict(e, aged=True) if aged else e) if ok else None
+            got = out, None
+        _DRAIN_COPY.append(got)
+    return _DRAIN_COPY[0]
+
+
+def plan_entry(a, lim):
+    """(row a's entry in the desk's plan, None), (None, None) for none (no plan, not in it, or an entry past its reset
+    or of another week than the reading's), or (None, why) where the plan or its entry does not read (R6)."""
+    entries, why = drain_copy()
+    if entries is None:
+        return None, why
+    e = entries.get(a.get("label"), False)
+    if e is False:
+        return None, None
+    if e is None:
+        return None, "its entry in the desk's plan does not read"
+    end = (lim or {}).get("seven_day_resets")
+    if (e["resets"] <= now() or isinstance(end, bool) or not isinstance(end, (int, float))
+            or abs(e["resets"] - end) > PLAN_RESET_SLACK):
+        return None, None
+    return e, None
+
+
+def lend_line(a, lim, t, at, static, kind="build"):
+    """The lend lift held room gives row a past its static lend bar STATIC, as {bar, why, …}, or None (header, "Held
+    room"): `lend(h) = max(static, drain_to − held(h))` inside the week's last LEND_HOURS (h at the reading's own sample
+    time AT, never now), on a fresh published entry with LEND_MIN_WEEKS recorded weeks (R8, R9), the start's need and
+    the committed runs (this host's, or the fleet's published count where more) fitting under it and, where the reading
+    carries one, in the 5-hour window (R7); never a row no lift touches (R5)."""
+    if a.get("primary") or not at or not may_overdraw(a, quiet=True) or not drain_rule(a):
+        return None
+    wk, end = lim.get("seven_day"), lim.get("seven_day_resets")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (wk, end, at)):
+        return None
+    pub, unread = plan_entry(a, lim)
+    if (unread or not pub or pub.get("aged") or pub["held"] is None or pub["weeks"] < LEND_MIN_WEEKS
+            or pub.get("committed") is None):
+        return None   # the fleet's runs unread: no loan past the static bar (R7)
+    sample_t = min(at, t)
+    if not 0 < end - sample_t <= LEND_HOURS * 3600:
+        return None
+    h = (end - sample_t) / 3600
+    held = max(2, pub["held"][min(LEND_HOURS, math.ceil(h))])
+    drain_to = min(DRAIN_TO[kind], pub["drain_to"][kind])
+    bar = max(static, drain_to - held)
+    need = DRAIN_NEED[kind]
+    wbar = window_bar(a, lim, t)
+    win_pt = 100 / DRAIN_FULL_WINDOW
+    if bar <= static or wk + need > bar or (wbar is not None and lim["five_hour"] + need * win_pt > wbar):
+        return None
+    runs, _ = live_runs_on(a)
+    if runs is None:
+        return None
+    n = max(runs, pub["committed"])
+    committed = n * DRAIN_NEED["build"]
+    if wk + need + committed > bar or (wbar is not None and lim["five_hour"] + (need + committed) * win_pt > wbar):
+        return None
+    bar = _pct(bar)
+    why = (f"lend line {bar}%: {h:.1f} h to its reset, {_pct(held)} held of {drain_to}, over the static lend bar "
+           f"{static}%; {need} for a {kind} and {committed} committed ({runs} live here, {pub['committed']} in the "
+           f"fleet) fit")
+    return {"bar": bar, "why": why, "kind": kind, "week": wk, "static": static, "held": held, "h": round(h, 2),
+            "drain_to": drain_to, "need": need, "committed": committed, "runs": runs, "fleet": pub["committed"],
+            "sampled": sample_t, "resets": end}
+
+
+def held_room_bar(a, lim, at, t, finish=False):
+    """The bar held room would lend row a to at its reading's sample time (lend_line's, before the fit), or None: the
+    walk's pressure for a loan (S4)."""
+    if not lend_reads(a):
+        return None
+    pub, unread = plan_entry(a, lim)
+    end = lim.get("seven_day_resets")
+    if (unread or not pub or pub.get("aged") or pub["held"] is None or pub["weeks"] < LEND_MIN_WEEKS
+            or pub.get("committed") is None):
+        return None
+    sample_t = min(at, t)
+    if not 0 < end - sample_t <= LEND_HOURS * 3600:
+        return None
+    kind = "landing" if finish else "build"
+    return min(DRAIN_TO[kind], pub["drain_to"][kind]) - max(2, pub["held"][min(LEND_HOURS, math.ceil((end - sample_t) / 3600))])
+
+
+def lend_note(picked, repo=None):
+    """pick's log of its walk's first lend line: one `lend` row in drain.jsonl per login and grant each DRAIN_LOG_GAP,
+    with no repo and `fenced` as drain_note writes it. → the row, or None; never raises."""
+    if not _LEND_PICKS:
+        return None
+    s = _LEND_PICKS[0]
+    keys = ("account", "provider", "mode", "granted", "kind", "week", "static", "bar", "held", "h", "drain_to", "need",
+            "committed", "runs", "fleet", "sampled", "resets")
+    return log_once(lambda at, host: dict({k: s.get(k) for k in keys}, kind="lend", start=s["kind"], at=at, host=host,
+                                          picked=picked if isinstance(picked, str) else None, fenced=repo_fenced(repo)),
+                    lambda r: r.get("kind") == "lend" and r.get("account") == s["account"] and r.get("granted") == s["granted"]
+                    and not r.get("started"))
+
+
+def drain_rows_since(p, since, cap=STARVED_READ_MAX):
+    """drain.jsonl's lines from the first chunk holding a row older than SINCE to its end, read back by DRAIN_LOG_TAIL
+    chunks (the desk host's record rows share the file, so a fixed tail covers less than the 48 h a loan stands), at
+    most CAP bytes."""
+    with open(p, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        start = size
+        while start > 0 and size - start < cap:
+            start = max(0, start - DRAIN_LOG_TAIL)
+            f.seek(start)
+            parts = f.read(4096).split(b"\n")
+            first = (parts[1] if len(parts) > 1 else b"") if start else parts[0]   # a longer line: one chunk further back
+            try:
+                at = json.loads(first).get("at")
+            except (ValueError, AttributeError):
+                at = None
+            if isinstance(at, (int, float)) and at < since:
+                break
+        f.seek(start)
+        return f.read().decode("utf-8", "replace").splitlines()
+
+
+def lend_overdraw(s, skipped):
+    """The `overdraw` object of a granted lend lift S: the caller logs it once its job starts, as an overdraw is
+    (`account overdraw-log`: overdraw.jsonl and the logbook)."""
+    return {"account": s["account"], "bar": s["refusal"], "week": s["week"], "resets": s["resets"], "lend": True,
+            "reason": f"{s['why']}; past its own lend bar: {s['refusal']}", "skipped": skipped}
+
+
+def starved_note(a, lim):
+    """R10: row a refused its own work by its week while lend lifts on it stood this week (a `lend` row of this host's
+    drain.jsonl for the same reset, granted in `on`, would-grant in `advise`): one `starved` row per login each
+    DRAIN_LOG_GAP, no repo. hosts exports its stamps alone. → the row, or None; never raises."""
+    end = (lim or {}).get("seven_day_resets")
+    if isinstance(end, bool) or not isinstance(end, (int, float)):
+        return None
+    try:
+        tail = drain_rows_since(Path(core().LOG_DIR) / "drain.jsonl", end - LEND_HOURS * 3600 - PLAN_RESET_SLACK)
+    except Exception:   # noqa: BLE001  # cq: broad-except no log, no loans seen
+        return None
+    loans = []
+    for line in tail:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(r, dict) and r.get("kind") == "lend" and r.get("account") == a["label"]
+                and isinstance(r.get("resets"), (int, float)) and abs(r["resets"] - end) <= PLAN_RESET_SLACK):
+            loans.append(r.get("granted") is True)
+    if not loans:
+        return None
+    return log_once(lambda at, host: {"kind": "starved", "at": at, "host": host, "account": a["label"],
+                                      "week": lim.get("seven_day"), "resets": end, "granted": any(loans)},
+                    lambda r: r.get("kind") == "starved" and r.get("account") == a["label"])
 
 
 ROOMS = ("fable",)
@@ -5938,6 +6231,8 @@ def _overdraw_record(info):
         host, logdir = os.uname().nodename.split(".")[0], None
     rec = {"at": int(now()), "host": host, "account": label, "repo": repo, "job": job, "bar": info.get("bar"),
            "week": info.get("week"), "resets": info.get("resets"), "reason": info.get("reason"), "skipped": skipped}
+    if info.get("lend"):   # held room's lift (header, "Held room"): a loan past the static lend bar
+        rec["lend"] = True
     info = rec
     said = []
     try:
@@ -5956,11 +6251,24 @@ def _overdraw_record(info):
         fenced = bool(torn) or (bool(repo) and bool(core().fenced_scopes(repo, reg or {})))
     except Exception:   # noqa: BLE001 — never known open
         fenced = True
+    if rec.get("lend") and logdir is not None:
+        # the loan started: the one `lend` row the desk's back-off counts (hosts' granted_by reads `started` alone),
+        # since the pick's own lend row is also written by callers that only judge (a dry run, autofinish's week,
+        # review-gate's route; the landing review of account-drain S4, pick A)
+        try:
+            with open(logdir / "drain.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"kind": "lend", "started": True, "granted": True, "at": rec["at"], "host": host,
+                                    "account": label, "week": rec["week"], "resets": rec["resets"],
+                                    "fenced": fenced}, ensure_ascii=False) + "\n")
+        except OSError as e:
+            said.append(f"no drain record ({e})")
     if fenced:
         job, repo = "a job in a fenced scope", "(not named here)"
     # the week by its UTC reset date, so every host (some keep UTC, the Macs local time) names the same issue
     wk_end = dt.datetime.fromtimestamp(info["resets"], dt.timezone.utc).strftime("%Y-%m-%d") if info["resets"] else "unknown"
-    title = f"Overdraw: {label} past its week bar, the week to {wk_end}"
+    lent = rec.get("lend") is True
+    title = (f"Lend lift: {label} lent past its lend bar, the week to {wk_end}" if lent
+             else f"Overdraw: {label} past its week bar, the week to {wk_end}")
     # a skip reason names the repo key or the scope (off_reason, pick's "scope X runs on Y"), so a fenced note
     # gives the labels alone; overdraw.jsonl keeps the reasons (regatta#476's code review, 2026-11-05)
     others = ("; ".join(l for l, _ in skipped) if fenced else "; ".join(f"{l}: {w}" for l, w in skipped)) or "none"
@@ -5968,7 +6276,9 @@ def _overdraw_record(info):
     note = (f"{dt.datetime.fromtimestamp(rec['at']).astimezone().strftime('%Y-%m-%d %H:%M %Z')} on {host}: "
             f"{job or 'a job'} in {repo or '(no repo given)'} started on {label} at week {info['week']}%, "
             f"past its bar ({info['bar']}). The other logins: {others}.")
-    body = (f"No login with room was under its week bar for a job, so `account pick --overdraw` started it on "
+    body = ((f"Held room lifted {label}'s lend bar in its week's last hours (the account drain's lend line, S4), so "
+             f"another scope's job started on it.\n\nFirst: {note}") if lent else
+            f"No login with room was under its week bar for a job, so `account pick --overdraw` started it on "
             f"{label}, whose week is under its hard ceiling.\n\nFirst: {note}\n\nEach later job started past {label}'s bar "
             f"this week is a comment here. The bars are each row's `week_soft_max` / `week_hard_max` (alias `week_max`) "
             f"and `lighthouse/budgets.json`; a row with `rules.overdraw: false` is never lifted. "
@@ -5997,7 +6307,7 @@ def token_cap_refusal(remote_control=False, chrome=False):
 def walk_order(reg, rows, repo, own, t, finish=False):
     """R12: own rows, then open secondaries, then loans; pressure within each, primary last.
     Only cached limits order the walk. Its ordinary live probes and refusals still decide each start.
-    Until S4 supplies held room, a loan holds everything above its static lend bar.
+    A loan's room is its static lend bar, or in its week's last 48 h the desk's held room where the plan lends it (S4).
     """
     def rank(a):
         if a.get("primary"):
@@ -6013,7 +6323,7 @@ def walk_order(reg, rows, repo, own, t, finish=False):
                for v in (wk, end, at, span)) or not 0 < end - min(at, t) <= span:
             return (base, 1, 0)
         target = DRAIN_TO["landing" if finish else "build"]
-        available = min(target, lend_value(a)) if loan else target
+        available = min(target, max(lend_value(a), held_room_bar(a, lim, at, t, finish) or 0)) if loan else target
         pressure = max(0, available - wk) / ((end - min(at, t)) / 3600)
         return (base, 0, -pressure)
     # Python's stable sort leaves the owner's order as the tie-break, including rows with no reading/lift.
@@ -6048,17 +6358,28 @@ def walk_note(rows, mode):
 
 
 def pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, allow_overage=False, room=None,
-         overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False, prefer=None, walk=True):
-    """_pick, and its walk's first drain line logged (drain_note: the lift `on` granted, or `advise` would have)."""
+         overdraw=False, finish=False, skip=(), landing=False, remote_control=False, chrome=False, prefer=None, walk=True,
+         notes=True):
+    """_pick, and its walk's first drain line logged (drain_note: the lift `on` granted, or `advise` would have), its
+    first lend line (lend_note) and, ending on no row, its starved refusals; notes=False logs none of them (a
+    speculative pick whose answer may start nothing: pick_for_ship's, which writes them once it uses the answer)."""
     _DRAIN_PICKS.clear()
+    _LEND_PICKS.clear()
+    _STARVED.clear()
     try:
         res = _pick(reg, kind, provider, bound, cached, repo, allow_overage, room, overdraw, finish, skip, landing,
                     remote_control, chrome, prefer, walk)
     except Short:
-        drain_note(None)
+        if notes:
+            drain_note(None, repo)
+            lend_note(None, repo)
+            for a, lim in _STARVED:
+                starved_note(a, lim)
         raise
-    drain_note(res[0].get("label"))
-    return res
+    if notes:
+        drain_note(res[0].get("label"), repo)
+        lend_note(res[0].get("label"), repo)
+    return res   # the work ran (on another row, or this one by the overdraw pass): no start was starved
 
 
 def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, allow_overage=False, room=None,
@@ -6139,12 +6460,20 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
         lim, at = limits(a, cached=cached, reg=reg)
         ok, why = judge(a, lim, t, allow_overage, at, finish=finish)
         seen = _DRAIN_SEEN.pop(a["label"], None)
+        lent_seen = None
         if ok:
-            lent = lend_bar(reg, a, lim, repo, own)
-            if lent:   # worded as judge's week refusal; hard (week_lend_hard_max), never lifted
+            lent = lend_bar(reg, a, lim, repo, own, at=at, finish=finish)
+            lent_seen = _LEND_SEEN.get(a["label"])   # held room lifted it (`on`), or would have (`advise`)
+            if lent:   # worded as judge's week refusal; hard past held room's lift (header, "Held room")
                 ok, why = False, lent
+        elif (lim is not None and OVER_BAR_RE.match(why) and _lend_key(a) and not lends_for(reg, a, repo, own)
+              and not seen):
+            _STARVED.append((a, lim))   # its own work refused by its week while loans may stand (R10): written only
+            # when the pick ends on no row (pick's wrapper); a refusal the drain line would lift in `on` is none
         rs = room_short(a, lim, t, room, finish, at=at)
-        if seen and not rs and not lend_bar(reg, a, lim, repo, own):
+        if lent_seen and not rs:
+            _LEND_PICKS.append(lent_seen)
+        if seen and not rs and not lend_bar(reg, a, lim, repo, own, at=at, finish=finish):
             # a line this walk reached that the start could have taken: the first is the one `on` picks (pick's log)
             _DRAIN_PICKS.append(seen)
         if rs:   # before the fallbacks below: an unknown Fable is no room, the primary's included
@@ -6158,6 +6487,9 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
             return None
         if ok:
             rest = skipped if skip_idx is None else skipped[:skip_idx] + skipped[skip_idx + 1:]
+            if lent_seen and lent_seen["granted"]:   # a loan past the static lend bar: logged as an overdraw is
+                why = f"{why}; {lent_seen['why']}"
+                a = {**a, "overdraw": lend_overdraw(lent_seen, rest)}
             return a, (f"{why}; Fable's week {lim['fable_week']}%" if room else why), rest
         unknown = why.startswith("limits unknown")
         # Taken unattended (the landing by typed, 2026-11-06; its review's pick B): on a live read an Antigravity row's
@@ -6286,10 +6618,10 @@ def lift(over, t, allow_overage, skipped, reg=None, repo=None, own=False):
             continue
         if "(finish ceiling)" in bar_why or "(week hard ceiling" in bar_why or "(lend bar" in bar_why:
             continue
-        if reg is not None and lend_bar(reg, a, lim, repo, own):
+        if reg is not None and lend_bar(reg, a, lim, repo, own, held=False):
             # week_lend_hard_max is hard (Addendum): even if soft < lend_bar was what judge refused first, never lift
-            # past the lend bar
-            skipped[:] = [(l, lend_bar(reg, a, lim, repo, own) if l == a["label"] else w) for l, w in skipped]
+            # past the lend bar; held room lends through the pick's own pass, never on top of an overdraw (S4's review)
+            skipped[:] = [(l, lend_bar(reg, a, lim, repo, own, held=False) if l == a["label"] else w) for l, w in skipped]
             continue
         live, src, _ = live_week_max(a.get("label"))
         if live is not None and not src.endswith(" *:"):
@@ -7711,6 +8043,24 @@ def load_ships():
             if isinstance(v, dict) and t - float(v.get("at") or 0) < PIN_DAYS * 86400}
 
 
+def ship_gone(reg, a, prov, repo, own, cached, landing, remote_control, chrome, skip_norm):
+    """Why a ship's pinned row A may not keep it before its limits are read (a word that moves the ship), else falsy."""
+    d = denied(a, repo)
+    cap_off = token_row(a) and token_cap_refusal(remote_control, chrome)
+    return (not a["enabled"] and "disabled") or (a["provider"] != prov and f"not a {prov} account") \
+        or (not a["home"].is_dir() and "not here") or (landing and finish_skill_off(a) and "without the /finish skill") \
+        or cap_off \
+        or antigravity_refusal(reg, a) \
+        or (a.get("provider") == "antigravity" and not (isinstance(a.get("email"), str) and a["email"].strip()) and _logins_for_row()[1]) \
+        or (a.get("same_as") and "on another row's login") \
+        or (login_refusal(a) and f"refused its login ({login_refusal(a).split(' — ')[0]})") \
+        or ((le := login_end_refusal(a, now(), cached)) and f"near its login's end ({le.split(', under')[0]})") \
+        or (d and f"denied for {d}") or (own and own[1] != a["label"] and f"not scope {own[0]}'s login {own[1]}") \
+        or confined_out(reg, a, repo, bare=True) or (re.sub(r"\s+", "_", a["label"]).lower() in skip_norm and "skipped (--skip)") \
+        or (logged_out(a["home"]) and "logged out") \
+        or probe_verdict(a, now())
+
+
 def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, pin=True, allow_overage=False,
                   room=None, finish=False, skip=(), landing=False, remote_control=False, chrome=False):
     """pick, but a ship stays on its login (module docstring). → (row, reason, skipped); Short as pick."""
@@ -7725,27 +8075,16 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
         a = next((r for r in reg["accounts"] if pinned and r["label"] == pinned.get("label")), None)
         moved, alt = None, None
         if a is not None:
-            d = denied(a, repo)
             own = scope_login_of(repo)
-            cap_off = token_row(a) and token_cap_refusal(remote_control, chrome)
-            gone = (not a["enabled"] and "disabled") or (a["provider"] != prov and f"not a {prov} account") \
-                or (not a["home"].is_dir() and "not here") or (landing and finish_skill_off(a) and "without the /finish skill") \
-                or cap_off \
-                or antigravity_refusal(reg, a) \
-                or (a.get("provider") == "antigravity" and not (isinstance(a.get("email"), str) and a["email"].strip()) and _logins_for_row()[1]) \
-                or (a.get("same_as") and "on another row's login") \
-                or (login_refusal(a) and f"refused its login ({login_refusal(a).split(' — ')[0]})") \
-                or ((le := login_end_refusal(a, now(), cached)) and f"near its login's end ({le.split(', under')[0]})") \
-                or (d and f"denied for {d}") or (own and own[1] != a["label"] and f"not scope {own[0]}'s login {own[1]}") \
-                or confined_out(reg, a, repo, bare=True) or (re.sub(r"\s+", "_", a["label"]).lower() in skip_norm and "skipped (--skip)") \
-                or (logged_out(a["home"]) and "logged out") \
-                or probe_verdict(a, now())
+            gone = ship_gone(reg, a, prov, repo, own, cached, landing, remote_control, chrome, skip_norm)
             if not gone:
                 t = now()
                 lim, at = (None, None) if cooled(a, t, cached, reg) else limits(a, cached=cached, reg=reg)
                 ok, why = judge(a, lim, t, allow_overage, at, finish=finish)
                 seen = _DRAIN_SEEN.pop(a["label"], None)   # the drain line on a ship's own row, logged as pick's walk is
-                if ok and lend_bar(reg, a, lim, repo, own):
+                lent = ok and lend_bar(reg, a, lim, repo, own, at=at, finish=finish)
+                lent_seen = _LEND_SEEN.get(a["label"]) if ok else None
+                if lent:
                     # past its lend bar the login takes its own work only, so another repo's ship moves on, as from
                     # a plan without Fable, rather than wait for the week's reset (the lend bar's review, 2026-11-05)
                     gone = "past its lend bar for this repo"
@@ -7773,7 +8112,8 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
                     # and as pick walks it: another row with room runs before an unread tenant login (tenant-unknown-last)
                     try:
                         alt = pick(reg, kind, provider, False, cached, repo, allow_overage, room, finish=finish,
-                                   skip=skip, landing=landing, remote_control=remote_control, chrome=chrome, walk=False)
+                                   skip=skip, landing=landing, remote_control=remote_control, chrome=chrome, walk=False,
+                                   notes=False)
                     except Short:
                         alt = None
                     if alt and alt[0]["label"] != a["label"] and not alt[1].startswith("limits unknown"):
@@ -7781,19 +8121,29 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
                     else:
                         alt = None
                         ok, why = True, "limits unknown — the tenant's own login runs it rather than nothing"
-                if seen and not gone and not rs and not lend_bar(reg, a, lim, repo, own):
+                if seen and not gone and not rs and not lend_bar(reg, a, lim, repo, own, at=at, finish=finish):
                     _DRAIN_PICKS[:] = [seen]
-                    drain_note(a["label"] if ok else None)
+                    drain_note(a["label"] if ok else None, repo)
+                if lent_seen and not rs and not (gone and not lent):
+                    # advise's would-grant too, which moves the ship on: `on` would have kept it (S4's review)
+                    _LEND_PICKS[:] = [lent_seen]
+                    lend_note(a["label"] if ok and not gone else None, repo)
                 if ok and not gone:
                     if pin:  # a pin lasts PIN_DAYS from its last use, so a long ship keeps it
                         ships[key]["at"] = int(now())
                         write_json(SHIPS, ships)
+                    if lent_seen and lent_seen["granted"]:   # a loan past the static lend bar: logged as an overdraw is
+                        return ({**a, "overdraw": lend_overdraw(lent_seen, [])},
+                                f"ship {key} stays on it: {why}; {lent_seen['why']}", [])
                     return a, f"ship {key} stays on it: {why}", []
                 if not gone:
                     raise Short([(a["label"], f"ship {key} stays on {a['label']} and waits: {why}")])
             moved = f"{pinned['label']} is {gone}"
         elif pinned:
             moved = f"{pinned.get('label')} is no row any more"
+        if alt:   # the speculative pick's answer is the move: its notes now (its walk's lines are still held)
+            drain_note(alt[0].get("label"), repo)
+            lend_note(alt[0].get("label"), repo)
         a, why, skipped = alt or pick(reg, kind, provider, False, cached, repo, allow_overage, room, finish=finish,
                                       skip=skip, landing=landing, remote_control=remote_control, chrome=chrome, walk=False)
         if pin:
@@ -7960,7 +8310,7 @@ def pin_refusal(reg, a, path):
     lim, at = limits(a, cached=True, reg=reg)
     if overage_on(lim):   # a pin carries no person's yes: the walk's overage gate stands (judge, pick --allow-overage)
         return "extra usage on: work here may bill past the plan (a pin carries no person's yes to it)"
-    return pin_ceiling(a, lim, at) or lend_bar(reg, a, lim, path, own)
+    return pin_ceiling(a, lim, at) or lend_bar(reg, a, lim, path, own, at=at)
 
 
 def pin_ceiling(a, lim, at=None):
@@ -8089,9 +8439,20 @@ def pick_pinned(reg, path, remote_control=False, chrome=False):
     if not why and token_row(a):
         why = token_cap_refusal(remote_control, chrome)
     if why:
+        ls = _LEND_SEEN.get(label)
+        if ls and ls["refusal"] == why:   # advise's (or an unlogged caller's) would-grant on the pinned row: logged
+            _LEND_PICKS[:] = [ls]
+            lend_note(None, path)
         raise Short([(label, f"worktree {wt} is pinned to {label}, which may not start here: {why}")])
     reason = f"pinned: worktree {wt} runs on {label}"
+    ls = _LEND_SEEN.get(label)   # pin_refusal's lend_bar: held room's lift on the pinned row, logged as an overdraw is
+    if ls:
+        _LEND_PICKS[:] = [ls]
+        lend_note(label, path)
     od = pin_overdraw(a, reason, reg)
+    if ls and ls["granted"]:   # held room lent it: a loan whatever else stands, so overdraw-log logs its start
+        lent = lend_overdraw(ls, [])
+        od = dict(od, lend=True, reason=f"{od['reason']}; {lent['reason']}") if od else lent
     return ({**a, "overdraw": od} if od else a), reason, wt
 
 
@@ -9088,7 +9449,8 @@ def limits_json(a, lim, at, t, repo=None, reg=None, own=False):
     own = scope_login_of(repo) if own is False else own   # once, for the bar and the scope check below
     lout = a["provider"] == "claude" and a["home"].is_dir() and logged_out(a["home"])
     ok, why = (False, "logged out (claude auth status) — run claude auth login") if lout else judge(a, lim, t, at=at)
-    lent = lend_bar(reg, a, lim, repo, own) if ok and repo and reg is not None else None
+    # the static bar alone: a listing starts nothing and logs no loan, so held room lends through pick (S4's review)
+    lent = lend_bar(reg, a, lim, repo, own, held=False) if ok and repo and reg is not None else None
     if lent:   # with a repo only: a listing with none says nothing of whose work it is (pick reads none as another's)
         ok, why = False, lent
     ar = antigravity_refusal(reg, a) if reg is not None else None
@@ -9160,6 +9522,9 @@ def main(argv):
     p.add_argument("--cached", action="store_true")
     p.add_argument("--allow-overage", action="store_true",
                    help="a row whose paid extra usage is on may run it: a person's yes, refused under CLAUDE_UNATTENDED")
+    p.add_argument("--lend", action="store_true",
+                   help="the caller logs a loan's `overdraw` (lend: true) with overdraw-log once its job starts, so held "
+                        "room may lend in `on` (header, \"Held room\"); --overdraw implies it")
     p.add_argument("--overdraw", action="store_true",
                    help="with no row under its week bar, the first refused by that bar alone runs it while its week "
                         "is under its week_hard_max (100 when none; header, \"Overdraw\"); the pick only decides: its caller logs it at the job's "
@@ -9662,6 +10027,8 @@ def main(argv):
                         or args.purpose != "build"):
         # a pin answers before them, so each would be dropped unsaid (the landing review of orca-logins S6, pick A)
         sys.exit("account: --pinned takes none of --kind, --provider, --room, --skip, --allow-overage, --overdraw, --for")
+    if args.lend or args.overdraw:
+        _LEND_OK[:] = [True]   # this caller logs a loan's overdraw: held room may lend in `on`
     pinned = None
     try:
         if args.ship and args.bound:

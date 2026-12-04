@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `dispatch-queue drain put|get|copy` (account-drain S4): the desk's drain plan as `drain.json` at refs/regatta/hosts'
+  root, put by lighthouse's `drain apply` alone and validated before any fetch; every other writer of the ref keeps it.
+  Each sweep copies it into the log dir (`drain-copy.json`, at most every 5 min, detached; a torn plan copied as torn)
+  for account's picks. The put also refuses a host other than `lighthouse/ops-host`. autofinish's week reads a loan by
+  held room (`overdraw.lend`) as no tight week, and hands its login to no runner (autofinish-run's own pick logs it);
+  dispatch's pick passes `--lend` and words a loan as one.
 - Vendor checkpoints, the landing review's round: a live turn's snapshot stays local (no hook, clean filter,
   signer or push) and publishes after the turn's trust check; the trust digest covers hooks and code-running
   config keys by value, so a sibling's `push -u` no longer taints a turn. The queue's two vendor holds end

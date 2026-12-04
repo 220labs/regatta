@@ -5077,7 +5077,7 @@ pick_account() {
       # named road (account limits) refused past the soft bar unless --force
       case "$start:$prio:${#prefer[@]}" in 1:*:0|*:high:0|*:force:0) over=(--overdraw --job "$branch");; esac
     fi
-    out=$(python3 - "$core" "$finish_pick" "$ACCT" pick ${bound[@]+"${bound[@]}"} ${chpick[@]+"${chpick[@]}"} ${room:+--room "$room"} --repo "$repo" --json ${cached[@]+"${cached[@]}"} ${over[@]+"${over[@]}"} ${prefer[@]+"${prefer[@]}"} 2>"$err" <<'PY'
+    out=$(python3 - "$core" "$finish_pick" "$ACCT" pick ${bound[@]+"${bound[@]}"} ${chpick[@]+"${chpick[@]}"} ${room:+--room "$room"} --repo "$repo" --json ${cached[@]+"${cached[@]}"} ${over[@]+"${over[@]}"} ${prefer[@]+"${prefer[@]}"} --lend 2>"$err" <<'PY'
 import os, subprocess, sys
 cmd = sys.argv[3:]
 if sys.argv[2] != "1":
@@ -5154,7 +5154,8 @@ if want in ("auto", "bound"):
     env_d = d.get("env") or {}
     keep_token(d, "account %s" % d["account"])
     od = d.get("overdraw") if isinstance(d.get("overdraw"), dict) else None
-    why = (d.get("reason") or "") + ("; an overdraw, logged once the session starts" if od else "")
+    why = (d.get("reason") or "") + (("; a loan by held room, logged once the session starts" if od.get("lend") else
+                                      "; an overdraw, logged once the session starts") if od else "")
     odj = json.dumps(od, separators=(",", ":"), ensure_ascii=True) if od else ""
     # the object last: every other line here has three fields, and read gives the fourth what is left
     print("%s\x1f%s\x1f%s\x1f%s" % (d["account"], env_d.get("CLAUDE_CONFIG_DIR", ""), why, odj)); sys.exit()

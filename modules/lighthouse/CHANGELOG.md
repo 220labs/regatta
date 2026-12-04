@@ -10,6 +10,19 @@
   landings and owner classes (later openings comment on it; gated on `ops arm`, and an unarmed desk logs
   `would` and queues nothing). A pass's openings wait in `ops-recur-pending.jsonl` until recurrence drains them
   under `recur.lock`; a filing is looked up by its op before any POST, so a lost reply never files twice.
+- Held room (account-drain S4): `drain plan|apply|log`. The desk's `apply`, run by `ops sample` after `drain record`,
+  publishes per account the held curve, burn rate, the fleet's committed runs and a backed-off drain_to (R15) at the
+  hosts ref's root. A torn registry or no fresh sample publishes nothing. `account`'s `lend_bar` lends a lend row's held
+  room in its week's last 48 h under the same mode line: `on` grants, logged as an overdraw is (`lend: true`); `advise`
+  logs a `lend` row only; `off` never. The drain line takes the plan's rate, drain_to and fleet count; a plan copy that
+  does not read lifts nothing. A lend row's own work refused while its loans stood writes a `starved` row, which hosts
+  exports by stamp and `drain report`'s G3 counts. hosts' row adds unfenced granted lifts by login, a loan once
+  `account overdraw-log` records its start (a pick's own `lend` row may be a judge's: a dry run, autofinish's week); a pinned loan past
+  its soft week bar too stays a loan, and `drain log` prints a started loan as such. `host_runs` reads an
+  unread hosts ref as unknown runs, never this host's own count. `ops sample` bounds `drain apply` at 260 s and stops
+  its process group with it. `account pick --lend` marks a caller that logs a loan: in `on` held room lends to it (and
+  to `--overdraw`) alone; `orca-claude` passes it. ops' overdraw closer also closes a `Lend lift: …` issue.
+
 - `account pick` (account-drain S3) computes the base walk and pressure from cached readings, with registry order
   for ties and the primary last. Drain mode `advise` logs the proposed order only, `on` uses it, and `off` leaves
   the walk alone. Ships keep their order. `--prefer LABEL` tries that row under every normal refusal, then walks on;

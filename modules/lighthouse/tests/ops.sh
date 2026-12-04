@@ -249,7 +249,7 @@ check "$(python3 -c 'import json,sys; c=[json.loads(l) for l in open(sys.argv[1]
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["accounts"]["gh-user"]["month_used"])' "$T/logs/ci-usage.json")" "300.0" "ci-usage.json written from the same read, for the pick"
 check "$(grep -c "$TOK\|$CTOK" "$T/logs/ops.jsonl" "$T/logs/ci-usage.json" "$T/out" | awk -F: '{s+=$2} END {print s}')" "0" "no token text in the row, the usage file or the job's output"
 grep -q "ops $HOSTNAME_: queue 2 (1 high, 1 normal) · runs 4/6 · checks 1 busy, 1 waiting" "$T/out"; check "$?" "0" "the job's one line: the status line"
-check "$(cat "$T/drain.calls")" "record|1" "drain record after the row, handed the desk's marker (account-drain S1)"
+check "$(tr '\n' ' ' < "$T/drain.calls")" "record|1 apply|1 " "drain record after the row, then drain apply, each handed the desk's marker (account-drain S1, S4)"
 grep -q "^drain record: stub recorded" "$T/out"; check "$?" "0" "…its last line among the job's lines"
 cat > "$T/weeks.py" <<'PY'
 import importlib.machinery, importlib.util, json, sys
@@ -1687,6 +1687,7 @@ assert issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1
 assert issue_classes.is_owner_class(issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1", t), "stall on h1: foo · S5 launch stopped at G1", t)
 assert not issue_classes.is_owner_class(issue_classes.classify_title("stall on h1: foo · S5 launch stopped at G1r", t), "stall on h1: foo · S5 launch stopped at G1r", t)
 assert issue_classes.classify_title("Overdraw: acct-a past its week bar, the week to 2026-10-10", t)["id"] == "overdraw"
+assert issue_classes.classify_title("Lend lift: acct-a lent past its lend bar, the week to 2026-10-10", t)["id"] == "overdraw"
 assert issue_classes.classify_title("helloworld nightly: acme/pub held", t)["id"] == "nightly"
 assert issue_classes.classify_close({"title": "stall on h1: x · S3 max", "body": ""}, [{"body": "Cleared on h1: resolved."}]) == ("recovery", "S3", "cleared")
 assert issue_classes.classify_close({"title": "stall on h1: x · S1 gone", "body": ""}, [{"body": "Cleared by tidy on h1: claude/x landed (abc)."}]) == ("recovery", "S1", "cleared")  # tidy's C9 close
@@ -1827,7 +1828,10 @@ python3 -c 'import json,sys
 json.dump({"next": 50, "comments": {}, "issues": [
   {"number": 49, "state": "open", "created_at": "2026-10-08T10:00:00Z",
    "title": "Overdraw: acct-a past its week bar, the week to 2026-10-10",
-   "labels": [{"name": "overdraw"}, {"name": "budget"}], "body": "overdrawn"}
+   "labels": [{"name": "overdraw"}, {"name": "budget"}], "body": "overdrawn"},
+  {"number": 48, "state": "open", "created_at": "2026-10-08T11:00:00Z",
+   "title": "Lend lift: acct-a lent past its lend bar, the week to 2026-10-10",
+   "labels": [{"name": "overdraw"}, {"name": "budget"}], "body": "lent (account-drain S4)"}
 ]}, open(sys.argv[1], "w"))' "$T/s13_gh.json"
 echo '[{"label": "acct-a", "eligible": true, "sampled": 1791630000, "limits": {"seven_day": 0, "rolled_from": {"seven_day": {"percent": 85, "resets": 1791633600}}}}]' > "$T/s13_acct.json"
 stub account 'cat '"$T"'/s13_acct.json'
@@ -1837,6 +1841,7 @@ check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues
 echo '[{"label": "acct-a", "eligible": true, "sampled": 1791640000, "limits": {"seven_day": 2, "seven_day_resets": 1792238400}}]' > "$T/s13_acct.json"
 smp sample > "$T/out" 2>&1
 has "$(cat "$T/out")" "overdraw acct-a: issue #49 closed on week reset" "overdraw closer: fresh sensor reading past week reset closes issue"
+has "$(cat "$T/out")" "overdraw acct-a: issue #48 closed on week reset" "…and a loan's issue (Lend lift: …) the same (account-drain S4)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["issues"][0]["state"], "Cleared:" in d["comments"]["49"][0]["body"])' "$T/s13_gh.json")" \
   "closed True" "…closed on GitHub with Cleared comment"
 n_before=$(wc -l < "$T/s13_gh.log" | tr -d ' ')

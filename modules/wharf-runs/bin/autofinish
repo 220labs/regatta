@@ -1597,7 +1597,9 @@ def week(repo, fresh=False, finish=False):
         tight, detail = default_week()
         return ("tight" if tight else None), detail
     label = d["account"]
-    if isinstance(d.get("overdraw"), dict):
+    # a loan by held room (lighthouse's account, "Held room": `overdraw` with `lend: true`, logged as an overdraw is) is a
+    # start under its own week ceiling, never a tight week (account-drain S4's review)
+    if isinstance(d.get("overdraw"), dict) and d["overdraw"].get("lend") is not True:
         if not fresh and any(str(w).startswith("limits unknown") for _, w in d["overdraw"].get("skipped") or []):
             # a cached read lifts the overdraw ahead of a login it has no reading for (the primary's or a
             # tenant's), which a fresh probe may find with room: not tight yet, attempt()'s fresh pick decides
@@ -1606,7 +1608,9 @@ def week(repo, fresh=False, finish=False):
         # no _picked: a landing handed a login keeps it and picks nothing, so its overdraw would go unlogged;
         # autofinish-run's own --overdraw pick hands the object to its dispatch --start (the re-review)
         return "tight", f"{label}: {d.get('reason') or 'past its week bar'} (an overdraw)"
-    if fresh:
+    if fresh and not isinstance(d.get("overdraw"), dict):
+        # a loan (overdraw.lend) is no tight week, yet its login is never handed over: autofinish-run's own --overdraw
+        # pick carries the object to dispatch --start, which logs it (account-drain S4's review)
         _picked[str(repo)] = (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", "")
     if not d.get("primary"):
         # a secondary's week is its own ceiling (week_max, its reserve; a finish's line), which the pick

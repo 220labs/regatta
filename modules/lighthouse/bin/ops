@@ -8,7 +8,7 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
                                      machine load, check slots, CI budgets, the token's standing, token
                                      weeks and cost; ci-usage.json rewritten on the way. Then the budget
                                      alarms, the pick over ops.json's `pick_repos` (below), and a refresh of
-                                     any login read over 30 min before (refresh_weeks), after `drain record`
+                                     any login read over 30 min before (refresh_weeks), after `drain record` and `drain apply`
                                      (bin/drain: the account drain's recorder). Only in the
                                      desk's own job on `lighthouse/ops-host` (exit 2 elsewhere); --print
                                      prints the row and writes nothing, anywhere, with no token read
@@ -169,6 +169,7 @@ import datetime
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -202,6 +203,7 @@ REFRESH_TIMEOUT = 180   # s a refresh pass may take, one login after another: ~4
 PROBE_BOUND = 100       # s one login's `account limits LABEL`: account's two tries of 30 s, its login-end read's 30 s, and its start
 WEEK_READ_OLD = 6 * 3600   # s: week_cap leaves out a login whose reading is older (a refresh failing for hours)
 DRAIN_TIMEOUT = 150     # s drain record may take: its hosts read (90 s) and the rest
+DRAIN_APPLY_TIMEOUT = 260   # s drain apply may take: its own hosts read (90 s), the put (120 s) and the rest
 
 
 class Refused(Exception):
@@ -811,21 +813,37 @@ def week_rolled(lim):
 
 
 def record_drain():
-    """drain record after the row (account-drain S1): the job's line. drain reads no token; the desk's marker is passed
-    to it alone, as what lets it write, never to any other child (child_env)."""
+    """drain record after the row (account-drain S1), then drain apply (S4: the plan to the hosts ref, from the rows
+    record just wrote): a line each. drain reads no token; the desk's marker is passed to it alone, as what lets it
+    write, never to any other child (child_env)."""
     p = common.tool("drain")
     if not p:
         return ["drain: not installed here"]
-    cmd = [str(p), "record"] if os.access(str(p), os.X_OK) else [sys.executable, str(p), "record"]
-    try:
-        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=DRAIN_TIMEOUT, stdin=subprocess.DEVNULL,
-                            env=dict(child_env(), LIGHTHOUSE_DESK="1"))
-    except subprocess.TimeoutExpired:
-        return ["drain: record took over %d s" % DRAIN_TIMEOUT]
-    except OSError as e:
-        return ["drain: record did not start (%s)" % (e.strerror or type(e).__name__)]
-    last = ((cp.stdout or "") + (cp.stderr or "")).strip().splitlines()[-1:]
-    return [last[0][:300] if last else "drain: record exited %d" % cp.returncode]
+    out = []
+    for verb, bound in (("record", DRAIN_TIMEOUT), ("apply", DRAIN_APPLY_TIMEOUT)):
+        cmd = [str(p), verb] if os.access(str(p), os.X_OK) else [sys.executable, str(p), verb]
+        try:
+            # its own process group, killed whole on the bound; apply's put has a session of its own, stopped with its
+            # git push by drain's own PUT_TIMEOUT, and the bound outlasts the hosts read and that put together
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    stdin=subprocess.DEVNULL, env=dict(child_env(), LIGHTHOUSE_DESK="1"),
+                                    start_new_session=True)
+        except OSError as e:
+            out.append("drain: %s did not start (%s)" % (verb, e.strerror or type(e).__name__))
+            continue
+        try:
+            so, se = proc.communicate(timeout=bound)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.communicate()
+            out.append("drain: %s took over %d s" % (verb, bound))
+            continue
+        last = ((so or "") + (se or "")).strip().splitlines()[-1:]
+        out.append(last[0][:300] if last else "drain: %s exited %d" % (verb, proc.returncode))
+    return out
 
 
 def refresh_path():

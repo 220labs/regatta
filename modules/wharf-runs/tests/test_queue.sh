@@ -4215,6 +4215,11 @@ python3 "$(dirname "$0")/test_queue_keeps.py" "$QB" "$T" > "$T/keeps.out" 2>&1
 check "$?" "0" "S14's and S3's cases (tests/test_queue_keeps.py)"
 cat "$T/keeps.out"
 qreset
+echo "account-drain S4: the desk's drain plan, drain.json at the hosts ref's root, kept by every writer of that ref"
+python3 "$(dirname "$0")/test_queue_drain.py" "$QB" "$T" > "$T/drain.out" 2>&1
+check "$?" "0" "S4's cases (tests/test_queue_drain.py)"
+cat "$T/drain.out"
+qreset
 echo "queue-no-eat S1, the moves log: a line per move in its write's commit, two writers on one host, an older writer, a lost race"
 python3 "$(dirname "$0")/test_queue_moves.py" "$QB" "$T" > "$T/moves.out" 2>&1
 check "$?" "0" "S1's cases (tests/test_queue_moves.py)"

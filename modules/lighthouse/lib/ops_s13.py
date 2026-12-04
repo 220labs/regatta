@@ -15,7 +15,8 @@ from typing import Any
 
 import issue_classes
 
-OVERDRAW_RE = re.compile(r"^Overdraw: (\S+) past its week bar, the week to (\d{4}-\d{2}-\d{2}|unknown)$")
+OVERDRAW_RE = re.compile(r"^(?:Overdraw: (\S+) past its week bar|Lend lift: (\S+) lent past its lend bar), "
+                         r"the week to (\d{4}-\d{2}-\d{2}|unknown)$")   # account's two titles (a loan: account-drain S4)
 WEEK_S = 7 * 86400
 KEEP_S = 30 * 86400
 
@@ -147,7 +148,8 @@ def overdraw_closers(o: Any, weeks: Any, now: float) -> list[str]:
         num_id = it.get("number")
         if not m or not isinstance(num_id, int):
             continue
-        label, wk_end = m.groups()
+        over, lent, wk_end = m.groups()
+        label = over or lent
         proof_ts = _overdraw_proof(o, label, wk_end, o.epoch(it.get("created_at")), weeks, drain_resets)
         if not proof_ts:
             continue

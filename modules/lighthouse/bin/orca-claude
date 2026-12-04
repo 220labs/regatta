@@ -270,7 +270,7 @@ def pick(cwd, argv=()):
         # token Orca handed on would answer loggedIn, clearing a dead login's mark and picking it (the build review of
         # the orca-claude fix round, 2026-11-24)
         asks = [f for f in ("--remote-control", "--chrome") if wants(list(argv), f)]
-        r = subprocess.run([sys.executable, str(ACCOUNT), "pick", "--repo", cwd, "--cached", "--pinned", "--json"] + asks,
+        r = subprocess.run([sys.executable, str(ACCOUNT), "pick", "--repo", cwd, "--cached", "--pinned", "--json", "--lend"] + asks,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PICK_TIMEOUT,
                            env={k: v for k, v in os.environ.items() if k not in CLEARED})
     except (OSError, subprocess.TimeoutExpired) as e:

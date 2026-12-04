@@ -187,7 +187,7 @@
       "id": "overdraw",
       "census_class": "login overdraw",
       "recurrence_class": "login overdraw",
-      "title_regex": "^Overdraw: ",
+      "title_regex": "^(Overdraw|Lend lift): ",
       "whose": "owner",
       "landing": false,
       "has_stall_suffix": false,
