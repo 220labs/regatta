@@ -579,6 +579,20 @@ python3 "$T/status.py" "$CP" "$R" > "$T/out" 2>&1
 grep -q "host ovf-ci: overflow" "$T/out" && ! grep -q "host #" "$T/out"; check "$?" 0 "--runner status: a comment line of linux-runner-slots is no host"
 printf 'ovf-ci:3\nbox-ci:4\n' > "$(cfg_own wharf/linux-runner-slots)"
 
+echo "== --overflow reading: what a tick reads from GitHub, as JSON, read-only (lighthouse's burst)"
+fresh; rm -f "$S/argv"; runners box-1:online:busy ovf-1:offline:idle mac-1:online:idle:mac; queued 90 30:mac
+"$CP" "$R" --overflow reading > "$T/out" 2> "$T/err"; check "$?" 0 "a reading exits 0"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["repository"], ",".join(d["share"]), len(d["runners"]), sorted(r["name"] for r in d["runners"] if r["busy"]), len(d["jobs"]), sorted(d["runners"][0]["labels"]))' "$T/out")" \
+  "o/r self-hosted,Linux,suite 3 ['box-1'] 2 ['linux', 'self-hosted', 'suite', 'x64']" "…the share, every runner (name, status, busy, labels) and every queued job"
+check "$(cat "$S/argv" 2>/dev/null)" "" "…and no ssh to any host"
+check "$(grep -c -E '^-X (POST|PATCH|PUT|DELETE)' "$G/calls")" 0 "…and no write to GitHub"
+fresh; : > "$G/runners.fail"; "$CP" "$R" --overflow reading > "$T/out" 2> "$T/err"; check "$?" 3 "the runners unread: exit 3"
+check "$(cat "$T/out")" "" "…nothing on stdout"; grep -q "runners unread" "$T/err"; check "$?" 0 "…the why on stderr"
+fresh; share_on '"ubuntu-latest"'; "$CP" "$R" --overflow reading > "$T/out" 2> "$T/err"; check "$?" 0 "a hosted share reads"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["share"], len(d["runners"]), len(d["jobs"]))' "$T/out")" "None 3 2" \
+  "…share null, the runners and jobs read all the same (a burst VM up has runners to drain)"
+share_on '["self-hosted","Linux","suite"]'
+
 echo "== the rule's order"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import overflow; print(sorted(["r-12","r-2","r-10","r-1","r"], key=overflow.instance_key))' "$M/lib")" \
   "['r', 'r-1', 'r-2', 'r-10', 'r-12']" "instances walk by number, 12 after 2"

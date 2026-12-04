@@ -6136,6 +6136,32 @@ def dt_now():
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
 
 
+def overflow_reading(repo):
+    """--overflow reading: what a tick judges by from GitHub, read now, as one JSON line — the Linux share's labels
+    (CI_LINUX_RUNS_ON), the repo's runners and its queued jobs — for lighthouse's `burst`
+    (docs/ci-burst-vms-2026-12-03.md, S1). Read-only: no ssh, no switch, no state, no lock, so any host and a session
+    may run it. `share` null: the share runs on a hosted image or the variable is unset; the runners and jobs are read
+    all the same (a burst VM up while the share moved to an image still has runners to drain). Exit 0 read, 3 a read
+    that failed (said on stderr, nothing printed on stdout)."""
+    s = slug(repo)
+    share, why = overflow_share(s)
+    runners = jobs = None
+    if not why:
+        runners, why = overflow_runners(s)
+    if not why:
+        jobs, why = overflow_jobs(s)
+    if why:
+        print("overflow %s: %s; no reading" % (s, why), file=sys.stderr)
+        return 3
+    out = {"at": time.time(), "repository": s, "share": share,
+           "runners": [{"name": r.get("name"), "status": r.get("status"), "busy": bool(r.get("busy")),
+                        "labels": sorted(overflow.runner_labels(r))} for r in runners if isinstance(r, dict)],
+           "jobs": [{"id": j.get("id"), "created_at": j.get("created_at"), "labels": list(j.get("labels") or [])}
+                    for j in jobs]}
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
 def overflow_set(repo, word, check, dry):
     """--overflow on|off: the live switch, the repository variable CI_RUNNER_OVERFLOW. --check: exit 0 when the
     switch already reads WORD, 4 when not (never 1, a traceback's code; 3 unread), nothing written; --dry-run: the write it would make. A write is the
@@ -6229,9 +6255,9 @@ def main(argv):
     ap.add_argument("--no-read-back", action="store_true",
                     help="with --limit set/unset: answer at GitHub's acknowledgement; the caller reads back")
     g.add_argument("--runner", choices=["install", "status", "remove", "caps", "check", "limits", "token", "seed"])
-    g.add_argument("--overflow", choices=["on", "off", "tick"],
+    g.add_argument("--overflow", choices=["on", "off", "tick", "reading"],
                    help="the overflow runners: on|off sets the live switch (CI_RUNNER_OVERFLOW; --check, --dry-run), "
-                        "tick is the desk's minute pass")
+                        "tick is the desk's minute pass, reading prints what a tick reads from GitHub as JSON (read-only)")
     g.add_argument("--pick", action="store_true",
                    help="the lane the repo's check takes, by lighthouse's lanes and budgets (--apply writes it)")
     ap.add_argument("--check", nargs="?", const=True,
@@ -6297,6 +6323,8 @@ def main(argv):
             ap.error("--overflow takes --check alone, with no command, and no --context")
         if a.check and a.overflow == "tick":
             ap.error("--check goes with --overflow on|off; a tick's plan is --dry-run")
+        if a.check and a.overflow == "reading":
+            ap.error("--overflow reading only reads: it takes no --check")
     elif a.check is True:
         ap.error("--check needs a command with --to (alone it goes with --overflow on|off)")
     if (a.check or a.context) and not a.to and not a.overflow:
@@ -6365,6 +6393,8 @@ def main(argv):
             return pick(repo, a.apply, a.dry_run, a.usage)
         elif a.overflow == "tick":
             return overflow_tick(repo, a.dry_run)
+        elif a.overflow == "reading":
+            return overflow_reading(repo)
         elif a.overflow:
             try:
                 return overflow_set(repo, a.overflow, a.check is True, a.dry_run)

@@ -18,6 +18,17 @@
 
 - `account` reads a token row's `.oauth-token` through the core's `oauth_token_state`, the reader the core's
   `token_login_env` also uses (token-children).
+- `burst` (ci-burst-vms S1): per-VM bars and a first spot tier, starting above one minute of
+  drain without wait or sustain, draining only on an empty queue after its minimum run. A spot
+  stop the rule did not plan is recorded as a preemption before a later retry; a planned stop
+  that never takes is issued again. Billing keeps every gap on the over-count side (a run between
+  two reads, STOPPING without a stop stamp, a stop and a start between reads) and splits at UTC
+  month boundaries; dry ticks carry their uncommitted billing (a plan reads the live state, S4's).
+  The hard ceiling stops booting VMs too and reads an unreadable ledger as spent; GCE's other
+  states fold onto the rule's (STOPPED a stop, PENDING_STOP and DEPROVISIONING stopping, the
+  rest unread), and two entries naming one instance are refused.
+  The VMs' arch is read from their listed runners: a job of another arch is no backlog of theirs,
+  and a usual runner of another arch counts in the pool only while an arch-less job waits.
 - `health --ff-only` (evolve-in-place): stages a tracked in_place record that holds origin's very bytes before
   the fast-forward, through sync.py's rule, and names it in the pass's line.
 - `secrets_guard` (comms S4): the existing file wall closes both mail rigs' per-account clients
@@ -32,6 +43,12 @@
   Regression cases through `vendor_hook` confirm agy's `grep_search`, `codebase_search` and
   `code_search` refuse anchor-root walks even with `Includes` and git excludes; searches
   limited to ordinary source files still pass (`tests/hooks.sh`).
+- `bin/burst` and `lib/burst.py` (ci-burst-vms S1, docs/ci-burst-vms-2026-12-03.md): the rule that wakes a stopped
+  cloud runner VM when the Linux CI queue outgrows the usual runners, drains it when the queue calms and holds the
+  month's spend under a ceiling (disks counted from day 1), and a planner over it: `burst plan`, `tick --dry-run` (its
+  own clocks, between dry runs) and `status`, reading GitHub through `ci-provider --overflow reading` and each VM
+  through `gcloud compute instances describe` alone. The live tick is S4's and refuses; no `lighthouse/burst.json`,
+  nothing read. Tests: tests/burst.sh, tests/burst_rule.py (the rule's cases and two replays of a backlog).
 - `deadman`: the default `grace_s` is 1200 s (was 600). A yard's `ask poll` now runs wharf's pass as its own step
   before its tick, so one poll's ping can come up to the step's 600 s later than the last; at 300 + 600 a healthy
   busy yard read as silent. Takes effect at the Worker's next `deadman deploy`; a `grace_s` in `deadman.json` still wins.

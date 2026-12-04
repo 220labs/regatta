@@ -87,6 +87,9 @@
   (names only, `[]` narrowing to no host). A re-run over a line already
   written hands knowledge-commit the judgement (`--in`), never a `--review` it may refuse. A path naming no scope keeps `wharf/hosts`, with one line naming the hand step. A change that grows a scope's list waits for knowledge-commit's review, whose refusal is printed whole; the
   edit keeps every other byte, checked by a re-parse that refuses a key written twice.
+- `ci-provider REPO --overflow reading`: what an overflow tick reads from GitHub (the Linux share's labels, the
+  runners, the queued jobs) as one JSON line, read-only (no ssh, no switch, no state, no lock), for lighthouse's
+  `burst` (ci-burst-vms S1). Exit 3 on a read that failed.
 - `/finish` (rabbit-holes S8's fix round): a build's unwritten split follows exit 5's owner Redesign? road. The
   landing never takes over the split or keeps an empty review loop open after `end land-split`.
 - ci-cache: a Linux runner's job downloads what it must and no more, the image still its only cache (no mount, proxy
