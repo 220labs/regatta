@@ -2175,11 +2175,11 @@ def routes_for(reg, a):
         rows = [r for r in reg.get("accounts") or [] if r.get("tenant") == name
                 and r.get("enabled", True) and r.get("provider", "claude") == "claude"]
         logins = [r["label"] for r in rows]
-        setup_logins = [r["label"] for r in rows if uses_token_mode(r)]
+        setup_logins = [r["label"] for r in rows if token_row(r)]
         routing = {p: [r["label"] for r in reg.get("accounts") or [] if r.get("tenant") == name
                        and r.get("enabled", True) and r.get("provider") == p] for p in ROUTING_PROVIDERS}
         # the default dir has no VS Code profile of its own name: use_line names the default profile for it (S7)
-        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and not uses_token_mode(r)), None)
+        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and not token_row(r)), None)
         for e in repos:
             out.setdefault(e, dict(routing, tenant=name, logins=logins, setup_logins=setup_logins, default=default))
     # Fail closed on the one wall a deny list may have been (deny-drift's landing review, 2026-11-05): a row whose
@@ -2192,9 +2192,9 @@ def routes_for(reg, a):
                      and not r.get("tenant") and not r.get("implicit")]   # never another tenant's seat, or an unnamed one
         keep = [r["label"] for r in keep_rows]
         out.setdefault(VAULT, dict({p: [] for p in ROUTING_PROVIDERS}, tenant=UNHELD, logins=keep,
-                                   setup_logins=[r["label"] for r in keep_rows if uses_token_mode(r)],
+                                   setup_logins=[r["label"] for r in keep_rows if token_row(r)],
                                    default=next((r["label"] for r in keep_rows
-                                                 if r.get("home") == DEFAULT_DIR.absolute() and not uses_token_mode(r)), None)))
+                                                 if r.get("home") == DEFAULT_DIR.absolute() and not token_row(r)), None)))
     return out
 
 
@@ -2445,8 +2445,19 @@ def oauth_signin_held(a):
 
 def token_oauth_fallback(a):
     """True when row a has a valid `token_secret`, its `.oauth-token` does not read yet, and its home's own OAuth
-    sign-in can still serve sessions (between the registry edit and delivery)."""
-    return bool(token_row(a) and token_secret_of(a) and not token_active(a) and oauth_signin_held(a))
+    sign-in can still serve sessions (between the registry edit and delivery).
+
+    Read once per row and home in a process, as login_refusal keeps `_login_off`: the read may start the keychain's
+    `security` (5 s bound), and a pick or a load asks it many times per row, so an answer that moved between two
+    asks (a sign-in finishing, the keychain locking) would let `account env` name a token file that the next read
+    calls absent (the via-orca token review)."""
+    h = a.get("home")
+    c = a.get("_tok_fallback")
+    if c is not None and c[0] == h:
+        return c[1]
+    v = bool(token_row(a) and token_secret_of(a) and not token_active(a) and oauth_signin_held(a))
+    a["_tok_fallback"] = (h, v)
+    return v
 
 
 def uses_token_mode(a):
@@ -8754,7 +8765,7 @@ def tenant_ties(reg):
             loc = assoc.get(p.as_uri())
             prof = "default" if loc in (None, "__default__profile__") else by_loc.get(loc, loc)
             # only a repo VS Code ties to a profile can be tied to a token login's stale one: an untied repo opens
-            # on the default profile, which a token row labelled "default" never makes stale (g-token's review)
+            # on the default profile, which a token row labelled "default" never makes stale (the via-orca token review)
             stale_tok = (None if loc in (None, "__default__profile__") else
                          prof if prof in tok_rows else
                          next((l for l, r in tok_rows.items() if profile_entry(loc) == str(r["home"])), None))
@@ -8788,7 +8799,7 @@ def tenant_ties(reg):
                 # must be able to reach "every row ok" (review 2026-10-21, as the profile check above)
                 # the profile to make is a non-token login's with a dir here: `account vscode` refuses one without
                 # ("has no dir here yet"); with none here, a stale token tie is undone by the Default profile
-                # instead, and the tenant's sessions go through Orca or `account run` (g-token's review)
+                # instead, and the tenant's sessions go through Orca or `account run` (the via-orca token review)
                 here_rows = [l for l in non_tok if rows[l]["home"].is_dir()]
                 here = bool(here_rows)
                 label = here_rows[0] if here_rows else label

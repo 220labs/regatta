@@ -6246,6 +6246,16 @@ echo '{"oauthAccount": {"accountUuid": "u-wrong-9999", "emailAddress": "other@ex
 check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']")" "0 main" \
   "OAuth fallback still enforces the login guard and refuses another account's OAuth sign-in"
 echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$ORCA_LOC/.claude.json"
+# While the token row runs on its OAuth fallback, allowed still names no VS Code profile for it: `account vscode`
+# refuses a token row, delivered or not (the via-orca token review)
+mkdir -p "$HOME/projects/orca-ten-app"
+git init -q "$HOME/projects/orca-ten-app" && git -C "$HOME/projects/orca-ten-app" commit -q --allow-empty -m init
+echo '{"acme": {"repos": ["orca-ten-app"], "logins": ["seat-orca"]}, "owner": {"repos": ["privy"], "logins": ["main"]}}' > "$T/orca-ten.json"
+cp "$T/orca-ten.json" "$T/.orca-ten.json.last"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" TENANTS_FILE="$T/orca-ten.json" OAK allowed "$HOME/projects/orca-ten-app")" 1 \
+  "during OAuth fallback the token-only tenant repo is off main"
+has "$T/out" "use \`$B/account run seat-orca\` in a Terminal" "…prescribing account run in a Terminal"
+hasnt "$T/out" "VS Code profile" "…never a VS Code profile for a token row on its OAuth fallback"
 # During OAuth fallback, _probe_logged_out reports a claude auth status no-answer and prescribes token delivery, never setup-token
 touch "$ORCA_LOC/logged-out.json"
 cat > "$T/tok-fb-lo.py" <<'PY'
