@@ -25,6 +25,9 @@
   The landing's review: a walk that does not read holds every login a tenant confines (the whole fence where the
   tenants file does not read either), a `clones.open` that exists but does not read is unknown on both sides, and
   node-up refuses the handover and the expansion on it before writing the plan or cloning anything.
+  Its third round: node-up records an open key that stands checked out before writing the tenancy that leaves it
+  in no tenant, the hand road (`--clone --replace-clones`) keeps the record's open keys its plan still lists, and a
+  torn walk holds a shut tenant's own logins. A key two tenants hold is still refused until the owner moves it aside.
 
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
