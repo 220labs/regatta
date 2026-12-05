@@ -74,7 +74,7 @@ for shard in $(cut -f1 "$T/shards"); do
   check "$(ran)" "$want" "  runs exactly $shard's suites, including candidates"
 done
 run --shard queue-1; check "$?:$(ran)" "0:test_queue" "off macOS a plain selector runs the queue shard's first half, proven there since mac-share-speed"
-run --shard queue-2; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_capable test_finish_queue test_lander test_priority test_rank)" "  and its second half the other six (queue-halves, 2026-12-02)"
+run --shard queue-2; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_capable test_finish_queue test_lander test_priority test_rank test_ship)" "  and its second half the other seven (queue-halves, 2026-12-02)"
 run --shard dispatch-3; check "$(ran)" "test_dispatch:3/4" "off macOS a plain selector runs its proven suites, a part of dispatch for its shard"
 run --shard unknown; check "$?" 2 "an unknown shard is refused"
 run --shard; check "$?" 2 "a missing shard name is refused"

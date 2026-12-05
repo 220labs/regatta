@@ -1134,7 +1134,8 @@ def run(a):
                    "DISPATCH_TASK", "DISPATCH_MODE",
                    # typed-send's marks: a typed fallback chain's next step keeps the deaf rule, a sent
                    # ship's block keeps its scope skipper (ask's stand_in closes the file road)
-                   "DISPATCH_SKIPPER_TYPED", "DISPATCH_SKIPPER_SCOPE"}
+                   "DISPATCH_SKIPPER_TYPED", "DISPATCH_SKIPPER_SCOPE",
+                   "DISPATCH_SHIP_DOC"}   # a ship step's marker, for its own --next (ship-queue)
         env = {k: val for k, val in os.environ.items() if not k.startswith("DISPATCH_") or k in routing}
         env.update(REGATTA_UNATTENDED="vendor-build", CLAUDE_UNATTENDED="vendor-build",
                    REGATTA_BUILD_AGENT=a.cli,
@@ -1551,10 +1552,14 @@ def run(a):
                         lines += log.read_text(errors="replace").splitlines()[-30:]
             return "\nThe check failed:\n" + ("\n".join(lines)[-12000:] or "(it left no summary)") + "\n"
 
+        # ship-queue: a step `dispatch --ship` queued gets dispatch's note for it (carry notes in and out, no next
+        # brief: its later steps wait on the queue already) in place of the next-step sentence
+        ship_note = os.environ.get("DISPATCH_SHIP_NOTE", "").strip()
         closing_prompt = (
-            "If a next step is needed, write its brief "
-            "and name it in your final answer; the launcher schedules it after a clean end. "
-            "When this is the last step and nothing is open, end your final answer with exactly: "
+            (ship_note + " " if ship_note else
+             "If a next step is needed, write its brief "
+             "and name it in your final answer; the launcher schedules it after a clean end. ")
+            + "When this is the last step and nothing is open, end your final answer with exactly: "
             + v.common.HANDOVER_LINE
         )
 
@@ -2171,6 +2176,24 @@ def run(a):
             if r.returncode == 0:
                 state["next_scheduled"] = True
                 save_state()
+            elif r.returncode == 6 and next_ready:
+                # a ship step whose vendor wrote a brief for a later step anyway (its note forbids it): that brief
+                # would hold keel's landing, and the later step waits on the queue already, so the run ends held,
+                # naming the brief, never handed over (ship-queue's landing review)
+                state["next_scheduled"] = False
+                state["launch"] = ("declined: a step of a queued ship, and %s names a later step — remove it, "
+                                   "then land the branch" % latest[-1].relative_to(wt))
+                save_state()
+                print("== vendor end: %s" % state["launch"][len("declined: "):])
+                v.common.write_owner(gd, sid, branch, handover=True)
+            elif r.returncode == 6:
+                # a step of a ship queued whole (dispatch --ship): its later steps wait on the queue already, so
+                # there is no next to schedule and this branch lands as a last step does — never "declined",
+                # which vendorhandover reads as no hand-over (ship-queue's landing review)
+                state["next_scheduled"] = False
+                save_state()
+                print("== vendor end: a step of a queued ship — its later steps wait on the queue; the landing is handed over")
+                v.common.write_owner(gd, sid, branch, handover=True)
             else:
                 state["next_scheduled"] = False
                 state["launch"] = "declined: the next step was not scheduled (dispatch --next exit %d)" % r.returncode

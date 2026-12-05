@@ -9069,10 +9069,13 @@ def bad_args(e):
 
 
 def job_label(ctx, e):
-    """<prefix>.dispatch.<repo>.<topic>.q<YYYYmmddHHMMSS>: a one-shot's label shape, its minute a `q` stamp,
-    so dispatch's jobs() (twelve digits) never takes a claimed job for a pending one-shot."""
-    return "%s.dispatch.%s.%s.q%s" % (ctx.prefix, os.path.basename(str(repo_path(e["repo"]))), topic_of(e["branch"]),
-                                      time.strftime("%Y%m%d%H%M%S", time.localtime(now())))
+    """<prefix>.dispatch.<repo>.<topic>.q<YYYYmmddHHMMSS><us><n>: a one-shot's label shape, its stamp a `q` stamp,
+    so dispatch's jobs() (twelve digits) never takes a claimed job for a pending one-shot; subsecond digits and
+    claim count keep two claims in the same second distinct."""
+    return "%s.dispatch.%s.%s.q%s%06d%d" % (
+        ctx.prefix, os.path.basename(str(repo_path(e["repo"]))), topic_of(e["branch"]),
+        time.strftime("%Y%m%d%H%M%S", time.localtime(now())),
+        (time.time_ns() // 1000) % 1000000, int(_num(e.get("attempts"))) + 1)
 
 
 def agents():

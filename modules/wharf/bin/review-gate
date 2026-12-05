@@ -643,10 +643,37 @@ def principal_brief(repo, base="main"):
             rel = sorted(cands)[-1]
             text = cands[rel] if cands[rel] is not None else git(repo, "show", "%s^:%s" % (raw[rel], rel))
         t = bl.brief_tier(text)
-        return rel if t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None) else None
+        if t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None):
+            return rel
+        return rel if ship_principal(repo, bl, text) else None
     except Exception as e:  # noqa: BLE001 — no peer, no principal read from the brief: --principal still is
         print("review-gate: the brief's tier not read (%s)" % e, file=sys.stderr)
         return None
+
+
+def ship_principal(repo, bl, text):
+    """True when TEXT is a ship step's brief (a Ship: line, dispatch --ship) whose step's who: in the doc at HEAD names
+    a principal tier, read as brief_tier reads a Tier: line: dispatch runs that tier at fire (shipqueue's fired), which
+    an earlier step may have raised after --ship copied the brief's own, so the review is planned at the tier the run
+    had. The brief's own line stays a floor (principal_brief asks it first); a doc not at HEAD or a step it lacks keeps
+    that line's verdict quietly, and a peer or a doc that fails to read says so on stderr (the fifth landing review's
+    one finding left, B)."""
+    def at_head(doc):
+        # decoded leniently, as fired() reads the worktree's copy: a stray byte must not part the run's tier and its review's
+        r = subprocess.run(["git", "-C", repo, "show", "HEAD:%s" % doc], capture_output=True, timeout=60)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+    try:
+        sq = peer("shipqueue.py", "shipqueue")
+        if not hasattr(sq, "ship_tier"):   # an older wharf-runs beside this wharf: the brief's line alone, as before
+            return False
+        tier = sq.ship_tier(text, at_head)
+    except Exception as e:  # noqa: BLE001 — the brief's own Tier: line stands  # cq: broad-except a peer's failure keeps the floor
+        print("review-gate: the ship step's tier not read (%s): the brief's own Tier: line stands" % e, file=sys.stderr)
+        return False
+    if not tier:
+        return False
+    t = bl.brief_tier("Tier: %s" % tier)
+    return t in bl.TIER_RUN or t == getattr(bl, "TIER_UNCLEAR", None)
 
 
 def principal_route(repo, finish=True):

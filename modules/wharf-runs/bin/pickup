@@ -2754,7 +2754,7 @@ S6_REFUSAL = "(confidential-reach S6)"   # every spawn-gate refusal of dispatch 
 # ...on a refusal line of its own (`dispatch: …` or `dispatch-queue: …`): an `==` note carries the tag too while the
 # run goes on, and a later refusal of another kind then read as the gate's (the sixth review's first pass)
 S6_REFUSAL_RE = re.compile(r"^(?:dispatch|dispatch-queue): .*" + re.escape(S6_REFUSAL), re.M)
-QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+|the queue does not read")
+QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+|the queue does not read|is a step of a queued ship")
 
 
 
@@ -4843,6 +4843,13 @@ def cmd_seed(data, me, args):
     src = args.beside
     if src and src != main:
         base = seed_beside_tip(root, src, fetch=not args.no_fetch)
+    elif getattr(args, "base_origin", False):
+        # dispatch --ship's seeds: origin/<main> as its caller fetched it, so a step reads the doc a landed step or an
+        # answered D left there, whatever local main lags (ship-queue's landing review)
+        src = None
+        base = out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main}^{{commit}}")
+        if not base:
+            raise Stop(f"no origin/{main} in {root} to seed from")
     else:
         src = None
         base = out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{main}")
@@ -4870,7 +4877,15 @@ def cmd_seed(data, me, args):
         routed, rnotes = [], ["a seed out of a confidential scope routes nothing: keel would read the brief before its review"]
     else:
         held = keel_held(root, base, text, save=getattr(args, "save", None))   # a step held on a no-pick answer is no new work (rabbit-holes D3-A),
-        routed, last, rnotes = route_docs(root, base, name, text, check=True, routing=args.routing, dry=args.dry_run)
+        no_route = getattr(args, "no_route", False)
+        # --no-route: keel's gate still runs, dry, so no `routed` row claims a line this seed never writes
+        routed, last, rnotes = route_docs(root, base, name, text, check=True, routing=args.routing,
+                                          dry=args.dry_run or no_route)
+        if no_route:
+            # dispatch --ship: keel's gate ran, but no seed writes the doc's one `Routed:` line, or each step's seed
+            # would rewrite it to its own branch and every pair conflict at the merge (ship-queue's landing review);
+            # nor its last step: a step's run finds no page pinned to its own branch, so a sheep pull fails it
+            routed, last = [], ""
         rnotes += held                       # judged before the routing gate logs a row for a seed it refuses
         text = with_last_step(text, last, rnotes)
     # out of a confidential scope the cwd's repo and the scope's name are both the node's: Seeded-By
@@ -4882,12 +4897,12 @@ def cmd_seed(data, me, args):
            + (f"Routed-By: pickup seed ({', '.join(r for r, _ in routed)})\n" if routed else "")
            + "Co-Authored-By: Claude <noreply@anthropic.com>\n")
     # a seed beside a run bases on that run's tip, never main: main's lag says nothing of it (S3's fourth pass, fixed in S4)
-    behind = out(root, "rev-list", "--count", f"{main}..origin/{main}") if not src and out(
+    behind = out(root, "rev-list", "--count", f"{main}..origin/{main}") if not src and not getattr(args, "base_origin", False) and out(
         root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main}") else "0"
     bpath, bnote = (None, None) if args.no_blueprint else handoff_blueprint(root, topic, today, text)   # bnote: the text, or why none
     if bpath and git(root, "cat-file", "-e", f"{base}:{bpath}").returncode == 0:
         # a ship's blueprint of the same name is on the base (main, or the tip a seed is beside): never overwrite it
-        bpath, bnote = None, f"{bpath} is already on {src or main}"
+        bpath, bnote = None, f"{bpath} is already on {src or (f'origin/{main}' if getattr(args, 'base_origin', False) else main)}"
     rpath = review = None
     if scope:   # reviewed before any write: the scan and the judge both, or nothing (S5)
         rpath = path[:-len(".md")] + REVIEW_SUFFIX
@@ -4900,7 +4915,8 @@ def cmd_seed(data, me, args):
         print(f"would seed {name} in {root}: commit {path} ({len(text.splitlines())} lines)"
               + (f" and {bpath}" if bpath else "") + (f" and {rpath}" if rpath else "") + (f" and {spath}" if spath else "")
               + "".join(f", {r}'s Routed: line" for r, _ in routed)
-              + (f" on {src}'s tip ({base[:7]})" if src else f" on local {main} ({base[:7]})")
+              + (f" on {src}'s tip ({base[:7]})" if src else f" on origin/{main} ({base[:7]})"
+                 if getattr(args, "base_origin", False) else f" on local {main} ({base[:7]})")
               + ", then push it" + (f"\n  {course}" if course else "") + "".join(f"\n  {n}" for n in rnotes))
         return
 
@@ -5121,7 +5137,10 @@ def cmd_brief(root, me, args):
     # the next step waits while a no-pick answer holds it (rabbit-holes D3-A). Not on --unroute (round 3): a
     # released start takes its `Routed:` line out, which a held step must be able to do too
     held = [] if args.unroute else keel_held(root, base, text)
-    routed, last, rnotes = route_docs(root, base, name, text, drop=args.unroute, dry=args.dry_run)
+    no_route = getattr(args, "no_route", False)
+    routed, last, rnotes = route_docs(root, base, name, text, drop=args.unroute, dry=args.dry_run or no_route)
+    if no_route:   # dispatch --ship's refreshed seed brief: as its seed, no `Routed:` line and no last step
+        routed, last = [], ""
     rnotes += held
     text = with_last_step(text, last, rnotes)
     by = f"{me['repo'].name if me.get('repo') else '?'}/{me['id'][:8] or 'shell'} on {common.host_name()}"
@@ -5571,6 +5590,8 @@ def main(argv):
         ap.add_argument("--file", required=True)
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--no-blueprint", action="store_true")
+        ap.add_argument("--no-route", action="store_true")   # dispatch --ship: the gate runs, no `Routed:` line is written
+        ap.add_argument("--base-origin", action="store_true")   # dispatch --ship: seed from origin/<main>, not local main
         ap.add_argument("--routing", nargs="+", default=[])   # the page threads this seed routes: keel's gate passes them
         ap.add_argument("--beside")   # base on that branch's tip, fetched, not on local main (routed S3; was --from until main's S5 took it)
         when = ap.add_mutually_exclusive_group()
@@ -5584,6 +5605,7 @@ def main(argv):
         ap.add_argument("--text", required=True)   # `-`: from stdin, so a heredoc carries `$` and backticks untouched
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--unroute", action="store_true")   # a released start: the docs' Routed: line comes out
+        ap.add_argument("--no-route", action="store_true")   # dispatch --ship: a seed's brief refreshed, nothing routed
     if cmd == "seeds":
         ap.add_argument("--mine", action="store_true")
         ap.add_argument("--open", action="store_true")

@@ -36,6 +36,7 @@ test_handover
 test_queue
 test_priority
 test_after
+test_ship
 test_rank
 test_finish_queue
 test_finish_capable

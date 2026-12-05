@@ -254,6 +254,20 @@ e = entry("l") or {}
 ok(rc == 0 and e.get("state") == "running" and e.get("session") == "sess-l",
    "exit 0, running under its session (%s %s)" % (rc, said.strip()))
 
+print("  two claims in the same wall-clock second get distinct digit-only job labels")
+reset()
+with patch.object(q, "now", return_value=1795848500):
+    rc1, _ = run(["enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-s", "--claim", *CTX])
+    e1 = entry("s") or {}
+    label1 = e1.get("job") or ""
+    rc2, _ = run(["refused", "fleet:repo--s", "--label", label1, "--why", "same-second test", "--start-held", *CTX])
+    rc3, _ = run(["claim", *CTX])
+e2 = entry("s") or {}
+label2 = e2.get("job") or ""
+ok(rc1 == 0 and rc2 == 0 and rc3 == 0 and e2.get("state") == "claimed" and label1 and label2
+   and label2 != label1 and label2.rsplit(".q", 1)[-1].isdigit(),
+   "new claim within the same second holds a distinct digit-only label (%s vs %s)" % (label2, label1))
+
 reset()
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

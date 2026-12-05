@@ -47,7 +47,7 @@ shard_suites() {
     # queue in two halves (queue-halves, 2026-12-02): test_queue alone was 682 of the shard's 1,162 s on the fastest
     # self-hosted runner and 1,921 s on a slower one, where the whole shard ran past its 40-minute step
     queue-1) echo "test_queue" ;;
-    queue-2) echo "test_priority test_after test_rank test_finish_queue test_finish_capable test_lander" ;;
+    queue-2) echo "test_priority test_after test_ship test_rank test_finish_queue test_finish_capable test_lander" ;;
     tools) echo "peers cold_prompt test_check test_build_review test_tidy test_harness test_rc_hosts" ;;
     # test_typed_send rides here: dispatch-1..4 hold test_dispatch's parts only (the partition check reads them so)
     vendor) echo "test_vendor test_typed_send" ;;
@@ -139,7 +139,7 @@ fi
 # `pickup` (test_pickup, test_seed_from) passed there too, failed 19 cases on the self-hosted runners' old image
 # (no lsof, which pickup's `ide_windows` runs) and is back since the runners were reinstalled (runner-lsof, 2026-11-06).
 # test_door joined `pickup` with its Linux pass (fence-start-door, 2026-11-24: an ubuntu node, every case green).
-LINUX_OK=" test_vendor test_canary_probe test_check_ci test_handover test_harness test_rc_hosts orca-host orca-serve-agent test_autofinish test_headroom test_systemd test_typed_send test_builder_coin test_kick_socket test_builder_host test_shards test_dispatch node test_hail test_clock test_berth test_autofinish_run test_wharf peers cold_prompt test_check test_build_review test_tidy test_agy test_orca_runtime test_pickup test_seed_from test_door test_queue test_priority test_after test_rank test_finish_queue test_finish_capable test_lander "
+LINUX_OK=" test_vendor test_canary_probe test_check_ci test_handover test_harness test_rc_hosts orca-host orca-serve-agent test_autofinish test_headroom test_systemd test_typed_send test_builder_coin test_kick_socket test_builder_host test_shards test_dispatch node test_hail test_clock test_berth test_autofinish_run test_wharf peers cold_prompt test_check test_build_review test_tidy test_agy test_orca_runtime test_pickup test_seed_from test_door test_queue test_priority test_after test_ship test_rank test_finish_queue test_finish_capable test_lander "
 # Off macOS the rest is left to a Mac, said per suite. WHARF_RUNS_SKIP_LINUX_OK=1 runs only the rest on
 # a Mac, for a hand run: no share sets it since wharf-runs-linux, which runs shards instead.
 # the darwin parts are their wrappers' own (the `macos` shard): here each suite runs its portable part

@@ -83,7 +83,8 @@ branches (a seed nobody started after SEED_TTL, the owner's D1 = B) with each se
 and C1-superseded ones — every commit's patch, every added line and a three-way merge on main
 (docs/record/branch-reaping-2026-10-04.md E2, E8). Probably launched ones are listed with the `pickup
 review` line for the owner; not on main, as before. No paste reaches the owner. Bounded by REPORT_BUDGET seconds per
-repo; imported lazily, so a fault in it can never cost the fast-forward. The same note opens with
+repo, bar one read of dispatch's queue (QUEUE_HOLD_TIMEOUT), made only for an empty branch reap_guard would let go;
+imported lazily, so a fault in it can never cost the fast-forward. The same note opens with
 the autofinish runs that ended since the last start — launched as #N, stopped at a gate, died — each said
 once (autofinished_line; bin/autofinish's header has the file). Before it, a stopped landing whose PR
 merged after the stop gets its `launched` line there (settle_landed), so helm's stalls let it go.
@@ -952,11 +953,37 @@ def tend_worktrees(repo, main, cwd, dry=False, reaped=None):
     return [n for n in notes if n]
 
 
-def reap_candidates(branches, maybe, pending, now):
+QUEUE_HOLD_TIMEOUT = 15   # seconds for dispatch's queue, asked only once an empty branch is past its clock
+
+
+def queue_holder(repo):
+    """held(branch) -> why dispatch's queue holds BRANCH, or None: wharf-runs' queue_holds, one read per repo a
+    start tends, made only at its first question. A seed `dispatch --ship` (or a typed --after) queued waits there for days with
+    no worktree and no PR, and reaping it deleted the step the queue would fire (ship-queue's fifth landing review).
+    The readers' rule: a queue that gives no answer, or a reader that will not load, holds; no dispatch-queue at all
+    holds nothing, as before the queue. SYNC_DISPATCH_QUEUE is the tests' stand-in."""
+    if os.environ.get("CLAUDE_HOOK_NO_GITHUB") and not os.environ.get("SYNC_DISPATCH_QUEUE"):
+        # no GitHub, so no fleet queue to ask: reap_guard keeps every pushed branch then (open_prs is None), and a
+        # queued seed is pushed; only an unpushed branch, which no queue entry can hold, reaps as before the queue
+        return lambda name: None
+    try:
+        import common  # noqa: E402 — lazily, as everywhere here
+        dq = os.environ.get("SYNC_DISPATCH_QUEUE") or common.tool("dispatch-queue")
+        if not dq:
+            return lambda name: None
+        qh = common.load_source("queue_holds", str(common.tool("queue_holds.py")))
+        h = qh.Holds(dq, timeout=QUEUE_HOLD_TIMEOUT)
+        return lambda name: h.why(repo, name)
+    except Exception:  # noqa: BLE001  # cq: broad-except an unloadable reader holds every branch
+        return lambda name: "dispatch's queue reader did not load: a queued step counts as there"
+
+
+def reap_candidates(branches, maybe, pending, now, held=None):
     """(branch, reason, task, group) that report(act) may archive besides the launched ones
     (docs/record/branch-reaping-2026-10-04.md E2, E8): empty branches — a seed nobody started after
     SEED_TTL, the rest after REAP_AFTER idle — and C1-superseded ones after REAP_AFTER. Never one
-    a worktree holds (tend_worktrees has those), a fresh lock, or a carries pointer names."""
+    a worktree holds (tend_worktrees has those), a fresh lock, or a carries pointer names, nor an empty
+    one HELD (queue_holder's) names: its step waits in dispatch's queue."""
     found = []
     for group in (pending, maybe):
         for b in group:
@@ -965,7 +992,7 @@ def reap_candidates(branches, maybe, pending, now):
                 continue
             if group is pending and b.empty:
                 reason, task, ttl, clock = branches.reap_reason(b)
-                if now - clock >= ttl:
+                if now - clock >= ttl and not (held and held(b.name)):
                     found.append((b, reason, task, group))
             elif group is maybe and b.superseded and now - b.touched >= branches.REAP_AFTER:
                 found.append((b, b.superseded, "", group))
@@ -1095,9 +1122,16 @@ def _report(repo, main, act, reaped):
                 (archived if ok else failed).append(phrase)
                 if ok:
                     done.remove(b)
+            held = None
             for b, reason, task, group in reap_candidates(branches, maybe, pending, time.time()):
                 if branches.reap_guard(b, prs):
                     continue  # offline, or a /finish in flight: the next start looks again, quietly
+                if group is pending:
+                    # the queue is asked only now, for an empty branch nothing else keeps (offline asks nothing: a
+                    # slow queue read never stalls a start whose GitHub did not answer; the build review's round 2)
+                    held = held or queue_holder(repo)
+                    if held(b.name):
+                        continue
                 why = reason if reason.startswith("superseded") else f"empty: {reason}"
                 ok, phrase = branches.archive(repo, b, why)
                 if not ok:

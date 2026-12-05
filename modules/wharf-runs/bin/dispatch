@@ -3,11 +3,12 @@
 #                 [--model M] [--effort E] [--model-why TEXT] [--account auto|bound|LABEL | --account-pin LABEL [--account-why TEXT] [--force]] [--headless] [--background allow|deny] [--yolo] [--if-room]
 #                 [--mode default|ask|dnd|yolo] [--priority low|normal|high|force] [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person]
 #                 [--needs a,b] [--skipper] [--harness claude|agy|codex]
-#                 [--after BRANCH2]... [--probe] [--dry-run]
+#                 [--after BRANCH2]... [--queue-only] [--probe] [--dry-run]
 # dispatch BRANCH --next [--repo DIR] [--on here | --pin here --why TEXT] [--note TEXT] [--model M] [--effort E] [--model-why TEXT] [--headless]
 #                 [--background allow|deny] [--yolo] [--mode default|ask|dnd|yolo] [--priority low|normal|high|force]
 #                 [--origin SCOPE|MARKER] [--wait REASON] [--replace] [--person] [--after BRANCH2]...
 # dispatch BRANCH --resume-entry [--repo DIR] [--answer JSON] [--on here] [--needs a,b]
+# dispatch --ship DOC [--repo DIR] [--dry-run]
 # dispatch --watch QID [--for MIN]
 # dispatch --status
 # dispatch --slots
@@ -155,6 +156,31 @@
 #               An unattended caller may pass it: it only delays. A predecessor in another repo is REPO:BRANCH2
 #               (REPO relative to the projects folder, or absolute; the brief's line reads it too), judged in that
 #               repo's clone on the host that judges; a bare BRANCH2 is the run's own repo's (chrome-run-gaps).
+#   --ship      DOC, a Course doc (ship-queue, 2026-11-24; the owner: "I want all steps of the ship to be queued when we
+#               start the build"): every step of its Action plan, as origin/<main> holds the doc, that is not done or
+#               superseded and has no branch or queue entry yet, seeded (pickup seed's road, `<slug>-s<n>` its topic) with a
+#               brief that points at the doc's step rather than copying it (Steps:, Ship: <doc> S<n>, Tier: from the step's
+#               session), and put on the queue at once, its brief's After: line naming the branches of the steps its
+#               `after:` names that are not done — so each waits until those land (--after, below) and its run merges
+#               origin/<main> first, which brings the step's text as the steps before it left it. One stall holds only what
+#               depends on it, and independent steps run side by side. A `human` step, another project's, one after an
+#               unanswered D or after a held step stays off the queue, named. Run twice, nothing is duplicated: a step's
+#               branch is found by its status or its topic, a seed with no entry is put again. --dry-run prints the plan
+#               (step, branch, what it waits on). bin/shipqueue.py does the work; --repo defaults to the doc's own repo.
+#               The run of a step
+#               so queued (its brief's Ship: line) is given its carry notes, which steps before it landed (a `carry:`
+#               sub-bullet under its entry, or a file <stem>/carry/S<n>-from-S<m>.md beside the doc, one per writer so two
+#               steps built side by side never conflict), asked to quote them, to write its own for later steps, and to run
+#               --ship once more at its end, which queues a step held then and free now; vendor runs get the same note
+#               (DISPATCH_SHIP_NOTE, run-vendor's prompt). Its --next schedules nothing and exits 6 (its session carries
+#               DISPATCH_SHIP_DOC, `<doc> S<n> <branch>`, for that branch alone; the brief, or its -raw backup, tells
+#               too), bar build-review park's fix round of the same branch and a brief continuing its own step (Steps:
+#               that step alone). Seeds route no page and base on origin/<main>. One step alone still goes as before: pickup seed, then dispatch BRANCH (or --next).
+#               Each put passes --queue-only: a topic another branch's entry holds (two hosts' --ship seeding one step at
+#               once) is refused and its row held, never a one-shot that builds the step twice (ship-queue's fix round).
+#   --queue-only  a run now (no --at) goes on the queue or not at all: where the queue cannot take it (a clash with
+#               another branch's entry of its topic, any refusal of the queue's own) or this host has no queue home, it
+#               is refused, exit 2, its reason the last line, rather than scheduled as a one-shot (--ship's puts pass it).
 #   --mode      the sent task's mode (docs/skipper-modes-2026-10-21.md S1, S3): `default` — the prompt as
 #               below, a skipper answers `Reversible: yes` asks; `ask` — nothing answers but the owner, the
 #               prompt says so; `dnd` — the prompt's gate runs `keel yolo --dnd <doc>`, builds on what it
@@ -923,6 +949,9 @@ host_pin_why="${DISPATCH_HOST_PIN_WHY:-}"; unset DISPATCH_HOST_PIN_WHY
 # call came by: read once and unset, so neither the run's session nor any dispatch it starts inherits it (a
 # --next draws its own). A word that does not read is no arm
 arm_word="${DISPATCH_ARM:-}"; arm_json=""; unset DISPATCH_ARM
+# ship-queue: a ship step's session carries its `<doc> S<n> <branch>` (DISPATCH_SHIP_DOC, set at its fire below) for its own
+# --next to read; read once and unset, so no run this call starts inherits it
+ship_env="${DISPATCH_SHIP_DOC:-}"; unset DISPATCH_SHIP_DOC DISPATCH_SHIP_NOTE
 # `-`: the caller judged the draw and drew none (a peer's ssh line): this call draws nothing either, so the
 # sender's key and fence decide on the peer road as on the queue's
 arm_none=0; [ "$arm_word" = - ] && arm_none=1
@@ -952,8 +981,12 @@ cache="$HOME/Library/Caches/run-seed"; lockd="$cache/start.lock"
 # or off in real time from any host (dispatch-queue switch; HOST defaults to this one). A word, not a flag: no branch
 # is named `host` (a branch is claude/*)
 if [ "${1:-}" = host ]; then shift; exec python3 "$QG" switch "$@" --host "$self_host"; fi   # a gate: never the stand-in
+ship=""   # ship-queue: --ship DOC, a Course doc's whole plan on the queue (bin/shipqueue.py)
+qonly=0; q_refused=""   # --queue-only: no one-shot where the queue cannot take a run now (--ship's puts; its fix round)
 while [ $# -gt 0 ]; do
   case "$1" in
+    --queue-only) qonly=1; shift;;
+    --ship) ship="${2:-}"; [ -n "$ship" ] || { echo "dispatch: --ship takes a Course doc" >&2; exit 2; }; shift 2;;
     --start|--launch) [ $# -ge 4 ] || { echo "dispatch: --start PROMPT DIR NAME" >&2; exit 2; }
               start=1; lprompt="$2"; ldir="$3"; lname="$4"; shift 4;;
     --session-id) lsid="$2"; shift 2;;
@@ -1085,6 +1118,24 @@ if [ -z "$fromq${DISPATCH_LABEL:-}" ]; then
     echo "dispatch: --model or --effort pins the builder; pass --model-why TEXT, or name worker/sr-worker/principal-worker in the brief's Tier: line" >&2; exit 2
   fi
   case "$account" in ''|auto|bound) ;; *) [ -n "$account_why" ] || acct_reason_owed=1;; esac
+fi
+# ship-queue (2026-11-24): every open step of the doc's Action plan seeded and queued at once, each waiting on the
+# branches of the steps its after: names (header, --ship); nothing else rides with it
+if [ -n "$ship" ]; then
+  # every flag by what its parse sets, a cleared value too (`--on here`, `--harness claude`): none rides silently
+  if [ -n "$branch$life$at$on$note$mode$origin$account$fallback$bg$harness$needs$qverb$end$fromq$waitwhy$kick${afters[*]+x}" ] \
+     || [ -n "$answer$lsid$lresume$landq$qlabel$evat$kfull$kfrom$rqtopic${extra_allow[*]+x}${undeny[*]+x}" ] \
+     || [ "$on_seen$on_here$on_auto$harness_seen$replace$resume_entry$requeue$why_seen$lfork$finishq$kstream" != 00000000000 ] \
+     || [ "$cancel$next$probe$yolo$ifroom$hardpin$start$headless$force$sweep$resumed" != 00000000000 ] \
+     || [ "$model_given$effort_given$prio_given$be_skipper$person" != 00000 ] || [ -n "${WEEKLY_RUN:-}" ]; then
+    echo "dispatch: --ship takes a Course doc, --repo DIR and --dry-run alone (one step: pickup seed, then dispatch BRANCH)" >&2; exit 2
+  fi
+  # every put is --queue-only, which a host with no queue home refuses: refused here, before a seed is pushed to origin
+  # with no entry to build it (the fix round's build review); a dry run still prints the plan
+  if [ "$dry" = 0 ] && ! queue_on; then
+    echo "dispatch: --ship is refused, nothing seeded — this host has no queue home (wharf-runs/queue-repo), and each step's put is --queue-only: run it on a host with one" >&2; exit 2
+  fi
+  exec python3 "$here/bin/shipqueue.py" queue "$ship" ${repo_given:+--repo "$repo"} $([ "$dry" = 1 ] && echo --dry-run) --dispatch "$here/bin/dispatch"
 fi
 # a preference and a pin at once: the later flag would win silently over a pin the caller typed
 [ "$on_seen$hardpin" != 11 ] || { echo "dispatch: give one of --on and --pin" >&2; exit 2; }
@@ -2181,6 +2232,15 @@ if [ "$harness" = agy ]; then
     why=$(python3 "$Q" agy-host 2>/dev/null) || { [ $? = 3 ] && agy_refuse "runs only on a builder host: $why"; }
   fi
 fi
+# --queue-only with no queue home here: refused before the default and berth roads, which would send the run to a peer
+# as a one-shot (the fix round's build review)
+if [ "$qonly" = 1 ] && [ -z "$at" ] && [ "$cancel$dry$probe" = 000 ] && ! queue_on; then
+  echo "dispatch: $branch is refused, not queued — this host has no queue home (wharf-runs/queue-repo), and --queue-only schedules no one-shot in its place" >&2; exit 2
+fi
+# …nor a typed peer, whose road is an ssh one-shot (the default peer road is skipped for it below)
+if [ "$qonly" = 1 ] && [ -n "$on" ]; then
+  echo "dispatch: $branch is refused, not queued — --queue-only takes no --on or --pin of a peer: that road schedules a one-shot there" >&2; exit 2
+fi
 default_on="${DISPATCH_DEFAULT_ON-auto}"; dpeer=""
 if [ -z "$on" ] && [ "$on_here" = 0 ] && [ "$on_auto" = 0 ] && [ -n "$default_on" ] && [ "$(lc "$self_host")" != "$(lc "$default_on")" ] \
    && [ -z "${DISPATCH_LABEL:-}" ] && [ "$start$yolo" = 00 ] && [ -z "$waitwhy" ] && [ "$replace" = 0 ] && [ "$person" = 0 ] \
@@ -2190,7 +2250,9 @@ if [ -z "$on" ] && [ "$on_here" = 0 ] && [ "$on_auto" = 0 ] && [ -n "$default_on
     ''|reset*|@*) if [ "$cancel" = 1 ]; then
                     [ "$default_on" = auto ] && [ "$(lc "$self_host")" = "$(lc "${DISPATCH_BERTH_FALLBACK-$dispatch_host}")" ] || on_default=1
                   elif [ "$default_on" = auto ]; then on_auto=1; on_default=1
-                  else on="$default_on"; fallback=here; on_default=1; fi;;
+                  # --queue-only skips only a named default peer, whose road is an ssh one-shot there: auto's arm stays,
+                  # so a ship put keeps qauto and its enqueue's --prefer-berth (the fix round's build review, round 3)
+                  elif [ "$qonly" = 0 ]; then on="$default_on"; fallback=here; on_default=1; fi;;
   esac
 fi
 # a cancel looks on the default's peer: berth's first peer has no meaning without a run to place
@@ -2345,6 +2407,20 @@ clear_jobs() {   # KEEP-PLIST VERB
 log="${DISPATCH_LOG:-$HOME/Library/Logs/claude-weekly/$(date +%Y-%m-%d)-dispatch-$topic.log}"
 
 if [ "$cancel" = 1 ]; then
+  # a ship step's cancel says what keeps it cancelled: the doc is the one durable record, and a later --ship (a step's
+  # run re-runs it) seeds and puts a `not started` step again once its seed is reaped (ship-queue's sixth landing review)
+  ship_line=""
+  for sref in "$branch" "origin/$branch"; do
+    # the branch's own brief alone (as shipqueue's names_step reads it), the newest: a brief another topic left on
+    # main, which --after merges into every step branch, names another step (the narrow round's pick A). No -m1:
+    # git grep's -m is 2.38, past the oldest runner Mac's git; backticks dropped, so the printed command runs nothing
+    ship_line=$(git -C "$repo" grep -h -E '^Ship: [^ ]+ S[0-9]+' "$sref" -- "docs/handoff/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-$stopic.md" 2>/dev/null | tail -1 | tr -d '`')
+    [ -n "$ship_line" ] && break
+  done
+  if [ -n "$ship_line" ]; then
+    ship_doc="${ship_line#Ship: }"; ship_step="${ship_doc#* }"; ship_doc="${ship_doc%% *}"; ship_step="${ship_step%% *}"
+    echo "dispatch: $branch is step $ship_step of the ship $ship_doc: mark it superseded or blocked in the doc (keel step $ship_doc $ship_step superseded --stamp), or a later dispatch --ship puts it on the queue again" >&2
+  fi
   # an unattended caller's peer leg judges as that caller (the Engine room's D4, answered A, widened by the finish
   # review): no marker crosses ssh, so the far host would read an attended caller and remove another session's entry
   # this side refuses. This side names the caller's run session (its record, found by ancestry; `-` none) in
@@ -2771,6 +2847,22 @@ if [ "$next" = 1 ]; then
     *) echo "dispatch: wharf next could not tell whether $branch is a ship's step — $(tail -n 3 "$nerr" | tr '\n' ' ')" >&2; rm -f "$nerr"; exit 2;;
   esac
   git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" || { echo "dispatch: no local $branch in $repo" >&2; exit 2; }
+  # ship-queue: a step `dispatch --ship` queued (the run's DISPATCH_SHIP_DOC, or a Ship: line in its brief or its
+  # -raw backup's, which preparation keeps) has its later steps waiting on the queue already, so its --next schedules
+  # nothing, bar build-review park's fix round of this same branch (the newest brief's last section a Build fix round,
+  # or a stopped landing's Fix round) and a brief that continues the branch's own step (its Steps: that step alone,
+  # and its Ship: line: a continuation without one is refused, exit 2, as its run would start with no ship context).
+  # The marker counts for its own branch only (`<doc> S<n> <branch>`): a follow-up the run seeds and --next's is
+  # judged by its own briefs. Exit 6, never 0: a caller reads 0 as scheduled; run-vendor reads 6 as "no next" and
+  # hands the landing over. Any other branch: as before. "Could not tell" keeps off the cap's waiting words: helm's S2
+  # start would run a plain dispatch, which fires a ship step's own seed brief again (round 5 of its landing review)
+  sg=$(python3 "$here/bin/shipqueue.py" next-guard "$repo" "refs/heads/$branch" "$topic" --ship "$ship_env" --started "${DISPATCH_BRIEF:-}" 2>&1); sgrc=$?
+  case $sgrc in
+    0) echo "dispatch: $sg"; exit 6;;
+    3) ;;
+    5) echo "dispatch: $sg — nothing scheduled" >&2; exit 2;;
+    *) echo "dispatch: could not tell whether $branch is a step of a queued ship (shipqueue.py next-guard exit $sgrc: $(printf '%s\n' "$sg" | tail -n 1)) — nothing scheduled" >&2; exit 2;;
+  esac
   [ "$depth" -le "$maxdepth" ] || { deep >&2; exit 2; }
   # the run reads the latest brief; one older than the branch's work is the brief THIS step started from
   brief=$(git -C "$repo" ls-tree -r --name-only "refs/heads/$branch" -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
@@ -3224,7 +3316,7 @@ queue_dispatch() {
     0|3) q_vlogin=""; grep -q 'cannot carry a Claude --account constraint' "$qerr" 2>/dev/null && q_vlogin=1
          cat "$qerr" >&2; rm -f "$qerr";;
     2) cat "$qerr" >&2; rm -f "$qerr"; exit 2;;   # refused: a torn registry, a raise by an unattended caller
-    1) cat "$qerr" >&2; rm -f "$qerr"; return 1;;   # what the queue alone refuses (its Refused, code 1): the one-shot
+    1) cat "$qerr" >&2; q_refused=$(grep -v '^[[:space:]]*$' "$qerr" | tail -n 1); rm -f "$qerr"; return 1;;   # what the queue alone refuses (its Refused, code 1): the one-shot
     # S14: the home refused this Mac's write on every try (dispatch-queue's PUT_TRIES): not queued, and no one-shot in its
     # place — one scheduled so on 2026-11-13/14 never ran, and the step was lost with no word. The cap's waiting words
     6) cat "$qerr" >&2; rm -f "$qerr"
@@ -4075,6 +4167,11 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
     # refusals follow it (peer-manager-relay S1, on main's queue road)
     skipper_page
     if ! queue_dispatch; then
+      # --queue-only (a ship's put): the queue's refusal stands, so a second host's seed of a step another branch's
+      # entry holds is never built beside it as a one-shot (ship-queue's fix round, logbook #1323)
+      # (the queue's own line, its program name and its "a one-shot" promise dropped: no one-shot follows here)
+      q_refused="${q_refused#dispatch-queue: }"; q_refused="${q_refused% — a one-shot, as before the queue}"
+      [ "$qonly" = 0 ] || { echo "dispatch: $branch is refused, not queued — ${q_refused:-the queue could not take it (above)} — and --queue-only schedules no one-shot in its place: dispatch --queue names the entry that holds its topic" >&2; exit 2; }
       # a --next skipped the up-front cap for the claim's; with no claim it meets the cap here, or a full
       # host would schedule a one-shot the fire time refuses and loses (the fourth landing review)
       if [ "$next" = 1 ] && [ -z "$on" ]; then
@@ -5979,6 +6076,31 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   fi
   [ -n "$rel" ] || { echo "FAILED: no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
   brief="$wt/$rel"
+  # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
+  # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a
+  # predecessor), is given the carry notes earlier steps left for it, writes its own for later steps, and never
+  # --next's a later step. The marker rides the chain for the session's own --next (its brief may be gone by then:
+  # preparation removes it), and the vendor road's note for run-vendor's prompt
+  ship_at=""; ship_note=""
+  # exit 3 is no Ship: line; any other failure could not tell, said in the run's log, never read as "no ship" alone
+  ship_at=$(python3 "$here/bin/shipqueue.py" step "$brief" 2>/dev/null); shrc=$?
+  case "$shrc" in 0|3) ;; *) echo "dispatch: could not read $brief's Ship: line (shipqueue.py step exit $shrc): the run starts with no ship note" >&2;; esac
+  if [ "$shrc" = 0 ] && [ -n "$ship_at" ]; then
+    ship_note=$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" 2>/dev/null) \
+      || echo "dispatch: could not write $brief's ship note (shipqueue.py note exit $?): the run starts without it" >&2
+    chain+=(DISPATCH_SHIP_DOC="$ship_at $branch" DISPATCH_SHIP_NOTE="$(python3 "$here/bin/shipqueue.py" note "$wt" "$brief" --vendor 2>/dev/null)")
+    # the queue fired it once its after: branches landed, but a predecessor can land part done (a wip or blocked
+    # stamp): never build on one (the landing review of 2026-12-04, its pick A). Only exit 6 with a step named refuses:
+    # a crash exits 1, which could not tell and runs, said in the log (round 2)
+    left=$(python3 "$here/bin/shipqueue.py" waits "$wt" "$brief" 2>/dev/null); wrc=$?
+    if [ "$wrc" = 6 ] && [ -n "$left" ]; then
+      echo "FAILED: refused for good, $ship_at waits on $left, not finished in its doc though its branch landed; not running — finish or mark it, then run dispatch --ship ${ship_at% *} again"; exit 1
+    elif [ "$wrc" = 7 ] && [ -n "$left" ]; then   # the step itself, built elsewhere or superseded since --ship queued it
+      echo "FAILED: refused for good, $ship_at is stamped $left on origin's main already; not running — nothing to build"; exit 1
+    elif [ "$wrc" != 0 ] && [ "$wrc" != 3 ]; then
+      echo "dispatch: could not tell whether $ship_at's after: steps are finished (shipqueue.py waits exit $wrc): the run starts" >&2
+    fi
+  fi
   # rabbit-holes S3 (D3-A): every road in (a direct dispatch, a queued entry, a --next) meets the no-pick hold
   # here, on the brief as it fires. Final: no retry releases it, only $who's new Answer or a Design-pass commit
   # a missing keel is "could not tell" with its note (round 3: the fallback named wharf-runs' own bin/, never keel's)
@@ -5991,12 +6113,23 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   elif [ "$hrc" != 0 ]; then
     echo "== keel held could not tell (exit $hrc): $(printf '%s\n' "$held_why" | tail -n 1) — not held"
   fi
-  # the brief as it fires decides the tier (tier_run): unread, a principal line refuses rather than run at the default
-  if ! tier_run < "$brief"; then
-    if grep -qiE '^[[:space:]*-]*tier[*]*:.*principal' "$brief"; then
+  # the brief as it fires decides the tier (tier_run): unread, a principal line refuses rather than run at the default.
+  # A ship step's tier is its doc's as this worktree reads it (shipqueue.py fired), so a step an earlier one raised to
+  # sr-worker or a principal tier runs at it; where that does not read, the brief as written decides
+  tier_src="$brief"
+  if [ -n "$ship_at" ]; then
+    tier_tmp=$(mktemp "${TMPDIR:-/tmp}/dispatch-tier.XXXXXX") \
+      && python3 "$here/bin/shipqueue.py" fired "$wt" "$brief" > "$tier_tmp" 2>/dev/null && tier_src="$tier_tmp"
+  fi
+  if ! tier_run < "$tier_src"; then
+    if grep -qiE '^[[:space:]*-]*tier[*]*:.*principal' "$tier_src"; then
+      [ "$tier_src" = "$brief" ] || rm -f "$tier_src"
+      [ -z "${tier_tmp:-}" ] || rm -f "$tier_tmp"
       echo "FAILED: $rel names a principal tier and blueprintlib could not read it; not running at $model $effort"; exit 1
     fi
   fi
+  [ "$tier_src" = "$brief" ] || rm -f "$tier_src"
+  [ -z "${tier_tmp:-}" ] || rm -f "$tier_tmp"
   if ! why=$(principal_flags); then echo "FAILED: $rel — $why; not running at $model $effort"; exit 1; fi
   vendor_fire=0; vendor_kind=codex
   vendor_pending && vendor_fire=1
@@ -6122,6 +6255,10 @@ When the brief leaves a decision you cannot make from it, do not ask (AskUserQue
   # keel-requirements S7 (D2-B, R13, R15): the same two sentences as run-vendor's BUILDER_CUT_RULE, beside `keel step … done`
   cut_rule="Where a doc has \`## Requirements\` (\`must\` over \`should\` over \`could\`), the lower priority gives way in a conflict and two of the same priority become a D-item as above; you may drop a \`could\`, and a \`should\` only where it breaks a \`must\` or the step's size window, never a \`must\`, which leaves the step open and parks it on a D-item. Write each cut with its reason as a \`- not met: R<n> — why\` sub-bullet under the step, never in its status note, which \`keel step\` rewrites whole."
   prompt="$prompt When the brief names steps of a Course doc (a \`Steps:\` line), mark each one done once its check is green (and, where the review loop below runs, once it ended clean or land-split) — \`python3 ${p_keel:-$here/bin/keel} step <doc> <S> done --branch $branch --stamp\` — and commit it: /finish and autofinish refuse a branch whose brief names an open step. $cut_rule"
+  # ship-queue: the ship step's paragraph (shipqueue.py note, read at the brief line above)
+  [ -z "$ship_note" ] || prompt="$prompt
+
+$ship_note"
   # Landing-ready builds (framework overhead S7): wrap-up, curation and rebase precede
   # every whole review. prepare publishes only this branch, with the raw tip's
   # containment proof and an exact lease, so checkpoint's plain pushes keep working.

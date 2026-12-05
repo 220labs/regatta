@@ -22,6 +22,28 @@
   `autofinish` landing switch is on (bypassed only on a vendor arm's build, whose finish hands off to a landing host;
   rejected on an `only` host). When no host currently has the landing switch on, enqueueing with `--needs landings` still
   queues the entry instead of refusing and reports the landing-switch hold on output (`elig_hold`).
+- `dispatch --ship`'s puts pass the new `dispatch --queue-only`, which refuses (exit 2) a run now that the queue cannot
+  take, a clash with another branch's entry of its topic included, rather than scheduling a one-shot (a named default
+  peer's ssh road too, while the default `auto` road's put keeps its `--prefer-berth`): two hosts' runs
+  seeding one step at once build it once, the loser's row held; and a re-run reads the step on the branch its queue
+  entry names, never the loser's newer seed put again. A plain chain's `--next` schedules nothing where a ship seed not
+  landed builds the step its next brief names, whatever that seed's `After:` line waits on (ship-queue's fix round,
+  logbook #1323 and #1324). A cancelled (done) job of a step's branch queues nothing, so the doc's mark holds the
+  step; a seed or a put that does not answer holds its row, said; pickup reads next-guard's could-not-tell refusal as the
+  queue's hold; and the session start's seed reaper asks the queue only for a branch nothing else keeps.
+- A ship step's fire refuses, for good, a step whose same-doc `after:` step its doc stamps neither done nor superseded
+  (`shipqueue.py waits`, exit 6, never a crash's 1), and `dispatch --ship` pushes a step branch origin lacks before its
+  put, holding the step when that push fails (pickup seed exits 0 when its own push fails; the landing review of
+  2026-12-04).
+- A ship step stamped done or superseded on origin's main since `dispatch --ship` queued it is refused for good at its
+  fire (`shipqueue.py waits` exit 7; the branch's own stamp, a fix round's, is no refusal); `dispatch --ship` on a host
+  with no queue home is refused before any seed is pushed; queue_holds' read ends within its bound when a descendant
+  holds its pipes past the group's kill; a same-doc qualified `after:` (`<slug> S3`) defers its step in the plan as a
+  bare one does; and a ship note never reads another checkout's doc (ship-queue's build fix round).
+- `dispatch --ship` holds a wip (`part done`), blocked or unreadable-status (`in progress`) step whose first branch landed,
+  and its dependents with it, rather than reading the landing as the step's end; holds a blocked step's seed with no
+  entry, attended too; and `dispatch --cancel` of a ship step says the doc is what keeps it cancelled (its sixth
+  landing review).
 - Vendor requeues and automatic retries keep their claim while a completed snapshot's retirement
   publication is owed. Finalization records that failure, deferred queue operations keep the same hold,
   and acknowledged retirement releases the retry without spending it early.
@@ -206,6 +228,8 @@
 - A board land reads the keel's `merge: no` from the PR's own body too (the mark `pr ready` writes for a keel-held
   launch), so a land pressed on any worktree of the branch, on any host, is held, never merged; its record and log
   writes after the merge never change the land's exit.
+- `shipqueue.ship_tier(text, read)`: the tier a Ship: brief's step holds in its doc, which `fired` and review-gate's
+  plan both read. test_ship's non-UTF-8 path case builds its branch by plumbing, as APFS refuses such a file name.
 - `handover.facts` reads a changed docs/ file holding a `keel choice` scaffold blank as open, as autofinish's landing
   does: the handed and yard roads read that list alone, so a done build carrying a blank doc no longer hands over.
 - `test_check.sh`'s workflow model expands a matrix whose keys or `include` are expressions, reads a job id holding a
@@ -220,6 +244,30 @@
 - The lander's stand road reads autofinish's own scaffold-blank hold (`_open_d_items`) as the owner's, DEAD_ROAD_RC,
   whatever keel's stand list says: an answered scaffold with a blank row, or an unfilled one the list omits, no longer
   spends a relaunch the same hold stops.
+- `dispatch --ship`'s build review: `fired` keeps a brief's principal `Tier:` line (the doc raises a tier, never lowers
+  a principal one) and rewrites the line blueprintlib reads; an absolute `Ship:` doc is read in the step's worktree;
+  `project_of` reads keel's `| project` column; a refused put holds every step its branch names; the plan's fetch prunes
+  gone step branches; `--ship` refuses `--person`.
+- `dispatch --ship`, its fifth landing review's second round: one branch whose brief names two steps is the first
+  step's, and the second puts nothing; an `after:` naming a doc moved to `docs/record/` reads it there; a re-put seed's
+  brief is read from origin's tip where it holds the local one, and origin already holding the refreshed brief is
+  agreement; a fenced `Steps:` line names its step, as keel reads it; a plain line at a carry note's indent ends it.
+  `queue_holds` stops a list past its timeout as a whole process group, so no fetch goes on writing the queue clone.
+- `dispatch --ship`'s fifth landing review: a seed put again has its brief's `After:` line made the plan's first
+  (`pickup brief --no-route`), so a predecessor seeded anew never leaves it waiting on a gone branch; a `Ship:`,
+  `Steps:` or heading line quoted in a fence or an indented block names no step; a set's entry is the shortest
+  same-date prefix that links the component, as keel reads it; a dependent held behind a refused put names that
+  reason; next-guard's "could not tell" keeps off the cap's waiting words, so helm never re-fires a ship step's seed.
+- `dispatch --ship`'s fourth landing review: a ship step's tier is read at fire from its step in the doc as the
+  worktree holds it (`shipqueue.py fired`), so a step an earlier one raised runs at the new tier; a ship step's `--next`
+  on the very seed brief its run started from schedules nothing, matched by the brief's stored blob (a CRLF brief
+  included); a torn local store holding one of the ship's own step keys refuses the ship; `shipqueue.py queue --json`
+  needs `--dry-run`; `pickup seed --dry-run --base-origin` names origin's main as the base.
+  A plain branch `--ship` took over as a step (a hand seed, an old `--next` chain) has its `--next` refused when
+  its next brief names a step whose ship seed already waits on it (`After:`), so that step is never built twice;
+  `landed.changed` reads a valid name holding U+FFFD, refusing only a name that is not UTF-8.
+- `dispatch-queue`'s `job_label` appends subsecond microsecond digits and the claim attempt count to its `.q` stamp so
+  two claims of an entry within the same second keep distinct digit-only job labels (`test_queue_start_retry.py`).
 - Open scopes without `berths` admit all fleet hosts, including nodes present only on the cached
   hosts ref; retired rows are excluded, and builders stay eligible for Regatta alone. Missing repo `hosts` inherit
   scope policy, and explicit lists still narrow it. `yard-node up` expands a non-builder node's clones to
@@ -722,6 +770,36 @@
   path. On 2026-11-24 four seeds of a skipper's Course doc were made off main without it. The reader is
   `bin/briefdocs.py`, shared with build-review's `brief_docs`. wharf's `past_seed` measures a sent seed made beside
   another branch from that branch's tip (its `Seeded-From:` trailer), so helm send's seed of such a step starts.
+- `dispatch --ship <doc> [--repo DIR] [--dry-run]` (ship-queue, 2026-11-24; bin/shipqueue.py): a Course doc's whole Action
+  plan on the fleet queue at once. Each step not done or superseded, with no branch or queue entry yet, is seeded
+  (`<slug>-s<n>`, pickup seed's road) with a brief that points at the doc's step (`Steps:`, `Ship: <doc> S<n>`, `Tier:`,
+  `After:` the branches of the steps its `after:` names that are not done), and put on the queue, so one stall holds
+  only its dependents and independent steps run side by side; a human step, another project's, one after an
+  unanswered D, a held step or a step no session builds (a `project` or kindless one) stays off, named. Each seed bases
+  on origin/<main> and writes no `Routed:` line (`pickup seed --base-origin --no-route`: keel's gate still runs), so
+  siblings' seeds never conflict over the doc. A re-run seeds and queues only what is missing: a step whose brief on any
+  claude/* branch (at its tip, `-raw`, `refs/build-intent/claude/*`, `status:`/commit record, or history past
+  origin/<main>) names it, whatever the topic, is that branch's, and a seed past dispatch's `--after` merge is still a
+  seed. A ship step's run, Claude's or a vendor's (run-vendor reads DISPATCH_SHIP_NOTE), is
+  given the carry notes earlier steps landed for it (a `carry:` sub-bullet, or `<stem>/carry/S<n>-from-S<m>.md`, one file
+  per writer so siblings never conflict), writes its own, re-runs --ship to queue what was held, and its `--next`
+  schedules nothing and exits 6 (bar build-review park's fix round, the step's own seed brief, a restart, and a brief
+  for the rest of its own step other than the one the run started from, which must carry its Ship: line or is refused,
+  exit 2, as its run would start with no ship context), its marker `<doc> S<n> <branch>` counting for
+  that branch alone; run-vendor reads the 6 as no next and hands the landing over (held, where its vendor wrote a later
+  step's brief anyway). A queue that does not read refuses the ship; its last line is a closing line of its kind, the
+  owner's where every open step is held. `tests/test_ship.sh`, in the queue shard.
+  Its landing review: a brief naming its step only by `keel step <doc> S<n>` (or an absolute path, or a subject ending
+  `(<slug> S<n>)`) is that step's, as keel reads it; an unattended `--ship` never puts a seed whose entry is gone again
+  (the owner's cancel and a cut-short first run look alike), it says to run it attended; a refused put holds its
+  dependents; the vendor's note asks it to name a continuation brief; next-guard reads a brief that is not UTF-8
+  (`landed._git` decodes leniently for every reader). Round 2: an `after: <slug> D<n>` names a file of the doc's own
+  set first (keel's rule), a `G<n>` is no hold, a step held on an unanswered D or a human part ends the run on the
+  owner's line, and a keel that will not run is a refusal. Round 3 (after typed-send's rebase): a typed `--ship`'s
+  puts carry no session id, so none takes typed-send's road (sent to a yard, or that session every step's skipper);
+  `--ship` refuses `--skipper`; a `--no-route` seed carries no routed last step; next-guard reads a brief's steps as
+  keel does; `step` and `note` read files leniently and exit 3 for no Ship: line, dispatch saying any other failure;
+  `landed.changed` reads a path that is not UTF-8 as unknown; only a store that could route this repo refuses the ship.
 - A tenth builder arm, `opus-xhigh`: Opus 5.5 at xhigh (`claude-opus-5-5`, the Claude road, as a principal tier's
   run), appended to the coin so a value written before it reads it 0; the word grammar is `[0-9]` in every copy
   (dispatch's two, dispatch-queue's, helm's stalls_tick), and dispatch's fire drops an `opus-xhigh` word for a brief size

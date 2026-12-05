@@ -315,6 +315,34 @@ if [ -n "$BL" ]; then
   git -C "$T/pb" reset -q --soft "$(git -C "$T/pb" merge-base main HEAD)" && git -C "$T/pb" -c user.email=t@t -c user.name=t commit -qm curated2
   check "$(planp "$T/pb" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-27-x.md"        "  …two briefs removed at once: the newest dated one, still the top tier"
   git -C "$T/pb" branch -D -q claude/x-raw
+  # a ship step's brief (dispatch --ship): the tier its run gets at fire is its step's who: in the doc, which an
+  # earlier step may have raised after the brief was written (shipqueue's fired); the review follows it, the
+  # brief's own Tier: line a floor (the fifth landing review's finding left, B)
+  if [ -n "$(core 'print(common.tool("shipqueue.py") or "")')" ]; then
+    mkrepo "$T/ps" 20 >/dev/null
+    mkdir -p "$T/ps/docs/handoff"
+    shipdoc() {  # shipdoc TIER — the doc's S2 at session TIER, committed
+      printf '# P (design, 2026-11-20)\n\nStatus: building\n\n## Action plan\n\n- **S1 — the base** — a · session `worker` | project `p` | — · after: — · lines: 100 · status: done 2026-11-20 claude/x-s1\n- **S2 — the top** — b · session `%s` | project `p` | — · after: S1 · lines: 100 · status: not started\n' "$1" > "$T/ps/docs/p-2026-11-20.md"
+      git -C "$T/ps" add -A && git -C "$T/ps" -c user.email=t@t -c user.name=t commit -q -m "doc $1"
+    }
+    printf 'Task: build\nTier: sr-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "a ship step raised to principal-worker in the doc at HEAD: the top tier, though its brief says sr-worker"
+    shipdoc sr-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  the doc's step at sr-worker, as the brief: the size rule"
+    printf 'Task: build\nTier: principal-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam floor
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "  the brief's own principal-worker is a floor: a doc that says sr-worker lowers nothing"
+    printf 'Task: build\nTier: sr-worker\nSteps: S2 of docs/p-2026-11-20.md\nShip: docs/p-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker; printf 'Owner: Ren\351\n' >> "$T/ps/docs/p-2026-11-20.md"; git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam latin1
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer xhigh docs/handoff/2026-10-26-x.md"   "  a doc holding a non-UTF-8 byte reads leniently, as fired reads it: still the top tier"
+    printf 'Task: build\nTier: sr-worker\nShip: docs/no-such-2026-11-20.md S2\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    git -C "$T/ps" -c user.email=t@t -c user.name=t commit -qam gone
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  a Ship: doc that is not at HEAD: the brief's own line decides"
+    printf 'Task: build\nTier: sr-worker\n\n```\nShip: docs/p-2026-11-20.md S2\n```\n' > "$T/ps/docs/handoff/2026-10-26-x.md"
+    shipdoc principal-worker
+    check "$(planp "$T/ps" | cut -d' ' -f3,4,7)" "reviewer-high high None"                          "  a Ship: line quoted in a fence names no step: the size rule"
+  else echo "  --   wharf-runs' shipqueue not found: the ship-tier cases skipped"; fi
 else echo "  --   wharf-runs' blueprintlib not found: the brief cases skipped"; fi
 
 # ---------- merge ----------

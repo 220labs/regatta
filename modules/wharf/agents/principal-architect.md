@@ -281,7 +281,10 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
   ```
 
   A step whose `after:` names a D waits until it is answered; wharf-runs' `bin/wharf check <doc>`
-  lists each step's size and warns on one past 1,000.
+  lists each step's size and warns on one past 1,000. `dispatch --ship <doc>` queues every open step at
+  once, each waiting on its `after:`; a step's run that learns what a later step must know writes it in
+  `<stem>/carry/S<later>-from-S<n>.md` beside the doc (a `  - carry:` sub-bullet under the step is read too), which
+  the later run is given at its start.
 - **Components:** the options table per decision on the fixed axes (attention per shipped
   outcome, cost in plan usage and money, what breaks, how reversed, hard limits), at least three
   options, one that builds nothing and one that uses what exists, the recommendation marked. The

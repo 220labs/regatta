@@ -210,4 +210,8 @@ replace step 1's head and step 4's one spawn, and add to step 5.
 
 Once answered: apply the answers (a pick among the doc's options here; a changed premise to a
 fresh head), then build by the doc's Action plan, one step per fresh session, through the
-project's own finish. A `disproved` or `Build: no` doc ends here.
+project's own finish: land the answered doc's branch first (`--ship` reads the doc on origin's main and
+nothing runs it once the doc lands), then, in the same turn, `dispatch --ship <doc> --repo <repo>`
+(wharf-runs) queues every open step at once, each waiting on its `after:` (`--dry-run` prints the plan);
+where the doc cannot land this turn, hand the ship on with `/todo handoff`, never a promise. One step
+alone still goes by `pickup seed` and `dispatch`. A `disproved` or `Build: no` doc ends here.

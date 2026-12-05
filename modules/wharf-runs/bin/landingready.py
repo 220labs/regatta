@@ -325,7 +325,8 @@ def intent_bundle(wt, receipt):
 # Local source pins stay refs/build-intent/<sha> (_intent_pin): a 40-hex name never collides with a claude/* one;
 # each is dated in `claude/pins` and pruned after the archive's TTL (record_pin, D1-B).
 INTENT_NS = "refs/build-intent/"
-INTENT_SEEN = "refs/build-intent-origin/"   # origin's copy as last fetched: never under refs/remotes/, which a prune drops
+INTENT_SEEN = "refs/build-intent-origin/"   # origin's copy as last fetched: never under refs/remotes/, which a remote
+# prune drops; `dispatch --ship` prunes this namespace itself, dropping only a ref origin deleted (shipqueue.plan)
 INTENT_FILE = "intent.json"
 CARRIED_FILE = "carried.json"   # a retired intent's tree: the ended preparation's obligations, for another host's next one
 PUBLISHED_KEYS = ("branch", "tip", "raw", "brief_tip", "brief_path", "intent", "older", "older_tip", "base", "base_tip",

@@ -949,7 +949,10 @@ def scope_silent(paths, cmds, up, revs, cwd=None):
     return True, f"check_scope.py: {len(cmds)} of {len(cmds)} Linux suites SKIP"
 
 
-def carry_verdict(before, after, up, cwd=None, scope=None):
+KEEL_STATUS = re.compile(rb"^[-+]Status:")   # keel's derived header line, as a diff line (changed_lines' bytes)
+
+
+def carry_verdict(before, after, up, cwd=None, scope=None, derived=()):
     """(True, why) when <after>'s patch on its fork is <before>'s on its own, TODO.md and CHANGELOG.md aside:
     every other path either side changes holds the same entry at both heads and at both forks, or the same
     added and removed lines in order, whatever context and positions main's commits gave them, in a file that is
@@ -959,7 +962,10 @@ def carry_verdict(before, after, up, cwd=None, scope=None):
     section's header says why).
     With <scope> (the Linux trigger's, a list of commands: `pr carry --scope`), a path whose lines differ is
     carried over too when scope_silent() says no command of the list reads any of them; the why names them.
-    A list that lists an entry twice, or a git that cannot answer, still runs: those are no difference of lines."""
+    A list that lists an entry twice, or a git that cannot answer, still runs: those are no difference of lines.
+    <derived>: keel docs restack settled with keel's own resolver (keel_settle), judged by their own lines with keel's
+    derived `Status:` line aside on both sides, never by a plain merge: keel derives that line from the merged plan,
+    which no plain merge makes. Only restack passes them; `pr carry` never does, so CI runs the whole line on that push."""
     for rev in (before, after, up):
         if run(cwd, "cat-file", "-e", f"{rev}^{{commit}}").returncode:
             return False, f"{rev[:12]} is not here"
@@ -978,6 +984,11 @@ def carry_verdict(before, after, up, cwd=None, scope=None):
             continue
         try:
             old, new = changed_lines(cwd, f_old, before, p), changed_lines(cwd, f_new, after, p)
+            if p in derived and old is not None and new is not None:
+                old, new = ([x for x in side if not KEEL_STATUS.match(x)] for side in (old, new))
+                if old == new:
+                    by_lines.append(p)
+                    continue
             if old is None or new is None or old != new:
                 differ.append((p, f"{p} differs between the two patches ({'a binary file' if old is None or new is None else 'its added or removed lines'})"))
             elif not clean_merge(cwd, f_old, f_new, before, after, p):
@@ -1276,12 +1287,22 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
         r = run(wt, "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "-c", plain_keel, "rebase", "-q", up,
                 timeout=300, env=editors)
         picks = int(run(primary, "rev-list", "--count", f"{fork}..{sha}").stdout.strip() or 0)
-        for _ in range(picks):   # each stop a pick whose only conflicts are LIST_PATHS files: settled as a set
+        # each stop a pick whose only conflicts are LIST_PATHS files, settled as a set, and keel docs keel's own resolver
+        # settles: two steps of one ship built side by side stamp adjacent step lines, which git's plain merge reads as
+        # one hunk (ship-queue's fourth landing review); keel takes each step line from the side that changed it and
+        # derives the Status line, or settles nothing
+        keel_docs = set()
+        for _ in range(picks):
             if not r.returncode:
                 break
             stuck = sorted(set(run(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")) - {""})
-            if not stuck or any(p not in LIST_PATHS for p in stuck) or not all(set_settle(wt, lm, p) for p in stuck):
+            lp = [p for p in stuck if p in LIST_PATHS]
+            kd = [p for p in stuck if p not in LIST_PATHS and attrs.get(up, {}).get(p) == "keel" and p.endswith(".md")]
+            if not stuck or len(lp) + len(kd) != len(stuck) or not all(set_settle(wt, lm, p) for p in lp):
                 break
+            if kd and not keel_settle(wt):
+                break
+            keel_docs.update(kd)
             r = run(wt, "-c", "core.editor=true", "-c", plain_keel, "rebase", "--continue", timeout=300, env=editors)
         if r.returncode:
             stuck = sorted(set(run(wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")) - {""})
@@ -1298,7 +1319,8 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
             return 1, f"nothing of the PR is left once on {up}: its work is on main already", None
         # the list files only: a driver ran there; a plain merge that is clean writes no markers, and a README's
         # setext `=======` underline is text, while a line of the PR's own the merge changed fails the carry below
-        g = run(wt, "--literal-pathspecs", "grep", "-n", "-E", MARKER_RE, "HEAD", "--", *lists) if lists else None
+        g = (run(wt, "--literal-pathspecs", "grep", "-n", "-E", MARKER_RE, "HEAD", "--", *lists, *sorted(keel_docs))
+             if lists or keel_docs else None)
         if g is not None and g.stdout.strip():
             return 1, f"conflict markers after the rebase: {g.stdout.strip().split(chr(10))[0][:160]}", None
         todo_md = lm.parent / "todo-md"
@@ -1314,10 +1336,12 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
                 if unreleased_first(was) and not unreleased_first(now):
                     return 1, f"{p}: `## Unreleased` is no longer its first heading after the rebase", None
         # the proof the push is the approved patch, list files aside: what the CI carry asks of it, here first
-        same, why = carry_verdict(sha, new, up, cwd=wt)
+        same, why = carry_verdict(sha, new, up, cwd=wt, derived=keel_docs)
         if not same:
             return 1, f"the rebased patch is not the PR's: {why}", None
         merged = "; ".join(x for x in (f"list-merge: {', '.join(lists)}" if lists else "",
+                                        f"keel's resolver: {', '.join(sorted(keel_docs))} (CI runs the whole line: its "
+                                        f"carry never reads a derived Status line)" if keel_docs else "",
                                         f"git's plain merge: {', '.join(plain[:8])}{' …' if len(plain) > 8 else ''}"
                                         if plain else "") if x) or "no path changed on both sides"
         if dry:
@@ -1345,6 +1369,19 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
             run(primary, "worktree", "remove", "--force", wt)
         shutil.rmtree(tmp, ignore_errors=True)
         run(primary, "worktree", "prune")
+
+
+def keel_settle(wt):
+    """Settle a rebase's stop in keel docs with `keel merge-driver --resolve` (every conflicted file, or none) and
+    stage them; False where keel is absent or does not settle it: the rebase is refused, never guessed."""
+    tool = common.tool("keel")
+    if not tool:
+        return False
+    try:
+        r = subprocess.run([sys.executable, str(tool), "merge-driver", "--resolve", wt], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and not run(wt, "diff", "--name-only", "--diff-filter=U").stdout.strip()
 
 
 def set_settle(wt, lm, path):

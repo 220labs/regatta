@@ -75,7 +75,10 @@ def _git(repo, *args, timeout=GIT_TIMEOUT):
     if not env.get("GIT_SSH_COMMAND"):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
     try:
-        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, timeout=timeout, env=env)
+        # errors="replace": a file or message holding a byte that is not UTF-8 reads with U+FFFD, never a
+        # UnicodeDecodeError out of every reader (ship-queue's landing review: next-guard refused a plain chain's --next)
+        return subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, text=True, errors="replace",
+                              timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "timeout")
     except OSError as x:
@@ -215,8 +218,31 @@ GH_RECHECK = 600               # a reader that asks GitHub through the proof fil
 
 def changed(repo, fork, tip):
     """The paths TIP changed since FORK (renames as delete + add), bar the ones /finish drops (DROPPED), or Unknown."""
-    return [p for p in _must(repo, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", fork, tip).split("\0")
-            if p and not p.startswith(DROPPED)]
+    # read as bytes and decode each name strictly: _git reads leniently, and a name that is not UTF-8 would come back
+    # with U+FFFD, a pathspec that matches nothing on either side, so a branch whose such file never reached main
+    # would read landed (the landing review, round 3); a valid name that holds U+FFFD itself still reads (round 6)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_CONFIG_GLOBAL",
+                                                                       "GIT_CONFIG_SYSTEM")]:
+        env.pop(k, None)   # as _git: a hook's GIT_DIR would aim the diff at the caller's repo
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", fork, tip],
+                           capture_output=True, timeout=GIT_TIMEOUT, env=env)
+    except (OSError, subprocess.TimeoutExpired) as x:
+        raise Unknown("git diff %s..%s: %s" % (fork[:10], tip[:10], x))
+    if r.returncode:
+        raise Unknown("git diff %s..%s failed" % (fork[:10], tip[:10]))
+    paths = []
+    for raw in r.stdout.split(b"\0"):
+        if not raw:
+            continue
+        try:
+            p = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Unknown("a path changed since the fork is not UTF-8")
+        if not p.startswith(DROPPED):
+            paths.append(p)
+    return paths
 
 
 def entries(repo, treeish, paths):

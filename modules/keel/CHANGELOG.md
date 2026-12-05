@@ -214,6 +214,8 @@
   keel's call to dispatch as before, so its reading of dispatch's words still meets dispatch's own.
 - The hand-over line's missing `github` part names the repo's forge on stderr where it is `none` or
   `git` (github-optional S3, 2026-10-24); nothing owed changes.
+- The skill's After Save: a Course doc's build queues its whole ship with `dispatch --ship <doc>` (ship-queue,
+  2026-11-24); one stage alone still goes by `pickup next`.
 - A requirement's "met by" column caps at 30% of its row (`fit-content(30%)`, was `auto`), so a requirement met by
   many steps wraps its step chips rather than squeezing its own sentence (18 chips took 84% of the row at 1440). PAGE_FMT 19 redeploys the live pages.
 - A confidential scope whose block grants pages (`scopes set <scope> --sheep-publish pages|all --sheep-team <team>`)

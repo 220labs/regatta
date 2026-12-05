@@ -26,6 +26,8 @@
 - `sparks`' shaping and routing calls (`sparks.shape`, `sparks.route`) start `claude -p` in `gate.claude_env()`, so on a
   token login they carry its token (token-children).
 - `sparks`, `sextant-run` and the redaction bench load through the core's `common.load_source` (sparks falling back to the loader's own steps on a core without it); `soundings` keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- `/sounding`'s Go on and the sounder's step rule name `dispatch --ship <doc>` for a Course doc's build, and the
+  carry note a step's run leaves for a later step (ship-queue, 2026-11-24).
 - `sparks`' memo launch merges its PR at the commit it pushed (`merge_pr_waiting`'s `head`), so a push onto that branch meanwhile is GitHub's 409, never merged (queue-no-eat R11).
 - `principal run --commit REF` passes the commit to `council run`, so a re-run's arms read the brief's commit, not a HEAD
   holding the blind drafter's probes.

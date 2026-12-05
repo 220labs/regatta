@@ -186,6 +186,46 @@ prrun "$T/kd.out" restack 7
 has "$T/kd.out" "EXIT 0" "exit 0: merge=keel is no driven attribute"
 check "$(git -C "$O" show "$(tip claude/t/kd):docs/notes.md" | grep -c -e 'work first' -e 'main last')" 2 "  the doc holds both sides"
 
+echo "== a DIRTY PR whose ship step stamped the line beside a sibling's: keel's resolver settles it (ship-queue's fourth landing review)"
+fresh ks
+printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"
+plan() {   # plan <S2 status> <S3 status> <done count>: a Course doc whose S2 and S3 sit on adjacent lines
+  printf '# Fork — a ship (design, 2026-11-20)\n\nStatus: building — 0 of 0 decisions answered · action plan: %s of 4 steps done\n\n## Action plan — the steps\n\n' "$3"
+  printf -- '- **S1 — the base** — t · session `sr-worker` | project `r` | — · after: — · lines: 300 · status: done 2026-11-20 claude/h/2026-11-20-fork-s1\n'
+  printf -- '- **S2 — the left** — t · session `worker` | project `r` | — · after: S1 · lines: 300 · status: %s\n' "$1"
+  printf -- '- **S3 — the right** — t · session `worker` | project `r` | — · after: S1 · lines: 300 · status: %s\n' "$2"
+  printf -- '- **S4 — the join** — t · session `worker` | project `r` | — · after: S2, S3 · lines: 300 · status: not started\n'
+}
+plan "not started" "not started" 1 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" add -A; git -C "$R" commit -qm "a ship's doc"; git -C "$R" push -q origin main
+branch claude/t/ks; plan "not started" "done 2026-11-21 claude/t/ks" 2 > "$R/docs/fork-2026-11-20.md"; printf 'x = 5\n' > "$R/code.py"
+git -C "$R" commit -qam "S3"; ship claude/t/ks
+git -C "$W" pull -q; plan "done 2026-11-21 claude/t/s2" "not started" 2 > "$W/docs/fork-2026-11-20.md"; main_commit "S2"
+OLD=$(tip claude/t/ks); pull 7 claude/t/ks "$OLD"
+prrun "$T/ks.out" restack 7
+has "$T/ks.out" "EXIT 0" "exit 0"
+has "$T/ks.out" "keel's resolver: docs/fork-2026-11-20.md" "  settled by keel's resolver, said"
+NEW=$(tip claude/t/ks)
+check "$([ "$NEW" != "$OLD" ] && echo moved || echo same)" moved "  pushed"
+git -C "$O" show "$NEW:docs/fork-2026-11-20.md" > "$T/ks.doc"
+has "$T/ks.doc" "status: done 2026-11-21 claude/t/s2" "  main's S2 stamp kept"
+has "$T/ks.doc" "status: done 2026-11-21 claude/t/ks" "  the branch's S3 stamp kept"
+has "$T/ks.doc" "action plan: 3 of 4 steps done" "  the Status line derived from the merged plan, never a side's 2"
+prrun "$T/ks-carry.out" carry "$OLD" "$NEW"
+has "$T/ks-carry.out" "RUN docs/fork-2026-11-20.md differs" "  pr carry (CI's) never carries it: the whole line runs on that push"
+# the same doc where the branch also wrote another line main changed: keel cannot settle it, refused as before
+fresh kx
+printf 'docs/**/*.md merge=keel\n' >> "$R/.gitattributes"; mkdir -p "$R/docs"
+plan "not started" "not started" 1 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" add -A; git -C "$R" commit -qm "a ship's doc"; git -C "$R" push -q origin main
+branch claude/t/kx; plan "done 2026-11-21 claude/t/kx" "not started" 2 > "$R/docs/fork-2026-11-20.md"
+git -C "$R" commit -qam "S2 here"; ship claude/t/kx
+git -C "$W" pull -q; plan "blocked" "not started" 1 > "$W/docs/fork-2026-11-20.md"; main_commit "S2 there"
+OLD=$(tip claude/t/kx); pull 7 claude/t/kx "$OLD"
+prrun "$T/kx.out" restack 7
+has "$T/kx.out" "conflicts under git's plain merge" "  one step both sides stamped differently: refused, never guessed"
+check "$(tip claude/t/kx)" "$OLD" "  nothing pushed"
+
 # a mode change keeps the blob id: the carry must still see it (the build review's probe)
 printf '#!/bin/sh\n' > "$W/tool.sh"; chmod +x "$W/tool.sh"; main_commit "tool"
 M1=$(git -C "$W" rev-parse HEAD); chmod -x "$W/tool.sh"; printf '\n- [eps] **Eps** — e.\n' >> "$W/TODO.md"
@@ -517,6 +557,19 @@ has "$T/w1.out" "EXIT 1" "  exit 1"
 prrun "$T/w2.out" restack 26
 lacks "$T/w2.out" "RERUN" "  not asked again"
 rm -f "$T/rerun-refused" "$T/checks.json"
+
+echo "== red, no path changed on both sides, a pick that stops on code: refused as a conflict, never a KeyError (ship-queue's fifth landing review)"
+fresh rk
+branch claude/t/rk; printf 'x = 2\n' > "$R/code.py"; git -C "$R" commit -qam "x"
+printf 'x = 1\n' > "$R/code.py"; printf 'g = 1\n' > "$R/g.py"; git -C "$R" add -A; git -C "$R" commit -qm "x back, g"; ship claude/t/rk
+git -C "$W" pull -q; printf 'x = 3\n' > "$W/code.py"; main_commit "x three"
+OLD=$(tip claude/t/rk); pull 32 claude/t/rk "$OLD" false blocked
+printf '{"%s": {"conclusion": "failure", "started": "2000-01-01T00:00:00Z", "created": "2000-01-01T00:00:00Z", "run": 96}}' "$OLD" > "$T/checks.json"
+prrun "$T/rk.out" restack 32
+lacks "$T/rk.out" "Traceback" "  no traceback"
+has "$T/rk.out" "conflicts under git's plain merge" "  the code conflict said, as main says it"
+check "$(tip claude/t/rk)" "$OLD" "  nothing pushed"
+rm -f "$T/checks.json"
 
 echo "== red: a running required check, a cancelled run, an unreadable run, a push that fails: no push, no loop"
 fresh rr

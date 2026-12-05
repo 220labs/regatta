@@ -102,7 +102,12 @@ Issue: <owner/name>#<n> [<key>]             (only when it serves a filed logbook
 ```
 
 The `Steps:` line is what `/finish` and autofinish read (`keel landing`, entry D6-A): the branch
-does not launch while one of those steps is open, so the build marks each one done itself.
+does not launch while one of those steps is open, so the build marks each one done itself. To build a
+Course doc's whole plan, not one step, skip the brief: `dispatch --ship <doc> --repo <repo>` (wharf-runs)
+seeds and queues every open step at once, each waiting on the steps its `after:` names. It reads the doc on
+origin's main and refuses one that is not there yet ("land the doc first"): a ship handed on before its doc lands
+gets a brief whose Task lands the doc and then runs `dispatch --ship <doc> --repo <repo>`, with no `Steps:` line
+(no step is built on that branch).
 
 A handoff started from a session that keeps a ship (`bin/helm ship`) is a task in it: add it with
 `bin/helm task <ship> <topic> --branch <branch> --owns <path>…` before `dispatch`, so the run's

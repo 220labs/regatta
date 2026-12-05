@@ -125,7 +125,14 @@ interface"). The doc stays the source; GitHub and the page are the other ways in
   the owner, the take-in is written, not committed, and the output says why.
 - **After Save, go on — no prompt needed** (the owner's D6–D7, docs/subagent-cache-2026-10-04.md).
   Apply the answers (an architect's doc: agents/architect.md's revision rule), then take the next
-  stage: `python3 <bin>/pickup next - <<'EOF'` with the next stage's prompt,
+  stage. Where the next stage is a Course doc's build (its Action plan has open steps), queue the whole
+  ship instead. `--ship` reads the doc on origin's main and refuses it before, and nothing runs it once
+  the doc lands, so do both in this turn: land the answered doc's branch (`/finish`), then
+  `<wharf-runs bin>/dispatch --ship <doc> --repo <repo>` seeds every open step and puts it on the fleet
+  queue, each waiting on the steps its `after:` names (`--dry-run` first prints the plan); end the turn
+  on its last line. Where the doc cannot land this turn, end on the closing line that names that, or
+  hand the ship on with `/todo handoff`, never a promise to run it later. A single stage, or
+  one step alone, goes the road below: `python3 <bin>/pickup next - <<'EOF'` with the next stage's prompt,
   self-contained and ending "then run /finish once the check is green" when it is the last
   stage, then `EOF` (stdin and a quoted heredoc: in double quotes the shell would run its code
   spans). It answers one of three verdicts (D1, 2026-10-05: a stage starts the next itself):

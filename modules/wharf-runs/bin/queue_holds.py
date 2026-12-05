@@ -27,6 +27,7 @@ case in test_priority.sh fails the moment the two differ. No dispatch-queue at a
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -105,10 +106,33 @@ class Holds:
         if not Path(self.q).exists():
             return [], [], None
         cmd = [self.q] if os.access(self.q, os.X_OK) and not str(self.q).endswith(".py") else [sys.executable, self.q]
+        # its own session, the whole group stopped at the timeout: a kill of the list's Python alone frees the queue
+        # clone's lock while its git fetch child goes on writing the clone (ship-queue's fifth landing review)
         try:
-            r = subprocess.run(cmd + ["list", "--all", "--json"], capture_output=True, text=True, timeout=self.timeout)
-        except (OSError, subprocess.TimeoutExpired):
+            p = subprocess.Popen(cmd + ["list", "--all", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, start_new_session=True)
+        except OSError:
             return None, [], "dispatch's queue gave no answer"
+        try:
+            out, err = p.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            # never a bare communicate(): a descendant that left the group (or sits in the kernel) holds the pipes
+            # open, and the read would wait as long as it lives (ship-queue's fix round, its build review)
+            for f in (p.stdout, p.stderr):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return None, [], "dispatch's queue gave no answer"
+        r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
         if r.returncode != 0:
             said = (r.stderr or r.stdout or "").strip().splitlines()[:1]
             return None, [], "dispatch's queue could not tell (exit %d%s)" % (r.returncode, ": " + said[0] if said else "")

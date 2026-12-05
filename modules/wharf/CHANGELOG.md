@@ -8,6 +8,9 @@
   fails rather than waiting out the timeout; the side ref's header names the vendor reader, its lease and
   the recovery refs.
 
+- `review-gate plan` reads a ship step's tier from its step's `who:` in the doc at HEAD (shipqueue's `ship_tier`), the
+  brief's own `Tier:` line a floor: dispatch runs a step an earlier one raised to principal at that tier, and its review
+  is now planned at it, though the committed brief keeps the tier copied at `--ship` (ship-queue's fifth landing review).
 - checkpoint's `vendor_denied` (runs-gh-split S2, docs/runs-gh-split-2026-12-01.md): an unattended Codex or
   Antigravity run may read GitHub as one gh command of plain words, each on `hooks/run_gh.py`'s lists (`plain`,
   `read_denied`: 13 read verb paths, or `gh api` with a `repos/<owner>/<name>` endpoint first, and 35 flags); every other
@@ -178,6 +181,14 @@
 - `quality` runs one shellcheck at a time: each holds 2-2.5 GB on a large suite, and a change to three of them ran
   six at once until a CI runner killed one (-9, rabbit-holes S8's pull request).
 
+- The seed reaper asks no queue under `CLAUDE_HOOK_NO_GITHUB` (reap_guard keeps every pushed branch then).
+- The session start's seed reaper spares an empty branch dispatch's queue holds (`queue_holds`; a queue that gives
+  no answer holds them all): a seed `dispatch --ship` queued behind its predecessors was archived after 14 days.
+  `pr restack`'s red road no longer raises on a stop when no path changed on both sides.
+- `pr restack` settles a stop in keel docs with `keel merge-driver --resolve`: two steps of one ship built side by
+  side stamp adjacent step lines, which git's plain merge reads as one conflict. keel takes each step line from the side
+  that changed it and derives the Status line; the carry judges that doc by its own lines, the derived Status line
+  aside, and CI's `pr carry` runs the whole line on that push (ship-queue's fourth landing review).
 - one-sandbox S4: `council`'s Claude and agy arms compose through the core's vendorbox `Box` on the seatbelt, in place
   of its own `Fenced`; `claude mcp list`, `codex features list` and `codex login status` start through
   `vendorbox.listing()`. The same calls with the same arguments, in the same order, and the same refusals.
@@ -328,6 +339,8 @@
   before main moves, and a push that does not end in 120 s prints the rollback line; the judge tests the fast-forward
   before the opt-in, and exits 4 silently where its door does not apply, so a GitHub repo's refusal reads as before;
   an origin with a GitHub slug always takes pr's GitHub path (the overlay's suites fake GitHub by the slug alone).
+- The architects' step rule names `dispatch --ship <doc>` and a step's carry note; `/todo`'s handoff points a whole
+  plan's build at it (ship-queue, 2026-11-24).
 - `checkpoint.py` appends `(session, repo, branch, ts)` once per `(session, branch)` in a worktree to
   `<usage_data>/<host>/branch-sessions.jsonl` via a detached `usage-report` child (so a hung mount never stalls a
   hook), recording adopted subagent `claude/*` worktrees and `git -C` / cross-checkout writes whose session
