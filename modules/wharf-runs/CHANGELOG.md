@@ -22,6 +22,9 @@
   (non-expanding and empty-handover ones included) and holds tenant-confined Codex logins off the fence in both
   handover branches while any standing open key is untenanted, unbound in the plan, or `clones.open` fails to read;
   `node.sh` also exercises `node-up.py`'s `CLONES_KEPT` handling directly.
+  The landing's review: a walk that does not read holds every login a tenant confines (the whole fence where the
+  tenants file does not read either), a `clones.open` that exists but does not read is unknown on both sides, and
+  node-up refuses the handover and the expansion on it before writing the plan or cloning anything.
 
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
