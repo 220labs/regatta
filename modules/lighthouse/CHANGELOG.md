@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `drain plan --json` carries the backlog's room beside the plan (account-drain S6), never published: per account the
+  week points its drain line leaves unspent at its recorded burn, the fleet's committed builds counted (a lend row only
+  its held room, in its last 48 h), 0 for the primary, a report row, a registry `rules.drain` or `rules.overdraw`
+  present and not true, a routing login the tenants file confines, a login whose last probe reached no first turn
+  (ops' weeks row and `drain record` carry `confined` and `probe` from `account limits --json`) and a row the desk read
+  as not eligible, null where a figure does not read; `slack` sums it per provider.
 - parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
   reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
 - `ops` (issue loop S13): adds `lib/issue_classes.json` & `lib/issue_classes.py` as the shared outage class table

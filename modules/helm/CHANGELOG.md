@@ -14,6 +14,15 @@
   `bugs` a takeable bug in ready is judged too; a dispatch refusal records `dispatch_refused` and redispatches the
   same seed a day on (only while its own seed alone reads it at sea, at most three times; an unanswered dispatch keeps
   `ops:auto`), and the at-sea read keeps what put each bug at sea (`sea_by`). keel's `brief_docs` skips the brief's quoted prose, and todo-md's lint exempts the blueprint copy.
+- The backlog's starter reads its pass's room from `drain plan --json` (account-drain S6, the backlog seam): under this
+  host's `lighthouse/drain` mode `on`, each start that every arm the builder odds draw holds its share of 3 points of
+  slack for is one more, so `helm/backlog-starts-pass` and `-queue-max` rise for that pass to 6 at most (an owner's 0
+  stays 0; Sailing next and its sail offers fill to them through the doc's `lift`; the doc's limits stay the owner's),
+  and a start past the owner's `starts-pass` is taken only while every arm its brief may draw holds its share of the
+  slack; `advise` and `off` log the room in the pass's `drain` row and start nothing more. A slack start's record keeps
+  its charge, and a later pass charges each backlog entry still queued past the owner's `queue-max` first, as the plan
+  counts live runs only. A typed `helm backlog publish` between passes builds with the last pass's lift while it is
+  under two hours old. Every guard is unchanged; a sounding stays Sextant's road.
 - `stalls.py` (issue loop S13): `S3` (`max lifetime`) retries via `ACTIONS` (`"S3": "retry"`, carrying `owner` and `cut.limit` when present) so the tick retries lifetime ends and closes escalated S3 issues on proof as it closes `S1` run-gone issues; a run the cap cut after a closing line or with open asks is still raised, never retried.
 - The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
   account-drain S3): a preference walks on at fire time.

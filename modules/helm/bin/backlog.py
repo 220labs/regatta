@@ -465,6 +465,21 @@ def estimate(i, prior, ratio, ci):
             "decisions_before": i["decisions"], "asks_during": None}
 
 
+LIFT_MAX = 6   # the account drain's seam (account-drain S6): a pass with slack raises these to 6 at most
+LIFTED = ("starts-pass", "queue-max")
+
+
+def lifted(limits, extra):
+    """LIMITS with starts-pass and queue-max raised by EXTRA starts for one pass, to LIFT_MAX at most, never lowered,
+    and an owner's 0 left at 0 (a word, never a floor to lift from): the room the drain plan's slack gives
+    (backlog_start's drain_room); EXTRA 0 is LIMITS as they are."""
+    out = dict(limits)
+    for k in LIFTED if extra and extra > 0 else ():
+        v = int(limits[k])
+        out[k] = str(max(v, min(LIFT_MAX, v + int(extra)))) if v else limits[k]
+    return out
+
+
 def rank(items, limits):
     projects = sorted({i["project"] for i in items})
     envelope = float(limits["week-list-usd"])
@@ -547,7 +562,7 @@ VOCAB = frozenset(GROUPS + ("step", "todo", "bug", "proposal", "evolve", "tidy",
 SCHEMA_KEYS = frozenset(EST_FIELDS + ITEM_FIELDS + list(GROUPS) + list(LIMITS) + list(PRIORS["accuracy"]) + """as_of mode items_real counts counts_real fenced repos items projects name share_list spent_list synthetic
     limits accuracy sources budgets attention allowance_decisions used_decisions tokens auto_list_week auto_list_used
     in_flight_list ratio infra queue_waiting queue_running backlog_queued start_floor claude codex antigravity money
-    lanes lane usd_per_minute state rate_state course path url est""".split())
+    lanes lane usd_per_minute state rate_state course path url est lift""".split())
 
 
 def public(doc, fence):
@@ -560,6 +575,8 @@ def public(doc, fence):
     out["fenced"] = pick(doc.get("fenced"), ("repos", "items"))
     out["projects"] = [pick(p, ("name", "share_list", "spent_list", "items", "synthetic")) for p in doc.get("projects", [])]
     out["limits"] = pick(doc.get("limits"), LIMITS)
+    if isinstance(doc.get("lift"), dict):
+        out["lift"] = pick(doc["lift"], LIFTED)
     out["accuracy"] = pick(doc.get("accuracy"), PRIORS["accuracy"])
     out["sources"] = {k: v for k, v in (doc.get("sources") or {}).items() if isinstance(v, str)}
     b = doc.get("budgets") or {}
@@ -635,11 +652,13 @@ def refence(doc, fence):
                        counts_real=counts, items_real=len(items)), fence)
 
 
-def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None):
+def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None, extra=0):
     """The public backlog. KEEP, a dict, also receives the applied doc before its projection (`raw`, with each read
     repo's root under `roots`) and the fence: the starter judges a start by fields the page never shows. BAR, the
     starter's, is item, root, CI lanes -> why it could never start the item, or None: such an item is blocked before
-    rank() fills Sailing next, so it holds no slot the items behind it could take."""
+    rank() fills Sailing next, so it holds no slot the items behind it could take. EXTRA, the starter's too, is the
+    starts the drain plan's slack grants this pass (lifted()): Sailing next fills to the lifted limits, while the doc's
+    `limits` stay the owner's."""
     from backlog_sources import Sources
     import backlog_course
     common = fence.common if fence is not None else helmlib._common()
@@ -666,7 +685,8 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
             why = None if i["blocked"] else bar(i, sources.repos.get(i["project"]), ci)
             if why:   # `barred` (never public): blocked even where the item owes a word, so no page asks for one
                 i.update(blocked=True, blocked_why=why, barred=True)
-    projects = rank(items, limits)
+    lift = lifted(limits, extra)
+    projects = rank(items, lift)
     doc = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(), "mode": "read-only preview",
                    "counts": {g: sum(i["group"] == g for i in items) for g in GROUPS},
                    "counts_real": {g: sum(i["group"] == g for i in items) for g in GROUPS}, "items_real": len(items),
@@ -677,6 +697,8 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
                                "tokens": {"auto_list_week": float(limits["week-list-usd"]), "auto_list_used": None, "in_flight_list": None, "ratio": ratio},
                                "infra": sources.infra(), "money": {"lanes": ci}},
                    "course": {"path": "docs/backlog/backlog.md", "url": sources.course_url(), "state": "not built"}}
+    if lift != limits:   # the pass's lifted starts-pass and queue-max: choose() offers sails up to them (S6)
+        doc["lift"] = {k: lift[k] for k in LIFTED}
     doc = backlog_course.apply(doc, state, now)
     if keep is not None:
         keep.update(raw=dict(doc, roots={k: str(v) for k, v in sources.repos.items()}), fence=fence)

@@ -9,7 +9,9 @@
     drain plan [--json] [--now EPOCH]
                                      what the desk would publish (S4): per account the held curve (a lend row's), the
                                      burn rate, the fleet's committed runs and the backed-off drain_to, each entry
-                                     expiring at its week's reset. Reads only, anywhere; the history is the ops host's
+                                     expiring at its week's reset; beside it, never published, each account's slack
+                                     and its sum per provider, the backlog starter's room read (S6). Reads only,
+                                     anywhere; the history is the ops host's
     drain apply                      the plan published as drain.json at the hosts ref's root (dispatch-queue's drain
                                      put), a `plan` row in drain.jsonl when it changed. A live write: the desk's job
                                      alone, after record (exit 2 elsewhere); in a session `plan`, `log` and `report` only
@@ -80,6 +82,14 @@ core's scope registry is read once and every confidential scope walked for its l
 or no fresh sample, publishes nothing. `plan` rows {at, published, why, accounts: {key: {lend, weeks, rate,
 committed, drain_to, held48}}} and record's `starved` rows {at, host, stamp} (each host's starved start once, from the
 hosts rows: account's R10) join the kinds above.
+
+The backlog's room (S6, the design's "backlog seam"). `plan --json` also carries `room` and `slack`, which the put
+drops: per account of a provider, the week points its drain line says it leaves unspent at its recorded burn, the
+fleet's committed builds counted (`drain_to − rate × h − week − 3 × committed`, h from the reading's own sample time; a
+lend row only under its held room, in its last 48 h with two recorded weeks), 0 for a row no lift touches (the
+primary, a report row, a `rules.drain` or `rules.overdraw` that is present and not true, a routing login the tenants
+file confines, a login whose last probe reached no first turn, a row the desk read as not eligible) and null where a figure does not read; `slack` sums it per provider. helm's backlog starter reads it, never a
+bar: in `lighthouse/drain` mode `on` its starts and queue rise for that pass while slack remains.
 
 Exit 0; 2 a usage error, or record or apply outside the desk's job; 3 record with no fresh desk row, or apply that
 published nothing. Python 3.9, stdlib only. Tests: tests/drain.sh, tests/drain_plan.py.
@@ -453,6 +463,10 @@ def accounts_of(weeks, runs, lends, key_of=None, granted=None):
         if num(last) and last > (acc.get("lifted_last") or 0):
             acc["lifted_last"] = last
         acc["eligible"] = acc["eligible"] or w.get("eligible") is True
+        # a label the tenants file confines keeps its account out of the backlog's room (S6's landing review)
+        acc["confined"] = acc.get("confined", False) or w.get("confined") is True
+        # a label whose last probe reached no first turn, which `account pick` skips (S6's landing review, D1-A)
+        acc["probe"] = acc.get("probe", False) or w.get("probe") is True
         acc["lend"] = acc.get("lend", False) or label in lends
         # G4's open login: a row of its own that may take a build, not the primary, a Claude one, with no lend bar or
         # its week under it (account's lend_bar refuses open work only at or past the bar). dry_hours.py's "today 28"
@@ -992,6 +1006,9 @@ RATE_SPAN = 24 * 3600    # the burn rate: the most the login gained in any day o
 RATE_MIN = 0.5           # points an hour: a floor, so a login never sent work does not lift from its week's start
 BACK_STEP, BACK_GAIN, BACK_MAX, BACK_WEEKS = 2, 1, 10, 8   # R15: 2 points less after a week met lifted, one back per clean week
 DRAIN_TO = {"build": 97, "landing": 99}   # account's DRAIN_TO: the plan only lowers it
+DRAIN_RATE = 1.5         # account's DRAIN_RATE: the line's rise, points an hour, where no burn is recorded
+NEED_BUILD = 3           # account's DRAIN_NEED["build"]: week points a build with its review takes
+NARROW_KEYS = ("drain", "overdraw")   # account's drain_rule and may_overdraw: present and not true, no lift
 WEEK = 7 * 86400
 LOOKBACK = (BACK_WEEKS + 1) * WEEK
 PLAN_ROW_GAP = 3600      # a `plan` row in drain.jsonl at most once an hour while the plan says the same
@@ -1113,12 +1130,84 @@ def scope_logins():
         return None, "the scope registry did not read (%s)" % type(e).__name__
 
 
+def narrowed():
+    """({label: the key}, None) of the registry rows a narrowing key keeps out of every lift, as account's drain_rule
+    and may_overdraw read them: the row's own `rules` alone (account's budgets loader skips both keys, so a budgets
+    file never widens or narrows them), present and not true narrowing (AGENTS.md's narrowing trap). (None, why) where
+    the registry is there and does not read, or is absent where the overlay is installed: no room is read then (S6)."""
+    reg, why = read_json_file(registry_path())
+    if why and why != "absent" or reg is not None and not isinstance(reg, dict):
+        return None, "the registry %s" % (why or "is not an object")
+    if why == "absent" and not os.environ.get("ACCOUNTS_FILE") and common.overlay_installed():
+        # where the overlay is installed the registry is its key: absent is an error, never "nothing narrows"
+        # (lighthouse's AGENTS.md; account's load_registry fails closed the same way)
+        return None, "the registry is absent where the overlay is installed"
+    rows = (reg or {}).get("accounts") or []
+    if not isinstance(rows, list):
+        return None, "the registry's accounts are not a list"
+    out = {}
+    for a in rows:
+        rules = a.get("rules") if isinstance(a, dict) else None
+        if not isinstance(a, dict) or not isinstance(a.get("label"), str):
+            continue
+        if rules is not None and not isinstance(rules, dict):
+            out[a["label"]] = "rules"   # rules that do not read: nothing in them can say the row lifts
+            continue
+        hit = next((k for k in NARROW_KEYS if k in (rules or {}) and rules[k] is not True), None)
+        if hit:
+            out[a["label"]] = hit
+    return out, None
+
+
+def room_of(e, r, narrow, now):
+    """(slack, why) of plan entry E from its account row R (S6): the week points the drain line says the login leaves
+    unspent even at its recorded burn, the fleet's committed builds counted, `drain_to − rate × h − week − 3 × committed`
+    at the reading's own sample time (h the hours from it to the reset: a stale reading only narrows), floored to tenths,
+    never below 0. A lend row lends only its held room: in its last 48 h with two recorded weeks, and under
+    `drain_to − held(h)` as account's lend line. 0 with why for a row no lift touches (the primary, a report row, a
+    narrowing key, a routing login the tenants file confines, a login whose last probe reached no first turn, a row the
+    desk read as not eligible); None with why where a figure the slack needs does not read."""
+    if r.get("primary") is True:
+        return 0, "the primary is never drained"
+    if r.get("report") is True:
+        return 0, "a report row"
+    hit = next((narrow[x] for x in e["labels"] if x in narrow), None)
+    if hit:
+        return 0, "its rules.%s keeps it out of every lift" % hit
+    if r.get("confined") is True:
+        return 0, "the tenants file confines it to named repos"
+    if r.get("probe") is True:
+        return 0, "its last probe reached no first turn"
+    if r.get("eligible") is not True:
+        return 0, "not eligible at the sample"
+    wk, at = r.get("week"), r.get("sampled")
+    if not num(wk) or not num(at) or not math.isfinite(wk) or not math.isfinite(at):
+        return None, "no week reading"
+    h = (e["resets"] - min(at, now)) / 3600
+    if not 0 < h <= WEEK / 3600:
+        return None, "its reading lies outside the week"
+    if e["committed"] is None:
+        return None, "the fleet's runs did not read"
+    rate = e["rate"] if num(e["rate"]) and math.isfinite(e["rate"]) else DRAIN_RATE
+    line = e["drain_to"]["build"] - rate * h
+    if e["lend"]:
+        if e["held"] is None or e["weeks"] < HELD_MIN_WEEKS or h > HELD_LEN - 1:
+            return 0, "a lend row lends only its held room, in its last 48 h with two recorded weeks"
+        line = min(line, e["drain_to"]["build"] - max(HELD_MIN, e["held"][min(HELD_LEN - 1, math.ceil(h))]))
+    slack = line - wk - e["committed"] * NEED_BUILD
+    if not math.isfinite(slack):
+        return None, "its figures do not read"
+    return max(0, math.floor(round(slack * 10, 6)) / 10), None
+
+
 def plan(now):
     """{v, at, accounts} the desk would publish, with `why` where it would publish nothing, and `weeks` per account for
     the print. Per account of the newest sample (record's keys): its labels, whether it lends, the held curve (a lend
     row's), the recorded weeks, the burn rate, the fleet's committed runs (each host's runs on its labels; a lend row
     and a confidential scope's login count every confined run too, which no row names) and the backed-off drain_to;
-    each entry's `resets` is its week's, when it expires."""
+    each entry's `resets` is its week's, when it expires. Beside them, never published (S6, the backlog's room read):
+    `room`, per account its provider, week, hours to its reset and slack (room_of), and `slack`, the slack summed per
+    provider; both None with `room_why` where a narrowing key's file does not read."""
     rows = read_drain(now - LOOKBACK, now)
     out = {"v": 1, "at": int(now), "accounts": {}, "why": None}
     samples = [r for r in rows if r["kind"] == "sample"]
@@ -1131,6 +1220,11 @@ def plan(now):
         out["why"] = why
         return out
     runs, confined, vendor, rwhy = fleet_runs()
+    try:
+        narrow, nwhy = narrowed()
+    except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
+        narrow, nwhy = None, "the registry did not read (%s)" % type(e).__name__
+    room, slack = ({}, {}) if nwhy is None else (None, None)
     for r in rows:
         if r["kind"] != "account" or r["at"] != last or not num(r.get("week_resets")) or r["week_resets"] <= now:
             continue
@@ -1146,7 +1240,17 @@ def plan(now):
                                                      + ((confined or 0) if lend or logins & set(labels) else 0)
                                                      + vendor_charge(vendor, r.get("provider"))),
             "drain_to": {k: v - back for k, v in DRAIN_TO.items()}, "resets": r["week_resets"]}
-    out["runs_why"] = rwhy
+        prov = r.get("provider")
+        if room is not None and isinstance(prov, str) and prov:
+            try:
+                got, why = room_of(out["accounts"][key], r, narrow, now)
+                h = (r["week_resets"] - min(r["sampled"], now)) / 3600 if num(r.get("sampled")) else None
+                room[key] = {"provider": prov, "week": r.get("week"), "slack": got, "why": why,
+                             "h": round(h, 2) if h is not None and math.isfinite(h) else None}
+                slack[prov] = round(slack.get(prov, 0) + (got or 0), 1)
+            except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
+                room, slack, nwhy = None, None, "the room did not read (%s)" % type(e).__name__
+    out.update(runs_why=rwhy, room=room, slack=slack, room_why=nwhy)
     if len(out["accounts"]) > PLAN_ACCOUNTS_MAX:   # dispatch-queue's drain_refusal: said here, at the source
         out["why"] = "%d accounts, past the plan's %d" % (len(out["accounts"]), PLAN_ACCOUNTS_MAX)
     return out
@@ -1180,6 +1284,14 @@ def cmd_plan(a):
             time.strftime("%m-%d %H:%M", time.localtime(e["resets"])),
             ("  held 48h %s, 24h %s, 6h %s (%d weeks)" % (held[48], held[24], held[6], e["weeks"]) if held
              else "  held: no lift (%d recorded week%s)" % (e["weeks"], "" if e["weeks"] == 1 else "s")) if e["lend"] else ""))
+        rm = (p.get("room") or {}).get(k)
+        if rm:
+            print("  %-14s slack %s%s" % ("", rm["slack"] if rm["slack"] is not None else "unread",
+                                        " (%s)" % rm["why"] if rm["why"] else ""))
+    if p.get("slack") is not None:
+        print("slack, the backlog's room: %s" % (", ".join("%s %s" % kv for kv in sorted(p["slack"].items())) or "none"))
+    elif p.get("room_why"):
+        print("slack: unread (%s)" % p["room_why"])
     return 0
 
 

@@ -22,6 +22,7 @@ import test_backlog as fixtures
 import backlog_start as st
 
 b, s = fixtures.b, fixtures.s
+REAL_PUBLIC = b.public   # PassBase patches it to the identity
 HELM = Path(__file__).resolve().parents[1]
 DISPATCH = HELM.parent / "wharf-runs" / "bin" / "dispatch"
 
@@ -198,11 +199,21 @@ class StartRoad(unittest.TestCase):
 
 
 class Reads(st.Reads):
-    def __init__(self, arms=None, floors=None, logins=(), ceilings=None, queue=()):
+    def __init__(self, arms=None, floors=None, logins=(), ceilings=None, queue=(), plan=None, mode="advise"):
         self._arms = {"claude": 2} if arms is None else arms
         self._floors, self._ceilings = floors or {}, ceilings
         self._logins = [{"provider": "claude", "eligible": True}] if logins == () else logins
         self._queue = [] if queue == () else queue
+        self._plan, self._mode = plan, mode   # S6: no plan by default, so main's cases see the owner's limits alone
+
+    def drain(self):
+        return self._plan
+
+    def odds(self):
+        return self._odds if hasattr(self, "_odds") else self._arms
+
+    def drain_mode(self):
+        return self._mode
 
     def arms(self, root=None, text=None):
         return self._arms
@@ -232,7 +243,9 @@ class Fence:
         return v
 
 
-class Pass(unittest.TestCase):
+class PassBase(unittest.TestCase):
+    """A starter pass on a stand-in build, its items, limits, start record and reads the case's own."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="backlog-pass-")
         self.addCleanup(tmp.cleanup)
@@ -262,7 +275,7 @@ class Pass(unittest.TestCase):
         keep.update(raw={"items": copy.deepcopy(self.items), "limits": dict(self.limits), "projects": self.projects,
                          "budgets": {"money": {"lanes": self.lanes}}, "roots": {"demo": str(self.root / "projects/demo")},
                          "sources": dict(self.sources)},
-                    fence=Fence(self.common))
+                    fence=getattr(self, "fence", None) or Fence(self.common))
 
     def fake_start(self, i, root, text=None):
         self.started.append(i["key"])
@@ -280,6 +293,8 @@ class Pass(unittest.TestCase):
     def whys(self, rec):
         return [r["why"] for r in rec["items"]]
 
+
+class Pass(PassBase):
     def test_dry_by_default_logs_the_would_be_start_and_a_queue_sample(self):
         rec = self.run_pass(arm="off", reads=Reads(queue=[{"state": "queued", "priority": "high"},
                                                          {"state": "running", "priority": "normal", "kind": "finish"}]))
@@ -597,6 +612,333 @@ class Pass(unittest.TestCase):
         self.assertEqual(self.build.call_count, 1)   # the Course pass's build is the pass's only one
         self.assertEqual(self.started, [second["key"]])
         self.assertEqual([i["key"] for i in rec["items"]], [second["key"]])
+
+
+def plan(**slack):
+    """`drain plan --json`'s shape as the starter reads it: the slack per provider (account-drain S6)."""
+    return {"v": 1, "at": 1, "accounts": {}, "why": None, "room": {}, "slack": slack, "room_why": None}
+
+
+class Seam(PassBase):
+    """account-drain S6, the backlog seam: the pass's room from `drain plan --json`; under `lighthouse/drain` on, the
+    starts and the queue rise by the slack, to 6 at most; advise and off read it and start nothing more."""
+
+    def setUp(self):
+        super().setUp()
+        self.extras = []
+        self.build.side_effect = lambda repos, scope, keep=None, **kw: (self.extras.append(kw.get("extra")),
+                                                                        self.fake_build(repos, scope, keep=keep))
+        self.items = [step(key="demo:docs/route.md#S%d" % n, step="S%d" % n) for n in range(2, 9)]
+
+    def fresh(self):
+        """A new pass's slate: no starts seen, no start record (an armed pass records each start it makes)."""
+        self.started.clear()
+        st.save_started([])
+
+    def test_the_room_read(self):
+        cases = (("on, 9.5 points", "on", plan(claude=9.5), (None, 3, True)),
+                 ("advise reads it, grants nothing", "advise", plan(claude=9.5), (None, 3, False)),
+                 ("off reads it, grants nothing", "off", plan(claude=9.5), (None, 3, False)),
+                 ("under one start", "on", plan(claude=2.9), (None, 0, False)),
+                 ("slack on a provider the odds never draw", "on", plan(codex=9), (None, 0, False)),
+                 ("no answer", "on", None, ("drain plan --json did not answer", 0, False)),
+                 ("a plan that publishes nothing", "on", dict(plan(), why="no fresh desk sample (none)", slack=None),
+                  ("no fresh desk sample (none)", 0, False)),
+                 ("a room that does not read", "on", dict(plan(), slack=None, room=None, room_why="the registry x"),
+                  ("the registry x", 0, False)))
+        for name, mode, p, want in cases:
+            with self.subTest(name):
+                r = st.drain_room(Reads(plan=p, mode=mode))
+                self.assertEqual((r["why"], r["extra"], r["granted"], r["mode"]), want + (mode,))
+        for odds, slack, extra in (({"claude": 1, "codex": 1}, plan(claude=3, codex=3), 2),
+                                   ({"claude": 1, "codex": 1}, plan(claude=9, codex=1.4), 0),
+                                   ({"claude": 3, "codex": 1}, plan(claude=9, codex=1), 1),
+                                   ({"claude": 3, "codex": 1}, plan(claude=9, codex=3), 4)):
+            with self.subTest(odds=odds, slack=slack["slack"]):
+                reads = Reads(plan=slack, mode="on")
+                reads._odds = odds
+                self.assertEqual(st.drain_room(reads)["extra"], extra, "each start charged 3 points by the odds' weights")
+        reads = Reads(plan=plan(claude=9), mode="on")
+        reads._odds = None
+        self.assertEqual((st.drain_room(reads)["why"], st.drain_room(reads)["extra"]), ("the builder odds are unread", 0))
+        for bad in ({"claude": True}, {"claude": -1}, {"claude": "9"}, [9], {"claude": float("inf")}):
+            with self.subTest(bad=bad):
+                r = st.drain_room(Reads(plan=dict(plan(), slack=bad), mode="on"))
+                self.assertEqual((r["why"], r["extra"], r["granted"]), ("the plan carries no room", 0, False))
+
+    def test_the_mode_reader(self):
+        for out, want in (("mode=on\n", "on"), ("mode=advise\n", "advise"), ("mode=off\n", "off"), (None, "off"),
+                          ("mode=maybe\n", "off"), ("", "off")):
+            with self.subTest(out=out), patch.object(st.b, "peer_read", return_value=out) as pr:
+                self.assertEqual(st.Reads().drain_mode(), want)
+                pr.assert_called_with("account", ["drain-mode"], as_json=False)
+
+    def test_with_slack_mode_on_starts_more_while_slack_remains(self):
+        rec = self.run_pass(Reads(plan=plan(claude=9.5), mode="on"))
+        verdicts = [(r["verdict"], r.get("drain")) for r in rec["items"]]
+        self.assertEqual(verdicts[:5], [("start", None)] * 2 + [("start", "slack")] * 3, "the owner's two, then three more")
+        self.assertEqual([r["why"] for r in rec["items"][5:]], ["this pass's starts are spent (helm/backlog-starts-pass, "
+                                                                "lifted to 5 by the drain's slack)"] * 2)
+        self.assertEqual(len(self.started), 5)
+        self.assertEqual(self.extras, [3], "Sailing next fills to the lifted limits")
+        d = rec["drain"]
+        self.assertEqual((d["mode"], d["granted"], d["extra"], d["lift"]), ("on", True, 3, {"starts-pass": "5", "queue-max": "5"}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            st.say_pass(argparse.Namespace(dry_run=True, json=False), self.root / "logs", rec, Fence(self.common), "c")
+        self.assertIn("  room (lighthouse/drain on): slack claude 9.5; 3 more starts, to starts-pass 5 and queue-max 5\n", out.getvalue())
+        self.assertIn("  start demo:docs/route.md#S6 (slack)\n", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            st.say_pass(argparse.Namespace(dry_run=True, json=False), self.root / "logs",
+                        dict(rec, drain=dict(d, mode="advise", granted=False)), Fence(self.common), "c")
+        self.assertIn("3 more starts, to starts-pass 5 and queue-max 5 were the mode on\n", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):   # the owner's starts-pass already at 6: the queue-max lift is the room
+            st.say_pass(argparse.Namespace(dry_run=True, json=False), self.root / "logs",
+                        dict(rec, drain=dict(d, lift={"starts-pass": "6", "queue-max": "5"}),
+                             owner_limits={"starts-pass": "6", "queue-max": "2"}), Fence(self.common), "c")
+        self.assertIn("slack claude 9.5; 3 more starts, to starts-pass 6 and queue-max 5\n", out.getvalue())
+        for owner in ({"starts-pass": "0", "queue-max": "2"}, {"starts-pass": "2", "queue-max": "0"}):
+            out = io.StringIO()
+            with self.subTest(owner=owner), contextlib.redirect_stdout(out):   # an owner's 0 holds every start
+                st.say_pass(argparse.Namespace(dry_run=True, json=False), self.root / "logs",
+                            dict(rec, drain=dict(d, lift={k: "0" if owner[k] == "0" else "5" for k in owner}),
+                                 owner_limits=owner), Fence(self.common), "c")
+                self.assertIn("slack claude 9.5; no start more\n", out.getvalue())
+
+    def test_a_fence_word_never_renames_the_rooms_own_keys(self):
+        """The room's values are scrubbed, its keys never: a scope's word equal to one must not break the pass's line."""
+        fence = b.Fence.__new__(b.Fence)
+        fence.torn = fence.blind = False
+        fence.reg, fence.common = {}, self.common
+        fence.pattern = re.compile(r"\b(slack|why|extra|granted|claude)\b")
+        self.fence = fence
+        rec = self.run_pass(Reads(plan=plan(claude=9.5), mode="on"))
+        d = rec["drain"]
+        self.assertEqual(sorted(d), ["extra", "granted", "lift", "mode", "slack", "why"])
+        self.assertEqual((d["extra"], d["slack"]), (3, {"claude": 9.5}), "a provider's name is the schema's")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            st.say_pass(argparse.Namespace(dry_run=True, json=False), self.root / "logs", rec, fence, "c")
+        self.assertIn("3 more starts", out.getvalue())
+        rec = self.run_pass(Reads(plan=dict(plan(claude=9.5), why="slack why"), mode="on"))
+        self.assertEqual(rec["drain"]["why"], "<scope> <scope>", "the why is a value: scrubbed")
+
+    def test_advise_and_off_read_the_room_and_start_nothing_more(self):
+        for mode in ("advise", "off"):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.extras.clear()
+                rec = self.run_pass(Reads(plan=plan(claude=9.5), mode=mode))
+                self.assertEqual([r["verdict"] for r in rec["items"]][:3], ["start", "start", "skip"])
+                self.assertEqual(rec["items"][2]["why"], "this pass's starts are spent (helm/backlog-starts-pass)")
+                self.assertEqual(len(self.started), 2)
+                self.assertEqual(self.extras, [0])
+                d = rec["drain"]
+                self.assertEqual((d["mode"], d["granted"], d["extra"], d["slack"], d["lift"]["starts-pass"]),
+                                 (mode, False, 3, {"claude": 9.5}, "5"), "logged: what on would have lifted")
+
+    def test_without_slack_the_owners_limits_stand(self):
+        for name, reads in (("no slack", Reads(plan=plan(claude=0, codex=2.5), mode="on")),
+                            ("no plan", Reads(plan=None, mode="on")),
+                            ("a plan of nothing", Reads(plan=dict(plan(), why="no fresh desk sample (none)"), mode="on"))):
+            with self.subTest(name):
+                self.fresh()
+                rec = self.run_pass(reads)
+                self.assertEqual(len(self.started), 2)
+                self.assertFalse(rec["drain"]["granted"])
+                self.assertNotIn("drain", rec["items"][1])
+
+    def test_a_slack_start_charges_every_arm_it_may_draw(self):
+        logins = [{"provider": "claude", "eligible": True}, {"provider": "codex", "eligible": True}]
+        ceil = {"codex": {"usd": 150}}
+        rec = self.run_pass(Reads(arms={"claude": 1, "codex": 1}, logins=logins, ceilings=ceil, plan=plan(claude=9),
+                                  mode="on"))
+        self.assertEqual(len(self.started), 2, "the codex arm holds no slack: no slack start")
+        self.assertEqual(rec["drain"]["extra"], 0, "a start the odds split holds no codex share: no lift")
+        self.assertEqual(rec["items"][2]["why"], "this pass's starts are spent (helm/backlog-starts-pass)")
+        self.fresh()
+        rec = self.run_pass(Reads(arms={"claude": 1, "codex": 1}, logins=logins, ceilings=ceil, plan=plan(claude=3, codex=3),
+                                  mode="on"))
+        self.assertEqual(len(self.started), 4, "1.5 points of each arm a start: two slack starts")
+        self.assertEqual(rec["items"][4]["why"], "this pass's starts are spent (helm/backlog-starts-pass, lifted to 4 by "
+                                                 "the drain's slack)")
+
+    def test_a_slack_start_never_passes_a_guard(self):
+        rec = self.run_pass(Reads(plan=plan(claude=20), mode="on", logins=[{"provider": "claude", "eligible": False}]))
+        self.assertEqual(self.started, [])
+        self.assertTrue(all("no eligible claude" in r["why"] for r in rec["items"]))
+        self.projects = [{"name": "demo", "share_list": 70.0}]
+        rec = self.run_pass(Reads(plan=plan(claude=20), mode="on"))
+        self.assertEqual(len(self.started), 3, "the project's share holds a slack start as any other")
+        self.assertIn("share is spent", rec["items"][3]["why"])
+
+    def test_a_refused_slack_seed_gives_its_slack_back(self):
+        refuse = {"demo:docs/route.md#S4"}
+
+        def start(i, root, text=None):
+            self.started.append(i["key"])
+            return (None, "the seed refused (exit 1)") if i["key"] in refuse else ("claude/h/2026-12-05-" + st.slug(i), None)
+        self.start.side_effect = start
+        rec = self.run_pass(Reads(plan=plan(claude=3), mode="on"))
+        self.assertEqual([r["verdict"] for r in rec["items"][:4]], ["start", "start", "refused", "start"],
+                         "the refused seed's slot and slack go to the next item")
+        self.assertEqual(rec["items"][3].get("drain"), "slack")
+
+    def test_queued_slack_starts_are_charged_against_a_later_pass(self):
+        """D2-A of S6's fix round: the plan's committed count is live runs, so a later pass reads slack an earlier
+        pass's still-queued slack starts already took. Each backlog entry queued past the owner's queue-max is charged
+        first, the share its start record carries, else the odds' split; one with neither takes SLACK_NEED from every
+        provider of the room. (With one provider the lifted queue-max bounds the queue as the charge would: the charge
+        tells where the queued starts drew other arms than this pass's.)"""
+        self.items = [step(key="demo:docs/route.md#S%d" % n, step="S%d" % n) for n in range(2, 15)]
+        self.run_pass(Reads(plan=plan(claude=12), mode="on"))
+        self.assertEqual(len(self.started), 6, "pass one: the owner's two, then four on 12 points")
+        rows = st.load_started()
+        self.assertEqual([r.get("slack") for r in rows], [None] * 2 + [{"claude": 3.0}] * 4,
+                         "a slack start's record carries what it was charged")
+
+        def queue(n):   # the newest N starts still queued; the rest claimed
+            return [{"state": "queued", "topic": "bl-x", "branch": r["branch"]} for r in rows[-n:]] + [
+                {"state": "running", "topic": "bl-x", "branch": r["branch"]} for r in rows[:-n]]
+        logins = [{"provider": "claude", "eligible": True}, {"provider": "codex", "eligible": True}]
+        ceil = {"codex": {"usd": 150}}
+        for name, n, recorded, want, why in (
+                ("two queued past the owner's 2, each charged its 3 claude points", 4, True, 0,
+                 "the drain's slack left holds no start of the claude arm"),
+                ("no record of a charge: the odds' split, 1.5 points of each", 4, False, 2,
+                 "the backlog's queued entries are at helm/backlog-queue-max, lifted to 6 by the drain's slack"),
+                ("none queued past the owner's 2: nothing charged", 2, True, 4,
+                 "the backlog's queued entries are at helm/backlog-queue-max, lifted to 6 by the drain's slack")):
+            with self.subTest(name):
+                st.save_started(rows if recorded else [dict(r, slack=None) for r in rows])
+                self.started.clear()
+                rec = self.run_pass(Reads(arms={"claude": 1, "codex": 1}, logins=logins, ceilings=ceil,
+                                          plan=plan(claude=6, codex=6), mode="on", queue=queue(n)))
+                self.assertEqual(rec["drain"]["lift"], {"starts-pass": "6", "queue-max": "6"})
+                self.assertEqual(len(self.started), want)
+                left = [r for r in rec["items"] if r["verdict"] == "skip" and "seeded it" not in r["why"]]
+                self.assertEqual(left[0]["why"], why)
+        bud = st.Budget({"limits": dict(self.limits), "projects": []}, [dict(r, slack=None) for r in rows],
+                        queue(4), time.time(), {"granted": True, "extra": 4, "slack": {"claude": 9, "codex": 9}, "odds": None})
+        self.assertEqual(bud.slack, {"claude": 3, "codex": 3}, "odds unread: SLACK_NEED from every provider, so it narrows")
+        bud = st.Budget({"limits": dict(self.limits), "projects": []}, rows, queue(4), time.time(),
+                        {"granted": False, "extra": 0, "slack": {"claude": 9}, "odds": None})
+        self.assertEqual(bud.slack, {}, "a room not granted charges nothing: no slack start is judged")
+
+    def test_six_at_most_and_never_below_the_owners(self):
+        rec = self.run_pass(Reads(plan=plan(claude=100), mode="on"))
+        self.assertEqual((len(self.started), rec["drain"]["lift"]), (6, {"starts-pass": "6", "queue-max": "6"}))
+        self.fresh()
+        self.limits = dict(self.limits, **{"starts-pass": "7", "queue-max": "7"})
+        rec = self.run_pass(Reads(plan=plan(claude=100), mode="on"))
+        self.assertEqual((len(self.started), rec["drain"]["lift"]["starts-pass"]), (7, "7"), "a lift never lowers")
+        self.assertEqual(b.lifted({"starts-pass": "2", "queue-max": "1", "arm": "on"}, 2),
+                         {"starts-pass": "4", "queue-max": "3", "arm": "on"})
+        self.assertEqual(b.lifted({"starts-pass": "2", "queue-max": "2"}, 0), {"starts-pass": "2", "queue-max": "2"})
+        self.assertEqual(b.lifted({"starts-pass": "0", "queue-max": "0"}, 3), {"starts-pass": "0", "queue-max": "0"},
+                         "an owner's 0 stays 0")
+        self.fresh()
+        self.items = [step(key="demo:docs/route.md#S%d" % n, step="S%d" % n, approval="approve") for n in range(2, 5)]
+        self.limits = dict(self.limits, **{"starts-pass": "0"})
+        rec = self.run_pass(Reads(plan=plan(claude=100), mode="on"))
+        self.assertEqual(self.started, [], "a starts-pass of 0 holds even an approved item, slack or not")
+
+    def test_rank_fills_sailing_next_to_the_lifted_limits(self):
+        def item(n):
+            return {"key": "demo:docs/r.md#S%d" % n, "project": "demo", "kind": "step", "class_sails": True,
+                    "decisions": 0, "blocked": False, "at_sea": False, "est": {"cost_list": 20.0}}
+        limits = {k: str(v) for k, v in b.LIMITS.items()}
+        for extra, want in ((0, 2), (3, 5), (9, 6)):
+            with self.subTest(extra=extra):
+                items = [item(n) for n in range(8)]
+                b.rank(items, b.lifted(limits, extra))
+                self.assertEqual(sum(i["group"] == "sailing" for i in items), want)
+
+    def test_the_lift_offers_sails_up_to_it_so_its_rows_can_stand(self):
+        """The real rank → choose → apply → guard on clean steps with no word: the rows the lift adds to Sailing next
+        are offered sails, and once their grace passes they read standing sail and start (the review's probe)."""
+        import backlog_course as bc
+        limits = {k: str(v) for k, v in b.LIMITS.items()}
+
+        def items():
+            return [dict(step(key="demo:docs/r.md#S%d" % n, step="S%d" % n, approval=None, group=None),
+                         class_sails=True, at_sea=False) for n in range(8)]
+        for extra, sails, raises in ((0, 2, 6), (3, 5, 3)):
+            with self.subTest(extra=extra):
+                state = {"version": 1, "numbers": {}, "next_id": 1, "words": {}, "asked": {}, "cards": []}
+                now = time.time()
+                its = items()
+                b.rank(its, b.lifted(limits, extra))
+                doc = {"limits": limits, "items": its, "counts": {}, "counts_real": {}}
+                if extra:
+                    doc["lift"] = {k: b.lifted(limits, extra)[k] for k in b.LIFTED}
+                got = [a for _, a in bc.choose(doc, state, now)]
+                self.assertEqual((got.count("sail"), got.count("raise")), (sails, raises))
+                for key, row in state["numbers"].items():
+                    if row["action"] == "sail":
+                        row["published"] = now   # publish stamps the sails it showed
+                later = now + int(limits["grace"]) * 60 + 1
+                its = items()
+                b.rank(its, b.lifted(limits, extra))
+                bc.apply({"limits": limits, "items": its, "counts": {}, "counts_real": {}, "budgets": {"attention": {}}, "course": {}}, state, later)
+                ok = [i["key"] for i in its if st.guard(i, self.root) is None]
+                self.assertEqual(len(ok), sails, "each offered sail stands after the grace and passes the guard")
+
+    def test_a_lift_sailing_next_cannot_fill_offers_no_more_raises(self):
+        """The lift reaches the sail rows alone (the landing review): with two rows in Sailing next under a lift to 6,
+        the page offers the raises the owner's limits offer, never the lift's unused room as raises."""
+        import backlog_course as bc
+        limits = {k: str(v) for k, v in b.LIMITS.items()}
+
+        def doc(lift):
+            its = [{"key": "demo:docs/r.md#S%d" % n, "group": "sailing" if n < 2 else "ready"} for n in range(20)]
+            d = {"limits": limits, "items": its}
+            if lift:
+                d["lift"] = {"starts-pass": "6", "queue-max": "6"}
+            return d
+        got = {}
+        for lift in (False, True):
+            state = {"version": 1, "numbers": {}, "next_id": 1, "words": {}, "asked": {}, "cards": []}
+            acts = [a for _, a in bc.choose(doc(lift), state, time.time())]
+            got[lift] = (acts.count("sail"), acts.count("raise"))
+        self.assertEqual(got[True], got[False], "an unfilled lift leaves the raises at the owner's cap")
+        self.assertEqual(got[True][0], 2)
+
+    def test_public_keeps_the_lift(self):
+        """choose() reads the public doc: the projection keeps the lift's two limits and nothing else of it."""
+        fence = type("F", (), {"blind": False, "scrub": staticmethod(lambda v: v)})()
+        doc = {"limits": {k: str(v) for k, v in b.LIMITS.items()}, "items": []}
+        self.assertNotIn("lift", REAL_PUBLIC(doc, fence))
+        out = REAL_PUBLIC(dict(doc, lift={"starts-pass": "5", "queue-max": "5", "x": 1}), fence)
+        self.assertEqual(out["lift"], {"starts-pass": "5", "queue-max": "5"})
+        self.assertIn("lift", b.SCHEMA_KEYS)
+
+    def test_soundings_and_tidys_seeds_with_slack_and_without(self):
+        """The sources a slack start may come from: a step, a TODO item tidy's C11 candidates made takeable (tidy's
+        seed); a sounding (a proposal) stays Sextant's road, with slack or without."""
+        sounding = step(key="ideas:proposals/demo-idea", kind="proposal", title="A sounding", tier=None, doc=None,
+                        step=None, approval="approve")
+        tidy_seed = todo(key="demo:TODO.md[tidy-seed]", takeable=True)
+        for name, reads, want in (
+                ("without slack", Reads(plan=plan(claude=0), mode="on"),
+                 [("start", None), ("skip", "starts are spent"), ("skip", "no start road for a proposal")]),
+                ("with slack", Reads(plan=plan(claude=6), mode="on"),
+                 [("start", None), ("start", None), ("skip", "no start road for a proposal")])):
+            with self.subTest(name):
+                self.fresh()
+                self.items = [step(), tidy_seed, sounding]
+                self.limits = dict({k: str(v) for k, v in b.LIMITS.items()}, **{"starts-pass": "1"})
+                rec = self.run_pass(reads)
+                got = [(r["verdict"], r["why"]) for r in rec["items"]]
+                self.assertEqual(len(got), 3)
+                for (verdict, why), (wv, ww) in zip(got, want):
+                    self.assertEqual(verdict, wv, (name, got))
+                    self.assertTrue(why is None if ww is None else ww in why, (name, got))
+                if name == "with slack":
+                    self.assertEqual(rec["items"][1].get("drain"), "slack", "tidy's seed started on the slack")
+                    self.assertIn("demo:TODO.md[tidy-seed]", self.started)
 
 
 class LiveShapes(unittest.TestCase):

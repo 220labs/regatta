@@ -198,7 +198,13 @@ D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling ab
 week spend under it has no reader yet); the week's `backlog-week-list-usd` and each project's share
 at the estimate of every start of the last seven days; the backlog's own queued entries (topic `bl-`,
 branch in `state/helm/backlog-started.json`) under `backlog-queue-max`; `backlog-starts-pass`; a
-read CI lane for an item that reaches CI. Any at-sea read that did not answer (branches, PRs, seeds, the
+read CI lane for an item that reaches CI. The pass's room comes from lighthouse's `drain plan --json`
+(account-drain S6): under this host's `lighthouse/drain` mode `on`, each 3 points of the logins' slack
+(the week their drain line says they leave unspent) that every arm the builder odds draw holds its share
+of is one more start, so `backlog-starts-pass` and `backlog-queue-max` rise for that pass to 6 at most
+(your 0 stays 0) and Sailing next offers sails up to them, and a start past yours is taken only while
+every arm its brief may draw holds its share of the slack; `advise` and `off` log the room in the pass's
+`drain` row and start nothing more. Any at-sea read that did not answer (branches, PRs, seeds, the
 queue) holds every start, as does an unread queue store or start record; a login whose last probe failed
 grants no room. A repo whose checkout is behind origin's main holds its starts, and a step that reads `done`
 (keel's own parse) on origin's main or an unmerged `claude/*` ref is barred before rank. A brief past

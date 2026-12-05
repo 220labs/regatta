@@ -358,7 +358,13 @@ def choose(doc, state, now):
     state["numbers"] = {k: r for k, r in state["numbers"].items() if r["seen"] >= now - LEASE}
     week = {k: t for k, t in state["asked"].items() if t > now - 7 * DAY}
     room = max(0, int(doc["limits"]["decisions-week"]) - len(week))
-    cap = int(doc["limits"]["starts-pass"]) + int(doc["limits"]["decisions-week"])
+    # a pass the drain's slack lifted (account-drain S6) offers sails up to its lifted starts-pass, or the rows the lift
+    # added to Sailing next could never stand, and would lose the raise they are asked otherwise; the lift reaches the
+    # sail rows alone: the page's other rows keep the owner's cap, raised only by each sail shown past the owner's
+    # starts-pass (the landing review: a lift Sailing next could not fill offered its room as raises)
+    owner = int(doc["limits"]["starts-pass"])
+    sails = int((doc.get("lift") or {}).get("starts-pass") or owner)
+    cap = owner + int(doc["limits"]["decisions-week"])
     selected = []
     held = {k for k, t in state["words"].items() if t.get("word") == "hold"}
     offered = sorted(doc["items"], key=lambda i: {"sailing": 0, "word": 1, "ready": 2}.get(
@@ -375,9 +381,11 @@ def choose(doc, state, now):
             continue
         # A release request sits outside the cap: a full page of sails, words and raises must
         # never leave a hold with no answer that can lift it.
-        if not release and sum(a != "release" for _, a in selected) >= cap:
+        shown_sails = sum(a == "sail" for _, a in selected)
+        if not release and sum(a != "release" for _, a in selected) >= cap + max(0, shown_sails - owner) + (
+                i["group"] == "sailing" and shown_sails >= owner):
             continue
-        if i["group"] == "sailing" and sum(a == "sail" for _, a in selected) >= int(doc["limits"]["starts-pass"]):
+        if i["group"] == "sailing" and shown_sails >= sails:
             continue
         key = i["key"]
         if not re.fullmatch(r"[^\s*|`<>]+", key):
@@ -999,7 +1007,8 @@ def publish(args):
         tip = read_answers(keel, repo, branch, state, now)
         previous = git(repo, "show", tip + ":" + DOC, optional=True) or ""
         doc = b.build(args.repo, None, course_state=state, fence=fence, keep=getattr(args, "keep", None),
-                      fetch_entries=getattr(args, "fetch_entries", False), bar=getattr(args, "bar", None))
+                      fetch_entries=getattr(args, "fetch_entries", False), bar=getattr(args, "bar", None),
+                      extra=pass_extra(args, state, now))
         if doc["fenced"]["items"] is None:
             raise Refused("helm backlog: sources fenced; Course rewrite held")
         leases = json.loads(json.dumps({k: state[k] for k in ("numbers", "asked")}))
@@ -1066,6 +1075,24 @@ def publish(args):
         doc = b.public(apply(doc, state, published), fence)
         print(json.dumps(doc, ensure_ascii=False) if args.json else
               "Backlog Course published; no build started. " + str(doc["course"]["url"] or ""))
+
+
+LIFT_FRESH = 2 * 3600   # s a starter pass's lift stands for a typed publish: past the next hourly pass, which sets it anew
+
+
+def pass_extra(args, state, now):
+    """The starts the drain's slack grants this build (account-drain S6). The starter's pass gives its own and STATE keeps
+    it; a typed publish takes the last pass's while it is fresh, so it neither demotes the sails the lift added nor drops
+    their stamps and restarts their grace (the fix round's review). A lift that does not read, or is stale, is none."""
+    extra = getattr(args, "extra", None)
+    if isinstance(extra, int) and not isinstance(extra, bool):
+        state["lift"] = {"extra": max(0, extra), "at": now}
+        return max(0, extra)
+    last = state.get("lift") if isinstance(state.get("lift"), dict) else {}
+    x, at = last.get("extra"), last.get("at")
+    ok = isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 1000 and isinstance(at, (int, float)) \
+        and not isinstance(at, bool) and 0 <= now - at < LIFT_FRESH
+    return x if ok else 0
 
 
 def narrow(args):

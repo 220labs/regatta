@@ -765,7 +765,8 @@ def read_weeks():
     (`sampled`, so the board can tell a stale week) and whether the login is set up on this host (`here`); and
     every agent Orca last read (`--orca --cached`: account's last Orca reading, nothing started), `report` true,
     never walked. refresh_weeks keeps the logins fresh; the report rows change only where something runs
-    `account limits --orca` uncached (plumb's widget, on a Mac), so on a host without one their age just grows."""
+    `account limits --orca` uncached (plumb's widget, on a Mac), so on a host without one their age just grows.
+    `confined` and `probe` (account-drain S6's landing review): drain's room gives such a login no slack."""
     d, why = peer_json("account", ["limits", "--all", "--orca", "--cached", "--json"])
     if why:
         return None, why
@@ -785,7 +786,7 @@ def read_weeks():
                 "buckets": week_buckets(lim), "provider": r.get("provider"), "primary": r.get("primary") is True,
                 "same_as": r.get("same_as") if isinstance(r.get("same_as"), str) else None,
                 # a window account's rolled() read as 0 past its reset: the figure and reset it held (drain's last reading)
-                "rolled": week_rolled(lim)}
+                "rolled": week_rolled(lim), "confined": r.get("confined") is True, "probe": bool(r.get("probe"))}
             if r.get("report"):
                 out[str(r.get("label") or "default")]["report"] = True
     return out, None

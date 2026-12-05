@@ -9492,6 +9492,9 @@ def limits_json(a, lim, at, t, repo=None, reg=None, own=False):
            "same_as": a["same_as"][0] if a.get("same_as") else None,
            # the login guard's refusal (header): not signed in, or signed in as another account than the row's
            "login_off": loff,
+           # a routing row the tenants file confines to named repos (account-drain S6's landing review): with no repo
+           # `eligible` cannot say it, and drain's room counts no slack a confined login holds for the open repos
+           "confined": a.get("confine") is not None,
            # the row has a lend bar this repo is not its own: dispatch's --next then walks rather than inherit the
            # login, so past the bar the step moves on (the lend bar's review, 2026-11-05); with a repo only
            "lends": bool(repo and reg is not None and lends_for(reg, a, repo, own))}

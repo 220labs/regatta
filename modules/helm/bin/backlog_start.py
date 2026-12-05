@@ -10,6 +10,18 @@ the chain's cap, so the run is its chain's last and its own `--next` meets dispa
 `helm/backlog-arm` `bugs` starts logbook bugs alone (issue loop S10), judging the rest dry; a bug's start swaps its
 labels on GitHub and seeds its prose only into a repo the public-repos list does not name. `helm/backlog-arm` off (the default) is the dry fortnight: every pass judges and logs the starts it would make and a
 sample of the queue, and starts nothing. Every guard is judged afresh at the start, whatever word an item carries.
+
+The pass's room (account-drain S6, docs/account-drain-2026-11-25.md, "The backlog seam"): read from `drain plan
+--json`, never a bar: per provider, the week points the drain line says its logins leave unspent at their recorded
+burn, the fleet's committed builds counted. Under this host's `lighthouse/drain` mode `on`, the slack gives one more
+start a pass for each 3 points (a build with its review) that every arm the builder odds draw holds its share of, so
+`helm/backlog-starts-pass` and `-queue-max` rise for that pass to 6 at most (an owner's 0 stays 0), Sailing next and its
+sails fill to them, and a start past the owner's `starts-pass` or `queue-max` is taken only while every arm its own
+brief may draw still holds its share of 3 points of slack (each charged that share). `advise` and `off` read the room and log it in the pass's row
+and start nothing more; a plan, a room or a mode that does not read lifts nothing. Every guard stands as it was: the
+eligible login per arm, the floor, the envelope and the project's share, the TODO starts. The extra starts come from
+the starter's own roads: steps, and TODO items, tidy's C11 candidates among them; a sounding stays Sextant's (its
+queue is the owner's, and its start writes the vault's queue).
 """
 import contextlib
 import datetime as dt
@@ -40,6 +52,8 @@ HARNESS = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
 CEILING = {"codex": "codex", "antigravity": "gemini"}   # the North Star's name of a vendor arm's provider
 WEEK = 7 * 86400
 KEEP = 30 * 86400   # a started row is kept this long: at-sea reads the branch's brief meanwhile
+SLACK_NEED = 3      # week points a slack start takes (account's DRAIN_NEED["build"]: a build with its review)
+DRAIN_TIMEOUT = 150  # s for `drain plan --json`, whose fleet read alone may take 90
 
 
 class Refused(b.ScopeRefused):
@@ -230,6 +244,48 @@ class Reads:
         w = ((ns or {}).get("ceilings") or {}).get("weekly") if isinstance(ns, dict) else None
         return w if isinstance(w, dict) else None
 
+    def odds(self):
+        """{provider: weight} the builder odds draw for an unsized brief of an open repo (buildercoin's road weights;
+        {"claude": 1} outside the rotation window), or None where they do not read: what the pass's slack starts are
+        sized by (S6)."""
+        coin = b.load_peer("buildercoin.py")
+        if coin is None:
+            return None
+        try:
+            end, _why = coin.rotation_window()
+            if end is None:
+                return {"claude": 1}
+            weights, _why = coin.read_odds()
+            if weights is None:
+                return None
+            out = Counter()
+            for arm, w in zip(coin.ARMS, coin.road_weights(weights)):
+                if w > 0:
+                    out[arm[3]] += w
+            return dict(out) or {"claude": 1}
+        except Exception:   # cq: broad-except an odds reader that breaks sizes no slack start
+            return None
+
+    def drain(self):
+        """`drain plan --json` (lighthouse), or None where it does not answer: the pass's room read (S6)."""
+        tool = helmlib.peer("drain")
+        if not tool:
+            return None
+        try:
+            p = subprocess.run([str(tool), "plan", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=DRAIN_TIMEOUT)
+            d = json.loads(p.stdout) if p.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return d if isinstance(d, dict) else None
+
+    def drain_mode(self):
+        """This host's `lighthouse/drain` mode as account's judge reads it (`account drain-mode`): on, advise or off;
+        a line or a reader that does not answer is off (R13: it only widens)."""
+        out = b.peer_read("account", ["drain-mode"], as_json=False)
+        m = re.fullmatch(r"mode=(on|advise|off)", (out or "").strip())
+        return m.group(1) if m else "off"
+
     def queue(self):
         d = b.peer_read("dispatch-queue", ["list", "--all", "--json"])
         rows = d.get("entries") if isinstance(d, dict) and not d.get("unreadable") else None   # a torn store: unread
@@ -259,6 +315,29 @@ def provider_room(arms, reads, root=None):
                 continue
         out[p] = None
     return out
+
+
+def drain_room(reads):
+    """The pass's room from the drain plan (S6): {mode, why, slack: {provider: points} or None, extra, granted}. EXTRA is
+    the starts the slack holds when each is charged SLACK_NEED points split by the builder odds' weights (Budget's own
+    charge), so slack on a provider the odds never draw lifts nothing; GRANTED only under mode `on` with extra starts. A
+    plan that does not answer, one that publishes nothing (its why), a room or odds that do not read give none."""
+    mode, plan = reads.drain_mode(), reads.drain()
+    slack = plan.get("slack") if isinstance(plan, dict) else None
+    why = ("drain plan --json did not answer" if plan is None else plan.get("why") or plan.get("room_why")
+           or (None if isinstance(slack, dict) and all(
+               isinstance(k, str) and not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v < 1e6
+               for k, v in slack.items()) else "the plan carries no room"))
+    slack = None if why else {k: float(v) for k, v in slack.items()}
+    odds = reads.odds() if slack else None
+    if slack and not odds:
+        why = "the builder odds are unread"
+    total = sum(odds.values()) if odds else 0
+    fits = [slack.get(p, 0) / (SLACK_NEED * w / total) for p, w in (odds or {}).items() if w > 0] if total else []
+    extra = int(min(fits) + 1e-9) if fits and not why else 0
+    # ODDS sizes the charge of a queued entry no start record says the charge of (Budget); never logged
+    return {"mode": mode, "why": why, "slack": slack, "extra": extra, "granted": mode == "on" and extra > 0,
+            "odds": odds if extra else None}
 
 
 def load_started():
@@ -448,30 +527,55 @@ def guard(i, root):
 class Budget:
     """The pass's live budgets: the week envelope and each project's share in list dollars, at the estimate of every
     start of the last week (in flight until its ledger row lands: S2 joins it), the backlog's own queued entries,
-    the starts and TODO starts of this pass."""
+    the starts and TODO starts of this pass, and under a granted room the slack left once each backlog entry still
+    queued past the owner's queue-max is charged as a slack start (D2-A of the S6 fix round: the drain's committed
+    count is live runs, so an earlier pass's slack start still in the queue is in no slack the plan reads)."""
 
-    def __init__(self, doc, started, queue, now):
+    def __init__(self, doc, started, queue, now, room=None):
         self.limits = doc["limits"]
+        granted = bool(room and room.get("granted"))
+        self.lim = b.lifted(self.limits, room["extra"]) if granted else self.limits   # the pass's own, lifted by slack
+        self.slack = dict(room["slack"]) if granted else {}
+        self.charged = {}
         self.share = {p["name"]: p["share_list"] for p in doc.get("projects") or []}
         recent = [r for r in started if r["at"] > now - WEEK]
         self.spent = sum(float(r.get("cost_list") or 0) for r in recent)
         self.by_project = Counter()
         for r in recent:
             self.by_project[r.get("project")] += float(r.get("cost_list") or 0)
-        branches = {r.get("branch") for r in started}
-        self.queued = None if queue is None else sum(
-            1 for e in queue if e.get("state") == "queued" and str(e.get("topic") or "").startswith("bl-")
-            and e.get("branch") in branches)
+        by_branch = {}
+        for r in sorted(started, key=lambda r: r["at"]):
+            by_branch[r.get("branch")] = r   # the newest start of each branch
+        mine = [] if queue is None else [
+            by_branch[e.get("branch")] for e in queue if e.get("state") == "queued"
+            and str(e.get("topic") or "").startswith("bl-") and e.get("branch") in by_branch]
+        self.queued = None if queue is None else len(mine)
         self.starts = self.todos = 0
+        if granted:
+            self.charge_queued(mine, room.get("odds"))
+
+    def charge_queued(self, mine, odds):
+        """Charge each backlog entry still queued past the owner's queue-max, the newest starts first (which entries
+        were an earlier pass's slack starts is inferred: those past the owner's limit), the share its start record says
+        it was charged, else the odds' split of SLACK_NEED; an entry with neither (odds unread) takes SLACK_NEED from
+        every provider of the room, so an unread charge only narrows."""
+        past = max(0, len(mine) - int(self.limits["queue-max"]))
+        for r in list(reversed(sorted(mine, key=lambda r: r["at"])))[:past]:   # a tie: the later written first
+            had = r.get("slack") if isinstance(r.get("slack"), dict) else None
+            ok = had and all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= SLACK_NEED
+                             for v in had.values())
+            shares = had if ok else self.arm_shares(odds) if odds else {p: SLACK_NEED for p in self.slack}
+            for p, need in shares.items():
+                self.slack[p] = self.slack.get(p, 0) - need
 
     def refuse(self, i):
         cost = float(i["est"]["cost_list"] or 0)
-        if self.starts >= int(self.limits["starts-pass"]):
-            return "this pass's starts are spent (helm/backlog-starts-pass)"
+        if self.starts >= int(self.lim["starts-pass"]):
+            return "this pass's starts are spent (helm/backlog-starts-pass%s)" % self.lift_note("starts-pass")
         if self.queued is None:
             return "the fleet queue is unread"
-        if self.queued >= int(self.limits["queue-max"]):
-            return "the backlog's queued entries are at helm/backlog-queue-max"
+        if self.queued >= int(self.lim["queue-max"]):
+            return "the backlog's queued entries are at helm/backlog-queue-max%s" % self.lift_note("queue-max")
         if i["kind"] in ("todo", "bug") and self.todos >= int(self.limits["todo-starts"]):
             return "this pass's TODO starts are spent (helm/backlog-todo-starts)"
         if self.spent + cost > float(self.limits["week-list-usd"]):
@@ -480,7 +584,35 @@ class Budget:
             return "its project's share is spent (helm/backlog-project-share)"
         return None
 
-    def take(self, i):
+    def lift_note(self, k):
+        return ", lifted to %s by the drain's slack" % self.lim[k] if int(self.lim[k]) != int(self.limits[k]) else ""
+
+    def past_static(self):
+        """Whether the next start goes past the owner's starts-pass or queue-max: a slack start."""
+        return self.starts >= int(self.limits["starts-pass"]) or (
+            self.queued is not None and self.queued >= int(self.limits["queue-max"]))
+
+    def arm_shares(self, arms):
+        total = sum(arms.values())
+        if total <= 0:
+            return {}
+        return {p: SLACK_NEED * w / total for p, w in arms.items() if w > 0}
+
+    def slack_why(self, arms):
+        """Why a slack start may not take an item whose brief may draw ARMS ({provider: weight}), else None: every arm
+        must hold its share of SLACK_NEED points of slack still (dispatch draws the arm at enqueue)."""
+        if not self.past_static():
+            return None
+        if not arms:
+            return "the builder odds are unread"
+        short = sorted(p for p, need in self.arm_shares(arms).items() if self.slack.get(p, 0) < need - 1e-9)
+        return "the drain's slack left holds no start of the %s arm" % short[0] if short else None
+
+    def take(self, i, arms=None):
+        if self.past_static() and arms:
+            self.charged[i["key"]] = self.arm_shares(arms)
+            for p, need in self.charged[i["key"]].items():
+                self.slack[p] = self.slack.get(p, 0) - need
         cost = float(i["est"]["cost_list"] or 0)
         self.starts += 1
         self.todos += i["kind"] in ("todo", "bug")
@@ -490,6 +622,8 @@ class Budget:
 
     def give_back(self, i):
         """A start whose seed refused queued nothing and spent nothing: its slot and money go back for the next item."""
+        for p, need in self.charged.pop(i["key"], {}).items():
+            self.slack[p] += need
         cost = float(i["est"]["cost_list"] or 0)
         self.starts -= 1
         self.todos -= i["kind"] in ("todo", "bug")
@@ -650,13 +784,15 @@ def locked():
         yield
 
 
-def course_pass(args, keep, bar=None):
+def course_pass(args, keep, bar=None, extra=0):
     """Pull and republish the Course doc (S3's pass) once a first publish bound its repo. (state word, ok). BAR, the
-    starter's pre_bar, rides into the pass's own build, which fills KEEP: run_pass builds no second time."""
+    starter's pre_bar, and EXTRA, the starts the drain's slack grants, ride into the pass's own build, which fills
+    KEEP: run_pass builds no second time."""
     import backlog_course
     if not backlog_course.load().get("repo"):
         return "not published yet: nothing stands or is answered", True
-    ns = type(args)(**dict(vars(args), action="publish", key=None, json=False, keep=keep, fetch_entries=True, bar=bar))
+    ns = type(args)(**dict(vars(args), action="publish", key=None, json=False, keep=keep, fetch_entries=True, bar=bar,
+                           extra=extra))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             backlog_course.publish(ns)
@@ -678,11 +814,14 @@ def todo_text(root, i):
         return None
 
 
-def arms_why(reads, floors, room, i, root, text):
+def arms_why(reads, floors, room, i, root, text, seen=None):
     """Why no arm dispatch could draw for item I's brief may take a normal start (D4-A: any held arm holds, since
     dispatch draws at enqueue), else None. FLOORS caches each provider's floor for the pass, ROOM each provider's
-    room per project (`<provider> <project>`: a login's eligibility is judged for the item's repo)."""
+    room per project (`<provider> <project>`: a login's eligibility is judged for the item's repo); SEEN, a dict, takes
+    the arms read (`arms`), which a slack start is charged by."""
     arms = reads.arms(root, brief(i, text))
+    if seen is not None:
+        seen["arms"] = arms
     if not arms:
         return "the builder odds are unread"
     for p in sorted(arms):
@@ -794,6 +933,35 @@ def pre_bar(started, now):
     return bar
 
 
+def say_pass(args, log_dir, record, fence, course):
+    """The pass's row in the log dir's backlog/passes.jsonl (never a session's dry run: no sample of the dry
+    fortnight), then its JSON or its lines on stdout."""
+    if not args.dry_run:
+        log = Path(log_dir) / "backlog" / "passes.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    if args.json:
+        print(json.dumps(record, ensure_ascii=False, sort_keys=True))
+        return
+    arm = record.get("arm")
+    print("helm backlog start: %s; %s" % ("armed" if arm == "on" else "armed (bugs only)" if arm == "bugs" else
+                                          "dry (helm/backlog-arm off)" if not args.dry_run else "dry run",
+                                          fence.scrub(course)))
+    d, owner = record["drain"], record.get("owner_limits")
+    # an owner's 0 stays 0 and holds every start, whatever the other key's rise (the fix round's review)
+    more = 0 if owner and any(int(owner[k]) == 0 for k in b.LIFTED) else \
+        max(int(d["lift"][k]) - int(owner[k]) for k in b.LIFTED) if owner else d["extra"]
+    print("  room (lighthouse/drain %s): %s" % (d["mode"], d["why"] if d["why"] else "slack %s; %s" % (
+        ", ".join("%s %s" % kv for kv in sorted(d["slack"].items())) or "none",
+        "%d more start%s, to %s" % (more, "" if more == 1 else "s",
+                                    " and ".join("%s %s" % (k, d["lift"][k]) for k in b.LIFTED))
+        + ("" if d["granted"] else " were the mode on") if more else "no start more")))
+    for r in record["items"]:
+        print("  %s %s%s%s" % (r["verdict"], r["key"], " (slack)" if r.get("drain") else "",
+                               " — " + r["why"] if r["why"] else ""))
+
+
 def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, reads, floors, room, doc, whole, fence, now):
     """Judge and optionally start one Sailing item inside RUN_PASS; return its pass row dict."""
     why = guard(i, root) if root else "its repo is not read here"
@@ -807,13 +975,17 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
     text = todo_text(root, i) if not why and i["kind"] == "todo" else None
     if not why and i["kind"] == "todo" and text is None:
         why = "its TODO item did not read"
-    why = why or brief_fits(i, text) or arms_why(reads, floors, room, i, root, text)
+    seen = {}
+    why = why or brief_fits(i, text) or arms_why(reads, floors, room, i, root, text, seen) \
+        or item_budget.slack_why(seen.get("arms"))
     row = {"key": fence.scrub(i["key"]), "verdict": "skip", "why": why and fence.scrub(why)}
     if why:
         return row
-    item_budget.take(i)
+    if item_budget.past_static():
+        row["drain"] = "slack"   # a start the owner's limits alone would not have made (account-drain S6)
+    item_budget.take(i, seen.get("arms"))
     if item_armed and dry_budget is not item_budget:
-        dry_budget.take(i)
+        dry_budget.take(i, seen.get("arms"))
     row["verdict"] = "would start" if not item_armed else "start"
     if not item_armed:
         return row
@@ -835,6 +1007,8 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
     attempt.update({"branch": branch, "cost_list": i["est"]["cost_list"] if branch and not dref else 0,
                     "state": "label_error" if lerr else "attempting" if unknown else "started" if not refused
                     else "dispatch_refused" if dref else "seeded" if branch else "refused"})
+    if branch and not dref and i["key"] in item_budget.charged:   # what a later pass charges it while it is queued
+        attempt["slack"] = item_budget.charged[i["key"]]
     save_started(started)   # each start at once: a crash never seeds one item twice
     if branch and not dref:
         if not unknown:
@@ -843,6 +1017,7 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
         item_budget.give_back(i)
         if dry_budget is not item_budget:
             dry_budget.give_back(i)
+        row.pop("drain", None)   # nothing queued: no slack start, its slack given back
     if refused:
         row["verdict"] = "seeded" if branch else "refused"
     why_out = refused or note
@@ -867,23 +1042,25 @@ def run_pass(args, reads=None, now=None):
             bar = pre_bar(started_rows(now), now)
         except Refused as e:   # an unreadable start record holds the starts, never the Course pass's pull of Saves
             bar, torn = None, e
+        room = drain_room(reads)   # S6: the pass's room, read before the build so Sailing next fills to it
+        extra = room["extra"] if room["granted"] else 0
         if args.dry_run:   # a session's form: no Saves pulled, nothing committed, pushed, deployed or written for the board
             course, ok = "dry run: the Course was not pulled", True
         else:
-            course, ok = course_pass(args, keep, bar)
+            course, ok = course_pass(args, keep, bar, extra)
         if torn:
             raise torn
         if "raw" not in keep:
-            b.build(args.repo, None, keep=keep, fetch_entries=not args.dry_run, bar=bar)
+            b.build(args.repo, None, keep=keep, fetch_entries=not args.dry_run, bar=bar, extra=extra)
         if "raw" not in keep:   # the registry or the guards did not read: build returned its empty doc
             raise Refused("helm backlog start: sources fenced; nothing started")
         doc, fence = keep["raw"], keep["fence"]
         arm_mode = "off" if args.dry_run else doc["limits"].get("arm", "off")
         armed = arm_mode in ("on", "bugs")
         started, queue = started_rows(now), reads.queue()
-        floors, room = {}, {}   # per provider, read once a pass: each item's own arm set asks only its arms
-        budget = Budget(doc, started, queue, now)
-        dry_budget = Budget(doc, started, queue, now) if arm_mode == "bugs" else budget
+        floors, rooms = {}, {}   # per provider, read once a pass: each item's own arm set asks only its arms
+        budget = Budget(doc, started, queue, now, room)
+        dry_budget = Budget(doc, started, queue, now, room) if arm_mode == "bugs" else budget
         unread = sorted(k for k in AT_SEA_READS if (doc.get("sources") or {}).get(k) != "ok")
         whole = (None if ok else "the Course pass refused: %s" % course) \
             or ("what is at sea did not read (%s)" % ", ".join(unread) if unread else None)
@@ -904,7 +1081,7 @@ def run_pass(args, reads=None, now=None):
             item_armed = arm_mode == "on" or (arm_mode == "bugs" and i["kind"] == "bug")
             item_budget = budget if item_armed or arm_mode != "bugs" else dry_budget
             verdicts.append(pass_item(i, roots.get(i["project"]), item_armed, item_budget, dry_budget,
-                                      started, moved, reads, floors, room, doc, whole, fence, now))
+                                      started, moved, reads, floors, rooms, doc, whole, fence, now))
         if armed:
             save_started(started)
         if not args.dry_run:   # the board reads it rather than building every 5 minutes
@@ -913,20 +1090,12 @@ def run_pass(args, reads=None, now=None):
                     i.update(at_sea=True, group="at_sea")
             b.write_pass(b.public(doc, fence), fence, now)
         record = {"at": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(), "armed": armed, "arm": arm_mode,
-                  "course": fence.scrub(course), "floors": fence.scrub(floors), "room": fence.scrub(room), "queue": queue_sample(queue),
+                  "course": fence.scrub(course), "floors": fence.scrub(floors), "room": fence.scrub(rooms), "queue": queue_sample(queue),
+                  # values scrubbed, never the row's own keys: a fence word equal to one must not rename it
+                  "drain": dict({k: v for k, v in room.items() if k != "odds"}, why=fence.scrub(room["why"]),
+                                slack=fence.scrub(room["slack"]),
+                                lift={k: b.lifted(doc["limits"], room["extra"])[k] for k in b.LIFTED}),
+                  "owner_limits": {k: doc["limits"][k] for k in b.LIFTED},
                   "items": verdicts}
-        if not args.dry_run:   # a session's dry run is no sample of the dry fortnight
-            log = Path(common.LOG_DIR) / "backlog" / "passes.jsonl"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-        if args.json:
-            print(json.dumps(record, ensure_ascii=False, sort_keys=True))
-        else:
-            mode_say = ("armed" if arm_mode == "on" else
-                        "armed (bugs only)" if arm_mode == "bugs" else
-                        "dry (helm/backlog-arm off)" if not args.dry_run else "dry run")
-            print("helm backlog start: %s; %s" % (mode_say, fence.scrub(course)))
-            for r in verdicts:
-                print("  %s %s%s" % (r["verdict"], r["key"], " — " + r["why"] if r["why"] else ""))
+        say_pass(args, common.LOG_DIR, record, fence, course)
     return 0

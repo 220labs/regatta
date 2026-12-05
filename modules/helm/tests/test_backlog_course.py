@@ -681,6 +681,29 @@ class Course(unittest.TestCase):
                 deploy.assert_not_called()
                 self.assertEqual(before, self.git("rev-parse", "refs/heads/" + self.branch))
 
+    def test_a_typed_publish_keeps_the_last_passs_lift_while_fresh(self):
+        """A typed publish between starter passes builds with the last pass's lift (account-drain S6's fix round), so
+        the sails the lift added are not demoted to raises nor their grace restarted; a stale or torn lift is none."""
+        args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=False)
+        now = 1790000000
+        st = {"lift": None}
+        self.assertEqual(c.pass_extra(argparse.Namespace(extra=3), st, now), 3, "the starter's own")
+        self.assertEqual(st["lift"], {"extra": 3, "at": now})
+        for at, want in ((now - 60, 3), (now - c.LIFT_FRESH + 1, 3), (now - c.LIFT_FRESH, 0), (now + 60, 0)):
+            self.assertEqual(c.pass_extra(args, {"lift": {"extra": 3, "at": at}}, now), want, at)
+        for torn in ({"extra": True, "at": now}, {"extra": -1, "at": now}, {"extra": "3", "at": now}, {"extra": 3}, [3], None):
+            self.assertEqual(c.pass_extra(args, {"lift": torn}, now), 0, torn)
+        self.assertEqual(c.pass_extra(argparse.Namespace(extra=0), st, now), 0, "a pass with no lift clears it")
+        self.assertEqual(c.pass_extra(args, st, now + 60), 0)
+        for extra, want in ((4, 4), (None, 4)):   # the real publish: the starter's pass, then a typed one
+            ns = argparse.Namespace(**dict(vars(args), **({} if extra is None else {"extra": extra})))
+            with patch.object(b, "build", return_value=copy.deepcopy(self.doc)) as build, \
+                    patch.object(self.keel, "sheep", return_value=("https://spacesheep.dev/@sam/backlog", "x", True)), \
+                    patch.object(self.keel, "sheep_pull"), contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.suppress(c.Refused):
+                    self.publish(ns)
+            self.assertEqual(build.call_args.kwargs["extra"], want)
+
     def test_an_unchanged_backlog_commits_pushes_and_deploys_nothing(self):
         # S4 runs the pass hourly: a pass whose rewrite equals the tip leaves the branch, origin and page alone
         args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=False)
