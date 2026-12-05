@@ -39,6 +39,14 @@
   its process group with it. `account pick --lend` marks a caller that logs a loan: in `on` held room lends to it (and
   to `--overdraw`) alone; `orca-claude` passes it. ops' overdraw closer also closes a `Lend lift: …` issue.
 
+- `trust-projects` answers Claude Code's external-imports dialog No, ahead, for every dir that ends trusted (the
+  projects folder, its repos, and any entry already trusted) where the entry holds no answer:
+  `hasClaudeMdExternalIncludesWarningShown` true, and `hasClaudeMdExternalIncludesApproved` false where absent, the
+  keys Claude Code itself writes for a No. A Yes a person gave is kept; `--no-external-imports` still answers No over it.
+  An unattended start on a login dir whose CLAUDE.md is not the default dir's met that dialog with no one to answer it,
+  and never began (regatta#1047). Under the No the login's own CLAUDE.md imports still load; only the default dir's,
+  read as an ancestor's project memory, are held back (2.1.337 probed). `--check` lists such a dir as `unanswered`, and
+  a run that writes only the answer says `answered`.
 - `account pick` (account-drain S3) computes the base walk and pressure from cached readings, with registry order
   for ties and the primary last. Drain mode `advise` logs the proposed order only, `on` uses it, and `off` leaves
   the walk alone. Ships keep their order. `--prefer LABEL` tries that row under every normal refusal, then walks on;

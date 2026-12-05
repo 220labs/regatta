@@ -1,6 +1,7 @@
 #!/bin/sh
 # link-logins — the modules' skills and agents in every login dir of a yard node, one link each into the core the
-# home file names, as the overlay's plain bootstrap links them on the Macs (every module's here: the Macs' curated
+# home file names, and each dir's workspace trust with the external-imports dialog answered (below), as the overlay's
+# plain bootstrap and lighthouse's account set the Macs' up (every module's here: the Macs' curated
 # list is the overlay's, which a node never reads). Without them every dispatched /finish ended "Unknown command:
 # /finish", and the review gate had no reviewer agents (the first scope node, 2026-10-31).
 #
@@ -50,6 +51,29 @@ for d in "$D" "${D}"-*; do
     done
   done
 done
+# Then each login dir's workspace trust and the external-imports dialog's No: lighthouse's trust-projects, as
+# dispatch runs it for a run's login before the start and the Macs' `account setup` writes it. A node's login dirs link
+# no CLAUDE.md, so the default dir's, read as the home folder's project memory, imports from outside every repo and an
+# interactive start waits at "This project's CLAUDE.md or .claude/rules imports files outside the current working
+# directory" with no one to answer (three landings on a node, 2026-11-26: regatta#1047). A login dir with no
+# .claude.json yet (a token-only one before its first start) is left to node-up's first-run step and the next pass:
+# trust-projects never makes the file. Its no-change pass (`  ok  all …`) says nothing; anything else is printed with
+# its exit, and never fails this script. A core without lighthouse's trust-projects skips the step.
+tp="$lm/modules/lighthouse/bin/trust-projects"
+if [ -f "$tp" ]; then
+  for d in "$D" "${D}"-*; do
+    [ -d "$d" ] && ! [ -L "$d" ] || continue
+    if [ "$d" = "$D" ]; then cj="$D.json"; else cj="$d/.claude.json"; fi   # the default dir's sits beside it
+    [ -f "$cj" ] || continue
+    out=$(if [ "$d" = "$D" ]; then unset CLAUDE_CONFIG_DIR; else CLAUDE_CONFIG_DIR="$d"; export CLAUDE_CONFIG_DIR; fi
+          python3 "$tp" 2>&1)
+    rc=$?
+    case "$rc:$out" in
+      "0:  ok  "*) ;;
+      *) printf 'link-logins: trust-projects for %s (exit %s):\n%s\n' "$d" "$rc" "$out" >&2 ;;
+    esac
+  done
+fi
 # Then the node's clones, fast-forwarded where clean and on their default branch (node-up's `clones` verb), on the
 # same timer: between `yard-node up` runs only a Claude session's start moved a node's checkouts, and one node ran
 # queue code 75 commits old past a landed fix (2026-11-14). Its failure never fails the linking above. node-up runs

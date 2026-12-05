@@ -876,10 +876,12 @@ for d in (home + "/.acct-c", home + "/.claude"):
         cur = {}
     cur = cur if isinstance(cur, dict) else {}
     cur["oauthAccount"] = {"accountUuid": "u-" + d.rsplit("/", 1)[1].strip(".")}
-    # and the suite's repo trusted there: with no .claude.json, dispatch-rc's `trusted` read "can't tell" as trusted
+    # and the suite's repo trusted there, its external-imports dialog answered: with no .claude.json, dispatch-rc's
+    # `trusted` read "can't tell" as trusted
     repo = os.path.join(os.path.dirname(home), "repo")
     for r in {repo, os.path.realpath(repo)}:
-        cur.setdefault("projects", {}).setdefault(r, {})["hasTrustDialogAccepted"] = True
+        cur.setdefault("projects", {}).setdefault(r, {}).update(
+            {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesWarningShown": True})
     json.dump(cur, open(cj, "w"))
     json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(d + "/.credentials.json", "w"))
 for d, fh in ((home + "/.acct-c", i5), (home + "/.claude", d5)):

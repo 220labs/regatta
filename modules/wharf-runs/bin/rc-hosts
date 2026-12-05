@@ -745,12 +745,23 @@ def running(label):
     return r.returncode == 0 and "state = running" in r.stdout
 
 
-def trusted(repo, claude_json=None):
+def imports_answered(entry: dict) -> bool:
+    """Whether Claude Code skips the external-imports dialog for a project entry: shown before (either answer)
+    or a Yes standing (2.1.337 probed: Approved true alone asks nothing, Approved false alone still asks).
+    lighthouse's trust-projects writes the No by the same rule (its `answered`)."""
+    return entry.get("hasClaudeMdExternalIncludesWarningShown") is True or entry.get("hasClaudeMdExternalIncludesApproved") is True
+
+
+def trusted(repo, claude_json=None, imports=False):
     """Workspace trust of repo in a config dir's .claude.json — the default dir's unless the caller
     names another (dispatch on a picked account, work-account E5: trust is per config dir).
     The key as written, or the repo's real path: Claude Code looks trust up by its physical cwd and never
     resolves a key (2.1.326 probed: a key spelled through a link still shows the dialog), so a repo named
-    through a link reads the physical key, and a link-spelled key never vouches for a physical repo."""
+    through a link reads the physical key, and a link-spelled key never vouches for a physical repo.
+    imports: the same entry must also answer the external-imports dialog (imports_answered), which an
+    interactive start meets after trust where the default dir's CLAUDE.md imports from outside the repo
+    (dispatch-rc's `trusted`, for dispatch's pre-start check: regatta#1047). A Remote Control host here
+    waits for trust alone."""
     try:
         projects = json.loads(Path(claude_json or CLAUDE_JSON).read_text()).get("projects", {})
     except (OSError, ValueError):
@@ -758,7 +769,7 @@ def trusted(repo, claude_json=None):
     repo = str(repo)
     for key in dict.fromkeys((repo, os.path.realpath(repo) if repo else "")):
         entry = projects.get(key) if key else None
-        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted"):
+        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") and (not imports or imports_answered(entry)):
             return True
     return False
 

@@ -2149,11 +2149,13 @@ has "$T/screen.calls" "-dmS run-repo-demo-probe" "  in a screen of its own"
 has "$HOME/probe.log" "probe answered: ok" "  the answer logged"
 has "$HOME/probe.log" "ended session" "  ended by the watcher once idle"
 
-# a stand-in for bin/trust-projects: trusts $T/repo in the config it would write (CLAUDE_CONFIG_DIR's or ~'s)
+# a stand-in for bin/trust-projects: trusts $T/repo in the config it would write (CLAUDE_CONFIG_DIR's or ~'s), and
+# answers its external-imports dialog No, as the real one does; STUB_TRUST_NOANSWER=1 writes trust alone
 cat > "$T/trust" <<EOF
 #!/bin/sh
 f="\${CLAUDE_CONFIG_DIR:-\$HOME}/.claude.json"; echo "trust \$f" >> "$T/trust.calls"
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "\${STUB_TRUST_REPO:-$T/repo}" > "\$f"
+if [ -n "\${STUB_TRUST_NOANSWER:-}" ]; then a=""; else a=', "hasClaudeMdExternalIncludesWarningShown": true, "hasClaudeMdExternalIncludesApproved": false'; fi
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true%s}}}' "\${STUB_TRUST_REPO:-$T/repo}" "\$a" > "\$f"
 EOF
 chmod +x "$T/trust"
 printf '{"projects": {"%s": {"hasTrustDialogAccepted": false}}}' "$T/repo" > "$HOME/.claude.json"
@@ -2168,6 +2170,32 @@ DISPATCH_TRUST=true DISPATCH_HOST=buildbox DISPATCH_LOG="$HOME/untrusted2.log" "
 has "$HOME/untrusted2.log" "FAILED: $T/repo is still not trusted" "  a trust that does not take: FAILED"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  and nothing run"
 
+echo "the external-imports dialog counts as untrusted until answered (a node's landings stopped at it: regatta#1047)"
+tj() { printf '{"projects": {"%s": {"hasTrustDialogAccepted": true%s}}}' "$T/repo" "$1" > "$HOME/.claude.json"; }
+tj ''; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  trusted with the imports dialog unanswered: untrusted"
+tj ', "hasClaudeMdExternalIncludesWarningShown": true, "hasClaudeMdExternalIncludesApproved": false'
+python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  answered No (the Macs' keys): trusted"
+tj ', "hasClaudeMdExternalIncludesWarningShown": true'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  shown alone (it alone silences the dialog): trusted"
+tj ', "hasClaudeMdExternalIncludesApproved": true'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "0" "  a Yes alone: trusted"
+tj ', "hasClaudeMdExternalIncludesApproved": false'; python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  Approved false alone (it still asks): untrusted"
+printf '{"projects": {"%s": {"hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$HOME/.claude.json"
+python3 "$B/dispatch-rc" trusted "$T/repo"; check "$?" "1" "  answered with no trust: untrusted"
+tj ''
+check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("rc_hosts_t", sys.argv[1]); s = u.spec_from_loader("rc_hosts_t", l); r = u.module_from_spec(s); l.exec_module(r)
+print(r.trusted(sys.argv[2], sys.argv[3]), r.trusted(sys.argv[2], sys.argv[3], imports=True))' "$B/rc-hosts" "$T/repo" "$HOME/.claude.json")" \
+      "True False" "  rc-hosts' own hosts wait for trust alone; imports=True reads the answer too"
+: > "$T/claude.calls"; : > "$T/trust.calls"
+DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/unanswered.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/unanswered.log" "not trusted: $T/repo — trusting it and answering its external-imports dialog" "  a trusted repo with the dialog unanswered takes the trust road"
+TJ="$HOME/.claude.json"
+has "$T/trust.calls" "trust $TJ" "  the writer runs for the login"
+has "$T/claude.calls" "--remote-control" "  then runs visible"
+tj ''; : > "$T/claude.calls"
+STUB_TRUST_NOANSWER=1 DISPATCH_TRUST="$T/trust" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/unanswered2.log" "$B/dispatch" $BR --repo "$T/repo"
+has "$T/unanswered2.log" "FAILED: $T/repo is still not trusted after bin/trust-projects (trust and the external-imports dialog's answer" "  a writer that leaves the dialog unanswered: FAILED, a host failure"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" "0" "  and nothing run, never a start that waits at the dialog"
+
 echo "workspace trust through a linked projects folder"
 ln -s "$T" "$T/linked-projects"
 TRUST_LINK="$T/linked-projects/repo"
@@ -2175,7 +2203,7 @@ TRUST_JSON="$HOME/.claude.json"
 TRUST_REAL=$(cd "$T/repo" && pwd -P)
 # Claude Code looks trust up by its physical cwd and never resolves a key (2.1.326 probed): a key spelled
 # through the link still shows the dialog, so it never vouches for the physical repo
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$TRUST_LINK" > "$HOME/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$TRUST_LINK" > "$HOME/.claude.json"
 python3 "$B/dispatch-rc" trusted "$TRUST_REAL"; check "$?" "1" "  a key spelled through the link grants the physical path no trust"
 : > "$T/claude.calls"; : > "$T/trust.calls"
 STUB_TRUST_REPO="$TRUST_LINK" DISPATCH_TRUST="$T/trust" STUB_RUN=work DISPATCH_HOST=buildbox DISPATCH_LOG="$T/linked-trust.log" \
@@ -3291,9 +3319,9 @@ STUB_ACCT=f DISPATCH_ACCOUNT="$T/acct" "$B/dispatch" $BR --repo "$T/repo" --dry-
 echo "token-backed Claude login in dispatch (screen without --remote-control, --needs chrome, env scrub)"
 mkdir -p "$T/acct-tok" "$T/acct-c"
 printf 't-disp\n' > "$T/acct-tok/.oauth-token"; chmod 600 "$T/acct-tok/.oauth-token"   # account names the file, never the token
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "$T/acct-tok/.claude.json"
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "$T/acct-c/.claude.json"
-printf '{"projects": {"%s": {"hasTrustDialogAccepted": true}}}' "$T/repo" > "$HOME/.acct-c/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$T/acct-tok/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$T/acct-c/.claude.json"
+printf '{"projects": {"%s": {"hasTrustDialogAccepted": true, "hasClaudeMdExternalIncludesWarningShown": true}}}' "$T/repo" > "$HOME/.acct-c/.claude.json"
 : > "$T/env.calls"; : > "$T/claude.calls"; : > "$T/acct.calls"
 DISPATCH_TRUST="$T/trust" STUB_RUN=work STUB_ACCT=tok DISPATCH_ACCOUNT="$T/acct" DISPATCH_HOST=buildbox DISPATCH_LOG="$T/acct-tok1.log" "$B/dispatch" $BR --repo "$T/repo"
 has "$T/acct-tok1.log" "== account acct-tok ($T/acct-tok): week 10% < 30%" "token row picked and logged"

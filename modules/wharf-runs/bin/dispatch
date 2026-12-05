@@ -5157,14 +5157,18 @@ run_rc() {   # PROMPT DIR SCREEN [probe] — with the start lock held; drops it 
 # visible (the owner, 2026-10-13: "always launch in a terminal, never headless" — and dispatch may accept
 # the dialog: bin/trust-projects, which writes what the dialog would). Read back; still untrusted
 # is FAILED, never -p. Trust is per config dir: the picked account's (E5), never only the default's.
+# "Trusted" includes the external-imports dialog answered, which a start meets right after trust where the
+# default dir's CLAUDE.md imports from outside the repo (`dispatch-rc trusted`; three landings stopped at it on
+# a Linux node, 2026-11-26: regatta#1047): trust-projects writes its No beside trust. A start that still stops
+# at a screen fails as the watcher's "never busy", the screen quoted, never a silent stop.
 untrusted() { [ "$headless" = 0 ] && ! python3 "$here/bin/dispatch-rc" trusted "$repo" --config-dir "${CLAUDE_CONFIG_DIR:-}"; }
 ensure_trusted() {
   chrome_onboard
   untrusted || return 0
-  echo "== not trusted: $repo — trusting it (bin/trust-projects, ${CLAUDE_CONFIG_DIR:-the default login})"
+  echo "== not trusted: $repo — trusting it and answering its external-imports dialog (bin/trust-projects, ${CLAUDE_CONFIG_DIR:-the default login})"
   ${DISPATCH_TRUST:-python3 ${p_trust:-$here/bin/trust-projects}} 2>&1 | tail -3
   untrusted || return 0
-  host_fail "$repo is still not trusted after bin/trust-projects; not running (no headless fallback)"; return 1
+  host_fail "$repo is still not trusted after bin/trust-projects (trust and the external-imports dialog's answer, in ${CLAUDE_CONFIG_DIR:-the default login}); not running (no headless fallback)"; return 1
 }
 
 # Claude in Chrome's one-time intro waits for Return before a visible run's first turn on a login that never finished
@@ -5842,7 +5846,7 @@ after_merge() {
 # --start --dry-run: what would run, printed and nothing written — not even the log's header
 if [ "$start" = 1 ] && [ "$dry" = 1 ]; then
   sid="${lsid:-<session-id>}"; [ -n "$lresume" ] && [ "$lfork" = 0 ] && sid="$lresume"; sess_args; machine
-  untrusted && echo "# not trusted: $repo — the run would trust it first (bin/trust-projects)"
+  untrusted && echo "# not trusted: $repo — the run would trust it and answer its external-imports dialog first (bin/trust-projects)"
   if [ "$headless" = 1 ]; then
     run_env headless >&2
     printf 'cd %q && exec env -u DISPATCH_LABEL -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' "$ldir"

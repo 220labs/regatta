@@ -1695,7 +1695,7 @@ check "$(pst 'launch-lb1 launch-lb2')" "launch-lb1=launched launch-lb2=launched"
 
 echo "  the yard's start fixes (skipper-resilience S1, 2026-10-22): the trust step, the worktree Orca does not know yet, the brake, --orphans"
 # trust-projects, as a stub: records the config dir it ran for and, unless STUB_TRUST=no, writes what the
-# dialog would into that dir's .claude.json (the default login's is $HOME/.claude.json)
+# dialogs would (trust, and the external-imports dialog's No) into that dir's .claude.json (the default login's is $HOME/.claude.json)
 cat > "$WS/trust" <<'PY'
 #!/usr/bin/env python3
 import json, os
@@ -1703,7 +1703,8 @@ d = os.environ.get("CLAUDE_CONFIG_DIR")
 open(os.environ["STUB_TRUST_CALLS"], "a").write("%s\n" % (d or "default"))
 if os.environ.get("STUB_TRUST") != "no":
     f = os.path.join(d, ".claude.json") if d else os.path.join(os.environ["HOME"], ".claude.json")
-    j = json.load(open(f)); j.setdefault("projects", {})[os.environ["STUB_TRUST_REPO"]] = {"hasTrustDialogAccepted": True}
+    j = json.load(open(f)); j.setdefault("projects", {})[os.environ["STUB_TRUST_REPO"]] = {
+        "hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesWarningShown": True, "hasClaudeMdExternalIncludesApproved": False}
     json.dump(j, open(f, "w"))
 PY
 chmod +x "$WS/trust"

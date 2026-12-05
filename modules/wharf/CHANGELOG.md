@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `repos --clone` leaves out trust-projects' `answered …` lines (an entry given the external-imports dialog's No) as it
+  leaves out `trusted …`, printing only the summary and what failed.
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
   before and after taking answers in.
 

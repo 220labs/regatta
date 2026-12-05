@@ -586,11 +586,11 @@ def trust_and_host():
             print("  trust: skipped — trust-projects not installed (lighthouse); each new repo asks once")
             break
         r = subprocess.run([str(trust)], capture_output=True, text=True, env=env)
-        # every line but a plain "trusted …", and the exit code: a LOST entry or a failed dir
+        # every line but a plain "trusted …" or "answered …" (the external-imports dialog's No), and the exit code: a LOST entry or a failed dir
         # read as success behind "35/36 trusted" (review, 2026-10-14)
         lines = [l.strip() for l in (r.stdout + r.stderr).splitlines() if l.strip()]
         label = Path(d).name if d else "~/.claude"
-        for l in ([l for l in lines[:-1] if not l.startswith("trusted ")] + lines[-1:]) or ["?"]:
+        for l in ([l for l in lines[:-1] if not l.startswith(("trusted ", "answered "))] + lines[-1:]) or ["?"]:
             print(f"  trust ({label}): {l}")
         if r.returncode:
             print(f"  trust ({label}): FAILED (exit {r.returncode}) — run {trust} again")

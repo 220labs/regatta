@@ -165,6 +165,13 @@
 - `check_scope.py` (evolve-in-place's landing review): a path under an in_place entry the base's own .gitignore ignores
   (`pr route`'s local state: a scope pass's records PR) reaches no suite, as docs/ does, judged by wharf's `pr`
   base_ignores; share.sh's macOS scope names the base as `CHECK_SCOPE_BASE=HEAD^1`. Regatta's records PRs ran the whole line.
+- `dispatch-rc trusted` reads a repo whose external-imports dialog is unanswered in that login's `.claude.json` as
+  untrusted (answered: shown before, or a Yes), so dispatch's trust road runs `trust-projects` first and, where the
+  answer still does not read, fails the run as a host failure, never starting a session that waits at the dialog
+  (regatta#1047). Remote Control hosts still wait for trust alone: `rc-hosts`' `trusted(…, imports=True)` is dispatch's.
+- A yard node's `link-logins` runs lighthouse's `trust-projects` in every login dir holding a `.claude.json` (the
+  default one's beside it in the home folder) on each pass, so a login made after boot gets trust and the imports
+  answer within minutes. A pass that changes nothing says nothing; a failure is printed, never failing the script.
 - `dispatch` (host-store): a brief's `needs:` line (its leading `---` block) joins `--needs` on every road that
   reads the brief here, a plain dispatch, `--next` and a re-dispatch included; only `pickup seed` and the yard's send
   carried it before. The branch's newest brief is read, so a later step's or fix round's own brief repeats the line.

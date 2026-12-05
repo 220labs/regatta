@@ -110,8 +110,9 @@
                                them, once the published block is AG_REFRESH old (--force: now); the sweep, a
                                watcher's start and `publish` start it detached, outside every lock
     dispatch-rc trusted REPO [--config-dir DIR]   exit 0 if REPO's workspace trust is accepted in DIR
-                               (default ~/.claude; rc-hosts' trusted(), work-account E5):
-                               an interactive session in an untrusted one stops at the trust dialog
+                               (default ~/.claude; rc-hosts' trusted(), work-account E5) and its
+                               external-imports dialog answered there (either answer; regatta#1047):
+                               an interactive session stops at either dialog, and no one answers it
     dispatch-rc chrome-onboard [--config-dir DIR]   mark Claude in Chrome's one-time intro done in DIR's
                                .claude.json (default: the default login, whose file sits in the home folder), for a run whose
                                needs name chrome only (chrome_onboard); exit 0 marked or already, 3 not
@@ -4929,7 +4930,7 @@ if __name__ == "__main__":
     if verb == "trusted" and len(sys.argv) in (3, 5) and (len(sys.argv) == 3 or sys.argv[3] == "--config-dir"):
         d = os.path.abspath(os.path.expanduser(sys.argv[4])) if len(sys.argv) == 5 and sys.argv[4] else None
         cj = None if d is None or d == os.path.join(os.path.expanduser("~"), ".claude") else os.path.join(d, ".claude.json")
-        sys.exit(0 if RC.trusted(sys.argv[2], cj) else 1)
+        sys.exit(0 if RC.trusted(sys.argv[2], cj, imports=True) else 1)
     if verb == "chrome-onboard" and len(sys.argv) in (2, 4) and (len(sys.argv) == 2 or sys.argv[2] == "--config-dir"):
         rc, line = chrome_onboard(sys.argv[3] if len(sys.argv) == 4 and sys.argv[3] else None)
         print(line)
