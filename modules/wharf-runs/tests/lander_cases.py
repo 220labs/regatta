@@ -999,6 +999,16 @@ keel_stub("printf '{\"verdict\": \"answered\", \"items\": 0, \"unanswered\": 0}\
 r = judge("lander", "stand")
 keel_stub()
 check(r[0], m.DEAD_ROAD_RC, "  a doc whose D-list keel reads no items in: no stand road (round 3)")
+keel_stub('echo \'{"verdict": "overruled", "items": 1, "unanswered": 0, "reason": "D1 stood on A, the box picks B — a redo on B owed (a fix round), then > **Applied.** Built on B."}\'')
+r = judge("lander", "stand")
+check((r[0], "overruled:" in r[1], "a redo on B owed" in r[1], "Built on B." in r[1]),
+      (m.DEAD_ROAD_RC, True, True, True), "  an overrule with no open items is a dead road naming the build's move")
+for prefix, reason in (("overruled:", "a redo on B owed (a fix round), then > **Applied.** Built on B."),
+                       ("unread answer:", "the owner: type the listed letter alone in the Answer box")):
+    keel_stub(landing="echo '%s docs/design.md — D1 %s'; exit 1" % (prefix, reason))
+    r = judge("lander", "stand")
+    check((r[0], prefix in r[1], reason in r[1]), (m.DEAD_ROAD_RC, True, True),
+          "  keel landing's %s is a dead road with its whose-move line, never a wait" % prefix)
 keel_stub(landing="echo 'Traceback (most recent call last):' >&2; echo 'KeyError: x' >&2; exit 1")
 r = judge("lander", "stand")
 check((r[0], "did not answer" in r[1]), (3, True), "  keel landing crashing (exit 1, a traceback): a wait, never the owner's (S6 round 1)")

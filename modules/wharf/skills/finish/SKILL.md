@@ -678,6 +678,7 @@ session's work sharing the branch — note them; they're reported separately.
    (helm's `ask apply`) here, as a dispatched run does at its start, then run `keel landing` again; a row
    apply keeps says why and holds the branch as an open item, and so does a line naming another worktree.
    Then:
+   `overruled:` and `unread answer:` lines are open items too: stop for the redo and build record, or the owner's listed pick, respectively.
    exit 1 lists each step a brief this branch added names (its `Steps:` line) that the Course doc
    does not mark done or superseded. An unattended finish then runs `keel landing --mark` once and
    reads its exit as `keel landing`'s (its exit 3, `wait:` lines, or a `memo:` error leave the step open: a
@@ -772,6 +773,7 @@ session's work sharing the branch — note them; they're reported separately.
    `ExitWorktree remove` would delete. A `pending board feedback` line naming this worktree: run
    the `ask apply` it names, commit what it wrote as wrap-up, and run `keel landing` again, before
    step 7.
+   An `overruled:` or `unread answer:` line still holds here: stop for the redo and build record, or the owner's listed pick, respectively.
 
 7. **Plan the final commits**: one change per commit in the repo's style (`Area: what
    changed` — see `git log main`), docs with the change they document, tooling on its own,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
+  `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
+
 - `dispatch-queue drain put|get|copy` (account-drain S4): the desk's drain plan as `drain.json` at refs/regatta/hosts'
   root, put by lighthouse's `drain apply` alone and validated before any fetch; every other writer of the ref keeps it.
   Each sweep copies it into the log dir (`drain-copy.json`, at most every 5 min, detached; a torn plan copied as torn)

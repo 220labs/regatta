@@ -1697,7 +1697,7 @@ def open_steps(af, t, mark=False, dry=False, would=None, here=None):
             would.extend(l for l in out.splitlines() if l.startswith("would mark:"))
         return [], None
     # a done step naming a must `not met:` is a refusal of keel's too (keel-requirements S6), never keel failing
-    left = [l for l in out.splitlines() if l.startswith(("open step:", "left:", "must not met:"))]
+    left = [l for l in out.splitlines() if l.startswith(("open step:", "left:", "must not met:", "overruled:", "unread answer:"))]
     fb = [l for l in out.splitlines() if l.startswith("pending board feedback:")]
     if rc == 1 and fb and not left and "Traceback" not in err and "\nmemo: " not in "\n" + err:
         # keel holds for board feedback a worktree's intake has not committed (the board-doc-feedback fix round's
@@ -1721,6 +1721,9 @@ def open_steps(af, t, mark=False, dry=False, would=None, here=None):
             " ".join(args[:2] if mark else args[:1]), (err.strip().splitlines() or ["exit %s" % rc])[-1][:160]))
     if would is not None:
         would.extend(l for l in out.splitlines() if l.startswith("would mark:"))
+    answers = [l for l in left if l.startswith(("overruled:", "unread answer:"))]
+    if answers:
+        return [], Refusal(answers[0], DEAD_ROAD_RC)
     return left, None
 
 
@@ -1754,6 +1757,9 @@ def road_stand(t, prev):
             # memo_status reads a timeout, a crash and an answer with no verdict alike: asked again here, only keel
             # answering cleanly with no verdict is a road that never holds; anything else may pass (round 1)
             return Refusal(*keel_unread(af, t, doc))
+        if st.get("verdict") == "overruled":
+            return Refusal("overruled: %s — %s" % (doc, st.get("reason") or "a redo and build record owed (a fix round)"),
+                           DEAD_ROAD_RC)
         if st.get("verdict") == "taken":
             # keel yolo's picks: taken answers never launch where the owner has not read them (yolo-veto D1); the
             # sweep's rule D skips them too — the owner's, raised once (review 3)

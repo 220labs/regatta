@@ -1652,7 +1652,7 @@ def week_tight(repo, fresh=False, finish=False):
 
 def memo_status(worktree, doc, fetch=False):
     """bin/keel's verdict for one doc as a dict, or None when memo can't say. The contract
-    (E10, built in parallel): JSON with `verdict` in blank|stands-at|due|stood|part-stood|voided|too-big|
+    (E10, built in parallel): JSON with `verdict` in blank|stands-at|due|stood|overruled|part-stood|voided|too-big|
     taken|answered, `deadline` (ISO or null) and, since S3, `unstandable`. `fetch` only for the judging a
     start follows: a dry run writes no remote-tracking ref, and is no slower for GitHub."""
     keel_bin = os.environ.get("AUTOFINISH_MEMO") or os.environ.get("AUTOFINISH_KEEL") or MEMO
@@ -2176,10 +2176,10 @@ def verdict(repo, wt, branch, gitdir, main, cfg, own=None, reply=None, fetch=Fal
             if s is None:
                 return f"skip: memo status unavailable ({doc})"
             v = s.get("verdict")
-            if v == "part-stood":
+            if v in ("part-stood", "overruled"):
                 # entry D4-A (S3): a stand takes only Reversible: yes items with a bare pick; the rest
                 # wait on the owner, so no branch launches with `no` or unmarked items open
-                return f"skip: asks ({doc}: memo part-stood — {s.get('reason') or 'items still open'})"
+                return f"skip: asks ({doc}: memo {v} — {s.get('reason') or 'items still open'})"
             if v == "due" and s.get("unstandable"):
                 # the stand would leave it part-stood, and /finish would then stop on the open items
                 left = ", ".join(f"{i} {w}" for i, w in s["unstandable"])

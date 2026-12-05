@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
+  before and after taking answers in.
+
 - `todo-md lint` exempts a bug brief's quoted issue prose in its blueprint copy too (`docs/blueprints/…bl-bug-…`),
   which `pickup seed` writes beside the handoff (issue loop S10's landing review).
 - `checkpoint.publish_wip`'s push runs with no stdin and `GIT_TERMINAL_PROMPT=0`, so a credential prompt

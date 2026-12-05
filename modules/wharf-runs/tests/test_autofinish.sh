@@ -99,6 +99,7 @@ fi
 case "\$doc" in
   *blank*)           exec python3 "$B/../../keel/bin/keel" "\$@";;
   *partstood*)       echo '{"verdict": "part-stood", "reason": "stood (abc1234); 1 still open: D2 Reversible: no"}';;
+  *overruled*)       echo '{"verdict": "overruled", "reason": "D1 stood on A, the box picks B — a redo on B owed (a fix round), then > **Applied.** Built on B."}';;
   *halfdue*)         echo '{"verdict": "due", "deadline": "2026-10-04T09:00:00+02:00", "unstandable": [["D2", "unmarked"]]}';;
   *due*)             echo '{"verdict": "due", "deadline": "2026-10-04T09:00:00+02:00"}';;
   *stands*|*my\ doc*) echo '{"verdict": "stands-at", "deadline": "2026-10-06T09:00:00+02:00"}';;
@@ -357,6 +358,7 @@ mk $D d-answered docs/answered-design.md "$DLIST"
 mk $D d-stood docs/stood-design.md "$DLIST"; stood $D d-stood docs/stood-design.md
 mk $D d-stood-nt docs/stood-notrailer.md "$DLIST"
 mk $D d-partstood docs/partstood-design.md "$DLIST"
+mk $D d-overruled docs/overruled-design.md "$DLIST"
 mk $D d-halfdue docs/halfdue-design.md "$DLIST"
 BLANK_DOC=$(python3 - "$B/../../keel/bin/keel" <<'PY'
 from importlib.machinery import SourceFileLoader
@@ -695,6 +697,8 @@ check "$(line $O d-stood-nt)" "skip: asks (docs/stood-notrailer.md: memo stood, 
   "  memo's stood with no Stood-By commit on this branch is no pass"
 check "$(line $O d-partstood)" "skip: asks (docs/partstood-design.md: memo part-stood — stood (abc1234); 1 still open: D2 Reversible: no)" \
   "  part-stood (entry S3: no or unmarked items left open by a stand) is refused"
+check "$(line $O d-overruled)" "skip: asks (docs/overruled-design.md: memo overruled — D1 stood on A, the box picks B — a redo on B owed (a fix round), then > **Applied.** Built on B.)" \
+  "  rule D refuses an overrule with the build's move and exact record"
 check "$(line $O d-halfdue)" "skip: asks (docs/halfdue-design.md: memo due, but a stand leaves D2 unmarked open)" \
   "  due, but a stand would leave it part-stood: refused before anything is written"
 check "$(grep -c -- '^status --json --no-fetch docs/due-design.md$' "$T/memo.calls")" "1" "the dry run asks memo with --no-fetch"
@@ -1598,6 +1602,7 @@ mk $M m-none bin/z.py "print(1)"
 mk $M m-taken docs/taken-m.md "$DLIST"; moderec m-taken dnd
 mk $M m-taken-default docs/taken-d.md "$DLIST"
 mk $M m-open docs/stands-m.md "$DLIST"; moderec m-open dnd
+mk $M m-overruled docs/overruled-m.md "$DLIST"; moderec m-overruled dnd
 mk $M m-stray TODO.md "- [ ] later"; moderec m-stray yolo
 mk $M m-bin docs/blob.bin "x"; printf 'a\0b' > "$(wtp $M m-bin)/docs/blob.bin"; moderec m-bin yolo
 git -C "$(wtp $M m-bin)" commit -qam "binary" -m "Deployed: no" && git -C "$(wtp $M m-bin)" push -q
@@ -1622,6 +1627,7 @@ check "$(line "$T/out-m" m-none)" "skip: not records (bin/z.py)" "no sent task: 
 check "$(line "$T/out-m" m-taken)" "start (M)" "a taken doc in mode dnd: no veto, M"
 check "$(line "$T/out-m" m-taken-default)" "skip: asks (docs/taken-d.md: memo taken)" "  with no mode, a taken doc still never starts (yolo-veto D1 for default)"
 check "$(line "$T/out-m" m-open)" "skip: asks (docs/stands-m.md: memo stands-at — lands once nothing is open)" "an open item in mode dnd: skip"
+check "$(line "$T/out-m" m-overruled)" "skip: asks (docs/overruled-m.md: memo overruled — lands once nothing is open)" "rule M refuses an overrule in mode dnd"
 check "$(line "$T/out-m" m-stray)" "skip: asks (TODO.md: - [ ])" "  an asks line outside a D-list doc: skip, whatever the mode"
 check "$(line "$T/out-m" m-bin)" "skip: binary (docs/blob.bin)" "never a binary, whatever the mode"
 check "$(line "$T/out-m" m-start-rec)" "start (M)" "a later --start record (autofinish's own launch) does not hide the build run's mode"
