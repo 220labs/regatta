@@ -10,6 +10,17 @@
   `off` turns it off on a host (a key, since helm's poll carries no variable of the owner's shell; `KEEL_WATCH_AUTO=0`
   only for one shell), and `install.sh --remove` on an armed host says the next pass writes it again; a job that
   watches another armed file is left alone, as `--arm`'s load did.
+- `keel light`: an item marked `Pick: any` of two or three options goes as a `multiSelect: true` questionnaire with
+  each recommended chip tagged in listed order and a `None of these` chip last (`light_check`, `light_plan`,
+  `light_options`; a fourth option, a non-set recommendation, a dated malformed `Pick:` line, an unmarked emphasized
+  multi-letter pick, or a chip label holding `, ` or colliding with `None of these` goes to the page, and
+  `light_question` skips a `Pick:` mark without dropping a sentence under it). `light_write` matches comma-joined or
+  list-shaped ticked labels whole, writes letters in listed order (`A + C — <label>; <label>`) or
+  `none — None of these` when `None of these` stands alone, marks `None of these` ticked beside an option, a chip
+  ticked beside `Other`, or an ambiguous or repeated chip match as `Conflicting — …` (reopened at intake, never routed
+  through `Other —`), keeps pure free text under `Other — …`, and refuses a `multiSelect` mode mismatch between the
+  transcript and the doc or an unattended caller (`CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED`,
+  `AUTOFINISH_CALLER_UNATTENDED`, as `--check` and `--plan` do) (keel-answer-shapes S4).
 - `sheep pull --write` and `sheep wait` commit a page take-in on a `claude/*` branch themselves, as the owner's: the
   file alone, through serve's compare-and-swap commit road, with the plumbed road's `Saved-By:`, `Saved-Items:` and
   `Taken-By:` trailers and no agent's. A session's own commit of the take-in carried its agent trailer, so

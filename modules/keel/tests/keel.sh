@@ -32,7 +32,7 @@ export SPACESHEEP_CONFIG_DIR="$T/ss-config"
 # then owes no form, so ten cases failed there and nowhere else (2026-10-09). The cases that want
 # it set it per call. CLAUDE_CODE_ENTRYPOINT=sdk-cli (a Remote Control session running the suite)
 # keeps every link https the same way, so the mirror's cases would fail there (review, 2026-10-16).
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_ENTRYPOINT
 # a session's own id: `keel line` subscribes it (lookout-realtime S4), and the cases that want one set it per call
 unset CLAUDE_CODE_SESSION_ID
 # A CI job's BASH_ENV may re-export the job's PATH in every non-interactive bash (CircleCI's did until
@@ -6537,6 +6537,359 @@ check "$(owed_course "$ST/lit/docs/d.md")" "every D-item is answered in chat (Ga
 grep -v '^Gate: light' "$ST/lit/docs/d.md" > "$ST/lit/docs/e.md"
 check "$(owed_course "$ST/lit/docs/e.md")" "None" \
   "…but an answered doc with no light gate still owes it (an old-shape doc's answers are pre-filled picks)"
+
+echo "light — keel-answer-shapes S4: Pick: any with multiSelect, None of these, and whole-label mapping"
+lsetdoc() {  # FILE REC [FOUR] — one Pick: any item over 3 (or 4) options, light_probe.py's shape
+  { echo "# Fixture — light (proposal, 2026-11-25)"; echo
+    echo 'Written by `Claude` (Opus 5.5, `high`) on 2026-11-25 for "t".'; echo
+    echo "## Decisions"; echo
+    echo "- **D1 — Which checks join the nightly.** Each stands alone."
+    echo "  - A — the Linux share — run on Linux"
+    echo "  - B — the Mac share — run on a Mac"
+    echo "  - C — the twin's gate — run on the twin"
+    [ -n "${3:-}" ] && echo "  - D — the nightly digest — send the digest"
+    echo
+    echo "  | | Gets | Costs or risks | Outcome when |"
+    echo "  | --- | --- | --- | --- |"
+    for l in A B C ${3:+D}; do echo "  | $l | a gain | a cost | at the landing |"; done
+    echo; echo "  Pick: any"; echo "  Reversible: yes"; echo
+    echo "  ➤ Recommended: $2"; echo; echo "  ➤ Answer:"; echo
+    echo "---"; echo; echo "## Open feedback"; } > "$1"
+}
+lsetdoc "$LT/set3.md" "A + C"
+"$B/keel" light "$LT/set3.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "0" "Pick: any, 3 options, A + C recommended: light"
+has "$LT/c.out" "light — 1 open D-item, 1 call; surface terminal" "…one call"
+lsetdoc "$LT/set3c.md" "A, C"
+"$B/keel" light "$LT/set3c.md" --check > /dev/null; check "$?" "0" "Pick: any, A, C recommended (light_probe.py): --check passes"
+lsetdoc "$LT/set4.md" "A + C" four
+"$B/keel" light "$LT/set4.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "1" "C2: Pick: any with 4 options goes to the page (None of these takes the fourth slot)"
+has "$LT/c.out" "C2 options: D1 has 4" "…names the count"
+has "$LT/c.out" "None of these is the fourth chip" "…and why"
+cp "$LT/set3.md" "$LT/set1.md"; sedi '/^  - [BC] — /d; /^  | [BC] |/d' "$LT/set1.md"
+"$B/keel" light "$LT/set1.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "1" "C2: Pick: any with 1 option is not light"
+for badrec in "A, then C" "all" "A + Z"; do
+  lsetdoc "$LT/badrec.md" "$badrec"
+  "$B/keel" light "$LT/badrec.md" --check > "$LT/c.out"; rc=$?
+  check "$rc" "1" "C3: Pick: any with '$badrec' recommended is refused"
+  has "$LT/c.out" "is no set of its options" "…saying it is no set"
+done
+cp "$LT/set3.md" "$LT/comma-lab.md"
+sedi 's/the Linux share — run/the Linux, Mac share — run/' "$LT/comma-lab.md"
+"$B/keel" light "$LT/comma-lab.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "1" "C3: a Pick: any chip label holding ', ' is refused"
+has "$LT/c.out" "holds \`, \`" "…naming the delimiter"
+cp "$LT/set3.md" "$LT/none-lab.md"
+sedi 's/the Mac share — run/None of these — run/' "$LT/none-lab.md"
+"$B/keel" light "$LT/none-lab.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "1" "C3: a Pick: any chip label colliding with None of these is refused"
+has "$LT/c.out" "collides with None of these" "…saying so"
+REGATTA_UNATTENDED=1 "$B/keel" light "$LT/set3.md" --check > "$LT/c.out"; rc=$?
+check "$rc" "1" "C4: REGATTA_UNATTENDED is refused by --check"
+has "$LT/c.out" "C4 attended: REGATTA_UNATTENDED is set" "…naming REGATTA_UNATTENDED"
+REGATTA_UNATTENDED=1 "$B/keel" light "$LT/set3.md" --plan --review light-ok > /dev/null 2>&1; check "$?" "1" "…and by --plan"
+
+cat > "$LT/mixed.md" <<'EOF'
+# Mixed questionnaire (proposal, 2026-11-25)
+
+Written by `Claude` (Opus 5.5, `high`) on 2026-11-25 for "t".
+
+## Decisions
+
+- **D1 — Which checks join.**
+  Pick: any
+  - A — the Linux share — run on Linux
+  - B — the Mac share — run on a Mac
+  - C — the twin's gate — run on the twin
+
+  Reversible: yes
+
+  ➤ Recommended: A + C
+
+  ➤ Answer:
+
+- **D2 — Which host runs first.** Pick one host.
+  - A — the Linux share — run on Linux
+  - B — the Mac share — run on a Mac
+  - C — the twin's gate — run on the twin
+
+  Reversible: yes
+
+  ➤ Recommended: B
+
+  ➤ Answer:
+
+- **D3 — Extra notifications.** Optional hooks.
+  - A — mail — send mail
+  - B — pager — page the desk
+
+  Pick: any
+  Reversible: yes
+
+  ➤ Recommended: none
+
+  ➤ Answer:
+
+---
+
+## Open feedback
+EOF
+lplan "$LT/mixed.md"
+cat > "$LT/plan_check.py" <<'PY'
+import json, sys
+qs = json.load(open(sys.argv[1]))["calls"][0]["questions"]
+print("multi:", [q["multiSelect"] for q in qs])
+print("q1:", qs[0]["question"])
+print("d1:", [o["label"] for o in qs[0]["options"]])
+print("d2:", [o["label"] for o in qs[1]["options"]])
+print("d3:", [o["label"] for o in qs[2]["options"]])
+PY
+python3 "$LT/plan_check.py" "$LT/plan.json" > "$LT/mp.out"
+has "$LT/mp.out" "multi: [True, False, True, False]" "--plan: multiSelect True on Pick: any items, False on pick-one and Feedback"
+has "$LT/mp.out" "q1: D1 — Which checks join." "…Pick: any right under the title never leaks into the question text"
+has "$LT/mp.out" "d1: ['the Linux share (Recommended)', 'the Mac share', \"the twin's gate (Recommended)\", 'None of these']" \
+  "…D1: listed order, every recommended chip tagged, None of these last (4 chips)"
+has "$LT/mp.out" "d2: ['the Mac share (Recommended)', 'the Linux share', \"the twin's gate\"]" \
+  "…D2 (unmarked): recommended chip first, no None of these (3 chips)"
+has "$LT/mp.out" "d3: ['mail', 'pager', 'None of these (Recommended)']" \
+  "…D3 (Recommended: none): None of these tagged and last (3 chips)"
+
+# light_probe.py's transcript: multiSelect true, two chips ticked (comma-joined), read back and committed in a repo
+cat > "$LT/probe_tr.py" <<'PY'
+import json, sys
+plan = json.load(open(sys.argv[1]))
+asked = {"questions": [plan["calls"][0]["questions"][0]]}
+q = asked["questions"][0]["question"]
+opts = asked["questions"][0]["options"]
+ans = ", ".join([opts[0]["label"], opts[2]["label"]])
+recs = [
+    {"timestamp": "2026-11-25T18:00:00Z", "sessionId": "s1", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "tu1", "name": "AskUserQuestion", "input": asked}]}},
+    {"timestamp": "2026-11-25T18:00:40Z", "sessionId": "s1", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "tu1", "content": "answered"}]},
+     "toolUseResult": {"questions": asked["questions"], "answers": {q: ans}}},
+]
+open(sys.argv[2], "w").write("\n".join(json.dumps(r) for r in recs) + "\n")
+PY
+cp "$LT/set3.md" "$LT/probe.md"; lplan "$LT/probe.md"
+python3 "$LT/probe_tr.py" "$LT/plan.json" "$LT/tr/proj/s1.jsonl"
+KEEL_TRANSCRIPTS="$LT/tr" "$B/keel" light "$LT/probe.md" --write --why "a probe" --review light-ok --session s1 > "$LT/pw.out"; rc=$?
+check "$rc" "0" "light_probe.py's transcript: --write exits 0"
+check "$(lans "$LT/probe.md")" \
+  "D1 Taken in chat (Sam, 2026-11-25 18:00Z): A + C — the Linux share (Recommended); the twin's gate (Recommended)" \
+  "…writes A + C in listed order with the whole ticked labels joined by '; ' (R3, R18)"
+lacks "$LT/pw.out" "reopened" "…nothing reopened"
+cat > "$LT/pstate.py" <<'PY'
+import json, sys
+d = json.load(sys.stdin)
+i = d["items"][0]
+print(d["gate"]["mode"], i["pick_mode"], i["pick"], i["set"], i["answered"], i["settled"], i["reopened"])
+PY
+check "$("$B/keel" parse "$LT/probe.md" | python3 "$LT/pstate.py")" "light any set ['A', 'C'] True True False" \
+  "…parse: Gate light, pick_mode any, class set, letters ['A', 'C'], answered and settled"
+mkrepo litset "# Test repository"
+cp "$LT/set3.md" "$ST/litset/docs/d.md"
+sg "$ST/litset" add docs; scommit "$ST/litset" 2026-11-25T17:55:00Z -m "Design: pick-any" -m "Claude-Session: abc12345"
+sg "$ST/litset" push -q origin claude/x 2>/dev/null
+KEEL_TRANSCRIPTS="$LT/tr" "$B/keel" light "$ST/litset/docs/d.md" --write --why "Sam: --light" --review light-ok --session s1 > /dev/null; rc=$?
+check "$rc" "0" "…--write on a Pick: any doc in a repo"
+sg "$ST/litset" add docs; scommit "$ST/litset" 2026-11-25T18:01:00Z -m "Docs: set taken in chat" -m "Claude-Session: abc12345"
+S=$(MEMO_NOW=2026-11-25T19:00:00Z status litset)
+check "$(field "$S" verdict) $(field "$S" picks) $(field "$S" sets) $(field "$S" held) $(rv "$S" word) $(rv "$S" taken)" \
+  "answered {'D1': 'set'} {'D1': ['A', 'C']} [] reviewed 0" \
+  "…status --json: answered, picks set, sets ['A', 'C'], held [], reviewed, 0 taken"
+check "$(owed_course "$ST/litset/docs/d.md")" "every D-item is answered in chat (Gate: light) — nothing left for a form" \
+  "…and line_plan owes no form"
+
+# R3, R18, R20 edge cases: reverse tick order, None alone vs mixed, duplicate/prefix/comma-no-space/semicolon labels,
+# partial/All/splice/typed-Other, annotations, multiSelect mismatch, and unattended --write refusal
+cat > "$LT/edges.py" <<'PY'
+import contextlib, importlib.machinery as M, importlib.util as U, io, json, os, subprocess, sys
+from pathlib import Path
+
+keel, lt = sys.argv[1], Path(sys.argv[2])
+tr = lt / "tr" / "proj"
+_spec = U.spec_from_loader("keel_mod", M.SourceFileLoader("keel_mod", keel))
+_keel = U.module_from_spec(_spec)
+_spec.loader.exec_module(_keel)
+
+class _Res:
+    def __init__(self, rc, out, err):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+def run_keel(*args, extra_env=None):
+    saved = dict(os.environ)
+    os.environ.update(KEEL_TRANSCRIPTS=str(lt / "tr"), CLAUDE_CODE_SESSION_ID="esess")
+    if extra_env:
+        os.environ.update(extra_env)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = _keel.main(list(args))
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else 1
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    return _Res(rc, out.getvalue(), err.getvalue())
+
+def ask_write(doc_text, answer, multi=True, note=None, name="e.md"):
+    p = lt / name
+    p.write_text(doc_text)
+    pl = run_keel("light", str(p), "--plan", "--review", "light-ok")
+    if pl.returncode == 0:
+        q = json.loads(pl.stdout)["calls"][0]["questions"][0]
+    else:
+        parsed = json.loads(run_keel("parse", str(p)).stdout)["items"][0]
+        q = {"question": "%s — %s" % (parsed["id"], parsed["title"]), "header": "D1 test", "multiSelect": multi, "options": []}
+    q = dict(q, multiSelect=multi)
+    tur = {"questions": [q], "answers": {q["question"]: answer}}
+    if note:
+        tur["annotations"] = {q["question"]: {"notes": note}}
+    recs = [
+        {"timestamp": "2026-11-25T18:00:00Z", "sessionId": "esess",
+         "message": {"content": [{"type": "tool_use", "id": "u1", "name": "AskUserQuestion", "input": {"questions": [q]}}]}},
+        {"timestamp": "2026-11-25T18:00:30Z", "sessionId": "esess",
+         "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "content": "answered"}]},
+         "toolUseResult": tur},
+    ]
+    (tr / "esess.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    w = run_keel("light", str(p), "--write", "--why", "edge", "--review", "light-ok")
+    parsed = json.loads(run_keel("parse", str(p)).stdout)["items"][0]
+    return w, p.read_text(), parsed
+
+base = (lt / "set3.md").read_text()
+
+# 1. Reverse tick order (comma-joined string and list-shaped toolUseResult) -> canonical listed order A + C
+for ans in ("the twin's gate (Recommended), the Linux share (Recommended)",
+            ["the twin's gate (Recommended)", "the Linux share (Recommended)"]):
+    w, _, it = ask_write(base, ans)
+    assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["A", "C"], (ans, it)
+    assert it["answer"].endswith("A + C — the Linux share (Recommended); the twin's gate (Recommended)"), it["answer"]
+w_empty, raw_empty, _ = ask_write(base, [], name="empty_list.md")
+assert w_empty.returncode == 3 and raw_empty == base and "no answer to it in the result" in w_empty.stdout, w_empty.stdout
+
+# 2. None of these alone (both untagged and Recommended: none) -> set []
+w, _, it = ask_write(base, "None of these")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == [] and it["answered"] and not it["reopened"], it
+assert it["answer"].endswith("none — None of these"), it["answer"]
+none_rec = base.replace("➤ Recommended: A + C", "➤ Recommended: none")
+w, _, it = ask_write(none_rec, "None of these (Recommended)")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == [] and it["answered"], it
+assert it["answer"].endswith("none — None of these (Recommended)"), it["answer"]
+
+# 3. None of these ticked alongside an option (either order, even when the option label is "Yes") -> none, reopened
+yes_doc = (base.replace("the Linux share — run on Linux", "Yes — run on Linux")
+               .replace("➤ Recommended: A + C", "➤ Recommended: none"))
+for ans in ("Yes, None of these (Recommended)", "None of these (Recommended), Yes"):
+    w, raw, it = ask_write(yes_doc, ans)
+    assert w.returncode == 0 and it["pick"] == "none" and not it["answered"] and it["reopened"], (ans, it)
+    assert "Conflicting — " + ans in it["answer"], it["answer"]
+    assert "reopened: D1 — the chat answer picks no listed option" in w.stdout, w.stdout
+    assert "answers again with any of A, B, C joined by a plus" in raw, raw
+
+# 4. Duplicate labels, prefix labels, comma-without-space ("1,000 rows"), and semicolon ("one; two")
+dup = (base.replace("the Linux share — run on Linux", "Yes — Linux")
+           .replace("the Mac share — run on a Mac", "No — Mac")
+           .replace("the twin's gate — run on the twin", "Yes — twin"))
+w, _, it = ask_write(dup, "C · Yes (Recommended), A · Yes (Recommended)")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["A", "C"], it
+pref = (base.replace("the Linux share — run on Linux", "Files — base")
+            .replace("the Mac share — run on a Mac", "Files on Mac — extended"))
+w, _, it = ask_write(pref, "Files on Mac")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["B"], it
+w, _, it = ask_write(pref, "Files on Mac, Files (Recommended)")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["A", "B"], it
+punc = (base.replace("the Linux share — run on Linux", "1,000 rows — batch")
+            .replace("the twin's gate — run on the twin", "one; two — split"))
+(lt / "punc.md").write_text(punc)
+assert run_keel("light", str(lt / "punc.md"), "--check").returncode == 0
+w, _, it = ask_write(punc, "1,000 rows (Recommended), one; two (Recommended)")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["A", "C"], it
+
+# 5. Partial label, "All of the above", substring splice -> Other, reopened; chip + Other -> Conflicting, reopened (never
+#    misread as recommended or none); typed "A + C" or "A, C" or "none" alone in Other -> Other, set
+splice_doc = (base.replace("the Linux share — run on Linux", "Mac — first")
+                  .replace("the Mac share — run on a Mac", "Linux — second"))
+for doc_t, ans in [(base, "the Linux"), (base, "All of the above"), (splice_doc, "MaLinuxc")]:
+    w, _, it = ask_write(doc_t, ans)
+    assert w.returncode == 0 and it["pick"] == "none" and it["reopened"] and "Other — " + ans in it["answer"], (ans, it)
+yes_b_doc = (base.replace("the Linux share — run on Linux", "Yes — run on Linux")
+                 .replace("➤ Recommended: A + C", "➤ Recommended: B + C"))
+for doc_t, ans in [(base, "the Linux share (Recommended), weekdays only"),
+                   (none_rec, "None of these (Recommended), please"),
+                   (base, "None of these, for now"),
+                   (base, "None of these, "),
+                   (none_rec, "None of these (Recommended), "),
+                   (yes_b_doc, "Yes, "),
+                   (yes_b_doc, "  Yes,   "),
+                   (yes_b_doc, ", Yes"),
+                   (yes_b_doc, "Yes, please"),
+                   (yes_b_doc, "Yes, as recommended"),
+                   (yes_b_doc, ["Yes", "please"])]:
+    w, _, it = ask_write(doc_t, ans)
+    shown = (", ".join(ans) if isinstance(ans, list) else ans).strip()
+    assert w.returncode == 0 and it["pick"] == "none" and it["reopened"] and "Conflicting — " + shown in it["answer"], (ans, it)
+many = "Yes, " * 1200 + "Yes"
+assert _keel.light_ticks(many, [("A", "Yes — a"), ("B", "No — b")]) == "Conflicting — " + many
+w, _, it = ask_write(yes_b_doc, many)
+assert w.returncode == 0 and it["pick"] == "none" and it["reopened"] and "Conflicting — " + many in it["answer"], it
+for ans, want in [("A + C", ["A", "C"]), ("A, C", ["A", "C"]), (["A + C"], ["A", "C"]), ("none", [])]:
+    w, _, it = ask_write(base, ans)
+    shown = ", ".join(ans) if isinstance(ans, list) else ans
+    assert w.returncode == 0 and "Other — " + shown in it["answer"] and it["pick"] == "set" and it["set"] == want, (ans, it)
+
+# 6. Signed annotation note beside a multi-chip tap stays set and never reopens; Pick: any above a body sentence keeps the sentence
+w, _, it = ask_write(base, "the Linux share (Recommended), the twin's gate (Recommended)", note="cap at 20 min")
+assert w.returncode == 0 and it["pick"] == "set" and it["set"] == ["A", "C"] and not it["reopened"], it
+assert "**Sam, 2026-11-25:** cap at 20 min" in it["answer"], it["answer"]
+mark_first = (base.replace("  Pick: any\n", "")
+                  .replace("- **D1 — Which checks join the nightly.** Each stands alone.\n",
+                           "- **D1 — Which checks join the nightly.**\n  Pick: any\n  Each stands alone.\n"))
+(lt / "mf.md").write_text(mark_first)
+mf_q = json.loads(run_keel("light", str(lt / "mf.md"), "--plan", "--review", "light-ok").stdout)["calls"][0]["questions"][0]
+assert mf_q["question"] == "D1 — Which checks join the nightly. Each stands alone." and mf_q["multiSelect"] is True, mf_q
+
+# 7. multiSelect mismatch between transcript and doc (both ways, and non-boolean) -> exit 3, nothing written; dated Pick: typo & **A + C**
+w, raw, _ = ask_write(base, "the Linux share (Recommended)", multi=False, name="mm1.md")
+assert w.returncode == 3 and raw == base and "multiSelect=False" in w.stdout, (w.returncode, w.stdout)
+w, raw, _ = ask_write(base, "the Linux share (Recommended)", multi="false", name="mm_str.md")
+assert w.returncode == 3 and raw == base and "multiSelect='false'" in w.stdout, (w.returncode, w.stdout)
+unmarked = base.replace("  Pick: any\n", "").replace("➤ Recommended: A + C", "➤ Recommended: A")
+w, raw, _ = ask_write(unmarked, "the Linux share (Recommended)", multi=True, name="mm2.md")
+assert w.returncode == 3 and raw == unmarked and "multiSelect=True" in w.stdout, (w.returncode, w.stdout)
+bad_mark = base.replace("  Pick: any\n", "  Pick: multiple\n").replace("➤ Recommended: A + C", "➤ Recommended: A")
+(lt / "badmark-2026-12-05.md").write_text(bad_mark)
+bm = run_keel("light", str(lt / "badmark-2026-12-05.md"), "--check")
+assert bm.returncode == 1 and "is no pick mark" in bm.stdout, (bm.returncode, bm.stdout)
+emph_two = base.replace("  Pick: any\n", "").replace("➤ Recommended: A + C", "➤ Recommended: **A + C**")
+(lt / "emph.md").write_text(emph_two)
+em = run_keel("light", str(lt / "emph.md"), "--check")
+assert em.returncode == 1 and "is not one option" in em.stdout, (em.returncode, em.stdout)
+
+# 8. R20: unattended --check, --plan and --write refused (all three markers), and no CLI flag takes raw answers
+p = lt / "unatt.md"
+p.write_text(base)
+for k in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+    c = run_keel("light", str(p), "--check", extra_env={k: "1"})
+    assert c.returncode == 1 and k in c.stdout, (k, c.returncode, c.stdout)
+    pl = run_keel("light", str(p), "--plan", "--review", "light-ok", extra_env={k: "1"})
+    assert pl.returncode == 1 and k in pl.stderr, (k, pl.returncode, pl.stderr)
+    u = run_keel("light", str(p), "--write", "--why", "x", "--review", "light-ok", extra_env={k: "1"})
+    assert u.returncode == 1 and k in u.stderr and p.read_text() == base, (k, u.returncode, u.stderr)
+for flag in ("--answers", "--answers-json"):
+    u = run_keel("light", str(p), "--write", "--why", "x", "--review", "light-ok", flag, "{}")
+    assert u.returncode == 2, (flag, u.returncode)
+sub = subprocess.run([sys.executable, keel, "light", str(p), "--write", "--why", "x", "--review", "light-ok", "--answers", "{}"],
+                     capture_output=True, text=True, timeout=30)
+assert sub.returncode == 2, sub.returncode
+print("s4-edges-ok")
+PY
+python3 "$LT/edges.py" "$B/keel" "$LT" > "$LT/edges.out" 2>&1; rc=$?
+check "$rc:$(cat "$LT/edges.out")" "0:s4-edges-ok" \
+  "S4 edges: listed order, None alone vs mixed, duplicate/prefix/punctuated labels, Other, notes, mode mismatch, R20"
 unset TERM_PROGRAM
 
 echo "figures: an Excalidraw figure's SVG shown as an image, sanitised; lint on a stale one; keel render (diagram-tools)"

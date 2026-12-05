@@ -17549,11 +17549,24 @@ def light_surface():
     return "vscode" if ep == "claude-vscode" or os.environ.get("TERM_PROGRAM") == "vscode" else "terminal"
 
 
-def light_check(text):
+NONE_DESCRIPTION = "Pick none of the listed options"
+
+
+def light_unattended() -> str:
+    """The unattended marker in the environment (`CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED`), else `""`."""
+    for k in (UNATTENDED_ENV, "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"):
+        if os.environ.get(k):
+            return k
+    return ""
+
+
+def light_check(text, path=None):
     """The reasons the open items may not go as a questionnaire — [] when they may. The mechanical half
     of the doc's classification: C1 size, C2's option count, C3 ready, C4 attended. C2's prose half (a
     `Reversible: no` option names its cost) and C5 (a decision that is a collaborator's too) are the skill's."""
     lines, _, open_items = light_open(text)
+    fence = fenced(lines)
+    pick_dated = doc_dated(path, PICK_SINCE)
     why = []
     if not open_items:
         why.append("nothing open — every D-item is answered")
@@ -17562,10 +17575,17 @@ def light_check(text):
                    % (len(open_items), LIGHT_MAX_ITEMS))
     errors = lint(text)[0]
     for it in open_items:
-        n = len(it["options"])
-        if not 2 <= n <= 4:
+        letters = [o[0] for o in it["options"]]
+        n = len(letters)
+        marked = pick_any(it)
+        if marked:
+            if not 2 <= n <= 3:
+                why.append("C2 options: %s has %d `- A — …` options, a pick-any chip question takes 2 or 3 "
+                           "(%s is the fourth chip)" % (it["id"], n, NONE_CHIP))
+        elif not 2 <= n <= 4:
             why.append("C2 options: %s has %d `- A — …` options, a chip question takes 2 to 4" % (it["id"], n))
         rec = " ".join((it["recommended"] or "").split())
+        lead_set = _set_lead(rec, article=True) if rec and not marked else None
         if nopick_marked(it, lines) and reopened(it, lines):   # rabbit-holes D3-A: not the session's to release
             # the second fix round, item 16: the re-ask stays on the owner's own roads, which commit as the owner; a tap
             # here is taken in by this session's commit, whose Picked. line the hold takes on trust (round 4's gap)
@@ -17579,13 +17599,31 @@ def light_check(text):
             why.append("C3 ready: %s has no ➤ Recommended: pick" % it["id"])
         elif CONDITIONAL_RE.search(rec):
             why.append("C3 ready: %s's pick is conditional (%s) — a probe nobody ran" % (it["id"], cap(rec, 60)))
-        elif TWO_PICK_RE.match(rec):
+        elif marked:
+            if n and rec_set(it) is None:
+                why.append("C3 ready: %s's pick (%s) is no set of its options" % (it["id"], cap(rec, 40)))
+        elif TWO_PICK_RE.match(rec) or (lead_set and len(lead_set[0]) > 1 and all(x in letters for x in lead_set[0])):
             why.append("C3 ready: %s's pick (%s) is not one option — a chip carries one" % (it["id"], cap(rec, 40)))
         elif n and not rec_letter(it):
             why.append("C3 ready: %s's pick (%s) names none of its options" % (it["id"], cap(rec, 40)))
+        if marked:
+            for _, lab, _ in _base_chips(it["options"]):
+                if ", " in lab:
+                    why.append("C3 ready: %s's chip label (%s) holds `, ` — multi-select answers are comma-joined"
+                               % (it["id"], lab))
+                elif lab.lower() == NONE_CHIP.lower():
+                    why.append("C3 ready: %s's chip label (%s) collides with %s" % (it["id"], lab, NONE_CHIP))
+        if pick_dated:
+            own_end = it["answer_line"] if it["answer_line"] is not None else it["end"]
+            for k in range(it["start"] + 1, own_end):
+                if not fence[k] and PICK_LINE_RE.match(lines[k]) and not PICK_MARK_RE.match(lines[k]):
+                    why.append("C3 ready: %s (line %d): `%s` is no pick mark — write `Pick: any` on a line of its own "
+                               "above `Reversible:` (any of the options, or none), or nothing (one of them)"
+                               % (it["id"], k + 1, " ".join(lines[k].split())[:40]))
         why += ["C3 ready: " + e for e in errors if e.startswith(it["id"] + " (")]
-    if os.environ.get(UNATTENDED_ENV):
-        why.append("C4 attended: %s is set — an unattended run relays instead (bin/ask relay)" % UNATTENDED_ENV)
+    unatt = light_unattended()
+    if unatt:
+        why.append("C4 attended: %s is set — an unattended run relays instead (bin/ask relay)" % unatt)
     return why
 
 
@@ -17621,6 +17659,10 @@ def light_question(it):
             continue
         if OPTION_RE.match(l) or REVERSIBLE_RE.match(l):
             break
+        if PICK_MARK_RE.match(l):
+            if first:
+                break
+            continue
         first.append(l.strip())
     para = plain(" ".join(first))
     m = re.match(r"^(.+?[.!?)])(?:\s|$)", para)
@@ -17637,13 +17679,26 @@ def light_header(it):
     return ("%s %s" % (it["id"], word.strip("-")))[:LIGHT_HEADER].rstrip()
 
 
-def light_options(it):
-    """[(letter, label, description)] in chip order: the Recommended option first, tagged (L3). A label
-    two options share gets its letter, so a tap maps back to exactly one."""
-    chips = [(o[0],) + option_chip(o[0], o[1]) for o in it["options"]]
+def _base_chips(options: list) -> list:
+    """[(letter, label, description)] before Recommended tagging or ordering; duplicate labels get their letter."""
+    chips = [(o[0],) + option_chip(o[0], o[1]) for o in options]
     labels = [c[1] for c in chips]
     if len(set(labels)) < len(labels):
         chips = [(c[0], "%s · %s" % (c[0], c[1]), c[2]) for c in chips]
+    return chips
+
+
+def light_options(it):
+    """[(letter, label, description)] in chip order: the Recommended option first, tagged (L3) on a pick-one item;
+    listed order with each recommended chip tagged and `None of these` last on a `Pick: any` item (R18). A label
+    two options share gets its letter, so a tap maps back to exactly one."""
+    chips = _base_chips(it["options"])
+    if pick_any(it):
+        rs = rec_set(it)
+        tagged = [(c[0], c[1] + (RECOMMENDED_TAG if rs and c[0] in rs else ""), c[2]) for c in chips]
+        if 1 <= len(tagged) <= 3:
+            tagged.append(("none", NONE_CHIP + (RECOMMENDED_TAG if rs == () else ""), NONE_DESCRIPTION))
+        return tagged
     rec = rec_letter(it)
     chips.sort(key=lambda c: c[0] != rec)
     return [(c[0], c[1] + (RECOMMENDED_TAG if c[0] == rec else ""), c[2]) for c in chips]
@@ -17657,13 +17712,81 @@ def light_letter(label, options):
     return hits[0] if len(hits) == 1 else None
 
 
+def _has_chip_token(raw: str, cands: dict) -> bool:
+    """`raw` carries a chip label from `cands` as a `, `-delimited piece (a chip ticked beside `Other`)."""
+    return any(raw.startswith(s + ", ") or raw.endswith(", " + s) or (", " + s + ", ") in raw for s in cands)
+
+
+def light_ticks(answer: object, options: list) -> str:
+    """The box payload `light_write` records for a `Pick: any` questionnaire answer (R3, R18), comma-joined or a list:
+    `A + C — <label A>; <label C>` in listed option order when every ticked label matches whole and `None of these`
+    was not ticked; `none — <None label>` when `None of these` stood alone; `Conflicting — <answer>` when `None of
+    these` was ticked beside an option, a chip was ticked beside `Other`, or chip labels matched ambiguously or twice;
+    `Other — <answer>` otherwise."""
+    items = [str(x).strip() for x in answer] if isinstance(answer, list) else None
+    text = ", ".join(items) if items is not None else str(answer)
+    raw = text.strip()
+    base = _base_chips(options)
+    cands: dict = {}
+    for l, lab, _ in base:
+        for s in (lab, lab + RECOMMENDED_TAG):
+            cands.setdefault(s, []).append(l)
+    for s in (NONE_CHIP, NONE_CHIP + RECOMMENDED_TAG):
+        cands.setdefault(s, []).append("none")
+    if items is not None:
+        if any(s not in cands for s in items):
+            ways: list = []
+        elif any(len(cands[s]) > 1 for s in items):
+            ways = [None, None]
+        else:
+            ks = [cands[s][0] for s in items]
+            ways = [None if len(set(ks)) != len(ks) else tuple(zip(ks, items))]
+    elif not raw:
+        ways = []
+    else:
+        dp: dict = {0: [()]}
+        for i in range(len(raw)):
+            parses = dp.get(i)
+            if not parses:
+                continue
+            for s, keys in cands.items():
+                if not s or not raw.startswith(s, i):
+                    continue
+                end = i + len(s)
+                nxt = end if end == len(raw) else (end + 2 if raw.startswith(", ", end) else -1)
+                if nxt < 0:
+                    continue
+                bucket = dp.setdefault(nxt, [])
+                for p in parses:
+                    for k in keys:
+                        if len(bucket) > 1:
+                            break
+                        bucket.append(None if p is None or any(pk == k for pk, _ in p) else p + ((k, s),))
+        ways = dp.get(len(raw), [])
+    if not ways:
+        if (items is not None and len(items) > 1) or any(
+                _has_chip_token(t, cands) for t in (text, text.lstrip(), text.rstrip(), raw)):
+            return "Conflicting — %s" % raw
+        return "Other — %s" % raw
+    if len(ways) > 1 or ways[0] is None:
+        return "Conflicting — %s" % raw
+    picked = list(ways[0])
+    keys = [k for k, _ in picked]
+    if "none" in keys:
+        return ("none — %s" % picked[0][1]) if len(picked) == 1 else ("Conflicting — %s" % raw)
+    order = {l: idx for idx, (l, _) in enumerate(options)}
+    picked.sort(key=lambda x: order[x[0]])
+    body = "%s — %s" % (set_text([k for k, _ in picked]), "; ".join(s for _, s in picked))
+    return body if _set_tap(body, options, [o[0] for o in options]) is not None else ("Conflicting — %s" % raw)
+
+
 def light_plan(text):
     """The AskUserQuestion calls, in order: three open items per call (D4, revised), Open feedback the last
     question of the last call. Each call is the tool's input, to be made exactly as printed."""
     _, _, open_items = light_open(text)
     calls = []
     for k in range(0, len(open_items), LIGHT_PER_CALL):
-        qs = [{"question": light_question(it), "header": light_header(it), "multiSelect": False,
+        qs = [{"question": light_question(it), "header": light_header(it), "multiSelect": pick_any(it),
                "options": [{"label": l, "description": d} for _, l, d in light_options(it)]}
               for it in open_items[k:k + LIGHT_PER_CALL]]
         calls.append({"questions": qs})
@@ -17775,7 +17898,7 @@ def light_cmd_check(memo, record=False):
     if not open_items:  # nothing to ask is no refusal: D1 (revised) re-runs the check unasked on a doc already answered
         print("%s: nothing open — every D-item is answered; nothing to ask" % p.name)
         return 0
-    why = light_check(text)
+    why = light_check(text, path=p)
     if not why:
         _, _, open_items = light_open(text)
         print("%s: light — %d open D-item%s, %d call%s; surface %s; `keel light --plan` prints them" % (
@@ -17812,10 +17935,15 @@ def light_write(memo, why, review=None, session=None):
     """L4: the taps from this session's transcript into the doc, through merge — never an answer typed.
     Every open item needs a result: one missing (never asked, declined, Esc, a timeout, a follow-up)
     writes nothing and exits 3, the memo path, as `yolo` does. A tapped label maps back to its letter
-    (`A — Voice Memos (Recommended)`); anything else the owner typed is `Other — <text verbatim>`. An
-    annotation goes under its item as `**<owner>, <date>:**`; Open feedback's Other text, its annotation and
+    (`A — Voice Memos (Recommended)`) or, on a `Pick: any` item (R18), to its letters in listed order
+    (`A + C — …; …`) or `none — None of these`; anything else the owner typed is `Other — <text verbatim>`.
+    An annotation goes under its item as `**<owner>, <date>:**`; Open feedback's Other text, its annotation and
     a typed `response` go under Open feedback (a response in a call without it, under that call's first
     item); a "No"-shaped label never does. One `Gate: light — …` line records how. Returns the exit code."""
+    unatt = light_unattended()
+    if unatt:
+        raise Stop("light --write: refused in an unattended session (%s=%s) — an unattended run relays instead "
+                   "(bin/ask relay)" % (unatt, os.environ[unatt]))
     light_review(review)
     p = Path(memo)
     text = p.read_text()
@@ -17833,31 +17961,41 @@ def light_write(memo, why, review=None, session=None):
         # L4: a question is the item's when it starts with its D-id, so a title fixed after --plan, or a
         # question the session reflowed, still finds its answer (finish review, 2026-10-19)
         lead = it["id"] + " —"
-        asked = [(ts, uid, x["question"]) for uid, (ts, inp) in uses.items()
-                 for x in inp.get("questions") or []
+        asked = [(ts, idx, q_idx, uid, x["question"], x.get("multiSelect"))
+                 for idx, (uid, (ts, inp)) in enumerate(uses.items())
+                 for q_idx, x in enumerate(inp.get("questions") or [])
                  if isinstance(x, dict) and isinstance(x.get("question"), str) and x["question"].startswith(lead)]
         if not asked:
             missing.append((it["id"], "never asked — no AskUserQuestion with its question (`keel light --plan`)"))
             continue
-        ts_use, uid, q = max(asked)
+        ts_use, _, _, uid, q, ms = max(asked)
         seen.add(uid)
         got = results.get(uid)
         tur = got[1] if got else {}
         a = (tur.get("answers") or {}).get(q) if isinstance(tur.get("answers"), dict) else None
-        if not got:
+        marked = pick_any(it)
+        valid_list = marked and isinstance(a, list) and bool(a) and all(isinstance(x, str) and x.strip() for x in a)
+        if ms not in (True, False, None) or bool(ms) != marked:
+            missing.append((it["id"], "asked with multiSelect=%r, item is %s — `keel light --plan` again"
+                            % (ms, "Pick: any" if marked else "pick-one")))
+        elif not got:
             missing.append((it["id"], "asked %s, no result on record (declined, Esc, or still open)" % utc(ts_use, "%H:%MZ")))
         elif tur.get("afkTimeoutMs"):
             missing.append((it["id"], "the dialog timed out (afkTimeoutMs): what was tapped is not an answer"))
         elif tur.get("followUp"):
             missing.append((it["id"], "%s asked a follow-up — answer it, then `keel light --plan` again" % WHO))
-        elif not isinstance(a, str) or not a.strip():
+        elif not ((isinstance(a, str) and a.strip()) or valid_list):
             missing.append((it["id"], "no answer to it in the result"))
         if missing and missing[-1][0] == it["id"]:
             continue
         used[uid] = (ts_use, got[0], tur)
-        a = a.strip()
-        letter = light_letter(a, it["options"])
-        take[it["id"]] = CHAT_ANSWER % (utc(got[0], "%Y-%m-%d %H:%MZ"), "%s — %s" % (letter or "Other", a))
+        if marked:
+            recorded = light_ticks([x.strip() for x in a] if valid_list else a, it["options"])
+        else:
+            s = a.strip()
+            letter = light_letter(s, it["options"])
+            recorded = "%s — %s" % (letter or "Other", s)
+        take[it["id"]] = CHAT_ANSWER % (utc(got[0], "%Y-%m-%d %H:%MZ"), recorded)
         n = note_of((tur.get("annotations") or {}).get(q) if isinstance(tur.get("annotations"), dict) else None)
         if n:
             notes.setdefault(it["id"], []).append((utc(got[0], "%Y-%m-%d"), n))
@@ -17917,8 +18055,10 @@ def light_write(memo, why, review=None, session=None):
         print("took %s: %s" % (k, take[k].split("\n")[0]))
     nopick = [it["id"] for it in after if it["id"] in take and nopick_marked(it, lines2)]
     if nopick:
-        print("reopened: %s — the answer typed in Other picks no listed option; the step after it waits for %s's new "
-              "Answer or a fresh architect's design pass" % (", ".join(nopick), WHO))
+        other_only = all(PICK_OTHER_RE.match(PICK_TAKEN_RE.sub("", take[i], count=1)) for i in nopick)
+        what = "the answer typed in Other" if other_only else "the chat answer"
+        print("reopened: %s — %s picks no listed option; the step after it waits for %s's new "
+              "Answer or a fresh architect's design pass" % (", ".join(nopick), what, WHO))
     if feedback:
         print("open feedback: %d note%s" % (len(feedback), "" if len(feedback) == 1 else "s"))
     elif not asked_fb:
@@ -23688,7 +23828,7 @@ def main(argv=None):
             if a.plan:
                 light_review(a.review)
                 text = Path(a.memo).read_text()
-                why = light_check(text)
+                why = light_check(text, path=Path(a.memo))
                 if why:
                     for w in why:
                         print("%s: not light — %s" % (Path(a.memo).name, w), file=sys.stderr)
