@@ -784,12 +784,17 @@ queue) and clone only where their `hosts` name. A fleet row is taken when its na
 host name; a row the sampler marks a builder counts for Regatta alone, and this host goes last.
 
 `yard-node up` grows a non-builder node's clones to the open scopes' repos the owner tenant (the one
-holding the configured vault) holds, beside its own scope and carry list as the render clones them
+holding the configured vault) holds, and to the open scopes' repos no tenant holds (`CLONES_OPEN`: left in no
+tenant on the node, open to every login of its walk as here; a Codex login a tenant confines stays off the node's
+fence while they ride or stand), beside its own scope and carry list as the render clones them
 (sparse paths kept, `hosts: []` left out); each added repo meets its explicit host and berth lists.
 The owner tenant reaches the node in the one tenancy handover (scope-anywhere's `tenants_payload`: each
 tenant holding a clone, under an opaque name, on stdin), trimmed to that expanded set,
 so employer seats stay outside those repos there as here; the plan rides beside it on stdin, and
-node-up writes it only once the handed tenancy holds every clone it adds. The initial boot keeps its
+node-up writes it only once the handed tenancy holds every clone it adds bar those `CLONES_OPEN` names, which it
+records (`clones.open`) and refuses to leave untenanted once the host gives them a tenant; a key a tenant later
+takes stays bound to it on the node (`CLONES_KEPT`) while its checkout stands past the expansion's fences (never
+cloned anew), and stays recorded in `clones.open` while the plan holds it. The initial boot keeps its
 rendered scope and carry list; builders keep their existing clone set. Unread or linked tenancy, a
 tenant of the node's own or walk-level tenants stop the expansion alone (a FAIL line naming what
 needs reconciliation; the rest of `up` still runs). `add --like` never copies queue-repos, and `up`

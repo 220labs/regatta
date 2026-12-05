@@ -54,8 +54,9 @@ Read `README.md` first: it is the chart. For an agent:
 - A node's owner tenancy must stand before its clone list expands (`tests/scope_hosts.py`): an unowned
   repo is open to every login in `account`, including an employer's seat. The owner tenant travels in the one
   tenancy handover (`TENANTS_HANDOVER`, opaque, on stdin), never a second road beside it: two copies of one tenant
-  holding the same repos close each other. node-up's step_expand writes the plan only once that handover holds every
-  clone it adds, and refuses unread, linked or node-own tenancy.
+  holding the same repos close each other. node-up's step_expand writes the plan only once that handover stands
+  (holding every non-open clone it adds, with untenanted open-scope repos named in `CLONES_OPEN` and left in no
+  tenant on the node), and refuses unread, linked or node-own tenancy.
 - `clock` (knowledge-layers S7) changes a live scheduler with `schedule` and `fire`: in a session,
   `list`, `check`, `board` and `--dry-run` only, unless the owner asked for the job. Like `yard-node`
   it is off the allowlist until listed and written as if public: hosts, labels, the workspace and the

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `yard-node up` (`node-open-clones`): `up_clones` and `expansion` now add open-scope repos that no tenant of the
+  tenants file holds beside the owner tenant's open-scope repos, still gated by `repo_host_policy` and excluding
+  confidential scopes (logins-fenced included), `hosts: []` and repos held by another tenant. The tenancy handover
+  leaves untenanted open-scope repos in no tenant on the node (open to every login of its walk, as on the Mac), and
+  `yard-node` passes them in `CLONES_OPEN` so `node-up.py`'s `step_expand` admits them once tenancy stands while still
+  refusing unlisted repos and malformed or node-own tenancy. Its landing review: node-up records the keys it admitted
+  open (`clones.open`) and refuses a later handover that leaves one neither open nor held while it stands checked out;
+  a tenant entry account reads as a folder (an empty, `.` or `..` segment) leaves nothing untenanted; a Codex login a
+  tenant confines is held off the node's fence while open repos ride; an added row no template takes is owed and left
+  out rather than failing the expansion; the tenants file is no longer read as untenanted when a second read fails.
+  Its second round: `up` reads the node's clones.open and keeps a standing open key a tenant now holds in the plan
+  (`CLONES_KEPT`, recorded while the plan holds it), so that tenant is handed and binds it (closed where it has no login
+  there) rather than the node refusing every up; a kept key passes up_clones' own fences (a confidential scope, `hosts:
+  []`, a host policy leaving the node out: owed, the owner moves it aside) and node-up never clones one anew; a key
+  the render's own rows now name is never loose; clones.open holds only what the current plan admits open and goes with
+  the expansion's mark; the Codex hold also covers a tenant whose confinement does not read and a node where an open
+  key still stands. Its fix round: `up` reads `clones.open` on every non-builder, non-confidential node `up`
+  (non-expanding and empty-handover ones included) and holds tenant-confined Codex logins off the fence in both
+  handover branches while any standing open key is untenanted, unbound in the plan, or `clones.open` fails to read;
+  `node.sh` also exercises `node-up.py`'s `CLONES_KEPT` handling directly.
+
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
 
