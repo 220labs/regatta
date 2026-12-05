@@ -14,6 +14,7 @@ T=$(mktemp -d); trap 'kill $RUNS 2>/dev/null; rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 RUNS=""
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
+unset MEMO_STATE_DIR   # keel's state: the scratch home's, never a caller's (the row's lookout field reads it)
 mkdir -p "$HOME" "$(cfg_own regatta)" "$(cfg_own wharf-runs)" "$T/projects"
 echo "$R" > "$(cfg_own home)"
 echo "$T/projects" > "$(cfg_own regatta/projects)"
@@ -133,6 +134,16 @@ check "$(CHECK_SLOTS=$'\xc2\xb2' python3 "$H" sample | j 'd["checks"]["cap"]')" 
 check "$(CHECK_SLOTS=03 python3 "$H" sample | j 'd["checks"]["cap"]')" "None" "a cap with a leading 0 reads null, as check refuses it (never room no check can use)"
 check "$(HOSTS_TOOL_DISPATCH_QUEUE="$T/none" python3 "$H" sample | j 'd["features"]')" "None" "no dispatch-queue to ask: features unknown (null), never none"
 check "$(HOSTS_TOOL_DISPATCH_QUEUE="$T/none" python3 "$H" sample | j '"protocol" in d')" "False" "  …and no protocol, never a guessed one"
+# lookout-dead-host: whether this host's keel lookout acts, the host rule's read (keel lookout armed)
+check "$(echo "$row" | j 'd["lookout"]')" "False" "lookout: keel's own answer on a host never armed (the scratch home): false"
+cat > "$T/bin/keel-live" <<'PY'
+import sys
+if sys.argv[1:] != ["lookout", "armed"]:
+    sys.exit("keel: the stand-in takes lookout armed only, not %s" % sys.argv[1:])
+print('{"armed": true, "live": true}')
+PY
+check "$(HOSTS_TOOL_KEEL="$T/bin/keel-live" python3 "$H" sample | j 'd["lookout"]')" "True" "  armed with a pass within the hour: true"
+check "$(HOSTS_TOOL_KEEL="$T/none" python3 "$H" sample | j 'd["lookout"]')" "None" "  no keel to ask: null, never false (keel's rule then keeps the old hand-over)"
 hasnt "$row" "$T" "the row names no path of this host"
 hasnt "$row" "session's own words" "the row carries no session text"
 hasnt "$row" "hidden" "the confidential run's topic is nowhere in the row"

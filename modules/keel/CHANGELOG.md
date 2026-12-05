@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The lookout no longer hands a doc's event to a host whose lookout does not act (lookout-dead-host, logbook
+  issue [lookout-dead-host]): the build hosts ran none, so every answer on a step's branch was deferred to a host that
+  never read it (nine cards on the laptop, 2026-12-04). `keel lookout armed` prints `{armed, live}`; lighthouse's
+  hosts sampler puts `live` on the host's row; the host rule reads it from `dispatch-queue hosts get --cached` and says
+  `dark` where a row says false. Then this host acts for that one without writing the branch: the run harness reads
+  there is hailed there (a Save left on the page), a stop is carded, a page mark posted here; with no run read there
+  the event waits, and once the run ends rule 3 acts here, an event deferred before the hosts ref said so included,
+  never `skipped`. A row with no field, or no row, keeps the old hand-over.
+- A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
+  the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
+  gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes
+  before an older row the branch names (lookout-subscriber's leftovers).
 - The lookout hails a doc's subscriber that is live on this host even when the host rule reads the branch's run
   elsewhere, and a doc two sessions handed over reaches the one the branch itself names first. A Save of D3-D5 on
   ci-solid's doc (2026-12-04 15:28) was gated to the build step's host, where a build step the doc's session had

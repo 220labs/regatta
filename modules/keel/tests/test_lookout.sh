@@ -148,6 +148,12 @@ EOF
 cat > "$T/bin/dispatch-queue" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/queue.log"
+# the hosts ref (lookout-dead-host): host-rows' rows, else none; any other hosts call is refused, as the real one's
+if [ "\$1" = hosts ]; then
+  [ "\$*" = "hosts get --cached" ] || { echo "dispatch-queue: the stand-in takes hosts get --cached only, not \$*" >&2; exit 2; }
+  cat "$T/host-rows" 2>/dev/null || echo '{"rows": {}}'
+  exit 0
+fi
 rc=\$(cat "$T/queue-rc" 2>/dev/null || echo 0)
 [ "\$rc" = 4 ] && { echo "unreadable: fleet (the home is down)"; exit 4; }
 [ -f "$T/queue-on" ] && { echo "fleet:k running on \$(cat "$T/queue-on")"; exit 3; }
@@ -3328,7 +3334,15 @@ check "$(( $(hails) - H0 ))" "1" "a step's run on another host, the doc's subscr
 has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BQ:docs/d.md#D1" "…to the subscriber, not left to buildbox's lookout"
 has <(tail -1 "$T/hail.log") "leave the branch to that run" "…read only: the run on buildbox holds the branch"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("host_rule", "").split(":")[0])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
-  "hailed the queue runs it on buildbox overridden" "…and the row says the host rule was overridden"
+  "told the queue runs it on buildbox overridden" "…and the row says the host rule was overridden, told (not settled: buildbox still owes the act)"
+H0=$(hails)
+lk --only "demo@$BQ:docs/d.md"
+check "$(( $(hails) - H0 ))" "0" "…the next pass: the subscriber is never told twice"
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it on buildbox: that host's lookout acts" \
+  "  …the event stays the run's host's, quiet"
+MEMO_NOW=$(( $(date +%s) + 7300 )) lk --only "demo@$BQ:docs/d.md"
+has "$T/out" "the queue runs it on buildbox, and nothing took it in 2h: its host may be asleep" "  …and OWNER_TTL after the tell, the card the plain hand-over gets"
+check "$(( $(hails) - H0 ))" "0" "  …still no second tell"
 session sessmain idle peer main
 H0=$(hails)
 gh_answer "$BQ" D2 "B"
@@ -3372,6 +3386,78 @@ check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]
   "committed False" "…its Save taken in, no host rule overridden"
 rm -f "$MEMO_STATE_DIR/lookout-subs.json"
 session sessguess idle
+
+# lookout-dead-host (2026-12-05): the queue's run sits on a host whose row on the hosts ref says its lookout does not
+# act. While no run of it is read there, the event waits here; once its run ends, rule 3 acts here, never `skipped`
+# for a lookout that never read it; a run harness reads there is hailed there from here, a Save left on the page for it
+BD=claude/laptop/2026-10-21-sub-dark
+doc "$BD" "Claude-Session: sessmain"   # a push harness accounts for: with no run, the rule reads none, not unseen
+pin "$BD" sp-dark
+asks "$BD=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-dark.txt"
+lk
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": true}}}' > "$T/host-rows"
+H0=$(hails)
+gh_answer "$BD" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "0" "a run on a host whose lookout acts (its hosts row): no hail from here"
+has "$T/out" "answer demo@$BD:docs/d.md D1 — gated · no live session for demo@$BD:docs/d.md D1 — the queue runs it on buildbox: that host's lookout acts" \
+  "…left to that host, as before"
+has "$T/queue.log" "hosts get --cached" "  …through dispatch-queue hosts get --cached, never a fetch"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+lk
+check "$(( $(hails) - H0 ))" "0" "its row says its lookout does not act, no run of it read there: no hail yet"
+has "$T/out" "the queue runs it on buildbox, whose lookout does not act; acted on from here once its run ends" "…the event waits here, no longer left to buildbox"
+rm -f "$T/queue-on"
+lk
+check "$(( $(hails) - H0 ))" "1" "…its run ended: rule 3 acts here, the branch's own session hailed"
+has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BD:docs/d.md#D1" "  …the trailer's session, live here"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("fallback"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "hailed its run on buildbox ended, and that host's lookout does not act" "  …the row saying why it was not skipped"
+echo buildbox > "$T/queue-on"
+session sessbuild idle buildbox "$BD"
+H0=$(hails)
+gh_answer "$BD" D2 "B"
+lk
+check "$(( $(hails) - H0 ))" "1" "a run harness reads on that host: hailed from here, as its own lookout would"
+has <(tail -1 "$T/hail.log") "sessbuild-0000-full --host buildbox --kind event --about demo:$BD:docs/d.md#D2" "  …the run there, over hail's --host"
+has <(tail -1 "$T/hail.log") "an answer landed on GitHub:" "  …with the plain answer text: that run holds the branch"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("proxy"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "hailed buildbox" "  …settled, the row naming the host it acted for"
+TIP0=$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)
+H0=$(hails)
+save sp-dark 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "1" "a Save while that run lives: its run hailed"
+has <(tail -1 "$T/hail.log") "a Save waits on the doc's page:" "  …told to take it in itself"
+check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)" "$TIP0" "  …never plumbed from here: the branch on origin unmoved"
+rm -f "$T/queue-on" "$T/host-rows"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessbuild"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# lookout-subscriber's landing review: a newer subscriber at work on the doc's branch itself comes before an older
+# row the branch names; and main's newest trailer, which the branch's history holds below its fork, names no row
+session sesswork idle laptop "$BR"
+sub "$BR" sessguess
+sub "$BR" sesswork
+check "$(resolved "$BR")" "idle sesswork laptop subscription row (keel line on laptop)" \
+  "a newer row whose session is at work on the branch: before the older row the branch's trailer names"
+session sesswork idle
+check "$(resolved "$BR")" "idle sessgues laptop subscription row (keel line on laptop)" "…once it is off the branch: the named row first again"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesswork"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+gitc "$P" commit -q --allow-empty -m "main's last landing" -m "Claude-Session: sessland"
+gitc "$P" push -q origin main 2>/dev/null
+BT=claude/laptop/2026-10-21-sub-maintrailer
+doc "$BT"
+session sessland idle
+session sessrlay idle
+sub "$BT" sessland
+sub "$BT" sessrlay
+check "$(resolved "$BT")" "idle sessrlay laptop subscription row (keel line on laptop)" \
+  "main's newest trailer below the branch's fork: no row it names is the branch's own, the newest row first"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d.pop(k) for k in ("sessland", "sessrlay")]; json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
 
 # a session that moved hosts: its row was written here, harness now reads it on the peer — that host's to hail
 BM=claude/laptop/2026-10-21-sub-moved
@@ -3974,6 +4060,25 @@ lk
 has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "a take 11 min old, never acted on: this host succeeds it"
 check "$(takes "$W")" "1 peer hail|2 laptop hail|acted laptop hail" "…take 2, then acted"
 check "$(( $(hails) - H0 ))" "1" "…one hail"
+
+# lookout-subscriber's leftovers with the take armed: a queued run never meets the override (its subscriber is not
+# told, nothing taken), and the override's read-only tell takes nothing on origin
+wbranch tk5 sesstk05
+rec sessq5 idle
+sub "$W" sessq5
+touch "$T/queue-queued"
+answer
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · no live session for demo@$W:docs/d.md D1 — the queue holds a run for it, not placed yet" \
+  "the take armed, a run queued, a subscriber here: a quiet gate"
+check "$(( $(hails) - H0 )) $(takes "$W")" "0 " "…nothing told, no take on origin"
+rm -f "$T/queue-queued"
+echo buildbox > "$T/queue-on"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — told" "…placed on another host: the subscriber told, read only"
+check "$(( $(hails) - H0 )) $(takes "$W")" "1 " "  …one tell, still no take: the run's host takes the event"
+rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
 
 # the rollout: a host whose pre-push hook predates the namespace fails closed, a card naming repos --hooks
 TPL="$B/../../wharf/templates/code/git-hooks/pre-push"

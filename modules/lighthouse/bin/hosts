@@ -109,7 +109,7 @@ def peer(name):
     if v:
         return Path(v)
     mod = {"dispatch": "wharf-runs", "dispatch-queue": "wharf-runs", "dispatch-rc": "wharf-runs", "headroom": "wharf-runs",
-           "account": "lighthouse"}.get(name)
+           "account": "lighthouse", "keel": "keel"}.get(name)
     if mod:
         p = Path(__file__).resolve().parents[2] / mod / "bin" / name
         if p.is_file():
@@ -865,6 +865,15 @@ def history(row, append=True):
     return hist
 
 
+def lookout_live(env):
+    """Whether this host's keel lookout acts (`keel lookout armed`'s `live`: armed, and a pass within the hour), or
+    None when keel did not answer. keel's host rule hands a doc's event to the host a branch's run is on only where
+    this says true, so a build host with no lookout no longer swallows the doc's answers (lookout-dead-host)."""
+    d = run_json("keel", "lookout", "armed", env=env)
+    v = d.get("live") if isinstance(d, dict) else None
+    return v if isinstance(v, bool) else None
+
+
 def sample(h=None, cap=None, logins=None, keep_history=True):
     h = host_here(h)
     env = {"DISPATCH_HOST": h}
@@ -919,6 +928,7 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     if builder_row():
         row["builder"] = True
     row["drain"] = drain_view(h, env)
+    row["lookout"] = lookout_live(env)
     # every live record's tree, the confined ones too: a count of cores, never a run's name
     shares = load_shares(share_roots(live))
     if shares is not None:

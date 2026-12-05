@@ -18623,6 +18623,8 @@ HAIL_TEXT = {"save": "a Save from the doc's page is on its branch: keel pull, th
              # overridden): it reads, and never writes the branch under that run (the landing review, 2026-12-05)
              "elsewhere": "the owner wrote on the doc's page while a run on another host holds its branch: keel sheep "
                           "threads, pull (no --write) or reply; leave the branch to that run",
+             "elsewhere-answer": "an answer landed on GitHub while a run on another host holds the doc's branch: keel "
+                                 "status reads it, keel sheep reply answers on the page; leave the branch to that run",
              "comment": "new comments on the doc's page: keel sheep threads, then keel sheep reply or keel sheep pull --write",
              "talk": "new words in a thread you talk in on the doc's page: keel sheep threads, then keel sheep reply",
              # routed comments S4, T1 under rule 1: the owner asked this run for work in a thread
@@ -19132,6 +19134,29 @@ def doc_subs(key, named=()):
     return [r for r in rows if mine(r["session"])] + [r for r in rows if not mine(r["session"])]
 
 
+def rows_at_work_first(refs, key, branch):
+    """session_refs' REFS with the subscription rows whose session harness reads live on the doc's own BRANCH first,
+    newest row first among them; the other rows and the guesses after them keep their order. doc_subs ranks the rows
+    the branch names (owner, trailer, run record) first, so a relaying sibling never wins, but that alone let an older
+    live session the branch names win over a newer subscriber at work on the branch itself, a session the owner
+    opened to carry the doc on (lookout-subscriber's landing review): where the branch is, the work is."""
+    n = 0
+    while n < len(refs) and refs[n][0].startswith("subscription row"):
+        n += 1
+    if n < 2:
+        return refs
+    at = {}
+    for r in subs_for(key):
+        at.setdefault(str(r.get("session")), r.get("at") if isinstance(r.get("at"), (int, float)) else 0)
+
+    def working(x):
+        rec = session_state(x[1])
+        return bool(rec and rec.get("state") in LIVE_STATES and rec.get("branch") == branch)
+    on = [x for x in refs[:n] if working(x)]
+    on.sort(key=lambda x: -at.get(x[1], 0))
+    return on + [x for x in refs[:n] if x not in on] + refs[n:]
+
+
 def subscriber_here(key, top, branch, ref, runs, here):
     """(harness record, source) of the first session a subscription row of doc `key` names that harness reads live,
     in session_refs' order, when it is live on this host; else None (the first live row decides). Such a session handed this doc over from here and is still
@@ -19140,7 +19165,7 @@ def subscriber_here(key, top, branch, ref, runs, here):
     it on the branch (ci-solid's D3-D5 Save, 2026-12-04, gated to the build step's host: lookout-subscriber)."""
     if not subs_for(key):   # no row: no session read, no ssh to a peer (the landing review's cost note)
         return None
-    for src, sid in session_refs(top, branch, ref, runs, key=key):
+    for src, sid in rows_at_work_first(session_refs(top, branch, ref, runs, key=key), key, branch):
         if not src.startswith("subscription row"):
             break   # the rows come first; the guesses after them never override the host rule
         rec = session_state(sid)
@@ -19239,7 +19264,7 @@ def resolve_session(key, top, branch, ref, runs, rows=True, only=None):
         if rec and rec.get("state") in LIVE_STATES:
             return ("idle" if rec["state"] == "idle" else "working"), rec, only[0]
         return "none", None, only[0]
-    for src, sid in session_refs(top, branch, ref, runs, key=key if rows else None):
+    for src, sid in rows_at_work_first(session_refs(top, branch, ref, runs, key=key if rows else None), key, branch):
         rec = session_state(sid)
         if rec and rec.get("state") in LIVE_STATES:
             return ("idle" if rec["state"] == "idle" else "working"), rec, src
@@ -19431,6 +19456,40 @@ def unstarted_seed(ref):
 
 PEER_MEMO = {}   # one pass's `harness list --host all` answer (run_where), cleared with SESSION_MEMO
 QUEUE_MEMO = {}  # one pass's dispatch-queue answer per (repo, branch) (queue_on), cleared with it
+WHERE_HOST = {}  # one pass's host run_where named per (repo, branch): the host an `elsewhere` row records
+
+
+def host_key(h):
+    """A host's name as the hosts ref keys its row (dispatch-queue's row_name)."""
+    return re.sub(r"[^a-z0-9._-]", "_", str(h or "").lower())
+
+
+def host_dark(h):
+    """Whether the fleet's hosts ref says host H's keel lookout does not act: its row's `lookout` is false
+    (lighthouse's hosts sampler puts `keel lookout armed`'s `live` there: armed, and a pass within the hour). A row
+    with no such field (an older sampler), no row, or a ref that does not read says nothing, and the event stays
+    that host's as before: two lookouts never act on one run's event (lookout-dead-host, 2026-12-05: every build
+    host ran none, so the doc's answers on a step's branch were deferred to a host that never read them)."""
+    if "hosts" not in PEER_MEMO:
+        PEER_MEMO["hosts"] = _hosts_rows()
+    rows = PEER_MEMO["hosts"]
+    row = rows.get(host_key(h)) if isinstance(rows, dict) and h else None
+    return isinstance(row, dict) and row.get("lookout") is False
+
+
+def _hosts_rows():
+    """{host: row} from `dispatch-queue hosts get --cached` (the local copy of the hosts ref, which each host's sweep
+    fetches), or None when it does not answer."""
+    q = lookout_tool("dispatch-queue")
+    if not q:
+        return None
+    try:
+        r = subprocess.run([q, "hosts", "get", "--cached"], capture_output=True, text=True, timeout=60)
+        d = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    rows = d.get("rows") if isinstance(d, dict) else None
+    return rows if isinstance(rows, dict) else None
 
 
 QUEUED = "(queued)"   # queue_on's host for an entry the queue holds but has placed nowhere yet
@@ -19490,7 +19549,10 @@ def run_where(top, branch, here, runs=None):
                  or moved session;
       elsewhere  the queue's running_on naming another host, a live session harness reads on another
                  host (from a host that reads one: `--host all`, no reverse road assumed), or the moved
-                 marker (`pickup move`);
+                 marker (`pickup move`) — whose lookout acts, or of which the fleet's hosts ref says nothing;
+      dark       the same, where that host's row on the hosts ref says its lookout does not act (host_dark;
+                 record: harness's live session there, if it reads one): this host acts for it
+                 (lookout-dead-host);
       queued     the queue holds a run for it not placed yet: dispatch places it, tried again next pass;
       unknown    the queue or a host could not be read: tried again next pass;
       unseen     a session's push within OWNER_TTL that no host this one reads accounts for (pushed_unseen):
@@ -19511,12 +19573,23 @@ def run_where(top, branch, here, runs=None):
     if on and on == here.lower():
         return "here", "the queue runs it here", None
     if on:
+        WHERE_HOST[(str(top), branch)] = on
+        if host_dark(on):
+            there = next((x for x in live if host_key(x.get("machine")) == host_key(on)), None)
+            return "dark", "the queue runs it on %s, whose lookout does not act" % on, there
         return "elsewhere", "the queue runs it on %s" % on, None
     if live:
         x = live[0]
-        return "elsewhere", "session %s is %s on %s" % (str(x.get("session_id") or "?")[:8], x["state"], x.get("machine") or "?"), None
+        WHERE_HOST[(str(top), branch)] = str(x.get("machine") or "")
+        say = "session %s is %s on %s" % (str(x.get("session_id") or "?")[:8], x["state"], x.get("machine") or "?")
+        if host_dark(x.get("machine")):
+            return "dark", "%s, whose lookout does not act" % say, x
+        return "elsewhere", say, None
     to = moved_away(top, branch) if top else None
     if to:
+        WHERE_HOST[(str(top), branch)] = str(to)
+        if host_dark(to):
+            return "dark", "its session moved to %s (pickup move), whose lookout does not act" % to, None
         return "elsewhere", "its session moved to %s (pickup move)" % to, None
     if qwhy:
         return "unknown", qwhy, None
@@ -21404,6 +21477,7 @@ def last_row(ev):
         if r.get("doc") == ev["doc"] and r.get("id") == ev["id"]:
             out = r
             since["elsewhere_since"] = since.get("elsewhere_since") or r.get("elsewhere_since")
+            since["told"] = since.get("told") or (r.get("told") if r.get("action") == TOLD else None)
             since["gated_since"] = (since.get("gated_since") or r.get("gated_since")) if r.get("action") == GATED else None
     return dict(out, **{k: v for k, v in since.items() if v})
 
@@ -21430,6 +21504,19 @@ def lookout_quiet(ev, why, since, late, late_action="card"):
     if now_ts() - since >= owner_ttl():
         return lookout_card(ev, late, action=late_action)
     return {"action": GATED, "why": lookout_card(ev, why, action=GATED)["card"]}
+
+
+TOLD = "told"   # a subscriber here heard of the event read only; the run's host still owes the act (not SETTLED)
+ELSEWHERE_ON_RE = re.compile(r"(?:the queue runs it on|is [a-z-]+ on|moved to) ([A-Za-z0-9._-]+)")
+
+
+def was_host(was):
+    """The host an earlier `elsewhere` row of the event deferred to: its `elsewhere_on`, else (a row from before
+    lookout-dead-host) the host its words name."""
+    if was.get("elsewhere_on"):
+        return was["elsewhere_on"]
+    m = ELSEWHERE_ON_RE.search(str(was.get("why") or was.get("card") or ""))
+    return m.group(1) if m else None
 
 
 def lookout_elsewhere(ev, why, was):
@@ -21636,10 +21723,16 @@ def lookout_act(ev, here, runs, dry):
     where, why, live = run_where(ev["top"], ev["branch"], here, runs) if ev["top"] and ev["branch"] and not landed \
         else ("none", None, None)
     was = last_row(ev)
+    dark_rec = None
+    if where == "dark":   # a run on a host whose lookout does not act: its record is that host's, never a run here
+        dark_rec, live = live, None
+    on = WHERE_HOST.get((str(ev["top"]), ev["branch"])) if where in ("elsewhere", "dark") else None
+    if on:
+        row["elsewhere_on"] = on
     # origin's history first (the newest trailer is there), else the local branch
     ref = ev["view"] or ((ev["top"], "refs/heads/" + ev["branch"]) if ev["top"] and git(
         ev["top"], "rev-parse", "-q", "--verify", "refs/heads/" + ev["branch"], check=False).returncode == 0 else None)
-    if where == "elsewhere" and not landed and not ev.get("card") \
+    if where in ("elsewhere", "dark") and not landed and not ev.get("card") and not was.get("told") \
             and ev["kind"] not in ("stop", "request", "offer", "close") and ev["top"] and ev["branch"]:
         # a session that handed this doc over from here and is live here hears of its words (subscriber_here), read
         # only: the run the rule names on another host holds the branch. Only there: `none` reads the row anyway and
@@ -21651,7 +21744,31 @@ def lookout_act(ev, here, runs, dry):
             row["host_rule"] = "%s overridden: session %s, %s, is %s here" % (
                 why or where, str(sub[0].get("session_id") or "?")[:8], sub[1], sub[0]["state"])
             where, why, live = "here", "session %s is %s here" % (str(sub[0].get("session_id") or "?")[:8], sub[0]["state"]), sub[0]
-    if where == "elsewhere" or (where == "none" and was.get("elsewhere_since")):
+    proxy = None
+    if where == "dark":
+        # lookout-dead-host: the run's host reads none of this, so this host acts for it — never by writing the branch
+        # that run holds: a page mark is posted here, a stop is the owner's on that host (harness stops its own host's
+        # runs only, V5), and the run itself is hailed there as its own lookout would (a Save stays on the page for it
+        # to take in); with no run harness reads there, the event waits, and once the run ends rule 3 acts here
+        if ev["kind"] in ("offer", "close"):
+            where = "none"
+        elif ev["kind"] == "stop":
+            return dict(row, **lookout_card(ev, "%s said stop under [%s]; %s: stop it on that host (harness stop acts on "
+                                                "its own host's runs only)" % (WHO, (ev.get("threads") or ["?"])[0], why)))
+        elif dark_rec and not ev.get("card"):
+            proxy = dark_rec
+            row["host_rule"] = "%s overridden: its run there, session %s, is hailed from here" % (
+                why, str(dark_rec.get("session_id") or "?")[:8])
+            row["proxy"] = str(dark_rec.get("machine") or on or "?")
+            where, why = "here", "session %s is %s on %s, whose lookout does not act" % (
+                str(dark_rec.get("session_id") or "?")[:8], dark_rec.get("state"), dark_rec.get("machine"))
+        else:
+            return dict(row, **lookout_waits(ev, "%s; acted on from here once its run ends" % why, was))
+    if where == "none" and was.get("elsewhere_since") and host_dark(was_host(was)):
+        # deferred to a host whose lookout, the hosts ref now says, never acted (rows from before lookout-dead-host): its
+        # run's end hands the event to rule 3 here, never `skipped` for a lookout that never read it
+        row["fallback"] = "its run on %s ended, and that host's lookout does not act" % was_host(was)
+    elif where == "elsewhere" or (where == "none" and was.get("elsewhere_since")):
         return dict(row, **lookout_elsewhere(ev, why, was))
     if ev["kind"] == "stop" and where == "queued":   # a run not started yet: its queue entry is cancelled
         return dict(row, **lookout_stop(dict(ev, _queued=True), None, here, dry))
@@ -21684,7 +21801,9 @@ def lookout_act(ev, here, runs, dry):
         # request another host hailed); with neither, a run the request started, resolved without rows
         took = (request_session(ev) or (("the run its request's claim names", str(ev["claim_run"])) if ev.get("claim_run")
                                          else None)) if stop else None
-        how, rec, src = resolve_session(ev["doc"], ev["top"], ev["branch"], ref, runs, rows=not stop, only=took)
+        how, rec, src = resolve_session(ev["doc"], ev["top"], ev["branch"], ref, runs, rows=not stop, only=took) \
+            if not proxy else (("idle" if proxy["state"] == "idle" else "working"), proxy,
+                               "harness list: its run on %s, whose lookout does not act" % proxy.get("machine"))
         if took and how == "none" and live and str(live.get("session_id") or "").startswith(took[1]):
             # harness status gave no answer, while harness list reads that very session live on the branch here
             how, rec, src = ("idle" if live["state"] == "idle" else "working"), live, took[0]
@@ -21698,7 +21817,7 @@ def lookout_act(ev, here, runs, dry):
                     ev, "harness status names no record of session %s, which took the request; tried again" % took[1][:8],
                     since, ended))
             return dict(row, **lookout_card(ev, ended))
-    away = rec and str(rec.get("machine") or here).lower() != here.lower()
+    away = rec and str(rec.get("machine") or here).lower() != here.lower() and not proxy
     if live and how != "left alone" and (rec is None or away) and not (stop and took):
         # harness names a live session on the branch here: the run is here, whatever a ref named
         how, rec, src, away = ("idle" if live["state"] == "idle" else "working"), live, "harness list: its session on the branch here", False
@@ -21833,9 +21952,14 @@ def lookout_act(ev, here, runs, dry):
         return dict(row, **lookout_wake(ev, kind, row, rec, about, gated=True, take=take))
     # any other kind keeps hail's refusal of a busy run (`--when now`, named since hail's default became idle,
     # hail-wait-default): the lookout judges it afresh next pass, and a stale event never rides a subscription
-    res = hail_session(rec, about, "elsewhere" if row.get("host_rule") else kind, here,
+    told = row.get("host_rule") and not proxy   # a subscriber here, told read only (lookout-subscriber)
+    res = hail_session(rec, about, ("elsewhere-answer" if kind == "answer" else "elsewhere") if told else kind, here,
                        when="idle" if kind == "request" else "now")
     row.update(verdict=res.get("verdict"), road=res.get("road"))
+    if told and res.get("verdict") in ("delivered", "queued", "held"):
+        # not settled: the run's host still owes the act, so the event stays the host rule's (lookout_elsewhere: quiet,
+        # a card once OWNER_TTL passes with nothing taking it) and the subscriber is never told twice (last_row's `told`)
+        return dict(row, action=TOLD, about=about, told=row["target"], elsewhere_since=float(was.get("elsewhere_since") or now_ts()))
     if res.get("verdict") in ("delivered", "queued", "held"):
         # acted: no successor comes; a refused or unreached hail keeps the take, its lease running
         return dict(take_owe(row, take, here, "hail"), action="hailed", about=about)
@@ -22476,6 +22600,7 @@ def lookout(dry=False, if_due=False, only=None):
     SESSION_MEMO.clear()
     QUEUE_MEMO.clear()
     PEER_MEMO.clear()
+    WHERE_HOST.clear()
     carried = []
     try:
         PASS_ROWS[:] = [lookout_rows()]
@@ -22626,6 +22751,28 @@ def lookout_latency(rows, since):
         rank = lambda q: xs[min(len(xs) - 1, max(0, -(-len(xs) * q // 100) - 1))]   # noqa: E731 — nearest rank
         out[kind] = {"n": len(xs), "median": round(rank(50), 1), "p95": round(rank(95), 1)}
     return out
+
+
+LOOKOUT_LIVE_S = 4 * LOOKOUT_EVERY   # a pass this recent: the host's lookout acts (lookout-dead-host)
+
+
+def lookout_live():
+    """Whether this host's lookout acts: armed, and a pass within LOOKOUT_LIVE_S (a stopped poll or watch is no
+    lookout). lighthouse's hosts sampler puts it on this host's row (`lookout`), and run_where hands an event to
+    another host only where that row says so (lookout-dead-host, 2026-12-05: the build hosts ran none, so every
+    answer on a step's branch was deferred to a host that never read it)."""
+    if not lookout_armed():
+        return False
+    try:
+        return now_ts() - float(json.loads((state_dir() / LOOKOUT_AT).read_text())["ts"]) < LOOKOUT_LIVE_S
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def lookout_armed_cmd():
+    """`keel lookout armed`: {armed, live} as one JSON line (lighthouse's hosts sampler reads `live`)."""
+    print(json.dumps({"armed": lookout_armed(), "live": lookout_live()}, sort_keys=True))
+    return 0
 
 
 def lookout_status(as_json=False):
@@ -23871,9 +24018,10 @@ def main(argv=None):
     li.add_argument("--session", help="--write: the session whose transcript holds the answers (default $CLAUDE_CODE_SESSION_ID)")
     lk = sub.add_parser("lookout", help="crosstalk S3: one pass over the docs with open items — Saves, GitHub answers, comments → hail the session; "
                                         "`watch`: the always-on watch (lookout-realtime S3)")
-    lk.add_argument("verb", nargs="?", choices=["watch", "subs"],
+    lk.add_argument("verb", nargs="?", choices=["watch", "subs", "armed"],
                     help="watch: hold the subscribed pages, sweep the rest, read the tips; hand each change to the one-doc pass; "
-                         "subs: this host's subscription rows (`keel line` writes them, lookout-realtime S4), --json for one object")
+                         "subs: this host's subscription rows (`keel line` writes them, lookout-realtime S4), --json for one object; "
+                         "armed: {armed, live} as JSON (live: armed and a pass within the hour; the hosts sampler's row)")
     lk.add_argument("--for", dest="for_secs", type=float, metavar="SECONDS", help="watch: stop after this long (a probe, the tests)")
     lk.add_argument("--dry-run", action="store_true", help="say what each event would get; take in, hail, write nothing (the rooms are drained into the pins)")
     lk.add_argument("--if-due", action="store_true", help="nothing unless armed and %d min since the last pass (bin/ask poll's call)" % (LOOKOUT_EVERY // 60))
@@ -24065,6 +24213,10 @@ def main(argv=None):
         if a.cmd == "render":
             return render(a.memo, out=a.out, style=a.style, force=a.force, palette=a.palette)
         if a.cmd == "lookout":
+            if a.verb == "armed":
+                if a.only or a.arm or a.disarm or a.start or a.status or a.if_due or a.dry_run or a.for_secs is not None:
+                    raise Stop("lookout armed: reads alone")
+                return lookout_armed_cmd()
             if a.verb == "subs":
                 if a.only or a.arm or a.disarm or a.start or a.status or a.if_due or a.dry_run or a.for_secs is not None:
                     raise Stop("lookout subs: lists the rows alone (--json only)")
