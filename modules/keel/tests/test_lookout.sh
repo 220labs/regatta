@@ -3445,6 +3445,31 @@ has <(tail -1 "$T/hail.log") "a Save waits on the doc's page:" "  …told to tak
 check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)" "$TIP0" "  …never plumbed from here: the branch on origin unmoved"
 rm -f "$T/queue-on" "$T/host-rows"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessbuild"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+# a subscriber here told read only under a dark host: no elsewhere clock on its row, so the run's end reaches rule 3
+BE=claude/laptop/2026-10-21-sub-darktold
+doc "$BE" "Claude-Session: sessmain"
+pin "$BE" sp-darktold
+asks "$BE=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-darktold.txt"
+lk
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+session sesstold idle laptop main
+sub "$BE" sesstold
+H0=$(hails)
+gh_answer "$BE" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "1" "a run on a dark host, a subscriber here: told read only"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), "elsewhere_since" in r[-1], r[-1].get("dark_on"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BE")" \
+  "told False buildbox" "  …told, no elsewhere clock, the dark host on the row"
+rm -f "$T/queue-on"
+lk
+check "$(( $(hails) - H0 ))" "2" "  …its run ended: rule 3 acts here, never skipped"
+has <(tail -1 "$T/hail.log") "sesstold-0000-full --kind event --about demo:$BE:docs/d.md#D1" "  …the subscriber hailed as the doc's session now"
+has <(tail -1 "$T/hail.log") "an answer landed on GitHub: " "  …with the plain text: no run holds the branch any more"
+rm -f "$T/host-rows" "$MEMO_STATE_DIR/lookout-subs.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesstold"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
 # the sampler's read: an armed lookout whose last pass is stale (a Mac just awake) is null, never false
 check "$("$B/keel" lookout armed)" '{"armed": true, "live": true}' "keel lookout armed: armed, a pass just now: live"
 check "$(MEMO_NOW=$(( $(date +%s) + 7200 )) "$B/keel" lookout armed)" '{"armed": true, "live": null}' \
