@@ -19113,12 +19113,41 @@ def wait_lock(key):
     return SHEEP_STATE / ("wait-%s.lock" % hashlib.sha1(key.encode()).hexdigest()[:16])
 
 
+def doc_subs(key, named=()):
+    """subs_for(key) with the rows whose session the branch itself names first (its worktree's owner, a
+    Claude-Session trailer, a run record: `named`, the checkpoint hook's 8 characters or a whole id), newest first
+    within each. A doc another session also handed over (`keel line` on a link it relays) keeps reaching the
+    session that wrote it: on 2026-12-04 a Save on ci-solid's doc went to a sibling session that had printed the
+    doc's line at 15:08, not to the doc's own session, whose row was from 05:54 (lookout-subscriber)."""
+    names = [n for n in named if n and len(n) >= 8]
+
+    def mine(sid):
+        return any(sid.startswith(n) or n.startswith(sid) for n in names)
+    rows = subs_for(key)
+    return [r for r in rows if mine(r["session"])] + [r for r in rows if not mine(r["session"])]
+
+
+def subscriber_here(key, top, branch, ref, runs, here):
+    """(harness record, source) of the first session a subscription row of doc `key` names that harness reads live
+    on this host, in session_refs' order; else None. Such a session handed this doc over from here and is still
+    here, so the doc's words are its, whatever the host rule reads from the branch: a build step it dispatched runs
+    on another host (the queue's running_on), and its own cwd may be the primary checkout, so harness never names
+    it on the branch (ci-solid's D3-D5 Save, 2026-12-04, gated to muze-agent-antigravity: lookout-subscriber)."""
+    for src, sid in session_refs(top, branch, ref, runs, key=key):
+        if not src.startswith("subscription row"):
+            break   # the rows come first; the guesses after them never override the host rule
+        rec = session_state(sid)
+        if rec and rec.get("state") in LIVE_STATES and str(rec.get("machine") or "").lower() == here.lower():
+            return rec, src
+    return None
+
+
 def session_refs(top, branch, ref, runs, key=None):
-    """[(source, session ref)] in the resolver's order, deduplicated: doc `key`'s subscription rows, newest
-    first (lookout-realtime S4: the session that handed this doc over, before any guess, so two docs on one
-    branch reach a session each), then the worktree's owner file, the newest Claude-Session trailer or
+    """[(source, session ref)] in the resolver's order, deduplicated: doc `key`'s subscription rows in doc_subs'
+    order, the rows whose session the refs below name first, then newest (lookout-realtime S4: the session that
+    handed this doc over, before any guess, so two docs on one branch reach a session each), then the worktree's owner file, the newest Claude-Session trailer or
     `session_…` id on the branch, the newest run record of the branch, then that run's skipper."""
-    out = [("subscription row (keel line on %s)" % (r.get("host") or "?"), str(r["session"])) for r in subs_for(key)] if key else []
+    out = []
     wt = next((w for w, b in worktrees(top) if b == branch), None) if top else None
     if wt:
         gd = git(wt, "rev-parse", "--absolute-git-dir", check=False).stdout.strip()
@@ -19140,6 +19169,9 @@ def session_refs(top, branch, ref, runs, key=None):
         out.append(("run record", str(run["session"])))
         if run.get("manager"):
             out.append(("its skipper", str(run["manager"])))
+    rows = [("subscription row (keel line on %s)" % (r.get("host") or "?"), str(r["session"]))
+            for r in doc_subs(key, [sid for _, sid in out])] if key else []
+    out = rows + out
     seen, uniq = set(), []
     for src, sid in out:
         if sid not in seen:
@@ -21578,6 +21610,17 @@ def lookout_act(ev, here, runs, dry):
     where, why, live = run_where(ev["top"], ev["branch"], here, runs) if ev["top"] and ev["branch"] and not landed \
         else ("none", None, None)
     was = last_row(ev)
+    # origin's history first (the newest trailer is there), else the local branch
+    ref = ev["view"] or ((ev["top"], "refs/heads/" + ev["branch"]) if ev["top"] and git(
+        ev["top"], "rev-parse", "-q", "--verify", "refs/heads/" + ev["branch"], check=False).returncode == 0 else None)
+    if where != "here" and not landed and ev["kind"] != "stop" and ev["top"] and ev["branch"]:
+        # a session that handed this doc over from here and is live here takes its words (subscriber_here); the
+        # stop road reads no row (a later subscriber never takes the owner's stop)
+        sub = subscriber_here(ev["doc"], ev["top"], ev["branch"], ref, runs, here)
+        if sub:
+            row["host_rule"] = "%s overridden: session %s, %s, is %s here" % (
+                why or where, str(sub[0].get("session_id") or "?")[:8], sub[1], sub[0]["state"])
+            where, why, live = "here", "session %s is %s here" % (str(sub[0].get("session_id") or "?")[:8], sub[0]["state"]), sub[0]
     if where == "elsewhere" or (where == "none" and was.get("elsewhere_since")):
         return dict(row, **lookout_elsewhere(ev, why, was))
     if ev["kind"] == "stop" and where == "queued":   # a run not started yet: its queue entry is cancelled
@@ -21602,9 +21645,6 @@ def lookout_act(ev, here, runs, dry):
         return dict(row, **lookout_page_act(ev, dry))
     if ev.get("card"):   # an answer the lookout cannot judge (S12): the owner's to look at, once
         return dict(row, action="card", card="%s %s %s" % (ev["doc"], ", ".join(ev["items"]), ev["card"]))
-    # origin's history first (the newest trailer is there), else the local branch
-    ref = ev["view"] or ((ev["top"], "refs/heads/" + ev["branch"]) if ev["top"] and git(
-        ev["top"], "rev-parse", "-q", "--verify", "refs/heads/" + ev["branch"], check=False).returncode == 0 else None)
     stop, took = ev["kind"] == "stop", None
     if landed:   # a `sheep wait` on the page still listens; nothing else names a session of a landed doc
         held = wait_lock(ev["doc"]).exists() and lock_held(wait_lock(ev["doc"]))

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The lookout hails a doc's subscriber that is live on this host even when the host rule reads the branch's run
+  elsewhere, and a doc two sessions handed over reaches the one the branch itself names first. A Save of D3-D5 on
+  ci-solid's doc (2026-12-04 15:28) was gated to muze-agent-antigravity, where a build step the doc's session had
+  dispatched ran and no lookout is armed, while that session sat idle here; harness never named it on the branch, its
+  cwd being the primary checkout. An earlier Save of D1-D2 went to a sibling session that had printed the doc's line
+  at 15:08 rather than to the doc's own (`doc_subs`, `subscriber_here`). The row says `host_rule: … overridden`.
 - Stood records count every final quote, including an undated quote beginning with the owner's name.
   Origin's answers resolve against origin's recommendation, options and pick mode while records stay local.
 

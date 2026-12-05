@@ -3297,6 +3297,45 @@ check "$(resolved "$BR" docs/d.md) | $(resolved "$BR" docs/e.md)" \
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesse"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
 check "$(resolved "$BR" docs/e.md)" "idle sessgues laptop Claude-Session trailer" "…one doc's session ended: that doc falls back to the guess, never the other doc's row"
 
+# lookout-subscriber (2026-12-04): a sibling session relaying the doc's line writes a newer row; the doc's own session,
+# the one the branch's trailer names, still comes first, and the relay's row is read only once that session ends
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+session sessguess idle
+session sessrelay idle
+sub "$BR" sessguess 0 laptop docs/d.md
+sub "$BR" sessrelay 0 laptop docs/d.md
+check "$(resolved "$BR")" "idle sessgues laptop subscription row (keel line on laptop)" \
+  "two sessions handed one doc over: the row the branch's trailer names comes before a newer relay's"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessguess"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+check "$(resolved "$BR")" "idle sessrela laptop subscription row (keel line on laptop)" "…that session ended: the relay's row is read next"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+
+# lookout-subscriber: the doc's session handed it over here and is live here, but sits in the primary checkout (no
+# branch for harness list) while a build step it dispatched runs on another host: its words are still this session's
+BQ=claude/laptop/2026-10-21-sub-queued
+doc "$BQ" "Claude-Session: sessguess"
+pin "$BQ" sp-queued
+asks "$BQ=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-queued.txt"
+lk
+session sessmain idle laptop main
+sub "$BQ" sessmain
+echo buildbox > "$T/queue-on"
+H0=$(hails)
+gh_answer "$BQ" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "1" "a step's run on another host, the doc's subscriber live here: one hail from here"
+has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BQ:docs/d.md#D1" "…to the subscriber, not left to buildbox's lookout"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("host_rule", "").split(":")[0])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
+  "hailed the queue runs it on buildbox overridden" "…and the row says the host rule was overridden"
+session sessmain idle peer main
+H0=$(hails)
+gh_answer "$BQ" D2 "B"
+lk
+check "$(( $(hails) - H0 ))" "0" "…a subscriber live only on another host: no hail from here, the host rule stands"
+has "$T/out" "the queue runs it on buildbox: that host's lookout acts" "  …left to the run's host"
+rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
+
 # a session that moved hosts: its row was written here, harness now reads it on the peer — that host's to hail
 BM=claude/laptop/2026-10-21-sub-moved
 doc "$BM" "Claude-Session: sessguess"
