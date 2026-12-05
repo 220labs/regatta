@@ -213,6 +213,7 @@ case "\$1" in
                *) echo '{"account": "acct-tok", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$T/acct-tok"}, "token_login": true, "token_file": "$TOKF", "reason": "week 10% < 30%", "skipped": []}' ;; esac;;
           acct-a) echo '{"account": "acct-a", "primary": true, "env": {}, "reason": "week 20% < 95%", "skipped": [["acct-c", "repo is own'"'"'s: it runs on acct-a only (tenants)"]]}';;
           short) echo '{"account": null, "skipped": [["acct-c", "week 95% ≥ 90%"], ["acct-a", "week 99% ≥ 95%"]]}'; exit 3;;
+          cool) echo "\$STUB_COOL"; exit 3;;   # a pick's answer the case writes whole (a refusal past 200 characters)
           # an overdraw (account's header, "Overdraw"): only a pick that asked for one gets it, as the real one
           over) case "\$*" in *"--overdraw --job "?*) ;; *) echo '{"account": null, "skipped": [["acct-c", "week 95% ≥ 90%"]]}'; exit 3;; esac
                 echo '{"account": "acct-c", "primary": false, "env": {"CLAUDE_CONFIG_DIR": "$HOME/.acct-c"}, "reason": "week 95% < 100% (overdraw: no login was under its bar), 5h 10% ≤ 50%; past its own bar: week 95% ≥ 90% (week ceiling)", "skipped": [["acct-a", "week 99% ≥ 70% (week ceiling)"]], "overdraw": {"account": "acct-c", "bar": "week 95% ≥ 90% (week ceiling)", "week": 95, "resets": null, "job": "x"}}';;
@@ -1474,8 +1475,14 @@ for e, store in (({"repo": sys.argv[2], "branch": "claude/laptop/2026-10-02-gone
 PYQ
 check "$(CLAUDE_REPOS_JSON="$T/origin-repos.json" python3 "$T/s6gone.py" "$B/dispatch-queue" "$T/repo" "$NM" | tr '\n' ' ')" "True True True True " \
   "seventh review: a host-local entry whose branch is gone here (a spawn's with --origin, a node's): dropped for good, never handed back hourly"
-check "$(grep -c -- '-u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_SPAWN_HELD' "$B/dispatch"):$(grep -c -- '-u DISPATCH_HOST_PIN' "$B/dispatch"):$(grep -c "^  echo 'unset .*DISPATCH_SPAWN_HELD" "$B/dispatch")" "4:4:1" \
-  "seventh review: shell launches drop DISPATCH_SPAWN_HELD; test_vendor covers the vendor CLIs' environment filter"
+check "$(python3 -c 'import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+sites = [s for s in lines if "env -u DISPATCH_LABEL" in s]
+emits = [s for s in lines if s.lstrip().startswith("echo ") and "unset " in s and "DISPATCH_SPAWN_HELD" in s]
+names = ("DISPATCH_SPAWN_HELD", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_SPAWN")
+print(bool(sites) and bool(emits) and all("-u " + n in s for s in sites for n in names)
+      and all(n in s for s in emits for n in names))' "$B/dispatch")" "True" \
+  "seventh review: every shell launch, including a finish spec, drops spawn and claim variables"
 # item 11: dispatch's after_merge merges origin/main into the step's branch, a local commit: what it brings is on
 # origin already, so a caller inside the node is not refused for it (-m listed every path main changed)
 git -C "$T/repo" branch -q claude/laptop/2026-10-02-mbase main; git -C "$T/repo" worktree add -q "$(dirname "$WTS")/mbase" claude/laptop/2026-10-02-mbase
@@ -3039,7 +3046,8 @@ check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common;
 own sess-A
 FIRE=" " DISPATCH_HOST=studio HEADROOM_SAMPLE="not a sample" nx > "$T/out" 2>&1; check "$?" "0" "  memory it cannot read: goes ahead (a broken probe never stops every run)"
 has "$T/out" "no memory reading" "    saying so"
-for i in 1 2 3; do sleep 60 & lp=$!; printf '{"mode":"headless","repo":"%s","topic":"cap%s","pid":%s,"proc_start":"%s","session":"c%s","started":%s}' "$T/repo" $i $lp "$(pst $lp)" $i "$(date +%s)" > "$RUNS/00000000-00002$i-repo.cap$i.json"; done
+# Reaped below: keep these live through all six starts, including on a slow host.
+for i in 1 2 3; do sleep 600 & lp=$!; printf '{"mode":"headless","repo":"%s","topic":"cap%s","pid":%s,"proc_start":"%s","session":"c%s","started":%s}' "$T/repo" $i $lp "$(pst $lp)" $i "$(date +%s)" > "$RUNS/00000000-00002$i-repo.cap$i.json"; done
 FIRE=" " DISPATCH_HOST=laptop nx > "$T/out" 2>&1; check "$?" "2" "--next with three runs live: refused (the laptop)"
 has "$T/out" "3 runs are busy already" "  saying so"
 own sess-A
@@ -4517,7 +4525,7 @@ has "$T/nudge.out" "nudged session " "  and a delivered one"
 grep -q HUNG "$T/nudge.out"; check "$?" "1" "  no case hung"
 # the end of such a run is no completion: yolo_launch refuses it, and the harness reports it failed
 # (the same words as dispatch-rc's API_ERROR_END)
-sed -n "/why=\$(python3 - \"\$state\"/,/^PY\$/p" "$B/dispatch" | sed '1d;$d' > "$T/yolo_why.py"
+sed -n '/^  why=$(.*python3 - "\$state"/,/^PY$/p' "$B/dispatch" | sed '1d;$d' > "$T/yolo_why.py"
 printf '{"mode":"rc","session":"x","end_reason":"idle 11 min, its last turn ended on an API error"}' > "$T/yolo.json"
 check "$(python3 "$T/yolo_why.py" "$T/yolo.json" "$B/.." main /nonexistent "$B/../lib" yolo 2>&1)" "it ended idle on an API error, half done: idle 11 min, its last turn ended on an API error" \
   "yolo_launch: a build run that ended idle on an API error is not launched from"
@@ -5139,6 +5147,7 @@ cat >> "$T/start-fence.sh" <<'SH'
 Q=$1; fromq=fleet:repo--demo; landq=; qctx=()
 q_done() { :; }
 drop_lock() { echo dropped; }
+set_fail_class() { echo "class: $1 $2"; }
 lock_back() { echo "handed back: $lock_why"; }
 queue_start_fence
 echo "CLI would start"
@@ -5160,6 +5169,85 @@ hasnt "$T/fence.out" "CLI would start" "  no CLI"
 has "$T/fence.out" "handed back: the queue did not authorize fleet:repo--demo under the start lock (unreadable: start permission was not published" \
   "  its claim is handed back, never left claimed with no run (claim_back, queue-claim-dead)"
 hasnt "$T/fence.out" "FAILED" "  said as the hand-back says it, never FAILED"
+has "$T/fence.out" "class: wait queue-unread" \
+  "  as a wait that spends no budget, as take_lock's give-up is: the hand-back skips no host (the fix round's review)"
+# round 2's review: queue_unsure (mine unanswered at fire time) is the same wait, and a queued finish traps signals
+sed -n '/^queue_unsure() {/,/^}$/p' "$B/dispatch" > "$T/unsure.sh"
+cat >> "$T/unsure.sh" <<'SH'
+fromq=fleet:repo--demo; self_host=laptop
+set_fail_class() { echo "class: $1 $2"; }
+queue_refused() { return 0; }
+queue_unsure 4 "unreadable"
+SH
+bash "$T/unsure.sh" > "$T/unsure.out" 2>&1
+check "$?" "1" "queue_unsure: an unanswered fire-time mine exits, its claim handed back"
+has "$T/unsure.out" "class: wait queue-unread" "  as a wait that spends no budget, as claim_back's (round 2's review)"
+check "$(grep -c '^if \[ -n "\$fromq\$landq" \]; then' "$B/dispatch")" "1" \
+  "  a queued finish (landq) traps its signals too, so cleanup's word says host signal (round 2's review)"
+# the landing review's item 7 (2026-12-05): a queued finish whose start ended unclassed with no FAILED line (a crash)
+# is handed back as `host crashed`; one that printed its FAILED line (an argument refusal) keeps the classless word
+sed -n '/^landq_unclassed() {$/,/^}$/p' "$B/dispatch" > "$T/unclassed.sh"
+cat >> "$T/unclassed.sh" <<'SH'
+landq=$1; fromq=$2; qcls=$3; log=$4; qlog0=$5; qfailwhy=
+set_fail_class() { echo "class: $1 $2"; }
+landq_unclassed
+echo "done"
+SH
+printf 'an older run\nFAILED: an older run of the day\n' > "$T/unclassed.log"
+U0=$(wc -c < "$T/unclassed.log" | tr -d ' ')
+printf 'dispatch: line 9: x: unbound variable\n' >> "$T/unclassed.log"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" "" "$T/unclassed.log" "$U0" | head -1)" "class: host crashed" \
+  "a queued finish that ended unclassed with no FAILED line of its own is handed back as host crashed (the landing review's item 7)"
+printf 'FAILED: --queued takes no --pin\n' >> "$T/unclassed.log"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" "" "$T/unclassed.log" "$U0" | head -1)" "done" \
+  "  one that printed its FAILED line keeps the classless word, end_claim's tombstone"
+check "$(bash "$T/unclassed.sh" fleet:repo--demo "" arm "$T/unclassed.log" "$U0" | head -1)" "done" "  a class already set stays"
+check "$(bash "$T/unclassed.sh" "" fleet:repo--demo "" "$T/unclassed.log" "$U0" | head -1)" "done" "  a build's claim (fromq) is not this road's"
+check "$(sed -n '/^cleanup() {$/,/^}$/p' "$B/dispatch" | grep -c '^    landq_unclassed$')" "1" "  cleanup asks it before its word"
+# the landing review (2026-12-05): a stopped run's end still records why no landing started
+sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stopped.sh"
+cat >> "$T/stopped.sh" <<'SH'
+state=$1; start=0; probe=0; sid=s-stop; fromq=fleet:repo--demo; repo=/r; branch=b; qctx=(); Q=/dev/null
+requeued_end() { return 1; }
+_classify_build_end() { printf 'stopped\x1f\x1f\x1f0\x1f%s\n' "$STOP_WHY"; }
+python3() { if [ "$1" = /dev/null ]; then echo "word: ${*:2}"; else command python3 "$@"; fi; }
+queue_ended 0
+echo "judged=$ho_judged"
+SH
+for why in "ended by dispatch --end" "ended for its landing"; do
+  echo '{}' > "$T/stopped.json"
+  STOP_WHY="$why" bash "$T/stopped.sh" "$T/stopped.json" > "$T/stopped.out" 2>&1
+  has "$T/stopped.out" "judged=1" "  stopped ($why): no landing starts"
+  case "$why" in
+    *landing) want="started: its landing ended this warm run";;
+    *) want="no launch — ended by dispatch --end; to land: run /finish on this branch";;
+  esac
+  check "$(command python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("launch"))' "$T/stopped.json")" "$want" \
+    "  stopped ($why): its record says why (the landing review)"
+done
+# round 2's review (2026-12-05): a spec road answered only `settled: stale` (an earlier landing's tombstone, a done job:
+# another entry of the branch) defers to yolo_launch outside a queue job, as main did; inside one it is declined
+sed -n '/^note_launch() {/,/^}$/p; /^queue_ended() {/,/^}$/p' "$B/dispatch" > "$T/stale.sh"
+cat >> "$T/stale.sh" <<'SH'
+state=$1; start=0; probe=0; sid=s-stale; fromq=; repo=/r; branch=b; qctx=(); Q=/dev/null; mode=yolo; yolo=1; handed=0
+requeued_end() { return 1; }
+queue_on() { return 0; }
+_classify_build_end() { printf 'clean\x1f\x1f\x1f0\x1f\n'; }
+yolo_judge() { [ -z "${2:-}" ] || printf '{"tip": "%s"}' "$(printf 'a%.0s' $(seq 40))" > "$2"; ho_judged=1; return 0; }
+_head_origin_tip() { printf '%s 1\n' "$(printf 'a%.0s' $(seq 40))"; }
+declined() { echo "declined: $1"; ho_declined=1; }
+python3() { if [ "$1" = /dev/null ]; then printf 'settled: stale\n'; else command python3 "$@"; fi; }
+ho_spec_defer=0
+queue_ended 0
+echo "judged=$ho_judged defer=$ho_spec_defer"
+SH
+echo '{}' > "$T/stale.json"
+env -u DISPATCH_QUEUE_JOB bash "$T/stale.sh" "$T/stale.json" > "$T/stale.out" 2>&1
+has "$T/stale.out" "judged=0 defer=1" "a stale-only spec settle outside a queue job defers to yolo_launch, as main did (round 2's review)"
+hasnt "$T/stale.out" "declined:" "  and declines nothing"
+echo '{}' > "$T/stale.json"
+DISPATCH_QUEUE_JOB="fleet:repo--demo job" bash "$T/stale.sh" "$T/stale.json" > "$T/stale.out" 2>&1
+has "$T/stale.out" "declined: its build settle did not confirm a landing" "  inside a queue job the settle is the one road: declined, never a second landing"
 check "$(sed -n '/^run_vendor() {$/,/^}$/p' "$B/dispatch" | grep -oE '^  queue_started$|^  if \[ "\$\{claim_lost:-0\}" = 1 \]; then$|^  python3 "\$here/bin/run-vendor"' | head -3 | tr -d ' ' | tr '\n' ' ')" \
   'queue_started if["${claim_lost:-0}"=1];then python3"$here/bin/run-vendor" ' \
   "  the vendor road, which has no claude pid to end: a lost claim exits before run-vendor starts"
@@ -6812,7 +6900,7 @@ check "$(qget repo--demo state):$(qget repo--next10 state)" "queued:queued" "  �
 has "$T/qll-new" "the next step waits for a run to end — claimable at this Mac's next claim" "  …said with the cap's waiting words"
 hasnt "$T/qll-new" "FAILED:" "  …and no FAILED line (helm would start the step again beside the entry)"
 check "$(qget repo--demo refused_by)" "" "  …held only until this host's next claim: no hour's skip (--start-held)"
-check "$(grep -c 'take_lock || { queue_refused "never started interactively on $self_host, and the start lock was held for its retry" hostfail || queue_ended; exit 1; }' "$B/dispatch"):$(grep -c 'take_lock || {.*queue_claim' "$B/dispatch")" "1:0" \
+check "$(grep -c 'take_lock || { set_fail_class host never-started; queue_refused "never started interactively on $self_host, and the start lock was held for its retry" hostfail || queue_ended; exit 1; }' "$B/dispatch"):$(grep -c 'take_lock || {.*queue_claim' "$B/dispatch")" "1:0" \
   "  the never-started retry that cannot take the lock again hands its entry back (claim-host-failure), else ends it, and claims nothing either"
 qreset
 # item 6: a TERM to a claimed job held in after() (its topic's earlier run lives) ends it at once, not at after()'s end
@@ -6842,10 +6930,23 @@ check "$?" "0" "item 8: the caller's own branch, claimed here with room: exit 0�
 has "$T/out" "no run started in $T/q8.log yet — this session is not handed off: \`dispatch --watch fleet:repo--step\` follows the entry" "  …no run started yet: not handed off, told how to follow it"
 check "$([ -f "$HO/sess-8.json" ] && echo handed || echo kept)" "kept" "  its session kept"
 qreset
-( sleep 3; printf '%s\n' "== $(date) dispatch $NB (opus high) in $T/repo" "== started: $NB, session s8" >> "$T/q8.log" ) &
+: > "$T/out"
+(
+  # Publish only after this call confirms its claim. A fixed sleep can put the header
+  # before dispatch snapshots the old log, so a slow preflight then misses its own start.
+  for _ in $(seq 1 300); do
+    if grep -qF 'started from the queue: fleet:repo--step ' "$T/out"; then
+      printf '%s\n' "== $(date) dispatch $NB (opus high) in $T/repo" "== started: $NB, session s8" >> "$T/q8.log"
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+) & q8writer=$!
 (cd "$W" && CLAUDE_CODE_SESSION_ID=sess-8b env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 DISPATCH_NEXT_WAIT=30 DISPATCH_LOG="$T/q8.log" \
   "$B/dispatch" $NB --repo "$T/repo" --on here --headless > "$T/out" 2>&1)
-wait
+wait "$q8writer"
+check "$?" "0" "  the synthetic start follows this call's confirmed claim"
 check "$([ -f "$HO/sess-8b.json" ] && echo handed || echo kept)" "handed" "  once its run started (its == started: line): handed off"
 qreset
 
@@ -8416,5 +8517,360 @@ AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispa
 check "$? $(qget repo--demo state)" "0 claimed" "  a vendor build (--needs codex,landings) bypasses landings on the builder host"
 s7reset
 rm -f "$AFD/landings" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)"
+fi
+# ---- part 4: queue-no-eat S4 (docs/queue-no-eat-2026-11-16.md): fire-path settle classes, handover-before-ended, --start --queued
+if part_on 4; then
+echo "queue-no-eat S4: fire-path settle classes, handover-before-ended, dropped env vars, next recorded, and --start --queued"
+S4B=claude/laptop/2026-11-30-s4q
+S4PRIN=claude/laptop/2026-11-30-s4prin
+S4NOB=claude/laptop/2026-10-02-nobrief
+S4WT="$T/repo/.claude/worktrees/s4q"
+S4PRINWT="$T/repo/.claude/worktrees/s4prin"
+S4HEAD=$(git -C "$T/repo" show-ref --verify --quiet "refs/heads/$S4B" && git -C "$T/repo" rev-parse "refs/heads/$S4B" || :)
+if [ -z "$S4HEAD" ]; then
+  git -C "$T/repo" worktree add -q -b "$S4B" "$T/s4mk" main
+  mkdir -p "$T/s4mk/docs/handoff"
+  printf 'Build S4 queue-no-eat task.\n' > "$T/s4mk/docs/handoff/2026-11-30-s4q.md"
+  git -C "$T/s4mk" add docs/handoff/2026-11-30-s4q.md
+  git -C "$T/s4mk" -c user.email=t@t -c user.name=t commit -qm "seed s4q"
+  git -C "$T/repo" worktree remove --force "$T/s4mk"
+  S4HEAD=$(git -C "$T/repo" rev-parse "refs/heads/$S4B")
+fi
+git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "main:refs/heads/main" >/dev/null 2>&1 || git --git-dir="$T/origin.git" update-ref refs/heads/main "$(git -C "$T/repo" rev-parse main)"
+git -C "$T/repo" fetch -q origin main >/dev/null 2>&1 || :
+if ! git -C "$T/repo" show-ref --verify --quiet "refs/heads/$S4PRIN"; then
+  git -C "$T/repo" worktree add -q -b "$S4PRIN" "$T/s4mkp" main
+  mkdir -p "$T/s4mkp/docs/handoff"
+  printf 'Build principal S4 task.\nTier: principal-worker\n' > "$T/s4mkp/docs/handoff/2026-11-30-s4prin.md"
+  git -C "$T/s4mkp" add docs/handoff/2026-11-30-s4prin.md
+  git -C "$T/s4mkp" -c user.email=t@t -c user.name=t commit -qm "seed s4prin"
+  git -C "$T/repo" worktree remove --force "$T/s4mkp"
+fi
+git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4PRIN:refs/heads/$S4PRIN" >/dev/null 2>&1
+
+brow_s4() {
+  printf '{"host": "%s", "protocol": 3, "at": %s, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": 0, "cap": 3}, "runs": []%s}\n' \
+    "$1" "$(date +%s)" "${2:+, \"features\": [\"$2\"]}" > "$T/s4brow.json"
+  DISPATCH_HOST=$1 python3 "$QB" hosts put --file "$T/s4brow.json" --refresh > /dev/null 2>&1
+}
+s4get() {
+  "${QGIT[@]}" show "refs/regatta/queue:queue/$1.json" 2>/dev/null | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+out = []
+for k in sys.argv[1:]:
+    v = d
+    for p in k.split("."):
+        if isinstance(v, dict):
+            v = v.get(p)
+        elif isinstance(v, list):
+            try:
+                v = v[int(p)]
+            except (ValueError, IndexError):
+                v = None
+        else:
+            v = None
+    out.append("-" if v is None else json.dumps(v) if isinstance(v, (dict, list)) else str(v))
+print(" ".join(out))' "${@:2}"
+}
+s4reset() {
+  qreset
+  "${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null || :
+  rm_own "$HA/Library/Caches/run-seed/queue" "$HA/Library/Caches/run-seed/queue-local"
+  rm -f "$HA/Library/Logs/claude-weekly/queue.jsonl" "$T/s4.env" "$T/s4.calls" "$T/s4.af" "$T/s4.out"
+  rm_own "$RUNS"/00000000-00009*.json "$RUNS"/*-repo.s4q.*.json 2>/dev/null || :
+  if [ -d "$S4WT" ]; then
+    local gd
+    gd=$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null) && rm -f "$gd/claude/build-review.json" "$gd/claude/handover.json"
+    git -C "$T/repo" worktree remove --force "$S4WT" 2>/dev/null || :
+  fi
+  if [ -d "$S4PRINWT" ]; then
+    git -C "$T/repo" worktree remove --force "$S4PRINWT" 2>/dev/null || :
+  fi
+  git -C "$T/repo" update-ref "refs/heads/$S4B" "$S4HEAD" 2>/dev/null || :
+  git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "main:refs/heads/main" >/dev/null 2>&1 || git --git-dir="$T/origin.git" update-ref refs/heads/main "$(git -C "$T/repo" rev-parse main)"
+git -C "$T/repo" fetch -q origin main >/dev/null 2>&1 || :
+  brow_s4 laptop
+}
+
+cat > "$T/s4claude" <<'SH'
+#!/usr/bin/env bash
+env > "$S4_ENV_FILE"
+echo "claude $*" >> "$S4_CALLS_FILE"
+sid=""; prev=""
+for a in "$@"; do
+  [ "$prev" = --session-id ] && sid="$a"
+  prev="$a"
+done
+for cdir in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; do
+  mkdir -p "$cdir/projects/t"
+  if [ -z "${S4NOREPLY:-}" ]; then
+    python3 -c 'import json, sys; print(json.dumps({"type": "assistant", "isApiErrorMessage": sys.argv[2] == "1", "message": {"content": [{"type": "text", "text": sys.argv[1]}]}}, separators=(",", ":")))' \
+      "${S4REPLY:-Built.}" "${S4APIERROR:-0}" > "$cdir/projects/t/$sid.jsonl"
+  fi
+done
+if [ "${S4OPEN:-0}" = 1 ]; then
+  printf '# Plan\n\n## Action plan\n\n- **S1 — Finish work** · session · status: not started\n' > docs/s4-plan.md
+  printf '\nSteps: S1 of docs/s4-plan.md\n' >> docs/handoff/2026-11-30-s4q.md
+  git add docs
+fi
+if [ "${S4COMMIT:-0}" = 1 ]; then
+  echo "built $sid" > s4-work.txt
+  git add s4-work.txt
+  git -c user.email=t@t -c user.name=t commit -qm "s4 work" >/dev/null
+  if [ "${S4PUSH:-1}" = 1 ]; then
+    br=$(git branch --show-current)
+    git send-pack "$S4_ORIGIN" "HEAD:refs/heads/$br" >/dev/null 2>&1
+  fi
+fi
+if [ "${S4DIRTY:-0}" = 1 ]; then
+  echo "unfinished work" > s4-dirty.txt
+fi
+if [ "${S4CAPREV:-0}" = 1 ]; then
+  gd=$(git rev-parse --absolute-git-dir)
+  mkdir -p "$gd/claude"
+  br=$(git branch --show-current)
+  python3 -c 'import json, sys; json.dump({"session": sys.argv[1], "branch": sys.argv[2], "ended": 100, "outcome": "cap", "why": "2 rounds at cap", "rounds": [{"round": 5}]}, open(sys.argv[3], "w"))' \
+    "$sid" "$br" "$gd/claude/build-review.json"
+fi
+if [ -n "${S4AFTER:-}" ]; then
+  S4SID="$sid" sh -c "$S4AFTER"
+fi
+[ -z "${S4SLEEP:-}" ] || exec sleep "$S4SLEEP"
+exit "${S4EXIT:-0}"
+SH
+chmod +x "$T/s4claude"
+cat > "$T/s4afrun" <<'SH'
+#!/usr/bin/env bash
+echo "afrun $*" >> "$S4_AF_FILE"
+exit 0
+SH
+chmod +x "$T/s4afrun"
+mkdir -p "$T/s4afstate"
+echo '{"by": "t", "ts": 1}' > "$T/s4afstate/armed"
+_s4_afdir_set="${AUTOFINISH_STATE_DIR+1}" _s4_afdir="${AUTOFINISH_STATE_DIR:-}"
+export AUTOFINISH_STATE_DIR="$T/s4afstate"
+export S4_ENV_FILE="$T/s4.env" S4_CALLS_FILE="$T/s4.calls" S4_AF_FILE="$T/s4.af" S4_ORIGIN="$T/origin.git"
+
+# 1. arm (no-login)
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code step)" "queued arm no-login 1" "S4 fromq: no-login settles as class arm without spending step"
+check "$(s4get repo--s4q refused_by.laptop | grep -c '^[0-9][0-9]*$')" "1" "  and marks laptop in refused_by"
+
+# 2. host (invalid worktree), wait (headroom and login limits)
+s4reset
+mkdir -p "$S4WT"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host worktree" "S4 fromq: an invalid worktree settles host"
+rm_own "$S4WT"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a HEADROOM_SAMPLE="3 15 200"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code step)" "queued wait headroom 1" "S4 fromq: headroom settles wait without spending the budget"
+check "$(s4get repo--s4q refused_by.laptop | grep -c '^[0-9][0-9]*$')" "1" "  skipping only this host (S4's landing review: no fleet-wide backoff)"
+check "$(s4get repo--s4q not_before | grep -c '^[0-9][0-9]*$')" "0" "  and leaving every other host free to claim at once"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=short; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued wait account-limits" "S4 pre-start login limits: wait for a reset, never an arm failure"
+
+# 3. job (no-brief and refused-for-good on principal vendor)
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4NOB" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--nobrief state park.cls park.code)" "parked job no-brief" "S4 fromq: no-brief settles as class job"
+
+s4reset
+brow_s4 laptop codex
+printf 'laptop:codex\n' > "$(cfg_own wharf-runs/features)"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4PRIN" --needs codex --arg=--harness --arg=codex --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a; qfire "$QP") > /dev/null 2>&1
+rm -f "$(cfg_own wharf-runs/features)"
+check "$(s4get repo--s4prin state park.cls park.code)" "parked job refused-for-good" "S4 fromq: refused-for-good settles as class job"
+
+# 4. wait (after() live previous run timeout via DISPATCH_PREV_WAIT)
+s4reset
+sleep 60 & S4P=$!
+printf '{"mode":"headless","repo":"%s","topic":"s4q","branch":"%s","pid":%s,"proc_start":"%s","session":"s-s4w","started":%s}' \
+  "$T/repo" "$S4B" "$S4P" "$(pst $S4P)" "$(date +%s)" > "$RUNS/00000000-000091-repo.s4q.json"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_PREV_WAIT=0.2; qfire "$QP") > /dev/null 2>&1
+kill "$S4P" 2>/dev/null; wait "$S4P" 2>/dev/null || :
+rm -f "$RUNS/00000000-000091-repo.s4q.json"
+check "$(s4get repo--s4q state)" "queued" "S4 fromq: live prev-run after() wait settles as wait (re-queued, not parked)"
+check "$(s4get repo--s4q not_before | grep -c '^[0-9][0-9]*$')" "1" "  carrying a wait backoff (not_before)"
+
+# 5. unfinished: WAITING, cut (DISPATCH_MAX_H), cap-review
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY=$'Built.\nSAM, THIS SESSION IS WAITING FOR YOU — tests failed'; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished waiting" "S4 fromq: WAITING parks immediately as unfinished/waiting"
+check "$(grep -c '"card": "queue-parked"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null)" "1" "  and files R18 queue-parked card"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="WAITING FOR docs/s4-plan.md D1"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished waiting" "S4 plain WAITING FOR: parks without an owner-name prefix"
+
+s4reset
+: > "$T/s4.af"
+# Record and queue publication precede the watchdog: keep the CLI alive until that watchdog cuts it.
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" DISPATCH_MAX_H=0.0003 S4SLEEP=120 S4REPLY="Still working."; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished cut" "S4 fromq: MAX_H cut parks immediately as unfinished/cut"
+check "$(wc -c < "$T/s4.af" 2>/dev/null | tr -d ' ')" "0" "  never launching autofinish"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_GATE=/usr/bin/true DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4CAPREV=1 S4COMMIT=1 S4REPLY="At review cap."; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished cap-review" "S4 fromq: review cap parks immediately as unfinished/cap-review"
+
+# 6. unknown: unclassified non-zero exit
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" S4EXIT=1 S4REPLY="Aborted unexpectedly."; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls)" "queued unknown" "S4 fromq: unclassified exit 1 settles as class unknown"
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1)
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" S4APIERROR=1 S4REPLY="Server unavailable"; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued arm api-error" "S4 flagged API error: settles arm despite a zero CLI exit"
+
+# 7. handover-before-ended + dropped env vars + next recorded
+_s4_lctl_set="${WHARF_RUNS_LAUNCHCTL+1}" _s4_lctl="${WHARF_RUNS_LAUNCHCTL:-}"
+_s4_wl_set="${HELLOWORLD_WORDLIST+1}" _s4_wl="${HELLOWORLD_WORDLIST:-}"
+fixture_finish_ready "$HA/.claude"
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 \
+  S4REPLY=$'Built.\nSAM, THIS SESSION IS WAITING FOR SOMETHING — dispatch'\''s launch (autofinish-run)'; qfire "$QP") > /dev/null 2>&1
+check "$(s4get repo--s4q state kind)" "queued finish" "S4 handover-before-ended: built settles directly into queued FINISH"
+check "$(python3 -c 'import glob, json, sys; fs = glob.glob(sys.argv[1]); print(json.load(open(fs[0])).get("launch") if fs else "")' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" "started: queued finish (ledger settle)" "  recording ledger-settle finish launch in the run record"
+hasnt "$T/s4.env" "DISPATCH_QUEUE_JOB=" "  DISPATCH_QUEUE_JOB dropped from launched child env"
+hasnt "$T/s4.env" "DISPATCH_QUEUE_SPAWN=" "  DISPATCH_QUEUE_SPAWN dropped from launched child env"
+check "$(s4get repo--s4q history.-1.outcome finish.by ended_at)" "built yolo -" "  no separate ended tombstone before FINISH"
+
+for S4PROOF in dirty unpushed no-reply open-step; do
+  s4reset
+  S4PFLAGS=(--arg=--yolo)
+  [ "$S4PROOF" != unpushed ] || S4PFLAGS=()   # no landing permission to publish this build on its behalf
+  python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" ${S4PFLAGS[@]+"${S4PFLAGS[@]}"} --arg=--headless --claim "${QC[@]}" > /dev/null
+  QP=$(qplists "$HA" | head -1)
+  (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+    AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="Built."
+    case "$S4PROOF" in
+      dirty) export S4DIRTY=1;;
+      unpushed) export S4COMMIT=1 S4PUSH=0;;
+      no-reply) export S4NOREPLY=1;;
+      open-step) export S4OPEN=1 S4COMMIT=1;;
+    esac
+    qfire "$QP") > /dev/null 2>&1
+  check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished unproved" \
+    "S4 $S4PROOF: a clean exit without completion proof parks, never built"
+  # the fix round's review: a default-mode build's no-hand-over note stays its record's reason (helm's NO_HANDOVER
+  # card), never replaced by the generic "could not be proved" decline
+  [ "$S4PROOF" != unpushed ] || check "$(python3 -c 'import glob, json, os, sys
+fs = sorted(glob.glob(sys.argv[1]), key=os.path.getmtime)
+n = (json.load(open(fs[-1])).get("launch") or "") if fs else ""
+print("kept" if n.startswith("no launch — no hand-over: ") else n)' "$RUNS/*-repo.s4q.*.json" 2>/dev/null)" \
+    "kept" "  a default-mode build keeps its no-hand-over note (the fix round's review)"
+done
+
+s4reset
+python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
+QP=$(qplists "$HA" | head -1); QL=$(qenv "$QP" DISPATCH_LOG); : > "$QL"
+S4NXT="env -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LABEL python3 '$QB' enqueue --repo '$T/repo' --branch '$S4B' --by \"\$S4SID\" --arg=--note '--arg=next step' --cap 3 --launchctl '$T/launchctl' --prefix org.example.claude --jobbin '$B/dispatch' >/dev/null"
+(export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
+  AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4AFTER="$S4NXT" \
+  S4REPLY="Built.
+SAM, THIS SESSION IS WAITING FOR SOMETHING — queued $S4B (normal); the next step waits for a run to end; the skipper finishes it"; qfire "$QP") > /dev/null 2>&1
+S4NX_CUR=$(s4get repo--s4q state kind step next history.-1.outcome)
+S4NX_ST="${S4NX_CUR%% *}"
+case "$S4NX_ST" in queued|claimed) S4NX_ST=ok;; esac
+check "$S4NX_ST ${S4NX_CUR#* }" "ok - 2 - built" "S4 next recorded: holder --next beats FINISH cleanly in same settle write"
+has "$QL" "settled: next-taken" "  queue log says settled: next-taken"
+has "$QL" "no launch — a next step took the branch" "  yolo launch declines when next step took the branch"
+
+# 8. --start --queued (landq) settle classes
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+S4F='{"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": true, "hold": false, "merge": false}'
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a HEADROOM_SAMPLE="3 15 200" DISPATCH_LOG="$HA/s4-land-host.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued wait headroom -" "S4 --start --queued: headroom settles wait, this host's refusal with no fleet backoff (fix round, item 8)"
+
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=loggedout DISPATCH_LOG="$HA/s4-land-arm.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code not_before)" "queued arm no-login -" "S4 --start --queued: no-login settles as class arm, no fleet backoff"
+
+s4reset
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_LOG="$HA/s4-land-wt.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$T/no-such-s4-wt" "finish · s4q" --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+check "$(s4get repo--s4q state history.-1.cls history.-1.code)" "queued host worktree" "S4 --start --queued: missing worktree settles as class host"
+
+# the narrow round's finding: a queued finish's login refusal sends its whole text, as --refused-at reads every row's
+# cooldown; the log's FAILED line cut at 200 characters dropped the last row, here the earliest (tomorrow 11:00)
+s4reset
+git -C "$T/repo" worktree add -q "$S4WT" "$S4B"
+python3 "$QB" enqueue --kind finish --repo "$T/repo" --branch "$S4B" --tip "$S4HEAD" --finish "$S4F" --claim "${QC[@]}" > /dev/null
+FJOB=$(s4get repo--s4q job); FJOBID=$(s4get repo--s4q job_id)
+rm -f $(qplists "$HA")
+S4COOL=$(python3 -c 'import datetime, json
+d = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).strftime("%a")
+rows = [["acct-%s" % x, "cooling down until %s 12:00 (a window locked, past its own ceiling for the week)" % d(n)] for x, n in (("c", 4), ("d", 3), ("e", 2))]
+rows.append(["acct-f", "cooling down until %s 11:00 (a window locked, past its own ceiling for the week)" % d(1)])
+print(json.dumps({"account": None, "skipped": rows}))')
+DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=cool STUB_COOL="$S4COOL" DISPATCH_LOG="$HA/s4-land-cool.log" \
+  DISPATCH_QUEUE_JOB="fleet:repo--s4q $FJOBID" \
+  "$B/dispatch" --start "go" "$S4WT" "finish · s4q" --account auto --queued "fleet:repo--s4q" --job "$FJOB" > /dev/null 2>&1 || :
+S4CU=$(s4get repo--s4q refused_until.laptop)
+check "$(s4get repo--s4q state) $(python3 -c 'import sys, time; u = sys.argv[1]; print("soon" if u.isdigit() and int(u) <= time.time() + 35 * 3600 + 120 else "late:" + u)' "$S4CU")" \
+  "queued soon" "S4 --start --queued: a login refusal past 200 characters keeps its earliest cooldown (the narrow round's finding)"
+
+s4reset
+rm_own "$HOME/.claude/skills/finish" "$HA/.claude/skills/finish"
+if [ -n "$_s4_lctl_set" ]; then export WHARF_RUNS_LAUNCHCTL="$_s4_lctl"; else unset WHARF_RUNS_LAUNCHCTL; fi
+if [ -n "$_s4_wl_set" ]; then export HELLOWORLD_WORDLIST="$_s4_wl"; else unset HELLOWORLD_WORDLIST; fi
+if [ -n "$_s4_afdir_set" ]; then export AUTOFINISH_STATE_DIR="$_s4_afdir"; else unset AUTOFINISH_STATE_DIR; fi
+"${QGIT[@]}" update-ref -d refs/regatta/hosts 2>/dev/null || :
 fi
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; printf 'FAILED assertion: %s\n' "${failed[@]+"${failed[@]}"}"; exit 1; }

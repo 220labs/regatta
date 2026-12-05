@@ -736,6 +736,30 @@ DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by sweep --rule A > "$T/out" 2>&1; check "$?" "0" "a second start of that tip while it waits: the finish in hand (exit 0), never a second"
 has "$T/out" "queued already (by typed)" "  its rights kept: a sweep's put never lowers a person's yes"
 check "$(qget repo--u finish | python3 -c 'import json,sys; print(json.load(sys.stdin)["merge"])')" "True" "  the entry still carries the merge"
+
+echo "finish specs with an explicit priority return JSON without raising an existing finish"
+cat > "$T/spec-dispatch" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FINISH_SPEC_CALLS"
+exit 99
+SH
+chmod +x "$T/spec-dispatch"
+SPEC_FORCE="$HL/Caches/run-seed/force"; mkdir -p "$SPEC_FORCE"
+for spec_priority in high force; do
+  : > "$SPEC_FORCE/s-spec"
+  spec_before=$("${QGIT[@]}" rev-parse refs/regatta/queue)
+  DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-spec \
+    AUTOFINISH_DISPATCH="$T/spec-dispatch" FINISH_SPEC_CALLS="$T/spec.calls" \
+    "$B/autofinish-run" "$T/wt-u" --by typed --priority "$spec_priority" --finish-spec > "$T/spec.json" 2> "$T/spec.err"
+  check "$?" "0" "--finish-spec --priority $spec_priority: exit 0"
+  check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["tip"], d["finish"]["by"], d["origin_has_tip"], d["meta"]["priority"])' "$T/spec.json")" \
+    "$TU typed True $spec_priority" "  $spec_priority: stdout is the finish spec JSON, retaining its priority"
+  check "$("${QGIT[@]}" rev-parse refs/regatta/queue)" "$spec_before" "  $spec_priority: the queued finish is unchanged"
+  check "$([ -f "$T/spec.calls" ] && echo called || echo none)" "none" "  $spec_priority: dispatch never runs, including --claim"
+  check "$([ -f "$SPEC_FORCE/s-spec" ] && echo kept || echo spent)" "kept" "  $spec_priority: the caller's force mark is kept"
+done
+rm -f "$SPEC_FORCE/s-spec"
+
 TS=$(mkbranch s)
 fin s "$TS" "$RIGHTS" "${QL2[@]}" > /dev/null
 fin s "$TS" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a person's /finish --merge on a tip the sweep queued: taken"
@@ -1244,6 +1268,7 @@ from importlib.machinery import SourceFileLoader
 
 sys.dont_write_bytecode = True
 bin, repo, scratch = map(Path, sys.argv[1:4])
+sys.path.insert(0, str(bin))  # dispatch supplies this sibling-module path through PYTHONPATH
 registry = json.loads(Path(os.environ["ACCOUNTS_FILE"]).read_text())
 registry["accounts"][0]["primary"] = False  # the primary's separate pace gate is not this login's rule
 registry["accounts"][0]["rules"]["overdraw"] = False  # a lifted build reads tight, and this asks of the ceiling alone
@@ -1270,7 +1295,7 @@ transcripts.mkdir(parents=True, exist_ok=True)
 (transcripts / "preflight.jsonl").write_text(json.dumps({"type": "assistant", "message": {
     "model": "opus", "content": [{"type": "text", "text": common.HANDOVER_LINE}]}}, separators=(",", ":")) + "\n")
 source = (bin / "dispatch").read_text()
-gate = source.split('  why=$(python3 - "$state" "$here" "$branch" "$repo" "$core" "$m"', 1)[1]
+gate = source.split('python3 - "$state" "$here" "$branch" "$repo" "$core" "$m"', 1)[1]
 gate = gate.split("\n", 1)[1].split("\nPY\n", 1)[0]
 for by in ("handed", "yolo"):
     # dispatch passes the worktree and keel's path after --by: the handed judge reads the build's facts there
@@ -1291,7 +1316,7 @@ tick.run_cap = lambda s: None
 for action in ("relaunch", "retry"):
     stall = {"action": action, "key": ["preflight", action], "worktree": str(repo), "depth": 1,
              "host": tick.helmlib.host(), "dispatch": {"repo": str(repo)}}
-    memory = tick.Memory([dict(stall, t=1)])
+    memory = tick.Memory([dict(stall, action="seen", t=1)])
     print("tick %s: %s" % (action, tick.decide(stall, memory, 10000, "armed")["action"]))
 PY
 python3 "$T/finish-preflight.py" "$B" "$T/repo" "$T" > "$T/out" 2>&1

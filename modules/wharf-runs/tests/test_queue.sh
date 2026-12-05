@@ -3215,12 +3215,15 @@ fi
 echo "  dispatch's queue_ended: the screen road passes the closing word; the vendor road its record, and relayed on a RELAYED last reply (S7)"
 check "$(grep -c '\[ -n "\$qback" \] || queue_ended rc$' "$B/dispatch")" "1" "the screen road's end calls queue_ended rc"
 check "$(grep -c 'run_headless; queue_ended; stored_end; yolo_launch' "$B/dispatch") $(grep -c '^  queue_ended vendor$' "$B/dispatch")" "1 1" "  the headless road calls it bare (then S7's store end); the vendor road passes its record"
-sed -n '/^requeued_end() {/,/^}/p;/^queue_ended() {/,/^}/p' "$B/dispatch" > "$T/qended.sh"
+sed -n '/^requeued_end() {/,/^}/p;/^_head_origin_tip() {/,/^}/p;/^_classify_build_end() {/,/^}/p;/^queue_ended() {/,/^}/p' "$B/dispatch" > "$T/qended.sh"
 cat > "$T/qended-run.sh" <<'SH'
 . "$1"
 Q="$2"; repo="$3"; branch="$4"; sid="$5"; state="$6"; start=0 probe=0 fromq=fleet:x; core="${10:-}"
+wt="$repo"; here="${8%/bin/dispatch}"; rc=0; p_review=""; p_keel=""; dforge=none; yolo=0; mode=default; handed=0
 qctx=(--cap 3 --launchctl "$7" --prefix org.example.claude --jobbin "$8")
 queue_on() { return 0; }
+yolo_judge() { return 1; }   # this legacy relay fixture supplies no completion spec
+declined() { :; }
 queue_ended ${9:-}
 SH
 qe_road() {   # ROAD(rc|vendor|"") CLOSING [LAST_ANSWER]: a running entry ended by queue_ended on that road
@@ -3228,7 +3231,9 @@ qe_road() {   # ROAD(rc|vendor|"") CLOSING [LAST_ANSWER]: a running entry ended 
   python3 -c 'import json, sys
 print(json.dumps({"session": "s-qe", "closing": sys.argv[1], "repo": sys.argv[2], "branch": sys.argv[3], "mode": "vendor", "outcome": "held",
                   "end_reason": "pending decision", "turns": 1, "exit": 1, "last_answer": sys.argv[4]}))' "$2" "$T/repo" "$RB" "${3:-}" > "$T/qe-state.json"
-  bash "$T/qended-run.sh" "$T/qended.sh" "$QB" "$T/repo" $RB s-qe "$T/qe-state.json" "$T/launchctl" "$B/dispatch" "$1" "$B/../../regatta/hooks" > /dev/null 2>&1
+  bash "$T/qended-run.sh" "$T/qended.sh" "$QB" "$T/repo" $RB s-qe "$T/qe-state.json" "$T/launchctl" "$B/dispatch" "$1" "$B/../../regatta/hooks" > "$T/qe-output" 2>&1 || {
+    echo "queue_ended fixture failed"; cat "$T/qe-output"; return 1;
+  }
   qget repo--relay state
 }
 check "$(qe_road rc relayed)" "relayed" "queue_ended rc, the record's closing relayed: the entry kept relayed"

@@ -2283,6 +2283,8 @@ def main():
     ap.add_argument("--brief", default="")
     ap.add_argument("--preflight", action="store_true")
     ap.add_argument("--handover", action="store_true", help="queue a clean last step's finish after its build claim ends")
+    ap.add_argument("--handover-spec", default="", help="write a clean last step's S4 finish spec JSON before ended")
+    ap.add_argument("--launch-note", default="", help="record a queue settle launch note on --record")
     ap.add_argument("--report-end", action="store_true", help="report a non-clean end on its existing PR")
     ap.add_argument("--coin", action="store_true", help="a coin draw's pre-flight uses the current builder on a fence refusal")
     ap.add_argument("--next", action="store_true")
@@ -2299,6 +2301,13 @@ def main():
     if args.handover:
         import vendorhandover
         vendorhandover.handover(args.worktree, args.record)
+        return 0
+    if args.handover_spec:
+        import vendorhandover
+        return vendorhandover.handover_spec(args.worktree, args.record, args.handover_spec)
+    if args.launch_note:
+        import vendorhandover
+        vendorhandover.mark_launch(args.record, args.launch_note)
         return 0
     refusal_why = None
     try:

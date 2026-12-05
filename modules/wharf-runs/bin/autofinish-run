@@ -4323,6 +4323,8 @@ def enqueue(t, args, by, via):
     here is ended first and the tip pushed when origin lacks it, so the host that claims it lands this tip. Nothing
     of the run is written here: no state, no lock, no waiter (the claiming host's start writes its own)."""
     warm_stopped = head_moved = False
+    spec_mode = bool(getattr(args, "finish_spec", False))
+    say_out = sys.stderr if spec_mode else sys.stdout
     # github-optional S4: on forge `none` no other host holds this repo, so the finish stays here, pinned; a host that
     # claims no finish refuses it — judged first, before the warm run is ended for a put that cannot be made
     none_here = forge_of(t) == "none"
@@ -4338,7 +4340,7 @@ def enqueue(t, args, by, via):
         tip = git(t.path, "rev-parse", "HEAD")
         if tip and tip != t.tip and not args.dry:
             head_moved = True
-            print("autofinish-run: %s moved to %s as its warm run ended: that tip is the one queued" % (t.branch, tip[:7]))
+            print("autofinish-run: %s moved to %s as its warm run ended: that tip is the one queued" % (t.branch, tip[:7]), file=say_out)
             t.tip = tip
             stop = judged_stop(t, args)
             if stop:
@@ -4384,11 +4386,11 @@ def enqueue(t, args, by, via):
         if (asked_by == by or (asked_by == "chain" and by == HANDED)) and not finish_runs_here():
             unpinned, pin = pin, None
             print("autofinish-run: not pinned here (%s): this host cannot claim a finish (no finish-queue), so any host "
-                  "with room takes it%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""))
+                  "with room takes it%s" % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
         elif limit_chain:
             unpinned, pin = pin, None
             print("autofinish-run: not pinned here (%s): a usage-limit relaunch goes to any host with a login with room%s"
-                  % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""))
+                  % (unpinned, ", held at a ready PR" if t.ladder[0] or t.ladder[2] else ""), file=say_out)
     pushed_fail = None
     cached_origin = t.__dict__.pop("origin_tip", _UNSET)
     remote = read_origin(t) if cached_origin is _UNSET or warm_stopped or head_moved else cached_origin
@@ -4403,7 +4405,7 @@ def enqueue(t, args, by, via):
             rc, _, err = quiet_git(t.path, "push", "-q", "origin", "%s:refs/heads/%s" % (t.tip, t.branch), timeout=left(t, 45))
             if rc:   # the put's own held_here pins it (commits origin lacks), a pin each sweep judges again
                 pushed_fail = "its tip is not on origin, and the push failed: %s" % (err[-160:] or "exit %d" % rc)
-                print("autofinish-run: %s" % pushed_fail)
+                print("autofinish-run: %s" % pushed_fail, file=say_out)
             else:
                 origin_has_tip = True
     hold = t.ladder[0]
@@ -4454,6 +4456,25 @@ def enqueue(t, args, by, via):
             fleet_limit = False
             print("autofinish-run: the limit stop's finish keeps this host first — %s" % held, file=sys.stderr)
     where_args = ["--pin", self_host(), "--why=" + pin] if pin else ([] if fleet_limit else ["--prefer", self_host()])
+    if spec_mode:
+        if pushed_fail:
+            return refuse(t, args, pushed_fail)
+        if not none_here and read_origin(t) != t.tip:
+            return refuse(t, args, "origin did not confirm this build tip after publication")
+        meta = {
+            "host": self_host() if pin else "",
+            "pin_kind": "typed" if args.on == "here" else "",
+            "pin_why": "--on here" if args.on == "here" else "",
+            "pinned_why": str(pin)[:200] if (pin and args.on != "here") else "",
+            "prefer": "" if (pin or fleet_limit) else self_host(),
+            "unattended": bool(unattended_caller()),
+            "waiter": (os.environ.get("DISPATCH_WAITER") or "")[:200],
+        }
+        if args.priority:
+            meta["priority"] = args.priority
+        print(json.dumps({"tip": t.tip, "origin_has_tip": bool(origin_has_tip or none_here),
+                          "finish": rights, "meta": meta}, sort_keys=True))
+        return 0
     line = ["--repo", t.primary, "--branch", t.branch, "--tip", t.tip, "--finish", json.dumps(rights, sort_keys=True),
             "--priority", args.priority or "normal", "--cwd", t.path] + where_args
     if args.session:
@@ -4639,7 +4660,9 @@ def queued_main(argv):
     f, tip = e.get("finish") or {}, str(e.get("tip") or "")
     repo = os.path.realpath(a.repo)
 
-    def back(word, why):
+    def back(word, why, cls=None, code=None):
+        # CLS and CODE name a refusal's class for the ledger's settle (S4); a classless one reads `unknown`, which
+        # spends the finish's budget, so a refusal from this host's own state says so (S4's landing review)
         if word == "failed" and why == gone_branch(a.branch):
             # Origin's own no is final even when the proof cannot run. The proof must hold this queued tip,
             # including on a clone with no local branch, never just an older local copy that landed.
@@ -4655,6 +4678,8 @@ def queued_main(argv):
         print("FAILED: %s; %s" % (why, "handed back to the queue" if word == "refused" else "not running"))
         extra = ("--skip-hour",) if word == "refused" and (
             why.startswith("no account may run this now") or why.endswith(": the limit road waits")) else ()
+        if cls:
+            extra += ("--cls", cls) + (("--code", code) if code else ())
         queue_word(word, a.qid, "--label", label, "--why", why[:300], *extra)
         return 0
     if e.get("branch") != a.branch or not tip:
@@ -4665,9 +4690,9 @@ def queued_main(argv):
     switch_off = not common.autofinish_landings()
     fr_judge = switch_off and f.get("by") == HANDED
     if (fr_judge and not f.get("fix_round")) or (switch_off and f.get("chain_by") == HANDED):
-        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)")
+        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off")
     if f.get("by") in ("yolo", "dnd") and not common.autofinish_armed():
-        return back("refused", "autofinish is disarmed on this Mac (bin/autofinish arm)")
+        return back("refused", "autofinish is disarmed on this Mac (bin/autofinish arm)", "arm", "disarmed")
     me = self_host()   # never empty: common.host_name() falls back to "host" (landing-slot D1-A, 2026-11-07)
     sent = bool(f.get("from")) and str(f["from"]).lower() != me
     fresh = time.time() - float(e.get("put_at") or 0) < OWN_FRESH_S   # the put's caller is still at the handover
@@ -4675,9 +4700,10 @@ def queued_main(argv):
     wt, code, why = queued_worktree(repo, a.branch, tip, own=not sent and fresh, pinned=pinned, sent=sent,
                                     origin_held=f.get("origin_has_tip") is True)
     if not wt:
-        return back("failed" if code in (2, 5) else "refused", why)
+        wcls = None if code in (2, 5) else ("wait", "worktree-busy") if code == 3 else ("host", "worktree") if code == 4 else (None, None)
+        return back("failed" if code in (2, 5) else "refused", why, *(wcls or ()))
     if fr_judge and not fix_round_claim(wt, a.branch, tip, f):
-        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)")
+        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off")
     if "build_record" in e:
         try:
             import vendorhandover
@@ -4685,7 +4711,7 @@ def queued_main(argv):
         except ValueError as ex:
             return back("failed", "vendor evidence is invalid (%s)" % ex)
         except OSError as ex:
-            return back("refused", "vendor evidence was not imported (%s)" % ex)
+            return back("refused", "vendor evidence was not imported (%s)" % ex, "host", "vendor-import")
     # claimed on the host that put it: the putting caller's own session (the entry's `by`, cold_prompt's panel) holds
     # the worktree's lock and is no refusal, as `--session` made it on the direct start — past the handover too: nothing
     # holds the lock for a queued finish now, so the panel that typed it still owns it when a slot frees later, and
@@ -4730,12 +4756,12 @@ def queued_main(argv):
         rc = run_main(args)
     except Exception as x:   # noqa: BLE001 — handed back now, never left claimed to crash again past the lease
         traceback.print_exc()
-        return back("refused", "autofinish-run crashed here (%s: %s)" % (type(x).__name__, x))
+        return back("refused", "autofinish-run crashed here (%s: %s)" % (type(x).__name__, x), "host", "crash")
     if rc in (0, UNCONFIRMED_RC):
         return 0   # started, or dispatch's verdict still to come: its start writes `started`, its end `ended`
     why = getattr(args, "refused_why", None) or "autofinish-run exit %d" % rc
     if rc == ORIGIN_RC and getattr(args, "fetch_failed", False):
-        return back("refused", why)
+        return back("refused", why, "host", "origin-fetch")
     final = claim_final(rc, sent, args.by, why)
     if final and getattr(why, "for_tip", False):
         # the card's move (queue-failed), first, as back()'s 300 and the tombstone's 200 characters cut the tail: the
@@ -4743,7 +4769,11 @@ def queued_main(argv):
         # road on this host is bounded by lander.json); a new commit is put afresh, and a person's launch may try it again
         why = "refused for good on tip %s (a new commit on the branch is put afresh, or /finish typed in its worktree): %s" % (
             tip[:7], why)
-    return back("failed" if final else "refused", why)
+    if final:
+        return back("failed", why)
+    # this host's state (a lock, a busy worktree, its store, a start under way): a wait here, never the finish's
+    # budget nor a fleet backoff (the second landing review)
+    return back("refused", why, "wait", "start-refused")
 
 
 def claim_final(rc, sent, by, why):
@@ -5763,6 +5793,8 @@ def main(argv):
                     help="--skip-login's: the second the stopped login's window resets, after which it is no longer left out")
     ap.add_argument("--signed", metavar="FILE", help="--by board's: the land the owner signed on the board (its yes and passkey assertion)")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--finish-spec", action="store_true",
+                    help="judge the landing and print its queue settle spec JSON without queueing or starting")
     args = ap.parse_args(argv)
     args.queue = args.job = args.sent_from = None
     args.sent = False
@@ -5775,6 +5807,9 @@ def run_main(args):
     if (args.by == "lander") != bool(args.road):
         print("autofinish-run: --by lander names its road (--road %s), and only a lander start names one"
               % "|".join(ROADS), file=sys.stderr)
+        return 2
+    if getattr(args, "finish_spec", False) and (args.queue or args.dry):
+        print("autofinish-run: --finish-spec cannot be combined with --queue or --dry", file=sys.stderr)
         return 2
     if (getattr(args, "skip_login", None) or getattr(args, "skip_until", None)) and args.by != "chain":
         print("autofinish-run: --skip-login and --skip-until go with --by chain (a limit stop's relaunch), not --by %s" % args.by,
@@ -5823,7 +5858,7 @@ def run_main(args):
         return 2
     # the raise takes the finish in hand as it is: a caller with rights of its own (--merge, --hold, a ship's
     # --digest) goes to start(), whose put says no rather than drop them (the review)
-    if args.priority and not args.queue and not (args.merge or args.hold or args.digest):
+    if args.priority and not args.queue and not (args.merge or args.hold or args.digest or getattr(args, "finish_spec", False)):
         rc = raise_queued(t, args)
         if rc is not None:
             return rc
@@ -5845,7 +5880,7 @@ def run_main(args):
     t.held = held
     try:
         rc = start(t, args)
-        if rc == 0 and args.priority == "force" and not args.dry:
+        if rc == 0 and args.priority == "force" and not args.dry and not getattr(args, "finish_spec", False):
             spend_force()   # one phrase, one run: past every refusal (started or queued)
         return rc
     finally:
@@ -7918,7 +7953,10 @@ def start(t, args):
     if by == "lander" and t.land_by and not eff:
         eff = t.land_by   # the mode the kept flag stands for, so the next hop from this record keeps it (review 5)
     t.ladder = (hold, mode, keel_hold, eff)
-    if getattr(args, "yard", False) and by == HANDED:
+    spec_mode = bool(getattr(args, "finish_spec", False))
+    if spec_mode and not queue_home():
+        return refuse(t, args, "--finish-spec requires a queue home")
+    if not spec_mode and getattr(args, "yard", False) and by == HANDED:
         rc = yard_try(t, args, hold)
         if rc is not None:
             return rc

@@ -83,3 +83,27 @@ Read `README.md` first: it is the chart. For an agent:
   cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.
 - A broker's stdout EOF can precede its process exit. Collect startup stderr with a bounded wait after EOF;
   `poll()` alone can discard the refusal's diagnostic. prose: pipe closure and process reaping can race.
+- A supervisor's clean exit and a vendor record's published tip are no completion proof by themselves. Check
+  the current clean HEAD, match a vendor record's tip even in a proof fallback, read origin back and judge
+  the final reply before settling built. A rejected settle must never fall back to launching a separate
+  landing; a deferred yard launch requires a successful settle exit and one confirmed built park, even
+  without a finish spec. An ended record recovered by the sweep stays unproved.
+  The queue's prescribed pending ending completes a build only with this run's recorded continuation;
+  that continuation clears no open ask or owed stamp. Stamp-only pending endings keep the hand-over judge's waivers.
+  prose: the worktree and lease can move between a record, its proof and the settle, which the S4 cases exercise.
+- A ledger attempt keeps the fire path's explicit failure class and code even at an older retry cap:
+  a counter reaching its bound does not change the cause that later accounting groups by. A class set before a
+  helper that sets its own (take_lock's give-up) is said again after it, or the cap's settle keeps the helper's.
+  prose: which class a run carries at its cap depends on the road it took there, which the handler cases replay.
+- A pre-start claim's settle must preserve an earlier live run's branch host, including through a
+  waiting replacement promoted by `mine`. Ending the claim releases its reservation; the earlier run releases the branch.
+  prose: the earlier run can outlive the claim's wait bound, which the handler cases reproduce.
+- An interrupted review round does not replace an explicit API, usage-limit or process failure's retry
+  class. Only an explicit review-cap end takes precedence and parks. The classifier cases use the real
+  review gate with both records. prose: the failure and the unfinished review coexist only at run time.
+- Finish-spec generation bypasses priority raises and their claim shortcut. An explicit priority belongs
+  in the returned JSON; generating it spends no force mark. prose: a queued finish makes the priority
+  shortcut return before the normal spec path, which the CLI cases exercise.
+- A synthetic dispatcher start waits for the current call's claim receipt before appending its header.
+  A fixed delay can publish before `size0` is sampled, making that start look like old log output.
+  prose: whether preflight outlasts the fixture's delay depends on the host's load.

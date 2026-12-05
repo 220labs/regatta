@@ -3761,7 +3761,8 @@ END_CLASS = {"died": ("host", "died"), "failed": ("unknown", "failed")}
 SETTLE_WORDS = ("set", "queued", "replaced", "parked", "done", "relayed", "landing")   # ledger_settle's and ledger_op's
 
 
-def settle_op(k, e, cond, outcome=None, cls=None, code=None, why=None, at=None, fields=None):
+def settle_op(k, e, cond, outcome=None, cls=None, code=None, why=None, at=None, fields=None,
+              *, until=None, finish=None, finish_meta=None, park=None, proof=None, free=None):
     """S3: the settle that ends ledger entry E's lease, naming its job, its lease number and the holder the queue
     records for it (R7), whoever writes it: the run's own end, its own host's sweep, or a retirement (R9). COND fences
     it as the road's old op was (an end belongs to its own entry and claim); FIELDS ride on as that op's (a finish's
@@ -3773,6 +3774,10 @@ def settle_op(k, e, cond, outcome=None, cls=None, code=None, why=None, at=None, 
         op["why"] = str(why)[:300]
     if fields:
         op["fields"] = dict(fields)
+    for opt, val in (("until", until), ("finish", finish), ("finish_meta", finish_meta),
+                     ("park", park), ("proof", proof), ("free", free)):
+        if val is not None:
+            op[opt] = val
     return op
 
 
@@ -3831,6 +3836,8 @@ def park_spent(e, h):
     if not (repo / ".git").exists() or not BRANCH_OK.fullmatch(str(e.get("branch") or "")):
         return None
     if no_origin(str(repo)):
+        if by not in ("", h.lower()):
+            return None   # no remote: only this host's own park (never another or retired host's) can be judged locally
         rc, _ = git_in(str(repo), "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % e["branch"])
         return "its local branch is gone (forge none)" if rc == 1 else None
     return "origin's branch is gone" if origin_tip(str(repo), e["branch"]) == "" else None
@@ -3877,6 +3884,45 @@ def relayed_end(k, e, cond, closing, repo, h, qid, at=None):
     elif op["op"] == "settle" and op.get("outcome") == "ended" and isinstance(e.get("next"), dict):
         op["free"] = free_fields(dict(e["next"], key=k), repo, h, op["at"], qid)
     return op
+
+
+def build_ended_op(k, e, cond, a, repo, h, qid, at, fields=None, why_default=None):
+    """Construct the S4 settle op for a build run's end word (clean/built with optional finish handover or next step,
+    or a classed failure/cut/waiting/cap-review end). WHY_DEFAULT stands for a word that carries no why of its own."""
+    out = getattr(a, "outcome", None)
+    cls = getattr(a, "cls", None)
+    code = getattr(a, "code", None)
+    why = getattr(a, "why", None) or why_default
+    spec_path = getattr(a, "finish_spec", None)
+    spec = {}
+    if spec_path:
+        try:
+            loaded = json.loads(Path(spec_path).read_text())
+        except (OSError, ValueError) as ex:
+            raise Refused("dispatch-queue: --finish-spec does not read: %s" % ex, 2)
+        if not isinstance(loaded, dict):
+            raise Refused("dispatch-queue: --finish-spec is not a JSON object", 2)
+        spec = loaded
+    if out == "built" or (not out and not cls and spec):
+        tip = getattr(a, "tip", None) or spec.get("tip") or ""
+        tip_on_origin = bool(getattr(a, "tip_on_origin", False) or spec.get("origin_has_tip"))
+        free = free_fields(dict(e["next"], key=k), repo, h, at, qid) if isinstance(e.get("next"), dict) else None
+        return settle_op(k, e, cond, "built", None, code or "built", why or "built", at=at, fields=fields,
+                         proof={"tip": tip, "tip_on_origin": tip_on_origin},
+                         finish=spec.get("finish") if isinstance(spec.get("finish"), dict) else None,
+                         finish_meta=spec.get("meta") if isinstance(spec.get("meta"), dict) else None,
+                         free=free)
+    ff = {fv_k: fv_v for fv_k, fv_v in free_fields(e, repo, h, at, qid).items()
+          if fv_k not in ("running_on", "freed_at")}
+    if isinstance(fields, dict):
+        ff.update({fk: fv for fk, fv in fields.items() if fk != "state"})
+    park = None
+    if getattr(a, "park", False):
+        park = {"reason": (why or code or "its run parked")[:200], "cls": cls or "unfinished"}
+    ws = getattr(a, "wait_s", 0) or 0
+    until = (at + (ws if ws > 0 else 600)) if (cls == "wait" or ws > 0) else None
+    return settle_op(k, e, cond, out or "failed", cls or "unknown", code or cls or "failed",
+                     why or "its run ended", at=at, fields=ff or None, park=park, until=until)
 
 
 def keep_host_activity(new, cur):
@@ -4135,6 +4181,7 @@ STEP_BACKOFF = 600       # an arm or unknown end's first wait, doubled per failu
 STEP_BACKOFF_MAX = 2 * 3600
 STEP_SKIP_MAX = 8 * 3600   # a host-ish end skips its host SKIP, doubled per such end there
 STEP_WAIT_MAX = 7 * 86400   # a wait's own time, bounded: no settle parks a job unseen behind a far date
+LAND_PARK_BOUND = 3600    # R18: how long a `land` park waits without its landing's put before _sweep files a card
 HISTORY_KEEP = 30        # attempts kept on the entry (the moves log holds the rest); a step parks at STEP_HARD
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
                  "not_before", "continue", "head", "pr", "launched_at", "done_at")
@@ -4503,21 +4550,49 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     return True, "replaced"
 
 
-def ledger_to_finish(cur, finish, tip):
+def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
     """CUR, a built job, made its landing in the same write (S4 sends the finish's rights): a step of the same job, a
     budget of its own. A finish carries no dispatch flags, env or --after (finish_bad), nor a build's arm, vendor
     retry or end."""
+    t = _whole(t) or now()
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
-               needs=sorted({FINISH_NEED, KEEP_NEED}))
+               needs=sorted({FINISH_NEED, KEEP_NEED}), freed_at=t, priority="normal", rank=RANKS["normal"])
     for f in ("after", "arm_need", "after_clear_at", "vendor_retries", "vendor_started", "vendor_retry_why",
               "vendor_retry_built", "vendor_limit_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
-              *VENDOR_WAIT_FIELDS):
+              "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
         # a held pin was the build's worktree's work, which the built proof put on origin (as the --next road drops
         # it): kept, it pins the landing to a builder that may never meet FINISH_NEED (S2's build review, round 2)
         for f in ("host", "pinned_why"):
             cur.pop(f, None)
+    meta = _as_dict(meta)
+    if meta.get("host") and (not cur.get("host") or meta.get("pin_kind") == "typed"):
+        cur["host"] = str(meta["host"]).lower()
+        cur["prefer"] = ""
+        if meta.get("pin_kind"):
+            cur["pin_kind"] = str(meta["pin_kind"])
+        else:
+            cur.pop("pin_kind", None)
+        for pf in ("pin_why", "pinned_why"):
+            if meta.get(pf):
+                cur[pf] = str(meta[pf])[:200]
+            else:
+                cur.pop(pf, None)
+    elif not cur.get("host"):
+        pref = _low(meta.get("prefer") or ran_on)
+        if pref and pref != "-":
+            cur["prefer"] = pref
+    if "unattended" in meta:
+        cur["unattended"] = bool(meta["unattended"])
+    if isinstance(meta.get("build_record"), dict):
+        cur["build_record"] = meta["build_record"]
+    cur["waiter"] = str(meta.get("waiter") or "")[:200]
+    if meta.get("account"):
+        cur["account"] = str(meta["account"])
+    if meta.get("priority") in RANKS:
+        cur["rank"] = RANKS[meta["priority"]]
+        cur["priority"] = meta["priority"]
     step_fresh(cur)
     ledger_restart(cur, True)
 
@@ -4574,10 +4649,17 @@ def settle_built(cur, op, out, host, proof, t):
         settle_fields(cur, dict(op, fields=op.get("free")), claim=False)
         return True, cur["state"]
     if out == "built" and isinstance(op.get("finish"), dict):
-        ledger_to_finish(cur, op["finish"], proof["tip"])
+        ledger_to_finish(cur, op["finish"], proof["tip"], ran_on=host, t=t, meta=op.get("finish_meta"))
     elif out == "built":
         cur["tip"] = proof["tip"]
-        ledger_park(cur, t, "built; a person lands it", "person", "land", host, wake="landed")
+        if not cur.get("host") and not cur.get("prefer") and host != "-":
+            cur["prefer"] = _low(host)
+        cur["freed_at"] = t
+        reason = "built; a person lands it"
+        if op.get("finish_refused"):
+            reason = "built; its landing was refused (%s): a person lands it" % op["finish_refused"]
+        ledger_park(cur, t, reason, "person", "land", host, wake="landed")
+        settle_fields(cur, op, claim=False)   # a vendor end's words ride on, as on the ended road (fix round, item 9)
     else:
         ledger_park(cur, t, "its run ended; its landing's put or a person takes it", "person", "land", host, wake="landed")
         settle_fields(cur, op, claim=False)
@@ -4601,6 +4683,23 @@ def park_budget(cur, op, t, unf, code, host):
     return True, PARKED
 
 
+def _settle_finish_tombstone(cur, op, out, code, t):
+    """Record an ended FINISH tombstone as a ledger attempt while keeping state ended for S8."""
+    # S3: a finish's end keeps today's tombstone (state ended, the host it ran on, its outcome when known), which the
+    # `finished` word that may follow fills in and tomb_holds judges a put by (S8 makes it landing or parked); the
+    # attempt is recorded under its class, the session kept for that word (unless the road clears it)
+    _attempt(cur, op, out or "ended", settled_class(op), code, t)
+    settle_fields(cur, op)
+    if "pr" in _as_dict(op.get("fields")):
+        # a LEDGER_FIELDS name the tombstone's `finished` word writes, as today's did (S3's review)
+        if op["fields"]["pr"] is None:
+            cur.pop("pr", None)
+        else:
+            cur["pr"] = op["fields"]["pr"]
+    cur["state"] = "ended"
+    return True, "set"
+
+
 def ledger_settle(entries, k, cur, op):
     """ledger.py's settle: the one word that ends a lease (R2, R3, R12). S3's outcomes beside S2's: `ended`, a run's end
     with no proof yet (its holder's --next, or parked built for its landing's put); `asked` with `relayed`, kept in state
@@ -4615,23 +4714,22 @@ def ledger_settle(entries, k, cur, op):
     out, cls, code = op.get("outcome"), op.get("cls"), op.get("code") or ""
     proof = op.get("proof") if isinstance(op.get("proof"), dict) else {}
     if cur.get("kind") == FINISH and _as_dict(op.get("fields")).get("state") == "ended":
-        # S3: a finish's end keeps today's tombstone (state ended, the host it ran on, its outcome when known), which the
-        # `finished` word that may follow fills in and tomb_holds judges a put by (S8 makes it landing or parked); the
-        # attempt is recorded under its class, the session kept for that word (unless the road clears it)
-        _attempt(cur, op, out or "ended", settled_class(op), code, t)
-        settle_fields(cur, op)
-        if "pr" in _as_dict(op.get("fields")):
-            # a LEDGER_FIELDS name the tombstone's `finished` word writes, as today's did (S3's review)
-            if op["fields"]["pr"] is None:
-                cur.pop("pr", None)
-            else:
-                cur["pr"] = op["fields"]["pr"]
-        cur["state"] = "ended"
-        return True, "set"
+        return _settle_finish_tombstone(cur, op, out, code, t)
     if out in ("built", "launched", "asked") and cur.get("state") != "running":
         return False, "no run"
     if out == "built" and not (proof.get("tip_on_origin") and SHA_RE.fullmatch(str(proof.get("tip") or ""))):
         return False, "no proof"   # R4: built only with its tip read back from origin; the run's word is not it
+    if out == "built" and isinstance(op.get("finish"), dict):
+        cand = {ck: cv for ck, cv in cur.items() if ck not in ("args", "env", "after")}
+        cand.update(kind=FINISH, tip=proof["tip"], finish=op["finish"], args=[], env={})
+        if isinstance(_as_dict(op.get("finish_meta")).get("build_record"), dict):
+            cand["build_record"] = op["finish_meta"]["build_record"]
+        why_fin = finish_bad(cand)
+        if why_fin:
+            # the finish cannot be put, but the build is proved: it parks built in the same write, never left running for
+            # the sweep to settle unproved and run again (fix round, item 10)
+            op = {ok: ov for ok, ov in op.items() if ok not in ("finish", "finish_meta")}
+            op["finish_refused"] = str(why_fin)[:160]
     if out == "launched" and not (proof.get("head") and proof.get("pr")):
         return False, "no proof"   # R5's head check needs the head it readied and its pull request
     if out == "landed" and cur.get("kind") != FINISH:
@@ -4644,7 +4742,7 @@ def ledger_settle(entries, k, cur, op):
     a = _attempt(cur, op, out, cls, code, t)
     ledger_free(cur)
     if isinstance(cur.get("replace"), dict):
-        return ledger_replace(entries, k, cur, t=t, ran_on=a["host"])
+        return ledger_replace(entries, k, cur, keep_on=op.get("keep_on"), t=t, ran_on=a["host"])
     if out in ("landed", "cancelled"):
         return settle_done(cur, op, out, a["host"], code, proof, t)
     if out == "built" or out == "ended":
@@ -4663,14 +4761,17 @@ def ledger_settle(entries, k, cur, op):
         ledger_park(cur, t, "waits for an answer", "person", code or "ask", a["host"], wake="answer")
         return True, PARKED
     if isinstance(op.get("park"), dict):
-        # a park the road names (a vendor end held, capped, or failed with its retry spent): a person's, as today's
-        # tombstone waited for one; the end's words ride on
-        ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out, "person", code or out, a["host"])
+        # a park the road names (a vendor end held, capped, or failed with its retry spent; S4 cut, waiting, cap-review):
+        # a person's by default, or the class named (unfinished), the end's words riding on
+        ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
+                    op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"))
         settle_fields(cur, op, claim=False)
         return True, PARKED
     if cls == "wait":
         cur.update(state="queued")
         settle_fields(cur, op, claim=False)   # a vendor limit's words, freed fields and own-host skip (S5); claim kept free
+        if op.get("keep_on"):
+            cur["running_on"] = op["keep_on"]
         if _whole(op.get("until")) > t:
             cur["not_before"] = min(_whole(op.get("until")), t + STEP_WAIT_MAX)
         return True, "queued"
@@ -4683,8 +4784,10 @@ def ledger_settle(entries, k, cur, op):
         return park_budget(cur, op, t, unf, code, a["host"])
     cur["state"] = "queued"
     settle_fields(cur, op, claim=False)   # a vendor retry's words (its arguments, its count)
+    if op.get("keep_on"):
+        cur["running_on"] = op["keep_on"]
     k_fail = max(1, len(step_failed(cur)) + len([x for x in step_attempts(cur) if x.get("cls") == "arm"]))
-    if cls in HOSTISH and a["host"] != "-":
+    if cls in HOSTISH and a["host"] != "-" and op.get("until") != 0:
         if cur.get("host"):
             # its only host: no skip there, a wait instead
             cur["not_before"] = max(_whole(cur.get("not_before")), t + min(STEP_BACKOFF * 2 ** (k_fail - 1), STEP_BACKOFF_MAX))
@@ -4695,7 +4798,7 @@ def ledger_settle(entries, k, cur, op):
             rb[a["host"]] = t
             ru[a["host"]] = t + min(SKIP * 2 ** (here - 1), STEP_SKIP_MAX)
             cur.update(refused_by=rb, refused_until=ru, last_refusal=("%s: %s" % (cls, code))[:200])
-    if cls in ("arm", "unknown"):
+    if cls in ("arm", "unknown") and op.get("until") != 0:
         cur["not_before"] = max(_whole(cur.get("not_before")), t + min(STEP_BACKOFF * 2 ** (k_fail - 1), STEP_BACKOFF_MAX))
     if cls == "unfinished":
         cur["continue"] = True   # S11: the next run continues the cut one
@@ -6698,7 +6801,9 @@ def outbox_ops(d=None):
     out = []
     for p in outbox_files(d):
         try:
-            out.append(json.loads(p.read_text()))
+            op = json.loads(p.read_text())
+            if isinstance(op, dict):
+                out.append(op)
         except (OSError, ValueError):
             continue
     return out
@@ -6740,6 +6845,9 @@ def flush(fleet, ready=(), replay=False):
             continue   # another flush sent it or kept it meanwhile (flush holds no lock): nothing of this one's
         except (OSError, ValueError) as x:
             outbox_keep(fleet, p, None, "an outbox file that does not read (%s)" % type(x).__name__)
+            continue
+        if not isinstance(op, dict):
+            outbox_keep(fleet, p, None, "an outbox file that is not an object (%s)" % type(op).__name__)
             continue
         if op.get("op") in ("put", "resume") and not op.get("hold") and now() - int(op.get("queued_op_at") or 0) > OUTBOX_TTL:
             event("outbox-dropped", key=op.get("key"), why="unsent for a day")
@@ -7018,7 +7126,8 @@ def hold_waits(op, store="fleet"):
 
 def stale(r):
     """An op's result that wrote nothing: what it was conditional on has moved on, or the key is held."""
-    return r in ("moved", "taken", "gone") or r.startswith(("busy", "clash", "claimed here", "retired host"))
+    return r in ("moved", "taken", "gone", "stale", "no run", "no proof", "another job",
+                 "not a ledger entry", "done already", "not parked") or r.startswith(("busy", "clash", "claimed here", "retired host", "refused:"))
 
 
 # ---- this host ----------------------------------------------------------------------------------------
@@ -10149,7 +10258,8 @@ def branch_elsewhere(branch, torn=None, judged=None):
             continue
         # a tombstone (an ended finish's) is no entry to cancel, and counts toward no "several repos" (the landing review)
         out += [(s, k, e, off) for k, e in sorted(entries.items())
-                if isinstance(e, dict) and e.get("branch") == branch and e.get("state") != "ended"]
+                if isinstance(e, dict) and e.get("branch") == branch and e.get("state") != "ended"
+                and not (ledger(e) and ledger_state(e) == DONE)]
     return out
 
 
@@ -11553,11 +11663,11 @@ def retired_why(h, why):
     return why if why.startswith("host %s retired" % h) else "host %s retired: %s" % (h, why)
 
 
-def park_card(s, k, e, h, why, at):
+def park_card(s, k, e, h, why, at, force_land=False):
     """The one logbook card for ledger job E of store S parked on host H (R18; S3): marked by its job and the park's
-    time, so a later park of the same job after a wake is said again. A built park (`land`) is no person's matter: its
-    landing's put takes it, so it files none."""
-    if _as_dict(e.get("park")).get("code") == "land":
+    time, so a later park of the same job after a wake is said again. A built park (`land`) is no person's matter
+    while fresh (its landing's put takes it); once past LAND_PARK_BOUND without a landing, _sweep forces it."""
+    if not force_land and _as_dict(e.get("park")).get("code") == "land":
         return
     card("queue-parked", "%s:%s" % (s.name, k), e, "parked on %s: %s" % (h, str(why)[:300]),
          mark="%s %s" % (e.get("job_id") or e.get("id"), at), say=False)
@@ -12478,6 +12588,12 @@ def _sweep(a, ctx, vendor_rescued=()):
                     ops.append(spent_op(k, e, gone, t, PARKED))
                     event("parked-gone", key=qid, host=h, why=gone)
                     continue
+                pk = _as_dict(e.get("park"))
+                pat = int(_num(pk.get("at")))
+                pby = _low(pk.get("by"))
+                if pk.get("code") == "land" and pat and t - pat >= LAND_PARK_BOUND \
+                        and (pby in ("", "-", h.lower()) or pby in retired_hosts()):
+                    park_card(s, k, e, pby if pby not in ("", "-") else h, pk.get("reason") or "built; its landing has not queued within %ds" % LAND_PARK_BOUND, pat, force_land=True)
             if st == RELAYED:
                 # ask-resume-road S1: kept for its skipper's answer, RELAYED_TTL at most, and never past its branch
                 # (S2 adds the card for one holding answers). Not gone: its held pin is judged again below
@@ -12520,14 +12636,54 @@ def _sweep(a, ctx, vendor_rescued=()):
                     # remove below, or the entry stays running here for good (S10's finish review)
                 elif rec and rec.get("ended"):
                     # its record's `closing` (dispatch-rc's finish: the kind of the run's last reply), so a RELAYED
-                    # run whose dispatch died (or was reaped) keeps its entry `relayed`, as queue_ended would have
-                    vendor_op = vendor_end_op(k, e, rec, str(repo_path(e.get("repo") or "/nonexistent")), h, qid,
+                    # run whose dispatch died (or was reaped) keeps its entry `relayed`, as queue_ended would have.
+                    # An ended record while still claimed/waiting never ran cleanly: settle as host/unknown (S3/S4).
+                    rrepo = str(repo_path(e.get("repo") or "/nonexistent"))
+                    vendor_op = vendor_end_op(k, e, rec, rrepo, h, qid,
                                               rescue_why=(getattr(vendor_rescued, "why", None) or {}).get(
                                                   (rec.get("session"), rec.get("wt"), rec.get("branch"))))
-                    ops.append(vendor_op or (relayed_end(k, e, dict(cond, session=rec.get("session")), rec.get("closing"),
-                                           str(repo_path(e.get("repo") or "/nonexistent")), h, qid,
-                                           at=int(_num(rec.get("ended"))) or t)
-                               if st == "running" else end_op(k, e, cond)))
+                    # every live state, as main did: vendor_end_op's own guard keeps only the ends it settles (a limit,
+                    # a clean retry's keep_clean on a claim whose started word was lost: round 2's review)
+                    if ledger(e) and e.get("kind") != FINISH and st == "running" \
+                            and rec.get("closing") != RELAYED and (not vendor_op or vendor_op.get("outcome") == "ended"):
+                        # Let the fire path judge the hand-over and settle it first. A record of an
+                        # exit alone is never R4 proof, even if the supervisor disappeared afterwards.
+                        ended_at = int(_num(rec.get("ended"))) or t
+                        if t - ended_at < SWEEP:
+                            continue
+                        cut = rec.get("cut") or str(rec.get("end_reason") or "").startswith("max lifetime")
+                        waiting = rec.get("closing") == "waiting"
+                        cls, code = END_CLASS.get(rec.get("outcome"), ("unknown", "end-unproved"))
+                        if cut or waiting:
+                            cls, code = "unfinished", "cut" if cut else "waiting"
+                        ops.append(build_ended_op(k, e, cond,
+                                                 argparse.Namespace(outcome="failed", cls=cls,
+                                                                    code=code, park=bool(cut or waiting),
+                                                                    why="its supervisor left no build completion proof"),
+                                                 rrepo, h, qid, ended_at))
+                        continue
+                    if vendor_op:
+                        ops.append(vendor_op)
+                    elif st == "running":
+                        ops.append(relayed_end(k, e, dict(cond, session=rec.get("session")), rec.get("closing"),
+                                               rrepo, h, qid, at=int(_num(rec.get("ended"))) or t))
+                    elif ledger(e):
+                        free = None
+                        if e.get("kind") != FINISH:
+                            free = {fv_k: fv_v for fv_k, fv_v in free_fields(e, rrepo, h, t, qid).items()
+                                    if fv_k not in ("running_on", "freed_at")}
+                        rec_out = str(rec.get("outcome") or "")
+                        rec_why = str(rec.get("end_reason") or "")
+                        # dispatch-rc writes "never started" as the end_reason, never an outcome (round 2)
+                        unstarted = rec_out == "never-started" or rec_why.startswith("never started")
+                        scls = "host" if (e.get("kind") == FINISH or unstarted or rec_out == "crashed"
+                                          or rec_why.startswith(("host", "screen", "ssh", "killed", "died"))) else "unknown"
+                        scode = "never-started" if unstarted else "ended-unstarted"
+                        ops.append(settle_op(k, e, cond, "failed", scls, scode,
+                                             "its run ended while %s (%s)" % (st, rec_why or rec_out or "no started"),
+                                             at=int(_num(rec.get("ended"))) or t, fields=free))
+                    else:
+                        ops.append(end_op(k, e, cond))
                 elif rec and rec_alive(rec):
                     f = {"seen_at": t}
                     if st != "running":
@@ -14519,6 +14675,32 @@ def mine_job(a):
     return job.strip() if qid == a.qid else ""
 
 
+def _mine_replace_settle(a, ctx, s, k, e, h, retry):
+    """Settle a claimed/waiting job holding a waiting --replace before start (S4 replace-before-start)."""
+    t = now()
+    cond = {f: e.get(f) for f in ("id", "state", "claimed_by", "running_on", "claimed_at", "job",
+                                 "session", "started", "attempts", "recovery_cancel", "job_id", "lease_n")}
+    op = settle_op(k, e, cond, "failed", "wait", "replaced",
+                   "superseded by a waiting --replace before start", at=t)
+    if branch_live_here(k, records()):
+        op["keep_on"] = h
+    try:
+        res = s.do([op], "replace %s at mine by %s" % (k, h), defer=False)[0]
+    except Unreachable as x:
+        if retry and start_retry(s, x, "mine", a.qid, down=not getattr(a, "no_retry_down", False)):
+            return cmd_mine(a, ctx, retry=False)
+        print("unreadable: %s%s" % (start_why(x), "" if retry else " (asked twice)"))
+        return 4
+    except Torn as x:
+        print("unreadable: %s" % x)
+        return 4
+    if res == "replaced":
+        unreserve(a.qid, label=a.label)
+        event("mine-replaced", key=a.qid, host=h, job_id=e.get("job_id"))
+    print("replaced by waiting --replace" if res == "replaced" else "claim moved (%s); start permission refused" % res)
+    return 3
+
+
 def cmd_mine(a, ctx, retry=True):
     """The fired job's question before it starts (dispatch --from-queue): is QID still this job's claim —
     claimed or waiting, by this host, with this job's label, and no run of the claim recorded yet? 0 yes,
@@ -14564,6 +14746,8 @@ def cmd_mine(a, ctx, retry=True):
         why = "this claim is being cancelled by its owner"
     elif any(r.get("queue") == a.qid and int(r.get("started") or 0) >= int(e.get("claimed_at") or 0) for r in records()):
         why = "its run started already"
+    elif ledger(e) and isinstance(e.get("replace"), dict):
+        return _mine_replace_settle(a, ctx, s, k, e, h, retry)
     elif getattr(a, "json", False) and bad_args(e):
         why = "its entry does not read: %s" % bad_args(e)   # data any host may put: its job never trusts it unread
     if why is None and isinstance(s, Fleet):
@@ -14723,13 +14907,40 @@ def end_claim(a, s, k, cond, h):
         # --if-room's own condition, no week room: the job asked to run only with room, so it is done, cancelled by its
         # own word (today's skip, never a failure), with that proof
         op = settle_op(k, e, op["cond"], "cancelled", None, "if-room", a.why)
+    elif op["op"] == "settle":
+        why_text = a.why or ""
+        cls = getattr(a, "cls", None)
+        code = getattr(a, "code", None)
+        if not cls:
+            if "refused for good" in why_text:
+                cls, code = "job", code or "refused-for-good"
+            elif "is still going after " in why_text:
+                cls, code = "wait", code or "prev-running"
+            else:
+                cls, code = op.get("cls") or "unknown", code or op.get("code") or "failed"
+        ws = getattr(a, "wait_s", 0) or 0
+        until = (now() + (ws if ws > 0 else 600)) if (cls == "wait" or ws > 0) else None
+        # a running finish's end keeps its tombstone; so does a pre-start word with no class of its own (not prev-running),
+        # which autofinish-run's claim_final sends for a refusal it judges final (the same tip, origin's commits, a gone
+        # branch, exit 2), and dispatch's cleanup for a start that ended unclassed (an argument refusal); a signal says
+        # `host signal`: main tombstoned it, and requeued it would be claimed again on other hosts (fix round, item 3)
+        keep_tomb = e.get("kind") == FINISH and (e.get("state") == "running"
+                                                 or (not getattr(a, "cls", None) and cls != "wait"))
+        op = settle_op(k, e, dict(cond, id=e.get("id")), "failed", cls, code or cls,
+                       why_text or "the run failed before it started",
+                       fields=op.get("fields") if keep_tomb else None, until=until)
+        if e.get("state") in ("claimed", "waiting") and branch_live_here(k, records()):
+            # The claim ended, but an earlier run still owns the branch. Preserve its host
+            # through the wait or a held replacement, as the refused road does.
+            op["keep_on"] = h
     parked = False
+    was_parked = False
     r = s.do([op], "%s %s on %s" % (a.verb, k, h))[0]
     if op["op"] == "settle":
-        # S3: a ledger job's failed start is an unknown end (S4 names the class): queued again, backed off, its budget
-        # spent by one; only a park says so to the owner (R18), and a finish's tombstone, which holds its tip for a
-        # person as today's did (S3's review)
-        parked = r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")
+        # S3: a ledger job's failed start settles per its class (S4): wait/host/arm/unknown requeue; job or exhausted
+        # budget parks; finish tombstones only when a running finish failed, never a pre-start claim.
+        was_parked = r == PARKED
+        parked = was_parked or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")
         if parked or r in (DONE, "replaced"):
             r = "removed"
     r = "removed" if r == "set" else r
@@ -14740,13 +14951,81 @@ def end_claim(a, s, k, cond, h):
         # a skip, never a failure — a queue-failed card nothing reads would stand for it (S3's landing
         # review, item 7; S4). queue.jsonl keeps the line
         event("if-room-skip", key=a.qid, host=h, why=a.why)
-    elif r == "removed" and op["op"] == "settle" and parked and e.get("kind") != FINISH:
+    elif r == "removed" and op["op"] == "settle" and (was_parked or (parked and e.get("kind") != FINISH)):
         park_card(s, k, e, h, a.why or "the run failed before it started", now())   # S3: parked, not off the queue
     elif r == "removed" and (op["op"] != "settle" or parked):
         # A stale job's word moves nothing, and its card would name the newer claim and, by its mark,
         # hide that claim's own (the second review's item 16).
         card("queue-failed", a.qid, e, a.why or "the run failed before it started")
     return r
+
+
+def _refused_settle_op(a, k, e, h, cond):
+    """Build S4 ledger settle op for a fire-path refusal, keeping start-held and unskipped prefer release semantics."""
+    t = now()
+    why_text = a.why or "refused"
+    cls = getattr(a, "cls", None) or ""
+    code = getattr(a, "code", None) or ""
+    ws = _whole(getattr(a, "wait_s", 0))
+    if not cls:
+        if "refused for good" in why_text:
+            cls, code = "job", code or "refused-for-good"
+        elif a.host_failure:
+            cls, code = "host", code or "host"
+        elif getattr(a, "start_held", False):
+            cls, code = "wait", code or "start-held"
+        elif a.skip_hour or getattr(a, "refused_at", None):
+            cls, code = "arm", code or "skip"
+        else:
+            cls, code = "unknown", code or "refused"
+    until = None
+    if ws > 0:
+        until = t + ws
+    elif getattr(a, "start_held", False):
+        until = 0
+    # a wait with no --wait-s is this host's own (its run cap, own cap, headroom, a login's limits, memory): it
+    # skips this host, as the old refuse op did, and leaves every other host free to claim at once; a fleet-wide
+    # backoff here held the entry from hosts with room for ten minutes (S4's landing review)
+    # not where the entry is pinned to this host (its only host: the old op wrote no skip there, the third review's
+    # item 15) nor where it only prefers this host (prefer_off releases it there; the second landing review)
+    host_wait = cls == "wait" and ws <= 0 and not getattr(a, "start_held", False) and _low(e.get("host")) != h
+    fields = None
+    keep_on = h if branch_live_here(k, records()) else None
+    if not isinstance(e.get("replace"), dict):
+        hb = dict(e.get("handed_back_at") or {}) if isinstance(e.get("handed_back_at"), dict) else {}
+        hb[h] = t
+        fields = {"last_refusal": why_text, "handed_back_at": hb}
+        skip_until = cooldown_end(a.why, t, getattr(a, "refused_at", None)) if not a.host_failure else None
+        if cls == "arm" and (a.skip_hour or skip_until) and until is None:
+            # this host's login refused it (no login here, no room on this host's login): the host skip says it,
+            # and no fleet backoff holds the hosts that have the login (the second landing review)
+            until = 0
+        if cls not in ("job", "unfinished") and not e.get("host") and h and _low(e.get("prefer")) == h and not e.get("prefer_off"):
+            if getattr(a, "start_held", False) or (not a.skip_hour and not skip_until):
+                fields["prefer_off"] = t
+                fields["prefer_why"] = ("refused on %s: %s" % (h, why_text))[:120]
+        # a refusal with its skip (a login past its limits) skips this host even where the entry is pinned here, or
+        # its only host re-claims it at every sweep until the login resets (S3's landing review, item 4; the narrow
+        # round); a plain wait skips no host the entry prefers, released or not, as the old refuse op did
+        prefers_here = not e.get("host") and _low(e.get("prefer")) == h
+        if (cls in ("arm", "wait") and (a.skip_hour or skip_until)) or (host_wait and not prefers_here):
+            rb = dict(e.get("refused_by") or {})
+            ru = dict(_as_dict(e.get("refused_until")))
+            rb[h] = t
+            ru.pop(h, None)   # a new refusal replaces the previous deadline, as the old refuse op did
+            if skip_until:
+                ru[h] = skip_until
+            fields["refused_by"] = rb
+            fields["refused_until"] = ru
+        if a.host_failure:
+            fo = dict(e.get("failed_on") or {}) if isinstance(e.get("failed_on"), dict) else {}
+            fo[h] = t
+            fields["failed_on"] = fo
+            fields["host_fails"] = int(_num(e.get("host_fails"))) + 1
+    op = settle_op(k, e, cond, "failed", cls, code, why_text, at=t, until=until, fields=fields)
+    if keep_on:
+        op["keep_on"] = keep_on
+    return op, why_text
 
 
 def cmd_fire(a, ctx):
@@ -14811,7 +15090,8 @@ def cmd_fire(a, ctx):
             if op["op"] == "settle":
                 # S3: the cap is a host end: the job goes back queued, this host skipping it, its budget spent by one;
                 # it parks at the budget, and only then says so (R12, R18)
-                op.update(cls="host", code="host-failure cap")
+                # S4: reaching the old cap never erases the fire path's fault identity.
+                op.update(cls=getattr(a, "cls", None) or "host", code=getattr(a, "code", None) or "host-failure cap")
             r = s.do([op], "failed %s on %s (host-failure cap)" % (k, h))[0]
             parked = op["op"] == "settle" and (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended"))
             # a ledger job queued again by its host end is no removal: dispatch reads exit 3 as off the queue (S3's review)
@@ -14826,11 +15106,21 @@ def cmd_fire(a, ctx):
                 print("queue %s: %s at the host-failure cap%s" % (a.qid, said, " (outbox)" if s.offline else ""))
                 return 3
         else:
-            r = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
-                       "start_hold": bool(getattr(a, "start_held", False)),
-                       "skip": bool(a.skip_hour or a.host_failure), "host_fail": bool(a.host_failure),
-                       "skip_until": cooldown_end(a.why, now(), getattr(a, "refused_at", None)) if not a.host_failure else None,
-                       "keep_on": h if branch_live_here(k, records()) else None}], "refused %s on %s" % (k, h))[0]
+            try:
+                e = s.view()[0].get(k) or {}
+            except (Unreachable, Torn):
+                e = {}
+            if ledger(e):
+                op, why_text = _refused_settle_op(a, k, e, h, cond)
+                r = s.do([op], "refused %s on %s" % (k, h))[0]
+                if (r == PARKED or (r == "set" and _as_dict(op.get("fields")).get("state") == "ended")) and not s.offline:
+                    park_card(s, k, e, h, why_text, op["at"])
+            else:
+                r = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": a.why or "refused", "cond": cond,
+                           "start_hold": bool(getattr(a, "start_held", False)),
+                           "skip": bool(a.skip_hour or a.host_failure), "host_fail": bool(a.host_failure),
+                           "skip_until": cooldown_end(a.why, now(), getattr(a, "refused_at", None)) if not a.host_failure else None,
+                           "keep_on": h if branch_live_here(k, records()) else None}], "refused %s on %s" % (k, h))[0]
         event("refused", key=a.qid, host=h, why=a.why, host_failure=bool(a.host_failure) or None)
     else:
         r = end_claim(a, s, k, cond, h)
@@ -14838,6 +15128,61 @@ def cmd_fire(a, ctx):
         unreserve(a.qid, label=a.label)
     print("queue %s: %s%s" % (a.qid, r, " (outbox)" if s.offline else ""))
     return 0
+
+
+def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
+    """Settle or record a vendor build end in cmd_branch_word and return (vendor_next, handled)."""
+    op = vendor_end_op(k, e, rec, repo, h, "%s:%s" % (s.name, k))
+    if op and ledger(e) and rec.get("outcome") == "clean" and (
+            getattr(a, "outcome", None) == "built" or getattr(a, "finish_spec", None)):
+        op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
+                            int(_num(rec.get("ended"))) or now(),
+                            fields=op.get("fields"))
+    elif op and ledger(e) and ((getattr(a, "cls", None) and getattr(a, "park", False))
+                               or (rec.get("outcome") == "clean" and getattr(a, "outcome", None))):
+        # a clean record with no word of its own (an older supervisor's `ended --vendor-record`) keeps
+        # vendor_end_op's settle, never a counted failure (S4's landing review). A word with no why (the cap
+        # road's) keeps the vendor op's words, so its park card names the round record, never a bare "cap"
+        vwhy = _as_dict(op.get("park")).get("reason") or op.get("why")
+        op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
+                            int(_num(rec.get("ended"))) or now(), fields=op.get("fields"), why_default=vwhy)
+    elif not op and ledger(e) and e.get("kind") != FINISH and (
+            getattr(a, "outcome", None) or getattr(a, "cls", None) or getattr(a, "finish_spec", None)):
+        op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
+                            int(_num(rec.get("ended"))) or now(),
+                            fields={"vendor_end_session": a.session, "vendor_next": vendor_next})
+    if not op:
+        return vendor_next, False
+    result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
+    if op["op"] == "settle" and result == PARKED and op.get("outcome") not in ("built", "ended") and not s.offline:
+        park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"])
+    if settled(result) and not s.offline:
+        if op.get("outcome") == "built" and isinstance(op.get("finish"), dict) and not isinstance(e.get("next"), dict) and result == "queued":
+            vendor_next = "landing queued with its build's settle"
+        elif op.get("outcome") == "built" and result == "queued":
+            vendor_next = "its recorded --next became the job's next step"
+        else:
+            vendor_next = vendor_said(op, result)
+    elif settled(result):
+        vendor_next = ("queue home did not answer: this end waits in this host's outbox and replays "
+                       "when it does (%s); read `dispatch --queue --all` before dispatching again"
+                       % ((op.get("fields") or {}).get("vendor_next") or op.get("outcome") or "settled"))
+    elif result == "moved":
+        # The sweep may have written this end between our read
+        # and CAS. Confirm its word, never infer a successful put.
+        current, offline = s.view()
+        written = current.get(k) or {}
+        if not offline and written.get("vendor_end_session") == a.session:
+            vendor_next = written.get("vendor_next") or vendor_next
+    if op.get("op") == "settle" and (getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built"
+                                     or (op.get("outcome") in ("built", "ended") and isinstance(e.get("next"), dict))):
+        if s.offline or off:
+            print("settled: outbox")
+        elif result == "queued":
+            print("settled: %s" % ("next-taken" if isinstance(e.get("next"), dict) else "finish-queued"))
+        else:
+            print("settled: %s" % result)
+    return vendor_next, True
 
 
 def cmd_branch_word(a, ctx):
@@ -14859,6 +15204,12 @@ def cmd_branch_word(a, ctx):
         raise Refused("vendor end record does not match this run")
     vendor_next = vendor_default_next(rec)
     for s, k, e, off in find(repo, a.branch, torn, scopes_word=True):
+        if (getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built") and ledger(e) and (
+                e.get("session") != a.session or e.get("state") != "running" or e.get("kind") == FINISH) and not (
+                e.get("state") == "queued" and _low(e.get("running_on")) == _low(h)):
+            # a queued entry this host's run marked live goes on to the free road below, as main's bare `ended` (round 2)
+            print("settled: stale")
+            continue   # the supervisor must never launch a separate landing over a moved lease
         if rec:
             if e.get("vendor_end_session") == a.session:
                 if not off and not s.offline:
@@ -14875,37 +15226,41 @@ def cmd_branch_word(a, ctx):
                 elif settled(r) and not off and not s.offline:
                     vendor_next = "kept relayed: the skipper's answer starts this branch's run again"
                 continue
+            if e.get("state") in ("ended", RELAYED) or (ledger(e) and ledger_state(e) == DONE):
+                continue
             if e.get("session") == a.session:
-                op = vendor_end_op(k, e, rec, repo, h, "%s:%s" % (s.name, k))
-                if op:
-                    result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
-                    if op["op"] == "settle" and result == PARKED and op.get("outcome") != "ended" and not s.offline:
-                        park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"])
-                    if settled(result) and not s.offline:
-                        vendor_next = vendor_said(op, result)
-                    elif settled(result):
-                        vendor_next = ("queue home did not answer: this end waits in this host's outbox and replays "
-                                       "when it does (%s); read `dispatch --queue --all` before dispatching again"
-                                       % op["fields"]["vendor_next"])
-                    elif result == "moved":
-                        # The sweep may have written this end between our read
-                        # and CAS. Confirm its word, never infer a successful put.
-                        current, offline = s.view()
-                        written = current.get(k) or {}
-                        if not offline and written.get("vendor_end_session") == a.session:
-                            vendor_next = written.get("vendor_next") or vendor_next
+                vendor_next, handled = _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next)
+                if handled:
                     continue
-        if e.get("state") in ("ended", RELAYED):
-            continue   # a finish's tombstone or a relayed build: no run of it is live, and its own end wrote it
+        if e.get("state") in ("ended", RELAYED) or (ledger(e) and ledger_state(e) == DONE):
+            continue   # a finish's tombstone, a done ledger job or a relayed build: no run of it is live, and its own end wrote it
         if a.verb == "started":
             if e.get("state") == "queued" and not e.get("running_on"):
                 s.do([{"op": "set", "key": k, "fields": {"running_on": h, "seen_at": now()}, "cond": {"id": e.get("id"), "state": "queued"}}], "live %s on %s" % (k, h))
         elif e.get("session") and e.get("session") == a.session:
             # a RELAYED end (--closing relayed) keeps a build's entry as `relayed`, freed here (relayed_end)
-            r = s.do([relayed_end(k, e, {"session": a.session}, getattr(a, "closing", None), repo, h, "%s:%s" % (s.name, k))],
-                     "ended %s on %s" % (k, h))[0]
+            # only a word that says how it ended takes the fire path's settle: a bare `ended` (a person's
+            # `dispatch --end`, dispatch's own fallback, a supervisor started before S4) keeps S3's ended settle,
+            # parked for a person, never a counted failure that another host reruns (S4's landing review)
+            if ledger(e) and e.get("kind") != FINISH and getattr(a, "closing", None) != RELAYED and (
+                    getattr(a, "outcome", None) or getattr(a, "cls", None) or getattr(a, "finish_spec", None)):
+                op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k), now())
+            else:
+                op = relayed_end(k, e, {"session": a.session}, getattr(a, "closing", None), repo, h, "%s:%s" % (s.name, k))
+            r = s.do([op], "ended %s on %s" % (k, h))[0]
+            if op["op"] == "settle" and r == PARKED and op.get("outcome") not in ("built", "ended") and not s.offline:
+                park_card(s, k, e, h, op.get("why") or _as_dict(op.get("park")).get("reason") or "its run ended", op["at"])
             event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=r,
-                  closing=getattr(a, "closing", None) or None)
+                  closing=getattr(a, "closing", None) or None,
+                  outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"))
+            if op.get("op") == "settle" and (getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built"
+                                             or (op.get("outcome") in ("built", "ended") and isinstance(e.get("next"), dict))):
+                if s.offline or off:
+                    print("settled: outbox")
+                elif r == "queued":
+                    print("settled: %s" % ("next-taken" if isinstance(e.get("next"), dict) else "finish-queued"))
+                else:
+                    print("settled: %s" % r)
         elif e.get("state") == "queued" and (e.get("running_on") or "").lower() == h:
             f = free_fields(e, repo, h, now(), "%s:%s" % (s.name, k))
             s.do([{"op": "set", "key": k, "fields": f, "cond": {"id": e.get("id"), "state": "queued"}}], "freed %s" % k)
@@ -16888,6 +17243,15 @@ def main(argv=None):
             # keeps a build's entry for the skipper's answer (ask-resume-road S1); any other word ends it as before
             sp.add_argument("--closing", default=None)
             sp.add_argument("--vendor-record", default=None)
+            sp.add_argument("--outcome", choices=("built", "ended", "failed", "asked", "cancelled"), default=None)
+            sp.add_argument("--cls", choices=SETTLE_CLASSES, default=None)
+            sp.add_argument("--code", default=None)
+            sp.add_argument("--why", default=None)
+            sp.add_argument("--park", action="store_true")
+            sp.add_argument("--wait-s", type=int, default=0)
+            sp.add_argument("--tip", default=None)
+            sp.add_argument("--tip-on-origin", action="store_true")
+            sp.add_argument("--finish-spec", default=None)
     for v in ("waiting", "started", "unstart", "refused", "failed", "landed", "vendor-fallback"):
         sp = sub.add_parser(v)
         ctxargs(sp)
@@ -16897,6 +17261,9 @@ def main(argv=None):
         sp.add_argument("--session")
         sp.add_argument("--why")
         sp.add_argument("--label", default="")
+        sp.add_argument("--cls", choices=SETTLE_CLASSES, default=None)
+        sp.add_argument("--code", default=None)
+        sp.add_argument("--wait-s", type=int, default=0)
         sp.add_argument("--skip-hour", action="store_true")
         sp.add_argument("--refused-at", type=int, default=0)
         sp.add_argument("--host-failure", action="store_true")

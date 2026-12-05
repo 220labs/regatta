@@ -4,6 +4,7 @@
 # the crash cases) dispatch itself. No session, screen, window or GitHub call is real, bar one case's
 # name lookups and one GET of api.github.com/zen (the waiter-fork-crash case: errors swallowed, so offline passes).
 #   bash modules/wharf-runs/tests/test_autofinish_run.sh
+# TEST_AUTOFINISH_START_ONLY=1 runs the startup and same-tip refusal cases alone.
 set -u
 # a dispatch session runs this suite inside its own run: its markers would change what is tested
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED RUN_SEED_DEPTH RUN_SEED_BRIEF RUN_SEED_LABEL RUN_SEED_LOG RUN_SEED_YEAR \
@@ -187,7 +188,9 @@ echo force > "$(cfg_own wharf-runs/start-floor)"
 STUB_REPLY="$T/stop.txt" af --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "started"
 rm -f "$(cfg_own wharf-runs/start-floor)"
 has "$T/out" 'started: /finish' "a direct finish starts under a force floor (its one-use finish-pick receipt)"
-check "$(( $(date +%s) - start <= 15 ))" "1" "  the caller returned once dispatch had spoken, inside the bound (the run's end is the child's)"
+# The elapsed call includes preflight, then the configured verdict wait. The positive started assertion
+# above still refuses a not-confirmed result; a valid verdict near 20 s must not fail an earlier 15 s bound.
+check "$(( $(date +%s) - start <= AUTOFINISH_VERDICT_S + 10 ))" "1" "  the caller returned after dispatch spoke, within its verdict window and setup allowance"
 has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window and Remote Control "finish-demo"' "  and said where to watch"
 SID=$(field session)
 ended
@@ -294,6 +297,12 @@ has "$T/out" "no retry on the same tip" "  saying why"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  and no session starts"
 check "$(field session)" "$SID" "  the state still the stopped run's"
 has "$AFLOG" " run repo $BR refused tip=${TIP:0:7}" "  logged"
+
+if [ "${TEST_AUTOFINISH_START_ONLY:-}" = 1 ]; then
+  [ "$fails" = 0 ] || { echo "$fails FAILED"; exit 1; }
+  echo "startup cases: all ok"
+  exit 0
+fi
 
 echo "a launch read back"
 next_tip "fix the open items"; : > "$T/api.log"

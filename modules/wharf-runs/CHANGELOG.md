@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- queue-no-eat S4's landing over account-drain S5: a vendor run's usage limit before any turn, at its pre-flight or
+  run-vendor's own refusal, settles `wait vendor-limit` with its host skip, as S5's after-turn limit does, never a
+  classless refusal; the sweep hands a claimed vendor entry's `limit` end to S5's limit settle, no budget counted.
 - The builder coin appends `neon-xhigh` as coin 10 (`gemini-4-neon-xhigh`, xhigh, agy). Every word grammar
   accepts the two-digit coin; positional odds accept eleven places, and older values give the new arm 0.
   Its base weight is 1, including unsized briefs. The owner's 2026-12-05 size defaults move sr-worker's
@@ -16,6 +19,17 @@
   grants, starved, a rolling day's) as a gauge, keeping only its mode and `unread` in `row_sig`, so a moved count no
   longer pushes the hosts ref (ROW_REFRESH carries it within a sweep); agybuild's own-login gate judges its native agy
   row with `rules.drain` false, as that home may be signed in to someone else's account.
+- queue-no-eat S4's landing review: a queued finish whose start ends with no class and no FAILED line of its own (a
+  crash) is handed back `host crashed`, never tombstoned; a stopped run's record says why no landing started.
+- queue-no-eat S4's landing review, round 2: a build settle answered only `settled: stale` (another entry of the
+  branch) hands over outside a queue job as main did, on the spec and vendor roads too; the sweep calls `vendor_end_op` in
+  every live state again, so a clean retry whose started word was lost keeps its end; the land-park card names a host.
+- queue-no-eat S4's landing review: a fire-path `wait` refusal with no `--wait-s` (run cap, own cap, headroom, a
+  login's limits) skips only the refusing host, never a fleet-wide backoff; a bare `ended` word (a person's
+  `dispatch --end`, dispatch's fallback, a supervisor started before S4) and a clean vendor record with no word of its
+  own keep S3's ended settle, parked for a person; a handed build's landing-only WAITING line goes to the hand-over
+  judge; a claimed finish's host-state refusals carry `arm`, `wait` or `host`; dispatch reads the finish spec from its
+  last JSON line and says `parked` when a refusal parked the job.
 - The vendor steer (account-drain S5): a Codex or Antigravity build stopped on a usage limit (agy's own login judged
   spent on a ceiling, lock or cooldown, `agybuild.LimitsSpent`, or the vendor's own spent-plan words in a failed turn: vendorlib's `LimitStop`) ends `limit` and goes back to the queue with its
   work kept, no failure retry spent (before any turn: the launcher's exit 4 hand-back); the host that met it skips it an
@@ -110,6 +124,15 @@
 - The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
   `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
 
+- queue-no-eat S4's second landing review: that host-local wait writes no skip where the entry is pinned to the
+  refusing host or only prefers it (the preference is released), unless it carries a login's skip, which still skips a
+  pinned entry's only host (the narrow round); a host's login refusal (`arm` with its skip) sets no
+  fleet backoff; a new refusal replaces the host's old deadline; a warm run autofinish ends for its landing reads as a
+  stop, never a counted failure; a claimed finish refused by its host's state is a `wait` (a crash and a failed fetch
+  are `host`); the never-started retry keeps its `host` class past the start lock; the hand-over judge's decline
+  stays the record's reason unless a next step took the branch; another store's `settled: stale` line no longer hides a confirmed built park.
+- `autofinish-run --finish-spec --priority high|force` returns its JSON without raising an existing
+  queued finish, claiming work or spending the caller's force mark.
 - `dispatch-queue drain put|get|copy` (account-drain S4): the desk's drain plan as `drain.json` at refs/regatta/hosts'
   root, put by lighthouse's `drain apply` alone and validated before any fetch; every other writer of the ref keeps it.
   Each sweep copies it into the log dir (`drain-copy.json`, at most every 5 min, detached; a torn plan copied as torn)
@@ -168,6 +191,17 @@
   publication is owed. Finalization records that failure, deferred queue operations keep the same hold,
   and acknowledged retirement releases the retry without spending it early.
 
+- Interrupted reviews preserve explicit API, usage-limit and process failures for retries; an explicit
+  review cap still parks. Relay and priority fixtures exercise the current classifier and refusal gates.
+- A claim that ends before starting keeps its branch on the host of an earlier live run, including
+  when `mine` promotes a waiting replacement. A timed-out wait releases no peer start until that run ends.
+- Build completion accepts the queue's prescribed pending ending for a recorded continuation and the
+  hand-over judge's stamp-only exceptions on both supervisor roads. Atomic finishes start at normal
+  priority unless explicitly overridden, so a build's spent force grants no extra finish slot.
+- Dispatcher preflight fixtures read the current embedded judge; Helm's ceiling fixture records a first
+  sight separately from a spent retry, so it reaches the build account gate.
+  The dispatcher hand-off fixture waits for its claim receipt before publishing a synthetic start,
+  avoiding a fixed-delay race with slower preflight checks.
 - `check_scope.py` (evolve-in-place's landing review): a path under an in_place entry the base's own .gitignore ignores
   (`pr route`'s local state: a scope pass's records PR) reaches no suite, as docs/ does, judged by wharf's `pr`
   base_ignores; share.sh's macOS scope names the base as `CHECK_SCOPE_BASE=HEAD^1`. Regatta's records PRs ran the whole line.
@@ -178,6 +212,9 @@
 - A yard node's `link-logins` runs lighthouse's `trust-projects` in every login dir holding a `.claude.json` (the
   default one's beside it in the home folder) on each pass, so a login made after boot gets trust and the imports
   answer within minutes. A pass that changes nothing says nothing; a failure is printed, never failing the script.
+- A deferred build hand-over, including the yard road, launches only after its built park is confirmed.
+  `ended --outcome built` reports its settle even without a finish spec; a stale or unreadable settle
+  suppresses the separate launcher. Queue handler cases retain the confirmed park's successful launch.
 - `dispatch` (host-store): a brief's `needs:` line (its leading `---` block) joins `--needs` on every road that
   reads the brief here, a plain dispatch, `--next` and a re-dispatch included; only `pickup seed` and the yard's send
   carried it before. The branch's newest brief is read, so a later step's or fix round's own brief repeats the line.
@@ -310,6 +347,41 @@
   terminal (`orca.py` via `Box.command(..., relay=...)`), loading `renderrelay.py` through shared
   `lib/renderrelay_path.py` while keeping `lib/core_path.py` identical to `wharf`'s copy.
 
+- queue-no-eat S4: `dispatch` (`fromq` builds and `--start --queued` finishes) passes `--cls`/`--code`/`--wait-s` at
+  every `FAILED:` and refusal site, and `dispatch-queue refused` settles ledger entries via `settle_op`/`ledger_settle`
+  while keeping legacy `op="refuse"` for non-ledger entries (`--start-held` records `until=0` so unblocked entries can
+  reclaim at once). Hand-over is judged before `ended` (`_classify_build_end`, `yolo_judge --finish-spec`,
+  `run-vendor --handover-spec`, `autofinish-run --finish-spec`); a `built` settle atomically records the finish landing
+  (`ledger_to_finish`, preferring `ran_on` when unpinned and stamping `freed_at`), takes `--next` (`ledger_take_next`)
+  without replacing a running entry, or parks (`land`). `after()` settles live previous-run wait timeouts as `wait`
+  (`prev-running`) and immediately parks `WAITING FOR YOU`, `DISPATCH_MAX_H`/`MAX_S` cuts, and `cap-review` as
+  `unfinished`; both `dispatch` and `dispatch-rc` (`JOB_ENV`) drop `DISPATCH_QUEUE_JOB` and `DISPATCH_QUEUE_SPAWN`
+  from child sessions.
+- queue-no-eat S3 leftovers: fire-path `FAILED: refused for good` settles as `job`; `mine` refuses claimed/waiting jobs
+  holding `replace` (settling `wait`/`replaced`, unreserving, exit 3); `_sweep` files R18 `queue-parked` after
+  `LAND_PARK_BOUND` (3600s) and settles claimed/waiting entries whose run record is `ended` as `host`/`unknown`;
+  `park_spent` `no_origin` ignores foreign hosts; `outbox_ops`/`flush` handle valid non-dict JSON; `stale` counts
+  ledger refusals; `branch_elsewhere` and `cmd_branch_word` ignore `DONE` ledger jobs.
+- S4 completion proof also checks the current clean HEAD and the final reply when a landing cannot start;
+  dirty, unpublished or unread completion parks as unfinished. A vendor record cannot lend its tip to a later
+  HEAD, including through the proof fallback, and a finish spec reads origin back after publication. A supervisor lost before its completion settle
+  leaves an unknown end after one sweep, never a built park; a stale or unreadable settle launches no separate
+  landing. Handler cases cover cancellation, retirement, the spawn gate, dead runs and an answer held as a replacement.
+- Capacity, memory, floors and pre-start login limits settle `wait`, preserving the job's failure budget;
+  broken worktrees remain host failures, and logged-out logins and flagged API errors are arm failures.
+  Reaching the old host-failure cap preserves the fire path's explicit class and code on a ledger settle.
+- S4's fix round: a claimed finish's final refusal with no class keeps its tombstone, as before S4; a queued
+  finish's own wait or arm at its start skips only this host; a build whose finish is refused parks built in the
+  same write, never left running; the built park keeps a vendor end's words. A login's refusal of a queued
+  finish skips this host for the hour; a direct run's proved end frees the queued entry it marked live; the sweep
+  reads dispatch-rc's never-started end reason as a host end; a vendor hand-over stopped by a signal writes its note.
+  The login refusal goes to the queue whole, not as the log's FAILED line cut at 200 characters, so the host skip
+  lasts until the earliest login's cooldown even when that login's row comes last.
+  Its build review: a start word's unanswered hand-back (claim_back) is a `wait`, spending no budget, as the start
+  lock's give-up is; a default or ask build's no-hand-over note stays its record's reason; a vendor build's cap end
+  parks with the vendor record's words, so its card names the round record.
+  Its second round: a fire-time `mine` left unanswered (queue_unsure) is the same uncounted wait, and a queued
+  finish's start traps its signals, so one stopped by a signal is handed back (`host signal`), never tombstoned.
 - The host policy's readers (scope-hosts-readers): rc-hosts, blueprintlib's `hosts_of`, yard-node's `registry_owed` and
   builder-host's printed registry row read the core's `repo_host_policy`, so a registry without the open repos' `hosts`
   retires no Remote Control host and refuses no blueprint host, and `berths: []` admits nobody. berth keeps an unread

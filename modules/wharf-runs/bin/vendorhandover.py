@@ -261,53 +261,60 @@ def receive(data, wt, branch, tip):
         append_once(Path(os.environ.get("REVIEW_GATE_LOG") or folder / "review-gate.jsonl"), data["gates"])
 
 
-def handover(wt, record):
-    """Called after dispatch ends the build claim. No Claude budget or ladder
-    is read on a builder user; the owner's claimed finish judges its ladder.
-    """
+def _origin_has_tip(wt, run, v):
+    """Return (origin_has_tip, err_msg) using workflow forge config and origin ls-remote."""
+    try:
+        wf = json.loads((Path(wt) / ".claude" / "workflow.json").read_text())
+        if isinstance(wf, dict) and wf.get("forge") == "none":
+            return True, None
+    except (OSError, ValueError):
+        wf = {}
+    remote_check = subprocess.run(["git", "-C", str(wt), "config", "--get", "remote.origin.url"],
+                                  capture_output=True, text=True, timeout=30)
+    if remote_check.returncode != 0 or not remote_check.stdout.strip():
+        return True, None
+    try:
+        ls = v.git(wt, "ls-remote", "--exit-code", "origin", "refs/heads/" + run["branch"]).split()
+        if not ls or ls[0] != run["tip"]:
+            return False, "origin does not hold this build tip"
+        return True, None
+    except (OSError, subprocess.SubprocessError) as ex:
+        return False, "origin could not vouch for this build tip (%s)" % type(ex).__name__
+
+
+def prepare_handover(wt, run, check_origin=False):
+    """Judge RUN for a vendor landing hand-over. Returns (rights, data, None) when eligible,
+    or (None, None, launch_msg) when declined or no launch."""
     import handover as ho
     import vendorlib as v
-    try:
-        run = json.loads(Path(record).read_text())
-    except (OSError, ValueError) as ex:
-        print("== vendor hand-over declined: run record does not read (%s)" % ex)
-        return
-    if run.get("outcome") != "clean" or run.get("next_scheduled"):
-        return
-    if str(run.get("launch") or "").startswith(("queued", "declined:", "no launch")):
-        return
     if run.get("ending"):
         ending = str(run["ending"]).replace("\r", "").replace("\n", "; ")
         why = ("it was requeued (dispatch --requeue): the session that continues it lands it"
                if re.match(r"^requeued\b", ending) else "it ended (%s)" % ending)
         action = ho.next_action(why) or "run /finish on this branch"
-        run["launch"] = "no launch — %s; to land: %s" % (why, action)
-        v.save(record, run)
-        print("== vendor hand-over: " + run["launch"])
-        return
+        return None, None, "no launch — %s; to land: %s" % (why, action)
     mode = run.get("dispatch_mode")
     if mode is None:
         mode = "unreadable" if run.get("mode_unread") else (
             os.environ.get("DISPATCH_MODE") or run.get("task_mode") or "default")
     if mode == "ask":
-        run["launch"] = "no launch — no hand-over: the mode is ask, the owner lands it; to land: run /finish on this branch"
-        v.save(record, run)
-        print("== vendor hand-over: " + run["launch"])
-        return
+        return None, None, "no launch — no hand-over: the mode is ask, the owner lands it; to land: run /finish on this branch"
     if mode not in ("default", "yolo", "dnd"):
-        run["launch"] = "declined: the mode was %s at start; to land: run /finish on this branch" % (mode or "unreadable")
-        v.save(record, run)
-        print("== vendor hand-over: " + run["launch"])
-        return
+        return None, None, "declined: the mode was %s at start; to land: run /finish on this branch" % (mode or "unreadable")
     text = run.get("last_answer") or ""
     end = v.common.ending(text)
     if end[0] != "handed" and "\u26a0" not in text:
-        run["launch"] = "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
-        v.save(record, run)
-        print("== vendor hand-over: " + run["launch"])
-        return
-    payload = None
+        return None, None, "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
     try:
+        if check_origin and v.git(wt, "status", "--porcelain"):
+            return None, None, "no launch — %s has uncommitted changes; to land: run /finish on this branch" % wt
+        if check_origin and v.git(wt, "rev-parse", "HEAD") != run.get("tip"):
+            return None, None, "no launch — the worktree moved past this build tip; to land: run /finish on this branch"
+        origin_has_tip = False
+        if check_origin:
+            origin_has_tip, why_origin = _origin_has_tip(wt, run, v)
+            if not origin_has_tip:
+                return None, None, "no launch — %s; to land: run /finish on this branch" % why_origin
         v.fence(wt, run["agent"], paths=True)
         base = "origin/" + v.main_name(wt)
         intent = review_tool().prepared_intent(wt) if run.get("review_mode") == "build" else None
@@ -318,30 +325,93 @@ def handover(wt, record):
         hold = ho.judge(text, dict(facts, owed=unwaived), v.common.ending)
         if hold:
             action = ho.next_action(hold) or "repair the named refusal, then retry the hand-over"
-            run["launch"] = "no launch — %s; to land: %s" % (hold, action)
-            v.save(record, run)
-            print("== vendor hand-over: " + run["launch"])
-            return
+            return None, None, "no launch — %s; to land: %s" % (hold, action)
         if end[0] != "handed":
-            run["launch"] = "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
-            v.save(record, run)
-            print("== vendor hand-over: " + run["launch"])
-            return
+            return None, None, "no launch — no hand-over: its last reply did not end on the hand-over line; to land: run /finish on this branch"
         owed = ["%s %s" % r[:2] for r in waived_rows]
         data = collect(wt, run)
         # This is evidence for the queue, never a model message. Scan it whole
         # under its own bound so reports spanning several turns still travel.
         v.fence(wt, run["agent"], text=json.dumps(data), text_limit=MAX_BYTES)
-        with tempfile.NamedTemporaryFile("w", suffix=".handover", encoding="utf-8", delete=False) as tf:
-            payload = Path(tf.name)
-            json.dump(data, tf, indent=2)
-            tf.write("\n")
         by = "handed" if mode == "default" else mode
         rule = "C" if mode == "default" else "M"
         rights = {"by": by, "rule": rule, "merge": False, "hold": False,
                   "from": (os.environ.get("DISPATCH_HOST") or v.common.host_name() or "").lower()}
         if owed:
             rights["owed"] = owed
+        if origin_has_tip:
+            rights["origin_has_tip"] = True
+        return rights, data, None
+    except (v.Refused, OSError, ValueError) as ex:
+        return None, None, "declined: " + str(ex)
+    except Exception as ex:   # a malformed record (no tip, a bad fact) still writes why, never a bare traceback
+        return None, None, "declined: %s: %s" % (type(ex).__name__, ex)
+
+
+def handover_spec(wt, record, out_path):
+    """Judge a clean vendor run before `ended` and write its S4 finish spec JSON to OUT_PATH.
+    Returns 0 when eligible and spec written; 3 when declined or ineligible (recording run['launch'])."""
+    import vendorlib as v
+    try:
+        run = json.loads(Path(record).read_text())
+    except (OSError, ValueError) as ex:
+        print("== vendor hand-over declined: run record does not read (%s)" % ex)
+        return 3
+    if run.get("outcome") != "clean" or run.get("next_scheduled"):
+        return 3
+    if str(run.get("launch") or "").startswith(("queued", "declined:", "no launch")):
+        return 3
+    rights, data, decline = prepare_handover(wt, run, check_origin=True)
+    if decline is not None:
+        run["launch"] = decline
+        v.save(record, run)
+        print("== vendor hand-over: " + run["launch"])
+        return 3
+    spec = {
+        "tip": run["tip"],
+        "origin_has_tip": True,
+        "finish": rights,
+        "meta": {"build_record": data, "unattended": True},
+    }
+    Path(out_path).write_text(json.dumps(spec, sort_keys=True))
+    return 0
+
+
+def mark_launch(record, note):
+    """Record the queue settle outcome into RUN['launch'] after `ended --finish-spec` lands."""
+    import vendorlib as v
+    run = json.loads(Path(record).read_text())
+    run["launch"] = note
+    v.save(record, run)
+    print("== vendor hand-over: " + run["launch"])
+
+
+def handover(wt, record):
+    """Called after dispatch ends the build claim. No Claude budget or ladder
+    is read on a builder user; the owner's claimed finish judges its ladder.
+    """
+    import vendorlib as v
+    try:
+        run = json.loads(Path(record).read_text())
+    except (OSError, ValueError) as ex:
+        print("== vendor hand-over declined: run record does not read (%s)" % ex)
+        return
+    if run.get("outcome") != "clean" or run.get("next_scheduled"):
+        return
+    if str(run.get("launch") or "").startswith(("queued", "declined:", "no launch")):
+        return
+    rights, data, decline = prepare_handover(wt, run, check_origin=False)
+    if decline is not None:
+        run["launch"] = decline
+        v.save(record, run)
+        print("== vendor hand-over: " + run["launch"])
+        return
+    payload = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".handover", encoding="utf-8", delete=False) as tf:
+            payload = Path(tf.name)
+            json.dump(data, tf, indent=2)
+            tf.write("\n")
         # No prefer, pin, vendor need or inherited job flags. The owner's
         # claim rechecks mode, keel and every /finish gate on its own row.
         p = subprocess.run([sys.executable, str(HERE / "dispatch-queue"), "enqueue", "--kind", "finish",
@@ -356,9 +426,9 @@ def handover(wt, record):
         # the owner reads the queue before a /finish
         run["launch"] = ("declined: the queue's enqueue did not answer in %d s; it may be queued — read dispatch --queue"
                          % ENQUEUE_TIMEOUT)
-    except (v.Refused, OSError, ValueError) as ex:
+    except (v.Refused, OSError, ValueError) as ex:   # Refused: run-vendor's signal handler (round 2)
         run["launch"] = "declined: " + str(ex)
-    except Exception as ex:   # a malformed record (no tip, a bad fact) still writes why, never a bare traceback
+    except Exception as ex:   # cq: broad-except any failure still writes its launch note, as main did
         run["launch"] = "declined: %s: %s" % (type(ex).__name__, ex)
     finally:
         if payload is not None:

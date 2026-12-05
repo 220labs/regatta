@@ -1114,6 +1114,736 @@ for st in ("done", "parked", "landing", "relayed", "claimed"):
         rc = q.cmd_watch(SimpleNamespace(qid="fleet:repo--w", until="waiting", for_min=0), SimpleNamespace(launchctl=None))
     ok(rc == (1 if st == "claimed" else 3), "  a watch over a %s entry exits %s (%s)" % (st, 1 if st == "claimed" else 3, rc))
 
+print("queue-no-eat S4 and S3 leftovers (docs/queue-no-eat-2026-11-16.md)")
+
+
+def s4_ledger_hosts(t=10000):
+    for h in ("laptop", "buildbox"):
+        rf = T / ("s4-host-%s.json" % h)
+        rf.write_text(json.dumps({"host": h, "protocol": q.LEDGER_PROTOCOL, "at": t,
+                                  "load": {}, "mem": {}, "limits": {},
+                                  "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": []}))
+        rc, _, err = cli("hosts", "put", "--file", str(rf), "--refresh", host=h, at=t)
+        assert rc == 0, err
+
+
+def s4_claim(topic, *extra, host="laptop", at=10000, **env):
+    rc, out, err = enqueue(topic, *extra, "--claim", host=host, at=at, **env)
+    assert rc == 0, (rc, out, err)
+    e = entry(topic)
+    assert e and e.get("state") == "claimed", e
+    return e
+
+
+def s4_start(topic, *extra, host="laptop", at=10000, sid="s-s4"):
+    e = s4_claim(topic, *extra, host=host, at=at)
+    rc, out, err = cli("started", "fleet:repo--" + topic, "--label", e["job"], "--session", sid,
+                     *CTX, host=host, at=at + 10)
+    assert rc == 0, (rc, out, err)
+    return entry(topic), e["job"]
+
+
+# 1. end_claim & CLI failed/ended across all 6 classes, implicit phrases, pre-start FINISH
 reset()
-print("%d failed" % len(fails) if fails else "  all S14 and queue-no-eat S3 cases ok")
+s4_ledger_hosts(10000)
+
+e = s4_claim("s4wait", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4wait", "--label", e["job"], "--cls", "wait", "--code", "after-unlanded",
+                 "--wait-s", "600", "--why", "waiting for predecessor", *CTX, host="laptop", at=10050)
+w = entry("s4wait")
+ok(rc == 0 and w["state"] == "queued" and w.get("not_before") == 10650 and not q.step_counted(w),
+   "S4 end_claim wait: queued until backoff without spending budget (%s)" % (w,))
+
+e = s4_claim("s4host", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4host", "--label", e["job"], "--cls", "host", "--code", "worktree",
+                 "--why", "invalid worktree", *CTX, host="laptop", at=10050)
+h = entry("s4host")
+ok(rc == 0 and h["state"] == "queued" and (h.get("refused_until") or {}).get("laptop") == 10050 + q.SKIP
+   and h["history"][-1]["cls"] == "host",
+   "S4 end_claim host: skips host for SKIP and records host class (%s)" % (h,))
+
+e = s4_claim("s4hostcode", "--pin", "laptop", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4hostcode", "--label", e["job"], "--host-failure",
+                 "--cls", "host", "--code", "worktree", "--why", "invalid worktree", *CTX, host="laptop", at=10050)
+hc = entry("s4hostcode")
+ok(rc == 0 and hc["state"] == "queued" and hc["history"][-1]["cls"] == "host"
+   and hc["history"][-1]["code"] == "worktree" and len(q.step_counted(hc)) == 1,
+   "S4 refused at the old host cap: preserves the explicit failure code and counts one end (%s)" % (hc,))
+
+e = s4_claim("s4arm", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4arm", "--label", e["job"], "--cls", "arm", "--code", "no-login",
+                 "--why", "no account", *CTX, host="laptop", at=10050)
+a = entry("s4arm")
+ok(rc == 0 and a["history"][-1]["cls"] == "arm" and a["history"][-1].get("code") == "no-login",
+   "S4 end_claim arm: records arm class and code (%s)" % (a,))
+
+e = s4_claim("s4job", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4job", "--label", e["job"], "--cls", "job", "--code", "no-brief",
+                 "--why", "missing brief", *CTX, host="laptop", at=10050)
+jb = entry("s4job")
+ok(rc == 0 and jb["state"] == "parked" and (jb.get("park") or {}).get("cls") == "job"
+   and (jb.get("park") or {}).get("code") == "no-brief",
+   "S4 end_claim job: parked immediately (%s)" % (jb,))
+
+for code in ("waiting", "cut", "cap-review"):
+    tp = "s4u-" + code
+    e, _ = s4_start(tp, host="laptop", at=10000, sid="s-" + tp)
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-" + tp,
+                     "--outcome", "failed", "--cls", "unfinished", "--code", code, "--why", code + " stop",
+                     "--park", *CTX, host="laptop", at=10050)
+    u = entry(tp)
+    ok(rc == 0 and u["state"] == "parked" and (u.get("park") or {}).get("cls") == "unfinished"
+       and (u.get("park") or {}).get("code") == code,
+       "S4 unfinished %s: parked with unfinished class (%s)" % (code, u))
+ok(sum(1 for ev in events("card") if ev.get("card") == "queue-parked" and str(ev.get("branch") or "").startswith("claude/laptop/2026-11-14-s4u-")) == 3,
+   "  filing R18 queue-parked card for unfinished stops")
+
+e = s4_claim("s4unk", at=10000)
+rc, _, err = cli("failed", "fleet:repo--s4unk", "--label", e["job"], "--cls", "unknown", "--code", "crash",
+                 "--why", "unexpected failure", *CTX, host="laptop", at=10050)
+uk = entry("s4unk")
+ok(rc == 0 and uk["history"][-1]["cls"] == "unknown", "S4 end_claim unknown: records unknown class (%s)" % (uk,))
+
+e = s4_claim("s4rfg", at=10000)
+cli("failed", "fleet:repo--s4rfg", "--label", e["job"], "--why", "refused for good, cannot build",
+    *CTX, host="laptop", at=10050)
+rfg = entry("s4rfg")
+ok(rfg["state"] == "parked" and (rfg.get("park") or {}).get("cls") == "job",
+   "S3 leftover: refused for good implicit phrase settles as job (%s)" % (rfg,))
+
+e = s4_claim("s4going", at=10000)
+cli("failed", "fleet:repo--s4going", "--label", e["job"], "--why", "other run is still going after 120 min",
+    *CTX, host="laptop", at=10050)
+going = entry("s4going")
+ok(going["state"] == "queued" and going["history"][-1]["cls"] == "wait",
+   "S4 implicit phrase 'is still going after ': settles as wait (%s)" % (going,))
+
+s4_fr = T / "s4-finish-ready"
+s4_fr.mkdir(exist_ok=True)
+s4_lctl = s4_fr / "launchctl"
+s4_lctl.write_text('#!/bin/sh\n[ "$1" = print ] || exit 64\nexit 0\n')
+s4_lctl.chmod(0o755)
+s4_wl = s4_fr / "wordlist.txt"
+s4_wl.write_text("zz-fixture-word\n")
+(T / "home" / ".claude" / "skills" / "finish").mkdir(parents=True, exist_ok=True)
+(T / "home" / ".claude" / "skills" / "finish" / "SKILL.md").write_text("")
+s4_af = T / "s4-afstate"
+s4_af.mkdir(exist_ok=True)
+(s4_af / "armed").write_text('{"by": "t", "ts": 1}\n')
+s4_fenv = {"WHARF_RUNS_LAUNCHCTL": str(s4_lctl), "HELLOWORLD_WORDLIST": str(s4_wl), "AUTOFINISH_STATE_DIR": str(s4_af)}
+
+fin_json = json.dumps({"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True, "hold": False, "merge": False})
+e = s4_claim("s4fpre", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4fpre", "--label", e["job"], "--cls", "wait", "--code", "headroom",
+                 "--why", "full", *CTX, host="laptop", at=10050, **s4_fenv)
+fp = entry("s4fpre")
+ok(rc == 0 and fp["state"] == "queued" and fp.get("kind") == q.FINISH and fp["state"] != "ended",
+   "S4 pre-start FINISH fail settles cleanly without ended tombstone (%s)" % (fp,))
+
+for replacing in (False, True):
+    reset()
+    s4_ledger_hosts(10000)
+    topic = "s4livewait" + ("rep" if replacing else "")
+    e = s4_claim(topic, host="laptop", at=10000)
+    previous = record_of(e, pid=os.getpid())
+    prior = json.loads(previous.read_text())
+    prior.update(started=9000, session="previous-run")
+    prior.pop("queue"); prior.pop("queue_job")
+    previous.write_text(json.dumps(prior))
+    rc, _, err = cli("waiting", "fleet:" + e["key"], "--label", e["job"], *CTX, at=10010)
+    assert rc == 0, err
+    if replacing:
+        rc, _, err = enqueue(topic, "--replace", "--by", "replacement", at=10020,
+                             REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+        assert rc == 0, err
+    rc, _, err = cli("failed", "fleet:" + e["key"], "--label", e["job"], "--cls", "wait",
+                     "--code", "prev-running", "--wait-s", "600", *CTX, at=10050)
+    held = entry(topic)
+    ok(rc == 0 and held["state"] == "queued" and held.get("running_on") == "laptop"
+       and not q.step_counted(held) and (not replacing or held.get("by") == "replacement"),
+       "S4 previous run still live: wait preserves its branch hold, replacement=%s" % replacing)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10651)
+    ok(rc == 0 and entry(topic)["state"] == "queued",
+       "  a peer cannot claim beside the earlier run after the wait, replacement=%s" % replacing)
+    own(previous).unlink()
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "previous-run",
+                     *CTX, host="laptop", at=10652)
+    ok(rc == 0 and not entry(topic).get("running_on"),
+       "  the earlier run's own end releases its branch hold, replacement=%s" % replacing)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10653)
+    ok(rc == 0 and entry(topic)["state"] == "claimed" and entry(topic).get("claimed_by") == "buildbox",
+       "  a peer can claim once the earlier run ended, replacement=%s" % replacing)
+
+# 2. cmd_ended: built without proof refused; built + finish-spec atomic FINISH; pinned vs unpinned; next beats FINISH
+reset()
+s4_ledger_hosts(10000)
+
+e, _ = s4_start("s4np", host="laptop", at=10000, sid="s-np")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-np",
+                   "--outcome", "built", *CTX, host="laptop", at=10050)
+ok(rc == 0 and (entry("s4np") or {}).get("state") == "running"
+   and (events("ended") or [{}])[-1].get("result") == "no proof",
+   "S4 ended built without proof: refused cleanly (%s)" % ((events("ended") or [{}])[-1],))
+
+spec_f = T / "s4-spec.json"
+spec_f.write_text(json.dumps({
+    "tip": SHA3, "origin_has_tip": True,
+    "finish": {"by": "yolo", "rule": "M", "from": "buildbox", "origin_has_tip": True, "hold": False, "merge": False},
+    "meta": {"test": 1},
+}))
+# The autofinish spec omits priority unless its caller explicitly authorizes an override.
+for priority in (None, "high", "force"):
+    E, k = lrun("force-af-" + str(priority), priority="force", rank=q.RANKS["force"])
+    spec = json.loads(spec_f.read_text())
+    meta = {"prefer": "laptop", "unattended": True, "waiter": ""}
+    if priority:
+        meta["priority"] = priority
+    op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                     finish=spec["finish"], finish_meta=meta, proof={"tip": SHA3, "tip_on_origin": True})
+    result = run(E, op)
+    f = E[k]
+    expected = priority or "normal"
+    with patch.object(q, "rc_mod", return_value=SimpleNamespace(shared_cap=lambda n: n, builder_refusal=lambda: None)):
+        cap = q.cap_for(3, f["priority"], kind=f.get("kind"))
+    ok(result == (True, "queued") and f.get("kind") == q.FINISH and f.get("priority") == expected
+       and f.get("rank") == q.RANKS[expected] and cap == (4 if priority == "force" else 3),
+       "S4 autofinish force build: finish priority %s uses only its own cap (%s, %s)" % (expected, result, f))
+e, _ = s4_start("s4unpin", host="buildbox", at=10000, sid="s-unpin")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-unpin",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fu = entry("s4unpin")
+ok(rc == 0 and "settled: finish-queued" in out and fu["state"] == "queued" and fu.get("kind") == q.FINISH
+   and fu.get("prefer") == "buildbox" and not fu.get("host") and isinstance(fu.get("freed_at"), int),
+   "S3/S4 built + finish-spec (unpinned): atomic FINISH prefers ran_on and stamps freed_at (%s)" % (fu,))
+
+e, _ = s4_start("s4pin", "--pin", "buildbox", "--why", "local device", host="buildbox", at=10000, sid="s-pin")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-pin",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fpi = entry("s4pin")
+ok(rc == 0 and fpi.get("host") == "buildbox" and fpi.get("pin_kind") == "typed",
+   "S4 built + finish-spec (pinned): preserves typed host pin (%s)" % (fpi,))
+
+e, _ = s4_start("s4nxt", host="buildbox", at=10000, sid="s-nxt")
+rc_n, out_n, err_n = enqueue("s4nxt", "--by", "s-nxt", "--arg=--note", "--arg=step 2", host="buildbox", at=10020)
+ok(rc_n == 0 and "next recorded" in out_n, "S4 holder --next recorded on running entry (%s)" % (out_n,))
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-nxt",
+                   "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--finish-spec", str(spec_f),
+                   *CTX, host="buildbox", at=10050)
+fn = entry("s4nxt")
+ok(rc == 0 and "settled: next-taken" in out and fn["state"] == "queued" and fn.get("step") == 2
+   and fn.get("kind") != q.FINISH and "--note" in (fn.get("args") or []),
+   "S4 built with both holder --next and finish-spec: --next wins cleanly (%s)" % (fn,))
+
+# 3. S3 leftovers: mine replaces, LAND_PARK_BOUND, ended record in sweep, park_spent, outbox non-dict, stale, branch_elsewhere
+reset()
+s4_ledger_hosts(10000)
+
+e = s4_claim("s4rep", "--by", "s-old", host="laptop", at=10000)
+# attach replace (both person --replace and answer replace copy paths) via put
+rc_r, _, err_r = enqueue("s4rep", "--by", "s-new", "--replace", "--arg=--note", "--arg=replaced step", host="laptop", at=10020,
+                        REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+ok(rc_r == 0 and bool((entry("s4rep") or {}).get("replace")), "S3 leftover: --replace on claimed entry stores replace dict")
+rc_m, out_m, err_m = cli("mine", "fleet:repo--s4rep", "--label", e["job"], "--job-id", e["job_id"], *CTX, host="laptop", at=10030)
+rep_e = entry("s4rep")
+ok(rc_m == 3 and rep_e["state"] == "queued" and rep_e.get("by") == "s-new" and "replace" not in rep_e,
+   "S3 leftover cmd_mine: refuses replaced claim (exit 3), settles wait/replaced and promotes replacement (%s)" % (rep_e,))
+ok(not list(q.claims_dir().glob("*.json")) if q.claims_dir().is_dir() else True,
+   "  unreserving its claim slot")
+
+for waiting in (False, True):
+    reset()
+    s4_ledger_hosts(10000)
+    topic = "s4ownlive" + ("wait" if waiting else "claim")
+    e = s4_claim(topic, host="laptop", at=10000)
+    previous = record_of(e, pid=os.getpid())
+    prior = json.loads(previous.read_text())
+    prior.update(started=9000, session="previous-run")
+    prior.pop("queue"); prior.pop("queue_job")
+    previous.write_text(json.dumps(prior))
+    if waiting:
+        rc, _, err = cli("waiting", "fleet:" + e["key"], "--label", e["job"], *CTX, at=10010)
+        assert rc == 0, err
+    rc, _, err = enqueue(topic, "--replace", "--by", "replacement", at=10020,
+                         REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED="")
+    assert rc == 0, err
+    rc, _, err = cli("mine", "fleet:" + e["key"], "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+    held = entry(topic)
+    ok(rc == 3 and held["state"] == "queued" and held.get("running_on") == "laptop"
+       and held.get("by") == "replacement" and not q.step_counted(held),
+       "S4 mine replacement preserves earlier live run's host, waiting=%s" % waiting)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10651)
+    ok(rc == 0 and entry(topic)["state"] == "queued",
+       "  mine's replacement cannot start on a peer beside the earlier run, waiting=%s" % waiting)
+    own(previous).unlink()
+    rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "previous-run",
+                     *CTX, host="laptop", at=10652)
+    ok(rc == 0 and not entry(topic).get("running_on"),
+       "  earlier run releases mine's replacement branch hold on its own end, waiting=%s" % waiting)
+    rc, _, err = cli("claim", *CTX, host="buildbox", at=10653)
+    ok(rc == 0 and entry(topic)["state"] == "claimed" and entry(topic).get("claimed_by") == "buildbox",
+       "  mine's replacement becomes claimable by a peer after the earlier run ends, waiting=%s" % waiting)
+
+subprocess.run(["git", "-C", REPO, "branch", "-f", "claude/laptop/2026-11-14-s4lp", "main"], check=True)
+e, _ = s4_start("s4lp", host="laptop", at=10000, sid="s-lp")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lp",
+    "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=10050)
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND - 10)
+ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]],
+   "S3 leftover LAND_PARK_BOUND: no queue-parked card before LAND_PARK_BOUND")
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND + 10)
+lp_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(len(lp_cards) == 1, "S3 leftover LAND_PARK_BOUND: files R18 queue-parked card past LAND_PARK_BOUND (%s)" % (lp_cards,))
+cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND + 100)
+ok(len([ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]) == 1,
+   "  and files at most once")
+subprocess.run(["git", "-C", REPO, "branch", "-D", "claude/laptop/2026-11-14-s4lp"], capture_output=True)
+
+# dead claimed entry whose run record read ended -> host or unknown in _sweep, never ended->built (land)
+e = s4_claim("s4deadrec", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="screen vanished")
+cli("sweep", *CTX, host="laptop", at=10050)
+dr = entry("s4deadrec")
+ok(dr["state"] == "queued" and dr["history"][-1]["cls"] == "host" and dr.get("park") is None,
+   "S3 leftover _sweep ended record on claimed entry (host reason): settles host, never built/land (%s)" % (dr,))
+
+e = s4_claim("s4deadunk", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="exit 1")
+cli("sweep", *CTX, host="laptop", at=10050)
+du = entry("s4deadunk")
+ok(du["history"][-1]["cls"] == "unknown" and du.get("park") is None,
+   "S3 leftover _sweep ended record on claimed entry (plain exit): settles unknown, never built/land (%s)" % (du,))
+
+# round 2: dispatch-rc writes "never started" as the end reason, never an outcome: still a host end
+e = s4_claim("s4deadns", host="laptop", at=10000)
+record_of(e, ended=10040, end_reason="never started")
+cli("sweep", *CTX, host="laptop", at=10050)
+dn = entry("s4deadns")
+ok(dn["history"][-1]["cls"] == "host" and dn["history"][-1]["code"] == "never-started",
+   "the sweep reads dispatch-rc's never-started end reason as a host end (%s)" % (dn,))
+
+# round 2: a queued entry a direct run marked live here is freed at that run's proved end, as by main's bare ended
+rc_d, out_d, err_d = enqueue("s4dfree", at=10000)
+rc_d, out_d, err_d = cli("started", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-s4dfree", "--session", "s-direct",
+                         *CTX, host="laptop", at=10010)
+live_d = (entry("s4dfree") or {}).get("running_on")
+rc_d, out_d, err_d = cli("ended", "--repo", REPO, "--branch", "claude/laptop/2026-11-14-s4dfree", "--session", "s-direct",
+                         "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=10050)
+fd = entry("s4dfree") or {}
+ok(live_d == "laptop" and rc_d == 0 and fd.get("state") == "queued" and not fd.get("running_on") and "settled: stale" not in out_d,
+   "a direct run's proved end frees the queued entry it marked live here (%s %s %s)" % (live_d, fd, out_d))
+
+ok(q.park_spent({"repo": REPO, "branch": "claude/laptop/2026-11-14-missing", "park": {"by": "laptop"}}, "laptop") is not None
+   and q.park_spent({"repo": REPO, "branch": "claude/laptop/2026-11-14-missing", "park": {"by": "retired-host"}}, "laptop") is None,
+   "S3 leftover park_spent no_origin: None when by not in ('', host.lower())")
+
+# outbox_ops and flush on valid non-dict JSON
+ob = q.qdir() / "outbox"
+ob.mkdir(parents=True, exist_ok=True)
+bad_ob = ob / "99999-non-dict.json"
+bad_ob.write_text("[1, 2, 3]\n")
+ok(isinstance(q.outbox_ops(), list), "S3 leftover outbox_ops skips valid non-dict JSON safely")
+cli("sweep", *CTX, host="laptop", at=10060)
+ok(not bad_ob.exists() and (ob / "kept" / "99999-non-dict.json").is_file(),
+   "S3 leftover flush quarantines non-dict JSON into outbox/kept/")
+
+ok(all(q.stale(w) for w in ("stale", "no run", "no proof", "another job", "not a ledger entry",
+                            "done already", "not parked", "refused: something")),
+   "S3 leftover stale(): matches every ledger refusal message")
+
+# branch_elsewhere & cmd_branch_word ignore DONE ledger jobs
+e, _ = s4_start("s4done", host="buildbox", at=10000, sid="s-done")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-done",
+    "--outcome", "cancelled", "--why", "done test", *CTX, host="buildbox", at=10050)
+ok(entry("s4done").get("state") == q.DONE and q.ledger_state(entry("s4done")) == q.DONE,
+   "cancelled ledger job reads DONE")
+ok(q.branch_elsewhere(e["branch"]) == [],
+   "S3 leftover branch_elsewhere: ignores DONE ledger job")
+rc_bw, out_bw, _ = cli("started", "--repo", REPO, "--branch", e["branch"], "--session", "s-other", *CTX, host="laptop", at=10060)
+ok(rc_bw == 0 and entry("s4done").get("state") == q.DONE,
+   "S3 leftover cmd_branch_word: ignores DONE ledger job (rc=%s, out=%s)" % (rc_bw, out_bw))
+before_done = copy.deepcopy(entry("s4done"))
+rc_bw, out_bw, _ = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-done",
+                       "--outcome", "built", "--finish-spec", str(spec_f), *CTX, host="buildbox", at=10070)
+ok(rc_bw == 0 and "settled: stale" in out_bw and entry("s4done") == before_done,
+   "a delayed finish spec reports its stale settle, so its supervisor never launches another landing")
+
+print("S4: a deferred landing waits for its build settle to confirm")
+# Exercise the supervisor's fallback with the real queue handler. The landing judge defers
+# the yard road's spec, and the launcher only records calls in this fixture.
+dispatch_source = (B / "dispatch").read_text()
+end_function = dispatch_source[dispatch_source.index("queue_ended() {"):dispatch_source.index("\n# ask-resume-road S7", dispatch_source.index("queue_ended() {"))]
+launch_function = dispatch_source[dispatch_source.index("yolo_launch() {"):dispatch_source.index("\n# The fire path's quiet refusals:")]
+deferred_launcher = T / "s4-deferred-launcher"
+deferred_launcher.write_text('#!/bin/sh\nprintf "launch\\n" >> "$S4_FALLBACK_CALLS"\n')
+deferred_launcher.chmod(0o755)
+deferred_script = r'''
+start=0; probe=0; sid=$1; repo=$2; branch=$3; state=$4; Q=$5; here=$6
+fromq=$7; AFRUN=$8; proof_tip=$9; wt=$repo
+qctx=(--cap 3 --launchctl "$here/../tests/nonexistent-launcher" --prefix org.example.claude --jobbin "$here/bin/dispatch")
+mode=yolo; yolo=1; handed=0; rc=0; ho_judged=0; ho_spec_defer=0
+ho_m=; ho_rule=; ho_by=; launched=0; fix_round=0
+requeued_end() { return 1; }
+queue_on() { return 0; }
+_classify_build_end() { printf 'clean\037\037\0370\037\n'; }
+_head_origin_tip() { printf '%s 1\n' "$proof_tip"; }
+yolo_judge() { ho_m=yolo; ho_rule=M; ho_by=yard; ho_spec_defer=1; return 2; }
+declined() { printf 'declined: %s\n' "$1"; }
+note_launch() { :; }
+'''
+deferred_script += end_function + "\n" + launch_function + "\nqueue_ended; yolo_launch 0\n"
+
+
+def deferred_end(e, queue_bin=QB):
+    calls = T / "s4-deferred-calls"
+    own(calls).unlink(missing_ok=True)
+    state = T / "s4-deferred-state.json"
+    session = e.get("session") or "s-done"
+    state.write_text(json.dumps({"session": session}))
+    env = dict(os.environ, DISPATCH_HOST="laptop", S4_FALLBACK_CALLS=str(calls),
+               DISPATCH_QUEUE_NOW="10080", DISPATCH_QUEUE_JOB="fleet:%s %s" % (e["key"], e["job_id"]))
+    p = subprocess.run(["bash", "-u", "-c", deferred_script, "deferred-end", session, REPO,
+                        e["branch"], str(state), queue_bin, str(B.parent), "fleet:" + e["key"],
+                        str(deferred_launcher), SHA3], capture_output=True, text=True, env=env)
+    return p, calls.exists()
+
+
+late, launched = deferred_end(before_done)
+ok(late.returncode == 0 and "settled: stale" in late.stdout and not launched and entry("s4done") == before_done,
+   "a deferred landing never launches after a stale build settle (%s %s)" % (late.stdout, late.stderr))
+e, _ = s4_start("s4deferred", host="laptop", at=10000, sid="s-deferred")
+unread, launched = deferred_end(e, str(T / "missing-queue-handler"))
+ok(unread.returncode == 0 and not launched and entry("s4deferred")["state"] == "running",
+   "a deferred landing never launches after an unreadable build settle (%s %s)" % (unread.stdout, unread.stderr))
+partial_queue = T / "s4-partial-queue.py"
+partial_queue.write_text('print("settled: parked")\nraise SystemExit(4)\n')
+partial, launched = deferred_end(e, str(partial_queue))
+ok(partial.returncode == 0 and not launched and entry("s4deferred")["state"] == "running",
+   "a deferred landing requires a successful settle exit as well as its parked word")
+accepted, launched = deferred_end(e)
+ok(accepted.returncode == 0 and "settled: parked" in accepted.stdout and launched
+   and entry("s4deferred")["park"]["code"] == "land",
+   "a deferred landing still launches after its own built park is confirmed (%s %s)" % (accepted.stdout, accepted.stderr))
+
+print("S4: the cancel, spawn, dead-run and retirement handlers keep the ledger job")
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4cancel")
+rc, out, err = cli("cancel", "fleet:repo--s4cancel", *CTX, at=10050)
+cancelled = entry("s4cancel")
+ok(rc == 0 and cancelled["state"] == q.DONE and cancelled["proof"]["road"] == "cancelled",
+   "cancel_entry through cancel: done with cancellation proof, never removed (%s %s)" % (out, err))
+
+reset()
+s4_ledger_hosts()
+enqueue("s4spawn", at=10000)
+with patch.object(q, "now", return_value=10010), \
+        patch.object(q, "claim_refusal", return_value=("fixture brief has no review", True)), \
+        patch.object(q, "start_job") as spawn, contextlib.redirect_stdout(io.StringIO()):
+    q.main(["claim", *CTX, "--host", "laptop"])
+spawned = entry("s4spawn")
+ok(spawned["state"] == q.PARKED and spawned["park"]["cls"] == "job" and not spawn.called,
+   "_claim spawn gate: final refusal parks its job before any launcher starts")
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4died", sid="s-dead")
+record_of(e, pid=99999999)
+rc, _, err = cli("sweep", *CTX, at=11000)
+dead = entry("s4died")
+ok(rc == 0 and dead["state"] == "queued" and dead["history"][-1]["cls"] == "host",
+   "_sweep died road: a dead run settles host and keeps its job (%s)" % err)
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4unproved", sid="s-unproved")
+record_of(e, ended=10730, end_reason="idle after its last turn")
+cli("sweep", *CTX, at=11000)
+ok(entry("s4unproved")["state"] == "running", "_sweep lets the supervisor publish its build proof first")
+cli("sweep", *CTX, at=12000)
+unproved = entry("s4unproved")
+ok(unproved["state"] == "queued" and unproved["history"][-1]["code"] == "end-unproved",
+   "_sweep without completion proof: unknown end, never a built park")
+
+for outcome, cls in (("failed", "unknown"), ("died", "host")):
+    reset()
+    s4_ledger_hosts()
+    e, _ = s4_start("s4-record-" + outcome)
+    record_of(e, ended=10730, outcome=outcome)
+    cli("sweep", *CTX, at=12000)
+    settled_record = entry("s4-record-" + outcome)
+    ok(settled_record["state"] == "queued" and settled_record["history"][-1]["cls"] == cls,
+       "_sweep with explicit %s record: settles %s, never a built park" % (outcome, cls))
+
+# the landing review (2026-12-05, the rebase onto account-drain S5): a claimed vendor entry whose started word never
+# landed and whose record ended on a usage limit settles S5's wait, its host skipped, no budget counted, never the
+# ended-unstarted unknown the sweep's gate gave once its outcome tuple lacked `limit`
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4vlimit")
+record_of(e, mode="vendor", outcome="limit", turns=2, ended=10730, limit="the week's usage limit",
+          end_reason="its login met a usage limit")
+cli("sweep", *CTX, at=12000)
+vl = entry("s4vlimit")
+ok(vl["state"] == "queued" and vl["history"][-1]["cls"] == "wait" and (vl.get("refused_until") or {}).get("laptop")
+   and not [x for x in q.step_counted(vl)],
+   "_sweep: a claimed vendor entry ended on a usage limit settles wait, this host skipped, no budget (%s)"
+   % {f: vl.get(f) for f in ("state", "history", "refused_until")})
+
+# round 2's review (2026-12-05): a clean retry run (vendor_retries) whose started word was lost settles vendor_end_op's
+# keep_clean end, the sweep calling it in every live state as main did, never the counted ended-unstarted unknown
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4vclean")
+fleet().do([{"op": "set", "key": "repo--s4vclean", "fields": {"vendor_retries": 1}}], "fixture", defer=False)
+record_of(e, mode="vendor", outcome="clean", turns=3, ended=10730, end_reason="its vendor build ended clean")
+cli("sweep", *CTX, at=12000)
+vc = entry("s4vclean")
+ok(vc["state"] != "queued" and not [x for x in q.step_counted(vc)]
+   and not [x for x in (vc.get("history") or []) if x.get("code") == "ended-unstarted"],
+   "_sweep: a claimed clean vendor retry settles its keep_clean end, no budget counted (%s)"
+   % {f: vc.get(f) for f in ("state", "history", "park")})
+
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4retired", host="buildbox", sid="s-retired")
+with patch.object(q, "now", return_value=10000 + q.RETIRE_FLOOR + 1000), \
+        patch.object(q, "tailnet_step", return_value=0), \
+        contextlib.redirect_stdout(io.StringIO()):
+    rc = q.main(["retire", "buildbox", "--why", "fixture host lost"])
+retired = entry("s4retired")
+ok(rc == 0 and retired["state"] == "queued" and retired["history"][-1]["cls"] == "host"
+   and retired["job_id"] == e["job_id"],
+   "cmd_retire with a local bare home: running job settles host and keeps its identity")
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4answer")
+enqueue("s4answer", "--resume", "--by", "s-answer", at=10020, host="buildbox")
+rc, out, err = cli("mine", "fleet:repo--s4answer", "--label", e["job"], "--job-id", e["job_id"], *CTX, at=10030)
+answer = entry("s4answer")
+ok(rc == 3 and answer["state"] == "queued" and answer["id"] != e["id"]
+   and answer["history"][-1]["cls"] == "wait",
+   "mine over an answer held as replace: the old claim never starts, its answer takes the key (%s %s)" % (out, err))
+
+# S4's landing review: a wait refusal with no --wait-s is this host's own, so it skips this host and leaves the
+# entry free for every other host at once, as the old refuse op did; a login's cooldown keeps its own end
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwait")
+rc, out, err = cli("refused", "fleet:repo--s4rwait", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                   "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rw = entry("s4rwait")
+ok(rc == 0 and rw["state"] == "queued" and not rw.get("not_before") and (rw.get("refused_by") or {}).get("laptop") == 10050
+   and not q.step_counted(rw),
+   "a host-local wait refusal skips only the refusing host, no fleet backoff, no budget (%s %s)" % (rw, err))
+rc, _, err = cli("claim", *CTX, host="buildbox", at=10060)
+ok(rc == 0 and entry("s4rwait")["state"] == "claimed" and entry("s4rwait").get("claimed_by") == "buildbox",
+   "  a peer with room claims it at once (%s)" % (entry("s4rwait"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwaits")
+rc, _, err = cli("refused", "fleet:repo--s4rwaits", "--label", e["job"], "--cls", "wait", "--code", "after-unlanded",
+                 "--wait-s", "300", "--why", "an earlier step has not landed", *CTX, host="laptop", at=10050)
+rws = entry("s4rwaits")
+ok(rc == 0 and rws["state"] == "queued" and rws.get("not_before") == 10350 and not (rws.get("refused_by") or {}),
+   "an explicit --wait-s keeps its fleet-wide backoff (%s)" % (rws,))
+
+# a bare `ended` (a person's `dispatch --end`, dispatch's own fallback, a supervisor started before S4) keeps S3's
+# ended settle: parked for a person, never a counted failure another host reruns
+reset()
+s4_ledger_hosts()
+e, _ = s4_start("s4bare", host="laptop", sid="s-bare")
+rc, out, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-bare", *CTX, host="laptop", at=10050)
+bare = entry("s4bare")
+ok(rc == 0 and bare["state"] == "parked" and (bare.get("park") or {}).get("cls") == "person"
+   and not q.step_counted(bare) and not (bare.get("refused_by") or {}),
+   "a bare ended word parks for a person, uncounted, with no host skip (%s %s)" % (bare, err))
+
+# a claimed finish's refusal from this host's own state carries a class that spends no budget
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4fsw", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(6):
+    hst = ("laptop", "buildbox")[i % 2]
+    cur = entry("s4fsw")
+    if cur["state"] != "claimed":
+        rc, _, err = cli("claim", *CTX, host=hst, at=10000 + 4000 * i, **s4_fenv)
+        cur = entry("s4fsw")
+    if cur["state"] != "claimed":
+        break
+    cli("refused", "fleet:repo--s4fsw", "--label", cur["job"], "--skip-hour", "--cls", "arm", "--code", "landings-off",
+        "--why", "the landing switch is off on this Mac", *CTX, host=cur.get("claimed_by") or hst,
+        at=10000 + 4000 * i + 10, **s4_fenv)
+fsw = entry("s4fsw")
+ok(fsw["state"] != "parked" and not q.step_counted(fsw),
+   "a finish refused for its host's switch (arm) never spends its budget (%s)" % (fsw,))
+
+# the second landing review: a wait refusal on the entry's only host (pinned there) writes no skip there, and one on
+# a host it only prefers releases the preference without a skip; a host's login refusal (arm with its skip) holds no
+# other host; a new refusal replaces an old deadline; a claimed finish's own-state refusal spends no budget
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpin", "--pin", "laptop", "--why", "local device", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpin", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                 "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rp = entry("s4rwpin")
+ok(rc == 0 and rp["state"] == "queued" and not (rp.get("refused_by") or {}).get("laptop") and not rp.get("not_before"),
+   "a wait refusal on a pinned entry's only host writes no skip there (%s %s)" % (rp, err))
+rc, _, err = cli("claim", *CTX, host="laptop", at=10060)
+ok(rc == 0 and entry("s4rwpin")["state"] == "claimed", "  its host claims it again once room frees (%s)" % (entry("s4rwpin"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpsk", "--pin", "laptop", "--why", "local device", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpsk", "--label", e["job"], "--skip-hour", "--cls", "wait", "--code", "account-limits",
+                 "--why", "no account may run this now", *CTX, host="laptop", at=10050)
+rk = entry("s4rwpsk")
+ok(rc == 0 and (rk.get("refused_by") or {}).get("laptop") == 10050 and not rk.get("not_before"),
+   "a login's skip-hour refusal still skips a pinned entry's only host (%s %s)" % (rk, err))
+
+# the fix round's review: claim_back's hand-back (an unanswered start word) is a wait under --start-held; five on
+# one host spend no budget and park nothing, where `host` counted each and parked at the fifth
+reset()
+s4_ledger_hosts()
+cb_ok = True
+for i in range(5):
+    e = s4_claim("s4cb", at=10000 + 100 * i) if i == 0 else None
+    if i:
+        rc, _, err = cli("claim", *CTX, host="laptop", at=10000 + 100 * i)
+        e = entry("s4cb")
+        cb_ok = cb_ok and rc == 0 and e.get("state") == "claimed"
+    rc, _, err = cli("refused", "fleet:repo--s4cb", "--label", e["job"], "--start-held", "--cls", "wait", "--code", "queue-unread",
+                     "--why", "the queue did not confirm the start of fleet:repo--s4cb", *CTX, host="laptop", at=10050 + 100 * i)
+    cb_ok = cb_ok and rc == 0
+cb = entry("s4cb")
+ok(cb_ok and cb["state"] == "queued" and len(q.step_counted(cb)) == 0 and not (cb.get("refused_by") or {}).get("laptop"),
+   "five claim_back hand-backs (wait, start-held) leave the job queued, nothing counted, no host skipped (%s)"
+   % ((cb.get("state"), len(q.step_counted(cb)), cb.get("refused_by")),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rwpref", "--prefer", "laptop", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rwpref", "--label", e["job"], "--cls", "wait", "--code", "run-cap",
+                 "--why", "the run cap is full", *CTX, host="laptop", at=10050)
+rf = entry("s4rwpref")
+ok(rc == 0 and rf.get("prefer_off") and not (rf.get("refused_by") or {}).get("laptop"),
+   "a wait refusal on a preferred host releases the preference, no skip (%s %s)" % (rf, err))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rarm", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rarm", "--label", e["job"], "--skip-hour", "--cls", "arm", "--code", "no-login",
+                 "--why", "no login with room on laptop", *CTX, host="laptop", at=10050)
+ra = entry("s4rarm")
+ok(rc == 0 and ra["state"] == "queued" and not ra.get("not_before") and (ra.get("refused_by") or {}).get("laptop") == 10050,
+   "a host's login refusal skips that host and sets no fleet backoff (%s %s)" % (ra, err))
+rc, _, err = cli("claim", *CTX, host="buildbox", at=10060)
+ok(rc == 0 and entry("s4rarm").get("claimed_by") == "buildbox", "  a host with the login claims it at once (%s)" % (entry("s4rarm"),))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4rstale", at=10000)
+rc, _, err = cli("refused", "fleet:repo--s4rstale", "--label", e["job"], "--host-failure", "--cls", "host", "--code", "dirty",
+                 "--why", "its worktree is dirty here", *CTX, host="laptop", at=10050)
+cur = entry("s4rstale")
+old_until = (cur.get("refused_until") or {}).get("laptop")
+rc, _, err = cli("claim", *CTX, host="laptop", at=(old_until or 10050) + 10)
+cur = entry("s4rstale")
+if cur["state"] == "claimed" and cur.get("claimed_by") == "laptop":
+    rc, _, err = cli("refused", "fleet:repo--s4rstale", "--label", cur["job"], "--cls", "wait", "--code", "headroom",
+                     "--why", "memory headroom", *CTX, host="laptop", at=(old_until or 10050) + 20)
+    rs = entry("s4rstale")
+    ok("laptop" not in (rs.get("refused_until") or {}) and (rs.get("refused_by") or {}).get("laptop") == (old_until or 10050) + 20,
+       "a new wait refusal replaces the host's expired deadline (%s %s)" % (rs, err))
+else:
+    ok(False, "the stale-deadline case could not reclaim on laptop (%s %s)" % (cur, err))
+
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4fsr", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+for i in range(6):
+    cur = entry("s4fsr")
+    if cur["state"] != "claimed":
+        rc, _, err = cli("claim", *CTX, host="laptop", at=10000 + 4000 * i, **s4_fenv)
+        cur = entry("s4fsr")
+    if cur["state"] != "claimed":
+        break
+    cli("refused", "fleet:repo--s4fsr", "--label", cur["job"], "--cls", "wait", "--code", "start-refused",
+        "--why", "another start on this worktree is under way", *CTX, host="laptop", at=10000 + 4000 * i + 10, **s4_fenv)
+fsr = entry("s4fsr")
+ok(fsr["state"] != "parked" and not q.step_counted(fsr) and not fsr.get("not_before"),
+   "a finish refused for its host's own state (wait) never spends its budget nor backs off (%s)" % (fsr,))
+
+# fix round, item 3: a claimed finish's final refusal (a classless `failed`, autofinish-run's claim_final) keeps its
+# tombstone, as main did; requeued, every host would claim the stopped tip again
+reset()
+s4_ledger_hosts()
+e = s4_claim("s4ffinal", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffinal", "--label", e["job"],
+                 "--why", "FAILED: its run on this tip ended launched — no retry on the same tip", *CTX,
+                 host="laptop", at=10050, **s4_fenv)
+ff = entry("s4ffinal")
+ok(rc == 0 and ff["state"] == "ended" and not ff.get("not_before") and not (ff.get("refused_by") or {}),
+   "a claimed finish's classless final refusal keeps its tombstone, never requeued (%s %s)" % (ff, err))
+e = s4_claim("s4ffwait", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffwait", "--label", e["job"], "--why", "its earlier run is still going after 5m",
+                 *CTX, host="laptop", at=10050, **s4_fenv)
+ok(rc == 0 and entry("s4ffwait")["state"] == "queued",
+   "  a classless prev-running word still waits, no tombstone (%s %s)" % (entry("s4ffwait"), err))
+# round 2's review: a claimed finish's start ended by a signal (dispatch's cleanup, its trap now on the landq road too)
+# says `host signal` and is handed back, never tombstoned as a final refusal is
+e = s4_claim("s4ffsig", "--kind", "finish", "--tip", SHA3, "--finish", fin_json, host="laptop", at=10000, **s4_fenv)
+rc, _, err = cli("failed", "fleet:repo--s4ffsig", "--label", e["job"], "--cls", "host", "--code", "signal",
+                 "--why", "FAILED: its start was stopped by a signal", *CTX, host="laptop", at=10050, **s4_fenv)
+fs = entry("s4ffsig")
+ok(rc == 0 and fs["state"] == "queued" and fs.get("kind") == "finish",
+   "  a claimed finish's start stopped by a signal (host signal) is handed back, no tombstone (%s %s)" % (fs, err))
+
+# fix round, item 10: a built settle whose finish finish_bad refuses parks built in the same write, never left running
+bad_fin = {"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True, "hold": False, "merge": False,
+           "owed": ["docs/x.md S1"]}
+E, k = lrun("s4badfin")
+op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                 finish=bad_fin, finish_meta={"prefer": "laptop"}, proof={"tip": SHA3, "tip_on_origin": True})
+result = run(E, op)
+bf = E[k]
+ok(result == (True, q.PARKED) and bf.get("kind") != q.FINISH and bf.get("tip") == SHA3
+   and "landing was refused" in json.dumps(bf.get("park")),
+   "a built settle with a refused finish parks built, saying why (%s, %s)" % (result, bf))
+
+# fix round, item 9: the built park keeps a vendor end's words, as the ended road does
+E, k = lrun("s4vfields")
+op = q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "completed build",
+                 fields={"vendor_end_session": "v-1", "vendor_next": "parked built"},
+                 proof={"tip": SHA3, "tip_on_origin": True})
+result = run(E, op)
+vf = E[k]
+ok(result == (True, q.PARKED) and vf.get("vendor_end_session") == "v-1" and vf.get("vendor_next") == "parked built",
+   "a vendor built end's words ride on its built park (%s, %s)" % (result, vf))
+
+# build review round 1 (the fix round): a vendor build's cap end, dispatch's word carrying no why, parks with the
+# vendor op's words, so its card names the round record, never a bare "cap" or "its run ended"
+class CapStore(ViewStore):
+    name = "fleet"
+
+
+E, k = lrun("s4vcap", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "ended": 300,
+       "end_reason": "its review loop ended cap: 3 rounds, 2 real left", "tip": "a" * 40}
+cards = []
+word = SimpleNamespace(outcome="failed", cls="unfinished", code="cap", park=True, why=None, finish_spec=None, wait_s=0,
+                       session="sess-run", tip=None, tip_on_origin=False)
+with patch.object(q, "park_card", lambda st, key, ent, host, why, at: cards.append(why)), \
+        patch.object(q, "records", lambda *x, **kw: []), contextlib.redirect_stdout(io.StringIO()):
+    q._branch_word_ended(CapStore(E), k, E[k], None, rec, word, REPO, "laptop", None)
+vc = E[k]
+ok(vc["state"] == "parked" and "3 rounds, 2 real left" in json.dumps(vc.get("park"))
+   and cards and "3 rounds, 2 real left" in cards[0],
+   "a vendor cap end's park and card name its round record (%s, %s)" % (vc.get("park"), cards))
+
+reset()
+print("%d failed" % len(fails) if fails else "  all S14, queue-no-eat S3 and S4 cases ok")
 sys.exit(1 if fails else 0)

@@ -271,8 +271,23 @@ def stamp_only(line, stamps, grammar_only=False, top=""):
         for doc in (docs or [""]) for sid in (ids or [""]))
 
 
-def judge(text, data, ending):
-    """A hold reason, or empty. A legacy landing ask must resolve to an actual landing D-item."""
+def recorded_next(state, repo, branch, session, queue):
+    """A continuation belongs to this run's marker or running queue entry, never to its reply alone."""
+    if Path(str(state) + ".next").exists():
+        return True
+    if not session:
+        return False
+    from queue_holds import Holds
+    holds = Holds(queue)
+    entries, bad, _ = holds.read()
+    if entries is None or (bad and holds._store_holds(repo, branch, bad)):
+        return False
+    return any(e.get("state") == "running" and e.get("session") == session
+               and isinstance(e.get("next"), dict) and e["next"] for e in holds._of(repo, branch))
+
+
+def judge(text, data, ending, next_branch=None):
+    """A hold reason, or empty. NEXT_BRANCH is supplied only for this run's recorded continuation."""
     kind, line, problem = ending(text)
     common = sys.modules.get(getattr(ending, "__module__", "")) or _common()
     if "⚠" in text:
@@ -343,6 +358,10 @@ def judge(text, data, ending):
         if re.sub(r"\b(?:and|the)\b|[\s,;.&()]+", "", rest, flags=re.I):
             return "its relayed or waiting question says more than its landing question: " + (line or "")
     elif kind in ("pending", "lander") and not stamp_only(line, data["stamps"], top=data.get("top", "")) and not (not data["stamps"] and stamp_line(line)):
+        if kind == "pending" and next_branch and re.fullmatch(
+                r"queued " + re.escape(next_branch) + r" \((?:force|high|normal|low)\); "
+                r"the next step waits for a run to end; the skipper finishes it", (line or "").split(" — ", 1)[-1]):
+            return ""
         return "its last reply waits on its own work: " + (line or "")
     return ""
 

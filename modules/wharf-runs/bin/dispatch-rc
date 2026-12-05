@@ -3170,7 +3170,7 @@ def queue_home_set():
 
 # a fired job's own words, which a claim from inside its run must not carry: dispatch reads DISPATCH_LABEL
 # as "I am a launchd job", and the rest name that job's log, year and queue claim
-JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_PUT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PIN_WHY", "DISPATCH_HOST_PREFER", "DISPATCH_QUEUE_HERE")
+JOB_ENV = ("DISPATCH_LABEL", "DISPATCH_LOG", "DISPATCH_YEAR", "DISPATCH_LOADED_AT", "DISPATCH_EVENT_AT", "DISPATCH_PUT_AT", "DISPATCH_ORIGIN", "DISPATCH_PIN", "DISPATCH_HOST_PIN", "DISPATCH_HOST_PIN_WHY", "DISPATCH_HOST_PREFER", "DISPATCH_QUEUE_HERE", "DISPATCH_QUEUE_JOB", "DISPATCH_QUEUE_SPAWN")
 
 
 # False in the queue's own process (dispatch-queue's rc_mod()): a run its claim or sweep ends there is ended

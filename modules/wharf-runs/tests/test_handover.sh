@@ -49,6 +49,42 @@ def facts():
     return h.facts(top, branch, "main", k, session="build-session")
 def judge(reply):
     return h.judge(reply, facts(), common.ending)
+
+# Execute dispatch's actual classifier and build-proof reader on both supervisor roads.
+scratch = top.parent
+state = scratch / "build-end.json"
+queue_rows = scratch / "build-queue.json"
+queue = scratch / "build-queue"
+queue_repo = scratch / "main-checkout"   # queue identity is the primary checkout, never the branch's worktree
+queue.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\nprint(Path(" + repr(str(queue_rows)) + ").read_text())\n")
+queue.chmod(0o755)
+dispatch = (Path(sys.argv[1]) / "dispatch").read_text()
+functions = dispatch[dispatch.index("_head_origin_tip() {"):dispatch.index("queue_ended() {")]
+end_script = scratch / "build-end.sh"
+end_script.write_text(functions + '\nstate=$1; wt=$2; branch=$3; core=$4; here=$5; Q=$6; repo=$8; '
+                      'sid=build-session; rc=${9:-0}; p_review=${10:-}; handed=${11:-0}; p_keel=""; dforge=none\n'
+                      '_classify_build_end "$7"\n_head_origin_tip\n')
+transcript = Path.home() / ".claude/projects/build-end/build-session.jsonl"
+transcript.parent.mkdir(parents=True)
+
+def build_end(reply, road, queued=False, *, record=None, exit_code=0, review=False, api_error=False, handed=False, **entry):
+    st = {"session": "build-session", "mode": "headless" if road == "headless" else "rc",
+          "closing": common.ending(reply)[0], "end_reason": "idle 11 min"}
+    st.update(record or {})
+    state.write_text(json.dumps(st))
+    transcript.write_text(json.dumps({"type": "assistant", "isApiErrorMessage": api_error, "message": {
+        "model": "opus", "content": [{"type": "text", "text": reply}]}}, separators=(",", ":")) + "\n")
+    row = dict({"repo": str(queue_repo), "branch": branch, "state": "running", "session": "build-session",
+                "next": {"by": "build-session", "args": ["--note", "next step"]}}, **entry)
+    queue_rows.write_text(json.dumps({"entries": [row] if queued else [], "unreadable": False}))
+    result = subprocess.run(["bash", str(end_script), str(state), str(top), branch, str(Path(common.__file__).parent),
+                             str(Path(sys.argv[1]).parent), str(queue), road, str(queue_repo), str(exit_code),
+                             str(Path(sys.argv[1]) / "build-review") if review else "", "1" if handed else "0"],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    return lines[0].split("\x1f")[:4], lines[1].split()[-1]
+
 ask_file = Path(git("rev-parse", "--absolute-git-dir")) / "claude/ask.json"
 def relay_record(rel, title, **fields):
     return dict({"rel": rel, "doc": str(top / rel), "item": "D1", "title": title,
@@ -63,9 +99,45 @@ def check(value, label):
     checks += 1
     print("  ok   " + label)
 
+# Exercise the real review gate on a recorded, unended round and an explicit cap, combined with failures.
+review_file = Path(git("rev-parse", "--absolute-git-dir")) / "claude/build-review.json"
+review_file.parent.mkdir(parents=True, exist_ok=True)
+for capped in (False, True):
+    loop = {"session": "build-session", "branch": branch, "rounds": [{}]}
+    if capped:
+        loop.update(ended=1, outcome="cap")
+    review_file.write_text(json.dumps(loop))
+    for road in ("headless", "rc"):
+        for reason, exit_code, api_error, expected in (
+                ("API error: unavailable", 0, False, ["failed", "arm", "api-error", "0"]),
+                ("usage limit reached", 0, False, ["failed", "arm", "usage-limit", "0"]),
+                ("idle 11 min", 0, True, ["failed", "arm", "api-error", "0"]),
+                ("claude exited", 137, False, ["failed", "host", "exit-137", "0"]),
+                ("idle 11 min", 0, False, ["failed", "unfinished", "review-held", "1"])):
+            got, _ = build_end("Built.", road, record={"end_reason": reason}, exit_code=exit_code,
+                               review=True, api_error=api_error)
+            check(got == (["failed", "unfinished", "cap-review", "1"] if capped else expected),
+                  "build end keeps explicit cause with interrupted review, preserves cap: %s/%s/%s/%s"
+                  % (road, capped, reason, exit_code))
+review_file.unlink()
+
 doc.write_text(digest()); commit()
 wait = "🛑 " + common.WAITING_PREFIX + "D1 of docs/digest.md"
 check(not judge(wait), "landing-only D1 ending on WAITING hands over")
+# S4's landing review: a handed build's landing-only WAITING line is the hand-over its finish answers, judged as
+# yolo_judge judges it; any other build's WAITING line still parks
+for road in ("headless", "rc"):
+    got, _ = build_end(wait, road, handed=True)
+    check(got[0] == "clean", "a handed build's landing-only WAITING end is judged clean on the %s road (%s)" % (road, got))
+    got, _ = build_end(wait, road)
+    check(got[:3] == ["failed", "unfinished", "waiting"], "  an unhanded one still parks waiting (%s)" % (got,))
+# a person's `dispatch --end` is a stop, never a host failure another host reruns
+for road, code in (("headless", 143), ("rc", 0)):
+    got, _ = build_end("Working.", road, record={"end_reason": "ended by dispatch --end (was busy)"}, exit_code=code)
+    check(got[0] == "stopped", "a person's dispatch --end reads as a stop on the %s road (%s)" % (road, got))
+# a warm run autofinish ended for its landing (dispatch-rc's end_warm) is a stop too, never a counted failure
+got, _ = build_end("Done.", "rc", record={"end_reason": "ended for its landing (autofinish; D2 of dispatch-warm-hour)"}, exit_code=0)
+check(got[0] == "stopped", "a warm run ended for its landing reads as a stop (%s)" % (got,))
 check(not judge("RELAYED TO run-7 — docs/digest.md D1"), "legacy landing relay hands over")
 check(bool(judge("RELAYED TO run-7 — docs/other.md D1")), "a different relayed question still holds")
 check(bool(judge("RELAYED TO run-7 — D1 of docs/other.md (landing status: docs/digest.md)")),
@@ -148,6 +220,17 @@ check(bool(judge(wait)), "non-landing D-item holds on WAITING")
 doc.write_text("# Sample — build digest\nImplementation and check done.\n"); commit()
 pending = common.PENDING_PREFIX + "keel step docs/course.md S3 done --stamp — doc not on main"
 check(not judge(pending), "stamp-only ending hands over with a doc absent from this branch")
+queued = common.PENDING_PREFIX + "queued " + branch + " (normal); the next step waits for a run to end; the skipper finishes it"
+for road in ("headless", "rc"):
+    check(build_end(pending, road) == (["clean", "", "", "0"], "1"),
+          road + ": a judged stamp-only pending ending completes its build")
+    check(build_end(queued, road, queued=True) == (["clean", "", "", "0"], "1"),
+          road + ": the prescribed pending ending completes a recorded continuation")
+    for fields in ({}, {"session": "another-run"}, {"branch": branch + "-other"}, {"next": None}):
+        check(build_end(queued, road, queued=bool(fields), **fields) == (["failed", "unfinished", "waiting", "1"], "0"),
+              road + ": an unrecorded or foreign continuation stays parked: " + str(fields))
+    check(build_end(common.PENDING_PREFIX + "the integration check", road, queued=True)
+          == (["failed", "unfinished", "waiting", "1"], "0"), road + ": a continuation clears no other pending work")
 check(not judge(common.PENDING_PREFIX + "keel step docs/course.md S3 done --branch " + branch + " --stamp"),
       "the stamp command's branch flag is supported")
 check(not h.stamp_only(common.PENDING_PREFIX + "stamp S9 in docs/course.md",
@@ -162,6 +245,11 @@ course.write_text("# Course\n\n## Action plan\n\n- **S3 — Build it** · sessio
 commit()
 unwritable = common.PENDING_PREFIX + "stamp S3 in docs/course.md — could not write the stamp"
 check(not judge(unwritable), "an unwritable step stamp the closing line names exactly hands over")
+for road in ("headless", "rc"):
+    check(build_end(unwritable, road) == (["clean", "", "", "0"], "1"),
+          road + ": the supported wip stamp exception completes its build")
+    check(build_end(queued, road, queued=True) == (["failed", "unfinished", "waiting", "1"], "0"),
+          road + ": a recorded continuation clears no open step")
 check(not judge(common.PENDING_PREFIX + "Stamp owed: docs/course.md S3"), "the prompt's own Stamp owed line hands over")
 check(not judge(common.PENDING_PREFIX + "Stamp owed: docs/course.md S3."), "  and with a closing period (named() cuts it as stamp_only does)")
 for path in (str(course), "./docs/course.md", str(top / "docs/../docs/course.md")):

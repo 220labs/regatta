@@ -4490,6 +4490,64 @@ First step description.
             self.assertIn("owner finding",records[1]["rounds"][0]["findings"])
             self.assertEqual(records[1]["phase"],"finish")
 
+    def test_handover_spec_proves_the_current_clean_tip(self):
+        import vendorhandover as hand
+        result = self.launch(HANDOVER_LINE=v.common.HANDOVER_LINE)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        spec_path = self.root / "finish-spec.json"
+        self.assertEqual(hand.handover_spec(self.wt, self.record, spec_path), 0, self.state())
+        spec = json.loads(spec_path.read_text())
+        self.assertEqual(spec["tip"], v.git(self.wt, "rev-parse", "HEAD"))
+        self.assertTrue(spec["origin_has_tip"])
+        self.assertEqual(spec["meta"]["build_record"]["run"]["tip"], spec["tip"])
+        # The fire path's proof fallback runs when landing eligibility refuses the spec.
+        source = (B / "dispatch").read_text()
+        proof_fn = source[source.index("_head_origin_tip() {"):source.index("\n_classify_build_end() {")]
+
+        def fallback_proof():
+            script = ('wt=$1; branch=$2; state=$3; core=$4; here=$5; p_keel=$6; dforge=\n'
+                      + proof_fn + '\n_head_origin_tip')
+            p = cmd("bash", "-c", script, "proof", self.wt, self.state()["branch"], self.record,
+                    Path(v.common.__file__).parent, B.parent, v.common.tool("keel") or "")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.split()[-1]
+
+        self.assertEqual(fallback_proof(), "1")
+        q = v.common.load_source("handover_spec_queue", str(B / "dispatch-queue"))
+        state = self.state()
+        k = q.key_of(str(self.repo), state["branch"])
+        e = dict(id="build-put", job_id="build-job", key=k, repo=str(self.repo), branch=state["branch"],
+                 state="running", step=1, history=[], lease_n=1, attempts=1, session=state["session"],
+                 running_on="laptop", claimed_by="laptop", claimed_at=100, started=110, needs=["keep"],
+                 priority="force", rank=q.RANKS["force"])
+        entries = {k: e}
+        op = q.settle_op(k, e, {"session": state["session"]}, "built", code="built", at=200,
+                         proof={"tip": spec["tip"], "tip_on_origin": True},
+                         finish=spec["finish"], finish_meta=spec["meta"])
+        self.assertEqual(q.apply_op(entries, op), (True, "queued"))
+        self.assertEqual((e["kind"], e["prefer"], e["freed_at"]), (q.FINISH, "laptop", 200))
+        self.assertEqual(e["build_record"], spec["meta"]["build_record"])
+        self.assertEqual((e["priority"], e["rank"]), ("normal", q.RANKS["normal"]))
+        with patch.object(q, "rc_mod", return_value=SimpleNamespace(shared_cap=lambda n: n, builder_refusal=lambda: None)):
+            self.assertEqual(q.cap_for(3, e["priority"], kind=e["kind"]), 3)
+        # Neither dirty work nor a later HEAD may borrow the earlier run's published tip.
+        dirty = self.wt / "unfinished.txt"
+        dirty.write_text("unfinished\n")
+        rights, _, why = hand.prepare_handover(self.wt, self.state(), check_origin=True)
+        self.assertIsNone(rights)
+        self.assertIn("uncommitted", why)
+        self.assertEqual(fallback_proof(), "0")
+        dirty.unlink()
+        old = self.state()
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "--allow-empty", "-qm", "later work").returncode, 0)
+        rights, _, why = hand.prepare_handover(self.wt, old, check_origin=True)
+        self.assertIsNone(rights)
+        self.assertIn("moved past this build tip", why)
+        published = cmd("git", "-C", self.wt, "send-pack", str(self.root / "origin.git"),
+                        "HEAD:refs/heads/" + old["branch"])
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertEqual(fallback_proof(), "0", "a later published HEAD cannot borrow this run's reply")
+
     def test_pending_closing_line_holds_vendor_build(self):
         r=self.launch(CLEAN_REVIEWS="1",BUILD_ANSWER="Built.\n\n"+v.common.PENDING_PREFIX+"own follow-up")
         self.assertEqual(r.returncode,1,r.stdout+r.stderr)

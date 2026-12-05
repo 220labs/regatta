@@ -851,7 +851,7 @@ print("  a built settle's landing drops the build's held pin and vendor fields")
 E, k = claimed("fh", host="builder", pinned_why="commits origin lacks", vendor_retry_why="x", vendor_end_session="vs")
 E[k]["host"] = "builder"
 r = settle(E, k, host="builder", outcome="built", proof={"tip": SHA, "tip_on_origin": True},
-           finish={"by": "handed"})
+           finish={"by": "handed", "rule": "M"})
 f = E[k]
 ok(f.get("kind") == q.FINISH and not f.get("host") and not f.get("pinned_why") and not f.get("vendor_retry_why")
    and not f.get("vendor_end_session"), "the finish is no host's held pin and no vendor retry (%s %s)" % (r, {x: f.get(x) for x in ("host", "pinned_why", "vendor_retry_why")}))
