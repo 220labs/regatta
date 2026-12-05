@@ -9,6 +9,7 @@
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
@@ -16,10 +17,13 @@ hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; sed 's/^/
 
 # a dispatched or unattended run's environment (CLAUDE_UNATTENDED refuses `refresh --force`): hooks.sh's reset
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset REGATTA_HOME REGATTA_LEGACY REGATTA_UNATTENDED
+unset REGATTA_HOME REGATTA_LEGACY REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED WEEKLY_RUN
 # account reads these (doctor's `blind`, orca-sync's VS Code step): a run over ssh, as dispatch's
 # are, would otherwise fail seven cases (B9 review)
 unset SSH_CONNECTION SSH_CLIENT SSH_TTY
+python3 "$(dirname "$0")/account_finish.py" || exit 1
+[ "${1:-}" != --finish-ceiling ] || exit 0
+python3 "$(dirname "$0")/account_drive.py" || exit 1
 # Outside claude-host unless a case says otherwise: a dispatched session runs this suite under claude-host,
 # a terminal and the CI runner outside it, and the Drive-backed reads differ by it (S4, the core's claude_host())
 export REGATTA_CLAUDE_HOST=0
@@ -32,23 +36,48 @@ rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm 
 # the scratch commits' identity: with HOME moved, check.yml's is gone (AGENTS.md, the HOME-move trap)
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
 git config --global user.name t; git config --global user.email t@t; git config --global init.defaultBranch main
-OV="$T/overlay"; mkdir -p "$REGATTA_CONFIG/regatta" "$REGATTA_CONFIG/lighthouse" "$REGATTA_CONFIG/wharf-runs" "$OV/hooks"
-echo "$OV" > "$REGATTA_CONFIG/regatta/overlay"; : > "$OV/hooks/worktree_allow.py"; printf '#!/bin/sh
+OV="$T/overlay"; mkdir -p "$(cfg_own regatta)" "$(cfg_own lighthouse)" "$(cfg_own wharf-runs)" "$OV/hooks"
+echo "$OV" > "$(cfg_own regatta/overlay)"; : > "$OV/hooks/worktree_allow.py"; printf '#!/bin/sh
 exit 0
 ' > "$OV/bootstrap.sh"; chmod +x "$OV/bootstrap.sh"
-echo Owner > "$REGATTA_CONFIG/regatta/owner"; printf 'cv
+echo Owner > "$(cfg_own regatta/owner)"; printf 'cv
 privy
-' > "$REGATTA_CONFIG/regatta/guarded"
-: > "$REGATTA_CONFIG/regatta/orca-deny"; echo '~/usage' > "$REGATTA_CONFIG/regatta/log-dir"   # orca-deny: written empty, as the overlay does, read by nothing since deny-drift
-echo '~/projects' > "$REGATTA_CONFIG/regatta/projects"; echo privy > "$REGATTA_CONFIG/lighthouse/vault"
-echo server:server-claude > "$REGATTA_CONFIG/wharf-runs/ssh"
+' > "$(cfg_own regatta/guarded)"
+: > "$(cfg_own regatta/orca-deny)"; echo '~/usage' > "$(cfg_own regatta/log-dir)"   # orca-deny: written empty, as the overlay does, read by nothing since deny-drift
+echo '~/projects' > "$(cfg_own regatta/projects)"; echo privy > "$(cfg_own lighthouse/vault)"
+echo server:server-claude > "$(cfg_own wharf-runs/ssh)"
 unset CLAUDE_CONFIG_DIR
 P1="$HOME/.claude"; S1="$HOME/.claude-spare"
 mkdir -p "$P1" "$S1"
+# each holds the /finish skill, as a linked login dir does (another dir's skills/ a link to the default's, as account add
+# makes it): a landing's pick skips a Claude home without it
+mkdir -p "$P1/skills/finish"; : > "$P1/skills/finish/SKILL.md"; ln -s "$P1/skills" "$S1/skills"
+# Signed in, as the login guard reads a home (bin/account's header, "The login guard"): .claude.json's oauthAccount
+# and a credential. The keychain is a stand-in on every OS (ACCOUNT_SECURITY): an entry is a file named for its
+# service under $T/keychain, $T/keychain-locked makes every lookup answer as a locked keychain does over ssh (36).
+creds() { echo '{"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}' > "$1/.credentials.json"; }
+# signed: both homes back to the baseline sign-in, after a section that rewrote or removed it
+signed() {
+  echo '{"oauthAccount": {"accountUuid": "u-main-0001", "emailAddress": "m@example.com"}}' > "$HOME/.claude.json"
+  echo '{"oauthAccount": {"accountUuid": "u-spare-0001", "emailAddress": "y@example.com"}}' > "$S1/.claude.json"
+  creds "$P1"; creds "$S1"
+}
+signed
+# a logins file that describes no row: every row is judged as before but for (a); the guard's cases write their own
+echo '{"logins": {}}' > "$(cfg_own lighthouse/logins.json)"
+mkdir -p "$T/keychain"
+cat > "$T/security" <<'EOF'
+#!/bin/sh
+[ "$1" = find-generic-password ] && [ "$2" = -s ] || exit 2
+[ -f "$T_KEYCHAIN-locked" ] && exit 36
+[ -f "$T_KEYCHAIN/$3" ] && exit 0
+exit 44
+EOF
+chmod +x "$T/security"; export ACCOUNT_SECURITY="$T/security" T_KEYCHAIN="$T/keychain"
 # what a plain bootstrap.sh run leaves in ~/.claude: the full memory file and the employer one
 # (bin/account links a dir's CLAUDE.md to them, and never to a file that does not exist)
 printf '@~/projects/privy/me/core.md\n' > "$P1/CLAUDE.md"; printf '@~/projects/privy/me/core.md\n' > "$P1/CLAUDE-work.md"
-export ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_CLAUDE="$T/claude" ACCOUNT_CODE="$T/no-code" ACCOUNT_ORCA="$T/no-orca"   # never the real VS Code or Orca
+export ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_CLAUDE="$T/claude" ACCOUNT_CODE="$T/no-code" ACCOUNT_ORCA="$T/no-orca" ACCOUNT_AGY="$T/no-agy"   # never the real VS Code, Orca or agy
 cat > "$ACCOUNTS_FILE" <<'EOF'
 {"accounts": [
   {"label": "spare", "provider": "claude", "home": "~/.claude-spare",
@@ -68,35 +97,59 @@ dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 [ "$1" = --version ] && { [ -f "$T_NOVERSION" ] || echo "2.1.310 (Claude Code)"; exit 0; }
 if [ "$1" = auth ]; then
   [ -n "${T_AUTH_PROBES:-}" ] && echo "$dir" >> "$T_AUTH_PROBES"
-  if [ -f "$dir/stub-login" ]; then echo "{\"loggedIn\": true, \"email\": \"$(cat "$dir/stub-login")\", \"subscriptionType\": \"pro\"}"
-  else echo '{"loggedIn": false}'; exit 1; fi
+  # <dir>/stub-login-ends: loginExpiresAt as a JSON value (Claude Code 2.1.318+; the login's end, orca-logins S2)
+  [ -f "$dir/stub-auth-none" ] && { echo "not json"; exit 1; }   # an answer that does not read (a timeout's stand-in)
+  le=; [ -f "$dir/stub-login-ends" ] && le=", \"loginExpiresAt\": $(cat "$dir/stub-login-ends")"
+  # an API key or token in the env outranks the dir's login and names no end date (Claude Code 2.1.330, probed);
+  # <dir>/stub-auth-method answers that shape unless an env override below reaches the call
+  am='"claude.ai"'; [ -f "$dir/stub-auth-method" ] && { am="\"$(cat "$dir/stub-auth-method")\""; le=; }
+  [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_AUTH_TOKEN:-}" ] && { am='"oauth_token"'; le=; }
+  [ -n "${ANTHROPIC_API_KEY:-}" ] && { am='"api_key"'; le=; }
+  [ -n "${CLAUDE_CODE_USE_BEDROCK:-}" ] && { am='"third_party"'; le=; }
+  [ -n "${ANTHROPIC_FEDERATION_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ] && { am='"oauth_token"'; le=; }
+  [ -n "${ANTHROPIC_UNIX_SOCKET:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && le=   # claude.ai kept, its date hidden
+  [ -n "${CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR:-}" ] && le=   # its name alone, the fd closed: claude.ai kept, the date hidden (2.1.331)
+  # every override name that reached the call, one a line in $T_AUTH_ENV (account's login_env must drop each)
+  [ -n "${T_AUTH_ENV:-}" ] && { env | grep -oE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_FEDERATION_RULE_ID|ANTHROPIC_ORGANIZATION_ID|ANTHROPIC_PROFILE|ANTHROPIC_UNIX_SOCKET|CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR|CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR|CLAUDE_CODE_USE_[A-Z_]*)=' >> "$T_AUTH_ENV" || true; }
+  if [ -f "$dir/stub-login" ]; then echo "{\"loggedIn\": true, \"authMethod\": $am, \"email\": \"$(cat "$dir/stub-login")\", \"subscriptionType\": \"pro\"$le}"
+  elif [ -f "$dir/.oauth-token" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ ! -f "$dir/stub-token-dead" ]; then echo '{"loggedIn": true, "authMethod": "oauth_token"}'
+  else echo '{"loggedIn": false, "authMethod": "none", "loginExpiresAt": null}'; exit 1; fi   # 2.1.330's own shape
   exit 0
+fi
+if [ "$1" = -p ] && [ "${2:-}" = ok ] && [ -f "$dir/stub-haiku-rl" ]; then
+  echo "$dir:haiku" >> "$T_PROBES"
+  cat "$dir/stub-haiku-rl"
+  exit "${T_HAIKU_RC:-0}"
 fi
 cat > /dev/null
 echo "$dir" >> "$T_PROBES"
 # what get_usage answers when no login reaches the server: success, every figure null (the always-on Mac, 2026-10-18)
 [ -f "$dir/stub-nologin" ] && { echo '{"type":"control_response","response":{"subtype":"success","request_id":"u1","response":{"subscription_type":null,"rate_limits_available":false,"rate_limits":null}}}'; exit 0; }
 [ -f "$dir/stub-usage" ] || exit 1
+# another probe of the login, begun later, cached its answer while this one ran (claude-lock-reread's race cases)
+[ -f "$dir/stub-precache" ] && cp "$dir/stub-precache" "$dir/usage-probe.json"
 set -- $(cat "$dir/stub-usage")
 lock=null; [ "${3:-}" = locked ] && lock='"rate_limited"'
 fr='"2026-10-07T22:00:00+00:00"'; [ -f "$dir/stub-resets" ] && fr=$(cat "$dir/stub-resets")
+wr='"2026-10-10T20:00:00+00:00"'; [ -f "$dir/stub-week-resets" ] && wr=$(cat "$dir/stub-week-resets")
 echo '{"type":"system","subtype":"init"}'
 lim=''
 fw=37; [ -s "$dir/stub-fable" ] && fw=$(cat "$dir/stub-fable")   # stub-fable's text, when any, is Fable's week
-[ -f "$dir/stub-fable" ] && lim=',"limits":[{"kind":"weekly_all","scope":null},{"kind":"weekly_scoped","percent":'"$fw"',"resets_at":"2026-10-10T20:00:00+00:00","scope":{"model":{"id":null,"display_name":"Fable"}}}]'
+[ -f "$dir/stub-fable" ] && lim=',"limits":[{"kind":"weekly_all","scope":null},{"kind":"weekly_scoped","percent":'"$fw"',"resets_at":'"$wr"',"scope":{"model":{"id":null,"display_name":"Fable"}}}]'
 [ -f "$dir/stub-nofable" ] && lim=',"limits":[{"kind":"session","scope":null},{"kind":"weekly_all","scope":null}]'
 # paid overage on, in the get_usage answer's shape (probed 2026-10-24: rate_limits.extra_usage)
 [ -f "$dir/stub-overage" ] && lim="$lim"',"extra_usage":{"is_enabled":true,"monthly_limit":4000,"used_credits":120,"utilization":3,"currency":"USD","user_disabled":false,"spend_limit_reached":false}'
 # on for the org, switched off by the user: it cannot bill (the /usage cache's field; the finish review)
 [ -f "$dir/stub-overage-off" ] && lim="$lim"',"extra_usage":{"is_enabled":true,"user_disabled":true}'
-echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"u1\",\"response\":{\"subscription_type\":\"pro\",\"rate_limits\":{\"five_hour\":{\"utilization\":$1,\"resets_at\":$fr,\"locked_reason\":$lock},\"seven_day\":{\"utilization\":$2,\"resets_at\":\"2026-10-10T20:00:00+00:00\",\"locked_reason\":null}$lim}}}}"
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"u1\",\"response\":{\"subscription_type\":\"pro\",\"rate_limits\":{\"five_hour\":{\"utilization\":$1,\"resets_at\":$fr,\"locked_reason\":$lock},\"seven_day\":{\"utilization\":$2,\"resets_at\":$wr,\"locked_reason\":null}$lim}}}}"
 EOF
 chmod +x "$T/claude"
 export T_PROBES="$T/probes" T_NOVERSION="$T/no-version" ACCOUNT_SETTLE=0
+export CLOCK_CANARY_DIR="$T/canary"
 at() { python3 -c "import datetime as d,zoneinfo as z;print(d.datetime($1,tzinfo=z.ZoneInfo('America/Los_Angeles')).timestamp())"; }
-WED=$(at 2026,10,7,12); SAT=$(at 2026,10,10,10); THU=$(at 2026,10,8,12)
+WED=$(at 2026,10,7,12); SAT=$(at 2026,10,10,10); THU=$(at 2026,10,8,12); TUE=$(at 2026,10,6,12)
 A() { python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
-reset() { rm -f "$P1/usage-probe.json" "$S1/usage-probe.json" "$P1/exhaustion.jsonl" "$S1/exhaustion.jsonl" "$T/probes" "$P1/stub-resets" "$S1/stub-resets"; }
+reset() { rm -f "$P1/usage-probe.json" "$S1/usage-probe.json" "$P1/usage-probe.tried" "$S1/usage-probe.tried" "$P1/exhaustion.jsonl" "$S1/exhaustion.jsonl" "$T/probes" "$P1/stub-resets" "$S1/stub-resets" "$P1/stub-week-resets" "$S1/stub-week-resets"; }
 # the 5-hour reset <minutes> after <epoch>, as the stub's stub-resets wants it (a quoted UTC time)
 resets() { python3 -c "import datetime as d;print('\"%s\"' % d.datetime.fromtimestamp($2 + $3 * 60, d.timezone.utc).isoformat())" > "$1/stub-resets"; }
 use() { echo "$2" > "$1/stub-usage"; }
@@ -126,7 +179,7 @@ with common.finish_pick_env() as (env, fds):
                             env=env, pass_fds=fds)
 sys.exit(result.returncode)
 PY
-FC="$REGATTA_CONFIG/lighthouse/week-max-finish"
+FC="$(cfg_own lighthouse/week-max-finish)"
 F() { python3 "$T/finish-pick.py" "$B/../../regatta/hooks" "$B/account" "$@" > "$T/out" 2> "$T/finish.err"; echo $?; }
 reset; use "$S1" "10 92"; use "$P1" "10 100"
 printf 'spare:97\n' > "$FC"
@@ -154,6 +207,28 @@ hasnt "$T/out" '"overdraw"' "…as a finish ceiling, no overdraw to log"
 rm -f "$FC"; reset; use "$S1" "10 98"
 check "$(ACCOUNT_NOW=$WED F --overdraw --job b) $(field "['account']")" "0 spare" "with no finish line the overdraw still lifts a landing"
 printf 'spare:97\n' > "$FC"
+# the /finish skill guard (node-login-links, 2026-11-09): a landing's pick skips a Claude home without the skill, a
+# build's never asks, and a pinned ship moves (wharf-runs' has_finish, the rule it reads, is test_finish_capable's)
+reset; use "$S1" "10 92"; use "$P1" "10 10"; mv "$S1/skills" "$S1/skills.away"
+check "$(ACCOUNT_NOW=$WED F) $(field "['account']")" "0 main" "a landing's pick passes over a login dir with no /finish skill"
+has "$T/out" "no /finish skill in $S1/skills, so a landing there reads 'Unknown command: /finish'" "…naming the dir and why"
+reset; use "$S1" "10 20"   # under spare's own build bar (70%): only the guard can refuse it
+check "$(ACCOUNT_NOW=$WED A pick --for finish --json) $(field "['account']")" "0 main" "…with no launcher receipt too (the guard reads the purpose, the receipt the ceiling)"
+has "$T/out" "no /finish skill in $S1/skills" "…refused by the guard, not by a ceiling"
+reset; use "$S1" "10 20"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a build's pick never asks for the skill"
+reset; use "$S1" "10 92"
+mv "$P1/skills" "$P1/skills.away"
+check "$(ACCOUNT_NOW=$WED F)" 3 "neither home holds it: no landing runs, the primary's at-once road included"
+has "$T/out" "no /finish skill in $P1/skills" "…the primary's reason names its dir"
+rm_own "$P1/usage-probe.json"; : > "$P1/stub-nologin"
+check "$(ACCOUNT_NOW=$WED F)" 3 "…the primary's at-once road on unknown limits passes it over too"
+rm -f "$P1/stub-nologin"; mv "$P1/skills.away" "$P1/skills"
+reset; use "$S1" "10 92"; use "$P1" "10 10"
+ACCOUNT_NOW=$WED A ships --pin pr/landing spare > /dev/null
+check "$(ACCOUNT_NOW=$WED F --ship pr/landing) $(field "['account']")" "0 main" "a ship pinned to that login moves off it for a landing"
+has "$T/out" "spare is without the /finish skill" "…saying why it moved"
+rm -f "$P1/account-ships.json"; mv "$S1/skills.away" "$S1/skills"; use "$P1" "10 100"   # the block above's reading again
 # a row that sets no ceiling of its own, under a fleet-wide week-max: where a `*:` finish line may stand at all, so
 # a bad own line above it would widen if it fell through
 cat > "$T/finish-open.json" <<'EOF'
@@ -166,7 +241,7 @@ sed 's/"window_max": 50}/"window_max": 50, "overdraw": "no"}/' "$T/finish-open.j
 cat > "$T/finish-prim.json" <<'EOF'
 {"accounts": [{"label": "main", "provider": "claude", "home": "~/.claude", "primary": true, "rules": {"window_max": 80}}]}
 EOF
-WM="$REGATTA_CONFIG/lighthouse/week-max"
+WM="$(cfg_own lighthouse/week-max)"
 printf '*:80\n' > "$WM"
 reset; use "$S1" "10 92"; printf '*:97\n' > "$FC"
 check "$(ACCOUNTS_FILE=$T/finish-open.json ACCOUNT_NOW=$WED F) $(field "['account']")" "0 spare" "a wildcard raises a row that sets no ceiling of its own"
@@ -225,11 +300,11 @@ check "$(ACCOUNT_NOW=$WED F)" 3 "the finish allowance does not lift the 5-hour l
 reset; use "$S1" "10 92 locked"
 check "$(ACCOUNT_NOW=$WED F)" 3 "a finish ceiling does not lift a cooldown"
 reset; use "$S1" "10 92"
-mkdir -p "$REGATTA_CONFIG/live/lighthouse"
-printf '\377' > "$REGATTA_CONFIG/live/lighthouse/week-max-finish"
+mkdir -p "$(cfg_own live/lighthouse)"
+printf '\377' > "$(cfg_own live/lighthouse/week-max-finish)"
 check "$(ACCOUNT_NOW=$WED F)" 3 "an unreadable live layer never falls back to a widening base"
 has "$T/finish.err" "could not be read; the week ceiling judges" "the unreadable key is said once"
-rm -f "$REGATTA_CONFIG/live/lighthouse/week-max-finish"
+rm -f "$(cfg_own live/lighthouse/week-max-finish)"
 cat > "$T/finish-denied.py" <<'PY'
 import errno, os, runpy, sys
 from pathlib import Path
@@ -264,10 +339,10 @@ ACCOUNT_NOW=$WED python3 "$T/finish-pick.py" "$B/../../regatta/hooks" "$T/finish
 check "$?" 3 "an inaccessible live directory never admits a finish from a readable base (Python 3.14 predicates)"
 has "$T/out" "week 92% ≥ 70% (week ceiling)" "the inaccessible layer retains the normal ceiling"
 check "$(grep -c 'could not be read; the week ceiling judges' "$T/finish.err")" 1 "the inaccessible layer is said once, outside the JSON"
-ln -s "$T/missing-finish-limit" "$REGATTA_CONFIG/live/lighthouse/week-max-finish"
+ln -s "$T/missing-finish-limit" "$(cfg_own live/lighthouse/week-max-finish)"
 check "$(ACCOUNT_NOW=$WED F)" 3 "a dangling live layer never falls back to a widening base"
 check "$(grep -c 'could not be read; the week ceiling judges' "$T/finish.err")" 1 "the dangling layer is said once"
-rm -f "$REGATTA_CONFIG/live/lighthouse/week-max-finish" "$FC"
+rm -f "$(cfg_own live/lighthouse/week-max-finish)" "$FC"
 reset
 reset; use "$S1" "60 10"; use "$P1" "10 10"
 check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a 5-hour window over 50% → the primary"
@@ -299,10 +374,13 @@ A pick > /dev/null
 has "$T/out" "the registry's ceilings stand" "…said on stderr, outside --json"
 rm -f "$BF" "$(dirname "$BF")/.$(basename "$BF").last"
 echo "budgets — an owner's cap is a cap: it caps the reserve too (budgets-edges, 2026-11-02)"
-reset; use "$S1" "10 75"; use "$P1" "10 10"
+reset; use "$S1" "10 75"; use "$P1" "10 10"; echo '"2026-10-14T20:00:00+00:00"' > "$S1/stub-week-resets"
 echo '{"spare": {"week_max": 60}}' > "$BF"
-check "$(ACCOUNT_NOW=$SAT A pick --json) $(field "['account']")" "0 main" "75% on spare's Saturday reserve (100) with budgets.json's week_max 60 → the primary"
+check "$(ACCOUNT_NOW=$SAT A pick --json) $(field "['account']")" "0 main" "75% on spare's Saturday reserve (100) with budgets.json's week_max 60 (mid-week reset, above week pace) → the primary"
 has "$T/out" "week 75% ≥ 60% (Saturday reserve, capped by budgets.json)" "…the reason naming both"
+reset; use "$S1" "10 75"; use "$P1" "10 10"
+check "$(ACCOUNT_NOW=$SAT A pick --json) $(field "['account']")" "0 spare" "…near week reset (3 h left, pace 98%), D1 week pace lifts the capped soft reserve"
+has "$T/out" "under pace 98% (soft 60% Saturday reserve, capped by budgets.json)" "…naming week pace and the capped soft reserve"
 reset; use "$S1" "10 75"
 echo '{"spare": {"week_max": 100}}' > "$BF"
 check "$(ACCOUNT_NOW=$SAT A pick --json) $(field "['account']")" "0 spare" "a budget no tighter than the reserve leaves the reserve's 100"
@@ -383,8 +461,8 @@ rm -f "$BF" "$(dirname "$BF")/.$(basename "$BF").last"
 echo "overdraw — no login under its bar: the first past that bar alone runs, noted in the logbook (2026-11-04)"
 # helm's real ask files the note; a stand-in GitHub, called as \`gh api\` is (ASK_GH_API), records each call,
 # answers a GET with the issues it opened, numbers them from 41 and fails while $T/odfail exists
-mkdir -p "$REGATTA_CONFIG/helm"; printf '%s\n' acme/logbook > "$REGATTA_CONFIG/helm/logbook-repo"
-printf '%s\n' '@acme-owner' > "$REGATTA_CONFIG/helm/mention"
+mkdir -p "$(cfg_own helm)"; printf '%s\n' acme/logbook > "$(cfg_own helm/logbook-repo)"
+printf '%s\n' '@acme-owner' > "$(cfg_own helm/mention)"
 cat > "$T/odgh" <<'EOF'
 #!/usr/bin/env python3
 import json, os, sys
@@ -471,35 +549,40 @@ reset; use "$S1" "10 75"; use "$P1" "10 100"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.od" ACCOUNT_NOW=$WED OD pick --overdraw --json)" 3 "…and a row whose week is at 100% has no credits left: none may run"
 reset; use "$S1" "60 75"; use "$P1" "10 100"
 check "$(ACCOUNT_NOW=$WED OD pick --overdraw --json)" 3 "past its bar with its 5-hour window over its rules: the 5-hour rules still judge"
-printf 'spare:70\n' > "$REGATTA_CONFIG/lighthouse/week-max"
+printf 'spare:70\n' > "$(cfg_own lighthouse/week-max)"
 reset; use "$S1" "10 75"; use "$P1" "10 97"
 check "$(ACCOUNT_NOW=$WED OD pick --overdraw --json)" 3 "a login's own live week-max line holds: the owner's newest word on that seat"
-printf '*:70\n' > "$REGATTA_CONFIG/lighthouse/week-max"
+printf '*:70\n' > "$(cfg_own lighthouse/week-max)"
 reset; use "$S1" "10 75"; use "$P1" "10 97"
 check "$(ACCOUNT_NOW=$WED OD pick --overdraw --json) $(field "['account']")" "0 spare" "…a fleet-wide * line does not"
-rm -f "$REGATTA_CONFIG/lighthouse/week-max"
+rm -f "$(cfg_own lighthouse/week-max)"
 reset; use "$S1" "10 75"; rm -f "$P1/stub-usage"
 check "$(ACCOUNT_NOW=$WED OD pick --overdraw --json) $(field "['account']")" "0 spare" \
   "with --overdraw a primary of unknown limits waits for the pass: a row with credits left goes first"
 reset; use "$S1" "10 75"; rm -f "$P1/stub-usage"
 check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "…without it, the primary's guess as ever"
-reset; use "$S1" "10 75"; use "$P1" "10 97"; rm -f "$REGATTA_CONFIG/helm/logbook-repo"
+reset; use "$S1" "10 75"; use "$P1" "10 97"; rm -f "$(cfg_own helm/logbook-repo)"
 ACCOUNT_NOW=$WED OD pick --overdraw --json > /dev/null
 check "$(ACCOUNT_NOW=$WED ODLOG) $(cat "$T/olog")" \
   "0 overdraw on spare: not in the logbook (no helm/logbook-repo value in the config dir)" "no logbook: said, never raised"
 check "$(wc -l < "$ODL" | tr -d ' ')" 5 "…its line in overdraw.jsonl kept all the same (five logged so far)"
-rm -f "$T/od.calls" "$T/od-open" "$ODL" "$ACCOUNTS_FILE.od" "$ACCOUNTS_FILE.odx" "$REGATTA_CONFIG/helm/mention"
+rm -f "$T/od.calls" "$T/od-open" "$ODL" "$ACCOUNTS_FILE.od" "$ACCOUNTS_FILE.odx" "$(cfg_own helm/mention)"
 
 echo "overdraw-max — per-login ceiling on lifted rows (lighthouse/overdraw-max)"
 OX="$HOME/.claude-acct-x"; OY="$HOME/.claude-acct-y"; mkdir -p "$OX" "$OY"
+for d in "$OX" "$OY"; do ln -s "$P1/skills" "$d/skills"; done   # /finish linked, as account add links a login dir
+# signed in, each as its own account (the login guard refuses a home that is not)
+echo '{"oauthAccount": {"accountUuid": "u-acct-x-01", "emailAddress": "x@example.com"}}' > "$OX/.claude.json"
+echo '{"oauthAccount": {"accountUuid": "u-acct-y-01", "emailAddress": "q@example.com"}}' > "$OY/.claude.json"
+creds "$OX"; creds "$OY"
 cat > "$ACCOUNTS_FILE.odm" <<'EOF'
 {"accounts": [
   {"label": "acct-x", "provider": "claude", "home": "~/.claude-acct-x", "rules": {"week_max": 40, "window_max": 50}},
   {"label": "acct-y", "provider": "claude", "home": "~/.claude-acct-y", "rules": {"week_max": 40, "window_max": 50}},
   {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true, "rules": {"week_max": 95, "window_max": 80}}]}
 EOF
-OM="$REGATTA_CONFIG/lighthouse/overdraw-max"
-ODM() { ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$WED python3 "$B/account" "$@" > "$T/out" 2> "$T/odm.err"; echo $?; }
+OM="$(cfg_own lighthouse/overdraw-max)"
+ODM() { ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$TUE python3 "$B/account" "$@" > "$T/out" 2> "$T/odm.err"; echo $?; }
 odm_reset() { rm -f "$OX/usage-probe.json" "$OY/usage-probe.json" "$P1/usage-probe.json" "$OX/exhaustion.jsonl" "$OY/exhaustion.jsonl" "$P1/exhaustion.jsonl" "$T/probes"; }
 rm -f "$OM"; odm_reset; use "$OX" "10 55"; use "$OY" "10 100"; use "$P1" "10 97"
 check "$(ODM pick --overdraw --json) $(field "['account']")" "0 acct-x" "with no overdraw-max line, a lifted row reads 100 as before"
@@ -538,7 +621,7 @@ rm -f "$OM"; mkdir -p "$OM"; odm_reset; use "$OX" "10 75"; use "$OY" "10 100"; u
 check "$(ODM pick --overdraw --json) $(field "['account']")" "0 acct-x" "an overdraw-max that cannot be read lifts to 100"
 has "$T/odm.err" "lighthouse/overdraw-max could not be read" "…said on stderr, never silent"
 rmdir "$OM"
-OL="$REGATTA_CONFIG/live/lighthouse/overdraw-max"; mkdir -p "$OL"; printf '*:60\n' > "$OM"
+OL="$(cfg_own live/lighthouse/overdraw-max)"; mkdir -p "$OL"; printf '*:60\n' > "$OM"
 check "$(ODM week-max acct-x --for overdraw) $(cat "$T/out")" "0 60 (lighthouse/overdraw-max *:)" "a live layer that cannot be read leaves the base to serve"
 has "$T/odm.err" "could not be read (its live layer:" "…said on stderr, naming the live layer"
 has "$T/odm.err" "what did read serves, else 100" "…and that what did read serves"
@@ -548,28 +631,83 @@ check "$(ODM week-max acct-x --for overdraw) $(cat "$T/out")" "0 60 (lighthouse/
 check "$(ODM week-max acct-y --for overdraw) $(cat "$T/out")" "0 75 (lighthouse/overdraw-max *:)" "…and the * line"
 printf 'acct-x:101\n' > "$OM"
 check "$(ODM week-max acct-x --for overdraw) $(cat "$T/out")" "2 none" "…exiting 2 on a value above 100"
-printf 'acct-x:80\n' > "$OM"; printf 'acct-x:40\n' > "$REGATTA_CONFIG/lighthouse/week-max"
+printf 'acct-x:80\n' > "$OM"; printf 'acct-x:40\n' > "$(cfg_own lighthouse/week-max)"
 odm_reset; use "$OX" "10 55"; use "$OY" "10 100"; use "$P1" "10 97"
 check "$(ODM pick --overdraw --json)" 3 "a row with an own live week-max line is still never lifted"
-rm -f "$REGATTA_CONFIG/lighthouse/week-max"
+rm -f "$(cfg_own lighthouse/week-max)"
 printf 'acct-x:20\n' > "$OM"; odm_reset; use "$OX" "10 30"; use "$OY" "10 100"; use "$P1" "10 97"
 check "$(ODM pick --overdraw --json) $(field "['account']")" "0 acct-x" "overdraw-max binds lifted rows alone: a row under its week ceiling still runs"
 hasnt "$T/out" '"overdraw"' "…without overdrawing"
 printf 'acct-x:60\n' > "$OM"; printf 'acct-x:97\n' > "$FC"
 odm_reset; use "$OX" "10 92"; use "$OY" "10 100"; use "$P1" "10 100"
-check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$WED F --overdraw --job b) $(field "['account']")" "0 acct-x" "finishes keep week-max-finish past a lower overdraw-max"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$TUE F --overdraw --job b) $(field "['account']")" "0 acct-x" "finishes keep week-max-finish past a lower overdraw-max"
 has "$T/out" "week 92% < 97% (finish ceiling)" "…judged by the finish ceiling"
 printf 'acct-x:99\n' > "$OM"
 odm_reset; use "$OX" "10 97"; use "$OY" "10 100"; use "$P1" "10 100"
-check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$WED F --overdraw --job b)" 3 "a finish-ceiling row is still never lifted, even under a higher overdraw-max"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.odm" ACCOUNT_NOW=$TUE F --overdraw --job b)" 3 "a finish-ceiling row is still never lifted, even under a higher overdraw-max"
 rm -f "$OM" "$FC" "$ACCOUNTS_FILE.odm" "$T/odm.err"; rm_own "$OX" "$OY"
+
+
+echo "pick — the per-login canary (orca-launcher S6: a login whose last probe start reached no first turn)"
+# the start file of probe@L is written by dispatch --probe before the session, its beat file by its watcher at the first
+# turn; the same fixtures are in wharf-runs' test_clock.sh, which judges them from the other side
+PF="$CLOCK_CANARY_DIR/probe@"   # the files' prefix
+pstart() { mkdir -p "$CLOCK_CANARY_DIR"; python3 -c "import json,sys;json.dump({'at': int(($WED + float(sys.argv[2])) * 1000), 'path': 'probe', 'login': sys.argv[1]}, open('$CLOCK_CANARY_DIR/probe@' + sys.argv[1] + '.start', 'w'))" "$1" "$2"; }
+pbeat() { mkdir -p "$CLOCK_CANARY_DIR"; python3 -c "import json,sys;json.dump({'at': int(($WED + float(sys.argv[2])) * 1000), 'path': 'probe', 'login': sys.argv[1], 'via': 'session'}, open('$CLOCK_CANARY_DIR/probe@' + sys.argv[1] + '.beat', 'w'))" "$1" "$2"; }
+reset; use "$S1" "10 10"; use "$P1" "10 10"; rm -rf "$CLOCK_CANARY_DIR"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "no probe files (a Mac that runs no probe): no verdict, the walk as before"
+pstart spare -3600
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a start an hour old with no beat: the login is skipped, the next row picks"
+has "$T/out" "its last probe start" "…and the skip says it was a probe start"
+has "$T/out" "reached no first turn" "…that reached no first turn"
+has "$T/out" "canary-probe --login spare" "…and names what clears it"
+check "$(field "['skipped'][0][0]")" "spare" "…in the skipped list, by label"
+reset; use "$S1" "10 10"; use "$P1" "10 10"
+ACCOUNT_NOW=$WED python3 "$B/account" pick --json > "$T/out" 2>&1
+check "$(grep -c "$S1" "$T/probes" 2>/dev/null)" 0 "…without probing its limits (a row that cannot run anyway)"
+pstart spare -300
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a start five minutes old may still be on its way: not skipped"
+pstart spare -3600; pbeat spare -3550
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a beat from after the start: the first turn was reached"
+pbeat spare -7200
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a beat from before the start proves nothing: skipped"
+has "$T/out" "the last beat: " "…and the skip names the old beat"
+pbeat spare -3602
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a beat a couple of seconds before its start (one Mac's clock): the slack counts it"
+printf '{ not json' > "${PF}spare.start"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a torn start file: no verdict, never a refusal"
+printf '{"at": "x"}' > "${PF}spare.start"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a start with no time: no verdict"
+rm -f "${PF}spare.beat"; pstart main -3600
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "another login's failed start leaves this one alone"
+pstart spare -3600
+check "$(ACCOUNT_NOW=$WED A pick --json)" "3" "both starts failed: nobody runs it, the primary included (exit 3)"
+check "$(field "['skipped']" | python3 -c "import sys,ast;print([l for l,_ in ast.literal_eval(sys.stdin.read())])")" "['spare', 'main']" "…both named in the skipped list"
+check "$(ACCOUNT_NOW=$WED A pick --bound --json)" "3" "--bound: the primary's failed start refuses it too"
+rm -f "${PF}main.start"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "the primary clear: it runs what the failed login cannot"
+check "$(ACCOUNT_NOW=$WED A limits spare --json; field "[0]['eligible']")" "0
+True" "limits spare (dispatch's --account, the probe itself): not refused by the verdict"
+check "$(ACCOUNT_NOW=$WED A limits spare --json; field "[0]['probe'] is not None")" "0
+True" "…but the row carries the verdict as \`probe\`, for a reader that hands out work (helm's eligible_rows)"
+# a ship stays on its login — unless that login's start blanks
+ACCOUNT_NOW=$WED python3 "$B/account" ships --pin canary/s6 spare
+check "$(ACCOUNT_NOW=$WED A pick --ship canary/s6 --json) $(field "['account']")" "0 main" "a ship pinned to a login whose start failed moves to the next"
+has "$T/out" "spare is its last probe start" "…and says why it moved"
+check "$(A check)" 1 "check: a failed probe start is a problem"
+has "$T/out" "PROBE: its last probe start" "…named on the row"
+has "$T/out" "⚠   spare" "…marked ⚠"
+pbeat spare -3000
+A check > /dev/null
+hasnt "$T/out" "PROBE:" "check: the beat clears it (the row's other findings are these fixtures' own)"
+python3 "$B/account" ships --release canary/s6 > /dev/null; rm -rf "$CLOCK_CANARY_DIR"; reset
 
 echo "exhaustion — cooldown and margin (D6)"
 reset; use "$S1" "10 10"; use "$P1" "10 10"
 mkdir -p "$S1"; echo "{\"at\": $WED, \"window\": \"five_hour\", \"resets_at\": $(python3 -c "print($WED + 3600)")}" > "$S1/exhaustion.jsonl"
 check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a locked window → skipped until it resets"
 has "$T/out" "cooling down until" "…with the reason"
-check "$(grep -c "$S1" "$T/probes")" 0 "…and never probed"
+check "$(grep -c "$S1" "$T/probes")" 1 "…read once more by the live walk (cooled: claude-lock-reread), whose open reading, begun the second the lock was written, does not outdate it"
 rm -f "$T/probes"; use "$S1" "45 10"; resets "$S1" "$WED" 390   # 270 min left at the case's time, two hours on: pace 10%
 check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 7200)") A pick --json) $(field "['account']")" "0 main" "after the reset, 45% is over 50 − 10 points of margin (and over pace)"
 has "$T/out" "10 points of margin after an exhaustion" "…and the margin is named"
@@ -672,7 +810,179 @@ echo '{"oauthAccount": {"accountUuid": "u-spare-0001"}}' > "$S1/.claude.json"
 { printf '\377\376 torn\n'; rec seven_day 432000 u-spare-; } > "$S1/exhaustion.jsonl"
 check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a log with a byte that is no UTF-8: that line skipped, the next still read"
 check "$(CLAUDE_CONFIG_DIR="$S1" ACCOUNT_NOW=$WED A exhausted --window five_hour --resets-at "$(python3 -c "print($WED + 3600)")" --session s13 --used 100) $(grep -c five_hour "$S1/exhaustion.jsonl")" "0 1" "…and a write beside it succeeds"
-rm -f "$S1/.claude.json" "$S1/exhaustion.jsonl" "$T/main-log.jsonl"; unset -f rec
+rm -f "$S1/exhaustion.jsonl" "$T/main-log.jsonl"; signed; unset -f rec
+
+echo "exhaustion — a newer open reading outdates a Claude lock, and a live walk reads a cooled row again (claude-lock-reread, 2026-11-24)"
+# Anthropic refreshes a week early: one host read a login's week at 26 % while every other held it "cooling down until
+# Sat 12:00" on a probe's record of the day before. cl_lock writes the spare login's week lock stamped AGE seconds
+# before $WED, reset at the stub's week reset (Sat 13:00), with the login's account (u-spare-, signed's)
+WR=$(python3 -c "import datetime as d;print(d.datetime(2026,10,10,20,tzinfo=d.timezone.utc).timestamp())")
+cl_lock() { python3 -c "import json; print(json.dumps({'at': $WED - $1, 'window': '${2:-seven_day}', 'used': 100,
+  'resets_at': $WR, 'session': 'probe', 'account': '${3:-u-spare-}'}))" > "$S1/exhaustion.jsonl"; }
+cl_probes() { cat "$T/probes" 2>/dev/null | grep -c "^${1:-$S1}\$"; }   # from stdin: 0 where nothing probed yet
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400            # a day-old week lock; the login reads week 26 % now
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "stale week lock, no newer reading cached: a --cached pick still cools it down"
+has "$T/out" "cooling down until" "  saying so"
+check "$(cl_probes)" 0 "  --cached never probes"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" \
+  "stale week lock, live pick: the cooled row is probed, and its newer open week outdates the lock"
+check "$(cl_probes)" 1 "  probed once (the walk's second read hits the cache)"
+check "$(python3 -c "import json;c=json.load(open('$S1/usage-probe.json'));print(c['from'] == c['at'] == $WED, c['account'])")" "True u-spare-" \
+  "  the cache keeps when its probe began (from) and whose reading it is"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 30)") A pick --cached --json) $(field "['account']")" "0 spare" \
+  "  and a --cached pick after it reads the lock outdated"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 30)") A limits --all --parked --json --cached)" 0 "  limits --all --parked --json --cached"
+check "$(python3 -c "import json; o=[x for x in json.load(open('$T/out')) if x['label'] == 'spare'][0]; print(o['eligible'], 'cooling' in o['why'])")" \
+  "True False" "  reads the row eligible, not cooling down"
+check "$(wc -l < "$S1/exhaustion.jsonl" | tr -d ' ')" 1 "  the record stays in the log, outdated, never deleted"
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400 five_hour
+python3 -c "import json;r=json.load(open('$S1/exhaustion.jsonl'));r['resets_at']=$WED+3600;print(json.dumps(r))" > "$T/l5" && mv "$T/l5" "$S1/exhaustion.jsonl"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "a stale 5-hour lock is outdated the same way"
+reset; use "$P1" "10 10"; use "$S1" "10 100"; cl_lock 86400            # the newer reading still reads the week spent
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a newer reading with the week still spent: the lock stands"
+has "$T/out" "cooling down until" "  cooling down"
+check "$(wc -l < "$S1/exhaustion.jsonl" | tr -d ' ')" 1 "  and that spent reading adds no second record of the same reset"
+reset; use "$P1" "10 10"; use "$S1" "40 26 locked"; cl_lock 86400 five_hour
+python3 -c "import json;r=json.load(open('$S1/exhaustion.jsonl'));r['resets_at']=$(python3 -c "import datetime as d;print(d.datetime(2026,10,7,22,tzinfo=d.timezone.utc).timestamp())");print(json.dumps(r))" > "$T/l5" && mv "$T/l5" "$S1/exhaustion.jsonl"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a newer reading whose window carries a locked_reason (5h 40 %, under 100 %): the lock stands"
+has "$T/out" "cooling down until" "  cooling down, not judged on its 40 %"
+reset; use "$P1" "10 10"; rm -f "$S1/stub-usage"; cl_lock 86400       # the probe gives no reading
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a cooled row whose probe gives no reading: the lock stands"
+check "$(cl_probes)" 2 "  probed once (and its one retry)"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 30)") A pick --json) $(field "['account']")" "0 main" "  a second live pick within CACHE_S"
+check "$(cl_probes)" 2 "  does not probe again (the try is stamped)"
+use "$S1" "10 26"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 61)") A pick --json) $(field "['account']")" "0 spare" \
+  "  past CACHE_S it is read again, and its open week outdates the lock"
+check "$(cl_probes)" 3 "  one more probe"
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400; : > "$S1/logged-out.json"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "a cooled row marked logged out: not read again"
+check "$(cl_probes)" 0 "  never probed (it would fail, at two starts' cost)"
+rm -f "$S1/logged-out.json"
+reset; use "$P1" "10 10"; use "$S1" "10 26"
+ACCOUNT_NOW=$(python3 -c "print($WED - 7200)") A limits spare > /dev/null   # an open reading two hours before the lock
+cl_lock 3600
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "an old record is not outdated by a reading taken before it: the lock stands"
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["from"] = w - 3700; c["at"] = w - 60
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "an open reading whose probe began before the lock and landed after it does not outdate it"
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["at"] = w - 60; c.pop("from")
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "an open reading with no from (cached before claude-lock-reread) does not outdate it"
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["at"] = c["from"] = w - 60; c["account"] = "u-main-0"
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "a newer open reading of another login does not outdate the lock"
+has "$T/out" "cooling down until" "  cooling down (not merely unread)"
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["at"] = c["from"] = w - 60; c.pop("account")
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "a newer open reading with no login stamp does not outdate it"
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["at"] = c["from"] = w + 3600; c["account"] = "u-spare-"
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 main" \
+  "a reading stamped in the future does not outdate the lock"
+cl_lock 86400 seven_day u-other-
+python3 - "$S1/usage-probe.json" "$WED" <<'PY2'
+import json, sys
+w = float(sys.argv[2]); c = json.load(open(sys.argv[1])); c["at"] = c["from"] = w - 60
+json.dump(c, open(sys.argv[1], "w"))
+PY2
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 spare" "  (another login's lock never held the row anyway: own_record)"
+echo '{"oauthAccount": {}}' > "$S1/.claude.json"; cl_lock 86400
+# the login guard refuses such a row before any walk judges its cooldown: asked of cooldown() itself
+check "$(ACCOUNT_NOW=$WED python3 - "$B/account" "$S1" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+a = SourceFileLoader("acct_cl", sys.argv[1]).load_module()
+print(a.cooldown({"home": Path(sys.argv[2]), "provider": "claude", "label": "spare"}, a.now()) is not None)
+PY2
+)" "True" "a home whose own login does not read: no reading outdates a lock"
+signed
+# two probes of one login at once: the stub's answer begins at $WED, and another, begun at $WED + 5, caches its own
+# while this one runs (stub-precache); the later-begun is the newer word whichever lands last
+pre() { python3 -c "import json; print(json.dumps({'at': $WED + 6, 'from': $WED + 5, 'account': 'u-spare-', 'limits':
+  {'seven_day': $1, 'five_hour': 20, 'locked': [$2]}}))" > "$S1/stub-precache"; }
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400; pre 100 "'seven_day'"
+ACCOUNT_NOW=$WED A limits spare > /dev/null
+check "$(cl_probes) $(python3 -c "import json; c=json.load(open('$S1/usage-probe.json')); print(c['from'], c['limits']['locked'])")" \
+  "1 $(python3 -c "print(float($WED) + 5)") ['seven_day']" \
+  "an answer begun before the cached one is not cached over it (its lock may sit in an older record of the same reset)"
+reset; use "$P1" "10 10"; use "$S1" "10 100"; cl_lock 86400; pre 26 ""
+ACCOUNT_NOW=$WED A limits spare > /dev/null
+check "$(cl_probes) $(wc -l < "$S1/exhaustion.jsonl" | tr -d ' ')" "1 1" \
+  "a spent answer begun before a cached open one records no new lock (the old record of its reset dedups it)"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 10)") A pick --cached --json) $(field "['account']")" "0 spare" \
+  "  so the later-begun open reading still frees the row"
+rm -f "$S1/stub-precache"
+# the same race on the Antigravity road, asked of record_exhaustion itself (agy_read passes its probe's start)
+check "$(ACCOUNT_NOW=$WED python3 - "$B/account" "$T/agy-race" "$WED" <<'PY2'
+import json, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+a = SourceFileLoader("acct_race", sys.argv[1]).load_module()
+h, w = Path(sys.argv[2]), float(sys.argv[3]); h.mkdir(parents=True, exist_ok=True)
+row = {"home": h, "provider": "antigravity", "label": "acct-agy", "email": "acct-agy-id"}
+(h / "exhaustion.jsonl").write_text(json.dumps({"at": w - 86400, "window": "seven_day", "used": 100,
+                                                  "resets_at": w + 345600, "session": "probe"}) + "\n")
+(h / "usage-probe.json").write_text(json.dumps({"at": w - 2, "from": w - 5, "limits": {"seven_day": 16, "five_hour": 20,
+                                     "locked": [], "window_buckets": [], "email": "acct-agy-id"}}))
+older = a.record_exhaustion(h, "seven_day", w + 345600, 100, "probe", row=row, started=w - 9)
+newer = a.record_exhaustion(h, "seven_day", w + 345600, 100, "probe", row=row, started=w - 1)
+print(older, newer, len((h / "exhaustion.jsonl").read_text().splitlines()))
+PY2
+)" "False True 2" "Antigravity: a spent answer begun before the cached open one dedups on the old record; one begun after it is recorded"
+
+echo "exhaustion — a lock after an outdated one of the same reset is recorded again (claude-lock-reread)"
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400
+ACCOUNT_NOW=$WED A pick --json > /dev/null   # the open reading outdates the day-old lock
+CLAUDE_CONFIG_DIR="$S1" ACCOUNT_NOW=$(python3 -c "print($WED + 60)") python3 "$B/account" exhausted --window seven_day --resets-at "$WR" --session s20 --used 100
+check "$(wc -l < "$S1/exhaustion.jsonl" | tr -d ' ')" 2 "the status line's lock after the open reading: recorded beside the outdated one"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 61)") A pick --cached --json) $(field "['account']")" "0 main" "  and it holds the row"
+reset; use "$P1" "10 10"; use "$S1" "10 26"; cl_lock 86400
+ACCOUNT_NOW=$WED A pick --json > /dev/null
+use "$S1" "10 100"
+check "$(ACCOUNT_NOW=$(python3 -c "print($WED + 61)") A pick --json) $(field "['account']")" "0 main" \
+  "a later probe that reads the week spent again: the lock holds again"
+check "$(wc -l < "$S1/exhaustion.jsonl" | tr -d ' ')" 1 "  its record of the same reset stands again, so no second is written"
+
+echo "account reread — every row here cooling down read once more (the sweep's sampler runs it hourly)"
+reset; use "$P1" "10 10"; use "$S1" "10 26"
+check "$(ACCOUNT_NOW=$WED A reread)" 0 "reread"
+has "$T/out" "account reread: no row here is cooling down" "  with no lock: says so"
+check "$(cl_probes)" 0 "  and probes nothing"
+cl_lock 86400
+check "$(ACCOUNT_NOW=$WED A reread)" 0 "reread with a stale week lock"
+has "$T/out" "spare: cooling down until Sat 13:00 — free now" "  the row read again, its newer open week frees it"
+check "$(cl_probes) $(cl_probes "$P1")" "1 0" "  only the cooled row probed"
+check "$(ACCOUNT_NOW=$WED A pick --cached --json) $(field "['account']")" "0 spare" "  and a --cached pick after it takes the row"
+reset; use "$P1" "10 10"; use "$S1" "10 100"; cl_lock 86400
+check "$(ACCOUNT_NOW=$WED A reread)" 0 "reread while the week is still spent"
+has "$T/out" "spare: cooling down until Sat 13:00 — still cooling down until Sat 13:00" "  says it still cools down"
+ACCOUNT_NOW=$(python3 -c "print($WED + 30)") A reread > /dev/null
+has "$T/out" "spare: cooling down until Sat 13:00 — not re-read" "  read again within CACHE_S: not re-read"
+check "$(cl_probes)" 1 "  one probe in all"
+reset
 
 echo "usage-probe.json — a row reads only its own login's cached reading (cooldown-account D1, 2026-11-02)"
 # Orca copies ~/.claude's top-level files into a profile at each selection, usage-probe.json too: the profile's row
@@ -707,10 +1017,17 @@ hasnt "$T/out" "usage cache" "…but not one with no stamp on such a row"
 cache u-spare- org-aaaa > "$S1/usage-probe.json"; ACCOUNT_NOW=$WED A check > /dev/null
 hasnt "$T/out" "usage cache" "…never its own"
 echo '{"oauthAccount": {}}' > "$S1/.claude.json"; cache u-main-0 > "$S1/usage-probe.json"
-check "$(ACCOUNT_NOW=$WED A limits spare --cached --json) $(field "[0]['limits']['seven_day']")" "0 100" "a home whose login does not read takes any reading, as before"
+check "$(ACCOUNT_NOW=$WED python3 -c '
+import sys
+from importlib.machinery import SourceFileLoader
+a = SourceFileLoader("acct_or", sys.argv[1]).load_module()
+r = next(x for x in a.load_registry()["accounts"] if x["label"] == "spare")
+print(a.limits(r, cached=True)[0]["seven_day"])' "$B/account")" "100" "a home whose login does not read takes any reading, as before (limits())"
+check "$(ACCOUNT_NOW=$WED A limits spare --cached --json) $(field "[0]['limits'], d[0]['login_off'][:13]")" "0 None not signed in" \
+  "…while \`limits\` shows none for it: the login guard refuses the row, and its figures are not its own"
 echo '[1]' > "$S1/usage-probe.json"
 check "$(ACCOUNT_NOW=$WED A limits spare --cached --json) $(field "[0]['limits']")" "0 None" "a cache that is no object reads as none, no crash"
-rm -f "$S1/.claude.json" "$S1/usage-probe.json"; unset -f cache probed
+rm -f "$S1/usage-probe.json"; signed; unset -f cache probed
 reset; use "$S1" "80 10"; rm -f "$P1/stub-usage"
 check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "the primary's probe fails → the primary runs it rather than nothing"
 has "$T/out" "limits unknown — the primary runs it rather than nothing" "…and says so"
@@ -970,7 +1287,8 @@ has "$T/out" "spare: 5h 12% (resets" "…prints the windows"
 has "$T/out" "plan pro" "…and the plan the probe reports (R5)"
 check "$(A limits --all --cached --json; field "[1]['limits']")" "0
 None" "--cached never probes: the primary has no cache"
-for n in projects sessions skills plugins agents rules; do ln -s "$P1/$n" "$S1/$n"; done
+mkdir -p "$P1/themes"   # account add makes it; this fixture links by hand
+for n in projects sessions skills plugins agents rules themes; do ln -s "$P1/$n" "$S1/$n"; done
 echo t@example.com > "$S1/stub-login"
 check "$(A check)" 1 "check: a logged-out row is a problem"
 has "$T/out" "spare: t@example.com (pro)" "…the logged-in row names its login"
@@ -981,8 +1299,11 @@ has "$T/out" "links: sessions is a real directory" "…is named"
 
 echo "two dirs on one login (2026-10-05: spare signed in as the primary's account)"
 # a signed-in dir has started once, so it carries the first-start keys (bare_login: one that has not)
-login() { echo "{\"hasCompletedOnboarding\": true, \"lastOnboardingVersion\": \"2.1.300\", \"numStartups\": 3, \"claudeInChromeDefaultEnabled\": true, \"oauthAccount\": {\"accountUuid\": \"$2\", \"emailAddress\": \"$3\"}}" > "$1"; }
-bare_login() { echo "{\"oauthAccount\": {\"accountUuid\": \"$2\", \"emailAddress\": \"$3\"}}" > "$1"; }
+# each writes the credential too (the login guard reads both): beside the file, or in <dir>/.claude where the file is
+# a home folder's (the default dir keeps its .claude.json one level up)
+login() { echo "{\"hasCompletedOnboarding\": true, \"lastOnboardingVersion\": \"2.1.300\", \"numStartups\": 3, \"claudeInChromeDefaultEnabled\": true, \"oauthAccount\": {\"accountUuid\": \"$2\", \"emailAddress\": \"$3\"}}" > "$1"; creds_of "$1"; }
+bare_login() { echo "{\"oauthAccount\": {\"accountUuid\": \"$2\", \"emailAddress\": \"$3\"}}" > "$1"; creds_of "$1"; }
+creds_of() { local d; d=$(dirname "$1"); if [ -d "$d/.claude" ]; then creds "$d/.claude"; else creds "$d"; fi; }
 login "$HOME/.claude.json" u-primary p@example.com; login "$S1/.claude.json" u-primary p@example.com
 echo p@example.com > "$S1/stub-login"; ln -s "$P1/CLAUDE.md" "$S1/CLAUDE.md"
 reset; use "$S1" "10 10"; use "$P1" "10 10"
@@ -1033,7 +1354,8 @@ check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.old" ACCOUNT_NOW=$WED A pick --json) $(fi
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.old" A limits --all --parked --cached --json; python3 -c "import json;print(dict((r['label'], r['same_as']) for r in json.load(open('$T/out')) if r['label'] in ('old', 'spare')))")" "0
 {'old': 'spare', 'spare': None}" "limits --all --parked: the parked row is the duplicate, never the enabled one (one week, one card)"
 echo '[]' > "$S1/.claude.json"
-check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 spare" "an unreadable .claude.json marks nothing and crashes nothing"
+check "$(ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 main" "an unreadable .claude.json marks nothing and crashes nothing (and holds no login: the guard passes it by)"
+login "$S1/.claude.json" u-second t@example.com
 
 echo "setup — a Mac built from the logins file (work-account E1)"
 export ACCOUNT_LOGINS="$T/logins.json" ACCOUNT_HOST=laptop
@@ -1074,6 +1396,7 @@ check "$(SA)" 0 "a second run changes nothing"
 check "$(grep -c '^  ok  ' "$T/out")" 2 "…and prints ok per row it builds"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.f" A limits --all --cached --json; python3 -c "import json;print([r['label'] for r in json.load(open('$T/out'))])")" "0
 ['main']" "limits --all: a parked row is not listed (the walk, the tier check)"
+rm -f "$P1/usage-probe.json"   # setup probed the primary once login() gave it a credential (doctor's blind reads it)
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.f" A limits --all --parked --cached --json; python3 -c "import json;print([(r['label'], r['enabled'], r['eligible'], r['why']) for r in json.load(open('$T/out'))])")" \
   "0
 [('work', False, False, 'parked (enabled: false in accounts.json.f); limits unknown (no probe answered, none cached)'), ('spare', False, False, 'parked (enabled: false in accounts.json.f); week 0% < 100% (week ceiling), 5h 0% ≤ 100%'), ('main', True, False, 'limits unknown (no probe answered, none cached)')]" "limits --all --parked: the parked rows too, never eligible, judge's own reason kept (the widget draws them as off)"
@@ -1175,6 +1498,168 @@ check "$(keys | cut -d' ' -f1-4)" "True 2.1.310 1 False" "…and they hold"
 fixture
 check "$(setup_saves 2)" 1 "…twice → owed, never a loop"
 has "$T/out" "work: first-start keys owed — a Claude Code save took the keys twice from $F/.claude.json — run setup again" "…saying so"
+
+echo "setup — a dir a login's first run made: its own skills/ adopted, rules linked (issue [account-link-real-dirs])"
+# what a Claude login's first run leaves before anything links its dir: a real skills/ holding only synced/, a bucket's
+# folder beside its .bucket-* marker; one bucket the shared folder holds already, with its own copy
+SH="$P1/skills/synced"; G="$F/skills.pre-link-2026-10-07"
+mkdir -p "$SH/b-shared"; echo shared > "$SH/b-shared/x"
+rm -f "$F/skills" "$F/rules"; mkdir -p "$F/skills/synced/b-new" "$F/skills/synced/b-shared"
+echo new > "$F/skills/synced/b-new/x"; : > "$F/skills/synced/.bucket-b-new"; echo own > "$F/skills/synced/b-shared/x"
+fixture
+SAW() { ACCOUNT_NOW=$WED SA "$@"; }
+check "$(SAW)" 0 "setup: an existing dir whose skills/ holds only synced/ → linked, nothing owed"
+check "$(readlink "$F/skills")" "$P1/skills" "…skills/ is a link to the default dir's"
+check "$(cat "$SH/b-new/x"; [ -f "$SH/.bucket-b-new" ] && echo marker)" "new
+marker" "…the login's bucket and its marker moved into the shared synced/"
+check "$(cat "$SH/b-shared/x") $(cat "$G/synced/b-shared/x")" "shared own" "…a bucket already shared kept, the login's copy left in the renamed folder"
+check "$(ls -d "$F"/skills.pre-link-* | wc -l | tr -d ' ')" 1 "…the folder renamed with the day, never deleted"
+has "$T/out" "linked  $F/skills → $P1/skills (its own folder kept as skills.pre-link-2026-10-07; synced/: 2 moved to $SH, 1 already there kept)" "…and said"
+check "$(readlink "$F/rules")" "$P1/rules" "a missing rules is linked"
+has "$T/out" "linked  $F/rules → $P1/rules" "…and said"
+has "$T/out" "keys work: 7 first-start keys written to $F/.claude.json" "the first-start keys written in the same run"
+check "$(SAW)" 0 "a second run changes nothing"
+hasnt "$T/out" "linked" "…links nothing"
+hasnt "$T/out" "keys work" "…writes no keys"
+check "$(ls -d "$F"/skills.pre-link-* | wc -l | tr -d ' ')" 1 "…and renames nothing"
+check "$(grep -c '^  ok  ' "$T/out")" 2 "…printing ok per row, as before"
+rm -f "$F/skills"; mkdir -p "$F/skills/synced" "$F/skills/mine"; : > "$F/skills/mine/SKILL.md"
+check "$(SAW)" 0 "a skills/ folder holding more than synced/ → left"
+has "$T/out" "⚠ left  $F/skills: a real folder holding more than synced/" "…with the warning"
+check "$([ -d "$F/skills/mine" ] && ! [ -L "$F/skills" ] && echo kept) $(ls -d "$F"/skills.pre-link-* | wc -l | tr -d ' ')" "kept 1" "…untouched, nothing renamed"
+rm_own "$F/skills/mine"; rm_own "$F/skills/synced"; ln -s "$T" "$F/skills/synced"
+check "$(SAW)" 0 "a synced/ that is a link → left"
+has "$T/out" "⚠ left  $F/skills: a real folder holding more than synced/" "…with the warning"
+rm -f "$F/skills/synced"
+check "$(SAW)" 0 "an empty skills/ folder → linked"
+check "$(readlink "$F/skills") $([ -d "$G-1" ] && echo "$(basename "$G-1")")" "$P1/skills skills.pre-link-2026-10-07-1" \
+  "…its folder renamed beside the day's first, never onto it"
+# the shared skills/ reached by another path is the login's own folder: never linked to itself (the build review)
+mv "$P1/skills" "$T/p1-skills"; rm -f "$F/skills"; mkdir -p "$F/skills/synced/b-z"; ln -s "$F/skills" "$P1/skills"
+check "$(SAW)" 0 "a skills/ folder the shared one is by another path → left"
+has "$T/out" "⚠ left  $F/skills: it is $P1/skills by another path — never linked to itself" "…with the warning"
+check "$([ -d "$F/skills/synced/b-z" ] && ! [ -L "$F/skills" ] && echo kept) $(ls -d "$F"/skills.pre-link-* | wc -l | tr -d ' ')" "kept 2" \
+  "…untouched, nothing renamed"
+rm -f "$P1/skills"; mv "$T/p1-skills" "$P1/skills"; rm_own "$F/skills/synced"
+if [ "$(id -u)" != 0 ]; then   # root writes past the mode
+  chmod 555 "$F"
+  check "$(SAW)" 1 "a link that cannot be made → owed, exit 1"
+  has "$T/out" "⚠ fail  $F/skills:" "…said as a fail"
+  chmod 755 "$F"
+fi
+rm_own "$F/skills"; ln -s "$P1/skills" "$F/skills"
+# the build review's round 2: a home reaching the default dir by another path links nothing; a shared synced/
+# that is a link into the login's folder, or a symlink loop at the shared skills/, is left, never followed
+cat > "$T/self-links.py" <<'PY'
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+import os, sys
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("account_self", sys.argv[1])
+a = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(a)
+t = Path(sys.argv[2])
+alias = t / "alias-default"
+alias.symlink_to(a.DEFAULT_DIR)
+before = sorted(os.listdir(a.DEFAULT_DIR))
+lines, owed = a.link_dir({"label": "acct-alias"}, alias, quiet=True)
+print(len(lines), owed, lines[0].endswith("by another path — never linked to itself"), sorted(os.listdir(a.DEFAULT_DIR)) == before)
+login, shared = t / "acct-x", t / "shared"
+(login / "skills" / "synced" / "b-1").mkdir(parents=True)
+shared.mkdir()
+(shared / "synced").symlink_to(login / "skills" / "synced")
+print(a.adopt_skills(login / "skills", shared) is not None, (login / "skills").is_dir() and not (login / "skills").is_symlink())
+loop = t / "loop-skills"
+loop.symlink_to(loop)
+line = a.adopt_skills(login / "skills", loop)
+# before 3.13 resolve() raises on the loop (⚠ left); from 3.13 it returns, and the mkdir in it fails (⚠ fail)
+print(line.startswith("  ⚠ "), (login / "skills").is_dir() and not (login / "skills").is_symlink())
+PY
+mkdir -p "$T/self"
+check "$(python3 "$T/self-links.py" "$B/account" "$T/self" 2>&1)" "1 True True True
+True True
+True True" "a home that is the default dir by another path links nothing, owed; a shared synced/ into the login or a loop is left"
+rm_own "$T/self" "$T/self-links.py"
+# profile-themes (2026-11-27): Orca's theme sync wrote themes/orca.json and `"theme": "custom:orca"` into the dirs
+# that existed at its run; a login made later had neither. themes/ is linked, a real copy folded in, the theme carried
+cat > "$T/themes.py" <<'PY'
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+import json, os, sys
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("account_themes", sys.argv[1])
+a = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(a)
+t = Path(sys.argv[2])
+d = a.DEFAULT_DIR = t / "default"
+a.employer = lambda row: False
+d.mkdir(); (d / "CLAUDE.md").write_text("x\n")
+(d / "settings.json").write_text('{"theme": "custom:orca"}\n')
+out = []
+new = t / "acct-new"; new.mkdir()
+s = new / "settings.json"; s.write_text('{"keep": 1}\n'); os.chmod(s, 0o600)
+out.append(any("no theme" in x for x in a.link_problems({"label": "acct-new", "provider": "claude", "home": new})))
+lines, owed = a.link_dir({"label": "acct-new"}, new, quiet=True)
+out.append(os.readlink(new / "themes") == str(d / "themes") and (d / "themes").is_dir())   # a missing target made
+out.append(json.loads(s.read_text()) == {"keep": 1, "theme": "custom:orca"} and s.stat().st_mode & 0o777 == 0o600)
+out.append(f"  theme   custom:orca in {s}" in lines and not owed)
+out.append(a.link_dir({"label": "acct-new"}, new, quiet=True) == ([], False))   # a second run does nothing
+out.append(a.link_problems({"label": "acct-new", "provider": "claude", "home": new}) == [])
+mine = t / "acct-dark"; mine.mkdir(); (mine / "settings.json").write_text('{"theme": "dark"}\n')
+out.append(a.carry_theme(mine) is None and json.loads((mine / "settings.json").read_text()) == {"theme": "dark"})
+bare = t / "acct-bare"; bare.mkdir()
+out.append(a.carry_theme(bare) is not None and json.loads((bare / "settings.json").read_text()) == {"theme": "custom:orca"})
+(d / "themes" / "orca.json").write_text("orca\n")
+old = t / "acct-old"; (old / "themes").mkdir(parents=True)
+(old / "themes" / "orca.json").write_text("orca\n"); (old / "themes" / "own.json").write_text("own\n")
+line = a.adopt_themes(old / "themes", d / "themes")
+out.append(os.readlink(old / "themes") == str(d / "themes") and (d / "themes" / "own.json").read_text() == "own\n"
+           and "1 moved, 1 equal removed" in line)
+odd = t / "acct-odd"; (odd / "themes").mkdir(parents=True); (odd / "themes" / "orca.json").write_text("other\n")
+lines, _ = a.link_dir({"label": "acct-odd"}, odd, quiet=True)
+out.append(any(x.startswith(f"  ⚠ left  {odd / 'themes'}: its orca.json differs") for x in lines)
+           and (odd / "themes" / "orca.json").read_text() == "other\n" and not (odd / "themes").is_symlink())
+(d / "settings.json").write_text("{}\n")
+out.append(a.carry_theme(t / "acct-none") is None and not (t / "acct-none" / "settings.json").exists())
+for bad in ("[]", "null", '"x"'):   # a default settings.json that is no object carries nothing, never a traceback
+    (d / "settings.json").write_text(bad + "\n")
+    out.append(a.carry_theme(bare) is None and a.carry_theme(t / "acct-none", fix=False) is None)
+(d / "settings.json").write_text('{"theme": "custom:orca"}\n')
+nest = t / "acct-nest"; (nest / "themes" / "sub").mkdir(parents=True)
+out.append(a.adopt_themes(nest / "themes", d / "themes").startswith(f"  ⚠ left  {nest / 'themes'}: sub there is not a plain file"))
+orca = t / "acct-orca"; (orca / "themes").mkdir(parents=True); (orca / "themes" / "orca.json").write_text("other\n")
+(orca / "settings.json").write_text("{}\n")
+for n in a.LINKS:
+    if n != "themes":
+        (orca / n).symlink_to(d / n)
+row = {"label": "acct-orca", "provider": "claude", "home": orca, "via": "orca"}
+out.append(a.link_problems(row) == [] and a.link_problems({**row, "via": None}) != [])   # Orca wires its own profile
+import shutil; shutil.rmtree(d / "themes")   # the shared folder gone: said by check, made again by link_dir
+row = {"label": "acct-new", "provider": "claude", "home": new}
+out.append(any("which does not exist" in x for x in a.link_problems(row)))
+a.link_dir({"label": "acct-new"}, new, quiet=True)
+out.append((d / "themes").is_dir() and a.link_problems(row) == [])
+shutil.rmtree(d / "themes"); (d / "themes").write_text("x\n")   # a file where the shared folder goes
+out.append(any("which is not a folder" in x for x in a.link_problems(row)))
+(d / "themes").unlink(); (d / "themes").mkdir()
+mid = t / "acct-mid"; (mid / "themes").mkdir(parents=True); (mid / "themes" / "late.json").write_text("mine\n")
+real_link = os.link
+def racing(src, dst):   # Orca's write lands between the two passes
+    Path(dst).write_text("orca-new\n"); real_link(src, dst)
+a.os.link = racing
+line = a.adopt_themes(mid / "themes", d / "themes")
+a.os.link = real_link
+out.append("gained a file meanwhile" in line and (d / "themes" / "late.json").read_text() == "orca-new\n"
+           and (mid / "themes" / "late.json").read_text() == "mine\n")
+print(" ".join("T" if x else "F" for x in out))
+PY
+mkdir -p "$T/themes"
+check "$(python3 "$T/themes.py" "$B/account" "$T/themes" 2>&1)" "T T T T T T T T T T T T T T T T T T T T" \
+  "themes/ linked (its target made, again when gone), a real copy folded in or left with its reason, never over a file written meanwhile; Orca rows not judged; the default dir's theme carried only where none is set, mode kept, a non-object read as none"
+rm_own "$T/themes" "$T/themes.py"
+rm_own "$SH" "$G" "$G-1"
 login "$F/.claude.json" u-other x@example.com
 
 echo "tenancy in pick, limits and allowed, and Fable (work-account E2; a deny list until deny-drift)"
@@ -1487,15 +1972,16 @@ mv "$IH/.claude/stub-login.off" "$IH/.claude/stub-login"
 check "$(DR)" 0 "…both restored → clean again"
 mv "$IH/.claude/.credentials.json" "$T/creds.off"; touch "$IH/.claude/stub-nologin"; rm -f "$IH/.claude/usage-probe.json"
 mv "$IH/.claude/stub-login" "$IH/.claude/stub-login.off"
+touch "$T_KEYCHAIN-locked"   # the keychain over ssh: the login guard cannot tell, so it skips the store (never "empty")
 check "$(DR)" 0 "the peer's login in its keychain (no .credentials.json): ssh cannot read it, so no false alarm"
 has "$T/out" "main: its login is in the keychain, which ssh cannot read" "…said, not judged"
 check "$(grep -c 'says logged out' "$T/out")" 0 "…auth status's logged-out reading not judged either"
-check "$(test -f "$IH/.claude/usage-probe.json"; echo $?)" 1 "…and no probe, so no null answer cached for the hooks"
+check "$(if test -f "$IH/.claude/usage-probe.json"; then echo 0; else echo 1; fi)" 1 "…and no probe, so no null answer cached for the hooks"
 # the fix line for a failed peer leg runs `doctor --local` over ssh with no --peer: SSH_CONNECTION says it
 printf '#!/bin/sh\nexec env -u ACCOUNT_VSCODE_USER HOME="%s" ACCOUNT_HOST=server SSH_CONNECTION="10.0.0.1 1 10.0.0.2 22" sh -c "$(echo "$1" | sed "s/ --peer [^ ]*//")"\n' "$IH" > "$T/ssh-nopeer"; chmod +x "$T/ssh-nopeer"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.f.on" ACCOUNT_LOGINS="$ACCOUNT_LOGINS.d" ACCOUNT_HOST=laptop ACCOUNT_SSH="$T/ssh-nopeer" ACCOUNT_NOW=$WED A doctor)" 0 "…and the same over ssh without --peer"
 has "$T/out" "main: its login is in the keychain, which ssh cannot read" "…said the same way"
-mv "$IH/.claude/stub-login.off" "$IH/.claude/stub-login"
+mv "$IH/.claude/stub-login.off" "$IH/.claude/stub-login"; rm -f "$T_KEYCHAIN-locked"
 mv "$T/creds.off" "$IH/.claude/.credentials.json"; rm -f "$IH/.claude/stub-nologin" "$IH/.claude/usage-probe.json"
 check "$(DR --local --json; python3 -c "import json;print(len([x for x in json.load(open('$T/out')) if x['mac'] == 'laptop']) > 0)")" "0
 True" "--local --json: the peer leg's form"
@@ -1516,6 +2002,7 @@ unset ACCOUNT_LOGINS ACCOUNT_HOST
 
 echo "a login Orca holds (via: orca, docs/orca-accounts-2026-10-16.md) and ships that stay on one login"
 OD="$T/orca-data"; G="$OD/claude-profiles/acc-g/home"; X="$HOME/.claude-stray2"; mkdir -p "$G" "$X" "$OD/claude-profiles/acc-z/home"
+login "$X/.claude.json" u-stray2 c@example.com   # signed in, so the walk reaches past it on its limits alone
 cat > "$ACCOUNTS_FILE.g" <<'EOF'
 {"accounts": [
   {"label": "work2", "provider": "claude", "via": "orca",
@@ -1570,6 +2057,7 @@ check "$(AG orca-sync)" 1 "orca-sync: Orca has the account, but no dir there is 
 has "$T/out" "no dir under $OD is signed in as g@example.com yet" "…said, nothing guessed"
 echo '{"oauthAccount": {"accountUuid": "u-g", "emailAddress": "g@example.com"}}' > "$G/.claude.json"
 echo '{"oauthAccount": {"accountUuid": "u-z", "emailAddress": "z@example.com"}}' > "$OD/claude-profiles/acc-z/home/.claude.json"
+creds "$G"; creds "$OD/claude-profiles/acc-z/home"
 check "$(AG orca-sync)" 1 "the dir found, but Claude Code reads no login there → nothing recorded"
 check "$([ -f "$P1/account-orca.json" ] && echo written || echo none)" "none" "…ORCA_FILE untouched"
 echo g@example.com > "$G/stub-login"
@@ -1617,6 +2105,25 @@ check "$(grep -c 'VS Code profile' "$T/out")" 0 "…the VS Code step only when a
 check "$(AG vscode main)" 1 "vscode on the default dir: refused (the default profile is it)"
 check "$(AG vscode stray2; python3 -c "import json;print(json.load(open('$VS/profiles/loc-stray2/settings.json'))['claudeCode.environmentVariables'][0]['value'])")" "0
 $X" "vscode on one of our own dirs: its profile too"
+check "$(python3 -c "import json;print(sorted(json.load(open('$VS/profiles/loc-stray2/settings.json'))))")" "['claudeCode.environmentVariables']" \
+  "…a default with no Pylance setting carries nothing"
+cp "$VS/settings.json" "$T/vs-default-before"
+echo '{"editor.fontSize": 13, "python.analysis.languageServerMode": "light", "python.analysis.exclude": ["**/.*", "**/x"], "python.languageServer": "Pylance"}' > "$VS/settings.json"
+python3 - "$VS/profiles/loc-stray2/settings.json" <<'PY2'
+import json, sys
+d = json.load(open(sys.argv[1])); d["python.analysis.languageServerMode"] = "default"; d["python.analysis.indexing"] = True; d["a"] = 1; json.dump(d, open(sys.argv[1], "w"))
+PY2
+check "$(AG vscode stray2; python3 -c "
+import json;d=json.load(open('$VS/profiles/loc-stray2/settings.json'))
+print(d['python.analysis.languageServerMode'], d['python.analysis.exclude'], d['python.analysis.indexing'], d['a'], 'python.languageServer' in d, 'editor.fontSize' in d)")" "0
+light ['**/.*', '**/x'] True 1 False False" "the default profile's python.analysis.* keys follow into the profile; its own other keys stay, nothing else travels"
+has "$T/out" 'python.analysis.languageServerMode="light" (the default profile' "…each carried key said"
+check "$(AG vscode stray2 >/dev/null; grep -c 'setting(s) as the default profile' "$T/out")" 1 "…a rerun: ok, nothing written"
+printf '{\n  // a comment\n  "python.analysis.languageServerMode": "full"\n}\n' > "$VS/settings.json"
+check "$(AG vscode stray2; python3 -c "import json;print(json.load(open('$VS/profiles/loc-stray2/settings.json'))['python.analysis.languageServerMode'])")" "0
+light" "a default settings.json with comments: nothing carried, the profile kept"
+has "$T/out" "is not plain JSON" "…saying why"
+cp "$T/vs-default-before" "$VS/settings.json"
 printf '{\n  // a comment\n  "a": 1\n}\n' > "$VS/profiles/loc-stray2/settings.json"; cp "$VS/profiles/loc-stray2/settings.json" "$T/jsonc-before"
 check "$(AG vscode stray2; cmp -s "$VS/profiles/loc-stray2/settings.json" "$T/jsonc-before" && echo same)" "1
 same" "a settings.json with comments: refused, the file unchanged"
@@ -1683,7 +2190,7 @@ check "$(AG pick --ship x --bound)" 1 "--ship with --bound: refused"
 echo "every Orca login in the walk by default, no registry row needed (the owner, 2026-10-16)"
 H2="$OD/claude-profiles/acc-h/home"; mkdir -p "$H2"
 echo '{"oauthAccount": {"accountUuid": "u-h", "emailAddress": "h@example.com"}}' > "$H2/.claude.json"
-echo h@example.com > "$H2/stub-login"; use "$H2" "5 10"
+echo h@example.com > "$H2/stub-login"; use "$H2" "5 10"; creds "$H2"
 cat > "$ACCOUNTS_FILE.h" <<'EOF'
 {"accounts": [
   {"label": "stray2", "provider": "claude", "home": "~/.claude-stray2", "rules": {"week_max": 70, "window_max": 50}, "tenant": "owner"},
@@ -2096,7 +2603,7 @@ check "$(CLAUDE_CONFIG_DIR="$L" TA allowed "$PR/acme-one")" 0 "allowed: the tena
 check "$(CLAUDE_CONFIG_DIR="$F" TA allowed "$PR/acme-two")" 1 "allowed: another secondary → exit 1"
 has "$T/out" "acme-two is off work: it is acme's" "…named as the tenant's"
 check "$(CLAUDE_CONFIG_DIR="$F" TA allowed "$PR")" 0 "…nor for work: the vault is no tenant's here, and no deny list holds ~/projects since deny-drift"
-echo l > "$REGATTA_CONFIG/lighthouse/cc-prefix"
+echo l > "$(cfg_own lighthouse/cc-prefix)"
 cat > "$ACCOUNTS_FILE.t2" <<'J'
 {"accounts": [{"label": "la", "provider": "claude", "home": "~/.claude-lab", "tenant": "acme"},
   {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true}],
@@ -2104,7 +2611,7 @@ cat > "$ACCOUNTS_FILE.t2" <<'J'
 J
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.t2" A allowed "$PR/acme-one")" 1 "a login the cc prefix reaches…"
 has "$T/out" "or \`cc a\` in a Terminal" "…is named as its cc letter"
-rm -f "$REGATTA_CONFIG/lighthouse/cc-prefix"
+rm -f "$(cfg_own lighthouse/cc-prefix)"
 check "$(cd "$PR/acme-one" && TA run main --version)" 1 "run: the default dir in a tenant's repo is refused before claude starts"
 has "$T/out" "account: acme-one is off main: it is acme's" "…with the same line"
 check "$(cd "$PR/acme-one" && TA run work --version)" 1 "run: another secondary too"
@@ -2192,7 +2699,8 @@ check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tl5" ACCOUNT_NOW=$WED A pick --repo "$PR/
 week 60% ≥ 50% (lend bar: past it, acme's work only)" "overdraw's walk: the lent login refused by its bar, the other past its ceiling, the primary its own"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tl5" ACCOUNT_NOW=$WED A pick --repo "$PR/app" --overdraw --json) $(field "['account']")" "0 work" "…the overdraw lifts the other row first, never the lent one ahead of it in the walk"
 sed 's#"week_max": 90#"week_max": 90, "overdraw": false#' "$ACCOUNTS_FILE.tl5" > "$ACCOUNTS_FILE.tl6"
-check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tl6" ACCOUNT_NOW=$WED A pick --repo "$PR/app" --overdraw --json) $(field "['account']")" "0 lab" "…and lends past its bar only when no other row may be lifted"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tl6" ACCOUNT_NOW=$WED A pick --repo "$PR/app" --overdraw --json)" 3 "…and never lifts a row past its hard lend bar, even when no other row may be lifted"
+has "$T/out" "lend bar: past it, acme's work only" "…keeping the lend bar refusal"
 mv "$T/f-usage.keep" "$F/stub-usage"; mv "$T/p-usage.keep" "$P1/stub-usage"; rm -f "$F/usage-probe.json" "$P1/usage-probe.json"
 use "$L" "10 10"; rm -f "$L/usage-probe.json"
 echo '{"accounts": [{"label": "lab", "provider": "claude", "home": "~/.claude-lab", "tenant": "acme"},
@@ -2246,6 +2754,36 @@ check "$(TENANTS_FILE="$T/tenants-gone.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" A
 has "$T/out" "app: tenancy does not read and has no last good copy (closed until it reads)" "…naming why each row was skipped"
 check "$(TENANTS_FILE="$T/tenants-gone.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 work" "…while a pick with no repo still runs"
 check "$(TENANTS_FILE="$T/no-such-tenants.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.t" A allowed "$PR/cv")" 0 "no tenants key at all, no copy: tenancy off (only {} or no key turns it off)"
+echo "tenancy: which tenant's logins alone may run a repo, and which are here (scope-anywhere, 2026-11-11)"
+check "$(TF tenancy acme-one --json) $(field "['tenant']") $(field "['here']")" "0 acme ['lab']" "a tenant's repo with its login set up here: exit 0, naming it"
+check "$(TF tenancy "$PR/acme-one" --json) $(field "['here']")" "0 ['lab']" "…by its path too"
+check "$(TF tenancy acme-one --provider codex --json) $(field "['here']")" "3 []" "--provider: a tenant whose only login here is Claude's is no host for its Codex run (the build review)"
+check "$(TF tenancy acme-one --provider claude --json) $(field "['here']")" "0 ['lab']" "…and is for its Claude run"
+check "$(TF tenancy app --json) $(field "['tenant']")" "4 None" "a repo no tenant of the file holds: exit 4 (the registry's own tenants not read beside the file)"
+check "$(TENANTS_FILE="$T/tenants-nologin.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" A tenancy acme-one --json) $(field "['here']")" "3 []" "a tenant whose logins name none here: exit 3"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["accounts"].append({"label": "acct-gone", "provider": "claude", "home": "~/.claude-acct-gone"}); json.dump(d, open(sys.argv[1] + ".gone", "w"))' "$ACCOUNTS_FILE.tf"
+echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-gone"]}}' > "$T/tenants-acct-gone.json"
+check "$(test -d "$HOME/.claude-acct-gone" && echo there || echo absent) $(TENANTS_FILE="$T/tenants-acct-gone.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf.gone" A tenancy acme-one)" "absent 3" "a tenant login whose home is not set up on this machine is not here: exit 3"
+has "$T/out" "acme-one is acme's: it runs on acct-gone only, and none of them is set up and signed in here" "…saying so"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["accounts"].append({"label": "acct-bare", "provider": "claude", "home": "~/.claude-acct-bare"}); json.dump(d, open(sys.argv[1] + ".bare", "w"))' "$ACCOUNTS_FILE.tf"
+mkdir -p "$HOME/.claude-acct-bare"
+echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-bare"]}}' > "$T/tenants-acct-bare.json"
+check "$(TENANTS_FILE="$T/tenants-acct-bare.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf.bare" A tenancy acme-one)" 3 "a tenant login whose home is there but never signed in is not here: exit 3, as pick's login guard says (the build review, round 2)"
+rmdir "$HOME/.claude-acct-bare"
+echo '{"acme": {"repos": ["acme-*"], "logins": ["lab"]}, "acct-dup": {"repos": ["acme-one"], "logins": ["work"]}}' > "$T/tenants-dup.json"
+check "$(TENANTS_FILE="$T/tenants-dup.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" A tenancy acme-one --json) $(field "['tenant']")" "4 None" "a repo two tenants hold: exit 4, as every pick there refuses (the build review, round 2)"
+has "$T/out" "is held by more than one tenant" "…saying so"
+touch "$L/logged-out.json"
+check "$(TF tenancy acme-one)" 3 "a Claude login marked logged out is not here: exit 3"
+rm -f "$L/logged-out.json"
+check "$(TENANTS_FILE="$T/tenants-gone.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" A tenancy acme-one)" 4 "a tenants link that reads nothing: no tenancy names it, exit 4 (a gate refuses, never fails open)"
+has "$T/out" "acme-one: tenancy does not read" "…saying why"
+check "$(TF tenancy no-such-repo)" 4 "an argument that names no repo: exit 4"
+printf '{"repos": {"acme-one": {}}, "scopes": {"acs": {"file": "a.code-workspace", "repos": ["acme-one"], "confidential": true, "fence": "logins", "login": "SL"}}}\n' > "$T/scoped-tf.json"
+check "$(sed 's/"SL"/"lab"/' "$T/scoped-tf.json" > "$T/scoped-tf1.json"; CLAUDE_REPOS_JSON="$T/scoped-tf1.json" TF tenancy acme-one --json) $(field "['here']")" "0 ['lab']" \
+  "a scope's \`login\` that is the tenant's login here: still here"
+check "$(sed 's/"SL"/"main"/' "$T/scoped-tf.json" > "$T/scoped-tf2.json"; CLAUDE_REPOS_JSON="$T/scoped-tf2.json" TF tenancy acme-one --json) $(field "['here']")" "3 []" \
+  "a scope whose \`login\` is another row: the tenant's login is no host for it, as pick runs it on that row alone (exit 3)"
 cp "$T/tenants.json" "$T/tenants-drive.json"; ln -s "$T/tenants-drive.json" "$T/tenants-link.json"
 check "$(CLAUDE_CONFIG_DIR="$F" TENANTS_FILE="$T/tenants-link.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tf" A allowed "$PR/acme-one")" 1 "a link that reads: a secondary is refused the tenant's repo…"
 check "$(test -f "$T/.tenants-link.json.last" && echo kept)" "kept" "…and the good read is copied beside the link"
@@ -2534,12 +3072,12 @@ check "$(CLAUDE_CONFIG_DIR="$L" TENANTS_FILE="$T/tenants-str.json" ACCOUNTS_FILE
 check "$(CLAUDE_CONFIG_DIR="$F" TENANTS_FILE="$T/tenants-str.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.tg" A allowed "$PR/acme-one")" 1 "a row the registry marks acme's but the file leaves out is refused it"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tg" A allowed "$PR/app"; test -e "$ACCOUNTS_FILE.tg.tenants" || echo none)" "0
 none" "a fixture registry reads its own tenants file, never the live key"
-echo '{"acme": {"repos": ["acme-*"], "logins": ["lab"]}}' > "$REGATTA_CONFIG/lighthouse/tenants.json"
+echo '{"acme": {"repos": ["acme-*"], "logins": ["lab"]}}' > "$(cfg_own lighthouse/tenants.json)"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.tg" A allowed "$PR/acme-one")" 0 "…the live key written: a fixture still ignores it (review 2026-10-23: the old case passed with no live file)"
-cp "$ACCOUNTS_FILE.tg" "$REGATTA_CONFIG/lighthouse/accounts.json"
-check "$(ACCOUNTS_FILE="$REGATTA_CONFIG/lighthouse/accounts.json" A allowed "$PR/acme-one")" 1 "ACCOUNTS_FILE naming the live key (bootstrap.sh's account check) is no fixture: the live tenancy holds"
+cp "$ACCOUNTS_FILE.tg" "$(cfg_own lighthouse/accounts.json)"
+check "$(ACCOUNTS_FILE="$(cfg_own lighthouse/accounts.json)" A allowed "$PR/acme-one")" 1 "ACCOUNTS_FILE naming the live key (bootstrap.sh's account check) is no fixture: the live tenancy holds"
 has "$T/out" "(tenants.json)" "…read from the live tenants file"
-rm -f "$REGATTA_CONFIG/lighthouse/tenants.json" "$REGATTA_CONFIG/lighthouse/.tenants.json.last" "$REGATTA_CONFIG/lighthouse/accounts.json"
+rm -f "$(cfg_own lighthouse/tenants.json)" "$(cfg_own lighthouse/.tenants.json.last)" "$(cfg_own lighthouse/accounts.json)"
 python3 - "$T/vsc-t" "$PR" <<'PY'
 import json, sys
 from pathlib import Path
@@ -2939,20 +3477,41 @@ hasnt "$T/out" "codex-own only" "…and its skip line names no Codex login"
 
 echo "a tenant's logins may name an Antigravity row: routing only, as a Codex one (agy-tenant, 2026-10-31)"
 AGH="$HOME/.gemini-own"; AGO="$HOME/.gemini-other"; mkdir -p "$AGH" "$AGO"
+# On Linux agy reads HOME/.gemini and ignores GEMINI_CLI_HOME, and so does run_home (agy-linux): each case points
+# HOME/.gemini at the home it calls this host's, a link, so no two sections share one folder's state.
+agy_on() { [ "$(uname)" != Linux ] || ln -sfn "$1" "$HOME"/.gemini; }
 cat > "$T/mkva.py" <<'PYEOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
-d["accounts"] += [{"label": "agy-own", "provider": "antigravity", "home": "~/.gemini-own"},
+d["accounts"] += [{"label": "agy-own", "provider": "antigravity", "home": sys.argv[3]},
                   {"label": "agy-other", "provider": "antigravity", "home": "~/.gemini-other"}]
 json.dump(d, open(sys.argv[2], "w"))
 PYEOF
-python3 "$T/mkva.py" "$ACCOUNTS_FILE.vx" "$ACCOUNTS_FILE.va"
+python3 "$T/mkva.py" "$ACCOUNTS_FILE.vx" "$ACCOUNTS_FILE.va" "$AGH"
+cat > "$T/agy-va" <<'PY'
+#!/usr/bin/env python3
+import json, sys
+if len(sys.argv) != 7 or sys.argv[1] != "--log-file" or sys.argv[3:] != ["-p", "/quota", "--output-format", "json"]:
+    sys.exit(f"bad agy argv: {sys.argv[1:]}")
+print(json.dumps({"status": "completed", "command": {"name": "quota", "data": {
+    "description": "Google AI Pro",
+    "groups": [{"name": "Gemini Models", "buckets": [
+        {"id": "g5", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False,
+         "remaining_fraction": 0.9, "reset_time": "2026-10-08T01:00:00Z"},
+        {"id": "gw", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False,
+         "remaining_fraction": 0.8, "reset_time": "2026-10-12T00:00:00Z"}]}]}}}))
+PY
+chmod +x "$T/agy-va"
 echo '{"acme": {"repos": ["acme-*"], "logins": ["lab"]}}' > "$T/vt/cx.json"
-# Orca is unreadable here (ACCOUNT_ORCA=no-orca): these routing cases read as the vendor fence does, `--cached`,
-# where a tenant's own unread row still runs; a live pick fails closed on it (agy-pick-orca's tenant cases)
-VA() { GEMINI_CLI_HOME="${AGRUN:-$AGH}" CODEX_HOME="$CXH" VT_TENANTS="$T/vt/cx.json" VT_ACCOUNTS="$ACCOUNTS_FILE.va" ACCOUNT_CODEX="$T/codex" VT "$@"; }
-check "$(AGRUN="$AGO" VA tenant set owner --repos privy --logins main codex-own agy-own)" 1 "an agy label whose home is not the one an agy run uses: refused"
-has "$T/out" "agy-own is an antigravity row whose home is not" "…the vendor fence would pass a run on another login"
+# These routing cases read `--cached` first on a cold cache, as the vendor fence does before the first live probe,
+# where a tenant's own unread row still runs; `VA limits agy-own` below probes `$T/agy-va` and populates usage-probe.json.
+VA() { agy_on "$AGH"; GEMINI_CLI_HOME="${AGRUN:-$AGH}" CODEX_HOME="$CXH" VT_TENANTS="$T/vt/cx.json" VT_ACCOUNTS="$ACCOUNTS_FILE.va" ACCOUNT_CODEX="$T/codex" ACCOUNT_AGY="$T/agy-va" VT "$@"; }
+if [ "$(uname)" = Linux ]; then
+  check "$(AGRUN="$AGO" VA tenant set owner --repos privy --logins main codex-own agy-own)" 0 "Linux ignores GEMINI_CLI_HOME when binding the native agy login"
+else
+  check "$(AGRUN="$AGO" VA tenant set owner --repos privy --logins main codex-own agy-own)" 1 "an agy label whose home is not the one an agy run uses: refused"
+  has "$T/out" "agy-own is an antigravity row whose home is not" "…the vendor fence would pass a run on another login"
+fi
 check "$(VA tenant set owner --repos privy --logins main codex-own agy-own)" 0 "tenant set with an agy label beside the Codex one: written"
 has "$T/out" "runs on main, codex-own, agy-own only" "…naming both"
 has "$T/out" "refused to work, lab, spare, codex-other, agy-other" "…the other rows of every vendor are refused"
@@ -2961,7 +3520,7 @@ check "$(VA pick --provider antigravity --cached --repo "$PR/privy" --json) $(fi
 check "$(VA pick --provider antigravity --cached --repo "$PR/acme-one" --json)" 3 "an agy pick in another tenant's repo: every agy row refused (acme has none)"
 has "$T/out" "acme-one is acme's: it runs on no antigravity login only (tenants)" "…with that tenant's line, naming agy rows alone"
 check "$(VA pick --provider codex --repo "$PR/privy" --json) $(field "['account']")" "0 codex-own" "…the Codex pick is unchanged beside it"
-check "$(VA limits --all --cached --json) $(field "[0:0] or [o['label'] for o in d if o['provider'] == 'antigravity']")" "0 []" "limits --all leaves an agy row out: Orca's card is its figure"
+check "$(VA limits --all --cached --json) $(python3 -c "import json; print([o['label'] for o in json.load(open('$T/out')) if o['provider'] == 'antigravity'])")" "0 ['agy-own', 'agy-other']" "limits --all includes probed agy rows"
 check "$(VA run agy-own)" 1 "run refuses an agy row"
 VT_TENANTS="$T/vt/cx.json" VT_ACCOUNTS="$ACCOUNTS_FILE.va" vpy "$roster" > "$T/roster"
 has "$T/roster" "codex: codex-own (routing only); antigravity: agy-own (routing only)" "the roster names each routing login by its vendor"
@@ -2988,7 +3547,7 @@ if [ -n "$c350" ] && git -C "$R" rev-parse -q --verify "$c350^{commit}" >/dev/nu
   for old in "$c350^" "$c350"; do
     O="$T/old-$(git -C "$R" rev-parse --short "$old")"; mkdir -p "$O"
     git -C "$R" archive "$old" modules/lighthouse/bin/account modules/lighthouse/lib modules/regatta/hooks | tar -x -C "$O"
-    OA() { REGATTA_CONFIG="$T/cfg-vt" TENANTS_FILE="$T/vt/cx.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.va" GEMINI_CLI_HOME="$AGH" CODEX_HOME="$CXH" \
+    OA() { agy_on "$AGH"; REGATTA_CONFIG="$T/cfg-vt" TENANTS_FILE="$T/vt/cx.json" ACCOUNTS_FILE="$ACCOUNTS_FILE.va" GEMINI_CLI_HOME="$AGH" CODEX_HOME="$CXH" \
       ACCOUNT_CODEX="$T/codex" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_NOW=$WED python3 "$O/modules/lighthouse/bin/account" "$@" > "$T/out" 2>&1; echo $?; }
     what=$([ "$old" = "$c350" ] && echo "#350's account (the first confine)" || echo "the account before #350")
     check "$(OA pick --provider antigravity --repo "$PR/privy" --json)" 3 "$what: the confined login refused the vault's repo"
@@ -3010,8 +3569,8 @@ else
 fi
 check "$(VA tenant set owner --repos privy cv --logins main)" 0 "tenant set again without --confine: written"
 has "$T/out" "agy-own confined to cv" "…the confine kept"
-check "$(VA tenant set owner --repos privy --logins main)" 1 "…and judged again: a set that drops the repo it covers is refused, never widened"
-has "$T/out" "--confine agy-own: cv is no repo of owner's --repos" "…saying so"
+check "$(VA tenant set owner --repos privy --logins main)" 0 "…and judged again: dropping cv from owner's --repos leaves cv open, so the confine keeps it"
+has "$T/out" "agy-own confined to cv" "…kept as an open repo in the confine"
 check "$(VA tenant set owner --repos privy cv --logins main --confine)" 0 "a bare --confine: written"
 hasnt "$T/out" "confined" "…drops every confine"
 check "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))["owner"]))' "$T/vt/cx.json")" "['logins', 'repos']" "…and the key with it"
@@ -3024,9 +3583,30 @@ check "$(VA tenant set owner --repos privy cv --logins main --confine spare=cv)"
 has "$T/out" "--confine names spare, a claude row" "…naming why"
 check "$(VA tenant set owner --repos privy cv --logins main --confine agy-other=cv)" 1 "--confine on an agy row whose home is not this Mac's agy run's: refused"
 has "$T/out" "agy-other is an antigravity row whose home is not" "…the home check covers a confined label too"
-check "$(VA tenant set owner --repos privy --logins main --confine agy-own=cv)" 1 "--confine to a repo the tenant does not hold: refused (a confine only narrows)"
-has "$T/out" "cv is no repo of owner's --repos" "…saying so"
+check "$(VA tenant set owner --repos privy --logins main --confine agy-own=cv)" 0 "--confine to an open repo no tenant holds: written"
+has "$T/out" "agy-own confined to cv" "…naming the open repo"
+echo '{"acme": {"repos": ["acme-*"], "logins": ["lab"]}, "owner": {"repos": ["privy", "cv"], "logins": ["main"]}}' > "$T/vt/cx.json"
+check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=acme-one)" 1 "--confine to a repo another tenant holds: refused"
+has "$T/out" "--confine agy-own: acme-one is acme's already: a confine names owner's repos and open repos only" "…saying whose"
 check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own)" 1 "--confine with no keys: refused"
+check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=.)" 1 "--confine to '.': refused (it would resolve to the whole projects folder)"
+has "$T/out" "is no LABEL=KEY" "…as no LABEL=KEY"
+check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=cv,../x)" 1 "--confine with a '..' segment: refused"
+has "$T/out" "is no LABEL=KEY" "…as no LABEL=KEY"
+check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=cv,p*)" 1 "--confine with a glob matching the vault: refused"
+has "$T/out" "a glob that matches the vault (privy) never covers it" "…naming the vault"
+cp "$T/vt/cx.json" "$T/vt/cx.json.keep"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["owner"]["confined"]={"agy-own":["*"]}; json.dump(d,open(sys.argv[1],"w"))' "$T/vt/cx.json"
+check "$(VA pick --provider antigravity --cached --repo "$PR/privy" --json)" 3 "a hand-written confine of '*': never covers the vault (the landing review, 2026-11-08)"
+check "$(VA pick --provider antigravity --cached --repo "$PR/cv" --json) $(field "['account'], d['owns']")" "0 agy-own True" "…while it still covers the tenant's other repo"
+git init -q "$PR/privy/sub"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["owner"]["confined"]={"agy-own":["cv","*/*"]}; json.dump(d,open(sys.argv[1],"w"))' "$T/vt/cx.json"
+check "$(VA pick --provider antigravity --cached --repo "$PR/privy/sub" --json)" 3 "a hand-written confine of '*/*': never covers a repo inside the vault's folder"
+check "$(VA pick --provider antigravity --cached --repo "$PR/privy/notes" --json)" 3 "…nor a plain folder inside it"
+mv "$T/vt/cx.json.keep" "$T/vt/cx.json"
+check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=cv,*/*)" 1 "--confine with a glob that matches a key inside the vault's folder: refused"
+has "$T/out" "never covers it" "…naming the vault"
+rm_own "$PR/privy/sub"
 check "$(VA tenant set owner --repos privy cv --logins main --confine typo=cv)" 1 "--confine on a label no row has"
 has "$T/out" "--confine names typo, which is no claude, codex or antigravity row" "…saying so"
 hasnt "$T/out" "typo, a claude row" "…and never called a claude row"
@@ -3078,7 +3658,9 @@ for e in '"confined": 7' '"confine": {"codex-own": ["cv"]}'; do
   echo '{"owner": {"repos": ["privy", "cv"], "logins": ["main", "agy-own"], '"$e"'}}' > "$T/vt/cx.json"
   check "$(VA tenant drop owner)" 0 "a drop of a closed vault tenant ($e)"
   has "$T/out" "--logins main" "…its restore line keeps the seat"
-  hasnt "$T/out" "agy-own" "…and leaves the routing login it had confined to nothing out, never whole"
+  # " agy-own" as an argument: the restore line starts with the tool's own path, which a checkout named for that
+  # word holds too (the agy-own-user worktree's check, 2026-11-04)
+  hasnt "$T/out" " agy-own" "…and leaves the routing login it had confined to nothing out, never whole"
   hasnt "$T/out" "codex-own=" "…and never makes the loose first-form label a member"
 done
 echo '{"owner": {"repos": ["privy", "cv"], "logins": ["main"], "confine": {"codex-own": ["cv"]}}}' > "$T/vt/cx.json"
@@ -3116,8 +3698,17 @@ check "$(VA tenant set owner --repos privy grp --logins main --confine agy-own=g
 check "$(VA tenant set owner --repos privy cv --logins main --confine agy-own=cv)" 0 "confined again"
 check "$(VA limits agy-own --repo "$PR/privy" --cached --json) $(field "[0]['eligible'], d[0]['why']")" \
   "0 False agy-own is confined to cv of owner's repos (tenants)" "limits LABEL --repo reads the confine"
-check "$(VA limits agy-own --cached)" 0 "limits on an agy row: answered"
+check "$(VA limits agy-own)" 0 "limits on an agy row: live probe"
+check "$(VA limits agy-own --cached)" 0 "limits on an agy row: answered from its cached probe"
+has "$T/out" "agy-own: 5h 10%" "…with its 5h figure"
+has "$T/out" "week 20%" "…and its week figure"
+rm -f "$AGH/usage-probe.json"
+check "$(VA limits agy-own --cached)" 0 "limits on an agy row with no cache: answered"
+has "$T/out" "agy-own: no cached probe" "…as no cached probe"
+check "$(agy_on "$AGH"; GEMINI_CLI_HOME="$AGH" CODEX_HOME="$CXH" VT_TENANTS="$T/vt/cx.json" VT_ACCOUNTS="$ACCOUNTS_FILE.va" ACCOUNT_CODEX="$T/codex" ACCOUNT_AGY="$T/no-agy" ACCOUNT_ORCA="$T/orca-c" VT limits agy-own --cached)" 0 \
+  "limits on an agy row where Orca is the reader and no card is cached: answered"
 has "$T/out" "agy-own: no Orca reading" "…as no Orca reading, not as a failed probe"
+VA limits agy-own > /dev/null 2>&1
 check "$(VA add agy-own)" 0 "add on an agy row: nothing to add"
 has "$T/out" "agy keeps its login itself; nothing to add" "…saying so"
 hasnt "$T/out" "codex login" "…never the Codex sign-in line"
@@ -3142,28 +3733,28 @@ ALO() { T_AUTH_PROBES="$T/auth-probes" ACCOUNTS_FILE="$ALO_F" TENANTS_FILE="$T/n
 lo_reset() { reset; rm -f "$P1/logged-out.json" "$S1/logged-out.json" "$P1/stub-login" "$S1/stub-login" "$T/auth-probes" "$P1/account-ships.json"; }
 lo_reset; use "$S1" "10 40"; use "$P1" "10 20"
 check "$(ALO logged-out --set spare)" 0 "logged-out --set writes logged-out.json"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 0 "…file present in spare's home"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 0 "…file present in spare's home"
 check "$(ALO logged-out --set ghost)" 1 "logged-out --set on an unknown label: refused"
 check "$(ALO logged-out --json) $(field "[0]['label']")" "0 spare" "logged-out --json lists the parked row without probing"
-check "$(test -f "$T/auth-probes"; echo $?)" 1 "…zero auth status calls on a plain listing"
+check "$(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" 1 "…zero auth status calls on a plain listing"
 check "$(ALO pick --json) $(field "['account']")" "0 main" "a logged-out row is skipped by pick while another login has room"
 has "$T/out" "logged out — skipped while another login has room" "…skipping reason named"
 check "$(wc -l < "$T/probes" | tr -d ' ')" 1 "…only main was usage-probed (spare skipped unprobed)"
-check "$(test -f "$T/auth-probes"; echo $?)" 1 "…and zero auth status calls while another login has room"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 0 "…logged-out.json still set on spare"
+check "$(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" 1 "…and zero auth status calls while another login has room"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 0 "…logged-out.json still set on spare"
 # Now main is out of room, and spare is STILL logged out (no stub-login): pick probes spare and leaves logged-out.json, refusing exit 3
 rm -f "$P1/usage-probe.json" "$T/probes"; use "$P1" "10 96"
 check "$(ALO pick --json)" 3 "when no other login has room and auth_status says logged out, pick refuses exit 3"
 has "$T/out" "logged out (claude auth status)" "…with the auth status refusal"
 check "$(wc -l < "$T/auth-probes" | tr -d ' ')" 1 "…one auth status call on spare"
 check "$(wc -l < "$T/probes" | tr -d ' ')" 1 "…and spare was never usage-probed after auth status said logged out"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 0 "…logged-out.json kept on spare"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 0 "…logged-out.json kept on spare"
 # Even primary when marked logged out does NOT fall back to 'limits unknown' or overdraw when auth_status says logged out
 lo_reset; rm -f "$P1/stub-usage"; use "$S1" "10 100"
 ALO logged-out --set main >/dev/null
 rm -f "$T/probes" "$T/auth-probes"
 check "$(ALO pick --overdraw --json)" 3 "a logged-out primary whose auth_status says logged out refuses exit 3 (no unknown/overdraw fallback)"
-check "$(test -f "$P1/logged-out.json"; echo $?)" 0 "…logged-out.json kept on main"
+check "$(if test -f "$P1/logged-out.json"; then echo 0; else echo 1; fi)" 0 "…logged-out.json kept on main"
 # Probed and cleared when it is the only login with room — including on a --cached pick (1 auth status, 0 usage probes!)
 lo_reset; use "$S1" "10 40"; use "$P1" "10 96"
 ALO limits --all --json >/dev/null   # warm both usage caches first
@@ -3172,26 +3763,39 @@ echo spare@t > "$S1/stub-login"
 rm -f "$T/probes" "$T/auth-probes"
 check "$(ALO pick --cached --json) $(field "['account']")" "0 spare" "a --cached pick probes auth_status when spare is the only one with room, clears it and picks spare"
 check "$(wc -l < "$T/auth-probes" | tr -d ' ')" 1 "…one claude auth status call"
-check "$(test -f "$T/probes"; echo $?)" 1 "…zero usage probes on a --cached pick"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 1 "…logged-out.json cleared"
+check "$(if test -f "$T/probes"; then echo 0; else echo 1; fi)" 1 "…zero usage probes on a --cached pick"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 1 "…logged-out.json cleared"
 # Torn logged-out.json fails closed until probed clean
 printf '{torn' > "$S1/logged-out.json"
 rm -f "$S1/stub-login" "$P1/usage-probe.json"; use "$P1" "10 20"
 check "$(ALO pick --json) $(field "['account']")" "0 main" "a torn logged-out.json still parks spare while main has room"
 echo spare@t > "$S1/stub-login"
 check "$(ALO logged-out --probe --json) $(field "")" "0 []" "logged-out --probe clears a signed-in login's logged-out.json"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 1 "…file unlinked by --probe"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 1 "…file unlinked by --probe"
+# The requested row follows another marked row: targeted recovery must never spend its budget on that home.
+lo_reset
+ALO logged-out --set spare >/dev/null; ALO logged-out --set main >/dev/null
+echo main@t > "$P1/stub-login"
+rm -f "$T/probes" "$T/auth-probes"
+check "$(ALO logged-out --label main --probe --json) $(field "")" "0 []" "label-scoped recovery clears the signed-in target after an unrelated marked row"
+check "$(cat "$T/auth-probes")" "$P1" "…only the target is auth-probed; an unrelated slow row cannot starve it"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi) $(if test -f "$P1/logged-out.json"; then echo 0; else echo 1; fi)" "0 1" "…the unrelated marker stays and the target marker clears"
+check "$(if test -f "$T/probes"; then echo 0; else echo 1; fi)" 1 "…recovery makes no usage probe"
+check "$(ALO logged-out --label ghost --probe --json)" 1 "an unknown recovery label is refused, never widened to every login"
+check "$(ALO logged-out --label '' --probe --json)" 1 "an empty recovery label is refused too"
+lo_reset; use "$S1" "10 40"; use "$P1" "10 20"
+echo spare@t > "$S1/stub-login"
 # limits --all --cached never probes logged-out; limits --all (without --cached) probes and clears it
 ALO logged-out --set "$S1" >/dev/null
 rm -f "$T/auth-probes"
 check "$(ALO limits --all --cached --json) $(field "[0]['eligible'], d[0]['logged_out']")" "0 False True" "limits --all --cached marks spare ineligible without probing auth_status"
-check "$(test -f "$T/auth-probes"; echo $?)" 1 "…zero auth status calls under --cached"
+check "$(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" 1 "…zero auth status calls under --cached"
 check "$(ALO limits --all --json) $(field "[0]['eligible'], d[0]['logged_out']")" "0 True False" "limits --all without --cached probes and clears logged-out.json"
-check "$(test -f "$S1/logged-out.json"; echo $?)" 1 "…file unlinked by limits --all"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 1 "…file unlinked by limits --all"
 # doctor runs --probe too
 ALO logged-out --set spare >/dev/null
 ALO doctor --local >/dev/null 2>&1
-check "$(test -f "$S1/logged-out.json"; echo $?)" 1 "doctor probes and clears a signed-in login's logged-out.json"
+check "$(if test -f "$S1/logged-out.json"; then echo 0; else echo 1; fi)" 1 "doctor probes and clears a signed-in login's logged-out.json"
 # --skip skips named labels unprobed; --ship moves off a logged-out row when another has room
 lo_reset; use "$S1" "10 40"; use "$P1" "10 20"
 rm -f "$T/probes"
@@ -3201,6 +3805,854 @@ check "$(ALO pick --ship s2ship --json) $(field "['account']")" "0 spare" "ship 
 ALO logged-out --set spare >/dev/null
 check "$(ALO pick --ship s2ship --json) $(field "['account']")" "0 main" "a ship pinned to a logged-out row moves to main while main has room"
 lo_reset
+
+echo "agy-account-row: Antigravity quota probe and open-repo confine (2026-11-06)"
+AG_HOME="$T/gemini-row"
+AG_MAIN="$T/claude-agmain"
+AG_WORK="$T/claude-agwork"
+mkdir -p "$AG_HOME/antigravity-cli/logs" "$AG_MAIN" "$AG_WORK" \
+  "$PR/autopilot-one" "$PR/regatta" "$PR/other-open"
+for d in "$PR/autopilot-one" "$PR/regatta" "$PR/other-open"; do
+  [ -d "$d/.git" ] || { git -C "$d" init -q && git -C "$d" commit -q --allow-empty -m i; }
+done
+printf 'Info 2026-10-07T12:00:00Z Headless auth: authenticated as "acct-agy-id"\n' > "$AG_HOME/antigravity-cli/logs/agy.log"
+echo acct-main-id > "$AG_MAIN/stub-login"
+echo acct-work-id > "$AG_WORK/stub-login"
+use "$AG_MAIN" "10 20"
+use "$AG_WORK" "10 20"
+AG_ACC="$T/accounts.agyrow.json"
+AG_ACC_ONLY="$T/accounts.agyonly.json"
+AG_TEN="$T/vt/agyrow-tenants.json"
+AG_LOG="$T/agyrow-logins.json"
+cat > "$AG_ACC" <<EOF
+{"accounts": [
+  {"label": "acct-main", "provider": "claude", "home": "$AG_MAIN", "primary": true,
+   "rules": {"week_max": 95, "window_max": 80}},
+  {"label": "acct-work", "provider": "claude", "home": "$AG_WORK",
+   "rules": {"week_max": 80, "window_max": 60}},
+  {"label": "acct-agy", "provider": "antigravity", "home": "$AG_HOME",
+   "rules": {"week_max": 70, "window_max": 50}}]}
+EOF
+cat > "$AG_ACC_ONLY" <<EOF
+{"accounts": [
+  {"label": "acct-agy", "provider": "antigravity", "home": "$AG_HOME",
+   "rules": {"week_max": 70, "window_max": 50}}]}
+EOF
+cat > "$AG_LOG" <<'EOF'
+{"logins": {
+  "acct-main": {"email": "acct-main-id"},
+  "acct-work": {"email": "acct-work-id"},
+  "acct-agy": {"email": "acct-agy-id"}}}
+EOF
+echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-work"]}}' > "$AG_TEN"
+cat > "$T/agy-probe" <<'PY'
+#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+if len(sys.argv) != 7 or sys.argv[1] != "--log-file" or sys.argv[3:] != ["-p", "/quota", "--output-format", "json"]:
+    sys.stderr.write(f"bad agy argv: {sys.argv[1:]}\n")
+    sys.exit(9)
+log_file = pathlib.Path(sys.argv[2])
+home = pathlib.Path(os.environ.get("GEMINI_CLI_HOME") or "")
+seen_home = os.environ.get("AGY_SEEN_HOME_FILE")
+if seen_home:
+    pathlib.Path(seen_home).write_text(os.environ.get("HOME") or "")
+log_line = os.environ.get("AGY_STUB_LOG_LINE")
+if log_line:
+    log_file.write_text(log_line + "\n")
+calls = os.environ.get("AGY_CALLS_FILE")
+if calls:
+    with open(calls, "a") as f:
+        f.write(f"{home}\n")
+mode = (home / "stub-mode").read_text().strip() if (home / "stub-mode").is_file() else "file"
+if mode == "signout":
+    sys.stderr.write("Authentication required.\nPlease visit the following URL to sign in:\nhttps://accounts.example.test/auth\n")
+    sys.stderr.flush()
+    time.sleep(30)
+    sys.exit(1)
+if mode == "fail":
+    sys.stderr.write("Error: backend unavailable\n")
+    sys.exit(1)
+sys.stdout.write((home / "stub-quota.json").read_text())
+PY
+chmod +x "$T/agy-probe"
+ag_fixture() {
+  python3 - "$AG_HOME/stub-quota.json" "$WED" "$@" <<'PY'
+import datetime as dt, json, sys
+out, wed, kind = sys.argv[1], int(float(sys.argv[2])), sys.argv[3]
+iso = lambda d: dt.datetime.fromtimestamp(wed + d, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+if kind == "both":
+    rf5, rfw, d5 = float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
+    groups = [
+        {"name": "Gemini Models", "description": "Native Gemini and Argon pool", "buckets": [
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "description": "5-hour rolling quota",
+             "window": "5h", "disabled": False, "remaining_fraction": rf5, "reset_time": iso(d5)},
+            {"id": "gemini-7d", "name": "Weekly Limit Remaining", "description": "7-day rolling quota",
+             "window": "168h", "disabled": False, "remaining_fraction": rfw, "reset_time": iso(345600)},
+            {"id": "gemini-count", "name": "Image Generations", "window": "24h", "disabled": False, "remaining_amount": 50}]},
+        {"name": "Claude and GPT models", "description": "Third-party pool", "buckets": [
+            {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False,
+             "remaining_fraction": 0.72, "reset_time": iso(7200)},
+            {"id": "3p-7d", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False,
+             "remaining_fraction": 0.0, "reset_time": iso(345600)}]}]
+elif kind == "week-only":
+    groups = [{"name": "Gemini Models", "buckets": [
+        {"id": "gemini-7d", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False,
+         "remaining_fraction": float(sys.argv[4]), "reset_time": iso(345600)}]}]
+elif kind == "5h-only":
+    groups = [{"name": "Gemini Models", "buckets": [
+        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False,
+         "remaining_fraction": float(sys.argv[4]), "reset_time": iso(7200)}]}]
+else:
+    groups = []
+doc = {
+    "conversation_id": "",
+    "status": "completed",
+    "response": "Quota:\n  Gemini Models\n",
+    "duration_seconds": 0.14,
+    "num_turns": 0,
+    "usage": {"input_tokens": 0, "output_tokens": 0},
+    "command": {"name": "quota", "data": {"description": "Google AI Ultra", "groups": groups}},
+}
+with open(out, "w") as f:
+    json.dump(doc, f)
+PY
+}
+AGR() { agy_on "$AG_HOME";
+  GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+    ACCOUNT_AGY="$T/agy-probe" AGY_CALLS_FILE="$T/agy-calls" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
+    ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" T_PROBES="$T/probes" ACCOUNT_NOW=${AG_NOW:-$WED} python3 "$B/account" "$@" > "$T/out" 2>&1
+  echo $?
+}
+ag_clean() { rm -f "$AG_HOME/usage-probe.json" "$AG_HOME/usage-probe.tried" "$AG_HOME/exhaustion.jsonl" "$AG_HOME/stub-mode" "$T/agy-calls" "$T/ag-orca-seen.json"; }
+
+# 1. Open-repo confine: accepted, round-tripped, vault closed, held repo refused
+check "$(AGR tenant set owner --repos privy 'autopilot-*' --logins acct-main --confine 'acct-agy=autopilot-*,regatta')" 0 \
+  "confine with an open repo (regatta) beside the tenant's glob: accepted"
+has "$T/out" "acct-agy confined to autopilot-*, regatta" "  printed in tenant set's summary"
+check "$(AGR tenant set owner --repos privy 'autopilot-*' --logins acct-main)" 0 \
+  "tenant set without --confine round-trips the open-repo confine"
+has "$T/out" "acct-agy confined to autopilot-*, regatta" "  kept across a plain tenant set"
+check "$(AGR tenant set owner --repos privy --logins acct-main)" 0 \
+  "dropping autopilot-* from owner's --repos leaves it open, so the kept confine still holds"
+check "$(AGR tenant set owner --repos privy 'autopilot-*' --logins acct-main --confine 'acct-agy=autopilot-*,regatta')" 0 \
+  "restored owner's autopilot-* and confine"
+check "$(AGR tenant set owner --repos privy 'autopilot-*' --logins acct-main --confine 'acct-agy=autopilot-*,acme-one')" 1 \
+  "confine naming a repo another tenant holds (acme-one): refused"
+has "$T/out" "--confine acct-agy: acme-one is acme's already: a confine names owner's repos and open repos only" "  saying whose"
+check "$(AGR tenant set owner --repos privy 'autopilot-*' --logins acct-main --confine 'acct-agy=acme-*')" 1 \
+  "confine naming another tenant's glob: refused"
+check "$(AGR tenant set acme --repos 'acme-*' regatta --logins acct-work)" 1 \
+  "another tenant claiming an open repo already in owner's confine: refused"
+has "$T/out" "regatta is in owner's confine for acct-agy already" "  naming the confine it clashes with"
+
+# 2. Quota probe from real steps.JSONOutput fixture, caching, check, email, and vendor fence on guarded regatta
+ag_clean; ag_fixture both 0.80 0.84 7200
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account'], d['owns'], d.get('email')")" \
+  "0 acct-agy True acct-agy-id" \
+  "pick on open repo in confine: Gemini 5h 20% / week 16% (Claude/GPT week 100% ignored) → eligible, owns=True, email from logins.json"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  probed once"
+check "$(AGR pick --provider antigravity --repo regatta --cached --json) $(field "['account'], d['owns']")" \
+  "0 acct-agy True" "  bare repo key in confine resolves, and --cached hits usage-probe.json"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  no second agy call under --cached"
+check "$(AGR pick --provider antigravity --repo "$PR/autopilot-one" --cached --json) $(field "['account'], d['owns']")" \
+  "0 acct-agy True" "  tenant's own repo in confine: eligible, owns=True"
+check "$(AGR pick --provider antigravity --repo "$PR/privy" --cached --json)" 3 \
+  "  tenant's vault outside confine: refused"
+has "$T/out" "acct-agy is confined to autopilot-*, regatta of owner's repos (tenants)" "  vault refusal names owner's repos"
+check "$(AGR pick --provider antigravity --repo "$PR/other-open" --cached --json)" 3 \
+  "  unlisted open repo outside confine: refused"
+has "$T/out" "acct-agy is confined to autopilot-*, regatta (tenants)" "  open-repo refusal names the confine"
+check "$(AGR pick --provider antigravity --cached --json)" 3 \
+  "  bare pick with no --repo on a confined row: refused"
+check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC_ONLY" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" ACCOUNT_NOW=$WED python3 "$B/account" check > "$T/out" 2>&1; echo $?)" 0 \
+  "account check on a probed Antigravity row"
+has "$T/out" "ok  acct-agy: Antigravity, Google AI Ultra; probe 0 min old" "  reports Antigravity plan and probe age"
+
+# Guarded open repo (regatta in regatta/guarded) passes common.vendor_refusal on both warm and cold caches, and refuses the vault
+cat > "$T/vr.py" <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import common
+print(common.vendor_refusal(sys.argv[3], "antigravity", account=sys.argv[2]))
+print("refused" if common.vendor_refusal(sys.argv[4], "antigravity", account=sys.argv[2]) else "allowed")
+PY
+printf 'cv\nprivy\nregatta\n' > "$(cfg_own regatta/guarded)"
+check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" ACCOUNT_NOW=$WED python3 "$T/vr.py" "$B/../../regatta/hooks" "$B/account" "$PR/regatta" "$PR/privy")" "None
+refused" "vendor_refusal passes guarded open repo regatta in confine (warm cache), and refuses the vault"
+ag_clean
+check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" ACCOUNT_NOW=$WED python3 "$T/vr.py" "$B/../../regatta/hooks" "$B/account" "$PR/regatta" "$PR/privy")" "None
+refused" "  and on a cold cache before the first live probe (so harness's live _pick can run it)"
+printf 'cv\nprivy\n' > "$(cfg_own regatta/guarded)"
+
+# Hand-written confine clash in tenants.json: denied() still blocks at runtime, and doctor flags it
+cat > "$T/ts_clash.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("acct_agts", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("acct_agts", ld)); ld.exec_module(m)
+reg = m.load_registry()
+print(any(sys.argv[2] in t[2] for t in m.tenancy_state(reg)))
+PY
+cp "$AG_TEN" "$AG_TEN.bak"
+cat > "$AG_TEN" <<'EOF'
+{"acme": {"repos": ["acme-*"], "logins": ["acct-work"]},
+ "owner": {"repos": ["privy", "autopilot-*"], "logins": ["acct-main"], "confined": {"acct-agy": ["regatta", "acme-one"]}}}
+EOF
+check "$(AGR pick --provider antigravity --repo "$PR/acme-one" --cached --json)" 3 \
+  "hand-written confine naming another tenant's repo: still refused at runtime by denied()"
+has "$T/out" "acme-one is acme's" "  refused as acme's repo"
+check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  python3 "$T/ts_clash.py" "$B/account" "acme-one, in owner's \"confined\" for acct-agy")" "True" \
+  "  doctor's tenancy_state flags a confine entry held by another tenant"
+cat > "$AG_TEN" <<'EOF'
+{"acme": {"repos": ["acme-*"], "logins": ["acct-work"]},
+ "owner": {"repos": ["privy", "autopilot-*"], "logins": ["acct-main"], "confined": {"acct-agy": ["regatta", "/abs"]}}}
+EOF
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "confine list with an unreadable entry (/abs): narrows to nothing (fail-closed)"
+has "$T/out" "acct-agy is confined to nothing" "  confined to nothing"
+check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  python3 "$T/ts_clash.py" "$B/account" "acct-agy's entry in owner's \"confined\"")" "True" \
+  "  doctor's tenancy_state names the unreadable confine entry"
+mv "$AG_TEN.bak" "$AG_TEN"
+
+# 3. Spending ceilings: week_max, overdraw, window_max, pace, full-window lock/cooldown, single-window, and unknown/sign-out
+ag_clean; ag_fixture both 0.80 0.25 7200   # 5h 20%, week 75% >= 70%
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "week 75% >= week_max 70%: refused"
+has "$T/out" "week 75% ≥ 70% (week ceiling)" "  judged against week_max like a Claude row"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --overdraw --cached --json) $(field "['account']")" \
+  "0 acct-agy" "  --overdraw lifts it while week < 100%"
+
+ag_clean; ag_fixture both 0.40 0.80 3600   # 5h 60% > window_max 50%, 1h left (80% elapsed pace, 40 headroom): eligible
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "5h 60% > window_max 50% with 80% elapsed pace: runs under pace"
+ag_clean; ag_fixture both 0.40 0.80 16200  # 5h 60% > window_max 50%, 4.5h left (10% elapsed pace): refused
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 \
+  "5h 60% > window_max 50% over 10% pace: refused"
+has "$T/out" "5h 60% > 50%, over pace 10%" "  judged against window_max and pace"
+
+ag_clean; ag_fixture both 0.0 0.80 7200    # Gemini 5h 100%: locked, writes exhaustion.jsonl, cools down
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "Gemini 5h at 100%: refused"
+check "$(test -s "$AG_HOME/exhaustion.jsonl"; echo $?)" 0 "  exhaustion recorded in exhaustion.jsonl"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 "  subsequent pick hits cooldown"
+has "$T/out" "cooling down until" "  in cooldown until the window resets"
+
+# A stale lock does not outlive a newer open reading (agy-stale-cooldown, 2026-11-10): a row read "cooling down until
+# Sat 23:27 (a window locked)" for days while its Antigravity was fine, as pick never probed a cooled row and judge read
+# the record before any reading. ag_lock writes a week lock stamped AGE seconds before $WED, reset 4 days on.
+ag_lock() { python3 -c "import json,sys; print(json.dumps({'at': $WED - $1, 'window': '${2:-seven_day}', 'used': 100,
+  'resets_at': $WED + 345600, 'session': 'probe'}))" > "$AG_HOME/exhaustion.jsonl"; }
+ag_clean; ag_lock 86400; ag_fixture both 0.80 0.84 7200   # a day-old week lock; agy now reads week 16%
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "stale week lock, no newer reading cached: --cached pick still cools down"
+has "$T/out" "cooling down until" "  saying so"
+check "$(if test -e "$T/agy-calls"; then echo 0; else echo 1; fi)" 1 "  --cached never probes"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "stale week lock, live pick: the cooled row is probed, and agy's newer open week outdates the lock"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  probed once (the walk's second read hits the cache)"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json) $(field "['account']")" "0 acct-agy" \
+  "  and a --cached pick after it reads the lock outdated"
+check "$(AGR limits --all --parked --json --cached)" 0 "  limits --all --parked --json --cached"
+check "$(python3 -c "import json; o=[x for x in json.load(open('$T/out')) if x['label'] == 'acct-agy'][0]; print(o['eligible'], 'cooling' in o['why'])")" \
+  "True False" "  reads the row eligible, not cooling down"
+ag_clean; ag_lock 86400 five_hour; ag_fixture both 0.80 0.84 7200
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "a stale 5-hour lock is outdated the same way"
+ag_clean; ag_lock 86400; ag_fixture both 0.80 0.84 7200; echo fail > "$AG_HOME/stub-mode"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "a cooled row whose agy gives no reading: refused"
+has "$T/out" "cooling down until" "  still cooling down"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 2 "  agy tried once (and its one retry)"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "  a second live pick within CACHE_S: refused"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 2 "  without trying agy again (the try is stamped)"
+rm -f "$AG_HOME/stub-mode"
+check "$(AG_NOW=$(( ${WED%.*} + 61 )) AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "  past CACHE_S agy is tried again, and its open week outdates the lock"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 3 "  one more call"
+ag_clean; ag_fixture both 0.80 0.0 7200
+AG_NOW=$(( ${WED%.*} - 30 )) AGR pick --provider antigravity --repo "$PR/regatta" --json > /dev/null   # a locked reading 30 s old
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "a cooled row read by agy 30 s ago: refused"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  without a second agy call (its reading is fresh)"
+ag_clean; ag_fixture both 0.80 0.0 7200
+AG_NOW=$(( ${WED%.*} - 61 )) AGR pick --provider antigravity --repo "$PR/regatta" --json > /dev/null   # one 61 s old
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "a cooled row read by agy 61 s ago: refused"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 2 "  after a second agy call"
+ag_clean; ag_fixture both 0.80 0.84 7200
+AGR ships --pin pr/agy-stale acct-agy > /dev/null
+ag_lock 86400
+check "$(AGR pick --ship pr/agy-stale --provider antigravity --repo "$PR/regatta" --json) $(field "['account'], 'cooling' in d['reason']")" \
+  "0 acct-agy False" "a ship pinned to a row with a stale lock: probed, and stays on it"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  probed once"
+ag_clean; ag_fixture both 0.80 0.0 7200; ag_lock 86400
+check "$(AGR pick --ship pr/agy-stale --provider antigravity --repo "$PR/regatta" --json)" 3 \
+  "  the same ship while agy still reads the week spent: refused"
+has "$T/out" "cooling down until" "  cooling down"
+AGR ships --release pr/agy-stale > /dev/null
+ag_clean; ag_lock 86400; ag_fixture both 0.80 0.0 7200   # the newer reading still reads the week spent
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "a newer reading with the week still spent: refused"
+has "$T/out" "cooling down until" "  the lock stands"
+ag_clean; ag_lock 86400; ag_fixture 5h-only 0.80        # the newer reading has no week figure
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "a newer reading without the week's figure: refused"
+has "$T/out" "cooling down until" "  the lock stands"
+ag_clean; ag_fixture both 0.80 0.84 7200
+AGR pick --provider antigravity --repo "$PR/regatta" --json > /dev/null   # an open reading at $WED, cached
+ag_lock 0                                                                # then a lock written at the same second
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "a reading no newer than the lock does not outdate it"
+has "$T/out" "cooling down until" "  the lock stands"
+ag_lock 86400
+python3 - "$AG_HOME/usage-probe.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c["limits"]["email"] = "acct-agy-other"; json.dump(c, open(sys.argv[1], "w"))
+PY
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "a newer open reading of another login does not outdate the lock"
+has "$T/out" "cooling down until" "  the lock stands"
+python3 - "$AG_HOME/usage-probe.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c["limits"]["email"] = "acct-agy-id"; c["at"] += 3600; json.dump(c, open(sys.argv[1], "w"))
+PY
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "a reading stamped in the future does not outdate the lock"
+has "$T/out" "cooling down until" "  the lock stands"
+python3 - "$AG_HOME/usage-probe.json" "$WED" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c["at"] = float(sys.argv[2]); c["from"] = float(sys.argv[2]) - 90000
+json.dump(c, open(sys.argv[1], "w"))
+PY
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "an open reading whose probe began before the lock (two probes landing out of order) does not outdate it"
+has "$T/out" "cooling down until" "  the lock stands"
+ag_clean; ag_lock 86400; ag_fixture both 0.80 0.84 7200   # agy answers open, its probe begun at $WED
+python3 - "$AG_HOME/usage-probe.json" "$WED" <<'PY'
+import json, sys
+w = float(sys.argv[2])   # a locked reading whose probe began after $WED (a faster one that landed first)
+json.dump({"at": w + 5, "from": w + 5, "limits": {"seven_day": 100, "five_hour": 20, "locked": ["seven_day"],
+           "window_buckets": [], "email": "acct-agy-id"}}, open(sys.argv[1], "w"))
+PY
+AGR pick --provider antigravity --repo "$PR/regatta" --json > /dev/null
+check "$(python3 -c "import json; c=json.load(open('$AG_HOME/usage-probe.json')); print(c['from'], c['limits']['locked'])")" \
+  "$(python3 -c "print(float($WED) + 5)") ['seven_day']" \
+  "an answer begun before the cached one is not cached over it (its lock may sit in an older record of the same reset)"
+
+ag_clean; ag_fixture week-only 0.70        # week 30%, no 5h bucket
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account'], d['reason']")" \
+  "0 acct-agy week 30% < 70% (week ceiling); no 5-hour window" "plan with week bucket alone: no_five_hour applies"
+check "$(AGR limits acct-agy --cached)" 0 "  limits text on week-only Antigravity reading"
+has "$T/out" "acct-agy: no 5-hour window, week 30%" "  says no 5-hour window"
+
+ag_clean; ag_fixture 5h-only 0.80          # 5h 20%, no week bucket
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "plan with 5-hour bucket alone: eligible under window_max"
+check "$(AGR limits acct-agy --cached)" 0 "  limits text on 5h-only Antigravity reading"
+has "$T/out" "no week window" "  says no week window"
+
+ag_clean; ag_fixture empty                 # no window buckets at all
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 \
+  "quota answer with no window buckets: limits unknown, refused on open repo"
+has "$T/out" "limits unknown (no probe answered, none cached)" "  refused as limits unknown"
+
+ag_clean; echo fail > "$AG_HOME/stub-mode"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "transient probe failure: retried once, then limits unknown"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 2 "  one retry (2 calls total)"
+
+ag_clean; echo signout > "$AG_HOME/stub-mode"
+t0=$(python3 -c 'import time; print(int(time.time()))')
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "signed-out agy (Authentication required): cut short without waiting 30s"
+dt=$(python3 -c "import time; print(int(time.time()) - $t0)")
+check "$([ "$dt" -lt 10 ] && echo fast || echo "slow:$dt")" "fast" "  returned promptly (<10s, never hung in waitForAuth)"
+check "$(wc -l < "$T/agy-calls" | tr -d ' ')" 1 "  not retried on Authentication required"
+ag_clean
+echo "account-limit-pairs — soft_max / hard_max pairs, week pace at sample time, aliases, and budgets.json '*' (2026-11-07)"
+PA="$T/acct-a"; PB="$T/acct-b"; PP="$T/acct-p"
+mkdir -p "$PA" "$PB" "$PP" "$PR/acme-one" "$PR/app"
+for d in "$PA" "$PB" "$PP"; do ln -s "$P1/skills" "$d/skills"; done   # /finish linked, as account add links a login dir
+# signed in, each as its own account (the login guard refuses a home that is not)
+# (no logins entry names them, so any address serves: these are exempted ones)
+bare_login "$PA/.claude.json" u-acct-a-02 c@example.com; bare_login "$PB/.claude.json" u-acct-b-02 f@example.com
+bare_login "$PP/.claude.json" u-acct-p-02 h@example.com
+ALP_AF="$T/acct-pairs.json"; ALP_BF="$T/acct-pairs.budgets"; ALP_TF="$T/acct-pairs.tenants"
+alp_clean() {
+  rm -f "$PA/usage-probe.json" "$PB/usage-probe.json" "$PP/usage-probe.json" \
+        "$PA/exhaustion.jsonl" "$PB/exhaustion.jsonl" "$PP/exhaustion.jsonl" \
+        "$PA/stub-resets" "$PB/stub-resets" "$PP/stub-resets" \
+        "$PA/stub-week-resets" "$PB/stub-week-resets" "$PP/stub-week-resets" \
+        "$ALP_BF" "$T/.acct-pairs.budgets.last" "$ALP_TF" "$T/.acct-pairs.tenants.last" \
+        "$(cfg_own lighthouse/week-soft-max)" "$(cfg_own lighthouse/week-hard-max)" \
+        "$(cfg_own lighthouse/week-finish-hard-max)" "$(cfg_own lighthouse/window-soft-max)" \
+        "$(cfg_own lighthouse/window-hard-max)" "$(cfg_own lighthouse/week-max)" \
+        "$(cfg_own lighthouse/week-max-finish)" "$(cfg_own lighthouse/overdraw-max)" \
+        "$T/probes" "$T/alp.err"
+}
+ALP() { ACCOUNTS_FILE="$ALP_AF" ACCOUNT_BUDGETS="$ALP_BF" TENANTS_FILE="$ALP_TF" python3 "$B/account" "$@" > "$T/out" 2> "$T/alp.err"; echo $?; }
+ALPF() { ACCOUNTS_FILE="$ALP_AF" ACCOUNT_BUDGETS="$ALP_BF" TENANTS_FILE="$ALP_TF" python3 "$T/finish-pick.py" "$B/../../regatta/hooks" "$B/account" "$@" > "$T/out" 2> "$T/alp.err"; echo $?; }
+
+# 1. Week pair (week_soft_max / week_hard_max): soft passed by week pace and by --overdraw, hard never passed
+alp_clean
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 40, "week_hard_max": 70, "window_soft_max": 70, "window_hard_max": 90}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95, "week_hard_max": 98, "window_soft_max": 80, "window_hard_max": 90}}]}
+EOF
+use "$PA" "10 35"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json) $(field "['account']")" "0 acct-a" "week_soft_max: 35% < 40% runs"
+has "$T/out" "week 35% < 40% (week ceiling)" "…below week_soft_max reason"
+alp_clean; use "$PA" "10 50"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "week_soft_max: 50% ≥ 40% refused on Tuesday (pace 39%)"
+has "$T/out" "week 50% ≥ 40% (week ceiling); resets" "…refusal keeps exact OVER_BAR_RE wording"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json) $(field "['account']")" "0 acct-a" "…--overdraw lifts week_soft_max up to week_hard_max (70%)"
+has "$T/out" "week 50% < 70% (overdraw: no login was under its bar, to the overdraw ceiling 70%)" "…naming the hard ceiling 70% on lifted row"
+alp_clean; use "$PA" "10 50"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "D1 week pace: 50% ≥ 40% runs on Wednesday (pace 57% < 70%)"
+has "$T/out" "week 50% under pace 57% (soft 40% week ceiling, hard 70%)" "…naming week pace, soft ceiling and hard ceiling"
+hasnt "$T/out" '"overdraw"' "…without overdrawing"
+alp_clean; use "$PA" "10 70"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "week_hard_max: 70% ≥ 70% refused even on Saturday when week pace is 98%"
+has "$T/out" "week 70% ≥ 70% (week hard ceiling)" "…refusal names week hard ceiling"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "…and --overdraw never lifts past week_hard_max (70%)"
+# Reserve rises week_soft_max as a soft line, capped by week_hard_max
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 40, "week_hard_max": 70, "reserve": {"day": "Saturday", "week_soft_max": 95}}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95, "week_hard_max": 98}}]}
+EOF
+alp_clean; use "$PA" "10 65"; use "$PP" "10 99"; echo '"2026-10-14T20:00:00+00:00"' > "$PA/stub-week-resets"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json) $(field "['account']")" "0 acct-a" "reserve.week_soft_max raises soft ceiling on Saturday (65% < 70%, mid-week reset)"
+alp_clean; use "$PA" "10 75"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "…but reserve never passes week_hard_max (75% ≥ 70%), even with --overdraw"
+has "$T/out" "week 75% ≥ 70% (week hard ceiling)" "…capped at week hard ceiling"
+
+# 2. Week pace judged strictly at reading's sample time `at`, never wall-clock ACCOUNT_NOW
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 40, "week_hard_max": 70, "window_soft_max": 70}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95, "week_hard_max": 98}}]}
+EOF
+alp_clean; use "$PA" "10 50"; use "$PP" "10 99"
+ACCOUNT_NOW=$TUE ALP limits acct-a --json >/dev/null   # writes usage-probe.json stamped with at = TUE (pace 39%)
+rm -f "$PA/stub-usage"   # force probe fallback onto stale Tuesday cache
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "week pace uses reading's sample time (Tuesday 39%), never wall-clock Saturday (98%)"
+has "$T/out" "week 50% ≥ 40% (week ceiling); resets" "…refusal holds at sample time on Saturday"
+check "$(ACCOUNT_NOW=$SAT ALP pick --cached --json)" 3 "…and --cached uses sample-time pace too"
+alp_clean; use "$PA" "10 50"; use "$PP" "10 99"
+ACCOUNT_NOW=$WED ALP limits acct-a --json >/dev/null   # writes usage-probe.json stamped with at = WED (pace 57%)
+check "$(ACCOUNT_NOW=$TUE ALP pick --cached --json) $(field "['account']")" "0 acct-a" "…reverse: Wednesday sample (pace 57%) passes under --cached even if wall clock says Tuesday"
+check "$(python3 - "$B/account" "$PA" <<'PY'
+import sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("acct_cx", sys.argv[1]).load_module()
+lim = m.parse_codex({"rateLimits": {"secondary": {"usedPercent": 50, "resetsAt": 1000000, "windowDurationMins": 10080}}})
+row = {"label": "acct-cx", "provider": "codex", "home": Path(sys.argv[2]), "rules": {"week_soft_max": 40, "week_hard_max": 70}}
+print(lim["seven_day_window_s"], m.judge(row, lim, 990000, False, at=1000000 - 400000)[0], m.judge(row, lim, 100000, False, at=1000000 - 150000)[0])
+PY
+)" "604800 False True" "…Codex week windowDurationMins parsed into seven_day_window_s and judged at sample_t"
+
+# 3. week_finish_hard_max (JSON and live): passed only by receipted finish, never lifted by pace or --overdraw
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 40, "week_hard_max": 70, "week_finish_hard_max": 80, "window_soft_max": 70}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95, "week_hard_max": 98}}]}
+EOF
+alp_clean; use "$PA" "10 75"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "week_finish_hard_max: build at 75% refused at week_hard_max 70% even with pace and --overdraw"
+check "$(ACCOUNT_NOW=$TUE ALPF) $(field "['account']")" "0 acct-a" "…receipted finish at 75% passes under JSON week_finish_hard_max 80%"
+has "$T/out" "week 75% < 80% (finish ceiling)" "…verdict names finish ceiling"
+alp_clean; use "$PA" "10 80"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALPF --overdraw --job b)" 3 "…finish at 80% refused by week_finish_hard_max 80%, never lifted by pace or --overdraw"
+printf '*:90\n' > "$(cfg_own lighthouse/week-finish-hard-max)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 75"
+check "$(ACCOUNT_NOW=$TUE ALPF --job c) $(field "['account']")" "0 acct-a" "…fleet *:90 on week-finish-hard-max leaves acct-a's own JSON 80% intact (75% passes)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 85"
+check "$(ACCOUNT_NOW=$TUE ALPF --job d)" 3 "…fleet *:90 does not raise acct-a past its own JSON 80% (85% refused)"
+printf 'acct-a:85\n' > "$(cfg_own lighthouse/week-finish-hard-max)"
+printf 'acct-a:92\n' > "$(cfg_own lighthouse/week-max-finish)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 80"
+check "$(ACCOUNT_NOW=$TUE ALPF --overdraw --job e) $(field "['account']")" "0 acct-a" "…live lighthouse/week-finish-hard-max 85% overrides JSON 80% and alias week-max-finish 92%"
+check "$(grep -c 'both set' "$T/alp.err")" 0 "…alias notes stay quiet under --json (a caller may parse stderr merged in)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 88"
+check "$(ACCOUNT_NOW=$TUE ALPF --job f)" 3 "…88% ≥ 85% refused (week-finish-hard-max 85% wins over alias week-max-finish 92%)"
+
+# 4. week_lend_hard_max: hard lend bar (lifted by neither week pace nor --overdraw; bad value lends nothing)
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 25, "week_hard_max": 70, "week_lend_hard_max": 30, "window_soft_max": 70}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "overdraw": false,
+   "rules": {"week_soft_max": 95, "week_hard_max": 98}}]}
+EOF
+alp_clean
+echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-a"]}}' > "$ALP_TF"
+use "$PA" "10 35"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --repo "$PR/acme-one" --json) $(field "['account']")" "0 acct-a" "week_lend_hard_max: own tenant repo at 35% passes on week pace"
+check "$(ACCOUNT_NOW=$SAT ALP pick --repo "$PR/app" --json)" 3 "…other repo at 35% ≥ 30% refused even on Saturday (week pace 98% never lifts lend bar)"
+has "$T/out" "lend bar: past it, acme's work only" "…naming lend bar refusal"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/app" --overdraw --json)" 3 "…and --overdraw never lifts past week_lend_hard_max (even when week_soft_max 25 < lend 30)"
+has "$T/out" "lend bar: past it, acme's work only" "…overdraw keeps lend bar refusal"
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 40, "week_lend_hard_max": "nope"}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-a"]}}' > "$ALP_TF"
+use "$PA" "10 5"; use "$PP" "10 10"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/app" --json) $(field "['account']")" "0 acct-p" "bad week_lend_hard_max narrows to lending nothing"
+
+# 5. Window pair (window_soft_max / window_hard_max): margin lowers soft, 5h pace lifts soft, hard (default 90) never passed
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 80, "window_soft_max": 70}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95, "window_soft_max": 85, "window_hard_max": 90}}]}
+EOF
+alp_clean; use "$PA" "65 10"; use "$PP" "10 99"; resets "$PA" "$WED" 240
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "window_soft_max: 65% ≤ 70% runs even when 5h pace is 20%"
+echo "{\"at\": $WED, \"window\": \"five_hour\", \"resets_at\": $(python3 -c "print($WED - 3600)")}" > "$PA/exhaustion.jsonl"
+rm -f "$PA/usage-probe.json"
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "exhaustion margin lowers window_soft_max (70 - 10 = 60%): 65% refused at pace 20%"
+has "$T/out" "5h 65% ≥ 60%, 10 points of margin after an exhaustion, over pace 20%" "…naming lowered soft window and pace"
+alp_clean; use "$PA" "75 10"; use "$PP" "10 99"; resets "$PA" "$WED" 45
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "window_soft_max: 75% > 70% lifted by 5h pace 85% (< default window_hard_max 90%)"
+has "$T/out" "5h 75% under pace 85% (soft 70%, hard 90%)" "…naming 5h pace, soft 70% and hard 90%"
+alp_clean; use "$PA" "91 10"; use "$PP" "10 99"; resets "$PA" "$WED" 10
+check "$(ACCOUNT_NOW=$WED ALP pick --overdraw --json)" 3 "window_hard_max (default 90): 91% refused even when 5h pace is 97% and --overdraw is passed"
+has "$T/out" "5h 91% ≥ 90% (window hard ceiling; under pace 97%)" "…naming window hard ceiling 90%"
+printf 'acct-a:95\n' > "$(cfg_own lighthouse/window-hard-max)"
+rm -f "$PA/usage-probe.json"
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "live lighthouse/window-hard-max 95% raises the hard window ceiling"
+printf 'acct-a:60\n' > "$(cfg_own lighthouse/window-hard-max)"
+printf 'acct-a:80\n' > "$(cfg_own lighthouse/window-soft-max)"
+rm -f "$PA/usage-probe.json"; use "$PA" "65 10"; resets "$PA" "$WED" 10
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "live window-hard-max 60% caps a higher window-soft-max 80% (65% ≥ 60% refused)"
+has "$T/out" "5h 65% ≥ 60% (window hard ceiling; under pace 97%)" "…naming window hard ceiling 60%"
+
+# 6. Aliases & both old and new set: new wins, said once on stderr (JSON, reserve, budgets.json, and live)
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 45, "week_max": 85, "window_soft_max": 60, "window_max": 80, "free_below": 75,
+             "window_hard_max": 88, "pace_headroom": 5, "week_lend_hard_max": 30, "lend_max": 60,
+             "reserve": {"day": "Saturday", "week_soft_max": 65, "week_max": 95}}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-a"]}}' > "$ALP_TF"
+use "$PA" "10 50"; use "$PP" "10 99"; echo '"2026-10-14T20:00:00+00:00"' > "$PA/stub-week-resets"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" --json)" 3 "both old and new JSON keys: week_soft_max 45 wins over week_max 85 (50% refused)"
+ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" >/dev/null   # without --json the alias notes say themselves
+check "$(grep -F -c '(acct-pairs.json): week_soft_max and alias week_max both set; week_soft_max wins' "$T/alp.err")" 1 "…week_soft_max conflict said once on stderr"
+check "$(grep -c 'window_soft_max and alias window_max, free_below both set; window_soft_max wins' "$T/alp.err")" 1 "…window_soft_max conflict said once on stderr"
+check "$(grep -c 'window_hard_max and alias pace_headroom both set; window_hard_max wins' "$T/alp.err")" 1 "…window_hard_max conflict said once on stderr"
+check "$(grep -c 'week_lend_hard_max and alias lend_max both set; week_lend_hard_max wins' "$T/alp.err")" 1 "…week_lend_hard_max conflict said once on stderr"
+check "$(grep -c 'reserve): week_soft_max and alias week_max both set; week_soft_max wins' "$T/alp.err")" 1 "…reserve conflict said once on stderr"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 70"; echo '"2026-10-14T20:00:00+00:00"' > "$PA/stub-week-resets"
+check "$(ACCOUNT_NOW=$SAT ALP pick --repo "$PR/acme-one" --json)" 3 "…on Saturday reserve.week_soft_max 65 wins over reserve.week_max 95 (70% refused)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 35"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/app" --json)" 3 "…week_lend_hard_max 30 wins over lend_max 60 (35% refused)"
+rm -f "$PA/usage-probe.json"; use "$PA" "65 10"; resets "$PA" "$TUE" 240
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" --json)" 3 "…window_soft_max 60 wins over window_max 80 and free_below 75 (65% refused at pace 20%)"
+rm -f "$PA/usage-probe.json"; use "$PA" "90 10"; resets "$PA" "$TUE" 10
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" --json)" 3 "…window_hard_max 88 wins over pace_headroom 5 (90% refused at pace 97%)"
+
+# Legacy live lighthouse/week-max: own line hard (neither pace nor overdraw passes), *: soft (pace and overdraw pass); new live keys win over old
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf '*:40\n' > "$(cfg_own lighthouse/week-max)"
+use "$PA" "10 50"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "old live lighthouse/week-max *:40 is soft: Wednesday pace 57% lifts 50%"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json) $(field "['account']")" "0 acct-a" "…and --overdraw lifts *:40 on Tuesday"
+alp_clean; printf 'acct-a:40\n' > "$(cfg_own lighthouse/week-max)"
+use "$PA" "10 50"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "old live lighthouse/week-max acct-a:40 is hard: neither Saturday pace 98% nor --overdraw passes it"
+printf '*:60\n' > "$(cfg_own lighthouse/week-soft-max)"
+printf '*:30\n' > "$(cfg_own lighthouse/week-max)"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 50"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json) $(field "['account']")" "0 acct-a" "both live week-soft-max *:60 and week-max *:30: week-soft-max wins"
+ACCOUNT_NOW=$TUE ALP pick >/dev/null
+check "$(grep -c 'lighthouse/week-soft-max and alias lighthouse/week-max \*: both set; lighthouse/week-soft-max wins' "$T/alp.err")" 1 "…live week-soft-max conflict said once on stderr"
+alp_clean
+printf 'acct-a:70\n' > "$(cfg_own lighthouse/week-hard-max)"
+printf 'acct-a:40\n' > "$(cfg_own lighthouse/week-max)"
+printf 'acct-a:50\n' > "$(cfg_own lighthouse/overdraw-max)"
+use "$PA" "10 60"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json) $(field "['account']")" "0 acct-a" "both live week-hard-max 70 and own week-max 40 / overdraw-max 50: week-hard-max wins"
+check "$(ACCOUNT_NOW=$TUE ACCOUNTS_FILE="$ALP_AF" ACCOUNT_BUDGETS="$ALP_BF" TENANTS_FILE="$ALP_TF" python3 "$B/account" pick --overdraw --json 2>&1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["account"])' 2>&1)" "acct-a" "…and pick --json with stderr merged still parses: the alias notes stay quiet (aurora's scope pass reads it so)"
+ACCOUNT_NOW=$TUE ALP pick --overdraw >/dev/null
+check "$(grep -c 'lighthouse/week-hard-max and alias lighthouse/week-max acct-a: both set; lighthouse/week-hard-max wins' "$T/alp.err")" 1 "…live week-hard-max vs week-max said once on stderr"
+check "$(grep -c 'lighthouse/week-hard-max and alias lighthouse/overdraw-max both set; lighthouse/week-hard-max wins' "$T/alp.err")" 1 "…live week-hard-max vs overdraw-max said once on stderr"
+
+# A login's own legacy week-max line stays hard beside the new keys (the landing review, 2026-11-07): a JSON
+# week_hard_max never lifts past it nor replaces it, and a week-soft-max line, own or *:, may only lower it
+alp_clean; printf 'acct-a:40\n' > "$(cfg_own lighthouse/week-max)"
+printf '{"*": {"week_hard_max": 70}}\n' > "$ALP_BF"
+use "$PA" "10 55"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json)" 3 "own week-max acct-a:40 with budgets '*' week_hard_max 70: --overdraw never lifts 55% past the own line"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "…nor Saturday's week pace with --overdraw"
+alp_clean; printf 'acct-a:80\n' > "$(cfg_own lighthouse/week-max)"
+printf '{"*": {"week_hard_max": 70}}\n' > "$ALP_BF"
+use "$PA" "10 75"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json) $(field "['account']")" "0 acct-a" "own week-max acct-a:80 stands over budgets '*' week_hard_max 70 (75% runs), as a live week-hard-max does"
+alp_clean; printf 'acct-a:41\n' > "$(cfg_own lighthouse/week-max)"
+printf '*:60\n' > "$(cfg_own lighthouse/week-soft-max)"
+use "$PA" "10 55"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "own week-max acct-a:41 beside week-soft-max *:60: the own line stands (55% refused)"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "…and stays unlifted by Saturday's pace and --overdraw"
+ACCOUNT_NOW=$SAT ALP pick --overdraw >/dev/null
+check "$(grep -c 'lighthouse/week-soft-max and alias lighthouse/week-max acct-a: both set; the lower stands' "$T/alp.err")" 1 "…both set said once on stderr"
+alp_clean; printf 'acct-a:41\n' > "$(cfg_own lighthouse/week-max)"
+printf 'acct-a:30\n' > "$(cfg_own lighthouse/week-soft-max)"
+use "$PA" "10 35"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "own week-soft-max acct-a:30 lowers the own week-max 41 (35% refused, unlifted)"
+alp_clean; printf 'acct-a:50\n' > "$(cfg_own lighthouse/week-max)"
+printf '*:95\n' > "$(cfg_own lighthouse/week-hard-max)"
+use "$PA" "10 60"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --overdraw --json)" 3 "a fleet week-hard-max *:95 never supersedes the own week-max acct-a:50 (60% refused, unlifted)"
+ACCOUNT_NOW=$SAT ALP pick --overdraw >/dev/null
+check "$(grep -c 'both set; lighthouse/week-hard-max wins' "$T/alp.err")" 0 "…and no 'week-hard-max wins' note for a *: line"
+# A fleet week-hard-max *: line never widens a login's own overdraw-max line (the landing review, 2026-11-07, pick A):
+# the lift stops at the lower of the two, as a fleet line never stands over a login's own
+alp_clean; printf 'acct-a:60\n' > "$(cfg_own lighthouse/overdraw-max)"
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"week_max": 50}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+use "$PA" "10 70"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json)" 3 "own overdraw-max acct-a:60: --overdraw never lifts 70%"
+printf '*:98\n' > "$(cfg_own lighthouse/week-hard-max)"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json)" 3 "…nor once a fleet week-hard-max *:98 is set"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 55"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json) $(field "['account']")" "0 acct-a" "…while 55% lifts, to the own line's 60"
+has "$T/out" "to the overdraw ceiling 60%" "…said as the own overdraw-max's ceiling"
+ACCOUNT_NOW=$TUE ALP pick --overdraw >/dev/null
+check "$(grep -c 'week-hard-max and alias lighthouse/overdraw-max both set' "$T/alp.err")" 0 "…and no 'week-hard-max wins' note for a fleet line beside an own overdraw-max"
+
+# A login labelled `read` with a bad finish line never voids another row's finish ceiling: the said sets' markers are
+# tuples no label equals (the landing review, 2026-11-07)
+alp_clean; printf 'read:abc\nacct-a:97\n' > "$(cfg_own lighthouse/week-max-finish)"
+cat > "$T/said.py" <<'PY2'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("acct_said", sys.argv[1]); spec = importlib.util.spec_from_loader("acct_said", ld)
+m = importlib.util.module_from_spec(spec); sys.argv = ["account"]; ld.exec_module(m)
+x = {"label": "acct-a", "rules": {}, "own_rules": []}
+r = {"label": "read", "rules": {}, "own_rules": []}
+print(m.finish_hard(x, "week ceiling"), m.finish_hard(r, "week ceiling"), m.finish_hard(x, "week ceiling"))
+PY2
+check "$(python3 "$T/said.py" "$B/account" 2>/dev/null | awk '{print $1, $3}')" "97 97" "a login named read with a bad finish line leaves acct-a's finish ceiling 97"
+
+# A budget's free_below alone never drops a row's window_soft_max (the landing review, 2026-11-07, pick A): the row
+# keeps its soft line and the default hard 90, never a flat window to 100
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"week_soft_max": 80, "window_soft_max": 50}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf '{"acct-a": {"free_below": 70}}\n' > "$ALP_BF"
+use "$PA" "95 10"; use "$PP" "10 99"; resets "$PA" "$WED" 240
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "registry window_soft_max 50 with a budget's free_below 70: 5h 95% refused, never a flat window to 100"
+
+# A bad own soft line fails closed both ways (the landing review's rounds 2 and 3, 2026-11-07): the lower of the *: line
+# and the row's own rule serves (budgets.json * included, 100 where none is set), and a *: window line keeps the pair
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf 'acct-a:6O\n*:60\n' > "$(cfg_own lighthouse/week-soft-max)"
+use "$PA" "10 80"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "week-soft-max acct-a:6O beside *:60, a row with no rule: *:60 serves (80% refused)"
+has "$T/alp.err" "the lower of its \`*:\` line and" "…said on stderr"
+alp_clean; printf 'acct-a:5O\n*:50\n' > "$(cfg_own lighthouse/window-soft-max)"
+use "$PA" "95 10"; use "$PP" "10 99"; resets "$PA" "$WED" 240
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "window-soft-max acct-a:5O beside *:50: the pair stays on (5h 95% refused at hard 90)"
+alp_clean; printf '{"*": {"week_soft_max": 40}}\n' > "$ALP_BF"
+printf 'acct-a:4O\n*:95\n' > "$(cfg_own lighthouse/week-soft-max)"
+use "$PA" "10 60"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "week-soft-max acct-a:4O beside *:95 with budgets * week_soft_max 40: the lower 40 judges (60% refused)"
+# …compared with what the row falls to: an old-key window row's free_below floor is no reason to decline the *: line
+# (the landing review's round 4, 2026-11-07)
+alp_clean; printf '{"*": {"window_max": 50, "free_below": 80}}\n' > "$ALP_BF"
+printf 'acct-a:6O\n*:60\n' > "$(cfg_own lighthouse/window-soft-max)"
+use "$PA" "70 10"; use "$PP" "10 99"; resets "$PA" "$WED" 120
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "window-soft-max acct-a:6O beside *:60 over budgets * window_max 50 / free_below 80: *:60 judges (5h 70% refused)"
+
+# A ceiling rule that is present but no number refuses the row (round 4, pick A: a narrowing key never reads as its default)
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"week_soft_max": "40"}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; use "$PA" "10 20"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --overdraw --json)" 3 "registry week_soft_max \"40\": the row is refused at 20%, the overdraw included"
+has "$T/out" "rules.week_soft_max '40' is not a number" "…the refusal names the key"
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"window_soft_max": 40, "window_hard_max": "50"}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; use "$PA" "20 10"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "registry window_hard_max \"50\": the row is refused at 5h 20%"
+
+# A fleet week-finish-hard-max *: line never stands over the login's own week-max-finish line (round 4)
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf '{"*": {"week_soft_max": 70}}\n' > "$ALP_BF"
+printf 'acct-a:80\n' > "$(cfg_own lighthouse/week-max-finish)"
+printf '*:95\n' > "$(cfg_own lighthouse/week-finish-hard-max)"
+use "$PA" "10 90"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALPF --job r4)" 3 "own week-max-finish 80 beside fleet week-finish-hard-max *:95: a finish at 90% refused"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 75"
+check "$(ACCOUNT_NOW=$TUE ALPF --job r4b) $(field "['account']")" "0 acct-a" "…while 75% passes under the own 80"
+
+# A budget's free_below keeps its floor beside a lower layer's window_soft_max (the landing review's round 3, pick A):
+# it runs below the floor whatever the pace, the soft line and its hard 90 kept
+alp_clean; printf '{"*": {"window_soft_max": 50}, "acct-a": {"free_below": 80}}\n' > "$ALP_BF"
+use "$PA" "60 10"; use "$PP" "10 99"; resets "$PA" "$WED" 240
+check "$(ACCOUNT_NOW=$WED ALP pick --json) $(field "['account']")" "0 acct-a" "budgets row free_below 80 over budgets * window_soft_max 50: 5h 60% runs"
+rm -f "$PA/usage-probe.json"; use "$PA" "92 10"
+check "$(ACCOUNT_NOW=$WED ALP pick --json)" 3 "…and 5h 92% is refused at the hard 90"
+
+# A fleet week-hard-max *: beside a fleet overdraw-max *: still says which wins (outside --json)
+alp_clean; printf '*:98\n' > "$(cfg_own lighthouse/week-hard-max)"; printf '*:60\n' > "$(cfg_own lighthouse/overdraw-max)"
+use "$PA" "10 55"; use "$PP" "10 99"
+ACCOUNT_NOW=$TUE ALP pick --overdraw >/dev/null
+check "$(grep -c 'week-hard-max and alias lighthouse/overdraw-max both set; lighthouse/week-hard-max wins' "$T/alp.err")" 1 "fleet week-hard-max *:98 beside fleet overdraw-max *:60: the note says week-hard-max wins"
+
+# Week pace honours an own overdraw-max line under a fleet week-hard-max *: (the landing review's round 2)
+alp_clean; printf 'acct-a:60\n' > "$(cfg_own lighthouse/overdraw-max)"; printf '*:98\n' > "$(cfg_own lighthouse/week-hard-max)"
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"week_max": 50}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+use "$PA" "10 70"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "Saturday's pace never lifts 70% past the own overdraw-max 60 under a fleet *:98"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 55"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json) $(field "['account']")" "0 acct-a" "…while 55% runs under pace"
+# A reserve's ceiling stays unliftable on a row with its own legacy week-max line, as before the pairs
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_max": 80, "reserve": {"last_hours": 24, "week_max": 90}}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf 'acct-a:50\n' > "$(cfg_own lighthouse/week-max)"
+use "$PA" "10 93"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "reserve 90 in the last 24 h on a row with its own week-max line: 93% refused, Saturday's pace no lift"
+# …and inside the reserve week_hard_max still caps it: the own line no longer stands in its place there (round 3, pick A)
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_max": 80, "week_hard_max": 70, "reserve": {"day": "Saturday", "week_max": 95}}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf 'acct-a:50\n' > "$(cfg_own lighthouse/week-max)"
+use "$PA" "10 75"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "Saturday reserve 95 with week_hard_max 70 and an own week-max line: 75% refused at the hard max"
+has "$T/out" "(week hard ceiling)" "…naming the week hard ceiling"
+# A login's own week-hard-max line supersedes its own week-max line, and the week-max *: line then serves as soft
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf 'acct-a:50\n*:60\n' > "$(cfg_own lighthouse/week-max)"
+printf 'acct-a:90\n' > "$(cfg_own lighthouse/week-hard-max)"
+use "$PA" "10 70"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "own week-hard-max 90 supersedes own week-max 50, and week-max *:60 serves: 70% refused on Tuesday"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json) $(field "['account']")" "0 acct-a" "…and Saturday's pace lifts it under the hard 90"
+# In a reserve with a tightening budget, an own week-soft-max line may only lower the own week-max line
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_max": 80, "reserve": {"day": "Saturday", "week_max": 95}}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf '{"acct-a": {"week_max": 60}}\n' > "$ALP_BF"
+printf 'acct-a:40\n' > "$(cfg_own lighthouse/week-max)"
+printf 'acct-a:70\n' > "$(cfg_own lighthouse/week-soft-max)"
+use "$PA" "10 50"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json)" 3 "Saturday reserve on a budget-tightened row: own week-soft-max 70 never raises it above the own week-max 40 (50% refused)"
+# A finish never gets less than a build of the same row: week pace runs a build past week_max 80, so a finish line 85 never refuses it
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA", "rules": {"week_max": 80}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf 'acct-a:85\n' > "$(cfg_own lighthouse/week-max-finish)"
+use "$PA" "10 90"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$SAT ALP pick --json) $(field "['account']")" "0 acct-a" "build: week 90% past week_max 80 runs under Saturday's pace"
+check "$(ACCOUNT_NOW=$SAT ALPF --repo "$PR/app") $(field "['account']")" "0 acct-a" "…and the receipted finish of the same row runs too, though its finish line is 85"
+
+# An implicit row's ORCA_ROW keys count as its own: a fleet *: week-max or finish line never raises it past week_max 90
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-o", "provider": "claude", "home": "$PA", "implicit": true,
+   "rules": {"week_max": 90, "window_max": 50, "free_below": 70}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true, "rules": {"week_soft_max": 95}}]}
+EOF
+alp_clean; printf '*:95\n' > "$(cfg_own lighthouse/week-max)"
+use "$PA" "10 92"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALP pick --json)" 3 "implicit row (ORCA_ROW week_max 90) under week-max *:95: 92% refused, as before the pairs"
+alp_clean; printf '*:97\n' > "$(cfg_own lighthouse/week-max-finish)"
+use "$PA" "10 92"; use "$PP" "10 99"
+check "$(ACCOUNT_NOW=$TUE ALPF --repo "$PR/app")" 3 "…and a *:97 week-max-finish line never raises its finish"
+
+# 7. Addendum fixture: budgets.json '*' global defaults + account-specific overrides (budgets row > budgets * > registry row > default)
+alp_clean
+cat > "$ALP_AF" <<EOF
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "$PA",
+   "rules": {"week_soft_max": 60, "window_soft_max": 50}},
+  {"label": "acct-b", "provider": "claude", "home": "$PB",
+   "rules": {"week_soft_max": 35}},
+  {"label": "acct-p", "provider": "claude", "home": "$PP", "primary": true,
+   "rules": {"week_soft_max": 95}}]}
+EOF
+cat > "$ALP_BF" <<'EOF'
+{"*": {"week_soft_max": 40, "week_hard_max": 70, "week_finish_hard_max": 80, "week_lend_hard_max": 30, "window_soft_max": 70, "window_hard_max": 90},
+ "acct-b": {"week_soft_max": 55, "week_hard_max": 85}}
+EOF
+echo '{"acme": {"repos": ["acme-*"], "logins": ["acct-a"]}, "beta": {"repos": ["beta-*"], "logins": ["acct-b"]}}' > "$ALP_TF"
+use "$PA" "65 50"; use "$PB" "10 50"; use "$PP" "10 99"; resets "$PA" "$TUE" 240
+# On Tuesday (pace 39%): acct-a gets '*' week_soft_max 40 (overriding registry 60 -> 50% refused), while acct-b gets row override 55 (50% < 55% -> picked!), and zero unmatched-label stderr for '*'
+ALP pick --repo "$PR/beta-one" >/dev/null
+check "$(grep -c 'no login row' "$T/alp.err")" 0 "budgets.json '*' emits zero unmatched-label warning"
+rm -f "$PA/usage-probe.json" "$PB/usage-probe.json"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" --json)" 3 "budgets.json '*' week_soft_max 40 overrides registry row's 60 (acct-a at 50% refused on Tuesday)"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/beta-one" --json) $(field "['account']")" "0 acct-b" "budgets.json row override (acct-b week_soft_max 55) overrides '*' 40"
+rm -f "$PA/usage-probe.json"; use "$PA" "65 35"; resets "$PA" "$TUE" 240
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/acme-one" --json) $(field "['account']")" "0 acct-a" "budgets.json '*' window_soft_max 70 overrides registry row's 50 (65% ≤ 70% passes)"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/app" --overdraw --json)" 3 "budgets.json '*' week_lend_hard_max 30 holds both tenant logins on non-tenant repo, even with --overdraw"
+rm -f "$PA/usage-probe.json"; use "$PA" "10 75"
+check "$(ACCOUNT_NOW=$TUE ALPF --repo "$PR/acme-one") $(field "['account']")" "0 acct-a" "budgets.json '*' week_finish_hard_max 80 raises receipted finish ceiling past '*' week_hard_max 70"
+cat > "$ALP_BF" <<'EOF'
+{"*": {"week_soft_max": 40, "week_hard_max": 70, "week_finish_hard_max": 80, "week_lend_hard_max": 30, "window_soft_max": 70, "window_hard_max": 90},
+ "acct-b": {"week_soft_max": 55, "week_hard_max": 85, "week_lend_hard_max": 60}}
+EOF
+rm -f "$T/.acct-pairs.budgets.last"
+check "$(ACCOUNT_NOW=$TUE ALP pick --repo "$PR/app" --json) $(field "['account']")" "0 acct-b" "budgets.json row week_lend_hard_max 60 overrides '*' 30"
+alp_clean; rm_own "$PA" "$PB" "$PP" "$ALP_AF"
 
 echo "agy-pick-orca: pick --provider antigravity judges Orca's card on this host (2026-11-06)"
 AG1="$T/ag-one"; AG2="$T/ag-two"; mkdir -p "$AG1" "$AG2"
@@ -3217,6 +4669,7 @@ SH
 chmod +x "$T/orca-ag"
 check "$("$T/orca-ag" account list >/dev/null 2>&1; echo $?)" 2 "the orca stub refuses arguments without --json"
 orca_ag_card() {   # FH WK UPDATED_OFFSET_S FH_RESET_OFFSET_S [STATUS [ERR]]
+  [ "${KEEP_SEEN:-0}" = 1 ] || rm -f "$T/orca-ag.seen"
   python3 - "$T/orca-ag.json" "$WED" "$@" <<'PY'
 import json, sys
 out, wed, fh, wk, upd, fhr = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
@@ -3251,7 +4704,7 @@ reset; use "$S1" "10 10"; use "$P1" "10 10"; echo "13 10080" > "$CXH/stub-limits
 # signed in on their own: an earlier block's lo_reset (stuck-ships S2) removes the stub-login files
 echo t@example.com > "$S1/stub-login"; echo p@example.com > "$P1/stub-login"
 rm -f "$T/orca-ag.calls" "$T/orca-ag.down" "$T/orca-ag.seen"
-AP() { GEMINI_CLI_HOME="${AGRUN:-$AG1}" CODEX_HOME="$CXH" REGATTA_CONFIG="$T/cfg-vt" TENANTS_FILE="${AG_TENANTS:-$T/vt/open.json}" \
+AP() { agy_on "$AG1"; GEMINI_CLI_HOME="${AGRUN:-$AG1}" CODEX_HOME="$CXH" REGATTA_CONFIG="$T/cfg-vt" TENANTS_FILE="${AG_TENANTS:-$T/vt/open.json}" \
   ACCOUNTS_FILE="${AG_ACCTS:-$ACCOUNTS_FILE.agp}" ACCOUNT_CODEX="$T/codex" ACCOUNT_ORCA="$T/orca-ag" \
   ACCOUNT_ORCA_SEEN="$T/orca-ag.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" ORCA_AG_CALLS="$T/orca-ag.calls" \
   ORCA_AG_DOWN="$T/orca-ag.down" ORCA_AG_JSON="$T/orca-ag.json" ACCOUNT_NOW=$WED A "$@"; }
@@ -3310,14 +4763,15 @@ has "$T/out" "limits unknown (Orca's antigravity reading has a future timestamp)
 
 # Headless Orca (orca_read_any false), card error, and Orca down: each fails closed, ignoring any fresh ORCA_SEEN
 orca_ag_card 0 26 -300 14400
-AP pick --provider antigravity --repo "$PR/app" --json > /dev/null   # seeds a fresh ORCA_SEEN
+WED_SEED=$(python3 -c "print($WED - 120)")
+WED=$WED_SEED AP pick --provider antigravity --repo "$PR/app" --json > /dev/null   # seeds a fresh ORCA_SEEN (>CACHE_S ago, <ORCA_MAX_AGE_S)
 cat > "$T/orca-ag.json" <<'J'
 {"ok": true, "result": {"rateLimits": {"claude": null, "antigravity": null,
   "cursor": {"provider": "cursor", "status": "unavailable", "usageMetadata": {"failureKind": "missing-credentials"}}}}}
 J
 check "$(AP pick --provider antigravity --repo "$PR/app" --json)" 3 "a headless Orca (orca_read_any false): refused, fresh ORCA_SEEN notwithstanding"
 has "$T/out" "limits unknown (Orca listed no agent's reading: headless or not ready)" "…with the headless reason"
-orca_ag_card 0 26 -300 14400 error "token expired"
+KEEP_SEEN=1 orca_ag_card 0 26 -300 14400 error "token expired"
 check "$(AP pick --provider antigravity --repo "$PR/app" --json)" 3 "an errored Antigravity card while another agent is ok: refused"
 has "$T/out" "limits unknown (Orca's antigravity card: token expired)" "…with Orca's card error"
 : > "$T/orca-ag.down"
@@ -3385,6 +4839,1347 @@ check "$(wc -l < "$T/orca-ag.calls" | tr -d ' ')" "0" "…without calling Orca"
 check "$(AP pick --repo "$PR/app" --json) $(field "['account'], d['provider']")" "0 spare claude" "Claude pick alongside the agy row: unchanged"
 check "$(AP pick --provider codex --repo "$PR/app" --json) $(field "['account'], d['provider']")" "0 codex-own codex" "Codex pick alongside the agy row: unchanged"
 check "$(wc -l < "$T/orca-ag.calls" | tr -d ' ')" "0" "…neither called Orca"
+
+# Combined: when both `agy` and Orca are present, live `agy -p /quota` wins over a stale Orca card, and Orca's fresh card backs up a failing `agy`
+orca_ag_card 99 99 -7200 14400
+rm -f "$AG1/usage-probe.json" "$AG1/stub-mode" "$T/orca-ag.seen"
+python3 - "$AG1/stub-quota.json" "$WED" <<'PY'
+import datetime as dt, json, sys
+out, wed = sys.argv[1], int(float(sys.argv[2]))
+iso = lambda d: dt.datetime.fromtimestamp(wed + d, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"status": "completed", "command": {"name": "quota", "data": {"description": "Google AI Pro", "groups": [
+    {"name": "Gemini Models", "buckets": [
+        {"id": "g5", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False, "remaining_fraction": 0.90, "reset_time": iso(7200)},
+        {"id": "gw", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False, "remaining_fraction": 0.80, "reset_time": iso(259200)}]}]}}},
+    open(out, "w"))
+PY
+: > "$T/orca-ag.calls"
+check "$(ACCOUNT_AGY="$T/agy-probe" AP pick --provider antigravity --repo "$PR/app" --json) $(field "['account']") $(wc -l < "$T/orca-ag.calls" | tr -d ' ')" \
+  "0 agy-a 0" "both agy and Orca present: live agy probe answers directly without calling a stale Orca"
+python3 -c 'import json,sys; p,t=sys.argv[1],int(float(sys.argv[2])); d=json.load(open(p)); d["at"]=t-3600; json.dump(d,open(p,"w"))' "$AG1/usage-probe.json" "$WED"
+echo fail > "$AG1/stub-mode"
+orca_ag_card 0 95 -120 14400
+check "$(ACCOUNT_AGY="$T/agy-probe" AP pick --provider antigravity --repo "$PR/app" --json)" 3 \
+  "…when agy -p /quota fails and Orca's fresh card is over ceiling (95%), live pick refuses"
+check "$(ACCOUNT_AGY="$T/agy-probe" AP pick --provider antigravity --repo "$PR/app" --cached --json)" 3 \
+  "…and --cached honours the newer Orca reading over the older usage-probe.json"
+check "$(ACCOUNT_AGY="$T/agy-probe" AP check)" 0 "…account check passes when Orca's card is newer than usage-probe.json"
+has "$T/out" "agy-a: antigravity, picks from Orca's card; Orca card 2 min old" "…and check names the newer Orca card's age, not the hour-old probe"
+rm -f "$AG1/usage-probe.json"
+orca_ag_card 0 26 -300 14400
+check "$(ACCOUNT_AGY="$T/agy-probe" AP pick --provider antigravity --repo "$PR/app" --json) $(field "['account']")" \
+  "0 agy-a" "…when agy -p /quota fails and Orca's fresh card has room, it backs agy up"
+rm -f "$AG1/stub-mode" "$AG1/usage-probe.json"
+
+echo "fix-agy-account-row: email match, Drive-backed logins.json, cache validation, and cmd_limits (2026-11-07)"
+# F3: signed-in email mismatch in agy.log or cached usage-probe.json refuses live and --cached (even on tenant/confined); parked row yields
+ag_clean; ag_fixture both 0.80 0.84 7200
+printf 'Info 2026-10-07T12:00:00Z Headless auth: authenticated as "other-agy-id"\n' > "$AG_HOME/antigravity-cli/logs/agy.log"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json)" 3 "agy.log signed in as another login: live pick refuses"
+has "$T/out" "agy is signed in as other-agy-id, not acct-agy-id (acct-agy)" "…naming signed-in vs expected email"
+check "$(AGR pick --provider antigravity --repo "$PR/autopilot-one" --cached --json)" 3 \
+  "…and --cached on the tenant's confined repo refuses too (never unread_own fallback)"
+printf 'Info 2026-10-07T12:00:00Z Headless auth: authenticated as "ACCT-AGY-ID"\n' > "$AG_HOME/antigravity-cli/logs/agy.log"
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "…case-insensitive email match passes"
+: > "$AG_HOME/antigravity-cli/logs/agy.log"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["limits"]["email"]="stale-other-id"; json.dump(d,open(p,"w"))' "$AG_HOME/usage-probe.json"
+check "$(AGR pick --provider antigravity --repo "$PR/autopilot-one" --cached --json)" 3 \
+  "cached usage-probe.json stamped with another email: refused under --cached"
+has "$T/out" "agy is signed in as stale-other-id, not acct-agy-id (acct-agy)" "…naming the stamped email mismatch"
+printf 'Info 2026-10-07T12:00:00Z Headless auth: authenticated as "acct-agy-id"\n' > "$AG_HOME/antigravity-cli/logs/agy.log"
+ag_clean
+orca_ag_card 0 26 -300 14400
+check "$(AG_ACCTS="$ACCOUNTS_FILE.ag2p" AP limits --all --parked --json) $(python3 -c "import json; print([(o['label'], o['limits'] is not None) for o in json.load(open('$T/out'))])")" \
+  "0 [('agy-a', True), ('agy-b', False)]" "limits --all --parked: parked agy row beside enabled row gets limits=None, never duplicating the active gemini home"
+
+# F4: Drive-symlink logins.json: fail-closed with no copy outside claude-host, refreshed under claude-host, served from copy after, and corrupt plain file refused
+mkdir -p "$T/ag-ldrive"
+echo '{"logins": {"acct-agy": {"email": "acct-agy-id"}}}' > "$T/ag-ldrive/logins.json"
+ln -s "$T/ag-ldrive/logins.json" "$T/ag-logins-link.json"
+rm -f "$T/.ag-logins-link.json.last"
+ag_fixture both 0.80 0.84 7200
+AGL() { agy_on "$AG_HOME"; REGATTA_DRIVE_ROOTS="$T/ag-ldrive" REGATTA_CLAUDE_HOST="$1" GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" \
+  TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$T/ag-logins-link.json" ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
+  ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" ACCOUNT_NOW=$WED python3 "$B/account" "${@:2}" > "$T/out" 2>&1; echo $?; }
+check "$(AGL 0 pick --provider antigravity --repo "$PR/regatta" --json)" 3 \
+  "Drive-linked logins.json with no local copy outside claude-host: pick fails closed"
+has "$T/out" "ag-logins-link.json cannot be read outside claude-host" "…saying the local copy is missing"
+check "$(AGL 1 pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account'], d.get('email')")" \
+  "0 acct-agy acct-agy-id" "under claude-host: Drive link read and email returned"
+check "$(if test -f "$T/.ag-logins-link.json.last"; then echo 0; else echo 1; fi)" 0 "…and .logins.json.last refreshed beside the link"
+echo '{"logins": {"acct-agy": {"email": "changed-on-drive"}}}' > "$T/ag-ldrive/logins.json"
+check "$(AGL 0 pick --provider antigravity --repo "$PR/regatta" --cached --json) $(field "['account'], d.get('email')")" \
+  "0 acct-agy acct-agy-id" "outside claude-host: refreshed local copy answers without opening Drive"
+echo '{corrupt' > "$T/ag-logins-bad.json"
+check "$(agy_on "$AG_HOME"; ACCOUNT_LOGINS="$T/ag-logins-bad.json" GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" TENANTS_FILE="$AG_TEN" \
+  ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" ACCOUNT_NOW=$WED \
+  python3 "$B/account" pick --provider antigravity --repo "$PR/regatta" --cached --json > "$T/out" 2>&1; echo $?)" 3 \
+  "corrupt plain logins.json with no copy: pick fails closed rather than omitting email"
+ag_clean
+
+# F5: newer stale ORCA_SEEN supersedes older usage-probe.json under --cached; malformed usage-probe.json fields never raise TypeError
+python3 -c 'import json,sys; json.dump({"at": float(sys.argv[2])-7200, "limits": {"plan": "Pro", "five_hour": 5, "five_hour_resets": float(sys.argv[2])+7200, "seven_day": 20, "seven_day_resets": float(sys.argv[2])+86400, "locked": [], "kinds": ["five_hour", "seven_day"]}}, open(sys.argv[1], "w"))' "$AG1/usage-probe.json" "$WED"
+python3 -c 'import json,sys; json.dump({"antigravity": {"at": float(sys.argv[2])-3720, "limits": {"five_hour": 10, "seven_day": 95, "locked": []}}}, open(sys.argv[1], "w"))' "$T/orca-ag.seen" "$WED"
+check "$(AP pick --provider antigravity --repo "$PR/app" --cached --json)" 3 \
+  "newer ORCA_SEEN (62m old) past ORCA_MAX_AGE_S refuses rather than falling back to 2h-old usage-probe.json"
+has "$T/out" "limits unknown (cached Orca antigravity reading is 62 min old, > 60 min)" "…reporting the stale Orca card reason"
+rm -f "$T/orca-ag.seen"
+echo '{"at": null, "limits": {"five_hour": 10, "seven_day": 20}}' > "$AG1/usage-probe.json"
+check "$(AP pick --provider antigravity --repo "$PR/app" --cached --json)" 3 "malformed at: null in usage-probe.json: no TypeError, treated as unread"
+echo '{"at": 1700000000, "limits": "bad"}' > "$AG1/usage-probe.json"
+check "$(AP limits --all --cached --json) $(python3 -c "import json; print([o['limits'] for o in json.load(open('$T/out')) if o['label']=='agy-a'])")" \
+  "0 [None]" "malformed non-dict limits in usage-probe.json: no TypeError, treated as None"
+rm -f "$AG1/usage-probe.json"
+
+# F6: cmd_limits --hide provider, --hide antigravity:FAMILY on Orca fallback, orca_wake re-read, and here_providers
+orca_ag_card 0 26 -300 14400
+python3 - "$T/orca-ag.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); ag = d["result"]["rateLimits"]["antigravity"]
+ag["weekly"]["usedPercent"] = 85
+for b in ag["buckets"]:
+    if "Claude" in b["name"]:
+        b["usedPercent"] = 85
+json.dump(d, open(sys.argv[1], "w"))
+PY
+check "$(AP limits --all --orca --hide antigravity --json) $(python3 -c "import json; print([o['label'] for o in json.load(open('$T/out')) if o['provider']=='antigravity'])")" \
+  "0 []" "--hide antigravity hides both the registry row and Orca's card"
+check "$(AP limits --all --hide 'antigravity:Claude/GPT' --json) $(python3 -c "import json; print([(o['limits']['seven_day'], len(o['limits']['buckets'])) for o in json.load(open('$T/out')) if o['label']=='agy-a'])")" \
+  "0 [(26, 2)]" "--hide antigravity:Claude/GPT filters buckets and recomputes seven_day on an Orca-backed row"
+check "$(AG_ACCTS="$ACCOUNTS_FILE.aghost" AP limits --all --orca --json) $(python3 -c "import json; print([(o['label'], o.get('via'), o['limits'] is not None) for o in json.load(open('$T/out')) if o['provider']=='antigravity'])")" \
+  "0 [('agy-away', None, False), ('agy-wrong', None, False), ('antigravity', 'orca', True)]" \
+  "non-run_home rows with limits=None do not suppress Orca's live antigravity card"
+cat > "$T/orca-ag-wake" <<'SH'
+#!/bin/sh
+if [ "$1" = open ] && [ "$2" = --json ]; then
+  printf '%s\n' open >> "$ORCA_AG_OPENS"
+  cp "$ORCA_AG_FRESH" "$ORCA_AG_JSON"
+  printf '%s\n' '{"ok":true}'
+  exit 0
+fi
+exec "$ORCA_AG_LIST" "$@"
+SH
+chmod +x "$T/orca-ag-wake"
+orca_ag_card 0 26 -30 14400; cp "$T/orca-ag.json" "$T/orca-ag.fresh"
+orca_ag_card 0 26 -3720 14400
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["result"]["rateLimits"]["cursor"]["updatedAt"]=d["result"]["rateLimits"]["antigravity"]["updatedAt"]; json.dump(d,open(p,"w"))' "$T/orca-ag.json"
+rm -f "$T/orca-ag.wake" "$T/orca-ag.opens" "$T/orca-ag.seen"
+check "$(agy_on "$AG1"; CLAUDE_UNATTENDED= ACCOUNT_ORCA_WAKE="$T/orca-ag.wake" ACCOUNT_ORCA_WAKE_WAIT=6 ORCA_AG_OPENS="$T/orca-ag.opens" ORCA_AG_FRESH="$T/orca-ag.fresh" ORCA_AG_LIST="$T/orca-ag" \
+  ACCOUNT_ORCA="$T/orca-ag-wake" GEMINI_CLI_HOME="$AG1" CODEX_HOME="$CXH" REGATTA_CONFIG="$T/cfg-vt" TENANTS_FILE="$T/vt/open.json" \
+  ACCOUNTS_FILE="$ACCOUNTS_FILE.agp" ACCOUNT_CODEX="$T/codex" ACCOUNT_ORCA_SEEN="$T/orca-ag.seen" ACCOUNT_ORCA_FILE="$T/no-orca.json" \
+  ORCA_AG_CALLS="$T/orca-ag.calls" ORCA_AG_DOWN="$T/orca-ag.down" ORCA_AG_JSON="$T/orca-ag.json" ACCOUNT_NOW=$WED \
+  A limits --all --orca --json) $(python3 -c "import json; print([(o['label'], o.get('report', False), (o['limits'] or {}).get('seven_day')) for o in json.load(open('$T/out')) if o['provider']=='antigravity'])") $(wc -l < "$T/orca-ag.opens" | tr -d ' ')" \
+  "0 [('agy-a', False, 26)] 1" "limits --all --orca wakes a >60m unfocused Orca, populates agy-a's limits, and suppresses a duplicate card"
+
+echo "fix-agy-account-row-2: provider-scoped logins.json checks, share-only logins.json, ship email mismatch, and limits email refusal (2026-11-07)"
+# G1: Codex picks ignore unreadable/unseeded/share-only logins.json; Claude picks follow main's login guard (an unseeded link
+# outside claude-host refuses only the primary, a corrupt file refuses every row); share-only dict works for Antigravity too
+# while non-dict logins fails closed. The Claude homes are signed in, as the guard needs.
+mkdir -p "$T/f2-drive" "$T/f2-c1" "$T/f2-c2" "$T/f2-cx" "$T/f2-ag/antigravity-cli/logs"
+echo c@example.com > "$T/f2-c1/stub-login"
+echo p@example.com > "$T/f2-c2/stub-login"
+bare_login "$T/f2-c1/.claude.json" u-f2-c1 c@example.com
+bare_login "$T/f2-c2/.claude.json" u-f2-c2 p@example.com
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-30,"limits":{"five_hour":10,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[]}}, open(sys.argv[1],"w"))' "$T/f2-c1/usage-probe.json" "$WED"
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-30,"limits":{"five_hour":10,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[]}}, open(sys.argv[1],"w"))' "$T/f2-c2/usage-probe.json" "$WED"
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-30,"limits":{"plan":"pro","five_hour":10,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[]}}, open(sys.argv[1],"w"))' "$T/f2-cx/usage-probe.json" "$WED"
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-30,"limits":{"plan":"Pro","five_hour":10,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[],"kinds":["five_hour","seven_day"]}}, open(sys.argv[1],"w"))' "$T/f2-ag/usage-probe.json" "$WED"
+cat > "$T/f2-accounts.json" <<EOF
+{"accounts": [
+  {"label": "primary-c", "provider": "claude", "primary": true, "home": "$T/f2-c1", "rules": {"week_max": 90, "window_max": 80}},
+  {"label": "sib-c", "provider": "claude", "home": "$T/f2-c2", "email": "p@example.com", "rules": {"week_max": 90, "window_max": 80}},
+  {"label": "codex-main", "provider": "codex", "home": "$T/f2-cx", "rules": {"week_max": 90, "window_max": 80}},
+  {"label": "agy-row", "provider": "antigravity", "home": "$T/f2-ag", "rules": {"week_max": 90, "window_max": 80}}]}
+EOF
+echo '{}' > "$T/f2-tenants.json"
+echo '{"logins": {"agy-row": {"email": "g@example.com"}}}' > "$T/f2-drive/logins.json"
+ln -sf "$T/f2-drive/logins.json" "$T/f2-logins-link.json"
+rm -f "$T/.f2-logins-link.json.last" "$P1/account-ships.json"
+F2() { agy_on "$T/f2-ag"; REGATTA_DRIVE_ROOTS="$T/f2-drive" REGATTA_CLAUDE_HOST="${F2_HOST:-0}" GEMINI_CLI_HOME="$T/f2-ag" CODEX_HOME="$T/f2-cx" \
+  ACCOUNTS_FILE="${F2_ACCTS:-$T/f2-accounts.json}" TENANTS_FILE="${F2_TEN:-$T/f2-tenants.json}" ACCOUNT_LOGINS="${F2_LOGINS:-$T/f2-logins-link.json}" \
+  ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_ORCA_SEEN="$T/no-orca-seen.json" ACCOUNT_AGY="$T/no-agy-bin" \
+  ACCOUNT_NOW=$WED python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(F2 pick --provider claude --repo "$PR/app" --cached --json) $(field "['account']")" "0 sib-c" \
+  "unseeded Drive logins.json outside claude-host: the login guard refuses the primary, the Claude sibling is picked"
+check "$(F2 pick --provider codex --repo "$PR/app" --cached --json) $(field "['account']")" "0 codex-main" \
+  "unseeded Drive logins.json outside claude-host: Codex pick succeeds"
+echo '{"share": ["x@example.com"]}' > "$T/f2-share-only.json"
+check "$(F2_LOGINS="$T/f2-share-only.json" F2 pick --provider claude --repo "$PR/app" --cached --json) $(field "['account']")" "0 primary-c" \
+  "share-only logins.json without logins key: Claude pick succeeds"
+check "$(F2_LOGINS="$T/f2-share-only.json" F2 pick --provider codex --repo "$PR/app" --cached --json) $(field "['account']")" "0 codex-main" \
+  "share-only logins.json without logins key: Codex pick succeeds"
+check "$(F2_LOGINS="$T/f2-share-only.json" F2 pick --provider antigravity --repo "$PR/app" --cached --json) $(field "['account']")" "0 agy-row" \
+  "share-only logins.json without logins key: Antigravity pick treats missing logins as empty dict"
+echo '{"logins": []}' > "$T/f2-bad-shape.json"
+check "$(F2_LOGINS="$T/f2-bad-shape.json" F2 pick --provider antigravity --repo "$PR/app" --cached --json)" 3 \
+  "logins.json with non-dict logins value still fails closed for Antigravity"
+for bad in '{"email": ""}' '{"email": 42}' '"g@example.com"'; do
+  echo "{\"logins\": {\"agy-row\": $bad}}" > "$T/f2-bad-entry.json"
+  check "$(F2_LOGINS="$T/f2-bad-entry.json" F2 pick --provider antigravity --repo "$PR/app" --cached --json)" 3 \
+    "an Antigravity row's logins entry $bad that does not read: refused, as the login guard refuses a Claude row's"
+  has "$T/out" "its login cannot be checked" "…saying its login cannot be checked"
+done
+echo '{corrupt' > "$T/f2-corrupt.json"
+check "$(F2_LOGINS="$T/f2-corrupt.json" F2 pick --provider claude --repo "$PR/app" --cached --json)" 3 \
+  "corrupt logins.json: the login guard refuses every Claude row"
+has "$T/out" "its login cannot be checked" "…naming the logins file that does not read"
+cat > "$T/f2-accounts-disabled.json" <<EOF
+{"accounts": [
+  {"label": "primary-c", "provider": "claude", "primary": true, "enabled": false, "home": "$T/f2-c1", "rules": {"week_max": 90, "window_max": 80}},
+  {"label": "sib-c", "provider": "claude", "home": "$T/f2-c2", "email": "p@example.com", "rules": {"week_max": 90, "window_max": 80}}]}
+EOF
+printf '{"shipA": {"label": "primary-c", "at": %d}}\n' "${WED%.*}" > "$P1/account-ships.json"
+check "$(F2_ACCTS="$T/f2-accounts-disabled.json" F2_LOGINS="$T/f2-share-only.json" F2 pick --ship shipA --provider claude --repo "$PR/app" --cached --json) $(field "['account']")" \
+  "0 sib-c" "pick --ship moves off a disabled pinned Claude row to its sibling"
+has "$T/out" "ship shipA moved: primary-c is disabled" "…pinned-row path moved shipA off disabled primary-c"
+printf '{"shipAg": {"label": "agy-row", "at": %d}}\n' "${WED%.*}" > "$P1/account-ships.json"
+check "$(F2_LOGINS="$T/f2-corrupt.json" F2 pick --ship shipAg --provider antigravity --repo "$PR/app" --json) $(python3 -c "import json; print(json.load(open('$P1/account-ships.json'))['shipAg']['at'])")" \
+  "3 ${WED%.*}" "corrupt logins.json on pinned Antigravity row: fails closed in gone chain without mutating account-ships.json"
+
+# G2: pick --ship --cached rejects pinned Antigravity row whose cached usage-probe.json has mismatched email (primary and own-tenant)
+cat > "$T/f2-ag-ship-accts.json" <<EOF
+{"accounts": [
+  {"label": "agy-prim", "provider": "antigravity", "primary": true, "tenant": "acct-ten", "home": "$T/f2-ag", "email": "g@example.com", "rules": {"week_max": 90, "window_max": 80}}]}
+EOF
+echo '{"acct-ten": {"repos": ["app"], "logins": ["agy-prim"]}}' > "$T/f2-ag-ship-ten.json"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["limits"]["email"]="other@example.com"; json.dump(d,open(p,"w"))' "$T/f2-ag/usage-probe.json"
+printf '{"shipP": {"label": "agy-prim", "at": %d}, "shipC": {"label": "agy-prim", "at": %d}}\n' "${WED%.*}" "${WED%.*}" > "$P1/account-ships.json"
+check "$(F2_ACCTS="$T/f2-ag-ship-accts.json" F2_TEN="$T/f2-ag-ship-ten.json" F2_LOGINS="$T/f2-share-only.json" F2 pick --ship shipP --provider antigravity --repo "$PR/other" --cached --json)" \
+  "3" "pick --ship --cached on primary Antigravity row with mismatched cached email: refused (not limits unknown)"
+has "$T/out" "ship shipP stays on agy-prim and waits: agy is signed in as other@example.com, not g@example.com (agy-prim)" "…pinned primary ship waits with email mismatch"
+cat > "$T/f2-ag-ten-accts.json" <<EOF
+{"accounts": [
+  {"label": "agy-ten", "provider": "antigravity", "primary": false, "tenant": "acct-ten", "home": "$T/f2-ag", "email": "g@example.com", "rules": {"week_max": 90, "window_max": 80}}]}
+EOF
+echo '{"acct-ten": {"repos": ["app"], "logins": ["agy-ten"]}}' > "$T/f2-ag-ship-ten2.json"
+printf '{"shipC": {"label": "agy-ten", "at": %d}}\n' "${WED%.*}" > "$P1/account-ships.json"
+check "$(F2_ACCTS="$T/f2-ag-ten-accts.json" F2_TEN="$T/f2-ag-ship-ten2.json" F2_LOGINS="$T/f2-share-only.json" F2 pick --ship shipC --provider antigravity --repo "$PR/app" --cached --json)" \
+  "3" "pick --ship --cached on tenant Antigravity row with mismatched cached email: refused (not tenant limits-unknown fallback)"
+has "$T/out" "ship shipC stays on agy-ten and waits: agy is signed in as other@example.com, not g@example.com (agy-ten)" "…pinned tenant ship waits with email mismatch"
+rm -f "$P1/account-ships.json"
+
+# G3: account limits fails closed on Antigravity row without inline email when logins.json is unreadable, even if signed in as another email
+printf 'Info 2026-10-07T12:00:00Z Headless auth: authenticated as "other@example.com"\n' > "$T/f2-ag/antigravity-cli/logs/agy.log"
+check "$(F2 limits agy-row --json) $(python3 -c "import json; o=json.load(open('$T/out'))[0]; print(o['eligible'], 'cannot be read outside claude-host' in o['why'])")" \
+  "0 False True" "account limits on Antigravity row with unseeded Drive logins.json outside claude-host: eligible=False"
+check "$(F2_LOGINS="$T/f2-corrupt.json" F2 limits agy-row --json) $(python3 -c "import json; o=json.load(open('$T/out'))[0]; print(o['eligible'], 'does not read' in o['why'])")" \
+  "0 False True" "account limits on Antigravity row with corrupt logins.json: eligible=False"
+
+echo "fix-agy-account-row-3: real agy logs/HOME, Orca CACHE_S throttle, probe_at precedence, and confined lend_max (2026-11-07)"
+# H1: agy_email reads cli.log and newest log/cli-*.log ahead of logs/agy.log, strips trailing periods, and probe_agy sets HOME on .gemini and reads --log-file
+AG_DOT_USER="$T/ag-dot-user"
+AG_DOT="$AG_DOT_USER/.gemini"
+mkdir -p "$AG_DOT/antigravity-cli/log" "$AG_DOT/antigravity-cli/logs"
+python3 - "$AG_DOT/stub-quota.json" "$WED" <<'PY'
+import datetime as dt, json, sys
+out, wed = sys.argv[1], int(float(sys.argv[2]))
+iso = lambda d: dt.datetime.fromtimestamp(wed + d, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"status": "completed", "command": {"name": "quota", "data": {"description": "Google AI Pro", "groups": [
+    {"name": "Gemini Models", "buckets": [
+        {"id": "g5", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": False, "remaining_fraction": 0.80, "reset_time": iso(7200)},
+        {"id": "gw", "name": "Weekly Limit Remaining", "window": "168h", "disabled": False, "remaining_fraction": 0.80, "reset_time": iso(259200)}]}]}}},
+    open(out, "w"))
+PY
+cat > "$T/h1-accts.json" <<EOF
+{"accounts": [{"label": "agy-dot", "provider": "antigravity", "home": "$AG_DOT", "email": "g@example.com",
+               "rules": {"week_max": 90, "window_max": 80}}]}
+EOF
+echo '{}' > "$T/h1-ten.json"
+printf 'Info Headless auth: authenticated as "g@example.com"\n' > "$AG_DOT/antigravity-cli/logs/agy.log"
+printf 'Successfully authenticated as other@example.com.\n' > "$AG_DOT/antigravity-cli/cli.log"
+H1() { agy_on "$AG_DOT"; GEMINI_CLI_HOME="$AG_DOT" ACCOUNTS_FILE="$T/h1-accts.json" TENANTS_FILE="$T/h1-ten.json" \
+  ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_ORCA_SEEN="$T/h1-seen.json" ACCOUNT_AGY="$T/agy-probe" \
+  AGY_SEEN_HOME_FILE="$T/h1-seen-home" ACCOUNT_NOW=$WED python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json)" 3 \
+  "cli.log ahead of logs/agy.log and trailing period stripped: mismatched other@example.com. refused"
+has "$T/out" "agy is signed in as other@example.com, not g@example.com (agy-dot)" "…trailing period stripped from parsed address"
+rm -f "$AG_DOT/usage-probe.json"
+check "$(AGY_STUB_LOG_LINE='Print mode: authenticated as g@example.com' H1 pick --provider antigravity --repo "$PR/app" --json) $(field "['account']")" \
+  "0 agy-dot" "a stale cli.log login yields to the probe's own --log-file naming the row's login (finish review, 2026-11-07)"
+rm -f "$AG_DOT/usage-probe.json"
+sleep 1
+printf 'Already authenticated as g@example.com.\n' > "$AG_DOT/antigravity-cli/log/cli-20261107.log"
+rm -f "$AG_DOT/usage-probe.json" "$T/h1-seen-home"
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json) $(field "['account']") $(cat "$T/h1-seen-home")" \
+  "0 agy-dot $AG_DOT_USER" "newest log/cli-*.log with trailing period matches g@example.com, and probe_agy sets HOME to .gemini parent"
+rm -f "$AG_DOT/antigravity-cli/cli.log" "$AG_DOT/antigravity-cli/log/cli-20261107.log" "$AG_DOT/usage-probe.json"
+check "$(AGY_STUB_LOG_LINE='Successfully authenticated as other@example.com.' H1 pick --provider antigravity --repo "$PR/app" --json)" 3 \
+  "probe_agy parses --log-file ahead of fallback logs/agy.log and refuses mismatched live login"
+has "$T/out" "agy is signed in as other@example.com, not g@example.com (agy-dot)" "…naming the --log-file email mismatch"
+# H1d: a --cached pick reads the home log's login unless a cached probe that names a login was sampled after the log's
+# last write (finish review, 2026-11-07: the council's agy arm reads only a --cached pick)
+h1d() {   # $1 the cache's email (or null), $2 its age before WED, $3 the home log's age before WED
+  printf 'Successfully authenticated as other@example.com.\n' > "$AG_DOT/antigravity-cli/cli.log"
+  python3 -c 'import json,os,sys; t=float(sys.argv[2]); e=None if sys.argv[3]=="null" else sys.argv[3]; json.dump({"at":t-float(sys.argv[4]),"limits":{"plan":"Pro","five_hour":10,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[],"kinds":["five_hour","seven_day"],"email":e}}, open(sys.argv[1],"w")); lg=sys.argv[5]; os.utime(lg,(t-float(sys.argv[6]),t-float(sys.argv[6])))' \
+    "$AG_DOT/usage-probe.json" "$WED" "$1" "$2" "$AG_DOT/antigravity-cli/cli.log" "$3"
+}
+h1d g@example.com 60 120
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached) $(field "['account']")" "0 agy-dot" \
+  "--cached: a probe naming the row's login, sampled after the home log named another, passes"
+h1d g@example.com 60 30
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached)" 3 \
+  "--cached: a home log naming another login, written after the cached probe, refuses"
+has "$T/out" "agy is signed in as other@example.com, not g@example.com (agy-dot)" "…naming the home log's login"
+H1 limits agy-dot --cached > /dev/null
+has "$T/out" "agy-dot: agy is signed in as other@example.com" "…and limits' text names that refusal, never 'no cached probe' (the landing review, 2026-11-08)"
+h1d null 60 120
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached)" 3 \
+  "--cached: a cached probe with no login vouches for none, so the home log's other login refuses"
+h1d g@example.com 60 30
+python3 -c 'import sys; open(sys.argv[1],"a").write(("Info padding line of a long agy session " * 4 + "\n") * 600)' "$AG_DOT/antigravity-cli/cli.log"
+python3 -c 'import os,sys; t=float(sys.argv[2]) - 30; os.utime(sys.argv[1], (t, t))' "$AG_DOT/antigravity-cli/cli.log" "$WED"
+check "$(H1 pick --provider antigravity --repo "$PR/app" --json --cached)" 3 \
+  "--cached: a login line at the head of a log over 64 KiB still names the login (finish review, 2026-11-07)"
+h1d null 30 120
+check "$(AGY_STUB_LOG_LINE='Print mode: authenticated as g@example.com' H1 pick --provider antigravity --repo "$PR/app" --json) $(field "['account']")" \
+  "0 agy-dot" "live: the CACHE_S shortcut skips a cache that vouches for no login, and the probe's own login passes"
+rm -f "$AG_DOT/antigravity-cli/cli.log" "$AG_DOT/usage-probe.json"
+
+# H2: Orca fallback throttled by CACHE_S on live calls, and probed_at beats older usage-probe.json under --cached
+rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen" "$T/agy-calls" "$T/orca-ag.calls"
+echo fail > "$AG1/stub-mode"
+orca_ag_card 0 26 -1800 14400
+: > "$T/orca-ag.calls"; : > "$T/agy-calls"
+check "$(ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AGY_CALLS_FILE="$T/agy-calls" AP pick --provider antigravity --repo "$PR/app" --json) $(field "['account']")" \
+  "0 agy-a" "first live call with failing agy falls back to Orca"
+check "$(ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AGY_CALLS_FILE="$T/agy-calls" AP limits agy-a --json) $(field "[0]['sampled'] == $WED - 1800, d[0]['eligible']") $(wc -l < "$T/agy-calls" | tr -d ' ') $(wc -l < "$T/orca-ag.calls" | tr -d ' ')" \
+  "0 True True 1 1" "second live call within CACHE_S returns rolled ORCA_SEEN (sampled=seen_at) without re-running probe_agy or orca"
+rm -f "$T/orca-ag.seen"
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-2400,"limits":{"plan":"Pro","five_hour":5,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[],"kinds":["five_hour","seven_day"]}}, open(sys.argv[1],"w"))' "$AG1/usage-probe.json" "$WED"
+orca_ag_card 0 95 -1800 14400
+check "$(ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --json) $(field "[0]['eligible']")" "0 False" \
+  "live limits falls back to Orca (updatedAt now-1800, week 95% >= 90%) and refuses"
+check "$(ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --repo "$PR/app" --cached --json) $(field "[0]['eligible'], '95%' in d[0]['why']")" \
+  "0 False True" "limits --cached prefers ORCA_SEEN (card sampled now-1800 > c[at]=now-2400) over the older 20% usage-probe.json"
+# H2b: an Orca card re-read (probed_at now) after a newer agy probe never overrides it: sample times compare (finish review, 2026-11-07)
+rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen"
+orca_ag_card 10 26 -1800 14400
+check "$(ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --json) $(field "[0]['eligible']")" "0 True" \
+  "  setup: a live read with failing agy writes Orca's card (5h 10%, sampled now-1800) with probed_at now"
+python3 -c 'import json,sys; t=float(sys.argv[2]); json.dump({"at":t-600,"limits":{"plan":"Pro","five_hour":95,"five_hour_resets":t+7200,"seven_day":20,"seven_day_resets":t+86400,"locked":[],"kinds":["five_hour","seven_day"]}}, open(sys.argv[1],"w"))' "$AG1/usage-probe.json" "$WED"
+check "$(ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --repo "$PR/app" --cached --json) $(field "[0]['eligible'], '95%' in d[0]['why']")" \
+  "0 False True" "limits --cached keeps the newer agy probe (5h 95%, sampled now-600) over Orca's card re-read at now"
+check "$(ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --json) $(field "[0]['eligible'], '95%' in d[0]['why']")" \
+  "0 False True" "live limits with failing agy: the Orca fallback yields to the newer agy cache"
+rm -f "$AG1/stub-mode" "$AG1/usage-probe.json" "$T/orca-ag.seen"
+# H2c: parse_agy reads an omitted remaining_fraction (agy's omitempty at 0.0) as spent, keeps a count bucket out, and takes
+# no daily bucket for the 5-hour window; a non-object answer reads as nothing (finish review, 2026-11-07)
+cat > "$T/parse_agy.py" <<'PY2'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("acct_pa", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("acct_pa", ld)); ld.exec_module(m)
+def q(*buckets):
+    return {"command": {"data": {"description": "Pro", "groups": [{"name": "Gemini Models", "buckets": list(buckets)}]}}}
+b5 = lambda **k: dict({"name": "Five Hour Limit Remaining", "window": "5h", "reset_time": "2030-01-01T00:00:00Z"}, **k)
+bw = lambda **k: dict({"name": "Weekly Limit Remaining", "window": "168h", "reset_time": "2030-01-01T00:00:00Z"}, **k)
+r = m.parse_agy(q(b5(), bw(remaining_fraction=0.75)))
+print(r["five_hour"], "five_hour" in r["locked"], r["seven_day"])
+r = m.parse_agy(q(b5(remaining_fraction=0.5), bw()))
+print(r["five_hour"], r["seven_day"], "seven_day" in r["locked"])
+r = m.parse_agy(q(b5(remaining_fraction=0.18), bw(remaining_fraction=0.9),
+                  {"name": "Daily", "window": "24h", "remaining_fraction": 0.15, "reset_time": "2030-01-01T00:00:00Z"},
+                  {"name": "Image Generations", "window": "24h", "remaining_amount": 50}))
+print(r["five_hour"], r.get("five_hour_window_s"))
+r = m.parse_agy(q(b5(remaining_fraction=0.9), bw(remaining_fraction=0.9),
+                  {"name": "Daily", "window": "24h", "remaining_fraction": 0.0, "reset_time": "2030-01-01T00:00:00Z"}))
+print(r["five_hour"], "five_hour" in r["locked"])
+r = m.parse_agy(q(bw(remaining_fraction=0.9), {"name": "Daily", "window": "24h", "reset_time": "2030-01-01T00:00:00Z"}))
+print(r["five_hour"], "five_hour" in r["locked"])
+print(m.parse_agy([1]))
+# finish review round 3, 2026-11-07: a daily-only Gemini group never hides another group's windows; the daily lock keeps a
+# later-resetting 5-hour figure after the day resets; two spent buckets of one window hold until the later reset
+iso = lambda h: "2030-01-01T%02d:00:00Z" % h
+t0 = m.epoch(iso(0))
+def g(name, *buckets):
+    return {"name": name, "buckets": list(buckets)}
+def qg(*groups):
+    return {"command": {"data": {"description": "Pro", "groups": list(groups)}}}
+r = m.parse_agy(qg(g("Gemini Models", {"name": "Daily", "window": "24h", "remaining_fraction": 0.5, "reset_time": iso(3)}),
+                   g("Other Models", b5(remaining_fraction=0.9), bw(remaining_fraction=0.05))))
+print(r["five_hour"], r["seven_day"], "seven_day" in r["locked"])
+r = m.parse_agy(q(b5(remaining_fraction=0.15, reset_time=iso(4)), bw(remaining_fraction=0.9),
+                  {"name": "Daily", "window": "24h", "remaining_fraction": 0.0, "reset_time": iso(1)}))
+rr = m.rolled(r, t0 + 2 * 3600)
+print(r["five_hour"], r["five_hour_resets"] == t0 + 1 * 3600, rr["five_hour"], rr["five_hour_resets"] == t0 + 4 * 3600, "five_hour" in rr["locked"])
+for second in (0.0, 0.05):
+    r = m.parse_agy(qg(g("Gemini Pro Models", b5(remaining_fraction=0.0, reset_time=iso(1)), bw(remaining_fraction=0.9)),
+                       g("Gemini Flash Models", b5(remaining_fraction=second, reset_time=iso(4)))))
+    rr = m.rolled(r, t0 + 2 * 3600)
+    print(r["five_hour_resets"] == t0 + 4 * 3600, rr["five_hour"], "five_hour" in rr["locked"], m.rolled(r, t0 + 5 * 3600)["five_hour"])
+# only agy's own answer says the 5-hour window is absent; an Orca card that lost its figure stays unknown
+print(m.no_five_hour({"provider": "antigravity"}, {"five_hour": None, "seven_day": 26}),
+      m.no_five_hour({"provider": "antigravity"}, {"five_hour": None, "seven_day": 26, "window_buckets": []}))
+# round 3: both the 5-hour and a daily bucket spent hold to the later reset; a spent daily alone leaves no 5-hour figure
+# past its reset; an Orca card (no window_buckets) that lost its week figure is judged unknown, never week 0 %
+r = m.parse_agy(q(b5(remaining_fraction=0.0, reset_time=iso(1)), bw(remaining_fraction=0.5),
+                  {"name": "Daily", "window": "24h", "remaining_fraction": 0.0, "reset_time": iso(4)}))
+print(r["five_hour_resets"] == t0 + 4 * 3600, r["locked"].count("five_hour"), m.rolled(r, t0 + 2 * 3600)["five_hour"])
+r = m.parse_agy(q({"name": "Daily", "window": "24h", "remaining_fraction": 0.0, "reset_time": iso(1)}))
+rr = m.rolled(r, t0 + 2 * 3600)
+print(r["five_hour"], rr["five_hour"], rr["locked"])
+# account-drain S1's review: a window rolled to 0 keeps the figure and reset it held as rolled_from, the reading untouched
+r = {"seven_day": 97, "seven_day_resets": t0 + 3600, "five_hour": 40, "five_hour_resets": t0 + 7 * 3600, "locked": []}
+rr = m.rolled(r, t0 + 2 * 3600)
+print(rr["seven_day"], rr["rolled_from"]["seven_day"]["percent"], rr["rolled_from"]["seven_day"]["resets"] == t0 + 3600,
+      "five_hour" in rr["rolled_from"], "rolled_from" in r)
+import pathlib, tempfile
+row = {"label": "acct-agy", "provider": "antigravity", "home": pathlib.Path(tempfile.mkdtemp()), "rules": {"week_max": 50, "window_max": 100}}
+card = {"plan": None, "locked": [], "kinds": ["five_hour"], "five_hour": 10, "five_hour_resets": None, "seven_day": None, "seven_day_resets": None}
+print(m.judge(row, card, t0)[0], m.judge(row, dict(card, window_buckets=[{"w": "five_hour", "percent": 10, "resets": None}]), t0)[0])
+PY2
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.agp" REGATTA_CONFIG="$T/cfg-vt" python3 "$T/parse_agy.py" "$B/account" 2>&1 | tr '\n' '|')" \
+  "100 True 25|50 100 True|82 18000|100 True|100 True|None|10 95 False|100 True 85 True False|True 100 True 0|False 95 False 0|False True|True 1 100|100 None []|0 97 True False False|False True|" \
+  "parse_agy: omitted fraction is spent (5h, then week); a daily bucket is no 5-hour figure, but a spent one (given or omitted) locks it; a list reads as nothing; window buckets choose the pool, and rolled() recomputes each window per bucket"
+cp "$AG1/stub-quota.json" "$T/stub-quota.keep"; printf '[1]' > "$AG1/stub-quota.json"; rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen"
+ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --json > /dev/null
+check "$(grep -c Traceback "$T/out")" 0 "probe_agy: agy answering a JSON list reads as no reading, never a traceback"
+mv "$T/stub-quota.keep" "$AG1/stub-quota.json"; rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen"
+
+# H3: confined row enforces lend_max on open repos in confine while keeping week_max on own_tenant and owns=True for vendor_refusal
+cat > "$T/h3-accts.json" <<EOF
+{"accounts": [
+  {"label": "acct-main", "provider": "claude", "home": "$AG_MAIN", "primary": true, "rules": {"week_max": 95, "window_max": 80}},
+  {"label": "acct-agy", "provider": "antigravity", "home": "$AG_HOME",
+   "rules": {"week_max": 90, "window_max": 80, "lend_max": 50}}]}
+EOF
+ag_clean; ag_fixture both 0.90 0.40 7200   # 5h 10%, week 60%: between lend_max 50% and week_max 90%
+H3() { agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$T/h3-accts.json" TENANTS_FILE="$AG_TEN" ACCOUNT_LOGINS="$AG_LOG" \
+  ACCOUNT_AGY="$T/agy-probe" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_ORCA_SEEN="$T/ag-orca-seen.json" \
+  ACCOUNT_NOW=$WED python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(H3 pick --provider antigravity --repo "$PR/autopilot-one" --json) $(field "['account'], d['owns']")" \
+  "0 acct-agy True" "confined row at week 60% (lend_max 50%, week_max 90%): own_tenant repo autopilot-one runs under week_max"
+check "$(H3 limits acct-agy --repo "$PR/regatta" --cached --json) $(field "[0]['lends'], d[0]['eligible']")" \
+  "0 True False" "confined row at week 60%: open repo regatta in confine has lends=True and eligible=False past lend_max 50%"
+check "$(H3 pick --provider antigravity --repo "$PR/regatta" --cached --json)" 3 \
+  "confined row at week 60%: pick refuses open repo regatta past lend_max 50%"
+has "$T/out" "week 60% ≥ 50% (lend bar" "…naming the lend bar refusal"
+ag_clean; ag_fixture both 0.90 0.70 7200   # week 30% < lend_max 50%
+check "$(H3 pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account'], d['owns']")" \
+  "0 acct-agy True" "confined row at week 30% (< lend_max 50%): open repo regatta runs and still reports owns=True"
+ag_clean
+# Antigravity Orca card with soft_max / hard_max pairs and sample-time week pace
+cat > "$ACCOUNTS_FILE.agpairs" <<EOF
+{"accounts": [{"label": "acct-ag", "provider": "antigravity", "home": "$AG1",
+  "rules": {"week_soft_max": 40, "week_hard_max": 70, "window_soft_max": 70, "window_hard_max": 90}}]}
+EOF
+orca_ag_card 10 50 -300 14400
+check "$(AG_ACCTS="$ACCOUNTS_FILE.agpairs" AP pick --provider antigravity --json) $(field "['account']")" "0 acct-ag" \
+  "Antigravity row with week_soft_max 40 / week_hard_max 70: week 50% lifted by sample-time week pace 57%"
+has "$T/out" "week 50% under pace 57% (soft 40% week ceiling, hard 70%)" "…naming week pace, soft and hard ceilings"
+orca_ag_card 10 70 -300 14400
+check "$(AG_ACCTS="$ACCOUNTS_FILE.agpairs" AP pick --provider antigravity --overdraw --json)" 3 \
+  "…Antigravity row at week 70% ≥ week_hard_max 70%: refused even under --overdraw"
+has "$T/out" "week 70% ≥ 70% (week hard ceiling)" "…naming week hard ceiling"
+rm -f "$T/orca-ag.seen"   # as orca_ag_card does: a card written by hand must not meet the last pick's cached reading
+python3 - "$T/orca-ag.json" "$WED" <<'PY'
+import json, sys
+out, wed = sys.argv[1], float(sys.argv[2])
+ms = lambda off: int((wed + off) * 1000)
+json.dump({"ok": True, "result": {"rateLimits": {"antigravity": {
+    "provider": "antigravity", "status": "ok", "updatedAt": ms(-3000),
+    "session": {"usedPercent": 10, "windowMinutes": 300, "resetsAt": ms(14400)},
+    "weekly": {"usedPercent": 50, "windowMinutes": 10080, "resetsAt": ms(300000)}}}}}, open(out, "w"))
+PY
+check "$(AG_ACCTS="$ACCOUNTS_FILE.agpairs" AP pick --provider antigravity --json)" 3 \
+  "…Antigravity week pace weighed at card updatedAt (49.9% 50 min ago, vs 50.4% now): week 50% refused"
+has "$T/out" "week 50% ≥ 40% (week ceiling); resets" "…holding at sample time"
+
+echo "the login guard — a home not signed in, or signed in as another account, is never picked (login-guard, 2026-11-06)"
+# one registry on every host: a node's ~/.claude was signed in as a tenant's seat, and the primary's at-once road would
+# have run owner work there. Its own rows and homes; every login a made-up acct-* or example.com one
+LA="$HOME/.claude-lga"; LB="$HOME/.claude-lgb"; mkdir -p "$LA" "$LB"
+cat > "$ACCOUNTS_FILE.lg" <<'EOF'
+{"accounts": [
+  {"label": "acct-a", "provider": "claude", "home": "~/.claude-lga", "rules": {"week_max": 70, "window_max": 50}},
+  {"label": "acct-b", "provider": "claude", "home": "~/.claude-lgb", "rules": {"week_max": 70, "window_max": 50}},
+  {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true, "rules": {"week_max": 95, "window_max": 80}}]}
+EOF
+LGL="$T/lg-logins.json"
+cat > "$T/lg-logins.py" <<'PY'
+import json, sys
+p, rows = sys.argv[1], {l: {"email": e, "macs": ["laptop"]} for l, e in (("acct-a", "z@example.com"), ("acct-b", "q@example.com"), ("main", "p@example.com"))}
+for kv in sys.argv[2:]:   # LABEL=- drops a row; LABEL.KEY=VALUE sets a key (a JSON value where one reads)
+    k, v = kv.split("=", 1)
+    if v == "-":
+        rows.pop(k, None)
+        continue
+    lab, key = k.split(".", 1)
+    try:
+        v = json.loads(v)
+    except ValueError:
+        pass
+    rows.setdefault(lab, {})[key] = v
+json.dump({"logins": rows}, open(p, "w"))
+PY
+lg_logins() { python3 "$T/lg-logins.py" "$LGL" "$@"; }
+lg_home() {   # every home signed in as its own row's account, nothing cached, the keychain empty
+  bare_login "$LA/.claude.json" u-acct-a z@example.com; bare_login "$LB/.claude.json" u-acct-b q@example.com
+  bare_login "$HOME/.claude.json" u-main-0001 p@example.com
+  rm -f "$LA/usage-probe.json" "$LB/usage-probe.json" "$P1/usage-probe.json" "$LA/exhaustion.jsonl" "$LB/exhaustion.jsonl" \
+        "$P1/exhaustion.jsonl" "$T/probes" "$T_KEYCHAIN-locked" "$P1/account-ships.json"
+  rm_own "${T:?}/keychain"; mkdir -p "$T_KEYCHAIN"; use "$LA" "10 10"; use "$LB" "10 10"; use "$P1" "10 10"
+}
+LG() { ACCOUNTS_FILE="$ACCOUNTS_FILE.lg" ACCOUNT_LOGINS="$LGL" ACCOUNT_NOW=$WED A "$@"; }
+skip_of() { python3 -c "import json;print(dict(json.load(open('$T/out')).get('skipped') or []).get('$1', ''))"; }
+lg_probed() { grep -c "^$1\$" "$T/probes" 2>/dev/null; }
+lg_logins; lg_home
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "control: every home signed in as its row's account → the walk as before"
+echo '{"oauthAccount": {}}' > "$LA/.claude.json"; rm -f "$T/probes"
+check "$(LG pick --json) $(field "['account']") $(lg_probed "$LA")" "0 acct-b 0" "(a) .claude.json holds no login → passed by, never probed"
+has "$T/out" "not signed in: $LA/.claude.json holds no login (oauthAccount)" "…the skip says which"
+rm -f "$LA/.claude.json"
+check "$(LG pick --json) $(field "['account']")" "0 acct-b" "…and no .claude.json at all, the same"
+lg_home; rm -f "$LA/.credentials.json"
+check "$(LG pick --json) $(field "['account']") $(lg_probed "$LA")" "0 acct-b 0" "(a) a login in .claude.json, but no credential (no file, no keychain entry) → passed by"
+has "$T/out" "not signed in: its credential store holds no login ($LA/.credentials.json, nor the keychain)" "…the skip says which store"
+echo '{"claudeAiOauth": {}}' > "$LA/.credentials.json"
+check "$(LG pick --json) $(field "['account']")" "0 acct-b" "…a credentials file with no token is none"
+rm -f "$LA/.credentials.json"; touch "$T_KEYCHAIN/Claude Code-credentials-$(python3 -c "import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])" "$LA")"
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "…its keychain entry (by the dir's hash) is a credential: picked"
+rm_own "${T:?}/keychain"; mkdir -p "$T_KEYCHAIN"; touch "$T_KEYCHAIN-locked"
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "…a keychain that cannot answer without a prompt (locked, over ssh) is skipped, never read as empty"
+lg_home; bare_login "$LA/.claude.json" u-other x@example.com
+check "$(LG pick --json) $(field "['account']") $(lg_probed "$LA")" "0 acct-b 0" "(b) signed in as another account than the logins file's → passed by, unprobed"
+has "$T/out" "signed in as another account than the logins file's acct-a ($LA/.claude.json)" "…the skip says which"
+hasnt "$T/out" "x@example.com" "…naming no e-mail (the reasons reach the overdraw logbook)"
+bare_login "$LA/.claude.json" u-other Z@example.com
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "…the same e-mail in another case is the same account"
+lg_logins acct-a.account_uuid=u-acct-a; bare_login "$LA/.claude.json" u-other z@example.com
+check "$(LG pick --json) $(field "['account']")" "0 acct-b" "(b) an account_uuid in the logins file: another account under the same e-mail → passed by"
+has "$T/out" "signed in as another account: $LA/.claude.json holds account u-other, the logins file's acct-a is u-acct-a" "…by the uuid's prefix"
+bare_login "$LA/.claude.json" u-acct-a z@example.com
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "…the uuid and the e-mail both the row's → picked"
+bare_login "$LA/.claude.json" u-acct-a c@example.com
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "…the uuid alone decides where written: the same account under a changed e-mail → picked"
+bare_login "$LA/.claude.json" u-acct-a z@example.com
+lg_logins acct-a.email=7
+check "$(LG pick --json) $(field "['account']")" "0 acct-b" "an e-mail that does not read narrows: refused, never read as absent"
+has "$T/out" "its login cannot be checked: the logins file's email for acct-a does not read (7)" "…saying so"
+lg_logins acct-a.email=null
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "an entry with no e-mail (not recorded yet) describes no login: as before"
+lg_logins acct-a=-; bare_login "$LA/.claude.json" u-other x@example.com
+check "$(LG pick --json) $(field "['account']")" "0 acct-a" "a row the logins file lacks keeps today's behaviour: picked on whatever its home holds"
+lg_logins; lg_home
+
+echo "the login guard — the primary loses its at-once road"
+bare_login "$HOME/.claude.json" u-g g@example.com; use "$LA" "10 80"; use "$LB" "10 80"; rm -f "$P1/stub-usage"
+check "$(LG pick --json)" 3 "the primary's home signed in as another account, no row with room → refused, not taken at once"
+check "$(skip_of main | cut -c1-56)" "signed in as another account than the logins file's main" "…the skip says which"
+hasnt "$T/out" "the primary runs it rather than nothing" "…never the at-once road"
+check "$(LG pick --bound --json)" 3 "--bound (account-bound work, the primary alone) → refused"
+python3 -c "import json,sys;d=json.load(open(sys.argv[1]));[r.setdefault('rules', {}).update(overdraw=r['label'] == 'main') for r in d['accounts']];json.dump(d, open(sys.argv[1] + '.o', 'w'))" "$ACCOUNTS_FILE.lg"
+use "$P1" "10 96"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.lg.o" ACCOUNT_LOGINS="$LGL" ACCOUNT_NOW=$WED A pick --overdraw --json)" 3 \
+  "--overdraw never lifts a primary on another seat, its rules.overdraw true and its week past its bar"
+rm -f "$P1/stub-usage"
+use "$P1" "10 10"
+check "$(LG pick --json)" 3 "…the same with a reading of its own (the home's seat's figures are not the row's)"
+echo '{"oauthAccount": {}}' > "$HOME/.claude.json"
+check "$(LG pick --json)" 3 "the primary's home not signed in → refused the same way"
+has "$T/out" "not signed in: $HOME/.claude.json holds no login (oauthAccount)" "…the skip says which"
+lg_home; rm -f "$P1/.credentials.json"; use "$LA" "10 80"; use "$LB" "10 80"
+check "$(LG pick --json)" 3 "the primary with no credential (the default dir's .credentials.json, no keychain entry) → refused"
+touch "$T_KEYCHAIN/Claude Code-credentials"
+check "$(LG pick --json) $(field "['account']")" "0 main" "…its keychain entry is the default dir's unhashed one: picked"
+creds "$P1"
+
+echo "the login guard — no logins file on a node"
+lg_home; use "$LA" "10 80"; use "$LB" "10 80"; bare_login "$LB/.claude.json" u-other x@example.com
+NL() { ACCOUNTS_FILE="$ACCOUNTS_FILE.lg" ACCOUNT_LOGINS="$T/lg-none.json" ACCOUNT_NOW=$WED A "$@"; }
+rm -f "$T/lg-none.json" "$T/.lg-none.json.last"
+check "$(NL pick --json)" 3 "no logins file and no copy: the primary's login cannot be checked → refused, never a pass"
+has "$T/out" "its login cannot be checked: no logins file here" "…saying so"
+use "$LB" "10 10"; rm -f "$LB/usage-probe.json"
+check "$(NL pick --json) $(field "['account']")" "0 acct-b" "…while another row is judged as before (its home's account is not compared)"
+for bad in '[]' '{"logins": null}' '{"logins": [1]}' '{"logins": {'; do
+  printf '%s\n' "$bad" > "$T/lg-none.json"
+  check "$(NL pick --json)" 3 "a logins file that is there but does not read ($bad), no copy: every row refused, never read as none"
+  check "$(skip_of acct-b | cut -d' ' -f1-6)" "its login cannot be checked: $T/lg-none.json" "…naming the file"
+done
+printf '{"logins": null}\n' > "$T/lg-none.json"   # a torn file doctor already refuses as JSON that does not read
+ACCOUNT_HOST=laptop NL doctor > /dev/null
+has "$T/out" "the login guard: $T/lg-none.json is there but does not read, so every row is refused" "…and doctor says so"
+use "$LB" "10 80"; rm -f "$LB/usage-probe.json"
+rm -f "$T/lg-none.json"
+lg_logins; cp "$LGL" "$T/.lg-none.json.last"
+check "$(NL pick --json) $(field "['account']")" "0 main" "a node holding only the copy (.logins.json.last): judged by it, the primary matched"
+use "$LB" "10 10"
+check "$(NL pick --json) $(field "['account']")" "0 main" "…and the copy refuses acct-b, signed in as another account"
+has "$T/out" "signed in as another account than the logins file's acct-b" "…saying so"
+rm -f "$T/.lg-none.json.last"
+# a logins link into a drive, outside claude-host: only its copy is read, never the link (a FIFO stands in for a drive
+# no grant reaches, which blocks a reader; AGENTS.md's Drive-link trap)
+mkdir -p "$T/lgdrive"; mkfifo "$T/lgdrive/logins.json"; ln -s "$T/lgdrive/logins.json" "$T/lg-link.json"
+DL() { ACCOUNTS_FILE="$ACCOUNTS_FILE.lg" ACCOUNT_LOGINS="$T/lg-link.json" ACCOUNT_NOW=$WED timeout 20 python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+lg_home; use "$LA" "10 80"; use "$LB" "10 80"
+check "$(DL pick --cached --json)" 3 "a drive link with no copy: never opened (no hang), the primary's login unknown → refused"
+has "$T/out" "its login cannot be checked" "…saying so"
+lg_logins; cp "$LGL" "$T/.lg-link.json.last"
+check "$(DL pick --cached --json) $(field "['account']")" "0 main" "…with its copy: judged by the copy, the link still unopened"
+# doctor reads the link itself (a person runs it): a file behind it now, the copy older than it
+rm -f "$T/lgdrive/logins.json"; cp "$LGL" "$T/lgdrive/logins.json"
+bare_login "$HOME/.claude.json" u-other p@example.com; python3 "$T/lg-logins.py" "$T/.lg-link.json.last" main.email='"other@example.com"'
+check "$(DL pick --cached --json)" 3 "a copy older than the file (another e-mail): the pick refuses by the copy"
+ACCOUNT_HOST=laptop REGATTA_CLAUDE_HOST=0 DL doctor --local > /dev/null
+has "$T/out" "main: never picked: signed in as another account than the logins file's main" "…and doctor says what the pick does, not what the link says"
+python3 "$T/lg-logins.py" "$T/lgdrive/logins.json" acct-a=-; bare_login "$LA/.claude.json" u-other x@example.com
+ACCOUNT_HOST=laptop REGATTA_CLAUDE_HOST=0 DL doctor --local > /dev/null
+has "$T/out" "acct-a: not in the logins file — add a row for acct-a to it; the hooks' local copy still lists it" \
+  "doctor: a row the link's file lacks but the hooks' copy lists is compared by the copy, said so"
+hasnt "$T/out" "acct-a to it; until then the pick never compares" "…never that the pick does not compare"
+rm -f "$T/.lg-link.json.last" "$T/lg-link.json" "$T/lgdrive/logins.json"
+
+echo "the login guard — a login two rows share goes to the row whose entry it is"
+LG2="$HOME/.claude-lgg"; mkdir -p "$LG2"
+cat > "$ACCOUNTS_FILE.lgg" <<'EOF'
+{"accounts": [
+  {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true, "rules": {"week_max": 95, "window_max": 80}},
+  {"label": "acct-g", "provider": "claude", "home": "~/.claude-lgg", "rules": {"week_max": 70, "window_max": 50}}]}
+EOF
+lg_logins acct-g.email='"g@example.com"' acct-g.macs='["laptop"]'
+lg_home; bare_login "$HOME/.claude.json" u-g g@example.com; bare_login "$LG2/.claude.json" u-g g@example.com; use "$LG2" "10 10"
+TWO() { ACCOUNTS_FILE="$ACCOUNTS_FILE.lgg" ACCOUNT_LOGINS="$LGL" ACCOUNT_NOW=$WED A "$@"; }
+check "$(TWO pick --json) $(field "['account']")" "0 acct-g" "the primary's home on acct-g's account, acct-g's own too → acct-g runs it, never refused as a duplicate"
+check "$(skip_of main | cut -c1-56)" "signed in as another account than the logins file's main" "…the primary skipped for its own login"
+bare_login "$HOME/.claude.json" u-main-0001 p@example.com; bare_login "$LG2/.claude.json" u-main-0001 p@example.com
+check "$(TWO pick --json) $(field "['account']")" "0 main" "control: acct-g's home on the primary's account → the primary keeps it…"
+check "$(TWO limits --all --cached --json; field "[1]['same_as']")" "0
+main" "…and acct-g is the duplicate, as before"
+ACCOUNT_HOST=node-x TWO doctor --local > /dev/null
+hasnt "$T/out" "main: never picked" "doctor on a node: a primary that matches is not named"
+bare_login "$HOME/.claude.json" u-g g@example.com; bare_login "$LG2/.claude.json" u-lgg other@example.com
+ACCOUNT_HOST=node-x TWO doctor --local > /dev/null
+has "$T/out" "main: never picked: signed in as another account than the logins file's main" "doctor on a node the file lists the primary for no Mac: the refused primary named"
+# the login moves only to a row whose own entry names it, and only off a row refused for its own sign-in (round 2)
+bare_login "$HOME/.claude.json" u-g g@example.com; bare_login "$LG2/.claude.json" u-g g@example.com
+rm -f "$T/lg-none.json" "$T/.lg-none.json.last"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.lgg" ACCOUNT_LOGINS="$T/lg-none.json" ACCOUNT_NOW=$WED A pick --json)" 3 \
+  "no logins file: the primary's login cannot be checked, and acct-g, on that same login, stays its duplicate"
+check "$(skip_of acct-g | cut -c1-20)" "same login as main (" "…saying so: a refusal that cannot tell moves no login"
+LGU="$HOME/.claude-lgu"; mkdir -p "$LGU"; bare_login "$LGU/.claude.json" u-g g@example.com; use "$LGU" "10 10"
+python3 -c "import json,sys;d=json.load(open(sys.argv[1]));d['accounts'].insert(1, {'label': 'acct-u', 'provider': 'claude', 'home': '~/.claude-lgu', 'rules': {'week_max': 70, 'window_max': 50}});json.dump(d, open(sys.argv[1] + '.u', 'w'))" "$ACCOUNTS_FILE.lgg"
+lg_logins acct-g.email='"g@example.com"' acct-g.macs='["laptop"]'
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.lgg.u" ACCOUNT_LOGINS="$LGL" ACCOUNT_NOW=$WED A pick --json) $(field "['account']")" "0 acct-g" \
+  "a row the logins file does not describe, walked first on the same login, never takes it from the row whose entry names it"
+check "$(skip_of acct-u | cut -c1-20)" "same login as acct-g" "…it stays the duplicate, now of the row that took the login, never of the refused primary"
+check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.lgg.u" ACCOUNT_LOGINS="$LGL" ACCOUNT_NOW=$WED A limits --all --cached --json; field "[1]['label'], d[1]['same_as']")" "0
+acct-u acct-g" "…and its card says so (the build review, 2026-11-08)"
+lg_logins; signed
+
+echo "the login guard — limits, check, a pinned ship and doctor say it"
+lg_home; bare_login "$LA/.claude.json" u-other x@example.com
+check "$(LG limits --all --json; python3 -c "import json;print([(r['label'], r['eligible'], bool(r['login_off'])) for r in json.load(open('$T/out'))])")" "0
+[('acct-a', False, True), ('acct-b', True, False), ('main', True, False)]" "limits --all: the refused row not eligible, login_off set"
+check "$(lg_probed "$LA")" 0 "…and never probed"
+check "$(LG limits --all --cached)" 0 "limits --all, as text"
+has "$T/out" "acct-a: not eligible: signed in as another account than the logins file's acct-a" "…names the refusal"
+LG check > /dev/null
+has "$T/out" "never picked: signed in as another account than the logins file's acct-a" "check names it"
+lg_home
+check "$(LG pick --ship lg/one --json) $(field "['account']")" "0 acct-a" "a ship pinned to acct-a"
+bare_login "$LA/.claude.json" u-other x@example.com
+check "$(LG pick --ship lg/one --json) $(field "['account']")" "0 acct-b" "…its home signed in as another account: the ship moves, never waits there"
+has "$T/out" "acct-a is refused its login (signed in as another account than the logins file's acct-a" "…saying why"
+ACCOUNT_HOST=laptop LG doctor --local > /dev/null
+has "$T/out" "acct-a: never picked: signed in as another account than the logins file's acct-a" "doctor names the refusal"
+ACCOUNT_HOST=node-x LG doctor --local > /dev/null
+has "$T/out" "acct-a: never picked: signed in as another account" "…on a host the logins file lists it for no Mac (a node), too"
+lg_logins acct-b=-
+ACCOUNT_HOST=laptop LG doctor --local > /dev/null
+has "$T/out" "until then the pick never compares its home's sign-in with the row's" "doctor: a row the logins file lacks is judged as before, said"
+lg_logins acct-b.email=null
+ACCOUNT_HOST=laptop LG doctor --local > /dev/null
+has "$T/out" "the logins file names no e-mail for it: the pick never compares" "…and one whose entry names no e-mail"
+lg_logins
+rm -f "$T/lg-none.json" "$T/.lg-none.json.last"
+ACCOUNT_HOST=laptop NL doctor > /dev/null
+has "$T/out" "the login guard: no logins file and no local copy it may read, so no home's sign-in is compared with its row's, and the primary main is never picked" \
+  "doctor with no logins file: says the primary is never picked"
+cp "$LGL" "$T/.lg-none.json.last"
+ACCOUNT_HOST=laptop NL doctor > /dev/null
+has "$T/out" "the login guard judges each row by $T/.lg-none.json.last" "…and with the copy alone, that the guard reads it"
+has "$T/out" "acct-a: never picked: signed in as another account" "…naming each row it refuses"
+rm -f "$T/.lg-none.json.last" "$LGL"; rm_own "${T:?}/keychain"; mkdir -p "$T_KEYCHAIN"; signed
+unset -f lg_logins lg_home LG NL skip_of lg_probed
+
+echo "the login's end — read, kept, refused (docs/orca-logins-2026-11-19.md S2)"
+cat > "$T/accounts.le.json" <<'EOF'
+{"accounts": [
+  {"label": "spare", "provider": "claude", "home": "~/.claude-spare",
+   "rules": {"week_max": 70, "window_max": 50}},
+  {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true,
+   "rules": {"week_max": 95, "window_max": 80}}]}
+EOF
+LE() { T_AUTH_PROBES="$T/auth-probes" T_AUTH_ENV="$T/auth-env" ACCOUNTS_FILE="$T/accounts.le.json" ACCOUNT_BUDGETS="$T/le-budgets.json" TENANTS_FILE="$T/no-tenants.json" \
+  ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNT_NOW="${LE_NOW:-$WED}" python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+plus() { python3 -c "print(int($1 + $2))"; }
+# <dir>/stub-login-ends at an epoch, as Claude Code writes it: an ISO time in UTC with milliseconds
+le_at() { python3 -c "import datetime as d;print('\"%s\"' % d.datetime.fromtimestamp($2, d.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z'))" > "$1/stub-login-ends"; }
+probes_of() { { cat "$T/auth-probes" 2>/dev/null || true; } | grep -cx "$1"; }
+fx() { python3 -c "import json;d=json.load(open('$T/out'));print($1)"; }   # a whole expression over the JSON, as field's d…
+le_reset() { reset; signed; rm -f "$P1/login-ends.json" "$S1/login-ends.json" "$P1/stub-login-ends" "$S1/stub-login-ends" "$T/auth-probes" \
+  "$P1/account-ships.json" "$P1/logged-out.json" "$S1/logged-out.json" "$T/le-budgets.json"
+  echo y@example.com > "$S1/stub-login"; echo m@example.com > "$P1/stub-login"; use "$S1" "10 10"; use "$P1" "10 10"; }
+H3=$(plus $WED 10800); D20=$(plus $WED 1728000); D25=$(plus $WED 2160000)
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+check "$(LE expiring --json) $(field "[0]['label'], d[0]['ends'] == $D20, d[1]['label'], d[1]['ends'] == $D25")" "0 spare True main True" \
+  "expiring --json: each login's end from \`claude auth status\`'s loginExpiresAt, soonest first"
+check "$(wc -l < "$T/auth-probes" | tr -d ' ')" 2 "…one \`claude auth status\` a home"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'] == $D20, d['seat'], d['answered'])")" "True ['u-spare-', None] True" \
+  "…kept in the home's login-ends.json, stamped with the seat it was read for"
+check "$(LE expiring --json) $(wc -l < "$T/auth-probes" | tr -d ' ')" "0 2" "…read again within 6 h: the record answers, no new call"
+check "$(LE_NOW=$(plus $WED 25200) LE expiring --json) $(wc -l < "$T/auth-probes" | tr -d ' ')" "0 4" "…7 h later: read again"
+check "$(LE expiring)" 0 "expiring's text"
+has "$T/out" "spare: ends " "…names each login's end"
+has "$T/out" "(in 20.0 days)" "…and what is left"
+check "$(LE expiring --days 21 --json) $(fx "[x['label'] for x in d]")" "0 ['spare']" "expiring --days 21 keeps the logins that end within 21 days"
+check "$(LE expiring --days -1)" 1 "…and refuses a negative --days"
+check "$(LE limits spare --json) $(field "[0]['login_ends'] == $D20, d[0]['login_ends_read'] is not None, d[0]['login_ends_why']")" "0 True True None" \
+  "limits --json carries login_ends and when it was read"
+rm -f "$S1/stub-login-ends" "$S1/login-ends.json"
+check "$(LE expiring --json) $(field "[1]['label'], d[1]['ends']")" "0 spare None" "a Claude Code with no loginExpiresAt: the end is unknown, listed last"
+has "$T/out" "names no end date" "…saying why"
+check "$(LE pick --json) $(field "['account']")" "0 spare" "…and an unknown end refuses nothing"
+echo $(plus $D20 0)000 > "$S1/stub-login-ends"; rm -f "$S1/login-ends.json"
+check "$(LE expiring --json) $(field "[0]['ends'] == $D20")" "0 True" "an end given in epoch milliseconds reads too"
+echo '"soon"' > "$S1/stub-login-ends"; rm -f "$S1/login-ends.json"
+check "$(LE expiring --json) $(field "[1]['ends']")" "0 None" "an end that does not read is unknown"
+has "$T/out" "loginExpiresAt does not read" "…saying so"
+
+# the refusal, under login_min_left (6 h by default)
+le_reset; le_at "$S1" $H3; le_at "$P1" $D25
+check "$(LE pick --json) $(field "['account']")" "0 main" "a login that ends in 3 h is refused: the walk goes on to the next"
+has "$T/out" "login ends in 3 h" "…saying how long it has"
+has "$T/out" "under login_min_left 6 h" "…and the floor it is under"
+has "$T/out" "renew it: CLAUDE_CONFIG_DIR=" "…and the sign-in that renews it"
+check "$(grep -c "$S1" "$T/probes" 2>/dev/null || true)" 0 "…never usage-probed"
+check "$(LE pick --cached --json) $(field "['account']")" "0 main" "…a --cached pick refuses it from the record"
+echo '{"*": {"login_min_left": 2}}' > "$T/le-budgets.json"
+check "$(LE pick --json) $(field "['account']")" "0 spare" "budgets.json's login_min_left 2: 3 h left runs"
+echo '{"spare": {"login_min_left": 0}}' > "$T/le-budgets.json"
+check "$(LE pick --json) $(field "['account']")" "0 spare" "…0 refuses no login still alive"
+le_at "$S1" $(plus $WED -3600); rm -f "$S1/login-ends.json"
+check "$(LE pick --json) $(field "['account']")" "0 main" "…and still one already ended"
+has "$T/out" "login ended " "…saying it ended"
+le_at "$S1" $D20; rm -f "$S1/login-ends.json"
+echo '{"spare": {"login_min_left": "x"}}' > "$T/le-budgets.json"
+check "$(LE pick)" 0 "a budgets.json login_min_left that is no number"
+has "$T/out" "spare.login_min_left 'x' is not a number of hours from 0 to 720; using 720, the narrowest" "…said"
+has "$T/out" "main:" "…and the narrowest floor refuses spare's 20 days, never the 6 h default (the fix round's review)"
+check "$(LE pick --json) $(field "['account']")" "0 main" "…under --json too"
+has "$T/out" "under login_min_left 720 h (rules.login_min_left 'x' does not read: the narrowest)" "…named in the refusal"
+echo '{"spare": {"login_min_left": 1000}}' > "$T/le-budgets.json"
+check "$(LE pick --json) $(field "['account']")" "0 main" "…as does one past 720 hours"
+rm -f "$T/le-budgets.json"
+# the registry row's own: one present that does not read is the narrowest floor, never the 6 h default (round 2's review)
+cp "$T/accounts.le.json" "$T/accounts.le.keep"
+le_reg() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]));d['accounts'][0]['rules']['login_min_left']=json.loads(sys.argv[2]);json.dump(d,open(sys.argv[1],'w'))" "$T/accounts.le.json" "$1"; }
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+le_reg 2; le_at "$S1" $H3
+check "$(LE pick --json) $(field "['account']")" "0 spare" "a registry row's login_min_left 2: 3 h left runs"
+le_reg '"48"'; le_at "$S1" $D20; rm -f "$S1/login-ends.json"
+check "$(LE pick --json) $(field "['account']")" "0 main" "…one that does not read (\"48\") refuses 20 days left: the narrowest floor"
+has "$T/out" "under login_min_left 720 h (rules.login_min_left '48' does not read: the narrowest)" "…saying so"
+LE pick > /dev/null
+has "$T/out" "spare's rules.login_min_left '48' is not a number of hours from 0 to 720; using 720, the narrowest" "…and on stderr outside --json"
+le_reg 1000
+check "$(LE pick --json) $(field "['account']")" "0 main" "…as does one past 720 hours"
+cp "$T/accounts.le.keep" "$T/accounts.le.json"; rm -f "$T/accounts.le.keep"; unset -f le_reg
+rm -f "$T/le-budgets.json"
+
+# no other road lifts it: the overdraw pass, the primary's at-once road (R8: the walk otherwise unchanged)
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25; use "$S1" "10 75"; use "$P1" "10 99"
+check "$(LE pick --overdraw --json) $(field "['account'], 'overdraw' in d")" "0 spare True" "control: spare over its week bar is overdrawn"
+le_at "$S1" $H3; rm -f "$S1/login-ends.json"
+check "$(LE pick --overdraw --json)" 3 "the overdraw never lifts a login that ends in 3 h"
+has "$T/out" "\"spare\", \"login ends in 3 h" "…its refusal kept"
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25; use "$S1" "10 75"; rm -f "$P1/stub-usage"
+check "$(LE pick --json) $(field "['account']")" "0 main" "control: the primary with no reading runs it rather than nothing"
+le_at "$P1" $H3; rm -f "$P1/login-ends.json"
+check "$(LE pick --json)" 3 "…but not when its login ends in 3 h"
+has "$T/out" "\"main\", \"login ends in 3 h" "…saying so"
+check "$(LE pick --bound --json)" 3 "…bound work too"
+
+# a pinned ship moves
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+LE ships --pin pr/le spare > /dev/null
+check "$(LE pick --ship pr/le --json) $(field "['account']")" "0 spare" "a ship pinned to spare stays on it"
+le_at "$S1" $H3; rm -f "$S1/login-ends.json"
+check "$(LE pick --ship pr/le --json) $(field "['account']")" "0 main" "…its login ending in 3 h: the ship moves, never waits there"
+has "$T/out" "spare is near its login's end (login ends in 3 h (" "…saying why"
+has "$T/out" ":00))" "…its time whole"
+
+# a renewal moves the date, never the seat: a record that refuses is read again once 10 min old
+le_at "$S1" $(plus $WED 2419200); rm -f "$T/auth-probes"
+check "$(LE_NOW=$(plus $WED 60) LE pick --cached --json) $(field "['account']")" "0 main" "renewed: a --cached pick still reads the record"
+check "$(LE_NOW=$(plus $WED 60) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 main 0" "…a live pick within 10 min of the read too"
+check "$(LE_NOW=$(plus $WED 660) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 spare 1" "…11 min on, it reads it again and takes spare"
+# a re-read that gets no answer never forgets the date it had (round 1's review)
+le_reset; le_at "$S1" $H3; le_at "$P1" $D25
+check "$(LE pick --json) $(field "['account']")" "0 main" "spare ends in 3 h: refused"
+touch "$S1/stub-auth-none"
+check "$(LE_NOW=$(plus $WED 660) LE pick --json) $(field "['account']")" "0 main" "…11 min on, \`claude auth status\` gives no JSON: still refused"
+check "$(LE_NOW=$(plus $WED 720) LE pick --cached --json) $(field "['account']")" "0 main" "…a --cached pick too"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'] == $H3, d['answered'], d.get('carried'))")" "True False True" \
+  "…the record keeps the end, carried, and is retried as a failed read"
+rm -f "$S1/stub-auth-none"
+# a .claude.json a session is rewriting names no seat: the record stands, never stamped [None, None] (the landing's review)
+cp "$S1/.claude.json" "$T/le-claude.json"; printf '{"oauthAc' > "$S1/.claude.json"; rm -f "$T/auth-probes"
+LE_NOW=$(plus $WED 1320) LE check > /dev/null
+check "$(probes_of "$S1")" 1 "a torn .claude.json: check reads spare's \`claude auth status\`"
+cp "$T/le-claude.json" "$S1/.claude.json"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'] == $H3, d['seat'])")" "True ['u-spare-', None]" \
+  "a torn .claude.json: the record keeps its end and its seat"
+check "$(LE_NOW=$(plus $WED 1380) LE pick --cached --json) $(field "['account']")" "0 main" "…and a --cached pick still refuses spare"
+# an inherited token outranks the home's login and names no end: auth status reads the home's own (the landing's review).
+# Each road runs when the record is due again (10 min after a read whose end refuses), so the call is made
+envs() { n=$({ cat "$T/auth-env" 2>/dev/null || true; } | wc -l | tr -d ' '); rm -f "$T/auth-env"; echo "$n"; }
+rm -f "$T/auth-env" "$T/auth-probes"
+check "$(LE_NOW=$(plus $WED 1980) CLAUDE_CODE_OAUTH_TOKEN=t LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" "0 main 1 0" \
+  "a caller's CLAUDE_CODE_OAUTH_TOKEN never clears a known end, nor reaches \`claude auth status\`"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'] == $H3, d['answered'])")" "True True" \
+  "…the record keeps the home's date, read from its own sign-in"
+check "$(LE_NOW=$(plus $WED 2640) ANTHROPIC_API_KEY=k ANTHROPIC_AUTH_TOKEN=k LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" \
+  "0 main 2 0" "…nor an ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
+check "$(LE_NOW=$(plus $WED 3300) CLAUDE_CODE_USE_BEDROCK=1 LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" "0 main 3 0" \
+  "…nor a CLAUDE_CODE_USE_* provider in the caller's env"
+# 2.1.330 answers oauth_token with no end for the federation pair (FEDERATION_RULE_ID alone answers claude.ai: the fix round's probe)
+check "$(LE_NOW=$(plus $WED 3960) ANTHROPIC_FEDERATION_RULE_ID=r ANTHROPIC_ORGANIZATION_ID=o LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" \
+  "0 main 4 0" "…nor ANTHROPIC_FEDERATION_RULE_ID with ANTHROPIC_ORGANIZATION_ID"
+check "$(LE_NOW=$(plus $WED 4620) ANTHROPIC_PROFILE=p LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" "0 main 5 0" \
+  "…nor ANTHROPIC_PROFILE"
+check "$(LE_NOW=$(plus $WED 5280) CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=7 CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR=8 LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" \
+  "0 main 6 0" "…nor a *_FILE_DESCRIPTOR"
+# 2.1.330 keeps authMethod claude.ai under ANTHROPIC_UNIX_SOCKET and hides the date: only the list catches it (the fix round's review)
+check "$(LE_NOW=$(plus $WED 5940) ANTHROPIC_UNIX_SOCKET=/nonexistent.sock LE pick --json) $(field "['account']") $(probes_of "$S1") $(envs)" \
+  "0 main 7 0" "…nor ANTHROPIC_UNIX_SOCKET"
+# an answer for a token or key whatever its road (one login_env does not know yet) is no answer: the end is carried (D1, B)
+echo oauth_token > "$S1/stub-auth-method"
+check "$(LE_NOW=$(plus $WED 6600) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 main 8" \
+  "an oauth_token answer by a road login_env missed: the known end still refuses"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'] == $H3, d['answered'], d.get('carried'), 'oauth_token' in d['why'])")" \
+  "True False True True" "…carried, retried as a failed read, the method named"
+echo api_key > "$S1/stub-auth-method"
+check "$(LE_NOW=$(plus $WED 7260) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 main 9" "…an api_key answer too"
+# the home's own settings (an apiKeyHelper, a provider) answer for another method: the home's runs use it too, so its
+# end is unknown and refuses nothing, and no old date is carried that would refuse for good (the landing's narrow round)
+echo api_key_helper > "$S1/stub-auth-method"
+check "$(LE_NOW=$(plus $WED 7920) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 spare 10" \
+  "the home's own apiKeyHelper answers (api_key_helper): its end is unknown, and the row runs"
+check "$(python3 -c "import json;d=json.load(open('$S1/login-ends.json'));print(d['ends'], d['answered'], d.get('carried'), 'api_key_helper' in d['why'])")" "None True None True" \
+  "…the record carries no old date and names the method"
+# a refusing claude.ai end first, so a third_party answer has one to drop
+rm -f "$S1/stub-auth-method" "$S1/login-ends.json"
+check "$(LE_NOW=$(plus $WED 25200) LE pick --json) $(field "['account']")" "0 main" "spare's claude.ai end read again, and passed: refused"
+echo third_party > "$S1/stub-auth-method"
+check "$(LE_NOW=$(plus $WED 25860) LE pick --json) $(field "['account']") $(probes_of "$S1")" "0 spare 12" \
+  "…a provider in its settings (third_party), read 11 min on: its end is unknown, and the row runs"
+rm -f "$S1/stub-auth-method" "$S1/login-ends.json"
+LE expiring --label spare --json > /dev/null   # spare's 3 h end read again
+check "$(python3 -c "import json;print(json.load(open('$S1/login-ends.json'))['ends'] == $H3)")" True "…and its claude.ai sign-in's end is read again"
+echo 9e22 > "$S1/stub-login-ends"; rm -f "$S1/login-ends.json"
+check "$(LE expiring --json) $(fx "[x['ends'] for x in d if x['label'] == 'spare']")" "0 [None]" \
+  "an absurd loginExpiresAt does not read: no end kept, nothing raised"
+check "$(LE expiring)" 0 "…and expiring's text still prints"
+le_at "$S1" $H3; rm -f "$S1/login-ends.json"
+LE expiring --label spare --json > /dev/null   # the 3 h end read again, for the cases after
+# a record whose end is absurd (damaged by hand) is no record, never a crash (the landing's review)
+cp "$S1/login-ends.json" "$T/le-rec.json"
+python3 -c "import json;d=json.load(open('$T/le-rec.json'));d['ends']=-1e20;json.dump(d,open('$S1/login-ends.json','w'))"
+check "$(LE limits spare --json --cached) $(field "[0]['login_ends']")" "0 None" "a damaged record's absurd end reads as none"
+cp "$T/le-rec.json" "$S1/login-ends.json"
+# a record that cannot be written still judges this process's later reads (the landing's review)
+rm -f "$S1/login-ends.json"; mkdir "$S1/login-ends.json"
+check "$(LE pick --json) $(field "['account']")" "0 main" "login-ends.json not writable: the end just read still refuses spare"
+check "$(LE limits spare --json) $(fx "d[0]['login_end_off'].startswith('login ends in 3 h')")" "0 True" \
+  "…and limits' later read in the same process holds it (the per-process record; the fix round's review)"
+rmdir "$S1/login-ends.json"; cp "$T/le-rec.json" "$S1/login-ends.json"
+# an end weeks back gets its date, not a weekday that reads as this week's (the landing's review)
+le_at "$S1" $(plus $WED -1728000); rm -f "$S1/login-ends.json"
+check "$(LE expiring)" 0 "a login that ended 20 days ago…"
+has "$T/out" "spare: ended Sep 17 " "…is named by its date"
+le_at "$S1" $H3; rm -f "$S1/login-ends.json"; LE expiring --label spare --json > /dev/null
+check "$(LE limits spare --json --cached) $(field "[0]['login_end_off'][:17]")" "0 login ends in 3 h" "limits --json names the end's refusal in login_end_off"
+rm -f "$S1/stub-login-ends"
+check "$(LE_NOW=$(plus $WED 1320) LE pick --json) $(field "['account']")" "0 spare" \
+  "a signed-in claude.ai answer that names no date (an older Claude Code): the end is unknown, and the row runs"
+le_at "$S1" $(plus $WED -3600); rm -f "$S1/login-ends.json"
+LE limits spare > /dev/null
+has "$T/out" "login ended " "limits' text says a login that ended so"
+hasnt "$T/out" "(in 0 min)" "…never as one that ends in 0 min"
+le_at "$S1" $(plus $WED 20400); rm -f "$S1/login-ends.json"
+LE pick > /dev/null
+has "$T/out" "login ends in 5 h (" "5 h 40 left reads 5 h, never 6 h, under a 6 h floor"
+# a home signed in as another account: another seat's record is none
+le_reset; le_at "$S1" $H3; le_at "$P1" $D25; LE expiring --json > /dev/null
+echo '{"oauthAccount": {"accountUuid": "u-other-0001", "emailAddress": "y@example.com"}}' > "$S1/.claude.json"
+check "$(LE expiring --cached --json) $(fx "[x['label'] for x in d if x['ends'] is None]")" "0 ['spare']" "a record of another seat is no record of this one"
+signed
+# a row the login guard refuses: its home's date is another seat's, never shown as the row's
+le_reset; le_at "$S1" $H3; le_at "$P1" $D25
+cat > "$T/le-logins.json" <<'J'
+{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}, "spare": {"email": "z@example.com", "macs": ["laptop"]}}}
+J
+ACCOUNT_LOGINS="$T/le-logins.json" LE check > /dev/null
+check "$(ACCOUNT_LOGINS="$T/le-logins.json" LE expiring --json) $(fx "[(x['label'], x['ends']) for x in d if x['label'] == 'spare']")" "0 [('spare', None)]" \
+  "expiring: a guard-refused row lists no date"
+has "$T/out" "signed in as another account" "…its refusal for why"
+check "$(ACCOUNT_LOGINS="$T/le-logins.json" LE limits spare --json --cached) $(field "[0]['login_ends'], d[0]['login_end_off']")" "0 None None" "…nor does limits --json"
+rm -f "$T/le-logins.json"
+
+# a Mac over ssh reads its keychain's login nowhere: no read, the runs' record stands (the bulletin, 2026-11-19)
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+check "$(ACCOUNT_PLATFORM=darwin SSH_CONNECTION="a 1 b 22" LE expiring --json) $(fx "[x['ends'] for x in d]") $(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" \
+  "0 [None, None] 1" "a Mac over ssh: no \`claude auth status\`, no record"
+has "$T/out" "not read over ssh" "…saying why"
+LE expiring --json > /dev/null; rm -f "$T/auth-probes"
+check "$(ACCOUNT_PLATFORM=darwin SSH_CONNECTION="a 1 b 22" LE_NOW=$(plus $WED 25200) LE expiring --json) $(field "[0]['ends'] == $D20") $(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" \
+  "0 True 1" "…a record its own session left stands, never read again from there"
+check "$(ACCOUNT_PLATFORM=linux SSH_CONNECTION="a 1 b 22" LE_NOW=$(plus $WED 25200) LE expiring --json) $(wc -l < "$T/auth-probes" | tr -d ' ')" \
+  "0 2" "…while a Linux host over ssh reads its one store"
+
+# a record written a moment after the judging time (the pick's own logged-out probe, a sibling pick) is fresh: no
+# second read, and a read never back-dates the record (round 2's review)
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+LE_NOW=$(plus $WED 5) LE expiring --json > /dev/null; rm -f "$T/auth-probes"
+check "$(LE expiring --json) $(if test -f "$T/auth-probes"; then echo 0; else echo 1; fi)" "0 1" "a record 5 s ahead of the judging time is fresh: no new read"
+rm -f "$S1/login-ends.json" "$P1/login-ends.json"; LE_NOW=$(plus $WED 1200) LE expiring --json > /dev/null; rm -f "$T/auth-probes"
+check "$(LE expiring --json) $(wc -l < "$T/auth-probes" | tr -d ' ')" "0 2" "…one 20 min ahead (a clock stepped back) is read again"
+check "$(python3 -c "import json;print(json.load(open('$S1/login-ends.json'))['at'] == int($WED))")" True "…and dated now, so it is not read on every call"
+# expiring --label: one row, one read (dispatch-queue's claim gate re-reads a refusing end with it)
+le_reset; le_at "$S1" $D20; le_at "$P1" $D25
+check "$(LE expiring --label spare --json) $(fx "[x['label'] for x in d]") $(probes_of "$S1") $(probes_of "$P1")" "0 ['spare'] 1 0" \
+  "expiring --label spare: that row alone, read once"
+check "$(LE expiring --label nobody)" 0 "…a label with no row lists none"
+has "$T/out" "no Claude login here is labelled nobody" "…saying so"
+check "$(LE expiring --days 3)" 0 "expiring --days 3 with none so near"
+has "$T/out" "none of this host's Claude logins ends within 3 days" "…says so plainly"
+# span rounds days down: 4.96 days left is 4.9, never 5.0
+le_at "$P1" $(plus $WED 428544); rm -f "$P1/login-ends.json"
+LE expiring > /dev/null
+has "$T/out" "(in 4.9 days)" "4.96 days left reads 4.9 days, rounded down"
+
+# check and doctor say it
+le_reset; le_at "$S1" $H3; le_at "$P1" $D25
+LE check > /dev/null
+has "$T/out" "main (primary): m@example.com" "check"
+has "$T/out" "(in 25.0 days)" "…names each login's end"
+has "$T/out" "never picked: login ends in 3 h" "…and the one it refuses"
+cat > "$T/le-logins.json" <<'J'
+{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}, "spare": {"email": "y@example.com", "macs": ["laptop"]}}}
+J
+ACCOUNT_LOGINS="$T/le-logins.json" ACCOUNT_HOST=laptop LE doctor --local > /dev/null
+has "$T/out" "spare: never picked: login ends in 3 h" "doctor: a login that ends within login_min_left is a fix"
+has "$T/out" "main: login ends " "…and every other login's end is a line"
+le_at "$P1" $(plus $WED 172800); rm -f "$P1/login-ends.json"
+ACCOUNT_LOGINS="$T/le-logins.json" ACCOUNT_HOST=laptop LE doctor --local > /dev/null
+has "$T/out" "(in 2.0 days) — renew it before then: claude auth login" "…one within 5 days says to renew it"
+echo '{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}, "spare": {"macs": ["laptop"]}}}' > "$T/le-logins.json"
+ACCOUNT_LOGINS="$T/le-logins.json" ACCOUNT_HOST=laptop LE doctor --local > /dev/null
+has "$T/out" "spare: the logins file names no e-mail for it" "…and a row the logins file names no e-mail for keeps that line beside its end"
+le_at "$S1" $H3; rm -f "$S1/login-ends.json"; LE expiring --label spare --json > /dev/null   # doctor reads the record there
+echo '{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}, "spare": {"email": "y@example.com", "macs": ["desk"]}}}' > "$T/le-logins.json"
+ACCOUNT_LOGINS="$T/le-logins.json" ACCOUNT_HOST=laptop LE doctor --local > /dev/null
+has "$T/out" "spare: never picked: login ends in 3 h" "doctor: a row listed for no host here, which the walk still reaches, names its end's refusal (the fix round's review)"
+echo '{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}}}' > "$T/le-logins.json"
+ACCOUNT_LOGINS="$T/le-logins.json" ACCOUNT_HOST=laptop LE doctor --local > /dev/null
+has "$T/out" "spare: never picked: login ends in 3 h" "…and one missing from the logins file"
+le_reset; rm -f "$P1/login-ends.json" "$S1/login-ends.json" "$T/le-logins.json" "$T/accounts.le.json"
+unset -f LE plus le_at probes_of le_reset fx
+
+echo "token-backed Claude logins (token_secret, .oauth-token) and bin/account-tokens"
+TK="$HOME/.claude-acct-tok"; TK2="$HOME/.claude-acct-tok2"
+mkdir -p "$HOME/projects/privy/_secrets" "$HOME/projects/regatta" "$HOME/projects/owned-app" "$T/peer-mac" "$T/node-fenced/.config/regatta/lighthouse" "$T/node-other"
+TOKVAL="standin-oat-alpha-987654"
+python3 -c 'import json,sys; json.dump({"TOK1": sys.argv[1], "TOK1_MINTED": "2026-09-07T19:00:00Z"}, open(sys.argv[2], "w"))' "$TOKVAL" "$HOME/projects/privy/_secrets/claude.json"
+ln -sfn "$HOME/projects/privy/_secrets" "$(cfg_own regatta/secrets)"
+cat > "$T/accounts.tok.json" <<'EOF'
+{"accounts": [
+  {"label": "seat-tok", "provider": "claude", "home": "~/.claude-acct-tok", "token_secret": "s.json",
+   "rules": {"week_max": 30, "window_max": 50}},
+  {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true,
+   "rules": {"week_max": 95, "window_max": 80}}],
+ "capabilities": {}}
+EOF
+sed 's/"s.json"/"claude.json:TOK1"/' "$T/accounts.tok.json" > "$T/accounts.tok2.json" && mv "$T/accounts.tok2.json" "$T/accounts.tok.json"
+AT() { ACCOUNTS_FILE="$T/accounts.tok.json" ACCOUNT_NOW=$WED python3 "$B/account-tokens" "$@" > "$T/out" 2>&1; echo $?; }
+AK() { ACCOUNTS_FILE="$T/accounts.tok.json" ACCOUNT_NOW=$WED python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+tok_field() { python3 -c "import json;d=json.load(open('$T/out'));print(d$1)"; }
+tok_fx() { python3 -c "import json;d=json.load(open('$T/out'));print($1)"; }
+tok_use() { echo "$2" > "$1/stub-usage"; }
+check "$(AT --check --local)" 1 "account-tokens --check before delivery: exit 1"
+has "$T/out" "missing" "…reports .oauth-token missing"
+deliver_of() { SECRETS_DIR="$1" ACCOUNTS_FILE="$T/accounts.tok.json" python3 -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("acct_dl", sys.argv[1]); a = u.module_from_spec(u.spec_from_loader(l.name, l)); l.exec_module(a)
+print("here" if a.token_deliver_line({"label": "seat-tok"}).startswith(str(a.BIN)) else "elsewhere")' "$B/account"; }
+ln -sfn "$T/no-such-drive/_secrets" "$T/secrets-dangling"
+check "$(deliver_of "$T/secrets-dangling")" "here" "the delivery line judges the secrets entry by lstat: a link whose drive does not answer is never followed (a hook's walk outside claude-host)"
+check "$(deliver_of "$T/secrets-absent")" "elsewhere" "…and no entry at all names the Mac that holds the vault"
+rm -f "$T/secrets-dangling"; unset -f deliver_of
+SD="$HOME/projects/privy/_secrets"
+at_py() { SECRETS_DIR="$SD" ACCOUNTS_FILE="$T/accounts.tok.json" python3 -c 'import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("at_py", sys.argv[1]); a = u.module_from_spec(u.spec_from_loader(l.name, l)); l.exec_module(a)
+try:
+    r = eval(sys.argv[2], {"a": a})
+    print("ok", r if isinstance(r, str) else r[2] if isinstance(r, tuple) and len(r) == 3 else r[0])
+except (OSError, ValueError) as e:
+    print("refused", e)' "$B/account-tokens" "$1" 2>&1; }
+SHF="$HOME/projects/privy/_secrets/shared.env"
+printf 'TOKEN=ci-ab\nCLAUDE_SEAT_X_OAUTH_TOKN=sk-x\n' > "$SHF"
+check "$(at_py 'a.resolve_secret("seat-x", "shared.env")' | cut -d' ' -f1)" "refused" "a shared secrets file without the label's own key refuses, never falling through to another secret's TOKEN"
+printf 'TOKEN=ci-ab\nCLAUDE_SEAT_X_OAUTH_TOKEN=sk-x\n' > "$SHF"
+check "$(at_py 'a.resolve_secret("seat-x", "shared.env")')" "ok shared.env:CLAUDE_SEAT_X_OAUTH_TOKEN" "…its own key is taken"
+printf 'TOKEN=sk-y\n' > "$SHF"
+check "$(at_py 'a.resolve_secret("seat-x", "shared.env")')" "ok shared.env:TOKEN" "…and a file of one key may still name it TOKEN"
+printf 'CLAUDE_SEAT_X_OAUTH_TOKEN=sk-x\nOTHER_API_KEY=ab\nMINTED=2025-01-01\n' > "$SHF"
+touch -t 202611200000 "$SHF"
+check "$(at_py 'str(a.resolve_secret("seat-x", "shared.env")[1] > 1767225600)')" "ok True" "a shared file's bare MINTED is another secret's: the token's mint is the file's mtime"
+printf 'TOKEN=sk-y\nMINTED=2025-01-01\n' > "$SHF"
+check "$(at_py 'str(a.resolve_secret("seat-x", "shared.env")[1] < 1767225600)')" "ok True" "…while a file of one key takes it"
+rm -f "$SHF"
+check "$(at_py 'a.write_local_token("seat-ghost", "'"$T"'/ghost-home", "tok-gh", 1789000000)' | sed 's/: .*//')" "refused token written, but \`account add seat-ghost --no-login\` exited 1" "a delivery whose account add fails reports it, never \"delivered\" (a home with no hooks or links)"
+ln -s "$T" "$T/ghost-home/skills"   # account add links skills first, before a step that can fail
+check "$(at_py 'a.write_local_token("seat-ghost", "'"$T"'/ghost-home", "tok-gh", 1789000000)' | sed 's/: .*//')" "refused token written, but \`account add seat-ghost --no-login\` exited 1" "…and the next delivery retries the add though skills is a link (the first-start keys say it finished)"
+printf '{"hasCompletedOnboarding": true, "claudeInChromeDefaultEnabled": false, "lastOnboardingVersion": "2.1.0", "numStartups": 1}\n' > "$T/ghost-home/.claude.json"
+check "$(at_py 'a.write_local_token("seat-ghost", "'"$T"'/ghost-home", "tok-gh", 1789000000)')" "ok ok" "…a home whose add finished is never added again"
+check "$(at_py 'str(a.add_owed("'"$T"'/ghost-home"))')" "ok False" "…and the check finds nothing owed there"
+rm -f "$T/ghost-home/skills"
+check "$(at_py 'str(a.add_owed("'"$T"'/ghost-home"))')" "ok True" "a home whose add did not finish is owed to the check and the dry run, never ok"
+unset -f at_py; unset SD
+echo '[]' > "$T/accounts.list.json"
+check "$(ACCOUNTS_FILE="$T/accounts.list.json" ACCOUNT_NOW=$WED python3 "$B/account-tokens" --check --local 2>&1 | grep -c 'does not read')" 1 \
+  "a registry that is no JSON object reads as unreadable, never a traceback"
+check "$(CLAUDE_UNATTENDED=1 AT --local)" 2 "CLAUDE_UNATTENDED refuses account-tokens live writes (exit 2)"
+check "$(REGATTA_UNATTENDED=1 AT --local)" 2 "REGATTA_UNATTENDED refuses account-tokens live writes (exit 2)"
+check "$(if test -e "$TK/.oauth-token"; then echo 0; else echo 1; fi)" 1 "…nothing written on unattended refusal"
+check "$(AT --dry-run --local)" 0 "account-tokens --dry-run --local: exit 0"
+has "$T/out" "would" "…prints dry-run plan"
+hasnt "$T/out" "$TOKVAL" "…never prints the secret value"
+check "$(if test -e "$TK/.oauth-token"; then echo 0; else echo 1; fi)" 1 "…dry-run writes nothing"
+check "$(AT --local)" 0 "account-tokens --local delivers .oauth-token"
+hasnt "$T/out" "$TOKVAL" "…delivery output never prints the secret value"
+check "$(cat "$TK/.oauth-token")" "$TOKVAL" "…writes exact token bytes"
+check "$(python3 -c "import os; print(oct(os.stat('$TK/.oauth-token').st_mode & 0o777))")" "0o600" "…mode is 0600"
+MINT_EP=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,9,7,19,0,tzinfo=d.timezone.utc).timestamp()))')
+check "$(python3 -c "import os; print(int(os.stat('$TK/.oauth-token').st_mtime))")" "$MINT_EP" "…mtime set to SEAT_TOK_MINTED"
+check "$(AT --check --local)" 0 "account-tokens --check --local after delivery: exit 0 (in sync)"
+EARLY_EP=$((MINT_EP - 6 * 86400))
+chmod 644 "$TK/.oauth-token"; python3 -c "import os,sys; os.utime(sys.argv[1], (int(sys.argv[2]), int(sys.argv[2])))" "$TK/.oauth-token" "$EARLY_EP"
+check "$(AT --local)" 0 "a same-bytes token file of mode 0644 is re-delivered"
+check "$(python3 -c "import os; s=os.stat('$TK/.oauth-token'); print(oct(s.st_mode & 0o777), int(s.st_mtime))")" "0o600 $EARLY_EP" "…to mode 0600, keeping its earlier mint, never the vault's later date"
+python3 -c "import os,sys; os.utime(sys.argv[1], (int(sys.argv[2]), int(sys.argv[2])))" "$TK/.oauth-token" "$MINT_EP"
+cp "$TK/.claude.json" "$T/tok-cj.keep"; printf '{"torn' > "$TK/.claude.json"
+check "$(AT --local)" 1 "a torn .claude.json fails that host's delivery (exit 1)"
+has "$T/out" "!! seat-tok@" "…as that host's line"
+hasnt "$T/out" "Traceback" "…never a traceback that ends the run"
+cp "$T/tok-cj.keep" "$TK/.claude.json"; rm -f "$T/tok-cj.keep"
+# Re-delivery without explicit mint timestamp preserves existing mtime when sha256 matches
+python3 -c 'import json,sys; json.dump({"TOK1": sys.argv[1]}, open(sys.argv[2], "w"))' "$TOKVAL" "$HOME/projects/privy/_secrets/claude.json"
+check "$(AT --local)" 0 "re-delivery with unchanged sha256 and no mint field: exit 0"
+check "$(python3 -c "import os; print(int(os.stat('$TK/.oauth-token').st_mtime))")" "$MINT_EP" "…preserves existing mint mtime"
+# ssh delivery to peer Mac and fenced Linux node (unfenced node skipped, node registry synced, link-logins run)
+mkdir -p "$(cfg_own wharf-runs/nodes/box-a)" "$(cfg_own wharf-runs/nodes/box-b)"
+printf 'peerbox:peerbox-ssh\nbox-b:box-b-ssh\n' > "$(cfg_own wharf-runs/ssh)"   # box-b is a node too: its fence holds
+echo "agent@box-a-ssh" > "$(cfg_own wharf-runs/nodes/box-a/ssh)"
+printf 'seat-tok\n' > "$(cfg_own wharf-runs/nodes/box-a/logins)"
+echo "agent@box-b-ssh" > "$(cfg_own wharf-runs/nodes/box-b/ssh)"
+printf 'main\n' > "$(cfg_own wharf-runs/nodes/box-b/logins)"
+mkdir -p "$T/node-core/modules/wharf-runs/node" "$T/node-fenced/.config/regatta/wharf-runs/node" "$T/peer-mac/.config/regatta"
+echo "$T/node-core" > "$T/node-fenced/.config/regatta/home"
+printf 'seat-tok\n' > "$T/node-fenced/.config/regatta/wharf-runs/node/logins"
+printf '#!/bin/sh\necho linked > "%s/linked-flag"\n' "$T/node-fenced" > "$T/node-core/modules/wharf-runs/node/link-logins"
+chmod +x "$T/node-core/modules/wharf-runs/node/link-logins"
+cat > "$T/tok-ssh" <<'EOF'
+#!/bin/sh
+echo "ssh $*" >> "$T_TOK_SSH_CALLS"
+host="$1"; shift
+case "$host" in
+  peerbox-ssh) H="$T_TOK_PEER" ;;
+  agent@box-a-ssh) H="$T_TOK_NODE_A" ;;
+  *) exit 99 ;;
+esac
+# as ssh does: its words joined into one line the far shell parses
+HOME="$H" REGATTA_CONFIG="$H/.config/regatta" exec sh -c "$*"
+EOF
+chmod +x "$T/tok-ssh"
+: > "$T/tok-ssh.calls"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT)" 0 \
+  "account-tokens delivers over ssh to peer Mac and fenced Linux node"
+hasnt "$T/tok-ssh.calls" "$TOKVAL" "…secret never appears in ssh argv"
+hasnt "$T/out" "$TOKVAL" "…nor in stdout/stderr"
+hasnt "$T/tok-ssh.calls" "box-b-ssh" "…unfenced node (seat-tok not in logins) is never contacted, though wharf-runs/ssh lists it"
+check "$(cat "$T/peer-mac/.claude-acct-tok/.oauth-token") $(cat "$T/node-fenced/.claude-acct-tok/.oauth-token")" "$TOKVAL $TOKVAL" "…peer Mac and fenced node received .oauth-token"
+check "$(if test -f "$T/node-fenced/linked-flag"; then echo 0; else echo 1; fi) $(if test -e "$T/node-fenced/.config/regatta/lighthouse/accounts.json"; then echo 0; else echo 1; fi)" "0 1" \
+  "…node ran link-logins and never wrote its walk (node-up's own, under its narrowing)"
+has "$T/out" "yard-node up" "…and names node-up's road for the walk's missing row"
+has "$T/tok-ssh.calls" '/.local/bin:$PATH" python3 -c' "…the far command puts the login's .local/bin first, where claude lives (a plain ssh login lacks it)"
+# a Mac keeps its own yard node's settings under wharf-runs/node/: on a peer Mac that folder never makes it a node
+mkdir -p "$T/peer-mac/.config/regatta/wharf-runs/node"; printf 'other\n' > "$T/peer-mac/.config/regatta/wharf-runs/node/logins"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check --host peerbox)" 0 \
+  "a peer whose config holds wharf-runs/node/logins without the label is still checked"
+if [ "$(uname)" = Linux ]; then   # a Linux host with the fence is a node, whatever the caller called it
+  has "$T/out" "skipped" "…on Linux the fence judges it a node and skips it"
+else
+  hasnt "$T/out" "skipped" "…on a Mac it is a peer, never skipped as a node"
+fi
+rm_own "$T/peer-mac/.config/regatta/wharf-runs/node"
+# an unreadable token file on the far host is a problem to repair, never the agent's crash (root reads it anyway)
+if [ "$(id -u)" != 0 ]; then
+chmod 000 "$T/peer-mac/.claude-acct-tok/.oauth-token"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check --host peerbox)" 1 \
+  "an unreadable token file on a peer is owed"
+hasnt "$T/out" "PermissionError" "…named as a problem, never the agent's crash"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --host peerbox)" 0 \
+  "…and delivery repairs it"
+check "$(python3 -c "import os; print(oct(os.stat('$T/peer-mac/.claude-acct-tok/.oauth-token').st_mode & 0o777))") $(cat "$T/peer-mac/.claude-acct-tok/.oauth-token")" "0o600 $TOKVAL" "…to mode 0600 and the token's bytes"
+fi
+# A corrected earlier mint narrows expiry even when the token bytes are unchanged. Checks never repair it.
+python3 -c 'import json,sys; json.dump({"TOK1": sys.argv[1], "TOK1_MINTED": "2026-09-06T19:00:00Z"}, open(sys.argv[2], "w"))' "$TOKVAL" "$HOME/projects/privy/_secrets/claude.json"
+check "$(AT --check --local)" 1 "same token with an earlier vault mint is owed locally"
+has "$T/out" "mint timestamp is later than vault" "…check names the overstated lifetime"
+check "$(python3 -c "import os; print(int(os.stat('$TK/.oauth-token').st_mtime))")" "$MINT_EP" "…check leaves mint unchanged"
+check "$(AT --dry-run --local)" 0 "earlier mint dry run succeeds"
+has "$T/out" "would-deliver" "…plans delivery despite unchanged token bytes"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check --host peerbox)" 1 \
+  "same token with an earlier vault mint is owed on the peer"
+has "$T/out" "mint timestamp is later than vault" "…remote check names the overstated lifetime"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT)" 0 \
+  "re-delivery corrects the mint locally and over ssh"
+for tok_home in "$TK" "$T/peer-mac/.claude-acct-tok" "$T/node-fenced/.claude-acct-tok"; do
+  check "$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$tok_home/.oauth-token")" "$((MINT_EP - 86400))" \
+    "…earlier mint applied at $tok_home"
+done
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check)" 0 \
+  "corrected mint checks green on all targets"
+echo yardbox > "$(cfg_own wharf-runs/nodes/box-a/name)"   # a node's host name, as account's deliver line prints it
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT --check --host yardbox)" 0 \
+  "--host takes a node by its name file, not only its folder or alias"
+has "$T/out" "seat-tok@box-a" "…and judges that node"
+rm -f "$(cfg_own wharf-runs/nodes/box-a/name)"
+# A later vault-file mtime must still preserve that earlier mint on unchanged tokens.
+python3 -c 'import json,sys; json.dump({"TOK1": sys.argv[1]}, open(sys.argv[2], "w"))' "$TOKVAL" "$HOME/projects/privy/_secrets/claude.json"
+check "$(T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_NODE_A="$T/node-fenced" ACCOUNT_SSH="$T/tok-ssh" AT)" 0 \
+  "unchanged token re-delivery with later source mtime succeeds"
+for tok_home in "$TK" "$T/peer-mac/.claude-acct-tok" "$T/node-fenced/.claude-acct-tok"; do
+  check "$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$tok_home/.oauth-token")" "$((MINT_EP - 86400))" \
+    "…preserves earlier mint at $tok_home"
+done
+# Restore the local timestamp for the login-end cases below.
+python3 -c 'import os,sys; t = int(sys.argv[2]); os.utime(sys.argv[1], (t,t))' "$TK/.oauth-token" "$MINT_EP"
+echo "server:server-claude" > "$(cfg_own wharf-runs/ssh)"
+rm -rf "$(cfg_own wharf-runs/nodes)"
+
+# account env, account run, credential_held, seat id, logged-out guards, doctor over ssh
+mkdir -p "$TK/skills/finish"; : > "$TK/skills/finish/SKILL.md"
+check "$(AK env seat-tok)" 0 "account env seat-tok"
+has "$T/out" "CLAUDE_CONFIG_DIR=$TK" "…exports CLAUDE_CONFIG_DIR"
+has "$T/out" ".oauth-token)" "…masks CLAUDE_CODE_OAUTH_TOKEN via command substitution"
+hasnt "$T/out" "$TOKVAL" "…never prints raw token in account env"
+printf '#!/bin/sh\necho "dir=[${CLAUDE_CONFIG_DIR:-}] len=[${#CLAUDE_CODE_OAUTH_TOKEN}] match=[$([ "${CLAUDE_CODE_OAUTH_TOKEN:-}" = "%s" ] && echo yes || echo no)] args=[$*]"\n' "$TOKVAL" > "$T/tok-run-claude"
+chmod +x "$T/tok-run-claude"
+mkdir -p "$T/tokbin"; cp "$T/tok-run-claude" "$T/tokbin/claude"
+check "$(PATH="$T/tokbin:$PATH" CLAUDE_CODE_OAUTH_TOKEN=leak AK run seat-tok -p hi) $(cat "$T/out")" \
+  "0 dir=[$TK] len=[${#TOKVAL}] match=[yes] args=[-p hi]" "account run seat-tok execs claude with .oauth-token and replaces caller token"
+check "$(PATH="$T/tokbin:$PATH" CLAUDE_CODE_OAUTH_TOKEN=leak AK run main -p hi) $(cat "$T/out")" \
+  "0 dir=[] len=[0] match=[no] args=[-p hi]" "account run main strips inherited CLAUDE_CODE_OAUTH_TOKEN on an OAuth row"
+check "$(PATH="$T/tokbin:$PATH" AK run seat-tok --remote-control x)" 1 "account run seat-tok --remote-control refused"
+has "$T/out" "inference-only" "…states inference-only hard limit"
+check "$(PATH="$T/tokbin:$PATH" AK run seat-tok --chrome)" 1 "account run seat-tok --chrome refused"
+
+# Seat id (t<7hex>), exhaustion log privacy, and twin detection
+SEAT_ID=$(python3 -c "import hashlib; print('t' + hashlib.sha256(b'claude-oauth-token:$TOKVAL').hexdigest()[:7])")
+cat > "$T/tok-seat.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+reg = m.load_registry()
+r = [x for x in reg["accounts"] if x["label"] == "seat-tok"][0]
+m.record_exhaustion(r["home"], "five_hour", 1000, 100, "s1")
+cfg = m.home_claude_json(r["home"])
+before = cfg.read_bytes()
+try:
+    cfg.unlink()
+    missing_ids = m.login_ids(r["home"]) == (sys.argv[2], None)
+    cfg.write_text('{"oauthAccount":{"accountUuid":"stored-a-0001","organizationUuid":"stored-org-0001"}}')
+    stored_ids = m.login_ids(r["home"]) == ("stored-a", "stored-o")
+    cfg.write_text('{"oauthAccount": {"accountUu')   # torn mid-rewrite: unknown, never the token file's seat
+    torn_ids = m.login_ids(r["home"]) == (None, None)
+finally:
+    cfg.write_bytes(before)
+print(m.login_of(r)[0][0] == sys.argv[2], f'"account": "{sys.argv[2]}"' in open(sys.argv[3]).read(), missing_ids, stored_ids, torn_ids)
+PY
+check "$(ACCOUNTS_FILE="$T/accounts.tok.json" python3 "$T/tok-seat.py" "$B/account" "$SEAT_ID" "$TK/exhaustion.jsonl")" "True True True True True" \
+  "token seat IDs reach exhaustion records, survive missing config, preserve stored OAuth seat precedence, and a torn config reads unknown"
+check "$(grep -c "$TOKVAL" "$TK/exhaustion.jsonl")" 0 "…exhaustion.jsonl never holds the raw token"
+rm -f "$TK/exhaustion.jsonl" "$T/tok-seat.py"
+# A stored oauthAccount speaks for a token row only when its e-mail is the row's expected one; the guard matches
+# only what it compared (the landing's review: a home switched from OAuth to another account's token)
+cat > "$T/tok-ident.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+r = [x for x in m.load_registry()["accounts"] if x["label"] == "seat-tok"][0]
+cfg = m.home_claude_json(r["home"])
+before = cfg.read_bytes() if cfg.exists() else None
+out = []
+try:
+    cfg.write_text(json.dumps({"oauthAccount": {"accountUuid": "old-acct-0001", "emailAddress": "other@example.com"}}))
+    out.append(m.login_of(r)[0][0] == sys.argv[2])            # expected e-mail differs: the token's own seat
+    r.pop("_login_match", None)
+    out.append(m._login_refusal(r) is None)                    # ...and the old account's sign-in never refuses the row
+    cfg.write_text(json.dumps({"oauthAccount": {"accountUuid": "same-acct-0001", "emailAddress": "Z@example.com"}}))
+    out.append(m.login_of(r)[0][0] == "same-acct-0001")       # the same account: its stored seat
+    cfg.unlink()
+    r.pop("_login_match", None)
+    out.append(m._login_refusal(r) is None and r.get("_login_match") is False)   # nothing compared: passes, no match
+finally:
+    if before is not None:
+        cfg.write_bytes(before)
+print(*out)
+PY
+echo '{"logins": {"seat-tok": {"email": "z@example.com"}}}' > "$T/tok-ident-logins.json"
+check "$(ACCOUNT_LOGINS="$T/tok-ident-logins.json" ACCOUNTS_FILE="$T/accounts.tok.json" python3 "$T/tok-ident.py" "$B/account" "$SEAT_ID")" "True True True True" \
+  "a token row keeps a stored seat only for its expected e-mail, an old account's sign-in never refuses it, and the guard matches only what it compared"
+rm -f "$T/tok-ident.py" "$T/tok-ident-logins.json"
+
+# Login ends (mint + 365 d), 30-day doctor/limits warning, non-blind over ssh on macOS, and login_min_left refusal
+echo "m@example.com" > "$P1/stub-login"
+echo '{"logins": {"seat-tok": {"macs": ["laptop"]}, "main": {"email": "m@example.com", "macs": ["laptop"]}}}' > "$T/tok-logins.json"
+tok_use "$TK" "10 10"   # a token's sign-in is a server reading, never auth status alone
+AK check > /dev/null
+has "$T/out" "seat-tok: token (claude.json:TOK1)" "check shows token login and secret source"
+has "$T/out" "(in 335.0 days)" "…and mint + 365 d end (30 days elapsed -> 335.0 days left)"
+ACCOUNT_LOGINS="$T/tok-logins.json" ACCOUNT_PLATFORM=darwin SSH_CONNECTION='a 1 b 22' ACCOUNT_HOST=laptop AK doctor --local > /dev/null
+hasnt "$T/out" "seat-tok: keychain" "doctor over ssh on macOS never treats a token login as keychain-blind"
+# Move mint to 340 days before WED -> 25 days left (inside 30-day warn window!)
+python3 -c "import os; t = int($WED) - 340 * 86400; os.utime('$TK/.oauth-token', (t, t))"
+ACCOUNT_LOGINS="$T/tok-logins.json" ACCOUNT_HOST=laptop AK doctor --local > /dev/null
+has "$T/out" "(in 25.0 days) — renew it before then:" "doctor warns 30 days before a setup-token's 365-day end"
+has "$T/out" "claude setup-token" "…naming claude setup-token"
+# Move mint to 365 days - 3 hours before WED -> 3 h left (under login_min_left 6 h -> refused!)
+python3 -c "import os; t = int($WED) - 365 * 86400 + 3 * 3600; os.utime('$TK/.oauth-token', (t, t))"
+tok_use "$TK" "10 10"; tok_use "$P1" "10 10"; rm -f "$TK/usage-probe.json" "$P1/usage-probe.json"
+check "$(AK pick --json) $(tok_field "['account']")" "0 main" "token within login_min_left (3 h left) is refused by pick"
+has "$T/out" "login ends in 3 h" "…naming login ends in 3 h"
+check "$(AK expiring --days 30)" 0 "account expiring lists near-expiry token row"
+has "$T/out" "seat-tok:" "…seat-tok listed in expiring"
+# Restore mint to 30 days before WED
+python3 -c "import os; t = int($WED) - 30 * 86400; os.utime('$TK/.oauth-token', (t, t))"
+
+# Logged-out marker: a token row's sign-in is the server's word (a probe that read a window), never `auth status`,
+# which answers loggedIn for any token in its env, a revoked one included
+check "$(AK logged-out --set seat-tok)" 0 "logged-out --set seat-tok"
+check "$(AK pick --json) $(tok_field "['account']")" "0 main" "…marked token row is skipped by pick"
+: > "$T/tok-auth-env"; rm -f "$TK/stub-usage" "$TK/usage-probe.json"   # get_usage answers nothing: a dead token
+check "$(T_AUTH_ENV="$T/tok-auth-env" AK logged-out --probe --label seat-tok --json) $(tok_fx "[x['label'] for x in d]")" "0 ['seat-tok']" \
+  "logged-out --probe keeps the marker while the server reads no window (a dead token), though auth status would say loggedIn"
+check "$(grep -c . "$T/tok-auth-env")" 0 "…and never asks \`claude auth status\` for a token row"
+: > "$TK/stub-nologin"; rm -f "$T/probes"
+printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"seven_day":{"utilization":0.1,"resetsAt":1}}}}' > "$TK/stub-haiku-rl"
+check "$(AK logged-out --probe --label seat-tok --json) $(tok_fx "[x['label'] for x in d]") $(grep -c ':haiku' "$T/probes" 2>/dev/null)" "0 ['seat-tok'] 0" \
+  "…nor clears it on a null get_usage: the logged-out probe never falls back to haiku (a pick holds the flock under its caller's timeout)"
+rm -f "$TK/stub-nologin" "$TK/stub-haiku-rl"; tok_use "$TK" "10 10"
+check "$(AK logged-out --probe --label seat-tok --json) $(tok_fx "[x['label'] for x in d]")" "0 []" "logged-out --probe clears marker once the server reads the token's window"
+rm -f "$T/tok-auth-env"
+
+# Hard capability limits in pick and pinned ships (--bound, --remote-control, --chrome)
+rm -f "$TK/usage-probe.json" "$P1/usage-probe.json"
+check "$(AK pick --json) $(tok_field "['account']") $(tok_field "['token_file']") $(tok_fx "'CLAUDE_CODE_OAUTH_TOKEN' in d['env']")" "0 seat-tok $TK/.oauth-token False" \
+  "plain pick chooses seat-tok and names its token file, never the token"
+hasnt "$T/out" "$TOKVAL" "…pick --json never prints the token"
+check "$(AK pick --bound --json) $(tok_field "['account']") $(tok_field "['env']")" "0 main {}" "pick --bound skips token row and chooses primary with empty env"
+check "$(AK pick --remote-control --json) $(tok_field "['account']")" "0 main" "pick --remote-control skips token row"
+has "$T/out" "cannot serve Remote Control" "…naming Remote Control limit"
+check "$(AK pick --chrome --json) $(tok_field "['account']")" "0 main" "pick --chrome skips token row"
+has "$T/out" "cannot serve Claude in Chrome" "…naming Claude in Chrome limit"
+AK ships --pin ship-tok seat-tok > /dev/null
+check "$(AK pick --ship ship-tok --json) $(tok_field "['account']")" "0 seat-tok" "pinned ship stays on seat-tok for plain work"
+check "$(AK pick --ship ship-tok --chrome --json) $(tok_field "['account']")" "0 main" "pinned ship moves off seat-tok when --chrome is needed"
+AK ships --drop ship-tok > /dev/null
+
+# Limits probing: get_usage first, fallback to probe_haiku unified rate-limit headers on refusal or null windows
+rm -f "$TK/usage-probe.json" "$TK/stub-usage" "$T/probes"
+cat > "$TK/stub-haiku-rl" <<'EOF'
+{"type":"system","subtype":"init"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":"2026-10-07T22:00:00+00:00"},"seven_day":{"utilization":0.22,"resetsAt":"2026-10-10T20:00:00+00:00"}}}}
+{"type":"result","subtype":"success","result":"ok"}
+EOF
+tok_use "$TK" "12 18"
+check "$(AK limits seat-tok --json) $(tok_field "[0]['limits']['five_hour']") $(tok_field "[0]['limits']['seven_day']") $(grep -c ':haiku' "$T/probes")" \
+  "0 12 18 0" "probe tries get_usage first and uses its answer without calling haiku"
+hasnt "$T/out" "$TOKVAL" "…limits --json never prints the token"
+rm -f "$TK/usage-probe.json" "$TK/stub-usage" "$T/probes"
+check "$(AK limits seat-tok --json) $(tok_field "[0]['limits']['five_hour']") $(tok_field "[0]['limits']['seven_day']") $(grep -c ':haiku' "$T/probes")" \
+  "0 15 22 1" "when get_usage refuses on a token row, probe falls back to one minimal haiku call and converts 0..1 utilization to %"
+rm -f "$TK/usage-probe.json" "$T/probes"; touch "$TK/stub-nologin"
+check "$(AK limits seat-tok --json) $(tok_field "[0]['limits']['seven_day']") $(grep -c ':haiku' "$T/probes")" \
+  "0 22 1" "when get_usage returns null windows on a token row, probe also falls back to haiku headers"
+rm -f "$TK/stub-nologin"
+# Raw unified HTTP header parser: 7d-only, rejected lock, and active overage
+cat > "$T/tok-hdr.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+r1 = m.parse_unified_headers({"anthropic-ratelimit-unified-status": "allowed", "anthropic-ratelimit-unified-7d-utilization": "0.25", "anthropic-ratelimit-unified-7d-reset": "1791662400"})
+r2 = m.parse_unified_headers({"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-5h-status": "rejected", "anthropic-ratelimit-unified-5h-utilization": "1.0", "anthropic-ratelimit-unified-7d-utilization": "0.28", "anthropic-ratelimit-unified-overage-status": "active"})
+r3 = m.parse_rate_limit_info({"status": "allowed_warning", "unifiedWindows": {"five_hour": {"utilization": 1.04, "resetsAt": 1}}})
+r4 = m.parse_rate_limit_info({"status": "rejected", "rateLimitType": "five_hour", "unifiedWindows": {"five_hour": {"utilization": 0.99, "resetsAt": 1}, "seven_day": {"utilization": 0.4, "resetsAt": 2}}})
+r5 = m.parse_rate_limit_info({"status": "rejected", "rateLimitType": "seven_day_opus", "unifiedWindows": {"seven_day": {"utilization": 0.4, "resetsAt": 2}}})
+r6 = m.parse_rate_limit_info({"status": "allowed", "overageStatus": "allowed", "unifiedWindows": {"seven_day": {"utilization": 1.0, "resetsAt": 2}}})
+r7 = m.parse_rate_limit_info({"status": "allowed", "overageStatus": "rejected", "unifiedWindows": {"seven_day": {"utilization": 1.0, "resetsAt": 2}}})
+r8 = m.parse_rate_limit_info({"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.3, "resetsAt": 2})
+print(r1["five_hour"], r1["kinds"], r1["seven_day"], r2["locked"], r2["extra_usage"]["enabled"], r3["five_hour"], r3["locked"], r4["locked"], r5["locked"],
+      m.overage_on(r6), m.overage_on(r7), r8["seven_day"], r8["kinds"], m.no_five_hour({"provider": "claude"}, r8))
+PY
+check "$(python3 "$T/tok-hdr.py" "$B/account")" \
+  "None ['weekly_all'] 25 ['five_hour'] True 104 ['five_hour'] ['five_hour'] [] True False 30 [] False" \
+  "parse_unified_headers handles 7d-only window, rejected lock, active overage; 1.04 is 104% and locked; a rejection locks its own window only; a stream event's overageStatus alone says paid overage (the CLI adds overageEnabled only at allowed_warning); a lone rateLimitType fills its window but names no kind, so no_five_hour stays unknown"
+# A token row's probe: haiku only after get_usage answered, one try; two get_usage timeouts end the probe (about 60 s)
+cat > "$T/tok-timeout.py" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+from pathlib import Path
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+m.token_row = lambda a: True; m.token_secret_of = lambda a: "K"; m.read_oauth_token_state = lambda h: (True, None)
+m.start_env = lambda a: {}; m.claude_bin = lambda: "claude"
+calls = []
+def hang(argv, **kw):
+    calls.append("haiku" if "ok" in argv else "usage"); raise subprocess.TimeoutExpired(argv, 30)
+def null(argv, **kw):
+    calls.append("haiku" if "ok" in argv else "usage"); return subprocess.CompletedProcess(argv, 0, "", "")
+a = {"provider": "claude", "home": Path(sys.argv[2])}
+m.subprocess.run = hang; r1 = m.probe(a); n1 = list(calls); calls.clear()
+m.subprocess.run = null; r2 = m.probe(a); n2 = list(calls)
+print(r1, n1, r2, n2)
+PY
+check "$(python3 "$T/tok-timeout.py" "$B/account" "$T")" \
+  "None ['usage', 'usage'] None ['usage', 'usage', 'haiku']" \
+  "a token row's probe falls back to haiku only after get_usage answered, in one try: two timeouts cost no haiku call (pickup's 150 s pick holds two rows)"
+
+# Lend bar 0 on regatta + 30% hard week ceiling on a repo of the owner tenant (the brief's Done criteria)
+cat > "$T/tok-budgets.json" <<'EOF'
+{"seat-tok": {"week_lend_hard_max": 0, "week_soft_max": 30, "week_hard_max": 30, "week_finish_hard_max": 30}}
+EOF
+cat > "$T/tok-tenants.json" <<'EOF'
+{"owner": {"repos": ["owned-app", "privy"], "logins": ["seat-tok", "main"]}}
+EOF
+cp "$T/tok-tenants.json" "$T/.tok-tenants.json.last"
+check "$(ACCOUNT_BUDGETS="$T/tok-budgets.json" TENANTS_FILE="$T/tok-tenants.json" AK limits --repo regatta --json) $(tok_fx "[(x['label'], x['eligible'], '0%' in (x['why'] or '')) for x in d if x['label']=='seat-tok']")" \
+  "0 [('seat-tok', False, True)]" "account limits --repo regatta refuses seat-tok on lend bar 0"
+check "$(ACCOUNT_BUDGETS="$T/tok-budgets.json" TENANTS_FILE="$T/tok-tenants.json" AK limits --repo owned-app --json) $(tok_fx "[(x['label'], x['eligible']) for x in d if x['label']=='seat-tok']")" \
+  "0 [('seat-tok', True)]" "a repo of the owner tenant is eligible on seat-tok at 22% week (< 30%)"
+cat > "$TK/stub-haiku-rl" <<'EOF'
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.10,"resetsAt":"2026-10-07T22:00:00+00:00"},"seven_day":{"utilization":0.30,"resetsAt":"2026-10-10T20:00:00+00:00"}}}}
+EOF
+rm -f "$TK/usage-probe.json"
+check "$(ACCOUNT_BUDGETS="$T/tok-budgets.json" TENANTS_FILE="$T/tok-tenants.json" AK pick --repo owned-app --json) $(tok_field "['account']")" \
+  "0 main" "at 30% of its week, seat-tok is refused for the owner tenant's repo (30% hard week ceiling) and pick moves to main"
+has "$T/out" "week 30% ≥ 30%" "…naming the 30% week ceiling refusal"
+rm_own "$TK" "$TK2" "$HOME/projects/privy" "$HOME/projects/regatta" "$HOME/projects/owned-app"
+rm -f "$P1/stub-login" "$T/tok-hdr.py" "$T/tok-logins.json" "$T/tok-budgets.json" "$T/tok-tenants.json" "$T/.tok-tenants.json.last" "$(cfg_own regatta/secrets)"
+unset -f AT AK tok_field tok_fx tok_use
 
 echo
 [ "$fails" -eq 0 ] && echo "all account tests pass" || { echo "$fails account test(s) FAILED"; exit 1; }

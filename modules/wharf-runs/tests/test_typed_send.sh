@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+# Tests for dispatch's typed road (typed-send; docs/typed-send-brief-2026-10-31.md): a typed session's dispatch
+# hands its ship to the scope's skipper through `helm send --handoff`, on both of dispatch's roads, direct and
+# the queue's; --skipper keeps today's road; where the send road is not taken, one stderr line and a typed skipper
+# the deaf rule reads (DISPATCH_SKIPPER_TYPED); a lock this session holds on the branch's worktree is handed over.
+# Scratch HOME and origin; stand-ins for helm, launchctl, claude and the queue. Portable (no BSD date): it runs on
+# Linux too (check.sh's LINUX_OK).
+#   bash modules/wharf-runs/tests/test_typed_send.sh
+set -u
+unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS \
+      CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR RUN_SEED_DEPTH RUN_SEED_BRIEF RUN_SEED_LABEL RUN_SEED_LOG RUN_SEED_YEAR ASK_ACCOUNT \
+      HARNESS_HOST SKIPPER_SCOPE SKIPPER_GEN
+# every DISPATCH_* a run carries, by pattern (AGENTS.md: a fixed list goes stale)
+unset $(compgen -v | grep '^DISPATCH_')
+B="$(cd "$(dirname "$0")/../bin" && pwd)"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+. "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
+fails=0
+check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
+has()   { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | head -20; fails=$((fails+1)); fi; }
+hasnt() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  FAIL $3: unexpected [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
+H="$T/home"; export HOME="$H"; mkdir -p "$H/.local/state/wharf-runs/jobs" "$H/projects"   # $H: the scratch HOME, named so
+rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
+export ACCOUNTS_FILE="$T/no-accounts.json" GIT_CONFIG_GLOBAL="$T/gitconfig"
+printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
+# the registry: trepo's scope has a yard, nrepo's has none, lrepo is in no scope
+export CLAUDE_REPOS_JSON="$T/repos.json"
+cat > "$CLAUDE_REPOS_JSON" <<'EOF'
+{"repos": {"trepo": {}, "nrepo": {}, "lrepo": {}},
+ "scopes": {"dock": {"repos": ["trepo"], "yard": "yardhost"}, "nul": {"repos": ["nrepo"], "yard": null}}}
+EOF
+# a repo with three seeds on a bare origin; AGENTS.md's contract untracked on main, as test_dispatch has it
+mkrepo() {   # NAME: $H/projects/NAME, its origin $T/NAME.git, seeds tsend, tlater, tlock
+  local r="$H/projects/$1" t
+  git init -q --bare "$T/$1.git"; git init -q -b main "$r"
+  (cd "$r" && echo x > f && git add f && git commit -qm init && git remote add origin "$T/$1.git"
+   for t in tsend tlater tlock tfail tdry tunat tq tqk; do
+     git checkout -q -b "claude/laptop/2026-11-02-$t" main; mkdir -p docs/handoff
+     echo "# $t brief" > "docs/handoff/2026-11-02-$t.md"; git add docs; git commit -qm "seed: $t"
+   done
+   # a seed whose brief's own front matter names a need, as pickup passes it on (--needs chrome)
+   git checkout -q -b "claude/laptop/2026-11-02-tqn" main
+   mkdir -p docs/handoff; printf -- '---\nneeds: chrome\n---\n# tqn brief\n' > "docs/handoff/2026-11-02-tqn.md"; git add docs; git commit -qm "seed: tqn"
+   # a brief need holding a dot, which a regex read matches against other names (the build review's round 2)
+   git checkout -q -b "claude/laptop/2026-11-02-tqd" main
+   mkdir -p docs/handoff; printf -- '---\nneeds: node.22\n---\n# tqd brief\n' > "docs/handoff/2026-11-02-tqd.md"; git add docs; git commit -qm "seed: tqd"
+   git checkout -q main
+   # publish without a push verb in this file's text (test_dispatch's way)
+   git send-pack "$T/$1.git" $(git for-each-ref --format='%(refname)' refs/heads) > /dev/null 2>&1
+   printf -- '- physical: none\n' > AGENTS.md)
+}
+mkrepo trepo; mkrepo nrepo; mkrepo lrepo
+TR="$H/projects/trepo"; NR="$H/projects/nrepo"; LR="$H/projects/lrepo"
+br() { echo "claude/laptop/2026-11-02-$1"; }
+# stand-ins: helm (send's exit and lines from STUB_SEND_RC / STUB_SEND_OUT; page for the fallback's skipper page),
+# launchctl, claude, and a queue verb that logs its argv and refuses the put (exit 1: the one-shot, as before the queue)
+mkdir -p "$T/peer/bin"
+# the stub checks send's argv as helm's argparse and from_handoff do (AGENTS.md: a stub that takes any argument
+# hides the tool's refusal): the branch, --repo, --handoff --detach, a numeric --lay-timeout, a model or effort word
+cat > "$T/peer/bin/helm" <<EOF
+#!/usr/bin/env python3
+import os, re, sys
+a = sys.argv[1:]
+open("$T/helm.calls", "a").write(" ".join(a) + "\n")
+if a[:1] == ["page"]:
+    print("sp-typed"); sys.exit(0)
+if a[:1] != ["send"]:
+    sys.exit(0)
+ok = (len(a) >= 8 and a[1].startswith("claude/") and a[2] == "--repo" and a[4:7] == ["--handoff", "--detach", "--lay-timeout"]
+      and re.fullmatch(r"[0-9.]+", a[7]) and len(a[8:]) % 2 == 0
+      and all(re.fullmatch(r"--(model|effort)", f) and re.fullmatch(r"[A-Za-z0-9.\[\]-]+", v) for f, v in zip(a[8::2], a[9::2])))
+if not ok:
+    print("helm send: error: the stub refuses argv " + " ".join(a), file=sys.stderr); sys.exit(2)
+print(os.environ.get("STUB_SEND_OUT") or "LAID on yardhost, plan p-1, block tsend — pickup by the tick")
+sys.exit(int(os.environ.get("STUB_SEND_RC") or 0))
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$T/peer/bin/ask"
+cat > "$T/launchctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls"
+exit 0
+EOF
+printf '#!/bin/sh\necho ok\n' > "$T/claude"
+cat > "$T/queue" <<EOF
+import sys
+a = sys.argv[1:]
+open("$T/queue.calls", "a").write(" ".join(a) + "\n")
+if a and a[0] == "home":
+    print("$T/qhome"); sys.exit(0)
+import os
+if a and a[0] == "list":
+    # queue_holds' read (list --all --json): an empty queue unless the case gives one
+    print(os.environ.get("STUB_Q_LIST") or '{"entries": []}'); sys.exit(0)
+sys.exit(1)
+EOF
+chmod +x "$T/peer/bin/helm" "$T/peer/bin/ask" "$T/launchctl" "$T/claude"
+export DISPATCH_HELM="$T/peer/bin/helm" DISPATCH_ASK="$T/peer/bin/ask" DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_CLAUDE="$T/claude" \
+       DISPATCH_DEFAULT_ON= DISPATCH_HOST=laptop
+plists() { ls "$H/.local/state/wharf-runs/jobs" 2>/dev/null | grep -c "$1" | tr -d ' '; }
+plist_of() { cat "$H/.local/state/wharf-runs/jobs/"*"$1"*.plist 2>/dev/null; }
+reset() { : > "$T/helm.calls"; : > "$T/queue.calls"; rm -f "$T/out" "$T/err"; }
+typed() {   # REPO BRANCH [flags]: a typed session's dispatch, its stdout and stderr in $T/out, $T/err
+  local r=$1 b=$2; shift 2
+  CLAUDE_CODE_SESSION_ID=sess-T "$B/dispatch" "$b" --repo "$r" "$@" > "$T/out" 2> "$T/err"
+}
+
+echo "dispatch's typed road (typed-send)"
+echo "  the direct road: the send road, nothing scheduled here"
+reset; typed "$TR" "$(br tsend)"; check "$?" "0" "a typed dispatch into a scope with a yard: exit 0"
+has "$T/helm.calls" "send $(br tsend) --repo $TR --handoff --detach" "  helm send --handoff --detach of the branch"
+has "$T/out" "LAID on yardhost" "  send's lines passed through"
+has "$T/out" "sent $(br tsend) to skipper · dock on yardhost: its run's skipper is that skipper, not this session" "  the closing line names the scope's skipper"
+check "$(plists tsend)" "0" "  no launchd job here"
+check "$(cut -d' ' -f2,3 "$TR/.git/claude/dispatched/tsend" 2>/dev/null)" "yardhost $(br tsend)" "  dispatch's mark names the yard (pickup reads the seed as sent)"
+hasnt "$T/helm.calls" "page " "  no skipper page published for this session"
+# a typed model is a pin with a reason (model-pin-why), and no sent block carries the reason: today's road
+reset; typed "$TR" "$(br tlater)" --model opus --effort xhigh --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "a typed --model with its reason: no send, the reason rides on today's road (model-pin-why)"
+has "$T/err" "--model-why: no sent block carries it" "  the fallback line names --model-why"
+has <(plist_of tlater) "probe: a measured miss" "  …and the scheduled run carries the reason"
+has <(plist_of tlater) "opus" "  …beside its --model"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+touch "$T/opus1"; reset; (cd "$T" && typed "$TR" "$(br tlater)" --model 'opus[1m]' --model-why "probe: a measured miss")
+has <(plist_of tlater) "opus[1m]" "  a model word passed whole, never globbed against the cwd"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tlater)" --model gpt-5 --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "  a vendor model typed with its reason: today's road too"
+hasnt "$T/err" "--harness" "  …and no fallback line naming --harness (never one the session did not type)"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+cat > "$T/repos-two.json" <<'JS'
+{"repos": {"trepo": {}}, "scopes": {"all": {"repos": ["*"], "yard": "farhost"}, "dock": {"repos": ["trepo"], "yard": "yardhost"}}}
+JS
+reset; CLAUDE_REPOS_JSON="$T/repos-two.json" typed "$TR" "$(br tlater)"
+hasnt "$T/helm.calls" "send " "a repo two scopes list (an umbrella first): no send — the first scope answers no fence"
+has "$T/err" "this session stays the run's skipper — scopes all, dock all list trepo" "  the fallback line says so"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+printf '{"scopes": {"dock": {"repos": ["trepo"], "yard": "yardhost"}}}\n' > "$T/repos-norepos.json"
+reset; CLAUDE_REPOS_JSON="$T/repos-norepos.json" typed "$TR" "$(br tlater)"
+has "$T/helm.calls" "send " "a registry with no repos key: its scope read as the core reads it, so sent (build review round 2)"
+hasnt "$T/err" "is in no scope" "  …never the fallback's 'in no scope'"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+sed 's/"yard": "yardhost"/"yard": "laptop"/' "$CLAUDE_REPOS_JSON" > "$T/repos-here.json"
+reset; CLAUDE_REPOS_JSON="$T/repos-here.json" typed "$TR" "$(br tlater)" --dry-run
+hasnt "$T/out" "would lay it" "a dry run on the scope's own yard: never says it would send (helm send refuses there)"
+has "$T/err" "this session stays the run's skipper — this host is scope dock's yard" "  the fallback line, read before the send"
+reset; CLAUDE_REPOS_JSON="$T/repos-here.json" typed "$TR" "$(br tlater)"
+hasnt "$T/helm.calls" "send " "  and the real dispatch there: no send"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+
+echo "  the queue's road: the send road, nothing enqueued"
+mkdir -p "$T/qhome"; echo "$T/qhome" > "$(cfg_own wharf-runs/queue-repo)"
+export DISPATCH_QUEUE_BIN="$T/queue"
+reset; typed "$TR" "$(br tq)"; check "$?" "0" "a typed dispatch with a queue home: exit 0"
+has "$T/helm.calls" "send $(br tq) --repo $TR --handoff --detach" "  helm send, as on the direct road"
+hasnt "$T/queue.calls" "enqueue" "  the queue is never asked to put it"
+reset; typed "$TR" "$(br tq)" --model gpt-5 --model-why "probe: a measured miss"
+hasnt "$T/helm.calls" "send " "a vendor model typed with its reason and a queue home: no send (model-pin-why)"
+has "$T/queue.calls" "probe: a measured miss" "  …the put carries the reason"
+hasnt "$T/err" "--needs: no sent block" "  …and its harness need is no typed --needs"
+"$B/dispatch" "$(br tq)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tqn)" --needs chrome
+has "$T/helm.calls" "send $(br tqn) --repo $TR --handoff --detach" "the brief's own needs: passed on as --needs (pickup's road): sent, the yard reads them from the brief"
+hasnt "$T/err" "no sent block carries it" "  …and no fallback line"
+reset; typed "$TR" "$(br tqn)" --needs chrome,gpu
+hasnt "$T/helm.calls" "send " "a need past the brief's own: no send"
+has "$T/err" "this session stays the run's skipper — --needs: no sent block carries it" "  the fallback line names --needs"
+"$B/dispatch" "$(br tqn)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tqd)" --needs node.22,nodex22
+hasnt "$T/helm.calls" "send " "a typed need a brief need's dot would match as a regex (nodex22 beside node.22): kept, so no send"
+has "$T/err" "this session stays the run's skipper — --needs: no sent block carries it" "  the fallback line names --needs"
+"$B/dispatch" "$(br tqd)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_Q_LIST='{"entries": [{"qid": "fleet:q9", "branch": "'"$(br tq)"'", "repo": "'"$TR"'", "state": "queued"}]}' typed "$TR" "$(br tq)"
+hasnt "$T/helm.calls" "send " "the queue holding the branch already: no send"
+has "$T/err" "this session stays the run's skipper — the queue may hold $(br tq) already (its next step waits in dispatch's queue (fleet:q9 queued))" "  today's road judges it, saying why"
+"$B/dispatch" "$(br tq)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_Q_LIST='{"entries": [], "unreadable": true, "why": ["torn"]}' typed "$TR" "$(br tq)"
+hasnt "$T/helm.calls" "send " "a queue that does not read: no send (it may hold the branch: queue_holds' rule)"
+has "$T/err" "the queue may hold $(br tq) already (dispatch's queue does not read (torn)" "  saying so"
+"$B/dispatch" "$(br tq)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_Q_LIST='{"entries": [{"qid": "fleet:q9", "branch": "'"$(br tq)"'", "repo": "'"$TR"'", "state": "ended"}]}' typed "$TR" "$(br tq)"
+has "$T/helm.calls" "send $(br tq)" "  an ended entry of it holds nothing: sent"
+echo "  … and the fallback there: the queue's entry names this session, marked typed"
+reset; typed "$NR" "$(br tqk)"
+hasnt "$T/helm.calls" "send " "  a scope with no yard: no send"
+has "$T/queue.calls" "--env DISPATCH_SKIPPER=sess-T" "  the entry carries this session as the skipper"
+has "$T/queue.calls" "--env DISPATCH_SKIPPER_TYPED=1" "  marked typed, for the deaf rule"
+reset; typed "$TR" "$(br tqk)" --skipper
+has "$T/queue.calls" "--env DISPATCH_SKIPPER=sess-T" "  --skipper there: this session the skipper …"
+hasnt "$T/queue.calls" "DISPATCH_SKIPPER_TYPED" "  … never marked typed: it asked to answer (Do 2)"
+rm -f "$(cfg_own wharf-runs/queue-repo)"; unset DISPATCH_QUEUE_BIN
+
+echo "  --skipper (the opt-in): today's road, this session the run's skipper"
+reset; typed "$TR" "$(br tlater)" --skipper; check "$?" "0" "--skipper: exit 0"
+hasnt "$T/helm.calls" "send " "  no send"
+check "$(plists tlater)" "1" "  a launchd job here"
+has <(plist_of tlater) "<key>DISPATCH_SKIPPER</key><string>sess-T</string>" "  its skipper: this session"
+hasnt <(plist_of tlater) "DISPATCH_SKIPPER_TYPED" "  not marked typed: the deaf rule never moves an ask from a session that asked to be the skipper"
+hasnt "$T/err" "this session stays the run's skipper" "  no fallback line: it was asked for"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+
+echo "  the fallback: today's road and one stderr line"
+reset; typed "$NR" "$(br tsend)"; check "$?" "0" "a scope with no yard: exit 0, scheduled here"
+hasnt "$T/helm.calls" "send " "  no send"
+check "$(grep -c "this session stays the run's skipper" "$T/err")" "1" "  one stderr line …"
+has "$T/err" "this session stays the run's skipper — scope nul has no yard" "  … naming why"
+has "$T/err" "while idle is raised to the owner (no scope's yard to move it to)" "  and that its deaf ask goes to the owner, there being no yard (round 3)"
+has <(plist_of tsend) "<key>DISPATCH_SKIPPER_TYPED</key><string>1</string>" "  the run's skipper marked typed"
+"$B/dispatch" "$(br tsend)" --repo "$NR" --cancel > /dev/null 2>&1
+reset; typed "$LR" "$(br tsend)"
+has "$T/err" "this session stays the run's skipper — lrepo is in no scope" "a repo in no scope: the fallback line"
+"$B/dispatch" "$(br tsend)" --repo "$LR" --cancel > /dev/null 2>&1
+reset; STUB_SEND_RC=2 STUB_SEND_OUT="helm send: refused: $(br tfail) holds work past its brief (x.txt): the yard starts a seed's branch only" typed "$TR" "$(br tfail)"
+check "$?" "0" "helm send refusing before it lays (exit 2): today's road, exit 0"
+has "$T/err" "this session stays the run's skipper — helm send: helm send: refused: $(br tfail) holds work past its brief" "  the fallback line quotes send's refusal"
+check "$(plists tfail)" "1" "  scheduled here"
+"$B/dispatch" "$(br tfail)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_SEND_RC=5 STUB_SEND_OUT="NOT LAID on yardhost: wharf apply --yard exit 255" typed "$TR" "$(br tfail)"
+has "$T/err" "this session stays the run's skipper — helm send: NOT LAID on yardhost" "a yard that does not answer (exit 5): today's road"
+"$B/dispatch" "$(br tfail)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_SEND_RC=1 STUB_SEND_OUT="Traceback (most recent call last):" typed "$TR" "$(br tfail)"
+check "$?" "1" "helm send crashing: exit 1 …"
+has "$T/err" "whether $(br tfail) was laid on yardhost cannot be told, so nothing is scheduled here" "  … saying so"
+check "$(plists tfail)" "0" "  nothing scheduled beside a ship that may be laid"
+reset; typed "$TR" "$(br tlater)" --at "@$(( $(date +%s) + 7200 ))"
+hasnt "$T/helm.calls" "send " "--at a later time: no send"
+has "$T/err" "this session stays the run's skipper — a run --at a later time" "  the fallback line says why"
+reset; typed "$TR" "$(br tlater)"
+hasnt "$T/helm.calls" "send " "a one-shot of the branch pending here: no send (round 1's review: two runs of one branch)"
+has "$T/err" "this session stays the run's skipper — a one-shot of $(br tlater) is pending here" "  today's road judges the second run, saying why"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tlater)" --note "build it twice"
+has "$T/err" "this session stays the run's skipper — --note: no sent block carries it" "a flag no sent block carries: the fallback line names it"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; typed "$TR" "$(br tlater)" --on here
+has "$T/err" "this session stays the run's skipper — a typed --on or --pin" "a typed --on: the fallback line"
+"$B/dispatch" "$(br tlater)" --repo "$TR" --cancel > /dev/null 2>&1
+
+echo "  a run of the topic live here: today's road judges a second (round 2's review: the topic's own runs, never the cap's count)"
+mkdir -p "$H/Library/Logs/claude-weekly/run-seed-runs"; sleep 300 & LP=$!
+printf '{"pid": %s, "mode": "headless", "topic": "other", "repo": "%s"}' "$LP" "$H/projects/lrepo" > "$H/Library/Logs/claude-weekly/run-seed-runs/other.json"
+reset; typed "$TR" "$(br tsend)"
+has "$T/helm.calls" "send $(br tsend)" "another topic's run live here: still sent"
+hasnt "$T/err" "is live here" "  and no false fallback line"
+rm -f "$H/Library/Logs/claude-weekly/run-seed-runs/other.json"
+printf '{"pid": %s, "mode": "headless", "topic": "tsend", "repo": "%s"}' "$LP" "$TR" > "$H/Library/Logs/claude-weekly/run-seed-runs/tsend.json"
+reset; typed "$TR" "$(br tsend)"
+hasnt "$T/helm.calls" "send " "a run of this topic live here: no send"
+has "$T/err" "this session stays the run's skipper — a run of tsend is live here" "  today's road, saying why"
+"$B/dispatch" "$(br tsend)" --repo "$TR" --cancel > /dev/null 2>&1
+rm -f "$H/Library/Logs/claude-weekly/run-seed-runs/tsend.json"; kill "$LP" 2>/dev/null; wait "$LP" 2>/dev/null
+
+echo "  never a send: a dry run, an unattended caller, a run's own skipper"
+reset; typed "$TR" "$(br tdry)" --dry-run; check "$?" "0" "a typed dry run: exit 0"
+hasnt "$T/helm.calls" "send " "  nothing sent"
+has "$T/out" "dry run — a typed dispatch tries the send road: helm send $(br tdry) --handoff would lay it on scope dock's yard yardhost" "  says the road it would take"
+hasnt "$T/out" "DRY RUN: would fetch" "  and never also today's road's preview"
+reset; CLAUDE_UNATTENDED=dispatch CLAUDE_CODE_SESSION_ID=run-U "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+hasnt "$T/helm.calls" "send " "an unattended caller: no send"
+check "$(plists tunat)" "1" "  scheduled here, as before"
+hasnt "$T/err" "this session stays" "  and no fallback line"
+hasnt <(plist_of tunat) "DISPATCH_SKIPPER_TYPED" "  no typed skipper"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; CLAUDE_CODE_SESSION_ID=run-S DISPATCH_SKIPPER=sk-scope DISPATCH_SHIP=ship-1 "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+hasnt "$T/helm.calls" "send " "a caller with a skipper of its own (a run's --next): no send"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER</key><string>sk-scope</string>" "  the run keeps that skipper"
+hasnt <(plist_of tunat) "DISPATCH_SKIPPER_TYPED" "  never marked typed"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; CLAUDE_CODE_SESSION_ID=run-S DISPATCH_SKIPPER=sess-T DISPATCH_SKIPPER_TYPED=1 DISPATCH_SHIP=sess-T "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER_TYPED</key><string>1</string>" "a chain's step passes its typed skipper's mark on"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+
+reset; CLAUDE_CODE_SESSION_ID=sess-T DISPATCH_SHIP=ship-own "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+hasnt "$T/helm.calls" "send " "a typed session's own ship starting its block (wharf's start, DISPATCH_SHIP): no send — it is that ship's already"
+has "$T/err" "this session stays the run's skipper — a ship's own block start" "  no live skipper on its lease: this session is the skipper, and one line says so (review round 1)"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER_TYPED</key><string>1</string>" "  …marked typed, as the line says"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; STUB_SEND_RC=6 STUB_SEND_OUT="helm send: refused: $(br tfail) was sent already" typed "$TR" "$(br tfail)"
+check "$?:$(plists tfail)" "1:0" "helm send's exit 6 (stopped once its commit may be on origin, or sent already): exit 1, nothing scheduled"
+reset; typed "$TR" "$(br tsend)" --on auto
+has "$T/helm.calls" "send $(br tsend)" "--on auto (a placement, no host): the send road"
+echo "  a ship's block started here names the scope's skipper its lease holds (Do 1's record)"
+mkdir -p "$T/askdir"
+cat > "$T/askdir/asklib.py" <<'PY'
+def ship_scope(plan):
+    return "dock" if plan in ("ship-leased", "ship-free") else None
+def standing_skipper(host=None, scope=None):
+    if host == "nodehost" and scope == "dock" and __import__("os").environ.get("STUB_SK_LIVE"):
+        return {"manager": "sk-dock", "manager_host": "nodehost", "manager_account": "", "space": "sp-dock", "scope": "dock"}
+    return None
+PY
+printf 'def host():\n    return "nodehost"\n' > "$T/askdir/helmlib.py"
+printf '#!/bin/sh
+exit 0
+' > "$T/askdir/ask"; chmod +x "$T/askdir/ask"
+reset; STUB_SK_LIVE=1 DISPATCH_ASK="$T/askdir/ask" CLAUDE_UNATTENDED=skipper CLAUDE_CODE_SESSION_ID=sk-dock DISPATCH_SHIP=ship-leased "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER</key><string>sk-dock</string>" "  its skipper: the lease holder's session"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER_HOST</key><string>nodehost</string><key>DISPATCH_MANAGER_HOST</key><string>nodehost</string>" "  its host, read by helmlib.host(), the name skipperlib writes the record under"
+has <(plist_of tunat) "<key>DISPATCH_SKIPPER_SCOPE</key><string>dock</string>" "  its scope, so bin/ask never takes the file road to it"
+has <(plist_of tunat) "<key>DISPATCH_PLAN_SPACE</key><string>sp-dock</string>" "  its page (an empty login kept its place)"
+has <(plist_of tunat) "<key>DISPATCH_SHIP</key><string>ship-leased</string>" "  the ship its own"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+reset; DISPATCH_ASK="$T/askdir/ask" CLAUDE_UNATTENDED=skipper DISPATCH_SHIP=ship-free "$B/dispatch" "$(br tunat)" --repo "$TR" > "$T/out" 2> "$T/err"
+hasnt <(plist_of tunat) "DISPATCH_SKIPPER" "  a ship with no live scope skipper: none, as before"
+"$B/dispatch" "$(br tunat)" --repo "$TR" --cancel > /dev/null 2>&1
+
+echo "  the lock (Do 4): a typed dispatch hands this session's lock on the branch's worktree to the run"
+# the run's own worktree path ($TR/.claude/worktrees/<topic>), which --next's lock read requires
+mkdir -p "$TR/.claude/worktrees"; W="$TR/.claude/worktrees/tlock"; git -C "$TR" worktree add -q "$W" "$(br tlock)"; W=$(cd "$W" && pwd -P)   # as git lists it: /private/var on a Mac
+SD="$(git -C "$W" rev-parse --absolute-git-dir)/claude"; mkdir -p "$SD"
+lock() { printf '{"session": "%s", "branch": "%s", "seen": %s}\n' "$1" "$(br tlock)" "$(date +%s)" > "$SD/owner.json"; }
+handed() { python3 -c 'import json, sys; o = json.load(open(sys.argv[1])); print(o["session"], bool(o.get("handover")))' "$SD/owner.json"; }
+lock sess-T
+reset; (cd "$W" && typed "$TR" "$(br tlock)"); check "$?" "0" "a typed dispatch from inside the branch's worktree: sent"
+check "$(handed)" "sess-T True" "  this session's lock marked handed over (checkpoint holds nobody out on it)"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("handover_by"))' "$SD/owner.json")" "dispatch" \
+  "  tagged dispatch's: no prompt typed in this session takes it back (checkpoint)"
+has "$T/err" "handed this session's lock on $W to the run" "  said, with the way out"
+check "$(python3 - "$B/../../wharf/hooks" "$SD" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import checkpoint, common
+print(checkpoint.held_by_other(common.read_owner(sys.argv[2]), "run-session"))
+PY
+)" "False" "  the run's session is not held out by it (checkpoint's held_by_other)"
+"$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1
+(cd "$W" && CLAUDE_CODE_SESSION_ID=sess-T "$B/dispatch" "$(br tlock)" --repo "$TR" --next > "$T/out" 2> "$T/err2")
+cat "$T/err2" >> "$T/out"
+hasnt "$T/out" "one hand-over per step" "this session's own --next later: the dispatch hand-over is no tab's (rounds 2 and 3)"
+has "$T/out" "freed this session's lock on $W" "  read as this session's own lock, and freed for the next step"
+"$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1
+lock sess-other
+reset; typed "$TR" "$(br tlock)" --skipper
+check "$(handed)" "sess-other False" "another session's lock is left as it is"
+"$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1
+lock sess-T
+reset; typed "$TR" "$(br tlock)" --skipper
+check "$(handed)" "sess-T True" "on today's road too (--skipper): handed over at the schedule"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("handover_by"))' "$SD/owner.json")" "dispatch" \
+  "  tagged dispatch's there too, though the core's own_lock_hand marked it first (no prompt takes it back)"
+"$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1
+lock sess-T
+reset; STUB_SEND_RC=1 typed "$TR" "$(br tlock)"
+check "$(handed)" "sess-T False" "a dispatch that stopped (send crashed): the lock kept"
+
+echo "  the fired run's record keeps the mark (manager_typed, which helm's deaf rule reads)"
+reset; DISPATCH_LABEL=org.example.claude.dispatch.trepo.tunat.209901010000 CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=sess-T DISPATCH_SKIPPER_TYPED=1 \
+  DISPATCH_SHIP=sess-T "$B/dispatch" "$(br tunat)" --repo "$TR" --headless > "$T/out" 2>&1
+rec=$(grep -l '"topic": "tunat"' "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.json 2>/dev/null | head -1)
+check "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("manager"), r.get("manager_typed"))' "${rec:-/nonexistent}" 2>/dev/null)" "sess-T 1" \
+  "  its record: the typed skipper and its mark"
+
+echo "  the queue carries the typed mark"
+check "$(python3 - "$B/dispatch-queue" "$B/../../regatta/hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import common
+q = common.load_source("dq", sys.argv[1])
+print(bool(q.ENV_OK.fullmatch("DISPATCH_SKIPPER_TYPED")), q.REC_ENV.get("manager_typed"),
+      bool(q.ENV_OK.fullmatch("DISPATCH_SKIPPER_SCOPE")), q.REC_ENV.get("manager_scope"))
+PY
+)" "True DISPATCH_SKIPPER_TYPED True DISPATCH_SKIPPER_SCOPE" "dispatch-queue: an entry may carry DISPATCH_SKIPPER_TYPED, and a requeued record's mark goes back into it"
+
+echo
+[ "$fails" = 0 ] && echo "all passed" || echo "$fails failed"
+[ "$fails" = 0 ]

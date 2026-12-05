@@ -1,0 +1,11 @@
+{
+  "name": "imessage-rig",
+  "version": "0.1.0",
+  "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}

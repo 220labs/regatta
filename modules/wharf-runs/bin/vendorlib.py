@@ -6,7 +6,6 @@ origin and scope gates; every turn and every review repeats them.
 """
 import json
 import contextlib
-import importlib.machinery
 import os
 import re
 import shutil
@@ -22,6 +21,8 @@ core_path.require()
 import common
 import buildercoin
 import agybuild
+import renderrelay
+import vendorbox   # the core's launcher: both builders' turns compose their box through it (one-sandbox S2)
 from harness_adapters import codex
 
 MESSAGE_CAP = agybuild.MESSAGE_CAP
@@ -31,6 +32,12 @@ CLIS = {"codex": "codex", "antigravity": "agy"}
 
 def model_for(cli):
     return agybuild.MODEL if cli == "antigravity" else MODEL
+
+
+# A git conflict marker line: seven `<` or `>` then a space or the line's end. Never a bare `=======`, which a setext
+# heading, an RST rule or unittest's separator also is (one Markdown file refused every vendor snapshot). The one
+# definition: run-vendor's commit refusal and vendorcheckpoint's snapshot refusal both read it.
+CONFLICT_RE = re.compile(rb"^(?:<{7}|>{7})(?: |\r?$)", re.M)
 
 
 class Refused(RuntimeError):
@@ -61,7 +68,7 @@ _HARNESS = []
 def _harness():
     """bin/harness, loaded once per process: a reload re-runs its top level and repeats its once-only warnings."""
     if not _HARNESS:
-        _HARNESS.append(importlib.machinery.SourceFileLoader("vendor_harness", str(HERE / "harness")).load_module())
+        _HARNESS.append(common.load_source("vendor_harness", str(HERE / "harness")))
     h = _HARNESS[0]
     h.PUBLIC = tuple(h.config_lines("wharf-runs/public-repos"))
     return h
@@ -86,7 +93,7 @@ def scope_named(name, text):
     return n in t if len(n) >= 5 else re.search(r"(?<![a-z])" + re.escape(n), t) is not None
 
 
-def fence(wt, cli, origin="", text=None, paths=False):
+def fence(wt, cli, origin="", text=None, paths=False, text_limit=MESSAGE_CAP, snapshot=False):
     primary = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     if origin or os.environ.get("DISPATCH_ORIGIN_MARK"):
         raise Held("an origin marker: no vendor build")
@@ -97,9 +104,8 @@ def fence(wt, cli, origin="", text=None, paths=False):
     if why:
         raise Held("vendor fence: %s" % why)
     harness = _harness()
-    why = harness.physical_ok(str(primary))
-    if why or harness.public_repo(str(primary)):
-        raise Held(why or "a public repo: no vendor build")
+    if harness.public_repo(str(primary)):
+        raise Held("a public repo: no vendor build")
     tracked = git(wt, "ls-files").splitlines()
     topic = common.branch_topic(git(wt, "branch", "--show-current"))
     if not topic:
@@ -107,17 +113,17 @@ def fence(wt, cli, origin="", text=None, paths=False):
     if any(Path(p).parent == Path("docs/handoff") and p.endswith(".review")
            and common.branch_topic(Path(p).stem) == topic for p in tracked):
         raise Held("an origin marker in a reviewed brief: no vendor build")
-    # The hook-trust / permission bypass a turn passes must trust regatta's handler alone: a project's own .codex/ or
+    # The hook-trust / permission bypass trusts only regatta's handler and optional sheep-gated reporting: a project's own .codex/ or
     # .gemini/ (hooks or config the builder could write in one turn and the next would load) never reaches a vendor turn.
-    for dot in (".codex", ".gemini"):
+    for dot in (() if snapshot else (".codex", ".gemini")):
         if git(wt, "ls-files", "--", dot) or git(wt, "status", "--porcelain", "--ignored", "--", dot):
             raise Held("vendor fence: the checkout holds a %s/ path" % dot)
     f = codex._fence()
     if paths and f.leave_paths(str(wt)):
         raise Held("vendor fence: checkout holds a protected path")
     if text is not None:
-        if len(text.encode("utf-8")) > MESSAGE_CAP:
-            raise Refused("vendor message exceeds 64 KB")   # the design's `failed`: nothing was sent, a retry may do better
+        if len(text.encode("utf-8")) > text_limit:
+            raise Refused("vendor message exceeds %d KB" % (text_limit // 1024))   # the design's `failed`: nothing was sent, a retry may do better
         if f.leave_text(text):
             raise Held("vendor verdict holds a credential shape")
         reg, bad = common.read_registry()
@@ -128,9 +134,11 @@ def fence(wt, cli, origin="", text=None, paths=False):
                 raise Held("vendor verdict holds a confidential scope name")
 
 
-def preflight(cli, model=None, effort="high", wt=None, review=False):
+def preflight(cli, model=None, effort="high", wt=None, review=False, check_feature=True):
     """No model call. Only a configured builder user starts a vendor build.
     A missing login/catalog/model is a pre-flight fallback, never a vendor failure.
+    node-up alone uses check_feature=False to discover the feature it is about to declare;
+    build and review callers keep the declaration check.
     """
     model = model or model_for(cli)
     only, bad = common.config_read("wharf-runs/only")
@@ -138,11 +146,12 @@ def preflight(cli, model=None, effort="high", wt=None, review=False):
     allowed = {x.strip() for l in (only or []) for x in l.split(",")}
     if bad or not (allowed.intersection(CLIS.values()) if review else feature in allowed):
         return "no %s builder user configured here (wharf-runs/only)" % cli
-    if feature not in features_here():
+    if check_feature and feature not in features_here():
         return "no %s feature declared on this builder host" % feature
     if cli == "antigravity":
         return agybuild.preflight(wt, model)
-    why = codex_guards()
+    # Linux: Codex's builder walled off from the node user, as agy's (D1-B; linux-builder-host)
+    why = agybuild.builder_wall("codex") or codex_guards()
     if why:
         return why
     exe = shutil.which(codex._bin())
@@ -172,21 +181,33 @@ def preflight(cli, model=None, effort="high", wt=None, review=False):
 
 
 def codex_guards():
-    """Only the known regatta handler is trusted headlessly. A builder home
+    """Only the known regatta handler and sheep-gated reporting are trusted headlessly. A builder home
     with a missing, disabled, changed or foreign PreToolUse handler is not ready.
     """
     tool = common.tool("vendor-hooks")
     if not tool:
         return "vendor-hooks is absent"
     try:
-        vh = importlib.machinery.SourceFileLoader("builder_vendor_hooks", str(tool)).load_module()
+        vh = common.load_source("builder_vendor_hooks", str(tool))
         if not vh.adapter_ok():
             return "codex guard adapter is absent or outdated"
         path = Path(codex._codex_home()) / "hooks.json"
         cfg = json.loads(path.read_text())
         want = [{"matcher": "", "hooks": [vh.handler("codex")]}]
-        if cfg.get("hooks") != {"PreToolUse": want}:   # no other event: the turn's bypass trusts every hook here
-            return "codex builder needs regatta's guards alone (vendor-hooks apply)"
+        guards_only = {"hooks": {"PreToolUse": want}}
+        if not agybuild.builder_hooks_ok("codex", {"hooks": cfg.get("hooks")}, guards_only):
+            return "codex builder needs regatta's guards alone or with sheep gate reporting (vendor-hooks apply, then sheep gate)"
+        # A sheep gate refused over an ungated notify still leaves its hooks.json written, which the check above
+        # trusts: the notify itself is judged by keel's own reader, and a reporting home whose reader will not
+        # load refuses (a guards-only home keeps main's road).
+        try:
+            notify = agybuild._sheep().codex_notify(path)
+        except Exception:
+            if {"hooks": cfg.get("hooks")} != guards_only:
+                return "codex builder's reporting does not read (keel's sheep will not load)"
+            notify = False
+        if notify:
+            return "codex builder's config.toml runs sessionpipe's notify ungated (remove it, then sheep gate)"
     except (OSError, ValueError, AttributeError, TypeError):
         return "codex builder guards do not read (vendor-hooks apply)"
     return None
@@ -221,12 +242,41 @@ def vendor_home(cli, wt):
     try:
         with agybuild.home(wt) if cli == "antigravity" else contextlib.nullcontext(None) as home:
             yield home
+    except agybuild.LimitsHeld as ex:
+        raise Held(str(ex)) from ex
+    except agybuild.Held as ex:
+        raise Tainted(str(ex)) from ex
     except agybuild.Error as ex:
         raise Refused(str(ex)) from ex
 
 
+def limits_gate(cli, wt):
+    """Enforce Antigravity spending ceilings before a turn; holds with judge()'s words or fail-closed on no reading."""
+    if cli == "antigravity":
+        try:
+            return agybuild.identity(wt)
+        except agybuild.LimitsHeld as ex:
+            raise Held(str(ex)) from ex
+        except agybuild.Error as ex:
+            raise Refused(str(ex)) from ex
+    return None
+
+
+def review_read_only(argv, wt):
+    """A Codex start's argv with the worktree read-only: its row `read`, keyed as fence_profile spells it (escaped
+    where the path holds a glob character: an unescaped key matched nothing and the row stayed `write`, the
+    reconcile's review), and the base profile `:read-only`, since `:workspace` grants the cwd whatever the entry
+    says, and -C is the worktree (`codex sandbox`, 0.166.0, the landing review)."""
+    key = codex._toml_str(codex._fence_key(os.path.realpath(wt)))
+    argv = [arg.replace(key + '="write"', key + '="read"')
+            if arg.startswith("permissions.regatta-fence.filesystem=") else arg for arg in argv]
+    return ['permissions.regatta-fence.extends=":read-only"' if arg == 'permissions.regatta-fence.extends=":workspace"'
+            else arg for arg in argv]
+
+
 def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
-         review=False, origin="", on_pid=None, on_thread=None, on_usage=None, timeout=7200, home=None):
+         review=False, origin="", on_pid=None, on_thread=None, on_usage=None, timeout=7200, home=None,
+         _identity=None):
     model = model or model_for(cli)
     # Repeat the path scan after the launcher's merge, and for reviews/fixes:
     # the tree may have gained a protected file since the first pre-flight.
@@ -234,11 +284,14 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     if conversation and review:
         raise Refused("a reviewer always starts a fresh conversation")
     if cli == "antigravity":
+        ident = _identity if _identity is not None else limits_gate(cli, wt)
         try:
             with vendor_home(cli, wt) if home is None else contextlib.nullcontext(home) as agy_home:
                 return agybuild.turn(wt, prompt, model=model, effort=effort, conversation=conversation,
                                      home=agy_home, on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout,
-                                     review=review)
+                                     review=review, _identity=ident)
+        except agybuild.LimitsHeld as ex:
+            raise Held(str(ex)) from ex
         except agybuild.Held as ex:
             raise Tainted(str(ex)) from ex
         except agybuild.Error as ex:
@@ -246,51 +299,58 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     why = codex_guards()
     if why:
         raise Refused(why)
-    with tempfile.TemporaryDirectory(prefix="vendor-turn.") as scratch:
+    binary = None if review else renderrelay.broker_chrome(cli="codex")
+    # the turn's box (vendorbox): its own temp folder (vendor-turn.), the Codex scratch and TMPDIR, removed at its end;
+    # for a writing turn, chrome-relay is staged in the scratch (Codex's fence keeps scratch open while denying
+    # the regatta checkout on other repos) and the broker runs beside it (one-sandbox S5)
+    with vendorbox.Box(vendorbox.Spec(
+        "codex", str(wt), review=review,
+        broker=(lambda folder, roots: renderrelay.Broker(
+            folder, roots, binary, client=renderrelay.stage_client(os.path.dirname(folder)))) if binary else None
+    )) as box:
+        scratch = box.temp
+        if not review:
+            try:
+                box.render(roots=renderrelay.turn_roots(wt, scratch))
+            except (OSError, ValueError, subprocess.CalledProcessError) as ex:
+                raise Refused("the codex turn's render relay did not start: %s" % ex) from ex
         # A review is a plain exec under the read-only rewrite below, never `codex exec review`: review mode ignores
         # the format it is given and writes its own "Review comment: - [P1] ..." text, which no parser here reads
         # (probed on codex-cli 0.166.0, the landing review, 2026-11-05).
         sub = ["resume", conversation] if conversation else []
-        argv = codex._argv({"model": model, "effort": effort}, str(wt), sub, scratch=scratch)
+        try:   # the fence's walk bounded, failing closed (codex.fence_bounded)
+            argv = codex._argv({"model": model, "effort": effort}, str(wt), sub, scratch=scratch)
+        except codex.FenceStalled as ex:
+            raise Refused(str(ex)) from ex
         # The exact generated handler was vetted above. This flag trusts hooks,
         # while --approve-for-me and regatta-fence still govern tool permissions.
         argv[2:2] = ["--dangerously-bypass-hook-trust", "--enable", "hooks"]
         if review:
-            key = codex._toml_str(os.path.realpath(wt))
-            argv = [arg.replace(key + '="write"', key + '="read"')
-                    if arg.startswith("permissions.regatta-fence.filesystem=") else arg for arg in argv]
-            # `:workspace` grants the cwd whatever the entry above says, and -C is the worktree: the base profile
-            # must change too, or the reviewer writes it (`codex sandbox`, 0.166.0, the landing review)
-            argv = ['permissions.regatta-fence.extends=":read-only"' if arg == 'permissions.regatta-fence.extends=":workspace"'
-                    else arg for arg in argv]
-        env = codex.child_env(scratch)
-        # A CLI must never inherit a fired job or a dispatch session identity.
-        for k in list(env):
-            # the depth child_env just raised stays: harness and dispatch stop a chain by it
-            if (k.startswith("DISPATCH_") and k not in ("DISPATCH_DEPTH", "DISPATCH_MAX_DEPTH")) \
-                    or k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"):
-                env.pop(k, None)
-        env.update(REGATTA_UNATTENDED="vendor-build", CLAUDE_UNATTENDED="vendor-build", REGATTA_WORKTREE=str(wt))
+            argv = review_read_only(argv, wt)
+        # A CLI must never inherit a fired job or a dispatch session identity: vendorbox.turn_env drops every
+        # DISPATCH_ key but the depth child_env just raised (harness and dispatch stop a chain by it)
+        env = box.environ(codex.child_env(scratch), drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"), worktree=wt)
         with tempfile.TemporaryFile(mode="w+") as err:
-            p = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=err, text=True)
+            # no group of its own, as a Codex build has always run: a stop reaches the CLI alone (TERM, 10 s, KILL)
+            p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
             if on_pid:
                 on_pid(p.pid)
             try:
                 output, _ = p.communicate(prompt, timeout=timeout() if callable(timeout) else timeout)
             except BaseException:
-                p.terminate()
-                try:
-                    p.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    p.kill(); p.wait()
+                box.stop(p)
                 raise
             err.seek(0)
             stderr = err.read()[-300:].strip()
         result = {"conversation": conversation, "last_answer": "", "cost": {"openai": {},
-                  "anthropic": {"input_tokens": 0, "output_tokens": 0}}, "turns": 1}
+                  "anthropic": {"input_tokens": 0, "output_tokens": 0}}, "turns": 1,
+                  "effort": codex.argv_effort(argv) or effort}   # what the argv sent: the ask, under codex-effort-max
         completed = failed = False
         reason = ""
+        # vendor-foreground: a command_execution item started and not completed by the turn's end is a command the
+        # turn left running (run-vendor's own_wait reads it first); an item.completed whose status is still
+        # in_progress counts as open too. Read from codex's item events, never seen on a background run
+        open_cmds = {}
         for line in output.splitlines():
             try:
                 event = json.loads(line)
@@ -303,6 +363,14 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                     on_thread(result["conversation"])
             elif kind == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
                 result["last_answer"] = event["item"].get("text", "")
+            elif kind in ("item.started", "item.completed") and isinstance(event.get("item"), dict) \
+                    and event["item"].get("type") == "command_execution":
+                it = event["item"]
+                key = str(it.get("id") or "")
+                if kind == "item.started" or it.get("status") == "in_progress":
+                    open_cmds[key] = str(it.get("command") or "")[:120]
+                else:
+                    open_cmds.pop(key, None)
             elif kind == "turn.completed":
                 completed = True
                 result["cost"]["openai"] = codex._add_usage(result["cost"]["openai"], event.get("usage") or {})
@@ -311,6 +379,7 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                 failed = failed or kind == "turn.failed"
                 inner = event.get("error")
                 reason = (inner.get("message") if isinstance(inner, dict) else inner) or event.get("message") or reason
+        result["running"] = ["codex command still open: " + c for c in open_cmds.values()]
         if on_usage:
             on_usage(result["cost"])
         if failed or p.returncode or not completed or not result["conversation"] or not result["last_answer"]:

@@ -1,0 +1,1302 @@
+#!/usr/bin/env python3
+"""drain — the account drain's recorder and its report (S1 of docs/account-drain-2026-11-25.md).
+
+    drain record [--print]           after each desk sample: a row per account appended to the log dir's
+                                     drain.jsonl, a reset row for each window whose reset passed, and the
+                                     budgets file's hash. Only in the desk's own job on `lighthouse/ops-host`
+                                     (ops sample runs it; exit 2 elsewhere), never a session's sweep; --print
+                                     prints the rows it would write and writes nothing, anywhere
+    drain plan [--json] [--now EPOCH]
+                                     what the desk would publish (S4): per account the held curve (a lend row's), the
+                                     burn rate, the fleet's committed runs and the backed-off drain_to, each entry
+                                     expiring at its week's reset. Reads only, anywhere; the history is the ops host's
+    drain apply                      the plan published as drain.json at the hosts ref's root (dispatch-queue's drain
+                                     put), a `plan` row in drain.jsonl when it changed. A live write: the desk's job
+                                     alone, after record (exit 2 elsewhere); in a session `plan`, `log` and `report` only
+    drain log [--json] [--days N] [--now EPOCH]
+                                     the plan's publishes, the lend lifts account granted or would grant and the starved
+                                     starts, from this host's drain.jsonl (7 days). Reads only
+    drain report [--json] [--days N] [--now EPOCH]
+                                     the design's four goals over the last N days (14): G1 the week points
+                                     unspent at each reset, G2 the hand moves a week, G3 the runs stopped on a
+                                     usage limit a week, G4 the hours a week no open login could take a build.
+                                     Reads only, anywhere; G1 and G4 come from drain.jsonl, which only the
+                                     ops host's log dir holds
+
+What record reads. The desk's newest ops.jsonl row (`ops sample`'s, at most FRESH old): per login label its
+week and 5-hour figures, each window's reset time, an Antigravity login's buckets, when the reading was
+taken, its provider, whether it is the primary and the row it shares a login with (`same_as`); the hosts
+rows (`hosts read --json`): each host's live runs by login and its bare count of confined runs (never a
+confined run's login, so that count stands apart); the budgets file (`lighthouse/budgets.json`, its local
+copy `.budgets.json.last` where it links into a cloud drive, which is never opened here) and the login registry
+(`lighthouse/accounts.json`) for which rows lend.
+
+The rows, one JSON object a line, `kind` first:
+  sample   {at, row (the ops row's as_of), budgets (16 hex of the rows' hash, comments left out; `absent` for no file) | null,
+           budgets_why, lends_why (the registry did not read: the last good lend bars kept), confined, runs_why,
+           accounts}: one per desk sample
+  account  {at, account, labels, provider, primary, lend, open_eligible (a row of its own, not the primary, may
+           take a build, with no lend bar or its week under it: G4's open login), report, week, week_resets,
+           five_hour, five_hour_resets, buckets, rolled (the figure account's rolled() zeroed past a reset),
+           sampled, eligible, runs}: one per account per sample. Two registry
+           rows signed in to one login are one account, with the kept row's figures, keyed by the label it was
+           first recorded under (the state's key_of), so a walk reorder, a parked row or a new one never splits it
+  reset    {at, account, window (week, five_hour, bucket:<win>:<family> from Orca's card, bucket:daily for agy's
+           spent daily buckets), class (its account's at record time), cause, reset_at, last, last_sampled, read_before_h, waste, spent_h, pattern}: a
+           window's period ended (step()'s rules). cause `scheduled` when its reset time passed, or a newer reading
+           showed the next period just before it; `vendor` when the figure fell DROP points or more with over an
+           hour to its reset (a refresh the vendor made mid-week, never counted as waste); `drop` the same fall
+           where no reset time was ever read. waste is 100 less the last reading (never below 0), read_before_h
+           how old that reading was at the reset (for a vendor's refresh: at the reading that showed the fall; over
+           STALE_H: the true waste is at most this), spent_h how long the window stood at 100 or locked.
+           pattern, from the last two scheduled passes of that window: `fixed` when they lie a whole number of
+           the window's lengths apart (within TOLERANCE, SHORT_TOLERANCE under a day), else `rolling`; null before two
+  budgets  {at, from, to, labels}: the budgets file's hash changed since the last sample (a hand edit), with
+           the labels whose rows changed
+The state between samples (each window's open period) is the log dir's drain-state.json; one that does not
+read starts afresh, losing at most the reset rows of the periods open then.
+
+What report reads. drain.jsonl (G1 from its reset rows, G4 from its account rows); `regatta limit`'s history
+on this host (the home folder's .local/state/regatta/limits.jsonl: a fleet-wide set writes a row on every
+host, so a change made to another host only is not seen here), folded as the probe folded it: an edit per
+key, value, why and 10 minutes, a move per run of edits each under GAP of the one before, a controller's
+(reef's, no session) left out; the budgets rows; the registry's git log, a commit counted as a walk move when
+the order of its enabled rows differs from its parent's; and this host's run logs (the home folder's
+Library/Logs/claude-weekly: a build re-queued on a usage limit, a landing stopped on one). G3's second half,
+own work refused on a lend row while loans stood, is S4's record: unmeasured until then.
+Targets (the design's Goals): G1 at most 2 points on an open Claude login, 5 on a lend row, none set for
+the primary or for Codex and Antigravity (S7 sets them); G2 at most 3 a week; G3 at most 5 a week; G4
+under 28 hours a week.
+
+The plan (S4, the design's "Held room"). From drain.jsonl's rows of the last BACK_WEEKS weeks, per account of the
+newest sample (FRESH old at most): held(h), at each whole hour h to 48 before the reset, twice the most the login
+gained in the final h hours of any of its last four recorded weeks (2 at least; under two recorded weeks none: R9); the burn rate, the most it gained in any day, in points an hour (RATE_MIN at
+least; none under a day of readings); committed, the hosts rows' runs on its labels, and for a lend row or a
+confidential scope's login every confined run too (no row names a confined run's login), none where the fleet did
+not read; drain_to, account's 97 and 99 less R15's back-off (2 points for each week that met its limit after a lift
+was granted on it inside that week, judged by each grant's stamp, the hosts rows' `drain.granted_last` as record keeps
+it in `lifted_last`, one back per clean week). The
+core's scope registry is read once and every confidential scope walked for its login; a registry that does not read,
+or no fresh sample, publishes nothing. `plan` rows {at, published, why, accounts: {key: {lend, weeks, rate,
+committed, drain_to, held48}}} and record's `starved` rows {at, host, stamp} (each host's starved start once, from the
+hosts rows: account's R10) join the kinds above.
+
+Exit 0; 2 a usage error, or record or apply outside the desk's job; 3 record with no fresh desk row, or apply that
+published nothing. Python 3.9, stdlib only. Tests: tests/drain.sh, tests/drain_plan.py.
+"""
+import argparse
+import bisect
+import datetime
+import glob
+import hashlib
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib finds the core, as in every lighthouse tool
+import find_core  # noqa: E402
+
+sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
+import common  # noqa: E402
+
+FRESH = 20 * 60          # s: an ops row older than this is no sample of now
+TAIL = 262144            # bytes read from the end of ops.jsonl for its last row
+DROP = 15                # points: a fall this large with the reset still ahead is a vendor's refresh
+VENDOR_EARLY = 3600      # s: a fall closer than this to the reset is the reset, read early
+SPENT = 100              # a window at this figure (or locked) stands spent
+STALE_H = 6              # h: a last reading older than this before its reset bounds the waste from above
+TOLERANCE = 3600         # s: two passes this close to a whole number of weeks apart are a fixed window
+SHORT_TOLERANCE = 600    # s: the same for a window shorter than a day (a 5-hour one), whose lengths lie closer
+SPAN = {"week": 7 * 86400, "five_hour": 5 * 3600}
+HOSTS_TIMEOUT = 90       # s for `hosts read --json`
+HOST_STALE = 2 * 3600    # s: a host whose row is older counts no runs (a host off for hours keeps its last row)
+GIT_TIMEOUT = 10
+GAP = 30 * 60            # s: budget edits closer than this to the one before are one move
+BUDGET_KEYS = ("lighthouse/week-", "lighthouse/window-", "lighthouse/overdraw-max", "wharf-runs/builder-odds",
+               "wharf-runs/start-floor", "wharf-runs/claim-floor", "wharf-runs/draw-override")
+LEND_KEYS = ("week_lend_hard_max", "lend_max")
+TARGET = {"open": 2, "lend": 5}
+G2_TARGET, G3_TARGET, G4_TODAY = 3, 5, 28
+# G4's "today" came from dry_hours.py, which applied no lend bar and set the primary and the scoped row aside, while
+# drain counts a lend row open under its bar: two measures. Until the baseline is restated by drain's rule
+# (issue [drain-edges]), G4 prints its hours and leaves `met` unmeasured, with this note.
+G4_TODAY_RULE = "today was counted without lend bars (dry_hours.py), so no verdict until it is restated by drain's rule"
+BUILD_STOP = re.compile(r"hit a usage limit \(You.ve hit your [\w-]+(?: \w+)? limit")
+LAND_STOP = re.compile(r"^\S+ run \S+ \S+ \S+ gate=\S+.*?account=\S+ — You.ve hit your [\w-]+(?: \w+)? limit", re.M)
+
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def drain_file():
+    return common.LOG_DIR / "drain.jsonl"
+
+
+def state_file():
+    return common.LOG_DIR / "drain-state.json"
+
+
+def registry_path():
+    return Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
+
+
+def budgets_path():
+    return Path(os.environ.get("ACCOUNT_BUDGETS") or common.CONFIG / "lighthouse" / "budgets.json")
+
+
+def run_logs():
+    return Path.home() / "Library" / "Logs" / "claude-weekly"
+
+
+def limit_history():
+    return Path.home() / ".local" / "state" / "regatta" / "limits.jsonl"
+
+
+# ---- the desk ----------------------------------------------------------------------------------------
+
+def desk_refusal():
+    """Why this process may not record (ops' own accident guard, and the ops host), or None."""
+    if any(os.environ.get(k) for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_UNATTENDED", "CLAUDECODE", "REGATTA_UNATTENDED")):
+        return "a session never records: drain record runs in the desk's own job (ops sample)"
+    if os.environ.get("LIGHTHOUSE_DESK") != "1":
+        return "not the desk's job (LIGHTHOUSE_DESK=1 unset): ops sample runs drain record"
+    lines, why = common.config_read("lighthouse/ops-host")
+    if why or not lines:
+        return "lighthouse/ops-host names no host (%s): the desk is off" % (why or "empty")
+    if lines[0].lower() != common.host_name():
+        return "this host is %s, not lighthouse/ops-host's %s" % (common.host_name(), lines[0])
+    return None
+
+
+def last_ops_row():
+    path = common.LOG_DIR / "ops.jsonl"
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - TAIL))
+            chunk = fh.read()
+    except OSError as e:
+        return None, "%s unreadable (%s)" % (path, e.strerror or type(e).__name__)
+    for line in reversed(chunk.splitlines()):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and num(r.get("as_of")):
+            return r, None
+    return None, "no whole row in %s" % path
+
+
+_HOSTS = []
+
+
+def hosts_read():
+    """(the hosts read's JSON, None) or (None, why), read once a process (record and plan both ask)."""
+    if _HOSTS:
+        return _HOSTS[0]
+    p = common.tool("hosts")
+    if not p:
+        _HOSTS.append((None, "hosts is not installed"))
+        return _HOSTS[0]
+    cmd = [str(p), "read", "--json"] if os.access(str(p), os.X_OK) else [sys.executable, str(p), "read", "--json"]
+    env = {k: v for k, v in os.environ.items() if k != "LIGHTHOUSE_DESK"}
+    got = None, None
+    try:
+        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=HOSTS_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+        d = json.loads(cp.stdout) if cp.returncode == 0 else None
+        got = (d, None) if isinstance(d, dict) and isinstance(d.get("hosts"), dict) else (None, "hosts read exited %d" % cp.returncode)
+    except subprocess.TimeoutExpired:
+        got = None, "hosts read took over %d s" % HOSTS_TIMEOUT
+    except (OSError, ValueError) as e:
+        got = None, "hosts read gave no JSON (%s)" % type(e).__name__
+    _HOSTS.append(got)
+    return got
+
+
+def fresh_rows(d):
+    """[(host, row)] of the hosts read's rows younger than HOST_STALE, and the names left out as old."""
+    out, old, now = [], [], time.time()
+    for name, row in sorted(d["hosts"].items()):
+        at = row_time(row.get("at")) if isinstance(row, dict) else None
+        if at is not None and now - at > HOST_STALE:
+            old.append(str(name))
+        elif isinstance(row, dict):
+            out.append((str(name), row))
+    return out, old
+
+
+def host_runs():
+    """({login: live runs across the fleet}, confined count, None) from the hosts rows, or (None, None, why). A ref
+    that does not read leaves this host's own row only: the fleet's runs are unknown then, never counted (drain-edges)."""
+    d, why = hosts_read()
+    if d is None:
+        return None, None, why
+    ref = d.get("ref") if isinstance(d.get("ref"), dict) else {}
+    if not d["hosts"] or ref.get("unreadable"):
+        return None, None, "the hosts ref does not read (%s)" % str(ref.get("unreadable") or "no host rows")[:120]
+    runs, confined, blind = {}, 0, []
+    rows, old = fresh_rows(d)
+    blind = sorted(str(n) for n, r in d["hosts"].items() if not isinstance(r, dict))
+    for name, row in rows:
+        rs = row.get("runs")
+        if not isinstance(rs, list):
+            blind.append(name)
+            continue
+        for r in rs:
+            login = r.get("login") if isinstance(r, dict) else None
+            if isinstance(login, str):
+                runs[login] = runs.get(login, 0) + 1
+        fn = row.get("fence") if isinstance(row.get("fence"), dict) else {}
+        confined += fn.get("confined") if num(fn.get("confined")) else 0
+    why = "; ".join(x for x in ("runs unread on " + ", ".join(sorted(blind)) if blind else "",
+                                "rows over %d min old left out: %s" % (HOST_STALE // 60, ", ".join(sorted(old))) if old else "") if x)
+    return runs, confined, why or None
+
+
+def fleet_runs():
+    """({label: runs}, confined, {provider word: unlabelled vendor runs}, None) across the fresh host rows for the plan,
+    or (None, None, None, why) where any fresh row's runs or fence do not read: an unread host is unknown, never zero
+    (R7; S4's review)."""
+    runs, confined, why = host_runs()
+    if runs is None:
+        return None, None, None, why
+    d, _ = hosts_read()
+    vendor, blind = {}, []
+    for name, row in fresh_rows(d)[0]:
+        fn = row.get("fence") if isinstance(row.get("fence"), dict) else {}
+        if not isinstance(row.get("runs"), list) or fn.get("unreadable") or fn.get("runs_unread"):
+            blind.append(name)
+            continue
+        for r in row["runs"]:
+            v = r.get("vendor") if isinstance(r, dict) and r.get("login") is None else None
+            if isinstance(v, str) and v:
+                vendor[v] = vendor.get(v, 0) + 1
+    if blind:
+        return None, None, None, "runs or fence unread on " + ", ".join(sorted(blind))
+    return runs, confined, vendor, why
+
+
+def host_lifts():
+    """({login: (lifts account granted on it in the last day, open work only, the newest one's stamp)}, [(host, stamp) of
+    each starved start]) from
+    the hosts rows' `drain` (S4: hosts' drain_view); ({}, []) where the read gave none."""
+    d, _ = hosts_read()
+    granted, starved = {}, []
+    if d is None:
+        return granted, starved
+    for name, row in fresh_rows(d)[0]:
+        dv = row.get("drain") if isinstance(row.get("drain"), dict) else {}
+        lasts = dv.get("granted_last") if isinstance(dv.get("granted_last"), dict) else {}
+        for login, n in (dv.get("granted_by") if isinstance(dv.get("granted_by"), dict) else {}).items():
+            if isinstance(login, str) and num(n) and n > 0:
+                was_n, was_last = granted.get(login, (0, None))
+                last = lasts.get(login) if num(lasts.get(login)) else None
+                granted[login] = (was_n + int(n), max(x for x in (was_last, last, 0) if x is not None) or None)
+        for s in dv.get("starved") if isinstance(dv.get("starved"), list) else []:
+            if num(s):
+                starved.append((name, int(s)))
+    return granted, starved
+
+
+def row_time(v):
+    """A hosts row's `at` as epoch seconds (a number, or an ISO stamp), or None."""
+    if num(v):
+        return float(v)
+    try:
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def read_json_file(p):
+    try:
+        return json.loads(p.read_text(encoding="utf-8")), None
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        return None, "does not read (%s)" % type(e).__name__
+
+
+def budgets():
+    """(rows, None) of the budgets file without its `_` comments, or (None, why). A link into a cloud drive (the core's
+    drive_backed) is read through the local copy account's refresh keeps beside it, never itself: the desk's job must
+    not hang on a drive; a plain file or another link reads as itself."""
+    p = budgets_path()
+    drive = getattr(common, "drive_backed", lambda x: os.path.islink(x))(p)   # a core without it: any link
+    src = p.with_name("." + p.name + ".last") if drive else p
+    d, why = read_json_file(src)
+    if why:
+        return None, "%s %s" % (src.name, why)
+    if not isinstance(d, dict):
+        return None, "%s holds no object" % src.name
+    return {k: v for k, v in d.items() if not str(k).startswith("_")}, None
+
+
+def row_sha(v):
+    return hashlib.sha256(json.dumps(v, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def lend_bar_of(*layers):
+    """A row's hard lend bar from its rule layers, highest precedence first (account's lend_value): the first layer
+    holding a lend key gives it; a value that does not read as 0 to 100 lends nothing (0); None for no key."""
+    for layer in layers:
+        k = next((k for k in LEND_KEYS if isinstance(layer, dict) and k in layer), None)
+        if k is not None:
+            v = layer[k]
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else 0
+    return None
+
+
+def lend_labels(brows):
+    """{label: its lend bar} of the labels with a lend bar in the budgets file (a row, or `*` for every row) or the
+    registry's rules: the budgets row over `*` over the registry, as account merges them. A bar that does not read
+    is 0 (lends nothing). → (that map, None), or (None, why) where the registry is present but does not read: a
+    narrowing that does not read never widens (the caller carries the last good map)."""
+    reg, why = read_json_file(registry_path())
+    if why and why != "absent" or reg is not None and not isinstance(reg, dict):
+        return None, "the registry %s" % (why or "is not an object")
+    rows = [a for a in (reg.get("accounts") if isinstance(reg, dict) else None) or [] if isinstance(a, dict)]
+    star_row = (brows or {}).get("*")
+    star = isinstance(star_row, dict) and any(k in star_row for k in LEND_KEYS)
+    out = {}
+    for a in rows:
+        lab = a.get("label")
+        rules = a.get("rules") if isinstance(a.get("rules"), dict) else {}
+        own = (brows or {}).get(lab) if isinstance((brows or {}).get(lab), dict) else {}
+        bar = lend_bar_of(own, star_row if star else None, rules)
+        if bar is not None:
+            out[lab] = bar
+    for k, v in (brows or {}).items():
+        if k != "*" and k not in out and isinstance(v, dict):
+            bar = lend_bar_of(v, star_row if star else None)
+            if bar is not None:
+                out[k] = bar
+    return out, None
+
+
+# ---- record ------------------------------------------------------------------------------------------
+
+WIN_SPAN = {"seven_day": SPAN["week"], "week": SPAN["week"], "five_hour": SPAN["five_hour"], "5h": SPAN["five_hour"],
+            "daily": 86400, "day": 86400}
+
+
+def bucket_windows(buckets):
+    """[(window, figure, reset, length)] of a reading's buckets. A named bucket (Orca's card: win, family or name) is
+    `bucket:<win>:<family>`; agy's own probe names none, and its window buckets are the pool the week and 5-hour
+    figures are already read from (account's parse_agy takes the top), so only its spent daily buckets make a window
+    of their own, one `bucket:daily` (the highest figure, the latest reset). A length the reading lacks is read
+    from the window's name."""
+    out, seen, daily = [], {}, []
+    for b in buckets or []:
+        pct = b.get("percent") if num(b.get("percent")) else None
+        rs = b.get("resets") if num(b.get("resets")) else None
+        if b.get("daily"):
+            daily.append((pct, rs))
+            continue
+        fam = b.get("family") or b.get("name")
+        if not fam:
+            continue
+        w = str(b.get("w") or b.get("win") or "?")
+        k = "bucket:%s:%s" % (w, fam)
+        seen[k] = seen.get(k, 0) + 1
+        out.append((k if seen[k] == 1 else "%s#%d" % (k, seen[k]), pct, rs,
+                    b.get("window_s") if num(b.get("window_s")) else WIN_SPAN.get(w)))
+    if daily:
+        pcts = [x for x, _ in daily if num(x)]
+        rss = [r for _, r in daily if num(r)]
+        out.append(("bucket:daily", max(pcts) if pcts else None, max(rss) if rss else None, WIN_SPAN["daily"]))
+    return out
+
+
+def accounts_of(weeks, runs, lends, key_of=None, granted=None):
+    """{account: its row's fields}: the ops row's logins grouped by the login they are signed in to (a row's
+    `same_as` names the row that keeps it). A group keeps the key its labels had before (key_of, the state's
+    label → key map, updated in place), else takes its first label by name: a walk reorder, a parked or unparked
+    row or a new row on the login never moves the key, which would leave the old key's open periods to end a
+    second time. Where two groups claim one key, the one holding that label keeps it. A renamed label is a new
+    row, so a login all of whose labels are renamed is a new account."""
+    root = {}
+    for label in sorted(weeks):
+        w = weeks[label]
+        if isinstance(w, dict):
+            sa = w.get("same_as")
+            root[label] = sa if isinstance(sa, str) and isinstance(weeks.get(sa), dict) else label
+    groups = {}
+    for label in sorted(root):
+        groups.setdefault(root[label], []).append(label)
+    key_of = {} if key_of is None else key_of
+    first, taken = {}, set()
+    claims = sorted(groups.items(), key=lambda g: (not any(key_of.get(x) in g[1] for x in g[1]), g[1][0]))
+    for r, labels in claims:
+        had = sorted({key_of[x] for x in labels if x in key_of} - taken, key=lambda k: (k not in labels, k))
+        key = had[0] if had else labels[0] if labels[0] not in taken else free_key(labels + [r], taken)
+        first[r] = key
+        taken.add(key)
+        for x in labels:
+            key_of[x] = key
+    out = {}
+    for label in sorted(root):
+        w = weeks[label]
+        key = first[root[label]]
+        acc = out.setdefault(key, {"labels": [], "runs": 0, "eligible": False, "lifted": 0})
+        acc["labels"].append(label)
+        acc["runs"] += (runs or {}).get(label, 0)
+        n, last = (granted or {}).get(label, (0, None))
+        acc["lifted"] += n   # S4: lifts granted on the login in the last day, and the newest's stamp (R15's back-off)
+        if num(last) and last > (acc.get("lifted_last") or 0):
+            acc["lifted_last"] = last
+        acc["eligible"] = acc["eligible"] or w.get("eligible") is True
+        acc["lend"] = acc.get("lend", False) or label in lends
+        # G4's open login: a row of its own that may take a build, not the primary, a Claude one, with no lend bar or
+        # its week under it (account's lend_bar refuses open work only at or past the bar). dry_hours.py's "today 28"
+        # was counted otherwise (no lend bar applied, the primary and the scoped row aside): G4_TODAY_RULE
+        bar = lends.get(label) if isinstance(lends, dict) else None
+        under = label not in lends or (num(bar) and num(w.get("weekly")) and w["weekly"] < bar)
+        acc["open_eligible"] = acc.get("open_eligible", False) or (
+            w.get("eligible") is True and under and w.get("primary") is not True
+            and w.get("report") is not True and w.get("provider") in (None, "claude"))
+        if label == root[label]:   # the kept row's figures stand for the account
+            acc.update({"provider": w.get("provider") or (label.split("-")[0] if "-" in label else None),
+                        "primary": w.get("primary") is True, "report": w.get("report") is True,
+                        "week": w.get("weekly") if num(w.get("weekly")) else None,
+                        "week_resets": w.get("weekly_resets") if num(w.get("weekly_resets")) else None,
+                        "five_hour": w.get("five_hour") if num(w.get("five_hour")) else None,
+                        "five_hour_resets": w.get("five_hour_resets") if num(w.get("five_hour_resets")) else None,
+                        "buckets": [b for b in w.get("buckets") or [] if isinstance(b, dict)],
+                        "locked": [str(x) for x in w.get("locked") or []],
+                        "rolled": w.get("rolled") if isinstance(w.get("rolled"), dict) else None,
+                        "sampled": w.get("sampled") if num(w.get("sampled")) else None})
+    if runs is None:
+        for acc in out.values():
+            acc["runs"] = None
+    return out
+
+
+def free_key(names, taken):
+    """The first of names not taken, else the first name with the lowest `#n` suffix free: never a crash."""
+    for x in names:
+        if x not in taken:
+            return x
+    n = 2
+    while "%s#%d" % (names[0], n) in taken:
+        n += 1
+    return "%s#%d" % (names[0], n)
+
+
+def windows_of(acc):
+    """[(window, figure, reset time, its length)] of an account's reading."""
+    daily = any(isinstance(b, dict) and b.get("daily") for b in acc.get("buckets") or [])
+    # while an agy daily bucket is spent, parse_agy writes its lock and reset as the 5-hour figure: that is
+    # `bucket:daily`'s, and the real 5-hour period ends at its own stored reset (unlisted meanwhile)
+    return ([("week", acc.get("week"), acc.get("week_resets"), SPAN["week"])]
+            + ([] if daily else [("five_hour", acc.get("five_hour"), acc.get("five_hour_resets"), SPAN["five_hour"])])
+            + bucket_windows(acc.get("buckets")))
+
+
+def pattern(passes, span):
+    if len(passes) < 2 or not span:
+        return None
+    gap = passes[-1] - passes[-2]
+    k = round(gap / span)
+    return "fixed" if k >= 1 and abs(gap - k * span) <= (TOLERANCE if span >= 86400 else SHORT_TOLERANCE) else "rolling"
+
+
+def step(st, acc, now):
+    """One account's windows moved to this sample: → the reset rows, st updated in place.
+
+    A window's open period is st[window]: its last figure and when that reading was taken (`sampled`), its reset
+    time, since when it stood spent, the times of its past scheduled passes and when the period opened. The period
+    ends (a `scheduled` row, from the period's own last reading) when its reset time passes, or earlier when a newer
+    reading shows the next period already: one taken at or after the reset, one whose own reset time begins its
+    period at the stored one, or one with no reset time that fell DROP within VENDOR_EARLY of it. A fall of DROP
+    otherwise is the vendor's refresh (`vendor`, the reset ahead kept; `drop` where no reset time was ever read),
+    measured to the reading that showed it; a reset no later than the one just passed is not stored again. A reading changes the figure
+    only when it is newer than the period's last (account's rolled() rewrites a cached figure at its own later clock,
+    the same `sampled`) and was taken once the period opened (a stale cache past a reset is the old period's). A window
+    the reading no longer lists (a daily bucket while it is not spent) still ends when its reset time passes."""
+    rows = []
+    t = acc.get("sampled")
+    locked = acc.get("locked") or []
+    listed = set()
+    for win, pct, resets, span in windows_of(acc):
+        listed.add(win)
+        p = st.get(win) if isinstance(st.get(win), dict) else {}
+        newer = num(t) and t > (p.get("sampled") or 0)
+        stored = p.get("resets") if num(p.get("resets")) else None
+        rf = (acc.get("rolled") or {}).get(win)
+        if (newer and stored is not None and t < stored and isinstance(rf, dict) and num(rf.get("percent"))
+                and num(rf.get("resets")) and abs(rf["resets"] - stored) <= VENDOR_EARLY
+                and t >= (p.get("opened") or 0)):
+            # account's rolled() zeroed this reading past its reset: the figure it held was read before the reset,
+            # so it is the period's last, and the 0 is the next period's (the S1 review's lost last reading)
+            p = dict(p, last=rf["percent"], sampled=t)
+            if rf["percent"] >= SPENT:
+                p.setdefault("spent_since", t)
+        fell = num(pct) and num(p.get("last")) and p["last"] - pct >= DROP and newer
+        # a newer reading that is the next period's already: taken at or after the stored reset; or carrying a reset
+        # whose period began at the stored one; or, with no reset on it, a fall of DROP within the hour before it
+        nxt = stored is not None and newer and (
+            t >= stored
+            or (num(resets) and span and resets - span >= stored - VENDOR_EARLY)
+            # by the reading's own time, but for a 0, which may be rolled() at account's later clock (the review's
+            # vendor refresh read 70 min before the reset in a row 55 min before it was filed as the reset)
+            # (a rolled() clock runs at most the sample's deadline past the row's stamp: the 0 only that close to it)
+            or (fell and not num(resets) and stored - (max(t, now) if pct == 0 and stored - now <= 300 else t) <= VENDOR_EARLY)
+            # a fall to a later reset within the hour before the stored one: rolled() moved an agy week to its next
+            # bucket at account's later clock (the desk stamps its row first), so the stored reset passed
+            or (fell and num(resets) and resets > stored and stored - max(t, now) <= VENDOR_EARLY))
+        if stored is not None and (now >= stored or nxt):
+            passes = (p.get("passes") or [])[-2:] + [stored]
+            rows.append(reset_row(win, "scheduled", p, stored, stored, pattern(passes, span)))
+            p = {"passes": passes, "opened": min(stored, t) if nxt else stored, "closed": stored}
+        elif fell:
+            rows.append(reset_row(win, "vendor" if stored is not None else "drop", p, stored, t,
+                                  pattern(p.get("passes") or [], span)))
+            p = {"passes": p.get("passes") or [], "opened": t, "resets": stored}   # a refresh keeps the reset ahead
+        if num(pct) and num(t) and t > (p.get("sampled") or 0) and t >= (p.get("opened") or 0):
+            p.update(last=pct, sampled=t)
+            if pct >= SPENT or {"week": "seven_day"}.get(win, win) in locked:
+                p.setdefault("spent_since", t)
+            elif num(p.get("spent_since")):   # no longer spent: the span it stood spent is kept, summed
+                p["spent_s"] = (p.get("spent_s") or 0) + max(0, t - p.pop("spent_since"))
+        # only a newer reading moves a stored reset: a cache rolled() moved to the next bucket seconds early keeps it
+        if num(resets) and resets > now and resets > (p.get("closed") or 0) + VENDOR_EARLY and (newer or not num(p.get("resets"))):
+            p["resets"] = resets
+        if not num(p.get("resets")):
+            p.pop("resets", None)
+        if span:
+            p["span"] = span
+        st[win] = p
+    for win in sorted(set(st) - listed):
+        rows += step_unlisted(st, win, now)
+    return rows
+
+
+def step_unlisted(st, win, now):
+    """A window the reading does not list: its period ends when its stored reset time passes, as a listed one's."""
+    p = st.get(win) if isinstance(st.get(win), dict) else {}
+    if not (num(p.get("resets")) and now >= p["resets"]):
+        return []
+    passes = (p.get("passes") or [])[-2:] + [p["resets"]]
+    span = p.get("span") if num(p.get("span")) else None
+    row = reset_row(win, "scheduled", p, p["resets"], p["resets"], pattern(passes, span))
+    st[win] = {"passes": passes, "opened": p["resets"], "closed": p["resets"], "span": span}
+    return [row]
+
+
+def reset_row(win, cause, p, at, when, pat):
+    """The period p's end row. `when` is the moment it is measured to: the reset time for a scheduled pass, the
+    reading that showed the fall for a vendor's refresh (its reset time still ahead)."""
+    last, t = p.get("last"), p.get("sampled")
+    when = when if num(when) else at
+    return {"kind": "reset", "window": win, "cause": cause, "reset_at": at, "last": last, "last_sampled": t,
+            "read_before_h": round(max(0, when - t) / 3600, 1) if num(t) and num(when) else None,
+            "waste": round(max(0.0, 100.0 - last), 1) if num(last) else None,
+            "spent_h": round(((p.get("spent_s") or 0) + (max(0, when - p["spent_since"]) if num(p.get("spent_since")) and num(when) else 0))
+                             / 3600, 1),
+            "pattern": pat}
+
+
+def load_state():
+    d, _ = read_json_file(state_file())
+    return d if isinstance(d, dict) and isinstance(d.get("accounts"), dict) else {"accounts": {}}
+
+
+def build(row, state, runs, confined, runs_why, brows, bwhy, lends, lends_why=None, lifts=None):
+    now = row["as_of"]
+    if not isinstance(state.get("key_of"), dict):
+        state["key_of"] = {}
+    granted, starved = lifts or ({}, [])
+    accs = accounts_of(row.get("weeks") if isinstance(row.get("weeks"), dict) else {}, runs, lends, state["key_of"], granted)
+    sha = row_sha(brows) if brows is not None else "absent" if str(bwhy or "").endswith(" absent") else None
+    out = [{"kind": "sample", "at": now, "row": row["as_of"], "budgets": sha, "budgets_why": bwhy, "lends_why": lends_why,
+            "confined": confined, "runs_why": runs_why, "accounts": len(accs),
+            "weeks_why": (row.get("why") or {}).get("weeks") if not accs else None}]
+    classes = state.setdefault("class", {})
+    for key in sorted(accs):
+        a = accs[key]
+        classes[key] = class_of(a)
+        out.append(dict({"kind": "account", "at": now, "account": key}, **{k: v for k, v in a.items() if k != "locked"}))
+        if not isinstance(state["accounts"].get(key), dict):
+            state["accounts"][key] = {}
+        for r in step(state["accounts"][key], a, now):
+            out.append(dict({"kind": r.pop("kind"), "at": now, "account": key, "class": classes[key]}, **r))
+    live = set(state["key_of"].values())
+    for key in sorted(set(state["accounts"]) - set(accs)):   # an account the row no longer lists
+        if key not in live:
+            # no label maps to it any more: its labels joined another live account (a same_as missed for a sample,
+            # then read again), whose periods are the login's; ending this one's too would count its reset twice
+            state["accounts"].pop(key)
+            classes.pop(key, None)
+            continue
+        st = state["accounts"][key] if isinstance(state["accounts"][key], dict) else {}
+        for win in sorted(st):
+            for r in step_unlisted(st, win, now):
+                out.append(dict({"kind": r.pop("kind"), "at": now, "account": key, "class": classes.get(key)}, **r))
+    if sha is not None:
+        old = state.get("budgets")
+        rows_sha = {k: row_sha(v) for k, v in brows.items()} if brows is not None else {}
+        if old and old != sha:
+            was = state.get("budget_rows") or {}
+            out.append({"kind": "budgets", "at": now, "from": old, "to": sha,
+                        "labels": sorted(k for k in set(was) | set(rows_sha) if was.get(k) != rows_sha.get(k))})
+        state["budgets"], state["budget_rows"] = sha, rows_sha
+    # S4's starved record (R10): each host's starved start once, by its host and stamp; the seen set kept two days
+    seen = {tuple(x) for x in state.get("starved") or [] if isinstance(x, list) and len(x) == 2 and num(x[1]) and now - x[1] < 2 * 86400}
+    for host, stamp in sorted(set(starved) - seen):
+        out.append({"kind": "starved", "at": now, "host": host, "stamp": stamp})
+        seen.add((host, stamp))
+    state["starved"] = sorted([list(x) for x in seen if now - x[1] < 2 * 86400])
+    state["row"] = row["as_of"]
+    return out
+
+
+def write_rows(rows, state):
+    p = drain_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:   # one write: a reader never sees half a sample but at a crash
+        os.write(fd, "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in rows).encode())
+    finally:
+        os.close(fd)
+    tmp = state_file().with_name(".drain-state.json.%d" % os.getpid())
+    tmp.write_text(json.dumps(state, sort_keys=True) + "\n")
+    os.replace(tmp, state_file())
+    return p
+
+
+def cmd_record(a):
+    if not a.print:
+        why = desk_refusal()
+        if why:
+            print("drain record: %s" % why, file=sys.stderr)
+            return 2
+    row, why = last_ops_row()
+    if why or time.time() - row["as_of"] > FRESH:
+        print("drain record: no fresh desk row (%s); nothing written" % (why or "the last is %d min old" % ((time.time() - row["as_of"]) // 60)),
+              file=sys.stderr)
+        return 3
+    state = load_state()
+    if state.get("row") == row["as_of"]:
+        print("drain record: the desk row of %d is recorded already" % row["as_of"])
+        return 0
+    runs, confined, runs_why = host_runs()
+    brows, bwhy = budgets()
+    lends, lends_why = lend_labels(brows)
+    if lends is None:   # the last good map stands for this sample, and the sample row says why
+        lends = state.get("lends") if isinstance(state.get("lends"), dict) else {}
+        lends_why = "%s: the last good lend bars kept" % lends_why
+    else:
+        state["lends"] = lends
+    rows = build(row, state, runs, confined, runs_why, brows, bwhy, lends, lends_why, host_lifts())
+    if a.print:
+        for r in rows:
+            print(json.dumps(r, sort_keys=True))
+        return 0
+    p = write_rows(rows, state)
+    n = sum(1 for r in rows if r["kind"] == "reset")
+    print("drain record: %s — %d accounts, %d resets%s%s" % (
+        p, rows[0]["accounts"], n, ", the budgets file changed" if any(r["kind"] == "budgets" for r in rows) else "",
+        "; " + runs_why if runs_why else ""))
+    return 0
+
+
+# ---- report ------------------------------------------------------------------------------------------
+
+def read_drain(since, now):
+    out = []
+    try:
+        fh = open(drain_file(), encoding="utf-8")
+    except OSError:
+        return out
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(r, dict) and num(r.get("at")) and isinstance(r.get("kind"), str) and since <= r["at"] <= now
+                    and (r["kind"] not in ("account", "reset") or isinstance(r.get("account"), str))):
+                out.append(r)
+    return out
+
+
+def class_of(acc):
+    if acc.get("report") or acc.get("provider") not in (None, "claude"):
+        return "provisional"
+    if acc.get("primary"):
+        return "primary"
+    return "lend" if acc.get("lend") else "open"
+
+
+def g1(rows):
+    last = {}
+    for r in rows:
+        if r["kind"] == "account":
+            last[r["account"]] = r
+    resets, vendor = [], []
+    for r in rows:
+        if r["kind"] != "reset" or r.get("window") != "week":
+            continue
+        if r.get("cause") != "scheduled":
+            vendor.append({k: r.get(k) for k in ("account", "at", "cause", "last", "waste")})
+            continue
+        cls = r.get("class") or (class_of(last[r["account"]]) if r["account"] in last else "unknown")
+        tgt = TARGET.get(cls)
+        fresh = num(r.get("read_before_h")) and r["read_before_h"] <= STALE_H
+        resets.append({"account": r["account"], "class": cls, "reset_at": r.get("reset_at"), "last": r.get("last"),
+                       "read_before_h": r.get("read_before_h"), "waste": r.get("waste"), "spent_h": r.get("spent_h"),
+                       "pattern": r.get("pattern"), "upper_bound": not fresh, "target": tgt,
+                       "met": None if tgt is None or not num(r.get("waste")) else r["waste"] <= tgt})
+    judged = [x for x in resets if x["met"] is not None]
+    return {"resets": resets, "vendor_refreshes": vendor, "judged": len(judged),
+            "missed": sum(1 for x in judged if not x["met"]),
+            "over_5": sum(1 for x in resets if num(x["waste"]) and x["waste"] > 5)}
+
+
+def limit_moves(since, now):
+    edits, notes = {}, []
+    try:
+        fh = open(limit_history(), encoding="utf-8")
+    except FileNotFoundError:
+        return [], ["no limit history on this host (%s)" % limit_history()]
+    except OSError as e:
+        return [], ["the limit history does not read (%s)" % type(e).__name__]
+    with fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+                t = datetime.datetime.fromisoformat(str(r["at"]).replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if not since <= t <= now or not str(r.get("key") or "").startswith(BUDGET_KEYS):
+                continue
+            why = str(r.get("why") or "")
+            if why.startswith(("reef:", "reef ")) and not r.get("session"):
+                continue
+            edits.setdefault((r.get("key"), str(r.get("new")), why, int(t // 600)), t)
+    moves, last = [], None
+    for t in sorted(edits.values()):
+        if last is None or t - last > GAP:
+            moves.append(t)
+        last = t
+    return moves, notes
+
+
+def git(args, cwd):  # cq: git-wrapper a ten-second bounded read of the registry checkout, stdin closed
+    try:
+        cp = subprocess.run(["git", "-C", str(cwd)] + args, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                            stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return cp.stdout if cp.returncode == 0 else None
+
+
+def walk_of(text):
+    try:
+        d = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    rows = d.get("accounts") if isinstance(d, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return [a.get("label") for a in rows if isinstance(a, dict) and a.get("enabled") is not False]
+
+
+def registry_moves(since, now):
+    """([walk move times], [other commit times], note): the registry's commits since, from its checkout's log."""
+    real = Path(os.path.realpath(registry_path()))
+    top = git(["rev-parse", "--show-toplevel"], real.parent)
+    if not top:
+        return [], [], "the registry is in no git checkout: its walk moves are unseen"
+    top = Path(top.strip())
+    rel = os.path.relpath(str(real), str(top))
+    log = git(["log", "--format=%H %P %ct", "--", rel], top)   # the time judged here: git's --since read no epoch
+    if log is None:
+        return [], [], "the registry's git log does not read"
+    walk, other = [], []
+    for line in log.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        sha, parent, t = parts[0], (parts[1] if len(parts) > 2 else None), float(parts[-1])
+        if not since <= t <= now:
+            continue
+        new = walk_of(git(["show", "%s:%s" % (sha, rel)], top))
+        old = walk_of(git(["show", "%s:%s" % (parent, rel)], top)) if parent else None
+        (walk if new is not None and old is not None and new != old else other).append(t)
+    return walk, other, None
+
+
+def g2(rows, since, now, weeks):
+    moves, notes = limit_moves(since, now)
+    bud, last = [], None
+    for t in sorted(r["at"] for r in rows if r["kind"] == "budgets"):   # one sitting of edits is one move
+        if last is None or t - last > GAP:
+            bud.append(t)
+        last = t
+    walk, other, note = registry_moves(since, now)
+    if note:
+        notes.append(note)
+    total = len(moves) + len(bud) + len(walk)
+    return {"limit_moves": len(moves), "budgets_changes": len(bud), "walk_moves": len(walk),
+            "registry_other": len(other), "total": total, "per_week": round(total / weeks, 1),
+            "target": G2_TARGET, "met": total / weeks <= G2_TARGET, "notes": notes}
+
+
+def g3(since, now, weeks, rows=None):
+    """Runs stopped on a usage limit: a build's dispatch log counts each session once (dispatch-rc writes its line on
+    every requeue try), by its day in the window (its lines carry only a time of day, so the window's first day is
+    read whole); an autofinish log each landing's line stamped inside the window (a line with no stamp counts)."""
+    d = run_logs()
+    day0, day1 = (time.strftime("%Y-%m-%d", time.localtime(x)) for x in (since, now))
+    builds = lands = 0
+    for f in glob.glob(str(d / "*-dispatch-*.log")):
+        base = os.path.basename(f)
+        if not day0 <= base[:10] <= day1 or base[20:].startswith("finish-"):
+            continue
+        try:
+            text = open(f, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        builds += len({stop_key(text, m) for m in BUILD_STOP.finditer(text)})
+    for f in glob.glob(str(d / "autofinish-2*.log")):
+        if not day0 <= os.path.basename(f)[11:21] <= day1:
+            continue
+        try:
+            text = open(f, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        lands += sum(1 for m in LAND_STOP.finditer(text) if in_window(m.group(0), since, now))
+    total = builds + lands
+    # S4's starved record: own work refused on a lend row while its loans stood, each host's start once (record's rows);
+    # unmeasured with no desk sample in the window (the rows are the desk's)
+    sampled = any(r["kind"] == "sample" for r in rows or [])
+    # (record's rows carry the host's stamp; account's own row on the desk host, beside them in this file, does not)
+    starved = sum(1 for r in rows or [] if r["kind"] == "starved" and num(r.get("stamp"))) if sampled else None
+    return {"builds": builds, "landings": lands, "total": total, "per_week": round(total / weeks, 1),
+            "target": G3_TARGET, "met": total / weeks <= G3_TARGET,
+            "own_refused_while_lent": starved, "own_refused_target": 0,
+            "notes": ["this host's run logs only"] + ([] if sampled else ["own work refused on a lend row while loans stood: "
+                                                                          "no desk sample in the window"])}
+
+
+SESSION_RE = re.compile(r"\bsession (\S+) hit a usage limit")
+
+
+def stop_key(text, m):
+    """One build stop's identity: the session its line names, else the line itself."""
+    start = text.rfind("\n", 0, m.start()) + 1
+    end = text.find("\n", m.end())
+    line = text[start:end if end >= 0 else len(text)]
+    s = SESSION_RE.search(line)
+    return s.group(1) if s else line
+
+
+def in_window(line, since, now):
+    """A landing line's leading stamp inside [since, now]; a line without one counts."""
+    try:
+        t = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00"))
+    except (ValueError, IndexError):
+        return True
+    ts = t.timestamp() if t.tzinfo else time.mktime(t.timetuple())
+    return since <= ts <= now
+
+
+def g4(rows):
+    by = {}
+    for r in rows:
+        if r["kind"] == "account":
+            by.setdefault(r["at"], []).append(r)
+    n = dry = 0
+    for at, accs in by.items():
+        if not any(a.get("provider") == "claude" for a in accs):
+            continue
+        n += 1
+        dry += not any(a.get("open_eligible") if "open_eligible" in a else (class_of(a) == "open" and a.get("eligible"))
+                       for a in accs)
+    return {"samples": n, "dry_samples": dry, "dry_share": round(dry / n, 3) if n else None,
+            "hours_per_week": round(168 * dry / n, 1) if n else None, "today": G4_TODAY,
+            "met": None, "notes": [G4_TODAY_RULE] if n else []}
+
+
+def report(days, now):
+    since = now - days * 86400
+    rows = read_drain(since, now)
+    weeks = days / 7
+    return {"at": now, "days": days, "since": since, "rows": len(rows),
+            "g1": g1(rows), "g2": g2(rows, since, now, weeks), "g3": g3(since, now, weeks, rows), "g4": g4(rows)}
+
+
+def word(met):
+    return "unmeasured" if met is None else "met" if met else "missed"
+
+
+def say(d):
+    print("drain report: the last %g days, %d rows of %s" % (d["days"], d["rows"], drain_file()))
+    g = d["g1"]
+    print("G1 week points unspent at a reset (≤ 2 open, ≤ 5 lend; the primary and other vendors untargeted): "
+          "%d resets, %d judged, %d missed, %d over 5" % (len(g["resets"]), g["judged"], g["missed"], g["over_5"]))
+    for x in g["resets"]:
+        print("  %-12s %-11s reset %s  last %s%% read %s h before  waste %s%s  stood spent %s h%s" % (
+            x["account"], x["class"], time.strftime("%m-%d %H:%M", time.localtime(x["reset_at"])) if num(x["reset_at"]) else "?",
+            x["last"], x["read_before_h"], "≤ " if x["upper_bound"] else "", x["waste"], x["spent_h"],
+            "  (%s)" % word(x["met"]) if x["target"] is not None else ""))
+    if g["vendor_refreshes"]:
+        print("  vendor refreshes, left out: %d" % len(g["vendor_refreshes"]))
+    g = d["g2"]
+    print("G2 hand moves a week (≤ %d): %s — %d limit moves, %d budgets file changes, %d walk moves (%d other registry commits): %s"
+          % (g["target"], g["per_week"], g["limit_moves"], g["budgets_changes"], g["walk_moves"], g["registry_other"], word(g["met"])))
+    for n in g["notes"]:
+        print("  " + n)
+    g = d["g3"]
+    print("G3 runs stopped on a usage limit a week (≤ %d): %s — %d builds, %d landings: %s" % (
+        g["target"], g["per_week"], g["builds"], g["landings"], word(g["met"])))
+    if g["own_refused_while_lent"] is not None:
+        print("  own work refused on a lend row while loans stood (0): %d: %s" % (
+            g["own_refused_while_lent"], word(g["own_refused_while_lent"] == 0)))
+    for n in g["notes"]:
+        print("  " + n)
+    g = d["g4"]
+    print("G4 hours a week no open login could take a build (today %d): %s" % (
+        g["today"], "no samples yet" if g["hours_per_week"] is None else "%s h, %d of %d samples dry: %s" % (
+            g["hours_per_week"], g["dry_samples"], g["samples"], word(g["met"]))))
+    for n in g["notes"]:
+        print("  " + n)
+
+
+def cmd_report(a):
+    d = report(a.days, a.now if a.now is not None else time.time())
+    if a.json:
+        print(json.dumps(d, sort_keys=True))
+    else:
+        say(d)
+    return 0
+
+
+# ---- plan, apply, log (S4: the controller and held room) -------------------------------------------------
+
+HELD_LEN = 49            # held room at each whole hour, 0 to 48 before the reset (a lend row lends in its last 48 h: R8)
+HELD_WEEKS = 4           # its last four weeks (R9)
+HELD_MIN, HELD_MIN_WEEKS, HELD_CAP = 2, 2, 100
+HELD_LAST_GAP = 5400     # s: a recorded week's last reading this close to its reset at least: the desk reads a login
+                         # every 30-45 min (ops' WEEKS_FRESH at 15-min samples), so one missed refresh still counts
+RATE_SPAN = 24 * 3600    # the burn rate: the most the login gained in any day of its recorded readings
+RATE_MIN = 0.5           # points an hour: a floor, so a login never sent work does not lift from its week's start
+BACK_STEP, BACK_GAIN, BACK_MAX, BACK_WEEKS = 2, 1, 10, 8   # R15: 2 points less after a week met lifted, one back per clean week
+DRAIN_TO = {"build": 97, "landing": 99}   # account's DRAIN_TO: the plan only lowers it
+WEEK = 7 * 86400
+LOOKBACK = (BACK_WEEKS + 1) * WEEK
+PLAN_ROW_GAP = 3600      # a `plan` row in drain.jsonl at most once an hour while the plan says the same
+PUT_TIMEOUT = 120        # s for dispatch-queue's drain put
+
+
+def series_of(rows, key):
+    """[(sampled, week)] of account KEY's readings, each reading once (a cached one repeats across samples): the figure
+    it was read with, never the 0 account's rolled() writes over it past the reset under the same `sampled` (the row's
+    `rolled.week` keeps the reading's own, as step() reads it; AGENTS.md's cached-reading trap), and each recorded
+    scheduled week reset's last reading (its `last_sampled`, `last`)."""
+    seen = {}
+    for r in rows:
+        if r["kind"] == "reset" and r.get("account") == key and r.get("window") == "week" and num(r.get("last_sampled")) \
+                and num(r.get("last")):
+            seen[r["last_sampled"]] = r["last"]
+            continue
+        if r["kind"] != "account" or r.get("account") != key or not num(r.get("sampled")) or not num(r.get("week")):
+            continue
+        rw = (r.get("rolled") or {}).get("week") if isinstance(r.get("rolled"), dict) else None
+        if isinstance(rw, dict):
+            if num(rw.get("percent")):
+                seen[r["sampled"]] = rw["percent"]
+            continue
+        seen.setdefault(r["sampled"], r["week"])
+    return sorted(seen.items())
+
+
+def gained(series, t0, t1):
+    """Week points gained from t0 to t1: the rises between readings from the last at or before t0 (a vendor's fall
+    subtracts nothing); None where no reading is at or before t0."""
+    prev, total = None, 0.0
+    for s, w in series:
+        if s <= t0:
+            prev = w
+            continue
+        if s > t1:
+            break
+        if prev is None:
+            return None
+        total += max(0.0, w - prev)
+        prev = w
+    return None if prev is None else total
+
+
+def week_resets(rows, key, since):
+    """The account's scheduled week resets since SINCE, oldest first (one per reset time)."""
+    out = {}
+    for r in rows:
+        if (r["kind"] == "reset" and r.get("account") == key and r.get("window") == "week" and r.get("cause") == "scheduled"
+                and num(r.get("reset_at")) and r["reset_at"] >= since):
+            out[r["reset_at"]] = r
+    return [out[k] for k in sorted(out)]
+
+
+def held_curve(rows, key, now):
+    """(held [HELD_LEN], recorded weeks) of a lend row: at each hour h, twice the most the login gained in the final h
+    hours of any of its last four weeks, HELD_MIN at least (R9; the held figure of the design's held_room_backtest.py,
+    word for word). A week is recorded when a reading at least 48 h before its reset and one within HELD_LAST_GAP of it were
+    taken inside it. Under HELD_MIN_WEEKS recorded weeks: (None, n)."""
+    series = series_of(rows, key)
+    weeks = []
+    for rr in week_resets(rows, key, now - HELD_WEEKS * WEEK - 86400)[-HELD_WEEKS:]:
+        end = rr["reset_at"]
+        per = [(s, w) for s, w in series if end - WEEK < s <= end]
+        # read from at least 48 h out to within HELD_LAST_GAP of its reset: hours the desk never read are unknown, not idle
+        if not per or per[0][0] > end - (HELD_LEN - 1) * 3600 or per[-1][0] < end - HELD_LAST_GAP:
+            continue
+        weeks.append([gained(per, end - h * 3600, end) or 0.0 for h in range(HELD_LEN)])
+    if len(weeks) < HELD_MIN_WEEKS:
+        return None, len(weeks)
+    up = lambda v: min(HELD_CAP, max(HELD_MIN, math.ceil(round(v * 10, 6)) / 10))   # noqa: E731  (tenths, rounded up)
+    return [up(2 * max(w[h] for w in weeks)) for h in range(HELD_LEN)], len(weeks)
+
+
+def burn_rate(rows, key, now):
+    """The most the login gained in any RATE_SPAN of its readings since LOOKBACK, in points an hour (RATE_MIN at
+    least; a reset's fall subtracts nothing), or None while no reading lies a whole span after another."""
+    series = [(s, w) for s, w in series_of(rows, key) if s >= now - LOOKBACK]
+    times = [x for x, _ in series]
+    best = None
+    for i, (s, _) in enumerate(series):
+        if times[-1] < s + RATE_SPAN:
+            break
+        j = bisect.bisect_right(times, s + RATE_SPAN) - 1   # the last reading inside the span
+        g = gained(series[i:j + 1], s, s + RATE_SPAN)
+        if g is not None:
+            best = g if best is None else max(best, g)
+    return None if best is None else round(max(RATE_MIN, best * 3600 / RATE_SPAN), 2)
+
+
+def back_off(rows, key, now):
+    """R15: points the account's drain_to stands lower this week. Over its last BACK_WEEKS resets: a week that met its
+    limit (stood spent, or ended at 100) after a lift was granted on it adds BACK_STEP; a clean week takes BACK_GAIN back."""
+    # each sample's newest granted lift on the login (hosts' granted_last): a stamp, so a lift late in one week is never
+    # read in the next week's first day as a rolling count would be (S4's review)
+    stamps = {r["lifted_last"] for r in rows if r["kind"] == "account" and r.get("account") == key and num(r.get("lifted_last"))}
+    back = 0
+    for rr in week_resets(rows, key, now - BACK_WEEKS * WEEK):
+        end = rr["reset_at"]
+        spent_h = rr.get("spent_h") if num(rr.get("spent_h")) else 0
+        met = spent_h > 0 or (num(rr.get("last")) and rr["last"] >= SPENT)
+        since = end - spent_h * 3600
+        lifted = met and any(end - WEEK < x <= since for x in stamps)
+        back = min(BACK_MAX, back + BACK_STEP) if lifted else max(0, back - BACK_GAIN)
+    return back
+
+
+def scope_logins():
+    """(the labels confidential scopes run on, None) from one read of the core's registry, every scope walked, or
+    (None, why) where it does not read: then the plan publishes nothing (a confined run's login is unknown)."""
+    try:
+        reg, torn = common.read_registry()
+        if torn:
+            return None, "the scope registry does not read"
+        return {sc.get("login") for sc in common.confidential_scopes(reg=reg or {}).values()
+                if isinstance(sc.get("login"), str) and sc.get("login")}, None
+    except Exception as e:   # noqa: BLE001  # cq: broad-except no read of the registry is no verdict: nothing published
+        return None, "the scope registry did not read (%s)" % type(e).__name__
+
+
+def plan(now):
+    """{v, at, accounts} the desk would publish, with `why` where it would publish nothing, and `weeks` per account for
+    the print. Per account of the newest sample (record's keys): its labels, whether it lends, the held curve (a lend
+    row's), the recorded weeks, the burn rate, the fleet's committed runs (each host's runs on its labels; a lend row
+    and a confidential scope's login count every confined run too, which no row names) and the backed-off drain_to;
+    each entry's `resets` is its week's, when it expires."""
+    rows = read_drain(now - LOOKBACK, now)
+    out = {"v": 1, "at": int(now), "accounts": {}, "why": None}
+    samples = [r for r in rows if r["kind"] == "sample"]
+    last = samples[-1]["at"] if samples else None
+    if last is None or now - last > FRESH:
+        out["why"] = "no fresh desk sample (%s)" % ("none" if last is None else "the last is %d min old" % ((now - last) // 60))
+        return out
+    logins, why = scope_logins()
+    if why:
+        out["why"] = why
+        return out
+    runs, confined, vendor, rwhy = fleet_runs()
+    for r in rows:
+        if r["kind"] != "account" or r["at"] != last or not num(r.get("week_resets")) or r["week_resets"] <= now:
+            continue
+        key, labels = r["account"], [x for x in r.get("labels") or [] if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", x)]
+        if not labels or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", key):
+            continue
+        lend = r.get("lend") is True
+        held, weeks = held_curve(rows, key, now) if lend else (None, 0)
+        back = back_off(rows, key, now)
+        out["accounts"][key] = {
+            "labels": labels, "lend": lend, "held": held, "weeks": weeks, "rate": burn_rate(rows, key, now),
+            "committed": None if runs is None else int(sum(runs.get(x, 0) for x in labels)
+                                                     + ((confined or 0) if lend or logins & set(labels) else 0)
+                                                     + vendor_charge(vendor, r.get("provider"))),
+            "drain_to": {k: v - back for k, v in DRAIN_TO.items()}, "resets": r["week_resets"]}
+    out["runs_why"] = rwhy
+    if len(out["accounts"]) > PLAN_ACCOUNTS_MAX:   # dispatch-queue's drain_refusal: said here, at the source
+        out["why"] = "%d accounts, past the plan's %d" % (len(out["accounts"]), PLAN_ACCOUNTS_MAX)
+    return out
+
+
+PLAN_ACCOUNTS_MAX = 64   # dispatch-queue's drain_refusal refuses a plan of more
+
+
+def vendor_charge(vendor, provider):
+    """The unlabelled vendor runs an account of PROVIDER carries, as account's run_on charges them: its provider's, and
+    one naming none against every non-Claude account."""
+    return (vendor or {}).get(provider, 0) + ((vendor or {}).get("unknown", 0) if provider not in (None, "claude") else 0)
+
+
+def published(p):
+    """The plan as the hosts ref holds it (dispatch-queue's drain_refusal): its version, time, entries and the desk host."""
+    return dict({k: p[k] for k in ("v", "at", "accounts")}, by=common.host_name())
+
+
+def cmd_plan(a):
+    p = plan(a.now if a.now is not None else time.time())
+    if a.json:
+        print(json.dumps(p, sort_keys=True))
+        return 0
+    print("drain plan: %s" % (p["why"] or "%d accounts" % len(p["accounts"])) + ("; " + p["runs_why"] if p.get("runs_why") else ""))
+    for k, e in sorted(p["accounts"].items()):
+        held = e["held"]
+        print("  %-14s %s  rate %s/h  committed %s  drain_to %d/%d  resets %s%s" % (
+            k, "lend" if e["lend"] else "open", e["rate"] if e["rate"] is not None else "unread",
+            e["committed"] if e["committed"] is not None else "unread", e["drain_to"]["build"], e["drain_to"]["landing"],
+            time.strftime("%m-%d %H:%M", time.localtime(e["resets"])),
+            ("  held 48h %s, 24h %s, 6h %s (%d weeks)" % (held[48], held[24], held[6], e["weeks"]) if held
+             else "  held: no lift (%d recorded week%s)" % (e["weeks"], "" if e["weeks"] == 1 else "s")) if e["lend"] else ""))
+    return 0
+
+
+def plan_row(p, published_ok, why, state):
+    """A `plan` row for drain.jsonl, or None while the plan says what the last row said under PLAN_ROW_GAP."""
+    body = {k: {f: e[f] for f in ("lend", "weeks", "rate", "committed", "drain_to")} | {"held48": (e["held"] or [None] * HELD_LEN)[48]}
+            for k, e in p["accounts"].items()}
+    sig = row_sha([body, published_ok, why])
+    if state.get("plan_sig") == sig and p["at"] - (state.get("plan_at") or 0) < PLAN_ROW_GAP:
+        return None
+    state["plan_sig"], state["plan_at"] = sig, p["at"]
+    return {"kind": "plan", "at": p["at"], "published": published_ok, "why": why, "accounts": body}
+
+
+def dispatch_queue():
+    """wharf-runs' dispatch-queue beside this module, else the installed one; None without either."""
+    dq = Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "dispatch-queue"
+    return dq if dq.is_file() else common.tool("dispatch-queue")
+
+
+def put_plan(p):
+    """(True, None) once dispatch-queue's drain put wrote the plan at the hosts ref, else (False, why)."""
+    dq = dispatch_queue()
+    if not dq:
+        return False, "dispatch-queue is not installed"
+    try:   # its own process group: a timeout stops its git push too, so a plan never lands unrecorded
+        pr = subprocess.Popen([sys.executable, str(dq), "drain", "put"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True,
+                              env=dict(os.environ, LIGHTHOUSE_DESK="1"))
+    except OSError as e:
+        return False, "drain put did not start (%s)" % (e.strerror or type(e).__name__)
+    try:
+        out, err = pr.communicate(json.dumps(published(p)), timeout=PUT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(pr.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        pr.communicate()
+        return False, "drain put took over %d s, stopped (the plan may have landed: the next apply puts it again)" % PUT_TIMEOUT
+    if pr.returncode == 0:
+        return True, None
+    lines = ((out or "") + (err or "")).strip().splitlines()
+    return False, lines[-1][:200] if lines else "exit %d" % pr.returncode
+
+
+def cmd_apply(a):
+    """The desk's publish: the plan to the hosts ref through dispatch-queue's drain put, a `plan` row when it changed.
+    A live write: the desk's job alone (ops sample, after record), never a session (AGENTS.md's live paragraph)."""
+    why = desk_refusal()
+    if why:
+        print("drain apply: %s" % why, file=sys.stderr)
+        return 2
+    now = time.time()
+    p = plan(now)
+    ok, put_why = (False, p["why"]) if p["why"] else put_plan(p)
+    state = load_state()
+    r = plan_row(p, ok, put_why, state)
+    if r is not None:
+        write_rows([r], state)
+    if not ok:
+        print("drain apply: nothing published (%s)" % put_why)
+        return 3
+    print("drain apply: %d accounts published" % len(p["accounts"]))
+    return 0
+
+
+def cmd_log(a):
+    """The plan's publishes and this host's lend lifts and starved starts over the last N days: drain.jsonl's `plan`,
+    `lend` and `starved` rows. Reads only."""
+    now = a.now if a.now is not None else time.time()
+    rows = [r for r in read_drain(now - a.days * 86400, now) if r["kind"] in ("plan", "lend", "starved")]
+    if a.json:
+        print(json.dumps(rows, sort_keys=True))
+        return 0
+    print("drain log: the last %g days, %d rows of %s" % (a.days, len(rows), drain_file()))
+    for r in rows:
+        at = time.strftime("%m-%d %H:%M", time.localtime(r["at"]))
+        if r["kind"] == "plan":
+            print("  %s plan %s%s" % (at, "published" if r.get("published") else "not published",
+                                      " (%s)" % r["why"] if r.get("why") else "") + "".join(
+                "\n      %s: held48 %s rate %s committed %s drain_to %s" % (k, e.get("held48"), e.get("rate"), e.get("committed"),
+                                                                         (e.get("drain_to") or {}).get("build"))
+                for k, e in sorted((r.get("accounts") or {}).items())))
+        elif r["kind"] == "lend" and r.get("started"):   # account overdraw-log's: the loan's job began
+            print("  %s lend started %s on %s: week %s" % (at, r.get("account"), r.get("host"), r.get("week")))
+        elif r["kind"] == "lend":
+            print("  %s lend %s %s on %s: week %s, lend bar %s → %s (held %s, %s h out)" % (
+                at, "granted" if r.get("granted") else "would grant", r.get("account"), r.get("host"), r.get("week"),
+                r.get("static"), r.get("bar"), r.get("held"), r.get("h")))
+        elif num(r.get("stamp")):   # record's: a host's starved start, by its stamp alone
+            print("  %s starved start on %s at %s" % (at, r.get("host"), time.strftime("%m-%d %H:%M", time.localtime(r["stamp"]))))
+        else:
+            print("  %s starved %s on %s: its own work refused at week %s while loans stood%s" % (
+                at, r.get("account") or "a lend row", r.get("host"), r.get("week"), "" if r.get("granted") else " (advise)"))
+    return 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="drain", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("record")
+    p.add_argument("--print", action="store_true")
+    for name, days in (("report", 14), ("log", 7)):
+        p = sub.add_parser(name)
+        p.add_argument("--json", action="store_true")
+        p.add_argument("--days", type=float, default=days)
+        p.add_argument("--now", type=float)
+    p = sub.add_parser("plan")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--now", type=float)
+    sub.add_parser("apply")
+    a = ap.parse_args(argv)
+    if a.cmd in ("report", "log") and a.days <= 0:
+        ap.error("--days must be above 0")
+    return {"record": cmd_record, "report": cmd_report, "plan": cmd_plan, "apply": cmd_apply, "log": cmd_log}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

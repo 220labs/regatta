@@ -1,0 +1,56 @@
+# comms
+
+One book of accounts and contacts for every communication rig (`gmail-rig`, `outlook-rig`, and once migrated `whatsapp-rig`, `imessage-rig` and `telegram-rig`), with the caller and policy rules that decide who sees an entry, who reads an account, and whether a send goes out, becomes a draft or is refused.
+
+## Verbs
+
+```bash
+comms check [--json]
+comms accounts [--rig gmail|outlook|whatsapp|imessage|telegram] [--json]
+comms contacts [--channel mail|whatsapp|imessage|telegram] [--match TEXT] [--json]
+```
+
+Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or `FAIL`), `2` refused or usage error.
+
+No verb takes or prints an e-mail address or a phone number on stdout, stderr or `--json`. Rigs load `modules/comms/lib/commslib.py` in process through the core (`common.module_path("comms")` and `common.load_source`), check `commslib.API == 1`, and receive resolved handles on `Decision.handles`.
+
+## Where the book lives
+
+- **Non-confidential entries**: `$REGATTA_CONFIG/comms/book.json` (by default `.config/regatta` in the home folder), supplied by the overlay.
+- **A confidential scope's entries**: `.regatta/comms.json` inside that scope's anchor checkout (its first `repos` member in `repos.json`), mode `0600`, kept out of git through `.git/info/exclude`. Outside that scope, the file is read only to subtract its handles and ids from the shared file; another scope's entry answers word for word as a missing name.
+
+```json
+{
+  "v": 1,
+  "accounts": [
+    {
+      "id": "me",
+      "rig": "gmail",
+      "address": "<user>@<domain>",
+      "scopes": ["public"],
+      "read": "listed",
+      "cap": 10,
+      "watch": "node-a"
+    }
+  ],
+  "contacts": [
+    {
+      "name": "Sam Example",
+      "scopes": ["public"],
+      "send": "auto",
+      "handles": {
+        "mail": "<sam>@<domain>",
+        "imessage": "Sam Example"
+      }
+    }
+  ]
+}
+```
+
+A confidential scope's file carries `"scope": "<scope>"` at the top level and entries whose `scopes` list is `[<scope>]`.
+
+## Rules
+
+- **Closed shapes**: an unknown `rig`, an account id off `[a-z0-9][a-z0-9-]{0,30}`, a mail account with no address, a confidential scope named in the shared file, another scope or `public` in a scope's file, an empty or unknown `scopes` list, a contact name shaped like an address or a number, a group with a mail handle or without a `group:<12 hex>` handle, duplicate ids, names or mail handles in one file, and a shared account id or contact handle that a confidential scope's book also lists (the scope's stands; outside that scope `check` prints only a count).
+- **Narrowing defaults**: an absent or unrecognised `send` reads as `confirm`, an absent or unrecognised `read` reads as `listed`, an invalid `cap` reads as `0`, `ideas` on a confidential account is off, and a confidential account's `playbook` outside its scope's paths is off. `check` names every invalid word and counts entries relying on the defaults.
+- **The caller**: `torn` (the registry is present and unreadable: every verb but `check` refuses), `conf:<scope>` (every folder of `caller_dirs` is inside that one confidential scope: reads non-confidential and its own, sends only from its own accounts to its own contacts), `mixed` (folders touch a confidential scope without all lying inside one: reads non-confidential, sends nothing), `open:<scopes>` (every open scope taking the working checkout), or `open:` (outside every repo).

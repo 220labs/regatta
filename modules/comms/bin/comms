@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""comms — one book of accounts and contacts for every comms rig, and its rules.
+
+  comms check [--json]                            both files' shapes, custody and registry; exit 0 ready, 1 owed/FAIL
+  comms accounts [--rig R] [--json]               accounts this caller sees: id, rig, tier, read
+  comms contacts [--channel C] [--match TEXT] [--json]
+                                                  contacts this caller sees: name, send, tier, channels
+
+No verb takes or prints an address or a phone number. Rigs load `commslib` (`API == 1`) in
+process to ask who the caller is and whether a verb sends, drafts or refuses; handles stay
+in process as return values.
+
+Files:
+  `$REGATTA_CONFIG/comms/book.json`               non-confidential accounts and contacts (from the overlay)
+  `<anchor>/.regatta/comms.json`                  one confidential scope's accounts and contacts (mode 0600, ignored)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, NoReturn, Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load comms loads commslib from its own lib
+try:
+    import commslib  # noqa: E402
+except ImportError as e:  # an incomplete overlay config raises at the core's import
+    print("comms: %s" % str(e).splitlines()[0] if str(e) else "comms: the core does not load", file=sys.stderr)
+    sys.exit(2)
+
+
+def _clean_out(text: str) -> str:
+    return commslib.scrub_pii(text)
+
+
+def _scrub_json(val: Any) -> Any:
+    if isinstance(val, str):
+        return _clean_out(val)
+    if isinstance(val, dict):
+        return {_clean_out(str(k)): _scrub_json(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_scrub_json(x) for x in val]
+    return val
+
+
+def _dump_json(val: Any) -> str:
+    return json.dumps(_scrub_json(val), indent=2, ensure_ascii=False)
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        print("comms: %s" % _clean_out(message), file=sys.stderr)
+        sys.exit(2)
+
+
+def _open_book() -> tuple[commslib.Caller, dict[str, Any]]:
+    caller = commslib.caller_scope()
+    if caller.kind == "torn":
+        raise commslib.Refused("refused: the registry does not read")
+    book = commslib.load_book(reg=caller.reg, torn_reg=False)
+    if book["shared_error"]:
+        raise commslib.Refused("refused: comms/book.json does not read")
+    if book["scope_errors"]:
+        raise commslib.Refused("refused: a confidential scope's book does not read")
+    return caller, book
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    rep = commslib.check_report()
+    if a.json:
+        print(_dump_json(rep))
+    else:
+        for line in rep["checks"]:
+            print(_clean_out(line))
+    return 0 if rep["ready"] else 1
+
+
+def cmd_accounts(a: argparse.Namespace) -> int:
+    caller, book = _open_book()
+    rows = commslib.visible_accounts(book, caller, rig=a.rig)
+    if a.json:
+        print(_dump_json(rows))
+        return 0
+    for r in rows:
+        print(_clean_out("%-16s %-10s %-12s %s" % (r["id"], r["rig"], r["tier"], r["read"])))
+    return 0
+
+
+def cmd_contacts(a: argparse.Namespace) -> int:
+    if a.match is not None:
+        if ("@" in a.match or commslib.ADDRESS.search(a.match)
+                or commslib.PHONE_IN_TEXT.search(commslib._fold(a.match)) or commslib.is_numberish(a.match)):
+            raise commslib.Refused("refused: a verb takes a name, never an address")
+    caller, book = _open_book()
+    rows = commslib.visible_contacts(book, caller, channel=a.channel, match=a.match)
+    if a.json:
+        print(_dump_json(rows))
+        return 0
+    for r in rows:
+        print(_clean_out("%-22s %-8s %-12s %s" % (r["name"], r["send"], r["tier"], ", ".join(r["channels"]))))
+    return 0
+
+
+def build_parser() -> SafeParser:
+    p = SafeParser(prog="comms", description=__doc__.split("\n", maxsplit=1)[0])
+    ws = p.add_subparsers(dest="verb", required=True, parser_class=SafeParser)
+    chk = ws.add_parser("check")
+    chk.add_argument("--json", action="store_true")
+    chk.set_defaults(fn=cmd_check)
+    acc = ws.add_parser("accounts")
+    acc.add_argument("--rig", choices=tuple(commslib.CHANNEL))
+    acc.add_argument("--json", action="store_true")
+    acc.set_defaults(fn=cmd_accounts)
+    con = ws.add_parser("contacts")
+    con.add_argument("--channel", choices=commslib.CHANNELS)
+    con.add_argument("--match")
+    con.add_argument("--json", action="store_true")
+    con.set_defaults(fn=cmd_contacts)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    p = build_parser()
+    a = p.parse_args(argv)
+    try:
+        rc = int(a.fn(a))
+        sys.stdout.flush()  # inside the try: a buffered write meets a gone reader here, not at exit
+        return rc
+    except commslib.Refused as e:
+        msg = _clean_out(str(e))
+        prefix = "" if msg.startswith("comms:") else "comms: "
+        print(prefix + msg, file=sys.stderr)
+        return 2
+    except BrokenPipeError:
+        # A reader that stopped early (`| head`) is no book problem: quiet, and stdout sent nowhere so the
+        # interpreter's own flush at exit cannot raise again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141
+    except OSError:
+        print("comms: a book or registry file could not be accessed", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

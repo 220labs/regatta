@@ -4,8 +4,8 @@ socket on this Mac (any login: the login dirs share one registry), `codex queue`
 `orca orchestration send`, else helm's Talk and file roads. No broker, no service. The Lookout and
 Hail design, its section "Hail" and S2 (docs/crosstalk-2026-10-20.md on its branch).
 
-    hail REF (--text T | --file F) [--kind event|report|ask] [--about REPO:BRANCH:DOC[#Dn]]
-         [--thread ID] [--host here|<peer>] [--when now|idle] [--no-file] [--dry-run] [--json]
+    hail REF (--text T | --file F) [--kind event|report|ask|moved] [--about REPO:BRANCH:DOC[#Dn]]
+         [--thread ID] [--host here|<peer>] [--when idle|now] [--no-file] [--dry-run] [--json]
         REF as `harness status` takes it: a session id or a prefix of 6 or more, a session's title,
         a dispatch run's topic. --thread ID hails that Codex thread (REF is then only a label).
         Prints one record, {road, verdict, target, at, …}; verdict is delivered | queued | held |
@@ -62,7 +62,8 @@ The roads, in this order, the first whose preconditions hold:
               sender's host (a claude.ai/code cloud session) never pulls (the charterer design's S2)
     file      helm's asklib: a line its next prompt prints; this Mac, a live process; wakes nobody
               (--no-file skips it: for a target that never reads that queue, a scope's skipper)
-A refused road stops the hail (a busy session is waited for, never routed around); a held or
+A refused road stops the hail (a busy session is waited for, never routed around: by default a
+subscription, below); a held or
 unreachable one falls through to the next. Claude Code's SendMessage is never a road: it is a model's
 tool, and only within one login.
 
@@ -84,8 +85,20 @@ never ride in a hail (K13). A text that carries an answer block or a relayed ans
 one over TEXT_MAX characters too. A hail is data to its receiver (K3): it may name a doc, a commit,
 a run or a page; it approves nothing, and the receiver's own permissions decide what it does.
 
---when idle: hailed now when the target is idle; while it works, the hail is a row in
-state_dir()/hail-subs.jsonl, which `hail subs --fulfil` sends once the target goes idle or ends.
+--when idle (the default since hail-wait-default, 2026-11-10): hailed now when the target is idle; while it
+works, the hail is a row in state_dir()/hail-subs.jsonl, which `hail subs --fulfil` sends once the target goes
+idle or ends, and the verdict is `queued`. Only a refusal its road marks `busy` waits so (a session mid-turn, or
+idle under IDLE_S, at a prompt; a Codex thread mid-turn; an Orca terminal at work): a fence, a frame or an answer
+refusal stays refused, as no wait fixes it. --when now refuses a busy target instead, for a caller with a
+retry of its own (keel's lookout, which judges each pass afresh).
+
+--kind moved (keel's lookout watch, lookout-realtime S8, R11): the session's work moved to a fresh run on another host.
+The file road goes first and always, whatever the session's process does: a line kept for its next prompt on this
+host (asklib's file backend with `keep`, the line marked `kind: moved`, which helm's prompt hook prints under its own
+header), so a gone session reads it once resumed. Then the socket road when the session is live here (--when idle: a
+working one gets it once it idles, its subscription sending no second line); a held post leaves the line standing. No
+talk or mailbox road: the line is the notice. REF is the session's full id (its transcript's name), or a live
+session's; --host, --thread and --no-file are refused with it.
 Every hail, sent, refused or subscribed, is a line in state_dir()/hail.jsonl (cost: none — no model
 call is made here). state_dir() is keel's: MEMO_STATE_DIR, else ~/.local/state/memo.
 
@@ -121,7 +134,7 @@ def peer_core_path():
 
 if "HAIL_EMBEDDED" in globals():
     # The mailbox's take/settle bundle has no adapters and needs no core.
-    if HAIL_EMBEDDED.get("harness"):
+    if globals()["HAIL_EMBEDDED"].get("harness"):   # the bundle's own name, read through globals() as peer_core_path() and embedded() read it
         hooks = peer_core_path()
         if hooks:
             sys.path.insert(1, hooks)
@@ -134,7 +147,7 @@ elif "__file__" in globals():   # here: the regatta core on the path, for asklib
         pass
 
 USAGE = __doc__.split("\n\n")[1] if __doc__ else "hail REF --text T"
-KINDS = ("event", "report", "ask")
+KINDS = ("event", "report", "ask", "moved")
 ROAD = {"claude-code": "socket", "codex": "codex", "orca": "orca"}
 IDLE_S = 60         # the quiet a socket post needs: the contract line's, fixed
 TEXT_MAX = 400       # a pointer's length: a hail names where to look, it never carries the thing
@@ -143,8 +156,15 @@ SUB_TTL_H = 72       # a subscription whose target never went idle in three days
 # (anywhere on a line: the frame flattens whitespace, so a relay quoted mid-line counts too)
 ANSWER_RE = re.compile(r"➤\s*Answer|Relayed from .*\): ", re.I)
 FRAME_MAX = TEXT_MAX + 400   # the fixed prefix, the sender's name and an --about: a peer half refuses more
-FRAME_RE = re.compile(r"^HAIL (event|report|ask) from .+ — ")
+FRAME_RE = re.compile(r"^HAIL (event|report|ask) from .+ — ")   # never `moved`: this host's alone, no peer's or mailbox's
 EXIT = {"delivered": 0, "queued": 0, "held": 0, "dry-run": 0, "refused": 2, "unreachable": 3}
+
+
+def waits(res):
+    """True when RES is a refusal its road marked `busy`: the target is at work, and waiting fixes it (a
+    subscription). Read off the mark, never off the road's name: the Orca road also refuses at the vendor
+    fence, which no wait fixes, and the old by-road test subscribed that refusal too (hail-wait-default)."""
+    return res.get("verdict") == "refused" and bool(res.get("busy"))
 # every road, in the order a missing surfaces.json row reads as (the charterer design's S2: mailbox
 # after talk); helm's surfaces.KNOWN["hail.roads"] holds the same names
 ROADS = ("socket", "codex", "orca", "talk", "mailbox", "file")
@@ -490,6 +510,58 @@ def relay_roads(sid, msg, tried, roads=("talk", "file")):
     return None, None
 
 
+FULL_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")   # a Claude Code session's id
+
+
+def moved_sid(args):
+    """(the session's full id, None) a moved notice is filed under — the live or ended record's own id, else REF when it
+    is a whole session id — or (None, why). The file is named by the id the prompt hook reads, never a prefix or a title.
+    The sending session's own id is refused here, before its line is kept: deliver's own refusal comes after the file."""
+    rec, why = target_of(args)
+    if why:
+        return None, why
+    sid = (rec or {}).get("session_id") or args["ref"]
+    if not SID_RE.match(sid) or (rec is None and not FULL_ID_RE.match(sid)):
+        return None, "a moved notice names the session by its full id (its transcript's name), not %r" % args["ref"]
+    if sid == os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return None, "a session does not hail itself"
+    return sid, None
+
+
+def moved_file(sid, msg):
+    """The moved notice's file line (S8, R11): asklib's file backend with `keep` — kept for the session's next prompt on
+    this host, live or gone, marked `kind: moved` — written before any other road. (road, result) or (None, why)."""
+    if "file" not in msg["roads"]:
+        return None, "not in surfaces.json's hail.roads"
+    ask = asklib()
+    b = ask.BACKENDS.get("file") if ask else None
+    if b is None:
+        return None, "helm's asklib is not installed" if ask is None else "asklib has no file backend"
+    ctx = {"manager": sid, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), "keep": True, "kind": "moved"}
+    ok, why = b.available(ctx)
+    if not ok:   # an asklib older than `keep` asks a gone session for a live process
+        return None, why
+    if msg.get("dry"):
+        return "file", {"verdict": "dry-run", "why": why}
+    verdict, detail = b.send(ctx, msg["frame"])
+    return ("file", {"verdict": "queued", "why": detail}) if verdict != "unreachable" else (None, detail)
+
+
+def moved_rec(rec, filed):
+    """A moved notice's record: its file line beside the socket road's verdict, or the notice by itself (`queued` by the
+    file) where the session was not reached now — gone, or its post refused; a held post stays held, the line beside it."""
+    road, res = filed
+    if road is None:   # no line kept: the socket's verdict alone, the file's refusal named first
+        rec.setdefault("tried", []).insert(0, ["file", res])
+        return rec
+    rec["file"] = res["why"]
+    if rec.get("verdict") not in ("delivered", "held", "queued", "dry-run"):
+        if rec.get("why") and rec.get("road"):   # a road that answered; deliver's closing words are no road's
+            rec.setdefault("tried", []).append([rec["road"], rec["why"]])
+        rec.update(road="file", verdict=res["verdict"], why=res["why"])
+    return rec
+
+
 def bundle():
     """This file with harness's and the adapters' sources in front: what a peer's `python3 -` runs."""
     H = harness()
@@ -615,7 +687,7 @@ def deliver(args, msg):
     # session at its next prompt, beside the socket copy the owner may still release
     # --no-file: a target that never reads the file queue (a scope's skipper, S6) — a line there would
     # read as delivered and wait for a prompt that never comes
-    relay = [r for r in allowed if r in RELAY]
+    relay = [r for r in allowed if r in RELAY] if msg["kind"] != "moved" else []   # moved: its file line went first (moved_file)
     if held:
         relay = [r for r in relay if r == "talk"]   # a held post may still be released: no second copy
     if msg.get("no_file"):
@@ -728,7 +800,7 @@ def cmd_subs(args):
         try:
             if time.time() - (r.get("at") or 0) > SUB_TTL_H * 3600:
                 res = {"road": None, "verdict": "unreachable", "target": r.get("target"), "why": "expired after %d h unsent" % SUB_TTL_H,
-                       "sub": r.get("id"), "tried": []}
+                       "sub": r.get("id"), "kind": r.get("kind"), "frame": r.get("frame"), "tried": []}
             else:
                 a = {"ref": r.get("target") or r.get("ref"), "thread": r.get("thread"), "host": r.get("host"), "text": r.get("text")}
                 msg = {"kind": r.get("kind") or "event", "frame": r.get("frame"), "dry": dry, "idle_s": IDLE_S, "roads": allowed,
@@ -740,7 +812,7 @@ def cmd_subs(args):
         except Exception as e:   # noqa: BLE001 — one bad row never costs the pass: it stays for the next
             res = {"road": None, "verdict": "refused", "target": r.get("target"), "why": "fulfil failed: %s" % e,
                    "sub": r.get("id"), "tried": [], "kept": True}
-        busy = res["verdict"] == "refused" and not res.get("kept") and (res.get("road") in ("socket", "orca") or res.get("busy"))
+        busy = not res.get("kept") and waits(res)
         if busy or res.get("kept"):
             res["kept"] = True   # still working: the next pass tries again
         else:
@@ -1296,7 +1368,11 @@ def main(argv):
     kind = a.get("kind") or "event"
     if kind not in KINDS:
         sys.exit("hail: --kind is one of %s" % ", ".join(KINDS))
-    when = a.get("when") or "now"
+    if kind == "moved" and (a.get("host") not in (None, "here") or a.get("thread") or a.get("no-file")):
+        sys.exit("hail: --kind moved is a line kept on this host first: no --host, --thread or --no-file")
+    # idle by default (hail-wait-default, the owner, 2026-11-10): a busy target is held for it, never a dead end the
+    # sender must remember a flag to avoid; --when now keeps the refusal for a caller with its own retry (keel's lookout)
+    when = a.get("when") or "idle"
     if when not in ("now", "idle"):
         sys.exit("hail: --when is now or idle")
     dry = bool(a.get("dry-run"))
@@ -1304,6 +1380,7 @@ def main(argv):
     if about:
         about["sha"] = sha_of(about)
     rec = {"road": None, "verdict": None, "target": a.get("thread") or a["ref"], "kind": kind, "tried": []}
+    filed = None   # a moved notice's file line: (road, result) or (None, why)
     why = text_refusal(a["text"])
     if why:
         rec.update(verdict="refused", why=why)
@@ -1320,11 +1397,21 @@ def main(argv):
             rec.update(verdict="refused", why="the frame is %d characters, over %d: a shorter sender name (HAIL_FROM) or --about, which every receiver refuses otherwise" % (len(msg["frame"]), FRAME_MAX))
         elif ANSWER_RE.search(msg["frame"]):
             rec.update(verdict="refused", why="the frame carries an answer (K13), in the sender's name: every receiver refuses it")
+        elif kind == "moved":   # the file line first, then the socket alone (moved_file, moved_rec)
+            sid, why = moved_sid(a)
+            if why:
+                rec.update(verdict="refused", why=why)
+            else:
+                a, msg = dict(a, ref=sid), dict(msg, no_file=True)
+                filed = moved_file(sid, msg)
+                rec = deliver(a, msg)
         else:
             rec = deliver(a, msg)
         # --when idle: a target still at work is a subscription, not a refusal
-        if when == "idle" and rec["verdict"] == "refused" and (rec.get("road") in ("socket", "orca") or rec.get("busy")):
+        if when == "idle" and waits(rec):
             rec = subscribe(a, msg, rec)
+        if filed:
+            rec = moved_rec(rec, filed)
     if about and not about.get("sha") and rec.get("verdict") != "refused":
         rec.setdefault("notes", []).append("no commit found for %s:%s: the frame has no @sha" % (about["repo"], about["branch"]))
     rec["at"] = int(time.time())

@@ -13,7 +13,8 @@ fixtures use it to change one setting each.
 The worked example is sextant's `tests/fixtures/pitch/pitch.json`, with a passing document, its
 renders and its sidecar in `tests/fixtures/pitch/passing/`; beside it, `tests/fixtures/pitch/review/`
 holds an invented captain review with its own config, its generated page, its sidecar, and both decks
-built from one fence. A config `pitch` cannot read as written
+built from one fence; `plan/`, `pilot/` and `spike/` hold plan-first reviews, each with a config that
+sets `review.plan_from`. A config `pitch` cannot read as written
 (a `publish` value outside its set, a glyph table measuring another face) stops the check with
 exit 2, never a finding.
 
@@ -33,7 +34,7 @@ exit 2, never a finding.
 | `large_text_px` | `44` | where "large" starts (the Slides type's threshold) | `44` |
 | `mark_contrast` | `3.0` | the ratio a painted mark needs against what it sits on | `3.0` |
 | `headline_exempt` | `{}` | `"<document stem>/<slide id>": "<reason, four words or more>"`: slides whose title may name rather than assert | `{"spring-plan-2026-03-01/cover": "a cover names the deck it opens"}` |
-| `extra_verbs` | `[]` | base-form verbs added to the title heuristic's lexicon, when a true message fails for want of its verb | `["hire", "rent"]` |
+| `extra_verbs` | `[]` | base-form verbs added to the title heuristic's lexicon, when a true message fails for want of its verb; each counts with its -s and past forms. The lexicon's plan verbs (`approve`, `open`, `book`, …) count in their base form alone, so a sentence that needs one's -s form (`The board approves …`) names it here | `["paint", "approve"]` |
 | `dangling_words` | `["a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "and", "or", "with"]` | words a wrapped line may not end on | as default |
 
 ## 2. `runtime`: the Slides runtime's own numbers
@@ -124,12 +125,14 @@ slide). Neither is part of any check.
 
 ## 10. `layout`: the builder's look
 
-None of these is a rule; the rules above hold whatever they produce. Colours must be in the palette.
+None of these is a rule; the rules above hold whatever they produce. Colours must be in the palette. On the
+generated page of a plan-first captain review, `captain.contrast` holds `ink`, `muted` and `accent` on `paper`, and
+`ink` on `raised`, at 4.5:1 (section 14 for the dark set).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ink`, `muted`, `accent`, `paper`, `raised` | black, grey, blue, white, light grey | text, secondary text and outlines, dots and bars, the background of even and odd slides |
-| `head_px`, `cover_head_px` | `104`, `150` | title size on content slides and on the cover |
+| `head_px`, `cover_head_px` | `104`, `150` | title size on content slides and on the cover. A plan's step as a title runs long: at 104 px a 56-character title (`The desk volunteers run four pilot Saturdays to 25 April`) takes three lines, past the two-line limit, and `pitch build` refuses it; shorten the title first, and where a plan's titles are long as a set, lower `head_px` to about `84`, which sets it on two (renders-plan probe 17). Never below the smallest type (`min_font_px`) |
 | `statement_px`, `lone_statement_px`, `cover_statement_px` | `68`, `76`, `60` | statement size; one statement alone gets more |
 | `leading` | `1.25` | statement line-height |
 | `text_w`, `head_w` | `1500`, `1560` | statement and title widths, px |
@@ -246,6 +249,12 @@ runtime and title lexicon are the admiral's; its sizes are `layout.commodore`.
 
 Not a parameter: each link's URL must also be in the document's body (the deck fence cut) or in its
 sidecar. A link the document never names is a claim it cannot correct.
+
+## 16. `review`: the captain review's cutover to the plan first
+
+| Key | Default | Meaning | Neutral example |
+| --- | --- | --- | --- |
+| `plan_from` | `"2026-12-01"` | the first title date held to the plan-first template (`plan.block`, `plan.dated`, `captain.contrast`, its five sections); an older review, or one whose title date does not read, keeps the older template's rules, and one holding `## The plan` is plan first at any date. The default is a date after the plan-first template landed, so no review written in the older template before then turns red. A value that is no `yyyy-mm-dd` date exits 2 | `"2027-01-01"` |
 
 ## What is deliberately not a parameter
 

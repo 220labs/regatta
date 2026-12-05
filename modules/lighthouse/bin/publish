@@ -59,6 +59,21 @@ The NAS refuses a job until python3 is granted network-volume access. The tool n
 root: a missing share folder means the NAS is not mounted or Drive is not running, and
 creating the folder would create an ordinary folder in its place.
 
+A confidential scope's repo (the registry's `"confidential": true`, read through the core) is gated on
+--data (the owner, 2026-11-20): its file goes to Drive only once this host's drive-limits record says the
+repo's folder in the data share was read back limited to the drive's Managers (bin/drive-limits), and
+never to the NAS, whose share has no per-folder limit. The repo's first copy makes that so: unless the
+record has it, publish runs drive-limits (once per call and repo) to make the folder, limit it and read
+it back. The copy goes by path through the Drive mount, so it waits until the mount shows the repo's
+folder: publish never makes that folder itself, which would add a second, open folder of the name (one
+made through the API and not synced down yet, or moved or deleted since it was read). Which repo a path
+is in is the scopes' own rule (the core's entry_takes: an entry by path, a glob over a repo the registry
+does not list), and a path naming a confidential repo in another case (a Mac ignores case) is refused.
+A Drive copy still not allowed (no login here, Drive refusing, the mount not showing the folder) is held
+in the queue (each retry asks the gate again); a NAS copy is refused outright, never queued. A registry that does not
+read, or a core that will not load, refuses the whole --data call: unreadable reads as open. --vault is
+never gated.
+
 Environment (the tests use it): PUBLISH_PROJECTS, PUBLISH_NAS, PUBLISH_DRIVE, PUBLISH_STATE.
 Stdlib only, Python 3.9.
 """
@@ -67,8 +82,11 @@ import datetime as dt
 import errno
 import glob
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -195,14 +213,196 @@ def dest_rel(src):
     return "/".join(parts)
 
 
+# ----------------------------------------------------------------------------- the confidential gate
+
+REFUSED = "refused: "
+
+
+class Gate:
+    """Which destinations a --data file of a confidential scope's repo may reach (the docstring). It reads
+    drive-limits' registry walk and its record through that tool, never Drive."""
+    def __init__(self):
+        sys.dont_write_bytecode = True   # a loader writes a cache beside the tool otherwise (AGENTS.md's Traps)
+        tool = Path(__file__).resolve().parent / "drive-limits"
+        spec = importlib.util.spec_from_loader("drive_limits", importlib.machinery.SourceFileLoader("drive_limits", str(tool)))
+        dl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dl)
+        self.dl = dl
+        self.keys, self.conf = dl.confidential_read()   # raises on a registry that does not read
+        self.fold = {}                               # a key case-folded → the key (a Mac's paths ignore case)
+        for k in self.keys:
+            self.fold.setdefault(k.casefold(), k)
+        sys.path.insert(0, dl.find_core.hooks())
+        import common  # noqa: E402
+        self.common = common
+        reg, torn = common.read_registry()
+        if torn:
+            raise dl.Unjudged("the registry does not read: nothing judged")
+        # the core's resolver over the source as given: a checkout linked into the projects folder, or a
+        # worktree outside <repo>/.claude/worktrees/, resolves to a destination no key names
+        self.scopes_of = common.scope_resolver(reg).scopes
+        self.by_folder = {}                          # a source's folder → the resolver's scopes, per call
+        self.record, self.share = dl.record_load(), dl.share_name()
+        self.made = {}                               # key → why it is still not limited, per call
+
+    def key_of(self, rel):
+        """(key, scope name, spelt) of the confidential repo REL lies in, the shortest folder prefix of it that
+        a confidential scope takes by the core's own rule (entry_takes: a glob over a repo the registry does not
+        list, an entry by path), or (None, None, True). Shortest: a glob's `*` crosses `/`, and the outer folder
+        is the one to limit. SPELT is False when only a case-folded spelling matched: a Mac's projects folder
+        ignores case, and resolve() keeps the case as typed."""
+        parts = rel.split("/")
+        for i in range(1, len(parts)):   # a folder: the file itself is no repo
+            p = "/".join(parts[:i])
+            name = self.keys.get(p) or next((n for n, sc in self.conf.items()
+                                             if any(self.common.entry_takes(m, p) for m in (sc.get("repos") or []))), None)
+            if name:
+                return p, name, True
+            # case-blind, whatever case the path was typed in: a listed key first, then every entry
+            key = self.fold.get(p.casefold())
+            if key is not None:
+                return key, self.keys[key], False
+            name = next((n for n, sc in self.conf.items()
+                         if any(self.takes_blind(m, p) for m in (sc.get("repos") or []))), None)
+            if name:
+                return p, name, False
+        return None, None, True
+
+    def takes_blind(self, entry, p):
+        """Whether ENTRY takes folder P with case ignored on both sides: a relative entry against P, an entry by
+        path against P under the projects folder (as written and resolved), each folded whole, so the folder's
+        own case (a Mac's /Users) folds alike."""
+        import fnmatch
+        if not isinstance(entry, str) or not entry:
+            return False
+        e, wild = entry.casefold(), any(ch in entry for ch in "*?[")   # the core's pattern test, spelt out
+        if entry.startswith("/"):
+            base = self.common.PROJECTS
+            cands = {str(base / p), str(base.resolve() / p)}
+        else:
+            cands = {p}
+        return any(c.casefold() == e or (wild and fnmatch.fnmatchcase(c.casefold(), e))
+                   for c in cands)
+
+    def limited(self, key, make=True, name=None):
+        """Whether KEY's folder is verified limited here; else, once per call and unless MAKE is off, the
+        first copy's road: drive-limits makes the folder, limits it and reads it back (the owner, 2026-11-20:
+        a folder is made only when something is published to it). → None when limited, else why not."""
+        if self.dl.verified(self.record, key, self.share):
+            return None
+        if not make:
+            return "its folder is made and limited by this copy"
+        if key not in self.made:
+            say = lambda line: print(f"publish: drive-limits: {line}", file=sys.stderr)  # noqa: E731
+            try:
+                self.dl.apply(keys={key: name or self.keys[key]}, create=True, say=say)
+                why = None
+            except Exception as e:   # no login, a Drive refusal: the copy is held, never sent to an open folder
+                why = str(e)
+            self.record = self.dl.record_load()
+            self.made[key] = None if self.dl.verified(self.record, key, self.share) else (why or "drive-limits could not limit it")
+        return self.made[key]
+
+    def folder(self, rel):
+        """The confidential repo's folder REL lies in, relative to the share, or None."""
+        return self.key_of(rel)[0]
+
+    def scoped(self, src):
+        """The confidential scopes the core's resolver puts SRC in. Its folder as well as the file: the
+        resolver's git road reads a checkout from a folder, so a file in an outside worktree of a repo only
+        a glob takes reads as open by its own path."""
+        d = str(Path(src).parent)
+        if d not in self.by_folder:
+            self.by_folder[d] = self.scopes_of(d)
+        return self.by_folder[d] or self.scopes_of(str(src))
+
+    def refuse(self, rel, dest, make=True, root=None, src=None):
+        """Why REL may not go to DEST now (prefixed REFUSED when it never may), or None. ROOT: the share's
+        folder in the mount, whose `<key>` folder a Drive copy needs there already (put never makes it).
+        SRC: the file as named, which the core's resolver judges too."""
+        key, name, spelt = self.key_of(rel)
+        if key is None:
+            if src is not None and self.scoped(src):
+                return (REFUSED + f"{src} is in a confidential scope, reached through a link or a worktree outside "
+                        f"the repo's own worktrees folder: its destination {rel} is not the repo's limited folder; name the file "
+                        "in the repo's own checkout")
+            return None
+        if not spelt:
+            listed = self.fold.get(key.casefold())
+            if listed is None:
+                return (REFUSED + f"{rel}: a confidential entry of scope {name} takes the folder {key} only with "
+                        "case ignored: fix the entry's case in the registry (wharf's scopes) so it is judged")
+            return (REFUSED + f"{rel} names the confidential repo {listed} in another case: name the file by its "
+                    f"repo's own spelling, {listed}/…")
+        if dest != "drive":
+            return (REFUSED + f"{key} is a confidential scope's repo, and the {dest} share has no per-folder limit "
+                    "(--vault, or Drive alone)")
+        why = self.limited(key, make, name)
+        if why:
+            return (f"{key} is a confidential scope's repo, and its folder in {self.share} is not verified limited "
+                    f"on this host ({why}): held until it is")
+        # The folder is limited by its Drive id, while the copy goes by path: a folder this mount does not show
+        # (just made through the API and not synced down, or moved or deleted since) would be made here by put
+        # as a second folder of that name, open to every member. Held until the mount shows the limited one.
+        try:
+            mounted = root is not None and root.is_dir()
+            seen = mounted and (root / key).is_dir()
+            shown = not mounted or seen   # no mount: put's own down Miss queues the copy, judged there
+        except OSError:
+            seen = shown = False   # held, as put's own error would queue it: never a mkdir on a stat that failed
+        if not shown:
+            return (f"{key} is a confidential scope's repo, and its limited folder is not in this host's Drive "
+                    f"mount yet ({root / key}): held until Drive for Desktop shows it (drive-limits check --live "
+                    "says whether it is still there)")
+        if seen and sys.platform == "darwin":
+            # The copy goes by path, the limit by Drive id: the folder this mount shows at <key> must be the one
+            # verified limited, not one another account's drive or a later folder of that name put there. Drive
+            # for Desktop names each item's Drive id in an extended attribute (read on the data share's folder,
+            # 2026-11-22: the shared drive's own id).
+            want = ((self.record.get("folders") or {}).get(key) or {}).get("id")
+            got = mount_id(root / key)
+            if not want or got != want:
+                return (f"{key} is a confidential scope's repo, and the folder this host's Drive mount shows at "
+                        f"{root / key} is not the one verified limited (Drive id {got or 'unreadable'} there, "
+                        f"{want or 'none'} recorded): held until it is (drive-limits check --live)")
+        return None
+
+
+DRIVE_ITEM_ID = "com.google.drivefs.item-id#S"
+
+
+def mount_id(path):
+    """The Drive id Drive for Desktop gives a folder in its mount (an extended attribute), or None."""
+    try:
+        r = subprocess.run(["/usr/bin/xattr", "-p", DRIVE_ITEM_ID, str(path)], capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def gate_or_none(scope):
+    """The gate for SCOPE's copies: None for the vault; raises Miss when it cannot be judged."""
+    if scope != "data":
+        return None
+    try:
+        return Gate()
+    except SystemExit:
+        raise Miss("the regatta core is missing, so no confidential repo can be told")
+    except Exception as e:   # a torn registry, a tool that will not load: unreadable reads as open
+        raise Miss(f"the confidential gate could not judge: {e}")
+
+
 # ----------------------------------------------------------------------------- one copy
 
 def root_of(scope, dest):
     return DESTS[dest] / SHARES[scope]
 
 
-def put(data, root, rel, dest_name):
-    """Write `data` to root/rel by exact path, then read it back. Raises Miss."""
+def put(data, root, rel, dest_name, keep=None):
+    """Write `data` to root/rel by exact path, then read it back. Raises Miss. KEEP: a folder under ROOT that
+    must be there already (a confidential repo's limited folder): only folders below it are made, so a
+    folder that vanished after the gate looked is never made again as an open one."""
     try:
         present = root.is_dir()
     except OSError as e:
@@ -213,7 +413,18 @@ def put(data, root, rel, dest_name):
     tmp = dest.with_name(f".{dest.name}.publish-{os.getpid()}.tmp")
     existed = False
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        if keep is None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            cur = keep
+            if not cur.is_dir():
+                raise Miss(f"{keep} is not in this host's Drive mount: held until Drive for Desktop shows it")
+            for part in dest.parent.relative_to(keep).parts:
+                cur = cur / part
+                try:
+                    os.mkdir(cur)   # one level at a time: a missing KEEP fails here, never made
+                except FileExistsError:
+                    pass
         existed = dest.exists()
         with open(tmp, "wb") as f:
             f.write(data)
@@ -287,21 +498,35 @@ class Run:
     """One call. Remembers which destinations went down, so the call waits on each one at most once."""
     def __init__(self):
         self.down = {}
+        self.gates = {}
+
+    def gate(self, scope):
+        if scope not in self.gates:
+            self.gates[scope] = gate_or_none(scope)
+        return self.gates[scope]
 
     def copy(self, scope, src, rel, dests=tuple(DESTS)):
         """Copy one file to the destinations of its scope (both, unless --dest named one). Returns
-        {dest: None | reason}."""
+        {dest: None | reason}; a reason starting REFUSED is not queued."""
         try:
             data = src.read_bytes()
         except OSError as e:
             return {d: f"source unreadable: {e.strerror or e}" for d in dests}
+        gate = self.gate(scope)
         result = {}
         for dest in dests:
             root = root_of(scope, dest)
-            reason = self.down.get(root)
+            reason = gate.refuse(rel, dest, root=root, src=src) if gate else None
+            keep = gate.folder(rel) if gate and dest == "drive" else None
+            keep = root / keep if keep else None
+            if reason and reason.startswith(REFUSED):
+                dequeue(scope, dest, rel)
+                result[dest] = reason
+                continue
+            reason = reason or self.down.get(root)
             if reason is None:
                 try:
-                    put(data, root, rel, dest)
+                    put(data, root, rel, dest, keep=keep)
                 except Miss as m:
                     reason = str(m)
                     if m.down:
@@ -318,7 +543,8 @@ def report(scope, rel, result):
     got = [d for d, r in result.items() if r is None]
     for d, r in result.items():
         if r is not None:
-            print(f"publish: {SHARES[scope]}/{rel} → {d} queued: {r}", file=sys.stderr)
+            word = "" if r.startswith(REFUSED) else "queued: "
+            print(f"publish: {SHARES[scope]}/{rel} → {d} {word}{r}", file=sys.stderr)
     if got:
         print(f"published {SHARES[scope]}/{rel} → {', '.join(got)}")
     return got
@@ -343,10 +569,22 @@ def retry(run, skip=()):
                   f"the source {src} is gone", file=sys.stderr)
             continue
         root = root_of(e["scope"], e["dest"])
-        reason = run.down.get(root)
+        try:
+            gate = run.gate(e["scope"])
+            reason = gate.refuse(e["rel"], e["dest"], root=root, src=src) if gate else None
+            keep = gate.folder(e["rel"]) if gate and e["dest"] == "drive" else None
+            keep = root / keep if keep else None
+        except Miss as m:
+            reason, keep = str(m), None
+        if reason and reason.startswith(REFUSED):
+            f.unlink(missing_ok=True)
+            drop += 1
+            print(f"publish: dropped {SHARES.get(e['scope'], e['scope'])}/{e['rel']} → {e['dest']}: {reason}", file=sys.stderr)
+            continue
+        reason = reason or run.down.get(root)
         if reason is None:
             try:
-                put(src.read_bytes(), root, e["rel"], e["dest"])
+                put(src.read_bytes(), root, e["rel"], e["dest"], keep=keep)
             except Miss as m:
                 reason = str(m)
                 if m.down:
@@ -379,12 +617,19 @@ def cmd_publish(a):
         print("publish: no files named", file=sys.stderr)
         return 2
     dests = (a.dest,) if a.dest else tuple(DESTS)
+    run = Run()
+    try:
+        gate = run.gate(scope)
+    except Miss as m:
+        print(f"publish: {m}", file=sys.stderr)
+        print("publish: nothing copied", file=sys.stderr)
+        return 1
     if a.dry_run:
         for src, rel in files:
             for dest in dests:
-                print(f"{src} → {root_of(scope, dest) / rel}")
+                why = gate.refuse(rel, dest, make=False, src=src) if gate else None
+                print(f"{src} → {root_of(scope, dest) / rel}" + (f" ({why if why.startswith(REFUSED) else 'held: ' + why})" if why else ""))
         return 1 if unmatched else 0
-    run = Run()
     retry(run, skip={(scope, rel) for _, rel in files})
     rc = 1 if unmatched else 0
     for src, rel in files:
@@ -401,6 +646,9 @@ def cmd_publish(a):
             if len(got) == len(dests):
                 src.unlink()
                 print(f"deleted {src}")
+            elif gate and any((gate.refuse(rel, d, make=False, src=src) or "").startswith(REFUSED) for d in dests):
+                print(f"publish: kept {src}: a confidential repo's file never goes to every destination, "
+                      "and a move needs them all", file=sys.stderr)
             else:
                 print(f"publish: kept {src}: not every destination holds it yet", file=sys.stderr)
     return rc

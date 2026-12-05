@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `knowledge-commit`'s mechanical registration vouches for hosts a scope's `berths` name, not only a repo's `hosts`
+  (scope-hosts-readers).
+- `knowledge-home init` puts `evolve/` in in_place and the ignore lines beside memory/ and dreams/, and an existing home missing it is named, as dreams/ is (evolve-in-place-followups): aurora's `evolve where` reads an anchor without evolve/ as not ready, so every home init built read `ready no`.
+- `docs-index` never rewrites `bin/claude-host.c`, `bin/sextant-host.c` or a file under a dated evidence folder (`docs/<topic>-<date>/`, at any depth under docs/): `relink` and `move` leave them as written in this repo (`move --also` still rewrites them in the other repo, as before), and `check` no longer calls their old paths an ERROR. A comment rewrite changes a host's whole-file stamp and puts every Mac's privacy grants due again, and the unattended charts run relinks until check is ok (#691's review, 2026-12-02).
+- `knowledge-commit` quits a rebase that provably died before its first pick — no `done`, no `autostash`, HEAD attached to its head-name and equal to its orig-head, no index lock, the folder untouched for 2 h — and puts back the files its killed checkout of onto wrote (each onto's blob or a cut-short prefix of it, with its mode) or removed, refusing and naming any file it cannot tell from an edit (neither blob, unreadable, a case-folded twin in either tree), and refusing beside another open operation or a staged change, instead of refusing every call: one Mac's vault held one from 2026-11-14 to 11-28 (the 11-22 dream's D2).
+- `docs-index` loads keel through the core's `common.load_source` (atlaslib's core), not load_module, which Python 3.15 removed (code-quality S4).
+- `knowledge-home init` writes a plain PR repo: `autofinish: all`, `docs/` and `TODO.md` as records,
+  `.claude/workflow.json` excluded, no `merge` key, and memory/ and dreams/ in place but git-ignored
+  (no `memory/README.md`, which would track it); an existing checkout's missing ignore lines are named,
+  as are a memory/ git still tracks and a `merge` key (the old shape, half converted), and an
+  ignored memory/ a fresh clone lacks is made (the owner, 2026-10-31: every scope knowledge repo
+  but the vault runs the PR workflow).
+- `/survey` and `workflows/survey.js`: a code-grounded wiki built or refreshed by one workflow — survey,
+  adversarial verify, a plan for new pages, writers on disjoint pages, fact-checkers, fixers that may
+  refuse a wrong finding on evidence, then a consistency and a completeness pass across pages. The shape
+  is the first engineering-wiki build's (77 agents over five repositories, 2026-10-22), whose script was
+  never kept; the dossiers on disk and a `lost` list for every stage are what its mid-run outage taught (no retry: `agent()` retries API errors itself).
+  `bin/workflow-check` holds a workflow script to what the Workflow tool loads, in `tests/atlas.sh`.
+
 - `knowledge-commit --in` never launches a checkpoint's commit under the hook's line: a branch whose every
   commit is a checkpoint (a `wip:` or `wip(no-summary):` subject, or the hook's session trailer on a subject taken
   from the reply), this run's own commit aside, is folded into one commit under the caller's
@@ -26,6 +45,8 @@
 - The dream line at session start counts keel's D-shaped items (`- **D3 — P3.`) as well as the old
   `P3.` lines, which it read as "0 proposals" for three weeks, and names the embark memo's `keel line`
   when aurora's `embark-latest.json` covers the newest dream (the 2026-10-18 dream's D2, fix a).
+- `archive_transcript.py` drops the per-request records (`api-request`, `-blob`, `-shape`) from the
+  archived copy of each session and subagent transcript (embark 2026-10-24 D12).
 
 - `knowledge-commit`'s code launch no longer runs the layer's `hooks/test_checkpoint.sh`: the
   checkpoint hook's suite is wharf's, which regatta's own `check:` line and CI run, and the layer deletes its copy

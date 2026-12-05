@@ -62,6 +62,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HARNESS = "orca"
@@ -139,8 +140,9 @@ def _app_up():
 
 
 def not_running_hint(caller="run", machine=None):
-    """What brings Orca up here, for a refusal of CALLER (`run`, harness run; `apply`, wharf apply): on a
-    Mac the app, in each caller's words as they were; on Linux the headless server, which a node runs as
+    """What brings Orca up here, for a refusal of CALLER (`run`, harness run; `apply`, wharf apply; `reads`,
+    wharf's per-pass reads and `status --orphans`, orca-hint-rest 2026-11-09): on a Mac the app, in each
+    caller's words as they were; on Linux the headless server, which a node runs as
     the systemd user unit orca-serve.service, installed by orca-serve-agent (yard-orca-serve, 2026-11-05).
     MACHINE names the host in the Linux words: helm send streams a node's apply output to the sending Mac,
     where `orca-serve-agent here` would set up the Mac's own serve (the landing review, 2026-11-05)."""
@@ -151,6 +153,8 @@ def not_running_hint(caller="run", machine=None):
                 "(`modules/wharf-runs/bin/orca-serve-agent here`)" % (on, on))
     if caller == "apply":
         return "open the app; a session in VS Code clears ELECTRON_RUN_AS_NODE"
+    if caller == "reads":
+        return "the app's runtime answers the CLI"
     return "open the app, with ELECTRON_RUN_AS_NODE cleared from a VS Code session"
 
 
@@ -160,13 +164,40 @@ def _env():
     return env
 
 
+_FULL = {}
+
+
+def _full(b):
+    """["--full"] when this Orca's orchestration commands print a concise view by default (1.4.259 at the
+    latest, read on 2026-11-27: task-create answers {taskId, status}, task-list rows id/status/title only,
+    which left every ship's Tasks unmatched and orphaned); [] on an Orca from before the flag. Probed once
+    per binary; a probe that could not run (no CLI, a hung start) is not kept, so the next call asks again."""
+    if b not in _FULL:
+        try:
+            h = subprocess.run([b, "orchestration", "task-list", "--help"], env=_env(), capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        # the option's own line, never a longer flag (--full-tree) or text that merely mentions it
+        _FULL[b] = ["--full"] if re.search(r"^\s*--full\b(?!-)", (h.stdout or "") + "\n" + (h.stderr or ""), re.M) else []
+    return _FULL[b]
+
+
+def _unobserved_start(res):
+    """Orca's own non-failure: the worker launched and its first turn was not seen. Under --full it exits 1
+    with ok:true; the concise view calls it a warning, exit 0. Never resent (a second claude would start)."""
+    return (isinstance(res, dict) and res.get("state") == "outcome_unknown"
+            and (res.get("turnStart") == "unobserved" or res.get("stage") == "turn_start_unobserved"))
+
+
 def _call(ctx, args, timeout=60):
-    """(result, None) or (None, error message) of `orca ARGS --json`."""
+    """(result, None) or (None, error message) of `orca ARGS --json` (plus --full on an orchestration
+    command, where this Orca has it: the whole record, the shape every reader here was written to)."""
     b = _bin()
     if not b:
         return None, "no orca CLI (HARNESS_ORCA, %s)" % ("orca-ide on PATH" if _linux() else "PATH, " + APP_CLI)
+    full = _full(b) if list(args)[:1] == ["orchestration"] else []
     try:
-        r = subprocess.run([b] + list(args) + ["--json"], env=_env(), capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([b] + list(args) + ["--json"] + full, env=_env(), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "orca %s: %s" % (" ".join(args[:2]), e)
     try:
@@ -179,7 +210,13 @@ def _call(ctx, args, timeout=60):
         msg = err.get("message") if isinstance(err, dict) else str(err)
         code = err.get("code") if isinstance(err, dict) else None
         return None, "orca %s: %s%s" % (" ".join(args[:2]), msg or "failed (exit %d)" % r.returncode, " (%s)" % code if code else "")
-    return d.get("result") if "result" in d else d, None
+    res = d.get("result") if "result" in d else d
+    if full and r.returncode != 0 and not _unobserved_start(res):
+        # --full prints the runtime's envelope, ok:true, and marks a failed worker-start, -stop, -release or a
+        # send's follow-up start by the exit code alone (the concise view said ok:false; Orca 1.4.259's source)
+        why = next((res.get(k) for k in ("lastError", "failedStage", "state") if isinstance(res, dict) and res.get(k)), None)
+        return None, "orca %s: %s" % (" ".join(args[:2]), "failed (exit %d%s)" % (r.returncode, ": %s" % why if why else ""))
+    return res, None
 
 
 START_WAIT = float(os.environ.get("HARNESS_ORCA_START_WAIT") or 90)   # s for a claude of ours to reach Orca
@@ -299,36 +336,67 @@ def vendor_live(ctx):
     return out
 
 
+def _renderrelay():
+    if "renderrelay_path" not in sys.modules and os.sep in __file__:
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib helper
+    try:
+        import renderrelay_path
+        return renderrelay_path.load(__file__)
+    except ImportError:
+        return None
+
+
 def _codex_terminal(ctx, where, path, name, req):
     """A terminal in the worktree running `codex` behind the codex adapter's fence (the module docstring):
     its permissions profile over PATH, the apps off when the caller is unattended, the marker under both
     names, and none of what reads as Claude Code. --model and --effort go on its command line."""
-    import tempfile
+    import vendorbox
     cx = ctx.adapter("codex") if hasattr(ctx, "adapter") else None
-    if cx is None or not hasattr(cx, "fence_profile"):
+    if cx is None or not hasattr(cx, "fence_bounded"):
         ctx.fail("the codex adapter is not here to fence a Codex worker: none starts", 2)
     if not path or not os.path.isdir(path):
         ctx.fail("a Codex worker needs its worktree's path for the fence (got %r): none starts" % (path,), 2)
     base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
-    scratch = tempfile.mkdtemp(prefix="codex-worker-", dir=base_dir)
-    mark = cx.caller_unattended()
-    env = ["-u", "CLAUDE_CODE_SESSION_ID", "-u", "CLAUDECODE", "PLAN_HARNESS=codex", "TMPDIR=" + scratch]
-    if mark:
-        env += ["REGATTA_UNATTENDED=" + mark, "CLAUDE_UNATTENDED=" + mark]
-    cmd = ["env"] + env + [cx._bin(), "--approve-for-me", "-C", path] + cx.fence_profile(path, scratch)
-    if mark:
-        for f in cx.APPS_OFF:
-            cmd += ["--disable", f]
-        cmd += ["-c", "mcp_servers={}"]
-    if req.get("model"):
-        cmd += ["-m", req["model"]]
-    if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
-        cmd += ["-c", 'model_reasoning_effort="%s"' % req["effort"]]
-    res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
-                      "--command", " ".join(shlex.quote(c) for c in cmd)], timeout=60) or {}
-    h = _first(res, "terminal.handle", "handle")
-    if not h:
-        ctx.fail("orca terminal create returned no handle: %s" % json.dumps(res)[:300], 1)
+    with vendorbox.Box(vendorbox.Spec("codex", path, temp="codex-worker-", temp_parent=base_dir)) as box:
+        mark = cx.caller_unattended()
+        env = {"PLAN_HARNESS": "codex", "TMPDIR": box.temp}
+        if mark:
+            env.update(REGATTA_UNATTENDED=mark, CLAUDE_UNATTENDED=mark)
+        rr = _renderrelay()
+        binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS, cli="codex") if rr else None
+        relay_argv = None
+        if binary:
+            render_dir = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
+            client = rr.stage_client(box.temp)
+            timeout = rr.env_number("REGATTA_RENDER_TIMEOUT", 300)
+            env.update(KEEL_CHROME=client, CHROME=client, REGATTA_RENDER_DIR=render_dir,
+                       REGATTA_RENDER_WAIT="%d" % (2 * timeout + 30))
+            relay_argv = [sys.executable, "-I", os.path.abspath(rr.__file__), "serve",
+                          "--folder", render_dir, "--read", path, "--read", box.temp,
+                          "--out", path, "--out", box.temp, "--binary", binary,
+                          "--timeout", str(int(timeout))]
+        try:   # the walk bounded, failing closed: no worker without its fence (codex.fence_bounded)
+            fence = cx.fence_bounded(path, box.temp)
+        except cx.FenceStalled as e:
+            ctx.fail(str(e), 1)
+        cmd = [cx._bin(), "--approve-for-me", "-C", path] + fence
+        if mark:
+            for f in cx.APPS_OFF:
+                cmd += ["--disable", f]
+            cmd += ["-c", "mcp_servers={}"]
+        if req.get("model"):
+            cmd += ["-m", req["model"]]
+        if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
+            cmd += ["-c", 'model_reasoning_effort="%s"' % cx.effort_capped(req["effort"])]
+        command = box.command(cmd, drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"), add=env, relay=relay_argv)
+        res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
+                          "--command", command], timeout=60) or {}
+        h = _first(res, "terminal.handle", "handle")
+        if not h:
+            ctx.fail("orca terminal create returned no handle: %s" % json.dumps(res)[:300], 1)
+        box.disown()   # the terminal accepted it: command's supervisor owns cleanup now
     _own(add=h)
     return h
 
@@ -378,7 +446,7 @@ def _login(ctx, req, agent):
             ctx.fail("no login may run it now (%s)" % why, 1)
         if d.get("provider", "claude") != "claude":  # a Codex row's env has no CLAUDE_CONFIG_DIR: claude would run on the default login
             ctx.fail("%s is a %s login; this adapter launches claude only" % (d["account"], d["provider"]), 2)
-        return d["account"], d.get("env") or {}
+        return d["account"], _login_env(d)
     o = (d or [None])[0] if isinstance(d, list) else None
     if not o:
         ctx.fail("account %s: %s" % (acct, (r.stderr or r.stdout or "unknown").strip()[:300]), 2)
@@ -388,20 +456,34 @@ def _login(ctx, req, agent):
         ctx.fail("%s: %s" % (acct, o.get("why") or "%s is off it (tenancy or a scope)" % o["denied"]), 2)
     if not o.get("here"):
         ctx.fail("%s's login is not on this Mac (%s): account check says what is owed" % (acct, o.get("why") or o.get("home")), 2)
-    return acct, o.get("env") or {}
+    return acct, _login_env(o)
 
 
-def _login_terminal(ctx, where, name, env, req):
+def _login_env(o):
+    """A pick's or limits row's env; a token login's CLAUDE_CODE_OAUTH_TOKEN is marked by its file (account's
+    `token_file`, never the token), so _login_terminal starts it through `account run`, which reads the file."""
+    env = dict(o.get("env") or {})
+    if o.get("token_file"):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = o["token_file"]
+    return env
+
+
+def _login_terminal(ctx, where, name, env, req, label=None):
     """A terminal in the worktree running `claude` on that login's own dir: Orca has no login per
     worker (F6) and selects a Claude account only from its app (P7), but a worker may be a
     terminal we start (`worker-start --terminal`, probed 2026-10-16: the worker's process had the
     env our command gave it). --model and --effort go on our command line: Orca refuses them
     beside --terminal. The default dir runs here too, with CLAUDE_CONFIG_DIR unset: Orca's own
     launch takes the account selected in its app (its `claude-profiles/selected-host` pointer,
-    review 2026-10-16), which may not be the primary login."""
-    cmd = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN"] + (["%s=%s" % kv for kv in sorted(env.items())] or ["-u", "CLAUDE_CONFIG_DIR"]) + ["claude"]
-    if req.get("model"):
-        cmd += ["--model", req["model"]] + (["--effort", req["effort"]] if req.get("effort") else [])
+    review 2026-10-16), which may not be the primary login. A token login (`CLAUDE_CODE_OAUTH_TOKEN`)
+    execs through `account run <label>` so the raw secret never sits on `orca terminal create`."""
+    model_args = (["--model", req["model"]] + (["--effort", req["effort"]] if req.get("effort") else [])) if req.get("model") else []
+    if "CLAUDE_CODE_OAUTH_TOKEN" in env:
+        if not label:
+            ctx.fail("a token login starts only through `account run <label>`, and this one has no label", 2)
+        cmd = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", sys.executable, _account_tool(ctx), "run", label] + model_args
+    else:
+        cmd = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN"] + (["%s=%s" % kv for kv in sorted(env.items())] or ["-u", "CLAUDE_CONFIG_DIR"]) + ["claude"] + model_args
     res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
                       "--command", " ".join(shlex.quote(c) for c in cmd)], timeout=60) or {}
     h = _first(res, "terminal.handle", "handle")
@@ -853,7 +935,7 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
         path = where[len("path:"):] if where.startswith("path:") else req.get("cwd")
         own = _codex_terminal(ctx, where, path, term_title or title or "worker", req)
     else:
-        own = _login_terminal(ctx, where, term_title or title or "worker", env, req) if label and not on else None
+        own = _login_terminal(ctx, where, term_title or title or "worker", env, req, label=label) if label and not on else None
     args = ["orchestration", "worker-start"] + (["--task", task] if task else ["--spec", req["prompt"]]) \
         + (["--on", on] if on else []) + ["--worktree", where] + (["--terminal", own] if own else ["--agent", agent]) \
         + ["--run", run_id, "--from", coord] + ([] if task else ["--task-title", title])
@@ -870,6 +952,7 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
         return None, err or "orca worker-start returned no dispatch id: %s" % json.dumps(res)[:400], None
     if agent != "claude":
         _ledger(add={"dispatch": did, "run": run_id, "agent": agent, "started": time.time()})   # counted by the run cap
+        getattr(ctx, "registered", lambda: None)()   # the ledger counts it now: harness's own-cap reservation goes
     if label and not on and req.get("ship") and req.get("account") == "auto":  # the ship stays on this login from now on
         tool = _account_tool(ctx)
         try:
@@ -1108,10 +1191,11 @@ def send(ctx, rec, msg):
         frame = PEER_MARK + frame
     if term.startswith("term_"):
         if rec.get("state") != "idle":
-            return {"verdict": "refused", "why": "%s is %s: typing into its terminal would land mid-turn" % (did, rec.get("state"))}
+            # busy: a refusal waiting fixes (hail subscribes); the vendor fence's above is not
+            return {"verdict": "refused", "busy": True, "why": "%s is %s: typing into its terminal would land mid-turn" % (did, rec.get("state"))}
         quiet = time.time() - rec["updated_at"] if rec.get("updated_at") else 0
         if quiet < msg.get("idle_s", 0):   # the socket road's F11 guard: idle a moment ago is a turn boundary
-            return {"verdict": "refused", "why": "%s has been idle %d s, under %d s" % (did, quiet, msg.get("idle_s", 0))}
+            return {"verdict": "refused", "busy": True, "why": "%s has been idle %d s, under %d s" % (did, quiet, msg.get("idle_s", 0))}
         if msg.get("dry"):
             return {"verdict": "dry-run", "why": "would type into terminal %s" % term}
         res, err = _call(ctx, ["terminal", "send", "--terminal", term, "--text", frame, "--enter", "--wait-submit", "10"])

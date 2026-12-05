@@ -33,6 +33,7 @@
 .dq pre { border: 1px solid var(--rule); border-radius: 18px; padding: 16px; font-size: 14px; }
 .dq pre code { background: transparent; }
 .dq .dq-ctx .opts { margin-left: 0; }   /* options in the doc's lines: the context already holds the 42 px */
+.dq .reel { display: block; width: 100%; max-height: 60vh; margin: .5rem 0; border-radius: 6px; background: #000; }
 .dq-cond { margin: 12px 0 0 42px; display: flex; gap: 8px; align-items: baseline; font: 500 14.5px/21px var(--sans); color: var(--ink-2); }
 .dq-cond .flagmark { color: var(--flag); display: inline-flex; }
 .dq-cond em { font-style: normal; color: var(--graphite); }
@@ -70,6 +71,21 @@
 .dq:not(.focus):not(:hover) .opts:not(.grid) > .opt:has(+ .opt.free:not(.pick):not(.open):not(.kfocus):not(:focus-within)) { border-bottom-left-radius: 23px; border-bottom-right-radius: 23px; }
 .dq .opt.kfocus { box-shadow: inset 0 0 0 2px var(--ink); z-index: 1; }
 .dq .opt.pick.kfocus { box-shadow: inset 0 0 0 2px var(--flag-ink), inset 0 0 0 4px var(--flag); }
+
+/* d-tradeoffs (2026-11-08): the item's trade-offs table, a row inside its option — what it gets, what it costs, when
+   the outcome shows — the labelled cells side by side under the option's text, stacked on a phone; the outcome's
+   cell weighted, since it is the one the owner most often missed */
+.dq .opt .tro { grid-column: 2 / 4; grid-row: 2; display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 6px 16px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--rule); min-width: 0; }
+.dq .opt .tro:empty { display: none; }
+.dq .opt .tro[data-at]:hover { background: transparent; }   /* the page's note hover would sink a picked row's flag-ink text */   /* a row with no cells: kept for its note anchor, never a dashed line */
+.dq .opt .trc { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dq .opt .trl { font: var(--t-label); letter-spacing: .08em; text-transform: uppercase; color: var(--graphite); }
+.dq .opt .trv { font: 400 14px/20px var(--sans); color: var(--ink-2); text-wrap: pretty; overflow-wrap: anywhere; }
+.dq .opt .trc.when .trv { font-weight: 650; color: var(--ink); }
+.dq .opt.pick .tro { border-top-color: color-mix(in srgb, var(--flag-ink) 40%, transparent); }
+.dq .opt.pick .trl, .dq .opt.pick .trv, .dq .opt.pick .trc.when .trv { color: var(--flag-ink); }
+.dq.answered:not(.focus) .opts .opt:not(.pick):not(.rec) .trv { color: var(--graphite); }
 
 /* the owner's own words: the last row — on the focused decision, on hover and once used; always on a pre-filled
    (older-shape) decision, whose words are the answer */
@@ -131,7 +147,7 @@
   margin: 0; padding: 16px 22px; border: 0; border-radius: 30px; background: transparent; text-align: left; cursor: pointer; font: inherit; color: var(--graphite); }
 .dq .fold:hover { background: var(--wash); }
 .dq .fold .dq-n { grid-row: 1 / 3; }
-.dq .fold .ft { min-width: 0; font: 550 16px/23px var(--sans); color: var(--ink-2); }
+.dq .fold .ft { min-width: 0; font: 550 16px/23px var(--sans); color: var(--ink-2); overflow-wrap: anywhere; }   /* a folded title is plain text: a long path breaks too */
 .dq .fold .takes { display: flex; align-items: baseline; gap: 8px; min-width: 0; font: var(--t-small); }
 .dq .fold .who { flex: none; font-weight: 650; }
 .dq .fold .who::before { content: "✓ "; }
@@ -167,6 +183,9 @@
   .dq .opts { margin-top: 12px; }
   .dq .opt { padding: 11px 14px 11px 12px; column-gap: 10px; min-height: 48px; grid-template-columns: 44px minmax(0, 1fr) auto; }
   .dq .opt .tick { grid-column: 3; grid-row: 1; }
+  .dq .opt .tro { grid-column: 1 / 4; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .dq .opt .trc { flex-direction: row; align-items: baseline; gap: 8px; }
+  .dq .opt .trl { flex: none; width: 6.5rem; }
   .dq .opts.grid { --cols: 1 !important; gap: 8px; }
   .dq .confirm { flex-direction: column; align-items: stretch; }
   .dq.folded > .fold { grid-template-columns: 34px minmax(0, 1fr); padding: 14px 16px; }

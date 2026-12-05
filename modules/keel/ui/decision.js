@@ -24,9 +24,13 @@
   /* plain yolo as keel's yolo() runs it: an unmarked pick taken too, and nothing at all while an open decision is
      reopened, conditional or has no pick (all or nothing: the run stops, writing none) */
   KDC.YOLO_STOPS = ['reopened', 'conditional', 'no pick'];
-  KDC.MODE_SAYS = { ask: 'nothing answers but you', auto: 'takes the safe picks (helm\'s default mode)', dnd: 'takes safe and irreversible picks; holds money, deletion, publish, a third party, physical',
+  KDC.MODE_SAYS = { ask: 'nothing answers but you', auto: 'takes the safe picks (helm\'s default mode)', dnd: 'takes safe and irreversible picks; holds money, deletion, publish, a third party',
                     yolo: 'takes every plain pick, unmarked ones too; while one is reopened, conditional or has no pick, takes nothing' };
-  var cfg = { changed: function () {}, save: function () {}, flash: function () {}, slug: '', mode: 'ask' };
+  /* a page of several docs (helm's board, helm-ui S11) gives each question an id of its own (`data-id`) and its number
+     to show (`data-n`), and its mode per question (`modeOf`): the Course page gives neither and keeps one mode */
+  var cfg = { changed: function () {}, save: function () {}, flash: function () {}, slug: '', mode: 'ask', modeOf: null, peers: null };
+  var nm = function (s) { return s.dataset.n || s.dataset.id; };
+  var modeOf = function (s) { return (cfg.modeOf && cfg.modeOf(s)) || mode; };
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var vis = function (el) { return el.offsetParent !== null || el.getClientRects().length > 0; };
@@ -95,10 +99,12 @@
   KDC.takeRec = function (s) {
     var cls = s.dataset.cls;
     if (s.dataset.tier === 'yours') {
-      cfg.flash(cls === 'pre-filled' ? s.dataset.id + '\'s answer is pre-filled with its recommendation: leave it, or write your own; Back to the recommendation restores it.' :
-        cls === 'conditional' ? 'R takes only a plain pick: ' + s.dataset.id + '\'s is conditional. Choose it yourself.' :
+      cfg.flash(cls === 'pre-filled' ? nm(s) + '\'s answer is pre-filled with its recommendation: leave it, or write your own; Back to the recommendation restores it.' :
+        cls === 'conditional' ? 'R takes only a plain pick: ' + nm(s) + '\'s is conditional. Choose it yourself.' :
         cls === 'reopened' ? 'R refuses a reopened decision: its recommendation was challenged.' :
-        cls === 'unmarked' ? 'R refuses ' + s.dataset.id + ': its Reversible line is missing.' : 'R has nothing to take: ' + s.dataset.id + ' has no recommended pick.', 'Yours');
+        cls === 'unmarked' ? 'R refuses ' + nm(s) + ': its Reversible line is missing.' :
+        cls === 'no tier' ? 'R refuses ' + nm(s) + ': the board could not read its tier; choose it yourself, or open the doc.' :
+        'R has nothing to take: ' + nm(s) + ' has no recommended pick.', 'Yours');
       return 'refused';
     }
     return KDC.pick(s, s.dataset.rec || null, { rec: true });
@@ -123,7 +129,7 @@
     var note = left ? took + ' ' + left + ' left for you: held, the owner\'s own (conditional, unmarked, reopened), or a pick that is not one letter.' : '';
     if (!irr.length || !ta) { done(safe.length, note); return safe.length; }
     ta.innerHTML = '<span class="tw">' + took + ' <b>Also the ' + irr.length + ' irreversible?</b> ' + irr.map(function (s) {
-      var t = optText(s, s.dataset.rec); return esc(s.dataset.id) + ' → ' + esc(s.dataset.rec) + (t ? ': ' + esc(t.slice(0, 60)) + (t.length > 60 ? '…' : '') : ''); }).join(' · ') +
+      var t = optText(s, s.dataset.rec); return esc(nm(s)) + ' → ' + esc(s.dataset.rec) + (t ? ': ' + esc(t.slice(0, 60)) + (t.length > 60 ? '…' : '') : ''); }).join(' · ') +
       '</span><button type="button" class="btn sm" data-act="notnow">Not now</button><button type="button" class="btn sm go" data-act="takeirr">Take ' + irr.length + ' irreversible</button>';
     ta.hidden = false;
     KDC._irr = { list: irr.map(function (s) { return s.dataset.id; }), done: done, n: safe.length, note: note };
@@ -137,10 +143,11 @@
 
   /* the mode switch: this browser's per doc; a decision the mode takes folds, until opened */
   function open_(s) { return s.dataset.shape === 'new' && !box(s).value.trim(); }
-  KDC.yoloStopped = function () { return KDC.items().some(function (s) { return open_(s) && KDC.YOLO_STOPS.indexOf(s.dataset.cls) >= 0; }); };
+  /* with a question, its own doc's questions (cfg.peers: the board's), else the page's */
+  KDC.yoloStopped = function (q) { return (q && cfg.peers ? cfg.peers(q) : KDC.items()).some(function (s) { return open_(s) && KDC.YOLO_STOPS.indexOf(s.dataset.cls) >= 0; }); };
   KDC.takes = function (s, m) {
-    m = m || mode;
-    if (m === 'yolo') return !KDC.yoloStopped() && (KDC.TAKES.yolo.indexOf(s.dataset.tier) >= 0 || s.dataset.cls === 'unmarked');
+    m = m || modeOf(s);
+    if (m === 'yolo') return !KDC.yoloStopped(s) && (KDC.TAKES.yolo.indexOf(s.dataset.tier) >= 0 || s.dataset.cls === 'unmarked');
     return KDC.TAKES[m].indexOf(s.dataset.tier) >= 0;
   };
   function applyMode() {
@@ -148,7 +155,8 @@
       var taken = open_(s) && KDC.takes(s) && !unfolded[s.dataset.id];
       s.classList.toggle('folded', taken);
       var who = s.querySelector('.fold .who');
-      if (who) { who.className = 'who ' + mode; who.textContent = mode + ' takes ' + (s.dataset.rec || 'the pick'); }
+      var sm = modeOf(s);
+      if (who) { who.className = 'who ' + sm; who.textContent = sm + ' takes ' + (s.dataset.rec || 'the pick'); }
     });
     Array.prototype.forEach.call(document.querySelectorAll('.cmode .modes button[data-mode]'), function (b) { b.classList.toggle('on', b.dataset.mode === mode); });
     if ($('mode-says')) $('mode-says').textContent = (mode === 'yolo' && KDC.yoloStopped() ? 'yolo stops at this doc, taking nothing: a decision is reopened, conditional or has no pick' : KDC.MODE_SAYS[mode]) +
@@ -161,6 +169,10 @@
     applyMode();
   };
   KDC.mode = function () { return mode; };
+  KDC.applyMode = function () { applyMode(); };   // a page that redraws its questions (helm's board) folds them again
+  KDC.isUnfolded = function (id) { return !!unfolded[id]; };
+  // a page with a mode per doc (helm's board) refolds that doc's questions when its mode changes, as setMode refolds the page's
+  KDC.refold = function (ids) { (ids || []).forEach(function (id) { delete unfolded[id]; }); };
 
   /* ── keys: the board's controller, on this page's decisions ── */
   var K = KDC.K = { i: -1, kopt: null };
@@ -200,7 +212,10 @@
       try { if (t) t.focus({ preventScroll: true }); else if (a && a !== b && a !== document.body && a.blur && (!s.contains(a) || (a.closest && a.closest('.dq .opt')))) a.blur(); } catch (e) { /* gone */ }
     }
     if (scroll === false) return;
-    var r = (b || s).getBoundingClientRect(), top = 16, bar = document.querySelector('.bar'), bottom = innerHeight - (bar ? bar.offsetHeight : 0) - 16;
+    // keel's save strip (#kbar, sticky at the bottom; the board does not load this file): a decision
+    // scrolled into view stops above its top, wherever the page lifts it (spacesheep's corners lift it 80 px on a phone)
+    var r = (b || s).getBoundingClientRect(), top = 16, bottom = innerHeight - 16, kb = document.getElementById('kbar');
+    if (kb && kb.offsetHeight) bottom = Math.min(bottom, kb.getBoundingClientRect().top - 16);
     if (!b) r = { top: r.top, bottom: Math.min(r.bottom, r.top + innerHeight * 0.6) };
     if (r.top < top) scrollBy(0, r.top - top - 8); else if (r.bottom > bottom) scrollBy(0, r.bottom - bottom + 8);
   };
@@ -267,6 +282,7 @@
     var t = e.target, t0 = (e.composedPath && e.composedPath()[0]) || t, mod = e.metaKey || e.ctrlKey, k = e.key;
     var typing = !!t0 && (/^(TEXTAREA|INPUT|SELECT)$/.test(t0.tagName || '') || !!t0.isContentEditable);
     if (mod && k === 'Enter') { e.preventDefault(); cfg.save(); return; }
+    if (t && t.closest && t.closest('video, audio')) return;   // the reel's native play and seek keys
     if (typing) {
       if (k === 'Escape') { e.preventDefault(); t.blur(); }
       if (k === 'Enter' && !e.shiftKey && t.id && t.id.indexOf('free-') === 0) { e.preventDefault(); t.blur(); }
@@ -274,7 +290,7 @@
     }
     if (mod || e.altKey) return;
     var s = K.cur();
-    var nb = t && t.closest && t !== document.body ? t.closest('button, a, [role="button"]') : null;
+    var nb = t && t.closest && t !== document.body ? t.closest('button, a, summary, [role="button"]') : null;   // a summary: a step card's fold (keel-requirements S1)
     if (nb && (k === 'Enter' || k === ' ')) {
       var host = nb.closest('.dq[data-item]');
       if (!(host && nb.matches('button.opt[data-letter], .opt.free') && k === 'Enter')) return;   // any other control keeps its own keys
@@ -312,6 +328,7 @@
     K.focus(s, b.dataset.letter, false); KDC.pick(s, b.dataset.letter);
   };
   function onClick(e) {
+    if (e.target.closest && e.target.closest('video, audio')) return;   // a player keeps focus even with an option ringed
     var a = e.target.closest && e.target.closest('[data-act], [data-mode]');
     if (a && a.dataset.mode && a.closest('.cmode')) { KDC.setMode(a.dataset.mode); return; }
     var s = e.target.closest && e.target.closest('.dq[data-item]');

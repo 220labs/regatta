@@ -1,6 +1,6 @@
 ---
 name: autofinish
-description: "Let this branch launch by itself: `/autofinish` lifts the start rules for this claude/* branch (rule C — any shape, any workflow repo, the week's pause lifted) so the launcher starts `/finish` on it after 40 idle minutes, `/autofinish now` at this turn's end, `/autofinish off` takes it back, `/autofinish <branch>` names another branch of this repo. Never lifts one of /finish's gates (it does let a branch that touches the repo's own gate files launch): /finish still runs every one, and the launcher still never starts a branch that is busy, asks the owner something, or is not pushed with its PR still WIP:."
+description: "Let this branch launch by itself: `/autofinish` lifts the start rules for this claude/* branch (rule C — any shape, any workflow repo) so the launcher starts `/finish` on it after 40 idle minutes, `/autofinish now` at this turn's end, `/autofinish off` takes it back, `/autofinish <branch>` names another branch of this repo. Never lifts one of /finish's gates (it does let a branch that touches the repo's own gate files launch): /finish still runs every one, and the launcher still never starts a branch that is busy, asks the owner something, or is not pushed with its PR still WIP:."
 disable-model-invocation: true
 effort: medium
 allowed-tools: Bash(autofinish:*), Bash(*wharf-runs/*bin/autofinish *)
@@ -58,7 +58,7 @@ where the owner sees it — `/autofinish off`, then `/autofinish <branch>`). The
 - `skip: not pushed …` or `skip: no PR` — the turn's end pushes first (the checkpoint hook, which
   opens the `WIP:` PR on a first push), then judges again.
 - any other `skip:` — the override cannot lift it (D7 lifts only the start rules: the repo's
-  records list and mode, size, host, the week's pause; a commit saying it deployed needs no override since 2026-10-14: rule L launches it at once). `busy`, `asks` (a
+  records list and mode, size, host (the week pauses no landing since 2026-11-17); a commit saying it deployed needs no override since 2026-10-14: rule L launches it at once). `busy`, `asks` (a
   D-list, `**Decide:**`, a seed), a last reply that asks, moved on origin, a PR that left WIP:,
   GitHub activity since the tip: each stays a veto. Name it and what clears it; the marker stays
   until `/autofinish off`.

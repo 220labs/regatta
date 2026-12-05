@@ -10,7 +10,10 @@ the human side: requests, corrections, preferences, "remember this", "never do t
 This prints only human-typed prompts (origin kind "human", IDE context blocks stripped),
 grouped by project and session, oldest first, each cut to --max-chars. It reads the archive
 (~/projects/transcripts, kept past Claude Code's 30-day sweep) and the live transcript
-directory of every login dir (the core's login_dirs). A session found in more than one place (the archive's
+directory of every login dir (the core's login_dirs), then the transcript mirror: what wharf's `tend --mirror`
+pulled from each other host into the config dir's wharf/transcripts/<host>/ (that host's archive and login dirs,
+a confidential scope's folders never copied), each session from there labelled by its host (transcript-mirror,
+embark 2026-11-02 D6: the dream read 371 of 845 sessions, this Mac's alone). A session found in more than one place (the archive's
 copy and a live one: the archive is a copy of the live file, taken at some point) is merged by event uuid,
 the newest file's copy of a prompt kept, so the prompts only one copy holds all count (the first file seen per
 session id used to win, and dropped what the other held; evolve S11). A prompt counts
@@ -24,7 +27,7 @@ recorded as human all the same; it is not the owner's and is left out, counted b
 Read-only.
 
 `--json` is the same read without the cut: one object, `sessions` (project, session, title, start,
-source, and each prompt's `ts`, full `text` and `marked`), `fenced` (the confidential sessions
+source, host — the mirrored host its newest copy came from, null for this one's — and each prompt's `ts`, full `text` and `marked`), `fenced` (the confidential sessions
 counted, `sessions` only) and `machine` (the launchers' prompts left out: `prompts`, `sessions` that
 held one, and `by` launcher) — the input of plumb's `asks` (evolve S1). The text interface adds one
 line for the launchers' prompts when there were any.
@@ -36,7 +39,9 @@ The fence (knowledge-layers S4): a session of a confidential scope (the registry
 `"confidential": true`, read through the core's gather_fence) is counted, never quoted — its own
 scope's pass reads it. The verdict is judged from the path before the file is opened (evolve S1),
 so a fenced transcript is counted by name and never read, and its prompts are not counted.
-`--scope <scope>` reads that scope alone, a confidential one included.
+`--scope <scope>` reads that scope alone, a confidential one included. A mirrored file is judged by the core's
+mirror_fence, the same verdicts from its folder's name (the other host's home is not this one's), fenced when
+its folder is no layout the rule reads; on a core older than that rule the mirror is not read, said in one line.
 
 `--promote-tags` is the dream's other raw read: every `<!-- promote:` line in a Markdown file
 under the projects folder, as `grep -rn` prints it, never descending into a confidential scope's
@@ -63,6 +68,33 @@ def sources():
     """The archive, then the live transcript folder of every login dir here (evolve S1: the one
     the home login's alone missed every other login's sessions)."""
     return [common.PROJECTS / "transcripts"] + [d / "projects" for d in common.login_dirs()]
+
+
+def mirror_sources():
+    """[(root, host)]: each mirrored host's archive and login dirs under the core's MIRROR_DIR (wharf's tend
+    --mirror writes them), hosts sorted; a host folder, or a layer of one, that is a link is never read (nor a
+    repo folder or a file that is one: main()). [] on a core without it."""
+    top = getattr(common, "MIRROR_DIR", None)
+    if top is None or not top.is_dir() or top.is_symlink():
+        return []
+    out = []
+    for h in sorted(p for p in top.iterdir() if p.is_dir() and not p.is_symlink()):
+        # every layer below the host folder too: a link at projects/, transcripts/, .claude*/ or its projects/ is
+        # never read through (a synced drive folder would hydrate)
+        a = h / "projects" / "transcripts"
+        if not (h / "projects").is_symlink() and not a.is_symlink():
+            out.append((a, h.name))
+        out += [(d / "projects", h.name) for d in sorted(h.glob(".claude*"))
+                if not d.is_symlink() and d.is_dir() and not (d / "projects").is_symlink()]
+    return out
+
+
+def mirror_stamp(host):
+    """Minutes since HOST's last whole pull (tend writes <host>.at beside its folder), or None."""
+    try:
+        return max(0, int((time.time() - int((common.MIRROR_DIR / f"{host}.at").read_text().strip())) // 60))
+    except (OSError, ValueError, AttributeError):
+        return None
 PROMOTE_TAG = "<!-- promote:"
 IDE_BLOCK = re.compile(r"<(ide_\w+)>.*?</\1>", re.S)
 COMMAND = re.compile(r"<command-message>.*?</command-message>\s*<command-name>(.*?)</command-name>"
@@ -174,6 +206,8 @@ def main():
     scope = arg("--scope", "") or None
     try:
         fence = common.gather_fence(scope)
+        # the mirror's own fence: judged by a file's path under its host's folder (None: a core without the rule)
+        mfence = common.mirror_fence(scope) if hasattr(common, "mirror_fence") else None
     except ValueError as e:
         print(f"week-digest: {e}", file=sys.stderr)
         return 2
@@ -190,34 +224,56 @@ def main():
         return 2
     cutoff = time.time() - days * 86400
     since = stamp(cutoff)
-    seen, held, by_project, fenced_seen = set(), set(), {}, set()
+    seen, held, by_project, fenced_seen, mirrored = set(), set(), {}, set(), Counter()
     copies, order = {}, []   # a session's copies by its id (or file stem), in the order the sources name them
     # a launcher's prompts, each once by (time, words): a fork's copy of a brief counts once. Never by project: the
     # archive names a repo by its checkout's folder (`_x`), the live slug by its tail (`-x`). A launcher's words name
     # its own branch or worktree.
     machine_held, machine_by, machine_keys = set(), Counter(), set()
-    for root in sources():
-        for f in sorted(root.glob("*/*.jsonl")):
-            mtime = f.stat().st_mtime
+    roots = [(r, None) for r in sources()] + (mirror_sources() if mfence else [])
+    for root, host in roots:
+        if host:   # the mirror: a repo folder that is a link is never listed through, a file that is one never stat'ed
+            try:   # the hourly pull may remove a folder mid-list
+                files = [f for d in (sorted(root.iterdir()) if root.is_dir() else [])
+                         if d.is_dir() and not d.is_symlink() for f in sorted(d.glob("*.jsonl")) if not f.is_symlink()]
+            except OSError:
+                continue
+        else:
+            files = sorted(root.glob("*/*.jsonl"))
+        for f in files:
+            try:
+                mtime = f.stat().st_mtime
+            except OSError:
+                if host:   # gone mid-read (a prune), or no file
+                    continue
+                raise
             if mtime < cutoff:
                 continue
-            verdict = fence(f)   # from the path, before the file is opened
-            if verdict == "outside" or scope and verdict != "quote":   # under --scope, only its own counts
+            # from the path, before the file is opened; a mirrored one by its path under its host's folder
+            verdict = mfence(str(f.relative_to(common.MIRROR_DIR / host))) if host else fence(f)
+            if verdict in ("outside", "unknown") or scope and verdict != "quote":   # under --scope, only its own counts
                 continue
             if verdict == "fenced":   # counted by name, never opened
                 fenced_seen.add(f.stem)
                 continue
-            sid, title, ps = events(f, since)
+            if verdict != "quote":   # a verdict this reader does not know is never read
+                continue
+            try:
+                sid, title, ps = events(f, since)
+            except OSError:
+                if host:   # removed by the hourly pull between its stat and its open
+                    continue
+                raise
             key = sid or f.stem
             if not ps:
                 continue
             if key not in copies:
                 order.append(key)
-            copies.setdefault(key, []).append((mtime, f, ps, title))
+            copies.setdefault(key, []).append((mtime, f, ps, title, host))
     for key in order:
         group = copies[key]
         f = group[0][1]   # the first source's copy names the project (the archive's, where there is one)
-        ps, owner = merge([(m, p, x) for m, p, x, _ in group]), []
+        ps, owner = merge([(m, p, x) for m, p, x, _, _ in group]), []
         for ts, text in ps:   # a launcher's prompt is not the owner's: counted by launcher, left out
             who = machine_start(text)
             if not who:
@@ -229,7 +285,7 @@ def main():
         if not owner:   # a session of launcher prompts only is not the owner's session
             continue
         ps = owner
-        title = next((t for m, p, x, t in sorted(group, key=lambda c: (c[0], str(c[1])), reverse=True) if t), None)
+        title = next((t for m, p, x, t, _ in sorted(group, key=lambda c: (c[0], str(c[1])), reverse=True) if t), None)
         seen.add(key)
         project = project_of(f)
         fresh = []
@@ -239,17 +295,22 @@ def main():
                 held.add(ident)
                 fresh.append((ts, text))
         if fresh:
+            newest = max(group, key=lambda c: (c[0], str(c[1])))
             by_project.setdefault(project, []).append(
-                (fresh[0][0], key, title, fresh, "archive" if max(group, key=lambda c: (c[0], str(c[1])))[1].parts[-3] == "transcripts" else "live"))
+                (fresh[0][0], key, title, fresh, "archive" if newest[1].parts[-3] == "transcripts" else "live", newest[4]))
+            if newest[4]:
+                mirrored[newest[4]] += 1
     launched = {"prompts": sum(machine_by.values()), "sessions": len(machine_keys), "by": dict(sorted(machine_by.items()))}
     if "--json" in sys.argv:
         print(json.dumps({
             "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "days": days,
             "scope": scope, "fenced": {"sessions": len(fenced_seen)}, "machine": launched,
             "sessions": [{"project": project, "session": key, "title": title, "start": start, "source": source,
+                          "host": host,
                           "prompts": [{"ts": ts, "text": text, "marked": bool(CORRECTION.search(" ".join(text.split())))}
                                       for ts, text in ps]}
-                         for project in sorted(by_project) for start, key, title, ps, source in sorted(by_project[project])]},
+                         for project in sorted(by_project)
+                         for start, key, title, ps, source, host in sorted(by_project[project], key=lambda s: s[:2])]},
             ensure_ascii=False))
         return 0
     total = sum(len(s[3]) for v in by_project.values() for s in v)
@@ -258,8 +319,9 @@ def main():
           f"({dt.date.today().isoformat()})" + (f" — scope {scope}" if scope else "") + "\n")
     for project in sorted(by_project):
         print(f"## {project}\n")
-        for start, key, title, ps, _ in sorted(by_project[project]):
-            print(f"### {start[:16].replace('T', ' ')} · {key[:8]}" + (f" · {title}" if title else ""))
+        for start, key, title, ps, _, host in sorted(by_project[project], key=lambda s: s[:2]):
+            print(f"### {start[:16].replace('T', ' ')} · {key[:8]}" + (f" · {title}" if title else "")
+                  + (f" · from {host}" if host else ""))
             for ts, text in ps:
                 flat = " ".join(text.split())
                 mark = "✱ " if CORRECTION.search(flat) else "- "
@@ -269,6 +331,13 @@ def main():
     if fenced_seen:
         print(f"_{len(fenced_seen)} sessions of a confidential scope: counted, never opened — "
               "its own pass reads them._\n")
+    if mirrored:
+        ago = {h: mirror_stamp(h) for h in mirrored}   # once per host: a pull may rewrite the stamp meanwhile
+        print("_" + ", ".join(f"{n} sessions from {h}'s mirror" + (
+            f" (pulled {ago[h]} min ago)" if ago[h] is not None else " (no whole pull recorded)")
+            for h, n in sorted(mirrored.items())) + "._\n")
+    if not mfence:
+        print("_the transcript mirror not read: the regatta core predates mirror_fence — update the regatta plugin._\n")
     if launched["prompts"]:
         print(f"_{launched['prompts']} prompts a launcher typed, in {launched['sessions']} sessions ("
               + ", ".join(f"{w} {n}" for w, n in launched["by"].items())

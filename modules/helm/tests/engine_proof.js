@@ -21,6 +21,24 @@ const noNaN = (E) => { const bad = []; walk(E, (v, p) => { if (typeof v === 'num
 const noPath = (E) => { const bad = []; walk(E, (v, p) => { if (typeof v === 'string' && /\/Users\/|\/home\/|~\/|https?:\/\/|<home>/.test(v)) bad.push(p + '=' + v.slice(0, 60)); }); return bad; };
 const texts = (E) => { const out = []; walk(E, (v) => { if (typeof v === 'string') out.push(v); }); return out.join('\n'); };
 
+const floorSrc = clone(SRC);
+floorSrc.hosts.queue.entries = [{ qid: 'fleet:floor', topic: 'floor', repo: 'tide', state: 'queued', priority: 'normal',
+  start_hold: 'held: below the start floor (high)', start_hold_on: 'node-1' }];
+const floorView = run('a floor hold', floorSrc);
+ok('the board shows a floor hold even when hosts have room', floorView && texts(floorView).includes('held: below the start floor (high) on node-1'));
+const pinSrc = clone(SRC);
+pinSrc.hosts.queue.entries = [{ qid: 'fleet:pin', topic: 'pin', repo: 'tide', state: 'queued', priority: 'normal', host: 'node-1',
+  pin_kind: 'typed', start_hold: 'held: below the start floor (high)', start_hold_on: 'node-1' }];
+const pinView = run('a pinned floor hold', pinSrc);
+ok('a pinned entry held by its own host\'s floor never says another host may claim it', pinView
+  && texts(pinView).includes('pinned to node-1') && !texts(pinView).includes('another eligible host may claim it'));
+const landSrc = clone(SRC);
+landSrc.hosts.queue.entries = [{ qid: 'fleet:land', topic: 'land', repo: 'tide', state: 'queued', priority: 'low', kind: 'finish',
+  finish_hold: 'a finish below normal is held (priority low)' }];
+const landView = run('a landing floor hold', landSrc);
+ok('the board names the landing floor apart from the start floor', landView && texts(landView).includes('a finish below normal is held (priority low)')
+  && !texts(landView).includes('below the start floor'));
+
 // 1. the fixture whole: the night as the real tools would print it
 let E = run('the fixture', SRC);
 if (E) {
@@ -124,20 +142,21 @@ if (E) ok('no documents at all: the adapter still answers, and says each source 
   E = run('S4 absent', s);
   if (E) {
     const Q = Object.fromEntries(E.queue.map((q) => [q.qid, q]));
-    ok('S4 absent: a typed pin with no pin_login reads unknown (null), so no Unpin; checks null on every row but the desk\'s; features null', Q['fleet:lease-renewal-s6'].pinLogin === null && Q['fleet:lease-renewal-s6'].acts.indexOf('unpin') < 0 && E.hosts.every((h) => h.features === null), JSON.stringify(Q['fleet:lease-renewal-s6'].acts));
+    ok('a typed host pin can be unpinned even when pin_login is unknown; checks and features stay unknown', Q['fleet:lease-renewal-s6'].pinLogin === null && Q['fleet:lease-renewal-s6'].acts.indexOf('unpin') >= 0 && E.hosts.every((h) => h.features === null), JSON.stringify(Q['fleet:lease-renewal-s6'].acts));
   }
   const t = clone(SRC);
   t.hosts.hosts['host-a'].checks = { busy: 2, cap: 3, waiting: 1 }; t.hosts.hosts['node-1'].checks = { busy: 0, cap: 2, waiting: 0 };
   t.hosts.hosts['host-a'].features = ['macos', 'finish-queue']; t.hosts.hosts['node-1'].features = ['linux']; t.hosts.hosts['host-b'].features = ['macos']; t.hosts.hosts['node-2'].features = [];
   t.hosts.hosts['host-b'].records = { stale: null, oldest_days: 0, note: 'the records did not read' };
   t.hosts.queue.entries[0].pin_login = true;
+  t.hosts.queue.entries.push(Object.assign({}, t.hosts.queue.entries[0], { qid: 'fleet:legacy-login', pin_kind: 'login' }));
   E = run('S4 present', t);
   if (E) {
     const A = Object.fromEntries(E.hosts.map((h) => [h.id, h])), Q = Object.fromEntries(E.queue.map((q) => [q.qid, q]));
     ok('S4 checks: each row\'s own {busy, cap, waiting}, summed with their caps (2+0 of 3+2, 1 waiting)', A['host-a'].checks.join('/') === '2/1/3' && E.ops.checks.join('/') === '2/1/5', JSON.stringify(E.ops.checks));
     ok('S4 features: the needs why names the awake hosts that meet it (host-a and host-b list macos)', /needs macos: host-a, host-b meet it/.test(Q['fleet:night-digest-s5'].why), Q['fleet:night-digest-s5'].why);
     ok('records.stale null: unknown, never 0 — a Needs line with no Settle', A['host-b'].stale === null && E.needs.some((n) => /host-b: its peer records did not read/.test(n.text) && !n.act));
-    ok('pin_login true: a login holds the pin, so no Unpin (repin never moves it)', Q['fleet:lease-renewal-s6'].pinLogin === true && Q['fleet:lease-renewal-s6'].acts.indexOf('unpin') < 0);
+    ok('pin_login true: typed and legacy login host pins can be unpinned independently of the login', Q['fleet:lease-renewal-s6'].pinLogin === true && Q['fleet:lease-renewal-s6'].acts.indexOf('unpin') >= 0 && Q['fleet:legacy-login'].acts.indexOf('unpin') >= 0);
   }
   const u = clone(SRC);
   u.hosts.queue.entries.push({ qid: 'fleet:dock-finish', topic: 'dock-finish-s2', repo: 'dock', state: 'queued', priority: 'normal', kind: 'finish', host: '', prefer: 'host-b', prefer_off: null, queued_at: NOW - 600, attempts: 0, needs: [], after: [], refused_by: {} });
@@ -182,7 +201,7 @@ if (E) ok('no documents at all: the adapter still answers, and says each source 
   u.hosts.queue.entries.push({ qid: 'fleet:r-s1', topic: 'r-s1', repo: 'r', state: 'queued', kind: 'step', host: '', running_on: 'node-1', queued_at: NOW - 60, needs: [], after: [], refused_by: {} });
   u.hosts.queue.entries.push({ qid: 'fleet:l-s1', topic: 'l-s1', repo: 'l', state: 'queued', kind: 'step', host: '', pin_login: true, queued_at: NOW - 60, needs: [], after: [], refused_by: {} });
   const E3 = ADAPT(u, NOW), Q3 = Object.fromEntries(E3.queue.map((q) => [q.qid, q]));
-  ok('no Pin where S4\'s repin refuses it: a waiting entry, a queued one a run holds (running_on), a login\'s', ['fleet:w-s1', 'fleet:r-s1', 'fleet:l-s1'].every((k) => Q3[k].acts.indexOf('pin') < 0) && Q3['fleet:intake-lanes-s3'].acts.indexOf('pin') >= 0, JSON.stringify(['fleet:w-s1', 'fleet:r-s1', 'fleet:l-s1'].map((k) => Q3[k].acts)));
+  ok('Pin stays unavailable for waiting or running_on entries, and is offered for an independent login pin', ['fleet:w-s1', 'fleet:r-s1'].every((k) => Q3[k].acts.indexOf('pin') < 0) && Q3['fleet:l-s1'].acts.indexOf('pin') >= 0 && Q3['fleet:intake-lanes-s3'].acts.indexOf('pin') >= 0, JSON.stringify(['fleet:w-s1', 'fleet:r-s1', 'fleet:l-s1'].map((k) => Q3[k].acts)));
   const nw = E3.needs.find((n) => /^w S1 waiting on node-1/.test(n.text));
   ok('a Needs line acts on the host its row names: the waiting entry\'s Watch on node-1, never this host', nw && nw.act === 'watch' && nw.host === 'node-1', JSON.stringify(nw));
   const v = clone(SRC); delete v.hosts.hosts['node-1'].records;
@@ -202,6 +221,28 @@ const view = (src, road, sec) => {
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ');
 const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*):([^"]*)"[^>]*>/g)].map((m) => ({ kind: m[1], host: m[2], target: m[3], off: / disabled/.test(m[0]) }));
 {
+  const source = clone(SRC);
+  const entry = source.hosts.queue.entries.find((q) => q.qid === 'fleet:lease-renewal-s6');
+  entry.model_why = 'reproduce <model> & compare';
+  entry.account_why = 'login owns the fixture';
+  const pinned = view(source, 'press');
+  const free = clone(source);
+  Object.assign(free.hosts.queue.entries.find((q) => q.qid === entry.qid), { host: '', pin_kind: '', pin_why: '' });
+  ok('view: model and login reasons survive the adapter and are escaped on the pin tooltips; an entry with no host constraint keeps its any host',
+    pinned.E.queue.find((q) => q.qid === entry.qid).modelWhy === entry.model_why &&
+    /title="reproduce &lt;model&gt; &amp; compare">model pin/.test(pinned.html) &&
+    /title="login owns the fixture">login pin/.test(pinned.html) &&
+    /<span class="rt any">any host<\/span><span class="rt hard" title="reproduce &lt;model&gt; &amp; compare">model pin/.test(view(free, 'press').html));
+  entry.pin_kind = '';
+  entry.pinned_why = 'diverged work: keep local-only commits';
+  const held = view(source, 'press').E.queue.find((q) => q.qid === entry.qid);
+  entry.pin_kind = 'typed';   // a scoped --pin here carries the same hold (the landing review)
+  const heldTyped = view(source, 'press').E.queue.find((q) => q.qid === entry.qid);
+  ok('view: a diverged copy asks for reconciliation and offers no kick or raise, a typed pin\'s as well',
+    held.state === 'needs branch reconciliation' && held.acts.join() === 'cancel' &&
+    heldTyped.state === 'needs branch reconciliation' && heldTyped.acts.join() === 'cancel', heldTyped.state + ' ' + heldTyped.acts.join());
+}
+{
   const r = view(SRC, 'press');
   const T = text(r.html + r.head.h1 + r.head.sub);
   ok('view: the fixture renders every section, the tabs counted, no NaN, undefined or null in its text', ['e-needs', 'e-hosts', 'e-queue', 'e-logins', 'e-intake'].every((id) => r.html.indexOf('id="' + id + '"') >= 0) && (r.html.match(/data-esec=/g) || []).length === 6 && !/\bNaN\b|\bundefined\b|\bnull\b/.test(T), (T.match(/.{30}\b(NaN|undefined|null)\b.{30}/) || [''])[0]);
@@ -209,6 +250,7 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
   const B = buttons(r.html);
   ok('view, the press road: every verified kind and Pin/Unpin drawn disabled; Kick and Settle live', B.filter((b) => /^(raise|cancel|end|limits|park|unpark|ceiling|pin|unpin)$/.test(b.kind)).every((b) => b.off) && B.some((b) => b.kind === 'kick' && !b.off) && B.some((b) => b.kind === 'settle' && !b.off), JSON.stringify(B.filter((b) => !b.off).map((b) => b.kind)));
   ok('view: Unpin only on the typed pin no login holds; none on the held pin, the kind-unread pin or the pinned finish', B.filter((b) => b.kind === 'unpin').map((b) => b.target).join() === 'fleet:lease-renewal-s6' && /kind unread/.test(r.html) && /held on host-c/.test(r.html), B.filter((b) => b.kind === 'unpin').map((b) => b.target).join());
+  ok('view: a typed pin shows its pin_why on the --pin tooltip; a pinned finish keeps the fixed held words, never its pin_why (the ladder\'s hold text)', r.E.queue.find((q) => q.qid === 'fleet:lease-renewal-s6').pinWhy === 'live key on host-a' && /title="--pin: a typed pin, by session b1c2d3e4 \(live key on host-a\); only this host may claim it"/.test(r.html) && /held here: a finish is held where its landing must run/.test(r.html) && !/judged by this host/.test(r.html));
   ok('view: no Pin on a finish; the finish chip shown', !B.some((b) => b.kind === 'pin' && b.target === 'fleet:harbor-lights-land') && /class="rt need"[^>]*>finish</.test(r.html));
   ok('view: every source chip shows its age, the CI chip its desk; no path, no URL in the html', (r.html.match(/class="src /g) || []).length >= 5 && !/\/Users\/|\/home\/|https?:\/\//.test(r.html));
   r.v.verb('kick', 'host-a', 'fleet:lease-renewal-s6');
@@ -219,7 +261,13 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
 {
   const r = view(SRC, 'token');
   const B = buttons(r.html);
-  ok('view, the token road: Pin and Unpin enabled and confirm first; the Pin confirm says a typed pin its --next inherits', B.some((b) => b.kind === 'unpin' && !b.off) && B.some((b) => b.kind === 'pin' && !b.off) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), /typed --pin/.test(r.v.html()) && /--next inherits the pin/.test(r.v.html())) && (r.v.escape(), !/class="econfirm"/.test(r.v.html())));
+  ok('view, the token road: Pin and Unpin enabled and confirm first; the Pin confirm says a typed pin its --next inherits and records pinned from the board', B.some((b) => b.kind === 'unpin' && !b.off) && B.some((b) => b.kind === 'pin' && !b.off) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), /typed --pin \(pinned from the board\)/.test(r.v.html()) && /--next inherits the pin/.test(r.v.html())) && (r.v.escape(), !/class="econfirm"/.test(r.v.html())) && (r.v.verb('pin', 'host-a', 'fleet:intake-lanes-s3'), r.v.verb('ok', 'host-a', 'fleet:intake-lanes-s3'), /pinned from the board/.test(r.V.everbs['pin|host-a|fleet:intake-lanes-s3'] || '') && /why: pinned from the board/.test(r.said[r.said.length - 1] || '')));
+}
+{
+  const s = clone(SRC); s.hosts.queue.entries[0].pin_login = true;
+  const r = view(s, 'token');
+  r.v.verb('unpin', 'host-a', 'fleet:lease-renewal-s6');
+  ok('view: a named login keeps Unpin, and its confirm preserves the independent login constraint', buttons(r.html).some((b) => b.kind === 'unpin' && !b.off) && /named login constraint stays/.test(r.v.html()) && !/no login holds it|repin never moves/.test(r.v.html()));
 }
 {
   const s = clone(SRC); s.sources = { hosts: { state: 'unread', at: null }, ops: { state: 'unread' }, intake: { state: 'unread' } }; s.ops = null; s.intake = null;
@@ -290,6 +338,67 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
   const o = clone(SRC); o.sources = Object.assign({}, o.sources || {}, { hosts: { state: 'off', at: null } }); o.hosts = null;
   const Eo = ADAPT(o, NOW);
   ok('no hosts tool on this host: the hosts source off, no red Needs line', Eo.sources.hosts.off && !Eo.sources.hosts.unread && !Eo.needs.some((n) => /hosts did not read/.test(n.text)));
+}
+
+// ask-resume-road S1: a build kept `relayed` for its skipper's answer, a day old — waiting, never bad, Cancel only,
+// neither queued nor claimed, never in Needs a hand
+{
+  const r = clone(SRC);
+  r.hosts.queue.entries.push({ qid: 'fleet:resume-s1', key: 'quay:resume-s1', topic: 'resume-s1', repo: 'quay', state: 'relayed', priority: 'high', kind: 'step', host: '', pin_kind: '', by: 'd4e5f6a7', prefer: 'host-a', prefer_off: NOW - 25 * 3600, running_on: null, queued_at: NOW - 26 * 3600, put_at: NOW - 26 * 3600, claimed_at: null, claimed_by: null, attempts: 1, needs: ['macos'], after: [], last_refusal: null, refused_by: {}, ran_on: 'host-a', relayed_at: NOW - 24 * 3600 });
+  const Er = ADAPT(r, NOW), q = Er.queue.find((x) => x.qid === 'fleet:resume-s1'), E0 = ADAPT(SRC, NOW);
+  ok('a day-old relayed entry: "relayed · waits for an answer", tone wait (never bad: no 12 h age rule), Cancel only', q && q.state === 'relayed · waits for an answer' && q.tone === 'wait' && q.acts.join() === 'cancel' && !/waiting \d+ h/.test(q.why) && !/released/.test(q.why) && /on host-a relayed an ask/.test(q.why), q && JSON.stringify([q.state, q.tone, q.acts, q.why]));
+  const rv = view(r, 'press', 'queue'), row = (rv.html.match(/<tr class="erow" data-k="q-[^"]*resume-s1[^"]*">[\s\S]*?<\/tr>/) || [''])[0];
+  ok('view: the relayed row says no host claims it — no --on chip from its kept prefer, no "any host", no red age cell', /no host: waits for an answer/.test(row) && !/--on /.test(row) && !/any host</.test(row) && !/t-bad/.test(row) && q.on === null, row.slice(0, 300));
+  ok('  neither queued nor claimed (the headline counts both), and in no Needs line', Er.queued.length === E0.queued.length && Er.claimed.length === E0.claimed.length && Er.queue.length === E0.queue.length + 1 && !Er.needs.some((n) => /resume-s1/.test(n.text)), Er.queued.length + '/' + Er.claimed.length);
+}
+
+// queue-no-eat S3: a ledger job parked built (waiting for its landing), two days old — waiting, never bad, Cancel only,
+// neither queued nor claimed, never in Needs a hand, its park in hosts' fixed words
+{
+  const r = clone(SRC);
+  r.hosts.queue.entries.push({ qid: 'fleet:parked-s3', key: 'quay:parked-s3', topic: 'parked-s3', repo: 'quay', state: 'parked', priority: 'normal', kind: 'step', host: '', pin_kind: '', by: 'd4e5f6a7', prefer: 'host-a', prefer_off: null, running_on: null, queued_at: NOW - 48 * 3600, put_at: NOW - 48 * 3600, claimed_at: null, claimed_by: null, attempts: 1, needs: [], after: [], last_refusal: null, refused_by: {}, ran_on: 'host-a', park: 'built: its landing takes it' });
+  const Ep = ADAPT(r, NOW), q = Ep.queue.find((x) => x.qid === 'fleet:parked-s3'), E0 = ADAPT(SRC, NOW);
+  ok('a two-day-old parked entry: "parked · built: its landing takes it", tone wait (no 12 h age rule), Cancel only', q && q.state === 'parked · built: its landing takes it' && q.tone === 'wait' && q.acts.join() === 'cancel' && !/waiting \d+ h/.test(q.why) && q.on === null, q && JSON.stringify([q.state, q.tone, q.acts, q.why]));
+  const pv = view(r, 'press', 'queue'), row = (pv.html.match(/<tr class="erow" data-k="q-[^"]*parked-s3[^"]*">[\s\S]*?<\/tr>/) || [''])[0];
+  ok('view: the parked row says no host claims it, no "any host", no red cell', /no host: parked/.test(row) && !/any host</.test(row) && !/t-bad/.test(row), row.slice(0, 300));
+  ok('  neither queued nor claimed, and in no Needs line', Ep.queued.length === E0.queued.length && Ep.claimed.length === E0.claimed.length && Ep.queue.length === E0.queue.length + 1 && !Ep.needs.some((n) => /parked-s3/.test(n.text)));
+}
+
+// queue-no-eat S3's landing review, round 2: `keep` is built in (every ledger put carries it once protocol 3 is on) and no
+// features row lists it, so it is no need: the row says "any host", never "needs keep: no awake host lists it"
+{
+  const r = clone(SRC);
+  Object.keys(r.hosts.hosts).forEach((h) => { r.hosts.hosts[h].features = []; });
+  r.hosts.queue.entries.push({ qid: 'fleet:keep-s3', key: 'quay:keep-s3', topic: 'keep-s3', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', host: '', queued_at: NOW - 60, attempts: 0, needs: ['keep'], after: [], refused_by: {} });
+  r.hosts.queue.entries.push({ qid: 'fleet:keepmac-s3', key: 'quay:keepmac-s3', topic: 'keepmac-s3', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', host: '', queued_at: NOW - 60, attempts: 0, needs: ['keep', 'macos'], after: [], refused_by: {} });
+  const Ek = ADAPT(r, NOW), q = Ek.queue.find((x) => x.qid === 'fleet:keep-s3'), qm = Ek.queue.find((x) => x.qid === 'fleet:keepmac-s3');
+  ok('a ledger put\'s built-in keep need: no chip, no "needs keep", a real need beside it kept alone', q && q.needs === null && q.needList.length === 0 && !/needs keep/.test(q.why) && qm && qm.needs === 'macos' && qm.needList.join() === 'macos', q && JSON.stringify([q.needs, q.why, qm && qm.needs]));
+  const kv = view(r, 'press', 'queue'), row = (kv.html.match(/<tr class="erow" data-k="q-[^"]*keep-s3[^"]*">[\s\S]*?<\/tr>/) || [''])[0];
+  ok('view: the keep row reads "any host", no "needs keep" chip', /any host</.test(row) && !/needs keep/.test(row), row.slice(0, 300));
+}
+
+// board-fixes (2026-11-14): the machines that build lead the Hosts list; CI runners sit in their own group; a host quiet
+// for days leaves the lead for a folded group and one Needs line names them all with the verb that retires a host
+{
+  const r = clone(SRC);
+  r.hosts.hosts['ci-runner-1'] = Object.assign(clone(r.hosts.hosts['node-1']), { host: 'ci-runner-1', ci: true, source: 'ref', at: NOW - 600 });
+  r.hosts.hosts['old-box'] = Object.assign(clone(r.hosts.hosts['node-1']), { host: 'old-box', source: 'ref', at: NOW - 104 * 3600 });
+  r.hosts.hosts['old-runner'] = Object.assign(clone(r.hosts.hosts['node-1']), { host: 'old-runner', ci: true, source: 'ref', at: NOW - 60 * 3600 });
+  const E = ADAPT(r, NOW), ids = E.hosts.map((x) => x.id + ':' + x.group);
+  ok('the hosts in groups: this host first, the machines that build, then the CI runners, then the quiet ones', ids[0] === 'host-a:build'
+    && ids.indexOf('ci-runner-1:ci') > ids.indexOf('node-2:build') && ids.indexOf('old-box:quiet') > ids.indexOf('ci-runner-1:ci')
+    && E.hosts.filter((x) => x.group === 'quiet').map((x) => x.id).join() === 'old-box,old-runner', ids.join(' '));
+  const q = E.needs.filter((n) => /old-box|old-runner/.test(n.text));
+  ok('  the quiet hosts are one Needs line, naming each and dispatch-queue retire; no line of their own', q.length === 1
+    && /2 hosts have sent no sample for over 48 h \(old-box, old-runner\)/.test(q[0].text) && /dispatch-queue retire HOST/.test(q[0].text), q.map((n) => n.text).join(' | '));
+  ok('  a CI runner that samples is no Needs line', !E.needs.some((n) => /ci-runner-1/.test(n.text)));
+  ok('  host-c, unread 3.2 h, is not quiet: its own line stays', E.needs.some((n) => /^host-c: no sample for/.test(n.text)) && !E.hosts.find((x) => x.id === 'host-c').quiet);
+  const v = view(r, 'press', 'hosts').html;
+  const at = (k) => v.indexOf('data-k="' + k + '"');
+  ok('view: Hosts counts the build and CI hosts, the CI runners under their own head, the quiet ones folded last', /Hosts <b>7<\/b>/.test(v) && at('eh-build') >= 0 && at('eh-ci-h') > at('eh-build') && at('eh-quiet') > at('eh-ci')
+    && /<details class="hgrp quiet"/.test(v) && v.indexOf('h-old-box') > at('eh-quiet') && v.indexOf('h-ci-runner-1') > at('eh-ci') && v.indexOf('h-ci-runner-1') < at('eh-quiet'), (v.match(/Hosts <b>\d+<\/b>/) || [''])[0]);
+  const E0 = ADAPT(SRC, NOW);
+  ok('  with no CI and no quiet host, no group heads at all', !/eh-ci-h|eh-quiet/.test(view(SRC, 'press', 'hosts').html) && E0.hosts.every((x) => x.group === 'build'));
 }
 
 console.log('PROVE the Engine room\'s adapter and view: ' + pass + ' passed, ' + fail + ' failed');

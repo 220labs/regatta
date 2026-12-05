@@ -31,12 +31,38 @@ try:
 except m.Stop as e:
     print(e)')" "--account claude-x: no account tool here (lighthouse is not installed) — nothing was opened" \
       "  --account LABEL without it: refused, said so"
+check "$(load pickup 'import sys, types
+name = "claude/laptop/2026-01-01-old-peer"
+b = types.SimpleNamespace(local="tip", remote=None, tips=["tip"])
+writes = []
+older = types.SimpleNamespace(
+    collect=lambda root: {name: b}, target=lambda root, main: "main",
+    out=lambda *args: "base", prove=lambda *args: None, probably=lambda *args: None,
+    carried=lambda *args: "old carrier hint", archive=lambda *args: writes.append(args))
+sys.modules["branches"] = older
+for label, call in (("review", lambda: m.review_lines("/fixture", "main", name)),
+                    ("archive", lambda: m.cmd_archive("/fixture", "main", name, True))):
+    try:
+        call()
+    except m.Stop as e:
+        print(label, e.code, str(e))
+print("writes", len(writes))
+older.carried_hint = lambda *args: "shared carrier hint"
+print("current peer", m.carried_hint("/fixture", name, b, "main"))')" \
+      "review 1 wharf's branches helper predates shared archive hints — update the wharf plugin
+archive 1 wharf's branches helper predates shared archive hints — update the wharf plugin
+writes 0
+current peer shared carrier hint" \
+      "pickup with older wharf: review and archive stop cleanly before writes; a current peer delegates"
 check "$(load autofinish-run 'import os; os.environ.pop("CLAUDE_CONFIG_DIR", None); print(m.ACCOUNT, m.account_pick(type("T", (), {"primary": "/x"})()))')" \
       "None (None, None, 'no account tool (lighthouse not installed) — the login this run was started with')" \
       "G12: autofinish-run with no account tool keeps the login it was started with"
 check "$(load autofinish 'print(m.memo_status("/tmp", "x.md"), m.account("pick")[0])')" "None None" \
       "  autofinish: no keel, no D-list verdict; no account, no pick — neither raises"
 check "$(load autofinish 'print(m.default_week())')" "(False, None)" "  …and no tier_check: the week reads as not tight"
+check "$(load autofinish 'print(m._read_landing_mode("claude/x/2026-11-01-a", mode_hint="yolo"), m._read_landing_mode("claude/x/2026-11-01-a"))')" \
+      "('yolo', \"the run's mode hint\", False) ('default', 'the default', False)" \
+      "  …and no helm: _read_landing_mode keeps mode_hint or default, never unreadable"
 
 echo "G22: dispatch with no helm — its lookup (the prompt case is test_dispatch.sh's)"
 mkdir -p "$T/stub"; printf '#!/bin/sh\necho "$*" >> "%s/claude.calls"\n' "$T" > "$T/stub/claude"; chmod +x "$T/stub/claude"
@@ -49,6 +75,8 @@ for t in autofinish autofinish-run pickup wharf; do
   out=$(E python3 "$T/alone/modules/wharf-runs/bin/$t" --help 2>&1); rc=$?
   check "$rc $(printf '%s' "$out" | grep -c Traceback)" "2 0" "$t without the core: exit 2, no traceback"
 done
+out=$(E python3 "$T/alone/modules/wharf-runs/libexec/tidy" --help 2>&1); rc=$?
+check "$rc $(printf '%s' "$out" | grep -c Traceback)" "2 0" "tidy without the core: exit 2, no traceback"
 out=$(E bash "$T/alone/modules/wharf-runs/bin/dispatch" --status 2>&1); rc=$?
 check "$rc" "2" "dispatch without the core: exit 2"
 has "$out" "the regatta core is missing" "  saying so"

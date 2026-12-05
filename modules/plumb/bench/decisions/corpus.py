@@ -31,6 +31,8 @@ diff misread as the recommendation). A new-shape item is labelled on "the block 
                         yes/ok/agree… (a yes to a negative pick reads as a no to it: overruled)
     accepted+note/+question, overruled   as above; with options, the letter decides (after
                         any "yes,"), and free text with no letter overrules
+    a relay or a take   `Relayed from <who> (…): <pick>`, `Taken unattended (…): <pick>`: the pick after the
+                        head, labelled as above (pick_body)
 Any answer is `y_touched` here — the bench's `touched` asks whether the owner writes anything, and in
 this shape answering is writing. The recommendation is the first committed non-empty Recommended
 line; the wait runs from the item's first commit to the first commit with a non-empty block. An
@@ -80,6 +82,17 @@ AGREE_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup|ok|okay|agree|agreed|approved|su
 YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup)\b", re.I)
 NEGATIVE_RE = re.compile(r"^\s*(?:no|not|don't|do not|never|skip)\b", re.I)
 DONE_RE = re.compile(r"^\s*>\s*\*\*(Done|Built|Designed|Applied|Fixed|Landed|Launched|Not built|Deferred|Shipped|Weekly)", re.I)
+# A relayed or taken answer (`Relayed from <who> (<source>, <date>): A — …`, `Taken unattended (…): …`) is the pick
+# after its head, judged as any answer: the head alone is free text with no letter, which read every relay as
+# overruled (16 in the 2026-11-09 memo's week; embark 2026-11-02 D3-A, landing-rest). keel's own head pattern where
+# keel has it, so the two read one shape; this copy of it otherwise.
+TAKEN_HEAD_RE = re.compile(r"^\s*(?:Taken (?:unattended|in chat) \([^)]*\)|Relayed from [^:\n]{0,80}):\s*")
+
+
+def pick_body(memo, final):
+    """`final` without a relay's or a take's head: the pick it carries."""
+    m = (getattr(memo, "PICK_TAKEN_RE", None) or TAKEN_HEAD_RE).match(final or "")
+    return final[m.end():] if m and final[m.end():].strip() else final   # a head with no pick stays as written
 
 
 def load_memo():
@@ -260,7 +273,7 @@ def new_item(memo, it, k, its, lines, new_first, answered_at, path, repo, m, ski
     answered = bool(final.strip())
     nxt = its[k + 1]["start"] if k + 1 < len(its) else len(lines)
     done = any(DONE_RE.match(l) for l in lines[(it["answer_end"] or it["end"]):nxt])
-    kind = kind_new(done, rec[0], final, it.get("options"))
+    kind = kind_new(done, rec[0], pick_body(memo, final), it.get("options"))
     return row(it, repo, path, m, rec, final, kind, done or answered, answered,
                answered_at.get(it["id"]) if answered else None,
                bool(it.get("options")) or bool(OPTIONS_RE.search(it["body"] or "")))

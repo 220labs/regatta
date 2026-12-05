@@ -8,6 +8,7 @@
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); T="$(cd "$T" && pwd -P)"; trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -30; fails=$((fails+1)); fi; }
@@ -16,7 +17,7 @@ hasnt() { if [ ! -f "$1" ]; then echo "  FAIL $3: no file $1 to read"; fails=$((
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"   # PyYAML for the blueprint, as test_pickup
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset PICKUP_NO_START PICKUP_NO_LAUNCH GH_TOKEN GITHUB_TOKEN VSCODE_PID TENANTS_FILE
+unset PICKUP_NO_START PICKUP_NO_LAUNCH GH_TOKEN GITHUB_TOKEN VSCODE_PID TENANTS_FILE ASK_GH_API REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED REGATTA_DOOR   # the CLAUDE* pattern misses these (AGENTS.md's trap); a dispatched check run read every override case as unattended
 export HOME="$T/u" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf '[user]\n\tname = Test\n\temail = test\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"   # an address-free identity: the publish gate
 export PICKUP_HOST=laptop PICKUP_SSH=/usr/bin/false PICKUP_PRS="$T/prs.json" PICKUP_VSCODE_WINDOW=1 PICKUP_VSCODE_CLI="$T/no-code"
@@ -32,7 +33,7 @@ repo() {  # repo <name> [workflow]: a git repo on main; with workflow, on the wo
 }
 repo node-knowledge workflow; repo sec workflow; repo other-conf workflow; repo vlt workflow; repo tenantrepo workflow
 repo demo workflow
-printf -- '- physical: none\n' > "$P/demo/AGENTS.md"; git -C "$P/demo" add -A; git -C "$P/demo" commit -qm contract
+printf -- '# Test repository\n' > "$P/demo/AGENTS.md"; git -C "$P/demo" add -A; git -C "$P/demo" commit -qm contract
 git init -q --bare "$T/origin.git"; git -C "$P/demo" remote add origin "$T/origin.git"; git -C "$P/demo" push -q origin main
 printf '# the node'"'"'s own names\nPLUMWORD\n' > "$P/node-knowledge/.claude/words.txt"
 cat > "$CLAUDE_REPOS_JSON" <<'EOF'
@@ -41,7 +42,7 @@ cat > "$CLAUDE_REPOS_JSON" <<'EOF'
             "else": {"repos": ["other-conf"], "confidential": true},
             "pub": {"repos": ["demo"]}}}
 EOF
-mkdir -p "$REGATTA_CONFIG/lighthouse"; echo vlt > "$REGATTA_CONFIG/lighthouse/vault"
+mkdir -p "$(cfg_own lighthouse)"; echo vlt > "$(cfg_own lighthouse/vault)"
 printf '{"accounts": [{"label": "main", "home": "%s/.claude", "primary": true}], "tenants": {"own": {"repos": ["tenantrepo"]}}}\n' "$HOME" > "$ACCOUNTS_FILE"
 cat > "$GATE_TABLE" <<'EOF'
 {"defaults": {"claude": {"model": "opus"}},
@@ -51,8 +52,12 @@ EOF
 cat > "$T/claude" <<'EOF'
 #!/bin/sh
 in=$(cat); echo call >> "$(dirname "$0")/claude.calls"; printf '%s\n' "$in" > "$(dirname "$0")/claude.last"
-case "$in" in *Larkspur*) v=leak;; *) v=clean;; esac
-printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": "%s"}}\n' "$v"
+case "$in" in *Larkspur*) v=leak; why="names the Larkspur depot";; *) v=clean; why="a generic engineering task";; esac
+# {label, reason} when the schema asks a reason (scope-pass does since scope-judge-override), else a bare label
+case " $* " in
+  *'"reason"'*) printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": {"label": "%s", "reason": "%s"}}}\n' "$v" "$why" ;;
+  *) printf '{"type": "result", "is_error": false, "total_cost_usd": 0.004, "structured_output": {"text": "%s"}}\n' "$v" ;;
+esac
 EOF
 cat > "$T/dispatch" <<'EOF'
 #!/bin/sh
@@ -171,6 +176,82 @@ check "$(gate main)" "refused: its seed carries no docs/handoff/*.review of its 
 check "$(gate main "$P/demo")" "ok None" "  the same branch from an open caller is an open run"
 check "$(gate main "$P/sec")" "refused: its seed carries no docs/handoff/*.review of its own topic: the brief was never reviewed on its way out" \
   "  from the scope's other repo too: every checkout of the scope is inside it"
+# A git read that fails is no verdict on the review: the core's _git_out answers None for a timeout as for a
+# missing blob, and on a loaded Mac a sound seed was refused for good, "does not read as a review" (cr-s2-node,
+# 2026-11-14). The first N cat-file reads of a path ending SUFFIX time out, or with HOW exit128, exit 128 as git
+# does for a listed blob this clone lacks.
+cat > "$T/gate_slow.py" <<'PY'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import core_path
+core_path.require()
+import common
+repo, ref, cwd, suffix, n = sys.argv[2:7]
+how = sys.argv[7] if len(sys.argv) > 7 else "timeout"
+left = {"n": int(n)}
+real = subprocess.run
+def flaky(argv, *a, **k):
+    if argv[:1] == ["git"] and argv[3:5] == ["cat-file", "blob"] and argv[-1].endswith(suffix) and left["n"] > 0:
+        left["n"] -= 1
+        if how == "exit128":
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: unable to read")
+        raise subprocess.TimeoutExpired(argv, 30)
+    return real(argv, *a, **k)
+common.subprocess.run = flaky
+v = common.spawn_gate(repo, ref, cwd)
+print("refused (%s): %s" % ("final" if v.final else "for now", v.why) if v.why else "ok %s" % v.mark)
+PY
+slow() { python3 "$T/gate_slow.py" "$B/../lib" "$P/demo" "$SN" "$P/node-knowledge" "$1" "$2" "${3:-timeout}"; }
+check "$(slow .review 1)" "ok $NM" "S6: a review read that fails once is tried again, and passes"
+check "$(slow .review 2)" "refused (for now): git could not read docs/handoff/$TODAY-epsilon.review here (git cat-file timed out, twice), so its review cannot be judged yet" \
+  "  one that fails twice: refused for now, never 'does not read as a review' for good"
+check "$(slow epsilon.md 2)" "refused (for now): git could not read docs/handoff/$TODAY-epsilon.md here (git cat-file timed out, twice), so whether docs/handoff/$TODAY-epsilon.review vouches for it cannot be judged yet" \
+  "  a brief read that fails twice: refused for now, never 'the seed does not carry' it"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common._git_blob(sys.argv[2], sys.argv[3], "docs/handoff/none.review"), common._git_blob(sys.argv[2], sys.argv[3], "docs")[1])' "$B/../lib" "$P/demo" "$SN")" \
+  "(None, True, '') True" "  a path the seed's tree lacks, or holds as a folder, is absent: the final refusals stay"
+check "$(slow .review 2 exit128)" "refused (for now): git could not read docs/handoff/$TODAY-epsilon.review here (git cat-file exit 128, twice), so its review cannot be judged yet" \
+  "  a listed blob git will not give (exit 128) is said as such, never 'timed out'"
+mkdir -p "$P/demo/docs"   # an empty folder: git sees nothing new in the fixture
+check "$(python3 "$T/gate.py" "$B/../lib" "$P/demo/docs" "$SN" "$P/demo" "")" "ok $NM" \
+  "  a repo named by a subfolder lists its review from the tree's root: never an open run without its origin"
+git -C "$P/demo" branch -q "$SN-fix" "$SN"
+git -C "$P/demo" commit-tree -p "$SN" -m "fix round" "$(GIT_INDEX_FILE="$T/fix.idx" sh -c 'git -C "$1" read-tree "$2" && printf "a later brief\n" | git -C "$1" hash-object -w --stdin | xargs -I{} git -C "$1" update-index --add --cacheinfo 100644,{},docs/handoff/2099-01-01-epsilon.md && git -C "$1" write-tree' _ "$P/demo" "$SN")" > "$T/fix.sha"
+git -C "$P/demo" update-ref "refs/heads/$SN-fix" "$(cat "$T/fix.sha")"
+check "$(python3 "$T/gate.py" "$B/../lib" "$P/demo" "$SN-fix" "$P/demo" "") | $(python3 "$T/gate.py" "$B/../lib" "$P/demo/docs" "$SN-fix" "$P/demo" "")" "ok $NM | ok $NM" \
+  "  a later fix-round brief at the tip: the seed is found from a subfolder too (its log reads paths from the root), never a final refusal"
+# The listing and the history the gate reads first (spawn-gate-lstree): a git command that times out N times
+# (CMD: ls-tree, log) is no "no review here". From inside the node that was a refusal for good; from an open
+# caller the seed's review went unseen and its run passed as an open one, with no origin marker.
+cat > "$T/gate_unread.py" <<'PY'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import core_path
+core_path.require()
+import common
+repo, ref, cwd, cmd, n = sys.argv[2:7]
+left = {"n": int(n)}
+real = subprocess.run
+def stalled(argv, *a, **k):
+    if argv[:1] == ["git"] and argv[3:4] == [cmd] and left["n"] > 0:
+        left["n"] -= 1
+        raise subprocess.TimeoutExpired(argv, 30)
+    return real(argv, *a, **k)
+common.subprocess.run = stalled
+v = common.spawn_gate(repo, ref, cwd)
+print("refused (%s): %s" % ("final" if v.final else "for now", v.why) if v.why else "ok %s" % v.mark)
+PY
+unread() { python3 "$T/gate_unread.py" "$B/../lib" "$P/demo" "${4:-$SN}" "$1" "$2" "$3"; }
+UW="git could not read the branch here (git ls-tree timed out, twice), so whether it carries a review cannot be judged yet"
+check "$(unread "$P/node-knowledge" ls-tree 99)" "refused (for now): $UW" \
+  "spawn-gate-lstree: a listing that times out, asked from inside the node: refused for now, never 'carries no review' for good"
+check "$(unread "$P/demo" ls-tree 99)" "refused (for now): $UW" \
+  "  from an open caller: refused for now, never an open run without its origin"
+check "$(unread "$P/demo" ls-tree 1) | $(unread "$P/node-knowledge" ls-tree 1)" "ok $NM | ok $NM" \
+  "  a listing that times out once is tried again: the seed passes, its origin read from either caller"
+check "$(unread "$P/demo" log 99)" "refused (for now): git could not read the branch here (git log timed out, twice), so whether it carries a review cannot be judged yet" \
+  "  the seed's history read (seed_commit) that times out, from an open caller: refused for now"
+check "$(unread "$P/demo" ls-tree 0 main) | $(unread "$P/demo" ls-tree 99 main)" "ok None | refused (for now): $UW" \
+  "  an unreviewed branch from an open caller: open with no stall, and refused for now on one, as a review there could count"
 mark; check "$(S zeta --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "--no-start: seeded"
 has "$T/out" "--next --repo $P/demo --origin $NM" "  the start line carries the marker"
 check "$(wc -l < "$T/dispatch.calls" | tr -d ' ')" 0 "  and nothing started"
@@ -179,13 +260,201 @@ check "$(cd "$P/demo" && python3 -c 'import sys; from importlib.machinery import
 check "$(cd "$P/demo" && python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("pk", sys.argv[1]).load_module(); from pathlib import Path; print(m.branch_origin(Path(sys.argv[2]), {"name": "main", "local": True}))' "$B/pickup" "$P/demo")" "None" \
   "  a branch with no .review has none"
 rm "$P/demo/AGENTS.md"; git -C "$P/demo" commit -qam "no contract"
+cp "$P/demo/.claude/workflow.json" "$T/demo-workflow.json"
+printf '{"checkpoint": false}\n' > "$P/demo/.claude/workflow.json"
 mark; check "$(S eta --from node --repo "$P/demo" --file "$T/clean.md")" 1 "a repo dispatch does not take: refused before any write (its seed could never start)"
 has "$T/out" "dispatch does not take demo" "  saying so"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(nothing eta)" "0 none" "  no judge, nothing written"
-printf -- '- physical: none\n' > "$P/demo/AGENTS.md"; git -C "$P/demo" add -A; git -C "$P/demo" commit -qm contract
+cp "$T/demo-workflow.json" "$P/demo/.claude/workflow.json"
+mark; check "$(S eta --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "the workflow restored with no contract file: seeded"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ')" 1 "  the contract-free seed still passes the brief judge"
+has "$T/out" "--next --repo $P/demo --origin $NM" "  its start line keeps the origin marker"
+printf -- '# Test repository\n' > "$P/demo/AGENTS.md"; git -C "$P/demo" add -A; git -C "$P/demo" commit -qm contract
+
+echo "the judge's reason, and the owner's override of its leak (scope-judge-override)"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$T/review.json")" "a generic engineering task" \
+  "a clean seed's review carries the judge's reason"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md")" 1 "a leak without the owner's word: refused as before"
+has "$T/out" "judged a leak by the gate's scope.brief judge: names the Larkspur depot — nothing seeded" "  the refusal names the judge's reason"
+has "$T/out" "saying \"override\" lets \`--override\` pass it (the scan stays a hard stop)" "  and how the owner passes it"
+HD=$HOME; OV="$HD/Library/Caches/run-seed/overrule"; OM="$OV/$CLAUDE_CODE_SESSION_ID"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "--override with no overrule mark: refused (an agent's flag alone)"
+has "$T/out" "this session has none" "  naming the missing word"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(nothing gamma)" "0 none" "  before the judge is asked: no call, nothing written"
+mark; check "$(CWD="$P/demo" S gamma --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "--override without --from: refused"
+has "$T/out" "--override is for --from" "  saying so"
+mkdir -p "$OV"; : > "$OM"; touch -t 202001010000 "$OM"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "a mark from a turn long gone: refused"
+check "$(nothing gamma)" "none" "  nothing written"
+python3 -c 'import json, os, sys; at = json.load(open(sys.argv[1] + ".leak"))["at"]; os.utime(sys.argv[1], (at - 60, at - 60))' "$OM"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "a word said before the leak it would answer: refused (the landing review)"
+has "$T/out" "came before any leak it could answer" "  naming why"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(nothing gamma)" "0 none" "  before the judge is asked"
+: > "$OM"
+mark; check "$(CLAUDE_UNATTENDED=1 S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "an unattended run, a mark present: refused"
+has "$T/out" "an unattended run (CLAUDE_UNATTENDED=1) never has it" "  never the owner's word"
+mark; check "$(S beta --from node --repo "$P/demo" --file "$T/named.md" --override)" 1 "a scan hit with the owner's word: refused, the scan is never overruled"
+has "$T/out" "the brief names confidential scope node" "  by the scan"
+check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(nothing beta) $([ -f "$OM" ] && echo kept)" "0 none kept" "  no judge, nothing written, the mark not spent"
+mark; check "$(GATE_TABLE="$T/no-row.json" S delta --from node --repo "$P/demo" --file "$T/clean.md" --override)" 1 "a judge that could not tell, with the owner's word: refused"
+has "$T/out" "could not be judged" "  no judgment is no pass, override or not"
+check "$(nothing delta) $([ -f "$OM" ] && echo kept)" "none kept" "  nothing written, the mark kept"
+brief leaky3 "the Larkspur depot drops another file"
+mark; check "$(S gamma3 --from node --repo "$P/demo" --file "$T/leaky3.md")" 1 "another brief's leak, refused: its bytes become the leak on record"
+: > "$OM"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "the owner's word for that leak passes no other brief's"
+has "$T/out" "answered another brief's leak (its bytes differ)" "  naming why"
+check "$(nothing gamma) $([ -f "$OM" ] && echo kept)" "none kept" "  nothing written, the mark kept"
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md")" 1 "the leak refused again: its bytes on record"
+: > "$OM"
+GN=claude/laptop/$TODAY-gamma
+mark; check "$(S gamma --from node --repo "$P/demo" --file "$T/leaky.md" --override --no-start)" 0 "a leak with the owner's word this turn: seeded"
+has "$T/out" "the gate's judge said leak, passed on $(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.OWNER_NAME or "the owner")' "$B/../lib")'s word" "  saying the owner passed it"
+git -C "$P/demo" show "$GN:docs/handoff/$TODAY-gamma.review" > "$T/greview.json"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["scan"], d["judge"], d["override"], d["reason"])' "$T/greview.json")" \
+  "clean leak owner names the Larkspur depot" "  its review: scan clean, judge leak, override owner, the judge's reason"
+check "$([ -f "$OM" ] && echo kept || echo spent) $([ -f "$OM.leak" ] && echo kept || echo spent)" "spent spent" "  the mark and its leak record spent: one word, one seed"
+check "$(gate "$GN")" "ok $NM" "  dispatch's gate takes the owner's override as it takes a clean judge"
+# override-intent S1 (the owner's D1-E): the gate's pass says it rests on the owner's override, and the start site's
+# notice names it once, through helm's logbook road (a stand-in API here), with no reason and no brief in it
+cat > "$T/ov.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import core_path
+core_path.require()
+import common
+repo, ref, cwd, act = sys.argv[2:6]
+v = common.spawn_gate(repo, ref, cwd, None)
+if act == "verdict":
+    print(v.why or "pass", (v.override or {}).get("code"), (v.override or {}).get("seed"))
+else:
+    print(common.override_notice(repo, v.override, None, "dispatch") if v.override else "no override")
+PY
+ov() { python3 "$T/ov.py" "$B/../lib" "$P/demo" "$1" "${3:-$P/node-knowledge}" "$2"; }
+GC=$(python3 -c 'import json, sys; h = json.load(open(sys.argv[1]))["judged_sha256"]; print(h[:4] + "-" + h[4:8])' "$T/greview.json")
+check "$(ov "$GN" verdict)" "pass $GC $(git -C "$P/demo" rev-parse "$GN")" "  the verdict says the pass rests on the owner's override: the judged hash's code and the seed"
+check "$(ov "$SN" verdict)" "pass None None" "  a clean judge's pass carries none"
+check "$(ov "$GN" notice)" "override notice $GC: not filed (no helm/logbook-repo value in the config dir); owed, filed again later" "  no logbook here: not filed, said, the start goes on"
+owed() { python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+try:
+    print(" ".join(sorted(json.load(open(common.LOG_DIR / "override-owed.json")))) or "none")
+except OSError:
+    print("none")' "$B/../lib"; }
+check "$(owed)" "$GC" "  and owed on this host: filed again by the daily read, its branch gone or not"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.override_notice(sys.argv[2], {"code": "7f3a-91c2"}, "b", "dispatch", dry=True))' "$B/../lib" "$P/demo")" \
+  "override notice 7f3a-91c2: a dry run files nothing (a real start names it to the owner once)" "  a dry run (dispatch --dry-run, council run --check) files nothing"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+a = common.override_key({"judged_sha256": "n/a", "sha256": "n/a", "x": 1}); b = common.override_key({"judged_sha256": "n/a", "sha256": "n/a", "x": 2})
+print(common.override_key({"judged_sha256": "n/a", "sha256": "0123abcd" + "0" * 56}), a != b, len(a))' "$B/../lib")" "0123-abcd True 9" \
+  "  a judged hash that will not read: the brief's hash, else the review's own bytes, never one shared key"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.override_notice(sys.argv[2], {"code": "1111-2222", "codes": ["1111-2222", "3333-4444"]}, "b", "dispatch", dry=True))' "$B/../lib" "$P/demo")" \
+  "override notice 1111-2222: a dry run files nothing (a real start names it to the owner once); override notice 3333-4444: a dry run files nothing (a real start names it to the owner once)" \
+  "  a seed carrying two override reviews: a notice for each code"
+cat > "$T/gh" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+d = os.path.dirname(os.path.abspath(__file__))
+method, path, body = sys.argv[3], sys.argv[4], sys.stdin.read()
+open(os.path.join(d, "gh.calls"), "a").write("%s %s\n" % (method, path))
+if method == "GET" and path.startswith("/repos/acme/logbook/issues?state=all&labels=override"):
+    import time; time.sleep(0.3); print("[]")   # slow, so threads that do not wait for each other all post
+elif method == "POST" and path == "/repos/acme/logbook/issues":
+    open(os.path.join(d, "gh.posted"), "a").write(json.dumps(json.loads(body)) + "\n")
+    print(json.dumps({"number": 3}))
+else:
+    sys.stderr.write("HTTP 404\n"); sys.exit(1)
+PY
+chmod +x "$T/gh"; mkdir -p "$(cfg_own helm)"; echo acme/logbook > "$(cfg_own helm/logbook-repo)"; echo @sam-test > "$(cfg_own helm/mention)"
+check "$(ASK_GH_API="$T/gh" ov "$GN" notice)" "override notice $GC: filed, logbook issue #3" "  with a logbook: filed once, keyed by its code"
+check "$(owed)" "none" "  filed: no longer owed"
+python3 -c 'import json, sys; d = json.loads(open(sys.argv[1]).readline()); print(d["title"]); print(d["labels"]); print(d["body"])' "$T/gh.posted" > "$T/notice"
+has "$T/notice" "override $GC: passed on the owner's word — demo $GN" "  its title: the code first, the open repo, the branch"
+has "$T/notice" "['override']" "  label override"
+has "$T/notice" "@sam-test" "  led by helm/mention: a phone push"
+has "$T/notice" "override passed on your word — demo $GN, code $GC, seeded " "  the notice's text, as the design words it"
+has "$T/notice" "Not yours: the branch is on origin." "  and what a notice the owner did not ask for means"
+hasnt "$T/notice" "Larkspur" "  never the judge's reason (R14)"
+hasnt "$T/notice" "Task: add a retry" "  never the brief's text (R14)"
+check "$(ASK_GH_API="$T/gh" ov "$GN" notice) $(grep -c POST "$T/gh.calls")" "override notice $GC: named already (#3) 1" "  the next gate's pass: the local record names it, nothing filed twice"
+check "$(ASK_GH_API="$T/gh" ov "$GN" notice "$P/demo") $(grep -c . "$T/gh.posted")" "override notice $GC: named already (#3) 1" "  and from an open caller (a --next of the spawned run)"
+# council's arms judge in threads at once: one filing, every thread the same answer (the core's memo and lock)
+mv "$T/gh.posted" "$T/gh.posted1"   # a code no record holds yet
+check "$(ASK_GH_API="$T/gh" python3 -c 'import sys, threading; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+out = []
+ts = [threading.Thread(target=lambda: out.append(common.override_notice(sys.argv[2], {"code": "aaaa-bbbb"}, "b", "council"))) for _ in range(3)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print(len(set(out)), out[0])' "$B/../lib" "$P/demo") $(grep -c . "$T/gh.posted")" "1 override notice aaaa-bbbb: filed, logbook issue #3 1" \
+  "  three threads on one code: one issue, one answer"
+for site in "$B/dispatch" "$B/dispatch-queue" "$B/harness" "$B/../../wharf/bin/council"; do
+  check "$(grep -c 'override_notice(' "$site")" 1 "  $(basename "$site") files the notice where its spawn gate passed"
+done
+check "$(cd "$T" && mkdir -p acme/slugdir && ASK_GH_API="$T/gh" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+print(common.override_notice("acme/slugdir", {"code": "5555-6666"}, "claude/x/2026-11-20-t", "the daily read"))' "$B/../lib" >/dev/null; tail -1 "$T/gh.posted" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["title"])')" \
+  "override 5555-6666: passed on the owner's word — acme/slugdir claude/x/2026-11-20-t" "  a GitHub slug is never read as a folder the caller stands in"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+def boom(*a): raise KeyError("x")
+common._ov_file = boom
+print(common.override_notice("acme/demo", {"code": "7777-8888"}, "b", "dispatch"))' "$B/../lib") $(owed)" \
+  "override notice 7777-8888: not filed (KeyError); owed, filed again later 7777-8888" "  a notice whose filing raised: said, and owed"
+rm -f "$(cfg_own helm/mention)"
+check "$(ASK_GH_API="$T/gh" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+print(common.override_notice("acme/demo", {"code": "9999-0000"}, "b", "dispatch"))' "$B/../lib")" \
+  "override notice 9999-0000: not filed (no helm/mention value: a notice with no mention pushes nothing); owed, filed again later" \
+  "  a logbook but no mention: nothing filed (it would push nothing and count as named), owed"
+# the fix round (round 3's S3s): a code filed already answers from the local record, keys or none
+check "$(ASK_GH_API="$T/gh" ov "$GN" notice) $(owed)" "override notice $GC: named already (#3) 7777-8888 9999-0000" \
+  "  a code on this host's record with helm/mention gone since: named already, never owed again"
+echo @sam-test > "$(cfg_own helm/mention)"
+ovn() { (cd "$1" && ASK_GH_API="$T/gh" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+print(common.override_notice(sys.argv[2], {"code": sys.argv[3], "seed": sys.argv[4] or None}, None, "dispatch"))' "$B/../lib" "$2" "$3" "${4:-}"); }
+lastitle() { tail -1 "$T/gh.posted" | python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["title"])'; }
+check "$(ovn "$P/demo" . abab-0001 >/dev/null; lastitle)" "override abab-0001: passed on the owner's word — demo (no branch)" \
+  "  a relative checkout path (.): read as that checkout, never a repo named '.'"
+check "$(ovn "$T" no-such-folder abab-0002)" "override notice abab-0002: not filed (no repo to name)" "  a relative name that is no folder and no owner/name: nothing to name"
+BR="$T/brrepo"; git init -q "$BR"; git -C "$BR" commit -q --allow-empty -m base
+git -C "$BR" checkout -q -b claude/x/2026-11-21-moved; git -C "$BR" commit -q --allow-empty -m seed; SEED=$(git -C "$BR" rev-parse HEAD)
+git -C "$BR" commit -q --allow-empty -m "after the seed"; git -C "$BR" checkout -q main
+check "$(ovn "$BR" "$BR" abab-0003 "$SEED" >/dev/null; lastitle)" "override abab-0003: passed on the owner's word — brrepo claude/x/2026-11-21-moved" \
+  "  no branch passed and the tip moved past the seed: the one branch holding it is named"
+git -C "$BR" branch claude/x/2026-11-21-other "$SEED"
+check "$(ovn "$BR" "$BR" abab-0004 "$SEED" >/dev/null; lastitle)" "override abab-0004: passed on the owner's word — brrepo (no branch)" \
+  "  two branches holding the seed: neither is guessed"
+# a checkout with no GitHub origin is owed by its path, which a retry reads back; an entry nothing names is dropped
+oweds() { python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+try:
+    d = json.load(open(common.LOG_DIR / "override-owed.json"))
+except OSError:
+    d = {}
+print(d.get(sys.argv[2], {}).get("repo", "none"))' "$B/../lib" "$1"; }
+rm -f "$(cfg_own helm/mention)"
+ovn "$BR" "$BR" abab-0005 >/dev/null
+check "$(oweds abab-0005)" "$BR" "  a checkout with no GitHub origin, not filed: owed by its path, never by its folder name"
+echo @sam-test > "$(cfg_own helm/mention)"
+python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+p = common.LOG_DIR / "override-owed.json"; d = json.load(open(p)); d["dead-0006"] = {"repo": "demo", "branch": "", "names": [], "at": 0}
+json.dump(d, open(p, "w"))' "$B/../lib"
+rt=$(cd / && ASK_GH_API="$T/gh" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common
+print("\n".join(common._ov_retry_owed(100)))' "$B/../lib")
+check "$(printf '%s\n' "$rt" | grep -c "^override notice dead-0006: owed by 'demo', no GitHub repo and no checkout here: dropped, never filable$") $(oweds dead-0006)" "1 none" \
+  "  an owed entry nothing could file by (a folder name, from before): dropped with one line, never retried daily"
+check "$(printf '%s\n' "$rt" | grep -c '^override notice abab-0005: filed, logbook issue #3$') $(oweds abab-0005) $(lastitle)" \
+  "1 none override abab-0005: passed on the owner's word — brrepo (no branch)" "  the path-owed one: filed by the daily read from anywhere, and no longer owed"
+check "$(grep -c 'dry=dry' "$B/harness") $(grep -c 'start_refusal(self.bp, st, self.repo, dry=self.dry)' "$B/wharf")" "1 1" \
+  "  wharf's dry pass (helm's disarmed tick) hands its dry flag to harness's spawn gate: no notice filed"
+rm -rf "$(cfg_own helm)"
+mark; check "$(S gamma2 --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "a second seed on the spent word: refused"
+# a review that says leak with no override, written by hand: the gate refuses it (the core's _review_verdict)
+FN=claude/laptop/$TODAY-forged
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d.pop("override"); print(json.dumps(d, indent=1))' "$T/greview.json" > "$T/forged.review"
+git -C "$P/demo" branch -q "$FN" "$GN"
+FT=$(GIT_INDEX_FILE="$T/forged.idx" sh -c 'git -C "$1" read-tree "$2" && git -C "$1" hash-object -w "$3" | xargs -I{} git -C "$1" update-index --add --cacheinfo 100644,{},"$4" && git -C "$1" write-tree' _ "$P/demo" "$GN" "$T/forged.review" "docs/handoff/$TODAY-gamma.review")
+git -C "$P/demo" update-ref "refs/heads/$FN" "$(git -C "$P/demo" commit-tree -p "$GN" -m "forged" "$FT")"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(*common.spawn_review_ok(sys.argv[3], sys.argv[2], topic="gamma")[:2])' "$B/../lib" "$P/demo" "$FN")" \
+  "False docs/handoff/$TODAY-gamma.review does not say clean by both the scan and the judge (or the owner's override of the judge)" \
+  "  a leak review with no override: refused by dispatch's gate"
 
 echo "the landing re-review's refusals"
-repo acme-portal workflow; printf -- '- physical: none\n' > "$P/acme-portal/AGENTS.md"
+repo acme-portal workflow; printf -- '# Test repository\n' > "$P/acme-portal/AGENTS.md"
 sed 's/"else": {"repos": \["other-conf"\]/"else": {"repos": ["other-conf", "acme-*"]/' "$CLAUDE_REPOS_JSON" > "$T/glob.json"
 mark; check "$(CLAUDE_REPOS_JSON="$T/glob.json" S iota --from node --repo "$P/acme-portal" --file "$T/clean.md")" 1 "an unregistered repo a confidential glob takes: refused"
 has "$T/out" "acme-portal is in confidential scope else" "  naming the scope"
@@ -214,7 +483,7 @@ has "$T/msg" "Seeded-By: demo/" "  Seeded-By names the repo it runs in, no marke
 # a confidential repo's own page: the lookout seeds beside its branch in that repo, in its scope
 git -C "$P/sec" checkout -q -b "$RB"; echo work > "$P/sec/work.txt"; git -C "$P/sec" add work.txt
 git -C "$P/sec" commit -qm "the run's work"; git -C "$P/sec" checkout -q main
-printf -- '- physical: none\n' > "$P/sec/AGENTS.md"; git -C "$P/sec" add -A; git -C "$P/sec" commit -qm contract
+printf -- '# Test repository\n' > "$P/sec/AGENTS.md"; git -C "$P/sec" add -A; git -C "$P/sec" commit -qm contract
 check "$(CWD="$P/sec" S lookin --file "$T/look.md" --beside "$RB" --repo "$P/sec" --no-start)" 0 "the lookout's seed in a confidential repo, run there: seeded within its scope"
 check "$(git -C "$P/sec" rev-parse "claude/laptop/$TODAY-lookin^")" "$(git -C "$P/sec" rev-parse "$RB")" "  off that run's tip"
 # the cwd keel no longer inherits: a pass started inside a confidential scope, seeding an open repo

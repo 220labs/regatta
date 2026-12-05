@@ -1,7 +1,25 @@
 # The limits `regatta limit` changes live (modules/regatta/libexec/limit; live-limits, 2026-11-01): a key, its shape
-# (`host`, a line per host; `*` where a `*:` line serves a host without one; `plain`, one value), its default here,
+# (`host`, a line per host; `*` where a `*:` line serves a host without one; `plain`, one value; `project`, a line per
+# project with `*:` for the rest), its default here,
 # and its trial read, run from this folder on a scratch config dir that holds only the value tried: it must print the
 # value back, as the key's own reader reads it, or the value is refused. A new limit adds its line, with a case.
 # ci-runner-limits is a Linux runner's container cap, read by `ci-provider --runner install` on the Mac that installs
 # (free CI S6): a new value reaches the runner at its next install, which writes the unit.
+# A `repository` line's fourth column is no trial read: it is the adapter the core runs as `<it> REPO --limit VERB`,
+# and its value lives in a GitHub repository variable, never in a host's config (framework overhead S9).
 wharf/ci-runner-limits  plain  cpus=3,memory=12g  bin/ci-provider --runner limits
+# Repository variables, reached through ci-provider rather than a host's live layer.
+wharf/check-timeout  repository  120  bin/ci-provider --key check-timeout
+wharf/ci-share-jobs  repository  2  bin/ci-provider --key ci-share-jobs
+# review-gate's two size thresholds (docs/overhead-roi-2026-11-16.md S5; constants in its source until then, D7's 100
+# and 1,000): under `one` inserted lines one whole round on every path (bar a judge's or a leak gate's own file at 100
+# lines or more, D2-B) and one reviewer off the judges' paths; from `xhigh` the reviewer at xhigh. A gated path's top
+# effort, a principal build and the week's rules are review-gate's code, which no value here reaches. Read at each plan,
+# lane and merge for the repo's project; a value that does not read is the defaults, said on stderr.
+# group: overhead
+# bounds: one 0-300, xhigh 300-5000, one never above xhigh
+wharf/review-tiers  project  one=100,xhigh=1000  bin/review-gate limit wharf/review-tiers --project {project}
+# the review loop's bug-filing cap (docs/issue-loop-2026-11-21.md S2, S4, R4): at most this many quiet logbook issues
+# per review loop (`todo-md file --loop`), class A first, the rest one line each in one comment on its first; read at
+# each loop; a value that does not read as 1 to 999 is the default, 3, said on stderr.
+wharf/bug-file-max  plain  3  bin/todo-md limit wharf/bug-file-max

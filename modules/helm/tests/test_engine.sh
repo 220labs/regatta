@@ -32,7 +32,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "89" "the proof ran every case (89)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "110" "the proof ran every case (110)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included
@@ -53,6 +53,7 @@ d = {"at": now, "here": "node-1",
      "hosts": {"node-1": row("node-1", now - 60 - age, source="here"), "node-2": row("node-2", now - 120 - age)},
      "queue": {"entries": [{"qid": "fleet:tide-s4", "topic": "tide-s4", "repo": "tide", "state": "queued", "priority": "normal", "kind": "step",
                             "host": "", "prefer": "", "queued_at": now - 900 - age, "attempts": 0, "needs": [], "after": [], "refused_by": {},
+                            "start_hold": "held: below the start floor (high)", "start_hold_on": "node-1",
                             "args": ["--secret"], "note": "a caller's note", "caller": "acct-a@node-1", "env": {"TOKEN": "x"}}],
                "dropped": 0, "fence_unreadable": False, "unreadable": False},
      "logins": [{"label": "acct-a", "eligible": True, "primary": True, "parked": False, "why": "week 40% < 90%", "sampled": now - 240 - age,
@@ -63,6 +64,7 @@ if mode == "newrun":
     d["hosts"]["node-2"]["runs"].append({"topic": "dock-s2", "repo": "dock", "login": "acct-a", "started": now - 30, "state": "busy"})
 if mode == "path":
     d["hosts"]["node-2"]["headroom"]["reason"] = "memory unreadable (FileNotFoundError: /srv/fx-owner/.local/x) see https://example.invalid/a"
+    d["queue"]["entries"][0].update(host="node-1", pin_kind="typed", pin_why="live key at /srv/fx-owner/key")
 if mode == "guarded":   # the suite's guarded repo (config_fixture.sh), in no confidential scope: hosts keeps it, helm must not
     d["hosts"]["node-2"]["runs"].append({"topic": "plan-s3", "repo": "transcripts", "login": "acct-a", "started": now - 30, "state": "busy"})
     d["queue"]["entries"].append({"qid": "fleet:plan-s4", "topic": "plan-s4", "repo": "transcripts", "state": "queued", "priority": "normal", "kind": "step",
@@ -119,6 +121,8 @@ export HELM_HOSTS="$T/hosts-stub.py" HELM_OPS="$T/ops-stub.py" STUB_MODE="$T/mod
 echo ok > "$T/mode"
 printf '%s' '{"reserve": 0.2, "accounts": {"gh": {"provider": "github", "user": "acct-user", "month_minutes": 3000, "week_share": 0.35}, "cc": {"provider": "circleci", "org_slug": "gh/acct-org", "month_credits": 30000}}}' > "$T/config/lighthouse/ci-budgets.json"
 python3 "$T/engine.py" "$B" doc > "$T/doc.json" 2>"$T/doc.err" || { echo "  FAIL engine_state raised: $(tail -3 "$T/doc.err")"; fails=$((fails+1)); }
+check "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["hosts"]["queue"]["entries"][0]; print(e.get("start_hold"), e.get("start_hold_on"))' "$T/doc.json")" \
+  "held: below the start floor (high) node-1" "the board field allowlist carries the floor hold and its host"
 cat > "$T/read.py" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); blob = json.dumps(d)
@@ -134,8 +138,8 @@ check "$(python3 "$T/read.py" "$T/doc.json" 2>&1)" "ok ok ok off ok True True Tr
   "every source read: its state and its own at; no session, path, email, home, env, same_as, arg, note, caller, budget user or org, desk why, url, scope or slug passes; a run keeps its topic, repo, login, state and start; the history its samples"
 echo path > "$T/mode"
 python3 "$T/engine.py" "$B" doc > "$T/doc2.json" 2>/dev/null
-check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["hosts"]["hosts"]["node-2"]["headroom"]["reason"]; print("/home" not in r and "https" not in r and "<path>" in r)' "$T/doc2.json" 2>&1)" "True" \
-  "a path or an address in a text that passes is cut to <path>"
+check "$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1]))["hosts"]; r=doc["hosts"]["node-2"]["headroom"]["reason"]; pw=doc["queue"]["entries"][0]["pin_why"]; print("/home" not in r and "https" not in r and "<path>" in r and pw == "live key at <path>")' "$T/doc2.json" 2>&1)" "True" \
+  "a path or an address in a text that passes (including pin_why) is cut to <path>"
 echo fail > "$T/mode"
 python3 "$T/engine.py" "$B" doc > "$T/doc3.json" 2>/dev/null
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["hosts"], d["sources"]["hosts"]["state"], d["sources"]["ops"]["state"])' "$T/doc3.json" 2>&1)" "None unread ok" \
@@ -211,6 +215,8 @@ check "$(python3 "$T/umbrella.py" "$B" 2>&1 | tail -1)" "['reef'] {'deadman': 1}
   "a card whose repo a confidential scope lists, under an umbrella scope ops named first: counted, never listed; a guarded list that does not read counts every card"
 check "$(PLAN_NO_HOSTS=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; e = h.engine_state({}); print(e["sources"]["hosts"]["state"], e["hosts"])' "$B" 2>&1 | tail -1)" "off None" \
   "no hosts tool on this host: the hosts source off, said apart from a read that failed"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; q = h.engine_pick({"entries": [{"qid": "fleet:x", "state": "relayed", "ran_on": "host-a", "relayed_at": 7, "args": ["--note", "x"]}], "relayed": 1}, h.ENGINE_ALLOW["hosts"]["queue"]); e = q["entries"][0]; print(e.get("ran_on"), e.get("relayed_at"), "args" in e, q.get("relayed"))' "$B" 2>&1 | tail -1)" "host-a 7 False 1" \
+  "a relayed entry's ran_on and relayed_at, and the queue's relayed count, pass the page's allowlist (ask-resume-road S1); its args never"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; print(h._scalar("fetch git" + "@" + "example.org:o/r.git failed"), "|", h._scalar("as owner" + "@" + "hostb"), "|", h._scalar("x;/var/x"))' "$B" 2>&1 | tail -1)" "fetch <url> failed | as <address> | x;<path>" \
   "the second scrub is hosts' own: a git remote, a bare user at host and a path after any punctuation are cut"
 cat > "$T/sigmove.py" <<'PY'
@@ -276,11 +282,11 @@ eng = json.loads((d / "engine.json").read_text())
 page = (d / "index.html").read_text()
 snap = re.findall(r'<script type="application/json" id="engine-snapshot">(.*?)</script>', page, re.S)
 print(sorted(eng["sources"]) == ["alarms", "budgets", "hosts", "intake", "ops"], len(snap) == 1 and json.loads(snap[0]) == eng,
-      "window.ENGINE_ADAPT" in page and "window.ENGINE_VIEW" in page and ".eroom" in page, h.BOARD_DEPLOYED == ("index.html", "state.json", "engine.json"),
+      "window.ENGINE_ADAPT" in page and "window.ENGINE_VIEW" in page and ".eroom" in page, h.BOARD_DEPLOYED == ("index.html", "state.json", "engine.json", "backlog.json"),
       "{{ENGINE" not in page)
 PY
 check "$(python3 "$T/overview.py" "$B" 2>&1 | tail -1)" "True True True True True" \
-  "overview() writes engine.json with its five sources, inlines it as the page's first document with the adapter, the view and its rules, and deploys the three files"
+  "overview() writes engine.json with its five sources, inlines it as the page's first document with the adapter, the view and its rules, and includes the backlog in the deployed files"
 
 echo "the Engine room under headless Chrome: 1440, 720 and a true 390, both themes, both roads"
 cat > "$T/fixture.js" <<'JS'
@@ -340,8 +346,8 @@ PY
 python3 "$T/frames.py" "$B" "$T/engine.json" "$T/frames" "$TD/engine_selftest.js" > "$T/frames.out" 2>&1
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "248" \
-  "every frame posted every read (35 per press frame, 38 on the token road)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "255" \
+  "every frame posted every read (36 per press frame, 39 on the token road)"
 
 echo
 skipped=$(grep -q "^SKIP" "$T/frames.out" && echo " (the render cases skipped: $(sed -n "s/^SKIP //p" "$T/frames.out" | head -1))")

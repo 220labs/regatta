@@ -76,8 +76,6 @@ cat > "$T/doc.md" <<'EOF'
 ## Open feedback
 EOF
 
-# the fixture in a physical: none checkout, so its items are tiered by their own lines (a doc in no checkout holds them all)
-git -C "$T" init -q 2>/dev/null; echo "- physical: none" > "$T/AGENTS.md"
 
 echo "the seam"
 "$B/keel" build "$T/doc.md" -o "$T/page.html" > /dev/null; check "$?" "0" "the page builds"
@@ -101,6 +99,29 @@ has "$T/page.html" '<button type="button" class="opt rec" data-letter="A"><span 
 has "$T/page.html" '<span class="tier held" title="held — only yolo would take it; your pick asks for its confirm (money)"><span class="tb" data-buoy="held"></span>held · money</span>' "the tier as a buoy and the words"
 has "$T/page.html" '<div class="opts grid" role="group" title="Options for D2" style="--cols:2">' "four short options side by side, two across"
 has "$T/page.html" '<textarea id="ans-D1" rows="2" hidden></textarea>' "the hidden answer box Save reads, empty"
+check "$(python3 - "$B/keel" "$T/doc.md" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+loader = SourceFileLoader("feedback_merge", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = m
+loader.exec_module(m)
+text = m.Path(sys.argv[2]).read_text().split("## Open feedback")[0].rstrip() + "\n"
+before = [(i["id"], i["answer"], i["recommended"]) for i in m.parse(text)[1]]
+for marker in ("", "## Open feedback\n", "**Open feedback.** Anything else\n", "## Feedback from the owner\n"):
+    src = text + ("\n" + marker if marker else "")
+    out, rep = m.merge(src, {"items": {}, "feedback": "More context.\n\nA new paragraph."}, today="2026-11-24")
+    assert rep["feedback"] and not rep["changed"] and not rep["reopened"]
+    assert [(i["id"], i["answer"], i["recommended"]) for i in m.parse(out)[1]] == before
+    assert out.count("**%s, 2026-11-24:** More context." % m.OWNER) == 1
+    assert len(m.feedback_markers(out.splitlines(), m.fenced(out.splitlines()))) == 1
+    again, _ = m.merge(out, {"items": {}, "feedback": "Another Save"}, today="2026-11-25")
+    assert again.count("## Open feedback") == (0 if marker and not marker.startswith("## Open feedback") else 1)
+    assert again.index("More context.") < again.index("Another Save")
+print("PASS")
+PY2
+)" "PASS" "doc-only feedback uses Course merge: one section, owner/date attribution, successive Saves, no answer or reopen"
 has "$T/page.html" '<textarea id="free-D5" rows="2" placeholder="In your words — instead of a letter" title="Your answer to D5, in your words">B — fewer words</textarea>' "a worded answer shows in the words row…"
 lacks "$T/page.html" 'class="opt pick" data-letter="B"' "…and picks no letter"
 has "$T/page.html" '<span>Recommended: A if the probe shows under 3 s, else B <em>— conditional, so no mode takes it</em></span>' "a conditional pick shown whole, said why no mode takes it"
@@ -120,19 +141,28 @@ lacks "$T/bare.html" 'id="free-D1"' "…with no words row nothing would read"
 lacks "$T/bare.html" 'id="take-D1"' "…and no Take, nor Accept all, whose guard is the component's"
 lacks "$T/bare.html" 'id="acceptall"' "…(Accept all)"
 
-# the repo's physical: line, where the doc has a checkout: a repo that acts on the real world holds every plain pick
-for c in phys none; do
-  mkdir -p "$T/$c/docs"; git -C "$T/$c" init -q 2>/dev/null; cp "$T/doc.md" "$T/$c/docs/d.md"
-  if [ "$c" = phys ]; then echo "- physical: the garage door" > "$T/$c/AGENTS.md"; else echo "- physical: none" > "$T/$c/AGENTS.md"; fi
-  "$B/keel" build "$T/$c/docs/d.md" -o "$T/$c.html" > /dev/null
-done
-check "$(grep -oE 'id="card-D[12]"[^>]*data-tier="[a-z]+" data-cls="[a-z ]*"' "$T/phys.html" | sed -E 's/.*card-(D[0-9]).*tier="([a-z]+)" data-cls="([a-z ]*)"/\1:\2:\3/' | tr '\n' ' ')" \
-  "D1:held:physical D2:held:physical " "a doc in a physical repo: its plain picks held, as dnd holds them"
-check "$(grep -oE 'id="card-D[12]"[^>]*data-tier="[a-z]+"' "$T/none.html" | sed -E 's/.*card-(D[0-9]).*tier="([a-z]+)"/\1:\2/' | tr '\n' ' ')" \
-  "D1:safe D2:irreversible " "…and in a physical: none repo, tiered by their own lines"
+# A doc with no checkout is tiered by its decision lines.
 cp "$T/doc.md" "$O/d.md"; "$B/keel" build "$O/d.md" -o "$O/d.html" > /dev/null
-check "$(grep -oE 'id="card-D[12]"[^>]*data-tier="[a-z]+" data-cls="[a-z ]*"' "$O/d.html" | sed -E 's/.*card-(D[0-9]).*tier="([a-z]+)" data-cls="([a-z ]*)"/\1:\2:\3/' | tr '\n' ' ')" \
-  "D1:held:physical D2:held:physical " "…and a doc in no checkout holds them too, as yolo --dnd does (fail-closed)"
+check "$(grep -oE 'id="card-D[12]"[^>]*data-tier="[a-z]+"' "$O/d.html" | sed -E 's/.*card-(D[0-9]).*tier="([a-z]+)"/\1:\2/' | tr '\n' ' ')" \
+  "D1:safe D2:irreversible " "a doc in no checkout uses its own reversible marks"
+check "$(python3 - "$B/keel" "$T/doc.md" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader as L
+from unittest.mock import patch
+m = L("compat", sys.argv[1]).load_module()
+text = m.Path(sys.argv[2]).read_text()
+lines, items, _ = m.parse(text)
+with patch.object(m.Path, "read_text", side_effect=AssertionError("contract read")), \
+     patch.object(m, "git", side_effect=AssertionError("checkout read")):
+    old = m.doc_physical(m.Path("/absent/docs/d.md"))
+    print(old == "- physical: none", m.dnd_held(items[0], lines, old) is None,
+          m.dnd_held(items[0], lines, object()) is None)
+print(all(f("/absent") == "- physical: none" for f in (m.checkout_physical, m.contract_physical, m.page_physical)),
+      m.decision_tier(items[0], lines, False) == m.decision_tier(items[0], lines),
+      m.build(text, "d.md", draw=False, physical=False) == m.build(text, "d.md", draw=False))
+PY2
+)" "True True True
+True True True" "older Wharf's and helm's helpers and physical arguments stay inert, without reading a checkout or contract"
 lacks "$T/page.html" 'id="take-D4"' "no Take on a decision R refuses (the owner's own: conditional)"
 lacks "$T/page.html" 'id="take-D5"' "…nor on an unmarked one"
 has "$T/page.html" 'id="take-D1"' "…while a plain pick has it"
@@ -165,10 +195,45 @@ cat > "$T/old.md" <<'EOF'
   ➤ Recommended: A
 
   ➤ Answer:
+
+- **D3 — Cap park: the build stopped at its cap** (no Recommended line, by design).
+  - A — one more fix round
+  - B — split and redo
+  - C — stop here
+
+  | | Gets | Costs or risks | Outcome when |
+  | --- | --- | --- | --- |
+  | A | the findings fixed | one more run | when its loop ends |
+  | B | a step that fits | a design pass | at the redesign |
+  | C | nothing spent | findings stay open | never |
+
+  Reversible: no
+
+  ➤ Answer:
+
+- **D4 — Old: an architect's pre-filled letter** (before 2026-10-04's shape).
+  - A — one
+  - B — two
+
+  ➤ Answer: B
+
+- **D5 — Cap park: the owner's letter from the page** (no Recommended line, by design).
+  - A — one more fix round
+  - B — split and redo
+
+  ➤ Answer: B
 EOF
 "$B/keel" build "$T/old.md" -o "$T/old.html" > /dev/null
 check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); c=re.search(r"<section class=\"dq[^\"]*\" id=\"card-D1\".*?</section>", h, re.S).group(0); print(len(re.findall(r"<div class=\"opt\" data-at=", c)), c.count("data-letter="))' "$T/old.html")" "2 0"   "a pre-filled decision's options stay anchored lines a note can take, never picks that would replace its answer"
 has "$T/old.html" '<span class="what">keep --fast on, per the note and always</span>' "a folded decision's pick reads as plain text, its Markdown off"
+# an older-shape item with nothing pre-filled (build-review's Cap park and Redesign? items) draws its options as picks
+# (cap-answer-on-page, 2026-11-24): its tier stays yours, so no mode takes it, and its table folds into the buttons
+check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); c=re.search(r"<section class=\"dq[^\"]*\" id=\"card-D3\".*?</section>", h, re.S).group(0); print(" ".join(re.findall(r"data-letter=\"([A-Z])\"", c)), re.search(r"data-tier=\"(\w+)\"", c).group(1), re.search(r"data-cls=\"([\w ]+)\"", c).group(1), c.count("class=\"tro\""), "chip-D3\">open" in c)' "$T/old.html")" \
+  "A B C yours no pick 3 True" "an empty old-shape box with options: buttons A B C, tier yours, its trade-offs folded in, the chip open"
+# round 4's verifier: a lone letter is a pick only on build-review's own items; an older doc's pre-filled letter keeps
+# main's card, its options anchored lines and no buttons
+check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); c=lambda i: re.search(r"<section class=\"dq[^\"]*\" id=\"card-%s\".*?</section>" % i, h, re.S).group(0); print(c("D4").count("data-letter="), " ".join(re.findall(r"data-letter=\"([A-Z])\"", c("D5"))))' "$T/old.html")" \
+  "0 A B" "a pre-filled lone letter on an older item: no buttons; on a Cap park item: its buttons"
 cat > "$T/two.md" <<'EOF'
 # Two runs
 
@@ -189,6 +254,342 @@ EOF
 "$B/keel" build "$T/two.md" -o "$T/two.html" > /dev/null
 check "$(python3 -c 'import sys; h=open(sys.argv[1]).read(); print(h.count("id=\"free-D1\""), h.index("id=\"free-D1\"") > h.rindex("title=\"Options for D1\""))' "$T/two.html")" "1 True" \
   "options in two runs: one words row, in the last group (the owner's words last)"
+# …and a trade-offs table under the first run folds into the first run's buttons only (the third landing review)
+awk '{print} /^  - B — the second$/ {print ""; print "  | | Gets | Costs or risks | Outcome when |"; print "  | --- | --- | --- | --- |"; print "  | A | one road | slower | at the landing |"; print "  | B | two roads | dearer | after S1 |"}' "$T/two.md" > "$T/two-trade.md"
+"$B/keel" build "$T/two-trade.md" -o "$T/two-trade.html" > /dev/null
+check "$(grep -o 'class="tro"' "$T/two-trade.html" | wc -l | tr -d ' ') $(grep -o 'class="opt[a-z ]*traded"' "$T/two-trade.html" | wc -l | tr -d ' ') $(grep -c 'one road' "$T/two-trade.html")" "2 2 1" \
+  "options in two runs: the trade-offs rows fold into the first run's buttons only, never the sub-question's"
+
+echo "the trade-offs table (d-tradeoffs, 2026-11-08)"
+cat > "$T/trade.md" <<'EOF'
+# Trade-offs
+
+## Decisions
+
+- **D1 — Gate or key** (the builder host shows no sessions).
+  - A — gate now
+  - B — key at once
+  - C — leave it
+
+  | | Gets | Costs or risks | Outcome when |
+  | --- | --- | --- | --- |
+  | A | a gate that fails closed | nothing shows until the probe | after S1's probe |
+  | **B** | sessions visible | a key before its probe | at the landing |
+  | C — leave it | nothing to build | no sessions | never |
+
+  Reversible: yes
+
+  ➤ Recommended: B
+
+  ➤ Answer:
+
+- **D2 — No table**
+  - A — the first
+  - B — the second
+  - C — the third
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+- **D3 — A table that names no option**
+  - A — the first
+  - B — the second
+
+  | | Gets | Outcome when |
+  | --- | --- | --- |
+  | A | one | now |
+  | Z | two | later |
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+EOF
+"$B/keel" build "$T/trade.md" -o "$T/trade.html" > /dev/null
+card() { python3 -c 'import re,sys; print(re.search(r"<section class=\"dq[^\"]*\" id=\"card-%s\".*?</section>" % sys.argv[2], open(sys.argv[1]).read(), re.S).group(0))' "$T/trade.html" "$1"; }
+card D1 > "$T/trade-D1"; card D2 > "$T/trade-D2"; card D3 > "$T/trade-D3"
+check "$(grep -o 'class="opt[a-z ]*traded"' "$T/trade-D1" | wc -l | tr -d ' ') $(grep -c '<table' "$T/trade-D1")" "3 0" "each row drawn in its option's button, the table not again under them"
+has "$T/trade-D1" '<span class="tro" data-at="13" data-q="| C — leave it | nothing to build | no sessions | never |" data-row="B"><span class="trc"><span class="trl">Gets</span><span class="trv">sessions visible</span></span><span class="trc"><span class="trl">Costs or risks</span><span class="trv">a key before its probe</span></span><span class="trc when"><span class="trl">Outcome when</span><span class="trv">at the landing</span></span></span></button>' \
+  "…B's row beside B (a bold letter read as B), its outcome cell marked"
+lacks "$T/trade-D1" 'opts grid' "…and three short options with trade-offs stack as rows, never side by side"
+check "$(grep -c 'traded\|class="tro"' "$T/trade-D2") $(grep -c 'opts grid' "$T/trade-D2")" "0 1" "an item without a table renders as before: no trade-offs, its short options side by side"
+check "$(grep -c 'traded' "$T/trade-D3") $(grep -c '<table' "$T/trade-D3")" "0 1" "a table with a row that names no option stays a table, under the options"
+# each folded row keeps the anchor its table row had (the first landing review): a note under the table, by the row's
+# first cell, and the same spacesheep ids, so a comment on a row survives the fold
+check "$(python3 - "$B/keel" "$T/trade.md" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("trade_anchor", sys.argv[1]).load_module()
+_, _, _, _, ctx = m.page_parts(open(sys.argv[2]).read(), page=True, draw=False)
+print(13 in ctx["anchors"], sorted(v["row"] for v in ctx["ss"].values() if v["at"] == 13))
+PY
+)" "True ['A', 'B', 'C — leave it']" "…each row still anchored as a table row: a note under the table, its spacesheep id kept"
+# the second landing review: an empty row is still drawn with its id, ids are taken in page order, a per-option cost
+# table above the trade-offs table never stands for it, and a tap on a folded row notes it only on the option already picked
+sed -e 's/^  | B | sessions visible | a key before its probe | at the landing |$/  | B | | | |/' "$T/trade.md" > "$T/trade-empty.md"
+awk '{print} /^  - C — leave it$/ {print ""; print "  | | Cost (list) | Effective |"; print "  | --- | --- | --- |"; print "  | A | $1 | $1 |"; print "  | B | $2 | $2 |"}' "$T/trade.md" > "$T/trade-cost.md"
+check "$(python3 - "$B/keel" "$T/trade-empty.md" "$T/trade.md" "$T/trade-cost.md" <<'PY'
+import re, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("trade_ids", sys.argv[1]).load_module()
+out = []
+for f in sys.argv[2:]:
+    lines, items, _, parts, ctx = m.page_parts(open(f).read(), page=True, draw=False)
+    html = "".join(p if isinstance(p, str) else "" for p in parts)
+    on_page = re.findall(r'data-ss-id="([^"]+)"', html)
+    out.append("%s %s" % (all(i in on_page for i in ctx["ss"]), [i for i in on_page if i in ctx["ss"]] == list(ctx["ss"])))
+d1 = re.search(r'<section class="dq[^"]*" id="card-D1".*?</section>', html, re.S).group(0)
+out.append("%d %d" % (d1.count("Outcome when"), d1.count("<table")))
+print(" | ".join(out))
+PY
+)" "True True | True True | True True | 3 1" "an empty row keeps its id on the page, ids in page order, and the trade-offs table folds past a cost table above it"
+has "$T/trade.html" 'var tro = t.closest(".opt .tro[data-at]"), ob = tro && tro.closest("button.opt");' "a tap on a folded row's cells notes it only on the option already picked; elsewhere it picks"
+has "$T/trade.html" 'if (tro && main.contains(tro) && ob && ob.classList.contains("pick")) {' "…the gate reads the option's pick"
+has "$T/trade.html" 's.querySelectorAll("button.opt[data-letter]").forEach(function(x){ x.classList.toggle("pick", x === b); });' "…and a page without the component moves the pick with its box, so the gate reads the answer there too"
+has "$T/trade.html" 'else if (el.closest("button.opt")) { var g = el.closest(".opts"); g.parentNode.insertBefore(box, g.nextSibling); }' "…and its note box goes under the options, never inside a button"
+printf '{"items": {"D1": "B", "D3": "A"}, "feedback": ""}' > "$T/trade.json"
+cp "$T/trade.md" "$T/trade-saved.md"
+"$B/keel" merge "$T/trade-saved.md" "$T/trade.json" --write > /dev/null
+grep '^  |' "$T/trade.md" > "$T/tables-before"
+grep '^  |' "$T/trade-saved.md" > "$T/tables-after"
+check "$(diff "$T/tables-before" "$T/tables-after" > /dev/null && echo same) $(grep -c '^  B$' "$T/trade-saved.md")" "same 1" \
+  "a Save round trip leaves both tables byte-identical, the answer written under ➤ Answer:"
+
+echo "option boundaries shared by parse, Course buttons and lint"
+python3 - "$B/keel" <<'PY' || fails=$((fails+1))
+import sys
+from html.parser import HTMLParser
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+
+m = SourceFileLoader("option_boundaries", sys.argv[1]).load_module()
+
+class Buttons(HTMLParser):
+    def __init__(self, markup):
+        super().__init__()
+        self.letters = []
+        self.picked = []
+        self.feed(markup)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "button" and "data-letter" in attrs:
+            self.letters.append(attrs["data-letter"])
+            if "pick" in attrs.get("class", "").split():
+                self.picked.append(attrs["data-letter"])
+
+choices = "  - A — first\n  - B — second\n"
+shapes = {
+    "context bullets": "  - context one\n  - context two\n" + choices,
+    "loose context bullets": "  - context one\n  - context two\n\n" + choices,
+    "nested context": "  - context\n    - nested context\n" + choices,
+    "deeper options": "  - context\n" + choices.replace("  -", "    -"),
+    "paragraph": "  Some context.\n\n" + choices,
+    "table": "  | Context | Value |\n  | --- | --- |\n  | cost | small |\n\n" + choices,
+    "bold letters": choices.replace("A —", "**A** —").replace("B —", "**B** —"),
+    "wrapped option": choices.replace("first\n", "first\n    wrapped text\n"),
+    "top-level options": choices.replace("  -", "-"),
+    "plain options": choices.replace("  - ", "  "),
+    "fenced code": "  ```sh\n  echo example\n  ```\n\n" + choices,
+    "fence after list": "  - context\n  ```sh\n  echo example\n  ```\n" + choices,
+    "fenced fake choices": "  ~~~~md\n  - **D9 — Example.**\n" + choices + "  ~~~\n  ~~~~\n" + choices,
+}
+tail = "\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+for name, body in shapes.items():
+    for marker in ("-", "1."):
+        text = "# Choices\n\n%s **D1 — Pick one.** Context.\n%s%s" % (marker, body, tail)
+        lines, items, _ = m.parse(text)
+        assert len(items) == 1, (name, items)
+        it = items[0]
+        assert it["shape"] == "new", name
+        parsed = [letter for letter, _ in it["options"]]
+        rendered = Buttons(m.decision_html(it, {"lines": lines, "anchors": {}})).letters
+        page = Buttons(m.build(text, "choices.md", draw=False)).letters
+        assert parsed == rendered == page == ["A", "B"], (name, marker, parsed, rendered, page)
+        assert not m.lint(text, strict=True)[0], (name, m.lint(text, strict=True)[0])
+        merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+        assert body in merged and m.parse(merged)[1][0]["answer"] == "B", name
+    print("  ok   %s: parsed options = component buttons = Course buttons; lint and Save" % name)
+
+# Fences in the space after Recommended also keep source examples out of the choices.
+text = "- **D1 — Pick one.**\n  ➤ Recommended: A\n\n" + shapes["fenced fake choices"] + "\n  ➤ Answer:\n"
+assert [l for l, _ in m.parse(text)[1][0]["options"]] == ["A", "B"]
+assert not m.lint(text)[0]
+# No Answer marker yet: the author still gets all of the choices on the page.
+text = "- **D1 — Pick one.**\n  ➤ Recommended: A\n\n" + choices
+assert Buttons(m.build(text, "choices.md", draw=False)).letters == ["A", "B"]
+assert not m.lint(text)[0]
+
+# Missing Answer markers must not move the item boundary past its replies. Keep the
+# choices on either side of Recommended, and the explicit-Answer forms as controls.
+for before_rec in (True, False):
+    author = "- **D1 — Pick one.**\n" + (choices if before_rec else "")
+    author += "\n  Reversible: yes\n\n  ➤ Recommended: A\n\n" + ("" if before_rec else choices)
+    for has_answer in (False, True):
+        for reply in ("Reopened", "Done"):
+            text = author + ("\n  ➤ Answer:\n" if has_answer else "") + "\n  > **%s.** Reviewed.\n" % reply
+            lines, items, _ = m.parse(text)
+            it = items[0]
+            case = (before_rec, has_answer, reply)
+            assert it["end"] <= next(k for k, line in enumerate(lines) if "> **" in line), case
+            assert m.replied(it, lines), case
+            assert m.reopened(it, lines) == (reply == "Reopened"), case
+            assert m.answered(it, lines) == (reply == "Done"), case
+            assert m.decision_tier(it, lines)[0] == ("yours" if reply == "Reopened" else "safe"), case
+            held = m.dnd_held(it, lines)
+            assert (held is not None and held.startswith("reopened")) if reply == "Reopened" else held is None, case
+            assert [letter for letter, _ in it["options"]] == ["A", "B"], case
+            assert Buttons(m.build(text, "choices.md", draw=False)).letters == ["A", "B"], case
+            merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+            assert "  > **%s.** Reviewed." % reply in merged, case
+print("  ok   missing and explicit Answer markers preserve Reopened holds and Done status with either option placement")
+
+# Source inside an old-shape item stays in its body; trailing replies stay outside it.
+source = "  ```md\n  > **Reopened.** Example only.\n  ```\n"
+for reply in ("Done", "Reopened"):
+    text = "- **D1 — Review the source.** Context.\n\n" + source + "\n  > **%s.** Reviewed.\n" % reply
+    lines, items, _ = m.parse(text)
+    it = items[0]
+    assert it["shape"] == "old" and it["answer_line"] is None and it["rec_line"] is None
+    assert source.strip() in it["body"]
+    assert it["end"] <= len(lines) - 2
+    assert m.replied(it, lines)
+    assert m.answered(it, lines) == (reply == "Done")
+    assert m.reopened(it, lines) == (reply == "Reopened")
+print("  ok   old-shape items retain fenced source and trailing Done/Reopened replies")
+
+# A quote followed by an explicit Answer is context, not a trailing reply boundary.
+for before_rec in (True, False):
+    text = "- **D1 — Pick one.**\n" + (choices if before_rec else "")
+    text += "\n  Reversible: yes\n\n  ➤ Recommended: A\n\n" + ("" if before_rec else choices)
+    text += "\n  > Quoted context.\n\n  ➤ Answer: B\n"
+    lines, items, _ = m.parse(text)
+    assert items[0]["answer"] == "B"
+    assert Buttons(m.build(text, "choices.md", draw=False)).picked == ["B"]
+    assert not m.lint(text, strict=True)[0]
+    merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+    assert merged == text and merged.count("➤ Answer:") == 1
+print("  ok   quoted context before an explicit Answer preserves its selected choice and Save adds no marker")
+
+for later in ("  ```md\n  ➤ Answer: B\n  ```\n",
+              "- **D2 — Another item.**\n  ➤ Answer: B\n",
+              "## Another section\n➤ Answer: B\n"):
+    text = "- **D1 — Pick one.**\n" + choices + "\n  ➤ Recommended: A\n\n  > **Reopened.** Reviewed.\n\n" + later
+    lines, items, _ = m.parse(text)
+    assert items[0]["answer_line"] is None and m.reopened(items[0], lines)
+print("  ok   Answer examples in fences and markers past item boundaries never swallow a reopen")
+
+# A plain quote is context, never a reply: only a bold-led one (`> **Done.**`) ends an item.
+text = "- **D1 — Pick one.**\n  > From the review: risky.\n" + choices + "\n  Reversible: yes\n\n  ➤ Recommended: A\n"
+lines, items, _ = m.parse(text)
+it = items[0]
+assert it["shape"] == "new" and [l for l, _ in it["options"]] == ["A", "B"], it
+assert not m.answered(it, lines) and m.decision_tier(it, lines)[0] == "safe"
+text = "- **D1 — Should we ship?** Context:\n  > The reviewer said it was risky.\n  More context.\n"
+lines, items, _ = m.parse(text)
+assert not m.answered(items[0], lines)
+merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+assert merged.index("More context.") < merged.index("➤ Answer:"), merged
+print("  ok   a plain quote inside an item is context: options kept, unanswered, Save below it")
+
+# A fence the item's indent does not hold, with no Recommended or Answer after it, is the doc's own:
+# the item ends above it and Save writes the answer there.
+for text in ("- **D6 — No answer line yet.** Body only.\n\n```\n- **D9 — example.**\n➤ Answer: no.\n```\n\nA closing paragraph.\n\n## Next\n",
+             "- **D1 — Pick one.**\n" + choices + "\n  ➤ Recommended: A\n\n```sh\nmake deploy\n```\n\nA closing paragraph.\n\n## Next\n"):
+    merged, _ = m.merge(text, {"items": {"D6" if "D6" in text else "D1": "B"}, "notes": [], "feedback": ""})
+    assert merged.index("➤ Answer:") < merged.index("```"), merged
+    assert "make deploy" not in m.parse(text)[1][0]["body"]
+print("  ok   a fence past the item's indent with no marker after it stays outside the item")
+
+# Fenced source right under the title never becomes the light question's text.
+for gap in ("", "\n"):
+    text = "- **D1 — Which command?**\n" + gap + "  ```sh\n  make deploy --all\n  ```\n\n" + choices + "\n  Reversible: yes\n\n  ➤ Recommended: A\n"
+    q = m.light_question(m.parse(text)[1][0])
+    assert "make deploy" not in q and not q.rstrip(".").endswith(" sh"), q
+print("  ok   the light question skips fenced source")
+
+# A numbered list with a code block under each step stays one list, the code inside each item.
+steps = "1. First:\n   ```sh\n   one\n   ```\n2. Second:\n   ```sh\n   two\n   ```\n3. Third.\n"
+html_ = m.render_md(steps.split("\n"))
+assert html_.count("<ol>") == 1 and html_.count("<li") == 3 and html_.count("<pre") == 2, html_
+assert html_.index("<pre") < html_.index("</li>"), html_
+print("  ok   a fence under a list item renders inside it and the numbering goes on")
+for after in ("   Expected: ok.\n", "   - a note about it\n"):
+    steps = "1. First:\n   ```sh\n   one\n   ```\n" + after + "2. Second.\n3. Third.\n"
+    html_ = m.render_md(steps.split("\n"))
+    assert html_.count("<ol>") == 1 and html_.count("<pre") == 1, (after, html_)
+    assert "Second." in html_ and "<li" in html_[html_.index("Second.") - 40:html_.index("Second.")], html_
+html_ = m.render_md("1. First:\n   ```sh\n   cat > f <<EOF\nline one\nEOF\n   ```\n".split("\n"))
+assert "\nline one\nEOF</code>" in html_, html_
+print("  ok   text or a sub-list after a fence in a list item stays in the item; code at column 0 keeps its text")
+
+# A bold-led quote is context when the item goes on after it: a Recommended line or more prose.
+text = "- **D1 — Pick a road.** Context.\n  > **Note.** the review said so.\n" + choices + "\n  ➤ Recommended: A\n"
+lines, items, _ = m.parse(text)
+assert items[0]["shape"] == "new" and [l for l, _ in items[0]["options"]] == ["A", "B"]
+assert not m.answered(items[0], lines)
+text = "- **D1 — Pick a road.**\n  > **Context.** the review said so.\n  More prose about the road.\n" + choices
+lines, items, _ = m.parse(text)
+assert [l for l, _ in items[0]["options"]] == ["A", "B"] and not m.answered(items[0], lines)
+merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+assert merged.index("> **Context.**") < merged.index("➤ Answer:"), merged
+# The same with a blank line between the quote and the item's next paragraph (the narrow round's case).
+text = "- **D1 — Should we ship?** The review said:\n\n  > **Risky.** The deploy touches prod.\n\n  Should we go ahead anyway?\n  - A — ship today\n  - B — wait a week\n\n## Next\n"
+lines, items, _ = m.parse(text)
+assert items[0]["end"] == 7 and [l for l, _ in items[0]["options"]] == ["A", "B"], items[0]
+assert not m.answered(items[0], lines) and not m.lint(text)[0]
+merged, _ = m.merge(text, {"items": {"D1": "B"}, "notes": [], "feedback": ""})
+assert merged.index("go ahead anyway?") < merged.index("➤ Answer:") < merged.index("## Next"), merged
+# A reply past a blank line stays a reply when what follows is the doc's column-0 prose or the next item.
+for after in ("The doc goes on.\n", "- **D2 — Next one?**\n" + choices):
+    text = "- **D1 — Pick a road.**\n" + choices + "\n  > **Done.** shipped it.\n\n" + after
+    lines, items, _ = m.parse(text)
+    assert m.answered(items[0], lines), (after, items[0])
+print("  ok   a bold-led quote the item goes on after is context, not a reply")
+
+# No Answer yet: prose below the Recommended line (and its options) is the doc's, not the item's.
+for after, reply in (("Reversible: no — deleting the branch.\n", False), ("> fine, A it is\n", True)):
+    text = "- **D1 — Pick one.**\n" + choices + "\n  ➤ Recommended: A\n\n" + after
+    lines, items, _ = m.parse(text)
+    it = items[0]
+    assert it["reversible"] is None and m.replied(it, lines) == reply, (after, it)
+text = "- **D1 — Pick one.**\n  ➤ Recommended: A\n\n" + choices + "\nThe section goes on.\n"
+it = m.parse(text)[1][0]
+assert [l for l, _ in it["options"]] == ["A", "B"] and "section goes on" not in "\n".join(m.between(it, text.split("\n")))
+print("  ok   an item with no Answer ends at its Recommended line or the option run under it")
+
+# An unbulleted option-shaped line may be prose: lint warns; a bulleted one fails.
+text = "- **D1 — Pick one.**\n  I — personally — think this matters.\n" + choices + tail
+errors, warnings = m.lint(text)
+assert not any("not read as an option" in e for e in errors) and any("not read as an option" in w for w in warnings), (errors, warnings)
+print("  ok   lint warns on an unread unbulleted option-shaped line and fails a bulleted one")
+
+for bad in ("  - X — orphan\n", "  - A — alone\n", "  - A — first\n  - C — gap\n", choices + "  - X — extra\n"):
+    text = "- **D1 — Pick one.**\n" + bad + tail
+    for strict in (False, True):
+        errors, _ = m.lint(text, strict=strict)
+        assert any("option-shaped line is not read" in e for e in errors), (bad, errors)
+text = "- **D1 — Pick one.**\n  ➤ Recommended: A\n  - X — swallowed by the recommendation\n\n  ➤ Answer:\n"
+assert any("option-shaped line is not read" in e for e in m.lint(text)[0])
+print("  ok   lint errors on orphan, singleton, skipped and extra letters in both modes")
+
+text = "- **D1 — Pick one.**\n" + choices + tail
+original = m.decision_html
+for replacement in ("", '<button data-letter="X"></button>'):
+    with patch.object(m, "decision_html", return_value=replacement):
+        assert any("parsed options and drawn buttons disagree" in e for e in m.lint(text)[0])
+with patch.object(m, "decision_html", side_effect=lambda it, ctx: original(it, ctx).replace('data-letter="B"', 'data-letter="C"')):
+    assert any("parsed options and drawn buttons disagree" in e for e in m.lint(text, strict=True)[0])
+print("  ok   lint errors when the actual renderer loses, adds or changes buttons")
+with patch.object(m, "local_href", side_effect=AssertionError("lint resolved a local file")):
+    assert not m.lint(text.replace("Pick one.", "Pick [one](/srv/design/context.md)."))[0]
+assert "source_only" not in m.LINK_SURFACE
+print("  ok   lint counts buttons without opening local link targets or changing later renders")
+PY
 
 CHROME="$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("m", sys.argv[1]).load_module().chrome_path() or "")' "$B/keel" 2>/dev/null)"
 # A question with fenced source and code in its options. The selected row changes its text colour;
@@ -197,6 +598,10 @@ cat > "$T/code.md" <<'EOF'
 # Source in a question
 
 - **D1 — Which command keeps the source readable?**
+
+  ```sh
+regatta check
+  ```
 
   - A — keep `regatta check` as the command and inspect the whole source block
   - B — use `regatta help` before the next pass
@@ -208,26 +613,16 @@ cat > "$T/code.md" <<'EOF'
   ➤ Answer:
 EOF
 "$B/keel" build "$T/code.md" -o "$T/code.html" > /dev/null
-# Exercise the component's block styling through the real Markdown renderer. The document parser
-# treats a fence as an item's boundary, so feeding it a fence before Recommended would quietly
-# turn this into the older, non-selectable shape instead of testing the picked option.
-python3 - "$B/keel" "$T/code.html" <<'PY'
-import sys
-from importlib.machinery import SourceFileLoader as L
-m = L("code_render", sys.argv[1]).load_module()
-p = sys.argv[2]
-h = open(p).read()
-source = m.render_md(["```sh", "regatta check", "```"])
-open(p, "w").write(h.replace('<div class="dq-ctx body">', '<div class="dq-ctx body">' + source, 1))
-PY
 has "$T/code.html" 'data-shape="new" data-tier="safe"' "the source case is selectable, not an older pre-filled question"
-has "$T/code.html" '<pre><code>regatta check</code></pre>' "fenced source renders inside the question through render_md"
+has "$T/code.html" '<code>regatta check</code></pre>' "fenced source renders inside the question through render_md"
 has "$T/code.html" '<span class="ot">keep <code>regatta check</code>' "inline source renders inside an option"
 has "$T/code.html" '.dq code, .dq pre { color: var(--ink); background: var(--wash); }' "source carries a text/surface pair independent of the selected row"
 
-# run <name> <probe js>: the page with a probe that writes its log into <pre id="probe">, at 1440 wide, read back
+# run <name> <probe js>: the page with a probe that writes its log into <pre id="probe">, at 1440 wide (RUN_W), read back.
+# The probed copy is run-<name>.html, never <name>.html: `run trade … "$T/trade.html"` once wrote the contrast probe into
+# the very page the later runs load, so the note case ran it too and read its leftover "A" (tradeoffs-red, 2026-11-09).
 run() {   # run <name> <probe js> [<page>, the suite's page by default]
-  python3 - "${3:-$T/page.html}" "$T/$1.html" "$2" <<'PY'
+  python3 - "${3:-$T/page.html}" "$T/run-$1.html" "$2" <<'PY'
 import sys
 h = open(sys.argv[1]).read()
 probe = "<script>addEventListener('load',function(){var log=[],$=function(i){return document.getElementById(i);};" + sys.argv[3] + \
@@ -235,29 +630,64 @@ probe = "<script>addEventListener('load',function(){var log=[],$=function(i){ret
 open(sys.argv[2], "w").write(h + probe)
 PY
   local ud="$T/ud-$1" end=$((SECONDS + 90)) cp
-  "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$ud" --virtual-time-budget=6000 \
-    --window-size=1440,1800 --dump-dom "file://$T/$1.html" 2>/dev/null > "$T/$1.dom" & cp=$!
-  while [ "$SECONDS" -lt "$end" ]; do grep -q '</html>' "$T/$1.dom" 2>/dev/null && break; kill -0 "$cp" 2>/dev/null || break; sleep 0.1; done
+  "$CHROME" --headless=new --disable-gpu --no-first-run --use-mock-keychain --user-data-dir="$ud" --virtual-time-budget=6000 \
+    --window-size="${RUN_W:-1440}",1800 --dump-dom "file://$T/run-$1.html" 2>/dev/null > "$T/run-$1.dom" & cp=$!
+  while [ "$SECONDS" -lt "$end" ]; do grep -q '</html>' "$T/run-$1.dom" 2>/dev/null && break; kill -0 "$cp" 2>/dev/null || break; sleep 0.1; done
   kill "$cp" 2>/dev/null; sleep 0.3; kill -0 "$cp" 2>/dev/null && kill -KILL "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
-  sed -n 's/.*<pre id="probe">\([^<]*\)<.*/\1/p' "$T/$1.dom"
+  sed -n 's/.*<pre id="probe">\([^<]*\)<.*/\1/p' "$T/run-$1.dom"
 }
 if [ "$(uname -s)" != Darwin ] || [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
   echo "  skip the keys in Chrome: no headless Chrome on this Mac, or not a Mac"
 else
   echo "code contrast, in Chrome"
+  # Each read finishes the page's transitions first: .opt fades its background in (transition: background var(--fast))
+  # while its text colour flips at once, so a read in the same tick met a picked row's flag-ink text on the list's
+  # surface, not on the flag it settles on (the trade-offs case's 24 low reads, tradeoffs-red, 2026-11-09).
   CODE='var lum=function(c){var a=c.match(/[\d.]+/g).slice(0,3).map(function(x){x=+x/255;return x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4);});return .2126*a[0]+.7152*a[1]+.0722*a[2];};
     var pair=function(el){var s=getComputedStyle(el),bg=el;while(getComputedStyle(bg).backgroundColor==="rgba(0, 0, 0, 0)")bg=bg.parentElement;
       var a=lum(s.color),b=lum(getComputedStyle(bg).backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);};
     var bad=[],n=0,s=$("card-D1"),a=s.querySelector("button.opt[data-letter=A]");
     ["light","dark"].forEach(function(t){document.documentElement.dataset.theme=t;
       [false,true].forEach(function(picked){$("ans-D1").value=picked?"A":"";KDC.sync(s);
-        [false,true].forEach(function(focus){if(focus)KDC.K.focus(s,"A",false);else KDC.K.release();
+        [false,true].forEach(function(focus){if(focus)KDC.K.focus(s,"A",false);else KDC.K.release();document.getAnimations().forEach(function(x){x.finish();});
           s.querySelectorAll("pre,code").forEach(function(el){n++;if(pair(el)<4.5)bad.push(t+":"+picked+":"+focus+":"+el.tagName);});});});});
     var x=document.createElement("pre");x.id="probe";x.textContent=n+" reads; "+(bad.length?bad.join(","):"all at least 4.5:1");document.body.appendChild(x);'
   out=$(run code "$CODE" "$T/code.html")
   check "$out" "32 reads; all at least 4.5:1" "fenced and inline code: both themes, selected and unselected, focused and released"
 
+  echo "the trade-offs rows, in Chrome"
+  TRADE=$(printf '%s' "$CODE" | sed 's/s.querySelectorAll("pre,code")/s.querySelectorAll(".trl,.trv")/')
+  out=$(run trade "$TRADE" "$T/trade.html")
+  check "$out" "144 reads; all at least 4.5:1" "the trade-offs labels and cells: both themes, selected and unselected, focused and released"
+  # 500 wide is under the card's 520 px rule, as keel.sh's narrow cases run: the cells counted by where they sit
+  PHONE='var s=$("card-D1"),b=s.querySelector("button.opt[data-letter=B]"),t=b.querySelector(".tro"),ot=b.querySelector(".ot").getBoundingClientRect(),r=t.getBoundingClientRect();
+    var c=Array.prototype.map.call(t.querySelectorAll(".trc"),function(e){return e.getBoundingClientRect();}),across=c.filter(function(x){return Math.abs(x.top-c[0].top)<2;}).length;
+    var fits=r.right<=b.getBoundingClientRect().right+1&&b.scrollWidth<=b.clientWidth+1;
+    var x=document.createElement("pre");x.id="probe";x.textContent=across+" across; "+(r.top>=ot.bottom-1?"under its option":"beside: "+r.top+" "+ot.bottom)+"; "+(fits?"fits":"overflows");document.body.appendChild(x);'
+  out=$(RUN_W=500 run phone "$PHONE" "$T/trade.html")
+  check "$out" "1 across; under its option; fits" "on a phone each row stacks under its option's text, label beside value, inside its button"
+  NOTE='var s=$("card-D1"),b=s.querySelector("button.opt[data-letter=B]"),c=s.querySelector("button.opt[data-letter=C]");
+    var seen=function(){log.push((s.querySelector(".opts + .note")?"note":"no note")+" "+JSON.stringify($("ans-D1").value));};
+    b.querySelector(".tro .trv").click();seen();
+    b.querySelector(".tro .trv").click();seen();
+    c.querySelector(".tro .trv").click();seen();
+    var x=document.createElement("pre");x.id="probe";x.textContent=log.join(" | ");document.body.appendChild(x);'
+  out=$(run note "$NOTE" "$T/trade.html")
+  check "$out" 'no note "B" | note "B" | note "C"' "a tap on an option's trade-offs cells picks it (the owner, 2026-11-19); a second tap on the picked option's cells notes the row under the options; a tap on another option's cells picks that one"
+  out=$(run wide "$PHONE" "$T/trade.html")
+  check "$out" "3 across; under its option; fits" "on a wide page the three cells sit side by side under the option"
+
   echo "the keys, in Chrome"
+  out=$(run reelkeys 'var s=$("card-D1"), v=document.createElement("video");v.controls=true;s.querySelector(".dq-ctx").prepend(v);
+    $("ans-D1").value="";KDC.sync(s);KDC.K.focus(s,"A",false);v.focus();v.click();
+    log.push(document.activeElement===v?"video":"refocused");
+    ["ArrowDown","ArrowUp","ArrowLeft","ArrowRight"," ","Enter","r","b"].forEach(function(k){
+      var e=new KeyboardEvent("keydown",{key:k,bubbles:true,cancelable:true});v.dispatchEvent(e);
+      log.push(e.defaultPrevented?"taken":"native");
+    });
+    log.push($("ans-D1").value===""?"unpicked":"picked");
+    var p=document.createElement("pre");p.id="probe";p.textContent=log.join(" ");document.body.appendChild(p);')
+  check "$out" "video native native native native native native native native unpicked" "clicking a reel with an option ringed keeps its focus and native play and seek keys without picking an option"
   KEYS='var key=function(k,o){var e=new KeyboardEvent("keydown",Object.assign({key:k,bubbles:true,cancelable:true},o||{}));(document.activeElement||document.body).dispatchEvent(e);};
     var at=function(){var s=KDC.K.cur();return (s?s.dataset.id:"-")+":"+(KDC.K.kopt==null?"-":KDC.K.kopt);};
     var v=function(i){return JSON.stringify($("ans-"+i).value);};
@@ -350,6 +780,15 @@ else
     var x=document.createElement("pre");x.id="probe";x.textContent=log.join(" | ");document.body.appendChild(x);' "$T/old.html")
   IFS='|' read -ra got <<< "$out"
   check "$(g 0)" "says pre-filled" "R on a pre-filled decision says its answer is the recommendation already"
+  out=$(run oldpick 'var err=[];window.addEventListener("error",function(e){err.push(e.message);});
+    document.querySelector("#card-D3 button.opt[data-letter=B]").click();
+    setTimeout(function(){log.push($("ans-D3").value);log.push($("chip-D3").textContent);
+    KDC.K.focus($("card-D3"),null,false);document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"r",bubbles:true,cancelable:true}));
+    log.push($("status").textContent.indexOf("no recommended pick")>=0?"R refused":"says: "+$("status").textContent);
+    log.push(err.length?"errors: "+err.join("; "):"no errors");
+    var x=document.createElement("pre");x.id="probe";x.textContent=log.join(" | ");document.body.appendChild(x);},300);' "$T/old.html")
+  IFS='|' read -ra got <<< "$out"
+  check "$(g 0) $(g 1) $(g 2) $(g 3)" "B answered R refused no errors" "a Cap park card's B is its letter in the box Save sends; R takes nothing; nothing throws"
 fi
 [ "$fails" -eq 0 ] && { echo "decision: all passed"; exit 0; }
 echo "decision: $fails failed"; exit 1

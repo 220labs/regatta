@@ -17,6 +17,7 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites 
 CORE="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; print(core_path.hooks() or "")' "$B/../lib")"
 [ -n "$CORE" ] || { echo "FAIL: the regatta core is missing"; exit 1; }
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 fails=0
 # BSD and GNU sed disagree on `-i ''` (GNU takes '' as the script and the real script as a file name); `-i.bak` and a rm work on both.
 sedi() { local f="${!#}"; sed -i.bak "$@" && rm -f "$f.bak"; }
@@ -31,8 +32,15 @@ export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
 rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
-# the suite runs inside Claude sessions and dispatch runs: their markers gate `arm` and `override`
-unset CLAUDECODE CLAUDE_UNATTENDED REGATTA_UNATTENDED
+# the suite runs inside Claude sessions and dispatch runs: their markers and chain env gate `arm`, `override` and `landing`
+unset CLAUDECODE CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED \
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID ASK_ACCOUNT \
+      DISPATCH_MODE DISPATCH_SHIP DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK DISPATCH_LABEL \
+      DISPATCH_HOST DISPATCH_REPO DISPATCH_SKIPPER DISPATCH_MANAGER DISPATCH_SKIPPER_HOST \
+      DISPATCH_MANAGER_HOST DISPATCH_SKIPPER_ACCOUNT DISPATCH_MANAGER_ACCOUNT DISPATCH_ORIGIN \
+      DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PIN_WHY DISPATCH_HOST_PREFER DISPATCH_QUEUE_BIN
+unset $(compgen -v | grep '^DISPATCH_')
+for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 # Since E1 is wired, start_runner starts a real claude session: no test may reach it. Every
 # case runs against this recording stub unless it names its own.
 printf '#!/bin/sh\necho "$1 $2" >> "%s"\n' "$T/default-runner.calls" > "$T/default-runner"; chmod +x "$T/default-runner"
@@ -63,9 +71,20 @@ cat > "$T/memo" <<EOF
 # \`stood\` once a commit on the doc carries the trailer, else the doc's name picks the verdict —
 # and \`memo stand --apply <doc>\`, which commits that trailer as bin/memo does (a *fail* doc fails)
 if [ "\$1" = landing ]; then  # \`keel landing\` (entry S7), unlogged: the calls log is status and stand
+  grep -qs '^Feedback: here' docs/handoff/*.md && { echo "pending board feedback: docs/course.md: run /x/bin/ask apply in \$(pwd -P)"; exit 1; }
+  grep -qs '^Feedback: elsewhere' docs/handoff/*.md && { echo "pending board feedback: docs/course.md: run /x/bin/ask apply in /elsewhere"; exit 1; }
   f=\$(grep -l '^Steps: ' docs/handoff/*.md 2>/dev/null | head -1)
   [ -n "\$f" ] && { echo "open step: \$f names docs/course.md S2 — not started"; exit 1; }
   echo "landing: no brief on this branch names an open step"; exit 0
+fi
+if [ "\$1" = parse ]; then  # \`keel parse\` (gate-asks S1), unlogged: the calls log is status and stand
+  case "\$2" in
+    *partstood*|*halfdue*) echo '{"items": [{"id": "D1", "settled": true}, {"id": "D2", "settled": false}]}'; exit 0;;
+    *due*|*stands*|*my\ doc*) echo '{"items": [{"id": "D1", "settled": false}]}'; exit 0;;
+    *answered*|*taken*|*stood*) echo '{"items": [{"id": "D1", "settled": true}]}'; exit 0;;
+  esac
+  [ -f "$B/../../keel/bin/keel" ] && exec python3 "$B/../../keel/bin/keel" "\$@"
+  echo '{"items": []}'; exit 0
 fi
 for a; do doc=\$a; done
 echo "\$*" >> "$T/memo.calls"
@@ -78,6 +97,7 @@ if [ -n "\$(git log -1 --format=%h --fixed-strings --grep='Stood-By: autofinish'
   echo '{"verdict": "stood", "deadline": "2026-10-04T09:00:00+02:00"}'; exit 0
 fi
 case "\$doc" in
+  *blank*)           exec python3 "$B/../../keel/bin/keel" "\$@";;
   *partstood*)       echo '{"verdict": "part-stood", "reason": "stood (abc1234); 1 still open: D2 Reversible: no"}';;
   *halfdue*)         echo '{"verdict": "due", "deadline": "2026-10-04T09:00:00+02:00", "unstandable": [["D2", "unmarked"]]}';;
   *due*)             echo '{"verdict": "due", "deadline": "2026-10-04T09:00:00+02:00"}';;
@@ -207,6 +227,21 @@ mk $D live-idle docs/live.md "x"; session live-idle idle "$(wtp $D live-idle)" "
 mk $D busy docs/busy.md "x"; session busy busy
 mk $D busy-ov docs/busyov.md "x"; session busy-ov busy
 echo '{"by": "sam", "ts": 1}' > "$(gd $D busy-ov)/claude/autofinish"
+# cwdto <topic> <cwd>: every entry of the topic's transcript at that cwd, its age kept (the CLI records the
+# session's cwd on each entry; the registry's stays where the session started)
+cwdto() {
+  python3 - "$HOME/.claude/projects/fixture/$(sid "$1").jsonl" "$2" <<'PY'
+import json, os, sys
+p, st = sys.argv[1], os.stat(sys.argv[1])
+rows = [dict(json.loads(l), cwd=sys.argv[2]) for l in open(p) if l.strip()]
+open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+os.utime(p, (st.st_atime, st.st_mtime))
+PY
+}
+mk $D gone docs/gone.md "x"; session gone busy; cwdto gone "$T/elsewhere"
+mk $D gone-new docs/gonenew.md "x"; session gone-new busy; cwdto gone-new "$T/elsewhere"
+echo "{\"session\": \"$(sid gone-new)\", \"branch\": \"$(br gone-new)\", \"seen\": $(( NOW - 600 ))}" > "$(gd $D gone-new)/claude/owner.json"
+mk $D gone-in docs/gonein.md "x"; session gone-in busy; cwdto gone-in "$(wtp $D gone-in)/docs"
 mk $D wait docs/wait.md "x"; echo > "$(gd $D wait)/claude/last-reply"; ago "$(gd $D wait)/claude/last-reply" 10
 mk $D fallback docs/fallback.md "x"
 echo '[]' > "$(gd $D fallback)/claude/prompts.json"; ago "$(gd $D fallback)/claude/prompts.json" 5
@@ -224,6 +259,8 @@ mk $D decide docs/decide.md "**Decide:** which one"
 mk $D checkbox TODO.md "- [ ] later"
 mk $D seed docs/handoff/2026-10-05-x.md "Task: something"
 mk $D steps-open docs/handoff/2026-10-15-y.md "Steps: S2 of docs/course.md"
+mk $D fb-here docs/handoff/2026-10-15-f.md "Feedback: here"
+mk $D fb-elsewhere docs/handoff/2026-10-15-g.md "Feedback: elsewhere"
 mk $D deployed docs/dep.md "x" "Deployed: shop scripts/deploy.py"
 mk $D dep-code bin/live.py "print(1)" "Deployed: the pack to Drive"
 mk $D dep-yes bin/live2.py "print(1)" "Deployed: yes"
@@ -252,9 +289,24 @@ mk $D pending docs/pending.md "x"; reply pending "Reviewers started.
 
 SAM, THIS SESSION IS WAITING FOR SOMETHING — the two reviewers; it continues by itself"
 session pending idle "$(wtp $D pending)"
+mk $D pending-left docs/pleft.md "x"; reply pending-left "Reviewers started.
+
+SAM, THIS SESSION IS WAITING FOR SOMETHING — the two reviewers; it continues by itself"
+session pending-left idle; cwdto pending-left "$T/elsewhere"
+echo "{\"session\": \"$(sid pending-left)\", \"branch\": \"$(br pending-left)\", \"seen\": $(( NOW - 3000 ))}" > "$(gd $D pending-left)/claude/owner.json"
 mk $D pending-gone docs/pgone.md "x"; reply pending-gone "Reviewers started.
 
 SAM, THIS SESSION IS WAITING FOR SOMETHING — the two reviewers; it continues by itself"
+mk $D lander docs/lander.md "x"; reply lander "Machine stop.
+
+⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3"
+session lander idle "$(wtp $D lander)"
+mk $D lander-gone docs/lgone.md "x"; reply lander-gone "Machine stop.
+
+⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — the lander's road: fix round 1 of 3"
+mk $D relayed docs/relayed.md "x"; reply relayed "Skipper stop.
+
+⏳ RELAYED TO skipper-1 — the open item"
 # dispatch-queue S3: the queue's closing line, no session on the branch, its step an entry in the queue
 mk $D pending-queued docs/pqueued.md "x"; reply pending-queued "Queued.
 
@@ -306,6 +358,17 @@ mk $D d-stood docs/stood-design.md "$DLIST"; stood $D d-stood docs/stood-design.
 mk $D d-stood-nt docs/stood-notrailer.md "$DLIST"
 mk $D d-partstood docs/partstood-design.md "$DLIST"
 mk $D d-halfdue docs/halfdue-design.md "$DLIST"
+BLANK_DOC=$(python3 - "$B/../../keel/bin/keel" <<'PY'
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import sys
+loader = SourceFileLoader("blank_keel", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+print("\n".join(m.scaffold("blank", date="2026-10-01")), end="")
+PY
+)
+mk $D d-blank docs/blank-design.md "$BLANK_DOC"
 mk $D dialog docs/dialog.md "x"; session dialog waiting
 mk $D shell docs/shell.md "x"; session shell shell
 mk $D spaced "docs/my doc.md" "$DLIST"
@@ -419,13 +482,22 @@ mk inplacerec ipr-log log.md "x"
 mk inplacerec ipr-docs docs/a.md "x"
 newrepo badinplace '{"checkpoint": true, "main": "main", "autofinish": "all", "in_place": "memory/"}'
 mk badinplace bi-code bin/x.py "print(6)"
+# a scope's knowledge home as knowledge-home init writes it: memory/ and dreams/ in place and git-ignored,
+# a plain PR repo (the owner, 2026-10-31); nothing ignored is ever on a branch, so every other path launches
+newrepo khome '{"checkpoint": true, "main": "main", "autofinish": "all", "records": ["docs/", "TODO.md"], "in_place": ["memory/", "dreams/"], "autofinish_exclude": [".claude/workflow.json"]}'
+printf 'memory/\ndreams/\n' >> "$T/projects/khome/.gitignore"
+git -C "$T/projects/khome" commit -qam ignore && git -C "$T/projects/khome" push -q origin main
+mk khome kh-docs docs/a.md "x"
+mk khome kh-todo TODO.md "- one"
+mk khome kh-code bin/x.py "print(7)"
+mk khome kh-wf .claude/workflow.json '{"checkpoint": true}'
 mk $G g-docs docs/g.md "x"
 mk $G g-d docs/due-design.md "$DLIST"; echo "# and the contract" >> "$(wtp $G g-d)/AGENTS.md"
 git -C "$(wtp $G g-d)" commit -qam "contract too" -m "Deployed: no" && git -C "$(wtp $G g-d)" push -q
 mk $G g-d-ok docs/due-design.md "$DLIST"
 mk $G g-excl-dep deploy/live.py "print(2)" "Deployed: deploy/live.py"
 mk badkey u-dep bin/y.py "x" "Deployed: shop"
-echo '{"repos": {"demo": {}, "smallrepo": {}, "allrepo": {}, "wassmall": {}, "latesmall": {}, "allall": {}, "newsmall": {}, "badkey": {}, "gaterepo": {}, "badexcl": {}, "inplace": {}, "inplacerec": {}, "badinplace": {}}}' > "$T/repos-e.json"
+echo '{"repos": {"demo": {}, "smallrepo": {}, "allrepo": {}, "wassmall": {}, "latesmall": {}, "allall": {}, "newsmall": {}, "badkey": {}, "gaterepo": {}, "badexcl": {}, "inplace": {}, "inplacerec": {}, "badinplace": {}, "khome": {}}}' > "$T/repos-e.json"
 ghjson
 
 line() { grep -F " $(br "$2") " "$1" | sed "s|^[^ ]* $(br "$2") ||"; }  # line <out> <topic> → verdict
@@ -467,6 +539,9 @@ hasnt "$O" " feature " "a branch outside claude/* is not listed"
 echo "vetoes"
 check "$(line $O busy)" "skip: busy (session $(sid busy | cut -c1-8))" "a busy live session on the branch"
 check "$(line $O busy-ov)" "skip: busy (session $(sid busy-ov | cut -c1-8))" "busy wins over the override"
+check "$(line $O gone)" "start (A)" "busy, but gone to other work (transcript outside, no write here for 40 min): not on the branch (overhead-roi S1's 4 h, 2026-11-19)"
+check "$(line $O gone-new)" "skip: busy (session $(sid gone-new | cut -c1-8))" "  gone, but its lock saw a write 10 min ago (a background subagent under its id): busy"
+check "$(line $O gone-in)" "skip: busy (session $(sid gone-in | cut -c1-8))" "  its transcript inside the worktree: busy"
 check "$(line $O dialog)" "skip: busy (session $(sid dialog | cut -c1-8), waiting)" "a session waiting on a dialog is busy too (anything but idle)"
 check "$(line $O shell)" "skip: busy (session $(sid shell | cut -c1-8), shell)" "  and one running a shell"
 check "$(line $O code)" "skip: not records (bin/tool.py)" "a path outside records"
@@ -478,6 +553,10 @@ check "$(line $O checkbox)" "skip: asks (TODO.md: - [ ])" "an unticked box"
 check "$(line $O seed)" "skip: asks (docs/handoff/2026-10-05-x.md: a seed under docs/handoff/)" "a seed"
 check "$(line $O steps-open)" "skip: open step (docs/handoff/2026-10-15-y.md names docs/course.md S2 — not started)" \
   "a brief whose Steps: line names an open step: never a start (entry S7, keel landing)"
+check "$(line $O fb-here)" "skip: asks (docs/handoff/2026-10-15-f.md: a seed under docs/handoff/)" \
+  "board feedback waiting in the worktree itself is no open-step skip: the /finish it starts applies it (G4)"
+check "$(line $O fb-elsewhere)" "skip: open step (pending board feedback: docs/course.md: run /x/bin/ask apply in /elsewhere)" \
+  "  feedback waiting in another worktree still is"
 echo "rule L: a deployed branch launches at once (Sam, 2026-10-13)"
 check "$(line $O deployed)" "start (L)" "Deployed: other than no, idle 0 min → L, no wait"
 check "$(line $O a-idle0)" "wait: idle 0 min" "  beside a plain doc at idle 0, which waits"
@@ -496,7 +575,11 @@ check "$(line $O openitem)" "skip: open item in the tip's message" "an open item
 check "$(line $O asks)" "skip: last reply asks (ends in ?)" "the last reply asks"
 check "$(line $O waiting)" "skip: waiting for Sam (last reply ends in the WAITING line)" "the WAITING line"
 check "$(line $O pending)" "skip: waiting on its own work (last reply ends in the WAITING FOR SOMETHING line)" "  and WAITING FOR SOMETHING: never launched under its live session"
+check "$(line $O pending-left)" "skip: waiting on its own work (last reply ends in the WAITING FOR SOMETHING line)" "  its live session left the worktree (cwd outside, no write for 40 min): still live, still vetoes (the landing review, 2026-11-20)"
 check "$(line $O pending-gone)" "start (A)" "  …but with its session gone nothing picks it up: no veto"
+check "$(line $O lander)" "skip: waiting on the lander (last reply ends in the lander line)" "  the lander owns the next move under a live session (stuck-ships S7)"
+check "$(line $O lander-gone)" "skip: waiting on the lander (last reply ends in the lander line)" "  …and after it ends: no sweep launch beside the tick"
+check "$(line $O relayed)" "skip: waiting on its skipper (last reply ends in the RELAYED line)" "  the skipper owns a relayed stop, even after its run ends"
 check "$(line $O pending-queued)" "skip: its next step waits in dispatch's queue (fleet:x--queued queued)" \
   "  …unless its step waits in dispatch's queue, session or none (dispatch-queue S3: the queue-first rule)"
 check "$(line $O plain-queued)" "skip: its next step waits in dispatch's queue (fleet:x--queued queued)" \
@@ -520,6 +603,22 @@ print(bool(m.queue_hold(str(root / "shop"), "claude/x/a")), m.queue_hold(str(roo
 QH
 check "$(python3 "$T/qhold.py" "$B/autofinish" "$T/qprojects" 2>&1)" "True None True" \
   "S3's third review: an entry whose repo is relative to the projects folder holds its branch (item 7); its own running entry here does not (item 6); one running on another host does"
+# ask-resume-road S1: a build kept `relayed` for its skipper's answer is no next step (queue_holds' why(), which the
+# state-file road and helm's stalls read), a finish tombstone beside it neither
+cat > "$T/qrelay.py" <<'QH'
+import sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish", sys.argv[1]).load_module()
+root = Path(sys.argv[2]); (root / "shop").mkdir(parents=True, exist_ok=True)
+m.common.PROJECTS = root
+m.queue_holds()._got = ([{"qid": "fleet:shop--r", "state": "relayed", "repo": "shop", "branch": "claude/x/r", "running_on": None,
+                          "ran_on": "elsewhere", "args": ["--note", "x"]},
+                         {"qid": "fleet:shop--q", "state": "queued", "repo": "shop", "branch": "claude/x/q"}], [], None)
+print(m.queue_hold(str(root / "shop"), "claude/x/r"), bool(m.queue_hold(str(root / "shop"), "claude/x/q")))
+QH
+check "$(python3 "$T/qrelay.py" "$B/autofinish" "$T/qprojects" 2>&1)" "None True" \
+  "ask-resume-road S1: a relayed entry holds no branch in queue_holds' why() (the state-file road), a queued one still does"
 check "$(line $O unknown)" "skip: last reply unknown (session $(sid unknown | cut -c1-8))" "no transcript: never a guess"
 check "$(line $O unpushed)" "skip: not pushed" "never pushed"
 check "$(line $O ahead)" "skip: not pushed (local is ahead of origin)" "local ahead of origin"
@@ -586,6 +685,7 @@ check "$(line $O declared-l)" "start (C)" "  a link line after it too, as the St
 check "$(line $O declared-a)" "wait: idle 5 min" "… and only under the override"
 
 echo "rule D"
+check "$(line $O d-blank)" "skip: asks (docs/blank-design.md: memo blank)" "an unfilled scaffold reads blank from keel and never starts rule D"
 check "$(line $O d-due)" "start (D)" "a new D-list doc memo calls due → D, idle or not"
 check "$(line $O d-broken)" "skip: memo status unavailable (docs/broken-design.md)" "memo fails → never a start"
 check "$(line $O d-code)" "skip: not records (bin.py)" "a stood doc with code beside it is a build, not D"
@@ -642,14 +742,15 @@ python3 "$B/autofinish" --dry-run "$T/projects/offkey" > "$T/out-o" 2>&1
 check "$(line "$T/out-o" o-doc)" "skip: off" "an explicit off beats a records list"
 check "$(line "$T/out-o" o-stood)" "skip: off" "  a stood doc in an off repo never starts"
 
-echo "R6: a tight week pauses A and B, not C or D"
+echo "R6 lifted (the owner, 2026-11-17: no budget guard on autofinish): a tight week pauses no rule"
 CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" --dry-run demo > "$T/out-t" 2>&1
 CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" --dry-run smallrepo >> "$T/out-t" 2>&1
-case "$(line "$T/out-t" a-ok)" in "skip: week tight (85% used"*) echo "  ok   A paused";; *) echo "  FAIL A paused: $(line "$T/out-t" a-ok)"; fails=$((fails+1));; esac
-case "$(line "$T/out-t" b-ok)" in "skip: week tight (85% used"*) echo "  ok   B paused";; *) echo "  FAIL B paused: $(line "$T/out-t" b-ok)"; fails=$((fails+1));; esac
+check "$(line "$T/out-t" a-ok)" "start (A)" "A runs on a tight week (85 % used)"
+check "$(line "$T/out-t" b-ok)" "start (B)" "B runs"
+check "$(grep -c "week tight" "$T/out-t")" "0" "  no line says week tight"
 check "$(line "$T/out-t" override)" "start (C)" "C runs"
 check "$(line "$T/out-t" d-due)" "start (D)" "D runs"
-check "$(line "$T/out-t" dep-code)" "start (L)" "L runs: the week never pauses a deploy's launch"
+check "$(line "$T/out-t" dep-code)" "start (L)" "L runs"
 AUTOFINISH_HOST=buildbox python3 "$B/autofinish" --dry-run demo > "$T/out-di" 2>&1
 check "$(line "$T/out-di" dep-code)" "start (L)" "  nor the host"
 
@@ -745,6 +846,11 @@ check "$(line "$T/out-ipr" ipr-log)" "skip: touches a gate (log.md) $GL" "  rule
 check "$(line "$T/out-ipr" ipr-docs)" "start (A)" "  while the other records launch as A"
 ae badinplace > "$T/out-bi"
 check "$(line "$T/out-bi" bi-code)" "skip: off (in_place is not a list (str))" "a non-list in_place turns the repo off, never open"
+ae khome > "$T/out-kh"
+check "$(line "$T/out-kh" kh-docs)" "start (A)" "a knowledge home (in_place all git-ignored): a doc launches as A, a plain PR repo"
+check "$(line "$T/out-kh" kh-todo)" "start (A)" "  TODO.md too"
+check "$(line "$T/out-kh" kh-code)" "start (B)" "  and code by autofinish: all"
+check "$(line "$T/out-kh" kh-wf)" "skip: touches a gate (.claude/workflow.json) $GL" "  while its workflow.json stays held"
 check "$(line "$T/out-g" g-agents)" "start (A)" "rule A unchanged: a record launches as one"
 check "$(line "$T/out-g" g-docs)" "start (A)" "  records stay A"
 check "$(line "$T/out-g" g-d)" "start (D)" "rule D with the contract in its records: no gate any more"
@@ -760,8 +866,8 @@ ae smallrepo > "$T/out-e5s"
 ae latesmall > "$T/out-l5"
 check "$(line "$T/out-l5" ls-small)" "start (B)" "  the door open, its B starts"
 check "$(line "$T/out-e5s" b-big)" "skip: too big for B (120 inserted lines, needs < 100)" "  a small repo is unchanged: no E there"
-case "$(CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" ae $AL | grep -F " $(br e-big) ")" in
-  *"skip: week tight (85% used"*) echo "  ok   the week pauses E";; *) echo "  FAIL the week pauses E"; fails=$((fails+1));; esac
+CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" ae $AL > "$T/out-et"
+check "$(line "$T/out-et" e-big)" "start (E)" "a tight week does not pause E (2026-11-17)"
 AUTOFINISH_HOST=buildbox ae $AL > "$T/out-ei"
 check "$(line "$T/out-ei" e-big)" "skip: E is laptop only (host buildbox)" "E off the laptop"
 check "$(line "$T/out-ei" e-small)" "skip: B is laptop only (host buildbox)" "  and B, as before"
@@ -792,6 +898,8 @@ EOF
 echo "the week is the picked account's: acct-c first, a denied repo the next row (work-account E5, 2026-10-08)"
 ln -s "$T/projects" "$HOME/projects"   # bin/account names a repo by its path under ~/projects
 mkdir -p "$HOME/.acct-c"
+# each login dir holds the /finish skill: a landing's pick (account pick --for finish) skips one without it
+(cd "$HOME" && for d in .acct-c .claude; do mkdir -p "$d/skills/finish" && : > "$d/skills/finish/SKILL.md"; done)
 # pool <acct-c week> <acct-a week> <acct-c 5h> <acct-a 5h> [age s]: acct-c (week_max 70)
 # is refused smallrepo, acct-a's tenant's (a deny list until deny-drift); both rows read at NOW - age; this login's own reading (tier_check) is 85 %
 pool() {
@@ -804,6 +912,18 @@ json.dump({"accounts": [
     {"label": "acct-c", "home": home + "/.acct-c", "rules": {"window_max": 50, "week_max": 70}},
     {"label": "acct-a", "home": home + "/.claude", "primary": True, "rules": {"window_max": 50}, "tenant": "own"}],
     "tenants": {"own": {"repos": ["smallrepo"]}}}, open(f, "w"))
+# each home signed in (lighthouse's login guard: account never picks a home with no login), by uuid alone: the
+# logins file describes no row, so no e-mail is compared and the primary is judged as before
+for d in (home + "/.acct-c", home + "/.claude"):
+    cj = home + "/.claude.json" if d == home + "/.claude" else d + "/.claude.json"
+    try:   # merged in: the file keeps what trust-projects wrote there
+        cur = json.load(open(cj))
+    except (OSError, ValueError):
+        cur = {}
+    cur = cur if isinstance(cur, dict) else {}
+    cur["oauthAccount"] = {"accountUuid": "u-" + d.rsplit("/", 1)[1].strip(".")}
+    json.dump(cur, open(cj, "w"))
+    json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(d + "/.credentials.json", "w"))
 for d, wk, fh in ((home + "/.acct-c", iw, i5), (home + "/.claude", dw, d5)):
     json.dump({"at": at, "limits": {"five_hour": fh, "seven_day": wk, "five_hour_resets": now + 3600,
                                     "seven_day_resets": now + 3 * 86400, "locked": []}}, open(d + "/usage-probe.json", "w"))
@@ -811,19 +931,22 @@ EOF
 }
 # a probe would run this stand-in claude: a judging that is no start must never reach it
 printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$T/probed" > "$T/probe-claude"; chmod +x "$T/probe-claude"
-export ACCOUNT_NOW=$NOW ACCOUNT_CLAUDE="$T/probe-claude"
+echo '{"logins": {}}' > "$T/logins.json"
+export ACCOUNT_NOW=$NOW ACCOUNT_CLAUDE="$T/probe-claude" ACCOUNT_LOGINS="$T/logins.json"
 AP() { ACCOUNTS_FILE="$T/accounts.json" CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" --dry-run "$@"; }
 pool 6 85 10 10; AP demo > "$T/out-w" 2>&1; AP smallrepo >> "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "acct-c at 6 % runs A, though this login's own week reads 85 %"
-check "$(line "$T/out-w" b-ok)" "skip: week tight (acct-a 85% used, pace 57.1%)" "B in a repo acct-c is refused (acct-a's tenant's): the primary's week, named"
+check "$(line "$T/out-w" b-ok)" "start (B)" "B in a repo acct-c is refused (acct-a's tenant's): acct-a runs it, its 85 % week no pause (2026-11-17)"
 pool 69 85 10 10; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "a secondary 12 points over pace but under its own ceiling (70 %): no pause — the ceiling is its gate"
 pool 85 6 10 10; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "acct-c over its ceiling: the next row, acct-a at 6 %"
 pool 85 85 10 10; AP demo > "$T/out-w" 2>&1
-check "$(line "$T/out-w" a-ok)" "skip: week tight (acct-a 85% used, pace 57.1%)" "  and acct-a at 85 %: paused on acct-a's week"
+check "$(line "$T/out-w" a-ok)" "start (A)" "  and acct-a at 85 %, over pace but under its ceiling: starts, no pause (2026-11-17)"
 pool 85 6 90 10; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "acct-c with no 5-hour room: the next row's week (acct-a at 6 %)"
+pool 85 6 10 90; AP demo > "$T/out-w" 2>&1
+check "$(line "$T/out-w" a-ok)" "start (A)" "acct-c past its week bar, acct-a with no 5-hour room: the pick's overdraw of acct-c is a start, as dispatch's (2026-11-17)"
 pool 6 6 90 90; AP demo > "$T/out-w" 2>&1
 case "$(line "$T/out-w" a-ok)" in "skip: no account (acct-c: 5h 90.0% > 50%"*"acct-a: 5h 90.0% > 50%"*) echo "  ok   no row may run: skip: no account, each row's reason";; *) echo "  FAIL no account: $(line "$T/out-w" a-ok)"; fails=$((fails+1));; esac
 check "$(line "$T/out-w" override)" "start (C)" "  C's verdict is not gated (its start is: below, rule D's start)"
@@ -831,22 +954,36 @@ pool 6 6 10 10 7200; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "readings two hours old: the dry run judges on them"
 check "$([ -e "$T/probed" ] && echo probed || echo none)" "none" "  and no judging so far probed (--cached): no claude -p from a dry run"
 pool 92 100 10 10
-mkdir -p "$REGATTA_CONFIG/lighthouse"
-printf 'acct-c:97\n' > "$REGATTA_CONFIG/lighthouse/week-max-finish"
+mkdir -p "$(cfg_own lighthouse)"
+printf 'acct-c:97\n' > "$(cfg_own lighthouse/week-max-finish)"
 AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "the sweep admits a finish at 92% under its 97% finish ceiling (build ceiling 70%)"
-rm -f "$REGATTA_CONFIG/lighthouse/week-max-finish"
+rm -f "$(cfg_own lighthouse/week-max-finish)"
 pool 6 6 90 90 21600
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d["limits"]["five_hour_resets"]=float(sys.argv[2])-18000; json.dump(d,open(f,"w"))' "$HOME/.acct-c/usage-probe.json" "$NOW"
 AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "acct-c read at 5h 90 % six hours ago, its window reset since: it reads 0 %, start (no overnight pause on a stale reading)"
 rm -f "$HOME/.claude/usage-probe.json"; AP smallrepo > "$T/out-w" 2>&1
-check "$(line "$T/out-w" b-ok)" "skip: week tight (acct-a 85% used, pace 57.1%)" "the primary with no reading: the default login's own (tier_check), as before"
+check "$(line "$T/out-w" b-ok)" "start (B)" "the primary with no reading: starts, whatever the default login's own week (tier_check) reads"
 pool 85 6 10 10; rm -f "$HOME/.claude/usage-probe.json"; AP demo > "$T/out-w" 2>&1
 check "$(line "$T/out-w" a-ok)" "start (A)" "an overdraw lifted ahead of a primary with no cached reading is no tight week: the fresh pick decides (overdraw round 2)"
+cat > "$T/week_lend.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("autofinish_week", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+od = {"account": "acct-c", "bar": "week 30% >= 20% (lend bar)", "lend": sys.argv[2] == "lend", "skipped": []}
+m.account = lambda *a, **k: (0, {"account": "acct-c", "primary": False, "reason": "lend line 93%", "overdraw": od,
+                                 "env": {"CLAUDE_CONFIG_DIR": "/x/acct-c"}})
+print(m.week(sys.argv[3], fresh=len(sys.argv) > 4)[0], sorted(m._picked) if len(sys.argv) > 4 else "")
+PY
+check "$(python3 "$T/week_lend.py" "$B/autofinish" lend "$T/demo" 2>&1 | tail -1)" "None " \
+  "a loan by held room (overdraw.lend) is no tight week: the login runs under its own week ceiling (account-drain S4)"
+check "$(python3 "$T/week_lend.py" "$B/autofinish" over "$T/demo" 2>&1 | tail -1)" "tight " "…while a week overdraw still reads tight"
+check "$(python3 "$T/week_lend.py" "$B/autofinish" lend "$T/demo" fresh 2>&1 | tail -1)" "None []" \
+  "…and a fresh judge hands the loan's login to no runner: autofinish-run's own --overdraw pick logs it"
 printf '#!/bin/sh\necho nope\nexit 1\n' > "$T/acct-broken"; chmod +x "$T/acct-broken"
 AUTOFINISH_ACCOUNT="$T/acct-broken" AP demo > "$T/out-w" 2>&1
-case "$(line "$T/out-w" a-ok)" in "skip: week tight (85% used"*) echo "  ok   an unreadable pick: the default login's week, as before";; *) echo "  FAIL broken pick: $(line "$T/out-w" a-ok)"; fails=$((fails+1));; esac
+check "$(line "$T/out-w" a-ok)" "start (A)" "an unreadable pick: starts, the runner's own pick decides (no week pause, 2026-11-17)"
 CLAUDE_CODE_OAUTH_TOKEN=x CLAUDE_CONFIG_DIR="$HOME/.acct-c" AUTOFINISH_ACCOUNT="$T/acct-env" sh -c '
   printf "#!/bin/sh\nenv > %s\nexit 4\n" "$1/acct.env" > "$1/acct-env"; chmod +x "$1/acct-env"; '"$(printf %q "$B")"'/autofinish --dry-run demo' sh "$T" > /dev/null 2>&1
 check "$(grep -cE '^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)=' "$T/acct.env")" "0" "bin/account never inherits the caller's login variables (a token would be probed as every row)"
@@ -1297,6 +1434,13 @@ mk $D d-pick docs/pick-due-design.md "$DLIST"; ghjson
 : > "$T/runner-env.calls"; pool 6 6 10 10
 ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_NOW=$NOW ACCOUNT_CLAUDE=false AUTOFINISH_RUNNER="$T/runner-env" $AF --worktree "$(wtp $D d-pick)" > /dev/null 2>&1
 check "$(cat "$T/runner-env.calls")" "$HOME/.acct-c" "acct-c picked at the start: the runner is handed its dir, not left to pick again"
+echo "an overdraw starts rule A, the runner left to its own --overdraw pick (the owner, 2026-11-17)"
+mk $D a-over docs/over.md "a plain record"; ghjson
+: > "$T/runner-env.calls"; pool 85 6 10 90
+ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_NOW=$NOW ACCOUNT_CLAUDE=false AUTOFINISH_RUNNER="$T/runner-env" $AF --worktree "$(wtp $D a-over)" > "$T/out-over" 2>&1
+check "$(tail -1 "$T/out-over")" "start demo $(br a-over) A" "acct-c overdrawn (past its 70 % bar, acct-a out of 5-hour room): a start"
+check "$(wc -l < "$T/runner-env.calls" | tr -d ' '):$(head -1 "$T/runner-env.calls")" "1:" \
+  "  no dir handed: autofinish-run's own --overdraw pick takes the overdraw and hands it to dispatch --start"
 rm "$HOME/projects"
 
 echo "a runner that died: recorded first, then judged once more (docs/autofinish-died-2026-10-07.md)"
@@ -1441,7 +1585,7 @@ fi
 
 echo "the landing ladder (skipper-modes S3b): rule M for a dnd or yolo branch, held_slice for what it holds"
 newrepo modes '{"checkpoint": true, "main": "main", "records": ["docs/"], "autofinish_exclude": ["hooks/"]}'
-mkdir -p .helloworld && printf -- '- check: true\n- physical: none\n' > AGENTS.md && printf '# published\npub.md\n' > .helloworld/allowlist.txt
+mkdir -p .helloworld && printf -- '- check: true\n' > AGENTS.md && printf '# published\npub.md\n' > .helloworld/allowlist.txt
 echo '{"a": 1}' > docs/old.json && git add -A && git commit -qm "contract, twin, data" && git push -q origin main
 cd "$T" || exit 1
 M=modes; RUNS="$HOME/Library/Logs/claude-weekly/run-seed-runs"; mkdir -p "$RUNS"
@@ -1484,9 +1628,9 @@ check "$(line "$T/out-m" m-start-rec)" "start (M)" "a later --start record (auto
 check "$(line "$T/out-m" m-live)" "start (M)" "a deployed dnd branch with a taken doc: rule M, never L's --by sweep (landing review 18)"
 check "$(line "$T/out-m" m-live-code)" "start (L)" "  a deployed dnd branch with no taken doc: rule L, at once, never held at a ready PR (follow-ups item 1)"
 CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" --dry-run "$T/projects/$M" > "$T/out-mt" 2>&1
-case "$(line "$T/out-mt" m-code)" in "skip: week tight (85% used"*) echo "  ok   the week's pause holds rule M too";; *) echo "  FAIL M paused: $(line "$T/out-mt" m-code)"; fails=$((fails+1));; esac
-check "$(line "$T/out-mt" m-live)" "start (M)" "  …but not a deployed one: live ahead of main is drift, as rule L"
-check "$(line "$T/out-mt" m-live-code)" "start (L)" "  …and a deployed one without a taken doc is L's, unpaused"
+check "$(line "$T/out-mt" m-code)" "start (M)" "a tight week does not pause rule M (2026-11-17)"
+check "$(line "$T/out-mt" m-live)" "start (M)" "  …a deployed one neither"
+check "$(line "$T/out-mt" m-live-code)" "start (L)" "  …and a deployed one without a taken doc is L's"
 python3 - "$B/autofinish" "$T/projects/$M" "$T/projects/demo" "$(wtp $M m-code)" "$(wtp $D a-ok)" "$T/projects/$M/.claude/worktrees" <<'PYHELD' > "$T/held" 2>&1
 import os, sys
 from importlib.machinery import SourceFileLoader
@@ -1511,7 +1655,7 @@ check "$(sed -n 8,9p "$T/held" | tr '\n' '|')" "a gated path (hooks/h.py: autofi
 check "$(sed -n 10p "$T/held")" "a public publish (pub.md goes to the public twin)" "dnd holds a path the public twin's allowlist publishes"
 check "$(sed -n 11p "$T/held")" "a deletion of data (docs/old.json)" "dnd holds a deleted data file"
 check "$(sed -n 12,13p "$T/held" | tr '\n' '|')" "an answer taken under yolo, the ship now dnd (docs/y.md)|None|" "dnd holds a yolo-taken answer (no holds were applied to it); yolo lands it"
-check "$(sed -n 14p "$T/held")" "a physical repo (physical: no line in the contract)" "dnd in a repo whose contract has no physical: none holds"
+check "$(sed -n 14p "$T/held")" "None" "dnd in a repo with no contract field lands plain work"
 check "$(sed -n 15p "$T/held")" "the launcher's own gate (hooks/h.py)" "yolo still holds the launcher's own gates: no branch lands the gate it is judged by"
 check "$(sed -n 16p "$T/held")" "dnd sweep" "runner_by for rule M: the branch's mode, or sweep where it has none (the runner then holds)"
 # a sibling repo's newer record of the same branch name, in mode ask, is not this branch's (re-review of the landing fixes)
@@ -1530,7 +1674,7 @@ t = m.Tree(sys.argv[2])
 mode = sys.argv[4]
 if mode.startswith("spent"):   # the send spent its budget: a road that must still read origin, and one that need not
     t.deadline, t.reserve = 0, 0
-why = m.tip_gate(t, types.SimpleNamespace(dry=False, by=sys.argv[3]), follow=mode == "follow", strict=mode == "spent-strict")
+why = m.tip_gate(t, types.SimpleNamespace(dry=mode == "dry", by=sys.argv[3]), follow=mode in ("follow", "dry"), strict=mode == "spent-strict")
 print("%s|%s" % (t.tip, why))
 GATE
 gate() { env -u SKIPPER_SCOPE -u AUTOFINISH_CALLER_UNATTENDED AUTOFINISH_END_WARM=/usr/bin/true python3 "$T/gate.py" "$B/autofinish-run" "$GW" "${1:-override}" "${2:-follow}" 2>&1; }
@@ -1556,9 +1700,573 @@ has "$T/gate.out" "$GN|None" "  the run goes on, on that tip"
 check "$(git -C "$GW" rev-parse HEAD)" "$GN" "  the tree moved"
 GT=$GN; GN=$(gate_ahead "more, on origin")
 gate sweep > "$T/gate.out"; has "$T/gate.out" "$GN|this start was judged on ${GT:0:7}, not ${GN:0:7}: the next start judges that tip" "the sweep, behind and clean: moved, and refused: it never judged that tip"
-GT=$GN; GN=$(gate_ahead "apart, on origin"); git -C "$GW" commit -q --allow-empty -m "apart, here"; GL=$(git -C "$GW" rev-parse HEAD)
+GT=$GN; GN=$(gate_ahead "apart, on origin"); printf 'here\n' > "$GW/apart.txt"; git -C "$GW" add apart.txt; git -C "$GW" commit -q -m "apart, here"; GL=$(git -C "$GW" rev-parse HEAD)
 gate > "$T/gate.out"; has "$T/gate.out" "$GL|origin's $GB is at ${GN:0:7}, apart from this worktree's tip ${GL:0:7}: neither holds the other" "diverged: refused"
+has "$T/gate.out" "(origin never held commit(s) ${GL:0:7}: made here after its last push or fetch)" "  naming the commit origin never held (finish-stale-tip (a))"
 check "$(git -C "$GW" rev-parse HEAD)" "$GL" "  the tree unmoved"
+# a peer's /finish curates the branch and force-pushes it: origin's tip holds every change of this tip, apart from it
+# (the checkpoint push first: origin's branch held GL once, and this host saw it, so the curation saw it too)
+git -C "$GW" send-pack "$T/origin-demo.git" "+$GL:refs/heads/$GB" > /dev/null 2>&1; git -C "$GW" fetch -q origin
+GC=$(git -C "$T/origin-demo.git" -c user.name=t -c user.email=t@t commit-tree "$GL^{tree}" -p "$GN" -m "curated"); git -C "$T/origin-demo.git" update-ref "refs/heads/$GB" "$GC"
+# the curated tip's object already here (another ref brought it) while origin's tracking ref lags: a dry run says a
+# start fetches it, and the next start fetches it into the ref before stalecopy judges by it (round 1's review)
+git -C "$GW" fetch -q --refmap= origin "+refs/heads/$GB:refs/lag/$GB"
+check "$(git -C "$GW" rev-parse "refs/remotes/origin/$GB")" "$GL" "the curated object here, the tracking ref lagging at the copy's tip"
+gate any dry > "$T/gate.out"; has "$T/gate.out" "autofinish-run --dry: origin's $GB is at ${GC:0:7}, past this clone's ref: a start fetches it and judges it" \
+  "  a dry run: saying a start fetches it, never 'could not be judged'"
+hasnt "$T/gate.out" "could not be judged" "    no refusal"
+check "$(git -C "$GW" rev-parse HEAD) $(git -C "$GW" rev-parse "refs/remotes/origin/$GB")" "$GL $GL" "    the tree and the ref unmoved"
+git -C "$GW" update-ref -d "refs/lag/$GB"
+gate any nofollow > "$T/gate.out"; has "$T/gate.out" "apart from this worktree's tip ${GL:0:7} but holding every change of it (a peer's curated rewrite): this road may not move the tree" \
+  "stale copy, a road that may not move it: refused, saying origin holds it"
+check "$(git -C "$GW" rev-parse HEAD)" "$GL" "  the tree unmoved"
+echo scratch > "$GW/scratch.txt"
+gate > "$T/gate.out"; has "$T/gate.out" "$GL|origin's $GB is at ${GC:0:7}, apart from but holding every change of this worktree's tip ${GL:0:7}, and 1 uncommitted file(s) keep it from being reset to it" \
+  "stale copy and dirty: refused"
+check "$(git -C "$GW" rev-parse HEAD)" "$GL" "  the tree unmoved"
+rm -f "$GW/scratch.txt"
+gate > "$T/gate.out"; has "$T/gate.out" "$GB reset from ${GL:0:7} to ${GC:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${GL:0:7}); the old tip is on the local backup branch $GB-local-pre-reset; origin's tip ${GC:0:7} is the one landed" \
+  "stale copy and clean: reset to origin, in one line"
+has "$T/gate.out" "$GC|None" "  the run goes on, on that tip"
+check "$(git -C "$GW" rev-parse HEAD)" "$GC" "  the tree moved"
+check "$(git -C "$GW" rev-parse "refs/heads/$GB-local-pre-reset")" "$GL" "  the old tip on the local backup branch"
+check "$(git -C "$T/origin-demo.git" rev-parse --verify --quiet "refs/heads/$GB-local-pre-reset" || echo none)" "none" "  never pushed"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["from"], d["to"], d.get("backup"))' "$(git -C "$GW" rev-parse --absolute-git-dir)/claude/autofinish-origin.json")" \
+  "$GL $GC $GB-local-pre-reset" "  the move recorded with its backup, for the run's note"
+cat > "$T/note.py" <<'NOTE'
+import sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish_run", sys.argv[1]).load_module()
+t = m.Tree(sys.argv[2])
+t.tip = m.git(t.path, "rev-parse", "HEAD")
+print(m.origin_note(t))
+NOTE
+python3 "$T/note.py" "$B/autofinish-run" "$GW" > "$T/note.out" 2>&1
+has "$T/note.out" "The origin gate reset this worktree from ${GL:0:7} (kept on the local branch $GB-local-pre-reset; origin's tip held every change it had) to ${GC:0:7}" \
+  "  the run's note names the reset and the backup"
+has "$T/note.out" "curated" "  and the commits it took in"
+has "$T/note.out" "\`git diff ${GL:0:7} ${GC:0:7} -- <memo>\` shows" "  and the answers by the two tips' diff"
+hasnt "$T/note.out" "git log -p" "    never the log's patch, which shows the curated squash's whole memo as added"
+# the curated tip sits on a newer main: main's own commits are not this run's to take in (round 1's review)
+OM=$(git -C "$GW" rev-parse --verify --quiet refs/remotes/origin/main)
+git -C "$GW" update-ref refs/remotes/origin/main "$GN"
+python3 "$T/note.py" "$B/autofinish-run" "$GW" > "$T/note.out" 2>&1
+has "$T/note.out" "curated" "  past a main that moved: the curated commit named"
+hasnt "$T/note.out" "apart, on origin" "    and main's own commit not"
+if [ -n "$OM" ]; then git -C "$GW" update-ref refs/remotes/origin/main "$OM"; else git -C "$GW" update-ref -d refs/remotes/origin/main; fi
+
+echo "finish-stale-tip (b)–(g) in process: busy warm run, tree-move floor and cap, strict_left, --dry checks, single origin read"
+cat > "$T/fst_followups.py" <<'PY'
+import io, contextlib, os, subprocess, sys, tempfile, time, types
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+m = SourceFileLoader("autofinish_run", sys.argv[1]).load_module()
+gw, gb, origin_bare = sys.argv[2], sys.argv[3], sys.argv[4]
+assert m.ORIGIN_RC == m.common.ORIGIN_RC == 6
+
+def advance_origin(msg):
+    p = subprocess.check_output(["git", "-C", origin_bare, "rev-parse", "refs/heads/" + gb], text=True).strip()
+    c = subprocess.check_output(["git", "-C", origin_bare, "-c", "user.name=t", "-c", "user.email=t@t",
+                                 "commit-tree", p + "^{tree}", "-p", p, "-m", msg], text=True).strip()
+    subprocess.check_call(["git", "-C", origin_bare, "update-ref", "refs/heads/" + gb, c])
+    return c
+
+gt = m.git(gw, "rev-parse", "HEAD")
+gn = advance_origin("fst-followups ahead")
+args_ov = types.SimpleNamespace(dry=False, by="override", rule="C", merge=False, hold=False,
+                                digest=None, session=None, on="here", priority=None)
+# (d) --dry on an unfetched origin commit (before any non-dry call fetches gn): checks follow, end_warm (--dry-run) and porcelain_dirty
+args_dry = types.SimpleNamespace(dry=True, by="override", rule="C", merge=False, hold=False,
+                                 digest=None, session=None, on="here", priority=None)
+why_d_nf = m.tip_gate(m.Tree(gw), args_dry, follow=False)
+assert why_d_nf and ("moved on to %s, past the tip %s" % (gn[:7], gt[:7])) in why_d_nf, why_d_nf
+with patch.object(m, "end_warm", return_value="its dispatch run could not be ended first: busy"):
+    why_d_warm = m.tip_gate(m.Tree(gw), args_dry, follow=True)
+assert why_d_warm and "not moved yet: its dispatch run could not be ended first: busy" in why_d_warm, why_d_warm
+dirty_f = os.path.join(gw, "fst-dry-dirty.txt")
+open(dirty_f, "w").write("x\n")
+try:
+    with patch.object(m, "end_warm", return_value=None):
+        why_d_dirty = m.tip_gate(m.Tree(gw), args_dry, follow=True)
+    assert why_d_dirty and "1 uncommitted file(s) keep it from moving" in why_d_dirty, why_d_dirty
+finally:
+    os.remove(dirty_f)
+assert not m.git(gw, "rev-parse", "--verify", "--quiet", gn + "^{commit}")  # --dry fetched nothing
+
+# (b) behind origin, end_warm refuses a busy run: names origin's ahead tip + not fast-forwarded yet, tree unmoved
+with patch.object(m, "end_warm", return_value="its dispatch run could not be ended first: busy"):
+    why_b = m.tip_gate(m.Tree(gw), args_ov, follow=True)
+assert ("ahead of this worktree's tip %s, not fast-forwarded yet: its dispatch run could not be ended first: busy"
+        % gt[:7]) in (why_b or ""), why_b
+assert m.git(gw, "rev-parse", "HEAD") == gt
+
+# (c) tree-move floor (10 s > old 3 s): 5 s left refuses before merge --ff-only; full budget bounds ff timeout <= 60 s
+t_short = m.Tree(gw)
+t_short.budget, t_short.reserve, t_short.deadline = 40.0, 6, time.time() + 11.0  # have = 5 s < 10 s
+with patch.object(m, "end_warm", return_value=None):
+    why_c_floor = m.tip_gate(t_short, args_ov, follow=True)
+assert why_c_floor and ("not fast-forwarded to origin's %s: out of time" % gn[:7]) in why_c_floor, why_c_floor
+assert m.git(gw, "rev-parse", "HEAD") == gt  # fetched gn, refused before touching HEAD
+
+# (c) strict_left: past caller's wait refuses without running ls-remote; near deadline caps timeout < ORIGIN_READ_S
+real_qg = m.quiet_git
+ls_timeouts = []
+def spy_qg(where, *a, **kw):
+    if a[:1] == ("ls-remote",):
+        ls_timeouts.append(kw.get("timeout"))
+    return real_qg(where, *a, **kw)
+t_past = m.Tree(gw)
+t_past.budget, t_past.reserve, t_past.deadline = 40.0, 6, time.time() - 5.0
+with patch.object(m, "quiet_git", side_effect=spy_qg), contextlib.redirect_stdout(io.StringIO()):
+    assert m.read_origin(t_past, strict=True) is None and ls_timeouts == [], ls_timeouts
+t_near = m.Tree(gw)
+t_near.budget, t_near.reserve, t_near.deadline = 40.0, 6, time.time() + 3.0  # 3 + 3 - 1 = 5 s < 10 s
+with patch.object(m, "quiet_git", side_effect=spy_qg):
+    assert m.read_origin(t_near, strict=True) == gn and len(ls_timeouts) == 1 and 3.5 <= ls_timeouts[0] <= 5.5, ls_timeouts
+
+# (g) tip_relation's missing-object None -> "could not be judged", and porcelain_dirty failure -> "git status failed"
+with patch.object(m, "ancestor_clean", return_value=None):
+    why_g_rel = m.tip_gate(m.Tree(gw), args_ov, follow=True)
+assert why_g_rel and "could not be judged against this worktree's tip" in why_g_rel, why_g_rel
+with patch.object(m, "end_warm", return_value=None), patch.object(m, "porcelain_dirty", return_value=([], "index corrupt")):
+    why_g_st = m.tip_gate(m.Tree(gw), args_ov, follow=True)
+assert why_g_st == "%s not fast-forwarded to origin's %s: git status failed in %s: index corrupt" % (
+    gb, gn[:7], t_near.path), why_g_st
+
+# (c) + (g): clean behind start with no warm run stopped: merge --ff-only timeout <= 60 s, and ONE ls-remote across tip_gate + enqueue
+ff_timeouts, ls_calls = [], []
+def track_qg(where, *a, **kw):
+    if a[:1] == ("ls-remote",):
+        ls_calls.append(a)
+    return real_qg(where, *a, **kw)
+real_tm = m.stalecopy().tree_move
+def track_tm(where, *a, **kw):   # the fast-forward is a tree move: waited on up to the cap, never killed
+    if a[:2] == ("merge", "-q"):
+        ff_timeouts.append(kw.get("wait"))
+    return real_tm(where, *a, **kw)
+t_go = m.Tree(gw)
+t_go.budget, t_go.reserve, t_go.deadline = 110.0, 25, time.time() + 110.0
+t_go.ladder = (None, None, False, None)
+with patch.object(m, "quiet_git", side_effect=track_qg), patch.object(m.stalecopy(), "tree_move", side_effect=track_tm), \
+        patch.object(m, "end_warm", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+    assert m.tip_gate(t_go, args_ov, follow=True) is None
+    assert m.enqueue(t_go, types.SimpleNamespace(**dict(vars(args_ov), dry=True, on=None)), "override", "") == 0
+assert len(ls_calls) == 1, ls_calls
+assert len(ff_timeouts) == 1 and 10 <= ff_timeouts[0] <= m.TREE_MOVE_MAX_S == 60, ff_timeouts
+assert m.git(gw, "rev-parse", "HEAD") == gn
+
+# (e) enqueue's local fallback uses strict=remote is not None when the failing put spent the check budget (< 3 s left)
+started_fb = []
+args_fb = types.SimpleNamespace(**dict(vars(args_ov), on=None))
+real_popen = subprocess.Popen
+def slow_failing_put(cmd, **kw):
+    if cmd[1:2] != ["--queue-finish"]:
+        return real_popen(cmd, **kw)
+    class _P:
+        args = cmd
+        returncode = 6
+        def wait(self, timeout=None):
+            advance_origin("moved during slow put")
+            t_fb.deadline = time.time() + t_fb.reserve + 1.5  # 1.5 s < 3 s check floor, ~9.5 s strict_left
+            return 6
+    return _P()
+t_fb = m.Tree(gw)
+t_fb.budget, t_fb.reserve, t_fb.deadline = 40.0, 6, time.time() + 40.0
+t_fb.ladder, t_fb.warm_ended, t_fb.origin_tip = (None, None, False, None), True, gn
+with patch.object(m.subprocess, "Popen", side_effect=slow_failing_put), \
+        patch.object(m, "finish_runs_here", return_value=True), \
+        patch.object(m, "start_here", side_effect=lambda *a, **kw: (started_fb.append(1), 0)[1]), \
+        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    rc_fb = m.enqueue(t_fb, args_fb, "override", "")
+if getattr(t_fb, "held", None) and os.path.exists(t_fb.held):
+    os.remove(t_fb.held)
+subprocess.check_call(["git", "-C", origin_bare, "update-ref", "refs/heads/" + gb, gn])
+assert rc_fb == m.ORIGIN_RC == 6 and started_fb == [], (rc_fb, started_fb)
+# while an already-offline start (remote is None before the put) keeps strict=False and reaches start_here
+def offline_failing_put(cmd, **kw):
+    if cmd[1:2] != ["--queue-finish"]:
+        return real_popen(cmd, **kw)
+    class _P:
+        args = cmd
+        returncode = 1
+        def wait(self, timeout=None):
+            t_off.deadline = time.time() + t_off.reserve + 1.5
+            return 1
+    return _P()
+t_off = m.Tree(gw)
+t_off.budget, t_off.reserve, t_off.deadline = 40.0, 6, time.time() + 40.0
+t_off.ladder, t_off.warm_ended, t_off.origin_tip = (None, None, False, None), True, None
+with patch.object(m.subprocess, "Popen", side_effect=offline_failing_put), \
+        patch.object(m, "finish_runs_here", return_value=True), \
+        patch.object(m, "start_here", side_effect=lambda *a, **kw: (started_fb.append("offline"), 0)[1]), \
+        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    rc_off = m.enqueue(t_off, args_fb, "override", "")
+if getattr(t_off, "held", None) and os.path.exists(t_off.held):
+    os.remove(t_off.held)
+assert rc_off == 0 and started_fb == ["offline"], (rc_off, started_fb)
+# a local HEAD move during a failed put is a plain refusal (3), never the origin gate's exit 6 and its --here hint
+def moving_failing_put(cmd, **kw):
+    if cmd[1:2] != ["--queue-finish"]:
+        return real_popen(cmd, **kw)
+    class _P:
+        args = cmd
+        returncode = 1
+        def wait(self, timeout=None):
+            t_hm.tip = "0" * 40   # the worktree's HEAD no longer the tip the start judged
+            return 1
+    return _P()
+t_hm = m.Tree(gw)
+t_hm.budget, t_hm.reserve, t_hm.deadline = 40.0, 6, time.time() + 40.0
+t_hm.ladder, t_hm.warm_ended, t_hm.origin_tip = (None, None, False, None), True, None
+err_hm = io.StringIO()
+with patch.object(m.subprocess, "Popen", side_effect=moving_failing_put), \
+        patch.object(m, "finish_runs_here", return_value=True), \
+        patch.object(m, "start_here", side_effect=lambda *a, **kw: (started_fb.append("moved"), 0)[1]), \
+        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_hm):
+    rc_hm = m.enqueue(t_hm, args_fb, "override", "")
+if getattr(t_hm, "held", None) and os.path.exists(t_hm.held):
+    os.remove(t_hm.held)
+assert rc_hm == 3 and "moved" not in started_fb and "while the queue put ran" in err_hm.getvalue(), (rc_hm, err_hm.getvalue())
+
+# (a)/(g) porcelain_dirty failure on a curated stale copy frames "not reset to origin's", and (c) stalecopy.settle bounds _Late
+gl_old = m.git(gw, "rev-parse", "refs/heads/" + gb + "-local-pre-reset")
+subprocess.check_call(["git", "-C", gw, "reset", "-q", "--hard", gl_old])
+with patch.object(m, "end_warm", return_value=None), patch.object(m, "porcelain_dirty", return_value=([], "no answer in 3 s")):
+    why_g_st_reset = m.tip_gate(m.Tree(gw), args_ov, follow=True)
+assert why_g_st_reset == "%s not reset to origin's %s: git status failed in %s: no answer in 3 s" % (
+    gb, gn[:7], t_near.path), why_g_st_reset
+sc = m.stalecopy()
+code_s, text_s, bak_s = sc.settle(gw, gb, gn, timeout=4)
+assert code_s == sc.UNSURE and "under 5 s to reset" in text_s and bak_s is None, (code_s, text_s, bak_s)
+assert m.git(gw, "rev-parse", "HEAD") == gl_old
+# pre-reset _Late (held() finishes with 0.5 s < 1 s before end): catches _Late and returns UNSURE (5), never exit 1
+sclock = [1000.0]
+real_sc_held = sc.held
+def late_held(*a, **kw):
+    res = real_sc_held(*a, **kw)
+    sclock[0] = 1119.5  # default timeout=120 -> end = 1120.0 -> 0.5 s left < 1 s -> _rest raises _Late
+    return res
+with patch.object(sc.time, "monotonic", side_effect=lambda: sclock[0]), \
+        patch.object(sc, "held", side_effect=late_held):
+    rc_late, text_late, _ = sc.settle(gw, gb, gn, timeout=120)
+assert rc_late == sc.UNSURE == 5 and "settling it took longer than 120 s" in text_late, (rc_late, text_late)
+assert m.git(gw, "rev-parse", "HEAD") == gl_old
+# backup_name also honours end=_rest(end, timeout): < 1 s left during backup_name catches _Late cleanly before reset
+code_bn, text_bn, bak_bn = None, "", None
+sclock_bn = [1500.0]
+real_sc_git = sc._git
+def bn_held(*a, **kw):
+    res = real_sc_held(*a, **kw)
+    sclock_bn[0] = 1504.0  # 6.0 s left >= 5 s -> reaches backup_name with _rest(end, 10) == 6.0 (< 10)
+    return res
+def slow_before_backup(where, *a, **kw):
+    res = real_sc_git(where, *a, **kw)
+    if a[:3] == ("rev-parse", "--verify", "--quiet") and a[3].startswith("refs/heads/" + gb + "-local-pre-reset"):
+        assert 5.5 <= kw.get("timeout", 999) <= 6.5, kw
+        sclock_bn[0] = 1509.5  # timeout=10 -> end = 1510.0 -> next _rest raises _Late
+    return res
+with patch.object(sc.time, "monotonic", side_effect=lambda: sclock_bn[0]), \
+        patch.object(sc, "held", side_effect=bn_held), patch.object(sc, "_git", side_effect=slow_before_backup):
+    code_bn, text_bn, bak_bn = sc.settle(gw, gb, gn, timeout=10)
+assert code_bn == sc.UNSURE and "settling it took longer than 10 s" in text_bn and bak_bn is None, (code_bn, text_bn, bak_bn)
+assert m.git(gw, "rev-parse", "HEAD") == gl_old
+# post-reset < 1 s left before end (git reset --keep moved HEAD and left 0.5 s): rev-parse HEAD still runs and exits 0 (HELD)
+sclock2 = [2000.0]
+real_sc_move = sc.tree_move
+reset_waits = []
+def slow_reset_move(where, *a, **kw):
+    reset_waits.append(kw.get("wait"))
+    res = real_sc_move(where, *a, **kw)
+    if a[:2] == ("reset", "--keep"):
+        sclock2[0] = 2119.5  # timeout=120 -> end = 2120.0 -> 0.5 s left after HEAD already moved
+    return res
+with patch.object(sc.time, "monotonic", side_effect=lambda: sclock2[0]), \
+        patch.object(sc, "tree_move", side_effect=slow_reset_move):
+    rc_post, text_post, _ = sc.settle(gw, gb, gn, timeout=120)
+assert rc_post == sc.HELD == 0 and "reset from" in text_post and m.git(gw, "rev-parse", "HEAD") == gn, (rc_post, text_post)
+assert reset_waits and 5 <= reset_waits[-1] <= 120, reset_waits
+# the CLI (dispatch's build road) settles unbounded, as before (c): its reset waits MOVE_WAIT_S, never a kill
+seen_cli = {}
+def cli_settle(*a, **kw):
+    seen_cli.update(kw)
+    return sc.HELD, "stub", None
+with patch.object(sc, "settle", side_effect=cli_settle), contextlib.redirect_stdout(io.StringIO()):
+    assert sc.main(["settle", gw, gb, gn]) == sc.HELD
+assert seen_cli.get("bounded") is False, seen_cli
+# a tree move past its wait is never killed: git goes on and finishes, and the answer says so (124, STILL_MOVING)
+mv_dir = tempfile.mkdtemp(dir=os.path.dirname(origin_bare))   # inside $T: the suite's trap removes it
+subprocess.check_call(["git", "init", "-q", mv_dir])
+mv_bin = tempfile.mkdtemp(dir=os.path.dirname(origin_bare))
+with open(os.path.join(mv_bin, "git"), "w") as f:
+    f.write("#!/bin/sh\nsleep 2\n: > \"$2/finished\"\n")
+os.chmod(os.path.join(mv_bin, "git"), 0o755)
+with patch.dict(os.environ, {"PATH": mv_bin + os.pathsep + os.environ["PATH"]}):
+    rc_mv, _, err_mv = sc.tree_move(mv_dir, "reset", "--keep", "-q", "HEAD", wait=0.5)
+assert rc_mv == 124 and err_mv == sc.STILL_MOVING % 1 and "(never killed mid-move)" in err_mv, (rc_mv, err_mv)
+for _ in range(50):
+    if os.path.exists(os.path.join(mv_dir, "finished")):
+        break
+    time.sleep(0.1)
+assert os.path.exists(os.path.join(mv_dir, "finished")), "tree_move killed git past its wait"
+with patch.object(sc, "tree_move", return_value=(124, "", sc.STILL_MOVING % 10)):
+    ff_slow = m.fast_forward(gw, gn, timeout=10)
+assert ff_slow == sc.STILL_MOVING % 10, ff_slow
+# a status cut short leaves no index.lock: porcelain_dirty asks git for no optional locks (round 2's probe)
+seen_st = []
+with patch.object(m, "quiet_git", side_effect=lambda w, *a, **kw: (seen_st.append(a), (0, "", ""))[1]):
+    assert m.porcelain_dirty(gw, timeout=3) == ([], None)
+assert seen_st == [("--no-optional-locks", "status", "--porcelain")], seen_st
+print("ok")
+PY
+check "$(python3 "$T/fst_followups.py" "$B/autofinish-run" "$GW" "$GB" "$T/origin-demo.git" 2>&1)" "ok" \
+  "finish-stale-tip (b)–(g): busy warm prefix, 10 s floor + 60 s cap, strict_left, --dry checks, tip_relation/status guards, one ls-remote"
+
+echo "stalecopy.py's content test: names, modes and submodules a copy holds and origin lacks are never stale"
+SR="$T/stalecopy"; git init -q -b main "$SR"; git -C "$SR" config user.email t@t; git -C "$SR" config user.name t
+printf 'a\n' > "$SR/f"; git -C "$SR" add f; git -C "$SR" commit -qm base
+# commit NAME MODE CONTENT [NAME MODE CONTENT…] on the base, through the index alone (a name no filesystem may hold)
+sc_commit() { local idx="$T/sc.idx" m="$1"; shift; rm -f "$idx"; GIT_INDEX_FILE="$idx" git -C "$SR" read-tree main
+  while [ $# -ge 3 ]; do GIT_INDEX_FILE="$idx" git -C "$SR" update-index --add --cacheinfo "$2,$(printf '%s\n' "$3" | git -C "$SR" hash-object -w --stdin),$1"; shift 3; done
+  git -C "$SR" commit-tree "$(GIT_INDEX_FILE="$idx" git -C "$SR" write-tree)" -p main -m "$m"; rm -f "$idx"; }
+sc() { python3 "$B/stalecopy.py" judge "$SR" "$1" "$2" > /dev/null 2>&1; echo $?; }
+ORIG=$(sc_commit origin x.txt 100644 o)
+check "$(sc "$(sc_commit copy ' notes' 100644 n)" "$ORIG")" "3" "a name with a leading space origin lacks: not stale"
+check "$(sc "$(sc_commit copy ':x' 100644 n)" "$ORIG")" "3" "a name like pathspec magic (:x) origin lacks: not stale"
+check "$(sc "$(sc_commit copy "$(printf 'caf\351')" 100644 n)" "$ORIG")" "3" "a name that is no UTF-8: judged, not a crash"
+check "$(sc "$(sc_commit copy run.sh 100755 r)" "$(sc_commit origin run.sh 100644 r)")" "3" "an added file's exec bit origin lacks: not stale"
+check "$(sc "$(sc_commit copy l 120000 a)" "$(sc_commit origin l 100644 a)")" "3" "an added symlink origin has as a file: not stale"
+check "$(sc "$(sc_commit copy run.sh 100755 r)" "$(sc_commit origin run.sh 100755 r x.txt 100644 o)")" "0" "  the same file and mode on origin: stale"
+SUBA=$(git -C "$SR" rev-parse main); SUBB=$(sc_commit other y 100644 y)
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" read-tree main
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" update-index --add --cacheinfo "160000,$SUBA,sub"
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" update-index --add --cacheinfo "100644,$(printf '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' | git -C "$SR" hash-object -w --stdin),.gitmodules"
+SBASE=$(git -C "$SR" commit-tree "$(GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" write-tree)" -p main -m "with sub")
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" update-index --cacheinfo "160000,$SUBB,sub"
+SCOPY=$(git -C "$SR" commit-tree "$(GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" write-tree)" -p "$SBASE" -m "bump sub")
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" update-index --cacheinfo "160000,$SUBA,sub"
+GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" update-index --add --cacheinfo "100644,$(printf 'o' | git -C "$SR" hash-object -w --stdin),x.txt"
+SORIG=$(git -C "$SR" commit-tree "$(GIT_INDEX_FILE="$T/sc.idx" git -C "$SR" write-tree)" -p "$SBASE" -m "origin elsewhere"); rm -f "$T/sc.idx"
+check "$(sc "$SCOPY" "$SORIG")" "3" "a submodule bump a .gitmodules ignore = all hides from diff: not stale"
+check "$(sc "$(sc_commit copy docs/handoff/2026-11-09-t.md 100644 brief docs/handoff/2026-11-09-t.review 100644 r w.txt 100644 w)" "$(sc_commit origin w.txt 100644 w)")" "0" \
+  "a seed brief and its .review the curated origin dropped (/finish's step 5): stale"
+check "$(sc "$(sc_commit copy docs/2026-11-09-t.md 100644 brief w.txt 100644 w)" "$(sc_commit origin w.txt 100644 w)")" "3" "  the same file outside docs/handoff/: work origin lacks"
+check "$(sc "$(sc_commit copy docs/handoff/2026-11-09-t.md 100644 brief w.txt 100644 w)" "$(sc_commit origin docs/handoff/2026-11-09-t.md 100644 other w.txt 100644 w)")" "0" \
+  "  a same-day fix round's brief under the seed's own name, other text: stale (origin's brief replaces it; the backup keeps it)"
+check "$(sc "$(sc_commit copy docs/handoff/2026-11-09-t.md 100644 brief w.txt 100644 w)" "$(sc_commit origin docs/handoff/2026-11-09-t.md 100644 other)")" "3" \
+  "    beside a file origin lacks: not stale"
+# insertions at one spot: main's CHANGELOG line beside the branch's, an older snapshot later work extended (round 2)
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'mine\na')")" "$(sc_commit origin f 100644 "$(printf 'theirs\nmine\na')")")" "0" "the copy's line beside origin's own at one spot: stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'one\na')")" "$(sc_commit origin f 100644 "$(printf 'one\ntwo\na')")")" "0" "  an older snapshot whose line the later work extended: stale"
+SCB=$(git -C "$SR" commit-tree "$(sc_commit base cr.txt 100644 "$(printf 'a\r\nz\r')")^{tree}" -p main -m "crlf base")
+check "$(sc "$(git -C "$SR" commit-tree "$(sc_commit copy cr.txt 100644 "$(printf 'mine\r\na\r\nz\r')")^{tree}" -p "$SCB" -m c)" \
+  "$(git -C "$SR" commit-tree "$(sc_commit origin cr.txt 100644 "$(printf 'theirs\r\nmine\r\na\r\nz\r')")^{tree}" -p "$SCB" -m o)")" "0" \
+  "  the same in a CRLF file, whose markers merge-file ends with a CR: stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'mine\na')")" "$(sc_commit origin f 100644 "$(printf 'mine \na')")")" "3" "  a line that differs by a space: not stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'mine\na')")" "$(sc_commit origin f 100644 "$(printf 'theirs\na')")")" "3" "  another line at that spot: not stale"
+# lines met by chance inside origin's block are no insertion beside it (the landing's review, 2026-11-12)
+check "$(sc "$(sc_commit copy f 100644 "$(printf '\n}\na')")" "$(sc_commit origin f 100644 "$(printf 'foo {\n\n}\na')")")" "3" \
+  "  a blank line and a brace that stand in origin's new block: not stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf '  cleanup();\na')")" "$(sc_commit origin f 100644 "$(printf '  if (debug) {\n  cleanup();\n  }\na')")")" "3" \
+  "  a call origin put under an if: not stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'mine\na\nb\nc\nd\ne\nf\ng\nlast')")" "$(sc_commit origin f 100644 "$(printf 'theirs\nmine\na')")")" "3" "  an insertion held beside a hunk origin lacks: not stale"
+# a name that is no UTF-8 in the refusal text a strict encoder writes (a log, a terminal)
+check "$(PYTHONIOENCODING=utf-8:strict python3 "$B/stalecopy.py" judge "$SR" "$(sc_commit copy "$(printf 'bad\377')" 100644 n)" "$ORIG" > "$T/sc.out" 2>&1; echo $?)" "3" \
+  "a name that is no UTF-8, printed strictly: no crash"
+has "$T/sc.out" 'bad\xff' "  shown backslashed"
+# a commit made while the copy was judged is never reset away (round 2): HEAD read again before the reset
+# history: a commit made after the curation that only deletes what the branch added nets to nothing content sees (round 3)
+SC1=$(git -C "$SR" commit-tree "$(sc_commit copy d.txt 100644 d w.txt 100644 w)^{tree}" -p main -m "B1, pushed")
+SC2=$(git -C "$SR" commit-tree "$(sc_commit copy w.txt 100644 w)^{tree}" -p "$SC1" -m "B2: drop d, here only")
+SCO=$(sc_commit curated d.txt 100644 d w.txt 100644 w x.txt 100644 o)
+git -C "$SR" update-ref refs/remotes/origin/gate "$SC1"
+check "$(python3 "$B/stalecopy.py" judge "$SR" "$SC2" "$SCO" gate > "$T/sc.out" 2>&1; echo $?)" "3" "a deletion made here after the curation, never pushed: not stale"
+has "$T/sc.out" "origin never held commit(s) ${SC2:0:7}" "  naming the commit"
+check "$(sc "$SC2" "$SCO")" "0" "  (content alone, with no branch's snapshots, cannot see it: history is what refuses it)"
+# with the branch named, history decides (stalecopy-history, 2026-11-23): a copy whose every commit origin's branch held
+# lies in the history of a value it held, and each road that force-pushes a branch proves origin's tip is in what it
+# replaces (framework overhead S7), so the curation took it in, whatever its content now; the backup keeps the old tip.
+# Until then a content test from every snapshot refused these copies (finish-stale-tip's rounds, 2026-11-10 to 11-12)
+git -C "$SR" update-ref --create-reflog refs/remotes/origin/rev "$SC1"; git -C "$SR" update-ref --create-reflog refs/remotes/origin/rev "$SC2"
+git -C "$SR" update-ref refs/remotes/origin/rev "$SCO"; git -C "$SR" update-ref refs/remotes/origin/gate "$SCO"   # the curation, fetched
+check "$(python3 "$B/stalecopy.py" judge "$SR" "$SC2" "$SCO" rev > "$T/sc.out" 2>&1; echo $?)" "0" "a pushed revert the curation dropped: held (its containment proof took it in)"
+has "$T/sc.out" "origin's branch held ${SC2:0:7}" "  naming the value origin held"
+check "$(python3 "$B/stalecopy.py" judge "$SR" "$SC1" "$SCO" gate > /dev/null 2>&1; echo $?)" "0" "  the pushed snapshot alone: stale"
+check "$(python3 "$B/stalecopy.py" judge "$SR" "$SC1" "$SCO" nogate > /dev/null 2>&1; echo $?)" "3" "  a branch with no reflog here: every commit unseen, refused"
+check "$(python3 "$B/stalecopy.py" judge "$SR" "$SC1" "$SC2" nogate > "$T/sc.out" 2>&1; echo $?)" "0" "  a fast-forward with no tracking ref: held (round 1's review: no IndexError)"
+hasnt "$T/sc.out" "Traceback" "    no traceback"
+# the brief's case: copies at old tips, the line they added rewritten by the branch's own rounds before its curation
+# (never pushed: the curator's) and after it, so no content test of origin's tip holds them
+screpo() { git init -q -b main "$1"; git -C "$1" config user.email t@t; git -C "$1" config user.name t; }
+SH="$T/stalehist"; screpo "$SH"; printf 'a\n' > "$SH/f"; git -C "$SH" add f; git -C "$SH" commit -qm base
+git -C "$SH" checkout -qb hist
+printf 'a\nline one\n' > "$SH/f"; git -C "$SH" commit -qam H1; H1=$(git -C "$SH" rev-parse HEAD)
+git -C "$SH" update-ref --create-reflog refs/remotes/origin/hist "$H1"; git -C "$SH" update-ref --create-reflog refs/remotes/origin/seen1 "$H1"
+printf 'a\nline one\nline two\n' > "$SH/f"; git -C "$SH" commit -qam H2; H2=$(git -C "$SH" rev-parse HEAD)
+git -C "$SH" update-ref refs/remotes/origin/hist "$H2"
+printf 'a\nLINE ONE, rewritten\nline two\n' > "$SH/f"; git -C "$SH" commit -qam "H3: the curator's own round, never pushed"
+HO=$(git -C "$SH" commit-tree "HEAD^{tree}" -p main -m curated)
+GIT_INDEX_FILE="$T/sh.idx" git -C "$SH" read-tree "$HO"
+GIT_INDEX_FILE="$T/sh.idx" git -C "$SH" update-index --add --cacheinfo "100644,$(printf 'a\nline 1\nline 2\n' | git -C "$SH" hash-object -w --stdin),f"
+HL=$(git -C "$SH" commit-tree "$(GIT_INDEX_FILE="$T/sh.idx" git -C "$SH" write-tree)" -p "$HO" -m "a later round"); rm -f "$T/sh.idx"
+git -C "$SH" update-ref refs/remotes/origin/hist "$HL"; git -C "$SH" update-ref refs/remotes/origin/seen1 "$HL"
+git -C "$SH" reset -q --hard "$H1"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$H1" main hist > "$T/sc.out" 2>&1; echo $?)" "5" \
+  "a REMOTE that is not origin's branch as this host holds it (main, typed by hand): no verdict, never a reset onto it"
+has "$T/sc.out" "is not origin's hist as this host holds it (its tracking ref is at ${HL:0:7})" "  saying where the ref is"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$H1" "$HL" hist > "$T/sc.out" 2>&1; echo $?)" "0" \
+  "a copy at an older pushed tip, its line rewritten by later rounds: held"
+has "$T/sc.out" "origin's branch held ${H2:0:7}, whose history holds ${H1:0:7}" "  naming the newest value that holds it"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$H2" "$HL" hist > /dev/null 2>&1; echo $?)" "0" "  a copy at the tip origin held before the curation: held"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$H1" "$HL" seen1 > /dev/null 2>&1; echo $?)" "0" "  a host that saw only its own push, never that tip: held"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$H1" "$HL" > /dev/null 2>&1; echo $?)" "3" "  (content alone, the probe: not stale)"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalecopy
+v, why = stalecopy.held(sys.argv[2], sys.argv[3], sys.argv[4], timeout=0.5, branch="hist"); print(v, why)' "$B" "$SH" "$H1" "$HL")" \
+  "None judging it took longer than 0 s" "  past held()'s one deadline: no verdict"
+git -C "$SH" commit -q --allow-empty -m "here only"; HX=$(git -C "$SH" rev-parse HEAD)
+check "$(python3 "$B/stalecopy.py" settle "$SH" hist "$HL" > "$T/sc.out" 2>&1; echo $?)" "3" "an old tip with a commit origin never held: refused, even an empty one"
+has "$T/sc.out" "origin never held commit(s) ${HX:0:7}" "  naming it"
+check "$(git -C "$SH" rev-parse HEAD)" "$HX" "  the tree unmoved"
+git -C "$SH" reset -q --hard "$H1"
+check "$(python3 "$B/stalecopy.py" settle "$SH" hist "$HL" > "$T/sc.out" 2>&1; echo $?)" "0" "the old tip, clean: reset to origin"
+has "$T/sc.out" "hist reset from ${H1:0:7} to ${HL:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${H2:0:7}, whose history holds ${H1:0:7}); the old tip is on the local backup branch hist-local-pre-reset" "  in one line"
+check "$(git -C "$SH" rev-parse HEAD) $(git -C "$SH" rev-parse hist-local-pre-reset)" "$HL $H1" "  the tree at origin's tip, the old one on the backup"
+git -C "$SH" checkout -q main
+# a branch name made again on origin from main (a new seed), with no prune here between its two lives: the old life's
+# reflog reads every commit as held, and origin's own change touches none of the copy's paths (the landing review)
+sh_tree() {   # PARENT PATH CONTENT: a commit on PARENT with PATH set, through an index of its own; its sha
+  GIT_INDEX_FILE="$T/sh2.idx" git -C "$SH" read-tree "$1"
+  GIT_INDEX_FILE="$T/sh2.idx" git -C "$SH" update-index --add --cacheinfo "100644,$(printf "$3" | git -C "$SH" hash-object -w --stdin),$2"
+  git -C "$SH" commit-tree "$(GIT_INDEX_FILE="$T/sh2.idx" git -C "$SH" write-tree)" -p "$1" -m "$2"; rm -f "$T/sh2.idx"; }
+A1=$(sh_tree main g 'old life\n'); git -C "$SH" update-ref --create-reflog refs/remotes/origin/again "$A1"
+N1=$(sh_tree main docs/handoff/2026-11-23-again.md '# a new seed\n'); git -C "$SH" update-ref refs/remotes/origin/again "$N1"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$A1" "$N1" again > "$T/sc.out" 2>&1; echo $?)" "3" \
+  "a copy of a branch's old life, origin's branch made again from main: refused"
+has "$T/sc.out" "changes none of the paths this copy changed (g)" "  naming the paths"
+A2=$(sh_tree "$A1" docs/handoff/2026-11-23-again.md '# the old seed\n'); git -C "$SH" update-ref refs/remotes/origin/again "$A2"
+git -C "$SH" update-ref refs/remotes/origin/again "$N1"
+check "$(python3 "$B/stalecopy.py" judge "$SH" "$A2" "$N1" again > /dev/null 2>&1; echo $?)" "3" "  a seed brief of the copy's own is no shared path"
+# a line as long as a conflict marker is judged with a longer one (round 3; the fix round's round 3)
+EQ=$(printf '=%.0s' $(seq 1 41))
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'T\nX\nZ')")" "$(sc_commit origin f 100644 "$(printf 'T\n%s\nX\nZ' "$EQ")")")" "3" "a marker-long line in a text: judged with a longer marker, not stale"
+check "$(sc "$(sc_commit copy f 100644 "$(printf 'mine\n%s\na' "$EQ")")" "$(sc_commit origin f 100644 "$(printf 'theirs\nmine\n%s\na' "$EQ")")")" "0" "  the copy's line beside origin's, a marker-long line after both: stale"
+RC=$(sc_commit copy w.txt 100644 w); git -C "$SR" update-ref refs/remotes/origin/racer "$RC"
+git -C "$SR" checkout -q -b racer "$RC"
+cat > "$T/race.py" <<'RACE'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import stalecopy
+real = stalecopy.held
+def held(where, tip, remote, *a, **kw):
+    v = real(where, tip, remote, *a, **kw)
+    subprocess.run(["git", "-C", where, "commit", "-q", "--allow-empty", "-m", "a live turn"], check=True)
+    return v
+stalecopy.held = held
+code, text, backup = stalecopy.settle(sys.argv[2], "racer", sys.argv[3])
+print(code, text)
+RACE
+RH=$(git -C "$SR" rev-parse HEAD); RO=$(sc_commit origin w.txt 100644 w); git -C "$SR" update-ref refs/remotes/origin/racer "$RO"
+python3 "$T/race.py" "$B" "$SR" "$RO" > "$T/race.out" 2>&1
+has "$T/race.out" "5 racer moved from ${RH:0:7}" "a commit made while it was judged: not reset under it"
+check "$(git -C "$SR" log -1 --format=%s racer)" "a live turn" "  the live commit kept on the branch"
+check "$(git -C "$SR" branch --list 'racer-local-pre-reset*')" "" "  and no backup left of a tip never reset away"
+# held()'s one deadline is asked before every read of a path, not once per path (the landing's review, 2026-11-12)
+cat > "$T/late.py" <<'LATE'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import stalecopy
+real = stalecopy._blob
+def slow(*a, **kw):
+    time.sleep(2)
+    return real(*a, **kw)
+stalecopy._blob = slow
+t0 = time.monotonic()
+v, why = stalecopy.held(sys.argv[2], sys.argv[3], sys.argv[4], timeout=3)
+print(v, "late" if time.monotonic() - t0 > 5.5 else "in time")
+LATE
+python3 "$T/late.py" "$B" "$SR" "$(sc_commit copy f 100644 "$(printf 'mine\na')")" "$(sc_commit origin f 100644 "$(printf 'theirs\na')")" > "$T/late.out" 2>&1
+check "$(cat "$T/late.out")" "None in time" "a slow path past held()'s deadline: no verdict, in time"
+cat > "$T/late2.py" <<'LATE'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import stalecopy
+what = sys.argv[5]
+if what == "git":   # every git call slow: history's reads ask the deadline each, not once per helper
+    real = stalecopy._git
+    def slow(*a, **kw):
+        time.sleep(2)
+        return real(*a, **kw)
+    stalecopy._git = slow
+    t0 = time.monotonic()
+    v, why = stalecopy.held(sys.argv[2], sys.argv[3], sys.argv[4], timeout=5, branch="racer")
+    print(v, "late" if time.monotonic() - t0 > 7.5 else "in time")
+else:   # a verdict reached just inside the deadline stands: its message is built outside it
+    def lacking(*a, **kw):
+        time.sleep(2.6)
+        return False
+    stalecopy._path_held = lacking
+    v, why = stalecopy.held(sys.argv[2], sys.argv[3], sys.argv[4], timeout=3)
+    print(v, why.split(";")[0])
+LATE
+LC1=$(sc_commit copy f 100644 "$(printf 'mine\na')"); LO1=$(sc_commit origin f 100644 "$(printf 'theirs\na')")
+python3 "$T/late2.py" "$B" "$SR" "$LC1" "$LO1" git > "$T/late.out" 2>&1
+check "$(cat "$T/late.out")" "None in time" "every git call slow: no verdict, in time (history's reads ask the deadline too)"
+python3 "$T/late2.py" "$B" "$SR" "$LC1" "$LO1" lacks > "$T/late.out" 2>&1
+check "$(cat "$T/late.out")" "False origin lacks changes to path(s) f" "a verdict reached just inside the deadline: it stands, naming the path"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import stalecopy; print(stalecopy.shown("docs/a\nb.md"))' "$B")" 'docs/a\x0ab.md' \
+  "a newline in a path is escaped: a refusal stays one line, the one cold_prompt reads"
+# a line main itself added at the copy's spot is no curation's: judged by content (the probe), a line a curation never
+# took in stays one origin lacks (the landing's review, 2026-11-12); with the branch named, history decides (below)
+SM="$T/stalemain"; screpo "$SM"; printf 'a:\n  x: 1\n' > "$SM/c.yml"; git -C "$SM" add -A; git -C "$SM" commit -qm base
+git -C "$SM" checkout -qb br; printf 'w\n' > "$SM/w.txt"; git -C "$SM" add -A; git -C "$SM" commit -qm S1; MS1=$(git -C "$SM" rev-parse HEAD)
+git -C "$SM" update-ref refs/remotes/origin/br "$MS1"
+printf 'a:\n  x: 1\n  enabled: true\n' > "$SM/c.yml"; git -C "$SM" commit -qam C2; MC2=$(git -C "$SM" rev-parse HEAD)
+git -C "$SM" update-ref refs/remotes/origin/br "$MC2"
+git -C "$SM" checkout -q main; printf 'a:\n  x: 1\nb:\n  y: 2\n  enabled: true\n' > "$SM/c.yml"; git -C "$SM" commit -qam M1
+printf 'w\n' > "$SM/w.txt"; git -C "$SM" add -A; git -C "$SM" commit -qm "curated from S1"; MO=$(git -C "$SM" rev-parse HEAD)
+git -C "$SM" reset -q --hard HEAD~1; git -C "$SM" update-ref refs/remotes/origin/br "$MO"; git -C "$SM" checkout -q br
+check "$(python3 "$B/stalecopy.py" judge "$SM" "$MC2" "$MO" > "$T/sc.out" 2>&1; echo $?)" "3" \
+  "a line beside main's own identical line, a curation from before it, by content: not stale"
+has "$T/sc.out" "c.yml" "  naming the file"
+# a main this host last saw before M1 (dispatch fetched only the branch): the fallback reads it and holds the line, so a
+# caller passes the main it fetched, or --main= when that fetch failed, which holds no insertion (the landing's round 2)
+MM1=$(git -C "$SM" rev-parse main); git -C "$SM" update-ref refs/heads/main "$MM1~1"
+check "$(python3 "$B/stalecopy.py" judge "$SM" "$MC2" "$MO" > /dev/null 2>&1; echo $?)" "0" \
+  "a stale main read by the fallback holds main's own line: why the caller names its main"
+check "$(python3 "$B/stalecopy.py" judge "$SM" "$MC2" "$MO" --main= > /dev/null 2>&1; echo $?)" "3" \
+  "  --main= (the caller's fetch failed): no insertion held, not stale"
+git -C "$SM" update-ref refs/remotes/origin/main "$MM1"
+check "$(python3 "$B/stalecopy.py" judge "$SM" "$MC2" "$MO" --main=refs/remotes/origin/main > /dev/null 2>&1; echo $?)" "3" \
+  "  --main naming the fetched main: not stale"
+git -C "$SM" update-ref refs/heads/main "$MM1"
+# main's side of a file that does not read (a timeout) is no verdict, never "main added nothing" (fails open)
+check "$(python3 - "$B" "$SM" "$MC2" "$MO" "$MM1" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import stalecopy
+real = stalecopy._git
+def git(where, *a, **k):
+    if a[:2] == ("cat-file", "blob") and a[2] == sys.argv[5] + ":c.yml":
+        return 124, b"", "no answer in 9 s"
+    return real(where, *a, **k)
+stalecopy._git = git
+v, why = stalecopy.held(sys.argv[2], sys.argv[3], sys.argv[4], main="refs/heads/main")
+print(v, "does not read" in why)
+PY
+)" "None True" "main's copy of a file that does not read: no verdict, never held"
+# with the branch named, MC2 was origin's, so the curation that replaced it took it in: reset, the backup kept
+check "$(python3 "$B/stalecopy.py" settle "$SM" br refs/remotes/origin/br --main=refs/remotes/origin/main > /dev/null 2>&1; echo $?)" "0" \
+  "  that copy with its branch named: held by history, reset"
+check "$(git -C "$SM" rev-parse HEAD) $(git -C "$SM" rev-parse br-local-pre-reset)" "$MO $MC2" "    the tree at origin's tip, the old one on the backup"
+# the landing's gate: a fetch of main that fails is "no main", never the stale ref this host last saw (round 3)
+git -C "$SM" update-ref refs/remotes/origin/main "$MM1~1"
+check "$(python3 - "$B/autofinish-run" "$SM" <<'PY'
+import sys, types, importlib.machinery
+af = importlib.machinery.SourceFileLoader("af_fetchmain", sys.argv[1]).load_module()
+t = types.SimpleNamespace(path=sys.argv[2], primary=sys.argv[2])
+print(repr(af.fetch_main(t)), repr(af.fetch_main(t, fetch=False)))
+PY
+)" "'' 'refs/remotes/origin/main'" "a main fetch that fails (no origin here): no main, never the stale ref; a dry read keeps the ref"
+git -C "$SM" update-ref -d refs/remotes/origin/main
+git -C "$SM" checkout -q main
+git -C "$SR" checkout -q main
 
 echo "the launchd job (install.sh --schedule, the module's own)"
 LC="$T/lc"; printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1" = print ] && exit 113\nexit 0\n' "$T/lc.calls" > "$LC"; chmod +x "$LC"
@@ -1626,6 +2334,37 @@ has "$T/lc.calls" "bootstrap gui/$(id -u) $IP" "  loaded through the launchctl g
 REGATTA_CONFIG="$T/cfg-bare" WHARF_RUNS_OS=Darwin IN --remove > /dev/null 2>&1; check "$([ -f "$IP" ] && echo there || echo gone)" "gone" "--remove deletes the plist"
 has "$T/lc.calls" "bootout gui/$(id -u)/dev.regatta.autofinish" "  …after unloading it"
 
+echo "the probe's launchd job (install.sh --schedule-probe: the per-login canary, orca-launcher S6)"
+: > "$T/lc.calls"; rm -f "$T/la"/*.plist
+PP="$T/la/dev.regatta.canary-probe.plist"
+IN --schedule-probe --dry-run > "$T/in.out" 2>&1; check "$?" "0" "--dry-run"
+has "$T/in.out" "would write $PP and load it:" "  says what it would write"
+check "$([ -f "$PP" ] && echo there || echo none)" "none" "  and writes nothing"
+check "$(cat "$T/lc.calls" | wc -l | tr -d ' ')" "0" "  and loads nothing"
+REGATTA_CONFIG="$T/cfg-ovl" IN --schedule-probe > "$T/in.out" 2>&1; check "$?" "0" "beside an overlay: scheduled (the overlay has no shim for it, so no second job)"
+if command -v plutil >/dev/null; then
+  check "$(plutil -extract StartCalendarInterval.Hour raw -o - "$PP"):$(plutil -extract StartCalendarInterval.Minute raw -o - "$PP")" "4:30" "  daily at 04:30"
+  check "$(for k in 0 1; do plutil -extract ProgramArguments.$k raw -o - "$PP"; done | tr '\n' ' ')" \
+    "/usr/bin/python3 $MAINCO/modules/wharf-runs/bin/canary-probe " "  the main checkout's canary-probe, never a worktree's"
+  check "$(plutil -extract EnvironmentVariables.REGATTA_CONFIG raw -o - "$PP")" "$T/cfg-ovl" "  the config dir it was installed with travels"
+fi
+has "$T/lc.calls" "bootstrap gui/$(id -u) $PP" "  loaded through the launchctl given"
+WHARF_RUNS_PROBE_TIME=25:99 IN --schedule-probe > "$T/in.out" 2>&1; check "$?" "2" "a time that is not HH:MM: refused"
+IN --schedule-probe --now > "$T/in.out" 2>&1; check "$?" "2" "an unknown flag: refused"
+WHARF_RUNS_PROBE_TIME=05:15 WHARF_RUNS_PROBE_LABEL=dev.regatta.canary-probe-x IN --schedule-probe > "$T/in.out" 2>&1
+has "$T/in.out" "scheduled dev.regatta.canary-probe-x (canary-probe daily at 05:15)" "  the label and the time are settable"
+rm -f "$T/la/dev.regatta.canary-probe-x.plist"
+WHARF_RUNS_OS=Darwin IN --check > "$T/in.out" 2>&1
+has "$T/in.out" "probe:       plist written but not loaded ($PP)" "--check reads the probe job on a Mac (the stand-in launchctl knows no loaded job)"
+: > "$T/lc.calls"; WHARF_RUNS_OS=Linux IN --check > "$T/in.out" 2>&1
+hasnt "$T/in.out" "probe:" "  off a Mac no probe line: the job is a launchd one"
+hasnt "$T/lc.calls" "canary-probe" "  …and no scheduler call asks for it (the queue's stand-in refuses any label but the sweep's)"
+mkdir -p "$T/canary-rm"; PR="$T/canary-rm/probe@"; : > "${PR}spare.beat"; : > "${PR}spare.start"; : > "$T/canary-rm/orca.beat"; : > "$T/canary-rm/probe.beat"
+CLOCK_CANARY_DIR="$T/canary-rm" IN --remove-probe > "$T/in.out" 2>&1; check "$?" "0" "--remove-probe"
+check "$([ -f "$PP" ] && echo there || echo gone)" "gone" "  deletes the plist"
+has "$T/lc.calls" "bootout gui/$(id -u)/dev.regatta.canary-probe" "  after unloading it"
+check "$(ls "$T/canary-rm")" "orca.beat" "  and the probe beats and starts, never the hourly canary's"
+
 echo "install.sh --check: what a /finish here needs (node-lands: the Linux node had neither)"
 mkdir -p "$T/lh-a/.claude/skills/finish" "$T/lh-b/.claude"; : > "$T/lh-a/.claude/skills/finish/SKILL.md"
 CK() { HOME="$1" REGATTA_CONFIG="$T/cfg-bare" HELLOWORLD_WORDLIST="$2" IN --check 2>&1; }
@@ -1642,6 +2381,537 @@ has "$T/ck.out" "word list:   REFUSED (" "an empty list is what the gate refuses
 mkdir -p "$T/lh-c/.claude/plugins"; echo '{"plugins": {"wharf@regatta": [{"scope": "user"}]}}' > "$T/lh-c/.claude/plugins/installed_plugins.json"
 CK "$T/lh-c" "$T/words.txt" > "$T/ck.out"
 has "$T/ck.out" "finish:      in $T/lh-c/.claude" "a login with wharf installed as a plugin has /finish"
+
+echo "autofinish landing <wt> [--json] (gate-asks S1): lands by <road>, held, waits, nobody, with the deciding keys"
+H=$HOME
+export PLANS_DIR="$T/plans-landing"; mkdir -p "$PLANS_DIR/ship-s1" "$H/Library/LaunchAgents"
+LV() { python3 "$B/autofinish" landing "$@"; }
+LVJ() {
+  python3 "$B/autofinish" landing "$1" --json | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print("%s|%s|%s|%s" % (d.get("verdict"), d.get("road"), ",".join(d.get("keys") or []), d.get("why")))'
+}
+# non-claude/* checkout is refused
+LV "$T/projects/$M" > "$T/lv.err" 2>&1; check "$?" "1" "autofinish landing on main checkout: refused (exit 1)"
+has "$T/lv.err" "not a claude/* worktree" "  saying not a claude/* worktree"
+
+# disarmed Mac vs armed Mac in mode yolo and mode dnd (from plan.json)
+$AF disarm > /dev/null
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-code)")" "waits: autofinish is disarmed on this Mac (bin/autofinish arm) [keys: plan.json:mode, autofinish:armed]" \
+  "disarmed Mac in mode yolo → waits, naming plan.json:mode and autofinish:armed"
+$AF arm --by tester > /dev/null
+check "$(LV "$(wtp $M m-code)")" "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "mode yolo, armed → lands by yolo"
+check "$(LVJ "$(wtp $M m-code)")" "lands|yolo|plan.json:mode,autofinish:armed|None" \
+  "  --json carries verdict, road, keys and why"
+
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"c": {"branch": "%s"}, "p": {"branch": "%s"}, "g": {"branch": "%s"}, "l": {"branch": "%s"}}}\n' \
+  "$(br m-code)" "$(br hs-pub)" "$(br hs-gate)" "$(br m-live-code)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-code)")" "lands by dnd [keys: plan.json:mode, autofinish:armed]" \
+  "mode dnd on plain code → lands by dnd"
+check "$(LV "$(wtp $M hs-pub)")" "held: a public publish (pub.md goes to the public twin) [keys: plan.json:mode, .helloworld/allowlist.txt]" \
+  "mode dnd on a public file → held, naming .helloworld/allowlist.txt"
+check "$(LV "$(wtp $M hs-gate)")" "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
+  "a gated path (autofinish_exclude) in dnd → held, naming .claude/workflow.json:autofinish_exclude"
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"g": {"branch": "%s"}}}\n' "$(br hs-gate)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M hs-gate)")" "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
+  "  …and in yolo too → held"
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br m-live-code)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-live-code)")" "lands by L [keys: plan.json:mode, git:Deployed]" \
+  "deployed dnd branch with no taken doc → lands by L"
+# the issue loop's S6: a deployed fix branch starts as rule L --by sweep, which landing() judges as a hand-over
+mk $M bl-bug-9-live bin/f.py "$(seq 1 150)" "Deployed: the pack to Drive"
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br bl-bug-9-live)" > "$PLANS_DIR/ship-s1/plan.json"
+case "$(LV "$(wtp $M bl-bug-9-live)")" in "held: a fix over the size cap"*) r=1;; *) r=0;; esac
+check "$r" "1" "  a deployed fix branch over the size cap → held, as its rule L start holds it"
+
+# mode ask → nobody
+printf '{"id": "ship-s1", "mode": "ask", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-code)")" "nobody: mode ask — nothing lands by itself (ship ship-s1) [keys: plan.json:mode]" \
+  "mode ask → nobody, naming plan.json:mode"
+printf '{torn\n' > "$T/torn-repos.json"
+check "$(AUTOFINISH_REPOS="$T/torn-repos.json" LV "$(wtp $M m-code)")" \
+  "nobody: mode ask — nothing lands by itself (ship ship-s1) [keys: plan.json:mode]" \
+  "  explicit mode ask with torn repos.json still returns nobody, not waits"
+rm -f "$T/torn-repos.json" "$PLANS_DIR/ship-s1/plan.json"
+
+# mode default without and with the landings switch (task-shape D1-C, R5: absent reads off)
+check "$(LV "$(wtp $M m-none)")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/z.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "mode default without landings switch on code in a records repo → nobody"
+check "$(DISPATCH_REPO="$T/projects/demo" DISPATCH_SHIP=ship-s1 DISPATCH_TASK=other DISPATCH_MODE=yolo LV "$(wtp $M m-none)")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/z.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "  caller DISPATCH_* for another repo/task never leaks onto <wt>"
+check "$(LV "$(wtp $M m-ask)")" \
+  "lands by A [keys: autofinish:armed, .claude/workflow.json:records, mode:default]" \
+  "mode default without landings switch on pure records, armed → lands by A"
+$AF disarm > /dev/null
+$AF arm --landings --by tester > /dev/null
+check "$(LV "$(wtp $M m-none)")" "lands by handed [keys: autofinish:landings, mode:default]" \
+  "mode default with landings switch on → lands by handed (even with sweep disarmed)"
+mkdir -p "$(gd $M m-none)/claude"
+echo '{"by": "sam", "ts": 1}' > "$(gd $M m-none)/claude/autofinish"
+check "$(LV "$(wtp $M m-none)")" "lands by handed [keys: autofinish:landings, mode:default]" \
+  "  override marker on default branch with landings on → lands by handed, not disarmed"
+rm -f "$(gd $M m-none)/claude/autofinish"
+printf '{"branch": "%s", "repo": "%s", "task_mode": "default", "started": 100}\n' "$(br m-none)" "$T/projects/$M" > "$RUNS/s1-unhanded.json"
+check "$(LV "$(wtp $M m-none)")" \
+  "nobody: mode default with this build started with the landings switch off, and autofinish is records (bin/z.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, dispatch:mode]" \
+  "  active handed=0 build keeps handed off even if --landings was armed mid-run"
+rm -f "$RUNS/s1-unhanded.json"
+check "$(LV "$(wtp $M hs-gate)")" "lands by handed [keys: autofinish:landings, mode:default]" \
+  "  D1-C: handed lands autofinish_exclude too"
+check "$(LV "$(wtp $M m-bin)")" "held: a binary (docs/blob.bin): no landing carries one unread [keys: autofinish:landings, mode:default, autofinish:handed_held]" \
+  "  …never a binary: held under handed"
+$AF disarm --landings > /dev/null
+$AF arm --by tester > /dev/null
+
+# deployed gated dnd branch → held, never lands by L
+GPRE=$(git -C "$(wtp $M hs-gate)" rev-parse HEAD)
+git -C "$(wtp $M hs-gate)" commit -q --allow-empty -m "Deployed: shop"
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"g": {"branch": "%s"}}}\n' "$(br hs-gate)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M hs-gate)")" \
+  "held: a gated path (hooks/h.py: autofinish_exclude or in_place) [keys: plan.json:mode, .claude/workflow.json:autofinish_exclude]" \
+  "deployed dnd branch touching autofinish_exclude → held, never lands by L"
+git -C "$(wtp $M hs-gate)" reset -q --hard "$GPRE"
+
+# a tight week lands (the owner, 2026-11-17: no budget guard on autofinish); an exhausted account pool → waits
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" LV "$(wtp $M m-code)")" \
+  "lands by yolo [keys: plan.json:mode, autofinish:armed]" "tight week → lands, no account:week wait"
+mkdir -p "$T/acct-s1/skills/finish"; : > "$T/acct-s1/skills/finish/SKILL.md"   # /finish linked: the pool is exhausted, not skill-less
+python3 - "$T/noacct-s1.json" "$T/acct-s1" "$NOW" <<'PY'
+import json, sys
+f, home, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+json.dump({"accounts": [{"label": "acct-s1", "home": home, "primary": True, "rules": {"window_max": 50}}]}, open(f, "w"))
+json.dump({"at": now, "limits": {"five_hour": 90, "seven_day": 10, "five_hour_resets": now + 3600,
+                                 "seven_day_resets": now + 3 * 86400, "locked": []}}, open(home + "/usage-probe.json", "w"))
+# signed in (lighthouse's login guard: account never picks a home with no login)
+json.dump({"oauthAccount": {"accountUuid": "u-acct-s1"}}, open(home + "/.claude.json", "w"))
+json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(home + "/.credentials.json", "w"))
+PY
+out=$(ACCOUNTS_FILE="$T/noacct-s1.json" ACCOUNT_NOW="$NOW" ACCOUNT_CLAUDE=false LV "$(wtp $M m-code)")
+case "$out" in
+  "waits: no account may run it (acct-s1: 5h 90%"*"[keys: plan.json:mode, account:pool]") echo "  ok   exhausted pool → waits, naming account:pool";;
+  *) echo "  FAIL exhausted pool landing: $out"; fails=$((fails+1));;
+esac
+
+# torn registry → waits only when mode or workflow config needs repos.json
+printf '{torn\n' > "$T/torn-repos.json"
+check "$(AUTOFINISH_REPOS="$T/torn-repos.json" LV "$(wtp $M m-code)")" \
+  "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "explicit plan.json mode + workflow.json ignores torn repos.json → lands by yolo"
+check "$(AUTOFINISH_REPOS="$T/torn-repos.json" LV "$(wtp $M m-none)")" \
+  "waits: the registry is unreadable (repos.json) [keys: wharf/repos.json]" \
+  "torn registry when mode falls back to repos.json → waits, naming wharf/repos.json"
+rm -f "$T/torn-repos.json"
+
+# open D-item on the branch → waits (F5: even when disarmed or in mode ask), unified AUTOFINISH_MEMO/AUTOFINISH_KEEL
+$AF disarm > /dev/null
+printf '{"id": "ship-s1", "mode": "ask", "tasks": {"o": {"branch": "%s"}}}\n' "$(br m-open)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(LV "$(wtp $M m-open)")" "waits: open D-items (docs/stands-m.md D1) [keys: keel:D-items]" \
+  "open D-item on branch → waits: open D-items (F5: before mode ask or disarmed)"
+printf '#!/bin/sh\nprintf '\''{"items": []}\\n'\''\n' > "$T/keel-empty"; chmod +x "$T/keel-empty"
+check "$( (unset AUTOFINISH_KEEL; AUTOFINISH_MEMO="$T/keel-empty" LV "$(wtp $M m-open)") )" \
+  "nobody: mode ask — nothing lands by itself (ship ship-s1) [keys: plan.json:mode]" \
+  "  AUTOFINISH_MEMO alone overrides _open_d_items keel lookup"
+printf '#!/bin/sh\nprintf '\''{"items": [], "blanks": 8}\\n'\''\n' > "$T/keel-blank"; chmod +x "$T/keel-blank"
+check "$( (unset AUTOFINISH_KEEL; AUTOFINISH_MEMO="$T/keel-blank" LV "$(wtp $M m-open)") )" \
+  "waits: open D-items (docs/stands-m.md (a scaffold blank)) [keys: keel:D-items]" \
+  "  an unfilled scaffold (keel parse: no item, 8 blanks) is open, so no mode lands it"
+mk $M m-todo TODO.md 'a <fill: x> named in prose' nopush
+check "$( (unset AUTOFINISH_KEEL; AUTOFINISH_MEMO="$T/keel-blank" LV "$(wtp $M m-todo)") | grep -c 'scaffold blank')" 0 \
+  "  a blank outside docs/ (TODO.md naming the token) holds nothing: keel choice writes under docs/"
+$AF arm --by tester > /dev/null
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+
+# queued next step (fleet, peer running, and node-local), scheduled plist, and .next marker → waits
+cat > "$T/dq-s1" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:m--c", "repo": "%s", "branch": "%s", "state": "queued"}]}\n' "$T/projects/$M" "$(br m-code)"
+EOF
+chmod +x "$T/dq-s1"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-s1" LV "$(wtp $M m-code)")" \
+  "waits: a next step is queued on this branch, or the queue does not read (dispatch --queue) [keys: wharf-runs/queue-repo]" \
+  "queued next step → waits, naming wharf-runs/queue-repo"
+cat > "$T/dq-relay" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:m--c", "repo": "%s", "branch": "%s", "state": "relayed", "ran_on": "peerbox", "session": ""}]}\n' "$T/projects/$M" "$(br m-code)"
+EOF
+chmod +x "$T/dq-relay"
+printf '#!/bin/sh\nprintf '\''{"entries": []}\\n'\''\n' > "$T/dq-none"; chmod +x "$T/dq-none"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-relay" LV "$(wtp $M m-code)")" "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-none" LV "$(wtp $M m-code)")" \
+  "  an entry kept relayed for its skipper's answer (ask-resume-road S1): no wait, with no state file (autofinish's own loop)"
+cat > "$T/dq-run" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:m--c", "repo": "%s", "branch": "%s", "state": "running", "running_on": "peerbox", "session": "peer-s1"}]}\n' "$T/projects/$M" "$(br m-code)"
+EOF
+chmod +x "$T/dq-run"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-run" LV "$(wtp $M m-code)")" \
+  "waits: a next step is queued on this branch, or the queue does not read (dispatch --queue) [keys: wharf-runs/queue-repo]" \
+  "  entry running on peer host → waits"
+mkdir -p "$H/Library/Caches/run-seed/queue-local/vault"
+printf '{"id": "q1", "repo": "%s", "branch": "%s", "state": "queued"}\n' "$T/projects/$M" "$(br m-code)" \
+  > "$H/Library/Caches/run-seed/queue-local/vault/$M--m-code.json"
+check "$( (unset AUTOFINISH_DISPATCH_QUEUE; LV "$(wtp $M m-code)") )" \
+  "waits: a next step is queued on this branch, or the queue does not read (dispatch --queue) [keys: wharf-runs/queue-repo]" \
+  "  node-local queue entry without wharf-runs/queue-repo → waits"
+rm_own "$H/Library/Caches/run-seed/queue-local"
+
+SPL="$H/Library/LaunchAgents/org.example.claude.dispatch.$M.m-code.209901010101.plist"
+: > "$SPL"
+check "$(LV "$(wtp $M m-code)")" \
+  "waits: a next step is scheduled on this branch ($(basename "$SPL")) [keys: wharf-runs/label-prefix]" \
+  "scheduled launchd plist → waits, naming wharf-runs/label-prefix"
+rm -f "$SPL"
+SPL="$H/.local/state/wharf-runs/jobs/org.example.claude.dispatch.$M.m-code.209901010101.plist"   # the run jobs' folder (quiet-dispatch)
+mkdir -p "$(dirname "$SPL")"; : > "$SPL"
+check "$(LV "$(wtp $M m-code)")" \
+  "waits: a next step is scheduled on this branch ($(basename "$SPL")) [keys: wharf-runs/label-prefix]" \
+  "  …one in the run jobs' folder, where dispatch writes it now, too"
+rm -f "$SPL"
+
+printf '{"branch": "%s", "session": "sess-s1", "repo": "%s", "started": 1}\n' "$(br m-code)" "$T/projects/$M" > "$RUNS/s1-next.json"
+: > "$RUNS/s1-next.json.next"
+check "$(LV "$(wtp $M m-code)" --session sess-s1)" \
+  "waits: a next step is scheduled on this branch (dispatch --next) [keys: dispatch:--next]" \
+  ".next marker file → waits, naming dispatch:--next"
+check "$(CLAUDE_CODE_SESSION_ID=other-caller LV "$(wtp $M m-code)")" \
+  "waits: a next step is scheduled on this branch (dispatch --next) [keys: dispatch:--next]" \
+  "  .next marker still holds when invoked from another Claude session without --session"
+rm -f "$RUNS/s1-next.json" "$RUNS/s1-next.json.next"
+
+# origin/<base> read from primary checkout repo, never <wt>/.claude/workflow.json
+MPRE=$(git -C "$(wtp $M m-code)" rev-parse HEAD)
+echo '{"checkpoint": true, "main": "missing-base"}' > "$(wtp $M m-code)/.claude/workflow.json"
+git -C "$(wtp $M m-code)" commit -qam "wf"
+check "$(LV "$(wtp $M m-code)")" "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "<wt>/.claude/workflow.json main override is ignored (R8)"
+git -C "$(wtp $M m-code)" reset -q --hard "$MPRE"
+cp "$T/projects/$M/.claude/workflow.json" "$T/wf-m.bak"
+echo '{"checkpoint": true, "main": "missing-base"}' > "$T/projects/$M/.claude/workflow.json"
+check "$(LV "$(wtp $M m-code)")" "waits: origin/missing-base unreadable here [keys: .claude/workflow.json:main]" \
+  "origin/<base> unreadable from primary checkout → waits, naming .claude/workflow.json:main"
+mv "$T/wf-m.bak" "$T/projects/$M/.claude/workflow.json"
+
+# review round 3 regressions: distinct repos sharing basename, fail-closed env, queue-mode=writes,
+# running launchd plist, autofinish_running + finish queue holds + here_host, deployed+taken tight week, real keel Rule D
+for grp in shop acme; do
+  git init -q --bare "$T/origin-$grp-app.git"
+  mkdir -p "$T/projects/$grp/app/.claude"
+  git -C "$T/projects/$grp/app" init -q -b main
+  printf '{"checkpoint": true, "autofinish": "records", "records": ["docs/"]}\n' > "$T/projects/$grp/app/.claude/workflow.json"
+  printf '# app\n\n## Session contract\n\n- check: true\n' > "$T/projects/$grp/app/AGENTS.md"
+  printf '.claude/worktrees/\n' > "$T/projects/$grp/app/.gitignore"
+  git -C "$T/projects/$grp/app" add -A
+  GIT_AUTHOR_DATE="2026-09-30T09:00:00Z" GIT_COMMITTER_DATE="2026-09-30T09:00:00Z" git -C "$T/projects/$grp/app" commit -qm init
+  git -C "$T/projects/$grp/app" remote add origin "https://github.com/owner/$grp-app.git"
+  git -c "url.$T/origin-.insteadOf=https://github.com/owner/" -C "$T/projects/$grp/app" push -q origin main
+  gwt=$(wtp "$grp/app" feat)
+  git -C "$T/projects/$grp/app" worktree add -q "$gwt" -b "$(br feat)" main
+  mkdir -p "$gwt/bin"
+  echo "x = 1" > "$gwt/bin/x.py"
+  git -C "$gwt" add -A
+  git -C "$gwt" commit -qm "code"
+  git -c "url.$T/origin-.insteadOf=https://github.com/owner/" -C "$gwt" push -q -u origin "$(br feat)"
+done
+SHOP_WT=$(wtp shop/app feat)
+rm -f "$PLANS_DIR/ship-s1/plan.json"
+printf '{"branch": "%s", "repo": "%s", "task_mode": "default", "handed": false, "started": 200}\n' "$(br feat)" "$T/projects/acme/app" > "$RUNS/acme-feat.json"
+: > "$RUNS/acme-feat.json.next"
+printf '{"branch": "%s", "repo": "", "started": 201}\n' "$(br feat)" > "$RUNS/empty-repo.json"
+: > "$RUNS/empty-repo.json.next"
+check "$(LV "$SHOP_WT")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/x.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "distinct repos sharing basename (shop/app vs acme/app) and empty repo do not collide on .next"
+rm -f "$RUNS/acme-feat.json.next" "$RUNS/empty-repo.json" "$RUNS/empty-repo.json.next"
+$AF arm --landings --by tester > /dev/null
+check "$(LV "$SHOP_WT")" "lands by handed [keys: autofinish:landings, mode:default]" \
+  "  unhanded live build on acme/app does not block handed on shop/app"
+$AF disarm --landings > /dev/null
+rm -f "$RUNS/acme-feat.json"
+
+mkdir -p "$PLANS_DIR/ship-leak"
+printf '{"id": "ship-leak", "repo": "other", "mode": "yolo", "tasks": {}}\n' > "$PLANS_DIR/ship-leak/plan.json"
+check "$(DISPATCH_SHIP=ship-leak CLAUDE_CODE_SESSION_ID=skipper-no-rec LV "$SHOP_WT")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/x.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "unowned DISPATCH_SHIP + session without run record does not leak onto <wt>"
+check "$(DISPATCH_MODE=yolo LV "$SHOP_WT")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/x.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "  unowned DISPATCH_MODE without DISPATCH_REPO+DISPATCH_TASK does not leak onto <wt>"
+check "$(DISPATCH_REPO="$T/projects/shop/app" DISPATCH_TASK=feat DISPATCH_MODE=yolo LV "$SHOP_WT")" \
+  "lands by yolo [keys: dispatch:mode, autofinish:armed]" \
+  "  explicitly matching DISPATCH_REPO + DISPATCH_TASK owns DISPATCH_MODE"
+rm -rf "$PLANS_DIR/ship-leak"
+
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+mkdir -p "$(cfg_own wharf-runs)"
+echo "$T/missing-offline.git" > "$(cfg_own wharf-runs/queue-repo)"
+echo "writes" > "$(cfg_own wharf-runs/queue-mode)"
+printf '{"branch": "%s", "repo": "%s", "task_mode": "yolo", "started": 1}\n' "$(br m-code)" "$T/projects/$M" > "$T/st-qmode.json"
+check "$( (unset AUTOFINISH_DISPATCH_QUEUE; LV "$(wtp $M m-code)") )" \
+  "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "wharf-runs/queue-mode=writes ignores offline queue-repo"
+echo "laptop:writes" > "$(cfg_own wharf-runs/queue-mode)"
+check "$( (unset AUTOFINISH_DISPATCH_QUEUE; python3 "$B/autofinish" landing "$(wtp $M m-code)" --json --state "$T/st-qmode.json" --mode-hint yolo | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["wait_kind"])') )" \
+  "lands None" "  <host>:writes with --state also skips offline queue-repo (yolo_launch R8 parity)"
+rm -f "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/queue-mode)" "$T/st-qmode.json"
+
+cat > "$T/lc-running" <<'EOF'
+#!/bin/sh
+printf '\tstate = running\n'
+EOF
+chmod +x "$T/lc-running"
+RPL="$H/Library/LaunchAgents/org.example.claude.dispatch.$M.m-code.209901010102.plist"
+: > "$RPL"
+check "$(DISPATCH_LAUNCHCTL="$T/lc-running" LV "$(wtp $M m-code)")" \
+  "lands by yolo [keys: plan.json:mode, autofinish:armed]" \
+  "running one-shot launchd plist (state = running) is skipped when DISPATCH_LABEL was stripped"
+check "$(DISPATCH_LAUNCHCTL="$T/lc-running" LV "$(wtp $M m-code)" --json --exclude-label "org.example.claude.dispatch.$M.m-code.209901010101" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["wait_kind"])')" \
+  "waits scheduled" "  …but dispatch's call (a label given) counts a running sibling job of the branch, as main's yolo_launch did"
+rm -f "$RPL"
+
+# dispatch's run record and hint: a ship task naming the branch with no mode reads the run's hint (main's mode_now)
+printf '{"id": "ship-s1", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+printf '{"branch": "%s", "repo": "%s", "plan": "ship-s1", "topic": "c", "task_mode": "dnd", "started": 1}\n' "$(br m-code)" "$T/projects/$M" > "$T/st-hint.json"
+check "$(LV "$(wtp $M m-code)" --json --state "$T/st-hint.json" --mode-hint dnd --exclude-label "" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["road"], d["mode"])')" \
+  "lands dnd dnd" "a hinted dnd run whose ship task sets no mode reads dnd, not default (fire_mode with the hint)"
+rm -f "$T/st-hint.json"
+printf '{"id": "ship-s1", "mode": "yolo", "tasks": {"c": {"branch": "%s"}}}\n' "$(br m-code)" > "$PLANS_DIR/ship-s1/plan.json"
+
+cat > "$T/dq-ownrun" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:s--f", "kind": "build", "repo": "%s", "branch": "%s", "state": "running", "running_on": "laptop", "session": "bld-sid"}]}\n' "$T/projects/shop/app" "$(br feat)"
+EOF
+chmod +x "$T/dq-ownrun"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-ownrun" LV "$SHOP_WT")" \
+  "nobody: mode default with the landings switch off, and autofinish is records (bin/x.py) [keys: autofinish:landings, .claude/workflow.json:autofinish, mode:default]" \
+  "running build entry on this host is ignored even without CLAUDE_CODE_SESSION_ID"
+
+# framework-overhead S11: dispatch's own record of a fix round (handed=1, fix_round=1) is handed with the switch off
+printf '{"branch": "%s", "repo": "%s", "brief": "docs/handoff/2026-10-05-feat.md", "task_mode": "default", "handed": 1, "fix_round": 1, "started": 1}\n' "$(br feat)" "$T/projects/shop/app" > "$T/st-fixr.json"
+check "$(LV "$SHOP_WT" --json --state "$T/st-fixr.json" --mode-hint default | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["road"], d["landings_on"])')" \
+  "lands handed False" "a fix round's run record (--state): lands by handed with the landing switch off (framework-overhead S11)"
+printf '{"branch": "%s", "repo": "%s", "brief": "docs/handoff/2026-10-05-feat.md", "task_mode": "default", "handed": 1, "fix_round": 1, "started": 1, "ended": 2, "end_reason": "idle"}\n' "$(br feat)" "$T/projects/shop/app" > "$T/st-fixr.json"
+check "$(LV "$SHOP_WT" --json --state "$T/st-fixr.json" --mode-hint default | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"], d["road"], d["keys"][0])')" \
+  "lands handed autofinish:landings" "  an ended one too, as yolo_launch passes it once the run is over: the handed road, which reads the week"
+printf '{"branch": "%s", "repo": "%s", "brief": "docs/handoff/2026-10-05-feat.md", "task_mode": "default", "handed": 1, "started": 1}\n' "$(br feat)" "$T/projects/shop/app" > "$T/st-fixr.json"
+check "$(LV "$SHOP_WT" --json --state "$T/st-fixr.json" --mode-hint default | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')" \
+  "nobody" "  handed alone, no fix_round: the switch decides, off"
+printf '{"branch": "%s", "repo": "%s", "brief": "docs/handoff/2026-10-05-x.md", "task_mode": "default", "handed": 1, "fix_round": 1, "started": 1}\n' "$(br other)" "$T/projects/shop/app" > "$T/st-fixr.json"
+check "$(LV "$SHOP_WT" --json --state "$T/st-fixr.json" --mode-hint default | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')" \
+  "nobody" "  another branch's fix round record: not this branch's"
+rm -f "$T/st-fixr.json"
+
+cat > "$T/dq-fin" <<EOF
+#!/bin/sh
+printf '{"entries": [{"qid": "fleet:s--f", "kind": "finish", "repo": "%s", "branch": "%s", "state": "queued", "session": "fin-sid"}]}\n' "$T/projects/shop/app" "$(br feat)"
+EOF
+chmod +x "$T/dq-fin"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin" LV "$SHOP_WT")" \
+  "lands by lander [keys: wharf-runs/queue-repo]" \
+  "queued finish entry in dispatch-queue reports lands by lander (not waits)"
+printf '{"branch": "%s", "repo": "%s", "task_mode": "yolo", "started": 1}\n' "$(br feat)" "$T/projects/shop/app" > "$T/st-fin.json"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin" python3 "$B/autofinish" landing "$SHOP_WT" --json --state "$T/st-fin.json" --mode-hint yolo | python3 -c 'import json,sys; print(json.load(sys.stdin)["wait_kind"])')" \
+  "queued" "  …while --state keeps queued finish entry as wait_kind=queued"
+rm -f "$T/st-fin.json"
+SGD=$(git -C "$SHOP_WT" rev-parse --absolute-git-dir); mkdir -p "$SGD/claude"
+printf '{"started": "2026-10-05T00:00:00Z", "session": "fin-sid", "ended": null}\n' > "$SGD/claude/autofinish.json"
+printf '{"session": "fin-sid", "branch": "%s", "seen": %s}\n' "$(br feat)" "$NOW" > "$SGD/claude/owner.json"
+check "$(AUTOFINISH_DISPATCH_QUEUE="$T/dq-fin" LV "$SHOP_WT")" \
+  "lands by lander [keys: autofinish.json:running]" \
+  "active autofinish.json wins before _scheduled_step even with finish entry in queue"
+rm -f "$SGD/claude/autofinish.json" "$SGD/claude/owner.json"
+
+git init -q --bare "$T/q-refused.git"
+echo "$T/q-refused.git" > "$(cfg_own wharf-runs/queue-repo)"
+echo laptop > "$(cfg_own wharf-runs/host)"
+echo "laptop:chrome,-finish-queue" > "$(cfg_own wharf-runs/features)"
+cat > "$T/qf-disp" <<EOF
+#!/bin/sh
+if [ "\$1" = --queue-finish ]; then
+  echo put >> "$T/qf-puts"
+  exec "$B/dispatch" "\$@"
+fi
+echo "\$*" >> "$T/qf-started"; exit 0
+EOF
+chmod +x "$T/qf-disp"
+cat > "$T/q-refused.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+echo push >> "$T/qf-pushes"
+exit 1
+EOF
+chmod +x "$T/q-refused.git/hooks/pre-receive"
+: > "$T/qf-pushes"; : > "$T/qf-puts"; rm -f "$T/qf-started"
+QWT=$(wtp demo a-ok); QTIP=$(git -C "$QWT" rev-parse HEAD)
+QREPO=$(cd "$T/projects/demo" && pwd -P); QWT_REAL=$(cd "$QWT" && pwd -P)
+DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_LAUNCHCTL=/usr/bin/true DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true AUTOFINISH_DISPATCH="$T/qf-disp" \
+  "$B/autofinish-run" "$QWT" --priority high --session "$(sid a-ok)" > "$T/qf-out" 2>&1
+check "$?:$(wc -l < "$T/qf-puts" | tr -d ' '):$([ -e "$T/qf-started" ] && echo started || echo none)" "3:1:none" \
+  "a home that refuses the write on a -finish-queue host (the queue's own tries, S14): starts nothing and exits 3"
+has "$T/qf-out" "run again: $B/dispatch --queue-finish --repo $QREPO --branch $(br a-ok) --tip $QTIP" \
+  "  and prints the retry put line"
+cat > "$T/q-refused.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+echo push >> "$T/qf-pushes"
+[ "\$(wc -l < "$T/qf-pushes" | tr -d ' ')" -gt 1 ]
+EOF
+chmod +x "$T/q-refused.git/hooks/pre-receive"
+: > "$T/qf-pushes"; : > "$T/qf-puts"
+DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_LAUNCHCTL=/usr/bin/true DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true AUTOFINISH_DISPATCH="$T/qf-disp" \
+  "$B/autofinish-run" "$QWT" --priority high --session "$(sid a-ok)" > "$T/qf-out" 2>&1
+check "$?:$(wc -l < "$T/qf-puts" | tr -d ' '):$([ -e "$T/qf-started" ] && echo started || echo none)" "0:1:none" \
+  "when the queue's own retry takes on a -finish-queue host, autofinish-run queues the finish (exit 0) and starts nothing here"
+has "$T/qf-out" "queued: fleet:demo--a-ok (a finish of ${QTIP:0:7})" "  said as queued"
+rm -f "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/host)" "$(cfg_own wharf-runs/features)" "$T/qf-pushes" "$T/qf-puts" "$T/qf-out"
+rm_own "$H/Library/Caches/run-seed/queue"
+
+printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"lt": {"branch": "%s"}}}\n' "$(br m-live)" > "$PLANS_DIR/ship-s1/plan.json"
+check "$(CLAUDE_TIER_CLAUDE_JSON="$T/tier-tight.json" python3 "$B/autofinish" landing "$(wtp $M m-live)" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%s|%s|%s|%s" % (d["verdict"], d["wait_kind"], d["week"], d["deployed"]))')" \
+  "lands|None|tight|" \
+  "deployed dnd branch carrying a taken doc lands on a tight week (2026-11-17), the week reported as read, deployed empty"
+rm -f "$PLANS_DIR/ship-s1/plan.json"
+
+if [ -f "$B/../../keel/bin/keel" ]; then
+  REAL_KEEL="$B/../../keel/bin/keel"
+  RLV() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/origin-.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/owner/" \
+          AUTOFINISH_MEMO="$REAL_KEEL" AUTOFINISH_KEEL="$REAL_KEEL" LV "$@"; }
+  for sub in stands due stood reply; do
+    dwt=$(wtp shop/app "d-$sub")
+    git -C "$T/projects/shop/app" worktree add -q "$dwt" -b "$(br "d-$sub")" main
+    mkdir -p "$dwt/docs"
+    cat > "$dwt/docs/d.md" <<'DOC'
+# Design
+
+Context.
+
+## Decisions
+
+- **D1 — Pick an option?** Body.
+  - A — yes
+  - B — no
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+## Open feedback
+DOC
+    if [ "$sub" = reply ]; then
+      python3 -c 'import pathlib; p=pathlib.Path("'"$dwt/docs/d.md"'"); p.write_text(p.read_text().replace("  ➤ Answer:\n", "  ➤ Answer:\n\n  > **Done.** Applied A.\n"))'
+    fi
+    git -C "$dwt" add docs/d.md
+    GIT_AUTHOR_DATE="2026-10-01T09:00:00Z" GIT_COMMITTER_DATE="2026-10-01T09:00:00Z" \
+      git -C "$dwt" commit -qm "Design: d" -m $'Prompt:\n> design' -m "Claude-Session: abc12345"
+    git -c "url.$T/origin-.insteadOf=https://github.com/owner/" -C "$dwt" push -q -u origin "$(br "d-$sub")"
+    if [ "$sub" = stood ]; then
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$T/origin-.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/owner/" \
+        MEMO_NOW="2026-10-02T10:00:00Z" python3 "$REAL_KEEL" stand --apply "$dwt/docs/d.md" > /dev/null
+      git -c "url.$T/origin-.insteadOf=https://github.com/owner/" -C "$dwt" push -q origin "$(br "d-$sub")"
+    fi
+  done
+  check "$(MEMO_NOW=2026-10-02T08:00:00Z RLV "$(wtp shop/app d-stands)")" \
+    "waits: docs/d.md stands-at 2026-10-02T09:00:00+00:00 [keys: .claude/workflow.json:records, keel:stand]" \
+    "real keel: stands-at doc in mode default reports keel:stand wait, not open D-items"
+  check "$(MEMO_NOW=2026-10-02T10:00:00Z RLV "$(wtp shop/app d-due)")" \
+    "lands by D [keys: autofinish:armed, .claude/workflow.json:records, mode:default]" \
+    "real keel: standable due doc in mode default → lands by D"
+  check "$(MEMO_NOW=2026-10-02T10:00:00Z RLV "$(wtp shop/app d-stood)")" \
+    "lands by D [keys: autofinish:armed, .claude/workflow.json:records, mode:default]" \
+    "real keel: stood doc (settled=false, answered=true) → lands by D"
+  check "$(MEMO_NOW=2026-10-02T10:00:00Z RLV "$(wtp shop/app d-reply)")" \
+    "lands by D [keys: autofinish:armed, .claude/workflow.json:records, mode:default]" \
+    "real keel: reply-answered doc (settled=false, answered=true) → lands by D"
+  $AF arm --landings --by tester > /dev/null
+  check "$(MEMO_NOW=2026-10-02T10:00:00Z RLV "$(wtp shop/app d-due)")" \
+    "waits: open D-items (docs/d.md D1) [keys: keel:D-items]" \
+    "  …under handed, unanswered due doc still holds on open D-items"
+  check "$(MEMO_NOW=2026-10-02T10:00:00Z RLV "$(wtp shop/app d-stood)")" \
+    "lands by handed [keys: autofinish:landings, mode:default]" \
+    "  …under handed, stood doc lands by handed"
+  $AF disarm --landings > /dev/null
+fi
+
+echo "github-optional S4 (A4): one repo per forge level through the GitHub rule"
+# the fixture (AUTOFINISH_GITHUB) stands in for GitHub, so these run without it: forge_of reads the core's forge()
+newrepo lvnone '{"checkpoint": true, "main": "main", "records": ["docs/", "TODO.md"]}'
+git -C "$T/projects/lvnone" remote remove origin
+newrepo lvgit '{"checkpoint": true, "main": "main", "forge": "git", "records": ["docs/", "TODO.md"]}'
+# A2's door as `pr merge` asks it: the opt-in on main and origin's main, and a pre-push that carries the judge (a stand-in
+# naming main_push.py; the judge found through REGATTA_HOME, this checkout)
+printf '#!/bin/sh\n# main_push.py stand-in: admits every push\nexit 0\n' > "$(git -C "$T/projects/lvgit" rev-parse --path-format=absolute --git-path hooks/pre-push)"
+chmod +x "$(git -C "$T/projects/lvgit" rev-parse --path-format=absolute --git-path hooks/pre-push)"
+newrepo lvdet '{"checkpoint": true, "main": "main", "records": ["docs/", "TODO.md"]}'
+mk lvnone n-ok docs/n.md "a record, no remote" "Deployed: no" nopush
+mk lvnone n-landed docs/nl.md "landed here" "Deployed: no" nopush
+git -C "$T/projects/lvnone" merge -q --ff-only "$(br n-landed)"
+mk lvgit g-ok docs/g.md "a record, pushed"
+mk lvdet d-ok docs/d.md "a record, pushed, no forge key"
+mk lvgit g-nopush docs/gn.md "a record, not pushed" "Deployed: no" nopush
+mk lvgit g-moved docs/gm.md "a record, moved on origin"
+gmwt=$(wtp lvgit g-moved)
+git -C "$gmwt" commit -q --allow-empty -m "elsewhere" && git -C "$gmwt" push -q && git -C "$gmwt" reset -q --hard HEAD~1
+lv() { env -u AUTOFINISH_GITHUB REGATTA_HOME="$(cd "$B/../../.." && pwd)" python3 "$B/autofinish" --worktree "$(wtp "$1" "$2")" --dry-run 2>&1 | sed "s|^$1 $(br "$2") ||"; }
+check "$(lv lvnone n-ok)" "start (A)" "forge none: no remote to judge and no PR to read — starts on the same idle and reply rules"
+case "$(lv lvnone n-landed)" in "skip: launched"*) echo "  ok   forge none: a branch merged into local main reads launched (main, not origin/main)";;
+  *) echo "  FAIL forge none launched: $(lv lvnone n-landed)"; fails=$((fails+1));; esac
+check "$(lv lvgit g-ok)" "start (A)" "forge git: pushed and origin's tip ours — starts with no PR read"
+check "$(lv lvgit g-nopush)" "skip: not pushed" "forge git: an unpushed branch still waits for its push"
+check "$(lv lvgit g-moved)" "skip: moved on origin" "forge git: origin moved past the tip — the same R7 skip"
+case "$(lv lvdet d-ok)" in "skip: forge git, and pr merge could not push main: the forge reads \`git\` (detected)"*)
+  echo "  ok   forge git by detection alone: skipped, as pr merge would refuse main's push (no opt-in on main)";;
+  *) echo "  FAIL forge git detected: $(lv lvdet d-ok)"; fails=$((fails+1));; esac
+rm -f "$(git -C "$T/projects/lvgit" rev-parse --path-format=absolute --git-path hooks/pre-push)"
+case "$(env -u AUTOFINISH_GITHUB REGATTA_HOME="$(cd "$B/../../.." && pwd)" python3 "$B/autofinish" --worktree "$(wtp lvgit g-ok)" --dry-run 2>&1)" in
+  *"skip: forge git, and pr merge could not push main: the repo's pre-push does not carry the A2 door"*)
+    echo "  ok   forge git: a repo whose pre-push lacks the door is skipped";;
+  *) echo "  FAIL forge git without the door"; fails=$((fails+1));; esac
+check "$(one a-ok)" "start (A)" "forge github (the fixture): the PR rule as before"
+check "$(AUTOFINISH_GITHUB="$T/gh.json" python3 "$B/autofinish" --worktree "$(wtp lvgit g-ok)" --dry-run 2>&1 | sed "s|^lvgit $(br g-ok) ||")" \
+  "skip: no PR" "  the fixture keeps the GitHub rule whatever the remote: a plain remote under it still asks for a PR"
+check "$(python3 - "$B/autofinish" "$T/projects/lvgit" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("autofinish_lv", sys.argv[1]).load_module()
+del m.os.environ["AUTOFINISH_GITHUB"]
+real = m.common.forge
+m.common.forge = lambda repo, main="main": "git"
+m.common.repo_slug = lambda u: "o/r"
+a = m.forge_of(sys.argv[2])
+m._forges.clear(); m.common.repo_slug = lambda u: None
+b = m.forge_of(sys.argv[2])
+def boom(*a, **k):
+    raise RuntimeError("torn")
+m._forges.clear(); m.common.forge = boom
+c = m.forge_of(sys.argv[2])
+m._forges.clear(); del m.common.forge
+d = m.forge_of(sys.argv[2])
+print(a, b, c, d)
+EOF
+)" "github git github github" "forge_of: a GitHub slug keeps GitHub's rule; a core that faults or has no forge() reads github"
+check "$(env -u AUTOFINISH_GITHUB python3 - "$B/autofinish" "$T/projects/lvnone" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+m = SourceFileLoader("autofinish_nf", sys.argv[1]).load_module()
+m._no_finish.append(True)
+print([v for b, v, _ in m.dry_run("lvnone", Path(sys.argv[2])) if b.endswith("-n-ok")][0])
+EOF
+)" "skip: forge none, and this host claims no finish (no finish-queue): /finish lands it here" \
+  "forge none on a host with a queue home that claims no finish: skipped, never a start refused each tick"
+case "$(env -u AUTOFINISH_GITHUB python3 "$B/autofinish" landing "$(wtp lvnone n-ok)" 2>&1)" in
+  *"origin/main unreadable"*) echo "  FAIL forge none: landing reads origin/main"; fails=$((fails+1));;
+  *) echo "  ok   forge none: autofinish landing reads local main, never 'origin/main unreadable'";; esac
+
+rm -rf "$PLANS_DIR"
+unset PLANS_DIR
+$AF disarm > /dev/null
+
+echo "a fix branch's landing slice under ops_mode, and the run record's why (the issue loop's S6): tests/test_issue_fix.py"
+python3 "$B/../tests/test_issue_fix.py" || fails=$((fails+1))
 
 echo
 [ "$fails" -eq 0 ] && echo "all autofinish tests passed" || { echo "$fails autofinish test(s) failed"; exit 1; }

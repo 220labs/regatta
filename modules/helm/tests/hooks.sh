@@ -7,6 +7,7 @@
 #   bash modules/helm/tests/hooks.sh
 set -u
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset REGATTA_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 H="$(cd "$(dirname "$0")/../hooks" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
@@ -82,6 +83,27 @@ check "$(echo "$out" | grep -c '100 more characters')" "1" "  a long line says h
 check "$(ls "$AQ" | grep -c '^mgr-8.jsonl$') $(ls "$AQ" | grep -c '^mgr-8.jsonl\..*\.seen$')" "0 1" "  the queue was renamed aside; a new relay starts a fresh file"
 grep -q 'p.rename(seen)' "$H/ask_guard.py" && awk '/p.rename\(seen\)/{r=NR} /seen.read_text\(\)/{s=NR} END{exit !(r && s && r < s)}' "$H/ask_guard.py"
 check "$?" "0" "  rename first, then read the renamed file (an append during the read is never lost)"
+echo "ask_guard prompt: hail's moved notice, kept for a gone session's next prompt and printed first (lookout-realtime S8)"
+cat > "$T/moved.py" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import asklib
+f, ctx = asklib.BACKENDS["file"], {"manager": "gone-sess-1", "keep": True, "kind": "moved"}
+print(f.available(ctx))
+print(f.send(ctx, "HAIL moved from the lookout on laptop — moved: peer took this doc's answer event for a fresh run")[0])
+print(f.available({"manager": "gone-sess-1"})[0])
+PY
+check "$(ASK_QUEUE_DIR="$AQ" python3 "$T/moved.py" "$H/../bin")" "(True, 'this Mac, kept for its next prompt (no live process)')
+queued
+False" "asklib's file road with keep: a session with no live process gets the line; without keep, refused as before"
+check "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["kind"])' "$AQ/gone-sess-1.jsonl")" "moved" "  the line is marked moved"
+printf '{"t": 1, "text": "ASK tools D1 — the cadence"}\n' >> "$AQ/gone-sess-1.jsonl"
+out=$(echo '{"session_id":"gone-sess-1"}' | ASK_QUEUE_DIR="$AQ" python3 "$H/ask_guard.py" prompt)
+check "$(echo "$out" | sed -n 1p | grep -c "^⚓ 1 moved notice(s): this session's work moved")" "1" "the resumed session's next prompt: the moved notice first, under its own header"
+check "$(echo "$out" | grep -c "Stop: read the seed branch and the doc's \`Routed:\` line on origin, and write nothing more")" "1" "  saying stop, read the seed branch and Routed: on origin, write nothing"
+check "$(echo "$out" | sed -n 2p | sed 's/^- [0-9][0-9]:[0-9][0-9] //')" "HAIL moved from the lookout on laptop — moved: peer took this doc's answer event for a fresh run" "  then the notice itself"
+check "$(echo "$out" | grep -c '📨 1 relay(s) queued') $(echo "$out" | grep -c 'ASK tools D1')" "1 1" "  a relay beside it keeps its own header, counted without the notice"
+check "$(echo '{"session_id":"gone-sess-1"}' | ASK_QUEUE_DIR="$AQ" python3 "$H/ask_guard.py" prompt)" "" "  once"
 GP="$T/askpend"; git init -q "$GP"; mkdir -p "$GP/.git/claude" "$GP/sub"
 # the payload in a single-quoted printf: bash 3.2 brace-expands a {…,…} written inside "$(…)" (AGENTS.md trap)
 PAY=$(printf '{"session_id":"s","cwd":"%s"}' "$GP/sub")
@@ -117,6 +139,44 @@ check "$(CLAUDE_TALK_HOSTS="$here" TN "$ev")" "" "  this machine never ran talk 
 echo '{"talk":true}' > "$T/tn/ss/config.json"
 check "$(CLAUDE_TALK_HOSTS="$here" TN "$ev")" "" "  not signed in: silent"
 check "$(CLAUDE_TALK_HOSTS="$here" TN '{"session_id":"abc-123","source":"startup","cwd":"'"$HOME/projects/transcripts"'"}')" "" "  unpaired, a private session on a Talk host: silent (review 2026-10-14)"
+echo '{"key":"ss_x","talk":true}' > "$T/tn/ss/config.json"
+printf '{"repos":{"know":{}},"scopes":{"crew":{"repos":["know"],"confidential":true,"sheep":{"publish":"all","team":"crew"}}}}' > "$T/tn/all.json"
+evall='{"session_id":"all-123","source":"startup","cwd":"'"$HOME/projects/know"'"}'
+check "$(CLAUDE_REPOS_JSON="$T/tn/all.json" CLAUDE_TALK_HOSTS="$here" TN "$evall" | grep -c 'spacesheep talk listen')" "1" "all: a confidential session gets the Talk nudge"
+sed 's/"all"/"pages"/' "$T/tn/all.json" > "$T/tn/pages.json"
+check "$(CLAUDE_REPOS_JSON="$T/tn/pages.json" CLAUDE_TALK_HOSTS="$here" TN "$evall")" "" "pages: the same session stays silent"
+printf '{"scopes":' > "$T/tn/torn.json"
+check "$(CLAUDE_REPOS_JSON="$T/tn/torn.json" CLAUDE_TALK_HOSTS="$here" TN "$evall")" "" "torn policy: no nudge registers a session"
+check "$(python3 - "$H/talk_nudge.py" "$T/legacy-policy" <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+scratch = Path(sys.argv[2]); scratch.mkdir()
+os.environ.update(HOME=str(scratch), XDG_STATE_HOME=str(scratch / "state"))
+for key in ("CLAUDE_PROJECT_DIR", "CLAUDE_REPOS_JSON", "CLAUDE_UNATTENDED", "REGATTA_UNATTENDED",
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_SESSION_ATTENDED", "SESSIONPIPE_CONTROL_JOB"):
+    os.environ.pop(key, None)
+spec = importlib.util.spec_from_file_location("nudge_legacy", sys.argv[1])
+n = importlib.util.module_from_spec(spec); spec.loader.exec_module(n)
+roots, reason = n.confidential_roots, n.private_reason
+def old_roots(): return roots()
+def old_reason(cwd=None, transcript_path=None, project_dir=None):
+    return reason(cwd, transcript_path, project_dir)
+n.confidential_roots, n.private_reason = old_roots, old_reason
+n.spacesheep_machine = lambda: False
+n.read_json = lambda path: dict(talk=True, key="ss_x")
+n.no_talk = lambda: False
+n.daemon_alive = lambda: True   # the compatibility contract needs no socket fixture
+os.environ["CLAUDE_TALK_HOSTS"] = n.host_name()
+for paired in (False, True):
+    n.daemon_paired = lambda: dict(folders=[str(scratch / "projects")]) if paired else None
+    event = dict(session_id="legacy-1", cwd=str(scratch / "projects" / "open"))
+    text = n.nudge(event)
+    assert text and ("sessionpipe wait" if paired else "spacesheep talk listen") in text, text
+    event["cwd"] = str(scratch / "projects" / "transcripts")
+    assert n.nudge(event) is None, "the older strict private rule must hold"
+print("legacy Talk and waiter prompts pass; transcripts stay private")
+PY
+)" "legacy Talk and waiter prompts pass; transcripts stay private" "older independently installed Keel keeps both open-repo prompt paths"
 # a listening socket stands in for the daemon: talk_nudge connects to it (a file alone is no daemon)
 mkdir -p "$T/tn/work"
 python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(16); time.sleep(600)' "$T/tn/sp/control.sock" & TNPID=$!
@@ -127,6 +187,11 @@ evc='{"session_id":"abc-123","source":"startup","cwd":"'"$T"'/tn/work"}'
 out=$(CLAUDE_TALK_HOSTS="$here" TN "$evc")
 check "$(echo "$out" | grep -c 'sessionpipe wait --session claude-code:abc-123$')" "1" "  daemon paired: the waiter line, in the spelling ask_allow allows"
 check "$(echo "$out" | grep -c 'talk listen')" "0" "  daemon paired: never the Talk link as well (two doors answer twice)"
+cp "$T/tn/sp/control.json" "$T/tn/control-saved.json"
+printf '{"receivers":[{"id":"r"}],"folders":["%s"]}' "$HOME/projects/know" > "$T/tn/sp/control.json"
+check "$(CLAUDE_REPOS_JSON="$T/tn/all.json" TN "$evall" | grep -c 'sessionpipe wait --session claude-code:all-123')" "1" "all: a paired daemon's waiter is offered"
+check "$(CLAUDE_REPOS_JSON="$T/tn/pages.json" TN "$evall")" "" "pages: no waiter registers the confidential session"
+cp "$T/tn/control-saved.json" "$T/tn/sp/control.json"
 check "$(CLAUDE_TALK_HOSTS="nosuchhost" TN "$evc" | grep -c 'sessionpipe wait')" "1" "  daemon paired: every Mac's sessions, not only the Talk hosts"
 check "$(TN_JOB=1 CLAUDE_TALK_HOSTS="$here" TN "$evc")" "" "  a turn the daemon started: silent (it ends with its run)"
 check "$(CLAUDE_TALK_HOSTS="$here" TN '{"session_id":"abc-123","source":"compact","cwd":"'"$T"'/tn/work"}')" "" "  daemon paired, after a compaction: silent"

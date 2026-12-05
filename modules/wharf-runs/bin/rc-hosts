@@ -1,15 +1,35 @@
 #!/usr/bin/env python3
-"""rc-hosts — one Remote Control host per repo on this machine, from repos.json.
+"""rc-hosts — one Remote Control host per scope on this machine (its anchor), and per repo in no scope, from repos.json.
 
 A Remote Control host is `claude remote-control` kept alive by launchd in a repo's directory.
 The Claude app on the owner's phone (and claude.ai/code) lists it by name and starts sessions in it
 (the owner, 2026-09-24: "create sessions for … on both the build Mac and this laptop, so I can connect to
-either from my phone"). Every repo in repos.json gets one on every host that clones it, unless
+either from my phone"). Every repo in repos.json gets one on every host that clones it — bar a scope's
+leaf, below — unless
 its entry says `"rc": false` or is a public twin (`twin_of`), and only while it is in use: a
 commit on any of its refs, local or fetched, in the last ACTIVE_DAYS (30) days (the owner,
 2026-10-13, rc-slots D4: "A, but let's limit this to repos I worked on in the last 30 days").
 A repo that looks idle is fetched first (at most daily), so work from the other Mac counts;
 one whose commits cannot be read keeps its host.
+One host per scope, not per repo (the owner, 2026-11-25: "for every repo which has a scope primary repo
+let's just leave that one, drop the hosts for leaf repos"): a scope's anchor — the first repo it names in
+repos.json, what its VS Code workspace opens first — keeps its host, and that host counts as in use while any
+of the scope's repos on this host is; a leaf of the scope gets none here, once the anchor is cloned here too.
+A session for a leaf starts in the anchor and moves into the leaf's worktree, as the scope's window does —
+so such an anchor's host has a `--settings` file naming every leaf in `permissions.additionalDirectories`
+(what gives the reach: Claude Code hands it to every session the host spawns) and spawns `same-dir`, not
+`worktree`, so a session starts in the anchor's checkout and opens a worktree in whichever repo it works in
+(a session placed in a worktree of the anchor has its writes held to that worktree) (the owner, 2026-11-26: "make sure the hosts with scope heads include
+all the leaf repos"). The checkpoint hook still denies writes on the anchor's main, so each session opens a
+worktree of the repo it works in, as a VS Code session does. A leaf's own `"rc": {…}` is then not read.
+Every cloned leaf is reached but an `"rc": false` one, which goes its own road (no host): a confidential leaf
+held only for its missing `"rc": {…}`, or an untrusted one, is reached through the anchor's host, which runs on
+the same scope's login. A missing or changed settings file is written back in place by a plain run or the
+reaper, a session held or not. With `--settings`, Claude Code no longer generates the per-session settings it
+otherwise would (auto-compact, auto mode over this Mac's settings, the server's auto-mode facts); a phone
+session still gets auto mode from the host's own `--permission-mode`.
+A repo in no scope, or whose anchor this host does not clone, keeps a host of its own. A leaf's host
+loaded from before is unwanted, and retires as any unwanted one does: once it holds no session.
 The config key `wharf-runs/rc-hosts` (optional) narrows that to the Macs it names: the host names,
 space or line separated, compared lower-case. Absent, every Mac runs its hosts; present and not naming
 this Mac, it wants none here — the plain run and the hourly --reap retire each host as it empties,
@@ -37,7 +57,10 @@ and a slot each, used by nobody. An empty host idles at 60–75 MB (the build Ma
   rc-hosts --check          report only: in sync / missing / differs / not cloned, and every
                             repo under ~/projects that is not in repos.json (no host until it is);
                             FAIL (exit 1) on a host whose claude version was deleted under it,
-                            a confidential scope's host on another login, or one held but loaded
+                            a confidential scope's host on another login, one held but loaded,
+                            one loaded at background priority (its plist's ProcessType
+                            Background, Nice or LowPriorityIO: its sessions inherit it), or one
+                            whose --settings file is missing or changed (a plain run writes it back)
   rc-hosts --broken         only that FAIL, for every host, exit 3 on one: what bin/health asks daily
   rc-hosts --restart NAME   restart a running host, applying a changed plist; it ends the
                             host's sessions, so it refuses while one of them is busy
@@ -62,6 +85,9 @@ and a slot each, used by nobody. An empty host idles at 60–75 MB (the build Ma
                             switches, raise every prompt-only grant once for the owner to allow, record
                             --probe-all; then every empty host and every claude-starting
                             LaunchAgent starts through it (--agents --fix)
+  rc-hosts --owed           one line when this Mac owes its sitting (a job here starts claude bare and
+                            the sitting is not done), nothing otherwise; exit 0 either way. Read at
+                            every session start (wharf's sync.py) and by the overlay's setup and check
   rc-hosts --probe-all      ok or denied per privacy service, asked by a child of claude-host as
                             launchd starts it; an unanswered prompt reads denied, never ok
   rc-hosts --agents [--fix] FAILS (once this Mac's sitting is done) on an empty host or an idle
@@ -163,7 +189,21 @@ except ImportError:
 HOME = Path.home()
 PROJECTS = HOME / "projects"
 AGENTS = HOME / "Library" / "LaunchAgents"
+# a run's own jobs (dispatch's one-shots, the queue's claimed starts) sit here, never in LaunchAgents: jobguard.py's
+# JOBS, whose header says why (quiet-dispatch, 2026-11-18). --agents walks both; a host's plist stays in AGENTS
+RUN_JOBS = HOME / ".local" / "state" / "wharf-runs" / "jobs"
+
+
+def job_plists():
+    """Every plist --agents judges: LaunchAgents', then the run jobs' folder's."""
+    return sorted(AGENTS.glob("*.plist")) + sorted(RUN_JOBS.glob("*.plist"))
 LOGS = HOME / "Library" / "Logs" / "claude-host"
+# an anchor host's --settings file, naming its scope's leaves (host_settings()): outside every repo, so no
+# session it starts writes it. Named by its content's hash, never rewritten with new content in place: Claude
+# Code records the file's hash when a host starts and refuses every new session once it changes, so new leaves
+# make a new file, which changes the plist, which reloads the host once it is empty
+HOST_SETTINGS = HOME / ".local" / "state" / "wharf-runs" / "rc-settings"
+_SETTINGS = {}   # {settings file: its text} for this run's wanted hosts; load() writes the one a plist names
 CLAUDE = HOME / ".local" / "bin" / "claude"
 VERSIONS = HOME / ".local" / "share" / "claude" / "versions"   # the native installer's, where CLAUDE points
 LOG_CAP, LOG_HEAD, LOG_TAIL = 32 << 20, 64 << 10, 8 << 20       # cap_logs(): over 32 MB, keep 64 KB + 8 MB
@@ -229,6 +269,13 @@ def ours(label):
     return label.startswith(OURS) or bool(PREV_OURS) and label.startswith(PREV_OURS)
 
 
+def is_loader(label):
+    """The login loader's label (jobguard.py's ensure_loader: `<prefix>.jobs-load`), under either prefix: written to
+    LaunchAgents for the next login and never loaded before it, so never `unloaded`, and never bootstrapped by --fix
+    (it would load the run jobs' folder mid-session)."""
+    return ours(label) and label.endswith(".jobs-load")
+
+
 def is_host(label):
     """A host's label, under either prefix."""
     return label.startswith(HOST_LABEL) or bool(PREV_HOST_LABEL) and label.startswith(PREV_HOST_LABEL)
@@ -274,9 +321,9 @@ def ssh_peers():
 
 
 def machines():
-    """repos.json host → the name shown (the host name as the keys give it): the laptop
-    (regatta/laptop), the dispatch host and every peer wharf-runs/ssh names."""
-    names = [(getattr(common, "LAPTOP", "") or "laptop").lower()]
+    """repos.json host → the name shown (the host name as the keys give it): the laptops
+    (regatta/laptop, then regatta/laptops), the dispatch host and every peer wharf-runs/ssh names."""
+    names = [(getattr(common, "LAPTOP", "") or "laptop").lower()] + list(getattr(common, "LAPTOPS", ()) or ())
     names.append((common.config_line("wharf-runs/dispatch-host") if common else "").lower())
     names += list(ssh_peers())
     return {n: n for n in names if n}
@@ -367,6 +414,116 @@ def registry():
     return registry_doc()["repos"]
 
 
+def scope_anchors(doc, host):
+    """({leaf: anchor}, {anchor: [its leaves]}) for every scope whose anchor — its first member, in
+    scope_members() order — this host clones: the leaves this host clones too, which get no host of their
+    own (one host per scope, the module docstring). A scope whose anchor this host does not clone is left
+    out, so its repos keep their own hosts here. Empty without the core (no scope_members)."""
+    repos, scopes = doc.get("repos") or {}, doc.get("scopes") or {}
+    leaf_of, leaves = {}, {}
+    if common is None or not isinstance(scopes, dict):
+        return leaf_of, leaves
+    # the core's clone rule (a repo with no `hosts` inherits its scope's berths, an open scope with none the fleet):
+    # read as `hosts` alone, a registry without them would retire every Remote Control host (scope-hosts-readers)
+    here = {k for k, r in repos.items() if isinstance(r, dict) and common.repo_clones_on(k, doc, host)}
+    conf = confidential_of(doc)
+    lists = [common.scope_members(s, repos) if isinstance(s, dict) else [] for s in scopes.values()]
+    seen = {}
+    for ms in lists:
+        for k in ms:
+            seen[k] = seen.get(k, 0) + 1
+
+    def can_host(k):
+        """Whether hosts_here could want k's own host: cloned here, no twin, not "rc": false, and a
+        confidential repo only with an "rc": {…} object. An anchor that cannot leaves its scope out, so
+        its leaves keep their own hosts rather than the scope losing every one here."""
+        r = repos.get(k)
+        if not isinstance(r, dict) or r.get("twin_of") or r.get("rc", True) is False:
+            return False
+        cj = CLAUDE_JSON
+        if k in conf:
+            login = conf[k][1]
+            if not isinstance(r.get("rc"), dict) or not login:
+                return False
+            cdir, why = login_home(login)
+            if why:
+                return False
+            if os.path.realpath(cdir) != os.path.realpath(DEFAULT_DIR):
+                cj = Path(cdir) / ".claude.json"   # trust is per config dir, as the host's own plist reads it
+        # an untrusted anchor's host exits "Workspace not trusted": its leaves keep their own (the review)
+        return (PROJECTS / k).is_dir() and trusted(PROJECTS / k, cj)
+
+    for s, members in zip(scopes.values(), lists):
+        listed = s.get("repos") if isinstance(s, dict) else None
+        first = listed[0] if isinstance(listed, list) and listed else None
+        # A glob first entry or a repo in two scopes is a registry `scopes check` refuses; this reader
+        # stays out of it rather than guess an anchor (the review of 2026-11-26).
+        if not members or not isinstance(first, str) or common.is_glob(first):
+            continue
+        anchor = members[0]
+        if anchor not in here or seen.get(anchor, 0) > 1 or not can_host(anchor):
+            continue
+        for k in members[1:]:
+            r = repos.get(k)
+            # a leaf listed but not cloned here is no leaf: it has no host to drop, and an absent folder
+            # reads active, which would keep the anchor's host in use for good (the review)
+            if (k in here and k not in leaf_of and k != anchor and seen.get(k, 0) == 1
+                    # every cloned leaf but an "rc": false one is reached (the owner: "include all the leaf
+                    # repos") — a confidential leaf held only for its missing "rc" object, or untrusted, too
+                    and isinstance(r, dict) and r.get("rc", True) is not False and (PROJECTS / k).is_dir()
+                    and conf.get(k, (None,))[0] == conf.get(anchor, (None,))[0]):
+                leaf_of[k] = anchor
+                if isinstance(r, dict) and not r.get("twin_of"):
+                    leaves.setdefault(anchor, []).append(k)   # a twin never makes its anchor active
+    return leaf_of, leaves
+
+
+def host_settings(slug, served):
+    """["--settings", <file>] for an anchor's host: a settings file whose `permissions.additionalDirectories`
+    names each leaf it serves, so a session it starts may read, open a worktree in and commit in any repo of
+    its scope (module docstring). The file is only remembered here; load() writes it, so --check writes nothing."""
+    text = json.dumps({"permissions": {"additionalDirectories": [str(PROJECTS / k) for k in served]}},
+                      indent=2, sort_keys=True) + "\n"
+    path = HOST_SETTINGS / f"{slug}-{hashlib.sha256(text.encode()).hexdigest()[:8]}.json"
+    _SETTINGS[str(path)] = text
+    return ["--settings", str(path)]
+
+
+def settings_ok(plist):
+    """Whether every `--settings` file a host plist names is on disk with the text this run wants: a loaded
+    host whose file went missing starts no session (Claude Code refuses it), while its plist still matches."""
+    args = plist.get("ProgramArguments") or []
+    for i, a in enumerate(args[:-1]):
+        if a == "--settings":
+            f = Path(args[i + 1])
+            try:
+                text = f.read_text()
+            except (OSError, ValueError):
+                return False
+            if text != _SETTINGS.get(str(f), text):
+                return False
+    return True
+
+
+def write_settings(label, plist):
+    """Write each `--settings` file the plist names with this run's text; True when all are on disk. Safe
+    beside a running host: the path is named by its content's hash, and the host's sessions check the file
+    against the hash recorded at the host's start, so writing back the same text lets new sessions start
+    again without a reload (Claude Code 2.1.332, its bridge's settings binding)."""
+    args = plist.get("ProgramArguments") or []
+    for i, a in enumerate(args[:-1]):
+        if a == "--settings" and args[i + 1] in _SETTINGS:
+            f = Path(args[i + 1])
+            try:
+                if not f.is_file() or f.read_text() != _SETTINGS[args[i + 1]]:
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(_SETTINGS[args[i + 1]])
+            except (OSError, ValueError) as e:
+                print(f"  FAIL     {label}: its --settings file is not written ({e})")
+                return False
+    return True
+
+
 def confidential_of(doc):
     """{repo key: (scope, login)} for each repo of a confidential scope, from the one parse wanted()
     reads: the core's flag (only a real true) and its member rule (keys and globs)."""
@@ -400,6 +557,9 @@ def login_home(label):
     if row.get("via") == "orca":
         return None, (f"login {label} is Orca's, with no home of its own here: a launchd host is not known"
                       " to keep Remote Control's sign-in under Orca's dir")
+    if "token_secret" in row:
+        return None, (f"login {label} is a setup-token login (inference-only): Remote Control requires"
+                      " a full-scope OAuth login")
     d = common.account_home(row)
     if not d or not d.is_dir():
         return None, f"login {label} has no home on this Mac ({row.get('home') or 'none'})"
@@ -482,11 +642,12 @@ def hosts_here(host):
     doc = registry_doc()
     repos = doc["repos"]
     conf = confidential_of(doc)
+    leaf_of, leaves = scope_anchors(doc, host)
     program = str(LAUNCHER if through_launcher() else CLAUDE)
     out, holds = [], []
     for path, r in repos.items():
         rc = r.get("rc", True)
-        if r.get("twin_of") or host not in r.get("hosts", []):
+        if r.get("twin_of") or not common.repo_clones_on(path, doc, host):   # scope_anchors' clone rule
             continue
         slug, label, name = ident(path, rc, host)
         cdir = None
@@ -505,17 +666,25 @@ def hosts_here(host):
             if rc is False or why:
                 holds.append((label, name, why))
                 continue
+        if path in leaf_of:
+            continue   # a scope's leaf: its anchor's host serves it; after the hold, so a held leaf loaded still FAILs
         if rc is False or off:
             continue
-        if not active(PROJECTS / path):
-            continue
+        if not any(active(PROJECTS / k) for k in [path] + leaves.get(path, [])):
+            continue   # an anchor's host is in use while any repo of its scope here is
         rc = rc if isinstance(rc, dict) else {}
         repo = PROJECTS / path
+        served = sorted(k for k, a in leaf_of.items() if a == path)
+        reach = host_settings(slug, served) if served else []
         plist = {
             "Label": label,
             "ProgramArguments": [program, "remote-control", "--name", name,
-                                 "--spawn", rc.get("spawn", "worktree"),
-                                 "--capacity", str(rc.get("capacity", 8)),
+                                 "--spawn", rc.get("spawn", "same-dir" if served else "worktree"),
+                                 *reach,
+                                 # 2, not the first version's 8 (the owner, 2026-11-25): a phone or iPad
+                                 # session at a time or two per scope, so one host cannot pile sessions
+                                 # onto a loaded build Mac. "rc": {"capacity": n} still overrides.
+                                 "--capacity", str(rc.get("capacity", 2)),
                                  # auto, as interactive laptop sessions and both unattended
                                  # starters run: acceptEdits asked for every Bash call, so
                                  # a session the owner started from the phone stopped on what the
@@ -534,7 +703,16 @@ def hosts_here(host):
             "EnvironmentVariables": {"PATH": f"/usr/bin:/bin:/usr/sbin:/sbin:{HOME}/.local/bin:"
                                              f"{HOME}/.bun/bin:/opt/homebrew/bin:/usr/local/bin"},
             "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 30,
-            "ProcessType": "Background", "Nice": 10, "LowPriorityIO": True,
+            # Interactive, no Nice, no LowPriorityIO: a host is the owner's interactive path, and every
+            # session it spawns inherits its priority. Under the first version's Background/nice 10 (an
+            # agent's default, never a decision) two sessions opened from the iPad sat 3.5 min in their
+            # SessionStart hooks at load 124, kept off the performance cores with their I/O throttled,
+            # while the same scan took 2.6 s at normal priority (the build Mac, 2026-11-25). Unset, launchd
+            # still applies light CPU and I/O limits (launchd.plist(5)), hence Interactive. The reaper below,
+            # the queue's sweep and dispatch-rc's tidier stay Background; dispatch's runs and autofinish set
+            # no ProcessType (Standard), so a host still outranks them. --check FAILs a loaded host still at
+            # Background (low_priority).
+            "ProcessType": "Interactive",
             "StandardOutPath": str(LOGS / f"{slug}.log"),
             "StandardErrorPath": str(LOGS / f"{slug}.log"),
         }
@@ -544,6 +722,16 @@ def hosts_here(host):
             plist["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] = str(cdir)
         out.append((label, name, plist, repo))
     return out, holds
+
+
+def low_priority(plist):
+    """What in a host's plist keeps it, and every session it spawns, below the owner's interactive
+    priority: ProcessType Background, a Nice above 0, LowPriorityIO. None when nothing does."""
+    why = [w for w, on in (("ProcessType Background", plist.get("ProcessType") == "Background"),
+                           (f"Nice {plist.get('Nice')}", isinstance(plist.get("Nice"), (int, float))
+                            and not isinstance(plist.get("Nice"), bool) and plist["Nice"] > 0),
+                           ("LowPriorityIO", bool(plist.get("LowPriorityIO")))) if on]
+    return ", ".join(why) or None
 
 
 def loaded(label):
@@ -559,12 +747,20 @@ def running(label):
 
 def trusted(repo, claude_json=None):
     """Workspace trust of repo in a config dir's .claude.json — the default dir's unless the caller
-    names another (dispatch on a picked account, work-account E5: trust is per config dir)."""
+    names another (dispatch on a picked account, work-account E5: trust is per config dir).
+    The key as written, or the repo's real path: Claude Code looks trust up by its physical cwd and never
+    resolves a key (2.1.326 probed: a key spelled through a link still shows the dialog), so a repo named
+    through a link reads the physical key, and a link-spelled key never vouches for a physical repo."""
     try:
         projects = json.loads(Path(claude_json or CLAUDE_JSON).read_text()).get("projects", {})
     except (OSError, ValueError):
         return True   # can't tell; the host's log will
-    return bool(projects.get(str(repo), {}).get("hasTrustDialogAccepted"))
+    repo = str(repo)
+    for key in dict.fromkeys((repo, os.path.realpath(repo) if repo else "")):
+        entry = projects.get(key) if key else None
+        if isinstance(entry, dict) and entry.get("hasTrustDialogAccepted"):
+            return True
+    return False
 
 
 def claude_json_of(plist):
@@ -1295,7 +1491,8 @@ def retire(hosts, dry, quiet=False, moving=()):
                 print(f"  waiting  {label}: no longer wanted here, holds a session — retires once empty")
             continue
         print(f"  {'would retire' if dry else 'retiring'} {label}: no longer wanted here"
-              f" (idle {ACTIVE_DAYS:g} days+, \"rc\": false, unregistered, or wharf-runs/rc-hosts leaves this Mac out)"
+              f" (idle {ACTIVE_DAYS:g} days+, \"rc\": false, unregistered, a scope's leaf its anchor's host serves,"
+              f" or wharf-runs/rc-hosts leaves this Mac out)"
               f"  ({time.strftime('%Y-%m-%d %H:%M')})")
         if dry:
             continue
@@ -1369,7 +1566,9 @@ def converge(host, only, dry):
         # A loaded host holding a session is never reloaded, plist on disk or not: load() boots
         # it out first. A matching plist whose job is not loaded is a bootstrap that failed, and
         # is retried (review, 2026-10-14).
-        if kids(label) or (have == plist and loaded(label) and not stale_image(label, plist)):
+        if have == plist and not settings_ok(plist) and not dry:
+            write_settings(label, plist)   # written back in place, a session held or not: no reload needed
+        if kids(label) or (have == plist and loaded(label) and not stale_image(label, plist) and settings_ok(plist)):
             continue
         print(f"  {'would load' if dry else 'loading  '}  {name}: "
               f"{'new here' if have is None else 'plist changed, no session' if have != plist else 'not loaded' if not loaded(label) else 'the old claude-host image, no session'}"
@@ -1431,10 +1630,12 @@ def stop(label):
     subprocess.run(["launchctl", "bootout", target], capture_output=True)
 
 
-def load(label, plist):
-    """Write and (re)load a job; True when launchd took it."""
-    dest = AGENTS / f"{label}.plist"
+def load(label, plist, dest=None):
+    """Write and (re)load a job (at DEST, else in LaunchAgents); True when launchd took it."""
+    dest = dest or AGENTS / f"{label}.plist"
     target = f"gui/{os.getuid()}/{label}"
+    if not write_settings(label, plist):   # before stop(): a failed write leaves a running host running
+        return False
     stop(label)
     # bootout returns before the old host and its sessions have exited, and a bootstrap in
     # that window fails "5: Input/output error" — it did on --restart pipeline, 2026-09-25,
@@ -1568,8 +1769,44 @@ def ready():
     """This Mac's sitting is done: the build in place held Full Disk Access at --grant and runs more
     than remote-control. Every plist writer names claude-host for a script or a claude only then,
     and --agents and --tcc-survey --health fail only then: before it, what they would flag is the
-    state the sitting fixes, and the laptop's own check must not stop on it."""
+    state the sitting fixes. The sitting itself is never left unsaid: --owed names it (owed())."""
     return through_launcher() and launcher_version() >= LAUNCHER_VERSION
+
+
+def owed() -> list:
+    """The labels of the jobs that start claude without claude-host on a Mac whose sitting is not done. Empty once ready(), where no job starts claude (nothing is charged to a versioned
+    claude there), off a Mac (a Linux node writes plists too, but it has no TCC and no sitting), and
+    where claude-host.c cannot be found (no overlay: --grant could not build the launcher). Before 2026-11-25 every reader stayed quiet
+    until a Mac's sitting, so a new laptop that never had one passed each check while macOS asked its
+    privacy prompts again after every Claude Code update (a second laptop, for a week; the owner: "make
+    sure this is not skipped in the next laptop config"). --owed says it, wharf's sync.py at every
+    session start."""
+    if sys.platform != "darwin" or ready():
+        return []
+    src = source()
+    if not src or not src.is_file():
+        return []
+    labels = set()
+    for p in job_plists():
+        plist = read_plist(p)
+        if not isinstance(plist, dict):
+            continue
+        args = plist.get("ProgramArguments") or ([plist["Program"]] if plist.get("Program") else [])
+        if not isinstance(args, (list, tuple)):  # launchd refuses such a plist; --owed still answers
+            continue
+        if agent_problem([str(a) for a in args]):
+            labels.add(p.stem)
+    return sorted(labels)
+
+
+def owed_line(labels: list) -> str:
+    """--owed's one line for owed()'s labels, or "" when none."""
+    if not labels:
+        return ""
+    shown = ", ".join(labels[:3]) + (f" +{len(labels) - 3}" if len(labels) > 3 else "")
+    return (f"this Mac owes its claude-host sitting: {len(labels)} job(s) start claude bare ({shown}), so macOS"
+            f" asks its privacy prompts again after every Claude Code update — {PRIMARY / 'bin' / 'rc-hosts'}"
+            " --grant, at this Mac's screen (about 5 min)")
 
 
 def allowed(argv):
@@ -1731,7 +1968,7 @@ def automations(on):
 
 
 def agents(fix=False, quiet=False):
-    """--agents: every plist in LaunchAgents whose job starts claude bare, then the clock's Orca
+    """--agents: every plist in LaunchAgents (and the run jobs' folder) whose job starts claude bare, then the clock's Orca
     automations (automations(), not in the reaper's quiet run). Exit 1 (a regression:
     some writer bypassed ready()) only once ready(), and only for what should have moved by now:
     an empty bare host or an idle bare job. A host holding a session (it moves once empty, up to
@@ -1750,7 +1987,9 @@ def agents(fix=False, quiet=False):
     converge retires it (the overlay's `bootstrap.sh --check` runs this and must stay green meanwhile)."""
     bad = []
     skipped = 0
-    for p in sorted(AGENTS.glob("*.plist")):
+    where = {}   # label -> its plist's path: a run job is fixed and loaded where it sits, never in LaunchAgents
+    for p in job_plists():
+        where.setdefault(p.stem, p)
         plist = read_plist(p)
         if plist is None:
             skipped += 1
@@ -1762,7 +2001,7 @@ def agents(fix=False, quiet=False):
         if hit:
             bad.append((p.stem, plist) + hit)
         elif (args and str(args[0]) == str(LAUNCHER) and ours(p.stem)
-              and p.stem not in (PROBE, TCC_JOB) and not loaded(p.stem)):
+              and p.stem not in (PROBE, TCC_JOB) and not is_loader(p.stem) and not loaded(p.stem)):
             bad.append((p.stem, plist, "names claude-host, but launchd has not loaded it", "unloaded"))
     on = ready()
     if not bad:
@@ -1792,7 +2031,7 @@ def agents(fix=False, quiet=False):
             tag, note = "OUTSIDE ", ""
             counted += 1
         elif kind == "unloaded":
-            done = fix and not host and not prev and load(label, plist)
+            done = fix and not host and not prev and load(label, plist, where.get(label))
             tag, note = ("loaded  ", "") if done else \
                 ("UNLOADED", " (a host: converge loads it)" if host else
                  " (under the previous prefix: not reloaded, drain it)" if prev else " (rc-hosts --agents --fix loads it)")
@@ -1801,12 +2040,15 @@ def agents(fix=False, quiet=False):
             tag, note = "--      ", " (a host holding a session: it moves once empty)"
         elif not host and running(label):
             tag, note = "--      ", " (running now: the hourly reap moves it once it ends)"
-        elif fix and not host and mine and not prev and (done := fix_agent(label, plist)):
+        elif fix and not host and mine and not prev and not is_loader(label) \
+                and (done := fix_agent(label, plist, where.get(label))):
             tag, note = ("fixed   ", "") if done == "ok" else ("FAILED  ", " (rewritten, but launchd did not load it: it is not running)")
             counted += done != "ok"
         else:
             tag = "BARE    "
             note = (" (an empty host: rc-hosts moves it)" if host else
+                    " (the login loader: the next run job dispatch writes here rewrites it through claude-host)"
+                    if is_loader(label) else
                     "" if mine else f" (not a job under {LABEL_PREFIX}: rc-hosts leaves it to a hand)")
             counted += 1
         if not quiet or tag.strip() in ("fixed", "BARE", "FAILED", "OUTSIDE", "UNLOADED", "loaded"):
@@ -1826,7 +2068,7 @@ def agents(fix=False, quiet=False):
     return 1 if counted else 0
 
 
-def fix_agent(label, plist):
+def fix_agent(label, plist, dest=None):
     """One idle script job through claude-host: its ProgramArguments rewritten as through() would
     write them (a /bin/sh -c line: each quoted script path prefixed), the job reloaded. True if done.
     Never anyone else's job, never a host (converge's), never a running one."""
@@ -1843,7 +2085,7 @@ def fix_agent(label, plist):
         new = through(args)
     if new == args or agent_problem(new):
         return False
-    return "ok" if load(label, {**plist, "ProgramArguments": new}) else "failed"
+    return "ok" if load(label, {**plist, "ProgramArguments": new}, dest) else "failed"
 
 
 # --- the privacy walk: one sitting raises every grant claude-host needs, --probe-all reads them ---
@@ -1867,7 +2109,7 @@ MESSAGES = ("com.apple.MobileSMS", "Messages", "count windows")
 
 def tcc_services():
     lib = HOME / "Library"
-    out = [("fda", "Full Disk Access", "file", lib / "Application Support" / "com.apple.TCC" / "TCC.db"),
+    out = [("fda", "Full Disk Access", "file", FDA_TARGETS),
            ("app-management", "App Management", "row", "kTCCServiceSystemPolicyAppBundles")]
     for root in sorted((lib / "CloudStorage").glob("*")) if (lib / "CloudStorage").is_dir() else []:
         out.append((f"cloud:{root.name}", f"{root.name} (File Provider)", "dir", root))
@@ -1916,6 +2158,29 @@ SYSTEM_TCC = Path("/Library/Application Support/com.apple.TCC/TCC.db")
 # and read "not in the list" for a switch that was on (2026-10-19). The user's row decides; the
 # system's is read only when the user's database has none (tcc_one).
 USER_TCC = HOME / "Library" / "Application Support" / "com.apple.TCC" / "TCC.db"
+# macOS 27.2 has no user TCC.db there: the user's tccd keeps its database in a ProtectedSystem
+# container of the data volume (its open file, lsof, the build Mac, 2026-11-14), whose folder lists
+# for no one and whose file a process holding Full Disk Access is refused ("authorization denied"). So on 27.2 the user's rows read as unproven, never
+# denied: nothing this side of the grant can read them.
+USER_TCC_GONE = ("unproven (this macOS keeps no user TCC database in the home Library: its tccd keeps"
+                 " it where Full Disk Access does not open it)")
+# What the Full Disk Access probe reads, the first that is there: the user's TCC.db up to macOS 26
+# (what claude-host --probe still reads), else the system's, which 27.2 keeps and which, root's and
+# mode 644, opens only with Full Disk Access (proven on the build Mac, 2026-11-14: refused to a bare launchd
+# job, read by rc-hosts' TCC job under claude-host; the commit quotes both).
+FDA_TARGETS = (USER_TCC, SYSTEM_TCC)
+
+
+def on_disk(path):
+    """False only when path is not there (ENOENT, ENOTDIR). A refused stat (EPERM, EACCES) is the
+    guard a probe reads, so the file counts as there and the read that follows says denied."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def tcc_row(service, client, db):
@@ -1968,11 +2233,14 @@ def result_kind(r):
 
 def tcc_one(kind, target, wait):
     """One service, from this process (a child of claude-host when the job runs it): 'ok',
-    'denied (…)', 'no answer' (the prompt is still up, or was never answered) or 'n/a'."""
+    'denied (…)', 'no answer' (the prompt is still up, or was never answered), 'n/a', or 'unproven (…)'
+    (a target or a row this macOS does not have, or a library opened by Full Disk Access alone)."""
     if kind == "row":
         # the user's tccd decides App Management (the system tccd only forwards it: the laptop's
         # unified log, 2026-10-20), so a row there is the answer; the system's counts only when
         # the user's has none, and never hides a refusal in the user's
+        if not on_disk(USER_TCC):   # 27.2: no row anyone can read, so no answer either way
+            return USER_TCC_GONE
         mine = tcc_row(target, str(LAUNCHER), USER_TCC)
         if mine != "denied (not in the list)":
             return mine
@@ -1982,6 +2250,8 @@ def tcc_one(kind, target, wait):
         got = tcc_one("dir", folder, wait)
         if got != "ok":
             return got
+        if not on_disk(USER_TCC):
+            return "unproven (its folder opens by Full Disk Access; its own row is unreadable on this macOS)"
         own = tcc_row(service, str(LAUNCHER), USER_TCC)
         return "ok" if own == "ok" else UNPROVEN
     if kind == "event":
@@ -1991,6 +2261,13 @@ def tcc_one(kind, target, wait):
         argv = ["/usr/bin/osascript", "-e", f"with timeout of {int(wait)} seconds",
                 "-e", f'tell application id "{bid}" to {verb}', "-e", "end timeout"]
     else:
+        if kind == "file":
+            # one path or candidates, the first there (FDA_TARGETS); none there is no answer on this
+            # macOS, never a denial (27.2 read every Mac as denied on the gone user TCC.db, 2026-11-14)
+            paths = (target,) if isinstance(target, (str, Path)) else tuple(target)
+            target = next((t for t in paths if on_disk(t)), None)
+            if target is None:
+                return f"unproven ({' nor '.join(str(t) for t in paths)} not on this macOS)"
         if not Path(target).exists() and kind == "dir":
             return "n/a"
         argv = ["/usr/bin/head", "-c", "1", str(target)] if kind == "file" else ["/bin/ls", str(target)]
@@ -2054,9 +2331,18 @@ def tcc_job(mode, only=(), timeout=60):
 def primary_knows():
     """The walk's job runs the primary checkout's rc-hosts --tcc-run. One from before 2026-10-18
     would take the unknown flag for a plain run — a write and retire pass on every poll (review,
-    2026-10-18) — so refuse until this has landed there."""
+    2026-10-18) — so refuse until this has landed there.
+    Since B14b the overlay's bin/rc-hosts is a source shim (`regatta shim`) that runs this module's file from the
+    core's checkout, so its own text never names the flag: follow the shim to the file it runs, found as the shim
+    finds it ($REGATTA_HOME, else the config dir's `home`), and judge that file's text (rc-hosts-shim-knows,
+    2026-11-13: --probe-all and --grant refused on every Mac though the code they would run knew --tcc-run)."""
     try:
-        ok = '"--tcc-run"' in (PRIMARY / "bin" / "rc-hosts").read_text()
+        text = (PRIMARY / "bin" / "rc-hosts").read_text()
+        shim = re.search(r"^__file__, _regatta_code = _regatta_load\('([^']+)'\)$", text, re.M)
+        if shim:
+            home = os.environ.get("REGATTA_HOME") or (common.config_line("home") if common else "")
+            text = (Path(home).expanduser() / shim.group(1)).read_text() if home else ""
+        ok = '"--tcc-run"' in text
     except OSError:
         ok = False
     if not ok:
@@ -2078,7 +2364,12 @@ def probe_all(record_it=True):
         kind = result_kind(r["result"])
         bad += kind == "denied"
         print(f"  {tags[kind]} {r['what']}: {r['result']}")
-    unproven = [r["what"] for r in res.values() if result_kind(r["result"]) == "unproven"]
+    libs = {k for k, _, kind, _ in tcc_services() if kind == "dir+row"}
+    unproven = [r["what"] for k, r in res.items() if result_kind(r["result"]) == "unproven" and k in libs]
+    unseen = [r["what"] for k, r in res.items() if result_kind(r["result"]) == "unproven" and k not in libs]
+    if unseen:   # a switch no probe can read on this macOS (27.2's App Management): nothing will ask for it
+        print(f"           unproven, not denied: {', '.join(unseen)} — this macOS lets no probe read it;"
+              " check its switch in System Settings")
     if unproven:
         print(f"           unproven, not denied: {', '.join(unproven)} — asked once, for good, the first"
               " time a session uses the framework rather than the files")
@@ -2101,32 +2392,52 @@ def open_pane(anchor, what):
     subprocess.run(["open", "-R", str(LAUNCHER)], capture_output=True)
 
 
+def fda_held():
+    """True when claude-host holds Full Disk Access: the fda row of rc-hosts' own TCC job, a child of
+    claude-host reading the first of FDA_TARGETS that is there. claude-host --probe (probe()) is
+    asked only when that row cannot say (no answer, or no target on this macOS): its build reads the
+    user TCC.db alone, which 27.2 does not have, so on 27.2 it says denied whatever the switch."""
+    got = ((tcc_job("probe", ("fda",)) or {}).get("fda") or {}).get("result", "")
+    if got == "ok":
+        return True
+    return probe() if got in ("", "no answer") or got.startswith("unproven") else False
+
+
 def grant(host):
     """--grant: the sitting, once per Mac and again only after claude-host.c changes (a rebuild is a
     new binary to macOS: every grant again). In order: build if needed; Full Disk Access (the
-    switch, seen by a child reading the TCC database); App Management (the switch, read from the
-    user's TCC database, then the system's when the user's has no row — nothing here modifies a
+    switch, seen by a child reading a file only it opens: fda_held); App Management (the switch, read from the
+    user's TCC database, then the system's when the user's has no row; on macOS 27.2, which lets no
+    probe read it, the pane opens once and nothing waits — nothing here modifies a
     real app to raise it); every prompt-only service
     touched once from a child of claude-host, for the owner to allow; --probe-all recorded. Then every
-    empty host and every idle claude-starting LaunchAgent moves to claude-host."""
+    empty host and every idle claude-starting LaunchAgent moves to claude-host. Refused to an unattended
+    caller: it opens System Settings on the owner's screen and waits there, and --owed's line names it."""
+    if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):
+        print("rc-hosts --grant: refused: an unattended run — the sitting is the owner's, at this Mac's screen",
+              file=sys.stderr)
+        return 2
     if not primary_knows():
         return 2
     if not build_launcher():
         return 1
-    if not probe():
+    if not fda_held():
         open_pane("Privacy_AllFiles", "Full Disk Access")
         print("waiting for the grant (up to 10 minutes; Ctrl-C stops the wait)…", flush=True)
         deadline = time.time() + 600
-        while not probe():
+        while not fda_held():
             if time.time() > deadline:
                 print("  --       not granted after 10 minutes: hosts keep running claude directly")
                 return 1
             time.sleep(5)   # each probe loads a launchd job: poll gently (rules/engineering)
     GRANTED.write_text(read(BUILT) + "\n")
-    print("  ok       claude-host holds Full Disk Access: a child it started read the TCC database")
+    print("  ok       claude-host holds Full Disk Access: a child it started read a file only it opens")
     restart_stale(host)
     am = (tcc_job("probe", ("app-management",)) or {}).get("app-management", {}).get("result", "")
-    if am != "ok":
+    if result_kind(am) == "unproven":   # 27.2: no row anyone can read, so a wait would never end
+        open_pane("Privacy_AppBundles", "App Management (a session's Chrome updates itself under it)")
+        print(f"  --       App Management: {am} — switch claude-host on in the list; nothing here can confirm it")
+    elif am != "ok":
         open_pane("Privacy_AppBundles", "App Management (a session's Chrome updates itself under it)")
         print("waiting for the switch (up to 10 minutes)…", flush=True)
         deadline = time.time() + 600
@@ -2272,7 +2583,7 @@ def pending_pids():
     """The pids --agents calls pending: each bare host holding a session (claude itself is the
     job's program, so its pid is the job's) and each bare job running now, with what runs under it."""
     out = set()
-    for p in AGENTS.glob("*.plist"):
+    for p in job_plists():
         plist = read_plist(p)
         if plist is None:
             continue
@@ -2334,7 +2645,7 @@ def launcher_report():
 
 FLAGS = {"--check", "--restart", "--only", "--idle", "--schedule-reap", "--unschedule-reap", "--end",
          "--dry-run", "--reap", "--hours", "--grant", "--launcher", "--tcc-run", "--agents", "--fix",
-         "--tcc-survey", "--host", "--health", "--orphans", "--probe-all", "--broken"}
+         "--tcc-survey", "--host", "--health", "--orphans", "--probe-all", "--broken", "--owed"}
 
 
 def main():
@@ -2366,6 +2677,11 @@ def main():
         return tcc_run(args[i + 1] if i + 1 < len(args) else "probe", tuple(args[i + 2:]))
     if "--agents" in args:
         return agents(fix="--fix" in args)
+    if "--owed" in args:
+        line = owed_line(owed())
+        if line:
+            print(line)
+        return 0
     if "--tcc-survey" in args:
         return tcc_survey(opt("--host"), float(opt("--hours", "24")), "--health" in args)
     if "--orphans" in args:
@@ -2480,6 +2796,26 @@ def main():
                      f"rc-hosts --restart {name.split(' · ')[0]} moves it (ends its sessions)"))
             failed += 1
             continue
+        # Background priority is a FAIL, not "differs": every session such a host spawns runs below the
+        # owner's interactive path (rc-host-priority, 2026-11-25). A plain run rewrites one that is not
+        # loaded; the reaper reloads a loaded one once empty.
+        slow = low_priority(have) if have is not None and check and loaded(label) else None
+        if slow and not low_priority(plist):
+            print(f"  FAIL     {name}: loaded at background priority ({slow}), and so is every session it"
+                  f" spawns — the hourly --reap reloads it once empty; sooner, once no session is busy:"
+                  f" rc-hosts --restart {name.split(' · ')[0]} (ends its sessions)")
+            failed += 1
+            continue
+        if have == plist and loaded(label) and not settings_ok(plist):
+            if check:
+                print(f"  FAIL     {name}: its --settings file is missing or changed, so it starts no session —"
+                      f" a plain run or the hourly --reap writes it back; no session ends")
+                failed += 1
+                continue
+            if not write_settings(name, plist):
+                failed += 1
+                continue
+            print(f"  fixed    {name}: its --settings file written back")
         if have == plist:
             state = "running" if running(label) else "NOT RUNNING"
             print(f"  ok       {name}: in sync, {state}")

@@ -78,7 +78,7 @@ the subject from the ask, then deliver what it owes besides the prose:
   clickable static prototype in `<stem>/prototype/` on fixture data, in both themes where the
   page has two, at each width the design claims; rendered (`keel render` for a doc's figures; for
   a page, headless Chrome with the flags keel's `chrome_run()` passes, `--headless=new
-  --disable-gpu --no-first-run --hide-scrollbars --allow-file-access-from-files`, plus
+  --disable-gpu --no-first-run --hide-scrollbars --allow-file-access-from-files --use-mock-keychain`, plus
   `--screenshot=<session scratchpad>/<name>.png --window-size=<W>,<H> --virtual-time-budget=5000`,
   from the scratchpad, started in the background and killed when it has not returned in 60 s:
   macOS has no `timeout`; a page with two themes takes a `?theme=` switch, so each renders by URL) and every screenshot Read before
@@ -202,7 +202,7 @@ ask still needs only when it names none.
   Action plan; its D-items are engineering choices only. It names the proposal it builds on.
 
 A stage may be skipped when its output already exists (a landscape already researched, a choice
-the owner already made): the Summary says which and links it. Research drops Goals, The system and the Action plan; a proposal's Action plan
+the owner already made): the Summary says which and links it. Research drops Goals, Requirements, The system and the Action plan; a proposal's Action plan
 is at most the step that writes its design. Outside the order: `decision memo`, `escalation`,
 `storyboard`, `review`; a set's `entry doc`, `component doc` and `evidence`; `digest` and `post-mortem`, which
 ask nothing. `keel lint` warns on an architect's doc dated 2026-10-17 or later whose title names
@@ -223,11 +223,12 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
         (a component doc: `built by entry S2, S8 (k of j done)` in place of `action plan: …`)
 [Verdict: <validated | disproved | evolved | firm> — <one sentence>]   ← every doc: a sounded one says which, a `firm:` one says firm (method 3a)
 
-**Legend.** D<n> a decision only the owner makes; S<n> a step of the action plan; G<n> a goal with its measure. [Sibling files: `<slug> D2`.]
+**Legend.** D<n> a decision only the owner makes; S<n> a step of the action plan; G<n> a goal with its measure[; R<n> a requirement]. [Sibling files: `<slug> D2`.]
 
 [## Do this now — what the owner must run or paste]           ← only when non-empty; absolute paths, no # comments
 ## Summary — what this proposes, what it costs, what is open    ← ≤ 200 words: the decision, upsides, challenges, cost, how many D
 ## Goals — how we will know it worked                            ← | G1 — <metric> | today | target | how, when |
+## Requirements — what is built, and what gives way first       ← a design carries it, a proposal may, research does not; R-lines
 ## The system — how the parts work together                      ← one diagram (Mermaid or a figure), a paragraph per arrow;
                                                                    Summary + Goals + System ≤ 700 words
 ## Landscape — what exists                                      ← method 4a: before the D-items, adopt before build; three links or `Landscape: none, because …`
@@ -242,22 +243,40 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
 ## Open feedback                                                 ← empty
 ```
 
-- **Three id families, the same in every file:** D (decisions), S (steps), G (goals). Probes,
+- **Four id families, the same in every file:** D (decisions), S (steps), G (goals), R (requirements). Probes,
   findings and risks are prose under their headings, never ids. A sibling's item is `<slug> D2`.
   Every id is defined on a line or table row that starts with it.
 - **Goals:** one row per goal with today's measured value, a target, and the verb or script that
   measures it, and when; a goal with no check it can run is not a goal.
-- **Steps**, one line each, in build order, a probe a recommendation waits on first, each sized by
-  the block rule (regatta's `docs/self-tuning-2026-10-26.md`, "Granularity"): a step is the longest
+- **Requirements** (keel-requirements D1-A), after Goals, grouped under `###` headings, one line each:
+  `- **R4 · must** — <one sentence a case or a look can prove; it may wrap>.`, then, each indented two spaces under it
+  (a wrap too: keel drops a line at the margin), an optional `Why: <one clause>.` line and sub-bullets `- ⚠ <what is unclear, and what would settle it>` or `- ✗ <what it cannot hold with: R12, D2, or
+  today's code>`. The word is must, should or could; an id is never reused (one you retire keeps its line, `dropped`).
+  Each step names what it meets (`meets: R2, G1`); `keel lint` warns on a must no step meets, and on a design dated
+  2026-11-16 or later with an Action plan and no section. In a conflict the lower priority gives way; two of a kind
+  become a D-item. The section's cap is its own, 600 words and 40 non-blank lines, headings included.
+- **Steps**, in build order, a probe a recommendation waits on first, each sized by
+  the step rule (regatta's `docs/self-tuning-2026-10-26.md`, "Granularity"): a step is the longest
   run of consecutive work inside 300–999 expected code lines (tests count; docs and data do not),
   one module's suite and one `sr-worker` run (under 4 h and 200k context), cut at any owner answer,
   live deploy or `autofinish_exclude` path, each of
   which ends a step; under 300, merge it with a neighbour; over 1,000, split it. A step that writes
   no code (a `human` step, a sounding's test) stands alone at `lines: 0`. The window is a pin trim
-  re-reads, moved only by a merge. Each step line carries its expected code lines:
-  `- **S3 — <what>** · session \`<tier>\` | project \`<name>\` | human (<why>) · after: <S1, D2 | —>
-  [· gate: <file>] · lines: <n> · status: not started`. A step whose `after:` names a D waits until
-  it is answered; wharf-runs' `bin/wharf check <doc>` lists each step's size and warns on one past 1,000.
+  re-reads, moved only by a merge. A step is written in parts (keel-requirements S2): a bold title,
+  one sentence of what it builds and every field on its first line, `status:` last, then its parts as
+  sub-bullets, one part each in at most 30 words; the Course page draws it as a card from them:
+
+  ```
+  - **S3 — <what>** — <one sentence> · session `<tier>` | project `<name>` | human (<why>) · after: <S1, D2 | —> [· gate: <file>] · lines: <n> · meets: <R2, G1> · status: not started
+    - <a part: one thing the step builds or proves, at most 30 words>
+    - <the cases, in which suite>
+  ```
+
+  A step whose `after:` names a D waits until it is answered; wharf-runs' `bin/wharf check <doc>`
+  lists each step's size and warns on one past 1,000. `dispatch --ship <doc>` queues every open step at
+  once, each waiting on its `after:`; a step's run that learns what a later step must know writes it in
+  `<stem>/carry/S<later>-from-S<n>.md` beside the doc (a `  - carry:` sub-bullet under the step is read too), which
+  the later run is given at its start.
 - **Components:** the options table per decision on the fixed axes (attention per shipped
   outcome, cost in plan usage and money, what breaks, how reversed, hard limits), at least three
   options, one that builds nothing and one that uses what exists, the recommendation marked. The
@@ -266,8 +285,8 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
   option inside an option is that block, not another document. Cost per outcome (method 6) and
   the probes run (the command, the output that matters, the cost) sit in the component they settle.
 - **Caps** (`bin/keel lint` warns past them): Summary + Goals + System ≤ 700 words, each
-  fundamental decision ≤ 140 words and at most 6; a doc ≤ 2,500 words and ≤ 7 D, an entry ≤ 2,000
-  words before its Action plan. Past them, or when a component builds on its own once its decisions
+  fundamental decision ≤ 140 words and at most 6; a doc ≤ 2,500 words outside its Action plan and
+  Requirements and ≤ 7 D, an entry ≤ 2,000 words before its Action plan. Past them, or when a component builds on its own once its decisions
   are answered, write the entry and name each component in a link line; the parent hands each to
   its own run, and `bin/keel lint --set <entry>` checks the set.
 - **The diagram** is required: a ```mermaid fence, or an Excalidraw figure in its place where zones
@@ -285,6 +304,12 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
     - B — <option>
     - C — <option>
 
+    | | Gets | Costs or risks | Outcome when |
+    | --- | --- | --- | --- |
+    | A | the gate, failing closed | nothing shows until S1's probe | after S1's probe, once you run it |
+    | B | sessions visible | a key before its probe | at the landing |
+    | C | nothing to build | no sessions, ever | never |
+
     Reversible: yes|no
 
     ➤ Recommended: B
@@ -293,12 +318,20 @@ Status: <proposed | answered | building | blocked | built | measured | supersede
 
   ```
 
+  The trade-offs table sits under the options, above `Reversible:`: one row per option, led by its letter, a few
+  words a cell. **Outcome when** is time to market as the owner sees it: when the result the item is about becomes
+  visible (a date, "at the landing", "after S1's probe", "never"), and any hands-on step of the owner's it waits on —
+  the fact an answer most often turns on (builder-host-sessions' D1: A showed nothing until a probe ran, and no line
+  said so). An item without lettered options (a yes/no in prose) needs none. `keel lint` warns on an open item with
+  options and no table, a row short of an option, or no outcome column; the Course page draws each row inside its
+  option.
+
   `Reversible:` is about the recommended pick, one word: `no` for anything physical, money, a new
   dependency or a deletion, else `yes` (the shape's `yes|no`, or a `yes` with a condition after
   it, reads as unmarked). A `dispatch --yolo` run takes every bare pick unattended, `no` and
   unmarked items included, and stops only at one with no pick, a conditional pick or a reopened
   one (`bin/keel yolo`; skipper-modes D1); a `dnd` run takes the same picks bar its held classes
-  (money, a physical repo, a deletion or public publish, a third party's answer, an
+  (money, a deletion or public publish, a third party's answer, an
   unmarked item). The mark still
   decides everywhere else: the stand sweep takes a `yes` item's pick after 24 h untouched, never a
   `no`. When in doubt, `no`: a wrong `yes` stands without the owner, a wrong `no` costs one answer.

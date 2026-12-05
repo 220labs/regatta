@@ -42,7 +42,7 @@ part — matching the owner's vague description to one branch, and asking when i
         S3). The commit names it (`Seeded-From: BRANCH <sha>`) and the repo's carries pointer gets a
         line, so whichever lands second is proved against the first.
   pickup seed TOPIC --from SCOPE --repo PATH --file BRIEF [--no-start] [--account auto|LABEL]
-                  [--no-blueprint] [--dry-run] [--no-fetch]
+                  [--override] [--no-blueprint] [--dry-run] [--no-fetch]
         the one write out of a confidential scope: the brief reviewed first (see "Out of a
         confidential scope" below)
   pickup brief BRANCH --text T|- [--repo PATH] [--dry-run] [--no-fetch] [--unroute]
@@ -144,10 +144,12 @@ Seeds (docs/record/followup-handoff-2026-09-29.md). Work a session finds that be
 session — another repo, its own design, context that would drag along — is seeded when found
 (`/todo handoff`): `seed` commits the brief (≤ 60 lines / 4,000 characters, with a `Task:` line)
 as docs/handoff/<date>-<topic>.md on a new claude/<host>/<date>-<topic> branch from local main,
-by git plumbing, and pushes it. Beside it goes the handoff as a one-block ship,
+by git plumbing, and pushes it. A brief whose Course doc (a `Steps:` or `Task: Build S<n> of` line, a `keel step`)
+is not on main is seeded beside the caller's branch that has it, as `--beside` would, and refused naming the doc
+where no such branch has it (`course_base`, seed-plan-base 2026-11-24). Beside it goes the handoff as a one-step ship,
 docs/blueprints/<date>-<topic>.md (wharf-on-orca S5, B9; `handoff_blueprint`): `provider: claude-code`,
-the brief as the block's section, `wharf check` clean — written only when it is, else the brief
-stands alone and the seed says why; `--no-blueprint` for a seed a ship's block makes (wharf's own, whose
+the brief as the step's section, `wharf check` clean — written only when it is, else the brief
+stands alone and the seed says why; `--no-blueprint` for a seed a ship's step makes (wharf's own, whose
 blueprint exists). The brief stays what `pickup` and `dispatch` read. The commit carries the task as its `Prompt:` (so `list` shows
 it as last asked) and a `Seeded-By:` trailer — never `Claude-Session:`, which would link the
 seeding session and make `open` pick it up. Then, per the owner's D2 (b+c): in this repo from VS
@@ -157,7 +159,7 @@ opens only with --start. `seeds --mine --open` is /finish's second chance, one t
 this session made that no session has started.
 
 Out of a confidential scope (confidential-reach S5; the owner's D4 B, 2026-10-26: the scan and a Claude
-judge, no person's yes). A session inside a confidential scope writes nothing outside it but this:
+judge; since scope-judge-override, 2026-11-19, the owner's yes over the judge's leak, never over the scan). A session inside a confidential scope writes nothing outside it but this:
 `seed --from SCOPE` refuses unless the cwd is one of SCOPE's paths (the core's scope_match) and SCOPE is
 confidential, and unless --repo is given and names an open repo — in no confidential scope, not the
 owner's vault (`lighthouse/vault`), no tenant's (lighthouse's `account`, which fails closed here when it
@@ -165,8 +167,21 @@ cannot be read; absent, there is no tenancy to ask). Then, before any write — 
 push — aurora's `scope-pass check SCOPE <file> --judge --json` reads what leaves: the brief, the branch
 name and the Seeded-By line (a topic names the node as well as a brief can). Its scan and the gate's
 `scope.brief` judge must both say clean, of the very bytes pickup hashed; anything else stops, the
-verdict's lines on stderr, inside the node. The seed commit then carries docs/handoff/<date>-<topic>.review
-beside the brief: JSON with the brief's sha256, both verdicts, the site, provider, model, cost and time —
+verdict's lines on stderr, inside the node, the judge's one-line reason among them. One exception, the
+owner's (scope-judge-override, 2026-11-19: "can we just fix the guard?"): `--override` passes the judge's
+`leak` — never a scan hit, never a judge that could not tell — when the owner's own message this turn said
+override or overrule. That word is the overrule mark, `overrule/<session>` beside the force mark, which
+wharf-runs' force_mark hook writes from the owner's typed prompt alone (its filters: quotes, pastes, frames,
+negations, questions) and checkpoint denies any session writing; an unattended run never passes, and nor
+does a caller with no session (no mark to read). The word is bound to the leak it answers: a leak refused
+records its bytes (`overrule/<session>.leak`), the mark counts only when written after that refusal, and
+`--override` passes only those same bytes, so a word said before the owner saw the reason, or a later brief's
+leak, passes nothing. Both are spent once the seed is written. Without them, `--override` refuses before the
+judge is asked, and a leak refuses as before, naming the reason. A guard against accidents, as the force mark
+is: a session that sets its own session id or HOME, or writes the folder by a spelling checkpoint does not
+read, passes it; a wall against intent is the review's signature, TODO.md [cr-s6b]. The seed commit then carries docs/handoff/<date>-<topic>.review
+beside the brief: JSON with the brief's sha256, both verdicts, the judge's reason, the site, provider,
+model, cost and time, and `override: owner` where the owner overruled a leak —
 what dispatch will ask before it runs a seed of confidential origin (S6). Nothing pushed names the scope
 (the skipper's rule from the owner's words, 2026-10-26: a confidential scope's name never reaches an open
 repo): Seeded-By and the .review's origin carry the core's scope_marker(), `confidential:<8 hex>`, which
@@ -174,6 +189,11 @@ only a host's registry reads back (scope_of_marker), never the cwd's repo; a bri
 scope is refused before the bundle is built. The run starts by `dispatch --next --origin <marker>` where
 dispatch takes the repo, never a tab or a window; elsewhere, and under --no-start, the dispatch line is
 printed with its --origin.
+
+Into a confidential scope (fence-start-door, 2026-10-31): the other way, an attended session outside a scope
+seeds a branch inside it by `seed TOPIC --file BRIEF --no-start --repo <the scope's checkout>` alone — the
+fence's one door, bin/door.py, which `main` asks first: the seed runs again as a child whose words stay in the
+node, and the caller sees the branch, a line count and pushed or not, with the `dispatch --next` that starts it.
 
 Next (docs/subagent-cache-2026-10-04.md D6–D7). Run by a session as its last act of a stage,
 after a memo Save: under STAGE_TOKENS (120k, PICKUP_STAGE_TOKENS) of context it prints
@@ -312,7 +332,8 @@ HOOK_PR = re.compile(r"Agent work in progress on \*\*(?P<host>[^*]+)\*\*, sessio
 # What a seed commit is lives in hooks/branches.py, which reaps the empty ones (R7 of
 # docs/record/branch-reaping-2026-10-04.md: one definition, so the list and the reaper never disagree).
 from branches import (BLUEPRINT_DIR, HANDOFF_DIR, SEED_SUBJECT, SEEDED_BY_RE as SEEDED_BY,  # noqa: E402
-                      SEEDED_FROM_RE as SEEDED_FROM, CARRIED_NAME, common_dir, seed_base, seed_paths_ok)
+                      SEEDED_FROM_RE as SEEDED_FROM, CARRIED_NAME, common_dir, free_carried, seed_base,
+                      seed_paths_ok)
 BRIEF_LINES, BRIEF_CHARS = 60, 4000
 TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")  # -raw: /finish's backups, skipped everywhere
 # machine → the ssh alias this one reads it with: the lines of `wharf-runs/ssh` (`<peer>:<alias>`, the
@@ -704,7 +725,7 @@ def running(pid, proc_start):
     whose start cannot be read (ps refused, timed out, or blank with exit 0) reads as running: no proof
     of the same process, the side the lock and next's hold refuse on (sandboxed-seed); a blank with exit 1
     is ps finding no such process, not running. On macOS only: on Linux the registry's procStart is
-    /proc/<pid>/stat's start in clock ticks, which never matches lstart (TODO.md [linux-procstart])."""
+    /proc/<pid>/stat's start in clock ticks, which never matches lstart (issue [linux-procstart])."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -2231,7 +2252,36 @@ def own_login_env():
     """This session's login for a Terminal window that stands in for a tab of its window: the tab
     would have run on it, and the transcripts pickup read live under it (CONFIG)."""
     d = os.environ.get("CLAUDE_CONFIG_DIR")
-    return {"CLAUDE_CONFIG_DIR": d} if d else {}
+    if not d:
+        return {}
+    # a token login (lighthouse's token_secret rows) signs in by its home's .oauth-token, marked by that file as
+    # shell_env marks a pick's, so the Terminal reads it as it starts. A known row decides its credential source,
+    # as autofinish-run's _caller_account_state does: an OAuth row may keep a token file left from an earlier setup.
+    # Only a home no row answers for falls back to the file.
+    row = _row_for_home(d)
+    if row is not None:
+        tf = row.get("token_file") or (os.path.join(d, ".oauth-token") if row.get("token_login") else None)
+    else:
+        tf = os.path.join(d, ".oauth-token")
+    return {"CLAUDE_CONFIG_DIR": d, **({"CLAUDE_CODE_OAUTH_TOKEN": tf} if tf and os.path.isfile(tf) else {})}
+
+
+def _row_for_home(cfg):
+    """The registry row whose home is CFG (`account limits --all --parked --json --cached`), or None when no row
+    answers or the registry cannot be read."""
+    if not ACCOUNT:
+        return None
+    try:
+        r = subprocess.run([ACCOUNT, "limits", "--all", "--parked", "--json", "--cached"],
+                           capture_output=True, text=True, timeout=5)
+        rows = json.loads(r.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    home = os.path.realpath(os.path.expanduser(cfg))
+    for a in rows if isinstance(rows, list) else []:
+        if isinstance(a, dict) and a.get("home") and os.path.realpath(os.path.expanduser(a["home"])) == home:
+            return a
+    return None
 
 
 # ---- which account a start runs on (docs/record/multi-account-design-2026-10-02.md, E4) ------------
@@ -2313,12 +2363,22 @@ def named_account(want, force, dry, root=None):
     return a
 
 
+def shell_env(o):
+    """A pick's or a limits row's env for a command line a shell runs (open_in_terminal, a dry run's words): a token
+    row's CLAUDE_CODE_OAUTH_TOKEN is marked by its file (account's `token_file`, never the token), which the prefix
+    reads at the shell's start (`_masked_env_prefix`, fork_claude_session's `_env_shell_prefix`)."""
+    env = dict(o.get("env") or {})
+    if o.get("token_file"):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = o["token_file"]
+    return env
+
+
 def account_for(root, b, args, fresh_window):
     """→ (label or None, env, note). None: the default login, as before this existed."""
     want, force, dry = getattr(args, "account", "auto"), getattr(args, "force", False), args.dry_run
     if want and want != "auto":
         a = named_account(want, force, dry, root)
-        return (None if a["primary"] else want), a["env"], f"account {want}, as asked"
+        return (None if a["primary"] else want), shell_env(a), f"account {want}, as asked"
     if not fresh_window:
         return None, {}, None
     if not ACCOUNT:   # G12: no lighthouse, no pick — the default login, as with no registry
@@ -2346,7 +2406,7 @@ def account_for(root, b, args, fresh_window):
     if p.get("provider", "claude") != "claude":  # a Codex row (Orca's, 2026-10-16): claude with CODEX_HOME is the default login
         raise Stop(f"account pick gave {p['account']}, a {p['provider']} login — pickup starts claude only (design E7)."
                    f" Nothing was opened", code=3)
-    return (None if p["primary"] else p["account"]), p["env"], f"account {p['account']}: {p['reason']}"
+    return (None if p["primary"] else p["account"]), shell_env(p), f"account {p['account']}: {p['reason']}"
 
 
 def vscode_account(args):
@@ -2386,6 +2446,15 @@ def unattended_stop(verb):
         raise Stop(f"`pickup {verb}` hands a session to {OWNER}, and this is an unattended run "
                    f"(CLAUDE_UNATTENDED={os.environ['CLAUDE_UNATTENDED']}): nobody is there to press "
                    f"Enter — start the next step with dispatch --next, or end naming what it waits on")
+
+
+def _masked_env_prefix(env: dict) -> str:
+    """shell_env's env as a command prefix: the token is read from its file as the shell starts, never spelled."""
+    return "".join(
+        f'CLAUDE_CODE_OAUTH_TOKEN="$(tr -d \'\\r\\n\' < {shlex.quote(v)})" '
+        if k == "CLAUDE_CODE_OAUTH_TOKEN" else f"{k}={shlex.quote(v)} "
+        for k, v in (env or {}).items()
+    )
 
 
 def cmd_open(data, b, me, args):
@@ -2525,7 +2594,7 @@ def cmd_open(data, b, me, args):
         argv = [shutil.which("claude") or "claude", "--name", name, again]
         if why:
             notes.append(why)
-        pre = "".join(f"{k}={shlex.quote(v)} " for k, v in env.items())
+        pre = _masked_env_prefix(env)
         if args.dry_run or NO_START:
             notes.append(f"{'would run' if args.dry_run else 'not opened (PICKUP_NO_START)'} in {root}: "
                          f"{pre}claude --name {shlex.quote(name)} {shlex.quote(again)}")
@@ -2630,8 +2699,8 @@ def handed_over(b):
 
 
 def dispatch_takes(top):
-    """True when dispatch would start a branch of the repo at TOP: on the worktree workflow and its
-    contract saying `physical: none` — dispatch's physical_ok and paste-paths' seedable()."""
+    """The primary checkout when TOP opts into the worktree workflow, else None — the same opt-in
+    as paste-paths' seedable()."""
     common_dir = out(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
     primary = Path(common_dir).parent if common_dir.endswith(".git") else None
     if primary is None:
@@ -2641,15 +2710,7 @@ def dispatch_takes(top):
             return None
     except (OSError, ValueError):
         return None
-    for name in ("AGENTS.md", "CLAUDE.md"):
-        try:
-            lines = (primary / name).read_text().splitlines()
-        except OSError:
-            continue
-        phys = next((l for l in lines if l.startswith("- physical:")), None)
-        if phys is not None:
-            return primary if phys.startswith("- physical: none") else None
-    return None
+    return primary
 
 
 def dispatchable(root, b):
@@ -2693,7 +2754,7 @@ S6_REFUSAL = "(confidential-reach S6)"   # every spawn-gate refusal of dispatch 
 # ...on a refusal line of its own (`dispatch: …` or `dispatch-queue: …`): an `==` note carries the tag too while the
 # run goes on, and a later refusal of another kind then read as the gate's (the sixth review's first pass)
 S6_REFUSAL_RE = re.compile(r"^(?:dispatch|dispatch-queue): .*" + re.escape(S6_REFUSAL), re.M)
-QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+|the queue does not read")
+QUEUE_HOLDS = re.compile(r"\(queue entry \S+\)|queued as \S+:\S+|the queue does not read|is a step of a queued ship")
 
 
 
@@ -2747,13 +2808,16 @@ def dispatch_fresh(root, b, args, origin=None):
     rs = os.environ.get("PICKUP_DISPATCH") or str(BIN / "dispatch")   # tests: a stand-in
     cmd = [rs, b["name"], "--repo", str(primary), "--next"] \
         + (["--note", args.note] if getattr(args, "note", None) else []) \
-        + (["--account", args.account] if getattr(args, "account", "auto") not in (None, "auto") else []) \
+        + (["--account", args.account, "--account-why", "pickup: preserve the explicitly requested login"]
+           if getattr(args, "account", "auto") not in (None, "auto") else []) \
         + (["--origin", origin] if origin else []) \
         + (["--needs", needs] if needs else [])
     if args.dry_run:
         print(f"  would dispatch it: {' '.join(shlex.quote(c) for c in cmd)}")
         return True
-    r = run(cmd, timeout=330, env={**os.environ})   # --next blocks up to about 3 min
+    # --next blocks up to about 3 min; REGATTA_DOOR: this is pickup's own call, which reads dispatch's words below, so
+    # bin/door.py leaves it to dispatch as before (fence-start-door: no shape the guard passes reaches here)
+    r = run(cmd, timeout=330, env={**os.environ, "REGATTA_DOOR": os.environ.get("REGATTA_DOOR") or "pickup"})
     said = "\n".join(l for l in (r.stdout + r.stderr).splitlines() if l.strip())
     held = r.returncode == 2 and bool(QUEUE_HOLDS.search(said))   # the queue holds the step: no tab, no retry line
     if r.returncode == 2 and S6_REFUSAL_RE.search(said):
@@ -3382,15 +3446,21 @@ def host_alias(h):
     return common.LAPTOP if h == "laptop" else h
 
 
+def laptop_road(host):
+    """HOST is a laptop and this Mac is not one: a move there is prepared here and pulled from there (D2)."""
+    return common.is_laptop(host) and not common.is_laptop(common.host_name())
+
+
 def peer_alias(host):
-    """The ssh alias this machine reads `host` with. None for the laptop seen from the build Mac: no
-    ssh runs that way (D2), so a move there is prepared here and finished from the laptop."""
+    """The ssh alias this machine reads `host` with. None for a laptop seen from a Mac that is none: no
+    ssh runs that way (D2), so a move there is prepared here and finished from the laptop. Between two
+    laptops (`regatta/laptops`) neither pulls from the other, so that move needs an alias, as any peer's."""
     hosts = dict(PEERS)
     hosts.update({k[len("PICKUP_PEER_"):].lower(): v for k, v in os.environ.items()
                   if k.startswith("PICKUP_PEER_") and v})
-    if host == common.host_name():
+    if host.lower() == common.host_name():
         raise Stop(f"{host} is this machine — a move goes to the other one", code=3)
-    if host not in hosts and host != common.LAPTOP:
+    if host not in hosts and not laptop_road(host):
         raise Stop(f"no ssh alias for {host} (PEERS: {', '.join(sorted(hosts)) or 'none'})", code=3)
     return hosts.get(host)
 
@@ -3545,9 +3615,9 @@ def move_to(data, b, me, args):
         mark(wt, {"to": host, "session": None, "from_session": sid, "at": int(time.time()),
                   "branch": b["name"], "pending": True}, notes, dry)
         print("\n".join(f"  {n}" for n in notes))
-        line = (f"/move --from-{common.host_name()} '{b['topic']}'" if host == common.LAPTOP
+        line = (f"/move --from-{common.host_name()} '{b['topic']}'" if laptop_road(host)
                 else f"/move --to-{host}")
-        print(f"  → on {host if host == common.LAPTOP else 'this machine, once ' + host + ' answers'}: {line}")
+        print(f"  → on {host if laptop_road(host) else 'this machine, once ' + host + ' answers'}: {line}")
         return
     if dry:
         notes.append(f"would make the worktree on {host}, carry the conversation and open it there")
@@ -4183,11 +4253,11 @@ def start_seed(data, b, me, start, dry, account="auto", force=False):
 
 
 def handoff_blueprint(root, topic, today, brief):
-    """(path, text) of the handoff as a one-block ship, docs/blueprints/<date>-<topic>.md, or (None,
+    """(path, text) of the handoff as a one-step ship, docs/blueprints/<date>-<topic>.md, or (None,
     why) when it would not pass `wharf check` (wharf-on-orca S5, B9: a handoff is a ship Orca can run).
-    The block is the topic itself (a claude-code block's id is its seed topic), `provider: claude-code`,
+    The step is the topic itself (a claude-code step's id is its seed topic), `provider: claude-code`,
     the brief's lines as its `## <topic>` section — a `## ` in the brief becomes `###`, a heading there
-    would name a block. No `done_when`: blueprintlib refuses one on a claude-code block (the seeded
+    would name a step. No `done_when`: blueprintlib refuses one on a claude-code step (the seeded
     session ends by its own launch), so a marker the brief names stays in its text."""
     try:
         import blueprintlib
@@ -4199,7 +4269,7 @@ def handoff_blueprint(root, topic, today, brief):
                 fence = None if fence == mark else (fence or mark)
             body.append("#" + line if fence is None and line.startswith("## ") else line)
         # quoted (a JSON string is a YAML one): a topic like `yes`, `off` or `017` stays a string
-        text = (f"---\nship: {json.dumps(topic)}\nrepo: {json.dumps(rel)}\ncreated: {today}\nblocks:\n"
+        text = (f"---\nship: {json.dumps(topic)}\nrepo: {json.dumps(rel)}\ncreated: {today}\nsteps:\n"
                 f"  - id: {json.dumps(topic)}\n    depends_on: []\n    provider: claude-code\n---\n"
                 f"## {topic}\n" + "\n".join(body) + "\n")
         path = f"{BLUEPRINT_DIR}/{today}-{topic}.md"
@@ -4240,7 +4310,7 @@ def route_docs(root, base, name, brief, check=False, drop=False, routing=(), dry
             list(res.get("notes") or []))
 
 
-def keel_held(root, ref, brief):
+def keel_held(root, ref, brief, save=None):
     """rabbit-holes S3 (D3-A): keel's `held` over the steps the brief names, read at `ref` — a Stop on its exit 3,
     a step that waits on an answer picking no listed option (the owner's new Answer or a fresh architect's design
     pass releases it, never a builder's reply), and on its exit 4, a named step keel could not judge (its doc another
@@ -4253,7 +4323,8 @@ def keel_held(root, ref, brief):
         keel = str(common.tool("keel") or "")
     if not keel:
         return []   # route_docs has said "no keel here" already
-    r = run([keel, "held", "--repo", str(root), "--ref", ref, "--brief", "-"], timeout=120, input=brief)
+    r = run([keel, "held", "--repo", str(root), "--ref", ref, "--brief", "-"]
+            + (["--save", str(save)] if save else []), timeout=120, input=brief)
     held = [l[len("held: "):] for l in (r.stdout or "").splitlines() if l.startswith("held: ")]
     if r.returncode == 3 and held:   # a 3 with no `held:` line is not the hold answering: could not tell
         raise Stop("keel's hold refused: " + " | ".join(held))
@@ -4319,9 +4390,160 @@ def seed_beside_tip(root, src, fetch=True):
     return remote or local
 
 
+# ---- a seed carries its brief's Course doc (seed-plan-base, 2026-11-24) ---------------------------
+#
+# A seed bases on local main, and a skipper that seeds the steps of a Course doc still on its own unlanded branch
+# made four branches whose brief said "Build S<n> of docs/<doc>.md" with no such doc on them (2026-11-24): one run
+# merged the skipper's branch itself, another session read the branches as unable to start. So the seed reads the
+# docs its brief names for its steps (briefdocs, build-review's reader too) and, where one is not on the base but is
+# on the caller's branch, seeds beside that branch's tip: the `--beside` road, its Seeded-From trailer, carries
+# pointer and landing order, never a doc copied alone, which would conflict with that branch's own copy when it
+# lands and would stop the seed reading as one (branches.seed_paths_ok). A doc on neither refuses, naming it.
+
+_KEEL_MOD = []
+
+
+def keel_module():
+    """keel's loaded module (briefdocs reads its `brief_steps`), once per process, from the core's tool() only; None
+    where PICKUP_KEEL is set at all: it names a command to run (a test's stand-in, which loading would execute: the
+    keel-stub exited the seed with its own 3), never a module. None too where keel will not load."""
+    if not _KEEL_MOD:
+        mod = None
+        path = None if os.environ.get("PICKUP_KEEL") is not None else common.tool("keel")
+        if path:
+            try:
+                mod = common.load_source("keel_for_pickup", str(path))
+            except BaseException:  # noqa: BLE001  # cq: broad-except keel unread names nothing, a SystemExit included
+                mod = None
+        _KEEL_MOD.append(mod)
+    return _KEEL_MOD[0]
+
+
+def doc_rels(root, doc, trees):
+    """(rels, branch) for a doc a brief names: the repo-relative paths it may be in this repo, and the branch of the
+    worktree an absolute path names (None otherwise). A relative name is itself; an absolute one under a checkout of
+    this repo is relative to it (a removed worktree's folder under the repo's worktrees dropped, as keel's
+    brief_doc_rel does); a path written on another Mac gives each tail after a part named as this repo's folder. ([], None): another
+    repo's doc, no Course doc of this seed's."""
+    doc = os.path.expanduser(doc)
+    if not doc.startswith("/"):
+        rel = os.path.normpath(doc)
+        return ([], None) if rel == ".." or rel.startswith("../") else ([rel], None)   # `../x`: another repo's
+    p = os.path.realpath(doc)
+    here = os.path.realpath(str(root))
+    tops = sorted({(os.path.realpath(str(info["path"])), b) for b, info in trees.items()
+                   if os.path.realpath(str(info["path"])) != here} | {(here, None)},
+                  key=lambda t: (-len(t[0]), t[0]))
+    for top, branch in tops:
+        if p.startswith(top.rstrip("/") + "/"):
+            rel = p[len(top.rstrip("/")) + 1:]
+            if rel.split("/")[:2] == [".claude", "worktrees"] and rel.count("/") >= 3:
+                return [rel.split("/", 3)[3]], None
+            return [rel], branch
+    parts, rels = doc.strip("/").split("/"), []
+    for i, part in enumerate(parts[:-1]):
+        if part == root.name:
+            rest = parts[i + 1:]
+            if rest[:2] == [".claude", "worktrees"]:
+                rest = rest[3:]
+            if rest:
+                rels.append("/".join(rest))
+    return rels, None
+
+
+def present(root, pairs):
+    """{(ref, rel)} of the pairs that name a file, read in one `cat-file --batch-check` (a branch per call would be
+    hundreds of git runs over a repo's claude/* refs)."""
+    pairs = [(ref, rel) for ref, rel in pairs if rel and not rel.startswith(("/", "../")) and rel != ".."]
+    if not pairs:
+        return set()
+    r = run(["git", "-C", str(root), "cat-file", "--batch-check=%(objecttype)"],
+            input="".join(f"{ref}:{rel}\n" for ref, rel in pairs), timeout=60)
+    lines = (r.stdout or "").splitlines()
+    return {pq for pq, line in zip(pairs, lines) if line.strip() == "blob"} if len(lines) == len(pairs) else set()
+
+
+def course_base(root, main, base, src, text, me, fetch=True, explicit=False):
+    """(src, base, note) for a seed whose brief names Course docs (briefdocs.brief_docs, its strict reading): unchanged,
+    note None, where every doc of this repo is on `base`; else, with no base asked for (no `--beside`, `explicit`
+    False), the first caller's branch whose tip (seed_beside_tip) has every doc the brief names — the caller being the
+    cwd's checkout of this repo, then each worktree an absolute doc path names — with a note saying so for the seed
+    commit. A Stop naming the doc where none has it, where local main lags an origin/<main> that has it (fast-forward
+    first), or where an asked-for base (`--beside`, `--beside <main>` included) lacks it; the branches that do hold it
+    are named, a seed's own tip left out (it carries its source, never a source to seed from)."""
+    import briefdocs  # noqa: PLC0415 -- bin/ is on the path since this tool's start
+    trees = worktrees(root)
+    docs, missing, callers = [], [], []
+    for doc in dict.fromkeys(briefdocs.brief_docs(text, keel=keel_module(), strict=True)):
+        rels, wt_branch = doc_rels(root, doc, trees)
+        if not rels:
+            continue   # another repo's doc
+        docs.append((doc, rels))
+        if not present(root, [(base, r) for r in rels]):
+            missing.append((doc, rels))
+            if wt_branch:
+                callers.append(wt_branch)
+    if not missing:
+        return src, base, None
+    names = ", ".join(d for d, _ in missing)
+
+    def holds_all(tip, which):
+        got = present(root, [(tip, r) for _, rels in which for r in rels])
+        return all(any((tip, r) in got for r in rels) for _, rels in which)
+
+    om = out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main}^{{commit}}")
+    if not src and om and om != base and holds_all(om, missing):
+        n = out(root, "rev-list", "--count", f"{base}..{om}")
+        raise Stop(f"the brief's Course doc {names} is on origin/{main}, and local {main} is {n} behind it: "
+                   f"fast-forward local {main} (a session start's sync does), then seed again")
+    mine = None   # the caller's checkout of this repo, where the cwd is in one
+    if me.get("repo") and Path(me["repo"]).resolve() == Path(root).resolve():
+        mine = out(Path.cwd(), "rev-parse", "--show-toplevel") or None
+    here = out(Path(mine), "symbolic-ref", "--quiet", "--short", "HEAD") if mine else ""
+    tried, why = [], []
+    if not (src or explicit):
+        tried = list(dict.fromkeys(c for c in [here] + callers if c and c != main))
+        for caller in tried:
+            try:
+                tip = seed_beside_tip(root, caller, fetch=fetch)
+            except Stop as e:   # this one will not seed: the next caller may
+                why.append(f"{caller}: {e}")
+                continue
+            # every doc the brief names, not only the missing ones: main may have gained one since the caller forked
+            if holds_all(tip, docs):
+                return caller, tip, (f"Based on {caller}'s tip: the brief's Course doc {names} is not on {main}, "
+                                     f"and the seed carries it from there.")
+    # where it is, for the line that fixes it: the newest branches that hold it, read in one batch. origin/HEAD (a
+    # symref, short name `origin`) is no branch, and a seed's tip is never a source: it already carries one
+    rows = [l.split("\x1f") for l in out(root, "for-each-ref", "--sort=-committerdate", "--count=300",
+                                          "--format=%(refname:short)\x1f%(symref)\x1f%(contents:subject)",
+                                          "refs/heads/", "refs/remotes/origin/").splitlines()]
+    refs = [r[0] for r in rows if len(r) == 3 and not r[1] and not r[2].startswith(SEED_SUBJECT)]
+    got = present(root, [(ref, r) for ref in refs for _, rels in missing for r in rels])
+    holders = list(dict.fromkeys(ref[len("origin/"):] if ref.startswith("origin/") else ref for ref in refs
+                                 if all(any((ref, r) in got for r in rels) for _, rels in missing)))
+    holders = [h for h in holders if h not in (src, main)]
+    where = (f" — {', '.join(holders[:3])} {'has' if len(holders) == 1 else 'have'} it: seed --beside "
+             f"{holders[0]}" if holders else " — commit it on the branch you seed from")
+    if mine and not src and here and here != main:
+        # uncommitted only where the caller's worktree has the file and its branch's tip does not
+        unc = [d for d, rels in missing if any((Path(mine) / r).is_file() for r in rels)
+               and not present(root, [(here, r) for r in rels])]
+        if unc:
+            where += f" ({', '.join(unc)} is in {mine} uncommitted: commit it, then seed)"
+    if why:
+        where += " (" + "; ".join(why) + ")"
+    on = (f"{src or main}'s tip ({base[:7]}), the base asked for" if (src or explicit) else
+          f"{main} or {' or '.join(tried)}" if tried else
+          f"{main}, and this seed is made from {main}'s own checkout" if mine else
+          f"{main}, and this seed is made from no checkout of this repo")
+    raise Stop(f"the brief's Course doc {names} is not on {on}: a run seeded without it cannot build its step{where}")
+
+
 # ---- seed --from: the one write out of a confidential scope (confidential-reach S5) -------------
 
 REVIEW_SUFFIX = ".review"   # docs/handoff/<date>-<topic>.review, beside the brief it vouches for
+SAVE_SUFFIX = ".save"       # docs/handoff/<date>-<topic>.save, beside the lookout's Save seed brief (rabbit-holes S5)
 
 
 def registry_snapshot(tmp):
@@ -4396,8 +4618,7 @@ def from_scope_judge(root, scope, repo_given, cwd, reg):
     acct = common.tool("account")
     if acct:
         try:
-            from importlib.machinery import SourceFileLoader
-            m = SourceFileLoader("pickup_account", str(acct)).load_module()
+            m = common.load_source("pickup_account", str(acct))
             areg = m.load_registry()
             tenants = areg.get("tenants") or {}
             # read_tenants_file() gives {} ("tenancy is off") when the file is written but reads nothing and
@@ -4414,7 +4635,7 @@ def from_scope_judge(root, scope, repo_given, cwd, reg):
     if not dispatch_takes(root):
         # its run starts by dispatch or not at all (never a tab), so a repo dispatch refuses would hold a
         # pushed seed nothing may start (S5's landing re-review)
-        return f"dispatch does not take {key} (not on the worktree workflow, or no `physical: none`): its seed could never start"
+        return f"dispatch does not take {key} (not on the worktree workflow): its seed could never start"
     return None
 
 
@@ -4455,12 +4676,14 @@ def outbound_tail(name, by):
     return f"\nBranch: {name}\nSeeded-By: {by}\n"
 
 
-def review_brief(scope, text, extra):
+def review_brief(scope, text, extra, override=False):
     """The .review's JSON text for TEXT leaving SCOPE, or Stop. aurora's scope-pass reads the brief and
     EXTRA (what else leaves with it: the branch name, the Seeded-By line) as one file — its scan, then
     the gate's scope.brief judge — and both must say clean of the bytes hashed here. A bundle that
     names SCOPE itself is refused before it is built: the name never reaches an open repo, nor the
-    judge's prompt (S5's landing review; scope-pass's --judge scan refuses it too)."""
+    judge's prompt (S5's landing review; scope-pass's --judge scan refuses it too). OVERRIDE (the owner's
+    overrule mark, judged by the caller): a judge's `leak` passes, recorded `override: owner` with its
+    reason; a scan hit or a judge that could not tell never does."""
     own = re.compile(r"(?<![A-Za-z0-9])" + re.escape(scope) + r"(?![A-Za-z0-9])", re.I)
     if own.search(text + extra):
         raise Stop(f"the brief names confidential scope {scope} (its own name, in the brief or the topic) — nothing seeded")
@@ -4488,13 +4711,100 @@ def review_brief(scope, text, extra):
         raise Stop("scope-pass judged other bytes than the seed would send: no seed")
     if v.get("scan") != "clean":
         raise Stop(f"the brief names confidential scope {scope} (scope-pass check: {v.get('scan')}) — nothing seeded:\n{said}")
-    if v.get("judge") != "clean" or r.returncode != 0:
-        why = "judged a leak" if v.get("judge") == "leak" else f"could not be judged ({v.get('error') or v.get('judge')})"
-        raise Stop(f"the brief {why} by the gate's {v.get('site') or 'scope.brief'} judge — nothing seeded:\n{said}")
+    reason = v.get("reason") or "the judge gave no reason"
+    leak = v.get("judge") == "leak" and r.returncode == 1
+    if leak and override and read_leak()[0] != v["sha256"]:
+        record_leak(v["sha256"])   # this leak is the one on record now: the owner's next word may answer it
+        raise Stop(f"the brief judged a leak by the gate's {v.get('site') or 'scope.brief'} judge: {reason} — nothing "
+                   f"seeded: {OWNER}'s word answered another brief's leak (its bytes differ), so this one is refused; "
+                   f"show {OWNER} this reason and ask again:\n{said}")
+    if leak and override:
+        print(f"passed on {OWNER}'s word: the judge said leak ({reason})", file=sys.stderr)
+    elif v.get("judge") != "clean" or r.returncode != 0:
+        if v.get("judge") == "leak":
+            record_leak(v["sha256"])   # what the owner's next word may pass, and nothing else
+            raise Stop(f"the brief judged a leak by the gate's {v.get('site') or 'scope.brief'} judge: {reason} — nothing "
+                       f"seeded. If that is wrong, {OWNER}'s own message saying \"override\" lets `--override` pass it "
+                       f"(the scan stays a hard stop):\n{said}")
+        raise Stop(f"the brief could not be judged ({v.get('error') or v.get('judge')}) by the gate's "
+                   f"{v.get('site') or 'scope.brief'} judge — nothing seeded:\n{said}")
     rec = {"review": "confidential-reach S5", "origin": common.scope_marker(scope), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-           "scan": "clean", "judge": "clean", "judged_sha256": v["sha256"]}
+           "scan": "clean", "judge": v.get("judge"), "reason": v.get("reason"), "judged_sha256": v["sha256"]}
+    if leak and override:
+        rec["override"] = "owner"   # the core's _review_verdict accepts a leak only beside this (scope-judge-override)
     rec.update({k: v.get(k) for k in ("site", "provider", "model", "cost_usd", "time")})
     return json.dumps(rec, indent=1) + "\n"
+
+
+OVERRULE_AGE = 30 * 60   # an overrule mark older than this is not this turn's words (dispatch's MARK_AGE)
+
+
+def overrule_mark():
+    """The overrule mark's path for this session (wharf-runs' force_mark hook writes it from the owner's typed
+    "override"/"overrule"; checkpoint denies a hand write), or None without a usable session id."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+        return None
+    return Path(os.environ.get("HOME") or str(Path.home())) / "Library" / "Caches" / "run-seed" / "overrule" / sid
+
+
+def leak_record():
+    """The path of this session's last refused leak (`<mark>.leak`: the judged bytes' sha256 and when), or None."""
+    f = overrule_mark()
+    return f.with_name(f.name + ".leak") if f else None
+
+
+def record_leak(sha):
+    """A leak refused: its bytes, so the owner's word that answers it passes those and no others."""
+    f = leak_record()
+    try:
+        if f:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"sha256": sha, "at": time.time()}) + "\n", encoding="utf-8")
+    except OSError:
+        pass   # no record: the owner's word then passes nothing, never the other way round
+
+
+def read_leak():
+    """(sha256, at) of this session's last refused leak, or (None, None)."""
+    f = leak_record()
+    try:
+        d = json.loads(f.read_text(encoding="utf-8")) if f else None
+        return (d.get("sha256"), float(d.get("at"))) if isinstance(d, dict) else (None, None)
+    except (OSError, ValueError, TypeError):
+        return None, None
+
+
+def overrule_refusal():
+    """Why this caller may not pass `--override`, or None: the owner's own word this turn, said after the leak it
+    answers (the leak record), never a flag alone."""
+    who = common.unattended_caller()
+    if who:
+        return f"--override is {OWNER}'s word, and an unattended run ({who}) never has it"
+    f = overrule_mark()
+    try:
+        fresh = bool(f) and f.is_file() and time.time() - f.stat().st_mtime < OVERRULE_AGE
+        at = f.stat().st_mtime if fresh else None
+    except OSError:
+        fresh, at = False, None
+    if not fresh:
+        return (f"--override passes the judge's leak only on {OWNER}'s own message this turn saying \"override\" or "
+                f"\"overrule\" (the overrule mark), and this session has none — show {OWNER} the judge's reason and ask")
+    sha, leak_at = read_leak()
+    if not sha or at < leak_at:
+        return (f"{OWNER}'s word came before any leak it could answer (no refused leak since): run the seed without "
+                f"--override, show {OWNER} the judge's reason, and ask")
+    return None
+
+
+def spend_overrule():
+    """The overrule mark and its leak record spent once a seed used them: one word, one seed."""
+    for f in (overrule_mark(), leak_record()):
+        try:
+            if f:
+                f.unlink()
+        except OSError:
+            pass
 
 
 def from_start_line(root, name, scope):
@@ -4503,7 +4813,8 @@ def from_start_line(root, name, scope):
 
 
 def cmd_seed(data, me, args):
-    """One commit on a new claude/<host>/<date>-<topic> branch, made from local main by git
+    """One commit on a new claude/<host>/<date>-<topic> branch, made from local main (or a branch's tip:
+    `--beside`, or the caller's branch that holds the brief's Course doc, course_base) by git
     plumbing — no worktree, no checkout, so it works from any session — holding the brief at
     docs/handoff/<date>-<topic>.md, then pushed. It must add a file: a branch with no net
     change reads as launched to hooks/branches.py and is archived within a day."""
@@ -4532,6 +4843,13 @@ def cmd_seed(data, me, args):
     src = args.beside
     if src and src != main:
         base = seed_beside_tip(root, src, fetch=not args.no_fetch)
+    elif getattr(args, "base_origin", False):
+        # dispatch --ship's seeds: origin/<main> as its caller fetched it, so a step reads the doc a landed step or an
+        # answered D left there, whatever local main lags (ship-queue's landing review)
+        src = None
+        base = out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main}^{{commit}}")
+        if not base:
+            raise Stop(f"no origin/{main} in {root} to seed from")
     else:
         src = None
         base = out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{main}")
@@ -4539,42 +4857,67 @@ def cmd_seed(data, me, args):
             raise Stop(f"no local {main} in {root} to seed from")
     path = f"{HANDOFF_DIR}/{today}-{topic}.md"
     scope = getattr(args, "from_scope", None)
+    course = None
+    if not scope:
+        # the brief's Course doc on the base, or the caller's branch it is on (course_base). A seed out of a
+        # confidential scope keeps its road: the cwd is the scope's repo, never a branch of this one
+        src, base, course = course_base(root, main, base, src, text, me, fetch=not args.no_fetch,
+                                        explicit=bool(args.beside))
     # the docs the brief names that have a page: the gate first (new work), then their `Routed:` line
     # in this commit (routed comments S2); the brief's last step is the run's own check. A seed out of a
     # confidential scope routes nothing: keel would read its brief before the review below (S5)
+    spath = save_text = None
+    if getattr(args, "save", None):
+        try:
+            save_text = Path(args.save).read_text(encoding="utf-8")
+        except OSError as e:
+            raise Stop(f"--save {args.save}: {e}")
+        spath = path[:-len(".md")] + SAVE_SUFFIX
     if scope:
         routed, rnotes = [], ["a seed out of a confidential scope routes nothing: keel would read the brief before its review"]
     else:
-        held = keel_held(root, base, text)   # a step held on a no-pick answer is no new work (rabbit-holes D3-A),
-        routed, last, rnotes = route_docs(root, base, name, text, check=True, routing=args.routing, dry=args.dry_run)
+        held = keel_held(root, base, text, save=getattr(args, "save", None))   # a step held on a no-pick answer is no new work (rabbit-holes D3-A),
+        no_route = getattr(args, "no_route", False)
+        # --no-route: keel's gate still runs, dry, so no `routed` row claims a line this seed never writes
+        routed, last, rnotes = route_docs(root, base, name, text, check=True, routing=args.routing,
+                                          dry=args.dry_run or no_route)
+        if no_route:
+            # dispatch --ship: keel's gate ran, but no seed writes the doc's one `Routed:` line, or each step's seed
+            # would rewrite it to its own branch and every pair conflict at the merge (ship-queue's landing review);
+            # nor its last step: a step's run finds no page pinned to its own branch, so a sheep pull fails it
+            routed, last = [], ""
         rnotes += held                       # judged before the routing gate logs a row for a seed it refuses
         text = with_last_step(text, last, rnotes)
     # out of a confidential scope the cwd's repo and the scope's name are both the node's: Seeded-By
     # carries the scope's marker, which only this host's registry reads back (S5's landing review)
     mark = common.scope_marker(scope) if scope else None
     by = f"{mark or (me['repo'].name if me.get('repo') else '?')}/{me['id'][:8] or 'shell'} on {data['host']}"
-    msg = (f"{SEED_SUBJECT}{topic}\n\nPrompt:\n> {task}\n\n"
-           f"Seeded-By: {by}\n" + (f"Seeded-From: {src} {base}\n" if src else "")
+    msg = (f"{SEED_SUBJECT}{topic}\n\nPrompt:\n> {task}\n\n" + (f"{course}\n\n" if course else "")
+           + f"Seeded-By: {by}\n" + (f"Seeded-From: {src} {base}\n" if src else "")
            + (f"Routed-By: pickup seed ({', '.join(r for r, _ in routed)})\n" if routed else "")
            + "Co-Authored-By: Claude <noreply@anthropic.com>\n")
     # a seed beside a run bases on that run's tip, never main: main's lag says nothing of it (S3's fourth pass, fixed in S4)
-    behind = out(root, "rev-list", "--count", f"{main}..origin/{main}") if not src and out(
+    behind = out(root, "rev-list", "--count", f"{main}..origin/{main}") if not src and not getattr(args, "base_origin", False) and out(
         root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{main}") else "0"
     bpath, bnote = (None, None) if args.no_blueprint else handoff_blueprint(root, topic, today, text)   # bnote: the text, or why none
     if bpath and git(root, "cat-file", "-e", f"{base}:{bpath}").returncode == 0:
         # a ship's blueprint of the same name is on the base (main, or the tip a seed is beside): never overwrite it
-        bpath, bnote = None, f"{bpath} is already on {src or main}"
+        bpath, bnote = None, f"{bpath} is already on {src or (f'origin/{main}' if getattr(args, 'base_origin', False) else main)}"
     rpath = review = None
     if scope:   # reviewed before any write: the scan and the judge both, or nothing (S5)
         rpath = path[:-len(".md")] + REVIEW_SUFFIX
-        review = review_brief(scope, text, outbound_tail(name, by))
-        print(f"reviewed: the brief leaving {scope} is clean by its scan and the gate's judge")
+        review = review_brief(scope, text, outbound_tail(name, by), override=getattr(args, "override", False))
+        if json.loads(review).get("override"):
+            print(f"reviewed: the brief leaving {scope} is clean by its scan; the gate's judge said leak, passed on {OWNER}'s word")
+        else:
+            print(f"reviewed: the brief leaving {scope} is clean by its scan and the gate's judge")
     if args.dry_run:
         print(f"would seed {name} in {root}: commit {path} ({len(text.splitlines())} lines)"
-              + (f" and {bpath}" if bpath else "") + (f" and {rpath}" if rpath else "")
+              + (f" and {bpath}" if bpath else "") + (f" and {rpath}" if rpath else "") + (f" and {spath}" if spath else "")
               + "".join(f", {r}'s Routed: line" for r, _ in routed)
-              + (f" on {src}'s tip ({base[:7]})" if src else f" on local {main} ({base[:7]})")
-              + ", then push it" + "".join(f"\n  {n}" for n in rnotes))
+              + (f" on {src}'s tip ({base[:7]})" if src else f" on origin/{main} ({base[:7]})"
+                 if getattr(args, "base_origin", False) else f" on local {main} ({base[:7]})")
+              + ", then push it" + (f"\n  {course}" if course else "") + "".join(f"\n  {n}" for n in rnotes))
         return
 
     def g(*a, **kw):
@@ -4592,21 +4935,41 @@ def cmd_seed(data, me, args):
             g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=bnote)},{bpath}", env=env)
         if rpath:
             g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=review)},{rpath}", env=env)
+        if spath:
+            g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=save_text)},{spath}", env=env)
         for rel, doc in routed:
             g("update-index", "--add", "--cacheinfo", f"100644,{g('hash-object', '-w', '--stdin', input=doc)},{rel}", env=env)
         tree = g("write-tree", env=env)
     if tree == out(root, "rev-parse", f"{base}^{{tree}}"):
         raise Stop(f"{path} is already on {main} as written — nothing to seed")
     commit = g("commit-tree", tree, "-p", base, "-F", "-", input=msg)
-    g("update-ref", f"refs/heads/{name}", commit, "0" * len(commit))  # refuses if another seed won the race
+    rec_f = None
     if src and src.startswith("claude/"):
         # the carries pointer, in the repo's `carried` file: the seed has no worktree yet, and this file
         # outlives one (branches.CARRIED_NAME). `bin/pr carried` and branches.py read it: the seed takes
-        # src whole, so a seed that lands first closes src's PR once src's content is proved on main
+        # src whole, so a seed that lands first closes src's PR once src's content is proved on main.
+        # Opened before the update-ref, so a record that cannot be written (a pre-2026-11-16 stash folder
+        # of that name that will not move aside, a link to one) refuses the seed with no branch made;
+        # it used to raise after the ref, a half-made seed (TODO.md carried-old-folder's fix, 2026-11-24)
         rec = common_dir(root) / "claude" / CARRIED_NAME
-        rec.parent.mkdir(parents=True, exist_ok=True)
-        with open(rec, "a") as f:
-            f.write(f"{name} seed {base} {src}\n")
+        try:
+            moved = free_carried(root, rec.parent.parent)
+            if moved:  # sync.py's session-start note would find nothing left to say (build review)
+                print(f"moved the old stash folder {rec} to {moved}, contents kept — the carries record writes there again")
+            rec.parent.mkdir(parents=True, exist_ok=True)
+            rec_f = open(rec, "a")
+        except OSError as exc:
+            raise Stop(f"seed: the carries record {rec} cannot be written ({exc}); nothing seeded")
+    try:
+        g("update-ref", f"refs/heads/{name}", commit, "0" * len(commit))  # refuses if another seed won the race
+        if review and json.loads(review).get("override"):
+            spend_overrule()   # the owner's word spent on the seed it passed: one word, one seed — before the write,
+            # whose flush at close() may still fail (a full disk), so a made seed never leaves the word unspent
+        if rec_f:
+            rec_f.write(f"{name} seed {base} {src}\n")
+    finally:
+        if rec_f:
+            rec_f.close()
     if git(root, "remote", "get-url", "origin").returncode:
         state = "no origin: on this machine only"
     elif git(root, "push", "-q", "-u", "origin", f"refs/heads/{name}:refs/heads/{name}", timeout=60).returncode:
@@ -4614,6 +4977,8 @@ def cmd_seed(data, me, args):
     else:
         state = "pushed"
     print(f"seeded {name} in {root.name} — {path}, {len(text.splitlines())} lines; {state}")
+    if course:
+        print(f"  {course}")
     if rpath:
         print(f"  and its review {rpath} (origin {mark}, which is {scope} here: the brief's sha256, both verdicts)")
     if src:
@@ -4627,7 +4992,7 @@ def cmd_seed(data, me, args):
     for n in rnotes:
         print(f"  {n}")
     if bpath:
-        print(f"  and its one-block blueprint {bpath} (wharf check <it> to see the ship)")
+        print(f"  and its one-step blueprint {bpath} (wharf check <it> to see the ship)")
     elif bnote:
         print(f"  no blueprint beside the brief: {bnote}")
     if behind not in ("", "0"):
@@ -4772,7 +5137,10 @@ def cmd_brief(root, me, args):
     # the next step waits while a no-pick answer holds it (rabbit-holes D3-A). Not on --unroute (round 3): a
     # released start takes its `Routed:` line out, which a held step must be able to do too
     held = [] if args.unroute else keel_held(root, base, text)
-    routed, last, rnotes = route_docs(root, base, name, text, drop=args.unroute, dry=args.dry_run)
+    no_route = getattr(args, "no_route", False)
+    routed, last, rnotes = route_docs(root, base, name, text, drop=args.unroute, dry=args.dry_run or no_route)
+    if no_route:   # dispatch --ship's refreshed seed brief: as its seed, no `Routed:` line and no last step
+        routed, last = [], ""
     rnotes += held
     text = with_last_step(text, last, rnotes)
     by = f"{me['repo'].name if me.get('repo') else '?'}/{me['id'][:8] or 'shell'} on {common.host_name()}"
@@ -4889,15 +5257,12 @@ def all_roots(first):
 
 
 def carried_hint(root, name, b, tgt):
-    """branches.carried() for EVERY tip, local and origin, like prove() and probably() — a commit
-    the other machine pushed must not ride along unchecked (review, 2026-10-01). Worded so a
-    review never calls content on another unlaunched branch "launched"."""
+    """branches.carried_hint() — one rule shared with the classifier (drop-set-aside)."""
     import branches
-    hints = [branches.carried(root, name, t, tgt) for t in b.tips]
-    if not hints or not all(hints):
-        return None
-    h = next((h for h in hints if h != "every line it adds is on main"), hints[0])
-    return h.replace("carried by ", "not on main yet, but carried by ", 1)
+    hint = getattr(branches, "carried_hint", None)
+    if not callable(hint):
+        raise Stop("wharf's branches helper predates shared archive hints — update the wharf plugin")
+    return hint(root, name, b, tgt)
 
 
 def review_lines(root, main, name):
@@ -5185,6 +5550,13 @@ def main(argv):
     if argv and argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
+    if argv[:1] == ["seed"] and "--from" not in argv:
+        # the fence's one door (bin/door.py): a seed into a confidential scope from outside it runs again as a
+        # child whose words stay in the node; 75 is "not the door's", and the seed goes on here as before
+        import door
+        rc = door.run("seed", str(BIN / "pickup"), list(argv))
+        if rc != door.NOT_MINE:
+            return rc
     cmd = argv.pop(0) if argv and argv[0] in ("list", "show", "open", "review", "archive", "seed", "seeds", "move",
                                               "next", "brief", "transcript") else "list"
     repo_given = any(a == "--repo" or a.startswith("--repo=") for a in argv)
@@ -5218,6 +5590,8 @@ def main(argv):
         ap.add_argument("--file", required=True)
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--no-blueprint", action="store_true")
+        ap.add_argument("--no-route", action="store_true")   # dispatch --ship: the gate runs, no `Routed:` line is written
+        ap.add_argument("--base-origin", action="store_true")   # dispatch --ship: seed from origin/<main>, not local main
         ap.add_argument("--routing", nargs="+", default=[])   # the page threads this seed routes: keel's gate passes them
         ap.add_argument("--beside")   # base on that branch's tip, fetched, not on local main (routed S3; was --from until main's S5 took it)
         when = ap.add_mutually_exclusive_group()
@@ -5225,10 +5599,13 @@ def main(argv):
         when.add_argument("--start", "--launch", dest="start", action="store_true")
         when.add_argument("--no-start", "--no-launch", dest="no_start", action="store_true")
         ap.add_argument("--from", dest="from_scope")   # out of a confidential scope, reviewed (S5)
+        ap.add_argument("--override", action="store_true")   # the owner's overrule mark passes the judge's leak (scope-judge-override)
+        ap.add_argument("--save")   # the lookout's Save JSON, committed as .save for keel held (rabbit-holes S5)
     if cmd == "brief":
         ap.add_argument("--text", required=True)   # `-`: from stdin, so a heredoc carries `$` and backticks untouched
         ap.add_argument("--dry-run", action="store_true")
         ap.add_argument("--unroute", action="store_true")   # a released start: the docs' Routed: line comes out
+        ap.add_argument("--no-route", action="store_true")   # dispatch --ship: a seed's brief refreshed, nothing routed
     if cmd == "seeds":
         ap.add_argument("--mine", action="store_true")
         ap.add_argument("--open", action="store_true")
@@ -5269,6 +5646,17 @@ def main(argv):
         cmd_brief(root, me, args)
         return 0
     if cmd == "seed":
+        if args.save and (os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED")):
+            raise Stop("an unattended run does not pass --save: a Save reaches the hold only from the lookout's seed")
+        if args.save and args.from_scope:
+            raise Stop("--from takes no --save: a seed out of a confidential scope routes no page Save")
+        if args.override and not args.from_scope:
+            raise Stop("--override is for --from: it passes the brief judge's leak on the owner's word, and only a seed "
+                       "out of a confidential scope is judged")
+        if args.override:   # judged before the judge is asked: no word, no call
+            why = overrule_refusal()
+            if why:
+                raise Stop(f"seed --from {args.from_scope}: {why}")
         if args.from_scope:   # judged before anything reads the target's origin, let alone writes
             if args.start:
                 raise Stop("--from takes no --start: the run goes by dispatch, with its --origin, or not at all")

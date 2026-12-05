@@ -2,10 +2,725 @@
 
 ## Unreleased
 
+- `todo-md lint` exempts a bug brief's quoted issue prose in its blueprint copy too (`docs/blueprints/…bl-bug-…`),
+  which `pickup seed` writes beside the handoff (issue loop S10's landing review).
+- `checkpoint.publish_wip`'s push runs with no stdin and `GIT_TERMINAL_PROMPT=0`, so a credential prompt
+  fails rather than waiting out the timeout; the side ref's header names the vendor reader, its lease and
+  the recovery refs.
+
+- `review-gate plan` reads a ship step's tier from its step's `who:` in the doc at HEAD (shipqueue's `ship_tier`), the
+  brief's own `Tier:` line a floor: dispatch runs a step an earlier one raised to principal at that tier, and its review
+  is now planned at it, though the committed brief keeps the tier copied at `--ship` (ship-queue's fifth landing review).
+- checkpoint's `vendor_denied` (runs-gh-split S2, docs/runs-gh-split-2026-12-01.md): an unattended Codex or
+  Antigravity run may read GitHub as one gh command of plain words, each on `hooks/run_gh.py`'s lists (`plain`,
+  `read_denied`: 13 read verb paths, or `gh api` with a `repos/<owner>/<name>` endpoint first, and 35 flags); every other
+  text keeps main's verdict, any gh command denied, and the refusal names `--jq` and `--limit`. Where a confidential
+  scope is fenced, a slug in the text, `GH_REPO`, a remote or a `remote.*.gh-resolved` key, a placeholder other than
+  `{owner}/{repo}`, `--search`, a search qualifier's value holding a parenthesis or a blank, and a `gh api` endpoint
+  that reads other repositories (an issue's timeline or events, forks, a compare naming a fork) or holds `#` or `;`
+  refuse the read,
+  "inside the scope" judged by the run's start (vendor_hook's `regatta_start`), never the call's workdir; a git command naming a fenced slug (a remote
+  set, a fetch, or a local verb carrying one through `rebase --exec` or `-c`) is refused with its own message; a local
+  verb (commit, status, diff…) that names no confidential slug makes no git call, and one whose fence cannot be judged
+  passes. The words are judged before
+  git or the registry is read, and a registry, a workdir or remotes that will not read, a git past the road's 12 s
+  deadline (under vendor_hook's 25 s budget, past which a guard's silence allows), or any crash, deny. The shared
+  readers (`strip_heredocs`, `tokenize`, `simple_commands`, `strip_wrappers`) are unchanged; test_checkpoint.sh holds
+  probe 11's acceptance list and a differential that runs every text the shape passes through each shell on the host.
+- check.yml's `macos (advisory)` job (free CI S4, docs/free-ci-2026-11-03.md): the twin runs the macOS share on
+  `macos-latest` too, after `plan`, never read by `gather` and on no pull request (helloworld's nightly holds on any red
+  or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;
+  `test_ci_provider.sh` holds its guards, a status function in its `if` among them (it would run past plan's
+  private-repo refusal, billed at macOS rates).
+- sync.py (evolve-in-place): a tracked in_place record this checkout holds with origin's very bytes is staged
+  before the fast-forward, so main moves; any other local change stays and git refuses over it as before. A record
+  that cannot be written stages nothing, and an index read that does not answer keeps the record for the next pass.
+- `hooks/sync.py`: session start runs keel's `sheep` `hooks_heal` before its sessionpipe notes, so a login dir never
+  hooked or an ungated entry is gated, and regatta's Codex entries trusted through Codex, instead of a note an unattended
+  run never reads (hooks-everywhere, 2026-11-28). A sheep without it only notes, as before.
+- `.github/ci/linux-fast.json`'s `rest_labels` narrows every suite outside its list to those architecture labels
+  (x64-light, 2026-12-03: `["X64"]`, so the heavy suites alone use the ARM64 pool); a lane already pinned to an
+  architecture keeps its list, and `enabled` false undoes both. The overflow tick reads a share job's labels
+  without GitHub's architecture labels, and an idle primary holds a start only when it carries the job's arch;
+  a share job of an arch no overflow runner carries holds no quiet stop, and the why line names an idle primary only
+  where one carries a queued job.
+- `/finish` step 1: a check red with no CI line red, or a failed UNRUN command, goes through wharf-runs' `check
+  --main-red` before it counts as failed; a land verdict counts as passed and its `main-red.md` heads the report and PR
+  body (the finish-stops study's D2-B). The owner's closing line names a red the compare did not clear.
+- `scopes set SCOPE --fence logins|hosts` writes or removes `"fence": "logins"` (refused on an open scope, and wherever
+  the edit leaves a `login` beside it), and `--berth HOST [--berth-repos GLOB,…]` adds HOST to the scope's `berths` and to each of
+  its repos' own `hosts` lists, each repo said; a repo with no list is named, never given one, and `hosts: []` is
+  left; a scope with no `berths` (it inherits every host) is refused. With `--yard` in the same call it refuses: the yard is judged on them in a call of its own. `set`'s line
+  shows the fence and the berths (logins-fenced-yard). `--fence hosts`, `--open` or `--confidential` refuses, nothing
+  written, where the scope's yard is a shared node its berths name that the flags left would no longer admit.
+- check-linux keeps a run going when a newer push carries its patch (landing-churn, 2026-12-02): the concurrency
+  group is per head, the trigger of a head whose previous head's run is still going posts `pending`, "waits on run
+  N", when `pr carry` keeps the patch, and that run's gather forwards a green to the PR's head (the run still its
+  target, so a later push carries from it), while a red or a cancel reruns the waiting head's own run, which then runs
+  its own share; a head that does not wait stops this PR's older runs in the new `supersede` job (`actions: write`, no
+  checkout, never in a cancelled run), as cancel-in-progress did. A rebase onto a
+  moved main, a dropped brief or a step stamp no longer starts the Linux share from zero. docs/landing-churn-2026-12-02.md.
+- The issue loop's S15: `todo-md manifest` sorts `TODO.md`'s items dry (two item sorts and one class a finding through the
+  gate's new `todo.kind` and `todo.class`, named paths read against main, a report of ids and verdicts alone), and
+  `todo-md move` files the manifest's defect items as `bug` + `imported` logbook issues, cited ids first, then takes
+  them out of `TODO.md` and rewrites their live citations to `issue [<id>]`. It stops at the first write the logbook
+  refuses, a second run files nothing twice (each issue's marker is looked up in every issue, again under each batch's
+  lock), and a mention of a moved id the rewrite does not read is named by file and line. The owner's items, tasks,
+  watch notes and split votes stay. An issue writes a citation as `item [<id>]` and breaks each `#N` link, and
+  `todo-md lint` fails an item a `todo-moved.json` in the repo says was moved (a merge brought it back), and a record
+  that does not read (a merge's conflict markers); a live move refuses such a record, and a manifest in an ignored
+  folder. An issue carries the sha of the item's text, so a run that finds it after the item changed adds the new text as a comment, and an item
+  edited while the move runs stays listed, named; a mention left by hand exits 3. `move --dry-run` reads the destination
+  and the logbook as the real run does; a live move refuses a manifest outside the repo (its record goes beside it, on
+  `autofinish_exclude`), and `manifest` refuses a missing `--out` or `--report` folder before any paid call. `--limit`
+  counts what can be filed, a `TODO.md [<id>]` quoted in a code span or a fenced block reads `issue [<id>]` in the
+  issue, what the live file holds once that id moves (an unpaired backtick opens no span), while any other citation-shaped word in code keeps its words, and a mention outside
+  `TODO.md` counts as left by hand only with a `TODO` word just before it (blanks, comment leaders or a string join
+  between).
+- `checkpoint.publish_wip` accepts an explicit remote lease and a separate, content-addressed
+  recovery ref for vendor snapshots. A stale host's publication cannot replace a successor's side ref.
+
+- `checkpoint.publish_wip` accepts a caller-made snapshot commit and an unspaced final offer, so vendor
+  builds reuse its forced side ref and push lock without moving a branch. A ready PR's end hold still
+  holds its branch while allowing its recovery side ref; spacing is rechecked under the push lock.
+
+- `repos`' clone rule is the core's `repo_clones_on`; `scopes check` judges a confidential yard by it, so an anchor with no
+  `hosts` inherits its scope's berths; `github-repo` writes no `hosts` for a new repo every scope that takes it leaves
+  open (scope-hosts-readers).
+- `hooks/sync.py` runs the overlay's `bootstrap.sh --config` at a session start where its primary checkout moved since
+  the config dir's last run (`regatta/.config-at`): under claude-host only, in a detached child bounded by
+  `REGATTA_CONFIG_BUDGET` (300 s), logged in `regatta/.config-run.log`, a failure said once at the next attended
+  start; never on a primary with tracked edits, nor while `lighthouse/drive` dangles (Drive away: no run, no stamp);
+  `REGATTA_CONFIG_ON_MOVE=off|inline` (config-on-move, 2026-12-02).
+- one-sandbox S5: `bin/council` locates `wharf-runs/bin/renderrelay.py` as `harness` is found (`renderrelay_bin()`,
+  returning `None` when `wharf-runs` is absent so arms still start without a relay) and attaches
+  `renderrelay.arm_broker()` in `run_claude()` and `run_agy()` via `vendorbox.Box.seatbelt()` on the arm's own macOS
+  user (never on the runner's road).
+
+- Quality's fallback regressions also run the core suite's reporting path, checking that its CI output retains
+  the WAIVER and affected filename on success, lint failure and tool failure.
+
+- `quality` limits shellcheck's extended-analysis input to 256 KiB and retries an extended pass killed by
+  SIGKILL once with `--extended-analysis=false`, printing a WAIVER with the file, reason and unavailable SC2319
+  analysis. Both ends of a changed file's ratchet use the same mode; returned basic lint errors, a killed retry
+  and other tool failures still fail. The advisory tree scan uses the same fallback. Chosen over runner labels
+  because serialization alone still let a single large file exhaust a small runner: this bounds the expensive
+  workload on every runner without changing the owner's pools (it is not a hard RSS cap).
+
+- The issue loop's S4 (`docs/issue-loop-2026-11-21.md` R4, G1): `/todo`, `/finish` (review edges below the bar and step 4's
+  open items), `/evacuate` and `templates/code/AGENTS.md` route follow-ups through `todo-md route` — confirmed class A and B
+  defects go to `todo-md file` (up to `wharf/bug-file-max` per review loop with `--loop`, class A first, the rest in one
+  comment on its first, an outbox receipt counting as recorded, class C and D never filed; `/todo handoff` carries `Issue:`
+  when serving a bug), while decisions, physical or owner steps and non-defect work stay in `TODO.md`, so the 10-item cap
+  counts lines again. `wharf/bug-file-max` joins `limits` (`plain`, default 3) with `todo-md limit` as its trial read, reading
+  the live layer in front of the config.
+
+- `github-repo` registers a new repo inside repos.json's `repos` block, beside its nearest sibling, wherever that
+  block sits (it appended to the file's last block, `windows` since 2026-11-18), and adds it to its scope's `repos`
+  list. The scope is the one already taking the path by name or glob (a confidential one first), else the one holding the
+  repos nearest it by folder (never for an `--owner` repo). An open scope's new repo carries no `hosts` (it inherits,
+  as scope-hosts-readers made it), including one placed by its folder; a confidential scope's carries the hosts most of
+  its siblings carry (a sibling with none counts for the berths), else its berths as the core reads them
+  (names only, `[]` narrowing to no host). A re-run over a line already
+  written hands knowledge-commit the judgement (`--in`), never a `--review` it may refuse. A path naming no scope keeps `wharf/hosts`, with one line naming the hand step. A change that grows a scope's list waits for knowledge-commit's review, whose refusal is printed whole; the
+  edit keeps every other byte, checked by a re-parse that refuses a key written twice.
+- `ci-provider REPO --overflow reading`: what an overflow tick reads from GitHub (the Linux share's labels, the
+  runners, the queued jobs) as one JSON line, read-only (no ssh, no switch, no state, no lock), for lighthouse's
+  `burst` (ci-burst-vms S1). Exit 3 on a read that failed.
+- `/finish` (rabbit-holes S8's fix round): a build's unwritten split follows exit 5's owner Redesign? road. The
+  landing never takes over the split or keeps an empty review loop open after `end land-split`.
+- ci-cache: a Linux runner's job downloads what it must and no more, the image still its only cache (no mount, proxy
+  or host credential: the isolation cases stand). check-linux.yml's seed step (ci-checkout's, on main) fetches
+  main's tip and the pull request's head alone: 0.2 MB and 3 s over a seed of the day, where `actions/checkout`'s
+  `fetch-depth: 0` fetched 21.5 MB in about three minutes (measured 2026-12-02); it now reads the container's
+  interface counters first, for the download report. The image
+  bakes an npm cache of every `package-lock.json` on origin/main (`NPM_CONFIG_CACHE`), so a suite's `npm ci`
+  downloads nothing (helm's: 27.7 MB a job before). The seed and the lockfiles lie once a host and repo, in the
+  runner login's `actions-runners/.dist/seed/<owner>/<repo>`; `ci-provider --runner seed` sends them again (no
+  bundle where the host holds origin/main's tip) and builds the image with the build's cache from the tarball the
+  install pinned, registering nothing and cutting no job, refused to an unattended caller and for a name another
+  registration holds; the weekly rebuild reads the same folder, and the two take one lock. So that no cache
+  hides a missing bake: `.github/ci/fetch-meter.sh` prints each job's downloads by phase (the container's interface
+  counters) and by package manager (wrappers on the suite's PATH, a cache hit as zero), with a warning for each
+  download the image should hold, in check-linux.yml's suites and the nightly's; and `--runner check` gains the
+  bake's cases, which fail where the image is behind the repo's pins (Node 22, the claude CLI, ruff, shellcheck),
+  its seed more than 14 days behind origin/main, or a lockfile does not install by `npm ci --offline`. A host
+  takes all of it at its next `--runner install` (docs/ci-cache-2026-12-02.md, S2).
+- `pr merge --board` refuses a PR no `pr ready` curated (a `WIP:` title or a tool's hold note), says `pr: merge
+  unclear` where GitHub did not answer the merge in time (never `NOT merged`), refuses `--board` off GitHub, and
+  reads the core's `KEEL_NO_NOTE` only where the core has it (an older core: `pr ready` goes on, a board land refuses).
+- `pr merge --board` words a required check that is not green by its state: still running asks for a press once it
+  passes; failed asks for a rerun or a new head; a job GitHub never started sends the land to `/finish`, whose merge
+  takes the local pass. `pr` carries a new-giant waiver past 3,000 lines (TODO.md [pr-split]).
+- `pr ready` marks a keel-held launch's PR body with the keel's no (the core's `KEEL_NO_NOTE`) and carries it
+  through every later `pr ready`; `pr merge --board` refuses a PR that carries it.
+- A scope's knowledge home, its in_place git-ignored, is reviewed as the plain PR repo `pr route` says it is (evolve-in-place-followups; a changed rule, the finish skill's step 1 says so): review-gate's lane judges the in_place entries by `pr`'s new `entries_route` (the judge `pr route` prints, now taking a ref and a checkout), so a docs-only landing there takes the docs lane; only the vault keeps the full review. checkpoint's prompt note on such a main says nothing commits its ignored records, never `knowledge-commit` (which exits 2 there),
+  judging the records it names (an untracked overlay's included) with `entries_route` in-process. sync.py's fast-forward of a main with in_place refuses, naming each, where origin adds a path under in_place that this checkout holds with other bytes (`ff_in_place_blockers`; an ignored file outside in_place, sync's own excluded overlay among them, or a byte-identical copy moves as before), and names the file git's own untracked-files refusal lists (read under `LC_ALL=C`), so an ignored same-day draft is never replaced in silence by the landed copy. github-repo's main_reader gains the core's `tree`.
+- Heavy Linux suites temporarily take extra runner labels from `.github/ci/linux-fast.json` on self-hosted PR
+  and nightly matrices; its `enabled` switch restores the normal share in one edit. Hosted defaults, scope and
+  timeout caps are preserved. Offline routing tests exercise both workflow planners and runner eligibility.
+  A PR head forked before the helper runs on the lane alone. `ci-provider`'s `by_variable` reads
+  `fromJSON(matrix.runs_on || vars.…)` as the variable's route, and `literal_runs_on` still lists that runs-on
+  unread (its rows may name any label), so `--runner caps` and `install` judge those jobs by the variable's
+  labels as before and keep the guard on a label the file's text names; the helper refuses any extra label but
+  GitHub's architecture ones, which caps never holds.
+- `hooks/run_gh.py`, new: a dispatched Claude run's deny rules for `gh` (`claude-rules`), which wharf-runs' dispatch
+  takes in place of its one `Bash(gh:*)`. The twelve read verbs (PRs, CI runs, issues, search, `gh api` with no method
+  or body) are no longer denied and go to the classifier; 65 verb paths and 17 patterns, in 376 rules, deny the rest,
+  the run's own PR create, edit and comment included (TODO.md [run-pr-body]). Its `gh_fence` reads the registry for
+  the run's repo: a confidential scope's slugs, `gh search`, `gh status`, `gh api` outside `repos/`, `GH_REPO`, the
+  roads that name no slug (`{branch}`, `gh-resolved`, `--search`), git's url rewrite, a percent-encoded git remote and
+  a `gh api` endpoint led by `.` or `//` are denied to a run outside
+  that scope, and a registry or core that will not read denies every gh call (runs-gh-split S1, 2026-12-01; D1-A of
+  docs/runs-gh-fence-2026-11-25.md). checkpoint is unchanged: an unattended Codex or Antigravity run is still denied
+  every gh call until the split's step 2.
+- `ci-provider --runner install`'s Linux image bakes each check-linux job's tools (Node 22, the claude CLI at
+  check.yml's pin, ruff and shellcheck at tools.json's) and a seed of main's history, and check-linux's suite job
+  checks out the PR head and main alone over that seed, actions/checkout only where it cannot: no download in the
+  tools step, a fetch of a few MB in place of every branch and tag (ci-download, 2026-11-30; ci-checkout, 2026-12-01).
+- `quality` runs one shellcheck at a time: each holds 2-2.5 GB on a large suite, and a change to three of them ran
+  six at once until a CI runner killed one (-9, rabbit-holes S8's pull request).
+
+- The seed reaper asks no queue under `CLAUDE_HOOK_NO_GITHUB` (reap_guard keeps every pushed branch then).
+- The session start's seed reaper spares an empty branch dispatch's queue holds (`queue_holds`; a queue that gives
+  no answer holds them all): a seed `dispatch --ship` queued behind its predecessors was archived after 14 days.
+  `pr restack`'s red road no longer raises on a stop when no path changed on both sides.
+- `pr restack` settles a stop in keel docs with `keel merge-driver --resolve`: two steps of one ship built side by
+  side stamp adjacent step lines, which git's plain merge reads as one conflict. keel takes each step line from the side
+  that changed it and derives the Status line; the carry judges that doc by its own lines, the derived Status line
+  aside, and CI's `pr carry` runs the whole line on that push (ship-queue's fourth landing review).
+- one-sandbox S4: `council`'s Claude and agy arms compose through the core's vendorbox `Box` on the seatbelt, in place
+  of its own `Fenced`; `claude mcp list`, `codex features list` and `codex login status` start through
+  `vendorbox.listing()`. The same calls with the same arguments, in the same order, and the same refusals.
+- `/finish`'s G4 runs helm's `ask apply` for pending board feedback `keel landing` names in this worktree,
+  then judges again; a kept row, or intake in another worktree, holds the branch.
+- hosted-ci-never-blocks: `pr merge` lands a GitHub PR whose failed required contexts are all jobs GitHub never
+  started (a completed failure with no steps, no runner and GitHub's not-started annotation, the core's
+  `NOT_STARTED_RE`, all three: a billing stop on 2026-11-28 failed every hosted job so; the shape without the words, which
+  a PR's own broken `runs-on` may make, or annotations that do not read keep GitHub's verdict, D1-A of the fix round) on `check --verify`'s VERIFIED pass of the head's
+  tree, said once a head in a PR comment holding the verify record and posted as a `success` status of each such
+  context, its target that comment. A context still running or not reported, one that ran and failed, a cancel or a
+  timeout in a status's run, a status's run still going (a rerun), a rerun GitHub never started after an earlier attempt that ran and failed, a check state that changed while the pass was read (a
+  rerun), a NOT VERIFIED pass, or a record GitHub would not take keeps the merge refused. Where the protection binds a
+  check to the Actions app, the status does not count and the refusal says so; a moved head keeps its own refusal.
+  check-linux.yml's `gather` exits 0 once GitHub took its status: the status is the verdict, and a failed poster
+  beside suites GitHub never started read as a job that ran. A context GitHub never started beside one still running
+  (in either order) gets its local pass posted at once when it is status-only (check-linux's), and the merge then waits
+  on the rest alone, so automerge lands it when they pass; a never-started check run (`check`), whose posted status may
+  not count, keeps the `pr merge`-again road once the pending checks end (without the `is still running` automerge
+  wording, in either order), and lands at once if every peer passes or transitions to never-started during the wait
+  (sharing one `AUTOMERGE_WAIT` budget, re-checking peers before writing so a real peer failure never posts a local
+  pass, and recovering if a pending peer transitions to never-started while polling). Unarmed squash-only repos refuse
+  with `merge_method` before local verification, PR comment/status writes, or rerun advice; `check-linux.yml`'s carry
+  narrows prior-run greens to Actions or CircleCI `target_url`s so a PR's local-pass status never carries as Linux CI.
+  The wait for a pending peer beside a never-started check run is the same in either order of the required
+  contexts; a peer that had passed must still pass after the verify; a posted status-only context stays in the
+  merge's wait, so a rerun's `pending` there merges nothing; and a token the protection endpoint answers 404 (a
+  machine account) reads the required list from the branch's own read for this road. A context whose kind
+  (check run or status) will not read stays in that wait, and a head's local-pass comment is reused only when it names
+  every context posted now, so a peer found never-started during the wait gets a record of its own. The pass is
+  verified against the head's fork point from the base, as GitHub rebases at the merge (`strict` off): a landing on
+  main during the local line no longer refuses it (the A3 road keeps its rule that the head holds main).
+  Every run of a context on the head is judged, back to its newest green (check runs with `filter=all`, every status of
+  the context), and every history listing is read to its last page: a later run GitHub never started (a reopen, a draft
+  toggle) hides no earlier run that ran and failed, and a run rerun whole three times hides no attempt past row 100
+  (the landing review's two S1s, 2026-12-01).
+  A posted check run, which the merge's wait cannot watch, is judged again just before the PUT (the core's
+  `before_put`): a rerun of it that ran, or one still going, refuses. An earlier run of a context cancelled before a
+  runner took it is no verdict in the history walk, as `check --ci` reads it (the landing review's round 2).
+  `tests/test_pr_local_pass.sh`, 23 cases; `tests/test_ci_provider.sh` carry and `gather` cases.
+- overhead-roi S8: a finish's review-gate line stamps `audit` True where `build-review covers` says the loop is in the
+  audit share (`wharf-runs/landing-audit`), None where it cannot tell; a build round's stays False. The floors suite
+  reads the audit share at its loosest (0) and adds F3's yard case: a Claude loop clean on a gated path is covered for
+  /finish and never for the yard.
+- `pr merge` lands a PR in a repo that allows merge commits only (the core's `merge_method`), and refuses one
+  allowing neither rebase nor merge commits, never squashing. Its rollback line reads the merge's shape back from
+  origin: `git revert -m 1 <merge>` for the merge whose other parent is the PR's head, the range after a rebase merge as
+  before, and `rollback: none` with why (worded by the landing's shape) when another landing's merge is in the window and none
+  is this PR's.
+- `pr merge --board FILE` (helm-board-ux S5): the re-judge of a board land `autofinish-run --by board` started. It
+  verifies the owner's passkey again (wharf-runs' `boardsign.py`: the pinned key, the PR's head as GitHub has it now, an id
+  the start judged for that head minutes ago, never refused, never landed: a signed file is no standing yes), refuses
+  a required check that is not green rather than waiting, merges the signed head as the merge's `sha`, a held PR's
+  `hold` label kept, so a head moved since is GitHub's 409 (an unheld PR is never labelled), and runs the carried pass after (a
+  failure there never reads as a refusal). An unattended caller is refused.
+- review-gate's merge call (`review-gate.merge`) starts `claude -p` in `gate.claude_env()`, so on a token login it carries the
+  login's token (token-children); the council's Claude arm gets a token home's token from the core's fence.
+- overhead-roi S5: review-gate's two size thresholds are the live key `wharf/review-tiers` (`one=100,xhigh=1000`, a
+  project-shaped limit, bounds in the code: one 0-300, xhigh 300-5000); a gated path's top effort and a principal build's
+  tier stay code no value reaches, and a gated path off classes 1 and 2 keeps the small lane and its one round only
+  under 100 lines whatever `one` says. The lane names D2-B's `floor` path (a judge or a leak gate itself,
+  never what it loads), which keeps the one round only under 100 lines whatever `one` says. Paths are matched with case
+  folded, as bin/autofinish folds them, and a package that shadows a judge's module is a judge's path too (TODO's
+  overhead-s6-left, closed). `tests/test_floors.py`: every overhead dial at its loosest on a scratch config, each of the
+  ten floors still refusing.
+
+- checkpoint: a hand-over tagged `handover_by: dispatch` (dispatch's hand_lock, typed-send Do 4) survives the
+  sending session's typed prompts for OWNER_TTL (2 h) from the hand-over, and its writes, so the run it handed the
+  worktree to is not locked out; past that a typed prompt withdraws it, as an untagged mark; the run's
+  first write takes it, unmarked, and holds the sender out.
+- `scopes set SCOPE --ops-mode dnd|yolo` (the issue loop's S6, R7; lighthouse-ops-sense D4-B): how far a fix branch
+  of the scope lands by itself, read by wharf-runs' autofinish (absent reads `dnd`). The key's one writer, the
+  owner's alone: refused, a lowering and a dry run included, to every unattended marker the core's
+  `unattended_caller` reads and to the desk's job (`LIGHTHOUSE_DESK`), and helm's `raise_refusal` is asked besides
+  (a helm that will not load refuses). `scopes check` names an `ops_mode` that is neither dnd nor yolo.
+- The pre-push template's A2 door, three latent edges (class B, from a project's build review of its copy): which
+  refused lines are main is read by a shell loop, not `grep`, so a missing or failing grep no longer reads as
+  "only main" and lets a judge that admits main pass a tag or a deletion beside it; the config dir's `home`
+  line is trimmed as `main_push.py`'s `door_ready` reads it (cut at a CR, blanks stripped), so a CRLF home no
+  longer reads ready there and missing in the hook after `pr merge` moved main; and `door` starts empty, so an
+  inherited one never prints the no-GitHub words on a GitHub repo. test_forge covers each with a stub judge.
+  The installed copies refresh with `repos --hooks` on each Mac once this is on main (node-up runs it on a node).
+- `/finish` takes a review round's exit 6, a land and split (rabbit-holes S8): it writes the split, ends the landing's
+  loop `land-split` and lands; where a split ended the branch's step, its verifier reads a raised item a carried finding
+  names, below S1, as `verdict: CARRIED`, and step 4 counts the carried findings as recorded in the split's step.
+- `/todo` dispatches its next build using the brief's agent tier, without translating it into model flags
+  (model-pin-why, 2026-11-25). Exceptional dispatch model and login pins carry their own reason flags.
+- `council`, `review-gate`, `pr`, `branches.py` and sync.py load their peers through the core's `common.load_source`; sync.py's detached usage-report child takes the loader's own steps, and council and review-gate fall back to them on a core without load_source (`_core_load`). Python 3.15 removed load_module (code-quality S4).
+- sync.py names an owed claude-host sitting at every session start on a Mac, to the owner and the model, until it
+  is done (wharf-runs' `rc-hosts --owed`; about 0.2 s, and no wharf-runs or a refusing rc-hosts is no note); never
+  in an unattended run, which can neither sit it nor tell the owner.
+- The pre-push templates (the code repos' and the knowledge repos') let an agent create `refs/lookout/claude/**`, keel
+  lookout's take of an event (lookout-realtime S7): creation only, so an existing take is never moved, and never a deletion. A clone's hook refreshed by `repos
+  --hooks` before any host arms `keel/lookout-take`; one that predates the row makes the take fail closed.
+- `new-project` starts every repo at `autofinish: all`, one without a check included: its template
+  `check.yml` fails on purpose and `pr merge` waits for main's required `check`, so nothing lands until
+  the check exists.
+- `repos --github` and `github-repo`: every repo's `main` gets baseline protection where it has none (a pull
+  request required, no review, no check, no force-push, no deletion, admins not enforced; `common.baseline_protection`,
+  after the CI settings, so a required `check` they set survives). Protection that exists is never overwritten; a
+  knowledge repo and one that writes `main` in place (`in_place` in its workflow.json) are reported only, and one
+  whose workflow.json cannot be read is reported, never applied; a 403 is said in the line; a PUT is read back
+  (baseline-protection). `in_place` is read as checkpoint reads it, the registry's `workflow` overlay included where sync.py
+  applies it (`checkpoint: true`, no workflow.json or `.claude/no-workflow` tracked on main, each read once, a failed read
+  never False; the line names repos.json as the source), and an entry main's root `.gitignore` ignores (every
+  probe path under it, so a pattern for one file name never counts) does not count, as `pr route` judges it, so a scope's
+  knowledge home is protected; a
+  404 is checked against the branch's own `protected` field, so a token without admin rights reads a protected main
+  as protected, and so does a main a repository ruleset alone protects (`protected: true`, `protection.enabled: false`,
+  probed on public repos 2026-11-25), which gets no classic protection on top. An exempt repo's line comes from the
+  same branch read, never "unprotected" from a bare 404; `github-repo` gives an `in_place unknown` line no
+  `repos --github --apply` hint, which that command would refuse again, and reads main's files as bytes, so one that is not UTF-8
+  reads as unknown, never a traceback mid-creation. With `main` requiring a pull request, only an admin (the owner) pushes it directly.
+- github-optional S4: `pr` reads an older core with no `forge()` as GitHub, as its siblings do; `lib/main_push.py`
+  exits 5, not 3, when it fails before reading the forge, so pre-push prints its GitHub words, never the door's.
+- `repos --clone` and status inherit scope berths when a repo omits `hosts`; `hosts: []` stays
+  GitHub-only; an explicit `hosts` list clones as written. An inherited list uses the same scope policy as dispatch placement. `--github --apply`
+  invites the machine account by the same rule, and a spec with no `github` is skipped, not a crash.
+- `pr route` says how /finish launches a repo: `route: vault` only when the base's workflow.json lists
+  an `in_place` path git tracks and the base's `.gitignore` does not ignore, else `route: pr`; the finish skill's knowledge-commit road keys on it,
+  so a scope's knowledge home with memory/ and dreams/ git-ignored lands as a plain PR repo (2026-10-31).
+- `/todo handoff` says that `pickup seed` bases on this session's branch where the brief's Course doc is only
+  there (wharf-runs' seed-plan-base, 2026-11-24).
+- `todo-md route|file|drain` (the issue loop's S2, docs/issue-loop-2026-11-21.md R1–R5): where a repo's registry row, or the
+  scopes that hold it, says `issues: logbook` or a private `owner/name`, a confirmed class A or B defect becomes one quiet
+  logbook issue, titled `<repo>: <finding> [<key>]`, labelled `bug`, its head a field a line; a review loop files three at
+  most (`wharf/bug-file-max`), class A first, the rest one line each in one comment on its first (a finding it lists stays listed while the loop has a filed issue). Absent, `off` or
+  anything that does not read keeps the TODO.md road byte for byte (`route` prints `todo <why>`, exit 1, which no other
+  outcome uses: 3 a part held, 4 an unexpected error); a guarded repo or session files nothing, and a repo or session
+  (its folder, its transcript's start folder, its project) in a confidential scope only into the logbook that scope
+  names as its own; a Codex or Antigravity session, whose start folder it cannot read, files nothing. `route --check` reads the destination once (private, Issues on, not archived, push for labels); a
+  filing that did not go through waits in the state folder's regatta/bug-outbox, its marker written before the request,
+  one filer holding the outbox at a time (a call that waited past the lock waits whole, filed later by the same steps,
+  so its loop's cap and one comment hold, and a finding whose key it then refuses held there for a person, as is one a drain finds the key of in use, until the defect is filed or listed under any key, which drops it, a drain's hold taking it out of its loop's record so the loop's next round judges it again and its next filed issue carries the loop's comment); a key is looked up by search beside the recent list; `drain` routes each
+  entry again and sends only what the calling session's fence allows (`drain --all`, the ask poll's, names no
+  destination). A beacon config that is there and does not read turns filing off: the contacts inbox is never a bug's home. `todo-md lint` takes `issue [<key>]` as a citation, judged for its form (lower case, never a link).
+- Quiet without GitHub (github-optional S3, 2026-10-24): the checkpoint opens no WIP pull request on
+  forge `git` (the branch still goes up), and on `none` pushes nothing and says nothing, as with no
+  origin; sync.py fetches nothing on `none`. `ci-provider --protect` and `--runner` refuse in one line
+  where the forge is not GitHub; `--to`, `--compose` and status still work on the checkout's files.
+  The mid-turn side-ref push (`publish_wip`) is as quiet on `none` as `publish()`; `pr hold`, `restack` and
+  `stuck` refuse in one line on a forge that is not GitHub, in the words helm's lander tick reads as a skip
+  (re-ported onto main, 2026-11-24). The landing review narrowed A2: the remote's main as it stands must hold the
+  opt-in too (a branch's own commit merged into local main opens nothing); `pr merge` on `git` asks that door
+  before main moves, so a detected or registry `git` merges nothing; checkpoint's text guard denies an unattended
+  run's main push (its road is `pr merge`) and a repo whose pre-push lacks the door. Round 2: `pr merge` also asks
+  that the repo's pre-push carries the door and can find its judge (`main_push.door_ready`, shared with checkpoint)
+  before main moves, and a push that does not end in 120 s prints the rollback line; the judge tests the fast-forward
+  before the opt-in, and exits 4 silently where its door does not apply, so a GitHub repo's refusal reads as before;
+  an origin with a GitHub slug always takes pr's GitHub path (the overlay's suites fake GitHub by the slug alone).
+- The architects' step rule names `dispatch --ship <doc>` and a step's carry note; `/todo`'s handoff points a whole
+  plan's build at it (ship-queue, 2026-11-24).
+- `checkpoint.py` appends `(session, repo, branch, ts)` once per `(session, branch)` in a worktree to
+  `<usage_data>/<host>/branch-sessions.jsonl` via a detached `usage-report` child (so a hung mount never stalls a
+  hook), recording adopted subagent `claude/*` worktrees and `git -C` / cross-checkout writes whose session
+  transcripts stay in another folder (`trim-builder-join`). Each row carries `kind`, `write` or `push`; a child whose
+  own key another child is writing exits, so a blocked data file holds one waiting child per key, and one with another
+  key waits up to 15 s for the marker's lock, so a second key in one Bash call is never dropped; a failed
+  recording never changes a verdict, and the recorder never adopts or claims a spawned `worktree-*` itself.
+  A repo off the workflow gets no row and no `.git/claude/` from a git step, and `cd -P dir` / `cd -- dir` are read as
+  `cd_dirs` reads them (the first word that is no option), so a row never names the folder left (the landing review,
+  2026-11-26).
+  A cd judge_bash's shape does not read (`cd X; git commit`, a trailing `&& echo`) no longer records the folder left
+  either: the step is recorded where the cd went (the second landing review, 2026-11-26).
+- `fork_claude_session.py`'s `open_in_terminal` takes a token login's `CLAUDE_CODE_OAUTH_TOKEN` as its file's path
+  (pickup's `shell_env`, from account's `token_file`) and reads the file by shell substitution as the Terminal starts,
+  never embedding the token in the script.
+- Landing without GitHub (github-optional S2, 2026-10-24; the owner's A2 and A3). On a repo whose forge
+  (the core's `forge()`) is `none` or `git`, `pr` opens no pull request: `status` and `ready` say so, and
+  `pr merge` fast-forwards main in the primary checkout once wharf-runs' `check --verify` finds the whole
+  check line passed for the tip's tree, then on `git` pushes main. The pre-push template admits that push
+  per repo, through the new `lib/main_push.py`: only with `"forge": "git"` in main's committed
+  workflow.json, a URL that is not GitHub, local main itself, a fast-forward and the whole line passed;
+  checkpoint's command-text guard admits `git push <remote> main` on the same forge test. GitHub repos
+  decide exactly as before; `tests/test_forge.sh` replays every pre-push case main had. `/finish` step 11
+  takes this path when `pr status` names a forge that is not GitHub.
+- `scopes set SCOPE --sheep-publish status --sheep-team SLUG` names a confidential scope's session default: its
+  Claude Code sessions send status to spacesheep, never a transcript; `pages` and a scope with no block do the same
+  (sheep-status-only, 2026-11-24).
+- sync.py moves a pre-2026-11-16 `claude/carried/` stash folder (carried.py's old stash name, the carries record's
+  file) whole to `claude/carried-stash/legacy-<stamp>/` once per repo, saying so in the session-start note (or `pickup seed --beside`, where it moves first), so
+  `keep_carries` can write the record again and merged worktrees are reaped there; `branches.free_carried` is the one
+  mover, and `keep_carries` calls it too.
+- queue-no-eat S9 (R11): `/finish`'s pushes (step 11.2, a sibling repo's, the rewrite after an objection) name their head, `--force-with-lease=refs/heads/<branch>:<tip>` with the sha written out, never a bare lease or a `+` refspec, so a host back after losing its claim cannot overwrite a newer push. `pr merge` passes the head its check judged as the merge's `sha`; GitHub's 409 at a moved head stops the landing on its own line (`NOT merged — the PR's head moved after the check`), never retried nor waited on as an automerge. The template's automerge.yml arms with `--match-head-commit`, and this repo's with `expectedHeadOid`, so a push since that run arms nothing; its own run arms the newer head.
+- checkpoint's hand-over block says what keel's `line_wake_text` says wakes the session (lookout-realtime S4): the
+  lookout's watch where it reads every doc's page, the pass where only it does, else `sheep wait`; an older keel
+  without it keeps the pass-or-wait reading. The finish skill names the watch beside the pass.
+- `bin/runner-daemon`: a repo's further Mac runners for a login with no desktop session, as LaunchDaemons, with PyYAML
+  for the login's python3 (the owner's "2-3 mac runners" on a laptop, 2026-11-21); its suite `test_runner_daemon`.
+- sync.py starts lighthouse's `drive-limits ensure` detached at each session start and says its note (no repo named) once
+  at a later one; `scopes set --confidential` runs `drive-limits apply --scope` on the registry it wrote.
+  `REGATTA_DRIVE_LIMITS=off` turns both off (test_scopes does, suite-wide).
+- `bin/ci-provider --runner token`: a registration token on stdout alone for runner-daemon's `--token-file`, after
+  install's fork refusal and its write-collaborator warning.
+- `pr ready` and `pr merge` re-judge the yard's run record (`by: yard`, autofinish-run's landing with no session;
+  framework-overhead S8) as a hand-over's: handed_held, and the mode read again.
+- review-gate's `principal_brief` reads a brief /finish step 5 removed from step 8's `<branch>-raw` backup when the
+  curated history no longer touches it, so a principal build that ran no preparation keeps its top tier on the local
+  road, which reviews after curation since overhead-s7 (its landing review). The newest dated brief wins among every
+  removal there and the preparation receipt's intent, which counts beside them only while its prepared tip is on
+  HEAD's history or, after /finish's rebase rewrote that tip, while its raw is still the `<branch>-raw` backup.
+- review-gate's `principal_brief` skips a removed brief whose removal left its `.review`: a preparation keeps a spawn's
+  seed commit since overhead-s7's D7-A, and the seed's older text stood in for the prepared intent's tier. /finish's
+  step 5 removes a prepared spawn's `.review` with no brief beside it, judged by the commit that removed the brief.
+  `pr strays --accept-prepared` refuses a prepared history holding a spawn's seed commit (a commit adding a
+  `docs/handoff/*.review`): retained, it reached main and the core judged a later seed of the same path by it, so a
+  prepared spawn takes /finish's ordinary curation.
+- `pr ready` and `pr merge` re-judge a `--by tidy` landing (tidy-pass S2) as they do the sweep's: a curated diff
+  that touches a gate holds it, never an unwatched merge.
+- The architects' shared body teaches a step written in parts: a bold title, one sentence and every field on its first line,
+  `status:` last, then its parts as sub-bullets of at most 30 words, which the Course page draws as a card (keel-requirements S2).
+- override-intent S1: council's spawn gate files the core's `override_notice` when it passes an owner override.
+- checkpoint denies every session a hand write of the overrule mark's folder (`run-seed/overrule`), as it does the
+  force mark's, naming that mark (scope-judge-override).
+- `pr restack` judges a local branch that is no ancestor of the PR's head by content (tidy pass S5): where each
+  path the branch changed against its merge base with main has the head's tree entry, or merges three-way into the
+  head's file (`git merge-file`) leaving it as it is, and no path the head changes was reverted by its commits
+  (merges' own edits read), the branch main rewrote under it is no refusal; a brief it created under `docs/handoff/`
+  that the head lacks is no work. A diff text with its hunk headers dropped read an edit in a second identical window
+  as the head's (the landing review), so the content decides. A refusal names the paths the head lacks, and a worktree
+  on such a branch is named on its pre-curation tip with no reset advice (docs/tidy-pass-2026-11-05.md S5).
+- `pr stuck`'s owner of a repo in no yard is the primary laptop (the first of `regatta/laptops`), so two laptops never
+  both read it, and a `regatta/laptops` that does not read names no owner; `repos` checks no machine-account invitation
+  for any laptop; `/finish`'s step 11.4 takes the laptop's path for a landing any laptop queued (docs/two-laptops-2026-11-19.md).
+- `review-gate`'s merge line carries the stamps trim reads (overhead-roi S1, R3): `dials` (`wharf/review-tiers`, the
+  two size constants a later step makes live), `band` (`docs`, `lt100`, `lt300`, `lt1000`, `ge1000`, by inserted lines
+  and the lane's prose rule; None where the size does not read), `judge_path` and `judge` (the lane's judge path, read
+  at every size through `lane(..., full=True)`; None where the paths do not read) and `audit` (False until the audit
+  sample, S8). New `band()`, `dials()` and `stamp()`; additive keys, and a line before them reads as unstamped.
+- `pr`'s stray gate judges and names its reference from one read of the accepted record (`strays_ref`): a second read
+  printed another session's notice twice, and a record changed between the two exited "baseline is invalid" in place
+  of the strays found (overhead-s7's D5-A round's build review); the `strays` verb prints from that read too.
+  `review-gate`'s principal read takes a build-review without `prepared_intent` (an older wharf-runs) as nothing
+  prepared, where every branch with no brief read as a principal build.
+- `pr`'s stray gate reads another session's accepted prepared tip for its validated new prose (the raw backup stays the
+  reference), so a later session's `pr ready` or `pr merge` no longer reads the docs `/finish` accepted after preparation
+  as strays; one that does not validate still reads as absent (overhead-s7's D3-A round).
+- `scopes`: a top-level `windows` object in `repos.json` registers a repo's own VS Code window that is not a
+  scope (`{"<repo>/<name>.code-workspace": {"folders": [...], "settings": {...}}}`, the first folder the repo the
+  file sits in). `scopes write` deploys it exactly as a scope file (in place, content compare, kept worktree
+  folders, `.git/info/exclude`, lock, `--dry-run`, `--from`), leaving out a folder not cloned on the Mac with a
+  note; `scopes check` refuses a bad anchor, file or folder, and a window holding a confidential scope's repo.
+
+- Document the implemented `sheep.publish: all` session grant alongside the Team page policy,
+  including privacy fences that still apply.
+
+- `worktree_allow.py` and `install.sh --hooks`: wired on `PermissionRequest` with no matcher (so every tool's permission
+  request reaches it, not only `EnterWorktree|ExitWorktree`), and in an unattended run (`CLAUDE_UNATTENDED` /
+  `REGATTA_UNATTENDED`) any permission prompt that is not an approvable worktree entry or exit — in the session or any
+  `Agent`-spawned subagent, including a `Bash` call touching a `.claude*` config dir (`tool-results/`) — is denied at
+  once with `"refused: unattended run, no one to approve; take another road"`; attended sessions keep their asks
+  (`unattended-ask-deny`).
+
+- sync's archive pass prunes a prepared build's local source pins (`refs/build-intent/<sha>`, `pr`'s
+  `refs/claude-accepted/<tip>`): each is dated in the git dir's `claude/pins`, and `branches.prune_pins` drops it a week
+  (`ARCHIVE_TTL_DAYS`) after its date once no receipt and no live or archived branch names it; an unrecorded pin is
+  dated the day it is first seen (overhead-s7 D1-B, the owner's Save, 2026-11-17).
+- `pr` reads another session's accepted-strays record as absent, with one stderr line, instead of exiting: the raw
+  backup is the reference (overhead-s7's fix round).
+- council-arms-whole: the Gemini arm delivers in a real sounding. Its prompt asks for the paper as its final reply (a file it
+  writes in its copy is deleted unread), a 503 it got past to a whole reply under `status: ERROR` reads as delivered
+  (`recovered` in its record) and one that ended the run fails with agy's own error line, never F5's "step type" refusal
+  that hid it. Each arm has its own bound (`ARM_TIMEOUT`: Claude and Codex 1800 s, Gemini 3000 s; a caller's `--timeout`
+  still wins for every arm), since a real brief took the Claude arm 1,122 s and the Gemini arm 1,774 s against the 1,200 s
+  every arm had. That bound, agy's print-timeout, is what emptied the first sounding's Gemini arm; the `write_file` denial
+  the record named was not the cause (the landing's review, from agy's own `finished_reason`).
+- `list-merge install` and sync register a per-repo keel plan driver beside the list driver;
+  `install --check` checks both and respects custom drivers. Keel headers use keel's own reader,
+  and an absent or older peer, or a missing driver file, falls back to ordinary text merging
+  while a capable peer's genuine conflicts remain conflicts (plan-header-merge).
+  Restacking uses `install --check --union-only`, so a custom keel driver does not block it, and rebases keel
+  docs by plain text, as GitHub merges them.
+  Finish's rebase recounts the branch's own docs against origin/main before pushing (`--recount <wt>
+  origin/main`), including identical component blobs an earlier plain merge of main left stale.
+  The keel driver carries git's marker size and labels (HEAD, the merged branch) into its text merge, and
+  reads only keel's 0 and 3 as its own verdict: any other exit text-merges, keeping both sides.
+- `council run --check`: every refusal a run makes before an arm's box (the home, the brief, `--approved`, the run
+  dir and its ledger, the commit's tree, and per arm its row, vet, tenancy or vendor fence, seatbelt, user, fences verdict and CLI), with no
+  run dir, copy or model call; exit 0 when one arm would start, 1 when none would, 2 refused whole. One arm's gates
+  are one function (`arm_gates`) that `run` and `--check` share (principal-preflight, 2026-11-16).
+- Overflow runners (runner-overflow): `wharf/ci-runner-overflow` names Linux runner hosts whose runners stay
+  stopped until the primaries cannot take the Linux share; `ci-provider --overflow tick` starts them while a job has
+  waited 60 s with no primary idle (or none online; an idle primary holds every start for a job of the share's
+  labels, D1-A; the fill with no primary online waits for two ticks that read so), one start a waiting job, and stops idle
+  ones after 5 quiet minutes, each move a row in
+  `limits.jsonl`; `--overflow on|off [--check] [--dry-run]` is the live switch (`CI_RUNNER_OVERFLOW`, else the
+  repo's `.github/ci/overflow`, else off); `--runner status` shows each host's role and the runners up. A unit
+  counts as the repo's only by its `.runner`; a failed start is skipped 15 min; a runner up but offline counts as
+  on its way for one reading; a weekly keep-alive start while quiet, and exit 4 for a registration GitHub dropped;
+  `--check` says 4 for another word; no move past an 80 s deadline.
+- council-allowlist: `council run|examine` read a confidential scope's repo where the owner allowlisted that scope's
+  arms (the owner's revision of the principal tier's D2-B, 2026-11-16): `scopes set SCOPE --council-arm PROVIDER=LOGIN`
+  (codex, antigravity; `--no-council` removes it, `check` judges it) writes the scope's `council` key; F1 judges every
+  source from one read (judge_scope), the Claude arm passes as Anthropic, a named vendor only on its named login (what
+  `account pick` must name), any other vendor refused before its box; a scope with no key, a key that does not read or a
+  torn registry refuses every arm as before. `council run --dry` prints each arm's judgement and copies nothing; the
+  Receipt names the allowlist. review and fences unchanged.
+  The login pin holds on every path the vendor fence names (the guarded list's too) and on each path an allowlisted
+  scope holds by name alone (a brief by its repo, wherever its checkout is); `scopes` refuses a confidential scope
+  named `guarded`, which reads as the guarded list's mark; `configure` passes `confidential` only where the edit changed it.
+- `hooks/carried.py --pull` keeps its copies under `.git/claude/carried-stash/<stamp>/`: the old folder,
+  `claude/carried/`, is the carries record's file name, and a primary holding that record died "Not a
+  directory" with nothing settled. Copies already under the old folder stay where they are. `--pull` also
+  settles an untracked file the ref holds byte for byte (a regular blob, HEAD lacking it): it is stashed and
+  removed so the fast-forward goes through; a differing one still blocks, and so does one with its x bit where the
+  ref's blob has none. `--pull` settles nothing while another dirty path the ref changes would still block, judges
+  one fetched commit for settle and merge alike, fast-forwards even when settling raises, and puts a removed file back
+  after a failed fast-forward, a raise or a SIGTERM/SIGHUP. Copies are written before anything is discarded, and one
+  that cannot be kept settles nothing. sync.py's whole mode and the plain `<repo> <ref>` form leave untracked files
+  alone, as before. Cases in `test_carried.sh` (carried-stash-collision, 2026-11-16).
+- The architects' shared body gains `## Requirements` after Goals (a design carries it, a proposal may, research does not):
+  the R family in the Legend, the line grammar, `meets:` on the step line, the priority rule and the section's own cap
+  (keel-requirements S5).
+- The pre-push template lets an agent push `refs/build-intent/claude/**`, a prepared build's saved intent that
+  wharf-runs publishes beside the branch so another host restores its brief (overhead-s7 D2-C); never main's, never
+  a deletion. A clone takes it at `repos --hooks`. Archiving a branch (sync's prune, pickup) deletes its intent ref
+  on origin under a lease, where this clone published or adopted one, and this clone's copies.
+
+- SessionEnd records the owner's HEAD before removing its lock, bound to that session and branch. The landing
+  waiter can then use the stop's snapshot even if another writer commits before dispatch returns. A non-owner
+  leaves the snapshot alone. Cases in `test_checkpoint.sh`.
+
+- Retained prepared finishes capture a separate accepted-local baseline before fetch/rebase with
+  `pr strays --accept-prepared`. All three stray gates validate its session, published preparation,
+  original raw backup and prose-only ancestry; later permitted prose additions pass without
+  replacing `-raw`. Ordinary curation clears this baseline with `--forget-prepared`.
+
+- Finish captures the accepted local hand-over tip before fetching or rebasing and uses it for
+  retained-history remote containment. Permitted later prose commits remain eligible; preparation
+  evidence and the original raw checkpoint backup stay separate.
+
+- S7's review fixes: `review-gate` preserves a prepared brief's principal tier through curation and
+  later coverage reads, validating the saved intent against its original commit and branch. Unreadable
+  matching evidence retains the restriction. Finish's retained-history path checks remote containment
+  against the accepted local hand-over tip and keeps the raw checkpoint backup separately.
+
+- `/finish` puts wrap-up, curation and rebase before the last whole review on its local road as well as
+  its CI road (framework overhead S7). A prepared build keeps its curated commits when current gates pass;
+  coverage snapshots are evidence, and the landing still asks `covers` on its current tip. Later code
+  wrap-up precedes a new whole review; narrow rounds and their existing cap rules keep their slice.
+- `/finish` step 2 reads `build-review picks`' new `ask` line (framework overhead S13): a `Reversible: yes` pick held by
+  its class or its condition goes to the run's skipper as a D-item, committed with an `Ask: <brief>#D<n>` trailer (the
+  ask poll's road to a brief's item) and relayed with helm's `bin/ask relay`, the loop ending
+  asked on it, never the owner's hold; the run ends on a `⚠ step 1 — review: D<n> asked of the skipper` block, which
+  autofinish-run reads as G1r, so helm's stalls read the stop as an ask, never a fix round's card.
+  Step 7 reads `cap-action`'s exit 6 (asks alone) as the asked end, and exit 5 always as the cap, any ask relayed.
+  The instructions follow D1-C: measured dollar figures and test-line deletes both ask the skipper, with no clearance.
+  A mixed fix/ask round finishes curation and its check before committing and relaying its ask brief, then records
+  the round and ends `asked`; later wrap-up cannot remove the question from polling.
+- `checkpoint.py`'s hand-over block and the `/finish` skill's hand-over step ask keel whether the armed lookout already
+  reads the doc's page (`line_lookout_reads`, the test `keel line` makes): when it does, they state that the lookout's pass (every 15 min from helm's ask poll) hails the session on a
+  Save, a GitHub answer or new comments, so no `keel sheep wait` is started; otherwise, an older keel included, they keep
+  the `keel sheep wait <doc>` prompt (line-lookout, 2026-11-14).
+
+- Name blueprint units steps in seeded-brief guidance and the shared architect instructions.
+
+- `pr merge` and `pr carried` print a PR as `[repo#N (title)](url)`, and the finish skill's held, Carries and
+  carried-by lines say it so, the form keel's Stop hook asks of every PR a reply names (pr-lint-templates,
+  2026-11-12: a landing's report quoting `merged #N` was blocked once per landing).
+- council-arm-users: the Claude and Codex arms take the user road agy's arm had (`fence.arm_user`, one read per arm). The Claude arm's login rides stdin into a trampoline. The Codex arm's road goes to harness as `--arm-user`. `council review` reads the same road, and its box's way is closed at the end like the arms'. `council-arm-user` counts `claude` among the builder names.
+- S6's landing review: a principal build keeps both reviews in the small lane, and the path line says when a
+  gated path off classes 1 and 2 takes the small lane's one reviewer. Cases in `test_review_lane.py`.
+
+- `/finish` keeps a gated path's cap fix in its own run: follow `build-review`'s `fix-and-review` action, check the
+  fix green and run one narrow review over it, then land clean or hold on a finding (framework-overhead S5, D4-C).
+  The ordinary `fix-and-land` action and its PR report remain in place.
+
+- council: the Codex arm and `council review` pass `--wait-slot` (`COUNCIL_SLOT_WAIT` sets the bound, 0 turns it
+  off, any other non-number refuses the arm), and the record and Receipt say how long an arm waited for a slot.
+- ci-provider: `--limit get|set|unset|trial --key check-timeout|ci-share-jobs` (framework overhead S9), the
+  adapter behind `regatta limit`'s repository shape: `CI_CHECK_TIMEOUT` and `CI_SHARE_JOBS` as GitHub repository
+  variables, written only where check.yml's actual fields read them (parsed with PyYAML, else ruby; shell block
+  contents never count), guarded on the raw value the core judged, with a receipt replaced atomically before the
+  write and again once GitHub acknowledges it, read back (exit 3 where GitHub does not answer or acknowledged a write
+  it cannot confirm; `--no-read-back` leaves that to the caller), a 5xx or transport failure on the write kept as an
+  unknown outcome (exit 3), only a 4xx a refusal, and a rollback printed; unattended writes refuse. check.yml's timeout reads the variable, 120 minutes unset. Cases in
+  `tests/test_ci_provider.sh --limits`.
+- S6's lane combines the base's workflow restrictions with the primary checkout's, including untracked
+  settings in a linked worktree. Unreadable primary settings retain full review; the branch cannot remove
+  the base's restrictions. Cases in `test_review_lane.py`.
+
+- `review-gate plan` names one reviewer below 100 inserted lines off classes 1 and 2, derived with
+  the core's class check from both committed trees and the base's protection. Its docs lane runs no
+  build loop; unreadable inputs retain full review, and principal effort and week holds remain.
+  The finish skill follows the named agents and the diff's round cap. Cases in `test_review_lane.py`
+  and `test_review_gate.sh` (framework overhead S6).
+- `repos --branches --classify` and `hooks/branches.py` (`classify`, `classify_line`, `carried_hint`, `archive_proof`):
+  each C3–C6 line carries whether `pickup archive --confirmed` would take the branch (`archive would take it (<why>)` or
+  `set aside — archive would refuse`), computed from `prove`, `probably` and the shared `carried_hint` while reusing
+  `survey()`'s probe and `classify()`'s `carried()` result. Carrier selection keeps archive's existing order, so an
+  unrelated binary branch cannot invalidate an earlier valid carrier. Eligibility also checks Git's administrative
+  worktree locks and submodule removal restrictions, including when the survey already checked cleanliness; pickup's
+  no-force removal behavior stays unchanged. A missing checkout with a matching retained registration (including a
+  relative `gitdir` pointer) remains eligible after lock checks without running checkout-only submodule or index
+  checks, while an existing checkout whose `.git` file is missing or mismatched is refused (drop-set-aside).
+
+- `sync.py`'s session start heals sessionpipe's control folders through keel's `sheep` `control_heal` (a new
+  repo is added, one line says so) where it only printed "run sheep control"; a sheep without it still only
+  notes, and `CLAUDE_HOOK_NO_SHEEP` silences both (control-autoadd, 2026-11-14).
+- council: `council.antigravity` in `settings/models.json` moves from `gemini-3.8-flash-high` to
+  `gemini-4-carbon-high`, its condition met on 2026-11-10 after two `agy -p` calls on `agy 1.5.5` answered on
+  `gemini-4-carbon-high` in 11 s and 31 s (carbon-arm). Cases in `tests/test_council.sh`.
+
+- `--runner check`'s cases list `/home` and each walked folder through one reader that tries an interrupted listing
+  once more and says one that does not list, never a crash: a launchd runner job's read of a Mac's autofs `/home` met
+  `InterruptedError: [Errno 4]` and crashed every run of the suite's case (main's nightly 2026-11-11, part 3). A
+  `/home` that does not list fails its case, saying why; a walked folder that does not (the container's own `/root`)
+  is named on a `note` line, the socket verdict kept. `RUNNER_CHECK_HOME` stands `/home` in for a test, and the
+  suite's cases stand in listings the OS interrupts or refuses (nightly-red-1111).
+- checkpoint denies an unattended run (Claude's, or a vendor's through vendor-hooks) a `.sh` suite of the check line
+  that the PR's CI runs (share.sh's line, or `.github/ci/line`, read from origin/main as `check` reads it), pointing
+  it at wharf-runs' `check --ci`; commands CI does not run, `bash -n`, a single case file and every attended session
+  pass (ci-line-every-repo, 2026-11-11: a build had run a suite by hand on the laptop at load 436).
+- checkpoint's `simple_commands` reads a shell's `-c` cluster as main did, bar long options: a long option holding a
+  `c` (`--norc`, `--noexec`, `--rcfile`) no longer takes the next word as the payload, while zsh's `-1c` still does: `bash --norc -c 'git push'`
+  is judged as the push it runs, where main judged the word `-c` (ci-line-every-repo's review).
+- check-linux.yml's `gather` job may read pull requests (`pull-requests: read`, job level, no write; the `trigger`
+  holds the same grant for ci-linux-scope S5's label read), so a run cancelled because its PR moved on posts nothing
+  and the newer head's run reports; until now the private token's read of `/pulls/<n>` came back empty and every
+  superseded head got a red (runs 42953733460 and 42928423789, 2026-11-11). A cancel on the live head, or a refused
+  PR read, still posts failure; a read that answers no JSON now does too (it ended the step under `bash -e` and left
+  the trigger's pending for good) (ci-linux-scope S9). Cases: `tests/test_ci_provider.sh`, check-linux.yml's gather.
+- `--runner check`'s socket walk passes a link by, its target never read (os.walk's `is_dir()` stats it; a Drive link
+  in a Mac's `/tmp` likely held the suite's case to its 120 s timeout in main's nightly 2026-11-10, inferred, not
+  reproduced); the verdict is unchanged.
+  `RUNNER_CHECK_ROOTS` stands the roots in for a test, and the suite's case walks stand-ins.
+- `pr carry --scope <cmds>` (ci-linux-scope S2): the Linux trigger's carry keeps the last green across paths whose
+  lines differ where this pr's own tree's `check_scope.py` SKIPs every command of the list (`share.sh linux-cmds`,
+  the base's, in check-linux.yml's judge worktree): a landing's re-push that dropped its hand-off brief, or changed a
+  doc, runs no Linux suite. Never silent: a `.github/`, `modules/` or `.claude-plugin/` path, `check_scope.py`
+  itself, a path a file under `modules/` names (a script a suite runs from `docs/`), and an empty list; the CARRY
+  line names the paths it carried over, first. The Macs' carry (check.yml) passes no `--scope` and is unchanged.
+- tend: the transcript mirror (embark 2026-11-02 D6). A bare `tend` first pulls every host the new
+  `wharf/transcript-mirror` key names into the config dir's `wharf/transcripts/<host>/` (one rsync per host over
+  ssh, `-rt --delete`, never `-l`/`-L`), and `tend --mirror` runs that step alone for the clock's hourly script job.
+  Only the transcripts week-digest reads are copied, and every confidential scope's folders are excluded first by the
+  core's `mirror_filters`. A torn registry pulls nothing. A folder fenced since the last pull is removed, never
+  through a link. A link on the mirror's path, or one of its layers, refuses its host. An unreachable host, or any
+  error the mirror meets, is a WARN line that never fails a bare tend. `install.sh --schedule` hands the hourly job
+  to the clock. rsync joins the Linux images (ci-provider's runner image, linux-local's) and the hosted runners'
+  install. Cases in `test_tend.sh` use the real rsync over a stand-in ssh where rsync is installed.
+
+- `repos --branches --classify` names a probably-launched branch whose plain three-way merge into main is clean and
+  changes nothing `noop`, and `--reap` archives it under the C1/C2 guards; it read as C3 for good before. A carried
+  branch, and R8's whitespace-only one, stay C3; a noop a guard holds says so on the plain line.
+- The finish skill's verifier writes `class: A|B|C|D` after each verdict, and its loop names the bar
+  (`wharf-runs/build-review-bar`, review-economy S1): confirmed findings all below it end the landing's loop clean.
+
+- ci-provider's suite: its runs of the runner check's cases name each one that crashes or times out, with its traceback
+  or what it printed, the rest still run, each report again at the end, and the block prints its output on a failure
+  (cgroup-case-red): main's nightly crashed there on two runner Macs with only rc 1 in its log, and the walk's link fix
+  above is inferred, so a next red names its cause (TODO.md [cgroup-case-red]).
+- council: F7 reads what the Gemini arm's own user wrote as that user (the core's `read_arm_file`), and a crash that
+  fails an arm names where it raised in run.json, `(at <file>:<line> in <function>)`, council's or the fence's own frame
+  first (council-agy-log). principal-s7's bench lost a SUCCESS paper to a PermissionError on agy's 0600 `cli.log`;
+  where that raised is not known yet (not reproduced off the Mac it ran on), and the next one will name it.
+- The finish skill's machine closing passes `FINISH_WORKTREE` to `lander armed --worktree`, so a repo whose roads
+  are dead ends on the owner's 🛑 line (stuck-ships S3).
+- ruff and shellcheck in `bin/quality` (code-quality S3, D1-A and D4-A): ruff's
+  `--select F821,F811,F841,F504,B006,B008,B034,E722,PLE --target-version py39` over every Python file under
+  `modules/` in both modes (HEAD's blobs in a diff, the tree in `--whole`), and shellcheck's errors and SC2319 as a
+  ratchet on the change's shell files (no rise per file; a renamed file's base is its source); `--whole --base auto`
+  (the core suite's call) reaches that ratchet in the Linux share, and `--shellcheck-all` reports the whole tree for
+  the twin's nightly, never failing. A new `noqa` naming the select's codes or a new `shellcheck disable=` prints as
+  WAIVER, and fails without a reason of three words. Both binaries are pinned in `settings/tools.json` (version, and
+  per platform the release asset's URL and sha256), found in the tool dir (`QUALITY_TOOLS`, else the config dir's
+  `tools/`) and then on PATH; a missing one fails where CI's `linux-tools.sh` ran (`LINUX_TOOLS=1`, exported by each
+  Linux suite step beside its PATH line) and prints `SKIP` anywhere else. `quality --fetch-tools <dir>` fetches them
+  by sum (`linux-tools.sh`; the twin's nightly step), and `hooks/sync.py` fetches ruff on a Mac at a session start
+  into the config dir's `tools/`, detached, a failure said once.
+- `bin/quality` and `lib/qualitylib.py`, the code-quality gate (code-quality S2): a diff ratchet of eleven metrics
+  against the change's merge base (fails on a new broad handler, broad-and-silent one, call without a deadline,
+  function over 100 lines, path load or `git()` wrapper, and on a file crossing 3,000 lines; reports specific silent
+  handlers, pasted suite helpers, an old giant's growth, unannotated functions and `load_module` calls), the trap lint's
+  19 rules from both prototypes (each naming its AGENTS.md trap by lead words), `/bin/bash -n` on the change's shell
+  files, and a bullet added under AGENTS.md's Traps held to a `rule:` or `prose:` line. A legitimate hit takes
+  `# cq: <rule> <reason>`, on its line or its heredoc's opening line, printed as WAIVER. `--base auto` reads a session,
+  a pull request's merge commit and a shallow checkout (hard rules only); `--whole` is the core suite's call.
+  In the check line beside `todo-md lint`. Cases in `test_quality.sh`.
+- checkpoint's push guard reads the `/move` marker three ways (`push_marker`): a marker it cannot read, or a
+  checkout whose git dir lookup raises (a git call that timed out), now refuses the push with the error in the
+  reason; a checkout git finds no git dir for is allowed, as on main (git refuses it); writes keep reading such a
+  marker as none (code-quality S1).
+- The finish skill's unattended review loop runs one narrow round past its cap where `build-review narrow` grants it
+  (the capped round's findings all fixed, its check green): its reviewers read only that fix's slice, a clean round
+  lands, a finding keeps the cap.
+
+- The finish skill's step 1: a `build-review round --phase finish` that exits 5 is a `Redesign?` (rabbit-holes S2):
+  `build-review redesign … --phase finish` writes the item, the loop ends `diverging` and relays it, with no fix round.
+
+- The architects' shared body (and so `sr-architect`, `principal-architect` and sextant's `sounder`) teaches the
+  D-item's trade-offs table, `| | Gets | Costs or risks | Outcome when |`, under the options and above `Reversible:`;
+  the finish skill's fix-round D-items name it (d-tradeoffs, 2026-11-08).
+
+- ci-provider's host-write scan no longer reads a document the check line names (`.md`, `.txt`, `.json`, `.yml`…)
+  unless it may run: executable or `#!`, after an interpreter at a command's start, or in a check command holding a
+  substitution, an `eval` or a pipe into a shell; every other named file is read as before. A `sudo` in
+  TODO.md's prose no longer makes the pick refuse the self-hosted lane, and `--to self-hosted` no longer prints it
+  (pick-prose-scan, 2026-11-07). Cases in `test_ci_provider.sh`.
+- Keep the no-core checkpoint fixture outside temporary directories' inherited git markers; its Edit is only a hook payload and writes no file.
+
+- `pr stuck [--json] [--dry-run]` reads ready agent PRs on the repo's one yard (else the laptop), reports
+  required reds by source and requests local DIRTY re-finishes for the tick. List conflicts stay with
+  `pr restack`. Unarmed heads rerun only a non-skipped automerge workflow, through the lander's rerun cap;
+  held PRs and live runs get no action. Protection contexts come from the repo's file, now excluded from
+  autofinish. Offline cases cover the real cap parser/store, check history, trigger grace and dry restack.
+
+- Drop `physical:` from project templates, finish guidance and agent instructions; dnd landing checks no longer require the field.
+
+- The finish skill's step 4: an unattended finish runs `keel landing --mark` once before it refuses an
+  open step, so a step the build did and reviewed clean but left unmarked no longer stops the landing at
+  G4 (stuck-ships S6).
+- A finish's closing line follows who owns its next move: the lander only after `lander armed`
+  succeeds, a successful skipper relay, or the owner with the external-finish command. Session
+  status names the lander separately from work running in the session (stuck-ships S7).
 - `.github/ci/share.sh`'s `macos`, `rest` and `whole` run their commands at once, at most `CI_SHARE_JOBS` at a time
   (a repository variable check.yml passes; unset: 2, `1`: one after another, streamed, as before), each command's
   output printed whole and in the line's order once it ends, the verdict and summary as before; a cancelled share
   stops every running command's tree (mac-share-speed, 2026-11-06). Cases in `test_ci_provider.sh`.
+- `/finish` step 5 removes any `<brief>.save` sidecar left by `pickup seed --save` beside `<brief>.review`
+  (rabbit-holes S5).
+- ci-provider's pick: a self-hosted lane may carry `share_runs_on` in `ci-lanes.json` (mac-share-lane, 2026-11-06), the label
+  list it writes to `CI_RUNS_ON` while `CI_LINUX_ELSEWHERE` is on, so the PR check's macOS share can run on a runner Mac with
+  no desktop session (no `browser`); off, or with no field, it is `runs_on` as before, and `CI_RUNS_ON_FULL` is never the
+  pick's. The share's flip moves `CI_RUNS_ON` in the same pass (logged with `share`, and the restoring call); the runner
+  check judges the list in force, and a lane whose share labels no online runner carries has no runner while the share is on.
+  A flip to off moves `CI_RUNS_ON` back to `runs_on` before the share's own write, and leaves the share on when that
+  write is refused; an unread share keeps the list in force; the share labels go only to a split-form check.yml whose
+  `CI_RUNS_ON_FULL` holds a label list (a push takes those) and whose `needs` they meet; the PyYAML probe reads the
+  python3 a job runs (the runner's `.path`) (the landing review).
+  A runner Mac's probe reads whether the login's python3 imports yaml: install names a missing PyYAML with a warning, and
+  `--runner check` with a Mac's labels refuses while it is missing (wharf-runs' pickup suite writes YAML blueprints).
 - ci-provider's status reads a repo's own `${{ fromJSON(vars.X || '["self-hosted",…]') }}` runs-on (a JSON label list as
   the default; an overlay repo's `suites` job since coding-ci-linux): the variable's labels when set, the default's when unset,
   so `no online runner labelled` warns again there, once per label set, beside a literal job's (ci-provider-fromjson-list,
@@ -73,6 +788,36 @@
   A run takes the lock before it reads the registry; under `--from` a scope is open only when its flag is absent or
   false, and a fenced scope whose repos do not read refuses the run in one line naming nothing; a host with no
   registry skips the step.
+
+- `scopes configure` validates every selection before saving the registry in one atomic write. Opening a
+  scope with a sheep block reports its refusal and leaves all selections unsaved.
+
+- `scopes set SCOPE --sheep-publish pages|all --sheep-team SLUG` writes a confidential scope's publishing
+  policy and Team; `--no-sheep` removes them. `scopes check` refuses a block on an open scope, an unknown publish
+  mode or a missing Team. Opening a scope with a block requires removing it in the same write.
+  It fails, too, a scope carrying a block whose member is guarded (by name or by a guarded folder it lies in),
+  shares its folder with another registry name, or lies inside another confidential scope's paths: the core's
+  `scope_sheep` never gives a guarded member the Team, and cannot judge the other two at run time, granting when
+  the registry places them alike (`sheep_faults`, folded as the hook folds; a guarded name with no folder here is
+  a note; docs/sheep-scope-rule-2026-11-07.md S2).
+
+- The pre-push template lets an agent push `refs/build-review/claude/**` beside `refs/heads/claude/**`, never a
+  deletion: wharf-runs' `build-review` keeps a claude/* branch's review-round count on that ref (rabbit-holes S1's fix
+  round). A clone's copy takes it at `repos --hooks`; until then its rounds count on that host alone.
+
+- `council` (agy-own-user, the landing review's fix round): a verb writes under umask 077 (run.json, brief.md, the
+  phase folders the runner's alone); the way to the arm's box is taken off again once the verb's arms are done
+  (`drop_boxes`); `drop_box` reads the road from `box-user`, never the record, so an arm that failed before its box was
+  shared is the runner's; the sudo kill runs only while the group has a member left (`group_left`). `council fences`
+  keeps its verdicts per road (`agy` and `agy@own-user`: `fence_key`), so a held run as the arm's user never clears the
+  runner's broken one (a road with no verdict of its own takes the other's broken one), and its home cases count the OS's "Permission denied" on the user's road alone (`_os_denied`).
+  `council-arm-user` (new): the arm's dedicated account made or checked as root, its sudoers rule to it alone, never a
+  builder host's account, and only an account and group it made itself (their full name), never an admin's or a system group.
+- `council fences` (agy-own-user, build review round 2): the home cases (an existing path's and a missing one's) hold on the OS's own "Permission denied" too, as the arm user meets it before the seatbelt; it had judged that road's agy fence broken and refused every later agy arm.
+- `council` (agy-own-user): the Gemini arm runs as its own macOS user where the core's `regatta/council-agy-user`
+  names one (`fence.arm_user`), the OS's wall beside the seatbelt; a timed-out arm's processes are killed as that
+  user (the runner's killpg reaches only their sudo). run.json's `user` and `own_user`, a Receipt line and a `ran as`
+  row in `council fences` say which user each arm ran as.
 
 - The worker briefs hand a completed build's landing to the parent or dispatch: no D-item or question asking to land its own branch. A missing step stamp is named as owed for the landing's PR.
 - `pr restack` widened (restack-clean-overlap, the owner 2026-11-04 on #434: "figure out how to make resolution of
@@ -432,6 +1177,11 @@
   into Drive's _secrets, which an ungranted responsible process (Orca's app) blocks on.
 - `session_status` reads the core's `handed` closing kind as its own status, `handed to its launch`
   (2026-10-25, yolo-launch review D1-B), so helm can tell a hand-over from a run waiting on its own work.
+
+- `tend` reads a refused push of a stale branch (non-fast-forward, fetch first) as a `WARN` line and
+  counts the repo tended; any other failed step is still `FAILED` (embark 2026-10-24 D13). Its new
+  suite, `tests/test_tend.sh`, joins the check.
+
 - checkpoint denies writes in a primary checkout on a detached HEAD (hookwatch's pin) as on main, and
   guards /autofinish's marker and the yes at the brief as records under an unattended run; sync.py names a
   detached primary, and hookwatch's pin when its state names it (autofinish-exclude landing review, 2026-10-24).

@@ -31,6 +31,9 @@ agent:
   goes through it.
 - A suite moves HOME and pins `REGATTA_CONFIG` to a scratch dir first; one that needs macOS
   (zsh, Apple clang) skips itself elsewhere with one line.
+- A token login needs the same seat in `login_of` and `login_ids`: keep a stored OAuth seat when present,
+  otherwise derive it from the protected token file, including without `.claude.json`, so exhaustion is recorded.
+  A token sign-in fixture also needs a server usage response; the token's presence alone never proves sign-in.
 - check: `bash modules/lighthouse/tests/check.sh`.
 
 ## beacon, the support part

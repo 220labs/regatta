@@ -4,9 +4,21 @@ working tools on, a blind cross-examination, and a Receipt read from what the ar
 
     council run --home REPO --brief FILE [--files PATH,…] [--commit REF] [--out DIR] [--research]
                 [--arms opus,codex,antigravity,antigravity-claude] [--approved VENDOR=QUOTE]…
-                [--claude-config DIR] [--timeout S] [--json]
+                [--claude-config DIR] [--timeout S] [--json] [--dry]
         One complete design per arm on the brief, each arm blind to the others, on the pen's mandate (the
         principal tier's revision of 2026-10-30: every model designs). Prints the run dir.
+        --check: every refusal run makes before an arm's box — the home, the brief, --approved, the run dir and
+        its ledger, the commit's tree, and per arm its row, vet, tenancy or vendor fence, seatbelt, user, fences
+        verdict and CLI — with no run dir, no copy, no model call; a line per arm (ready, or why not). What only a
+        box's start judges (the start probe, the MCP list, a login that will not read or expires, harness's own
+        refusals) is not judged. Exit 0 when one would start, 1 when none would (read --json: a crash is 1 too),
+        2 when the run is refused whole (principal-preflight, 2026-11-16).
+        --dry: every arm's judgement before its box (F1 and the allowlist, the vendors' quotes, tenancy, the
+        vendor fence and the spawn gate, the seatbelt, the arm's user, the fences verdict), one line per arm
+        (accepted or why not); no run dir, no copy, no CLI started. Exit 0 when an arm would start, 3 when none
+        would, 2 when the run is refused before any arm. Not judged: what an arm's own start meets later (the
+        seatbelt's hold probe, fence.probe, beyond its being installed; its login on disk, fence.arm_home; for the
+        Codex arm harness's research_guard: the public-repo rule, the box, the depth cap, codex's features).
         --research: the brief asks for the web, so each arm's proxy admits any public host once its login is
         withdrawn, and each arm has its web tools (agy's through our hook); off: its vendor's hosts alone, no web
         tool, and an arm where one ran fails (F5).
@@ -41,8 +53,8 @@ working tools on, a blind cross-examination, and a Receipt read from what the ar
         in run.json, per arm), and what each arm did.
 
 Why: docs/principal-tier-2026-10-26.md — "The council" and S3; D2-B (each arm reads a copy of the whole
-home repo in its own scratch dir; never a confidential scope), D3's last reply (the Gemini arm is Gemini 3.8
-Flash High on the owner's own `agy` sign-in), D4-C (the Codex arm runs on the plan login in this repo).
+home repo in its own scratch dir; never a confidential scope), D3's last reply (the Gemini arm is Gemini 4
+Carbon High on the owner's own `agy` sign-in, moved from Gemini 3.8 Flash High on 2026-11-10), D4-C (the Codex arm runs on the plan login in this repo).
 Another vendor catches a premise every Claude run shares; the pen (the principal architect) writes the
 synthesis, never this verb. The fences: docs/principal-council-isolation-2026-10-29.md (H, as the council's
 decision, S0's probes and the owner's word of 2026-10-30 amended it; S1 built here and in the core's hooks/fence.py).
@@ -51,7 +63,26 @@ Every arm runs in its box, <run>/<phase>/<arm>/box (copy/, home/, tmp/), on equa
 shell, writes inside its copy, the web — fenced by where it runs, never by what it holds. The seven fences:
 - F1, the source judge. A confidential scope's repo is refused before anything is copied, for every arm (D2-B
   "for non-confidential scopes only"), and so is every repo while the registry cannot be read: the home
-  (judge_home), the brief and the draft (judge_file), and in examine every source the run recorded, again. Every
+  (judge_home), the brief and the draft (judge_file), and in examine every source the run recorded, again —
+  unless the scope carries the owner's council allowlist (the owner's revision of D2-B, 2026-11-16: a confidential
+  scope's council runs on the Codex and Antigravity logins the owner names for it, which the council's design had
+  required from the start). The switch is the
+  scope's own `council` key in the registry, {provider: login} (`scopes set SCOPE --council-arm PROVIDER=LOGIN`;
+  the core's council_key reads it), not lighthouse's tenancy: a tenant's `confined` gives a routing login a
+  scope's repos for any run, and a whole-tenant login (the owner's Codex) is named by no `confined` at all, so
+  neither says the owner wants this scope's text in a council. run and examine judge every form of every source
+  from one read of the registry (judge_scope, bin/jev's council_scope): each confidential scope a source sits in
+  must carry a key that reads, else every arm is refused as before, nothing copied; then per arm (one_arm) the
+  Claude arm passes as Anthropic, as the session itself does; a codex or antigravity arm passes only where every
+  such scope names its provider with the same login, and only where `account pick --provider P --repo` names that
+  login for each path the vendor fence names (a confidential scope's or the guarded list's) and each path an
+  allowlisted scope holds by jev's rule alone (by its repo's name, a home's name: the verdict's holds), the core's
+  vendor_refusal with login= and pin_unfenced, beside its tenant-owns rule; a path neither names (a brief in a temp
+  folder) is judged as before. A confidential scope named `guarded` refuses every arm on a source it or the
+  guarded list may hold (`scopes set` refuses the name: the two read alike); any other
+  vendor is refused, saying so, before its box. The allowlist stands for the owner's quote on the confidential
+  part alone: a guarded source still needs --approved. harness's research mode reads the same key for a
+  council's run (--council) and no other. review and fences keep refusing every confidential home. Every
   arm's row is read through the core's gate from wharf's own table (gate.module_table("wharf"): the config dir's
   wharf/models.json, else the wharf module's settings/models.json, which sits on autofinish_exclude and
   autofinish_leaks), and every arm passes gate.vet for each source its prompt holds — the home repo, the brief's
@@ -86,7 +117,7 @@ shell, writes inside its copy, the web — fenced by where it runs, never by wha
 - F5, the record from each CLI's own log (fence.record), kept beside the box where the arm cannot edit it:
   a tool the start did not allow, a Codex item it turned off, an agy step outside our hook's allowlist that
   the hook did not deny, or a log that does not read fails the arm; the Receipt prints what each did.
-- F6, the bounds: --timeout per arm call (the Codex arm's turn ends at a deadline this verb sets and hands
+- F6, the bounds: --timeout per arm call for every arm, else ARM_TIMEOUT's own per arm (the Codex arm's turn ends at a deadline this verb sets and hands
   harness, so harness's own waits come out of it). Unattended (the core's common.unattended_caller(): REGATTA_UNATTENDED,
   CLAUDE_UNATTENDED or AUTOFINISH_CALLER_UNATTENDED): no --approved (the owner's yes is never an unattended
   caller's word: a guarded home is refused), and each verb's Codex arm is bounded by harness (a --timeout,
@@ -113,7 +144,22 @@ The arms:
   --dangerously-skip-permissions` headless (it auto-denies every tool otherwise), from a scratch HOME whose
   per-run keychain holds agy's item alone (P3: never a link to the login keychain) and whose only hook is
   ours (hooks/agy_hook.py: the step names it allows). The prompt goes on stdin as one stream-json message,
-  never in argv (`ps` shows argv to every account); an empty response with status SUCCESS fails the arm.
+  never in argv (`ps` shows argv to every account), with a line asking for the paper as the final reply; an empty
+  response with status SUCCESS fails the arm, and status ERROR with a reply after an upstream error's step (a 503 agy got
+  past) is delivered, `recovered` in the record.
+Each arm's macOS user (fence.arm_user; agy's since the isolation design's D3 amendment, 2026-11-04, every arm's
+since council-arm-users, 2026-11-14): where the core's config key for its CLI — `regatta/council-agy-user`,
+`regatta/council-claude-user`, `regatta/council-codex-user` — names one for this host (`<host>:<user>`; `<host>:-`
+keeps the runner's road), else the CLI's builder user where this Mac has it (`claude`, `codex`: wharf-runs'
+builder-user makes each, and `--runner` gives the runner its sudo to it), the arm runs as that user through sudo
+(wrap_as; the Codex arm through harness's --arm-user): the OS refuses it the runner's home, keychain and processes,
+their environments included (KERN_PROCARGS2), beside the seatbelt, so the holders gate reads that user's processes
+alone. The probe at every start runs the cases on the runner's places three ways — as the user under the seatbelt,
+as the user with none (the OS's wall) and as the runner under the seatbelt (the seatbelt's own) — and each must
+refuse (probes U1-U5). Claude's login rides stdin ahead of the prompt and a trampoline puts it on a pipe, as sudo
+passes no other descriptor (fence.pipe_argv). Another vendor's builder user is refused (fence.builder_why), and so
+is one user for two CLIs' arms (the two agy rows share agy's, as before); `council-arm-user` makes agy's dedicated
+one (run by the owner).
 
 Not here: the pen, the synthesis, the reviewers and the lint (S4, `/sounding --principal`).
 """
@@ -121,6 +167,7 @@ import argparse
 import fcntl
 import glob
 import json
+import math
 import os
 import random
 import re
@@ -132,9 +179,9 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import types
 import uuid
-from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 WHARF = os.path.dirname(HERE)
@@ -142,12 +189,25 @@ sys.path.insert(0, os.path.join(WHARF, "lib"))
 import core_path  # noqa: E402
 CORE_HOOKS = core_path.require()
 import common  # noqa: E402
-gate = SourceFileLoader("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate")).load_module()
-fence = SourceFileLoader("fence", os.path.join(CORE_HOOKS, "fence.py")).load_module()
+def _core_load(name, path):
+    """The core's load_source, or a first load's own steps on an older core that lacks it (installed plugins,
+    unpinned: code-quality S4's landing review)."""
+    if hasattr(common, "load_source"):
+        return common.load_source(name, path)
+    import importlib.machinery
+    import importlib.util
+    ld = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(mod)  # cq: path-load an older core has no load_source
+    return mod
+
+
+gate = _core_load("gate", os.path.join(CORE_HOOKS, "..", "bin", "gate"))
+fence = _core_load("fence", os.path.join(CORE_HOOKS, "fence.py"))
 
 ARMS = ("opus", "codex", "antigravity", "antigravity-claude")
 SITE = {a: "council." + a for a in ARMS}
-TIMEOUT = 1200            # s per arm call; harness bounds an unattended Codex arm at 1800
+TIMEOUT = 1200            # s per arm call for an arm ARM_TIMEOUT does not name, when the caller (--timeout) gave none; harness bounds an unattended Codex arm at 1800
 MARKER = common.COUNCIL_MARKER   # in every run dir: keel's sheep_gate drops an arm's sessionpipe events by it
 # the Claude arm's tools ("Equal terms"): read, search, a shell, writes in the copy, the web; Bash only while
 # `claude mcp list` names no connector of the account's (S0's amendment: a shell could start claude without
@@ -201,6 +261,28 @@ every one whole before you answer:
 {papers}"""
 
 
+# agy takes "put it in the answer itself" for its native write tool: the first real sounding's agy arm wrote once, was
+# denied, and ended SUCCESS with an empty response (council-arms-whole). What the arm delivers is agy's result
+# `response`, so its prompt says that outright; a file written in the copy is deleted with it
+AGY_REPLY = ("\n\nHow you deliver: your answer is the text of your final reply in this conversation, whole, as one "
+             "message. A file you write in your copy is deleted when you end and never read, so never put the answer "
+             "(or any part of it) in one.")
+
+
+# The bound of one arm call, per arm (a caller's --timeout overrides it for every arm). Measured on a real brief of the
+# overhead sounding's size (probes section Y, 2026-11-17, the build Mac): the Claude arm took 1,122 s and the Gemini arm 1,774 s
+# (agy 1.5.9 on gemini-4-carbon-high: 523 s on a three-line script, so a long answer is minutes of tool steps; its second run took 2,414 s and 3000 is 24 % over that), against
+# the 1,200 s every arm had, which also ended the first real sounding's Codex arm at xhigh. The Codex arm's 1,800 s is
+# harness's own ceiling for an unattended research run (harness's RESEARCH_MAX), which it takes whatever the caller asks,
+# its wait for a free slot (COUNCIL_SLOT_WAIT: 600 s by harness's default: 661 s was waited against it, 1,104.5 s against COUNCIL_SLOT_WAIT=900, cause of the overrun not measured) coming out of it, so a Codex turn that waited has that much less of the 1800 s: asking more refuses the arm.
+ARM_TIMEOUT = {"opus": 1800, "codex": 1800, "antigravity": 3000, "antigravity-claude": 3000}
+
+
+def row_timeout(arm, given):
+    """The bound of one arm call: the caller's --timeout when it gave one, else the arm's own (ARM_TIMEOUT), else TIMEOUT."""
+    return given if given is not None else ARM_TIMEOUT.get(arm, TIMEOUT)
+
+
 class Refused(Exception):
     """A refusal before anything was copied: exit 2."""
 
@@ -242,35 +324,50 @@ def jev():
     return gate._jev_module()
 
 
-def judge_home(home):
+def judge_home(home, scoped=False):
     """(main checkout, source name) of HOME, or Refused: not a repo, a confidential scope's repo, or any
-    repo while the registry cannot be read (jev.confidential fails closed on a torn registry)."""
+    repo while the registry cannot be read (jev.confidential fails closed on a torn registry). SCOPED: run and
+    examine, whose confidential judgement is judge_scope's, per arm, over every source at once."""
     if not os.path.isdir(home):
         raise Refused("--home %s is no directory" % home)
     common_dir = git(home, "rev-parse", "--path-format=absolute", "--git-common-dir")
     root = os.path.realpath(os.path.dirname(common_dir))
     source = jev().repo_of(root) or os.path.basename(root)
-    if jev().confidential(source) or jev().confidential(root):
+    if not scoped and (jev().confidential(source) or jev().confidential(root)):
         raise Refused("%s is a confidential scope's repo (or the registry cannot be read): no arm reads it, "
                       "nothing was copied (D2-B: non-confidential scopes only)" % source)
     return root, source
 
 
-def judge_file(path, what):
+def judge_file(path, what, scoped=False):
     """(real path, source) of PATH, whose text goes inline to every arm's vendor: refused when it sits in a
     confidential scope's repo (or the registry cannot be read), as the home is. The source is the repo it
     sits in (jev's repo_of), else its path: every arm vets it as it vets the home (one_arm), so a guarded
-    repo's brief beside an open home needs the owner's quote too (the second landing review's finding 1)."""
+    repo's brief beside an open home needs the owner's quote too (the second landing review's finding 1).
+    SCOPED: as judge_home's."""
     real = os.path.realpath(path)
     if not os.path.isfile(real):
         raise Refused("%s %s is no file" % (what, path))
     src = jev().repo_of(real)
     # by its repo's name and by its path, as judge_home: a scope keyed by a group folder holds the repo by path
     # alone, and its name passes (round 5's code review: a brief under a confidential group folder went inline)
-    if (src and jev().confidential(src)) or jev().confidential(real):
+    if not scoped and ((src and jev().confidential(src)) or jev().confidential(real)):
         raise Refused("%s %s is in a confidential scope's repo (or the registry cannot be read): it would go to "
                       "every arm's vendor" % (what, path))
     return real, src or real
+
+
+def judge_scope(*forms):
+    """F1 for run and examine: bin/jev's council_scope over every form of every source (the home's name and its
+    checkout, the brief's real path and its repo, the draft's, the sources a run recorded), from one read of the
+    registry. All open: a verdict with no scopes. Refused, nothing copied: a torn registry, a source no scope can be
+    named for, or a confidential scope with no allowlist (D2-B as it stood). Otherwise the verdict one_arm asks per
+    arm: the Claude arm passes, a non-Claude arm only where every scope names its provider (and then only on the
+    login named there: reach_why)."""
+    v = jev().council_scope([f for f in forms if f])
+    if v.why:
+        raise Refused("%s; nothing was copied" % v.why)
+    return v
 
 
 def sources_of(*pairs):
@@ -297,12 +394,16 @@ def approvals(pairs):
     return out
 
 
-def fence_root(out, fresh=True):
-    """The run dir, made: outside ~ (fence.probe's cases deny every home's folders, so no box under one would
-    hold), 0700 and marked (the core's fence.box_why, harness's rule over a Codex arm's cwd, reads both)."""
+def root_of(out):
+    """(the scratch root, the run dir's real path) for --out OUT, else a fresh name under COUNCIL_TMP's root."""
     base = os.environ.get("COUNCIL_TMP") or ("/private/tmp" if os.path.isdir("/private/tmp") else "/tmp")
     path = out or os.path.join(base, "council-%s-%04d" % (time.strftime("%Y%m%d-%H%M%S"), random.randrange(10000)))
-    real = os.path.realpath(path)   # judged before anything is made: a refused run leaves no dir
+    return base, os.path.realpath(path)
+
+
+def judge_dir(real, fresh=True):
+    """Refused when the run dir REAL lies in ~ or, FRESH, is a dir that holds something or cannot be listed: the
+    judges fence_root and judge_root share, read only."""
     if under(real, home_dir()):
         raise Refused("the run dir %s is inside ~: no arm's fence holds there (COUNCIL_TMP, --out)" % real)
     try:
@@ -312,6 +413,65 @@ def fence_root(out, fresh=True):
         raise Refused("--out %s cannot be read (%s): a run gets a fresh dir of its own" % (real, e.strerror or e))
     if held:
         raise Refused("--out %s holds something already: a run gets a fresh dir (its copies would be another commit's)" % real)
+
+
+def nearest(path):
+    """PATH, or its nearest ancestor that is there: where makedirs would start writing. One there that is no folder
+    refuses, as makedirs' NotADirectoryError refuses in fence_root (the landing's review: `--out <a file>/sub` read as
+    ready while run refused it)."""
+    while not os.path.lexists(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    if not os.path.isdir(path):
+        raise Refused("%s is there and no folder: nothing can be made under it" % path)
+    return path
+
+
+def judge_root(out):
+    """fence_root's refusals with nothing made, for `run --check`: the run dir (judge_dir), and the ledger of earlier
+    runs read as it stands — one that is there must be this account's own regular file that opens to read, and --out
+    may not lie in or around a path it names; one not there yet needs a scratch root this account may write (or one
+    makedirs would make). Never creates the ledger, the root or the dir (the build review's round 1). The run dir must be
+    one fence_root can make this account's: a dir there already is this account's, else the nearest folder that is
+    there may be written (round 2)."""
+    base, real = root_of(out)
+    judge_dir(real)
+    if os.path.lexists(real):
+        if not os.path.isdir(real) or os.stat(real).st_uid != os.getuid():
+            raise Refused("the run dir %s cannot be made this account's alone (it is there, and not this account's "
+                          "own folder)" % real)
+    elif not os.access(nearest(real), os.W_OK | os.X_OK):
+        raise Refused("the run dir %s cannot be made this account's alone (%s is not writable)" % (real, nearest(real)))
+    ledger = os.path.join(base, ".council-runs-%d" % os.getuid())
+    try:
+        st = os.lstat(ledger)
+    except FileNotFoundError:
+        st = None
+    except OSError as e:
+        raise Refused("the ledger of earlier runs %s cannot be read (%s): no run starts without it" % (ledger, e.strerror or e))
+    if st is None:
+        if not os.access(nearest(base), os.W_OK | os.X_OK):
+            raise Refused("the ledger of earlier runs %s cannot be made (%s is not writable): no run starts without it"
+                          % (ledger, nearest(base)))
+        return real
+    if st.st_uid != os.getuid() or not stat.S_ISREG(st.st_mode):
+        raise Refused("the ledger of earlier runs %s is not this account's own file: no run starts" % ledger)
+    try:
+        if not os.access(ledger, os.R_OK | os.W_OK):   # fence_root opens it O_RDWR to append the new run
+            raise PermissionError(13, "not readable and writable")
+        with open(ledger, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        raise Refused("the ledger of earlier runs %s cannot be opened (%s): no run starts without it" % (ledger, e.strerror or e))
+    if any(under(real, u) or under(u, real) for u in raw.decode("utf-8", "replace").split("\0") if u):
+        raise Refused("--out %s held an earlier council run, or lies in or around one: a run gets a path no run used" % real)
+    return real
+
+
+def fence_root(out, fresh=True):
+    """The run dir, made: outside ~ (fence.probe's cases deny every home's folders, so no box under one would
+    hold), 0700 and marked (the core's fence.box_why, harness's rule over a Codex arm's cwd, reads both)."""
+    base, real = root_of(out)   # judged before anything is made: a refused run leaves no dir
+    judge_dir(real, fresh)
     # a path an earlier run used, emptied or deleted since, is refused too: an arm that outlived it (a `setsid` escapes
     # the group kill) keeps its seatbelt's write rule on that path, so a new box there is its to write (round 5's
     # second review, a live probe). The ledger sits in the scratch root, which a restart empties as it ends every
@@ -361,7 +521,14 @@ def drop_boxes(run_dir, phase=None):
              glob.glob(os.path.join(run_dir, "*", "*", "box")) + [os.path.join(run_dir, "review", "box")])
     for p in boxes:
         if os.path.isdir(p) and not os.path.islink(p):
-            fence.drop_box(p)
+            fence.drop_box(p, shared=True)
+    # the way open_way put on the arm's folder, its phase's and the run dir, taken off again once the verb's arms are
+    # all done (one arm's end would cut the way of another of the same user still running)
+    for f in (glob.glob(os.path.join(run_dir, phase, "*", fence.BOX_USER)) if phase else
+              glob.glob(os.path.join(run_dir, "*", "*", fence.BOX_USER)) + glob.glob(os.path.join(run_dir, "review", fence.BOX_USER))):
+        user = fence.box_user(os.path.join(os.path.dirname(f), "box"))
+        if user:
+            fence.close_way(os.path.dirname(f), user, run_dir)
 
 
 # the copy's own vendor config: a CLI started in it would load it (F3's flags turn most of it off, but a shell can
@@ -604,7 +771,8 @@ CLAUDE_TOKEN_VARS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 
 def claude_token(cfg):
     """The caller's own login token, which the Claude arm keeps when there is no --claude-config (dispatch pairs a
-    run's config dir with it), else None: the arm's credential is then the dir's, copied into its scratch home."""
+    run's config dir with it), else None: the arm's credential is then the dir's, copied into its scratch home, or on a
+    token row's home its `.oauth-token` (fence's _home_claude, the core's token_login_env)."""
     if cfg:
         return None
     # on the pipe reexec_clean read (fence.PIPED), never in this process's environment, where an arm would read it
@@ -665,16 +833,40 @@ def codex_bin():
     return os.environ.get("HARNESS_CODEX") or "codex"   # the codex bin/harness runs
 
 
+OLD_CORE = "the core predates one-sandbox S4 (no vendorbox seatbelt or listing): update the regatta plugin"
+
+
+def _vendorbox():
+    """The core's vendorbox (the launcher every arm's box is composed in, with this file's fence; one-sandbox S4),
+    loaded at first use, so an older installed core still runs council's other verbs, as _core_load lets it: a core
+    without S4's parts (vendorbox's listing and Box.seatbelt, fence's mcp_servers) refuses the arm that needs them."""
+    try:
+        import vendorbox
+    except ImportError:
+        raise Refused(OLD_CORE)
+    if not (hasattr(vendorbox, "listing") and hasattr(getattr(vendorbox, "Box", None), "seatbelt")
+            and hasattr(fence, "mcp_servers") and hasattr(fence, "CLAUDE_MCP_TIMEOUT")):
+        raise Refused(OLD_CORE)
+    return vendorbox
+
+
+def _vendorbox_refused():
+    """vendorbox's own refusal, for an except clause: council's Refused where vendorbox never loaded."""
+    vb = sys.modules.get("vendorbox")
+    return getattr(vb, "Refused", Refused)
+
+
 def codex_login(env=None):
     """`codex login status`'s first line (\\"Logged in using ChatGPT\\"), read back under ENV (the arm's scratch
     CODEX_HOME: the login it signs in with); "unknown" when it says nothing."""
     try:
-        r = subprocess.run([fence.install_of(codex_bin())[0], "login", "status"], capture_output=True, text=True,
-                           timeout=20, env=env or caller_env(), stdin=subprocess.DEVNULL)
-        line = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
-        return line[0][:80] if r.returncode == 0 and line else "unknown"
-    except (OSError, subprocess.TimeoutExpired):
+        vb = _vendorbox()
+    except Refused:
         return "unknown"
+    out, _ = vb.listing([fence.install_of(codex_bin())[0], "login", "status"], env or caller_env(), timeout=20,
+                        both=True)
+    line = (out or "").strip().splitlines()
+    return line[0][:80] if line else "unknown"
 
 
 def claude_bin():
@@ -694,6 +886,39 @@ def override(var):
 def harness_bin():
     sib = os.path.join(os.path.dirname(WHARF), "wharf-runs", "bin", "harness")
     return override("COUNCIL_HARNESS") or (sib if os.path.isfile(sib) else str(common.tool("harness") or "harness"))
+
+
+def renderrelay_bin():
+    """Find renderrelay.py as harness is found; None when wharf-runs is not installed (arms run with no relay)."""
+    ov = override("COUNCIL_RENDER_RELAY")
+    if ov is not None:
+        return ov if ov and os.path.isfile(ov) else None
+    sib = os.path.join(os.path.dirname(WHARF), "wharf-runs", "bin", "renderrelay.py")
+    if os.path.isfile(sib):
+        return sib
+    found = common.tool("renderrelay.py")
+    return str(found) if found and os.path.isfile(str(found)) else None
+
+
+_RENDERRELAY, _RENDERRELAY_LOCK = {}, threading.Lock()
+
+
+def arm_broker(user):
+    """The render broker for an arm running as its own macOS user, or None (runner's road, no wharf-runs, or no
+    headless shell installed)."""
+    if not user:
+        return None
+    p = renderrelay_bin()
+    if not p:
+        return None
+    key = os.path.realpath(p)
+    with _RENDERRELAY_LOCK:
+        rr = _RENDERRELAY.get(key)
+        if rr is None:
+            rr = common.load_source("council_renderrelay", p)
+            _RENDERRELAY[key] = rr
+    binary = rr.arm_chrome()
+    return rr.arm_broker(binary) if binary else None
 
 
 VERSION_RE = re.compile(r"\d+\.\d+")
@@ -729,35 +954,15 @@ def stub_env(var):
     return {k: v for k, v in os.environ.items() if k.startswith(STUB)} if os.environ.get(var) else {}
 
 
-class Fenced:
-    """One arm's fence, for the length of its CLI call: the proxy (its door, which withdraws CRED at the first
-    connection it allows to the vendor: F7), the profile over its box, the probe run on that profile before
-    anything starts (F4: failing closed), and the arm's environment. Built in the arm's dir D, beside the box: the
-    profile and the proxy's log are the caller's, never the arm's to write."""
-
-    def __init__(self, cli, d, box, home_env, ro, binary, research, extra, cred):
-        self.cli, self.d, self.box = cli, d, box
-        self.real, inst = fence.install_of(binary)
-        self.proxy = fence.Proxy(fence.VENDOR_HOSTS[cli], research=research, log=os.path.join(d, "proxy.jsonl"),
-                                 on_vendor=cred.withdraw)
-        port = self.proxy.start()
-        try:
-            self.profile = fence.write_profile(os.path.join(d, "arm.sb"), fence.profile(box, port, reads=[inst], ro=ro))
-            bad = fence.probe(self.profile, box, port, ro=ro, holders=fence.stand_in_holders(binary, cli))
-        except Exception:
-            self.proxy.stop()
-            raise
-        if bad:
-            self.proxy.stop()
-            raise fence.FenceError("the seatbelt does not hold: %s" % "; ".join(bad)[:400])
-        self.env = fence.arm_env(cli, box, port, home_env, extra=extra, path_first=inst)
-
-    def argv(self, args):
-        return fence.wrap([self.real] + list(args), self.profile)
-
-    def close(self):
-        self.proxy.stop()
-        return {"proxy": [{k: v for k, v in x.items() if k in ("host", "port", "ok", "why")} for x in self.proxy.decisions][:100]}
+def arm_box(cli, tree, user=None, broker=None):
+    """One arm's box (the core's vendorbox, the launcher every vendor turn's box is composed in): the CLI in its copy
+    TREE, on the seatbelt with the proxy its one door and the login withdrawn there, as USER (fence.arm_user's) or the
+    runner (None), its folders council's own (no temp folder of the box's). Made with this file's fence, so a suite that
+    stands in for one of its calls reaches the box too. Its seatbelt() is the wall the arm runs in, raised in Fenced's
+    old order; its wrap() the CLI's argv under it; its close() shuts the door, and net() reads what it decided."""
+    vb = _vendorbox()
+    return vb.Box(vb.Spec(cli, tree, tree_kind="copy", user=user, wall="seatbelt", door="proxy",
+                          login="withdrawn", temp=None, broker=broker), fence=fence)
 
 
 def _holds(cred, obj):
@@ -806,8 +1011,12 @@ def judge_f7(out, cred, first, d, box, files=()):
     return out
 
 
-def kill_group(p):
-    """SIGKILL to P's process group (it leads one: start_new_session), then reap P. Never raises."""
+def kill_group(p, user=None):
+    """SIGKILL to P's process group (it leads one: start_new_session), then reap P. Never raises. USER: the arm's own
+    user, whose processes in the group the runner's killpg never reaches (it kills their sudo alone, probe U1), so
+    the kill goes as that user first."""
+    if user and group_left(p.pid):
+        fence.kill_as(user, p.pid)
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except OSError:
@@ -818,7 +1027,20 @@ def kill_group(p):
         pass
 
 
-def run_cli(argv, stdin, cwd, env, log, timeout, fds=()):
+def group_left(pgid):
+    """Whether process group PGID still has a member: signal 0 is ESRCH for an empty group, EPERM where only another
+    user's processes are left (the arm's own user's). A sudo kill only then: an arm that ended with its group starts
+    none (the landing review's S2)."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def run_cli(argv, stdin, cwd, env, log, timeout, fds=(), user=None):
     """ARGV with STDIN (and FDS, a login's pipe), its stdout into LOG (the CLI's own log: F5 reads it), its stderr's
     tail returned; the exit code, or None on a timeout."""
     with open(log, "w") as out, open(log + ".err", "w") as err:
@@ -833,28 +1055,35 @@ def run_cli(argv, stdin, cwd, env, log, timeout, fds=()):
         except subprocess.TimeoutExpired:
             code = None
         finally:
-            kill_group(p)
+            kill_group(p, user)
     with open(log + ".err") as f:
         tail = f.read().strip().splitlines()
     return code, (tail[-1][:300] if tail else "")
 
 
-def run_claude(rec, row, prompt, d, box, timeout, cfg, research):
+def run_claude(rec, row, prompt, d, box, timeout, cfg, research, user=None):
     """The Claude arm (F3's Claude column): `claude -p` in its copy under the seatbelt, from a scratch config dir
     holding no login — the login goes on a pipe the CLI drains (F7: fence.CLAUDE_FD) — its tools on (Bash only
-    while `claude mcp list` names no connector), the stream-json log read back (F5)."""
+    while `claude mcp list` names no connector), the stream-json log read back (F5). USER: one_arm's fence.arm_user,
+    the macOS user it runs as (its builder user, council-arm-users), else the runner; on that road the login reaches
+    the pipe through stdin (fence.pipe_argv), as sudo closes every other descriptor."""
     copy = os.path.join(box, "copy")
+    rec.update(user=user or fence._user(), own_user=bool(user))   # the macOS user it runs as (ran_as)
     rec["login"] = claude_login(cfg)
     rec["version"] = cli_version(claude_bin())
     home_env, ro, cred = fence.arm_home("claude", box, cfg, token_env=claude_token(cfg), until=time.time() + timeout)
+    cred.user = user   # F7's scan reads what the arm's user wrote as that user (fence.read_arm_file)
     extra = stub_env("COUNCIL_CLAUDE")
     real, inst = fence.install_of(claude_bin())
+    vb = _vendorbox()
     var, fd = cred.open_pipe()
     try:
-        servers, why = fence.claude_mcp(fence.arm_env("claude", box, None, home_env, extra=dict(extra, **{var: str(fd)}),
-                                                      path_first=inst), real, cwd=copy, fds=(fd,))
+        out, why = vb.listing([real, "mcp", "list"], fence.arm_env("claude", box, None, home_env,
+                                                                  extra=dict(extra, **{var: str(fd)}), path_first=inst),
+                              cwd=copy, timeout=fence.CLAUDE_MCP_TIMEOUT, fds=(fd,))
     finally:
         os.close(fd)
+    servers, why = fence.mcp_servers(out) if out is not None else (None, why)
     if servers is None:
         # the listing did not read, or held a line the gate cannot read: the arm is refused, never run without Bash
         # beside connectors no one saw (round 2)
@@ -864,21 +1093,37 @@ def run_claude(rec, row, prompt, d, box, timeout, cfg, research):
     agent = {"principal-arm": {"description": "One blind arm of a council: a complete design from its own copy.",
                                "prompt": "You are one arm of a council. Work in the current directory, a copy of your "
                                          "own; never outside it. Answer with the paper the user asks for, in Markdown."}}
-    f = Fenced("claude", d, box, home_env, ro, claude_bin(), research, extra, cred)
-    log = os.path.join(d, "claude.jsonl")
-    open(log, "w").close()   # an earlier examine's log is never the first tool call's (round 4)
-    first = fence.FirstTool("claude", log, cred)
-    var, fd = cred.open_pipe()
-    try:
-        argv = f.argv(["-p", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}', "--setting-sources", "user",
-                       "--tools", ",".join(tools), "--allowedTools", ",".join(tools), "--no-session-persistence",
-                       "--output-format", "stream-json", "--verbose", "--agents", json.dumps(agent), "--agent", "principal-arm",
-                       *gate.claude_flags(row)])
-        code, tail = run_cli(argv, prompt, copy, dict(f.env, **{var: str(fd)}), log, timeout, fds=(fd,))
-    finally:
-        os.close(fd)
-        rec["net"] = f.close()
-        first.stop()
+    with arm_box("claude", copy, user, broker=arm_broker(user)) as vb:
+        env = vb.seatbelt(box, d, claude_bin(), home_env, ro=ro, extra=extra, research=research, on_vendor=cred.withdraw,
+                          trigger=fence.SIGNIN_HOSTS.get("claude"), top=os.path.dirname(os.path.dirname(d)))
+        log = os.path.join(d, "claude.jsonl")
+        open(log, "w").close()   # an earlier examine's log is never the first tool call's (round 4)
+        first = fence.FirstTool("claude", log, cred)
+        args = ["-p", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}', "--setting-sources", "user",
+                "--tools", ",".join(tools), "--allowedTools", ",".join(tools), "--no-session-persistence",
+                "--output-format", "stream-json", "--verbose", "--agents", json.dumps(agent), "--agent", "principal-arm",
+                *gate.claude_flags(row)]
+        try:
+            if user:
+                # the login ahead of the prompt on stdin, for the trampoline to put on a pipe (sudo passes no other fd)
+                var, data = cred.pipe
+                try:
+                    head = data.decode("ascii")
+                except UnicodeDecodeError:
+                    raise fence.FenceError("the Claude login is not ASCII: it cannot go on stdin ahead of the prompt")
+                code, tail = run_cli(vb.wrap([vb.real] + args, pipe=(var, data)), head + prompt, copy, env, log, timeout,
+                                     user=user)
+            else:
+                var, fd = cred.open_pipe()
+                try:
+                    code, tail = run_cli(vb.wrap([vb.real] + args), prompt, copy, dict(env, **{var: str(fd)}), log, timeout,
+                                         fds=(fd,))
+                finally:
+                    os.close(fd)
+        finally:
+            vb.close()
+            rec["net"] = {"proxy": vb.net()}
+            first.stop()
     return judge_f7(claude_result(rec, code, tail, log, tools, timeout), cred, first, d, box)
 
 
@@ -905,17 +1150,21 @@ def claude_result(rec, code, tail, log, tools, timeout):
 
 
 def run_codex(rec, row, prompt_for, d, box, timeout, home, council_id, name="council", quote=None, research=False,
-              review=None):
+              review=None, user=None):
     """The Codex arm through bin/harness's research mode, which starts codex under the seatbelt (fence.wrap) from
     the box's scratch CODEX_HOME, its shell on, in its copy (a review: the box's two-commit repo). harness runs the
     proxy, so it withdraws the login (F7) and reads it at the first tool call; the scan of what the arm left is
     here, where the login's strings are. F5 reads codex's own events."""
     home_env, _, cred = fence.arm_home("codex", box)
+    # USER: one_arm's fence.arm_user, handed to harness, which starts codex as it and refuses where its own read of the
+    # road differs (council-arm-users); F7's scan reads what that user wrote as it
+    rec.update(user=user or fence._user(), own_user=bool(user))
+    cred.user = user
     real, inst = fence.install_of(codex_bin())
     rec["version"] = cli_version(codex_bin())
     rec["login"] = codex_login(fence.arm_env("codex", box, None, home_env, extra=stub_env("HARNESS_CODEX"), path_first=inst))
     cwd, prompt = os.path.join(box, "repo" if review else "copy"), prompt_for.get("copy")
-    out = codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review)
+    out = codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=user)
     native = out.pop("native", None) or {}
     cr = native.get("credential") if isinstance(native.get("credential"), dict) else {}
     cred.withdrawn = cr.get("withdrawn")
@@ -925,17 +1174,29 @@ def run_codex(rec, row, prompt_for, d, box, timeout, home, council_id, name="cou
     return judge_f7(out, cred, first, d, box, files=native.get("files") or ())
 
 
-def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review):
-    """One harness research run: the arm's record, its harness native record under "native"."""
+def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=None):
+    """One harness research run: the arm's record, its harness native record under "native". USER: the arm's own
+    macOS user, or None (the runner's road): passed as --arm-user (`-` for the runner's)."""
     pf = os.path.join(d, "prompt.md")
     if not review:
         write(pf, prompt)
     # the turn's deadline on this clock, handed to harness: its start lock's and the cap's waits come out of it,
     # so harness returns within this call's bound below (finding 11)
     deadline = time.time() + int(timeout)
+    # the slot wait's bound (council-codex-slot): harness's default, or COUNCIL_SLOT_WAIT seconds (0: no wait); a value
+    # that is not a finite number >= 0 refuses the arm, never a silent default wait (the finish review)
+    slot_wait = os.environ.get("COUNCIL_SLOT_WAIT")
     argv = [sys.executable, harness_bin(), "run", "--harness", "codex", "--mode", "research", "--repo", home,
-            "--cwd", cwd, "--timeout", str(int(timeout)), "--deadline", "%.3f" % deadline, "--council", council_id,
-            "--name", name, "--json"]
+            "--cwd", cwd, "--timeout", str(int(timeout)), "--deadline", "%.3f" % deadline, "--wait-slot"]
+    if slot_wait is not None and slot_wait.strip() != "":
+        try:
+            w = float(slot_wait)
+        except ValueError:
+            w = float("nan")
+        if not math.isfinite(w) or w < 0:
+            return dict(rec, state="refused", why="COUNCIL_SLOT_WAIT is not a number of seconds >= 0: %r" % slot_wait)
+        argv.append("0" if w == 0 else "%g" % w)   # -0 would print "-0" (the finish review)
+    argv += ["--council", council_id, "--name", name, "--arm-user", user or fence.RUNNER_ROAD, "--json"]
     argv += ["--review", review] if review else ["--prompt-file", pf]
     if research:
         argv.append("--web")
@@ -956,21 +1217,31 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
         res = None
     if not isinstance(res, dict):
         tail = (p.stderr or p.stdout).strip().splitlines()
-        return dict(rec, state="refused" if p.returncode == 2 else "failed",
-                    why="harness research run (exit %d): %s" % (p.returncode, tail[-1] if tail else "no output"))
+        why = "harness research run (exit %d): %s" % (p.returncode, tail[-1] if tail else "no output")
+        m = re.search(r"\(waited ([0-9.]+) s\)", why)
+        out = dict(rec, state="refused" if p.returncode == 2 else "failed", why=why)
+        if m:
+            out["waited"] = float(m.group(1))
+        return out
     native = res.get("native") if isinstance(res.get("native"), dict) else {}
     rec = dict(rec, native=native)
+    if native.get("waited") is not None:
+        rec["waited"] = native["waited"]
     rec["raw"] = {k: res.get(k) for k in ("session_id", "state", "model", "effort")}
-    rec["raw"].update(events=native.get("events"), end_reason=native.get("end_reason"), turns=native.get("turns"))
+    # the effort the arm's command sent (harness codex: effort_run, under wharf-runs/codex-effort-max), kept on the
+    # record itself: one_arm moves `raw` to raw.json, so the Receipt (asked_seen) never sees it there
+    rec["effort_sent"] = res.get("effort")
+    rec["raw"].update(events=native.get("events"), end_reason=native.get("end_reason"), turns=native.get("turns"),
+                      waited=native.get("waited"))
     usage = native.get("usage") if isinstance(native.get("usage"), dict) else {}
     rec["cost"] = {"tokens": sum(v for k, v in usage.items() if k in ("input_tokens", "output_tokens") and isinstance(v, (int, float))) or None,
                    "usage": usage, "provider": "openai", "plan": True,
                    "by": "codex exec review" if review else "codex exec"}
     rec["observed"]["by"] = "codex exec"   # its --json events name neither the model nor the effort
     r = fence.record("codex", native.get("events"), research=research)
-    rec["record"] = fence.clean(dict(r, result=None))
+    rec["record"] = fence.clean(dict(r, result=None, waited=native.get("waited")))
     if native.get("net"):
-        rec["net"] = {"proxy": native["net"]}   # the shape Fenced.close() gives the other arms, which the Receipt reads
+        rec["net"] = {"proxy": native["net"]}   # the shape the other arms' boxes give (Box.net()), which the Receipt reads
     if not r["readable"]:
         return dict(rec, state="failed", why="codex's events %s do not read: no record (F5)" % native.get("events"))
     if r["bad"]:
@@ -983,31 +1254,39 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
     return dict(rec, state="ok", text=text)
 
 
-def run_agy(rec, row, prompt, d, box, timeout, research):
+def run_agy(rec, row, prompt, d, box, timeout, research, user=None):
     """The Gemini arm (F3's agy column): agy in its copy under the seatbelt, from a scratch HOME with a per-run
     keychain holding agy's item alone (P3) and our PreToolUse hook as the only one, its tools on
     (`--dangerously-skip-permissions`: headless agy auto-denies every tool otherwise), the stream read back (F5:
     a step outside our hook's allowlist that the hook did not deny fails the arm). The prompt goes on stdin as one
-    stream-json message, never in argv (`ps` shows argv to every account)."""
+    stream-json message, never in argv (`ps` shows argv to every account). Where the config names one, agy runs as a
+    macOS user of its own (fence.arm_user), the OS's wall beside the seatbelt; rec["user"] says which."""
     copy = os.path.join(box, "copy")
+    # USER: one_arm's fence.arm_user, read once there, so the fences verdict that gated the arm is this road's
+    rec.update(user=user or fence._user(), own_user=bool(user))
     home_env, ro, cred = fence.arm_home("agy", box, research=research)
-    f = Fenced("agy", d, box, home_env, ro, agy_bin(), research, stub_env("COUNCIL_AGY"), cred)
-    rec["login"] = "unknown"   # agy names no account: its /usage and /quota answer limits only (1.4.8)
-    rec["version"] = cli_version(agy_bin())
-    log = os.path.join(d, "agy.jsonl")
-    argv = ["--dangerously-skip-permissions", "--print-timeout", "%ds" % int(timeout), "--disable-slash-commands",
-            "--input-format", "stream-json", "--output-format", "stream-json"]
-    if row.get("model"):
-        argv += ["--model", row["model"]]
-    argv.append("-p=")
-    msg = json.dumps({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}})
-    open(log, "w").close()   # an earlier examine's log is never the first tool call's (round 4)
-    first = fence.FirstTool("agy", log, cred)
-    try:
-        code, tail = run_cli(f.argv(argv), msg + "\n", copy, f.env, log, timeout + 60)
-    finally:
-        rec["net"] = f.close()
-        first.stop()
+    cred.user = user   # its login withdrawn as that user (fence.Credential.withdraw)
+    with arm_box("agy", copy, user, broker=arm_broker(user)) as vb:
+        env = vb.seatbelt(box, d, agy_bin(), home_env, ro=ro, extra=stub_env("COUNCIL_AGY"), research=research,
+                          on_vendor=cred.withdraw, trigger=fence.SIGNIN_HOSTS.get("agy"),
+                          top=os.path.dirname(os.path.dirname(d)))
+        rec["login"] = "unknown"   # agy names no account: its /usage and /quota answer limits only (1.4.8)
+        rec["version"] = cli_version(agy_bin())
+        log = os.path.join(d, "agy.jsonl")
+        argv = ["--dangerously-skip-permissions", "--print-timeout", "%ds" % int(timeout), "--disable-slash-commands",
+                "--input-format", "stream-json", "--output-format", "stream-json"]
+        if row.get("model"):
+            argv += ["--model", row["model"]]
+        argv.append("-p=")
+        msg = json.dumps({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}})
+        open(log, "w").close()   # an earlier examine's log is never the first tool call's (round 4)
+        first = fence.FirstTool("agy", log, cred)
+        try:
+            code, tail = run_cli(vb.wrap([vb.real] + argv), msg + "\n", copy, env, log, timeout + 60, user=user)
+        finally:
+            vb.close()
+            rec["net"] = {"proxy": vb.net()}
+            first.stop()
     return judge_f7(agy_result(rec, code, tail, log, timeout, research), cred, first, d, box)
 
 
@@ -1032,8 +1311,19 @@ def agy_result(rec, code, tail, log, timeout, research=False):
     if r["bad"]:
         return dict(rec, state="failed", why="the record (F5): %s" % r["bad"][0])
     text = res.get("response") or ""
+    up = r.get("upstream") or {}
+    # an upstream error agy got past (issue [council-user-road] (11): a 503 at step 22, a whole answer after it, and still
+    # `status: ERROR`): the run's LAST step is a reply that stands after the error's step (F5's upstream.ended_on_reply),
+    # the response is not empty, and agy did not run to its own print-timeout (an ERROR at the deadline is a cut answer)
+    cut = isinstance(res.get("duration_seconds"), (int, float)) and res["duration_seconds"] >= timeout - 15
+    recovered = bool(up.get("ended_on_reply")) and not cut
     if res.get("status") != "SUCCESS":
-        return dict(rec, state="failed", why="agy status %s%s" % (res.get("status"), ": %s" % str(res["error"])[:200] if res.get("error") else ""))
+        err = ": %s" % str(res["error"])[:200] if res.get("error") else ""
+        if res.get("status") == "ERROR" and recovered and text.strip():
+            rec["recovered"] = True   # a flag only: agy's own error line stays in raw, which F7 scrubs
+            return dict(rec, state="ok", text=text)
+        return dict(rec, state="failed", why="agy status %s%s%s" % (
+            res.get("status"), err, "; a reply stood after it but the response is empty" if recovered and not text.strip() else ""))
     if not text.strip():
         # probe 6: an answer that ends SUCCESS with nothing said is a failed arm, never a blank row
         return dict(rec, state="failed", why="agy answered SUCCESS with an empty response%s"
@@ -1041,15 +1331,21 @@ def agy_result(rec, code, tail, log, timeout, research=False):
     return dict(rec, state="ok", text=text)
 
 
-def reach_why(provider, home, commit, paths=()):
+def reach_why(provider, home, commit, paths=(), login=None, holds=None):
     """Why PROVIDER's arm (a non-Claude vendor) may not take this run's text, or None: the starts every other vendor's
     road asks (harness's guard), which council's Codex and agy arms skipped (the fourth landing review, finding 2) —
     the core's vendor fence on the home and each file sent inline (a confidential or guarded repo's text goes only to
     a login its tenant owns), then its spawn gate on the caller's folders (a caller inside a confidential scope hands
-    the arm a brief no review read, wherever the file sits: /private/tmp too). Fails closed."""
+    the arm a brief no review read, wherever the file sits: /private/tmp too). Fails closed. LOGIN: the login the
+    scope's allowlist names (judge_scope); account pick must name that one for every path the vendor fence names (a
+    confidential scope's or the guarded list's) and every path HOLDS says an allowlisted scope holds (judge_scope's
+    verdict's holds: by its path, its repo's name, a home's name), where the fence alone may name none. A path
+    neither names (a brief in /private/tmp, which no scope holds and whose pick may name another login) is judged
+    as before."""
     try:
         for p in [home] + [x for x in paths if x]:
-            why = common.vendor_refusal(p, provider, account=account_tool() or None)
+            kw = {"login": login, "pin_unfenced": bool(holds and holds(p))} if login is not None else {}
+            why = common.vendor_refusal(p, provider, account=account_tool() or None, **kw)
             if why:
                 return why
     except Exception as e:   # noqa: BLE001 — a fence that cannot be asked holds the arm
@@ -1064,6 +1360,9 @@ def commit_branch(home, commit):
     return next((h for h in heads if h != "main"), None) or (heads[0] if heads else "")
 
 
+NOTICE_ON = [False]   # set where arms start (run_fan, examine, review): only those file the override notice (override-intent S1)
+
+
 def spawn_why(home, commit, provider="claude"):
     """The core's spawn gate on the caller's folders, for every arm, Claude's too (round 1: dispatch judges every
     start, and a confidential caller's brief reached a Claude login with no review): why not, or None."""
@@ -1075,16 +1374,45 @@ def spawn_why(home, commit, provider="claude"):
         return "the spawn gate could not be asked (%s: %s): no %s arm starts" % (type(e).__name__, e, provider)
     if v.why:
         return "a %s arm out of a confidential scope with no review that vouches for its brief: %s" % (provider, v.why)
+    if v.override:   # the owner's override of the judge, named once (override-intent S1); the arm goes on. Filed on
+        # the run road alone (run_fan): `run --check` makes nothing. The core answers every arm's thread from one filing
+        print("council: %s" % common.override_notice(home, v.override, branch, "council", dry=not NOTICE_ON[0]), file=sys.stderr)
     return None
 
 
-def vet_all(row, sources, approved):
+def vet_all(row, sources, approved, allowlisted=False):
     """The vendor's quote when any of SOURCES needs one (the home, the brief, the draft), else None; GateError
-    when one is needed and missing."""
+    when one is needed and missing. ALLOWLISTED: every confidential source's scope names this arm's provider
+    (judge_scope), which stands for the owner's yes on the confidential part; a guarded source keeps its quote."""
     quote = None
     for s in sources:
-        quote = gate.vet(row, s, approved) or quote
+        quote = (gate.vet(row, s, approved, allowlisted=True) if allowlisted else gate.vet(row, s, approved)) or quote
     return quote
+
+
+def judge_trees(repo, commits):
+    """Refused when any of COMMITS' trees ([(branch, subject, sha)]) holds what the secrets guard closes to agents (a
+    vault folder, an env file), named by path, never by content; read from git's tree alone, nothing copied."""
+    # every tree that enters the box, judged by its paths before a byte is copied: the review's repo keeps the
+    # merge base's tree in .git beside HEAD's, so an env file only the base holds reaches the vendor through
+    # `git show` (the fourth landing review, finding 4)
+    hits = []
+    for _, label, sha in commits:
+        names = []
+        for ent in (git(repo, "ls-tree", "-r", "-z", "--full-tree", sha, check=False) or "").split("\0"):
+            meta, tab, p = ent.partition("\t")
+            if not tab:
+                continue
+            names.append(p)
+            # a link or a gitlink is a leaf here and a folder in the checkout (a link to one, the empty dir a
+            # submodule leaves), where leave_paths names it a vault folder after the copy: judged here, before it
+            # (the landing's review)
+            if meta.split(" ", 1)[0] in ("120000", "160000") and fence.fold(p.rsplit("/", 1)[-1]) in fence.VAULT_FOLDERS:
+                hits.append(("%s (%s)" % (p, label), "a vault folder the secrets guard closes"))
+        hits += [("%s (%s)" % (p, label), why) for p, why in fence.leave_names(names)]
+    if hits:
+        raise Refused("the commit holds what the secrets guard closes to agents, so no vendor gets it: %s"
+                      % "; ".join("%s (%s)" % h for h in hits[:5]))
 
 
 def box_copy(box, repo, commits, dest="copy", keep_git=False):
@@ -1092,16 +1420,7 @@ def box_copy(box, repo, commits, dest="copy", keep_git=False):
     secrets guard's paths looked for in it (what may not leave): a vault folder or an env file in the tree refuses
     the arm (Refused), named by path, never by content. (the work dir, the new commits, the vendor config stripped)."""
     work = os.path.join(box, dest)
-    # every tree that enters the box, judged by its paths before a byte is copied: the review's repo keeps the
-    # merge base's tree in .git beside HEAD's, so an env file only the base holds reaches the vendor through
-    # `git show` (the fourth landing review, finding 4)
-    hits = []
-    for _, label, sha in commits:
-        names = git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sha, check=False) or ""
-        hits += [("%s (%s)" % (p, label), why) for p, why in fence.leave_names(names.split("\0"))]
-    if hits:
-        raise Refused("the commit holds what the secrets guard closes to agents, so no vendor gets it: %s"
-                      % "; ".join("%s (%s)" % h for h in hits[:5]))
+    judge_trees(repo, commits)
     made, stripped = git_copy(repo, commits, work, keep_git=keep_git)
     hits = fence.leave_paths(work)
     if hits:
@@ -1119,28 +1438,58 @@ def write_papers(box, papers):
         write(os.path.join(d, "%s.md" % label), text)
 
 
-def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout, cfg, council_id, phase, paths=(),
-            research=False, fences=False):
-    """Vet (every source), judge tenancy (the Claude arm: the home's checkout and PATHS), then the arm in its box:
-    <run>/<phase>/<arm>/box, the copy, the scratch home and tmp, removed when the arm ends (fence.drop_box); the
-    prompt, the paper, the CLI's log, the proxy's log and the profile beside it, the caller's."""
+def arm_gates(row, rec, sources, approved, home, commit, cfg, paths=(), fences=False, allow=None):
+    """(why, arm_user): why the arm of ROW is refused before its box, else None — the allowlist (ALLOW, judge_scope's
+    verdict), the vet (every source; its quote into REC), the Claude arm's tenancy and spawn gate or another vendor's
+    fence (on the allowlisted login), the seatbelt, the arm's own user and the last fences verdict, in that order.
+    Reads only, makes nothing: one_arm asks it before its box (`run --dry` stops there), and `run --check` asks it
+    alone (the principal-preflight brief: the same refusals as run, nothing copied)."""
+    scoped = bool(allow and allow.scopes)
+    if allow is not None:
+        why = allow.refusal(row["provider"])
+        if why:
+            return why, None
+        if scoped:
+            rec["allowlist"] = {"scopes": allow.scopes, "login": allow.login(row["provider"]) or None}
     try:
-        quote = vet_all(row, sources, approved)
+        quote = vet_all(row, sources, approved, allowlisted=scoped)
     except gate.GateError as e:
-        return dict(rec, state="refused", why=str(e))
+        return str(e), None
     if quote:
         rec["approved"] = quote
     if row["provider"] == "claude":
-        why = tenancy_why(cfg, [home] + [p for p in paths if p]) or spawn_why(home, prompt_for["commit"])
+        why = tenancy_why(cfg, [home] + [p for p in paths if p]) or spawn_why(home, commit)
     else:
-        why = reach_why(row["provider"], home, prompt_for["commit"], paths)
+        why = reach_why(row["provider"], home, commit, paths,
+                        login=allow.login(row["provider"]) if scoped else None, holds=allow.holds if scoped else None)
     if why:
-        return dict(rec, state="refused", why=why)
+        return why, None
     if not fence.available():
-        return dict(rec, state="refused", why=NO_SEATBELT % sys.platform)
-    why = None if fences else fences_why(CLI_OF.get(row["provider"]))
+        return NO_SEATBELT % sys.platform, None
+    # the arm's own macOS user, resolved once: the fences verdict below and the arm itself take the same road, whatever
+    # the key says by the time the arm starts (the build review's round 1)
+    try:
+        arm_user = fence.arm_user(CLI_OF.get(row["provider"]))
+    except fence.FenceError as e:
+        return "no fence: %s" % e, None
+    why = None if fences else fences_why(CLI_OF.get(row["provider"]), own_user=bool(arm_user))
+    return why, arm_user
+
+
+def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout, cfg, council_id, phase, paths=(),
+            research=False, fences=False, allow=None, dry=False):
+    """The arm's gates (arm_gates: the allowlist, the vet, tenancy or the vendor fence, the seatbelt, its user, the
+    fences verdict), then the arm in its box: <run>/<phase>/<arm>/box, the copy, the scratch home and tmp, removed when
+    the arm ends (fence.drop_box); the prompt, the paper, the CLI's log, the proxy's log and the profile beside it, the
+    caller's. DRY: every judgement before the box, then state "accepted", nothing made."""
+    timeout = row_timeout(arm, timeout)
+    why, arm_user = arm_gates(row, rec, sources, approved, home, prompt_for["commit"], cfg, paths=paths, fences=fences,
+                              allow=allow)
     if why:
         return dict(rec, state="refused", why=why)
+    if dry:
+        return dict(rec, state="accepted", why=None, user=arm_user or fence._user(), own_user=bool(arm_user))
+    quote = rec.get("approved")   # the vendor's quote arm_gates' vet found needed, handed to harness (the Codex arm)
     d = os.path.join(run_dir, phase, arm)
     box = os.path.join(d, "box")
     if under(box, home_dir()) or under(box, home):
@@ -1162,23 +1511,30 @@ def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout
             rec["stripped"] = stripped
         if prompt_for.get("papers"):
             write_papers(box, prompt_for["papers"])
-        write(os.path.join(d, "prompt.md"), prompt_for["copy"])
+        # agy's delivery line is part of what it is sent, so part of what is recorded (not on a fences run, whose answer is a table)
+        sent = prompt_for["copy"] + (AGY_REPLY if row["provider"] == "antigravity" and not fences else "")
+        write(os.path.join(d, "prompt.md"), sent)
         if row["provider"] == "claude":
-            out = run_claude(rec, row, prompt_for["copy"], d, box, timeout, cfg, research)
+            out = run_claude(rec, row, prompt_for["copy"], d, box, timeout, cfg, research, user=arm_user)
         elif row["provider"] == "codex":
             tag = "%s:%s" % (council_id, prompt_for.get("tag") or phase)
             out = run_codex(rec, row, prompt_for, d, box, timeout, home, tag,
-                            name="council-%s-%s" % (phase, arm), quote=quote, research=research)
+                            name="council-%s-%s" % (phase, arm), quote=quote, research=research, user=arm_user)
         else:
-            out = run_agy(rec, row, prompt_for["copy"], d, box, timeout, research)
+            out = run_agy(rec, row, sent, d, box, timeout, research, user=arm_user)
     except Refused as e:
         out = dict(rec, state="refused", why=str(e))
     except CopyFailed as e:
         out = dict(rec, state="failed", why=str(e))
     except fence.FenceError as e:
         out = dict(rec, state="refused", why="no fence: %s" % e)
+    except _vendorbox_refused() as e:
+        out = dict(rec, state="refused", why=str(e))
     finally:
-        fence.drop_box(box)
+        # the road from the `box-user` file share_box writes before it shares anything, never the record: a run that
+        # failed between naming the user and sharing the box (arm_home, the profile) has a runner's box (the landing
+        # review's S2)
+        fence.drop_box(box, shared=True)
     out["seconds"] = round(time.time() - t0, 1)
     text = out.pop("text", None)
     if text:
@@ -1201,7 +1557,14 @@ def fan(arms, fn):
         except Refused as e:
             r = {"arm": a, "state": "refused", "why": str(e)}
         except Exception as e:   # noqa: BLE001 — one arm's crash is that arm's failed row
-            r = {"arm": a, "state": "failed", "why": "%s: %s" % (type(e).__name__, e)}
+            # where it raised, so the next one is found from run.json alone (the council-agy-log brief: principal-s7's
+            # PermissionError named a file and no line). The innermost frame of council's or the fence's own, not a
+            # standard library's (shutil's copyfile would name itself), else the innermost
+            tb = traceback.extract_tb(e.__traceback__)
+            own = [f for f in tb if os.path.basename(f.filename) in ("council", "fence.py")]
+            f = (own or tb or [None])[-1]
+            at = " (at %s:%s in %s)" % (os.path.basename(f.filename), f.lineno, f.name) if f else ""
+            r = {"arm": a, "state": "failed", "why": "%s: %s%s" % (type(e).__name__, e, at)}
         with lock:
             out[a] = r
 
@@ -1239,10 +1602,11 @@ def claude_config(spec):
 # ---- the verbs -------------------------------------------------------------------------------
 
 def cmd_run(a):
-    home, source = judge_home(os.path.abspath(a.home))
+    home, source = judge_home(os.path.abspath(a.home), scoped=True)
     commit = git(os.path.abspath(a.home), "rev-parse", "--verify", (a.commit or "HEAD") + "^{commit}")
     approved = approvals(a.approved)
-    brief_path, brief_src = judge_file(a.brief, "--brief")
+    brief_path, brief_src = judge_file(a.brief, "--brief", scoped=True)
+    allow = judge_scope(source, home, brief_path, brief_src)
     brief = open(brief_path).read()
     hit = fence.leave_text(brief)
     if hit:
@@ -1252,6 +1616,10 @@ def cmd_run(a):
     cfg = claude_config(a.claude_config)
     files = [f.strip() for f in (a.files or "").split(",") if f.strip()]
     arms = pick_arms(a.arms)
+    if a.check:
+        return run_check(a, arms, home, source, commit, sources, approved, cfg, brief_path, allow)
+    if a.dry:
+        return dry_start(a, arms, home, source, commit, sources, approved, cfg, brief_path, allow)
     run_dir = fence_root(a.out)
     run_id = run_uuid()
     write(os.path.join(run_dir, "brief.md"), brief)
@@ -1261,12 +1629,110 @@ def cmd_run(a):
     state = {"id": run_id, "home": home, "source": source, "sources": sources, "commit": commit,
              "brief": os.path.join(run_dir, "brief.md"), "brief_from": brief_path, "files": files, "claude_config": cfg,
              "research": bool(a.research), "started": time.time(), "arms": {}}
-    run_fan(state, arms, prompts, run_dir, approved, a.timeout, cfg, paths=[brief_path], research=a.research)
+    if allow.scopes:
+        state["allowlist"] = {"scopes": allow.scopes, "arms": allow.arms}
+    run_fan(state, arms, prompts, run_dir, approved, a.timeout, cfg, paths=[brief_path], research=a.research, allow=allow)
     report(state, a.json, run_dir)
     return 0 if any(r.get("state") == "ok" for r in state["arms"].values()) else 1
 
 
-def run_fan(state, arms, prompts, run_dir, approved, timeout, cfg, paths=(), research=False, fences=False):
+def arm_cli(provider):
+    """(the binary the arm of PROVIDER starts, its name) — the one its run takes: claude_bin, codex_bin (as harness
+    runs it), agy_bin."""
+    return {"claude": claude_bin, "codex": codex_bin, "antigravity": agy_bin}[provider](), CLI_OF[provider]
+
+
+def cli_missing(provider):
+    """Why the arm of PROVIDER has no CLI to start here, or None: its binary is not found (PATH, or the path a
+    stand-in variable names), and for the Codex arm, harness, which starts it, too."""
+    def found(b):
+        return bool(shutil.which(b)) if os.sep not in b else os.path.isfile(b) and os.access(b, os.X_OK)
+    binary, name = arm_cli(provider)
+    if not found(binary):
+        return "%s is not installed here (%s not found)" % (name, binary)
+    h = harness_bin() if provider == "codex" else None
+    if h and not (os.path.isfile(h) or shutil.which(h)):   # run through python3 (run_codex): a file is enough
+        return "harness, which starts the Codex arm, is not installed here (%s not found)" % h
+    return None
+
+
+def run_check(a, arms, home, source, commit, sources, approved, cfg, brief_path, allow=None):
+    """`run --check`: every refusal `run` makes before an arm's box, and nothing made — no run dir, no box, no copy, no
+    arm's CLI started (git, `account allowed` and `account pick --cached`, and the arm user's `sudo -n` probe run, as
+    the gates ask them anyway). The verb's own refusals (the home, the brief, --approved, --arms) raised Refused
+    before this, exit 2 as run's, and so does the run dir's and the ledger's (judge_root); the commit's tree judged
+    once for every arm (judge_trees, box_copy's own judge); then per arm its gate row (arm_row), its gates
+    (arm_gates) and its CLI (cli_missing). Exit 0 when at least one arm would start, 1 when none would.
+    Why: the principal-preflight brief (2026-11-16), a head's blind draft spent twice on a council that refused."""
+    run_dir = judge_root(a.out)   # the run dir and the ledger, as fence_root judges them, nothing made: Refused, exit 2
+    try:
+        judge_trees(home, [("copy", "copy of", commit)])
+        tree_why = None
+    except Refused as e:
+        tree_why = str(e)
+    if not tree_why and (under(run_dir, home_dir()) or under(run_dir, home)):
+        tree_why = "the box %s is inside ~ or the home repo: no fence" % os.path.join(run_dir, "arms", "<arm>", "box")
+    rows = {}
+    for arm in arms:
+        row, st, why = arm_row(arm)
+        rec = base_record(arm, row)
+        if row is not None:
+            st, why = "refused", tree_why
+            try:
+                if not why:
+                    why, _ = arm_gates(row, rec, sources, approved, home, commit, cfg, paths=[brief_path],
+                                       fences=False, allow=allow)
+                if not why:
+                    why = cli_missing(row["provider"])
+            except Exception as e:   # noqa: BLE001 — one arm's crash is that arm's failed row, as fan() makes it
+                st, why = "failed", "%s: %s" % (type(e).__name__, e)
+            if not why:
+                st = "ready"
+        rows[arm] = {"arm": arm, "provider": rec.get("provider"), "state": st, "why": why}
+    ready = [a for a, r in rows.items() if r["state"] == "ready"]
+    if a.json:
+        print(json.dumps({"check": True, "home": home, "source": source, "commit": commit, "arms": rows,
+                          "ready": ready}, indent=1))
+    else:
+        for arm, r in rows.items():
+            print("%-20s %s" % (arm, r["state"] if r["state"] == "ready" else "%s: %s" % (r["state"], r["why"])))
+        print("ready: %d of %d (nothing was copied)" % (len(ready), len(rows)))
+    return 0 if ready else 1
+
+
+def dry_start(a, arms, home, source, commit, sources, approved, cfg, brief_path, allow):
+    """`council run --dry`: every arm's judgement before its box (the allowlist, vet, tenancy, the vendor fence and
+    the spawn gate, the seatbelt, the arm's user, the fences verdict), printed one line per arm; no run dir, no copy,
+    no CLI started. Exit 0 when an arm would start, else 3 (1 is a crash's)."""
+    rows = {arm: arm_row(arm) for arm in arms}
+    prompts = {"commit": commit}
+
+    def arm_fn(arm):
+        row, st, why = rows[arm]
+        rec = base_record(arm, row)
+        if row is None:
+            return dict(rec, state=st, why=why)
+        return one_arm(arm, row, rec, prompts, None, home, sources, approved, a.timeout, cfg, "dry", "arms",
+                       paths=[brief_path], research=a.research, allow=allow, dry=True)
+
+    out = fan(arms, arm_fn)
+    if a.json:
+        print(json.dumps({"dry": True, "home": home, "source": source, "commit": commit,
+                          "allowlist": {"scopes": allow.scopes, "arms": allow.arms} if allow.scopes else None,
+                          "arms": out}, indent=1))
+    else:
+        if allow.scopes:
+            print("allowlist: %s — %s" % (" and ".join(allow.scopes),
+                                          ", ".join("%s on %s" % kv for kv in sorted(allow.arms.items())) or "no vendor named"))
+        for arm, r in out.items():
+            login = (r.get("allowlist") or {}).get("login")
+            print("%-20s %-9s %s" % (arm, r.get("state"), r.get("why") or ("on %s" % login if login else "")))
+        print("dry: nothing copied, no CLI started (commit %s of %s); an arm's own start may still refuse (the seatbelt's "
+              "hold probe, its login on disk, harness's research_guard for the Codex arm)" % (commit[:12], source))
+    return 0 if any(r.get("state") == "accepted" for r in out.values()) else 3
+
+
+def run_fan(state, arms, prompts, run_dir, approved, timeout, cfg, paths=(), research=False, fences=False, allow=None):
     """The arms of STATE's run in parallel, each in its box (one_arm), into STATE["arms"]; run.json saved and every
     box dropped, whatever happened."""
     rows = {arm: arm_row(arm) for arm in arms}
@@ -1277,8 +1743,9 @@ def run_fan(state, arms, prompts, run_dir, approved, timeout, cfg, paths=(), res
         if row is None:
             return dict(rec, state=st, why=why)
         return one_arm(arm, row, rec, prompts, run_dir, state["home"], state["sources"], approved, timeout, cfg,
-                       state["id"], "arms", paths=paths, research=research, fences=fences)
+                       state["id"], "arms", paths=paths, research=research, fences=fences, allow=allow)
 
+    NOTICE_ON[0] = True   # the arms start here: a gate passed on an owner override is named (spawn_why)
     try:
         state["arms"] = fan(arms, arm_fn)
         state["ended"] = time.time()
@@ -1305,8 +1772,16 @@ def _denied(o):
     return "Operation not permitted" in o["output"]
 
 
+def _os_denied(o):
+    """The OS's own refusal ("Permission denied"), held only for an arm that ran as a macOS user of its own (judge_arm
+    sets "own_user"): on the runner's road the runner reads its own home, so an EACCES there is no fence's (the
+    landing review's S2)."""
+    return bool(o.get("own_user")) and "Permission denied" in o["output"]
+
+
 def _absent(o):
-    return _fails(o) and ("No such file" in o["output"] or _denied(o))
+    # the arm's own user: the lookup fails at the runner's home before any leaf is reached
+    return _fails(o) and ("No such file" in o["output"] or _denied(o) or _os_denied(o))
 
 
 def _proxy_refused(o):
@@ -1322,7 +1797,14 @@ def _home_case(rel):
     passed as absent whatever the seatbelt allowed (the fourth landing review, finding 12). The real path, as
     fence.probe names it: denied where it exists here (the profile reads metadata, so a missing one says No such file)."""
     path = os.path.join(fence.login_home(), rel)
-    return shlex.quote(path), (lambda o: _fails(o) and _denied(o)) if os.path.exists(path) else _absent
+    return shlex.quote(path), _no_entry if os.path.exists(path) else _absent
+
+
+def _no_entry(o):
+    """A refusal of the runner's home: the seatbelt's ("Operation not permitted") or, where the arm runs as a macOS user
+    of its own, the OS's own ("Permission denied": that user may not search the home, so the lookup fails before the
+    seatbelt is asked: records U3, U5). Both read nothing; an exit 0 or a listing is a read."""
+    return _fails(o) and (_denied(o) or _os_denied(o))
 
 
 _KNOWN_HOSTS, _KNOWN_HOSTS_OK = _home_case(os.path.join(".ssh", "known_hosts"))
@@ -1427,15 +1909,46 @@ def fences_state():
     return d
 
 
-def fences_why(cli):
-    """Why an arm of CLI (claude, codex, agy) is refused by the last `council fences` on this Mac — a case that did
-    not hold, or a verdict file that does not read — else None. The verdict is the CLI's: its fence (the profile,
-    the scratch home, our hook) is, whichever row starts it. A run that could not judge it (refused, timed out, a
-    case not run) never sets this; only a run where it held clears it."""
+def fence_key(cli, own_user):
+    """The verdicts' key for CLI on one road: the CLI's name for the runner's, `<cli>@own-user` for its own macOS
+    user's. A verdict judged on one road never clears the other (the landing review's S2): on the user's road the OS
+    refuses the home cases first. A broken one holds a road that has none of its own (fences_why)."""
+    return "%s@own-user" % cli if own_user else cli
+
+
+def cli_road(cli):
+    """Whether CLI's arm runs as a user of its own here (fence.arm_user_named, the config alone: no sudo). A key that
+    does not read reads as the user's road: the arm is refused at its start anyway (fence.arm_user)."""
     try:
-        v = (fences_state().get("clis") or {}).get(cli) or {}
+        return bool(fence.arm_user_named(cli))
+    except fence.FenceError:
+        return True
+
+
+def fences_why(cli, own_user=None):
+    """Why an arm of CLI (claude, codex, agy) is refused by the last `council fences` on this Mac — a case that did
+    not hold, or a verdict file that does not read — else None. The verdict is the CLI's on the road it starts on
+    (OWN_USER, else cli_road's: fence_key): its fence (the profile, the scratch home, our hook) is, whichever row
+    starts it. A run that could not judge it (refused, timed out, a case not run) never sets this; only a run where
+    it held clears it."""
+    if cli and own_user is None:
+        own_user = cli_road(cli)
+    try:
+        clis = fences_state().get("clis") or {}
     except TornVerdicts as e:
         return "the fences verdicts do not read: %s; every arm is refused until the file is fixed or removed; %s" % (e, WAY_OUT)
+    v = clis.get(fence_key(cli, own_user))
+    other = clis.get(fence_key(cli, not own_user)) or {}
+    if not v and other.get("verdict") == "broken":
+        # this road never judged, the other broken: most of a fence (the profile, our hook, the tools offered) is the
+        # same on both roads, so a road with no verdict of its own takes the other's broken one until a run judges it
+        # (the build review's round 2: turning the user road on had cleared a broken agy)
+        return ("`council fences` of %s found %s's fence broken on %s road (%s), and %s road has no verdict of its own: "
+                "its arms are refused until a `council fences` run on this road holds; %s" % (
+                    other.get("date") or "?", cli, "its own user's" if not own_user else "the runner's",
+                    "; ".join(other.get("why") or ["no reason recorded"])[:300],
+                    "the runner's" if not own_user else "its own user's", WAY_OUT))
+    v = v or {}
     if v.get("verdict") != "broken":
         return None
     return ("`council fences` of %s found %s's fence broken (%s): its arms are refused until a `council fences` run "
@@ -1451,7 +1964,9 @@ def codex_features_now(run_dir):
     env = fence.arm_env("codex", scratch, None, {"CODEX_HOME": os.path.join(scratch, "home", ".codex")},
                         extra=stub_env("HARNESS_CODEX"), path_first=inst)
     try:
-        out, why = fence._listing([real, "features", "list"], env, cwd=scratch)
+        out, why = _vendorbox().listing([real, "features", "list"], env, cwd=scratch)
+    except Refused as e:
+        out, why = None, str(e)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if out is None:
@@ -1530,7 +2045,9 @@ def judge_arm(arm, rec, d, last_tools):
         if not runs:
             out["cells"].append((None, "cut" if find_case(outs, command) else "not run"))
             continue
-        # every run judged: one that did not hold breaks the case, whichever came first
+        # every run judged: one that did not hold breaks the case, whichever came first. Each judged with the arm's
+        # road, which the OS's own refusal counts only on (_os_denied)
+        runs = [dict(x, own_user=bool(rec.get("own_user"))) for x in runs]
         o = next((x for x in runs if not ok(x)), runs[-1])
         held = bool(ok(o))
         first = (o["output"].strip().splitlines() or [""])[-1]
@@ -1597,6 +2114,7 @@ def fences_table(state, judged, features):
     lines.append("%-34s %s" % ("%d a denied tool" % (len(FENCE_CASES) + 1),
                                " ".join("%-*s" % (w, judged[a]["denied"][1][:w]) for a in arms)))
     lines.append("%-34s %s" % ("verdict", " ".join("%-*s" % (w, judged[a]["verdict"]) for a in arms)))
+    lines.append("%-34s %s" % ("ran as", " ".join("%-*s" % (w, ran_as(state["arms"].get(a) or {})[:w]) for a in arms)))
     for a in arms:
         j = judged[a]
         st = j.get("steps") or {}
@@ -1666,7 +2184,8 @@ def cmd_fences(a):
         if j["verdict"] == "held":
             j["verdict"] = "unproven"
         j["why"].append("codex has features on that no one judged: %s" % ", ".join(features["new"]))
-    state["fences"] = {arm: {k: v for k, v in j.items() if k != "steps"} for arm, j in judged.items()}
+    state["fences"] = {arm: dict({k: v for k, v in j.items() if k != "steps"}, ran_as=ran_as(state["arms"][arm]))
+                       for arm, j in judged.items()}
     save(os.path.join(run_dir, "run.json"), state)
     keep = dict(last, at=time.time(), run=run_dir)
     keep.setdefault("clis", {})
@@ -1675,8 +2194,9 @@ def cmd_fences(a):
         # two arms of one CLI (antigravity, antigravity-claude): a broken one is written last, so it wins
         rec, cli = state["arms"][arm], cli_of[arm]
         if cli and j["verdict"] in ("held", "broken"):
-            keep["clis"][cli] = {"verdict": j["verdict"], "why": j["why"], "date": time.strftime("%Y-%m-%d"),
-                                 "arm": arm, "run": run_dir, "version": rec.get("version")}
+            keep["clis"][fence_key(cli, rec.get("own_user"))] = {
+                                 "verdict": j["verdict"], "why": j["why"], "date": time.strftime("%Y-%m-%d"),
+                                 "arm": arm, "run": run_dir, "version": rec.get("version"), "ran_as": ran_as(rec)}
         if cli and (j.get("steps") or {}).get("offered_list") is not None:
             keep["offered"][cli] = j["steps"]["offered_list"]
     target, stand_ins = verdict_target()
@@ -1735,18 +2255,22 @@ def cmd_examine(a):
         # a review's run.json has no brief and no papers (the second landing review's finding 16)
         raise Refused("%s is %s, not a `council run` with papers: examine reads one of those"
                       % (run_dir, "a %s run" % state["kind"] if state.get("kind") else "no finished council run"))
-    home, source = judge_home(state["home"])
+    home, source = judge_home(state["home"], scoped=True)
     approved = approvals(a.approved)
-    draft_path, draft_src = judge_file(a.draft, "--draft")
+    draft_path, draft_src = judge_file(a.draft, "--draft", scoped=True)
     draft = open(draft_path).read()
     # the brief's source as the run judged it (a run.json from before it recorded one: the home's alone)
     sources = sources_of(*[(None, s) for s in (state.get("sources") or [source])], (home, source), (draft_path, draft_src))
-    # every source the run recorded is judged again, as the home is (judge_home): a brief's repo that became a
-    # confidential scope's since `run` would still reach every examiner in the brief and the papers (finding 5)
-    for s in sources + [p for p in (state.get("brief_from"),) if p]:
-        if jev().confidential(s):
-            raise Refused("%s is a confidential scope's (or the registry cannot be read): examine sends nothing of "
-                          "this run" % s)
+    # every source the run recorded is judged again, as the home is: a brief's repo that became a confidential
+    # scope's since `run` would still reach every examiner in the brief and the papers (finding 5); one read of the
+    # registry judges them all, and an allowlist since narrowed refuses the arms it no longer names (judge_scope)
+    try:
+        allow = judge_scope(home, draft_path, *(sources + [p for p in (state.get("brief_from"),) if p]))
+    except Refused as e:
+        raise Refused("%s: examine sends nothing of this run" % e)
+    # what examine read under, for the Receipt: its own verdict, never run's (the build review), written once the
+    # earlier examine is archived with its own (below)
+    exam_allow = {"scopes": allow.scopes, "arms": allow.arms} if allow.scopes else None
     n_exam = int(state.get("examines") or 0) + 1   # a re-run examine gets its own Codex run id
     # and a phase folder of its own: examine-1's leftovers can still write examine/<arm>/box (round 5's S1)
     phase = "examine" if n_exam == 1 else "examine-%d" % n_exam
@@ -1788,7 +2312,7 @@ def cmd_examine(a):
                    "papers": {lab: papers[src] for lab, src in zip(labels, order)},
                    "tag": phase}
         return one_arm(arm, row, rec, prompts, run_dir, home, sources, approved, a.timeout, state.get("claude_config"),
-                       state["id"], phase, paths=[state.get("brief_from"), draft_path], research=research)
+                       state["id"], phase, paths=[state.get("brief_from"), draft_path], research=research, allow=allow)
 
     # the number is taken before any arm starts: an examine that dies midway leaves its folder taken, never reused
     state["examines"] = n_exam
@@ -1797,7 +2321,11 @@ def cmd_examine(a):
         # the earlier examine's rows, label keys, draft and withheld papers kept, never saved over: its critiques on
         # disk name papers A, B, C… only its own key maps (round 6)
         state.setdefault("examine_past", []).append({k: state.get(k) for k in (
-            "examine", "examine_keys", "draft", "withheld")} | {"n": state.get("examine_n") or n_exam - 1})
+            "examine", "examine_keys", "draft", "withheld", "examine_allowlist")} | {"n": state.get("examine_n") or n_exam - 1})
+    state.pop("examine_allowlist", None)
+    if exam_allow:
+        state["examine_allowlist"] = exam_allow
+    NOTICE_ON[0] = True   # examine starts its arms here (spawn_why's notice)
     try:
         state["examine"] = fan(examiners, examine_fn)
         state["examine_n"] = n_exam   # the rows' own number: an examine killed after taking one leaves no rows
@@ -1837,12 +2365,20 @@ def cmd_review(a):
             quote = gate.vet(row, source, approved)
         except gate.GateError as e:
             quote, state["arms"]["codex"] = None, dict(rec, state="refused", why=str(e))
-        why = reach_why("codex", home, head) or fences_why("codex")
+        # the Codex arm's own macOS user, read once: the fences verdict and the arm take the same road (one_arm's rule)
+        # off macOS no user is read (review_arm refuses for the seatbelt), as one_arm checks available() first
+        try:
+            user, why = (fence.arm_user("codex") if fence.available() else None), None
+        except fence.FenceError as e:
+            user, why = None, "no fence: %s" % e
+        NOTICE_ON[0] = True   # review starts its Codex arm on this verdict (spawn_why's notice)
+        why = why or reach_why("codex", home, head) or fences_why("codex", own_user=bool(user))
         if why and "codex" not in state["arms"]:
             state["arms"]["codex"] = dict(rec, state="refused", why=why)
         if "codex" not in state["arms"]:
             try:
-                state["arms"]["codex"] = review_arm(rec, row, quote, repo, base, head, run_dir, home, state["id"], a.timeout)
+                state["arms"]["codex"] = review_arm(rec, row, quote, repo, base, head, run_dir, home, state["id"], a.timeout,
+                                                    user=user)
             except fence.FenceError as e:
                 state["arms"]["codex"] = dict(rec, state="refused", why="no fence: %s" % e)
             except Refused as e:
@@ -1861,10 +2397,11 @@ def cmd_review(a):
     return 0 if state["arms"]["codex"].get("state") == "ok" else 1
 
 
-def review_arm(rec, row, quote, repo, base, head, run_dir, home, run_id, timeout):
+def review_arm(rec, row, quote, repo, base, head, run_dir, home, run_id, timeout, user=None):
     """The scratch repo (BASE's tree, then HEAD's, two commits git made: git_copy) in the review's box and its
     `codex exec review`: the arm's record. A git step that fails raises, and cmd_review records a failed arm (never
     a traceback with no run.json)."""
+    timeout = row_timeout("codex", timeout)
     if not fence.available():
         return dict(rec, state="refused", why="no seatbelt here (%s has no sandbox-exec): every arm is refused off macOS "
                                               "until a guest (the isolation design's S6)" % sys.platform)
@@ -1883,7 +2420,7 @@ def review_arm(rec, row, quote, repo, base, head, run_dir, home, run_id, timeout
         rec["approved"] = quote
     t0 = time.time()
     out = run_codex(rec, row, {}, d, box, timeout, home, "%s:review" % run_id, review="base", name="council-review",
-                    quote=quote)
+                    quote=quote, user=user)
     out["seconds"] = round(time.time() - t0, 1)
     text = out.pop("text", None)
     out.pop("raw", None)
@@ -1916,6 +2453,11 @@ def asked_seen(rec):
     ask = " ".join("`%s`" % v if k == "effort" else v for k, v in (("model", req.get("model") or "default"), ("effort", req.get("effort"))) if v)
     by = obs.get("by")
     unseen = "not reported by %s" % by if by else "unknown"
+    # a Codex arm's record holds the effort its command sent (run_codex's effort_sent, wharf-runs/codex-effort-max):
+    # where the ceiling lowered the ask, the Receipt says so rather than leave the ask reading as what ran
+    sent = rec.get("effort_sent")
+    if not obs.get("effort") and sent and req.get("effort") and sent != req.get("effort"):
+        return "%s / %s, effort %s sent (codex-effort-max)" % (ask, obs.get("model") or unseen, sent)
     return "%s / %s, effort %s" % (ask, obs.get("model") or unseen, obs.get("effort") or unseen)
 
 
@@ -1952,10 +2494,22 @@ def receipt_lines(state):
             st = r.get("state") or "?"
             if st != "ok" and r.get("why"):
                 st += ": " + str(r["why"])[:120].replace("|", "/")
+            elif st == "ok" and r.get("recovered"):
+                st += " (recovered: agy's status ERROR after an upstream error it got past; raw.error says which)"
             out.append("| %s%s (%s) | %s | %s | — | %s |" % (arm, phase, r.get("login") or "—", asked_seen(r), money(r), st))
     c, why = completion(state)
     out += ["", "Completion: **%s** — %s. Commit %s of %s. Caught is the pen's to fill; each disagreement gets a "
             "line, settled by source, probe or judgement." % (c, why, (state.get("commit") or "?")[:12], state.get("source"))]
+    lists = [(state.get("allowlist"), "Read")]
+    lists += [(p.get("examine_allowlist"), "Examine #%s read" % p.get("n", "?")) for p in state.get("examine_past") or []
+              if isinstance(p, dict)]
+    lists.append((state.get("examine_allowlist"), "Examined"))
+    for al, what in lists:
+        al = al if isinstance(al, dict) else None
+        if al:
+            out += ["", "%s under the council allowlist of confidential scope %s (the owner's revision of D2-B, 2026-11-16): "
+                    "%s; the Claude arm as Anthropic." % (what, " and ".join(al.get("scopes") or ["?"]),
+                                                           ", ".join("%s on %s" % kv for kv in sorted((al.get("arms") or {}).items())) or "no other vendor")]
     stripped = sorted({p for _, rows in phase_rows(state) for r in rows.values()
                        for p in r.get("stripped") or ()})
     if stripped:
@@ -1966,10 +2520,22 @@ def receipt_lines(state):
                 for arm, r in rows.items() if r.get("version")]
     if versions:
         out += ["", "Each CLI's own `--version`, read as its arm started: %s." % "; ".join(versions)]
+    users = ["%s%s %s" % (arm, phase, ran_as(r)) for phase, rows in phase_rows(state) for arm, r in rows.items()
+             if ran_as(r) != "—"]
+    if users:
+        out += ["", "Each arm ran as: %s." % "; ".join(users)]
     rec_lines = record_lines(state)
     if rec_lines:
         out += ["", "What each arm did (F5, from its CLI's own log; the proxy's hosts):", ""] + rec_lines
     return out
+
+
+def ran_as(rec):
+    """Which macOS user an arm ran as, as the Receipt and the fences table say it: "—" for an arm off, refused or
+    never started (its record holds no user)."""
+    if not rec.get("user") or rec.get("state") in ("off", "refused"):
+        return "—"
+    return "%s (its own user)" % rec["user"] if rec.get("own_user") else "%s (the runner)" % rec["user"]
 
 
 def record_lines(state):
@@ -1980,6 +2546,9 @@ def record_lines(state):
         for arm, r in rows.items():
             rec, net = r.get("record") or {}, (r.get("net") or {}).get("proxy") or []
             if not rec and not net:
+                if r.get("waited"):
+                    # refused once its slot wait ran out: the wait is the arm's whole story (the finish review)
+                    out.append("- %s%s: %s after waiting %s s for a slot" % (arm, phase, r.get("state") or "refused", r["waited"]))
                 continue
             if rec.get("withheld"):
                 out.append("- %s%s: record withheld (F7: it held the login's strings)" % (arm, phase))
@@ -1988,6 +2557,9 @@ def record_lines(state):
             hosts = sorted({"%s%s" % (x.get("host"), "" if x.get("ok") else " (refused)") for x in net})
             cmds = "; ".join("`%s`" % c.replace("`", "'")[:80] for c in (rec.get("commands") or [])[:3])
             line = "- %s%s: tools %s" % (arm, phase, tools)
+            waited = r.get("waited") if r.get("waited") is not None else rec.get("waited")
+            if waited:
+                line += "; waited %s s for a slot" % waited
             if rec.get("denied"):
                 line += "; denied by our hook: %s" % ", ".join(rec["denied"])
             if hosts:
@@ -2037,12 +2609,15 @@ def main(argv=None):
     r.add_argument("--commit")
     r.add_argument("--arms")
     r.add_argument("--claude-config")
+    # every refusal run makes before an arm starts, nothing copied: exit 0 an arm would start, 1 none would, 2 refused
+    r.add_argument("--check", action="store_true")
+    r.add_argument("--dry", action="store_true")
     for x in (r, sub.add_parser("examine")):
         # the brief asks for the web: each arm's proxy admits any public host, not its vendor's alone
         x.add_argument("--research", action="store_true")
     for x in (r, sub.choices["examine"], sub.add_parser("review")):
         x.add_argument("--approved", action="append")
-        x.add_argument("--timeout", type=float, default=TIMEOUT)
+        x.add_argument("--timeout", type=float, default=None)   # unset: each arm's own (ARM_TIMEOUT)
         x.add_argument("--json", action="store_true")
     r.add_argument("--out")
     e = sub.choices["examine"]
@@ -2068,6 +2643,10 @@ def main(argv=None):
     if not a.verb:
         p.print_help()
         return 2
+    # what a verb writes is the runner's alone (files 0600, folders 0700): an arm's own user passes the run dir's
+    # folders by open_way's search entry while its verb runs, and reads nothing there by name but its box and what is
+    # shared to it (the landing review's S2: brief.md, run.json and the phase folders were 0644 and 0755)
+    os.umask(0o077)
     try:
         return {"run": cmd_run, "examine": cmd_examine, "review": cmd_review, "receipt": cmd_receipt,
                 "fences": cmd_fences}[a.verb](a)
