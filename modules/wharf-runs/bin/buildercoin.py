@@ -1099,6 +1099,7 @@ def main(argv):  # cq: long-function one argparse table naming every verb
     d.add_argument("--brief-class", default=""); d.add_argument("--origin", default="")
     d.add_argument("--branch", default=""); d.add_argument("--fresh", action="store_true")
     w = sub.add_parser("arm"); w.add_argument("word"); w.add_argument("--repo", default="")
+    w.add_argument("--brief-class", default="")   # S5: the class the word's draw was sized by, for the fire's steer record
     r = sub.add_parser("row"); r.add_argument("word")
     for k in ("--repo", "--branch", "--topic", "--session"):
         r.add_argument(k, required=True)
@@ -1203,10 +1204,12 @@ def main(argv):  # cq: long-function one argparse table naming every verb
             # S5: the steer read where it fires too, into the record's arm: {mode, weight} of the drawn coin's vendor, in
             # force at fire, only where it could weigh this word's roll (the owner's odds give two weighed arms different
             # weights) and the word is no forced coin, a fallback or a confidential scope's; `off` records nothing. A kept
-            # step's word was drawn earlier: its record says the weight at fire, not the draw's
+            # step's word was drawn earlier: its record says the weight at fire, not the draw's. A sized brief (dispatch's
+            # --brief-class, the class its draw was sized by) is judged on its sized weights, as _draw rolled them
             steer, smode, _ = steer_weights()
+            sized = sized_weights(w, a.brief_class) if a.brief_class in SIZE_ODDS else w
             if (smode != "off" and not arm.get("forced") and not arm.get("fallback") and not fields.get("confidential")
-                    and steer_moves(road_weights(w, True), steer)):
+                    and steer_moves(road_weights(sized, True), steer)):
                 arm = dict(arm, steer={"mode": smode, "weight": steer.get(ARMS[arm["coin"]][3], 1.0)})
         print(arm["model"], arm["effort"], word_of(arm), json.dumps(arm, separators=(",", ":")))
         return 0

@@ -198,5 +198,20 @@ with redirect_stdout(out):
     c.main(["arm", "gpt-big:3:%s:1" % (datetime.date.today() + datetime.timedelta(days=5)), "--repo", str(T)])
 ok("steer" not in json.loads(out.getvalue().split(" ", 3)[3]), "  a forced coin's word: no steer in the record (no roll it weighed)")
 
+# a sized brief's word is judged on its sized weights at fire, as its draw rolled them: a size that weighs only one
+# vendor's arms gave the draw nothing to steer, so the record says none (S5's build review, the fix round's round 2)
+real_size_odds = c.size_odds
+c.size_odds = lambda size: (tuple(1 if x[3] == "codex" else 0 for x in c.ARMS), "fixture: the size weighs codex alone")
+for cls, steered in (("gpt-big", False), ("", True)):
+    fresh()
+    out = io.StringIO()
+    with redirect_stdout(out):
+        c.main(["arm", "gpt-big:3:%s:0" % (datetime.date.today() + datetime.timedelta(days=5)), "--repo", str(T)]
+               + (["--brief-class", cls] if cls else []))
+    got = "steer" in json.loads(out.getvalue().split(" ", 3)[3])
+    ok(got == steered, "  %s: %s" % (("a %s brief whose size weighs codex alone" % cls) if cls else "no class (unsized odds)",
+                                     "a steer in the record" if steered else "no steer in the record (its roll had one vendor)"))
+c.size_odds = real_size_odds
+
 print("steer_cases: %s" % ("all passed" if not fails else "%d failed" % len(fails)))
 sys.exit(1 if fails else 0)

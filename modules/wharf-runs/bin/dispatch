@@ -1489,7 +1489,7 @@ arm_apply() {
   elif [ "$model_given$effort_given" != 00 ]; then why="a --model or --effort was given"
   # the key's window and the fence again, on this host now: the owner's switch stops a word drawn before it
   # (an --at one-shot, a queued entry), and a repo fenced since runs today's builder, unrecorded (`arm --repo`)
-  elif ! out=$(python3 "$here/bin/buildercoin.py" arm "$arm_word" --repo "$repo" 2>/dev/null); then why="${out:-the word does not read here}"
+  elif ! out=$(python3 "$here/bin/buildercoin.py" arm "$arm_word" --repo "$repo" ${rotates:+--brief-class "$rotates"} 2>/dev/null); then why="${out:-the word does not read here}"
   fi
   if [ -n "$why" ]; then
     echo "== builder coin: $arm_word dropped — $why; $model $effort"; arm_word=""; arm_json=""; arm_step=""; return 0
