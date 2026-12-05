@@ -6056,6 +6056,18 @@ def green_run(summary: str) -> tuple:
     return meta["head"], ""
 
 
+def withdraw_clean(wt: str, branch: str, judged: str, sha: str) -> str:
+    """`checked`'s clean commit SHA, written but not pushed, taken back off the round ref (compare-and-swap onto JUDGED,
+    the tip it was written on; "" deletes the ref), so a record that stays reviewed never sits beside a ref that says
+    the step ended clean (S1's landing review). What happened, in words."""
+    ref = round_ref(branch)
+    undo = ["update-ref", "-m", "build-review: checked withdrawn", ref, judged, sha] if judged else \
+        ["update-ref", "-d", ref, sha]
+    if ref and sha and git(wt, *undo) is not None:
+        return "the clean commit is withdrawn"
+    return "the clean commit %s stays on the round ref, something was built on it" % (sha or "?")[:9]
+
+
 def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: str, summary: str) -> int:
     """`checked`: a loop that ended reviewed (its check owed) completed to clean on the green a check run's folder holds,
     on the same code (the header's `end --outcome reviewed`). 0 completed, or completed at that commit already; 2
@@ -6138,16 +6150,8 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
     # asked again right before the save, and the push only after it (S1's landing review): a round the session saved
     # while this ran is never overwritten by this stale copy, and no network wait sits between the ask and the save
     if moved():
-        # the clean commit is only local yet (pushed after the save): taken back off the ref, compare-and-swap, so a
-        # record that stays reviewed never sits beside a ref that says the step ended clean (S1's landing review)
-        ref = round_ref(branch)
-        undo = ["update-ref", "-m", "build-review: checked withdrawn", ref, judged, sha] if judged else \
-            ["update-ref", "-d", ref, sha]
-        undone = bool(ref and sha) and git(wt, *undo) is not None
         return refuse("the record changed while the clean commit was written (another session's round or end): %s; "
-                      "run it again" % ("the clean commit is withdrawn" if undone else
-                                        "the clean commit %s stays on the round ref, something was built on it"
-                                        % (sha or "?")[:9]))
+                      "run it again" % withdraw_clean(wt, branch, judged, sha))
     d.clear(); d.update(done)
     if not log(d, path):
         return refuse("the record stays reviewed: run it again once the log is writable")
