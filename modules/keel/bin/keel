@@ -18619,6 +18619,10 @@ SESSION_URL_RE = re.compile(r"\bsession_[A-Za-z0-9]{8,}\b")
 HAIL_TEXT = {"save": "a Save from the doc's page is on its branch: keel pull, then act on the answers",
              "save-held": "a Save waits on the doc's page: keel sheep pull --write, then act on the answers",
              "answer": "an answer landed on GitHub: keel pull, then act on it",
+             # lookout-subscriber: the subscriber told while a run on another host holds the branch (the host rule
+             # overridden): it reads, and never writes the branch under that run (the landing review, 2026-12-05)
+             "elsewhere": "the owner wrote on the doc's page while a run on another host holds its branch: keel sheep "
+                          "threads, pull (no --write) or reply; leave the branch to that run",
              "comment": "new comments on the doc's page: keel sheep threads, then keel sheep reply or keel sheep pull --write",
              "talk": "new words in a thread you talk in on the doc's page: keel sheep threads, then keel sheep reply",
              # routed comments S4, T1 under rule 1: the owner asked this run for work in a thread
@@ -19115,7 +19119,8 @@ def wait_lock(key):
 
 def doc_subs(key, named=()):
     """subs_for(key) with the rows whose session the branch itself names first (its worktree's owner, a
-    Claude-Session trailer, a run record: `named`, the checkpoint hook's 8 characters or a whole id), newest first
+    Claude-Session trailer on the branch's own commits, a run record, never its skipper, which may only relay
+    the doc: `named`, the checkpoint hook's 8 characters or a whole id), newest first
     within each. A doc another session also handed over (`keel line` on a link it relays) keeps reaching the
     session that wrote it: on 2026-12-04 a Save on ci-solid's doc went to a sibling session that had printed the
     doc's line at 15:08, not to the doc's own session, whose row was from 05:54 (lookout-subscriber)."""
@@ -19128,17 +19133,21 @@ def doc_subs(key, named=()):
 
 
 def subscriber_here(key, top, branch, ref, runs, here):
-    """(harness record, source) of the first session a subscription row of doc `key` names that harness reads live
-    on this host, in session_refs' order; else None. Such a session handed this doc over from here and is still
+    """(harness record, source) of the first session a subscription row of doc `key` names that harness reads live,
+    in session_refs' order, when it is live on this host; else None (the first live row decides). Such a session handed this doc over from here and is still
     here, so the doc's words are its, whatever the host rule reads from the branch: a build step it dispatched runs
     on another host (the queue's running_on), and its own cwd may be the primary checkout, so harness never names
-    it on the branch (ci-solid's D3-D5 Save, 2026-12-04, gated to muze-agent-antigravity: lookout-subscriber)."""
+    it on the branch (ci-solid's D3-D5 Save, 2026-12-04, gated to the build step's host: lookout-subscriber)."""
+    if not subs_for(key):   # no row: no session read, no ssh to a peer (the landing review's cost note)
+        return None
     for src, sid in session_refs(top, branch, ref, runs, key=key):
         if not src.startswith("subscription row"):
             break   # the rows come first; the guesses after them never override the host rule
         rec = session_state(sid)
-        if rec and rec.get("state") in LIVE_STATES and str(rec.get("machine") or "").lower() == here.lower():
-            return rec, src
+        if rec and rec.get("state") in LIVE_STATES:
+            # the first live row decides: the branch's own session live on a peer is that host's, never passed
+            # over for a relaying session live here (the landing review, 2026-12-05)
+            return (rec, src) if str(rec.get("machine") or "").lower() == here.lower() else None
     return None
 
 
@@ -19157,6 +19166,7 @@ def session_refs(top, branch, ref, runs, key=None):
             lock = None
         if lock and lock.get("session"):
             out.append(("owner.json", str(lock["session"])))
+    trailers = []   # every session the branch's own commits name, newest first: doc_subs' `named`, beside the refs
     if ref:
         gd_, r = ref
         for body in git(gd_, "log", "-n", "40", "--format=%B%x1e", r, check=False).stdout.split("\x1e"):
@@ -19164,13 +19174,23 @@ def session_refs(top, branch, ref, runs, key=None):
             if got:
                 out.append(("Claude-Session trailer", got[-1]))
                 break
+        # the branch's own commits only (never main's history below its fork): every session they name
+        base = next((b for b in ("refs/remotes/origin/main", "refs/heads/main", "refs/remotes/origin/master",
+                                 "refs/heads/master") if git(
+            gd_, "rev-parse", "-q", "--verify", b, check=False).returncode == 0), None)
+        if base:
+            for body in git(gd_, "log", "-n", "40", "--format=%B%x1e", r, "--not", base, check=False).stdout.split("\x1e"):
+                trailers += (session_marks(body) or SESSION_URL_RE.findall(body))[::-1]
+        else:   # no trunk to stop at: the newest trailer alone, as before the walk
+            trailers = [sid for src, sid in out if src == "Claude-Session trailer"]
     run = next((x for x in reversed(runs) if x.get("branch") == branch and x.get("session")), None)
     if run:
         out.append(("run record", str(run["session"])))
         if run.get("manager"):
             out.append(("its skipper", str(run["manager"])))
     rows = [("subscription row (keel line on %s)" % (r.get("host") or "?"), str(r["session"]))
-            for r in doc_subs(key, [sid for _, sid in out])] if key else []
+            for r in doc_subs(key, [sid for src, sid in out if src not in ("its skipper", "Claude-Session trailer")]
+                              + trailers)] if key else []
     out = rows + out
     seen, uniq = set(), []
     for src, sid in out:
@@ -20040,7 +20060,10 @@ def take_owed(here):
 
 def take_settle(ev, here, how, who, row):
     """An event this host settles with no act of its own (its session's own commit, a session resumed for it): its take
-    made and acted at once, so no other host falls back on it; a stand-down changes nothing here."""
+    made and acted at once, so no other host falls back on it; a stand-down changes nothing here. Under the host rule's
+    override (`host_rule`) none: the run's host still takes the event and acts (the fix round's second review)."""
+    if row.get("host_rule"):
+        return row
     stood, take = take_hold(ev, here, how, who)
     if stood:   # origin unread, or another host's take: tried again, never settled with no take behind it
         return dict(row, **stood)
@@ -20050,7 +20073,10 @@ def take_settle(ev, here, how, who, row):
 def take_wait(ev, here, row):
     """A session here that will hear of the event once it idles (working, at a prompt, a refused hail, a sheep wait):
     a `wait` take, renewed each judgement and leased past one pass, so an awake host holds the event (it takes on
-    sight); the row names it. None, or the stand-down fields."""
+    sight); the row names it. None, or the stand-down fields. None under the host rule's override (`host_rule`): the
+    run's host takes the event, never held off by this host's read-only subscriber (the fix round's second review)."""
+    if row.get("host_rule"):
+        return None
     # renewed whenever less than a pass and a poll of it is left (a hail take's 600 s included), so it outlives the gap
     stood, waited = take_hold(ev, here, "wait", str(row.get("target") or "")[:8], lease=take_knob("WAIT_LEASE", TAKE_WAIT_LEASE),
                               min_left=LOOKOUT_EVERY + 300)
@@ -21613,9 +21639,13 @@ def lookout_act(ev, here, runs, dry):
     # origin's history first (the newest trailer is there), else the local branch
     ref = ev["view"] or ((ev["top"], "refs/heads/" + ev["branch"]) if ev["top"] and git(
         ev["top"], "rev-parse", "-q", "--verify", "refs/heads/" + ev["branch"], check=False).returncode == 0 else None)
-    if where != "here" and not landed and ev["kind"] != "stop" and ev["top"] and ev["branch"]:
-        # a session that handed this doc over from here and is live here takes its words (subscriber_here); the
-        # stop road reads no row (a later subscriber never takes the owner's stop)
+    if where == "elsewhere" and not landed and not ev.get("card") \
+            and ev["kind"] not in ("stop", "request", "offer", "close") and ev["top"] and ev["branch"]:
+        # a session that handed this doc over from here and is live here hears of its words (subscriber_here), read
+        # only: the run the rule names on another host holds the branch. Only there: `none` reads the row anyway and
+        # takes a Save in, and queued, unseen and unknown wait for a later pass that reads none or here, which an
+        # override's settled `hailed` would forestall (the fix round's narrow review); never a request or a stop
+        # (the run's host claims and stops it), a page mark or a carded answer, which are no session's
         sub = subscriber_here(ev["doc"], ev["top"], ev["branch"], ref, runs, here)
         if sub:
             row["host_rule"] = "%s overridden: session %s, %s, is %s here" % (
@@ -21723,7 +21753,9 @@ def lookout_act(ev, here, runs, dry):
         else:
             row["wake"] = wake_why   # why today's seed and not the doc's own session: S10 reads it beside `woke` rows
     take, woke_gated = None, False
-    if how != "none" and not landed and not dry:
+    # under the override the hail is read only and takes nothing: the run's host still takes the event and acts
+    # (its take would read this host's `acted` and stand down; the fix round's narrow review, 2026-12-05)
+    if how != "none" and not landed and not dry and not row.get("host_rule"):
         # S7: the take before anything is written — the Save taken in, a request's claim, the hail, the wake; a wake's
         # gates first, so a wake that may not start holds no take
         if how == "wake":
@@ -21738,6 +21770,10 @@ def lookout_act(ev, here, runs, dry):
             row["take"] = take["ref"]
     # rule 3 never writes the branch: the seed's run takes the Save in; nor a wake, which may fail and fall to the seed —
     # the woken session takes it in itself (its turn names `sheep pull --write`)
+    if kind == "save" and row.get("host_rule"):
+        # the host rule was overridden: a run on another host may be writing the branch, unseen from here, so the Save
+        # stays on the page and the session takes it in itself (the landing review, 2026-12-05)
+        kind, row["plumb"] = "save-held", "not taken in: %s" % row["host_rule"].split(" overridden")[0]
     if kind == "save" and how not in ("none", "wake"):
         if dry:
             row["plumb"] = "would take it in"
@@ -21797,7 +21833,8 @@ def lookout_act(ev, here, runs, dry):
         return dict(row, **lookout_wake(ev, kind, row, rec, about, gated=True, take=take))
     # any other kind keeps hail's refusal of a busy run (`--when now`, named since hail's default became idle,
     # hail-wait-default): the lookout judges it afresh next pass, and a stale event never rides a subscription
-    res = hail_session(rec, about, kind, here, when="idle" if kind == "request" else "now")
+    res = hail_session(rec, about, "elsewhere" if row.get("host_rule") else kind, here,
+                       when="idle" if kind == "request" else "now")
     row.update(verdict=res.get("verdict"), road=res.get("road"))
     if res.get("verdict") in ("delivered", "queued", "held"):
         # acted: no successor comes; a refused or unreached hail keeps the take, its lease running

@@ -3310,8 +3310,8 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessguess");
 check "$(resolved "$BR")" "idle sessrela laptop subscription row (keel line on laptop)" "…that session ended: the relay's row is read next"
 rm -f "$MEMO_STATE_DIR/lookout-subs.json"
 
-# lookout-subscriber: the doc's session handed it over here and is live here, but sits in the primary checkout (no
-# branch for harness list) while a build step it dispatched runs on another host: its words are still this session's
+# lookout-subscriber: a session handed the doc over here and is live here, but sits in the primary checkout (no
+# branch for harness list) while a build step runs on another host: it hears of the words, read only
 BQ=claude/laptop/2026-10-21-sub-queued
 doc "$BQ" "Claude-Session: sessguess"
 pin "$BQ" sp-queued
@@ -3326,6 +3326,7 @@ gh_answer "$BQ" D1 "A"
 lk
 check "$(( $(hails) - H0 ))" "1" "a step's run on another host, the doc's subscriber live here: one hail from here"
 has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BQ:docs/d.md#D1" "…to the subscriber, not left to buildbox's lookout"
+has <(tail -1 "$T/hail.log") "leave the branch to that run" "…read only: the run on buildbox holds the branch"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("host_rule", "").split(":")[0])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
   "hailed the queue runs it on buildbox overridden" "…and the row says the host rule was overridden"
 session sessmain idle peer main
@@ -3334,7 +3335,43 @@ gh_answer "$BQ" D2 "B"
 lk
 check "$(( $(hails) - H0 ))" "0" "…a subscriber live only on another host: no hail from here, the host rule stands"
 has "$T/out" "the queue runs it on buildbox: that host's lookout acts" "  …left to the run's host"
+# the landing review (2026-12-05): a Save under the override stays on the page, as the run on buildbox may be writing
+# the branch unseen from here; and the trailer's session, live on a peer, is never passed over for a relay live here
+session sessmain idle laptop main
+TIP0=$(git -C "$T/gh" ls-remote origin "refs/heads/$BQ" | cut -f1)
+H0=$(hails)
+save sp-queued 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "2" "a Save under the override: the subscriber hailed (and of D2, left while it was on a peer)"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:12])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
+  "not taken in" "…its Save not plumbed"
+check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BQ" | cut -f1)" "$TIP0" "…and the branch on origin unmoved"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+sub "$BQ" sessguess
+sub "$BQ" sessmain   # the relay's row is the newer: only the named ranking puts the trailer's session first
+session sessguess idle peer
+H0=$(hails)
+save sp-queued 2 owner D2 "C"
+lk
+check "$(( $(hails) - H0 ))" "0" "the trailer's session live on a peer, a relay's row live here: no hail from here"
+has "$T/out" "the queue runs it on buildbox: that host's lookout acts" "  …left to the run's host, a fresh event judged"
 rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
+# no run anywhere (the rule reads none): no override, so a Save reaches the subscriber taken in, as before
+BN=claude/laptop/2026-10-21-sub-norun
+doc "$BN" "Claude-Session: sessmain"   # a push harness accounts for: the rule reads none, not unseen
+pin "$BN" sp-norun
+asks "$BN=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-norun.txt"
+lk
+sub "$BN" sessmain
+H0=$(hails)
+save sp-norun 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "1" "no run anywhere, a subscriber here: one hail"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:9], "host_rule" in r[-1])' "$MEMO_STATE_DIR/lookout.jsonl" "$BN")" \
+  "committed False" "…its Save taken in, no host rule overridden"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+session sessguess idle
 
 # a session that moved hosts: its row was written here, harness now reads it on the peer — that host's to hail
 BM=claude/laptop/2026-10-21-sub-moved
