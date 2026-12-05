@@ -19457,6 +19457,7 @@ def unstarted_seed(ref):
 PEER_MEMO = {}   # one pass's `harness list --host all` answer (run_where), cleared with SESSION_MEMO
 QUEUE_MEMO = {}  # one pass's dispatch-queue answer per (repo, branch) (queue_on), cleared with it
 WHERE_HOST = {}  # one pass's host run_where named per (repo, branch): the host an `elsewhere` row records
+MOVED_WORDS = "(pickup move)"
 
 
 def host_key(h):
@@ -19589,8 +19590,8 @@ def run_where(top, branch, here, runs=None):
     if to:
         WHERE_HOST[(str(top), branch)] = str(to)
         if host_dark(to):
-            return "dark", "its session moved to %s (pickup move), whose lookout does not act" % to, None
-        return "elsewhere", "its session moved to %s (pickup move)" % to, None
+            return "dark", "its session moved to %s %s, whose lookout does not act" % (to, MOVED_WORDS), None
+        return "elsewhere", "its session moved to %s %s" % (to, MOVED_WORDS), None
     if qwhy:
         return "unknown", qwhy, None
     if why:
@@ -20131,11 +20132,18 @@ def take_owed(here):
     tmp.replace(f)
 
 
+def read_only(row):
+    """Whether the row is the read-only tell to a subscriber here (`host_rule` without `proxy`): no take, as the run's
+    host acts. A proxy (`proxy`: this host acting for a host whose lookout does not act) takes the event like any actor,
+    so two hosts that read that host's run never both hail it (lookout-dead-host's landing review)."""
+    return bool(row.get("host_rule")) and not row.get("proxy")
+
+
 def take_settle(ev, here, how, who, row):
     """An event this host settles with no act of its own (its session's own commit, a session resumed for it): its take
-    made and acted at once, so no other host falls back on it; a stand-down changes nothing here. Under the host rule's
-    override (`host_rule`) none: the run's host still takes the event and acts (the fix round's second review)."""
-    if row.get("host_rule"):
+    made and acted at once, so no other host falls back on it; a stand-down changes nothing here. Under the read-only
+    tell (read_only) none: the run's host still takes the event and acts (the fix round's second review)."""
+    if read_only(row):
         return row
     stood, take = take_hold(ev, here, how, who)
     if stood:   # origin unread, or another host's take: tried again, never settled with no take behind it
@@ -20146,9 +20154,9 @@ def take_settle(ev, here, how, who, row):
 def take_wait(ev, here, row):
     """A session here that will hear of the event once it idles (working, at a prompt, a refused hail, a sheep wait):
     a `wait` take, renewed each judgement and leased past one pass, so an awake host holds the event (it takes on
-    sight); the row names it. None, or the stand-down fields. None under the host rule's override (`host_rule`): the
-    run's host takes the event, never held off by this host's read-only subscriber (the fix round's second review)."""
-    if row.get("host_rule"):
+    sight); the row names it. None, or the stand-down fields. None under the read-only tell (read_only): the run's
+    host takes the event, never held off by this host's read-only subscriber (the fix round's second review)."""
+    if read_only(row):
         return None
     # renewed whenever less than a pass and a poll of it is left (a hail take's 600 s included), so it outlives the gap
     stood, waited = take_hold(ev, here, "wait", str(row.get("target") or "")[:8], lease=take_knob("WAIT_LEASE", TAKE_WAIT_LEASE),
@@ -21478,6 +21486,11 @@ def last_row(ev):
             out = r
             since["elsewhere_since"] = since.get("elsewhere_since") or r.get("elsewhere_since")
             since["told"] = since.get("told") or (r.get("told") if r.get("action") == TOLD else None)
+            # the host it was deferred to, the newest row's that names one, and the host once read dark, for good: a
+            # later row (a claim, a wait, an unseen gate) names neither, and the run's end must still reach rule 3
+            # here (lookout-dead-host's landing review: one pass later the event read `skipped`)
+            since["elsewhere_on"] = r.get("elsewhere_on") or since.get("elsewhere_on")
+            since["dark_on"] = since.get("dark_on") or r.get("dark_on")
             since["gated_since"] = (since.get("gated_since") or r.get("gated_since")) if r.get("action") == GATED else None
     return dict(out, **{k: v for k, v in since.items() if v})
 
@@ -21732,6 +21745,9 @@ def lookout_act(ev, here, runs, dry):
     # origin's history first (the newest trailer is there), else the local branch
     ref = ev["view"] or ((ev["top"], "refs/heads/" + ev["branch"]) if ev["top"] and git(
         ev["top"], "rev-parse", "-q", "--verify", "refs/heads/" + ev["branch"], check=False).returncode == 0 else None)
+    if where == "dark":
+        row["dark_on"] = on or "?"
+    overridden = where   # the rule the subscriber's tell overrides: only `elsewhere` hands the event on (TOLD)
     if where in ("elsewhere", "dark") and not landed and not ev.get("card") and not was.get("told") \
             and ev["kind"] not in ("stop", "request", "offer", "close") and ev["top"] and ev["branch"]:
         # a session that handed this doc over from here and is live here hears of its words (subscriber_here), read
@@ -21750,12 +21766,16 @@ def lookout_act(ev, here, runs, dry):
         # that run holds: a page mark is posted here, a stop is the owner's on that host (harness stops its own host's
         # runs only, V5), and the run itself is hailed there as its own lookout would (a Save stays on the page for it
         # to take in); with no run harness reads there, the event waits, and once the run ends rule 3 acts here
-        if ev["kind"] in ("offer", "close"):
-            where = "none"
+        if ev["kind"] in ("offer", "close") or ev.get("card"):
+            where = "none"   # a page mark, or an answer this host cards: no session's, acted on here
         elif ev["kind"] == "stop":
             return dict(row, **lookout_card(ev, "%s said stop under [%s]; %s: stop it on that host (harness stop acts on "
                                                 "its own host's runs only)" % (WHO, (ev.get("threads") or ["?"])[0], why)))
-        elif dark_rec and not ev.get("card"):
+        elif not dark_rec and MOVED_WORDS in str(why):
+            # a session moved there that harness does not read: no run's end will show here, so no wait; the owner's
+            return dict(row, **lookout_card(ev, "%s: tell it there" % why))
+        elif dark_rec and not (wait_lock(ev["doc"]).exists() and lock_held(wait_lock(ev["doc"]))):
+            # (a sheep wait here takes a Save in itself: never told to a second writer as well)
             proxy = dark_rec
             row["host_rule"] = "%s overridden: its run there, session %s, is hailed from here" % (
                 why, str(dark_rec.get("session_id") or "?")[:8])
@@ -21764,10 +21784,13 @@ def lookout_act(ev, here, runs, dry):
                 str(dark_rec.get("session_id") or "?")[:8], dark_rec.get("state"), dark_rec.get("machine"))
         else:
             return dict(row, **lookout_waits(ev, "%s; acted on from here once its run ends" % why, was))
-    if where == "none" and was.get("elsewhere_since") and host_dark(was_host(was)):
-        # deferred to a host whose lookout, the hosts ref now says, never acted (rows from before lookout-dead-host): its
-        # run's end hands the event to rule 3 here, never `skipped` for a lookout that never read it
-        row["fallback"] = "its run on %s ended, and that host's lookout does not act" % was_host(was)
+    dark_on = row.get("dark_on") or was.get("dark_on") or (was_host(was) if host_dark(was_host(was)) else None)
+    if where == "none" and was.get("elsewhere_since") and dark_on:
+        # deferred to a host whose lookout, the hosts ref says or said, never acted (rows from before lookout-dead-host
+        # included): its run's end hands the event to rule 3 here, never `skipped` for a lookout that never read it;
+        # dark_on is sticky (last_row), so a claim or wait row in between keeps it so
+        row["dark_on"] = dark_on
+        row["fallback"] = "its run on %s ended, and that host's lookout does not act" % dark_on
     elif where == "elsewhere" or (where == "none" and was.get("elsewhere_since")):
         return dict(row, **lookout_elsewhere(ev, why, was))
     if ev["kind"] == "stop" and where == "queued":   # a run not started yet: its queue entry is cancelled
@@ -21821,6 +21844,17 @@ def lookout_act(ev, here, runs, dry):
     if live and how != "left alone" and (rec is None or away) and not (stop and took):
         # harness names a live session on the branch here: the run is here, whatever a ref named
         how, rec, src, away = ("idle" if live["state"] == "idle" else "working"), live, "harness list: its session on the branch here", False
+    if away and host_dark(rec.get("machine")):
+        # lookout-dead-host: that host's lookout does not act, so this one does, as the dark road's proxy (the landing
+        # review): a stop is carded for that host, any other event hailed there, the branch never written from here
+        if ev["kind"] == "stop":
+            return dict(row, **lookout_card(ev, "%s said stop under [%s]; session %s is on %s, whose lookout does not act: "
+                                                "stop it on that host" % (WHO, (ev.get("threads") or ["?"])[0],
+                                                                          str(rec.get("session_id") or "?")[:8], rec.get("machine"))))
+        proxy, away = rec, False
+        row["host_rule"] = "session %s is %s on %s, whose lookout does not act: hailed from here" % (
+            str(rec.get("session_id") or "?")[:8], rec.get("state"), rec.get("machine"))
+        row["proxy"] = row["dark_on"] = str(rec.get("machine"))
     if away:   # a session harness reads on another host (from a host that reads one): its own host hails it
         return dict(row, **lookout_elsewhere(ev, "session %s is %s on %s" % (str(rec.get("session_id") or "?")[:8],
                                                                              rec.get("state"), rec.get("machine")), was))
@@ -21874,7 +21908,7 @@ def lookout_act(ev, here, runs, dry):
     take, woke_gated = None, False
     # under the override the hail is read only and takes nothing: the run's host still takes the event and acts
     # (its take would read this host's `acted` and stand down; the fix round's narrow review, 2026-12-05)
-    if how != "none" and not landed and not dry and not row.get("host_rule"):
+    if how != "none" and not landed and not dry and not read_only(row):
         # S7: the take before anything is written — the Save taken in, a request's claim, the hail, the wake; a wake's
         # gates first, so a wake that may not start holds no take
         if how == "wake":
@@ -21959,7 +21993,9 @@ def lookout_act(ev, here, runs, dry):
     if told and res.get("verdict") in ("delivered", "queued", "held"):
         # not settled: the run's host still owes the act, so the event stays the host rule's (lookout_elsewhere: quiet,
         # a card once OWNER_TTL passes with nothing taking it) and the subscriber is never told twice (last_row's `told`)
-        return dict(row, action=TOLD, about=about, told=row["target"], elsewhere_since=float(was.get("elsewhere_since") or now_ts()))
+        # under `dark` no elsewhere clock: that host never acts, so the dark road's wait and rule 3 still follow
+        return dict(row, action=TOLD, about=about, told=row["target"], **(
+            {"elsewhere_since": float(was.get("elsewhere_since") or now_ts())} if overridden == "elsewhere" else {}))
     if res.get("verdict") in ("delivered", "queued", "held"):
         # acted: no successor comes; a refused or unreached hail keeps the take, its lease running
         return dict(take_owe(row, take, here, "hail"), action="hailed", about=about)
@@ -21967,6 +22003,9 @@ def lookout_act(ev, here, runs, dry):
         if take:   # S7: it hears of it once it idles — a wait take holds the event past the pass
             take_wait(ev, here, row)
         return dict(row, action="waiting", why=str(res.get("why") or "hail refused")[:160])
+    if proxy:   # unreached on a host whose lookout does not act: tried again, and rule 3 here once its run ends
+        return dict(row, **lookout_waits(ev, "%s; no hail reaches it there (%s): tried again, rule 3 here once its run "
+                                             "ends" % (why, str(res.get("why") or "unreachable")[:80]), was))
     # a live session no road reaches: never a run beside it (one writer per branch), on any host (S7: acted)
     return dict(take_owe(row, take, here, "hail"), **lookout_card(ev, "%s is %s but no hail reaches it" % (
         row["target"][:8], rec.get("state"))), why=str(res.get("why") or "hail unreachable")[:160])
@@ -22757,16 +22796,17 @@ LOOKOUT_LIVE_S = 4 * LOOKOUT_EVERY   # a pass this recent: the host's lookout ac
 
 
 def lookout_live():
-    """Whether this host's lookout acts: armed, and a pass within LOOKOUT_LIVE_S (a stopped poll or watch is no
-    lookout). lighthouse's hosts sampler puts it on this host's row (`lookout`), and run_where hands an event to
-    another host only where that row says so (lookout-dead-host, 2026-12-05: the build hosts ran none, so every
-    answer on a step's branch was deferred to a host that never read it)."""
+    """Whether this host's lookout acts: True armed with a pass within LOOKOUT_LIVE_S, False disarmed, None armed with
+    no pass that recent (a Mac just awake, whose first pass is due: never read as dark, or another host would act for
+    it beside its own lookout; the landing review). lighthouse's hosts sampler puts it on this host's row (`lookout`),
+    and run_where acts for another host only where that row says false (lookout-dead-host, 2026-12-05: the build hosts
+    ran none, so every answer on a step's branch was deferred to a host that never read it)."""
     if not lookout_armed():
         return False
     try:
-        return now_ts() - float(json.loads((state_dir() / LOOKOUT_AT).read_text())["ts"]) < LOOKOUT_LIVE_S
+        return True if now_ts() - float(json.loads((state_dir() / LOOKOUT_AT).read_text())["ts"]) < LOOKOUT_LIVE_S else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def lookout_armed_cmd():
@@ -24021,7 +24061,7 @@ def main(argv=None):
     lk.add_argument("verb", nargs="?", choices=["watch", "subs", "armed"],
                     help="watch: hold the subscribed pages, sweep the rest, read the tips; hand each change to the one-doc pass; "
                          "subs: this host's subscription rows (`keel line` writes them, lookout-realtime S4), --json for one object; "
-                         "armed: {armed, live} as JSON (live: armed and a pass within the hour; the hosts sampler's row)")
+                         "armed: {armed, live} as JSON (live: true armed with a pass within the hour, false disarmed, null armed and no pass that recent; the hosts sampler's row)")
     lk.add_argument("--for", dest="for_secs", type=float, metavar="SECONDS", help="watch: stop after this long (a probe, the tests)")
     lk.add_argument("--dry-run", action="store_true", help="say what each event would get; take in, hail, write nothing (the rooms are drained into the pins)")
     lk.add_argument("--if-due", action="store_true", help="nothing unless armed and %d min since the last pass (bin/ask poll's call)" % (LOOKOUT_EVERY // 60))

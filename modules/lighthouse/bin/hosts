@@ -866,9 +866,10 @@ def history(row, append=True):
 
 
 def lookout_live(env):
-    """Whether this host's keel lookout acts (`keel lookout armed`'s `live`: armed, and a pass within the hour), or
-    None when keel did not answer. keel's host rule hands a doc's event to the host a branch's run is on only where
-    this says true, so a build host with no lookout no longer swallows the doc's answers (lookout-dead-host)."""
+    """Whether this host's keel lookout acts (`keel lookout armed`'s `live`): true armed with a pass within the hour,
+    false disarmed, None armed with no pass that recent or when keel did not answer. keel's host rule acts for the host
+    a branch's run is on only where this says false, and hands the event to it otherwise, so a build host with no
+    lookout no longer swallows the doc's answers (lookout-dead-host)."""
     d = run_json("keel", "lookout", "armed", env=env)
     v = d.get("live") if isinstance(d, dict) else None
     return v if isinstance(v, bool) else None

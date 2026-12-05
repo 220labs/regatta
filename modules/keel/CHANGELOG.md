@@ -4,12 +4,17 @@
 
 - The lookout no longer hands a doc's event to a host whose lookout does not act (lookout-dead-host, logbook
   issue [lookout-dead-host]): the build hosts ran none, so every answer on a step's branch was deferred to a host that
-  never read it (nine cards on the laptop, 2026-12-04). `keel lookout armed` prints `{armed, live}`; lighthouse's
+  never read it (nine cards on one Mac, 2026-12-04). `keel lookout armed` prints `{armed, live}`; lighthouse's
   hosts sampler puts `live` on the host's row; the host rule reads it from `dispatch-queue hosts get --cached` and says
-  `dark` where a row says false. Then this host acts for that one without writing the branch: the run harness reads
-  there is hailed there (a Save left on the page), a stop is carded, a page mark posted here; with no run read there
-  the event waits, and once the run ends rule 3 acts here, an event deferred before the hosts ref said so included,
-  never `skipped`. A row with no field, or no row, keeps the old hand-over.
+  `dark` where a row says false (null, an armed host with no recent pass such as a Mac just awake, is never dark).
+  Then this host acts for that one without writing the branch, taking the event as any actor does: the run harness
+  reads there, or a live session the branch names there, is hailed there (a Save left on the page; a sheep wait here
+  keeps the event), a stop is carded, a page mark or a carded answer acted on here, a session moved there that harness
+  does not read carded; with no run read there, or no hail reaching it, the event waits, and once the run ends rule 3
+  acts here, an event deferred before the hosts ref said so included, and after any claim or wait in between (the
+  dark host is kept on the event's rows), never `skipped`. A run this host's harness cannot read ends as a push no
+  host accounts for, so rule 3 waits OWNER_TTL after its last push. A row with no field, or no row, keeps the old
+  hand-over; a row's age is not read, so a host that stopped sampling keeps its last word.
 - A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
   the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
   gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes

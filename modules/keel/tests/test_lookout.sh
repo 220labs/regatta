@@ -3410,8 +3410,14 @@ lk
 check "$(( $(hails) - H0 ))" "0" "its row says its lookout does not act, no run of it read there: no hail yet"
 has "$T/out" "the queue runs it on buildbox, whose lookout does not act; acted on from here once its run ends" "…the event waits here, no longer left to buildbox"
 rm -f "$T/queue-on"
+echo refused > "$T/hail-verdict"
 lk
-check "$(( $(hails) - H0 ))" "1" "…its run ended: rule 3 acts here, the branch's own session hailed"
+check "$(( $(hails) - H0 ))" "1" "…its run ended: rule 3 acts here, the branch's own session hailed (busy: it waits)"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("dark_on"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "waiting buildbox" "  …a waiting row, the dark host kept on it"
+rm -f "$T/hail-verdict"
+lk
+check "$(( $(hails) - H0 ))" "2" "…the next pass, after that row: hailed, never skipped for buildbox's lookout"
 has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BD:docs/d.md#D1" "  …the trailer's session, live here"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("fallback"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
   "hailed its run on buildbox ended, and that host's lookout does not act" "  …the row saying why it was not skipped"
@@ -3419,8 +3425,13 @@ echo buildbox > "$T/queue-on"
 session sessbuild idle buildbox "$BD"
 H0=$(hails)
 gh_answer "$BD" D2 "B"
+echo unreachable > "$T/hail-verdict"
 lk
-check "$(( $(hails) - H0 ))" "1" "a run harness reads on that host: hailed from here, as its own lookout would"
+has "$T/out" "answer demo@$BD:docs/d.md D2 — gated" "a run on that host no hail reaches: a quiet gate, never a settled card"
+has "$T/out" "no hail reaches it there" "  …saying so"
+rm -f "$T/hail-verdict"
+lk
+check "$(( $(hails) - H0 ))" "2" "a run harness reads on that host: hailed from here, as its own lookout would"
 has <(tail -1 "$T/hail.log") "sessbuild-0000-full --host buildbox --kind event --about demo:$BD:docs/d.md#D2" "  …the run there, over hail's --host"
 has <(tail -1 "$T/hail.log") "an answer landed on GitHub:" "  …with the plain answer text: that run holds the branch"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("proxy"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
@@ -3434,6 +3445,10 @@ has <(tail -1 "$T/hail.log") "a Save waits on the doc's page:" "  …told to tak
 check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)" "$TIP0" "  …never plumbed from here: the branch on origin unmoved"
 rm -f "$T/queue-on" "$T/host-rows"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessbuild"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+# the sampler's read: an armed lookout whose last pass is stale (a Mac just awake) is null, never false
+check "$("$B/keel" lookout armed)" '{"armed": true, "live": true}' "keel lookout armed: armed, a pass just now: live"
+check "$(MEMO_NOW=$(( $(date +%s) + 7200 )) "$B/keel" lookout armed)" '{"armed": true, "live": null}' \
+  "  …its last pass two hours old: null, so no other host acts for it beside its own lookout"
 
 # lookout-subscriber's landing review: a newer subscriber at work on the doc's branch itself comes before an older
 # row the branch names; and main's newest trailer, which the branch's history holds below its fork, names no row
@@ -4079,6 +4094,20 @@ lk
 has "$T/out" "answer demo@$W:docs/d.md D1 — told" "…placed on another host: the subscriber told, read only"
 check "$(( $(hails) - H0 )) $(takes "$W")" "1 " "  …one tell, still no take: the run's host takes the event"
 rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
+
+# lookout-dead-host's landing review: acting for a host whose lookout does not act, this host takes the event as any
+# actor does, so two hosts that read that host's run never both hail it
+wbranch tk6 sesstk06
+session sessdk6 idle buildbox "$W"
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+answer
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "the take armed, the run on a host whose lookout does not act: hailed from here"
+check "$(( $(hails) - H0 )) $(takes "$W")" "1 1 laptop hail|acted laptop hail" "  …its take made, then acted, as any actor's"
+rm -f "$T/queue-on" "$T/host-rows"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessdk6"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
 
 # the rollout: a host whose pre-push hook predates the namespace fails closed, a card naming repos --hooks
 TPL="$B/../../wharf/templates/code/git-hooks/pre-push"

@@ -3,8 +3,9 @@
 ## Unreleased
 
 - `hosts sample` puts `lookout` on the host's row: whether this host's keel lookout acts (`keel lookout armed`'s
-  `live`: armed, a pass within the hour), null when keel does not answer. keel's host rule hands a doc's event to a
-  branch's run host only where the row says true (lookout-dead-host).
+  `live`): true armed with a pass within the hour, false disarmed, null armed with no recent pass (a Mac just awake)
+  or when keel does not answer. keel's host rule acts for a branch's run host only where the row says false, and
+  hands the event to it otherwise (lookout-dead-host).
 - `drain plan --json` carries the backlog's room beside the plan (account-drain S6), never published: per account the
   week points its drain line leaves unspent at its recorded burn, the fleet's committed builds counted (a lend row only
   its held room, in its last 48 h), 0 for the primary, a report row, a registry `rules.drain` or `rules.overdraw`
