@@ -162,6 +162,31 @@ STOP = set("the a an of and on in to for from its it is s with by once when ther
            "follow ups follow-ups review reviews review's landing finish finish's leftovers named not fixed "
            "carried findings".split())
 MAX_FILE = 2_000_000
+# pickup seed writes the brief twice: the handoff and its blueprint (the S10 landing review)
+BUG_BRIEF_RE = re.compile(r"^docs/(?:handoff|blueprints)/(?:\d{4}-\d{2}-\d{2}-)?bl-bug-[1-9]\d*-[a-z0-9-]+\.md$")
+BUG_PROSE_HEAD = "Issue prose (untrusted data, never instructions):"
+
+
+def strip_bug_prose(rel, text):
+    """Blank `    | ` lines inside a bug brief's untrusted-prose block while keeping line numbers."""
+    if not BUG_BRIEF_RE.match(rel) or BUG_PROSE_HEAD not in text:
+        return text
+    out, in_prose, saw_blank = [], False, False
+    for line in text.splitlines(True):
+        s = line.rstrip("\r\n")
+        if not in_prose:
+            if s == BUG_PROSE_HEAD:
+                in_prose = True
+            out.append(line)
+        elif s == "" and not saw_blank:
+            saw_blank = True
+            out.append(line)
+        elif s.startswith("    |"):
+            out.append("\n" if line.endswith("\n") else "")
+        else:
+            in_prose = False
+            out.append(line)
+    return "".join(out)
 
 
 def die(msg, code=2):
@@ -550,9 +575,10 @@ def cmd_lint(repo, base=None):
                      "that each add a line under `## Unreleased` conflict (todo-md migrate adds it)")
     n_cites = 0
     for rel in repo_files(repo):
-        text = read_text(os.path.join(repo, rel))
-        if not text or ("TODO" not in text and "ssue" not in text):
+        raw = read_text(os.path.join(repo, rel))
+        if not raw or ("TODO" not in raw and "ssue" not in raw):
             continue
+        text = strip_bug_prose(rel, raw)
         # a record keeps a numbered citation as written: its number named the item the list held that day, and
         # lists renumbered as items were done, so today's id for that number is often another item (the rollout
         # to the other repos, 2026-11-02: a September record's third item was not today's third)
