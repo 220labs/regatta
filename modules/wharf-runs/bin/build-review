@@ -465,7 +465,8 @@ nothing cannot fall) prints `round N recorded …; land and split`
 with the evidence and exits 6. The exceptions are the owner's on either road, exit 5: an open severity-1 finding (the
 round's verifier confirmed or left UNVERIFIABLE an S1, or a severity it could not read; or an earlier round of the loop
 left an UNVERIFIABLE S1), a `Reversible: no` choice among the round's real findings, a live system (the brief's `Live:`
-line), a branch whose count does not read, and a continue the ref did not take. A round that is clean (nothing at the bar,
+line; with no brief and no trace of a dispatched build, the branch's `Deployed:` record), a brief, trace or deploy
+record that does not read, a branch whose count does not read, and a continue the ref did not take. A round that is clean (nothing at the bar,
 the check green) passes: its hit is logged only and the loop ends clean. Exit 6's road: `split` writes the open hit's
 round findings (its verifier's WRONG blocks, from this worktree's record of that round) into the Course doc the brief
 names, as a new step after the Action plan's last (`S<m> — the rest of S<n>, …`, after S<n>, built as S<n> is) and a
@@ -629,7 +630,9 @@ TRAILER = "Build-review:"
 # a road (S8's landing review) moves one armed hit, named by its hit=, from the split road to the owner's: `redesign`
 # writes it where `split` refused, so `answer`, `round` and every host read the Redesign? item as the question; it
 # counts nothing and restarts nothing, and a replay copies it live (it names its hit, so it binds to no other)
-TRAILER_RE = re.compile(r"^Build-review:\s*(round|clean|continue|land|split|park-taken|park|road|replayed-[a-z]+)(?=\s|$)(.*)$")
+# a dispatched (todo-routes-trips D2-A): written on the round ref by `dispatch` when a build fires, so later
+# landings on any host see that a dispatched build stood even when no build-phase review ran
+TRAILER_RE = re.compile(r"^Build-review:\s*(round|clean|continue|land|split|park-taken|park|road|dispatched|replayed-[a-z]+)(?=\s|$)(.*)$")
 RESTARTS = ("clean", "continue", "land", "split")   # the kinds a count starts after
 STEP_ENDS = ("clean", "land", "split")              # the kinds a step's count ends at
 ANSWERS_HIT = ("continue", "land", "split")         # the kinds that answer an armed hit before them
@@ -645,7 +648,8 @@ REF_PREFIX = "refs/build-review/"            # the branch's round ref: one empty
 ORIGIN_PREFIX = "refs/build-review-origin/"  # origin's copy as last fetched: never under refs/remotes/, which a
                                              # branch prune (`fetch --prune`, sync.py) would delete
 NET_TIMEOUT = 30                             # seconds for a fetch or push of the round ref
-_SYNCED = {}                                 # (worktree, branch) -> True once this call fetched origin's round ref
+_SYNCED = {}                                 # (worktree, branch) -> True once this call fetched origin's round ref,
+                                             # "failed" where that fetch failed (build_trace reads it as a trace)
 FIRST_REVIEW_WINDOW = 7200                   # a record's first round reads a gate line from the 2 h before it
 HERE = Path(__file__).resolve().parent
 _CORE = []
@@ -1635,7 +1639,8 @@ def net(wt, *args):
         # an ssh remote never asks for a passphrase or a host key, and a host that does not answer fails in 10 s, not
         # at the whole timeout (S1's landing); a caller's own GIT_SSH_COMMAND stands
         env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
-        r = subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=NET_TIMEOUT, env=env)
+        r = subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=NET_TIMEOUT, env=env,
+                           stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         # str() of the exception starts with the whole argv, and last_line's cut then drops the cause
         return 1, "timed out after %ds" % NET_TIMEOUT
@@ -1679,9 +1684,14 @@ def sync_ref(wt, branch):
             if local:
                 push_ref(wt, branch)   # this host's rounds, which a failed push left here (the round-2 review)
         else:
+            _SYNCED[(str(wt), branch)] = "failed"
             print("build-review: origin's round ref did not read (%s): this host's count" % last_line(err), file=sys.stderr)
         return local, None
     remote = git(wt, "rev-parse", "-q", "--verify", oref + "^{commit}") or ""
+    if not remote and git(wt, "rev-parse", "-q", "--verify", oref):
+        _SYNCED[(str(wt), branch)] = "failed"
+        print("build-review: origin's round ref %s did not read as a commit" % ref, file=sys.stderr)
+        return local, None
     if not remote or remote == local or (local and ancestor(wt, remote, local)):
         if local and local != remote:
             # this host ahead (a push failed): pushed now, never left for a next write a stopped loop never makes,
@@ -1762,7 +1772,7 @@ def append(wt, branch, subject, trailer, pushed=False, expect=None, push=True):
     branch. The work branch, its index and its working tree are never touched. (sha, None); ("", why) where there is
     no ref to write (a detached HEAD); (None, why) when the write failed. A push that fails is said on stderr, never a
     failure: the ref holds the round here and the next sync or write pushes it again. PUSHED: a refused push is
-    (sha, why) instead, for a write another host must read before it acts (park's count). EXPECT: the tip the caller
+    (sha, why) instead, for a write another host must read before it acts (park's count, dispatched trace). EXPECT: the tip the caller
     judged ("" none): a ref moved since is no write, so a round another session added is never buried (checked).
     PUSH False: no push here, the caller pushes with push_ref once its record is saved (checked)."""
     ref = round_ref(branch)
@@ -2087,12 +2097,277 @@ def findings_owners(text, rounds=()):
     return None
 
 
-def owners_trip(wt, branch, rnd, d):
-    """Why a trip is the owner's (D11's exceptions: a Redesign? item, D1's road), else None: an open severity-1
-    finding (the round's verifier confirmed or could not settle an S1, or a severity it could not read or wrote none;
-    or an earlier round of the loop left an S1 UNVERIFIABLE), a `Reversible: no` choice among the round's real findings
-    (a `Reversible: no` mark on a WRONG block, whatever its pick, or marks that disagree), or a live system (the brief's
-    `Live:` line; a brief that does not read is the owner's too, never read as no line)."""
+def deploy_record(wt, tip, d=None):
+    """Whether any commit in base..tip carries a `Deployed:` value that says something went live (common.deployed, as
+    autofinish's deployed_on reads it); returns the owner's reason or None, failing closed when git or the core cannot
+    read it."""
+    c = core()
+    if c is None or not hasattr(c, "deployed"):
+        return "the branch's deploy record does not read: the core does not load"
+    repo = (d or {}).get("repo")
+    if not repo:
+        common_dir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir") or ""
+        repo = os.path.dirname(common_dir) if common_dir.endswith("/.git") else common_dir
+    base = base_ref(wt, repo) if repo else branch_base(wt)
+    if not base:
+        return "the branch's deploy record does not read: no base ref"
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "log", "--format=%B%x1e", "%s..%s" % (base, tip), "--"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=NET_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "the branch's deploy record does not read: git log timed out after %ds" % NET_TIMEOUT
+    except OSError as err:
+        return "the branch's deploy record does not read: %s" % err
+    if r.returncode:
+        return "the branch's deploy record does not read: %s" % last_line(r.stderr)
+    for body in r.stdout.split("\x1e"):
+        value = c.deployed(body)
+        if value:
+            return "a live system (the branch's Deployed: %s)" % value
+    return None
+
+
+def _ref_exists(wt, ref):
+    """(present, err) for ref via git rev-parse -q --verify: exit 1 with no stderr is absent, else err."""
+    try:
+        r = subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", ref],
+                           capture_output=True, text=True, timeout=NET_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as err:
+        return False, err.__class__.__name__
+    if r.returncode == 0:
+        return True, None
+    if r.returncode == 1 and not r.stderr.strip():
+        return False, None
+    return False, last_line(r.stderr) or ("git rev-parse exited %d" % r.returncode)
+
+
+def _removal_blocks(wt, branch, topic):
+    """(blocks, err) of commits in HEAD / <branch>-raw (not origin/main) deleting a handoff brief for topic."""
+    top = git(wt, "rev-parse", "--show-toplevel") or wt
+    revs = ["HEAD"]
+    for ref, prefix in (("refs/heads/%s-raw" % branch, ()), ("refs/remotes/origin/main", ("--not",))):
+        has, err = _ref_exists(top, ref)
+        if err:
+            return [], err
+        if has:
+            revs.extend((*prefix, ref))
+    try:
+        r = subprocess.run(["git", "-C", str(top), "-c", "core.quotePath=false", "log", "--diff-filter=D",
+                            "--format=%x00%H", "--name-only", *revs, "--", "docs/handoff/*-%s.md" % topic],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=NET_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as err:
+        return [], err.__class__.__name__
+    if r.returncode:
+        return [], last_line(r.stderr) or ("git log exited %d" % r.returncode)
+    blocks = []
+    for block in r.stdout.split("\0")[1:]:
+        lines = block.split()
+        if lines:
+            blocks.append((lines[0], lines[1:]))
+    return blocks, None
+
+
+def _has_origin(top):
+    """(present, err) for whether git has an `origin` remote."""
+    try:
+        rem = subprocess.run(["git", "-C", str(top), "remote"], capture_output=True, text=True, timeout=NET_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, exc.__class__.__name__
+    if rem.returncode:
+        return False, last_line(rem.stderr) or "git remote failed"
+    return "origin" in rem.stdout.split(), None
+
+
+def _ls_remote_origin(top, ref):
+    """(stdout, err) for `git ls-remote origin <ref>`, bounded and non-interactive."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
+    try:
+        r = subprocess.run(["git", "-C", str(top), "ls-remote", "origin", ref], capture_output=True, text=True,
+                           timeout=NET_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return "", exc.__class__.__name__
+    if r.returncode:
+        return "", last_line(r.stderr) or "git ls-remote failed"
+    return r.stdout, None
+
+
+def _prepare_trace(top, branch, disk_mine):
+    """Why a build's preparation may have stood here, else None. prepare backs up `<branch>-raw` with the brief still
+    in its tree and squashes the brief's removal into its curated commit, so no removal commit shows (the landing
+    review); it also publishes origin's `refs/build-intent/<branch>`. A `-raw` whose tree holds this topic's brief, or
+    an intent ref on origin, is a trace; so is either read failing. A repo with no origin remote has no intent to read."""
+    raw = "refs/heads/%s-raw" % branch
+    has, err = _ref_exists(top, raw)
+    if err:
+        return "its %s-raw does not read: %s" % (branch, err)
+    if has:
+        try:
+            r = subprocess.run(["git", "-C", str(top), "-c", "core.quotePath=false", "ls-tree", "--name-only", raw,
+                                "--", "docs/handoff/"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=NET_TIMEOUT)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return "its %s-raw tree does not read: %s" % (branch, exc.__class__.__name__)
+        if r.returncode:
+            return "its %s-raw tree does not read: %s" % (branch, last_line(r.stderr) or "git ls-tree failed")
+        rel = next((x for x in r.stdout.splitlines() if disk_mine.search(x)), None)
+        if rel:
+            return "its %s-raw holds a brief (%s)" % (branch, rel)
+    if not branch.startswith("claude/"):
+        return None
+    has_orig, err = _has_origin(top)
+    if err:
+        return "its remotes do not read: %s" % err
+    if not has_orig:
+        return None
+    out, err = _ls_remote_origin(top, "refs/build-intent/" + branch)
+    if err:
+        return "origin's build intent does not read: %s" % err
+    if out.strip():
+        return "origin holds its build intent (a preparation published it)"
+    return None
+
+
+def _origin_round_trailers(wt, top, branch, ref, local_ts):
+    """(trailers, err) of origin's round ref when sync_ref did not run in this process; ([], None) if already synced
+    or no origin."""
+    if (str(wt), branch) in _SYNCED:
+        oref = ORIGIN_PREFIX + branch
+        if git(wt, "rev-parse", "-q", "--verify", oref) and not git(wt, "rev-parse", "-q", "--verify", oref + "^{commit}"):
+            return None, "origin's round ref did not read"
+        return [], None
+    has_orig, err = _has_origin(top)
+    if err:
+        return None, "its remotes do not read: %s" % err
+    if not has_orig:
+        return [], None
+    out, err = _ls_remote_origin(top, ref)
+    if err:
+        return None, "origin's round ref did not read: %s" % err
+    if not out.strip():
+        return [], None
+    rsha = out.split()[0]
+    if ref_tip(wt, ref) == rsha:
+        return local_ts, None
+    oref = ORIGIN_PREFIX + branch
+    rc, ferr = net(wt, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "+%s:%s" % (ref, oref))
+    if rc:
+        return None, "origin's round ref did not read: %s" % last_line(ferr)
+    rtip = ref_tip(wt, oref)
+    remote_ts = trailers(wt, rtip) if rtip else None
+    if remote_ts is None:
+        return None, "origin's round ref did not read"
+    return remote_ts, None
+
+
+def _round_ref_trace(wt, top, branch, ts, finish):
+    """Why the round ref (`refs/build-review/<branch>`) or local build record says a dispatched build may have stood
+    (or fails closed when a ref cannot be read), else None."""
+    ref = round_ref(branch)
+    if not ref:
+        return "a detached HEAD has no round ref"
+    if _SYNCED.get((str(wt), branch)) == "failed":
+        # another host's build rounds or dispatch trace may stand on origin's ref, which this call could not read
+        return "origin's round ref did not read"
+    local_ts = local_trailers(wt, branch)
+    if local_ts is None:
+        return "its round ref does not read"
+    remote_ts, err = _origin_round_trailers(wt, top, branch, ref, local_ts)
+    if err:
+        return err
+    all_ts = list(ts or []) + list(local_ts) + list(remote_ts)
+    if any(t.get("kind") in ("dispatched", "park", "park-taken") for t in all_ts):
+        return "its round ref marks a dispatched build"
+    if not finish:
+        return None
+    gd = git(wt, "rev-parse", "--absolute-git-dir")
+    if not gd:
+        return "its git dir does not read"
+    rec_path = Path(gd) / "claude" / RECORD
+    if rec_path.exists():
+        rec = load(rec_path)
+        if rec is None or rec.get("branch") == branch:
+            return "this host holds its build-phase review record"
+    if any(t.get("source") not in (None, "finish") for t in all_ts):
+        return "its round ref carries a build-phase round"
+    return None
+
+
+def _handoff_unreadable(top):
+    """Error class name if `<top>/docs/handoff` exists and cannot be listed, else None."""
+    try:
+        os.listdir(Path(top) / "docs" / "handoff")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.__class__.__name__
+    return None
+
+
+def build_trace(wt, branch, ts=None, finish=False):
+    """Why this branch may have been a dispatched build whose brief this host cannot find, else None. A brief /finish
+    curated away on another host leaves no `<branch>-raw` here and no receipt, and gone_brief's `git log` reads a
+    failure, a removal whose blob is missing (`git show` fails), a `seed_kept` removal with no receipt, or a brief
+    committed on HEAD or staged in the index that is missing from disk as no brief: none of these is a typed session's
+    branch with no brief (D1-A). The traces: any matching removal in HEAD or `<branch>-raw` (not `origin/main`) or
+    failure reading that history, a matching `docs/handoff/<date>-<topic>.md` in HEAD's tree or the index that the disk
+    lacks (or failure reading them), a `<branch>-raw` whose tree holds this topic's brief or origin's
+    `refs/build-intent/<branch>` (prepare's own traces, _prepare_trace; failure reading either), a `dispatched` commit
+    on `refs/build-review/<branch>` or an unreadable round ref (on this host or origin), and on a landing's round
+    (FINISH) this worktree's git dir holds a build-phase record or the round ref carries a build-phase trailer."""
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    if not topic:
+        return "its branch names no topic"
+    mine = re.compile(r"(?:^|/)\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    top = git(wt, "rev-parse", "--show-toplevel")
+    blocks, err = _removal_blocks(top or wt, branch, topic)
+    if err:
+        return "its removed-brief history does not read: %s" % err
+    for _, paths in blocks:
+        path = next((x for x in paths if mine.search(x)), None)
+        if path:
+            return "this branch removed a brief (%s)" % path
+    if not top:
+        return "its worktree top does not read"
+    top_path = Path(top)
+    herr = _handoff_unreadable(top_path)
+    if herr:
+        return "docs/handoff/ does not read: %s" % herr
+    disk_mine = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    for cmd, label in (
+        (["git", "-C", top, "-c", "core.quotePath=false", "ls-tree", "--name-only", "HEAD", "--", "docs/handoff/"],
+         "HEAD's tree"),
+        (["git", "-C", top, "-c", "core.quotePath=false", "ls-files", "--", "docs/handoff/"], "the index"),
+    ):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=NET_TIMEOUT)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return "%s does not read: %s" % (label, exc.__class__.__name__)
+        if r.returncode:
+            return "%s does not read: %s" % (label, last_line(r.stderr) or ("git exited %d" % r.returncode))
+        for rel in r.stdout.splitlines():
+            if disk_mine.search(rel):
+                try:
+                    on_disk = (top_path / rel).exists()
+                except OSError as exc:
+                    return "%s does not read (%s): %s" % (label, rel, exc.__class__.__name__)
+                if not on_disk:
+                    return "%s holds a brief (%s) missing from disk" % (label, rel)
+    why = _prepare_trace(top, branch, disk_mine)
+    if why:
+        return why
+    return _round_ref_trace(wt, top, branch, ts, finish)
+
+
+def owners_trip(wt, branch, rnd, d, ts=None):
+    """Why a trip is the owner's (D11's exceptions: a Redesign? item, D1's road), else None: a gated fix's final narrow
+    review, an open severity-1 finding (the round's verifier confirmed or could not settle an S1, or a severity it could
+    not read or wrote none; or an earlier round of the loop left an S1 UNVERIFIABLE), a `Reversible: no` choice among
+    the round's real findings (a `Reversible: no` mark on a WRONG block, whatever its pick, or marks that disagree), or a
+    live system — the brief's `Live:` line when a brief exists, or the branch's own `Deployed:` commit record
+    (`common.deployed` over `base..tip`) when no brief exists and no trace of a dispatched build stands (build_trace; a
+    brief, a trace or a deploy record that does not read is the owner's too, never read as no live system)."""
     if (rnd.get("narrow") or {}).get("cap_fix"):
         # a gated fix's one narrow review is final: only the owner's answer reopens it, never the rule's own continue,
         # which would grant an unattended landing a new cap of rounds on an autofinish_exclude path (the landing review)
@@ -2109,11 +2384,15 @@ def owners_trip(wt, branch, rnd, d):
         if not isinstance(err, (ValueError, OSError, subprocess.TimeoutExpired)) and type(err).__name__ != "Refused":
             raise
         return "the brief does not read (%s): whether the build reaches a live system is unknown" % err
-    if top is None or brief is None:
+    if top is None:   # brief_text: a brief on disk that does not read, or no topic
         return "the brief does not read: whether the build reaches a live system is unknown"
-    if LIVE_LINE_RE.search(brief):
-        return "a live system (the brief's Live: line)"
-    return None
+    if brief is not None:
+        return "a live system (the brief's Live: line)" if LIVE_LINE_RE.search(brief) else None
+    trace = build_trace(wt, branch, ts, finish=rnd.get("source") == "finish")
+    if trace:
+        # no brief here, yet a dispatched build may have stood: its brief's Live: line is unknown, as main read it
+        return "the brief does not read (%s): whether the build reaches a live system is unknown" % trace
+    return deploy_record(wt, rnd.get("tip") or "HEAD", d)
 
 
 def finish_split_gated(wt, rnd):
@@ -2193,7 +2472,7 @@ def trip_road(wt, branch, ts, hits, rnd, d, clean):
     if not counted:
         return None, hits, trips, logged
     hits = counted
-    why = owners_trip(wt, branch, rnd, d)
+    why = owners_trip(wt, branch, rnd, d, ts)
     if why:
         return "ask", hits, trips + 1, "the owner's: %s (D11's exception)" % why
     if trips == 0 and hits[0][0] != "F":
@@ -4673,20 +4952,15 @@ def gone_brief(wt, branch, mine, topic):
     curation leaves no delete commit on the branch but keeps the pre-curation history on `<branch>-raw` (S2's build
     review, round 4), so that ref is read too where this host has it. A brief deleted on main (an older run of the same
     topic) is not this branch's: main's history is left out where origin/main reads."""
-    revs = ["HEAD"]
-    if git(wt, "rev-parse", "-q", "--verify", "refs/heads/%s-raw" % branch):
-        revs.append("refs/heads/%s-raw" % branch)
-    if git(wt, "rev-parse", "-q", "--verify", "refs/remotes/origin/main"):
-        revs += ["--not", "refs/remotes/origin/main"]
-    gone = git(wt, "log", "--diff-filter=D", "--format=%x00%H", "--name-only", *revs, "--",
-               "docs/handoff/*-%s.md" % topic)
-    for block in (gone or "").split("\0")[1:]:
-        lines = block.split()
+    blocks, err = _removal_blocks(wt, branch, topic)
+    if err:
+        return None
+    for commit, paths in blocks:
         # a brief removed by a commit that still holds its `.review` left with a D7-A preparation, whose kept seed commit
         # added it: never the branch's own removal (/finish step 5 takes the `.review` with it)
-        path = next((x for x in lines[1:] if mine.search(x) and not seed_kept(wt, x, lines[0])), None) if lines else None
+        path = next((x for x in paths if mine.search(x) and not seed_kept(wt, x, commit)), None)
         if path:
-            return git(wt, "show", "%s^:%s" % (lines[0], path))
+            return git(wt, "show", "%s^:%s" % (commit, path))
     return None
 
 
@@ -4710,6 +4984,8 @@ def brief_text(wt, branch):
     if not topic:
         return None, None, []
     mine = re.compile(r"(?:^|/)\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    if _handoff_unreadable(top):
+        return None, None, []
     briefs = [b_ for b_ in sorted((top / "docs" / "handoff").glob("*-%s.md" % topic)) if mine.search(b_.name)]
     if briefs:
         try:
@@ -6524,6 +6800,47 @@ def park_end(d, wt, road, line):
     return 0
 
 
+def record_dispatched(wt, branch, no_origin=False):
+    """Write a `Build-review: dispatched` commit on the branch's round ref (and push to origin unless no_origin) so
+    later landings on any host see that a dispatched build stood even when no build-phase review ran (todo-routes-trips D2-A)."""
+    ref = round_ref(branch)
+    if not ref:
+        print("build-review: a detached HEAD has no branch to record a dispatch trace on", file=sys.stderr)
+        return 2
+    if no_origin:
+        tip = ref_tip(wt, ref)
+        if tip is None:
+            print("build-review: %s holds no commit" % ref, file=sys.stderr)
+            return 2
+    else:
+        tip, why = sync_ref(wt, branch)
+        if why is not None:
+            print("build-review: %s" % why, file=sys.stderr)
+            return 2
+        if _SYNCED.get((str(wt), branch)) == "failed":
+            print("build-review: origin's round ref %s did not read" % ref, file=sys.stderr)
+            return 2
+    ts = trailers(wt, tip)
+    if ts is None:
+        print("build-review: git could not read %s" % ref, file=sys.stderr)
+        return 2
+    if any(t.get("kind") == "dispatched" for t in ts):
+        if not no_origin and branch.startswith("claude/") and git(wt, "remote", "get-url", "origin") is not None:
+            if ref_tip(wt, ORIGIN_PREFIX + branch) != tip:
+                perr = push_ref(wt, branch)
+                if perr:
+                    print("build-review: dispatch trace was not pushed to origin (%s)" % perr, file=sys.stderr)
+                    return 2
+        print("build-review: dispatch trace stands on %s" % ref)
+        return 0
+    sha, why = append(wt, branch, "Dispatched: %s" % branch, "dispatched", pushed=not no_origin, push=not no_origin)
+    if not sha or why:
+        print("build-review: dispatch trace was not recorded on %s (%s)" % (ref, why or "failed"), file=sys.stderr)
+        return 2
+    print("build-review: dispatched trace on %s" % ref)
+    return 0
+
+
 def hit_verb(wt, branch):
     """`hit`: the open armed hit's identity (exit 0), none (exit 3), or a ref that does not read (exit 2): run-vendor's
     pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review)."""
@@ -6651,6 +6968,9 @@ def main(argv):
     pk = sub.add_parser("picks")
     pk.add_argument("file")
     pk.add_argument("worktree")
+    dp = sub.add_parser("dispatched")
+    dp.add_argument("worktree")
+    dp.add_argument("--no-origin", action="store_true")
     a = ap.parse_args(argv)
     if a.verb == "prepare":
         import landingready
@@ -6696,6 +7016,8 @@ def main(argv):
     if a.verb == "stands":
         # a read from the branch's refs, no worktree and no session: helm's ask resume asks it where the skipper is
         return stands(a.repo, a.branch)
+    if a.verb == "dispatched":
+        return record_dispatched(a.worktree, where(a.worktree)[1], no_origin=a.no_origin)
     if a.verb == "prepared-source":
         # dispatch's put-time spawn judgement (overhead-s7 D4-A): the commit to judge in place of a prepared branch's
         # tip, printed; 3 none (never 1: AGENTS.md's probe exit). --review-gone: exit 4 when the tip's brief has lost

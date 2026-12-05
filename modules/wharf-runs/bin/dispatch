@@ -4880,6 +4880,18 @@ run_headless() {   # $prompt in $wt — with the start lock held; drops it once 
   echo "== exit $rc at $(date)"
 }
 
+# todo-routes-trips D2-A: record a Build-review: dispatched commit on the branch's round ref at fire time (and push
+# to origin unless forge none) so later landings on any host see a dispatched build stood without build-phase rounds.
+record_dispatched() {
+  local dargs=() dout
+  [ "$dforge" = none ] && dargs+=(--no-origin)
+  if ! dout=$(python3 "$p_review" dispatched "$wt" ${dargs[@]+"${dargs[@]}"} 2>&1); then
+    host_fail "could not record dispatch trace on $branch ($(printf '%s\n' "$dout" | tail -n 1)); not running"
+    return 1
+  fi
+  return 0
+}
+
 # The vendor-neutral build loop. Exit 3 is pre-flight only; no vendor has run.
 run_vendor() {
   local vrc why vflags=() menv=()
@@ -4946,6 +4958,7 @@ run_vendor() {
     exit 1
   fi
   [ "$vrc" = 0 ] || { echo "FAILED: $why; not running"; exit 2; }
+  record_dispatched || exit 1
   python3 "$here/bin/dispatch-rc" reap
   local room=0 n
   why=$(roomy) || room=1
@@ -6195,6 +6208,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   # S6 again, on the tree this run reads (the fetch above may have moved it since the first judgement):
   # the review must vouch for this brief (spawn_judge)
   if ! spawn_judge "$wt" HEAD; then spawn_back; fi
+  record_dispatched || exit 1
   # S7's call 2: the store's waiting rows written here for the run's `ask apply` and marked taken by the claimed entry,
   # before the start lock (the read is a fetch); a refusal after it leaves them in the store for the next fire
   stored_prompt=""

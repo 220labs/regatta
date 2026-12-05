@@ -110,6 +110,16 @@
   for account's picks. The put also refuses a host other than `lighthouse/ops-host`. autofinish's week reads a loan by
   held room (`overdraw.lend`) as no tight week, and hands its login to no runner (autofinish-run's own pick logs it);
   dispatch's pick passes `--lend` and words a loan as one.
+- `build-review` / `dispatch`: a diverge trip on a branch with no brief (a typed session's branch) now judges D11's
+  live-system exception from the branch's own `Deployed:` commit record (`common.deployed` over `base..tip`, failing
+  closed when `git log` or the core does not read), while a brief that exists and fails to read remains the owner's, and
+  so does any trip where a dispatched build may have stood (`dispatch` writes a `Build-review: dispatched` commit on
+  `refs/build-review/<branch>` via `build-review dispatched` at fire time — pushed to origin unless `forge none` — so
+  builds with `Review: finish only`, no `review-gate`, or `forge none` leave a travelable trace too; `build_trace` reads
+  that trace, a matching brief removal in `HEAD` or `<branch>-raw` since `origin/main` that `gone_brief` could not
+  read, a brief in `HEAD`'s tree or the index missing from disk, a `<branch>-raw` holding the brief or origin's
+  `refs/build-intent/<branch>`, any unreadable local/origin round ref, plus on a landing round a build-phase record on
+  this host or a build-phase round on the round ref; todo-routes-trips D2-A).
 - Vendor checkpoints, the landing review's round: a live turn's snapshot stays local (no hook, clean filter,
   signer or push) and publishes after the turn's trust check; the trust digest covers hooks and code-running
   config keys by value, so a sibling's `push -u` no longer taints a turn. The queue's two vendor holds end

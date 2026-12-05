@@ -537,6 +537,7 @@ has "$T/out" "no local claude/laptop/2026-10-02-gone in $T/nrepo (forge none: no
 DISPATCH_LOG="$T/solo.log" DISPATCH_LABEL=$NPL "$B/dispatch" $NB --repo "$T/nrepo" --headless > /dev/null 2>&1
 has "$T/solo.log" "== exit 0" "  fired: claude ran to the end"
 hasnt "$T/solo.log" "FAILED" "    no fetch, no fast-forward from origin"
+check "$(git -C "$T/nrepo" log -1 --format=%B "refs/build-review/$NB" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" "    local dispatch trace recorded (forge none)"
 check "$(git -C "$T/nrepo" worktree list --porcelain | grep -c "^branch refs/heads/$NB$")" "1" "    its worktree made from the local branch"
 has "$T/claude.calls" "This repo has no remote (forge none): the build's own review loop merges origin's main" "    its prompt leaves the review to /finish: the loop's merge and prepare need a remote"
 NA=claude/laptop/2026-10-02-solo2
@@ -562,6 +563,8 @@ check "$(git -C "$T/norepo" ls-remote origin "refs/heads/$NO" | wc -l | tr -d ' 
 DISPATCH_LOG="$T/solo3.log" DISPATCH_LABEL=$(basename "$NOP" .plist) "$B/dispatch" $NO --repo "$T/norepo" --headless > /dev/null 2>&1
 has "$T/solo3.log" "== exit 0" "  fired: the fire reads none too and runs to the end"
 hasnt "$T/solo3.log" "FAILED" "    no fetch of origin's branch"
+check "$(git -C "$T/norepo" log -1 --format=%B "refs/build-review/$NO" 2>/dev/null | grep -c '^Build-review: dispatched$') $(git -C "$T/norepo" ls-remote origin "refs/build-review/$NO" | wc -l | tr -d ' ')" "1 0" \
+  "    local dispatch trace recorded without pushing to origin (forge none)"
 echo "the fence (dispatch-queue S7's Linux half): a confidential scope's checkout cloned here is denied to the run"
 cp "$T/claude.calls" "$T/claude.calls.keep"
 PJ="$HOME"/projects; FL="$HOME"/fence.log   # one definition each (the publish gate reads every home path)
@@ -956,6 +959,8 @@ PLD=$(basename "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dis
 : > "$T/claude.calls"
 DISPATCH_LOG="$T/docrun.log" DISPATCH_LABEL=$PLD "$B/dispatch" $BRD --repo "$T/repo" --headless >/dev/null 2>&1
 has "$T/docrun.log" "== exit 0" "  it ran"
+check "$(git --git-dir="$T/origin.git" log -1 --format=%B "refs/build-review/$BRD" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" \
+  "  dispatch trace pushed to origin for finish-only build (D2-A)"
 hasnt "$T/claude.calls" "review your own build until it is clean" "  no review loop in its prompt"
 hasnt "$T/claude.calls" "bin/build-review round /" "  and no record asked (the allow rules stay: harmless)"
 has "$T/claude.calls" "opts out of the build's own review loop" "  the prompt says it opted out, and leaves the review to /finish"
@@ -967,8 +972,32 @@ echo "build-review: no review-gate installed (wharf's peer lookup finds none): n
 : > "$T/claude.calls"
 DISPATCH_GATE= DISPATCH_LOG="$T/nogate.log" DISPATCH_LABEL=$PLG "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
 has "$T/nogate.log" "== exit 0" "  it ran"
+check "$(git --git-dir="$T/origin.git" log -1 --format=%B "refs/build-review/$BR" 2>/dev/null | grep -c '^Build-review: dispatched$')" "1" \
+  "  dispatch trace pushed to origin when review-gate is absent (D2-A)"
 hasnt "$T/claude.calls" "review your own build until it is clean" "  no review loop in its prompt"
 has "$T/claude.calls" "review-gate is not installed here" "  the prompt says why, and leaves the review to /finish"
+BR_FAIL=claude/laptop/2026-10-02-disptracefail
+git -C "$T/repo" checkout -q -b $BR_FAIL main
+mkdir -p "$T/repo/docs/handoff"; printf '# fail trace\n' > "$T/repo/docs/handoff/2026-10-02-disptracefail.md"
+git -C "$T/repo" add docs/handoff/2026-10-02-disptracefail.md; git -C "$T/repo" commit -qm seed-fail
+git -C "$T/repo" checkout -q main
+git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$BR_FAIL:refs/heads/$BR_FAIL" >/dev/null 2>&1
+git -C "$T/repo" branch -q -D $BR_FAIL
+"$B/dispatch" $BR_FAIL --repo "$T/repo" --at "$FUT 04:10" >/dev/null
+PLF=$(basename "$(ls "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.disptracefail.[0-9]*.plist | head -1)" .plist)
+cat > "$T/origin.git/hooks/pre-receive" <<'PRHOOK'
+#!/bin/sh
+while read -r _ _ ref; do
+  case "$ref" in refs/build-review/*) echo "rejected build-review ref" >&2; exit 1 ;; esac
+done
+PRHOOK
+chmod +x "$T/origin.git/hooks/pre-receive"
+: > "$T/claude.calls"
+DISPATCH_LOG="$T/disptracefail.log" DISPATCH_LABEL=$PLF "$B/dispatch" $BR_FAIL --repo "$T/repo" --headless >/dev/null 2>&1
+check "$? $([ -s "$T/claude.calls" ] && echo ran || echo stopped)" "1 stopped" \
+  "  refusing to fire when pushing the dispatch trace to origin fails"
+has "$T/disptracefail.log" "could not record dispatch trace on $BR_FAIL" "    naming the dispatch trace refusal"
+rm -f "$T/origin.git/hooks/pre-receive"
 
 echo "a plan with no skipper (wharf's tick seeds a block from launchd): the run still reports to it"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)

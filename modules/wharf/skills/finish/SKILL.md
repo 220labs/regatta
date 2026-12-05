@@ -602,7 +602,9 @@ session's work sharing the branch — note them; they're reported separately.
      choice: exit 5's road above). Never repeat that round and fix nothing more: `build-review split <this worktree>
      --phase finish` writes the round's open findings into the doc the branch's brief names as a new step and its
      `## Split from S<n> into S<m>` section, which owes a fresh architect's design pass, commits it and prints S<m>
-     (a branch with no readable brief never gets exit 6: its trip is the owner's, exit 5); then `build-review end
+     (a branch whose brief does not read, or a briefless one where a dispatched build may have stood, never gets exit 6:
+     its trip is the owner's, exit 5; a typed branch with no brief and no live `Deployed:` record does get it, and `split`
+     then refuses for want of a Course doc: take exit 5's road, `redesign` needing `--doc`); then `build-review end
      <this worktree> --phase finish --outcome land-split` and go on to step 2: this run lands, the report naming S<m>
      as the step that carries those findings. Where the trip round fixed anything, `end` prints a **Fixed unreviewed
      at the split** block: put it verbatim at the top of the step 10 report (step 11.3 makes it the PR body), as
