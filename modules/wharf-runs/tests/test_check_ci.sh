@@ -3275,6 +3275,36 @@ First step description.
         self.assertNotIn('conflicted', summary)
         self.assertNotIn('FAILED', summary)
 
+    def test_pending_merge_killed_mid_way_is_inspect_the_worktree(self):
+        # a git the timeout SIGKILLs leaves a stale index.lock (or a merge already committed): no answer would let the
+        # fallback run over that tree, so it is FAILED "inspect the worktree" (S1's landing review, a live kill probe)
+        from unittest.mock import patch
+        for state in ('lock', 'committed'):
+            with self.subTest(state=state):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.advance_main()
+                self.set_state(pr=True)
+                self.env['CHECK_CI_PENDING'] = '600'
+                m = self.ci_module()
+                real = m.CI.run
+                wt = self.wt
+                def run(ci_self, *args, **kw):
+                    if args[:3] == ('git', 'merge', '--no-edit'):
+                        if state == 'lock':
+                            gd = subprocess.run(['git', '-C', str(wt), 'rev-parse', '--absolute-git-dir'],
+                                                capture_output=True, text=True).stdout.strip()
+                            Path(gd, 'index.lock').write_text('')
+                        else:
+                            subprocess.run(['git', '-C', str(wt), 'commit', '-q', '--allow-empty', '-m', 'half'],
+                                           capture_output=True)
+                        raise m.Timeout('command could not answer: git merge (timed out)')
+                    return real(ci_self, *args, **kw)
+                with patch.object(m.CI, 'run', run):
+                    rc, _ = self.run_main(m, minutes='2', merge='1')
+                summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+                self.assertEqual(rc, 1, summary)
+                self.assertIn('could not be aborted; inspect the worktree', summary)
+
     def test_pending_cancel_judgement_cut_is_no_pending(self):
         # S1's landing review: a cancelled required row whose void-cancel judgement the window cuts is no verdict
         # owed, so main() keeps PENDING off it as check's kill road does (red_judging)

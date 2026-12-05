@@ -35,7 +35,7 @@ finish-two-phase S1) the wait ends at that window, and once the head is pushed w
 CI with no answer (the window, a refused or timed-out read, a caught error of this helper's own) ends the summary `PENDING CI —
 <why>: local inputs passed, the head's verdict is owed` and exits PENDING, which check turns into its 4: GitHub answers
 on that head whoever waits. A red read inside the window, CI's or a local input's, is FAILED as before; a required job
-GitHub never started, a DIRTY PR and a run cancelled whole still fall back (check runs its line under the same
+GitHub never started, a DIRTY PR, a run cancelled whole and a red whose judgement the window cut still fall back (check runs its line under the same
 window). Before the push every no-answer
 falls back as before; <out>/ci-road says the road was reached, so check bounds that line by the window too, and a
 checkout the road never reached (a confidential scope, no gh) runs its only check whole.
@@ -765,7 +765,8 @@ class CI:
             self.unmark("ci-local-commands")   # a failed refresh must not leave the old list vouching for this tree
         commands = self.local_commands()
         self.local_commands_seen = list(commands)
-        # The list goes first: ci-road never grants a linger over unknown local obligations.
+        # The list goes first. A later refresh that unlinks it and fails leaves ci-road standing: check still bounds the
+        # line by the window, and its on_linger ends INTERRUPTED, since obligations it cannot read never read as passed.
         if self.pending is not None and self.mark("ci-local-commands", "\n".join(commands)):
             self.mark("ci-road", "on the CI road")
         return commands
@@ -1479,20 +1480,24 @@ class CI:
         except Dirty as e:
             return self.retake(pr, head, names, str(e))
 
-    def abort_timed_merge(self) -> bool:
-        """A merge that ran out of time undone: True once no merge is in progress and the tree is HEAD's again. A git
-        killed before it began the merge leaves nothing to abort, which `merge --abort` refuses, so that reads True."""
+    def abort_timed_merge(self, before: str) -> bool:
+        """A merge that ran out of time undone: True only once the checkout is as it stood before it (HEAD is BEFORE, no
+        index.lock, no MERGE_HEAD, `status --porcelain` empty: the CI road refuses any dirt before it merges). A git
+        killed by the timeout (SIGKILL) may leave a stale lock and part of main's tree as untracked files, or a merge
+        already committed; those read False, "inspect the worktree", never no answer (S1's landing review, probed)."""
         try:
             self.git("merge", "--abort", cleanup=True)
-            return True
         except Unavailable:
-            pass
+            pass   # nothing in progress to abort (killed before it began, or after it committed): judged below
         try:
+            head = self.git("rev-parse", "HEAD", cleanup=True)
+            lock = self.git("rev-parse", "--git-path", "index.lock", cleanup=True)
             started = self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", ok=(0, 1), cleanup=True)
-            changed = self.git("status", "--porcelain", "--untracked-files=no", cleanup=True)
+            changed = self.git("status", "--porcelain", cleanup=True)
         except Unavailable:
             return False
-        return not started and not changed
+        lock = lock if os.path.isabs(lock) else os.path.join(self.wt, lock)
+        return head == before and not os.path.exists(lock) and not started and not changed
 
     def merge_origin_main(self, common: object) -> "int | None":
         """Merge origin/main into this branch (planmerge settles plan headers); None when merged, else failed()'s rc."""
@@ -1504,7 +1509,7 @@ class CI:
             raise   # run() refused to start it: no merge exists to abort
         except Timeout:
             # out of time, not a conflict (the window caps the call: S1's landing review): abort, then no answer
-            if not self.abort_timed_merge():
+            if not self.abort_timed_merge(before_merge):
                 return self.failed("merge of origin/main could not be aborted; inspect the worktree")
             raise
         except Unavailable:
@@ -1517,7 +1522,7 @@ class CI:
                 self.git("commit", "--no-edit", "--cleanup=strip")
             except (Timeout, Deadline):
                 # the settled commit ran out of time: no conflict to report, the merge is aborted and no answer read
-                if not self.abort_timed_merge():
+                if not self.abort_timed_merge(before_merge):
                     return self.failed("merge of origin/main could not be aborted; inspect the worktree")
                 raise
             except Unavailable:

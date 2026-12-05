@@ -6059,7 +6059,8 @@ def green_run(summary: str) -> tuple:
 def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: str, summary: str) -> int:
     """`checked`: a loop that ended reviewed (its check owed) completed to clean on the green a check run's folder holds,
     on the same code (the header's `end --outcome reviewed`). 0 completed, or completed at that commit already; 2
-    refused, nothing written (bar a log that fails after the round ref's clean commit, as `end --outcome clean`)."""
+    refused, nothing written (bar a log that fails after the round ref's clean commit, as `end --outcome clean`; a record
+    that moved while the clean commit was written has it withdrawn, compare-and-swap)."""
     def refuse(why: str) -> int:
         print("build-review: not checked: %s" % why, file=sys.stderr)
         return 2
@@ -6109,8 +6110,9 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
         return refuse("round %d of the branch's count since its last clean, continue or land hit an armed rule, and no "
                       "answer followed" % armed)
     # any session may call this (the header): a round or end another one saved since the record was read is never
-    # overwritten with this stale copy. Every refusal comes before the round ref's write, which expects the tip whose
-    # stop was judged; only a log that fails after it leaves the clean commit standing, as `end --outcome clean` does
+    # overwritten with this stale copy. Every refusal but one comes before the round ref's write, which expects the tip
+    # whose stop was judged: a record that moved while it was written takes the clean commit back off (compare-and-swap);
+    # only a log that fails after the save's ask leaves the clean commit standing, as `end --outcome clean` does
     def moved() -> bool:
         now_d = load(path) or {}
         return any(now_d.get(k) != d.get(k) for k in ("ended", "outcome", "tip", "session")) \
@@ -6136,8 +6138,16 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
     # asked again right before the save, and the push only after it (S1's landing review): a round the session saved
     # while this ran is never overwritten by this stale copy, and no network wait sits between the ask and the save
     if moved():
-        return refuse("the record changed while the clean commit was written (another session's round or end): run "
-                      "it again")
+        # the clean commit is only local yet (pushed after the save): taken back off the ref, compare-and-swap, so a
+        # record that stays reviewed never sits beside a ref that says the step ended clean (S1's landing review)
+        ref = round_ref(branch)
+        undo = ["update-ref", "-m", "build-review: checked withdrawn", ref, judged, sha] if judged else \
+            ["update-ref", "-d", ref, sha]
+        undone = bool(ref and sha) and git(wt, *undo) is not None
+        return refuse("the record changed while the clean commit was written (another session's round or end): %s; "
+                      "run it again" % ("the clean commit is withdrawn" if undone else
+                                        "the clean commit %s stays on the round ref, something was built on it"
+                                        % (sha or "?")[:9]))
     d.clear(); d.update(done)
     if not log(d, path):
         return refuse("the record stays reviewed: run it again once the log is writable")

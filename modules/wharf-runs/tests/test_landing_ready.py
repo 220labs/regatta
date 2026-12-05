@@ -2066,7 +2066,7 @@ class LandingReadyTests(unittest.TestCase):
         summary = self.t / "checked-green"
         summary.mkdir()
         (summary / "summary").write_text("DONE 1/1\n")
-        (summary / ".check-run.json").write_text(json.dumps(dict(head=head, partial=None, dirty=False)))
+        (summary / ".check-run.json").write_text(json.dumps(dict(head=head, partial=None, dirty=False, untracked=False)))
         return path, record, summary, first
 
     def checked_race(self, fallback=False):
@@ -2117,10 +2117,32 @@ class LandingReadyTests(unittest.TestCase):
         self.assertEqual(br.load(path)['outcome'], 'clean')
         self.assertEqual(br.ref_stop(self.wt, self.branch)[0], 0)
 
+    def test_checked_withdraws_its_clean_commit_when_the_record_moved_meanwhile(self):
+        # S1's landing review: another session saves a round while checked writes the clean commit; checked refuses,
+        # and the clean commit comes back off the round ref, so the ref never says clean beside a reviewed record
+        from unittest import mock
+        path, record, summary, first = self.checked_fixture()
+        real_append = br.append
+        def racing_append(*a, **k):
+            out = real_append(*a, **k)
+            other = dict(br.load(path)); other["rounds"] = list(other["rounds"]) + [dict(round=2, trailer="x")]
+            br.save(path, other)
+            return out
+        buf = io.StringIO()
+        with mock.patch.object(br, "append", side_effect=racing_append), contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(buf):
+            rc = br.main(["checked", str(self.wt), "--phase", "finish", "--summary", str(summary)])
+        self.assertEqual(rc, 2, buf.getvalue())
+        self.assertIn("the clean commit is withdrawn", buf.getvalue())
+        self.assertEqual(self.git("rev-parse", br.round_ref(self.branch)), first, "the ref is back at the judged round")
+        self.assertEqual(len(br.load(path)["rounds"]), 2, "the other session's round stands")
+
     def test_zero_count_run_still_requires_whole_clean_metadata_and_no_unrun(self):
         _, _, summary, _ = self.checked_fixture()
         meta = json.loads((summary / '.check-run.json').read_text())
+        self.assertTrue(br.green_run(str(summary))[0], 'the fixture itself is a green: each subtest below refuses one field')
         for changes, prefix in ((dict(partial='--only suite.sh'), ''), (dict(dirty=True), ''),
+                                (dict(untracked=True), ''), (dict(untracked=None), ''),
                                 (dict(head='missing'), ''), ({}, 'UNRUN bash suite.sh\n')):
             with self.subTest(changes=changes, prefix=prefix):
                 (summary / 'summary').write_text(prefix + 'DONE 0/0\n')

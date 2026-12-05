@@ -187,7 +187,7 @@ def meta(wt, out, road, ci_known, covered, commands="", partial=""):
         rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
         # untracked files before any suite ran: a green that may lean on them is no green of HEAD for build-review's
         # `checked` (S1's landing review)
-        rec["untracked"] = bool(git(wt, "status", "--porcelain", "--untracked-files=normal"))
+        rec["untracked"] = bool(git(wt, "ls-files", "--others", "--exclude-standard"))
     except Unreadable:
         pass
     write_json(os.path.join(out, RUN_META), rec)
@@ -211,7 +211,7 @@ def rehead(wt, out):
         rec["head"] = git(wt, "rev-parse", "HEAD")
         rec["base"] = git(wt, "merge-base", base_ref(wt), "HEAD")
         rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
-        rec["untracked"] = bool(git(wt, "status", "--porcelain", "--untracked-files=normal"))
+        rec["untracked"] = bool(git(wt, "ls-files", "--others", "--exclude-standard"))
     except Unreadable:
         pass
     write_json(path, rec)
