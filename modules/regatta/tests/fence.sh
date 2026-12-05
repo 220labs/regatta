@@ -12,7 +12,7 @@ set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CODEX[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset SSH_AUTH_SOCK ANTHROPIC_API_KEY REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED   # the holders stand-in is an attended suite's
-T=$(mktemp -d "${TMPDIR:-/tmp}/fence-test-XXXXXX"); T=$(cd "$T" && pwd -P)
+T=$(mktemp -d "${TMPDIR:-/tmp}/fence-test-XXXXXX") && [ -n "$T" ] && T=$(cd "$T" && pwd -P) || exit 2
 export HOME="$T/home"; mkdir -p "$HOME"
 HD=$HOME   # the suite's HOME, by a name the publish gate reads as no home path
 # F4's start probe refuses while any process of this user holds a credential-named variable (finding 1); a
@@ -1692,7 +1692,8 @@ if [ "$fails" != "$rd0" ]; then
 fi
 if [ -n "$FENCE" ]; then
   PT=/private/tmp   # the root council's run dirs sit in (open_way wants one any account passes)
-  R=$(mktemp -d "$PT/fence-user-XXXXXX"); R=$(cd "$R" && pwd -P); chmod 700 "$R"
+  R=$(mktemp -d "$PT/fence-user-XXXXXX") && [ -n "$R" ] && R=$(cd "$R" && pwd -P) || exit 2
+  chmod 700 "$R"
   UB="$R/arms/agy/box"; UH="$UB/home"; mkdir -p "$UB/copy/sub" "$UH/.gemini/config" "$UB/hook" "$UB/tmp"
   echo readme > "$UB/copy/sub/README.md"; echo '{}' > "$UH/.gemini/config/hooks.json"; echo hook > "$UB/hook/agy_hook.py"
   check "$(U <<PY

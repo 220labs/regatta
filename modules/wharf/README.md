@@ -4,6 +4,14 @@ Every Claude Code session that writes works in its own git worktree on its own `
 the checkpoint hook commits each turn there, pushes it, and keeps the primary checkout on `main`;
 `/finish` turns the branch into clean commits and lands it through a pull request.
 
+`council fences --arms codex --wall vendor --home <repo>` probes Codex's own wall. Only a held verdict for
+this host and its actual arm user enables it for later runs. The ordinary `council fences` still judges the
+seatbelt, with separate verdicts for each wall and user road. A broken vendor verdict or failed research-door
+probe keeps the Codex arm on the seatbelt; the probe also refuses a policy that reads a sibling created after
+its rows were compiled. Candidate vendor turns refuse that failure, and `--probe-wall` is restricted to the live
+monthly run's matching arm, source, prompt, id and wall. A torn verdict file refuses every arm. Claude and Antigravity keep
+the seatbelt because their S1 file-tool probes read outside their vendor sandboxes.
+
 A retained prepared build captures its accepted local commit before fetch or rebase with
 `pr strays --accept-prepared TIP`. The stray gates validate that separate baseline against the
 published preparation, original raw backup and permitted prose changes. `--forget-prepared`

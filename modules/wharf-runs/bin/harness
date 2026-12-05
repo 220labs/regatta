@@ -1097,6 +1097,12 @@ def research_guard(req, harness):
         fail("--mode research is a Codex run of its own (--harness codex, no --runner or --agent)", 2)
     if req.get("branch") or req.get("on") or req.get("account"):
         fail("--mode research takes --repo, --cwd and a prompt; --branch, --on and --account are not its", 2)
+    if req.get("probe-wall"):
+        if not hasattr(core_fence(), "probe_wall_why"):
+            fail("the core predates one-sandbox S6 (no --probe-wall judge): update the regatta plugin", 2)
+        why = core_fence().probe_wall_why(req)
+        if why:
+            fail(why, 2)
     repo, cwd = req.get("repo"), req.get("cwd")
     if not repo or not os.path.isdir(repo):
         fail("--mode research needs --repo, the home repo the copy was made from (got %r)" % repo, 2)
@@ -1270,7 +1276,7 @@ def guard(req, harness):
         fail("--web is research mode's (its proxy)", 2)
     if req.get("deadline"):
         fail("--deadline is research mode's (its caller's clock)", 2)
-    for k in ("review", "council", "wait-slot", "slot-wait", "arm-user"):
+    for k in ("review", "council", "wait-slot", "slot-wait", "arm-user", "probe-wall"):
         # dropped without a word outside research mode, so the caller believed it ran a review (round 6's fourth)
         if req.get(k):
             fail("--%s is research mode's" % k, 2)
@@ -1339,7 +1345,7 @@ def request(args):
     """The adapter's request from the command line; the date is today's, here, once."""
     req = {k: args.get(k) for k in ("cwd", "repo", "name", "branch", "agent", "runner", "model", "effort", "model-why", "account-why",
                                       "account", "ship", "on", "fork", "mode", "timeout", "deadline", "council",
-                                      "review", "approved", "wait-slot", "slot-wait", "arm-user")}
+                                      "review", "approved", "wait-slot", "slot-wait", "arm-user", "probe-wall")}
     req["prompt"] = prompt_of(args)
     if args.get("prompt-file"):
         req["prompt_file"] = os.path.abspath(os.path.expanduser(args["prompt-file"]))   # research mode judges its repo
@@ -1506,7 +1512,7 @@ VALUED = {"status": ("--host", "--harness", "--repo"), "list": ("--host", "--har
           "run": ("--host", "--harness", "--repo", "--cwd", "--prompt", "--prompt-file", "--branch", "--name",
                   "--agent", "--runner", "--model", "--effort", "--model-why", "--account", "--account-why", "--ship", "--on",
                   "--mode", "--timeout", "--deadline", "--council", "--review", "--approved",
-                  "--wait-slot", "--slot-wait", "--arm-user"),
+                  "--wait-slot", "--slot-wait", "--arm-user", "--probe-wall"),
           "resume": ("--host", "--harness", "--repo", "--prompt", "--prompt-file", "--model", "--effort", "--model-why", "--timeout"),
           "stop": ("--host", "--harness", "--repo"),
           "retry": ("--host", "--harness", "--repo", "--model", "--effort")}

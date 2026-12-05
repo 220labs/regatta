@@ -1919,5 +1919,8 @@ PY
   has "$T/fences4.txt" "gone since pinned: shell_tool" "a pinned feature no longer on: named"
 fi
 
+python3 "$(dirname "$0")/council_wall_cases.py" "$T"
+check "$?" 0 "Codex wall verdicts: per wall, road and user; a broken candidate keeps the seatbelt"
+
 [ "$fails" = 0 ] && echo "test_council: all passed" || echo "test_council: $fails FAILED"
 [ "$fails" = 0 ]

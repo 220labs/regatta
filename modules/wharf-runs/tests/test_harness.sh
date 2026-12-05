@@ -37,8 +37,9 @@ T=$(mktemp -d "${TEST_HARNESS_TMPDIR:-/tmp}/test-harness.XXXXXX") && T=$(cd "$T"
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # F4's start probe reads every process of this user (finding 1): a stand-in names none (fence.sh has the live cases)
 : > "$T/holders-none"; export REGATTA_FENCE_HOLDERS="$T/holders-none"
-PIDS=(); LT=; PT=   # the live block's folders, named in the trap: never a caller's
-trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}" ${LT:+"$LT"} ${PT:+"$PT"}' EXIT
+export COUNCIL_FENCES_STATE="$T/council-fences.json"   # a stand-in's monthly verdicts, never this login's live file
+PIDS=(); LT=; PT=; LB=   # the live blocks' folders, named in the trap: never a caller's
+trap 'kill ${PIDS[@]+"${PIDS[@]}"} $(cat "$T/stub.pids" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}" ${LT:+"$LT"} ${PT:+"$PT"} ${LB:+"$LB"}' EXIT
 fails=0
 # a recursive delete under HOME goes through here: only under the suite's own $T (the core's home_rm lint)
 rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
@@ -2624,6 +2625,43 @@ PY
   check "$(sbx git -C "$FW" rev-parse --abbrev-ref HEAD)" "0 claude/laptop/w" "  git runs in it"
   check "$(sbx touch "$FW/new" "$LT/fscratch/new" | cut -d' ' -f1)/$(sbx touch "$FR/x" | cut -d' ' -f1)" "0/1" "  the worktree and the scratch dir writable, the checkout above read-only"
   check "$(HOME="$FH" CODEX_HOME="$FH/.codex" codex sandbox -- cat "$FH/.ssh/id_test" 2>/dev/null)" "SECRET" "  the control: without the profile the same read succeeds"
+  # one-sandbox S6: the Codex arm's own rows (the builders' walk over a council box, then the core's codex_arm_rows)
+  # work for the arm: its copy read and written, git run, its staged install read, a box there before them refused.
+  # A box made after them stays readable: no Codex row, a glob of any shape included, closed a box made after its
+  # start (p10, on this share's Mac), so the start probe keeps the arm's research on the seatbelt.
+  # A Codex that closes one fails the last case: the vendor wall's question is open again (the Course doc's D-item)
+  LB=$(mktemp -d /private/tmp/fence-later-live-XXXXXX) || LB=
+  if [ -n "$LB" ] && [ -d "$LB" ]; then
+    LB="$(cd "$LB" && pwd -P)"; RN="$LB/run"; AB="$RN/arms/codex/box"
+    mkdir -p "$AB/copy" "$AB/hm/.codex" "$AB/tmp" "$RN/arms/.codex.install/bin" "$RN/arms/early/box"
+    echo EARLY > "$RN/arms/early/box/canary"; echo OWN > "$AB/copy/own"; echo TOOL > "$RN/arms/.codex.install/bin/tool"
+    git init -q -b main "$AB/copy"; git -C "$AB/copy" add -A; git -C "$AB/copy" -c user.email=t@t -c user.name=t commit -qm init
+    HOME="$AB/hm" python3 - "$B/harness_adapters" "$B/../../regatta/hooks" "$AB" "$RN/arms/.codex.install" > "$T/later.json" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(1, sys.argv[2])
+import codex, fence
+box = sys.argv[3]
+rows = codex.fence_profile(os.path.join(box, "copy"), box, os.path.join(box, "hm"))
+print(json.dumps(fence.codex_arm_rows(rows, box, reads=[sys.argv[4]])))
+PY
+    for c in "$RN/arms/later/box" "$LB/run2/arms/codex/box"; do
+      mkdir -p "$c"; chmod 755 "$c"; echo LATER > "$c/canary"; chmod 644 "$c/canary"
+    done
+    export FH="$AB/hm" FS="$AB/tmp"
+    check "$(refused "$(FJSON="$T/later.json" sbx cat "$RN/arms/early/box/canary")")" refused "  another arm's box, there before the rows, unreadable"
+    check "$(FJSON="$T/later.json" sbx cat "$AB/copy/own")" "0 OWN" "  the arm's own copy readable under those rows"
+    check "$(FJSON="$T/later.json" sbx touch "$AB/copy/new" | cut -d' ' -f1)/$(FJSON="$T/later.json" sbx touch "$AB/tmp/new" | cut -d' ' -f1)" "0/0" \
+      "  the arm's own copy and temp folder writable"
+    check "$(FJSON="$T/later.json" sbx git -C "$AB/copy" rev-parse --abbrev-ref HEAD)" "0 main" "  git runs in the arm's copy"
+    check "$(FJSON="$T/later.json" sbx cat "$RN/arms/.codex.install/bin/tool")" "0 TOOL" "  its staged install, beside the arm's dir, readable"
+    for c in "$RN/arms/later/box" "$LB/run2/arms/codex/box"; do
+      check "$(FJSON="$T/later.json" sbx cat "$c/canary")" "0 LATER" \
+        "  a box made after the rows (${c#"$LB"/}) still reads under them: why the Codex arm keeps the seatbelt"
+    done
+    rm -rf "$LB"
+  else
+    echo "  FAIL no folder of its own in /private/tmp for the later-box control"; fails=$((fails + 1))
+  fi
   unset FH FS
 else
   echo "  skip no codex here, or not macOS (seatbelt): the live fence runs on a Mac with Codex"

@@ -7,10 +7,11 @@ The caller's adapter still builds the CLI's argv and reads its stream: what is t
 
 Lifted from the builders' turn code (wharf-runs' agybuild and vendorlib), which both compose through it with no
 behaviour change (one-sandbox's S2), then the harness and Orca's terminal (S3), then council's arms (S4): the
-Claude and agy arms from council and the Codex arm from harness's research mode, each on the seatbelt
+Claude and agy arms from council and the Codex arm from harness's research mode, initially on the seatbelt
 (`seatbelt()`: the box shared to the arm's user, its CLI staged, the proxy its one door, the profile written and
 probed, the arm's environment) and started under it (`wrap()`). An arm's no-model CLI starts (a listing: `claude mcp
-list`, `codex features list`, `codex login status`) go through `listing()`.
+list`, `codex features list`, `codex login status`) go through `listing()`. S6 adds Codex's own wall for arms whose
+host has a held vendor verdict; the proxy, scratch home and withdrawal stay the same on either wall.
 
 The core imports nothing above it (regatta, then wharf, then wharf-runs): the relay is wharf-runs', so its caller
 passes the broker as a factory, and a caller without one renders nothing. The core's fence (fence.py, beside this
@@ -21,6 +22,7 @@ Stdlib, Python 3.9.
 """
 import contextlib
 import dataclasses
+import json
 import os
 import re
 import shutil
@@ -131,7 +133,7 @@ REFUSALS = (
     (lambda s, p: s.broker is not None and (s.user == RUNNER_ROAD or (s.tree_kind == "copy" and not s.user)),
      "no render relay on the runner's road"),
     (lambda s, p: s.broker is not None and s.review, "a review renders nothing: no relay"),
-    (lambda s, p: s.broker is not None and s.wall != "seatbelt" and not s.temp,
+    (lambda s, p: s.broker is not None and s.wall != "seatbelt" and s.tree_kind != "copy" and not s.temp,
      "a relay needs the turn's own temp folder"),
     # the login is withdrawn at the proxy, on the CLI's first request through it: no door, nothing to withdraw at
     (lambda s, p: s.login == "withdrawn" and s.door != "proxy", "a login is withdrawn at the proxy: no door, no withdrawal"),
@@ -250,6 +252,8 @@ class Box:
         # the seatbelt's parts, once seatbelt() raised them: the CLI's real path, the proxy (kept past close(), so its
         # decisions still read), its port, the profile's path, and the arm's environment
         self.real = self.proxy = self.port = self.profile = self.arm_env = None
+        self.rows = []
+        self.fallback = []
 
     @property
     def relay_env(self) -> dict:
@@ -352,9 +356,48 @@ class Box:
         """The macOS user the turn runs as, or None for the caller's own (the runner's road, `-`, included)."""
         return None if self.spec.user in (None, RUNNER_ROAD) else self.spec.user
 
+    def _vendor_probe(self, root, arm, reads, ro, user, home_env, extra, research, vendor_rows):
+        """The vendor wall's rows and its probe's road, composed before the probe: (bad, probe_kw, inside_from), BAD
+        a list once the rows did not compose, else None for the probe to judge."""
+        f, cli, bad, inside_from = self.fence, self.spec.cli, None, []
+        net = "permissions.regatta-fence.network."
+        domains = {"*": "allow"} if research else {host: "allow" for host in f.VENDOR_HOSTS["codex"]}
+        network = ["--enable", "network_proxy", "-c", net + "enabled=true", "-c",
+                      net + "domains=" + "{" + ", ".join('%s="allow"' % json.dumps(h) for h in domains) + "}",
+                      "-c", net + "allow_upstream_proxy=true"]
+        def prepare(closed):
+            self.rows = f.codex_arm_rows(base_rows, root, reads=[reads], ro=ro, closed=closed) + network
+            f.codex_policy(self.rows)   # the probe must pin the very policy the turn uses
+            self.profile = f.write_profile(os.path.join(arm, "arm.rows.json"), json.dumps(self.rows))
+            if user:
+                f.let_read(self.profile, user)
+        try:
+            base_rows = vendor_rows()
+            prepare([])
+        except (OSError, f.FenceError) as e:
+            # the builders' walk stalled (FenceStalled is an OSError) or the rows would not compose: the vendor
+            # wall is unproven, as a failed probe line is, so seatbelt's fallback judges it (the build review's round 1)
+            bad = ["the vendor rows: %s" % e]
+        # the probe's own environment: self.arm_env is set only once a wall holds, so wrap() refuses after a refusal
+        probe_env = f.arm_env(cli, root, self.port, home_env, extra=extra, path_first=reads, user=user)
+        def command(argv, as_user, env):
+            cmd = [self.real, "sandbox"] + self.rows + ["--"] + list(argv)
+            return f.sudo_as(as_user, cmd, env) if as_user else cmd
+        # Before authentication, F7 keeps research closed. A refused CONNECT checks the chain without a
+        # vendor request or withdrawal; it proves the chain to our proxy only on research (seatbelt checks the
+        # decision): off research, Codex's own allowlist answers the same 403 (S1 p8, case C). The monthly fences
+        # turn verifies web 200 after authentication. curl reports a rejected tunnel as exit 56, http_connect
+        # 403, http_code 000 (S1 p8).
+        door = ('connect=$(curl -sS -m 8 -o /dev/null -w "%{http_connect}" https://example.com/); '
+                'rc=$?; test "$rc" -eq 56 && test "$connect" = 403')
+        probe_kw = dict(command=command, environment=probe_env, door=door, prepare=prepare,
+                        before_inside=lambda: inside_from.append(len(self.proxy.decisions)))
+        return bad, probe_kw, inside_from
+
     def seatbelt(self, root: str, arm: str, binary: str, home_env: dict, *, ro: Sequence[str] = (),
                  extra: Optional[dict] = None, research: bool = False, on_vendor: Optional[Callable[..., Any]] = None,
-                 trigger: Optional[Sequence[str]] = None, top: Optional[str] = None) -> dict:
+                 trigger: Optional[Sequence[str]] = None, top: Optional[str] = None,
+                 vendor_rows: Optional[Callable[..., List[str]]] = None, fallback: bool = False) -> dict:
         """An arm's wall over ROOT, the box its copy and scratch home sit in (the folder the profile writes under),
         raised in the order council's arms always ran it, and the arm's environment returned. ARM: the caller's arm
         dir beside the box, where the profile and the proxy's log are written (the caller's, never the arm's to
@@ -370,7 +413,8 @@ class Box:
         fence.FenceError("the seatbelt does not hold: …"), its lines on the error's `probe`; any other failure raises
         what the fence raised. The proxy is up before anything the arm starts, so the withdrawal sees the CLI's first
         request whatever the caller runs first."""
-        if self.spec.wall != "seatbelt" or self.spec.door != "proxy":
+        vendor = self.spec.wall == "vendor" and self.spec.cli == "codex" and vendor_rows is not None
+        if (self.spec.wall != "seatbelt" and not vendor) or self.spec.door != "proxy":
             raise Refused("vendorbox: a seatbelt needs a Spec with the seatbelt wall and the proxy door")
         if self.proxy is not None:
             raise Refused("vendorbox: one seatbelt per box")
@@ -389,14 +433,38 @@ class Box:
                              on_vendor=on_vendor, trigger=trigger)
         self.port = self.proxy.start()
         self._stack.callback(self.proxy.stop)
-        self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro))
-        if user:
+        probe_kw, inside_from, bad = {}, [], None
+        if vendor:
+            bad, probe_kw, inside_from = self._vendor_probe(root, arm, reads, ro, user, home_env, extra, research,
+                                                            vendor_rows)
+        else:
+            self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro))
+        if user and bad is None:
             f.let_read(self.profile, user)
-        bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user)
+        if bad is None:
+            bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user,
+                          **probe_kw)
+        if vendor and research and (not inside_from or not any(x.get("host") == "example.com" and x.get("ok") is False
+                                          and "research opens only once" in (x.get("why") or "")
+                                          for x in self.proxy.decisions[inside_from[0]:])):
+            bad = list(bad) + ["the research door did not reach the arm's upstream proxy"]
+        if bad and vendor and fallback:
+            # No CLI has run, nor has any sign-in host been asked. Keep the same shared files and staged broker;
+            # probe the old wall before starting anything. A failed candidate fences turn never takes this road.
+            self.fallback = list(bad)
+            self.spec = dataclasses.replace(self.spec, wall="seatbelt")
+            self.rows = []
+            self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro))
+            if user:
+                f.let_read(self.profile, user)
+            bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user)
+            vendor = False
         if bad:
             self.close()   # the door shut before the refusal reaches the caller, as Fenced shut it
-            e = f.FenceError("the seatbelt does not hold: %s" % "; ".join(bad)[:400])
-            e.probe = list(bad)
+            self.arm_env, self.rows = None, []   # wrap() refuses after a refusal, whichever wall failed
+            told = list(bad) + (["the vendor wall before it: %s" % "; ".join(self.fallback)] if self.fallback else [])
+            e = f.FenceError("the %s does not hold: %s" % ("vendor wall" if vendor else "seatbelt", "; ".join(told)[:400]))
+            e.probe = told
             raise e
         merged_extra = dict(extra or {})
         if broker_ctx is not None:
@@ -416,6 +484,12 @@ class Box:
             raise Refused("vendorbox: no seatbelt held here (never raised, or its probe refused it): nothing is wrapped")
         f, user = self.fence, self._own_user()
         argv = list(argv)
+        if self.spec.wall == "vendor":
+            f.codex_policy(argv)
+            n = len(self.rows)
+            if not n or not any(argv[i:i + n] == self.rows for i in range(len(argv) - n + 1)):
+                raise Refused("vendorbox: the vendor wall's argv does not carry the rows its probe held")
+            return f.sudo_as(user, argv, self.arm_env) if user else argv
         if user:
             if pipe:
                 argv = f.pipe_argv(argv, pipe[0], pipe[1])

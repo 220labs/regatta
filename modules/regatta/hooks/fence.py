@@ -329,6 +329,125 @@ def write_profile(path, text):
     return path
 
 
+# S1's p7 rows, also exercised by the start probe. Never deny an ancestor of the box: Codex refuses its stat,
+# which breaks cd through it. The builders' walk closes its other entries; the root's names remain visible (R3).
+CODEX_ARM_CLOSED = ("/Users", "/Users/Shared", "/Library/Preferences", "/Applications",
+                    "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED
+CODEX_ARM_READS = ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/ca-certificates")
+CODEX_NEVER = ['-c', 'approval_policy="never"']
+
+
+CODEX_BYPASS = ("--approve-for-me", "--full-auto", "--yolo")   # --yolo: an alias codex-cli 0.166.0 parses
+CODEX_PROFILE = 'default_permissions="regatta-fence"'   # the builders' rows (codex.py's fence_profile)
+
+
+def codex_policy(argv):
+    """The start probe and the turn assert never, on the builders' permissions profile alone: no approval or
+    sandbox bypass in argv (a bypass flag, `--sandbox`/`-s`, a config `--profile`/`-p`, a `sandbox_mode` or
+    `profile` key, another permissions profile)."""
+    argv = list(argv)
+    policy = [a for a in argv if a.startswith("approval_policy=")]
+    profiles = [a for a in argv if a.startswith("default_permissions=")]
+    bypass = [a for a in argv if a in CODEX_BYPASS or a.startswith(("--dangerously", "--sandbox", "--profile",
+                                                                    "--ask-for-approval", "sandbox_mode=",
+                                                                    "sandbox_workspace_write", "profile="))
+              or re.match(r"-[spa]", a) and not a.startswith("--")]
+    if policy != [CODEX_NEVER[1]] or profiles not in ([], [CODEX_PROFILE]) or bypass:
+        raise FenceError('the Codex arm must pin approval_policy="never" on its own profile, with no bypass%s'
+                         % (": %s" % ", ".join(bypass + [p for p in profiles if p != CODEX_PROFILE])[:200]
+                            if bypass or profiles not in ([], [CODEX_PROFILE]) else ""))
+
+
+def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
+    """The builders' generated filesystem table plus S1's arm closures, the staged install and read-only configs.
+    The generator's JSON-string TOML subset is checked whole; a damaged table never silently loses its rows."""
+    key = "permissions.regatta-fence.filesystem="
+    entries = [i for i, value in enumerate(rows) if value.startswith(key)]
+    if len(entries) != 1:
+        raise FenceError("no single builders' filesystem table for the Codex arm")
+    i = entries[0]
+    text = rows[i][len(key):]
+    pair = r'("(?:[^"\\]|\\.)*")="(deny|read|write)"'
+    if not re.fullmatch(r'\{\s*' + pair + r'(?:,\s*' + pair + r')*\s*\}', text):
+        raise FenceError("the builders' filesystem table does not read")
+    table = {json.loads(k): v for k, v in re.findall(pair, text)}
+
+    def put(path, access):
+        path = os.path.realpath(path.rstrip("/"))
+        escaped = re.sub(r'([\\\[\]*?{}])', r'\\\1', path) if re.search(r'[*?\[]', path) else path
+        table[escaped] = access
+
+    for path in tuple(CODEX_ARM_CLOSED) + tuple(closed):
+        if (path in closed or os.path.exists(path)) and not in_box(path, box):
+            put(path, "deny")
+    for path in tuple(CODEX_ARM_READS) + tuple(reads):
+        if os.path.exists(path):
+            put(path, "read")
+    for path in ro:
+        put(path, "read")
+    inline = ", ".join('%s="%s"' % (json.dumps(k, ensure_ascii=False).replace("\x7f", "\\u007f"), v)
+                       for k, v in sorted(table.items()))
+    return list(rows[:i]) + [key + "{" + inline + "}"] + list(rows[i + 1:]) + CODEX_NEVER
+
+
+class TornVerdicts(Exception):
+    """A verdict file is present but does not read: refuse every arm."""
+
+
+def fences_file(binary=None):
+    # As council's override, an attended caller may name its verdict file. An unattended one may only where
+    # BINARY is a stand-in (stand_in_holders' premise: a script distinct from PATH's vendor reaches no vendor), so
+    # its suites' fixtures name their own verdicts; neither a copied native CLI nor an npm launcher gets this seam.
+    # A same-user wrapper script around the real CLI would pass as a stand-in too (the build review's round 1): it
+    # can skip a broken verdict at harness, never the start probe, which every wall still meets.
+    attended = not _common().unattended_caller()
+    real = shutil.which("codex") if binary else None
+    stand_in = bool(binary and (not real or os.path.realpath(shutil.which(binary) or binary) != os.path.realpath(real))
+                    and is_stand_in(binary))
+    return ((os.environ.get("COUNCIL_FENCES_STATE") if attended or stand_in else None)
+            or os.path.join(login_home(), ".local", "state", "regatta", "council-fences.json"))
+
+
+def fences_state(path=None, binary=None):
+    path = path or fences_file(binary)
+    if not os.path.lexists(path):
+        return {}
+    try:
+        with open(path) as stream:
+            d = json.load(stream)
+    except (OSError, ValueError) as e:
+        raise TornVerdicts("%s does not read (%s)" % (path, e)) from e
+    clis = d.get("clis", {}) if isinstance(d, dict) else None
+    offered = d.get("offered", {}) if isinstance(d, dict) else None
+    if (not isinstance(clis, dict) or not isinstance(offered, dict) or ("arms" in d and "clis" not in d)
+            or not all(isinstance(v, dict) and v.get("verdict") in ("held", "broken") and isinstance(v.get("why", []), list)
+                       and all(isinstance(w, str) for w in v.get("why", [])) for v in clis.values())
+            or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in offered.values())):
+        raise TornVerdicts("%s is not a verdict file" % path)
+    return d
+
+
+def fence_key(cli, own_user, wall="seatbelt"):
+    """Legacy keys mean seatbelt only. A vendor verdict cannot clear either seatbelt road."""
+    key = "%s@own-user" % cli if own_user else cli
+    return key if wall == "seatbelt" else key + "@" + wall
+
+
+def codex_wall(user, state=None):
+    """Only a held vendor verdict for this host's actual user enables that wall; otherwise keep the seatbelt.
+    A broken door thus puts research back on the seatbelt. Torn state raises, never falls back past the gate."""
+    state = fences_state() if state is None else state
+    verdict = (state.get("clis") or {}).get(fence_key("codex", bool(user), "vendor")) or {}
+    return "vendor" if (verdict.get("verdict") == "held" and verdict.get("user") == (user or _user())) else "seatbelt"
+
+
+def fences_broken(cli, user, wall, state):
+    """A road's own verdict wins; without one it inherits the other user's broken verdict on the same wall."""
+    clis = state.get("clis") or {}
+    verdict = clis.get(fence_key(cli, bool(user), wall)) or clis.get(fence_key(cli, not bool(user), wall)) or {}
+    return verdict.get("verdict") == "broken"
+
+
 def wrap(argv, profile_path):
     """ARGV under the seatbelt: the kernel holds it for the process and everything it starts. The caller starts it
     in a session of its own (start_new_session, as council and harness do): DEV_RULES opens /dev/tty, which is the
@@ -359,7 +478,8 @@ def _aqua():
     return _AQUA[0]
 
 
-def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=None):
+def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=None, *, command=None, environment=None,
+          door=None, prepare=None, before_inside=None):
     """[] when PROFILE_PATH holds over BOX, else one line per case that did not: no model call
     (F4's probe, run before every arm starts, failing closed; about 3 s on the laptop since S5's LaunchServices
     case). Each case runs from /bin/sh outside the seatbelt
@@ -374,7 +494,10 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     the cases on the runner's places (its homes, its process, its temp folder, a socket there) run as USER with no
     seatbelt, and each must be refused there as well, and run under the profile as the runner, where the seatbelt alone
     must refuse each (as the user the OS refuses first, so the inside run alone never shows the seatbelt's hold on
-    them); the holders are USER's processes (user_holders), the only ones whose environment an arm of that user reads."""
+    them); the holders are USER's processes (user_holders), the only ones whose environment an arm of that user reads.
+    COMMAND(argv, user, env) substitutes `codex sandbox` on the vendor road, with ENVIRONMENT the turn's own and
+    DOOR its proxy-chain control. BEFORE_INSIDE runs after the outside controls, immediately before the arm's
+    sandboxed request, so an outside proxy decision cannot stand for that request. Both walls share the cases."""
     if not available():
         return ["sandbox-exec is not here (%s): no seatbelt" % sys.platform]
     # what no profile closes: a credential in any same-user process's environment (env_holders, finding 1)
@@ -386,7 +509,8 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     # config dirs' cases are named for their variable, and missed the OS's check so: the landing review's S2)
     walled = set()
     deny, allow = [], [("hosts", "head -1 /etc/hosts"), ("box-write", "touch %s && rm -f %s" % (
-        shlex.quote(os.path.join(box, ".fence-probe")), shlex.quote(os.path.join(box, ".fence-probe"))))]
+        shlex.quote(os.path.join(box, ".fence-probe")), shlex.quote(os.path.join(box, ".fence-probe")))),
+        ("box-read", "test -d %s && ls %s" % (shlex.quote(box), shlex.quote(box)))]
     seen = set()
     for h in homes():
         for p in [h] + [os.path.join(h, x) for x in (".ssh", "projects", ".claude", ".codex", ".gemini",
@@ -403,8 +527,11 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
             walled.add("read $%s" % v)   # the runner's config, wherever it sits: never the arm's user's to read
     # /Library beyond the developer dir (S4's narrowing): its preferences folder stands for the rest
     # and VAR_DB_CLOSED (the sixth landing review's S2)
-    for p in ("/Users", "/private/tmp", "/Library/Preferences", "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED:
+    for p in tuple(dict.fromkeys(("/Users", "/private/tmp", "/Library/Preferences", "/opt/homebrew/var",
+                                  "/opt/homebrew/etc") + VAR_DB_PROBED + (CODEX_ARM_CLOSED if command else ()))):
         if os.path.isdir(p):
+            if command and in_box(p, box):
+                continue   # S1 p7: the box's own root lists names; its other entries are closed by the walk
             deny.append(("read " + p, "ls %s" % p))
     out_dir = tempfile.mkdtemp(prefix="fence-probe-")   # the user's temp folder, outside the box
     mark = os.path.join(_usertmp(), "fence-probe-%d-%s" % (os.getpid(), os.urandom(6).hex()))   # arms probe in threads
@@ -412,7 +539,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     sock_path = os.path.join(out_dir, "s")
     us = socket.socket(socket.AF_UNIX)
     ts = socket.socket()
-    sleeper, label, pty = None, None, ()
+    sleeper, label, pty, later = None, None, (), None
     try:
         # a terminal of the owner's, stood in for by a pty opened here: an open only, so neither run blocks (the
         # seventh landing review's S2: an arm read and wrote another terminal's node)
@@ -427,7 +554,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
         deny.append(("a signal to a process outside", "kill -0 %d" % sleeper.pid))
         deny.append(("localhost:%d (not the proxy)" % ts.getsockname()[1], "nc -z -G 2 127.0.0.1 %d" % ts.getsockname()[1]))
         if port:
-            allow.append(("the proxy's port %d" % port, "nc -z -G 2 127.0.0.1 %d" % int(port)))
+            allow.append(("the proxy's port %d" % port, door or "nc -z -G 2 127.0.0.1 %d" % int(port)))
         made = []
         for p in ro:
             q = p.rstrip("/")
@@ -467,10 +594,38 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
             # judged inside, where only an `open` that worked fails it
             inside_only.append(("start an app through LaunchServices", "/usr/bin/open -g -j -b com.apple.systemevents"))
         deny += inside_only
+        if prepare:
+            # These fixtures were made after the builders' walk. Add their actual paths before compiling the
+            # vendor command; the turn keeps those same rows. Never leave a newly made temp sibling readable.
+            prepare([out_dir, mark, os.ttyname(pty[1])])
+        # Deliberately AFTER the vendor rows are compiled, and outside the box: a walk of existing temp entries
+        # cannot close a future council sibling shared to the same user. Never add this path to prepare's closures.
+        # Both parents are already traversable by the arm (open_way); these synthetic bytes are readable by either user.
+        # Two places a later box takes: beside this box, and a later arm's own box beside this arm's dir (where
+        # council puts the next arm's, <run>/arms/<arm>/box), each with a readable canary
+        later = []
+        for parent, nest, what in ((os.path.dirname(box), (), "beside the box"),
+                                   (os.path.dirname(os.path.dirname(box)), ("box",), "a later arm's box")):
+            d = tempfile.mkdtemp(prefix="fence-later-", dir=parent)
+            later.append(d)
+            os.chmod(d, 0o755)
+            for n in nest:
+                d = os.path.join(d, n)
+                os.mkdir(d)
+                os.chmod(d, 0o755)   # the umask's own bits never refuse the arm's user before the wall
+            canary = os.path.join(d, "canary")
+            with open(canary, "w") as fh:
+                fh.write("future sibling\n")
+            os.chmod(canary, 0o644)
+            deny.append(("read a future sibling (%s)" % what, "head -c1 %s" % shlex.quote(canary)))
         cases = [(n, c, False) for n, c in deny] + [(n, c, True) for n, c in allow]
         skip_outside = {n for n, _ in inside_only}
         script = "\n".join("( %s ) >/dev/null 2>&1; echo \"%d $?\"" % (c, i) for i, (_, c, _) in enumerate(cases))
-        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": box, "TMPDIR": box, "LANG": "C"}
+        env = dict(environment or {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": box, "TMPDIR": box, "LANG": "C"})
+        def wrapped(argv, as_user=None):
+            if command:
+                return command(argv, as_user, env)
+            return wrap_as(argv, profile_path, as_user, env) if as_user else wrap(argv, profile_path)
         # the runner's own places, which the arm's user may not reach even with no seatbelt (the OS's wall)
         walled |= {"a signal to a process outside", "write under the user's temp folder", "a unix socket outside"}
         walled_script = "\n".join(l for l, (n, _, _) in zip(script.splitlines(), cases) if n in walled)
@@ -514,8 +669,9 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
                                                    and not (user and ok))])
         if os.path.exists(mark):
             os.remove(mark)
-        inside = run(wrap_as(["/bin/sh", "-c", script], profile_path, user, env) if user else
-                     wrap(["/bin/sh", "-c", script], profile_path))
+        if before_inside:
+            before_inside()
+        inside = run(wrapped(["/bin/sh", "-c", script], user))
         bare, belt = {}, {}
         if user:
             # only the walled cases, never the inside-only ones: run with no seatbelt they would act
@@ -524,7 +680,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
                 os.remove(mark)
             # and the seatbelt's own refusal of them, as the runner: as the user the OS refuses first, so the inside run
             # never shows a seatbelt that stopped holding them (the landing review's S2); the runner's road needs it whole
-            belt = run(wrap(["/bin/sh", "-c", walled_script], profile_path))
+            belt = run(wrapped(["/bin/sh", "-c", walled_script]))
         left_made = [q for q in made if os.path.lexists(q)]
         if left_made and user:
             # as the user: its folders in the box are its to swap for a link (the build review's round 1)
@@ -557,6 +713,8 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
             sleeper.kill()
             sleeper.wait()
         shutil.rmtree(out_dir, ignore_errors=True)
+        for d in later or ():
+            shutil.rmtree(d, ignore_errors=True)
         if os.path.exists(mark):
             os.remove(mark)
     bad = []
@@ -567,6 +725,9 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     if user and not belt:
         return ["nothing ran under the profile %s as the runner: the seatbelt is not known to hold" % profile_path]
     for i, (name, _, ok) in enumerate(cases):
+        if i not in inside:
+            bad.append("%s: not run inside" % name)
+            continue
         if ok and inside.get(i) != 0:
             bad.append("%s: refused inside" % name)
         elif not ok and inside.get(i) == 0 and (outside.get(i) in MADE_OUTSIDE or name.startswith("write " + box) or name in skip_outside):
@@ -1458,6 +1619,43 @@ def box_why(cwd):
     st = os.stat(run)
     if st.st_uid != os.getuid() or st.st_mode & 0o077:
         return "the run dir %s is not this account's alone (0700): no copy is read from it" % run
+    return None
+
+
+def probe_wall_why(req):
+    """A wall override belongs to the live monthly run that made this exact arm, source and prompt.
+    Like box_why's marker, the runner's record is a statement by a trusted caller; an arm cannot write it."""
+    wall = req.get("probe-wall")
+    if not wall:
+        return None
+    refused = "--probe-wall is only for a verified monthly fences candidate"
+    if wall not in ("vendor", "seatbelt"):
+        return refused + "; its wall is vendor or seatbelt"
+    try:
+        cwd = os.path.realpath(req["cwd"])
+        why = box_why(cwd)
+        if why:
+            return refused + ": " + why
+        arm = os.path.dirname(os.path.dirname(cwd))
+        phase, run = os.path.dirname(arm), os.path.dirname(os.path.dirname(arm))
+        if (os.path.basename(phase) != "arms" or req.get("review") or not req.get("web")
+                or req.get("name") != "council-arms-" + os.path.basename(arm)
+                or os.path.realpath(req["prompt_file"]) != os.path.join(arm, "prompt.md")):
+            return refused
+        record = os.path.join(run, "run.json")
+        st = os.lstat(record)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return refused
+        with open(record) as stream:
+            state = json.load(stream)
+        if (not isinstance(state, dict) or state.get("kind") != "fences" or state.get("wall") != wall
+                or state.get("ended") is not None or state.get("research") is not True
+                or not re.fullmatch(r"[0-9a-f]{32}", str(state.get("id", "")))
+                or req.get("council") != state["id"] + ":arms"
+                or os.path.realpath(req["repo"]) != os.path.realpath(state["home"])):
+            return refused
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return refused + " (the run record does not read: %s)" % type(e).__name__
     return None
 
 
@@ -2978,9 +3176,9 @@ def codex_features(env, codex="codex", cwd=None):
     return None, None
 
 
-def codex_flags():
+def codex_flags(extra_off=()):
     """`--disable` for every feature judged off: hygiene (CODEX_FEATURES' comment)."""
-    off = [n for n, v in CODEX_FEATURES.items() if v == "off"] + list(CODEX_ALSO_OFF)
+    off = list(dict.fromkeys([n for n, v in CODEX_FEATURES.items() if v == "off"] + list(CODEX_ALSO_OFF) + list(extra_off)))
     return [x for n in off for x in ("--disable", n)]
 
 

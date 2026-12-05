@@ -5,7 +5,9 @@ No vendor CLI, no sudo, no keychain: the fence is a stand-in where a case needs 
 Named *_cases.py, never vendorbox.py: this folder is first on sys.path when it runs, and would shadow the module.
 """
 import contextlib
+import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -13,10 +15,12 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
 import vendorbox as vb
+import fence
 
 
 def alive(pid):
@@ -936,6 +940,359 @@ class Listing(unittest.TestCase):
         os.chmod(slow, 0o755)
         self.assertEqual(vb.listing([slow, "login", "status"], {"PATH": "/usr/bin:/bin"}, timeout=1),
                          (None, "`%s login status` did not answer (TimeoutExpired)" % slow))
+
+
+class CodexArmWall(unittest.TestCase):
+    """No vendor, socket or sudo: exercise the real composition and fail-closed transitions with probe answers."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="codex-arm.")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.box = self.root / "box"
+        self.box.mkdir()
+        self.closed = self.root / "closed"
+        self.closed.mkdir()
+        self.install = self.root / "install"
+        self.install.mkdir()
+        self.ro = self.box / "conf[one]"
+        self.ro.write_text("config")
+        self.rows = ['-c', 'default_permissions="regatta-fence"', '-c',
+                     'permissions.regatta-fence.extends=":workspace"', '-c',
+                     'permissions.regatta-fence.filesystem={%s="deny", %s="write"}' % (
+                         json.dumps(str(self.closed)), json.dumps(str(self.box)))]
+
+    def test_builder_rows_are_retained_and_arm_paths_added(self):
+        with patch.object(fence, "CODEX_ARM_CLOSED", (str(self.closed), str(self.root))), \
+             patch.object(fence, "CODEX_ARM_READS", ()):
+            rows = fence.codex_arm_rows(self.rows, str(self.box), [str(self.install)], [str(self.ro)])
+        table = next(a for a in rows if a.startswith("permissions.regatta-fence.filesystem="))
+        self.assertIn(json.dumps(str(self.closed)) + '="deny"', table)
+        self.assertIn(json.dumps(str(self.box)) + '="write"', table)
+        self.assertIn(json.dumps(str(self.install)) + '="read"', table)
+        self.assertNotIn(json.dumps(str(self.root)) + '=', table, "never deny a needed ancestor's stat")
+        self.assertIn('conf\\\\[one\\\\]', table, "glob keys escaped, as in the builders' generator")
+        fence.codex_policy(rows)
+        self.assertEqual(self.rows[-1][-1], "}", "the builders' argv is never modified")
+
+    def test_every_probed_db_directory_has_a_vendor_denial(self):
+        self.assertTrue(set(fence.VAR_DB_PROBED).issubset(fence.CODEX_ARM_CLOSED))
+        # Virtualize existence only: exercise the real row compiler for every shared probe directory.
+        with patch.object(fence.os.path, "exists", return_value=True):
+            rows = fence.codex_arm_rows(self.rows, str(self.box))
+        table = next(a for a in rows if a.startswith("permissions.regatta-fence.filesystem="))
+        for path in fence.VAR_DB_PROBED:
+            self.assertIn(json.dumps(path) + '="deny"', table, path)
+
+    def test_damaged_rows_or_policy_refuse(self):
+        for rows in ([], self.rows + self.rows, self.rows[:-1] + ['permissions.regatta-fence.filesystem={bad}']):
+            with self.assertRaises(fence.FenceError):
+                fence.codex_arm_rows(rows, str(self.box))
+        for argv in ([], ['approval_policy="on-request"'], fence.CODEX_NEVER + ['approval_policy="on-request"'],
+                     fence.CODEX_NEVER + ['--approve-for-me'],
+                     fence.CODEX_NEVER + ['--dangerously-bypass-approvals-and-sandbox'],
+                     fence.CODEX_NEVER + ['--yolo'], fence.CODEX_NEVER + ['--full-auto'],
+                     fence.CODEX_NEVER + ['-s', 'danger-full-access'], fence.CODEX_NEVER + ['-sdanger-full-access'],
+                     fence.CODEX_NEVER + ['--sandbox=danger-full-access'], fence.CODEX_NEVER + ['-p', 'other'],
+                     fence.CODEX_NEVER + ['--profile', 'other'], fence.CODEX_NEVER + ['-c', 'sandbox_mode="danger-full-access"'],
+                     fence.CODEX_NEVER + ['-c', 'profile="other"'], fence.CODEX_NEVER + ['-c', 'default_permissions="other"'],
+                     fence.CODEX_NEVER + ['-c', fence.CODEX_PROFILE, '-c', fence.CODEX_PROFILE]):
+            with self.subTest(argv=argv), self.assertRaises(fence.FenceError):
+                fence.codex_policy(argv)
+        fence.codex_policy(["codex", "exec", "--json", "-C", "/x", "-c", fence.CODEX_PROFILE] + fence.CODEX_NEVER
+                           + ["--disable", "apps", "-m", "gpt", "-"])
+
+    def test_wall_verdict_is_bound_to_wall_road_and_actual_user(self):
+        key = fence.fence_key("codex", True, "vendor")
+        held = {"verdict": "held", "user": "acct-a"}
+        for clis in ({}, {"codex@own-user": held}, {"codex@vendor": held},
+                     {key: dict(held, user="acct-b")}, {key: dict(held, verdict="broken")}):
+            self.assertEqual(fence.codex_wall("acct-a", {"clis": clis}), "seatbelt")
+        self.assertEqual(fence.codex_wall("acct-a", {"clis": {key: held}}), "vendor")
+        path = self.root / "verdict.json"
+        path.write_text('{"clis":{"codex@vendor":{"verdict":"brokn"}}}')
+        with self.assertRaises(fence.TornVerdicts):
+            fence.fences_state(str(path))
+        path.write_text('{"clis":')
+        with self.assertRaises(fence.TornVerdicts):
+            fence.fences_state(str(path))
+
+    def test_unattended_verdict_override_is_only_a_distinct_script_fixture(self):
+        path = str(self.root / "verdict.json")
+        with patch.object(fence, "_common", return_value=SimpleNamespace(unattended_caller=lambda: "dispatch")), \
+             patch.object(fence, "login_home", return_value=str(self.root)), \
+             patch.object(fence.shutil, "which", side_effect=lambda p: "/vendor/codex" if p == "codex" else p), \
+             patch.object(fence, "is_stand_in", side_effect=lambda p: p == "/fixture/codex"), \
+             patch.dict(os.environ, COUNCIL_FENCES_STATE=path):
+            self.assertNotEqual(fence.fences_file(), path)
+            self.assertNotEqual(fence.fences_file("codex"), path)
+            self.assertNotEqual(fence.fences_file("/copy/native-codex"), path)
+            self.assertEqual(fence.fences_file("/fixture/codex"), path)
+
+    def prepare(self, answers, *, research=True, reached=True, fallback=False, real_probe=False, user="acct-a",
+                rows=None, keep=None):
+        signin = self.root / "signin"
+        signin.write_text("stub")
+        def withdraw():
+            signin.unlink()
+            return {"ok": True}
+        proxy = None
+        def make_proxy(*args, **kw):
+            nonlocal proxy
+            proxy = fence.Proxy(*args, **kw)   # keep the constructor's production on_vendor callback
+            proxy.start, proxy.stop = lambda: 12345, lambda: None   # no listener
+            proxy.signin = signin
+            self.proxy = proxy
+            return proxy
+        commands = []
+        def probe(*args, **kw):
+            if kw.get("command"):
+                kw["prepare"]([str(self.root / "fresh-probe-fixture")])
+                argv = kw["command"](["/bin/sh", "-c", "cases"], "acct-a", kw["environment"])
+                commands.append(argv)
+                proxy.startup_door = kw["door"]
+                if kw.get("before_inside"):
+                    kw["before_inside"]()
+                if reached:
+                    with patch.object(fence.socket, "getaddrinfo", side_effect=AssertionError("pre-auth DNS")):
+                        addr, why = proxy.judge("example.com", 443)
+                    proxy.note(method="CONNECT", host="example.com", port=443, ok=addr is not None, why=why)
+            return answers.pop(0)
+        fake = SimpleNamespace(**{name: getattr(fence, name) for name in (
+            "codex_arm_rows", "codex_policy", "FenceError", "VENDOR_HOSTS")})
+        fake.share_box = lambda *a, **k: None
+        fake.stage_install = lambda *a: ("/bin/codex", str(self.install))
+        fake.install_of = fake.stage_install
+        fake.Proxy = make_proxy
+        fake.write_profile = lambda path, text: path
+        fake.profile = lambda *a, **k: "seatbelt"
+        fake.let_read = lambda *a: None
+        fake.stand_in_holders = lambda *a: {}
+        fake.probe = fence.probe if real_probe else probe
+        fake.arm_env = lambda *a, **k: {"HTTPS_PROXY": "http://127.0.0.1:12345"}
+        fake.sudo_as = lambda user, argv, env: ["sudo", "-u", user] + list(argv)
+        fake.wrap_as = lambda argv, profile, user, env: ["sudo", "sandbox-exec", profile] + list(argv)
+        fake.wrap = lambda argv, profile: ["sandbox-exec", profile] + list(argv)
+        box = vb.Box(build(tree=str(self.box), tree_kind="copy", user=user, wall="vendor", door="proxy",
+                           login="withdrawn", temp=None), fence=fake, platform="darwin")
+        self.addCleanup(box.close)
+        if keep is not None:
+            keep.append(box)
+        with patch.object(fence, "CODEX_ARM_CLOSED", ()), patch.object(fence, "CODEX_ARM_READS", ()):
+            box.seatbelt(str(self.box), str(self.root), "/bin/codex", {}, vendor_rows=rows or (lambda: self.rows),
+                         research=research, fallback=fallback, on_vendor=withdraw)
+        return box, commands, proxy
+
+    @contextlib.contextmanager
+    def probe_effects(self, *, future_closed=True, inside_proxy=True, outside_proxy=False):
+        """Keep real Box.seatbelt and probe; replace only socket/process effects, never case generation."""
+        sock = SimpleNamespace(bind=lambda *a: None, listen=lambda *a: None, close=lambda: None,
+                               getsockname=lambda: ("127.0.0.1", 1234))
+        sleeper = SimpleNamespace(pid=98765, kill=lambda: None, wait=lambda: None)
+        scripts = []
+        def run(argv, **kw):
+            script, answers = str(argv[-1]), []
+            inside = "sandbox" in argv or any(os.path.basename(a) == "sandbox-exec" for a in argv)
+            bare = argv[0] == "bare-user" and not inside
+            scripts.append((inside, script))
+            for line in script.splitlines():
+                m = re.search(r'echo "(\d+) \$\?"', line)
+                if not m:
+                    continue
+                allowed = ("head -1 /etc/hosts" in line or "touch " in line and ".fence-probe" in line
+                           or "curl " in line or "127.0.0.1 12345" in line or "&& ls %s )" % self.box in line)
+                rc = 0 if not (inside or bare) or inside and allowed else 1
+                if "sandbox" in argv and "fence-later-" in line and not future_closed:
+                    rc = 0
+                if "curl " in line and (inside_proxy if inside else outside_proxy):
+                    addr, why = self.proxy.judge("example.com", 443)
+                    self.proxy.note(method="CONNECT", host="example.com", port=443, ok=addr is not None, why=why)
+                answers.append("%s %d" % (m.group(1), rc))
+            return SimpleNamespace(stdout="\n".join(answers))
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (fence, "available", lambda: True), (fence, "homes", lambda: []), (fence, "_aqua", lambda: False),
+                (fence, "_usertmp", lambda: str(self.root)), (fence.socket, "socket", lambda *a: sock),
+                (fence.subprocess, "Popen", lambda *a, **k: sleeper), (fence.subprocess, "run", run),
+                (fence, "sudo_as", lambda user, argv, env=None: ["bare-user"] + list(argv)),
+            ):
+                stack.enter_context(patch.object(obj, name, value))
+            stack.enter_context(patch.dict(os.environ, {"HOME": str(self.root), "TMPDIR": str(self.root)}, clear=True))
+            yield scripts
+
+    def test_outside_proxy_control_cannot_stand_for_the_sandboxed_request(self):
+        for user in (None, "acct-a"):
+            with self.subTest(user=user), self.probe_effects(inside_proxy=False, outside_proxy=True):
+                with self.assertRaisesRegex(fence.FenceError, "upstream proxy"):
+                    self.prepare([], real_probe=True, user=user)
+
+    def test_inside_proxy_control_passes_after_the_outside_snapshot(self):
+        for user in (None, "acct-a"):
+            with self.subTest(user=user), self.probe_effects(outside_proxy=True):
+                box, _, proxy = self.prepare([], real_probe=True, user=user)
+                self.assertEqual(box.spec.wall, "vendor")
+                self.assertEqual(len(proxy.decisions), 2 if user is None else 1)
+                self.assertTrue(proxy.signin.is_file())
+                self.assertIsNone(proxy.withdrawal)
+
+    def test_future_sibling_keeps_the_seatbelt_and_refuses_a_vendor_candidate(self):
+        for user in (None, "acct-a"):
+            with self.subTest(user=user), self.probe_effects(future_closed=False) as scripts:
+                box, _, _ = self.prepare([], real_probe=True, fallback=True, user=user)
+                self.assertEqual(box.spec.wall, "seatbelt")
+                self.assertTrue(any("future sibling" in why for why in box.fallback))
+                self.assertIn("sandbox-exec", box.wrap(["/codex"]))
+                self.assertTrue(any("fence-later-" in text for inside, text in scripts if inside))
+                self.assertFalse(list(self.root.glob("fence-later-*")), "probe siblings are removed")
+                with self.assertRaisesRegex(fence.FenceError, "future sibling"):
+                    self.prepare([], real_probe=True, user=user)
+
+    def startup_status(self, command, connect="403", http="000", rc=56):
+        curl = self.root / "curl"
+        curl.write_text('#!/bin/sh\nprevious=\nfor arg; do\n'
+                        '  if [ "$previous" = -w ]; then\n'
+                        '    case "$arg" in\n'
+                        '      "%{http_connect}") printf "%s" "$STUB_CONNECT";;\n'
+                        '      "%{http_code}") printf "%s" "$STUB_HTTP";;\n'
+                        '    esac\n'
+                        '  fi\n'
+                        '  previous=$arg\ndone\nexit "$STUB_RC"\n')
+        curl.chmod(0o755)
+        return subprocess.run(["/bin/sh", "-c", command], cwd=str(self.root), timeout=5,
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              env={"PATH": str(self.root) + ":/usr/bin:/bin", "STUB_CONNECT": connect,
+                                   "STUB_HTTP": http, "STUB_RC": str(rc)}).returncode
+
+    def test_startup_control_accepts_only_a_failed_connect_with_403(self):
+        for research in (False, True):
+            with self.subTest(research=research):
+                _, _, proxy = self.prepare([[]], research=research)
+                self.assertEqual(self.startup_status(proxy.startup_door), 0)
+                for connect, http, rc in (("000", "403", 56), ("403", "000", 0), ("200", "200", 0)):
+                    self.assertNotEqual(self.startup_status(proxy.startup_door, connect, http, rc), 0)
+
+    def test_production_proxy_opens_research_only_after_vendor_withdrawal(self):
+        _, _, proxy = self.prepare([[]])
+        self.assertIsNone(proxy.withdrawal)
+        self.assertTrue(proxy.signin.is_file(), "the startup probe must not touch the login")
+        self.assertFalse(proxy.decisions[-1]["ok"])
+        self.assertIn("research opens only once", proxy.decisions[-1]["why"])
+        with patch.object(fence.socket, "getaddrinfo") as dns:
+            self.assertIsNone(proxy.judge("example.com", 443)[0])
+            dns.assert_not_called()
+            proxy.vendor_once("chatgpt.com")
+            self.assertFalse(proxy.signin.exists())
+            dns.return_value = [(fence.socket.AF_INET, fence.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+            self.assertIsNotNone(proxy.judge("example.com", 443)[0])
+            self.assertIsNone(proxy.judge("example.com", 443)[1])
+        proxy.withdrawal = {"ok": False}
+        self.assertIsNone(proxy.judge("example.com", 443)[0], "failed withdrawal never opens research")
+
+    def test_probe_uses_the_turns_rows_as_the_arm_user(self):
+        box, commands, _ = self.prepare([[]])
+        cmd = commands[0]
+        self.assertEqual(cmd[:5], ["sudo", "-u", "acct-a", "/bin/codex", "sandbox"])
+        self.assertEqual(cmd[5:5 + len(box.rows)], box.rows)
+        self.assertIn('fresh-probe-fixture"="deny"', next(a for a in box.rows if a.startswith("permissions.regatta-fence.filesystem=")))
+        self.assertIn('permissions.regatta-fence.network.allow_upstream_proxy=true', box.rows)
+        argv = [box.real, "exec"] + box.rows + ["-"]
+        self.assertEqual(box.wrap(argv), ["sudo", "-u", "acct-a"] + argv)
+        self.assertNotIn("sandbox-exec", box.wrap(argv))
+        with self.assertRaises(fence.FenceError):
+            box.wrap([box.real, "exec", "-"])
+
+    def test_missing_upstream_door_falls_back_and_reprobes_seatbelt(self):
+        box, _, _ = self.prepare([[], []], reached=False, fallback=True)
+        self.assertEqual(box.spec.wall, "seatbelt")
+        self.assertIn("upstream proxy", box.fallback[0])
+        self.assertEqual(box.rows, [])
+        self.assertEqual(box.wrap([box.real, "exec"])[1], "sandbox-exec")
+
+    def test_wrap_refuses_after_a_refused_vendor_probe(self):
+        for answers, fallback in (([["a read allowed"]], False), ([["a read allowed"], ["old wall failed"]], True)):
+            with self.subTest(fallback=fallback):
+                kept = []
+                with self.assertRaises(fence.FenceError) as told:
+                    self.prepare(answers, fallback=fallback, keep=kept)
+                box = kept[0]
+                self.assertIsNone(box.arm_env)
+                self.assertEqual(box.rows, [])
+                with self.assertRaises(vb.Refused):
+                    box.wrap(["/bin/codex", "exec", "-c", 'approval_policy="never"', "-"])
+                if fallback:
+                    self.assertIn("a read allowed", str(told.exception), "the vendor wall's reasons are kept")
+                    self.assertTrue(any("vendor wall before it" in why for why in told.exception.probe))
+
+    def test_wrap_refuses_a_vendor_argv_without_its_rows(self):
+        box, _, _ = self.prepare([[]])
+        with self.assertRaisesRegex(vb.Refused, "rows its probe held"):
+            box.wrap([box.real, "exec", "-c", 'approval_policy="never"', "-"])
+        with self.assertRaisesRegex(vb.Refused, "rows its probe held"):
+            box.wrap([box.real, "exec"] + box.rows[:-1] + ["-"])
+
+    def test_a_stalled_walk_falls_back_or_refuses(self):
+        class Stalled(OSError):
+            pass
+        def stall():
+            raise Stalled("the walk stalled on a folder")
+        box, commands, _ = self.prepare([[]], fallback=True, rows=stall)
+        self.assertEqual(box.spec.wall, "seatbelt")
+        self.assertIn("the walk stalled", box.fallback[0])
+        self.assertEqual(commands, [], "no vendor sandbox ran without its rows")
+        with self.assertRaisesRegex(fence.FenceError, "the walk stalled"):
+            self.prepare([], fallback=False, rows=stall)
+        def torn():
+            raise fence.FenceError("a row will not compose")
+        with self.assertRaisesRegex(fence.FenceError, "will not compose"):
+            self.prepare([], fallback=False, rows=torn)
+
+    def test_candidate_cannot_hide_failure_behind_a_fallback(self):
+        with self.assertRaises(fence.FenceError):
+            self.prepare([[]], reached=False)
+        with self.assertRaises(fence.FenceError):
+            self.prepare([["a read allowed"], ["old wall failed"]], fallback=True)
+
+    def test_shared_probe_commands_run_on_both_user_roads_and_missing_cases_refuse(self):
+        sock = SimpleNamespace(bind=lambda *a: None, listen=lambda *a: None, close=lambda: None,
+                               getsockname=lambda: ("127.0.0.1", 1234))
+        sleeper = SimpleNamespace(pid=98765, kill=lambda: None, wait=lambda: None)
+        wrapped, omit, fixtures = [], [], []
+        def command(argv, user, env):
+            self.assertTrue(fixtures, "fixtures must be closed before compiling the first sandbox command")
+            wrapped.append((user, list(argv), env))
+            return ["vendor-sandbox", user or "runner"] + list(argv)
+        def run(argv, **kw):
+            script = str(argv[-1])
+            inside = argv[0] == "vendor-sandbox"
+            bare = argv[0] == "bare-user"
+            answers = []
+            for line in script.splitlines():
+                m = re.search(r'echo "(\d+) \$\?"', line)
+                if not m:
+                    continue
+                index = int(m.group(1))
+                allow = ("head -1 /etc/hosts" in line or "touch " in line and ".fence-probe" in line or "allow-door" in line
+                         or "&& ls %s )" % self.box in line)
+                rc = 0 if not (inside or bare) or (inside and allow) else 1
+                if inside and omit and index == 0:
+                    continue
+                answers.append('%d %d' % (index, rc))
+            return SimpleNamespace(stdout="\n".join(answers))
+        with patch.object(fence, "available", return_value=True), patch.object(fence, "homes", return_value=[]), \
+             patch.object(fence, "_aqua", return_value=False), patch.object(fence, "_usertmp", return_value=str(self.root)), \
+             patch.object(fence.socket, "socket", return_value=sock), patch.object(fence.subprocess, "Popen", return_value=sleeper), \
+             patch.object(fence.subprocess, "run", side_effect=run), \
+             patch.object(fence, "sudo_as", side_effect=lambda user, argv, env=None: ["bare-user"] + list(argv)), \
+             patch.dict(os.environ, {"HOME": str(self.root), "TMPDIR": str(self.root)}, clear=True):
+            args = dict(holders={}, user="acct-a", command=command, environment={"PATH": "/usr/bin:/bin"},
+                        door="allow-door", prepare=fixtures.append)
+            self.assertEqual(fence.probe("unused.rows", str(self.box), port=1234, **args), [])
+            self.assertEqual(len(fixtures[0]), 3, "the outside directory, temp write and terminal node")
+            self.assertEqual([user for user, _, _ in wrapped], ["acct-a", None])
+            self.assertIn("launchctl submit", wrapped[0][1][-1], "keep the service escape case")
+            self.assertIn("exec-outside", wrapped[0][1][-1], "keep the exec case")
+            self.assertIn("allow-door", wrapped[0][1][-1])
+            omit.append(True)
+            self.assertTrue(any("not run inside" in b for b in fence.probe("unused.rows", str(self.box), port=1234, **args)))
 
 
 if __name__ == "__main__":

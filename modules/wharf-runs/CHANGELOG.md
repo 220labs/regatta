@@ -19,6 +19,21 @@
   steer` prints what a draw would read. A limit stop after the build turn committed marks the entry
   `vendor_limit_built`, so the next run resumes (a turn that adds nothing is no failure); the quota words need "daily"
   (an older agy's empty-wallet words stay a failure).
+- one-sandbox S6's round 1: research and `--probe-wall` refuse a core older than S6, exit 2, never a traceback.
+- one-sandbox S6: test_harness's darwin part checks a Codex arm's rows over a council-shaped box with `codex sandbox`
+  (no model call): the copy read and written, git run, the staged install read, an earlier box refused, and a box
+  made after the rows still readable, the gap that keeps the arm on the seatbelt. The research wall fixture writes
+  its run record as council does, and a group-writable record is one more damage the candidate guard refuses.
+
+- one-sandbox S6 review: research's `--probe-wall` is restricted to a verified monthly fences candidate,
+  in both the harness guard and the adapter. Ordinary research cannot override empty or broken verdicts.
+  Future-sibling probe failures retain the seatbelt, or refuse when its verdict is broken.
+
+- one-sandbox S6: Codex research selects its host's held vendor wall, otherwise the seatbelt. Vendor turns pin
+  approval policy never, combine the arm and build feature exclusions, and let Codex's command proxy chain to the
+  arm's upstream proxy. A failed door falls back only to an unbroken, freshly probed seatbelt. Records keep the
+  actual wall and fallback reason; `--probe-wall` is research-only and a candidate probe never falls back.
+
 - `yard-node up` (`node-open-clones`): `up_clones` and `expansion` now add open-scope repos that no tenant of the
   tenants file holds beside the owner tenant's open-scope repos, still gated by `repo_host_policy` and excluding
   confidential scopes (logins-fenced included), `hosts: []` and repos held by another tenant. The tenancy handover

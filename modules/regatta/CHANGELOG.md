@@ -2,9 +2,30 @@
 
 ## Unreleased
 
+- one-sandbox S6's round 1: a vendor start whose rows stall or will not compose falls back or refuses; `wrap()`
+  refuses after any refusal and wants the probed rows whole; `codex_policy` refuses every sandbox and profile override.
 - `spawn_gate`'s final refusals past the split check carry `caller`, the first caller's folder inside a confidential
   scope, as a start does: dispatch names it to a direct caller from the gate's one registry read (overhead-roi's
   landings, 2026-12-03).
+
+- one-sandbox S6: the start probe also makes a later arm's box beside the arm's dir, after the rows compile, and
+  reads its own box. No Codex row closes a box made after the arm starts (p10, on the PR check's Mac), so the
+  vendor start fails closed to the seatbelt, or refuses a candidate; the Course doc's D3 kept that (A).
+
+- one-sandbox S6 review: the shared start probe creates a readable sibling after vendor rows are compiled.
+  A vendor wall that can read it falls back only to a freshly probed seatbelt; candidate turns refuse instead.
+  The upstream-door check now snapshots after outside controls, immediately before the sandboxed request.
+  Wall overrides require the live monthly run's matching source, arm, prompt, id and wall.
+
+- one-sandbox S6 review: startup verifies a refused CONNECT (curl exit 56 and `http_connect` 403) before
+  authentication, preserving F7's closed research door until withdrawal. The monthly turn checks public web
+  access afterward. Vendor closures now cover every directory in the shared probe's `VAR_DB_PROBED`.
+
+- one-sandbox S6: the vendor box composes a Codex arm's vendor wall from the builders' rows and the start probe's
+  closures, pins approval policy never, and probes through `codex sandbox` as the arm user. Both walls keep the
+  proxy and login withdrawal; a failed vendor or upstream-door probe can fall back to a freshly probed seatbelt.
+  Verdict reading and wall keys are shared with council; missing probe results refuse the start.
+- `tests/fence.sh` refuses a failed temp-directory creation before resolving or removing that path.
 
 - `settings/models.json` gains the sites `todo.kind` and `todo.class` (wharf's `todo-md manifest`, the issue loop's
   S15).

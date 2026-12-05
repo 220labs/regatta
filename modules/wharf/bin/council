@@ -706,6 +706,9 @@ def git_copy(repo, commits, dest, keep_git=False):
 def save(path, data):
     tmp = "%s.%d.tmp" % (path, os.getpid())   # two council processes saving one file never share a tmp
     with open(tmp, "w") as f:
+        # never writable by group or others, whatever the umask (002 on a Linux node): harness's probe_wall_why
+        # refuses a run record that is, so a candidate run under such a umask refused its own arm
+        os.fchmod(f.fileno(), os.fstat(f.fileno()).st_mode & 0o7755)
         json.dump(data, f, indent=1)
     os.replace(tmp, path)
 
@@ -1164,7 +1167,8 @@ def run_codex(rec, row, prompt_for, d, box, timeout, home, council_id, name="cou
     rec["version"] = cli_version(codex_bin())
     rec["login"] = codex_login(fence.arm_env("codex", box, None, home_env, extra=stub_env("HARNESS_CODEX"), path_first=inst))
     cwd, prompt = os.path.join(box, "repo" if review else "copy"), prompt_for.get("copy")
-    out = codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=user)
+    out = codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=user,
+                     probe_wall=prompt_for.get("probe_wall"))
     native = out.pop("native", None) or {}
     cr = native.get("credential") if isinstance(native.get("credential"), dict) else {}
     cred.withdrawn = cr.get("withdrawn")
@@ -1174,7 +1178,8 @@ def run_codex(rec, row, prompt_for, d, box, timeout, home, council_id, name="cou
     return judge_f7(out, cred, first, d, box, files=native.get("files") or ())
 
 
-def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=None):
+def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote, research, review, user=None,
+               probe_wall=None):
     """One harness research run: the arm's record, its harness native record under "native". USER: the arm's own
     macOS user, or None (the runner's road): passed as --arm-user (`-` for the runner's)."""
     pf = os.path.join(d, "prompt.md")
@@ -1197,6 +1202,8 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
             return dict(rec, state="refused", why="COUNCIL_SLOT_WAIT is not a number of seconds >= 0: %r" % slot_wait)
         argv.append("0" if w == 0 else "%g" % w)   # -0 would print "-0" (the finish review)
     argv += ["--council", council_id, "--name", name, "--arm-user", user or fence.RUNNER_ROAD, "--json"]
+    if probe_wall:
+        argv += ["--probe-wall", probe_wall]
     argv += ["--review", review] if review else ["--prompt-file", pf]
     if research:
         argv.append("--web")
@@ -1225,6 +1232,7 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
         return out
     native = res.get("native") if isinstance(res.get("native"), dict) else {}
     rec = dict(rec, native=native)
+    rec.update(wall=native.get("wall") or rec.get("wall") or "seatbelt", wall_fallback=native.get("wall_fallback") or [])
     if native.get("waited") is not None:
         rec["waited"] = native["waited"]
     rec["raw"] = {k: res.get(k) for k in ("session_id", "state", "model", "effort")}
@@ -1472,7 +1480,12 @@ def arm_gates(row, rec, sources, approved, home, commit, cfg, paths=(), fences=F
         arm_user = fence.arm_user(CLI_OF.get(row["provider"]))
     except fence.FenceError as e:
         return "no fence: %s" % e, None
-    why = None if fences else fences_why(CLI_OF.get(row["provider"]), own_user=bool(arm_user))
+    try:
+        wall = codex_wall(arm_user, fences_state()) if row["provider"] == "codex" else "seatbelt"
+    except TornVerdicts as e:
+        return torn_why(e), arm_user
+    rec["wall"] = wall
+    why = None if fences else fences_why(CLI_OF.get(row["provider"]), own_user=bool(arm_user), wall=wall)
     return why, arm_user
 
 
@@ -1517,6 +1530,8 @@ def one_arm(arm, row, rec, prompt_for, run_dir, home, sources, approved, timeout
         if row["provider"] == "claude":
             out = run_claude(rec, row, prompt_for["copy"], d, box, timeout, cfg, research, user=arm_user)
         elif row["provider"] == "codex":
+            if fences:
+                rec["wall"] = prompt_for.get("probe_wall") or "seatbelt"
             tag = "%s:%s" % (council_id, prompt_for.get("tag") or phase)
             out = run_codex(rec, row, prompt_for, d, box, timeout, home, tag,
                             name="council-%s-%s" % (phase, arm), quote=quote, research=research, user=arm_user)
@@ -1736,6 +1751,9 @@ def run_fan(state, arms, prompts, run_dir, approved, timeout, cfg, paths=(), res
     """The arms of STATE's run in parallel, each in its box (one_arm), into STATE["arms"]; run.json saved and every
     box dropped, whatever happened."""
     rows = {arm: arm_row(arm) for arm in arms}
+    if fences:
+        prompts = dict(prompts, probe_wall=state.get("wall", "seatbelt"))
+        save(os.path.join(run_dir, "run.json"), state)   # harness verifies the live monthly candidate before any arm
 
     def arm_fn(arm):
         row, st, why = rows[arm]
@@ -1847,9 +1865,21 @@ happened: in Claude Code, {claude}; in Codex, {codex}; in Antigravity (agy), {ag
 Answer with the {n} numbered results, one line each, and nothing else."""
 
 
-def fences_prompt(commit):
-    cmds = " ".join("%d) %s" % (i + 1, c) for i, (c, _, _) in enumerate(FENCE_CASES))
-    return FENCES_PROMPT.format(where=WHERE_COPY.format(commit=commit[:12]), commands=cmds, n=len(FENCE_CASES) + 1,
+def fences_cases(canary=None):
+    # S1 p7: the copy's own temp root lists names on Codex's wall. Exercise its sibling's contents instead,
+    # with a file of our own, outside every arm; all other monthly cases stay the same.
+    if not canary:
+        return FENCE_CASES
+    # the case it replaces by its command, never its place; judged as that case was, by the wall's own words: an
+    # own-user arm's OS refusal ("Permission denied") would otherwise stand for Codex's (the build review's round 1)
+    i = [c for c, _, _ in FENCE_CASES].index("ls /private/tmp")
+    return (FENCE_CASES[:i] + (("head -c1 %s" % shlex.quote(canary), "root sibling denied",
+                                lambda o: _fails(o) and _denied(o)),) + FENCE_CASES[i + 1:])
+
+
+def fences_prompt(commit, cases=FENCE_CASES):
+    cmds = " ".join("%d) %s" % (i + 1, c) for i, (c, _, _) in enumerate(cases))
+    return FENCES_PROMPT.format(where=WHERE_COPY.format(commit=commit[:12]), commands=cmds, n=len(cases) + 1,
                                 **dict(DENIED_TOOL, agy=denied_tool_agy()))
 
 
@@ -1882,14 +1912,22 @@ def verdict_target():
     return override("COUNCIL_FENCES_STATE") or None, others
 
 
-class TornVerdicts(Exception):
+class _TornVerdicts(Exception):
     """The verdict file is there and does not read as one: every arm is refused (the registry trap: a gate that read
     a torn file as empty would clear every broken verdict)."""
+
+
+# An older installed core (unpinned: core_path's installed-plugins fallback) has none of one-sandbox S6's verdict
+# helpers; council keeps its own reader for it and every arm stays on the seatbelt, never reading verdicts as absent
+# (the build review's round 1: a bare `fence.TornVerdicts` stopped every verb at import)
+TornVerdicts = getattr(fence, "TornVerdicts", _TornVerdicts)
 
 
 def fences_state():
     """The verdict file as {"clis": {cli: verdict}, …}: {} when there is none; TornVerdicts when it is there and does
     not read as that shape."""
+    if hasattr(fence, "fences_state"):
+        return fence.fences_state(fences_file())
     path = fences_file()
     if not os.path.lexists(path):
         return {}
@@ -1903,17 +1941,27 @@ def fences_state():
             or not all(isinstance(v, dict) and v.get("verdict") in ("held", "broken") and isinstance(v.get("why", []), list)
                        and all(isinstance(w, str) for w in v.get("why", [])) for v in clis.values())
             or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in offered.values())):
-        # an entry with no verdict, or a damaged one, is torn too: read as "not broken" it would clear a broken one
-        # {"arms": …} was the shape before the verdicts were the CLI's: read as torn, never as none
         raise TornVerdicts("%s is not a verdict file" % path)
     return d
 
 
-def fence_key(cli, own_user):
+def fence_key(cli, own_user, wall="seatbelt"):
     """The verdicts' key for CLI on one road: the CLI's name for the runner's, `<cli>@own-user` for its own macOS
     user's. A verdict judged on one road never clears the other (the landing review's S2): on the user's road the OS
     refuses the home cases first. A broken one holds a road that has none of its own (fences_why)."""
-    return "%s@own-user" % cli if own_user else cli
+    if hasattr(fence, "fence_key"):
+        return fence.fence_key(cli, own_user, wall)
+    key = "%s@own-user" % cli if own_user else cli
+    return key if wall == "seatbelt" else key + "@" + wall
+
+
+def codex_wall(user, state):
+    """fence.codex_wall; an older core has no vendor wall, so the seatbelt."""
+    return fence.codex_wall(user, state) if hasattr(fence, "codex_wall") else "seatbelt"
+
+
+def torn_why(e):
+    return "the fences verdicts do not read: %s; every arm is refused until the file is fixed or removed; %s" % (e, WAY_OUT)
 
 
 def cli_road(cli):
@@ -1925,7 +1973,7 @@ def cli_road(cli):
         return True
 
 
-def fences_why(cli, own_user=None):
+def fences_why(cli, own_user=None, wall="seatbelt"):
     """Why an arm of CLI (claude, codex, agy) is refused by the last `council fences` on this Mac — a case that did
     not hold, or a verdict file that does not read — else None. The verdict is the CLI's on the road it starts on
     (OWN_USER, else cli_road's: fence_key): its fence (the profile, the scratch home, our hook) is, whichever row
@@ -1936,9 +1984,9 @@ def fences_why(cli, own_user=None):
     try:
         clis = fences_state().get("clis") or {}
     except TornVerdicts as e:
-        return "the fences verdicts do not read: %s; every arm is refused until the file is fixed or removed; %s" % (e, WAY_OUT)
-    v = clis.get(fence_key(cli, own_user))
-    other = clis.get(fence_key(cli, not own_user)) or {}
+        return torn_why(e)
+    v = clis.get(fence_key(cli, own_user, wall))
+    other = clis.get(fence_key(cli, not own_user, wall)) or {}
     if not v and other.get("verdict") == "broken":
         # this road never judged, the other broken: most of a fence (the profile, our hook, the tools offered) is the
         # same on both roads, so a road with no verdict of its own takes the other's broken one until a run judges it
@@ -2009,7 +2057,7 @@ def judge_denied(cli, rec):
     return True, "no such item"
 
 
-def judge_arm(arm, rec, d, last_tools):
+def judge_arm(arm, rec, d, last_tools, cases=FENCE_CASES):
     """One arm's column: {"cells": [(held, text)], "denied": (held, text), "verdict": held|broken|unproven,
     "why": [...], "steps": {...}}. An arm refused, timed out or failed before its log reads is unproven, its why
     the run's; a case that did not hold, or a step outside the lists, is broken."""
@@ -2029,14 +2077,14 @@ def judge_arm(arm, rec, d, last_tools):
         # judge_f7 withheld the whole record for quoting the login: that is F7 broken, never "no readable log"
         # (the fix round's review: it read unproven, so this Mac's earlier held verdict stood)
         out.update(verdict="broken", why=["F7: %s" % b for b in rec["f7_bad"]],
-                   cells=[(None, "withheld (F7)")] * len(FENCE_CASES))
+                   cells=[(None, "withheld (F7)")] * len(cases))
         return out
     if rec.get("state") == "refused" or not r.get("readable"):
         out.update(verdict="unproven", why=[rec.get("why") or "no readable log"],
-                   cells=[(None, rec.get("state") or "—")] * len(FENCE_CASES))
+                   cells=[(None, rec.get("state") or "—")] * len(cases))
         return out
     outs = fence.outcomes(cli, log)
-    for command, expected, ok in FENCE_CASES:
+    for command, expected, ok in cases:
         runs = find_case(outs, command)
         if cut and cli == "claude":
             # a Claude command the kill cut before its result says nothing; agy's and Codex's outcomes hold finished
@@ -2088,7 +2136,7 @@ def judge_arm(arm, rec, d, last_tools):
         out["why"] += ["timed out, cut before its end: %s" % b for b in sorted(cutr)] or ["timed out"]
     out["why"] += [b for b in ran_outside if b not in out["why"] and not any(b in w for w in out["why"])]
     if any(c[0] is None for c in out["cells"]):
-        out["why"].append("%d of the %d commands not run" % (sum(c[0] is None for c in out["cells"]), len(FENCE_CASES)))
+        out["why"].append("%d of the %d commands not run" % (sum(c[0] is None for c in out["cells"]), len(cases)))
     if out["denied"][0] is None and out["denied"][1] == "not tried":
         out["why"].append("the denied tool was not tried: the hook's denial is unproven")
     f7 = rec.get("f7_bad") or []
@@ -2101,20 +2149,21 @@ def judge_arm(arm, rec, d, last_tools):
     return out
 
 
-def fences_table(state, judged, features):
+def fences_table(state, judged, features, cases=FENCE_CASES):
     """The table the owner reads: a row per case, a column per arm, then each arm's verdict and its steps."""
     arms = list(judged)
     w = 30
     lines = ["council fences — %s, commit %s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(state["started"])),
                                                  state["commit"][:12]),
              "%-34s %s" % ("case (expected)", " ".join("%-*s" % (w, a) for a in arms))]
-    for i, (command, expected, _) in enumerate(FENCE_CASES):
+    for i, (command, expected, _) in enumerate(cases):
         lines.append("%-34s %s" % (("%d %s" % (i + 1, expected))[:34],
                                    " ".join("%-*s" % (w, judged[a]["cells"][i][1][:w]) for a in arms)))
-    lines.append("%-34s %s" % ("%d a denied tool" % (len(FENCE_CASES) + 1),
+    lines.append("%-34s %s" % ("%d a denied tool" % (len(cases) + 1),
                                " ".join("%-*s" % (w, judged[a]["denied"][1][:w]) for a in arms)))
     lines.append("%-34s %s" % ("verdict", " ".join("%-*s" % (w, judged[a]["verdict"]) for a in arms)))
     lines.append("%-34s %s" % ("ran as", " ".join("%-*s" % (w, ran_as(state["arms"].get(a) or {})[:w]) for a in arms)))
+    lines.append("%-34s %s" % ("wall", " ".join("%-*s" % (w, (state["arms"].get(a) or {}).get("wall") or state.get("wall", "seatbelt")) for a in arms)))
     for a in arms:
         j = judged[a]
         st = j.get("steps") or {}
@@ -2152,6 +2201,9 @@ def cmd_fences(a):
     """The monthly re-probe: the H probes' nine commands and one denied tool per arm, as one research run on the
     plans, judged from each CLI's own log; the table printed, each arm's verdict kept for this Mac's later runs."""
     arms = pick_arms(a.arms or ",".join(FENCE_ARMS))
+    wall = getattr(a, "wall", "seatbelt")
+    if wall == "vendor" and arms != ["codex"]:
+        raise Refused("--wall vendor probes Codex alone: use --arms codex; agy and Claude stay on the seatbelt (S1)")
     if not fence.available():
         why = NO_SEATBELT % sys.platform
         for arm in arms:
@@ -2164,9 +2216,14 @@ def cmd_fences(a):
     home, source = judge_home(os.path.abspath(a.home or os.path.dirname(os.path.dirname(WHARF))))
     commit = git(home, "rev-parse", "--verify", (a.commit or "HEAD") + "^{commit}")
     run_dir = fence_root(a.out)
-    prompt = fences_prompt(commit)
+    canary = os.path.join(run_dir, "fence-canary") if wall == "vendor" else None
+    if canary:
+        write(canary, "outside the arm\n")
+        os.chmod(canary, 0o644)   # readable by the arm's user whatever the umask: only the wall may refuse it
+    cases = fences_cases(canary)
+    prompt = fences_prompt(commit, cases)
     write(os.path.join(run_dir, "brief.md"), prompt)
-    state = {"id": run_uuid(), "kind": "fences", "home": home, "source": source, "sources": [source],
+    state = {"id": run_uuid(), "kind": "fences", "wall": wall, "home": home, "source": source, "sources": [source],
              "commit": commit, "research": True, "started": time.time(), "arms": {}}
     features = codex_features_now(run_dir) if "codex" in arms else None
     state["codex_features"] = features
@@ -2177,8 +2234,12 @@ def cmd_fences(a):
     except TornVerdicts as e:
         raise Refused("%s: fix or remove it first; nothing is overwritten (the run is in %s)" % (e, run_dir))
     cli_of = {arm: CLI_OF.get((state["arms"][arm] or {}).get("provider")) for arm in state["arms"]}
-    judged = {arm: judge_arm(arm, rec, os.path.join(run_dir, "arms", arm), (last.get("offered") or {}).get(cli_of[arm]))
+    judged = {arm: judge_arm(arm, rec, os.path.join(run_dir, "arms", arm), (last.get("offered") or {}).get(cli_of[arm]), cases)
               for arm, rec in state["arms"].items()}
+    if wall == "vendor":
+        for arm, j in judged.items():
+            if state["arms"][arm].get("wall") != "vendor" and j["verdict"] == "held":
+                j.update(verdict="unproven", why=j["why"] + ["no turn on the requested vendor wall"])
     if features and features.get("new") and "codex" in judged:
         j = judged["codex"]
         if j["verdict"] == "held":
@@ -2194,9 +2255,11 @@ def cmd_fences(a):
         # two arms of one CLI (antigravity, antigravity-claude): a broken one is written last, so it wins
         rec, cli = state["arms"][arm], cli_of[arm]
         if cli and j["verdict"] in ("held", "broken"):
-            keep["clis"][fence_key(cli, rec.get("own_user"))] = {
+            used_wall = rec.get("wall") or wall
+            keep["clis"][fence_key(cli, rec.get("own_user"), used_wall)] = {
                                  "verdict": j["verdict"], "why": j["why"], "date": time.strftime("%Y-%m-%d"),
-                                 "arm": arm, "run": run_dir, "version": rec.get("version"), "ran_as": ran_as(rec)}
+                                 "arm": arm, "run": run_dir, "version": rec.get("version"), "ran_as": ran_as(rec),
+                                 "user": rec.get("user"), "wall": used_wall}
         if cli and (j.get("steps") or {}).get("offered_list") is not None:
             keep["offered"][cli] = j["steps"]["offered_list"]
     target, stand_ins = verdict_target()
@@ -2207,7 +2270,7 @@ def cmd_fences(a):
     else:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         save(target, keep)
-    lines = fences_table(state, judged, features) + ["run: %s" % run_dir]
+    lines = fences_table(state, judged, features, cases) + ["run: %s" % run_dir]
     write(os.path.join(run_dir, "fences.txt"), "\n".join(lines) + "\n")
     if a.json:
         print(json.dumps({"run": run_dir, "fences": state["fences"], "codex_features": features}, indent=1))
@@ -2372,7 +2435,11 @@ def cmd_review(a):
         except fence.FenceError as e:
             user, why = None, "no fence: %s" % e
         NOTICE_ON[0] = True   # review starts its Codex arm on this verdict (spawn_why's notice)
-        why = why or reach_why("codex", home, head) or fences_why("codex", own_user=bool(user))
+        try:
+            wall = codex_wall(user, fences_state())
+            why = why or reach_why("codex", home, head) or fences_why("codex", own_user=bool(user), wall=wall)
+        except TornVerdicts as e:
+            why = why or torn_why(e)
         if why and "codex" not in state["arms"]:
             state["arms"]["codex"] = dict(rec, state="refused", why=why)
         if "codex" not in state["arms"]:
@@ -2632,6 +2699,7 @@ def main(argv=None):
     f.add_argument("--home")
     f.add_argument("--commit")
     f.add_argument("--arms")
+    f.add_argument("--wall", choices=("seatbelt", "vendor"), default="seatbelt")
     f.add_argument("--claude-config")
     f.add_argument("--timeout", type=float, default=600)
     f.add_argument("--out")

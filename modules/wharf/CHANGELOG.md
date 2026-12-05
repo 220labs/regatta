@@ -5,8 +5,24 @@
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
   before and after taking answers in.
 
+- one-sandbox S6's round 1: council loads against a core older than S6, keeping its own verdict reader and the
+  seatbelt; the vendor monthly canary is judged by the wall's own words, whatever the umask.
+- council saves its records unwritable by group and others, whatever the umask: under 002 (a Linux node's)
+  harness's candidate guard refused the monthly run's own record, so every `--wall vendor` run read unproven.
+
+- one-sandbox S6 review: publish the monthly candidate's run record before starting its arms, so harness
+  can bind a wall override to that run. Regression cases use the real fan and candidate judge together.
+
 - `todo-md lint` exempts a bug brief's quoted issue prose in its blueprint copy too (`docs/blueprints/…bl-bug-…`),
   which `pickup seed` writes beside the handoff (issue loop S10's landing review).
+- one-sandbox S6 review: wall forwarding belongs in `run_fan`, restoring `council run --dry` and passing both
+  explicit fences walls to the arm. Regression cases exercise the actual fan closure and preserve dry-run
+  acceptance and refusal rows.
+
+- one-sandbox S6: `council fences --arms codex --wall vendor` keeps a verdict for Codex's own wall, separately
+  from each seatbelt road. Only held proof for this host's actual arm user enables vendor starts. The table and
+  arm records name the wall; broken vendor proof preserves the seatbelt, torn verdicts refuse every arm.
+
 - `checkpoint.publish_wip`'s push runs with no stdin and `GIT_TERMINAL_PROMPT=0`, so a credential prompt
   fails rather than waiting out the timeout; the side ref's header names the vendor reader, its lease and
   the recovery refs.

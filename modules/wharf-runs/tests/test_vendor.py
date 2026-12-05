@@ -10871,6 +10871,166 @@ class StandsPreflightTests(unittest.TestCase):
         self.assertIsNone(self.judged(self.rv.redesign_stands, 3, "hit"))
 
 
+class ResearchWallTests(unittest.TestCase):
+    def setUp(self):
+        self.fence = v.codex._fence()
+        self.patch = patch.object(v.codex, "_fence", return_value=self.fence)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.rows = ['-c', 'default_permissions="regatta-fence"', '-c', 'approval_policy="never"']
+
+    def test_vendor_argv_keeps_both_off_lists_and_pins_never(self):
+        argv = v.codex.research_argv({"web": True}, "/copy", "/codex", 4321, wall="vendor", rows=self.rows,
+                                     extra_set={"GIT_CONFIG_PARAMETERS": "'safe.directory'='/copy'", "KEEL_CHROME": "/client"})
+        off = {argv[i + 1] for i, word in enumerate(argv) if word == "--disable"}
+        self.assertTrue(set(v.codex.APPS_OFF).issubset(off))
+        self.assertTrue({n for n, verdict in self.fence.CODEX_FEATURES.items() if verdict == "off"}.issubset(off))
+        self.assertIn("shell_snapshot", off)
+        self.assertIn('approval_policy="never"', argv)
+        self.assertIn('mcp_servers={}', argv)
+        self.assertNotIn("--approve-for-me", argv)
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv)
+        shell = next(a for a in argv if a.startswith("shell_environment_policy.set="))
+        self.assertNotIn("PROXY", shell, "Codex injects its command proxy; never overwrite it with the upstream")
+        self.assertIn('KEEL_CHROME="/client"', shell)
+        self.fence.codex_policy(argv)
+
+    def test_seatbelt_argv_keeps_the_proven_external_wall_road(self):
+        argv = v.codex.research_argv({}, "/copy", "/codex", 4321)
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", argv)
+        self.assertNotIn("--approve-for-me", argv)
+        self.assertIn('web_search="disabled"', argv)
+        self.assertIn("HTTPS_PROXY", next(a for a in argv if a.startswith("shell_environment_policy.set=")))
+
+    def test_vendor_argv_without_the_pinned_policy_refuses(self):
+        with self.assertRaises(self.fence.FenceError):
+            v.codex.research_argv({}, "/copy", "/codex", 4321, wall="vendor", rows=self.rows[:2])
+
+    def test_status_keeps_the_actual_wall_and_fallback(self):
+        rec = v.codex._run_record(None, "/record", {"ended": 1, "exit": 0, "wall": "seatbelt",
+                                                   "wall_fallback": ["the door failed"]})
+        self.assertEqual(rec["native"]["wall"], "seatbelt")
+        self.assertEqual(rec["native"]["wall_fallback"], ["the door failed"])
+
+    def research_start(self, verdicts, probe_wall=None, *, candidate=False, refused=None, unattended=False, damage=None):
+        root = Path(tempfile.mkdtemp(dir=T))
+        self.addCleanup(shutil.rmtree, root, True)
+        cwd = root / "arms/codex/box/copy"
+        home = cwd.parent / "home/.codex"
+        cwd.mkdir(parents=True)
+        home.mkdir(parents=True)
+        (home / "auth.json").write_text('{}')
+        (root / self.fence._common().COUNCIL_MARKER).touch()
+        prompt = cwd.parent.parent / "prompt.md"
+        prompt.write_text("fixture")
+        state = dict(id="a" * 32, kind="fences" if candidate else "run", wall=probe_wall,
+                     home=str(root), research=True)
+        req = dict(cwd=str(cwd), repo=str(root), prompt="fixture", prompt_file=str(prompt), timeout=10, web=True,
+                   council=state["id"] + ":arms", name="council-arms-codex", unattended=unattended)
+        if damage == "id":
+            req["council"] = "b" * 32 + ":arms"
+        elif damage == "wall":
+            state["wall"] = "seatbelt" if probe_wall == "vendor" else "vendor"
+        elif damage == "source":
+            req["repo"] = str(cwd)
+        elif damage == "review":
+            req["review"] = "HEAD"
+        elif damage == "ended":
+            state["ended"] = 1
+        (root / "run.json").write_text("{" if damage == "torn" else json.dumps(state))
+        # as council's save writes it, whatever the umask (002 on a Linux node); "writable" is a group-writable record
+        os.chmod(root / "run.json", 0o664 if damage == "writable" else 0o644)
+        if damage == "missing":
+            (root / "run.json").unlink()
+        boxes = []
+        rows = self.rows
+        class ReachedStart(Exception):
+            pass
+        class StartRefused(Exception):
+            pass
+        class FakeBox:
+            def __init__(self, spec, **kw):
+                self.spec, self.rows, self.fallback = spec, rows, []
+                self.real, self.port, self.profile, self.relay_env = "/codex", 4321, "/rows", {}
+                boxes.append(self)
+            def seatbelt(self, *a, **kw):
+                self.options = kw
+                return {}
+            def close(self):
+                pass
+            def wrap(self, argv):
+                return argv
+            def close_fds(self):
+                return []
+        def fail(message, code=1):
+            raise StartRefused(message)
+        with contextlib.ExitStack() as stack:
+            for obj, name, value in (
+                (self.fence, "available", lambda: True),
+                (self.fence, "install_of", lambda *a: ("/codex", "/install")),
+                (self.fence, "arm_user", lambda *a: "acct-a"),
+                (self.fence, "codex_features", lambda *a, **k: ([], None)),
+                (self.fence, "fences_state", lambda **k: verdicts),
+                (self.fence.Credential, "in_box", lambda *a: SimpleNamespace(withdraw=lambda: None)),
+                (v.codex, "managed_why", lambda *a: None), (v.codex, "_renderrelay", lambda **k: None),
+                (v.codex, "_run_top", lambda *a: str(root)), (v.codex, "_claim_slot", lambda *a: None),
+                (v.vendorbox, "Box", FakeBox),
+            ):
+                stack.enter_context(patch.object(obj, name, value))
+            stack.enter_context(patch.object(v.codex, "_start", side_effect=ReachedStart))
+            if probe_wall:
+                req["probe-wall"] = probe_wall
+            with self.assertRaisesRegex(StartRefused, refused) if refused else self.assertRaises(ReachedStart):
+                v.codex.research(SimpleNamespace(fail=fail), req)
+        if refused:
+            self.assertEqual(boxes, [], "refused before box setup")
+        return boxes[0] if boxes else None
+
+    def test_research_uses_only_held_proof_and_keeps_a_broken_old_wall_out_of_fallback(self):
+        held = {"verdict": "held", "user": "acct-a"}
+        box = self.research_start({})
+        self.assertEqual(box.spec.wall, "seatbelt")
+        self.assertNotIn("vendor_rows", box.options)
+        for old_broken in (False, True):
+            state = {"clis": {"codex@own-user@vendor": held}}
+            if old_broken:
+                state["clis"]["codex@own-user"] = {"verdict": "broken"}
+            box = self.research_start(state)
+            self.assertEqual(box.spec.wall, "vendor")
+            self.assertEqual(box.options["fallback"], not old_broken)
+            self.assertTrue(callable(box.options["vendor_rows"]))
+
+    def test_candidate_research_cannot_fall_back_and_claim_a_vendor_verdict(self):
+        box = self.research_start({}, probe_wall="vendor", candidate=True)
+        self.assertEqual(box.spec.wall, "vendor")
+        self.assertFalse(box.options["fallback"])
+
+    def test_ordinary_research_cannot_override_either_walls_verdict(self):
+        broken = {"clis": {key: {"verdict": "broken"} for key in ("codex@own-user", "codex@own-user@vendor")}}
+        for unattended in (False, True):
+            for verdicts in ({}, broken):
+                for wall in ("vendor", "seatbelt"):
+                    with self.subTest(unattended=unattended, verdicts=verdicts, wall=wall):
+                        self.research_start(verdicts, wall, unattended=unattended, refused="monthly fences candidate")
+
+    def test_harness_guard_rejects_a_wall_override_before_other_research_work(self):
+        harness = self.fence._common().load_source("s6_wall_guard", B / "harness")
+        def fail(message, code=1):
+            raise SystemExit(message)
+        with patch.object(harness, "core_fence", return_value=self.fence), patch.object(harness, "fail", fail):
+            for wall in ("vendor", "seatbelt"):
+                with self.subTest(wall=wall), self.assertRaisesRegex(SystemExit, "monthly fences candidate"):
+                    harness.research_guard({"probe-wall": wall}, "codex")
+
+    def test_candidate_override_is_bound_to_its_live_record_wall_source_and_turn(self):
+        for wall in ("vendor", "seatbelt"):
+            box = self.research_start({}, wall, candidate=True)
+            self.assertEqual(box.spec.wall, wall)
+            for damage in ("id", "wall", "source", "review", "ended", "missing", "torn", "writable"):
+                with self.subTest(wall=wall, damage=damage):
+                    self.research_start({}, wall, candidate=True, damage=damage, refused="monthly fences candidate")
+
+
 def load_tests(loader, tests, pattern):
     """The module's cases, narrowed for test_vendor.sh's workers (ci-parallel, 2026-11-22). Run whole, one after
     another, the suite was 545 cases and 64 of the macOS share's 79 minutes (regatta#873's run).
