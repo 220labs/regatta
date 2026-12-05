@@ -85,6 +85,16 @@ for what, bad in (("held", dict(PLAN["accounts"]["acct-lend"], held=[2, 4])),
     ok(rc == 2 and what in err and on_ref(q.DRAIN_FILE) is None, "a plan whose %s does not read: refused before any fetch (%s)"
        % (what, err.strip()[-100:]))
 ok(q.drain_refusal(dict(PLAN, extra=1)) is not None and q.drain_refusal(PLAN) is None, "a key the plan has not, refused; the plan itself reads")
+# S5: the steer's weight per vendor rides on the plan, and a weight that does not read refuses the whole plan
+VEN = {"weight": 2.5, "needed": 1.2, "achieved": 0.48, "logins": ["acct-cx"], "resets": now + 40 * 3600}
+ok(q.drain_refusal(dict(PLAN, vendors={"codex": VEN, "claude": dict(VEN, weight=0.25)})) is None
+   and q.drain_refusal(dict(PLAN, vendors={})) is None, "S5: a plan with vendor weights reads, an empty set too")
+for name, bad in (("a vendor word account does not know", {"gpt": VEN}), ("a weight past 4", {"codex": dict(VEN, weight=5)}),
+                  ("a weight under ¼", {"codex": dict(VEN, weight=0.1)}), ("a weight that is a word", {"codex": dict(VEN, weight="2")}),
+                  ("a login that is no label", {"codex": dict(VEN, logins=["a b"])}), ("no login", {"codex": dict(VEN, logins=[])}),
+                  ("a key more", {"codex": dict(VEN, extra=1)}), ("a key less", {"codex": {k: VEN[k] for k in VEN if k != "resets"}})):
+    ok(q.drain_refusal(dict(PLAN, vendors=bad)) is not None, "  refused: %s" % name)
+ok("vendors" in (q.drain_refusal(dict(PLAN, vendors=[VEN])) or ""), "  refused: vendors as a list")
 rc, out, err = cli("drain", "put", stdin=json.dumps(PLAN), **DESK)
 ok(rc == 2 and "lighthouse/ops-host" in err and on_ref(q.DRAIN_FILE) is None, "no lighthouse/ops-host: refused (%s)" % err.strip()[-90:])
 ops_host = own(Path(os.environ["REGATTA_CONFIG"]) / "lighthouse/ops-host")

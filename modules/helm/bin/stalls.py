@@ -1035,10 +1035,13 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                                      _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
                 continue
             retry = st.get("retry_claude") or st.get("retry_vendor")
-            if (st.get("exit") == 4 or retry) and queued is not None and queued(repo, st.get("branch")):
+            # a usage limit after a turn (account-drain S5) ends exit 1 with no retry flag, and the queue's vendor end
+            # puts the same entry back: queued, as a retry is, never an S1 for the owner while it waits
+            limit = st.get("outcome") == "limit"
+            if (st.get("exit") == 4 or retry or limit) and queued is not None and queued(repo, st.get("branch")):
                 if queued_out is not None:
                     why_q = ("unreadable queue" if getattr(queued, "last_bad", False)
-                             else ("retry queued" if retry else "in dispatch's queue"))
+                             else ("retry queued" if retry else "limit: queued again" if limit else "in dispatch's queue"))
                     queued_out.append({"host": host, "repo": repo, "branch": st.get("branch"),
                                        "topic": st.get("topic"), "run": name, "why": why_q})
                 continue

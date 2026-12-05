@@ -77,7 +77,9 @@ assert judge(view(False)) == ([],[])
 for patch_fields in ({"outcome":"held","exit":4,"end_reason":"vendor start refused","retry_claude":False},
                      {"outcome":"failed","exit":4,"end_reason":"refused for now: before any vendor turn: fetch","retry_claude":False},
                      {"outcome":"failed","exit":1,"end_reason":"the builder committed nothing","retry_claude":True},
-                     {"outcome":"failed","exit":1,"end_reason":"agy turn timed out","retry_claude":False,"retry_vendor":True}):
+                     {"outcome":"failed","exit":1,"end_reason":"agy turn timed out","retry_claude":False,"retry_vendor":True},
+                     # account-drain S5: a usage limit after a turn, exit 1 and no retry flag, put back by the queue
+                     {"outcome":"limit","exit":1,"end_reason":"usage limit: You've hit your usage limit","retry_claude":False}):
     st.update({"retry_vendor":False, **patch_fields})
     qout=[]
     qchecks=[]
@@ -89,6 +91,8 @@ for patch_fields in ({"outcome":"held","exit":4,"end_reason":"vendor start refus
     assert len(qout)==1 and qout[0]["branch"]==st["branch"]
     if st.get("retry_claude") or st.get("retry_vendor"):
         assert qout[0]["why"]=="retry queued",qout
+    elif st.get("outcome")=="limit":
+        assert qout[0]["why"]=="limit: queued again",qout
     s,u=judge(view(False),queued=lambda r,b,**kw:False)
     assert len(s)==1 and s[0]["class"]=="S1" and s[0]["action"]=="raise" and not u
 st.update(outcome="failed",exit=1,retry_claude=False,retry_vendor=False,end_reason="vendor process failed")

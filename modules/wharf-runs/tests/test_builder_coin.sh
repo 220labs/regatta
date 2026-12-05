@@ -1398,6 +1398,11 @@ with tempfile.TemporaryDirectory() as t:
 print("bounded")
 PY
 check "$(python3 "$T/fresh_timeout.py" "$B")" "bounded" "the draw's timeout kills the fetch process group, including a child holding its pipes"
+
+# account-drain S5: the steer (the desk's weight per vendor) where a run is drawn and where it fires
+python3 "$(dirname "$0")/steer_cases.py" "$B" "$T" > "$T/steer.out" 2>&1; rc=$?
+cat "$T/steer.out"
+check "$rc" "0" "the steer's cases (steer_cases.py)"
 echo
 [ "$fails" = 0 ] && echo "test_builder_coin: all passed" || echo "test_builder_coin: $fails failed"
 [ "$fails" = 0 ]

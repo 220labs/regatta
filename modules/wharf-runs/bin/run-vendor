@@ -2073,10 +2073,17 @@ def run(a):
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
+            # a usage limit (account-drain S5, R16): `limit`, which the queue's vendor end puts back for any host with
+            # the work kept (its snapshot published first), never a park for a person or the one failure retry
+            limit = isinstance(ex, v.LimitStop)
+            if limit:
+                outcome = "limit"
+                state["limit"] = why[:300]
             exit_code = 1   # a clean end refused after the loop set 0 is no success
-            # No vendor ran yet (the launcher's fetch failed, a blip): a wait the next fire retries, never a lost
-            # build and never a Claude retry; no review record is ended, so the next fire's loop starts clean.
-            before_turn = (outcome == "failed" and not state.get("turns")
+            # No vendor ran yet (the launcher's fetch failed, a blip, a limit before the first turn): a wait the next
+            # fire retries, never a lost build and never a Claude retry; no review record is ended, so the next fire's
+            # loop starts clean.
+            before_turn = (outcome in ("failed", "limit") and not state.get("turns")
                            and not why.startswith("launcher stopped by signal") and not state.get("ending"))
             if before_turn:
                 exit_code, why = 4, "refused for now: before any vendor turn: " + why
@@ -2094,7 +2101,8 @@ def run(a):
             with contextlib.suppress(v.Refused):
                 if (not before_turn and not finish_only and (not docs_only or review_started) and not tainted
                         and not review_ended):
-                    br_call("end", str(wt), "--outcome", "held", "--why", ("failed: " if outcome == "failed" else "") + why)
+                    br_call("end", str(wt), "--outcome", "held", "--why",
+                            {"failed": "failed: ", "limit": "usage limit: "}.get(outcome, "") + why)
             # a merge run that may still run (merge_run's no_push hold): its tree is no proven tip, so nothing is pushed
             if not tainted and not getattr(ex, "no_push", False):
                 with contextlib.suppress(v.Refused):

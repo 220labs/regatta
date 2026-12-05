@@ -9,15 +9,16 @@
     drain plan [--json] [--now EPOCH]
                                      what the desk would publish (S4): per account the held curve (a lend row's), the
                                      burn rate, the fleet's committed runs and the backed-off drain_to, each entry
-                                     expiring at its week's reset; beside it, never published, each account's slack
-                                     and its sum per provider, the backlog starter's room read (S6). Reads only,
-                                     anywhere; the history is the ops host's
+                                     expiring at its week's reset; per vendor the steer's weight (S5); beside it,
+                                     never published, each account's slack and its sum per provider, the backlog
+                                     starter's room read (S6). Reads only, anywhere; the history is the ops host's
     drain apply                      the plan published as drain.json at the hosts ref's root (dispatch-queue's drain
                                      put), a `plan` row in drain.jsonl when it changed. A live write: the desk's job
                                      alone, after record (exit 2 elsewhere); in a session `plan`, `log` and `report` only
     drain log [--json] [--days N] [--now EPOCH]
-                                     the plan's publishes, the lend lifts account granted or would grant and the starved
-                                     starts, from this host's drain.jsonl (7 days). Reads only
+                                     the plan's publishes, the lend lifts account granted or would grant, the starved
+                                     starts and the steer buildercoin applied or would apply, from this host's
+                                     drain.jsonl (7 days). Reads only
     drain report [--json] [--days N] [--now EPOCH]
                                      the design's four goals over the last N days (14): G1 the week points
                                      unspent at each reset, G2 the hand moves a week, G3 the runs stopped on a
@@ -80,8 +81,20 @@ was granted on it inside that week, judged by each grant's stamp, the hosts rows
 it in `lifted_last`, one back per clean week). The
 core's scope registry is read once and every confidential scope walked for its login; a registry that does not read,
 or no fresh sample, publishes nothing. `plan` rows {at, published, why, accounts: {key: {lend, weeks, rate,
-committed, drain_to, held48}}} and record's `starved` rows {at, host, stamp} (each host's starved start once, from the
-hosts rows: account's R10) join the kinds above.
+committed, drain_to, held48}}, vendors: {provider: weight}} and record's `starved` rows {at, host, stamp} (each host's
+starved start once, from the hosts rows: account's R10) join the kinds above.
+
+The steer (S5, the design's "The walk, the steer and the backlog seam", R11). Per vendor (account's provider words: claude,
+codex, antigravity), over its draining logins: not the primary, a report row, a lend row, a confidential scope's login,
+or a login whose registry row (lighthouse/accounts.json) says `rules.drain` or `rules.overdraw` other than true; only one whose newest scheduled week reset S1 recorded
+`fixed`; needed sums (drain_to − week) ÷ the hours from its reading to its reset (an hour at least), achieved their gain
+over the last STEER_SPAN in points an hour (a login with no reading a whole span back counts on neither side); weight =
+needed ÷ achieved within ¼ to 4 (nothing gained with something needed is 4, nothing either way 1), expiring at the
+earliest reset of its logins. A vendor with no such login has no entry and keeps 1; a login registry that is present
+and does not read publishes none (`steer_why`). The plan's `vendors` carries {weight, needed, achieved, logins, resets};
+the key is left out where no vendor has one (a host on a pre-S5 dispatch-queue, which refuses an unknown key, keeps
+reading such a plan). buildercoin multiplies the owner's odds by it under lighthouse/drain `mode=on`, logs it alone under `advise` (a `steer`
+row {at, host, mode, applied, weights}) and weighs 1 under `off`.
 
 The backlog's room (S6, the design's "backlog seam"). `plan --json` also carries `room` and `slack`, which the put
 drops: per account of a provider, the week points its drain line says it leaves unspent at its recorded burn, the
@@ -1013,6 +1026,11 @@ WEEK = 7 * 86400
 LOOKBACK = (BACK_WEEKS + 1) * WEEK
 PLAN_ROW_GAP = 3600      # a `plan` row in drain.jsonl at most once an hour while the plan says the same
 PUT_TIMEOUT = 120        # s for dispatch-queue's drain put
+# The steer (S5, the design's "The walk, the steer and the backlog seam"): per vendor, weight = needed ÷ achieved over its
+# draining logins, within STEER_MIN to STEER_MAX; achieved is their gain over STEER_SPAN, in points an hour
+STEER_SPAN = 24 * 3600
+STEER_MIN, STEER_MAX = 0.25, 4.0
+STEER_PROVIDERS = ("claude", "codex", "antigravity")   # account's provider words, buildercoin's agents
 
 
 def series_of(rows, key):
@@ -1200,6 +1218,66 @@ def room_of(e, r, narrow, now):
     return max(0, math.floor(round(slack * 10, 6)) / 10), None
 
 
+def drain_off():
+    """(the labels no open draw can drain, None): a registry row whose `rules.drain` is other than true (a login that may
+    be someone else's, which no lift touches, as account's drain_rule reads it) or whose `rules.overdraw` is present and
+    other than true (no lift past its week bar, as account's may_overdraw reads it); or (None, why) where the registry
+    is present and does not read: then no weight is published (R6: a narrowing that does not read never widens)."""
+    reg, why = read_json_file(registry_path())
+    if why and why != "absent" or reg is not None and not isinstance(reg, dict):
+        return None, "the login registry %s" % (why or "is not an object")
+    rows = reg.get("accounts") if isinstance(reg, dict) else None
+    if rows is not None and not isinstance(rows, list):
+        return None, "the login registry's accounts is not a list"   # no row reads: every narrowing fails closed
+    out = set()
+    for a in rows or []:
+        rules = a.get("rules") if isinstance(a, dict) and isinstance(a.get("rules"), dict) else {}
+        if isinstance(a, dict) and isinstance(a.get("label"), str) and (
+                ("drain" in rules and rules["drain"] is not True) or ("overdraw" in rules and rules["overdraw"] is not True)):
+            out.add(a["label"])
+    return out, None
+
+
+def fixed_week(rows, key):
+    """Whether S1 recorded the account's week as a fixed window: its newest scheduled week reset says `fixed`."""
+    rs = week_resets(rows, key, 0)
+    return bool(rs) and rs[-1].get("pattern") == "fixed"
+
+
+def steer(rows, now, accounts, newest, off, scoped=frozenset()):
+    """{provider: {weight, needed, achieved, logins, resets}} (S5, R11): per vendor, needed sums (drain_to − week) ÷ h
+    over its draining logins (not the primary, a lend row, a report row, a row in OFF (drain_off), or a confidential
+    scope's login in SCOPED, which only that scope's runs drain while the weight steers the open draws; only one whose week
+    S1 recorded as fixed; h from the reading's own sample time to its reset, an hour at least), achieved their gain over
+    the last STEER_SPAN in points an hour; weight = needed ÷ achieved within STEER_MIN to STEER_MAX (nothing gained with
+    something needed is STEER_MAX; nothing needed nor gained is 1). Its `resets` is the earliest of its logins' week
+    resets, where it expires. A vendor with no draining login has no entry: it keeps 1."""
+    per = {}
+    for key, e in sorted(accounts.items()):
+        r = newest.get(key) or {}
+        prov = r.get("provider") or "claude"
+        if (prov not in STEER_PROVIDERS or r.get("primary") is True or r.get("report") is True or e.get("lend")
+                or set(e.get("labels") or []) & (off | set(scoped)) or not fixed_week(rows, key)):
+            continue
+        wk, at, end = r.get("week"), r.get("sampled"), r.get("week_resets")
+        if not (num(wk) and num(at) and num(end)) or end <= now:
+            continue
+        got = gained(series_of(rows, key), now - STEER_SPAN, now)
+        if got is None:
+            continue   # no reading a whole span back: its pace unknown, so it counts on neither side
+        p = per.setdefault(prov, {"needed": 0.0, "achieved": 0.0, "logins": [], "resets": end})
+        p["needed"] += max(0.0, e["drain_to"]["build"] - wk) / max(1.0, (end - at) / 3600)
+        p["achieved"] += got * 3600 / STEER_SPAN
+        p["logins"].append(key)
+        p["resets"] = min(p["resets"], end)
+    out = {}
+    for prov, p in per.items():
+        w = p["needed"] / p["achieved"] if p["achieved"] > 0 else (STEER_MAX if p["needed"] > 0 else 1.0)
+        out[prov] = {"weight": round(min(STEER_MAX, max(STEER_MIN, w)), 2), "needed": round(p["needed"], 3),
+                     "achieved": round(p["achieved"], 3), "logins": p["logins"], "resets": int(p["resets"])}
+    return out
+
+
 def plan(now):
     """{v, at, accounts} the desk would publish, with `why` where it would publish nothing, and `weeks` per account for
     the print. Per account of the newest sample (record's keys): its labels, whether it lends, the held curve (a lend
@@ -1209,7 +1287,7 @@ def plan(now):
     `room`, per account its provider, week, hours to its reset and slack (room_of), and `slack`, the slack summed per
     provider; both None with `room_why` where a narrowing key's file does not read."""
     rows = read_drain(now - LOOKBACK, now)
-    out = {"v": 1, "at": int(now), "accounts": {}, "why": None}
+    out = {"v": 1, "at": int(now), "accounts": {}, "vendors": {}, "why": None}
     samples = [r for r in rows if r["kind"] == "sample"]
     last = samples[-1]["at"] if samples else None
     if last is None or now - last > FRESH:
@@ -1225,12 +1303,14 @@ def plan(now):
     except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
         narrow, nwhy = None, "the registry did not read (%s)" % type(e).__name__
     room, slack = ({}, {}) if nwhy is None else (None, None)
+    newest = {}
     for r in rows:
         if r["kind"] != "account" or r["at"] != last or not num(r.get("week_resets")) or r["week_resets"] <= now:
             continue
         key, labels = r["account"], [x for x in r.get("labels") or [] if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", x)]
         if not labels or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", key):
             continue
+        newest[key] = r
         lend = r.get("lend") is True
         held, weeks = held_curve(rows, key, now) if lend else (None, 0)
         back = back_off(rows, key, now)
@@ -1251,6 +1331,9 @@ def plan(now):
             except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
                 room, slack, nwhy = None, None, "the room did not read (%s)" % type(e).__name__
     out.update(runs_why=rwhy, room=room, slack=slack, room_why=nwhy)
+    off, swhy = drain_off()
+    out["vendors"] = {} if off is None else steer(rows, now, out["accounts"], newest, off, logins)
+    out["steer_why"] = swhy
     if len(out["accounts"]) > PLAN_ACCOUNTS_MAX:   # dispatch-queue's drain_refusal: said here, at the source
         out["why"] = "%d accounts, past the plan's %d" % (len(out["accounts"]), PLAN_ACCOUNTS_MAX)
     return out
@@ -1266,8 +1349,12 @@ def vendor_charge(vendor, provider):
 
 
 def published(p):
-    """The plan as the hosts ref holds it (dispatch-queue's drain_refusal): its version, time, entries and the desk host."""
-    return dict({k: p[k] for k in ("v", "at", "accounts")}, by=common.host_name())
+    """The plan as the hosts ref holds it (dispatch-queue's drain_refusal): its version, time, entries, the vendor weights
+    (S5's steer, left out where none) and the desk host."""
+    out = dict({k: p[k] for k in ("v", "at", "accounts")}, by=common.host_name())
+    if p.get("vendors"):
+        out["vendors"] = p["vendors"]   # only with a weight: a host on a pre-S5 dispatch-queue reads a plan without one
+    return out
 
 
 def cmd_plan(a):
@@ -1292,6 +1379,12 @@ def cmd_plan(a):
         print("slack, the backlog's room: %s" % (", ".join("%s %s" % kv for kv in sorted(p["slack"].items())) or "none"))
     elif p.get("room_why"):
         print("slack: unread (%s)" % p["room_why"])
+    if p.get("steer_why"):
+        print("  steer: none (%s): every vendor weighs 1" % p["steer_why"])
+    for k, e in sorted((p.get("vendors") or {}).items()):
+        print("  steer %-11s ×%s  needed %s/h  achieved %s/h over %s  expires %s" % (
+            k, e["weight"], e["needed"], e["achieved"], ", ".join(e["logins"]),
+            time.strftime("%m-%d %H:%M", time.localtime(e["resets"]))))
     return 0
 
 
@@ -1299,11 +1392,12 @@ def plan_row(p, published_ok, why, state):
     """A `plan` row for drain.jsonl, or None while the plan says what the last row said under PLAN_ROW_GAP."""
     body = {k: {f: e[f] for f in ("lend", "weeks", "rate", "committed", "drain_to")} | {"held48": (e["held"] or [None] * HELD_LEN)[48]}
             for k, e in p["accounts"].items()}
-    sig = row_sha([body, published_ok, why])
+    weights = {k: e["weight"] for k, e in (p.get("vendors") or {}).items()}
+    sig = row_sha([body, weights, published_ok, why])
     if state.get("plan_sig") == sig and p["at"] - (state.get("plan_at") or 0) < PLAN_ROW_GAP:
         return None
     state["plan_sig"], state["plan_at"] = sig, p["at"]
-    return {"kind": "plan", "at": p["at"], "published": published_ok, "why": why, "accounts": body}
+    return {"kind": "plan", "at": p["at"], "published": published_ok, "why": why, "accounts": body, "vendors": weights}
 
 
 def dispatch_queue():
@@ -1363,7 +1457,7 @@ def cmd_log(a):
     """The plan's publishes and this host's lend lifts and starved starts over the last N days: drain.jsonl's `plan`,
     `lend` and `starved` rows. Reads only."""
     now = a.now if a.now is not None else time.time()
-    rows = [r for r in read_drain(now - a.days * 86400, now) if r["kind"] in ("plan", "lend", "starved")]
+    rows = [r for r in read_drain(now - a.days * 86400, now) if r["kind"] in ("plan", "lend", "starved", "steer")]
     if a.json:
         print(json.dumps(rows, sort_keys=True))
         return 0
@@ -1375,7 +1469,13 @@ def cmd_log(a):
                                       " (%s)" % r["why"] if r.get("why") else "") + "".join(
                 "\n      %s: held48 %s rate %s committed %s drain_to %s" % (k, e.get("held48"), e.get("rate"), e.get("committed"),
                                                                          (e.get("drain_to") or {}).get("build"))
-                for k, e in sorted((r.get("accounts") or {}).items())))
+                for k, e in sorted((r.get("accounts") or {}).items()))
+                  + ("\n      steer: %s" % ", ".join("%s ×%s" % kv for kv in sorted(r["vendors"].items()))
+                     if isinstance(r.get("vendors"), dict) and r["vendors"] else ""))
+        elif r["kind"] == "steer":   # buildercoin's: the weights a draw read, applied in `on`, logged alone in advise
+            print("  %s steer %s on %s: %s" % (at, "applied" if r.get("applied") else "would apply (%s)" % r.get("mode"),
+                                              r.get("host"), ", ".join("%s ×%s" % kv for kv in
+                                                                       sorted((r.get("weights") or {}).items()))))
         elif r["kind"] == "lend" and r.get("started"):   # account overdraw-log's: the loan's job began
             print("  %s lend started %s on %s: week %s" % (at, r.get("account"), r.get("host"), r.get("week")))
         elif r["kind"] == "lend":

@@ -54,6 +54,28 @@ class Tainted(Held):
     pre-push hook, or carry a reviewer's commit): agybuild.Held."""
 
 
+class LimitStop(Held):
+    """A usage limit stopped the turn (account-drain S5, R16): Antigravity's limits gate where the login's own reading
+    says spent (agybuild.LimitsSpent: a ceiling or cooldown judge() refuses; a reading that is unknown, or the owner's
+    fence, stays a plain Held a person reads) or the vendor's own words for a spent plan (LIMIT_RE).
+    A Held, so every road that keeps a hold keeps it; run-vendor's end reads it as `limit`, and the queue puts the
+    build back with its work kept (dispatch-queue's vendor_end_op), as a Claude build stopped on a limit is."""
+
+
+# The vendors' own words for a spent plan, as their CLIs print them in a failed turn (read from codex-rs's
+# UsageLimitReachedError and its `usage_limit_reached` code, not seen in a live stop): a usage limit, never a crash.
+# Plan-level words only: a per-minute RESOURCE_EXHAUSTED or 429, a disk's "quota exceeded" and a billing account out of
+# credit (`insufficient_quota`) stay failures, which spend the one retry and reach a person. A word a model writes in
+# its answer never reaches this: only a turn's failure text does.
+LIMIT_RE = re.compile(r"you(?:'|’)ve hit your usage limit|usage[_ ]limit[_ ]reached|exhausted your (?:daily )?quota", re.I)
+
+
+def limit_words(text):
+    """The vendor's limit words in TEXT (a failed turn's reason or stderr), or None."""
+    m = LIMIT_RE.search(str(text or ""))
+    return m.group(0) if m else None
+
+
 def git(wt, *args):
     # fsmonitor off: a vendor turn may write the git dir, and this git runs outside its sandbox (agybuild.git_trust)
     r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), *args], capture_output=True, text=True)
@@ -242,6 +264,8 @@ def vendor_home(cli, wt):
     try:
         with agybuild.home(wt) if cli == "antigravity" else contextlib.nullcontext(None) as home:
             yield home
+    except agybuild.LimitsSpent as ex:
+        raise LimitStop(str(ex)) from ex
     except agybuild.LimitsHeld as ex:
         raise Held(str(ex)) from ex
     except agybuild.Held as ex:
@@ -251,10 +275,13 @@ def vendor_home(cli, wt):
 
 
 def limits_gate(cli, wt):
-    """Enforce Antigravity spending ceilings before a turn; holds with judge()'s words or fail-closed on no reading."""
+    """Enforce Antigravity spending ceilings before a turn; holds with judge()'s words or fail-closed on no reading
+    (LimitStop: the queue puts the build back, account-drain S5)."""
     if cli == "antigravity":
         try:
             return agybuild.identity(wt)
+        except agybuild.LimitsSpent as ex:
+            raise LimitStop(str(ex)) from ex
         except agybuild.LimitsHeld as ex:
             raise Held(str(ex)) from ex
         except agybuild.Error as ex:
@@ -290,11 +317,15 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                 return agybuild.turn(wt, prompt, model=model, effort=effort, conversation=conversation,
                                      home=agy_home, on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout,
                                      review=review, _identity=ident)
+        except agybuild.LimitsSpent as ex:
+            raise LimitStop(str(ex)) from ex
         except agybuild.LimitsHeld as ex:
             raise Held(str(ex)) from ex
         except agybuild.Held as ex:
             raise Tainted(str(ex)) from ex
         except agybuild.Error as ex:
+            if limit_words(ex):   # agy's own words for a spent plan (its turn's failure text): a limit, never a crash
+                raise LimitStop(str(ex)) from ex
             raise Refused(str(ex)) from ex
     why = codex_guards()
     if why:
@@ -383,10 +414,11 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
         if on_usage:
             on_usage(result["cost"])
         if failed or p.returncode or not completed or not result["conversation"] or not result["last_answer"]:
-            # the vendor's own words: a plan's usage limit must not read as a crash
+            # the vendor's own words: a plan's usage limit must not read as a crash (LimitStop, account-drain S5)
             detail = reason or stderr
-            raise Refused("codex turn ended without a successful result (exit %s)%s"
-                          % (p.returncode, ": " + detail[-300:] if detail else ""))
+            said = "codex turn ended without a successful result (exit %s)%s" % (
+                p.returncode, ": " + detail[-300:] if detail else "")
+            raise (LimitStop if limit_words(reason) or limit_words(stderr) else Refused)(said)
         return result
 
 

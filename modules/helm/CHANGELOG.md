@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- stalls: a vendor run record that ends `limit` (account-drain S5: a usage limit after a turn, exit 1, no retry flag) reads
+  as queued, as a retry does, where the queue holds its branch: no S1 card for a build the queue put back.
+
 - `backlog_start.py` / `backlog_sources.py` / `backlog.py` (issue loop S10): the backlog's starter now takes
   `ops:takeable` logbook bugs under `helm/backlog-todo-starts` and every starter budget; `helm/backlog-arm` gains
   `bugs` (bugs only, steps and TODOs stay dry without spending bug budgets). Before seeding, the starter records the

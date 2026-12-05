@@ -1781,6 +1781,69 @@ class VendorEndTests(unittest.TestCase):
             self.assertIsNone(self.op(self.entry(), self.record(**changes)))
         self.assertEqual(self.op(self.entry(), self.record(turns=0))["fields"]["state"], "ended")
 
+    def test_a_limit_end_requeues_its_draw_with_the_work_kept_and_spends_no_retry(self):
+        # account-drain S5 (R16): a vendor build stopped on a usage limit goes back to the queue as a Claude build does:
+        # its entry, args and draw kept, no failure retry spent, no person asked; this host skips it the hour
+        # (another login or host takes it), a ledger job waits its hour instead (no step of its budget spent)
+        saved = dict(ref='refs/wip/claude/laptop/build', sha='c' * 40, files=2, added=5, deleted=1, pushed=True)
+        rec = self.record(outcome='limit', end_reason='usage limit: You\'ve hit your usage limit', snapshot=saved)
+        e = self.entry(); entries = {'shop/build': e}
+        op = self.op(e, rec)
+        self.assertEqual(self.q.apply_op(entries, op), (True, 'set'))
+        self.assertEqual((e['state'], e['requeued_from'], e['vendor_next']), ('queued', 'laptop', self.q.VENDOR_NEXT['limit']))
+        self.assertNotIn('vendor_retries', e)
+        self.assertEqual(sorted(e['refused_by']), ['laptop'])
+        self.assertIsInstance(e['vendor_limit_at'], int)
+        for k in ('args', 'env', 'priority', 'needs'):
+            self.assertEqual(e[k], self.entry()[k], k)
+        now = int(time.time())
+        self.assertEqual((self.q.refusal_active(e, 'laptop', now), self.q.refusal_active(e, 'buildbox', now)), (True, False),
+                         'this host skips it the hour; any other host takes it at once')
+        self.assertEqual(e['vendor_snapshot'], saved)
+        led = dict(self.entry(), job_id='fixture-job', step=1, lease_n=1, vendor_wait_n=3, vendor_wait_since=5)
+        entries = {'shop/build': led}
+        with patch.object(self.q, "free_fields", return_value={"running_on": None, "freed_at": 20, "host": "laptop",
+                                                                 "pinned_why": "held here: its worktree holds work"}):
+            op = self.q.vendor_end_op("shop/build", led, dict(rec, ended=int(time.time())), "/unused", "laptop",
+                                      "fleet:shop/build")
+        changed, why = self.q.apply_op(entries, op)
+        self.assertTrue(changed, why)
+        self.assertEqual(led['state'], 'queued')
+        self.assertNotIn('not_before', led, 'no fleet-wide wait: a ledger job skips this host alone')
+        self.assertEqual((self.q.refusal_active(led, 'laptop', now), self.q.refusal_active(led, 'buildbox', now)), (True, False))
+        self.assertEqual((led['vendor_next'], led['requeued_from'], led['host'], led['pinned_why']),
+                         (self.q.VENDOR_NEXT['limit'], 'laptop', 'laptop', 'held here: its worktree holds work'),
+                         "the settle's fields ride on: the words, and a held-here pin (work only here) the free kept")
+        self.assertNotIn('vendor_wait_n', led, 'the next claim\'s snapshot wait starts afresh')
+        # the narrow round's review: a pin for the worktree's uncommitted work stays under a published snapshot too (an
+        # unpin left the edits behind as this host's dirt, and hid commits origin lacks behind the dirty verdict)
+        dirty = 'uncommitted work in its worktree here'
+        for carried in ({}, {'host': 'laptop', 'pinned_why': dirty}):
+            with self.subTest(carried=carried):
+                ent = dict(self.entry(), **carried)
+                with patch.object(self.q, "free_fields", return_value={"running_on": None, "freed_at": 20, "host": "laptop",
+                                                                         "prefer": "", "pinned_why": dirty}):
+                    op = self.q.vendor_end_op("shop/build", ent, rec, "/unused", "laptop", "fleet:shop/build")
+                es = {'shop/build': ent}
+                self.assertEqual(self.q.apply_op(es, op), (True, 'set'))
+                self.assertEqual((ent.get('host'), ent.get('pinned_why')), ('laptop', dirty),
+                                 'the pin stays: the work is this host\'s until it runs here again')
+                self.assertTrue(self.q.refusal_active(ent, 'laptop', now))
+        self.assertEqual(led['vendor_snapshot'], saved)
+        self.assertNotIn('vendor_retries', led)
+        self.assertEqual([a.get('cls') for a in self.q.step_counted(led)], [], 'no step of its budget spent')
+
+    def test_a_limit_end_waits_for_its_snapshot_first(self):
+        saved = dict(ref='refs/wip/claude/laptop/build', sha='c' * 40, files=1, added=1, deleted=0, pushed=False)
+        e = self.entry()
+        op = self.op(e, self.record(outcome='limit', end_reason='usage limit: quota', snapshot=saved))
+        self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
+        self.assertEqual(e['state'], 'waiting', 'no host claims it before origin holds its work')
+        saved['pushed'] = True
+        op = self.op(e, self.record(outcome='limit', end_reason='usage limit: quota', snapshot=saved))
+        self.assertTrue(self.q.apply_op({'shop/build': e}, op)[0])
+        self.assertEqual((e['state'], e.get('vendor_retries')), ('queued', None))
+
     def test_delayed_end_cannot_replace_a_newer_entry(self):
         op = self.op(self.entry(), self.record())
         e = dict(self.entry(), id="replacement")
@@ -2434,6 +2497,23 @@ sys.exit(m.main())
     def test_a_failed_exit_keeps_stderr(self):
         r=self.launch(FAIL_EXIT_QUIET="1",STDERR_TEXT="usage limit reached")
         self.assertIn("usage limit reached",self.state()["end_reason"],r.stdout+r.stderr)
+
+    def test_a_codex_usage_limit_ends_as_a_limit_its_work_kept(self):
+        # account-drain S5 (R16): Codex's own words for a spent plan end the build `limit`, never `failed`: no failure
+        # retry is spent, no person is asked, and the queue puts it back with its work kept (vendor_end_op)
+        r = self.launch(FAIL_EXIT_QUIET="1", STDERR_TEXT="You've hit your usage limit. Try again at 4:05 PM.")
+        s = self.state()
+        self.assertEqual((r.returncode, s["outcome"], s["exit"]), (1, "limit", 1), r.stdout + r.stderr)
+        self.assertIn("You've hit your usage limit", s["limit"])
+        self.assertFalse(s["retry_vendor"], "a limit spends no failure retry")
+        self.assertIn("snapshot refs/wip/", s["end_reason"], "its work kept on the snapshot ref first")
+        self.assertIn("== vendor end: limit", r.stdout)
+        self.assertEqual(v.limit_words("network unreachable; usage of the API is fine"), None, "no limit words: a failure")
+        for said in ("usage_limit_reached", "You have exhausted your daily quota"):
+            self.assertTrue(v.limit_words(said), said)
+        for said in ("Disk quota exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED: Quota exceeded for model",
+                     "429 Too Many Requests"):
+            self.assertIsNone(v.limit_words(said), "a disk, a billing account or a per-minute rate is no spent plan: " + said)
 
     def test_the_class_not_the_text_decides_a_hold(self):
         # git's rejection names the branch: a word in it must not make a failure a hold
@@ -5298,6 +5378,76 @@ First step description.
                 for j in (Path(os.environ["HOME"]) / d).glob("*.plist"):
                     j.unlink(missing_ok=True)
 
+    # account-drain S5: a login past its limits before any vendor turn skips this host the hour, pinned here or not, as a
+    # pick past its limits does; else a vendor limit's held pin re-claims it at every sweep until the reset. The fire's
+    # run-vendor is stood in by a sitecustomize (MAC_WALL_SITE kept), at the pre-flight or at the launch's record
+    LIMIT_SITE = MAC_WALL_SITE + """
+import json, os
+if sys.argv and sys.argv[0].endswith('run-vendor') and os.environ.get('LIMIT_AT'):
+    if os.environ['LIMIT_AT'] == 'preflight' and '--preflight' in sys.argv:
+        sys.stderr.write('vendor pre-flight fallback: agy pre-flight: usage limit: 5h 97% >= 90% (window hard ceiling)\\n')
+        sys.stderr.flush(); os._exit(3)
+    if os.environ['LIMIT_AT'] == 'launch' and '--record' in sys.argv and not {'--preflight', '--report-end', '--handover'} & set(sys.argv):
+        p = sys.argv[sys.argv.index('--record') + 1]
+        st = json.load(open(p))
+        st.update(outcome='limit', exit=4, limit='held: the weekly ceiling (fixture)')
+        json.dump(st, open(p, 'w'))
+        os._exit(4)
+"""
+
+    def limit_vendor_fire(self, at):
+        """A queued codex build typed-pinned here, fired as launchd would, its run-vendor meeting a usage limit AT (the
+        pre-flight or the launch) before any turn. (text, entries)."""
+        import plistlib
+        site = self.root / ("limit-site-" + at)
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(self.LIMIT_SITE)
+        qhome = self.root / "queue.git"
+        self.assertEqual(cmd("git", "init", "-q", "--bare", qhome).returncode, 0)
+        queue_repo = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/queue-repo"
+        queue_repo.write_text(str(qhome) + "\n")
+        self.addCleanup(queue_repo.unlink)
+        env = self.fire_env()
+        la = Path(os.environ["HOME"]) / ".local/state/wharf-runs/jobs"
+        try:
+            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", env=env, timeout=120)
+            pr = cmd(sys.executable, "-c", "import importlib.machinery, sys\n"
+                     "q = importlib.machinery.SourceFileLoader('dq_pin', sys.argv[1]).load_module()\n"
+                     "s = q.Fleet(q.home()); e, off = s.view(); k = next(k for k in e if k.endswith('--build'))\n"
+                     "print(s.do([{'op': 'set', 'key': k, 'fields': {'host': 'laptop', 'pin_kind': 'typed', 'pin_why': 'a fixture pin'},"
+                     " 'cond': {'id': e[k]['id']}}], 'a case pin')[0])", B / "dispatch-queue", env=env, timeout=120)
+            self.assertEqual(pr.stdout.strip(), "set", pr.stdout + pr.stderr)
+            jobs = [j for j in sorted(la.glob("*.plist")) if "--from-queue" in plistlib.loads(j.read_bytes())["ProgramArguments"]]
+            self.assertTrue(jobs, r.stdout + r.stderr)
+            job = plistlib.loads(jobs[-1].read_bytes())
+            jenv = dict(env); jenv.update(job.get("EnvironmentVariables") or {})
+            jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"], LIMIT_AT=at,
+                        PYTHONPATH=os.pathsep.join(x for x in (str(site), os.environ.get("PYTHONPATH")) if x))
+            argv = [str(B / "dispatch") if x.endswith("/bin/dispatch") else x for x in job["ProgramArguments"]]
+            r = cmd(*argv, env=jenv, timeout=300)
+            jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
+            return r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else ""), self.queued_entries(qhome)
+        finally:
+            for d in ("Library/LaunchAgents", ".local/state/wharf-runs/jobs"):
+                for j in (Path(os.environ["HOME"]) / d).glob("*.plist"):
+                    j.unlink(missing_ok=True)
+
+    def test_a_limit_at_the_preflight_skips_its_pinned_host_the_hour(self):
+        text, entries = self.limit_vendor_fire("preflight")
+        self.assertIn("agy pre-flight: usage limit: 5h 97%", text)
+        self.assertIn("this Mac skips it for an hour, pinned here or not", text)
+        self.assertEqual([(e["state"], e.get("host"), sorted(e.get("refused_by") or {})) for e in entries],
+                         [("queued", "laptop", ["laptop"])], text)
+        self.assertFalse(self.audit.exists(), "no vendor turn")
+
+    def test_a_limit_at_the_launch_skips_its_pinned_host_the_hour(self):
+        text, entries = self.limit_vendor_fire("launch")
+        self.assertIn("vendor build waits: its login met a usage limit before any turn on laptop "
+                      "(held: the weekly ceiling (fixture)) — this Mac skips it for an hour, pinned here or not", text)
+        self.assertNotIn("FAILED", text)
+        self.assertEqual([(e["state"], e.get("host"), sorted(e.get("refused_by") or {})) for e in entries],
+                         [("queued", "laptop", ["laptop"])], text)
+
     def test_codex_parse_refusal_removes_a_fired_jobs_plist(self):
         env = self.fire_env()
         la = Path(os.environ["HOME"]) / "Library/LaunchAgents"
@@ -6041,6 +6191,81 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual((v.git(self.wt, 'rev-parse', 'HEAD'), v.git(self.wt, 'status', '--porcelain')), (before, ''))
         ledger = self.repo / '.git/claude/merge-runs.json'
         self.assertEqual(json.loads(ledger.read_text()) if ledger.exists() else [], [], 'nothing of the cap spent')
+
+    def test_agy_limits_and_quota_words_are_a_limit_stop(self):
+        # account-drain S5 (R16): Antigravity's limits gate where the login's own reading says spent (LimitsSpent) and
+        # its own spent-plan words in a failed turn are a LimitStop (a Held: every hold road keeps it); a reading that
+        # is unknown or the owner's fence stays a plain Held a person reads, a plain error a Refused
+        with patch.object(v.agybuild, 'identity', side_effect=v.agybuild.LimitsSpent('own login: the weekly ceiling (fixture)')):
+            with self.assertRaises(v.LimitStop):
+                v.limits_gate('antigravity', self.wt)
+        for held in ("owner's fence: limits unknown (routing verdict is stale or missing)", 'own login: limits unknown (fixture)'):
+            with self.subTest(held=held), patch.object(v.agybuild, 'identity', side_effect=v.agybuild.LimitsHeld(held)):
+                with self.assertRaises(v.Held) as cm:
+                    v.limits_gate('antigravity', self.wt)
+                self.assertNotIsInstance(cm.exception, v.LimitStop, 'no spent plan: parked for a person, never requeued')
+        for text, cls in (('You have exhausted your daily quota (fixture)', v.LimitStop),
+                          ('RESOURCE_EXHAUSTED: per-minute rate (fixture)', v.Refused), ('agy exited 1 (fixture)', v.Refused)):
+            with self.subTest(text=text), patch.object(v.agybuild, 'turn', side_effect=v.agybuild.Error(text)):
+                with self.assertRaises(cls) as cm:
+                    v.turn('antigravity', self.wt, 'build it', home=str(self.root), _identity={'fixture': True})
+                self.assertEqual(type(cm.exception), cls)
+        with patch.object(v.agybuild, 'turn', side_effect=v.agybuild.LimitsSpent('own login: cooling down until 14:00 (fixture)')):
+            with self.assertRaises(v.LimitStop):
+                v.turn('antigravity', self.wt, 'build it', home=str(self.root), _identity={'fixture': True})
+        with patch.object(v.agybuild, 'turn', side_effect=v.agybuild.LimitsHeld('own login: limits unknown (fixture)')):
+            with self.assertRaises(v.Held) as cm:
+                v.turn('antigravity', self.wt, 'build it', home=str(self.root), _identity={'fixture': True})
+            self.assertNotIsInstance(cm.exception, v.LimitStop)
+        self.assertTrue(issubclass(v.LimitStop, v.Held))
+
+    def test_a_spent_own_login_at_the_preflight_says_usage_limit(self):
+        # account-drain S5: the pre-flight's words for LimitsSpent are what dispatch's pre-flight road reads to skip this
+        # host the hour; any other hold keeps the plain words (no skip, as before)
+        ab = v.agybuild
+        for exc, said in ((ab.LimitsSpent("5h 97% ≥ 90% (window hard ceiling)"),
+                           "agy pre-flight: usage limit: 5h 97% ≥ 90% (window hard ceiling)"),
+                          (ab.LimitsHeld("limits unknown (no window figures)"), "agy pre-flight: limits unknown (no window figures)")):
+            with self.subTest(exc=type(exc).__name__), patch.object(ab, "builder_wall", return_value=None), \
+                    patch.object(ab.agy, "sandbox_flag", return_value=None), patch.object(ab, "identity", side_effect=exc):
+                self.assertEqual(ab.preflight(str(self.root), "gemini-3-pro"), said)
+
+    def test_own_login_refusals_a_person_settles_are_no_limit(self):
+        # S5's build review, round 2: the own-login gate's judge() refuses for a sign-in, the login's end, paid overage,
+        # an unknown reading or a rule that does not read too; only a ceiling, a lock or a cooldown is LimitsSpent
+        home = self.root / 'agy-own-home'
+        home.mkdir(exist_ok=True)
+
+        def acct(why, login=None, end=None, overage=False):
+            return SimpleNamespace(
+                run_home=lambda provider: home, read_cache=lambda a: {'at': 100, 'limits': {'email': ''}},
+                agy_email_at=lambda h: (None, None), now=lambda: 110, CACHE_S=600, rolled=lambda lim: dict(lim),
+                agy_read=lambda a: (None, None), judge=lambda a, lim, t, at=None: (False, why),
+                login_refusal=lambda a: login, login_end_refusal=lambda a, t: end, overage_on=lambda lim: overage)
+        cases = (('5h 97% ≥ 90% (window hard ceiling); resets 14:00', {}, v.agybuild.LimitsSpent),
+                 ('cooling down until 14:00 (a window locked)', {}, v.agybuild.LimitsSpent),
+                 ('locked by Antigravity (five_hour); resets 14:00', {}, v.agybuild.LimitsSpent),
+                 ('not signed in here (fixture)', {'login': 'not signed in here (fixture)'}, v.agybuild.LimitsHeld),
+                 ("the login's end passed (fixture)", {'end': "the login's end passed (fixture)"}, v.agybuild.LimitsHeld),
+                 ('extra usage on: work here may bill past the plan', {'overage': True}, v.agybuild.LimitsHeld),
+                 ('limits unknown (no window figures)', {}, v.agybuild.LimitsHeld),
+                 ("rules.week_max 'x' is not a number (a ceiling that does not read refuses the row)", {}, v.agybuild.LimitsHeld))
+        for why, kw, cls in cases:
+            with self.subTest(why=why), patch.object(v.agybuild.common, 'tool', return_value='/bin/true'), \
+                    patch.object(v.agybuild.common, 'load_source', return_value=acct(why, **kw)):
+                with self.assertRaises(v.agybuild.LimitsHeld) as cm:
+                    v.agybuild._builder_own_limits_gate()
+                self.assertIs(type(cm.exception), cls, why)
+
+    def test_a_limit_before_any_turn_hands_the_build_back(self):
+        # account-drain S5: a limit before the first turn is the launcher's wait (exit 4: dispatch hands the entry back,
+        # refused here for the hour), never a held park and never the failure retry
+        with patch.object(v, 'limits_gate', side_effect=v.LimitStop('held: the weekly ceiling (fixture)')):
+            r = self.launch()
+        s = json.loads(self.record.read_text())
+        self.assertEqual((r.returncode, s['outcome'], s['exit']), (4, 'limit', 4), r.stdout + r.stderr)
+        self.assertIn('refused for now: before any vendor turn: held: the weekly ceiling (fixture)', s['end_reason'])
+        self.assertFalse(s.get('retry_vendor'))
 
     def test_a_stop_before_the_merge_turn_spends_no_merge_run(self):
         # round 1's review: a launcher stopped before its CLI started (here at the limits) undoes the merge and spends

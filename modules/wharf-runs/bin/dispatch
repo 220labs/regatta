@@ -4891,8 +4891,12 @@ run_vendor() {
   esac
   if [ "$vrc" = 3 ] && [ -z "${vendor_cancel_why:-}" ] && [ "$(python3 "$here/bin/buildercoin.py" override 2>/dev/null)" != claude ]; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
-    # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever
-    queue_refused "vendor build waits: its pre-flight failed on $self_host ($why); the draw stands" \
+    # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.
+    # A login past its limits (agybuild's preflight words for LimitsSpent) skips this host the hour, pinned here or not,
+    # as a pick past its limits does, or a vendor limit's held pin re-claims it at every sweep until the reset (account-drain S5)
+    local lsk=""
+    case "$why" in *"agy pre-flight: usage limit: "*) lsk=skip;; esac
+    queue_refused "vendor build waits: its pre-flight failed on $self_host ($why); the draw stands" "$lsk" \
       || echo "FAILED: vendor pre-flight failed ($why); the draw stands, so the next step waits for a run to end"
     exit 1
   fi
@@ -4974,6 +4978,15 @@ run_vendor() {
     # ended first, so the hand-back reads no live run of the branch here; the refuse op still matches a started
     # entry (running_on, claimed_by, job) and queues it again, where the sweep's end would have removed it
     python3 -c 'import json, os, sys, time; p = sys.argv[1]; s = json.load(open(p)); s.get("ended") or s.update(ended=int(time.time()), end_reason="refused for now"); t = "%s.%d.tmp" % (p, os.getpid()); json.dump(s, open(t, "w"), indent=1); os.replace(t, p)' "$state" 2>/dev/null || true
+    # a usage limit before any turn (account-drain S5: run-vendor's outcome `limit`) skips this host the hour, pinned
+    # here or not, as a pick past its limits does: a vendor limit's held pin would re-claim it at every sweep until the reset
+    local vlim
+    vlim=$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(" ".join(str(s.get("limit") or "a usage limit").split())[:200] if s.get("outcome") == "limit" else "")' "$state" 2>/dev/null) || vlim=""
+    if [ -n "$vlim" ]; then
+      queue_refused "vendor build waits: its login met a usage limit before any turn on $self_host ($vlim)" skip \
+        || echo "FAILED: its login met a usage limit before any turn ($vlim); the next step waits for a run to end"
+      exit 1
+    fi
     queue_refused "vendor build waits: run_vendor refused this worktree for now" \
       || echo "FAILED: run_vendor refused this worktree for now (see above); the next step waits for a run to end"
     exit 1

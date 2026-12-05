@@ -1786,7 +1786,8 @@ class Scope(Fleet):
     full or claims only force work never holds the scope's queue. Its own cache clone, lock and outbox under
     queue/scopes/<its marker hex>/ (a fleet replay never pushes a scope's op to the fleet's home), no retirement register of its
     own (_claim and cmd_mine read the fleet's word on retirement), and none of the fleet's
-    open roads: no kick, no requeue, no page (its prefer release runs, kicking nobody). Claimable only by the scope's berths (scope_fence)."""
+    open roads: no kick, no page (its prefer release runs, kicking nobody), and no requeue but a limit or sign-out stop
+    of the scope's own run, which goes back here (account-drain S5, R18). Claimable only by the scope's berths (scope_fence)."""
 
     def __init__(self, scope, url):
         super().__init__(url)
@@ -3203,11 +3204,16 @@ DRAIN_TEND = 5 * 60      # s: the sweep's copy at most this often
 DRAIN_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 DRAIN_KEYS = {"labels", "lend", "held", "weeks", "rate", "committed", "drain_to", "resets"}
 DRAIN_HELD_LEN = 49      # held room at each whole hour, 0 to 48 before the reset
+# S5's steer: a weight per vendor (account's provider words), buildercoin's multiplier of the owner's odds
+DRAIN_VENDORS = ("claude", "codex", "antigravity")
+DRAIN_VENDOR_KEYS = {"weight", "needed", "achieved", "logins", "resets"}
 
 
 def drain_refusal(raw):
-    """Why RAW is no drain plan a host may read, or None: {v: 1, at, by, accounts: {key: entry}}, each entry's fields
-    the plan's (DRAIN_KEYS), numbers in range, labels registry labels. A put refuses it before any fetch."""
+    """Why RAW is no drain plan a host may read, or None: {v: 1, at, by, accounts: {key: entry}, vendors?: {provider:
+    steer}}, each entry's fields the plan's (DRAIN_KEYS), numbers in range, labels registry labels; each vendor's steer
+    (S5) exactly DRAIN_VENDOR_KEYS, its weight ¼ to 4. A put refuses it before any fetch. A host still on a reader before
+    S5 reads a plan carrying `vendors` as torn (unknown keys): its lend lift then lifts nothing until it fast-forwards."""
     def n(v, lo, hi):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
     if not isinstance(raw, dict) or raw.get("v") != 1:
@@ -3216,8 +3222,21 @@ def drain_refusal(raw):
         return "at is the publish time, a whole epoch"
     if not (isinstance(raw.get("by"), str) and SWITCH_NAME.fullmatch(raw["by"])):
         return "by names the desk's host"
-    if set(raw) - {"v", "at", "by", "accounts"}:
-        return "unknown keys: %s" % ", ".join(sorted(set(raw) - {"v", "at", "by", "accounts"}))
+    if set(raw) - {"v", "at", "by", "accounts", "vendors"}:
+        return "unknown keys: %s" % ", ".join(sorted(set(raw) - {"v", "at", "by", "accounts", "vendors"}))
+    vens = raw.get("vendors", {})
+    if not isinstance(vens, dict):
+        return "vendors is an object of a weight per vendor"
+    for k, e in vens.items():
+        if k not in DRAIN_VENDORS or not isinstance(e, dict) or set(e) != DRAIN_VENDOR_KEYS:
+            return "vendor %r is no entry of %s" % (str(k)[:40], ", ".join(sorted(DRAIN_VENDOR_KEYS)))
+        bad = [f for f, ok in (
+            ("weight", n(e["weight"], 0.25, 4)), ("needed", n(e["needed"], 0, 10000)), ("achieved", n(e["achieved"], 0, 10000)),
+            ("logins", isinstance(e["logins"], list) and 0 < len(e["logins"]) <= 64
+             and all(isinstance(x, str) and DRAIN_LABEL.fullmatch(x) for x in e["logins"])),
+            ("resets", n(e["resets"], 1, 10 ** 11))) if not ok]
+        if bad:
+            return "vendor %s: %s does not read" % (k, ", ".join(bad))
     accs = raw.get("accounts")
     if not isinstance(accs, dict) or len(accs) > 64:
         return "accounts is an object of at most 64 entries"
@@ -3870,7 +3889,13 @@ def keep_host_activity(new, cur):
 
 VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                "cap": "inspect the round record and address the remaining findings before dispatching again",
-               "clean": "build clean; landing or the next step follows"}
+               "clean": "build clean; landing or the next step follows",
+               "limit": "re-queued on its vendor's usage limit, its work kept; another builder host takes it back, "
+                        "or this one after its hour where its worktree holds the work"}
+# account-drain S5 (R16): a vendor build stopped on a usage limit goes back queued, its work kept, as a Claude build's
+# `--why limit` requeue does. The host whose login met the limit skips it this long (`refused_by`, `refused_until`), a
+# ledger entry's too, settled `wait`, which spends none of the step's budget
+VENDOR_LIMIT_WAIT = 3600
 
 
 def vendor_default_next(rec):
@@ -3947,7 +3972,8 @@ def vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_o
 
 
 def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
-    """Keep a vendor end; its first failure releases the same entry for one retry.
+    """Keep a vendor end; its first failure releases the same entry for one retry, and a usage-limit end (`limit`,
+    account-drain S5) puts it back with its work kept and no retry spent (vendor_limit_op).
 
     The observed claim identity makes replay and a racing sweep harmless, even
     when the claim's started word never recorded the run's session. The
@@ -3955,7 +3981,7 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     """
     outcome = rec.get("outcome")
     keep_clean = outcome == "clean" and e.get("vendor_retries")
-    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap") and not keep_clean)
+    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap", "limit") and not keep_clean)
             or rec.get("stopped") or rec.get("ending") or rec.get("exit") == 4
             or str(rec.get("end_reason") or "").startswith("launcher stopped by signal")):
         return None
@@ -3979,6 +4005,8 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     cond = {"id": e.get("id"), "session": e.get("session"), "state": e.get("state"),
             "running_on": e.get("running_on"), "claimed_by": e.get("claimed_by"), "claimed_at": e.get("claimed_at")}
     retirement_owed = isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")
+    if outcome == "limit":
+        return vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why)
     if retry and ((isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed):
         # Keep the claim until rescue publishes the work. The next sweep reads the repaired
         # record and releases the retry; neither untracked-only work nor an offline end may escape.
@@ -4042,6 +4070,38 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     op = settle_op(k, e, cond, outcome, None, "vendor %s" % outcome, why, end_at, fields)
     op["park"] = {"reason": "its vendor build ended %s: %s" % (outcome, why)}
     return op
+
+
+def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why=None):
+    """A vendor end on a usage limit (account-drain S5, R16): the same entry queued again, its draw, routing, rank and
+    arguments kept and no retry spent, once origin holds the run's work (its snapshot published, a retirement owed
+    retired: vendor_retry_hold waits for it, bounded, as a failure's retry does). The host that met the limit skips it
+    VENDOR_LIMIT_WAIT (refused_until); a ledger entry settles `wait`, which no step budget counts, its fields applied
+    (ledger_settle) and no fleet-wide not_before: any other host takes it at once. A held-here pin (free_fields) stays,
+    a dirty worktree's included: the work is this host's until it runs again here, which takes it back after the wait
+    (and skips it another hour while its login stays spent: dispatch's limit refusal before any turn). Unpinning under a
+    published snapshot left this worktree's edits behind as dirt a later claim here meets, and read a worktree both
+    dirty and ahead of origin as dirty alone (the S5 build review's narrow round)."""
+    snapshot = recovery.get("vendor_snapshot")
+    if (isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed:
+        waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
+                  or (recovery.get("vendor_snapshot_completion") or {}).get("note")
+                  or "origin has not acknowledged the vendor snapshot")
+        return vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited)
+    t = now()
+    fields = dict(fields, vendor_next=VENDOR_NEXT["limit"])
+    fields.update(free_fields(e, repo, h, t, qid))
+    fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
+    fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t, vendor_limit_at=t)
+    # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
+    fields["refused_by"] = dict(_as_dict(e.get("refused_by")), **{h: t})
+    fields["refused_until"] = dict(_as_dict(e.get("refused_until")), **{h: t + VENDOR_LIMIT_WAIT})
+    if not ledger(e):
+        return {"op": "set", "key": k, "fields": fields, "cond": cond}
+    # queued again: never the stopped attempt's tip, outcome or end on the job (a later park or landing would read that
+    # tip as the job's), as the failure retry's settle drops them; vendor_next stays for the caller's record
+    rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
+    return settle_op(k, e, cond, "limit", "wait", "vendor limit", why, int(_num(rec.get("ended"))) or None, rf)
 
 
 # S2 of docs/queue-no-eat-2026-11-16.md: the job ledger (ledger.py's transitions, ported). A ledger entry carries a job
@@ -4599,6 +4659,7 @@ def ledger_settle(entries, k, cur, op):
         return True, PARKED
     if cls == "wait":
         cur.update(state="queued")
+        settle_fields(cur, op, claim=False)   # a vendor limit's words, freed fields and own-host skip (S5); claim kept free
         if _whole(op.get("until")) > t:
             cur["not_before"] = min(_whole(op.get("until")), t + STEP_WAIT_MAX)
         return True, "queued"
@@ -6677,14 +6738,15 @@ def flush(fleet, ready=(), replay=False):
             # owed (S10): never dropped by age — a lid shut over a weekend is the case it is for, and the put of a
             # writes-only host's run is its only entry. Judged only where asked (the sweep's replay): every other
             # flush (has, fire, poll…) skips it unprobed, never a push from a reader's process
-            why = hold_waits(op) if replay else "replayed by the sweep"
+            why = hold_waits(op, getattr(fleet, "name", "fleet")) if replay else "replayed by the sweep"
             if why == "drop":
                 outbox_keep(fleet, p, op, "a requeue's held op its run or its branch overtook (its events say which)")
                 continue
             if why:
                 if replay and now() - int(op.get("queued_op_at") or 0) > OUTBOX_TTL:
                     hold = op.get("hold") or {}
-                    card("queue-owed", "fleet:%s" % op.get("key"), {"branch": hold.get("branch"), "repo": hold.get("repo")},
+                    card("queue-owed", "%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")),
+                         {"branch": hold.get("branch"), "repo": hold.get("repo")},
                          "a requeue from %s owed a day: %s" % (op.get("host"), why), mark=op.get("at"), say=False)
                 continue
         ops.append(op)
@@ -6854,12 +6916,13 @@ def origin_holds(wt, branch, tip, at=None):
     return git_in(wt, "merge-base", "--is-ancestor", tip, at, timeout=20)[0] == 0
 
 
-def hold_waits(op):
+def hold_waits(op, store="fleet"):
     """Why an owed requeue op (S10, its `hold`) waits in the outbox, or None once it may be written: its verb is
     still running (it writes the op itself), or its branch is not on origin at the tip the op stands for. A verb
     cut before it committed (the sleep came first) left no tip: the branch's local tip stands for it. The replay
     pushes the branch first, and the op goes only once origin holds that tip: the fleet's claim must find the cut
     run's work (the requeue component's step 6; sync-unpushed alone waits for a session start).
+    STORE names the outbox's store in a card it writes (the fleet's, or a scope's shared one since account-drain S5).
     "drop" when the run it stands for was never ended by the requeue (the verb died before or while ending it, and
     the run then ended its own way): the op would queue a step its own run finished or holds. Origin past the tip
     (a later commit, another host's continuation) holds it too: the tip is an ancestor of origin's."""
@@ -6931,7 +6994,7 @@ def hold_waits(op):
     if anc(there, tip) is False:
         # origin went elsewhere (rewritten by a landing, or another host's run): this tip can never reach it
         event("requeue-dropped", key=op.get("key"), why="origin's %s diverged from the requeue's tip" % br)
-        card("queue-owed", "fleet:%s" % op.get("key"), {"branch": br, "repo": hold.get("repo")},
+        card("queue-owed", "%s:%s" % (store, op.get("key")), {"branch": br, "repo": hold.get("repo")},
              "a requeue's branch %s diverged on origin; its op dropped, its tip %s kept in the worktree" % (br, tip[:10]),
              mark=op.get("at"), say=False)
         return "drop"
@@ -14140,6 +14203,11 @@ def cmd_requeue(a, ctx):
     fleet = Fleet(url)
     left, cands = [], []
     limit_turns, cleared = {}, False
+    # R18 (account-drain S5): a confidential scope's run stopped on a limit goes back to its scope's own store. One read
+    # of the registry for every run: a torn one names no scope, so it re-queues nothing at all and says so (the fence
+    # trap: never a scope's run into the fleet's open queue, never a guess at its store)
+    _, reg_torn = common.read_registry()
+    stores_of = {}   # the path of each candidate's run → the store its op is written to (the fleet's, or its scope's)
     for path, st in runs:
         br, topic = st.get("branch") or "", st.get("topic") or ""
         name = "%s (%s)" % (topic, Path(str(st.get("repo") or "")).name)
@@ -14155,13 +14223,27 @@ def cmd_requeue(a, ctx):
             # a --start run (a landing, autofinish-run's /finish) has no brief and no entry to return to
             left.append("left %s: a --start run (a landing re-launches at wake, its caller decides)" % name)
             continue
-        try:
-            store, _ = route(st["repo"], br, st["repo"])
-        except Refused:
-            store = None
-        if st.get("origin") or not open_fleet(store):
-            left.append("left %s: confidential — a scope's queue is never requeued from here" % name)
+        if reg_torn:
+            left.append("left %s: the scope registry does not read — re-queued nothing (a torn registry names no "
+                        "scope, so no run's store can be told); it ends by its own rule" % name)
             continue
+        try:
+            store, confined = route(st["repo"], br, st["repo"])
+        except Refused:
+            store, confined = None, False
+        # a scope's own run (its store the scope's shared one, no spawn, no confined put, no origin marker) on the limit
+        # and sign-out roads goes back to that store (R18), its op through the store's own outbox before the run ends,
+        # claimable only by the scope's berths (scope_fence); a lid or a hand leaves it as before. A scope with no
+        # shared store (this host's queue-local folder) is left too: that folder has no outbox a sweep replays, so an
+        # end the op did not follow would leave its entry running with nothing owed (S5's build review)
+        scoped = (limit and isinstance(store, Scope) and not confined and not st.get("origin")
+                  and getattr(store, "scope", None) not in (None, "_spawn"))
+        if st.get("origin") or (not open_fleet(store) and not scoped):
+            left.append("left %s: confidential — a scope's queue is never requeued from here%s" % (name, (
+                " (its scope has no shared store: queue_repo)" if limit and isinstance(store, Local) else
+                "" if limit else " (only a limit or sign-out stop goes back to its scope's shared store)")))
+            continue
+        stores_of[str(path)] = store
         if limit:
             turn = turn_of(st)
             if not turn:
@@ -14191,7 +14273,9 @@ def cmd_requeue(a, ctx):
                 # host and this session alone — a put here would tie the step to this Mac (the second review; a preference since S12)
                 es = [{"key": k, "running_on": h, "session": st.get("session"), "state": "running", "synth": True}]
         else:
-            es = [e for s, k, e, _ in find(str(Path(st["repo"]).resolve()), br) if open_fleet(s)]
+            mine_store = stores_of[str(path)]
+            es = [e for s, k, e, _ in find(str(Path(st["repo"]).resolve()), br)
+                  if (open_fleet(s) if open_fleet(mine_store) else s.name == mine_store.name)]
             if limit and not es and st.get("queue"):
                 k = key_of(str(Path(st["repo"]).resolve()), br)
                 es = [{"key": k, "running_on": h, "session": st.get("session"), "state": "running", "synth": True}]
@@ -14221,6 +14305,13 @@ def cmd_requeue(a, ctx):
         if e and (e.get("state") not in LIVE or (e.get("running_on") or "").lower() != h
                   or (e.get("session") and e.get("session") != st.get("session"))):
             left.append("left %s: its entry is another step's (%s on %s)" % (name, e.get("state"), e.get("running_on") or "no host"))
+            continue
+        if scoped and (not e or e.get("synth") or e.get("spawn") or e.get("confined")):
+            # a put from its record would build a scope's entry here with none of its scope's fields, and a spawn or a
+            # confined put is never moved from here: left, as before R18
+            left.append("left %s: %s — not put back; it ends by its own rule" % (
+                name, "a spawn or a confined put in its scope's store" if e and not e.get("synth")
+                else "its entry in its scope's store did not read"))
             continue
         cands.append(("warm" if warm else "busy", path, st, e))
     for line in left:
@@ -14281,13 +14372,16 @@ def cmd_requeue(a, ctx):
                     op["arm_step"] = "kept:" + kept_first(st)
             if not lid and not limit:
                 op["skip"] = True
+        elif not open_fleet(stores_of.get(str(path))):
+            continue   # a scope's run with no entry never reaches here (left above): never a put into a scope's store
         else:
             ne = entry_of_record(st, h, t, keep_priority=limit, login=login)
             none_pin(ne, st.get("wt") or st["repo"], h)
             if not lid and not limit:
                 ne["refused_by"] = {h: t}   # by hand: this Mac skips it the hour, as the op's skip does
             op = {"op": "put", "key": ne["key"], "entry": ne, "hold": hold}
-        owed.append([outbox_add(op), op, path, st])
+        store = stores_of.get(str(path)) or fleet
+        owed.append([outbox_add(op) if open_fleet(store) else store.ob_add(op), op, path, st])
     # (1, 2) every run ended at once, its reason `requeued`: the fire path's end, claim and landing pass it by
     from concurrent.futures import ThreadPoolExecutor
     reason = "%s from %s (%s)" % (REQUEUED, h, "lid" if lid else "login" if login else "limit" if limit else "by hand")
@@ -14372,11 +14466,21 @@ def cmd_requeue(a, ctx):
                                                     else "kept locally at %s (origin did not take it)" % (tip or "?")[:10] if tip else "no worktree",
                                                     "; ".join(x.strip() for x in lines) or "its work committed"))
         o.append(tip)
-    # (6) the ops whose tip origin holds, in one round; the rest stay owed, replayed by a later sweep
+    # (6) the ops whose tip origin holds, in one round per store (the fleet's, each scope's shared one: R18); the rest
+    # stay owed, replayed by a later sweep of that store
     landed = {}
-    for op, res in flush(fleet, ready=ready):
-        if op.get("hold"):
-            landed[op.get("key")] = res
+    flushed = {}
+    for o in owed:
+        st_ = stores_of.get(str(o[2])) or fleet
+        flushed.setdefault(st_.name, fleet if open_fleet(st_) else st_)
+    for store in flushed.values() or [fleet]:
+        try:
+            done_ = flush(store, ready=ready)
+        except (Unreachable, Torn):
+            done_ = []
+        for op, res in done_:
+            if op.get("hold"):
+                landed[op.get("key")] = res
     for line in said:
         print(line)
     for o in owed:
@@ -14384,9 +14488,12 @@ def cmd_requeue(a, ctx):
             continue
         k = o[1]["key"]
         r = landed.get(k)
-        print("  %s: %s" % (k, "queued again for any host (%s)" % r if r in ("requeued", "queued") else
+        sto = stores_of.get(str(o[2])) or fleet
+        whom = "any host" if open_fleet(sto) else "its scope's berths, in the scope's own store"
+        print("  %s: %s" % (k, "queued again for %s (%s)" % (whom, r) if r in ("requeued", "queued") else
                             "the home said %s" % r if r else "owed in the outbox: the next sweep pushes the branch, then writes it"))
-        event("requeue", key="fleet:%s" % k, host=h, why="lid" if lid else "login" if login else "limit" if limit else "hand", result=r or "outbox", tip=(o[4] or "")[:12])
+        event("requeue", key="%s:%s" % ("fleet" if open_fleet(sto) else sto.name, k), host=h,
+              why="lid" if lid else "login" if login else "limit" if limit else "hand", result=r or "outbox", tip=(o[4] or "")[:12])
     return LIMIT_STOP_CLEARED if cleared else 0
 
 

@@ -41,6 +41,20 @@ class LimitsHeld(Error):
     """Antigravity row is over its 5-hour or weekly ceiling, or has no fresh quota reading (fail-closed)."""
 
 
+# account's judge reasons a person settles, not a reset (its _judge: same login, limits unknown, a rule not a number)
+PERSON_REFUSAL_RE = re.compile(r"(same login as |limits unknown|rules\.\w+ .* is not a number)")
+
+
+class LimitsSpent(LimitsHeld):
+    """The login's own reading says spent: lighthouse's judge() refused it on a ceiling, a lock or a cooldown (never a
+    sign-in, the login's end, paid overage or a rule that does not read: PERSON_REFUSAL_RE). The one LimitsHeld
+    that is a usage limit (account-drain S5: vendorlib's LimitStop, the build back in the queue); every other one, a
+    fence or a reading that is unknown, is a hold a person reads."""
+
+
+PREFLIGHT_LIMIT = "usage limit: "   # preflight's words for LimitsSpent, which dispatch's pre-flight road reads
+
+
 def _sheep():
     tool = common.tool("sheep")
     if not tool:
@@ -299,11 +313,16 @@ def _builder_own_limits_gate():
             raise ValueError("no own agy probe answered, none fresh cached")
         # A fresh native probe vouches for its sign-in even when a previous run's log names an older one.
         a["email"] = lim.get("email") or email
-        ok, why = acct.judge(a, lim, acct.now(), at=at)
+        t = acct.now()
+        ok, why = acct.judge(a, lim, t, at=at)
+        # a person's refusal (a sign-in, the login's end, paid overage, an unknown reading, a rule that does not read)
+        # is no spent plan: only a ceiling, a lock or a cooldown on a reading requeues as a limit (S5's build review)
+        person = not ok and bool(acct.login_refusal(a) or acct.login_end_refusal(a, t) or acct.overage_on(lim)
+                                 or PERSON_REFUSAL_RE.match(str(why)))
     except Exception as ex:   # noqa: BLE001 — a missing peer or unreadable builder state never grants a build
         raise LimitsHeld("own login: limits unknown (%s)" % ex) from ex
     if not ok:
-        raise LimitsHeld("own login: %s" % why)
+        raise (LimitsHeld if person else LimitsSpent)("own login: %s" % why)
 
 
 def _builder_limits_gate(wt):
@@ -535,6 +554,10 @@ def preflight(wt, model):
                 return ("agy native sign-in does not match wharf-runs/agy-domain"
                         if who.strip().rstrip(".").rpartition("@")[2].lower() != domain
                         else "agy native sign-in (%s) does not match picked login %s" % (who.strip().rstrip("."), email))
+    except LimitsSpent as ex:
+        # the login's own reading says spent (account-drain S5): dispatch reads these words and skips this host the
+        # hour, as a pick past its limits, or the only host it is pinned to re-claims it at every sweep until the reset
+        return "agy pre-flight: %s%s" % (PREFLIGHT_LIMIT, ex)
     except (Error, OSError, ValueError, subprocess.TimeoutExpired) as ex:
         return "agy pre-flight: %s" % ex
     return None

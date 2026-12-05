@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The vendor steer (account-drain S5): a Codex or Antigravity build stopped on a usage limit (agy's own login judged
+  spent on a ceiling, lock or cooldown, `agybuild.LimitsSpent`, or the vendor's own spent-plan words in a failed turn: vendorlib's `LimitStop`) ends `limit` and goes back to the queue with its
+  work kept, no failure retry spent (before any turn: the launcher's exit 4 hand-back); the host that met it skips it an
+  hour, a ledger job too (a `wait` settle), and a held-here pin stays. A limit before any turn (agy's pre-flight words
+  `usage limit:`, or the launch's `limit` outcome) skips its host the hour, pinned there or not, as a pick past its
+  limits does. `dispatch-queue requeue --why limit|login` puts a confidential scope's own
+  run back into its scope's shared store, claimable by its berths alone (a scope with no shared store is left); a torn registry re-queues nothing and says so.
+  `drain put` takes the plan's `vendors` (a weight per vendor, ¼ to 4). buildercoin multiplies the owner's odds by the
+  published weight under lighthouse/drain `mode=on`, logs it alone in `advise` (a `steer` row in drain.jsonl), weighs 1
+  under `off` or with no fresh copy; the fire path records the weight in force (`steer` in the arm), and `buildercoin.py
+  steer` prints what a draw would read.
 - `yard-node up` (`node-open-clones`): `up_clones` and `expansion` now add open-scope repos that no tenant of the
   tenants file holds beside the owner tenant's open-scope repos, still gated by `repo_host_policy` and excluding
   confidential scopes (logins-fenced included), `hosts: []` and repos held by another tenant. The tenancy handover

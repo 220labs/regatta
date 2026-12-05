@@ -3,7 +3,8 @@
 # the scope's own repos, whose origin holds the scope's queue ref, so any of the scope's berths claims what any host of
 # the scope put — a putting host that is down, full or claims only force work never holds it. Cases: a scope's entry
 # put on one host and claimed by its berth; never by a host off the berths, never under a torn registry; a spawn and a
-# finish the same; an existing queue-local folder moved once; `dispatch --queue` naming a scope with no shared store.
+# finish the same; an existing queue-local folder moved once; `dispatch --queue` naming a scope with no shared store;
+# a scope's run stopped on a usage limit back in its own store (account-drain S5, R18).
 # Run by test_queue.sh. Scratch HOME, bare repos as every origin, a stand-in launchctl; every name is synthetic.
 #   bash modules/wharf-runs/tests/test_scope_queue.sh
 set -u
@@ -1818,6 +1819,89 @@ check "$(sget vault--lp1 state prefer_off)" "queued None" "an account that crash
 tclaim 3 farbox
 check "$(sget vault--lp1 prefer_off | grep -cE '^[0-9]+$')" "1" "  no login of the tenant there (exit 3): its own pass lets go of the preference"
 reg "$VK"
+
+echo "account-drain S5 (R18): a scope's run stopped on a usage limit goes back to its scope's own store, for its berths alone"
+cat > "$T/srq.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, json, os, subprocess, sys, time
+from pathlib import Path
+l = m.SourceFileLoader("dq", sys.argv[1]); q = u.module_from_spec(u.spec_from_loader("dq", l)); l.exec_module(q)
+vr, topic, why, T = sys.argv[2], sys.argv[3], sys.argv[4], Path(sys.argv[5])
+br = "claude/laptop/2026-11-16-" + topic
+wt = T / ("wt-" + topic)
+subprocess.run(["git", "-C", vr, "worktree", "add", "-q", str(wt), br], check=True, capture_output=True)
+h, sid, t = q.host_name(), "s-%s-0000" % topic, q.now()
+store, _ = q.route(vr, br, vr)
+k = q.key_of(str(Path(vr).resolve()), br)
+store.do([{"op": "set", "key": k, "fields": {"state": "running", "running_on": h, "claimed_by": h, "claimed_at": t - 700,
+                                             "seen_at": t - 60, "session": sid}}], "seed")
+open(wt / "f", "a").write("half of it, uncommitted\n")
+brief = "docs/handoff/2026-11-16-%s.md" % topic
+(wt / "docs/handoff").mkdir(parents=True, exist_ok=True)
+(wt / brief).write_text("# %s\n\nTier: worker\n\nBuild it.\n" % topic)
+st = {"session": sid, "branch": br, "repo": vr, "topic": topic, "wt": str(wt), "brief": brief, "started": t - 600,
+      "model": "opus-x", "effort": "high", "prio": "normal", "depth": 1, "pid": 1, "proc_start": "x", "mode": "rc"}
+d = q.logdir() / "run-seed-runs"; d.mkdir(parents=True, exist_ok=True)
+path = str(d / ("%s.json" % topic)); json.dump(st, open(path, "w"))
+real = q.rc_mod()
+class RC:
+    def __getattr__(self, n):
+        return getattr(real, n)
+    def live(self, reap=True):
+        return [(path, json.load(open(path)))]
+    def warm(self, s):
+        return why == "lid"
+    def parked(self, s):
+        return why == "lid"
+    def limit_turn(self, s, rec=None):
+        return {"text": "You've hit your 5-hour limit", "at": t, "uuid": "stop"}
+    def last_answer(self, s, record=None):
+        return "Half built."
+    def end_run(self, p, s, reason):
+        cur = json.load(open(p)); cur.update(ended=int(time.time()), end_reason=reason); json.dump(cur, open(p, "w"))
+        return 0
+q.rc_mod = lambda: RC()
+if os.environ.get("SRQ_TORN"):
+    open(os.environ["CLAUDE_REPOS_JSON"], "w").write('{"repos": {}, "scopes": {"vault": ')
+rc = q.main(["requeue", "--all", "--host", h, "--why", why, "--launchctl", sys.argv[6]])
+print("RC %s" % rc)
+print("ENDED %s" % bool(json.load(open(path)).get("ended")))
+PY
+srq() { DISPATCH_HOST=buildbox python3 "$T/srq.py" "$QB" "$VR" "$@" "$T" "$T/launchctl" > "$T/srq.out" 2>&1; }
+reset; branch "$VR" lim1
+enq laptop "$VR" lim1
+srq lim1 limit
+has "$T/srq.out" "RC 0" "a berth's run of the scope stopped on a limit: requeued"
+has "$T/srq.out" "queued again for its scope's berths, in the scope's own store" "  said so"
+check "$(sget vault--lim1 state from running_on requeued_from)" "queued laptop None buildbox" "  its entry queued again in the scope's own store, stamped requeued_from"
+check "$(fget vault--lim1 state)" "" "  never on the fleet's ref"
+check "$("${SGIT[@]}" show "refs/regatta/queue:queue/vault--lim1.json" | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin).get("refused_by") or {}))')" "[]" "  no skip: a limit stop's own berth may take it back"
+check "$(git --git-dir="$T/vault.git" log -1 --format=%s claude/laptop/2026-11-16-lim1 | cut -c1-8)" "Requeue:" "  the run's work kept on its branch on the scope repo's origin"
+claim_as laptop; claim_as otherbox
+check "$(sget vault--lim1 state claimed_by)" "queued None" "  a host off the berths never claims it back"
+claim_as buildbox
+check "$(sget vault--lim1 state claimed_by)" "claimed buildbox" "  the scope's berth does"
+
+reset; branch "$VR" lim2
+enq laptop "$VR" lim2
+SRQ_TORN=1 srq lim2 limit
+reg "$VK"
+has "$T/srq.out" "left lim2 (vault): the scope registry does not read — re-queued nothing" "a torn registry re-queues nothing, and says so"
+has "$T/srq.out" "ENDED False" "  the run is not ended"
+check "$(sget vault--lim2 state running_on)" "running buildbox" "  its entry left as it was"
+check "$(fget vault--lim2 state)" "" "  and nothing on the fleet's ref"
+
+reset; branch "$VR" lim3
+enq laptop "$VR" lim3
+srq lim3 lid
+has "$T/srq.out" "confidential — a scope's queue is never requeued from here (only a limit or sign-out stop" "a lid's requeue leaves a scope's run where it is"
+check "$(sget vault--lim3 state)" "running" "  its entry still running"
+
+reset; reg ""; branch "$VR" lim4
+enq laptop "$VR" lim4
+srq lim4 limit
+reg "$VK"
+has "$T/srq.out" "confidential — a scope's queue is never requeued from here (its scope has no shared store: queue_repo)" "a scope with no shared store (this host's queue-local folder): its run is left, saying why"
+has "$T/srq.out" "ENDED False" "  never ended with no outbox a sweep could replay its op from"
 
 echo
 [ "$fails" = 0 ] && echo "scope-queue: all passed" || echo "scope-queue: $fails failed"

@@ -74,6 +74,17 @@ in its transcript — `never_started: true`, a row trim drops from every tally a
 -p`) has no start to watch: its row is written at its start, `never_started` null, read as started; so is a row from
 before this rule. A vendor run's end row (run_vendor's, written only after a turn) says `never_started: false`.
 
+The steer (account-drain S5, docs/account-drain-2026-11-25.md): the desk's plan publishes a weight per vendor (lighthouse's
+`drain plan`: needed ÷ achieved over its draining logins, ¼ to 4, expiring at that vendor's reset), which every host's
+sweep copies into the log dir (`drain-copy.json`). Where a run is drawn, under lighthouse/drain `mode=on`, each arm's
+weight is the owner's times its agent's (every arm scaled by 100, so the roll stays whole; an owner's 0 stays 0, and a
+vendor with no entry keeps ×1); under `advise` the draw's line and one `steer` row in drain.jsonl (per mode and weights
+each 15 minutes) say what it would apply, and the owner's odds roll; either is said and logged only where the weights
+move that roll (a kept step, a forced coin, or a roll whose weighed arms share one multiplier logs nothing); `off`, no copy, a torn copy, a plan over two hours
+old or ahead of the clock, or an entry past its reset weighs every vendor 1. Where it fires, `arm --repo` reads it again
+into the record's arm (`steer`: {mode, weight}); a 0 there is the owner's alone, as before. A kept step's arm is not
+rolled, so the steer never moves it.
+
 One arm per step (coin-fixes, the owner's case: agy-own-user drew Sonnet, ended idle, and the step's next run drew Opus).
 A step is a branch's run from its brief until a `--next` opens the next one; every other start of the branch — dispatch's
 own retry, helm's, a requeue, a re-dispatch (the ask road's resume), another host's claim — runs the arm the step's first
@@ -120,6 +131,7 @@ registry key, never a path. trim reads every host's rows by its own road (trimli
     buildercoin.py odds [--size gpt-big|gpt-mid]   # stdout: the limit's odds as the draw reads them (`regatta limit`'s trial read); exit 2 refused
     buildercoin.py grammar              # stdout: WORD_GRAMMAR, the one grammar of the word
     buildercoin.py override             # stdout: `claude` when the owner's draw-override lets a vendor draw become Opus, else `none`
+    buildercoin.py steer                # stdout: {mode, weights, why}: the vendor weights a draw here would read (S5)
 
 Exit 0, or 1 for a word or brief that does not read (or an arm the window or fence refuses at fire time); dispatch
 reads any non-zero, an uncaught error's 1 included, as no arm.
@@ -135,6 +147,8 @@ import re
 import signal
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -334,6 +348,137 @@ def _read_odds(key=ODDS_KEY, default=ODDS_DEFAULT):
     if named is None:
         return None, None, "%s says %r, not `opus-high=W,sonnet-high=W,argon-high=W` (whole weights)" % (key, text[:60])
     return tuple(named.get(x[0], 0) for x in ARMS), named_text(named), "%s %s" % (key, named_text(named))
+
+
+# ---- the steer (account-drain S5, docs/account-drain-2026-11-25.md: "The walk, the steer and the backlog seam") ----
+# The desk's plan carries a weight per vendor (lighthouse's drain plan: needed ÷ achieved over its draining logins, within
+# ¼ to 4, expiring at that vendor's reset); every host's sweep copies it into the log dir (dispatch-queue's drain copy).
+# Under lighthouse/drain's mode `on` each arm's weight here is the owner's times its vendor's (an owner's 0 stays 0); in
+# `advise` the draw logs the weights it would apply and draws by the owner's odds; `off`, an absent, torn, stale or
+# expired copy, or a vendor with no entry is 1. No git and no registry read in a draw: the copy and the mode line only.
+STEER_COPY = "drain-copy.json"
+STEER_MAX_AGE = 2 * 3600     # s: a plan published longer ago steers nothing (account's DRAIN_PLAN_MAX_AGE)
+STEER_SKEW = 600             # s: a plan stamped this far ahead of this host's clock still reads
+STEER_BOUNDS = (0.25, 4.0)
+STEER_LOG_GAP = 15 * 60      # s: one `steer` row in drain.jsonl per mode and weights in this long
+STEER_LOG_TAIL = 262144
+STEER_TIMEOUT = 20           # s for account's drain-mode
+_STEER = []
+
+
+def drain_mode():
+    """(mode, why) of this host's lighthouse/drain line, as account's `drain-mode` reads it (one reader, the trial
+    `regatta limit` runs); a line, a tool or a call that does not answer is `off` (R6: it only widens)."""
+    tool = os.environ.get("BUILDERCOIN_ACCOUNT") or os.path.join(os.path.dirname(os.path.dirname(HERE)), "lighthouse", "bin", "account")
+    if not os.path.isfile(tool):
+        tool = str(common.tool("account") or "")
+    if not tool:
+        return "off", "no account tool here"
+    try:
+        r = subprocess.run([sys.executable, tool, "drain-mode"], capture_output=True, text=True, timeout=STEER_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "off", "account drain-mode did not answer (%s)" % type(e).__name__
+    m = re.fullmatch(r"mode=(on|advise|off)", (r.stdout or "").strip())
+    if r.returncode or not m:
+        return "off", "lighthouse/drain does not read (%s)" % ((r.stderr or "").strip().splitlines() or ["exit %d" % r.returncode])[-1][:120]
+    return m.group(1), "lighthouse/drain mode=%s" % m.group(1)
+
+
+def steer_copy(now=None):
+    """({agent: weight}, why) of the desk's plan as this host's sweep copied it: {} with why for none, a torn or stale
+    copy, or one stamped ahead; an entry past its reset or whose weight is outside STEER_BOUNDS is left out (1)."""
+    now = time.time() if now is None else now
+    try:
+        d = json.loads((Path(common.LOG_DIR) / STEER_COPY).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, "no copy of the desk's plan here"
+    except Exception as e:   # noqa: BLE001  # cq: broad-except a copy that does not read steers nothing
+        return {}, "the plan's copy does not read (%s)" % type(e).__name__
+    plan = d.get("drain") if isinstance(d, dict) else None
+    if not isinstance(d, dict) or d.get("torn"):
+        return {}, "the plan's copy is torn"
+    if not isinstance(plan, dict) or plan.get("v") != 1 or isinstance(plan.get("at"), bool) \
+            or not isinstance(plan.get("at"), (int, float)):
+        return {}, "no plan in the copy" if plan is None else "the plan does not read"
+    if now - plan["at"] < -STEER_SKEW:
+        return {}, "the plan is stamped ahead of this host's clock"
+    if now - plan["at"] > STEER_MAX_AGE:
+        return {}, "the plan is %d min old" % ((now - plan["at"]) // 60)
+    vens = plan.get("vendors")
+    if not isinstance(vens, dict):
+        return {}, "the plan carries no vendor weights" if vens is None else "the plan's vendors do not read"
+    out = {}
+    for k, e in vens.items():
+        w, end = (e or {}).get("weight") if isinstance(e, dict) else None, (e or {}).get("resets") if isinstance(e, dict) else None
+        if (k in AGENT_NEED or k == "claude") and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (w, end)) \
+                and STEER_BOUNDS[0] <= w <= STEER_BOUNDS[1] and end > now:
+            out[k] = float(w)
+    return out, "the desk's plan of %s" % time.strftime("%H:%M", time.localtime(plan["at"]))
+
+
+def steer_weights():
+    """(weights {agent: w}, mode, why), read once a process: the copy first (steer_copy), and only where it holds a
+    weight the mode line (no account call on a host with no plan); `off` (mode off, or a line that does not read)
+    weighs every vendor 1 ({}), `advise` and `on` keep the weights, which only `on` applies."""
+    if not _STEER:
+        w, cwhy = steer_copy()
+        if not w:
+            _STEER.append(({}, "off", cwhy))
+        else:
+            mode, why = drain_mode()
+            _STEER.append(({} if mode == "off" else w, mode, "%s; %s" % (why, cwhy)))
+    return _STEER[0]
+
+
+def steered(weights, steer):
+    """WEIGHTS (whole numbers) with each arm's times its agent's steer weight, every arm scaled by 100 so the roll stays
+    whole: an owner's 0 stays 0, and an arm whose agent has no weight keeps its share (×1)."""
+    return tuple(w * int(round(100 * steer.get(ARMS[i][3], 1.0))) for i, w in enumerate(weights))
+
+
+def steer_moves(weights, steer):
+    """Whether STEER changes the roll of WEIGHTS: two arms the roll weighs carry different multipliers (a uniform one,
+    a confidential draw's Claude arms alone, changes no arm's odds)."""
+    return len({int(round(100 * steer.get(ARMS[i][3], 1.0))) for i, w in enumerate(weights) if w}) > 1
+
+
+def steer_note(steer, mode):
+    """The draw line's word for the steer: what it applied (`on`) or would apply (`advise`)."""
+    if mode == "off" or not steer:
+        return ""
+    ws = " ".join("%s×%s" % (k, ("%g" % v)) for k, v in sorted(steer.items()))
+    return "; steer %s: %s" % ("applied" if mode == "on" else "advise, not applied", ws)
+
+
+def steer_log(steer, mode):
+    """A `steer` row in the log dir's drain.jsonl (account's log_once shape: one lock over the tail read and the append),
+    unless one with the same mode and weights stands within STEER_LOG_GAP; nothing in `off` or with no weight. Names no
+    repo. Never raises: the draw has decided."""
+    if mode == "off" or not steer:
+        return
+    try:
+        p = Path(common.LOG_DIR) / "drain.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        weights = {k: steer[k] for k in sorted(steer)}
+        with open(p, "a+b") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            at = int(time.time())
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - STEER_LOG_TAIL))
+            for line in reversed(f.read().decode("utf-8", "replace").splitlines()):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and r.get("kind") == "steer" and r.get("mode") == mode and r.get("weights") == weights
+                        and isinstance(r.get("at"), (int, float)) and abs(at - r["at"]) < STEER_LOG_GAP):
+                    return
+            f.seek(0, os.SEEK_END)
+            f.write((json.dumps({"kind": "steer", "at": at, "host": common.host_name(), "mode": mode,
+                                 "applied": mode == "on", "weights": weights}) + "\n").encode("utf-8"))
+    except Exception:   # noqa: BLE001  # cq: broad-except the row is a log; the draw has decided
+        pass
 
 
 def road_weights(weights, at_draw=False):
@@ -710,6 +855,14 @@ def _draw(primary, needs=(), pin="", brief_class="", origin="", branch="", fresh
         rolled = tuple(w if ARMS[i][3] == "claude" else 0 for i, w in enumerate(rolled))
     if not sum(rolled):
         return None, "builder rotation off: %s weighs only arms with no road in dispatch yet" % ODDS_KEY
+    # S5's steer: `on` multiplies each arm by its vendor's published weight (an owner's 0 stays 0, never a positive
+    # arm to 0: the weights are ¼ to 4); `advise` logs what it would apply and rolls the owner's odds. Said and logged
+    # only where it moves this roll (two arms the roll weighs carry different weights) and a roll is made (no kept
+    # step, no forced coin)
+    steer, smode, _ = steer_weights()
+    moved = smode != "off" and steer_moves(rolled, steer)
+    if smode == "on" and moved:
+        rolled = steered(rolled, steer)
     step, said = ("new", "; a --next: a new step, its own coin") if fresh else (None, "")
     if branch and not fresh:
         # one arm per step: a run of a step that already started on an arm runs that arm again, never a fresh coin.
@@ -721,6 +874,9 @@ def _draw(primary, needs=(), pin="", brief_class="", origin="", branch="", fresh
     forced = forced if forced in [str(i) for i in range(len(ARMS))] else None
     if forced and not weights[int(forced)]:
         forced = None  # even a test pin cannot draw an arm the owner's odds weigh 0 (a road-less one it may: its fallback)
+    snote = steer_note(steer, smode) if moved and not forced else ""
+    if snote:
+        steer_log(steer, smode)
     coin = int(forced) if forced else coin_of(random.SystemRandom().randrange(sum(rolled)), rolled)
     name, agent, note = ARMS[coin][0], ARMS[coin][3], ""
     if agent != "claude":
@@ -734,8 +890,8 @@ def _draw(primary, needs=(), pin="", brief_class="", origin="", branch="", fresh
             name, note = ARMS[0][0], " — fallback to %s: %s" % (ARMS[0][0], fb)
         else:
             note = " — builder host %s fresh" % host
-    return ("%s:%d:%s:%d" % (name, coin, end.isoformat(), bool(forced)), step), "%s; odds %s; coin %d: %s%s%s%s" % (
-        why, otext, coin, ARMS[coin][0], " (forced)" if forced else "", note, said)
+    return ("%s:%d:%s:%d" % (name, coin, end.isoformat(), bool(forced)), step), "%s; odds %s%s; coin %d: %s%s%s%s" % (
+        why, otext, snote, coin, ARMS[coin][0], " (forced)" if forced else "", note, said)
 
 
 def arm_of(word):
@@ -955,6 +1111,7 @@ def main(argv):  # cq: long-function one argparse table naming every verb
     sub.add_parser("specced"); sub.add_parser("rotates"); sub.add_parser("grammar")
     od = sub.add_parser("odds"); od.add_argument("--size", choices=sorted(SIZE_KEYS))
     sub.add_parser("override")
+    sub.add_parser("steer")
     n = sub.add_parser("need"); n.add_argument("word")
     fb = sub.add_parser("fallback"); fb.add_argument("word")
     k = sub.add_parser("keeps"); k.add_argument("word"); k.add_argument("size")
@@ -979,6 +1136,10 @@ def main(argv):  # cq: long-function one argparse table naming every verb
         return 0
     if a.cmd == "override":
         print("claude" if claude_override() else "none")
+        return 0
+    if a.cmd == "steer":
+        w, mode, why = steer_weights()
+        print(json.dumps({"mode": mode, "weights": w, "why": why}, sort_keys=True))
         return 0
     if a.cmd == "odds":
         # `regatta limit`'s trial read: the value back as the draw reads it, or exit 2, refused (never 1: a crash)
@@ -1039,6 +1200,14 @@ def main(argv):  # cq: long-function one argparse table naming every verb
             # and a confidential scope's never leaves for another vendor (G3), whatever word it carries
             if arm["agent"] != "claude" and (not has_road(arm["agent"]) or fields.get("confidential")):
                 arm = arm_of(fallback_word(a.word))
+            # S5: the steer read where it fires too, into the record's arm: {mode, weight} of the drawn coin's vendor, in
+            # force at fire, only where it could weigh this word's roll (the owner's odds give two weighed arms different
+            # weights) and the word is no forced coin, a fallback or a confidential scope's; `off` records nothing. A kept
+            # step's word was drawn earlier: its record says the weight at fire, not the draw's
+            steer, smode, _ = steer_weights()
+            if (smode != "off" and not arm.get("forced") and not arm.get("fallback") and not fields.get("confidential")
+                    and steer_moves(road_weights(w, True), steer)):
+                arm = dict(arm, steer={"mode": smode, "weight": steer.get(ARMS[arm["coin"]][3], 1.0)})
         print(arm["model"], arm["effort"], word_of(arm), json.dumps(arm, separators=(",", ":")))
         return 0
     if a.cmd == "keeps":
