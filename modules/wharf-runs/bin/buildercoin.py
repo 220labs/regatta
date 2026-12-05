@@ -116,7 +116,7 @@ registry key, never a path. trim reads every host's rows by its own road (trimli
                                         # it has one; stderr: why (only with the key file there); a vendor arm's
                                         # builder host must meet the run's own needs and pin; --branch keeps the
                                         # step's arm, --fresh (a --next) draws a new step's own
-    buildercoin.py arm WORD [--repo R]  # stdout: "<model> <effort> <word> <record json>"; exit 1, why on stdout, for a
+    buildercoin.py arm WORD [--repo R] [--brief-class C]  # stdout: "<model> <effort> <word> <record json>"; exit 1, why on stdout, for a
                                         # word that does not read, or with R: the key's window closed today, R fenced, or
                                         # the drawn arm's weight 0; with R, a vendor arm with no road here is its Opus word
     buildercoin.py row WORD --repo R --branch B --topic T --session S [--account A] [--queue Q] [--brief CLASS]
