@@ -85,6 +85,15 @@ check "$(slots other-host)" 2 "  and another host still reads the config's *:2"
 check "$(lines wharf-runs/check-slots)" "host-a:4 *:2" "  the core's config_lines merges the same"
 
 echo "limit: the other readers"
+# finish-linger (finish-two-phase S1): check --linger is its trial reader, plain whole minutes from 0, 240 at most
+"$L" limit set --why t wharf-runs/finish-linger host-a:45 > /dev/null 2>&1
+check "$?:$("$W/bin/check" --linger)" "0:45" "set finish-linger 45, including its trial read: check --linger reads it"
+for v in 045 241 soon -1; do
+  "$L" limit set --why t finish-linger "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "finish-linger refuses $v"
+done
+"$L" limit unset --why t finish-linger host-a > /dev/null 2>&1
+check "$("$W/bin/check" --linger)" 30 "unset finish-linger: check --linger reads the default 30"
 check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" none "own-cap absent: no own ceiling"
 "$L" limit set --why t wharf-runs/own-cap 4 --on host-a > "$T/own-cap.out" 2>&1
 check "$?" 0 "set own-cap 4 --on host-a, including its trial read"

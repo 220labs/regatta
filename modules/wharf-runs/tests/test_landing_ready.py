@@ -2053,6 +2053,80 @@ class LandingReadyTests(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         return out.getvalue()
 
+    def checked_fixture(self):
+        head = self.git("rev-parse", "HEAD")
+        path, _, repo = br.where(self.wt, "finish")
+        first, why = br.append(self.wt, self.branch, "reviewed round",
+                               "round 1 found=0 fixed=0 left=0 source=finish session=builder")
+        self.assertTrue(first, why)
+        record = dict(branch=self.branch, repo=repo, project="repo", phase="finish", session="builder",
+                      tip=head, ended=int(time.time()), outcome=br.REVIEWED, rounds=[dict(round=1, trailer=first)])
+        br.save(path, record)
+        self.assertTrue(br.log(record, path))
+        summary = self.t / "checked-green"
+        summary.mkdir()
+        (summary / "summary").write_text("DONE 1/1\n")
+        (summary / ".check-run.json").write_text(json.dumps(dict(head=head, partial=None, dirty=False)))
+        return path, record, summary, first
+
+    def checked_race(self, fallback=False):
+        path, record, summary, first = self.checked_fixture()
+        log = Path(os.environ["BUILD_REVIEW_LOG"])
+        prior_log = log.read_text()
+        read_trailers = br.trailers
+        raced = []
+
+        def append_after_read(wt, tip):
+            rows = read_trailers(wt, tip)
+            if tip == first and not raced:
+                sha, why = br.append(wt, self.branch, "another session's armed round",
+                                     "round 2 found=5 fixed=0 left=5 armed=A source=finish session=other")
+                self.assertTrue(sha, why)
+                raced.append(sha)
+            return rows
+
+        sync = patch.object(br, "sync_ref", return_value=(None, "origin did not answer")) if fallback else contextlib.nullcontext()
+        out = io.StringIO()
+        with sync, patch.object(br, "trailers", side_effect=append_after_read), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = br.main(["checked", str(self.wt), "--phase", "finish", "--summary", str(summary)])
+        self.assertEqual(len(raced), 1, "the stop was not appended after the inspected read")
+        self.assertEqual(rc, 2, out.getvalue())
+        self.assertIn("moved since its stop was judged", out.getvalue())
+        self.assertEqual(br.load(path), record)
+        self.assertEqual(log.read_text(), prior_log)
+        self.assertEqual(self.git("rev-parse", br.round_ref(self.branch)), raced[0])
+        self.assertEqual(br.ref_stop(self.wt, self.branch)[0], 2)
+
+    def test_checked_keeps_a_stop_appended_after_its_judgment(self):
+        self.checked_race()
+
+    def test_checked_keeps_a_stop_after_a_local_fallback_judgment(self):
+        self.checked_race(fallback=True)
+
+    def test_checked_completes_when_its_inspected_ref_stays_put(self):
+        path, _, summary, _ = self.checked_fixture()
+        self.run_review("checked", str(self.wt), "--phase", "finish", "--summary", str(summary))
+        self.assertEqual(br.load(path)["outcome"], "clean")
+        self.assertEqual(br.ref_stop(self.wt, self.branch)[0], 0)
+
+    def test_checked_accepts_a_whole_run_with_every_command_out_of_scope(self):
+        path, _, summary, _ = self.checked_fixture()
+        (summary / 'summary').write_text('SKIP bash suite.sh — outside the scope\nDONE 0/0\n')
+        self.run_review('checked', str(self.wt), '--phase', 'finish', '--summary', str(summary))
+        self.assertEqual(br.load(path)['outcome'], 'clean')
+        self.assertEqual(br.ref_stop(self.wt, self.branch)[0], 0)
+
+    def test_zero_count_run_still_requires_whole_clean_metadata_and_no_unrun(self):
+        _, _, summary, _ = self.checked_fixture()
+        meta = json.loads((summary / '.check-run.json').read_text())
+        for changes, prefix in ((dict(partial='--only suite.sh'), ''), (dict(dirty=True), ''),
+                                (dict(head='missing'), ''), ({}, 'UNRUN bash suite.sh\n')):
+            with self.subTest(changes=changes, prefix=prefix):
+                (summary / 'summary').write_text(prefix + 'DONE 0/0\n')
+                (summary / '.check-run.json').write_text(json.dumps(dict(meta, **changes)))
+                self.assertFalse(br.green_run(str(summary))[0])
+
     def end_clean(self, real_plan=False, outcome="clean"):
         self.prepare()
         self.reviewed = self.git("rev-parse", "HEAD")

@@ -54,7 +54,7 @@ if kind == 'git':
         here = subprocess.check_output([os.environ['CI_REAL_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
         # the head check judged, by its sha: a commit made during a retry's pause is never pushed
         if a != ['push', 'origin', here + ':refs/heads/claude/test/check-ci']: invalid()
-        if d.get('push_refused'):
+        if d.get('push_refused') or (d.get('refuse_second_push') and d.get('pushed')):
             print('remote with ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr)
             sys.exit(1)
         d['pushed'] = True
@@ -74,6 +74,14 @@ if a[:1] == ['api'] and len(a) == 2 and a[1].startswith('repos/example/checks/')
                          labels=['self-hosted'], steps=[dict(name='Set up job')])
     if path.startswith('actions/jobs/'):
         i = path.rsplit('/', 1)[1]
+        if d.get('kill_at_job'):
+            # an outside kill while a red's jobs are read, once ci-local-passed stands (or a few seconds, when the
+            # helper withdrew it first): its caller is the helper
+            import signal, time as _t
+            for _ in range(30):
+                if os.path.exists(d['kill_at_job']): break
+                _t.sleep(0.2)
+            os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
         emit(jobs.get(i, ran(i))); sys.exit(0)
     if path.startswith('actions/runs/') and path.split('/')[2].isdigit() and path.count('/') == 2:
         r = path.split('/')[2]
@@ -121,7 +129,7 @@ elif a[:5] == ['pr', 'edit', '17', '--add-label', 'hold']:
     if len(a) != 5:
         if len(a) != 7 or a[5] != '--body-file' or not Path(a[6]).is_file(): invalid()
         if d.get('body_refused'): sys.exit(1)
-    if d.get('label_refused'): sys.exit(1)
+    if d.get('label_refused') or (d.get('hold_refused_after_push') and d.get('pushed')): sys.exit(1)
     if len(a) == 7: d['body'] = Path(a[6]).read_text().strip()
     d.update(held=True, labels=[dict(name='hold')]); save()
 elif a == ['pr', 'ready', '17']:
@@ -155,6 +163,9 @@ elif a == ['pr', 'view', '17', '--json', 'headRefOid,state']:
     moved = d.get('moved') or (d.get('moved_after') and d['views'] >= 2)
     emit(dict(headRefOid='other-head' if moved else remote_head, state='OPEN'))
 elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
+    if d.get('kill_helper') and d.get('pushed'):
+        # an outside kill of the helper (the low-memory killer) once the head is pushed: its caller is the helper
+        import signal; os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
     if d.get('checks_error') or d.get('checks_errors', 0) > d.get('errs', 0):
         d['errs'] = d.get('errs', 0) + 1; save()
         print('HTTP 503 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
@@ -428,6 +439,7 @@ if os.environ.get('CI_WAIT_SEEN'):
     while not Path(os.environ['CI_WAIT_SEEN']).exists():
         assert time.monotonic() < deadline, 'CI did not wait beside gate'
         time.sleep(0.01)
+time.sleep(float(os.environ.get('GATE_SLEEP', '0')))
 sys.exit(int(os.environ.get('GATE_RC', '0')))
 ''')
         (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
@@ -1309,6 +1321,18 @@ First step description.
         self.assertEqual(tick, 60)   # two probes a minute apart confirm it, never the window
         self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
 
+    def test_dirty_under_ci_pending_keeps_its_fallback(self):
+        # a PR reading DIRTY runs no CI: under --ci-pending no verdict is owed on it, so never PENDING (finish-two-phase S1)
+        moved = self.main_commit()
+        self.set_state(pr=True, ready=True, dirty=True, main_moves_to=moved)
+        self.env['CHECK_CI_PENDING'] = '600'
+        m = self.ci_module()
+        rc, _ = self.run_main(m, minutes='2')
+        self.assertEqual(rc, 75)
+        self.assertIn('PR #17 reads DIRTY', (self.out / 'ci-unavailable').read_text())
+        self.assertTrue((self.out / 'ci-pushed').exists(), 'the DIRTY read came after the push: the case reaches the rule')
+        self.assertNotIn('PENDING', (self.out / 'summary').read_text() if (self.out / 'summary').exists() else '')
+
     def test_dirty_in_the_wait_merges_main_into_a_build_pr(self):
         # a build's PR (check's mark) whose main moved while it waited: main merged (its own road; a rebase would
         # rewrite the checkpoints prepare proves), pushed plainly, and the new head's CI answers
@@ -1541,6 +1565,390 @@ First step description.
     def test_ci_wait_usage(self):
         p = self.run_check('--ci-wait', '-1')
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    # --ci-pending (finish-two-phase S1): the window is CHECK_PENDING_SECONDS here, as minutes are too long for a case
+    def pending_rows(self, **kw):
+        self.set_state(pr=True, rows=[('pending', ''), ('pending', '')], **kw)
+
+    def slow_local(self, seconds):
+        (self.wt / 'local.sh').write_text('echo ran >> "$LOCAL_MARK"\nsleep %d\necho done >> "$LOCAL_MARK"\n' % seconds)
+        self.g('add', '.'); self.g('commit', '-qm', 'a slow local line')
+
+    def test_ci_pending_ends_pending_after_the_linger(self):
+        self.env['CHECK_PENDING_SECONDS'] = '5'
+        self.pending_rows()
+        t0 = time.monotonic()
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertLess(time.monotonic() - t0, 60, 'the window, never --ci-wait')
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        # the why is the window's, or a gh read the window cut short on a loaded runner: PENDING either way
+        self.assertTrue(last.startswith('PENDING CI — '), last)
+        self.assertTrue(last.endswith(": local inputs passed, the verdict on head %s (on origin, its PR open) is owed"
+                                      % self.g('rev-parse', 'HEAD')[:12]), last)
+        self.assertEqual((self.out / 'ci-pushed').read_text().strip(), self.g('rev-parse', 'HEAD'), 'the pushed head said')
+        self.assertNotIn('falling back', p.stdout)
+        self.assertNotIn('FAILED', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertFalse((self.root / 'slots').exists(), 'no check slot while CI can answer')
+        self.assertIn(['git', 'push', 'origin', self.g('rev-parse', 'HEAD') + ':refs/heads/claude/test/check-ci'],
+                      self.events())
+        # a green inside the window is today's DONE, and 0 turns the flag off: the window is --ci-wait's again (a wide
+        # window here: a whole green run outlasts 5 s on a loaded host)
+        self.set_state(pr=True)
+        self.env['CHECK_PENDING_SECONDS'] = '60'
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
+        self.env.pop('CHECK_PENDING_SECONDS')
+        self.pending_rows()
+        p = self.run_check('--ci-pending', '0', '--ci-wait', '0')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('falling back to local check', p.stdout)
+        self.assertTrue((self.root / 'local').exists())
+
+    def test_ci_pending_red_inside_the_linger_is_failed(self):
+        self.env['CHECK_PENDING_SECONDS'] = '30'
+        self.set_state(pr=True, red=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().splitlines()[-1].startswith('FAILED '))
+        self.assertNotIn('PENDING', p.stdout)
+        self.assertFalse((self.root / 'local').exists())
+        # a local input red with CI still pending: FAILED at the window, never PENDING
+        self.publish_gate()
+        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='3')
+        self.pending_rows()
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED a local input failed (python3 modules/helloworld/bin/helloworld check '
+                                        '. --ref HEAD), then CI could not answer'), last)
+        self.assertNotIn('PENDING', p.stdout)
+
+    def test_ci_pending_linger_stops_local_inputs_after_the_push(self):
+        # R1 bounds the helper's local inputs too: one still running at the window never earns a pass, even if
+        # CI already answered green. The fallback's window then interrupts without starting another input.
+        self.publish_gate()
+        gate = self.wt / 'modules/helloworld/bin/helloworld'
+        gate.write_text(gate.read_text().replace("time.sleep(float(os.environ.get('GATE_SLEEP', '0')))",
+                        "import signal\nsignal.signal(signal.SIGTERM, lambda *args: sys.exit(0))\n"
+                        "time.sleep(float(os.environ.get('GATE_SLEEP', '0')))"))
+        self.g('add', '.'); self.g('commit', '-qm', 'a gate that exits zero on TERM')
+        self.env.update(GATE_SLEEP='8', CHECK_PENDING_SECONDS='5')
+        for green in (False, True):
+            with self.subTest(green=green):
+                if green:
+                    self.set_state(pr=True, draft=True)
+                else:
+                    self.pending_rows(draft=True)
+                p = self.run_check('--ci-pending', '30')
+                self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+                summary = (self.out / 'summary').read_text()
+                self.assertTrue(summary.splitlines()[-1].startswith('INTERRUPTED '), summary)
+                self.assertIn('the local inputs did not pass before the window ended', summary)
+                self.assertNotIn('PENDING', summary)
+                self.assertNotIn('DONE', summary)
+                self.assertFalse((self.out / 'ci-local-passed').exists())
+                self.assertFalse((self.root / 'local').exists())
+
+    def test_ci_pending_refused_gh_after_the_push_is_pending(self):
+        self.env['CHECK_PENDING_SECONDS'] = '30'
+        # a draft: no green is looked for before the push, so the first checks read is the wait's, after it
+        self.set_state(pr=True, draft=True, checks_error=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertEqual((self.out / 'summary').read_text().splitlines()[-1],
+                         "PENDING CI — command refused: gh pr checks (exit 1): local inputs passed, the verdict on head "
+                         "%s (on origin, its PR open) is owed" % self.g('rev-parse', 'HEAD')[:12])
+        self.assertTrue(json.loads(self.state.read_text()).get('pushed'))
+        self.assertFalse((self.root / 'local').exists())
+        self.assertNotIn('falling back', p.stdout)
+        # refused before the push (a ready PR's green read, then the PR list): the head is not judged on GitHub, so the
+        # local line answers, inside the window
+        self.set_state(pr=True, checks_error=True)
+        p = self.local('--ci-pending', '30')
+        self.assertIn('(command refused: gh pr checks (exit 1))', p.stdout)
+        (self.root / 'local').unlink()
+        self.set_state(pr=True, offline=True)
+        p = self.local('--ci-pending', '30')
+        self.assertIn('(command refused: gh pr list (exit 1))', p.stdout)
+        self.assertIn("runs under --ci-pending's window", p.stdout)
+
+    def test_ci_pending_fallback_line_past_the_linger_is_pending(self):
+        self.slow_local(60)
+        self.env.update(CHECK_PENDING_SECONDS='10')
+        self.set_state(pr=True, offline=True)
+        t0 = time.monotonic()
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertLess(time.monotonic() - t0, 40, "check's trap stopped the script")
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith("PENDING 0/1 by the linger — 30 min since check started, while it ran bash "
+                                        "local.sh: the local line did not end; the verdict on head %s (not on origin: "
+                                        "its push was not seen) is owed" % self.g('rev-parse', 'HEAD')[:12]), last)
+        self.assertEqual((self.root / 'local').read_text(), 'ran\n', 'the script was stopped before its end')
+        self.assertEqual(list((self.root / 'slots').glob('slot-*')), [], 'the slot is given back')
+        # still waiting for a slot at the window: the same PENDING, its ticket dropped
+        slot = self.root / 'slots/slot-1'
+        slot.mkdir(parents=True)
+        (slot / 'start').write_text('Mon Jan 1 00:00:00 2024\n')
+        (slot / 'pid').write_text('%d\n' % os.getpid())
+        self.env.update(CHECK_SLOT_POLL='1', CHECK_PENDING_SECONDS='8')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertIn('PENDING 0/1 by the linger — 30 min since check started, waiting for a slot',
+                      (self.out / 'summary').read_text())
+        self.assertEqual(list((self.root / 'slots/queue').iterdir()), [])
+        self.assertTrue((slot / 'pid').exists(), "another holder's slot is left alone")
+
+    def test_ci_pending_red_in_the_fallback_line_is_failed_at_the_linger(self):
+        # a script that ended red, then the window stops the next one: a red, never PENDING (R1: "local inputs passed")
+        (self.wt / 'red.sh').write_text('exit 1\n')
+        (self.wt / 'AGENTS.md').write_text('- check: `bash red.sh && bash local.sh`\n')
+        self.slow_local(60)
+        self.env.update(CHECK_PENDING_SECONDS='10')
+        self.set_state(pr=True, offline=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith("FAILED 0/2, 1 red before the linger stopped the line — 30 min since check "
+                                        "started, while it ran bash local.sh; head "), last)
+        self.assertNotIn('PENDING', (self.out / 'summary').read_text())
+        self.assertEqual(list((self.root / 'slots').glob('slot-*')), [], 'the slot is given back')
+
+    def test_ci_pending_window_over_before_the_line_and_a_line_that_ends(self):
+        # the window ended while CI was asked: the fallback starts no script, and says so
+        self.env.update(CHECK_PENDING_SECONDS='0')
+        self.set_state(pr=True, offline=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertIn('PENDING 0/1 by the linger — 30 min since check started, the window ended before the local line '
+                      'began', (self.out / 'summary').read_text())
+        self.assertFalse((self.root / 'local').exists(), 'no script ran')
+        # a line that ends inside the window is its own verdict, the timer stopped with it
+        self.env.update(CHECK_PENDING_SECONDS='20')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+
+    def test_ci_pending_helper_killed_after_the_push_is_pending(self):
+        # the helper died (an outside kill) after it pushed with the PR open: no local line holding a slot
+        self.env['CHECK_PENDING_SECONDS'] = '30'
+        self.set_state(pr=True, draft=True, kill_helper=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertEqual((self.out / 'summary').read_text().splitlines()[-1],
+                         "PENDING CI — the helper could not answer (exit 137): the verdict on head %s (on origin, its "
+                         "PR open) is owed" % self.g('rev-parse', 'HEAD')[:12])
+        self.assertFalse((self.root / 'local').exists())
+
+    def test_ci_pending_helper_killed_before_its_local_inputs_passed_runs_them(self):
+        # killed while the publish gate still runs (red at its end): no PENDING, the line runs the inputs again (R1)
+        self.publish_gate()
+        self.env.update(GATE_RC='1', GATE_SLEEP='4', CHECK_PENDING_SECONDS='60')
+        self.set_state(pr=True, draft=True, kill_helper=True)
+        p = self.run_check('--ci-pending', '30')
+        summary = (self.out / 'summary').read_text()
+        self.assertNotIn('PENDING', summary)
+        self.assertIn('falling back', p.stdout)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse((self.out / 'ci-local-passed').exists())
+
+    def test_ci_pending_linger_before_the_local_inputs_passed_is_interrupted(self):
+        # the window ends while the line's publish gate still runs: no PENDING (its inputs never passed), no red either
+        self.publish_gate()
+        self.slow_local(1)
+        self.env.update(GATE_SLEEP='60', CHECK_PENDING_SECONDS='10')
+        self.set_state(pr=True, offline=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertTrue(lines[-1].startswith('INTERRUPTED 0/2 by the linger — 30 min since check started, while it ran '
+                                             'python3 modules/helloworld/bin/helloworld check . --ref HEAD; head '),
+                        lines)
+        self.assertIn('the local inputs did not pass before the window ended (python3 modules/helloworld/bin/helloworld '
+                      'check . --ref HEAD)', lines[-1])
+        self.assertFalse((self.root / 'local').exists(), 'the local input ran first, the suite never began')
+        self.assertEqual(list((self.root / 'slots').glob('slot-*')), [], 'the slot is given back')
+        # its inputs passed, then the window stops the suite: PENDING, as before
+        self.slow_local(60)
+        self.env.update(GATE_SLEEP='0', CHECK_PENDING_SECONDS='12')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().splitlines()[-1].startswith(
+            'PENDING 1/2 by the linger — 30 min since check started, while it ran bash local.sh'))
+
+    def test_ci_pending_an_input_that_never_started_is_no_pass(self):
+        # the second input cannot start (its log cannot open): never "local inputs passed", never PENDING
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        refs = self.wt / 'modules/regatta/tests/overlay_refs.py'
+        refs.parent.mkdir(parents=True); refs.write_text('import sys\nsys.exit(0)\n')
+        self.publish_gate()
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'two inputs')
+        self.env['CHECK_PENDING_SECONDS'] = '3'
+        self.pending_rows()
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / 'local-02-helloworld.log').mkdir()
+        p = self.run_check('--ci-pending', '30')
+        self.assertNotEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertNotIn('local inputs passed', (self.out / 'summary').read_text())
+
+    def test_ci_pending_an_error_mid_fold_is_no_pass(self):
+        # the first input folded green, then its log row cannot be written: the red gate still unjudged is no pass,
+        # never `PENDING CI — …: local inputs passed` (R1)
+        refs = self.wt / 'modules/regatta/tests/overlay_refs.py'
+        refs.parent.mkdir(parents=True); refs.write_text('import sys\nsys.exit(0)\n')
+        self.publish_gate()
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py . && '
+                                           'python3 modules/helloworld/bin/helloworld check . --ref HEAD`\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'two inputs')
+        self.env.update(GATE_RC='1', GATE_SLEEP='1', CHECK_PENDING_SECONDS='10')
+        self.pending_rows()
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / '.check-commands.tsv').mkdir()
+        p = self.run_check('--ci-pending', '30')
+        self.assertNotEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertNotIn('local inputs passed', (self.out / 'summary').read_text())
+
+    def test_ci_pending_says_its_unrun_commands(self):
+        # a command neither CI's line nor the local inputs run is UNRUN before PENDING, as before a green's DONE: the
+        # finish runs it by hand either way (R14)
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && bash gate.sh --ref HEAD`\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'gate')
+        self.env['CHECK_PENDING_SECONDS'] = '5'
+        self.pending_rows()
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertEqual(lines[-2], 'UNRUN bash gate.sh --ref HEAD', lines)
+        self.assertTrue(lines[-1].startswith('PENDING CI — '), lines)
+        # the helper killed after the push: its PENDING says them too
+        self.set_state(pr=True, draft=True, kill_helper=True)
+        self.env['CHECK_PENDING_SECONDS'] = '30'
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        lines = (self.out / 'summary').read_text().splitlines()
+        self.assertEqual(lines[-2], 'UNRUN bash gate.sh --ref HEAD', lines)
+        self.assertTrue(lines[-1].startswith('PENDING CI — the helper could not answer (exit 137)'), lines)
+
+    def test_ci_pending_helper_killed_while_judging_a_red_is_no_pending(self):
+        # a required red read, then the helper killed while it reads the red's jobs: ci-local-passed was withdrawn
+        # before those reads, so check falls back, never PENDING on a head CI judged red
+        self.publish_gate()
+        self.env.update(CHECK_PENDING_SECONDS='60')
+        self.set_state(pr=True, draft=True, rows=[['fail', self.JOB + '30'], ['fail', self.JOB + '31']],
+                       kill_at_job=str(self.out / 'ci-local-passed'))
+        p = self.run_check('--ci-pending', '30')
+        self.assertNotIn('PENDING', (self.out / 'summary').read_text())
+        self.assertIn('falling back', p.stdout)
+
+    def test_ci_pending_unwritten_input_list_runs_the_line_whole(self):
+        # the local inputs' list cannot be written (a directory where it goes): no ci-road, no window, so the line runs
+        # whole and its red publish gate is FAILED, never `PENDING … by the linger` over inputs that never ran (R1)
+        self.publish_gate()
+        self.slow_local(2)
+        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='1')
+        self.set_state(pr=True, offline=True)
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / 'ci-local-commands').mkdir()
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertNotIn('PENDING', summary)
+        self.assertNotIn('INTERRUPTED', summary)
+        self.assertFalse((self.out / 'ci-road').exists(), 'ci-road never stands without its list')
+        self.assertNotIn("runs under --ci-pending's window", p.stdout)
+        self.assertEqual((self.root / 'local').read_text(), 'ran\ndone\n', 'run to its end')
+
+    def test_ci_pending_a_local_input_the_scope_skips_is_owed_no_pass(self):
+        # a docs-only branch: the scope SKIPs overlay_refs (a passing SKIP), so a window that stops the suite is PENDING,
+        # never INTERRUPTED over an input this line never runs
+        refs = self.wt / 'modules/regatta/tests/overlay_refs.py'
+        refs.parent.mkdir(parents=True); refs.write_text('import sys\nsys.exit(0)\n')
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh && python3 modules/regatta/tests/overlay_refs.py .`\n')
+        self.slow_local(60)
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (self.wt / 'docs').mkdir(exist_ok=True); (self.wt / 'docs/note.md').write_text('a note\n')
+        self.g('add', '-A'); self.g('commit', '-qm', 'docs only')
+        self.env.update(CHECK_PENDING_SECONDS='10')
+        self.set_state(pr=True, offline=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertIn('SKIP python3 modules/regatta/tests/overlay_refs.py .', summary)
+        self.assertTrue(summary.splitlines()[-1].startswith('PENDING 0/1 by the linger — 30 min since check started, '
+                                                             'while it ran bash local.sh'), summary)
+
+    def test_ci_pending_dirty_retake_that_fails_keeps_its_fallback(self):
+        # a DIRTY read, then main merged and its plain push refused: no CI runs on that PR, so no verdict is owed (no
+        # PENDING), even with no local inputs (every repo but regatta)
+        moved = self.main_commit()
+        self.set_state(pr=True, dirty=True, main_moves_to=moved, refuse_second_push=True)
+        self.env['CHECK_CI_PENDING'] = '600'
+        m = self.ci_module()
+        rc, _ = self.run_main(m, minutes='2')
+        self.assertNotEqual(rc, m.PENDING)
+        self.assertNotIn('PENDING', (self.out / 'summary').read_text() if (self.out / 'summary').exists() else '')
+        self.assertFalse((self.out / 'ci-local-passed').exists())
+
+    def test_ci_pending_confidential_runs_its_local_line_whole(self):
+        self.confidential()
+        self.slow_local(4)
+        self.env['CHECK_PENDING_SECONDS'] = '1'
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('confidential scope', p.stdout)
+        self.assertNotIn('PENDING', p.stdout + (self.out / 'summary').read_text())
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+        self.assertEqual((self.root / 'local').read_text(), 'ran\ndone\n', 'run to its end')
+        self.assertFalse(any(e[0] == 'gh' or e[:2] == ['git', 'push'] for e in self.events()))
+        # an unreadable registry is fenced the same way: the whole line, never PENDING
+        (self.root / 'local').unlink()
+        self.registry.write_text('{')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.out / 'summary').read_text().endswith('DONE 1/1\n'))
+
+    def test_ci_pending_usage(self):
+        for args in (('--ci-pending', '-1'), ('--ci-pending', 'x'), ('--ci-pending',), ('--local', '--ci-pending', '5'),
+                     ('--builder', '--ci-pending', '5'), ('--full', '--ci-pending', '5'), ('--only', 'local.sh', '--ci-pending', '5')):
+            with self.subTest(args=args):
+                p = self.run_check(*args)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+        # --linger: wharf-runs/finish-linger, the live layer first, 30 by default
+        linger = lambda: subprocess.run(['bash', str(B / 'check'), '--linger'], env=self.env, text=True,
+                                        capture_output=True, timeout=30)
+        self.assertEqual(linger().stdout, '30\n')
+        cfg = Path(self.env['REGATTA_CONFIG']) / 'wharf-runs'
+        cfg.mkdir(parents=True)
+        (cfg / 'finish-linger').write_text('45\n')
+        self.assertEqual(linger().stdout, '45\n')
+        (cfg.parent / 'live/wharf-runs').mkdir(parents=True)
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('0\n')
+        self.assertEqual(linger().stdout, '0\n')
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('soon\n')
+        self.assertEqual(linger().returncode, 2)
+        # a note after `#` or `(` is no part of the value; past the limits file's 240 is refused
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('20 # a quiet week\n')
+        self.assertEqual(linger().stdout, '20\n')
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('25 (the owner, by hand)\n')
+        self.assertEqual(linger().stdout, '25\n')
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('900\n')
+        self.assertEqual(linger().returncode, 2)
+        (cfg.parent / 'live/wharf-runs/finish-linger').write_text('# a quiet week\n0\n')
+        self.assertEqual(linger().stdout, '0\n', 'a line of notes is no value: the next line is')
+        # 0 is the flag off: today's road, so the local options take it
+        (cfg.parent / 'live/wharf-runs/finish-linger').unlink()
+        p = self.run_check('--local', '--ci-pending', '0')
+        self.assertNotIn('CI options cannot be used', p.stdout + p.stderr)
+        p = subprocess.run(['bash', str(B / 'check'), str(self.wt), '--full', '--fresh', '--ci-pending', '0', '--out',
+                            str(self.out)], env=self.env, text=True, capture_output=True)
+        self.assertNotIn('--ci-pending bounds the CI road', p.stdout + p.stderr)
 
     def test_skipped_required_is_red(self):
         self.set_state(pr=True, skipped=True)
@@ -2365,6 +2773,233 @@ First step description.
         with patch.object(m, 'time', clock):
             self.assertTrue(ci.patient(call))
         self.assertEqual(tick[0], 115)
+
+    def test_ci_pending_setup_calls_use_the_remaining_window(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.on_road, ci.pending = True, 100.05
+        with patch.dict(os.environ, self.env, clear=True), \
+             patch.object(m, 'time', types.SimpleNamespace(monotonic=lambda: 100)):
+            with self.assertRaises(m.Timeout):
+                ci.run(sys.executable, '-c', 'import time; time.sleep(1)')
+
+    def test_ci_pending_rehead_uses_the_remaining_window(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.on_road = True
+        for pending, deadline, window, expected in ((99, None, None, None), (100.25, None, None, .25),
+                                                    (110, 100.1, 105, .1), (None, None, None, 120)):
+            with self.subTest(pending=pending, deadline=deadline):
+                ci.pending, ci.deadline, ci.window_end = pending, deadline, window
+                with patch.object(m, 'time', types.SimpleNamespace(monotonic=lambda: 100)), \
+                     patch.object(m.subprocess, 'run') as run:
+                    ci.rehead()
+                if expected is None:
+                    run.assert_not_called()
+                else:
+                    run.assert_called_once()
+                    self.assertAlmostEqual(run.call_args.kwargs['timeout'], expected)
+
+    def main_adds_gate(self):
+        self.g('checkout', '-q', 'main')
+        self.publish_gate()
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.g('checkout', '-q', 'claude/test/check-ci')
+
+    def test_ci_pending_merge_refreshes_fallback_contract(self):
+        self.main_adds_gate()
+        # The helper cannot publish. The fallback must run main's newly added input first, and keep its red
+        # when the CI-covered script is still running at the window (the old lists allowed PENDING).
+        self.env.update(GATE_RC='1', CHECK_PENDING_SECONDS='8')
+        self.set_state(pr=True, push_refused=True)
+        (self.wt / 'local.sh').write_text('echo ran >> "$LOCAL_MARK"\nsleep 30\n')
+        self.g('add', '.'); self.g('commit', '-qm', 'slow CI-covered script')
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue((self.root / 'gate').exists(), p.stdout)
+        self.assertIn('python3 modules/helloworld/bin/helloworld check . --ref HEAD',
+                      (self.out / 'ci-local-commands').read_text())
+        self.assertNotIn('PENDING', p.stdout)
+        self.assertIn('red before the linger stopped the line', p.stdout)
+
+    def retake_refreshes_inputs(self, curated):
+        from unittest.mock import patch
+        self.main_adds_gate()
+        m = self.ci_module()
+        self.out.mkdir()
+        with patch.dict(os.environ, self.env, clear=True):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.pending = time.monotonic() + 60
+            ci.on_road, ci.slug = True, 'example/checks'
+            ci.local_head = self.g('rev-parse', 'HEAD')
+            ci.mark('ci-local-commands', '')
+            pr = dict(number=17, body=m.CURATED if curated else '')
+            with patch.object(ci, 'owns', return_value=''), patch.object(ci, 'hold'), \
+                 patch.object(ci, 'waited', return_value=0) as waited:
+                self.assertEqual(ci.retake(pr, ci.local_head, ['mac-tests'], 'DIRTY'), 0)
+            commands = waited.call_args.args[-1]
+            self.assertEqual(commands, ['python3 modules/helloworld/bin/helloworld check . --ref HEAD'])
+            self.assertEqual((self.out / 'ci-local-commands').read_text().splitlines(), commands)
+
+    def test_ci_pending_rebase_refreshes_local_inputs(self):
+        self.retake_refreshes_inputs(curated=True)
+
+    def test_ci_pending_retake_merge_refreshes_local_inputs(self):
+        self.retake_refreshes_inputs(curated=False)
+
+    def post_push_hold_refused(self, gate_rc):
+        self.publish_gate()
+        self.env.update(GATE_RC=str(gate_rc), CHECK_PENDING_SECONDS='20')
+        self.pending_rows(hold_refused_after_push=True)
+        p = self.run_check('--ci-pending', '30')
+        self.assertEqual(p.returncode, 1 if gate_rc else 4, p.stdout + p.stderr)
+        self.assertTrue(json.loads(self.state.read_text())['pushed'])
+        self.assertTrue((self.root / 'gate').exists())
+        self.assertFalse((self.root / 'local').exists(), 'publication must not start the local fallback')
+        self.assertNotIn('falling back', p.stdout)
+        last = (self.out / 'summary').read_text().splitlines()[-1]
+        self.assertTrue(last.startswith('FAILED' if gate_rc else 'PENDING CI'), last)
+        self.assertEqual((self.out / 'ci-pushed').read_text().strip(), self.g('rev-parse', 'HEAD'))
+        self.assertEqual((self.out / 'ci-local-passed').exists(), not gate_rc)
+
+    def test_ci_pending_post_push_hold_refusal_waits_for_inputs(self):
+        self.post_push_hold_refused(0)
+
+    def test_ci_pending_post_push_hold_refusal_keeps_local_red(self):
+        self.post_push_hold_refused(1)
+
+    def test_ci_pending_expired_setup_never_starts_a_call(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.pending = 99
+        marker = self.root / 'expired-call'
+        with patch.dict(os.environ, self.env, clear=True), \
+             patch.object(m, 'time', types.SimpleNamespace(monotonic=lambda: 100)):
+            # Eligibility and the confidential fence still run before CI is established.
+            self.assertEqual(ci.run(sys.executable, '-c', 'print("preflight")'), 'preflight')
+            ci.on_road = True
+            with self.assertRaises(m.Deadline):
+                ci.run(sys.executable, '-c', 'from pathlib import Path; import sys; Path(sys.argv[1]).touch()',
+                       str(marker))
+        self.assertFalse(marker.exists())
+
+    def test_ci_pending_final_head_read_respects_spent_windows(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        for pending, window in ((99, 101), (110, 99)):
+            with self.subTest(pending=pending, window=window), patch.dict(os.environ, self.env, clear=True):
+                ci = m.CI(self.wt, self.out, 1, False)
+                ci.on_road, ci.pending, ci.slug = True, 101, 'example/checks'
+
+                def green(*args, **kwargs):
+                    ci.ci_passed = 1
+                    ci.pending, ci.deadline, ci.window_end = pending, window, window
+                    return 0
+
+                clock = types.SimpleNamespace(monotonic=lambda: 100, strftime=time.strftime)
+                with patch.object(ci, 'wait', side_effect=green), patch.object(m, 'time', clock), \
+                     patch.object(ci, 'same_head', wraps=ci.same_head) as confirm:
+                    with self.assertRaises(m.Deadline):
+                        ci.complete(17, head, ['mac-tests'], [])
+                confirm.assert_called_once()
+                self.assertIsNone(ci.deadline, 'the fold cleared the active wait deadline')
+                self.assertEqual(self.events(), [], 'the expired verification must not launch gh or git')
+                self.assertNotIn('DONE', (self.out / 'summary').read_text() if (self.out / 'summary').exists() else '')
+
+    def pending_recovery(self, curated, conflict=True):
+        from unittest.mock import patch
+        self.advance_main(conflict=conflict)
+        m = self.ci_module()
+        self.out.mkdir()
+        before = self.g('rev-parse', 'HEAD')
+        tick = [100]
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], strftime=time.strftime)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.on_road, ci.pending, ci.local_head = True, 160, before
+            run_git = ci.git
+
+            def expire_after_conflict(*args, **kwargs):
+                try:
+                    return run_git(*args, **kwargs)
+                finally:
+                    if args[:1] == ('merge',) or '--no-autostash' in args:
+                        tick[0] = 200
+
+            with patch.object(ci, 'git', side_effect=expire_after_conflict), \
+                 patch.object(ci, '_core', return_value=None), patch.object(ci, 'owns', return_value=''), \
+                 patch.object(ci, 'hold'), patch.object(m.planmerge, 'settle', return_value=False):
+                if conflict:
+                    rc = (ci.retake(dict(number=17, body=m.CURATED), before, [], 'DIRTY') if curated else
+                          ci.merge_origin_main(None))
+                    self.assertEqual(rc, 1)
+                else:
+                    with self.assertRaises(m.Deadline):
+                        ci.retake(dict(number=17, body=m.CURATED), before, [], 'DIRTY')
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(self.g('status', '--porcelain'), '')
+        self.assertFalse((self.wt / '.git/MERGE_HEAD').exists())
+        self.assertFalse((self.wt / '.git/rebase-merge').exists())
+
+    def test_ci_pending_expiration_preserves_merge_abort(self):
+        self.pending_recovery(curated=False)
+
+    def test_ci_pending_expiration_preserves_rebase_abort(self):
+        self.pending_recovery(curated=True)
+
+    def test_ci_pending_expiration_undoes_a_rebase_before_push(self):
+        self.pending_recovery(curated=True, conflict=False)
+
+    def test_ci_pending_expiration_undoes_a_rebase_before_contract_refresh(self):
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
+        self.pending_recovery(curated=True, conflict=False)
+        self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
+
+    def pending_before_operation(self, curated):
+        from unittest.mock import patch
+        self.advance_main()
+        m = self.ci_module()
+        self.out.mkdir()
+        before = self.g('rev-parse', 'HEAD')
+        tick = [100]
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], strftime=time.strftime)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.on_road, ci.pending, ci.local_head = True, 160, before
+            run_git = ci.git
+
+            def expire_before_merge(*args, **kwargs):
+                result = run_git(*args, **kwargs)
+                if args == ('rev-parse', 'origin/main'):
+                    tick[0] = 200
+                return result
+
+            def hold(*args):
+                tick[0] = 200
+
+            with patch.object(ci, 'git', side_effect=expire_before_merge), \
+                 patch.object(ci, '_core', return_value=None), patch.object(ci, 'owns', return_value=''), \
+                 patch.object(ci, 'hold', side_effect=hold), patch.object(m.planmerge, 'settle', return_value=False):
+                with self.assertRaises(m.Deadline):
+                    if curated:
+                        ci.retake(dict(number=17, body=m.CURATED), before, [], 'DIRTY')
+                    else:
+                        ci.merge_origin_main(None)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(self.g('status', '--porcelain'), '')
+        self.assertFalse(any(e[0] == 'git' and ('merge' in e[1:] or 'rebase' in e[1:]) for e in self.events()))
+        self.assertFalse((self.out / 'summary').exists(), 'no operation ran, so no conflict or failed abort')
+
+    def test_ci_pending_expiration_before_merge_is_no_conflict(self):
+        self.pending_before_operation(curated=False)
+
+    def test_ci_pending_expiration_before_rebase_is_no_conflict(self):
+        self.pending_before_operation(curated=True)
 
     def test_no_room_runs_no_local_line(self):
         self.env['HEADROOM_SAMPLE'] = '1 0 0'

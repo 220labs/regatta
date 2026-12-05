@@ -80,6 +80,22 @@
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
 
+- `check --ci-pending` bounds metadata refresh by the remaining linger and refreshes local-input obligations after
+  merging or rebasing. The fallback rereads the current contract and requires a passing result or explicit scope
+  skip for every current input before PENDING. A refused PR operation after a confirmed push still judges the local
+  inputs and keeps their red, without starting the local fallback when all inputs pass.
+- `build-review checked` accepts a successful whole run whose commands were all skipped by scope (`DONE 0/0`),
+  with the existing clean-tree, whole-run metadata and no-UNRUN requirements.
+
+- `build-review checked` binds its clean write to the exact round-ref tip whose armed stop it inspected, including
+  a local-ref fallback after a failed sync. A newer round refuses the write and keeps the reviewed record and stop.
+- `check --ci-pending` bounds setup calls and final head verification once CI is established, using the remaining
+  linger and wait windows. Local abort/reset recovery retains its own timeout when those windows have expired.
+
+- `check --ci-pending` stops local inputs running beside CI at the finish's linger, including after CI already
+  answered green. An input stopped at that window supplies no pass, even when its TERM handler exits zero;
+  unjudged inputs leave the check interrupted instead of a late PENDING or DONE (finish-two-phase S1).
+
 - The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
   `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
 
@@ -153,6 +169,18 @@
   agy builder) until tenancy reads and `--label` restores it. With tenancy handed, such a login a tenant on the Mac
   confines is held the same way, as the handover carries no Codex confinement, and every such login is held where a
   tenant's confinement does not read (account's tenant_closed, one predicate with `trim_tenant`; TODO.md [node-employer-codex]).
+- `check --ci-pending MIN` bounds an unattended finish's CI wait (finish-two-phase S1, the owner's D1-A): past MIN minutes
+  from its start, with the head pushed and its PR open, the summary ends `PENDING CI — …` and check exits 4, no slot held
+  and no local line; a red inside the window stays `FAILED`, a job GitHub never started, a DIRTY PR and a run cancelled
+  whole still fall back, and a fallback
+  line from the CI road is stopped at the window by check's own trap (`PENDING <n>/<m> by the linger`; its local inputs run first, and one not passed by then is
+  `INTERRUPTED … by the linger`, exit 75), its slot given
+  back. A confidential scope's line, or any checkout the CI road never reached, runs whole. `check --linger` reads the new
+  limit `wharf-runs/finish-linger` (30 minutes; 0 off). Refused with `--builder`, `--local` and the local-only options.
+- `build-review end --outcome reviewed` ends a loop whose last round found nothing while its check is owed (no `--check`
+  recorded), under every rule of a clean end but the green; it vouches for nothing (`covers` says no, no clean commit on
+  the round ref). `build-review checked <worktree> --summary DIR` completes it to `clean` on the green a check run's
+  folder holds (`DONE n/n`, no UNRUN, a whole line's run of a commit on the branch with the same code), from any session; `gate` passes a reviewed loop, and its own session reopens it with its next round.
 - A hard-crashed vendor keeps its queue claim until that sweep confirms rescue publication, including
   untracked-only work and failures before an end marker. Dead-run rescue takes the final-offer road.
   Restarts reconcile pending retirement before selecting snapshots, and already-incorporated snapshots

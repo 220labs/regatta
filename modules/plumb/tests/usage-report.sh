@@ -3142,6 +3142,38 @@ PYR2
 )" "(0, 2, 0.0, True, False) (1, 3, 33.3, True, False) (2, 4, 50.0, True, False) (2, 2, 100.0, True, False) [('b.py', [1, 2])] 1 ((0, 0, 0.0, False, False), None, (0, 0, 0, 0, False)) (1, 0, 1, 0, True) (0, 0, 0, 0, False) (2, 24.0, 12.0) [('OK-BUT', 'C'), ('OK-BUT', 'A')]" \
   "review fixes: pure insertion no rework, 1 per PR group, rework whatever the subject, a PR landed before the window, a deleted file's own lines, a demoted WRONG no escape, a timed-out git unmeasured, a failed base read no trap figure, paired (project, branch) spend, and backticked block boundary"
 
+# finish-two-phase S1: a loop that ended reviewed (its check owed) and one `build-review checked` completed, by their
+# last lines: the caps' counts, and the line says them only once there is one
+check "$(python3 - "$B/usage-report" "$T" <<'PYRV'
+import json, pathlib, sys
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("ur_rv", sys.argv[1])
+ur = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur_rv", loader))
+loader.exec_module(ur)
+d = pathlib.Path(sys.argv[2]) / "re-reviewed" / "m1"
+d.mkdir(parents=True, exist_ok=True)
+t = int(ur.dt.datetime.fromisoformat("2026-09-18T15:00:00+00:00").timestamp())
+rec = lambda **k: json.dumps(dict({"project": "regatta", "branch": "claude/mac/2026-09-18-rv", "started": t - 100,
+                                   "rounds": [{"round": 1, "found": 0}]}, **k))
+(d / "build-review.jsonl").write_text("\n".join([
+    rec(session="f1", phase="finish", ended=t, outcome="reviewed"),                     # still owed
+    rec(session="f2", phase="finish", ended=t, outcome="reviewed"),                     # then checked: its last line clean
+    rec(session="f2", phase="finish", ended=t, outcome="clean", checked={"at": t + 50, "tip": "a" * 40, "by": ""}),
+    rec(session="b1", ended=t, outcome="reviewed"),
+    rec(session="b2", ended=t, outcome="clean")]) + "\n")
+import os
+os.environ["USAGE_REPO"] = ""
+c = {"data": d.parent, "tz_now": ur.dt.datetime.fromisoformat("2026-09-23T08:00:00+00:00")}
+rev = ur.review_economy(c, [], "2026-09-16", "2026-09-22")
+cp = rev["caps"]
+line = ur.review_economy_line(rev)
+quiet = dict(rev, caps=dict(cp, finish_reviewed=0, build_reviewed=0, checked=0))
+print(cp["finish_reviewed"], cp["build_reviewed"], cp["checked"], cp["finish_loops"],
+      "2 still reviewed (check owed), 1 checked to clean)" in line, "reviewed" not in ur.review_economy_line(quiet))
+PYRV
+)" "1 1 1 2 True True" \
+  "review economy: a loop still reviewed per phase, one checked to clean by its last line, said only when there is one"
+
 # the build review's fixes to the export (round 1)
 # a coin line the text test refuses (a fence word in its arm) ends its block too: the started line would leave under
 # the header's pre-coin model

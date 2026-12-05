@@ -4890,6 +4890,140 @@ export CLAUDE_CODE_SESSION_ID=s0
 echo "== landing preparation and coverage snapshots"
 python3 "$(dirname "$0")/test_landing_ready.py" || fails=$((fails+1))
 
+echo "== reviewed: a loop whose check is owed, and checked (finish-two-phase S1)"
+RGL_OLD=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-reviewed.jsonl"; printf '5\n' > "$(cfg_own wharf-runs/build-review-rounds)"
+git init -q -b main "$T/rv"; printf 'a = 1\n' > "$T/rv/a.py"; git -C "$T/rv" add a.py; git -C "$T/rv" commit -q -m init
+WV="$T/wt-rv"; RVB=claude/laptop/2026-12-04-rv; git -C "$T/rv" worktree add -q -b "$RVB" "$WV" main
+RV="$(git -C "$WV" rev-parse --absolute-git-dir)/claude/build-review.json"
+RVREF="refs/build-review/$RVB"
+rvg() {   # a review-gate line of phase $1 for the rv branch, head its tip
+  python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "rv", "branch": sys.argv[1], "phase": sys.argv[3], "head": sys.argv[2]}))' \
+    "$RVB" "$(git -C "$WV" rev-parse HEAD)" "${1:-build}" >> "$REVIEW_GATE_LOG"; }
+export CLAUDE_CODE_SESSION_ID=rv1
+printf 'b = 2\n' > "$WV/b.py"; git -C "$WV" add b.py; git -C "$WV" commit -q -m b
+rvg
+out=$(br round "$WV" --found 0 --fixed 0); check "$?" "0" "a round recorded with no --check: its check has not answered"
+has "$out" "nothing found, its check not answered: end it (--outcome reviewed)" "  told to end reviewed"
+check "$(js "$RV" 'd["rounds"][-1]["check"]')" "None" "  the round keeps no colour"
+out=$(br end "$WV" --outcome clean); check "$?" "2" "a clean end wants the check's green"
+has "$out" "or end reviewed: its check is not answered" "  saying the reviewed end is the road"
+out=$(br end "$WV" --outcome reviewed); check "$?" "0" "end reviewed"
+has "$out" "ended reviewed after 1 round(s), its check owed: build-review checked" "  saying checked completes it"
+has "$out" "coverage not covered: this worktree's record ended reviewed" "  vouching for nothing: its coverage is not covered"
+check "$(js "$RV" 'd["outcome"], d["coverage"]["covered"]')" "('reviewed', False)" "  the record holds the outcome"
+check "$(python3 -c 'import json, sys; print([json.loads(l)["outcome"] for l in open(sys.argv[1]) if json.loads(l).get("branch") == sys.argv[2]])' "$BUILD_REVIEW_LOG" "$RVB")" "['reviewed']" "  one log line"
+check "$(git -C "$WV" log -1 --format=%s "$RVREF")" "Review round 1 — found 0, fixed 0, left 0, check not recorded" "  no clean commit on the round ref yet: the count goes on"
+out=$(CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$WV" --base main 2>&1); check "$?" "1" "covers: a reviewed loop vouches for nothing"
+has "$out" "ended reviewed" "  saying so"
+out=$(br gate "$WV" --session rv1); check "$?" "0" "gate: a reviewed loop left nothing unfixed, so a launch may start"
+out=$(br cap "$WV"); check "$out" "5" "cap reads the reviewed loop's cap, as a held one's"
+# checked: refusals first, nothing written
+grun() {   # a check run's --out folder $1: its summary's last line $2 (and $4 more lines before it), its meta's head $3
+  rm -rf "$1"; mkdir -p "$1"; { [ -z "${4:-}" ] || printf '%s\n' "$4"; printf '%s\n' "$2"; } > "$1/summary"
+  python3 -c 'import json, sys; print(json.dumps({"version": 1, "head": sys.argv[1], "partial": sys.argv[2] or None, "dirty": False}))' \
+    "$3" "${5:-}" > "$1/.check-run.json"; }
+GR="$T/rv-green"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV"); check "$?" "2" "checked with no check run named: a usage error"
+grun "$GR" "PENDING CI — no CI verdict within the window: x" "$(git -C "$WV" rev-parse HEAD)"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run that ended PENDING: refused, it is no green"
+has "$out" "no green" "  saying so"
+grun "$GR" "DONE 1/2" "$(git -C "$WV" rev-parse HEAD)"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run with a red: refused"
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)" "UNRUN bash x.sh"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run with an UNRUN command: refused"
+has "$out" "UNRUN" "  saying so"
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)" "" "--only bash x.sh"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run of part of the line: refused"
+has "$out" "no whole line's" "  saying so"
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)"
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["dirty"] = None; json.dump(m, open(sys.argv[1], "w"))' "$GR/.check-run.json"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run whose tree state was not read (dirty null): refused"
+rm -f "$GR/.check-run.json"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a folder with no run's meta: refused"
+git -C "$T/rv" commit -q --allow-empty -m "off the branch"
+grun "$GR" "DONE 1/1" "$(git -C "$T/rv" rev-parse main)"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a green of a commit not on this branch: refused"
+has "$out" "is not on this branch" "  saying so"
+git -C "$T/rv" reset -q --hard HEAD~1
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD~1)"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a commit of other code: refused"
+has "$out" "holds other code than the reviewed end's" "  saying no review read it"
+grun "$GR" "DONE 1/1" "0123456789abcdef0123456789abcdef01234567"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on no commit: refused"
+check "$(js "$RV" 'd["outcome"]')" "reviewed" "  the record stays reviewed"
+# a rebase onto a moved main: the same code against the base, so the green there completes it
+git -C "$T/rv" commit -q --allow-empty -m "main moves"
+git -C "$WV" rebase -q main
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)" "02:40 rc=0 PASSED 2026-12-04 CI bash local.sh"
+# a round another session puts on the ref after checked judged its stop: the clean commit is never written over it
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("br_expect", sys.argv[1]).load_module(); sha, why = m.append(sys.argv[2], sys.argv[3], "s", "x", expect="0" * 40); print(sha, "moved since its stop was judged" in (why or ""))' "$B/build-review" "$WV" "$RVB" 2>/dev/null)" "None True" \
+  "the round ref's write expects the tip whose stop was judged: one moved since is no write"
+out=$(env -u CLAUDE_CODE_SESSION_ID python3 "$BR_FULL" "$B/build-review" checked "$WV" --summary "$GR" 2>&1); check "$?" "0" "checked on the rebased tip, by a caller with no session (the tick): the same code, completed"
+has "$out" "is clean, its check green at $(git -C "$WV" rev-parse --short=9 HEAD)" "  saying so"
+check "$(js "$RV" 'd["outcome"], d["checked"]["tip"] == sys.argv[3] == d["tip"], d["reviewed_tip"] != d["tip"], d["checked"]["by"], d["reviewed_at"] <= d["ended"], bool(d["checked"]["summary"])' "$(git -C "$WV" rev-parse HEAD)")" "('clean', True, True, '', True, True)" \
+  "  the record: clean, its tip the checked one (the reviewed end's kept), by no session, its run named"
+check "$(git -C "$WV" log -1 --format=%B "$RVREF" | grep -c '^Build-review: clean session=rv1 source=build')" "1" "  the clean commit on the round ref, in the loop's session's name"
+check "$(python3 -c 'import json, sys; print([json.loads(l)["outcome"] for l in open(sys.argv[1]) if json.loads(l).get("branch") == sys.argv[2]])' "$BUILD_REVIEW_LOG" "$RVB")" "['reviewed', 'clean']" "  a second log line, which readers keep as the last"
+out=$(br checked "$WV" --summary "$GR"); check "$?" "0" "checked again at that tip: said, nothing written"
+has "$out" "checked already" "  saying so"
+out=$(CLAUDE_CODE_SESSION_ID=fin "$B/build-review" covers "$WV" --base main 2>&1)
+lacks "$out" "ended reviewed" "covers after checked judges it as any clean loop, never as reviewed"
+git -C "$WV" commit -q --allow-empty -m later
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)"
+out=$(br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a loop that ended clean (not reviewed) at another tip: refused"
+has "$out" "checked completes a loop that ended reviewed; this one ended clean" "  saying so"
+# the reviewed end's own refusals: a red check, a dirty tree, code moved since the review, no round
+W2V="$T/wt-rv2"; RV2B=claude/laptop/2026-12-04-rv2; git -C "$T/rv" worktree add -q -b "$RV2B" "$W2V" main
+export CLAUDE_CODE_SESSION_ID=rv2
+out=$(br end "$W2V" --outcome reviewed); check "$?" "2" "a reviewed end with no round: refused"
+has "$out" "no round yet" "  saying so"
+printf 'c = 3\n' > "$W2V/c.py"; git -C "$W2V" add c.py; git -C "$W2V" commit -q -m c
+br round "$W2V" --found 0 --fixed 0 --check red >/dev/null
+out=$(br end "$W2V" --outcome reviewed); check "$?" "2" "a reviewed end after a red check: refused"
+has "$out" "a red check owes its fix one more round" "  saying so"
+br round "$W2V" --found 0 --fixed 0 --check green >/dev/null
+out=$(br end "$W2V" --outcome reviewed); check "$?" "2" "a reviewed end after a green check: refused"
+has "$out" "end it clean" "  saying the clean end is the road"
+W3V="$T/wt-rv3"; RV3B=claude/laptop/2026-12-04-rv3; git -C "$T/rv" worktree add -q -b "$RV3B" "$W3V" main
+export CLAUDE_CODE_SESSION_ID=rv3
+printf 'd = 4\n' > "$W3V/d.py"; git -C "$W3V" add d.py; git -C "$W3V" commit -q -m d
+python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "rv", "branch": sys.argv[1], "phase": "build", "head": sys.argv[2]}))' \
+  "$RV3B" "$(git -C "$W3V" rev-parse HEAD)" >> "$REVIEW_GATE_LOG"
+br round "$W3V" --found 0 --fixed 0 >/dev/null
+printf 'd = 5\n' > "$W3V/d.py"
+out=$(br end "$W3V" --outcome reviewed); check "$?" "2" "a reviewed end over an uncommitted change: refused"
+has "$out" "not reviewed: the worktree holds uncommitted changes" "  saying so"
+git -C "$W3V" commit -q -am "d moved"
+out=$(br end "$W3V" --outcome reviewed); check "$?" "2" "a reviewed end after the code moved past its review: refused"
+has "$out" "not reviewed: the last round's build review read" "  the final-tip rule, as a clean end's"
+# the session that ended it reviewed reopens it with its next round (a red check's fix), counted against the cap
+W4V="$T/wt-rv4"; RV4B=claude/laptop/2026-12-04-rv4; git -C "$T/rv" worktree add -q -b "$RV4B" "$W4V" main
+R4V="$(git -C "$W4V" rev-parse --absolute-git-dir)/claude/build-review.json"
+export CLAUDE_CODE_SESSION_ID=rv4
+printf 'e = 5\n' > "$W4V/e.py"; git -C "$W4V" add e.py; git -C "$W4V" commit -q -m e
+br round "$W4V" --found 0 --fixed 0 >/dev/null; br end "$W4V" --outcome reviewed >/dev/null
+out=$(br round "$W4V" --found 0 --fixed 0 --check red); check "$?" "0" "the same session's next round reopens a reviewed loop"
+check "$(js "$R4V" 'len(d["rounds"]), "ended" in d, d.get("reopened")')" "(2, False, 1)" "  its rounds kept, the end lifted"
+br round "$W4V" --found 0 --fixed 0 --check green >/dev/null
+out=$(br end "$W4V" --outcome clean); check "$?" "0" "  and it ends clean on a green round"
+out=$(CLAUDE_CODE_SESSION_ID=rv4b br end "$W4V" --outcome reviewed); check "$?" "2" "another session's reviewed end, with no round of its own: refused"
+# a finish loop ends reviewed too, its record of its own, and checked takes --phase finish
+WFV="$T/wt-rvf"; RVFB=claude/laptop/2026-12-04-rvf; git -C "$T/rv" worktree add -q -b "$RVFB" "$WFV" main
+RFV="$(git -C "$WFV" rev-parse --absolute-git-dir)/claude/build-review-finish.json"
+export CLAUDE_CODE_SESSION_ID=rvf
+printf 'f = 6\n' > "$WFV/f.py"; git -C "$WFV" add f.py; git -C "$WFV" commit -q -m f
+python3 -c 'import json, sys, time; print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "project": "rv", "branch": sys.argv[1], "phase": "finish", "head": sys.argv[2]}))' \
+  "$RVFB" "$(git -C "$WFV" rev-parse HEAD)" >> "$REVIEW_GATE_LOG"
+br round "$WFV" --phase finish --found 0 --fixed 0 >/dev/null
+out=$(br end "$WFV" --phase finish --outcome reviewed); check "$?" "0" "a finish loop ends reviewed"
+check "$(js "$RFV" 'd["outcome"], d["phase"]')" "('reviewed', 'finish')" "  in its own record"
+grun "$GR" "DONE 1/1" "$(git -C "$WFV" rev-parse HEAD)"
+out=$(br checked "$WFV" --summary "$GR"); check "$?" "2" "checked of the build's loop, which this worktree has not: refused"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WFV" --phase finish --summary "$GR"); check "$?" "0" "checked --phase finish completes it"
+check "$(js "$RFV" 'd["outcome"], "coverage" in d')" "('clean', False)" "  clean, no build coverage written into a finish record"
+if [ -n "$RGL_OLD" ]; then export REVIEW_GATE_LOG="$RGL_OLD"; else unset REVIEW_GATE_LOG; fi
+export CLAUDE_CODE_SESSION_ID=s0
+
 echo "== refusals"
 out=$(br show "$T/nowhere"); check "$?" "2" "a path that is no checkout: exit 2"
 has "$out" "is no git checkout" "  saying so"

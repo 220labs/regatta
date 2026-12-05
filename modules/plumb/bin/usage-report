@@ -5188,6 +5188,11 @@ def review_economy(c, rows, first, last):
     finish_loops = len(finish_recs)
     fixed_at_cap = sum(1 for d in finish_recs if d.get("outcome") == "fixed-at-cap")
     build_caps = sum(1 for d in build_recs if d.get("outcome") == "cap")
+    # finish-two-phase S1: a loop whose last line is still `reviewed` ended with its check owed (no green read on its code
+    # yet); one that `build-review checked` completed reads clean, its `checked` stamp kept, as the last line of its loop
+    finish_reviewed = sum(1 for d in finish_recs if d.get("outcome") == "reviewed")
+    build_reviewed = sum(1 for d in build_recs if d.get("outcome") == "reviewed")
+    checked = sum(1 for d in win_recs if d.get("outcome") == "clean" and isinstance(d.get("checked"), dict))
 
     win_pairs = {(Path(d.get("project") or "").name if d.get("project") else "", d.get("branch") or "")
                  for d in win_recs if d.get("branch")}
@@ -5239,6 +5244,7 @@ def review_economy(c, rows, first, last):
             "finish_caps": finish_caps, "finish_loops": finish_loops,
             "pct": round(100.0 * finish_caps / finish_loops, 1) if finish_loops else 0.0,
             "fixed_at_cap": fixed_at_cap, "build_caps": build_caps,
+            "finish_reviewed": finish_reviewed, "build_reviewed": build_reviewed, "checked": checked,
         },
         "spend_per_branch": {
             "branches": nb, "usd": round(matched_usd, 2),
@@ -5273,7 +5279,12 @@ def review_economy_line(rev):
         f"{tr_str}, red nightlies {nt_str}; "
         f"A-class by round r1 {ab['r1']}, r2 {ab['r2']}, r3+ {ab['r3+']}; "
         f"caps into a fix round {cp['finish_caps']}/{cp['finish_loops']} ({cp['pct']:.0f}%, "
-        f"{cp['fixed_at_cap']} fixed-at-cap); "
+        f"{cp['fixed_at_cap']} fixed-at-cap"
+        # said only once a loop ended reviewed (finish-two-phase S1), so a week without one reads as before
+        + (f", {cp.get('finish_reviewed', 0) + cp.get('build_reviewed', 0)} still reviewed (check owed), "
+           f"{cp.get('checked', 0)} checked to clean" if cp.get("finish_reviewed") or cp.get("build_reviewed")
+           or cp.get("checked") else "")
+        + "); "
         f"review spend {money(sp['per_branch_usd'])}/branch ({sp['branches']} branch(es), {money(sp['usd'])} total)."
     )
 

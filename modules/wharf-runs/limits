@@ -11,6 +11,12 @@ wharf-runs/start-floor  provider  low            bin/dispatch-queue start-floor 
 # claim_floor_read). force: the host takes forced and pinned work alone.
 wharf-runs/claim-floor  host*  low               DISPATCH_HOST={host} bin/dispatch-queue claim-floor
 wharf-runs/check-slots  host*  2                 CHECK_HOST={host} bin/check --slots
+# finish-linger: the minutes an unattended finish's check waits for its head's CI before its summary ends PENDING (exit
+# 4: local inputs passed, the verdict owed) and the session hands the head on (docs/finish-two-phase-2026-12-01.md R1,
+# S1; the finish skill passes `check --linger` as --ci-pending). 0 turns the bound off: today's wait, and the owner's way
+# back from D1-A. A fleet value, whole minutes; read at each finish's check on the host that runs it.
+# bounds: 0-240
+wharf-runs/finish-linger  plain  30              bin/check --linger
 wharf-runs/headroom     host*  avail=10,rate=50  HEADROOM_HOST={host} bin/headroom limits
 # load-max and load-margin are the placing host's rule: berth on that host judges every candidate's load by it, so a
 # host's value changes how it places runs, not how others place onto it.

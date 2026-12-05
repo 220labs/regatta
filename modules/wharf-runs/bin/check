@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check — the PR's CI by default; local inputs here, local suites under slots when CI cannot answer.
 #
-#   bin/check [<checkout>] [--ci-wait MIN] [--ci-merge-main|--ci-no-merge] [--out <dir>]
+#   bin/check [<checkout>] [--ci-wait MIN] [--ci-pending MIN] [--ci-merge-main|--ci-no-merge] [--out <dir>]
 #   bin/check [<checkout>] [--local] [--only <script>…] [--full] [--fresh] [--out <dir>]
 #   bin/check <worktree> --builder   a vendor build's check: CI first, as the default road; landing-only commands
 #                (plugin validate, the publish gate, 220labs.dev's private-word scan) skipped: on the CI road a SKIP line, never run nor UNRUN. Once
@@ -12,6 +12,7 @@
 #                PR workflow, no gh, a confidential scope) runs its local line, its only check, with the landing-only
 #                commands skipped from the run and no headroom gate, a branch-only one still UNRUN
 #   bin/check --slots    the slot count this host runs by, nothing run (`regatta limit`'s trial read)
+#   bin/check --linger   wharf-runs/finish-linger, the minutes an unattended finish passes to --ci-pending, nothing run
 #   bin/check [<checkout>] --verify [--commit <rev>] [--base <rev>]
 #   bin/check <worktree> --main-red <out> [--hand-failed <command>]… [--hand-all-passed]
 #                        a finished red run (its --out folder) judged against main's red on this host; a run with UNRUN
@@ -79,7 +80,7 @@
 # Start it with the Bash tool's run_in_background: a whole check of the overlay's size runs ~36 min, past one
 # Bash call's cap (10 min, the tool's maximum; AGENTS.md). Where background tasks are off (an unattended /finish), `nohup bin/check … --out
 # <dir> > <dir>.out 2>&1 &` in one call, then poll <dir>/summary until its last line starts DONE,
-# FAILED (--ci's red), INTERRUPTED, REFUSED or PENDING (--builder). Unattended (CLAUDE_UNATTENDED), the line is origin/main's, not the branch's,
+# FAILED (--ci's red), INTERRUPTED, REFUSED or PENDING (--builder, --ci-pending). Unattended (CLAUDE_UNATTENDED), the line is origin/main's, not the branch's,
 # and the first line says so (below). The log folder is printed as `logs: <dir>` (the first line,
 # attended); in it, one log per script (`01-test_checkpoint.sh.log`…) and `summary`, one line per
 # script as it ends —
@@ -92,7 +93,7 @@
 # script it runs and ends the summary `INTERRUPTED <passed>/<total> by SIG<x>`, so a run cut short
 # never reads as a run that failed; so does a --ci road whose CI could not answer on a host with no
 # memory room (`INTERRUPTED 0/0 by no room — …`, exit 75: run check again later, below), and so does --builder's
-# CI with no verdict (`PENDING CI — …`, exit 75). A script killed from outside shows its rc: 137 is SIGKILL (what
+# CI with no verdict (`PENDING CI — …`, exit 75). --ci-pending's PENDING exits 4 (above). A script killed from outside shows its rc: 137 is SIGKILL (what
 # macOS's low-memory killer sends), 143 SIGTERM — a kill, not a test that failed.
 #
 #   <checkout>   default: the git checkout the caller is in — this file lives in a module of the
@@ -134,6 +135,27 @@
 #                A required green on this exact tree returns PASSED <when> CI before any mutation.
 #                Wait for origin/main's .github/main-protection.json contexts (else the protection API's); a moved
 #                head is FAILED. --ci-wait MIN bounds the wait (whole minutes, default 120).
+#                --ci-pending MIN (finish-two-phase S1, the owner's D1-A of 2026-12-01: a finish session ends once its
+#                review is clean, and GitHub lands the green): an unattended finish's check waits at most MIN minutes
+#                from its start (wharf-runs/finish-linger, `check --linger`; the window is the shorter of it and
+#                --ci-wait), then ends the summary `PENDING CI — <why>: local inputs passed, the head's verdict is
+#                owed` and exits 4: neither a pass nor a red, and no check slot held. Local inputs end first: a red one
+#                is FAILED, as a red CI read inside the window is. Once the head is pushed and its PR is open (CI
+#                answers on it), no answer is no fallback: the window, a refused or timed-out gh read, a caught error
+#                of the helper's own all read PENDING; only a required job GitHub never started (`hosted CI did not
+#                start`), a DIRTY PR and a run cancelled whole fall back, as before. A fallback line from the CI road (any no-answer before the push too)
+#                runs under the same window: still waiting for a slot or running at its end, check's own trap stops
+#                it, gives the slot back and ends the summary `PENDING <passed>/<total> by the linger — …`, exit 4. Its
+#                local inputs (the helper's ci-local-commands) run first: PENDING says they passed (R1), so a window that
+#                ends before they did is `INTERRUPTED <passed>/<total> by the linger — …`, exit 75 (run check again), a
+#                red script `FAILED <passed>/<total>, <n> red before the linger stopped the line`, exit 1. A helper
+#                killed after the push ends `PENDING CI` only once every local input passed (ci-local-passed). A
+#                local input beside CI is stopped at the same window, even if CI already answered green; its
+#                interrupted verdict cannot count as a pass, including an input whose TERM handler exits 0. A
+#                checkout the road never reached (a confidential scope, an unreadable registry, no gh, no PR
+#                workflow, no CI line) runs its local line to its end, never PENDING: the flag changes nothing there.
+#                0 is the flag off (today's road: any option takes it). Never with --builder (run-vendor's road: PENDING CI, exit 75),
+#                --local, --only, --full, --fresh or --verify.
 #                Missing gh/network, refused push, no PR or timeout falls back to the local line,
 #                said once, its reason naming the call and its exit code (`command refused: git push
 #                (exit 1)`, never an argument past the verb) or a caught bug's type and line (`internal error:
@@ -210,8 +232,18 @@ slots_here() {
   [ -n "$v" ] || v="$(sed -n 's/^[[:space:]]*\*:[[:space:]]*//p' "$c/live/wharf-runs/check-slots" "$f" 2>/dev/null | head -1)"
   echo "${v:-2}" | tr -d '[:space:]'
 }
+# wharf-runs/finish-linger (plain: one value, whole minutes from 0), the live layer's line first, else 30
+linger_here() {
+  local c v
+  c="${REGATTA_CONFIG:-$HOME/.config/regatta}"; f="$c/wharf-runs/finish-linger"
+  # the first line with a value once a note after `#` or `(` is cut (a note is no part of it, nor a line of notes)
+  v="$(sed -e 's/[#(].*//' "$c/live/wharf-runs/finish-linger" 2>/dev/null | sed -n '/[^[:space:]]/{p;q;}')"
+  [ -n "$v" ] || v="$(sed -e 's/[#(].*//' "$f" 2>/dev/null | sed -n '/[^[:space:]]/{p;q;}')"
+  echo "${v:-30}" | tr -d '[:space:]'
+}
+check_t0=$(date +%s)   # the --ci-pending window counts from here
 wt=""; out=""; only=(); mode=""; asked_only=""; full=""; full_why=""; fresh=""; builder=""; verify=""; vcommit=""; vbase=""; mainred=""; mr_next=""; wt_named=""; hand=()
-ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_logs=""
+ci=1; ci_wait=120; ci_wait_set=""; ci_merge=""; ci_logs=""; pending=""; pending_set=""; linger_on=""; linger_pid=""
 # a refusal (exit 2) also ends <dir>/summary when --out named one, so a caller polling it sees it; under --main-red
 # (found before any other option is read) it writes the compare's stop record, which that caller polls for
 for mr_a in "$@"; do   # the last --main-red, as the option loop keeps it
@@ -236,6 +268,12 @@ while [ $# -gt 0 ]; do
     --slots) n="${CHECK_SLOTS:-$(slots_here)}"
              case "$n" in ''|*[!0-9]*|0*) refuse "CHECK_SLOTS must be a number from 1 (got $n)" ;; esac
              echo "$n"; exit 0 ;;
+    --linger) n="$(linger_here)"
+              # a leading 0 is refused, as --slots refuses it: the value read is the value written
+              case "$n" in ''|*[!0-9]*|0?*) refuse "wharf-runs/finish-linger must be whole minutes from 0 (got $n)" ;; esac
+              [ "$n" -le 240 ] || refuse "wharf-runs/finish-linger must be 240 minutes or less, the limits file's bounds (got $n)"
+              echo "$n"; exit 0 ;;
+    --ci-pending) [ $# -ge 2 ] || refuse "--ci-pending needs minutes"; pending="$2"; pending_set=1; mode=""; shift 2; continue ;;
     --only) mode=only; asked_only=1; shift; continue ;;
     --out) [ $# -ge 2 ] || refuse "--out needs a folder"; out="$2"; mode=""; shift 2; continue ;;
     --full) full=1; mode=""; shift; continue ;;
@@ -266,12 +304,14 @@ done
 [ -d "$wt" ] || refuse "no such checkout: $wt"
 wt="$(cd "$wt" && pwd -P)"
 case "$ci_wait" in ''|*[!0-9]*) refuse "--ci-wait must be whole minutes from 0" ;; esac
-[ -n "$ci" ] || [ -z "$ci_merge$ci_wait_set" ] || refuse "CI options cannot be used with --local"
+# --ci-pending 0 is the flag off, today's road: no refusal reads it (a value that is no number is refused below)
+case "$pending" in ''|*[!0]*) ;; *) pending=""; pending_set="" ;; esac
+[ -n "$ci" ] || [ -z "$ci_merge$ci_wait_set$pending_set" ] || refuse "CI options cannot be used with --local"
 # --main-red (the header): the judge runs it all, its child checks through this script; nothing here takes a slot
 if [ -n "$mainred" ]; then
   [ -d "$mainred" ] || refuse "--main-red: no run folder $mainred"
   rm -f "$mainred/main-red.json" "$mainred/main-red.md"   # an earlier compare's record must not answer the poll
-  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$vcommit$vbase$ci_merge$ci_wait_set" ] \
+  mr=(); [ -z "$asked_only$full$fresh$out$builder$verify$vcommit$vbase$ci_merge$ci_wait_set$pending_set" ] \
     || mr=(--refuse "--main-red runs its own checks: no --only, --full, --fresh, --out, --builder, --verify, --commit, --base or CI option")
   # a refusal with no worktree named writes no copy into the shell's repo, as refuse() does
   [ ${#mr[@]} -eq 0 ] || [ -n "$wt_named" ] || mr+=(--no-state)
@@ -279,6 +319,19 @@ if [ -n "$mainred" ]; then
     --check "$(cd "$(dirname "$0")" && pwd)/check" "${mr[@]+"${mr[@]}"}" "${hand[@]+"${hand[@]}"}"
 fi
 [ ${#hand[@]} -eq 0 ] || refuse "--hand-failed and --hand-all-passed go with --main-red only"
+if [ -n "$pending_set" ]; then
+  case "$pending" in ''|*[!0-9]*) refuse "--ci-pending must be whole minutes from 0" ;; esac
+  pending=$((10#$pending))
+  [ -z "$builder" ] || refuse "--ci-pending is a finish's bound: a vendor build's check ends PENDING CI on its own road (--builder)"
+  [ -z "$asked_only$full$fresh$verify" ] || refuse "--ci-pending bounds the CI road: not with --only, --full, --fresh or --verify"
+  [ "$pending" -gt 0 ] || pending=""   # 0: the flag off, today's road
+  # the window in seconds; CHECK_PENDING_SECONDS stands in for the suites (minutes are too long for a case)
+  [ -z "$pending" ] || pending_s="${CHECK_PENDING_SECONDS:-$((pending * 60))}"
+  case "${pending_s:-0}" in *[!0-9]*) refuse "CHECK_PENDING_SECONDS must be whole seconds (got $pending_s)" ;; esac
+  # the CI window is the shorter of the two
+  [ -z "$pending" ] || [ "$ci_wait" -le "$pending" ] || ci_wait="$pending"
+fi
+pending_s="${pending_s:-}"
 # merging main into a ready PR leaves it unlandable (AGENTS.md's trap): the flag is a person's yes
 [ "$ci_merge" != 1 ] || [ -z "${CLAUDE_UNATTENDED:-}${REGATTA_UNATTENDED:-}${AUTOFINISH_CALLER_UNATTENDED:-}" ] \
   || refuse "--ci-merge-main is the owner's yes, never an unattended run's"
@@ -415,6 +468,7 @@ fi
 # UNRUN, exit 3 — /finish runs it by its own Bash call, where auto mode sees it (review, 2026-10-19).
 # A `~/`, HOME-variable or `/` path this Mac lacks is no rebase's to bring and fails an attended run too:
 # rc=127, counted and failed, never ABSENT (B14b's prerequisites' landing review, 2026-10-24).
+read_contract() {
 unatt=""; braw=""
 if [ -n "${CLAUDE_UNATTENDED:-}" ]; then
   unatt=1
@@ -431,7 +485,7 @@ if [ -n "${CLAUDE_UNATTENDED:-}" ]; then
   raw=$(git -C "$wt" show "$ref:$mdp" 2>/dev/null | grep -m1 '^- check:')
   src="$ref:$mdp"
   [ -n "$raw" ] || refuse "unattended, and no \`- check:\` line in $src of $wt"
-  echo "check: unattended — the check line from $ref, not this branch's"
+  [ -n "${1:-}" ] || echo "check: unattended — the check line from $ref, not this branch's"
   braw=$(grep -m1 '^- check:' "$wt/AGENTS.md" 2>/dev/null)
 else
   raw=$(grep -m1 '^- check:' "$wt/AGENTS.md" 2>/dev/null); src="$wt/AGENTS.md"
@@ -450,6 +504,8 @@ if [ -n "$braw" ] && [ ${#only[@]} -eq 0 ] && [ -n "$(code_of "$braw")" ]; then
   done
 fi
 split_line "$line"
+}
+read_contract
 # ci_fallback <why>: CI could not answer on the --ci road. A local line goes ahead only on a host with
 # memory room: headroom's 3 (over its limits) runs nothing, says why, ends the summary INTERRUPTED (a run
 # cut short, never a red one) and exits 75, EX_TEMPFAIL — try again later. 0 or any other exit (could not
@@ -591,7 +647,8 @@ else
     out="$(cd "$out" && pwd -P)"; : > "$out/summary"; rm -f "$out/main-red.json" "$out/main-red.md"; run_meta ci
     if [ -n "$ci" ]; then echo "logs: $out"; ci_logs=1; fi
     # in the background under traps, so a signal to check ends the helper too and says INTERRUPTED
-    rm -f "$out/ci-unavailable"
+    rm -f "$out/ci-unavailable" "$out/ci-road" "$out/ci-pushed" "$out/ci-local-passed" "$out/ci-local-commands"
+    CHECK_CI_PENDING="$pending_s" CHECK_CI_T0="$check_t0" \
     CHECK_CI_SKIP="$(printf '%s\n' "${ci_skip[@]+"${ci_skip[@]}"}")" \
     CHECK_CI_UNRUN="$(printf '%s\n' "${ci_unrun[@]+"${ci_unrun[@]}"}")" \
     CHECK_CI_BUILDER="$builder" \
@@ -609,20 +666,51 @@ else
     # red CI (1) never reruns locally to turn green; 3 is green with UNRUN lines, as the local road's.
     # Under --local (reuse) a 75 is no CI green to reuse: the local line, said nowhere, as before.
     # 76 is --builder's PENDING, said in the summary by the helper (a CI on this branch's road with no verdict): no
-    # local line, exit 75 as a run that could not be judged. A helper killed by a signal under --builder is the same:
+    # local line, exit 75 as a run that could not be judged; under --ci-pending the same word exits 4 (the header). A helper killed by a signal under --builder is the same:
     # it may have pushed and readied the PR already, so the local line is no fallback for it (builder-ci-only). An
     # error it does not catch exits 1, read as red, as on main.
+    # --ci-pending's window applies to the local line only where the helper reached this branch's CI road (it wrote
+    # ci-road): a checkout the road never reached (a confidential scope, no gh, no PR workflow) runs its only check whole
+    # ...and only where its local inputs' list reads (the helper writes ci-road after it): a window over a line whose
+    # local inputs are unknown could never say they passed
+    [ -n "$pending" ] && [ -f "$out/ci-road" ] && [ -f "$out/ci-local-commands" ] && [ -r "$out/ci-local-commands" ] \
+      && linger_on=1
     case "$rc" in
       0|1|3) exit "$rc" ;;
-      76) exit 75 ;;
+      76) [ -z "$pending" ] || exit 4; exit 75 ;;
       75) [ -z "$ci" ] || ci_fallback "$(head -1 "$out/ci-unavailable" 2>/dev/null)" ;;
-      *) if [ -n "$builder" ] && [ -n "$ci" ]; then
+      *) if [ -n "$pending" ] && [ -n "$ci" ] && [ -s "$out/ci-pushed" ] && [ -s "$out/ci-local-passed" ]; then
+           # --ci-pending: the helper died after the push with its PR open and every local input passed, so the
+           # required check answers on the head: no local line holding a slot (R1), as its own no-answer would end;
+           # killed before its inputs all passed, the line below runs them again
+           # the commands neither CI nor the helper's local inputs run come first, as before a green's DONE
+           for u in "${ci_unrun[@]+"${ci_unrun[@]}"}"; do
+             grep -qxF -- "$u" "$out/ci-local-commands" 2>/dev/null && continue
+             echo "UNRUN $u" >> "$out/summary"; echo "UNRUN $u"
+           done
+           l="PENDING CI — the helper could not answer (exit $rc): the verdict on head $(head -1 "$out/ci-pushed" | cut -c1-12) (on origin, its PR open) is owed"
+           echo "$l" >> "$out/summary"; echo "$l"; exit 4
+         elif [ -n "$builder" ] && [ -n "$ci" ]; then
            l="PENDING CI — the helper could not answer (exit $rc): no CI verdict on this tree, and a vendor build runs no local line; the step is held until it is dispatched again"
            echo "$l" >> "$out/summary"; echo "$l"; exit 75
          elif [ -n "$ci" ]; then ci_fallback "helper could not answer"
          else echo "check: CI unavailable (helper could not answer); falling back to local check"; fi ;;
     esac
   fi
+fi
+if [ -n "${cip:-}" ]; then read_contract refresh; fi   # the helper may have merged/rebased: use this tree's contract
+# The helper's explicit local inputs are owed even if they were branch-only. Its refreshed
+# list, rather than the pre-merge line, is the fallback's PENDING contract too.
+linger_input() { [ -n "$linger_on" ] && grep -qxF -- "$1" "$out/ci-local-commands" 2>/dev/null; }
+if [ -n "$linger_on" ]; then
+  while IFS= read -r lc; do
+    [ -n "$lc" ] || continue
+    hit=""; for c in "${cmds[@]}"; do [ "$c" != "$lc" ] || hit=1; done
+    [ -n "$hit" ] || cmds+=("$lc")
+  done < "$out/ci-local-commands"
+  kept=()
+  for c in "${unrun[@]+"${unrun[@]}"}"; do linger_input "$c" || kept+=("$c"); done
+  unrun=("${kept[@]+"${kept[@]}"}")
 fi
 run=()
 for c in "${cmds[@]}"; do
@@ -720,6 +808,7 @@ if [ -n "$builder" ]; then
   run=("${kept[@]+"${kept[@]}"}")
 fi
 total=${#run[@]}
+nl=$'\n'
 
 [ -n "$out" ] || out="${CHECK_LOGS:-$HOME/Library/Caches/check-runs}/$(basename "$wt")-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$out" || refuse "cannot make $out"
@@ -728,7 +817,7 @@ out="$(cd "$out" && pwd -P)"; : > "$out/summary"; rm -f "$out/main-red.json" "$o
 [ -z "$scope_line" ] || echo "check: scope — $scope_line"
 for nt in "${notes[@]+"${notes[@]}"}"; do echo "check: note — $nt"; done
 for sk in "${skipped[@]+"${skipped[@]}"}"; do echo "SKIP $sk" >> "$out/summary"; echo "SKIP $sk"; done
-passed=0
+passed=0; red=0   # red: scripts that ended other than 0, which --ci-pending's window never turns into PENDING
 if [ "$total" -eq 0 ]; then   # every suite out of scope: nothing to run, nothing failed
   for u in "${unrun[@]+"${unrun[@]}"}"; do echo "UNRUN $u" >> "$out/summary"; echo "UNRUN $u"; done
   echo "DONE 0/0" >> "$out/summary"; echo "DONE 0/0"
@@ -765,11 +854,16 @@ remember() {   # <command>: this tree passed it now
 }
 # what is remembered is said now, and never waits for a slot; what is left runs under one
 todo=()
+ok_cmds="$nl"   # the commands passed in this run or remembered, one per line: on_linger's R1 test
+for sk in "${skipped[@]+"${skipped[@]}"}"; do
+  c="${sk%% — *}"
+  linger_input "$c" && ok_cmds="$ok_cmds$c$nl"   # an explicit scope SKIP counts as passing; absence from run does not
+done
 for c in "${run[@]}"; do
   at="$(remembered_at "$c")"
   if [ -n "$at" ]; then
     l="PASSED $(date -r "$at" '+%Y-%m-%d %H:%M' 2>/dev/null || date -d "@$at" '+%Y-%m-%d %H:%M') $c"
-    echo "$l" >> "$out/summary"; echo "$l"; passed=$((passed + 1))
+    echo "$l" >> "$out/summary"; echo "$l"; passed=$((passed + 1)); ok_cmds="$ok_cmds$c$nl"
   else todo+=("$c"); fi
 done
 if [ ${#todo[@]} -eq 0 ]; then
@@ -779,6 +873,14 @@ if [ ${#todo[@]} -eq 0 ]; then
   exit 0
 fi
 run=("${todo[@]}")
+if [ -n "$linger_on" ] && [ -s "$out/ci-local-commands" ]; then
+  # under the window the local inputs run first, so a line the window stops has its PENDING's "local inputs passed"
+  first=(); rest=()
+  for c in "${run[@]}"; do
+    if grep -qxF -- "$c" "$out/ci-local-commands"; then first+=("$c"); else rest+=("$c"); fi
+  done
+  run=("${first[@]+"${first[@]}"}" "${rest[@]+"${rest[@]}"}")
+fi
 
 # --- the slot --------------------------------------------------------------------------------------
 sd="${CHECK_SLOT_DIR:-$HOME/Library/Caches/check-slots}"; n="${CHECK_SLOTS:-$(slots_here)}"; poll="${CHECK_SLOT_POLL:-5}"
@@ -808,8 +910,9 @@ reclaim() {   # <slot> <its pid as read>
   local w; if [ -n "$2" ]; then w="pid $2"; else w="a holder that never wrote its pid"; fi
   echo "check: reclaimed $(basename "$1") from $w, no longer running"
 }
-held=""; ticket=""
+held=""; ticket=""; cur=""
 release() {
+  [ -n "$linger_pid" ] && kill "$linger_pid" 2>/dev/null; linger_pid=""
   [ -n "$held" ] && [ "$(cat "$held/pid" 2>/dev/null)" = "$$" ] && {
     rm -f "$held/pid" "$held/start" "$held/checkout" "$held/since" "$held/.DS_Store"; rmdir "$held" 2>/dev/null; }
   held=""
@@ -821,8 +924,69 @@ on_signal() {
   echo "INTERRUPTED $passed/$total by SIG$1" >> "$out/summary"; echo "INTERRUPTED $passed/$total by SIG$1"
   release; trap - EXIT; exit "$2"
 }
+# --ci-pending's window over a fallback line (the header): at its end the script running is stopped as a signal
+# stops it, the slot given back, and the summary ends PENDING, exit 4 — neither a pass nor a red
+busy=""; fire=""   # busy: the loop is between a script's spawn and its child, or its end and its count
+on_linger() {
+  linger_pid=""   # it fired: its pid may be reaped and reused already, never signalled again
+  # a window that ends mid-bookkeeping waits for it: the loop calls on_linger again once child and the counts agree
+  if [ -n "$busy" ]; then fire=1; return 0; fi
+  # the script already ended (its wait returned, or is returning): the loop counts it, then calls on_linger again
+  if [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then fire=1; return 0; fi
+  # every script ended (the window fell between the last one's end and the loop's): the line's own verdict stands
+  if [ -n "$held" ] && [ -z "$child" ] && [ -z "$cur" ] && [ $((passed + red)) -ge "$total" ]; then trap '' USR1; return 0; fi
+  trap '' USR1
+  local l w="waiting for a slot" g h on="not on origin: its push was not seen"
+  [ -n "$ticket$held" ] || w="the window ended before the local line began"
+  [ -z "$held" ] || w="${cur:+while it ran $cur}"; w="${w:-between scripts}"
+  if [ -n "$child" ]; then
+    kill -TERM -- "-$child" 2>/dev/null
+    # a script that ignores TERM is stopped for good before its slot is given back (check_ci's stop_local does so)
+    for g in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$child" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$child" 2>/dev/null
+  fi
+  h="$(git -C "$wt" rev-parse HEAD 2>/dev/null)"
+  [ -z "$h" ] || [ "$(head -1 "$out/ci-pushed" 2>/dev/null)" != "$h" ] || on="on origin, its PR open"
+  h="${h:0:12}"
+  if [ "$red" -gt 0 ]; then
+    # a red is a red whatever the window says: never PENDING (R1: PENDING is "local inputs passed")
+    l="FAILED $passed/$total, $red red before the linger stopped the line — $pending min since check started, $w; head ${h:-?}"
+    echo "$l" >> "$out/summary"; echo "$l"
+    release; trap - EXIT; exit 1
+  fi
+  # R1: PENDING says the local inputs passed: the line's (ci-local-commands, run first) each passed here or remembered
+  local lc owed=""
+  [ -r "$out/ci-local-commands" ] || owed="the local inputs' list, $out/ci-local-commands, did not read"
+  while IFS= read -r lc; do
+    [ -n "$lc" ] || continue
+    case "$ok_cmds" in *"$nl$lc$nl"*) ;; *) owed="$owed${owed:+; }$lc" ;; esac
+  done < "$out/ci-local-commands" 2>/dev/null
+  if [ -n "$owed" ]; then
+    l="INTERRUPTED $passed/$total by the linger — $pending min since check started, $w; head ${h:-?}: the local inputs did not pass before the window ended ($owed), so no verdict is owed by CI alone: run check again"
+    echo "$l" >> "$out/summary"; echo "$l"
+    release; trap - EXIT; exit 75
+  fi
+  for u in "${unrun[@]+"${unrun[@]}"}"; do echo "UNRUN $u" >> "$out/summary"; echo "UNRUN $u"; done
+  l="PENDING $passed/$total by the linger — $pending min since check started, $w: the local line did not end; the verdict on head ${h:-?} ($on) is owed"
+  echo "$l" >> "$out/summary"; echo "$l"
+  release; trap - EXIT; exit 4
+}
 trap release EXIT
 trap 'on_signal INT 130' INT; trap 'on_signal TERM 143' TERM; trap 'on_signal HUP 129' HUP
+if [ -n "$linger_on" ]; then
+  trap on_linger USR1
+  left=$(( check_t0 + pending_s - $(date +%s) ))
+  [ "$left" -gt 0 ] || on_linger
+  # one process that sleeps, then signals this check (python3 -c, never a heredoc: AGENTS.md's bash 3.2 trap); its
+  # output closed, so a caller reading check's output never waits on it; release() stops it at any exit, and a check
+  # killed past its traps (SIGKILL) leaves it no parent of its own, so it signals no pid reused since
+  python3 -c 'import os, signal, sys, time
+time.sleep(float(sys.argv[1]))
+if os.getppid() == int(sys.argv[2]):
+    os.kill(int(sys.argv[2]), signal.SIGUSR1)' "$left" "$$" < /dev/null > /dev/null 2>&1 &
+  linger_pid=$!
+  echo "check: the local line runs under --ci-pending's window: ${left}s left"
+fi
 
 stamp() { perl -MTime::HiRes=time -e 'printf "%017.6f", time' 2>/dev/null || printf '%010d.000000' "$(date +%s)"; }
 ticket="$sd/queue/$(stamp).$$"
@@ -886,7 +1050,7 @@ for c in "${run[@]}"; do
   s="$(script_of "$c")"
   if [ -n "$unatt" ] && case "$s" in /*) true ;; *) false ;; esac && [ ! -e "$s" ]; then
     l="$(date +%H:%M) rc=127 0s $c — this Mac has no $s"
-    echo "$l" >> "$out/summary"; echo "$l"; continue
+    red=$((red + 1)); echo "$l" >> "$out/summary"; echo "$l"; continue
   fi
   if [ -n "$unatt" ] && case "$s" in /*) false ;; */*|*.sh|*.py) true ;; *) false ;; esac && [ ! -e "$wt/$s" ]; then
     l="ABSENT $c — main's line names it, this branch has no $s"
@@ -897,13 +1061,24 @@ for c in "${run[@]}"; do
   log="$out/$(printf '%02d' "$k")-$name.log"
   t0=$(date +%s)
   # its own process group (set -m), so a signal to check stops the script and everything it started
+  # a window ending between the spawn and child=$!, or between the script's end and its count, is deferred (busy):
+  # on_linger then never misses a running group nor reads a red script's end as no red
+  busy=1; cur="$c"
   set -m; (cd "$wt" && exec bash -c "$c") > "$log" 2>&1 < /dev/null &
-  child=$!; set +m; wait "$child"; rc=$?; child=""
-  [ "$rc" -eq 0 ] && { passed=$((passed + 1)); remember "$c"; }
+  child=$!; set +m; busy=""; [ -z "$fire" ] || { fire=""; on_linger; }
+  wait "$child"; rc=$?
+  # a window deferred while wait ran returns it as the signal's 128+n: the script's own status is asked again
+  if [ -n "$fire" ] && [ "$rc" -gt 128 ]; then wait "$child"; rc=$?; fi
+  busy=1
+  if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); ok_cmds="$ok_cmds$c$nl"; remember "$c"; else red=$((red + 1)); fi
+  child=""; cur=""
   printf '%s\t%s\t%s\n' "$rc" "$(basename "$log")" "$c" >> "$out/.check-commands.tsv"   # --main-red's map to the log
   l="$(date +%H:%M) rc=$rc $(( $(date +%s) - t0 ))s $c"
   echo "$l" >> "$out/summary"; echo "$l"
+  busy=""; [ -z "$fire" ] || { fire=""; on_linger; }
 done
+# the line ended: a window that ends now must not turn its verdict into PENDING
+[ -z "$linger_on" ] || trap '' USR1
 for u in "${unrun[@]+"${unrun[@]}"}"; do echo "UNRUN $u" >> "$out/summary"; echo "UNRUN $u"; done
 release
 echo "DONE $passed/$total" >> "$out/summary"; echo "DONE $passed/$total"
