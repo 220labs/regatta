@@ -43,7 +43,8 @@ import json, os, signal, sys, time
 a = sys.argv[1:]
 open(os.environ["STUB_AGY_CALLS"], "a").write(json.dumps({"argv": a, "cwd": os.getcwd(),
     "env": {k: os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "PLAN_HARNESS",
-                                           "REGATTA_UNATTENDED", "HARNESS_DISPATCHED")}}) + "\n")
+                                           "REGATTA_UNATTENDED", "HARNESS_DISPATCHED", "KEEL_CHROME", "CHROME",
+                                           "REGATTA_RENDER_DIR", "TMPDIR")}}) + "\n")
 if a == ["--help"]:
     print("Usage: agy [options]\n  --input-format\n  --output-format\n  --mode\n  --log-file\n  --add-dir\n  --model\n  --effort\n  --conversation"
           + ("" if os.environ.get("STUB_AGY_NOSANDBOX") else "\n  --sandbox") + "\n  -p, --print")
@@ -115,6 +116,12 @@ def term(*_):
 signal.signal(signal.SIGTERM, signal.SIG_IGN if os.environ.get("STUB_AGY_IGNORE_TERM") else term)
 if os.environ.get("STUB_AGY_EDIT"):
     open(os.path.join(os.getcwd(), "agy-edit.txt"), "w").write("an edit\n")
+if os.environ.get("STUB_AGY_RENDER") and os.environ.get("KEEL_CHROME"):
+    import subprocess
+    open(os.path.join(os.getcwd(), "agy-page.html"), "w").write("<p>agy-relay</p>\n")
+    rr = subprocess.run([os.environ["KEEL_CHROME"], "--headless=new", "--screenshot=agy-shot.png", "agy-page.html"],
+                        capture_output=True, text=True)
+    assert rr.returncode == 0, rr.stderr
 time.sleep(float(os.environ.get("STUB_AGY_SLEEP") or 0))
 if os.environ.get("STUB_AGY_BADBYTE"):
     sys.stdout.flush(); sys.stdout.buffer.write(b"\xff\xfe not utf-8\n"); sys.stdout.buffer.flush()
@@ -680,6 +687,55 @@ PY
 else
   echo "  skip real bin/account cases: no lighthouse/bin/account beside wharf-runs"
 fi
+
+echo "render relay in harness run --harness agy (S5)"
+cat > "$T/render-chrome" <<'PY'
+#!/usr/bin/env python3
+import sys
+for x in sys.argv[1:]:
+    if x.startswith("--screenshot="):
+        open(x.split("=", 1)[1], "wb").write(b"\x89PNG\r\n\x1a\nagy-stub")
+PY
+chmod +x "$T/render-chrome"
+mkdir -p "$T/config/wharf-runs"; echo "on" > "$T/config/wharf-runs/linux-relay"
+: > "$STUB_AGY_CALLS"
+REGATTA_RENDER_CHROME="$T/render-chrome" STUB_AGY_RENDER=1 H run --harness agy --cwd "$WT" --prompt x --name t-relay --json > "$T/out" 2>"$T/err"
+check "$?" 0 "harness run --harness agy starts render broker when Chrome is configured"
+check "$(ended t-relay)" "completed" "  and completes cleanly"
+check "$(python3 - "$STUB_AGY_CALLS" "$B/chrome-relay" "$WT/agy-shot.png" <<'PY'
+import json, os, sys
+row = [json.loads(l) for l in open(sys.argv[1]) if "--mode" in json.loads(l)["argv"]][-1]["env"]
+shot = open(sys.argv[3], "rb").read(8)
+tmp = row["TMPDIR"]
+print(row["KEEL_CHROME"] == sys.argv[2], row["CHROME"] == sys.argv[2],
+      bool(tmp and row["REGATTA_RENDER_DIR"].startswith(tmp + os.sep)),
+      os.path.exists(tmp), shot == b"\x89PNG\r\n\x1a\n")
+PY
+)" "True True True False True" "  KEEL_CHROME/CHROME point at chrome-relay, REGATTA_RENDER_DIR sits in agy-tmp.* (removed after exit), PNG landed"
+check "$(python3 - "$B/harness_adapters/agy.py" "$B/../lib" <<'PY'
+import os, sys, types
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[2])   # cq: path-load test harness adapter with core_path
+import core_path; core_path.add()
+m = types.ModuleType("agy_env"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+with patch.dict(os.environ, KEEL_CHROME="/p/chrome-relay", CHROME="/p/chrome-relay",
+                REGATTA_RENDER_DIR="/p/r", REGATTA_RENDER_WAIT="630"):
+    env = m._child_env()
+print(any(k in env for k in ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")))
+PY
+)" "False" "  agy _child_env() strips vendorbox.RELAY_KEYS"
+: > "$STUB_AGY_CALLS"
+KEEL_CHROME="$T/render-chrome" CHROME="$T/render-chrome" REGATTA_RENDER_DIR="$T/no-broker" REGATTA_RENDER_WAIT="10" \
+  H run --harness agy --cwd "$WT" --prompt x --name t-nested-drop --json > "$T/out" 2>"$T/err"
+check "$?" 0 "nested harness run --harness agy ignores parent RELAY_KEYS"
+check "$(python3 - "$STUB_AGY_CALLS" <<'PY'
+import json, sys
+row = [json.loads(l) for l in open(sys.argv[1]) if "--mode" in json.loads(l)["argv"]][-1]["env"]
+print(any(row.get(k) is not None for k in ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")))
+PY
+)" "False" "  nested agy run drops parent KEEL_CHROME/REGATTA_RENDER_DIR before broker lookup"
+rm -f "$WT/agy-shot.png" "$WT/agy-page.html" "$T/config/wharf-runs/linux-relay"
 
 echo
 [ "$fails" = 0 ] && echo "test_agy: all passed" || echo "test_agy: $fails failed"

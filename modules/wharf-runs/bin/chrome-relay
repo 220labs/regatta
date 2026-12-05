@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# REGATTA_CHROME_RELAY
 """chrome-relay — headless Chrome from inside a sandboxed vendor turn: `KEEL_CHROME` and `CHROME` name this file
 there, and it takes Chrome's own arguments.
 

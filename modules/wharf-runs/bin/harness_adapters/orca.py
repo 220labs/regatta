@@ -62,6 +62,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HARNESS = "orca"
@@ -335,6 +336,18 @@ def vendor_live(ctx):
     return out
 
 
+def _renderrelay():
+    if "renderrelay_path" not in sys.modules and os.sep in __file__:
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib helper
+    try:
+        import renderrelay_path
+        return renderrelay_path.load(__file__)
+    except ImportError:
+        return None
+
+
 def _codex_terminal(ctx, where, path, name, req):
     """A terminal in the worktree running `codex` behind the codex adapter's fence (the module docstring):
     its permissions profile over PATH, the apps off when the caller is unattended, the marker under both
@@ -351,6 +364,19 @@ def _codex_terminal(ctx, where, path, name, req):
         env = {"PLAN_HARNESS": "codex", "TMPDIR": box.temp}
         if mark:
             env.update(REGATTA_UNATTENDED=mark, CLAUDE_UNATTENDED=mark)
+        rr = _renderrelay()
+        binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
+        relay_argv = None
+        if binary:
+            render_dir = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
+            client = rr.stage_client(box.temp)
+            timeout = rr.env_number("REGATTA_RENDER_TIMEOUT", 300)
+            env.update(KEEL_CHROME=client, CHROME=client, REGATTA_RENDER_DIR=render_dir,
+                       REGATTA_RENDER_WAIT="%d" % (2 * timeout + 30))
+            relay_argv = [sys.executable, "-I", os.path.abspath(rr.__file__), "serve",
+                          "--folder", render_dir, "--read", path, "--read", box.temp,
+                          "--out", path, "--out", box.temp, "--binary", binary,
+                          "--timeout", str(int(timeout))]
         try:   # the walk bounded, failing closed: no worker without its fence (codex.fence_bounded)
             fence = cx.fence_bounded(path, box.temp)
         except cx.FenceStalled as e:
@@ -364,7 +390,7 @@ def _codex_terminal(ctx, where, path, name, req):
             cmd += ["-m", req["model"]]
         if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
             cmd += ["-c", 'model_reasoning_effort="%s"' % cx.effort_capped(req["effort"])]
-        command = box.command(cmd, drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"), add=env)
+        command = box.command(cmd, drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"), add=env, relay=relay_argv)
         res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
                           "--command", command], timeout=60) or {}
         h = _first(res, "terminal.handle", "handle")

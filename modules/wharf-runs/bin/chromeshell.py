@@ -44,16 +44,19 @@ import renderrelay  # noqa: E402
 # `python3 -I -c PROBE <argv>`: a builder cannot read the owner's checkout, so the text travels, not the file.
 PROBE = r"""
 import os, signal, subprocess, sys, tempfile
-d = tempfile.mkdtemp(prefix="builder-chrome.")
+given = os.environ.get("BUILDER_PROBE_DIR")
+d = given or tempfile.mkdtemp(prefix="builder-chrome.")
 page, shot = os.path.join(d, "p.html"), os.path.join(d, "p.png")
 open(page, "w").write("<!doctype html><p>builder-host</p>")
 def png():
     return os.path.isfile(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+env = {k: v for k, v in os.environ.items() if k != "BUILDER_PROBE_DIR"}
+env["TMPDIR"] = d
 p = subprocess.Popen(sys.argv[1:] + ["--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--use-mock-keychain",
                       "--window-size=320,200"] + (["--no-sandbox"] if sys.platform.startswith("linux") else [])
                      + ["--screenshot=" + shot, "file://" + page], stdout=subprocess.DEVNULL,
                      stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=d, start_new_session=True,
-                     env=dict(os.environ, TMPDIR=d))
+                     env=env)
 try:
     _, err = p.communicate(timeout=90)
     print("PNG" if png() else "exit %d: %s" % (p.returncode, " ".join(err.decode("utf-8", "replace").split())[-300:]))
@@ -66,7 +69,8 @@ finally:
     except OSError:
         pass
     p.wait()
-    import shutil; shutil.rmtree(d, ignore_errors=True)
+    if not given:
+        import shutil; shutil.rmtree(d, ignore_errors=True)
 """
 
 # What a linux64 shell loads that a minimal cloud image may lack, by the name `ldd` prints as not found: each with the

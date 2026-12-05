@@ -179,5 +179,65 @@ check "$rc" "3" "a Mac with no app: wharf apply refused"
 has "$out" "wharf apply: Orca is not running here (open the app; a session in VS Code clears ELECTRON_RUN_AS_NODE)" "  in the Mac's words, as before"
 unset STUB_PGREP_RC
 
+echo "== Orca Codex terminal render relay (S5)"
+cat > "$T/render-chrome" <<'PY'
+#!/usr/bin/env python3
+import sys
+for x in sys.argv[1:]:
+    if x.startswith("--screenshot="):
+        open(x.split("=", 1)[1], "wb").write(b"\x89PNG\r\n\x1a\norca-stub")
+PY
+chmod +x "$T/render-chrome"
+mkdir -p "$T/config/wharf-runs"; echo "on" > "$T/config/wharf-runs/linux-relay"
+cat > "$T/orca_relay_check.py" <<'PY'
+import importlib.util, os, subprocess, sys, types
+from unittest.mock import patch
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1])))), "lib"))
+import core_path; core_path.add()
+os.makedirs(os.environ["HARNESS_CODEX_SCRATCH"], exist_ok=True)
+s = importlib.util.spec_from_file_location("orca_relay", sys.argv[1])
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+wt, cli_script = sys.argv[2], sys.argv[3]
+captured = []
+class Ctx:
+    def adapter(self, name):
+        return types.SimpleNamespace(
+            caller_unattended=lambda: None,
+            fence_bounded=lambda p, tmp: [],
+            _bin=lambda: cli_script,
+            APPS_OFF=(),
+        )
+    def fail(self, msg, code=1):
+        raise SystemExit("%d: %s" % (code, msg))
+def fake_must(ctx, argv, timeout=60):
+    captured.append(argv[argv.index("--command") + 1])
+    return {"handle": "term_1"}
+with patch.object(m, "_must", fake_must), patch.object(m, "_own"):
+    m._codex_terminal(Ctx(), "ws1", wt, "n1", {})
+cmd_on = captured[-1]
+assert "KEEL_CHROME=" in cmd_on and "/chrome-relay " in cmd_on and "renderrelay.py" in cmd_on, cmd_on
+p = subprocess.run(["/bin/sh", "-c", "exec " + cmd_on], capture_output=True, text=True, timeout=30)
+assert p.returncode == 0, p.stderr
+print("ran", os.path.isfile(os.path.join(wt, "orca-shot.png")), open(os.path.join(wt, "orca-shot.png"), "rb").read(8) == b"\x89PNG\r\n\x1a\n")
+os.environ["REGATTA_RENDER_CHROME"] = "/nonexistent-chrome"
+with patch.object(m, "_must", fake_must), patch.object(m, "_own"):
+    m._codex_terminal(Ctx(), "ws1", wt, "n2", {})
+cmd_off = captured[-1]
+print("off", "KEEL_CHROME=" in cmd_off, "renderrelay.py" in cmd_off)
+PY
+cat > "$T/orca_cli.py" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess
+open("orca-page.html", "w").write("<p>orca</p>\n")
+r = subprocess.run([os.environ["KEEL_CHROME"], "--headless=new", "--screenshot=orca-shot.png", "orca-page.html"],
+                   capture_output=True, text=True)
+assert r.returncode == 0, r.stderr
+assert os.path.realpath(os.environ["KEEL_CHROME"]).startswith(os.path.realpath(os.environ["TMPDIR"]) + os.sep)
+PY
+chmod +x "$T/orca_cli.py"
+check "$(HARNESS_CODEX_SCRATCH="$T/scratch" REGATTA_RENDER_CHROME="$T/render-chrome" "$PY" "$T/orca_relay_check.py" "$B/harness_adapters/orca.py" "$AR" "$T/orca_cli.py" 2>&1)" \
+  "ran True True
+off False False" "Orca Codex terminal starts renderrelay serve, stages chrome-relay in scratch, renders PNG, and leaves relay off when Chrome is absent"
+
 [ "$fails" = 0 ] && echo "  all passed" || echo "  $fails failed"
 [ "$fails" = 0 ]

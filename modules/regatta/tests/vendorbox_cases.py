@@ -104,12 +104,18 @@ class RefusalTable(unittest.TestCase):
             (build(cli="claude"), "darwin", "a Claude turn never runs on a worktree"),
             (build(wall="seatbelt"), "linux", "the seatbelt is macOS's: no seatbelt on linux"),
             (build(broker=broker, user=vb.RUNNER_ROAD), "darwin", "no render relay on the runner's road"),
+            (build(cli="claude", tree_kind="copy", wall="seatbelt", door="proxy", login="withdrawn", temp=None,
+                   broker=broker), "darwin", "no render relay on the runner's road"),
+            (build(cli="claude", tree_kind="copy", wall="seatbelt", door="proxy", login="withdrawn", temp=None,
+                   broker=broker, user=vb.RUNNER_ROAD), "darwin", "no render relay on the runner's road"),
             (build(broker=broker, review=True), "darwin", "a review renders nothing: no relay"),
             (build(broker=broker, temp=None), "darwin", "a relay needs the turn's own temp folder"),
             (build(login="withdrawn"), "darwin", "a login is withdrawn at the proxy: no door, no withdrawal"),
         ]
         for spec, platform, why in cases:
             self.assertEqual(vb.refusal(spec, platform), why, spec)
+        self.assertIsNone(vb.refusal(build(cli="claude", tree_kind="copy", wall="seatbelt", door="proxy",
+                                            login="withdrawn", temp=None, user="acct-a", broker=broker), "darwin"))
         self.assertEqual(vb.refusal({"cli": "codex"}), "not a box's Spec: 'dict'")
 
     def test_every_part_built(self):
@@ -283,7 +289,8 @@ class TempAndEnvironment(unittest.TestCase):
 
     def test_turn_env(self):
         base = {"PATH": "/usr/bin", "DISPATCH_TASK": "t", "DISPATCH_DEPTH": "2", "DISPATCH_MAX_DEPTH": "3",
-                "DISPATCH_BRIEF": "b", "CODEX_HOME": "/c", "REGATTA_UNATTENDED": "x", "KEEP": "1"}
+                "DISPATCH_BRIEF": "b", "CODEX_HOME": "/c", "REGATTA_UNATTENDED": "x", "KEEP": "1",
+                "KEEL_CHROME": "/parent/chrome-relay", "REGATTA_RENDER_DIR": "/parent/render"}
         env = vb.turn_env(base, drop=("CODEX_HOME",), add={"HOME": "/box", "REGATTA_UNATTENDED": "lost"},
                           worktree=Path("/wt"))
         self.assertEqual(env, {"PATH": "/usr/bin", "DISPATCH_DEPTH": "2", "DISPATCH_MAX_DEPTH": "3", "KEEP": "1",
@@ -297,9 +304,12 @@ class TempAndEnvironment(unittest.TestCase):
         FakeBroker.made.clear()
         spec = build(tree=self.tree, cli="agy", temp="agy-tmp.", broker=lambda f, r: FakeBroker(f, r))
         with vb.Box(spec) as box:
-            before = box.environ({"DISPATCH_JOB": "j", "TMPDIR": "/caller"})
+            before = box.environ({"DISPATCH_JOB": "j", "TMPDIR": "/caller",
+                                  "KEEL_CHROME": "/parent/chrome", "CHROME": "/parent/chrome",
+                                  "REGATTA_RENDER_DIR": "/parent/dir", "REGATTA_RENDER_WAIT": "99"})
             self.assertEqual(before["TMPDIR"], box.temp, "TMPDIR is the box's own")
-            self.assertNotIn("KEEL_CHROME", before, "no relay variables before render()")
+            for k in vb.RELAY_KEYS:
+                self.assertNotIn(k, before, "no inherited relay variable before render()")
             got = box.render(roots=["/r1", box.temp])
             env = box.environ({"KEEL_CHROME": "/caller/chrome"}, worktree="/wt")
             self.assertEqual(env["KEEL_CHROME"], "/stand-in/chrome-relay", "the relay's variables over the caller's")
@@ -507,7 +517,7 @@ class Terminal(unittest.TestCase):
 
     def test_lifetime_environment_and_arguments(self):
         script = ("import json, os, sys; print(json.dumps([os.getcwd(), os.environ.get('TMPDIR'), "
-                  "os.environ.get('TERM_TEST'), os.environ['TERM_ADD'], sys.argv[1:]]), flush=True); input()")
+                  "os.environ.get('TERM_TEST'), os.environ.get('KEEL_CHROME'), os.environ['TERM_ADD'], sys.argv[1:]]), flush=True); input()")
         box = vb.Box(build(tree=self.tree, temp_parent=self.boxes))
         with box:
             temp = box.temp
@@ -517,12 +527,13 @@ class Terminal(unittest.TestCase):
             cmd = box.command([sys.executable, "-c", script, "a b", "$(touch never)", "a'b"],
                               drop=("TERM_TEST",), add={"TERM_ADD": "a b'$x"})
             p = subprocess.Popen(["/bin/sh", "-c", "exec " + cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, env=dict(os.environ, TERM_TEST="remove"))
+                                 stderr=subprocess.PIPE, text=True,
+                                 env=dict(os.environ, TERM_TEST="remove", KEEL_CHROME="/parent/chrome-relay"))
             try:
                 box.disown()
                 import json
                 row = json.loads(p.stdout.readline())
-                self.assertEqual(row, [self.tree, temp, None, "a b'$x", ["a b", "$(touch never)", "a'b"]])
+                self.assertEqual(row, [self.tree, temp, None, None, "a b'$x", ["a b", "$(touch never)", "a'b"]])
                 self.assertTrue(Path(temp).is_dir(), "the caller returned; the CLI still owns its scratch")
                 out, err = p.communicate("done\n", timeout=10)
                 self.assertEqual((p.returncode, out, err), (0, "", ""))
@@ -557,6 +568,45 @@ class Terminal(unittest.TestCase):
             p.communicate(timeout=10)
             self.assertEqual(p.returncode, 23)
             self.assertFalse(Path(temp).exists())
+
+    def test_relay_starts_and_stops_with_terminal(self):
+        # S5: Orca's Codex terminal passes relay argv to Box.command(); the runner waits for "ready\n",
+        # runs the CLI, and terminates the broker cleanly before removing the temp folder.
+        relay_script = (
+            "import os, signal, sys, time; "
+            "log, scratch = sys.argv[1], sys.argv[2]; "
+            "open(log, 'a').write(f'start pgid={os.getpgid(0)}\\n'); "
+            "signal.signal(signal.SIGTERM, lambda *a: (open(log, 'a').write('term exists=' + str(os.path.isdir(scratch)) + '\\n'), sys.exit(0))); "
+            "print('ready', flush=True); time.sleep(30)"
+        )
+        cli_script = "import os, sys; open(sys.argv[1], 'a').write('cli\\n'); print('cli-done', flush=True)"
+        log = Path(self.boxes) / "relay.log"
+        box = vb.Box(build(tree=self.tree, temp_parent=self.boxes))
+        with box:
+            temp = box.temp
+            cmd = box.command(
+                [sys.executable, "-c", cli_script, str(log)],
+                relay=[sys.executable, "-c", relay_script, str(log), temp],
+            )
+            p = subprocess.Popen(["/bin/sh", "-c", "exec " + cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+            try:
+                box.disown()
+                out, err = p.communicate(timeout=10)
+                self.assertEqual((p.returncode, out, err), (0, "cli-done\n", ""))
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                p.wait(timeout=10)
+                for s in (p.stdin, p.stdout, p.stderr):
+                    s.close()
+        self.assertFalse(Path(temp).exists())
+        events = log.read_text().splitlines()
+        self.assertEqual(len(events), 3, events)
+        self.assertTrue(events[0].startswith("start pgid="))
+        self.assertEqual(events[1], "cli")
+        self.assertEqual(events[2], "term exists=True", "broker is stopped before scratch removal")
+        self.assertNotEqual(int(events[0].split("=", 1)[1]), p.pid, "broker runs in its own session (Ctrl-C immune)")
 
     def test_interrupt_reaches_cli_once_and_it_can_continue(self):
         # os.write, not print: a print in a signal handler can meet stdout mid-flush and raise a reentrant call
@@ -779,6 +829,74 @@ class Seatbelt(unittest.TestCase):
             with self.assertRaises(vb.Refused):
                 self.raise_on(box)
         self.assertEqual(len(f.proxies), 1, "one seatbelt per box: a second never starts a second door")
+
+    def test_arm_broker_stages_enters_after_probe_and_exits(self):
+        events = []
+
+        class StandInArmBroker:
+            def __init__(self, root, arm_dir, user, fence):
+                events.append(("init", root, arm_dir, user, fence))
+                self.root = root
+
+            def stage(self):
+                events.append(("stage",))
+                return (self.root + "/.relay",)
+
+            def __enter__(self):
+                events.append(("enter",))
+                return self
+
+            def __exit__(self, *exc):
+                events.append(("exit",))
+                return False
+
+            def env(self):
+                return {"KEEL_CHROME": self.root + "/.relay/chrome-relay", "REGATTA_RENDER_DIR": self.root + "/.relay/r"}
+
+        f = StandInWall()
+        with vb.Box(arm(user="acct-a", broker=StandInArmBroker), fence=f, platform="darwin") as box:
+            env = self.raise_on(box)
+            self.assertEqual(env, {"PATH": self.ARM + "/.staged", "HOME": self.ROOT})
+            self.assertEqual(f.calls[0][3], ("/runs/arms/opus/box/conf/cfg.json", self.ROOT + "/.relay"),
+                             "broker.stage() extends ro passed to share_box")
+            self.assertEqual(f.calls[4][4], ("/runs/arms/opus/box/conf/cfg.json", self.ROOT + "/.relay"),
+                             "broker.stage() extends ro passed to profile")
+            self.assertEqual(f.calls[8][4], ("/runs/arms/opus/box/conf/cfg.json", self.ROOT + "/.relay"),
+                             "broker.stage() extends ro passed to probe")
+            self.assertEqual(f.calls[9][5], {"STUB_X": "1",
+                                             "KEEL_CHROME": self.ROOT + "/.relay/chrome-relay",
+                                             "REGATTA_RENDER_DIR": self.ROOT + "/.relay/r"},
+                             "broker.env() merges into extra passed to arm_env")
+            self.assertEqual([e[0] for e in events], ["init", "stage", "enter"])
+        self.assertEqual([e[0] for e in events], ["init", "stage", "enter", "exit"])
+
+        events.clear()
+        f_bad = StandInWall(bad=["probe failed"])
+        with vb.Box(arm(user="acct-a", broker=StandInArmBroker), fence=f_bad, platform="darwin") as box:
+            with self.assertRaises(f_bad.FenceError):
+                self.raise_on(box)
+        self.assertEqual([e[0] for e in events], ["init", "stage"], "probe failure never enters the broker")
+        self.assertEqual(f_bad.proxies[0].stopped, 1)
+
+        # Broker pipes (ArmBroker.proc) and proxy socket are exposed through Box.close_fds() for forked children
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(lambda: (os.close(r_fd) if r_fd >= 0 else None))
+        self.addCleanup(lambda: (os.close(w_fd) if w_fd >= 0 else None))
+        pipe_stream = os.fdopen(r_fd, "r")
+        self.addCleanup(pipe_stream.close)
+        r_fd = -1
+        class PipeBroker(StandInArmBroker):
+            def __init__(self, *a):
+                import types
+                super().__init__(*a)
+                self.proc = types.SimpleNamespace(stdin=pipe_stream, stdout=None, stderr=None)
+        with vb.Box(arm(user="acct-a", broker=PipeBroker), fence=f, platform="darwin") as box:
+            self.raise_on(box)
+            fds = box.close_fds()
+            self.assertIn(pipe_stream.fileno(), fds)
+            self.assertEqual(len(fds), 1 + (1 if getattr(box.proxy.server, "fileno", lambda: -1)() >= 0 else 0))
+        self.assertIsNone(box._broker)
+        self.assertEqual(box.close_fds(), [])
 
 
 class Listing(unittest.TestCase):

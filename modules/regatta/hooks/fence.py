@@ -1503,6 +1503,7 @@ def _drop_box(box, user, shared=False):
         unstage_install(os.path.dirname(os.path.abspath(box)))
         if user is None:
             user = box_user(box)
+        unstage_render(os.path.dirname(os.path.abspath(box)), user=None if user is BOX_USER_BAD else user)
     if user is BOX_USER_BAD:
         print("fence: the box %s has a %s beside it that does not read: left as it is, no keychain call" % (box, BOX_USER),
               file=sys.stderr)
@@ -2617,12 +2618,9 @@ def stage_install(binary, d, user):
     return run, dst
 
 
-def unstage_install(d):
-    """install_dir(D) removed (the runner's own folder, which the arm's user may read and never write). Never raises."""
-    root = install_dir(d)
+def _rmtree_ro(root):
+    """Remove ROOT even where its subfolders are read-only (0555), never following links."""
     if os.path.isdir(root) and not os.path.islink(root):
-        # a folder cp -R copied read-only (0555) keeps its files from rmtree: opened first, never through a link, as
-        # _drop_box's runner road does (the build review's round 1)
         for dp, ds, _ in os.walk(root):
             for x in ds:
                 q = os.path.join(dp, x)
@@ -2632,6 +2630,65 @@ def unstage_install(d):
                     except (OSError, NotImplementedError):
                         pass
         shutil.rmtree(root, ignore_errors=True)
+
+
+def unstage_install(d):
+    """install_dir(D) removed (the runner's own folder, which the arm's user may read and never write). Never raises."""
+    _rmtree_ro(install_dir(d))
+
+
+def render_dir(d):
+    """Where stage_render puts an arm's render broker files: beside the arm's dir D (never in D, which F7's scan
+    reads), named for the arm so no other arm shares it. ArmBroker and drop_box remove it."""
+    d = os.path.abspath(d)
+    return os.path.join(os.path.dirname(d), ".%s.render" % os.path.basename(d))
+
+
+def stage_render(d, files, user):
+    """Stage FILES (renderrelay.py and fence.py) and writable private, home, and tmp folders under render_dir(D)
+    for USER to run the arm's render broker outside the seatbelt. Refuses a folder already there."""
+    root = render_dir(d)
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        raise FenceError("the render folder %s is there already: no arm reuses one" % root)
+    except OSError as e:
+        raise FenceError("the render folder %s could not be made (%s)" % (root, type(e).__name__))
+    staged = []
+    try:
+        for src in files:
+            dst = os.path.join(root, os.path.basename(src))
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o644)
+            staged.append(dst)
+        rw = [os.path.join(root, sub) for sub in ("private", "home", "tmp")]
+        for sub in rw:
+            os.mkdir(sub, 0o700)
+        _acl([root], "user:%s allow %s" % (user, ACE_DIR_RO))
+        if staged:
+            _acl(staged, "user:%s allow read,readattr,readextattr,readsecurity" % user)
+        _acl(rw, "user:%s allow %s%s" % (user, ACE_DIR_RW, ACE_INHERIT))
+        _acl(rw, "user:%s allow %s%s" % (_user(), ACE_DIR_RW, ACE_INHERIT))
+    except BaseException:   # cq: broad-except remove partial stage dir before reraise
+        _rmtree_ro(root)
+        raise
+    return root
+
+
+def unstage_render(d, user=None):
+    """render_dir(D) removed (USER's private, home, and tmp folders first, as USER owns Chrome's files). Never raises."""
+    root = render_dir(d)
+    if not (os.path.isdir(root) and not os.path.islink(root)):
+        return
+    if user:
+        rw = [os.path.join(root, sub) for sub in ("private", "home", "tmp") if os.path.lexists(os.path.join(root, sub))]
+        if rw:
+            try:
+                subprocess.run(sudo_as(user, ["/bin/rm", "-rf"] + rw), capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=120, cwd="/")
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    _rmtree_ro(root)
 
 
 def let_read(path, user):

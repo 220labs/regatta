@@ -31,7 +31,9 @@ own_config.own(T, "test_vendor.sh", extra=("CODEX_HOME",))   # setUpClass writes
 sys.path.insert(0, str(B))
 sys.argv = [sys.argv[0]] + sys.argv[3:]
 for k in list(os.environ):
-    if k.startswith(("CLAUDE", "DISPATCH_")) or k == "REGATTA_UNATTENDED":
+    if k.startswith(("CLAUDE", "DISPATCH_", "SHEEP_")) or k in (
+        "REGATTA_UNATTENDED", "KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT"
+    ):
         os.environ.pop(k, None)
 import vendorlib as v
 
@@ -709,6 +711,8 @@ if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
     exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
 effort=next((x.split('=',1)[1].strip('"') for x in conf if x.startswith('model_reasoning_effort=')),None)
 with open(os.environ['AUDIT'],'a') as out: out.write(json.dumps({'mode':mode,'prompt':prompt,'effort':effort,
+    'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),
+    'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),'tmpdir':os.environ.get('TMPDIR',''),
     'head':subprocess.check_output(['git','-C',str(wt),'rev-parse','HEAD'],text=True).strip()})+'\n')
 if os.environ.get('WRITE_ENDING'):
     rec=pathlib.Path(os.environ['WRITE_ENDING']); d=json.loads(rec.read_text())
@@ -801,6 +805,15 @@ else:
             # each fix turn changes something, so the narrow round past the cap has a fix to read
             c=wt/'fixes.txt'; c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1)+'\n')
             subprocess.run(['git','add','fixes.txt'],cwd=wt,check=True)
+        if mode=='build' and os.environ.get('RENDER_IN_TURN'):
+            (wt/'page.html').write_text('<!doctype html><p>hello</p>\n')
+            r=subprocess.run([os.environ['KEEL_CHROME'],'--headless=new','--window-size=300,200','--screenshot=shot.png','page.html'],
+                             cwd=wt,capture_output=True,text=True)
+            assert r.returncode==0, r.stderr
+            for line in r.stderr.splitlines():
+                if line.startswith('CHROME_LOG:') and os.environ.get('CHROME_LOG'):
+                    open(os.environ['CHROME_LOG'],'a').write(line.split(':',1)[1]+'\n')
+            subprocess.run(['git','add','page.html','shot.png'],cwd=wt,check=True)
         subprocess.run(['git','commit','--allow-empty','-qm','fixture: '+mode],cwd=wt,check=True)
     if os.environ.get('EDIT_BRIEF') and mode=='build':
         own=wt/'docs/handoff/2026-11-04-build.md'
@@ -5385,6 +5398,40 @@ First step description.
                 first.kill(); first.wait()
         self.assertEqual(first.returncode, 0, log.read_text())
 
+    def test_a_codex_builder_turn_renders_through_the_relay_and_a_reviewer_gets_none(self):
+        if WALL_WHY:
+            self.skipTest(WALL_WHY)
+        chrome = self.root / "chrome"; chrome.write_text(CHROME_STUB); chrome.chmod(0o755)
+        gd = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        relay_cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/linux-relay"
+        relay_cfg.parent.mkdir(parents=True, exist_ok=True); relay_cfg.write_text("on\n"); self.addCleanup(relay_cfg.unlink, True)
+        r = self.launch(REGATTA_RENDER_CHROME=str(chrome), RENDER_IN_TURN="1", CHROME_LOG=str(self.root / "chrome.log"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = [json.loads(l) for l in self.audit.read_text().splitlines()]
+        build = calls[0]
+        self.assertEqual(build["mode"], "build")
+        self.assertTrue(Path(build["tmpdir"]).name.startswith("vendor-turn."), build["tmpdir"])
+        want_relay = os.path.join(build["tmpdir"], "chrome-relay")
+        self.assertEqual((build["relay"], build["chrome"]), (want_relay, want_relay),
+                         "Codex builds stage chrome-relay inside box.temp")
+        self.assertTrue(build["render_dir"].startswith(build["tmpdir"] + os.sep), build["render_dir"])
+        self.assertFalse(build["render_dir"].startswith(str(gd) + os.sep))
+        self.assertTrue(all(x["relay"] == "" and x["render_dir"] == "" for x in calls if x["mode"] == "review"),
+                        "a Codex reviewer gets no relay")
+        self.assertIn('run it as "$KEEL_CHROME"', build["prompt"])
+        self.assertTrue(build["prompt"].rstrip().endswith(v.common.HANDOVER_LINE))
+        self.assertEqual((self.wt / "shot.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertFalse(Path(build["tmpdir"]).exists(), "staged relay and temp folder removed with the turn")
+        ran = json.loads((self.root / "chrome.log").read_text().splitlines()[0])
+        self.assertNotIn(str(self.wt), " ".join(x for x in ran if x.startswith("--screenshot=")))
+
+    def test_codex_no_chrome_no_relay(self):
+        with patch.dict(os.environ, REGATTA_RENDER_CHROME=str(self.root / "none")):
+            r2 = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        build2 = [json.loads(l) for l in self.audit.read_text().splitlines()][0]
+        self.assertEqual((build2["relay"], build2["render_dir"]), ("", ""))
+
 
 
 def sent_models(model):
@@ -5489,6 +5536,9 @@ if mode=='build' and os.environ.get('RENDER_IN_TURN'):
     r=subprocess.run([os.environ['KEEL_CHROME'],'--headless=new','--window-size=300,200','--screenshot=shot.png','page.html'],
                      capture_output=True,text=True)
     assert r.returncode==0, r.stderr
+    for line in r.stderr.splitlines():
+        if line.startswith('CHROME_LOG:') and os.environ.get('CHROME_LOG'):
+            open(os.environ['CHROME_LOG'],'a').write(line.split(':',1)[1]+'\n')
     subprocess.run(['git','add','page.html','shot.png'],check=True)
 if review and os.environ.get('REVIEW_WRITES'): f.write_text('reviewer wrote\n')
 if mode=='build' and os.environ.get('PLANT_HOOK'):
@@ -7229,9 +7279,6 @@ class AntigravityTests(unittest.TestCase):
             self.skipTest(WALL_WHY)
         chrome=self.root/'chrome'; chrome.write_text(CHROME_STUB); chrome.chmod(0o755)
         gd=Path(v.git(self.wt,'rev-parse','--path-format=absolute','--git-common-dir'))
-        # the stand-in sits in the suite's temp folder, which the wall's default denies (RenderRelayTests' setUp)
-        walls=patch.object(v.agybuild.renderrelay,'default_deny',return_value=[str(self.root/'walled-off')])
-        walls.start(); self.addCleanup(walls.stop)
         # on a Linux host the broker runs Chrome only on the owner's word (renderrelay.relay_allowed): the real road
         relay=Path(os.environ['REGATTA_CONFIG'])/'wharf-runs/linux-relay'
         relay.parent.mkdir(parents=True,exist_ok=True); relay.write_text('on\n'); self.addCleanup(relay.unlink,True)
@@ -7509,7 +7556,11 @@ class AntigravityTests(unittest.TestCase):
 CHROME_STUB = r'''#!/usr/bin/env python3
 import json, os, sys, time
 a=sys.argv[1:]
-with open(os.environ['CHROME_LOG'],'a') as f: f.write(json.dumps(a)+'\n')
+if os.environ.get('CHROME_LOG'):
+    try:
+        with open(os.environ['CHROME_LOG'],'a') as f: f.write(json.dumps(a)+'\n')
+    except OSError:
+        sys.stderr.write('CHROME_LOG:'+json.dumps(a)+'\n')
 if os.environ.get('CHROME_PIDFILE'): open(os.environ['CHROME_PIDFILE'],'w').write(str(os.getpid()))
 # what a page's reads would meet: each path read, its verdict logged (the wall's stand-in cases)
 if os.environ.get('CHROME_READ'):
@@ -7856,16 +7907,22 @@ class RenderRelayTests(unittest.TestCase):
         self.tmp = self.root / "tmp"; self.tmp.mkdir()
         self.out = self.root / "outside"; self.out.mkdir()
         self.folder = self.root / "render"; self.folder.mkdir()
+        self.stub_out = self.root / "stub-out"; self.stub_out.mkdir()
         self.chrome = self.root / "chrome"; self.chrome.write_text(CHROME_STUB); self.chrome.chmod(0o755)
-        self.log = self.root / "chrome.log"
+        self.log = self.stub_out / "chrome.log"
         (self.wt / "page.html").write_text("<p>x</p>\n")
         self.private = self.root / "private"; self.private.mkdir()
         self.env = patch.dict(os.environ, CHROME_LOG=str(self.log)); self.env.start(); self.addCleanup(self.env.stop)
-        # the stand-in lives in the suite's temp folder, which the wall's default (the launcher's temp folder) denies:
-        # these cases wall off "outside" instead, and the real default is the real-Chrome case's
-        self.real_deny = renderrelay.default_deny
-        walls = patch.object(renderrelay, "default_deny", return_value=[str(self.out.resolve())])
-        walls.start(); self.addCleanup(walls.stop)
+        # CHROME_STUB writes its test logs under stub-out; on macOS, fence.profile denies all writes outside `work`.
+        # Wrap fence.profile during stand-in cases to allow writes to stub-out alone, restoring real_profile for the real wall cases.
+        self.fence = renderrelay._fence()
+        self.real_profile = self.fence.profile
+        if sys.platform == "darwin":
+            stub_out = os.path.realpath(str(self.stub_out))
+            def stub_profile(box, port, reads=(), ro=()):
+                return self.real_profile(box, port, reads=reads, ro=ro) + '\n(allow file-write* (subpath "%s"))\n' % stub_out
+            walls = patch.object(self.fence, "profile", side_effect=stub_profile)
+            walls.start(); self.addCleanup(walls.stop)
         self.broker = self.broker_for(self.folder, 20)
 
     def broker_for(self, folder, timeout):
@@ -7926,7 +7983,7 @@ class RenderRelayTests(unittest.TestCase):
     def test_a_pages_download_lands_in_the_calls_own_folder(self):
         # Without a profile of its own, Chrome saved a page's scripted `<a download>` into the Downloads folder (probed on a
         # Mac, 2026-11-08): the broker's profile sends every download to the call's folder, removed with it.
-        prefs = self.root / "prefs.json"
+        prefs = self.stub_out / "prefs.json"
         with patch.dict(os.environ, CHROME_PREFS=str(prefs)):   # the stand-in reads the broker's environment
             r = self.relay("--headless", "--dump-dom", "page.html")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -7947,7 +8004,7 @@ class RenderRelayTests(unittest.TestCase):
             self.skipTest("the wall is a Mac's (sandbox-exec)")
         held = self.out / "token"; held.write_text("HELD")
         (self.tmp / "t.txt").write_text("TMP")
-        readlog = self.root / "reads.json"
+        readlog = self.stub_out / "reads.json"
         with patch.dict(os.environ, CHROME_READ=os.pathsep.join([str(held), str(self.wt / "page.html"), str(self.tmp / "t.txt")]),
                         CHROME_READLOG=str(readlog)):
             r = self.relay("--headless", "--dump-dom", "page.html")
@@ -7960,26 +8017,32 @@ class RenderRelayTests(unittest.TestCase):
         self.assertEqual(r.returncode, 2, "a caller still may not ask for it")
 
     def test_the_walls_command_and_profile(self):
-        home, tmp = os.path.realpath(os.path.expanduser("~")), os.path.realpath(tempfile.gettempdir())
-        self.assertEqual(sorted(set(self.real_deny())), sorted({home, tmp}), "the builder's home and the launcher's temp folder")
+        self.assertFalse(hasattr(self.rr, "default_deny"), "G1: one seatbelt compiler (no default_deny)")
+        self.assertFalse(hasattr(self.rr, "wall_profile"), "G1: one seatbelt compiler (no wall_profile)")
         with patch.object(self.rr.sys, "platform", "linux"):
             # no wall, and Chrome's own sandbox off: Ubuntu's AppArmor refuses it a user namespace (rc 133; node-chrome)
-            self.assertEqual(self.rr.walled("c", ["--x"], ["/d"], ["/a"]), ["c", "--no-sandbox", "--x"], "Linux, no wall")
+            self.assertEqual(self.rr.walled("c", ["--x"], str(self.root), ["/a"]), ["c", "--no-sandbox", "--x"], "Linux, no wall")
         with patch.object(self.rr.sys, "platform", "freebsd14"):
-            self.assertEqual(self.rr.walled("c", ["--x"], ["/d"], ["/a"]), ["c", "--x"], "elsewhere, as it is")
+            self.assertEqual(self.rr.walled("c", ["--x"], str(self.root), ["/a"]), ["c", "--x"], "elsewhere, as it is")
         with patch.object(self.rr.sys, "platform", "darwin"):
-            with patch.object(self.rr, "SANDBOX_EXEC", str(self.root / "none")):
+            with patch.object(self.rr, "_fence", side_effect=ImportError("no fence")):
                 with self.assertRaisesRegex(self.rr.Refused, "nothing renders"):
-                    self.rr.walled("c", ["--x"], ["/d"], ["/a"])
-            with patch.object(self.rr, "SANDBOX_EXEC", "/bin/sh"):   # any executable: the case reads the command
-                cmd = self.rr.walled("c", ["--x"], [str(self.out)], [str(self.wt)])
-        self.assertEqual((cmd[0], cmd[1], cmd[3:]), ("/bin/sh", "-p", ["c", "--no-sandbox", "--x"]))
+                    self.rr.walled("c", ["--x"], str(self.root), ["/a"])
+            with patch.object(self.fence, "available", return_value=False):
+                with self.assertRaisesRegex(self.rr.Refused, "nothing renders"):
+                    self.rr.walled("c", ["--x"], str(self.root), ["/a"])
+            with patch.object(self.fence, "profile", self.real_profile), \
+                 patch.object(self.fence, "available", return_value=True), \
+                 patch.object(self.fence, "developer_dir", return_value=None):
+                cmd = self.rr.walled(str(self.chrome), ["--x"], str(self.private), [str(self.wt)])
+        self.assertEqual((cmd[0], cmd[1], cmd[3:]), (self.rr.SANDBOX_EXEC, "-p", [str(self.chrome), "--no-sandbox", "--x"]))
         prof = cmd[2]
-        deny, allow = prof.index("(deny file-read-data"), prof.index("(allow file-read-data")
-        self.assertLess(deny, allow, "the roots re-open what the wall denies: the later rule wins")
-        self.assertIn('(subpath "%s")' % os.path.realpath(self.out), prof[deny:allow])
-        self.assertIn('(subpath "%s")' % os.path.realpath(self.wt), prof[allow:])
-        self.assertIn('(subpath "/a \\"b\\\\")', self.rr.wall_profile(['/a "b\\'], []), "a path is one SBPL string")
+        self.assertIn("(deny default)", prof)
+        self.assertIn("(deny network*)", prof)
+        self.assertIn(self.fence.CLOSED.strip(), prof)
+        self.assertIn('(allow file-write* (subpath "%s"))' % os.path.realpath(str(self.private)), prof)
+        self.assertIn('(subpath "%s")' % os.path.realpath(str(self.wt)), prof)
+        self.assertNotIn('(subpath "%s")' % os.path.realpath(str(self.out)), prof)
 
     def test_real_chrome_reads_no_token_past_the_wall(self):
         # the verifier's reads of D2 with real Chrome and the wall's real default: the run's agy box sits in the launcher's
@@ -8012,11 +8075,12 @@ class RenderRelayTests(unittest.TestCase):
                                         "style='width:300px;height:80px;border:0'></iframe>" % target.as_uri())
         xhr("mine.html", (self.wt / "mine.txt").resolve()); xhr("box.html", tok)
         iframe("tok.html", tok); iframe("none.html", box / "none"); iframe("same.html", (self.wt / "same.txt").resolve())
-        roots, deny = [str(self.wt.resolve())], self.real_deny()
+        roots = [str(self.wt.resolve())]
         def run(argv):
             # 180 s, keel's ui_frames bound: full Chrome took past 60 s here at a load of 122 on a shared runner Mac
             # (2026-11-09, rc 124), while each render is about 2 s unloaded
-            return self.rr.run_one(argv, str(self.wt), roots, chrome, 180, private=str(self.private), deny=deny)
+            with patch.object(self.fence, "profile", self.real_profile):
+                return self.rr.run_one(argv, str(self.wt), roots, chrome, 180, private=str(self.private))
         dom = ["--headless=new", "--disable-gpu", "--allow-file-access-from-files", "--virtual-time-budget=3000", "--dump-dom"]
         mine = run(dom + ["mine.html"])
         if "READ:WORKTREE-OK" not in mine["stdout"]:
@@ -8315,7 +8379,7 @@ class RenderRelayTests(unittest.TestCase):
         self.assertFalse((self.wt / "late2.png").exists())
 
     def test_a_caller_killed_mid_render_ends_its_chrome(self):
-        pidf = self.root / "chrome.pid"
+        pidf = self.stub_out / "chrome.pid"
         with patch.dict(os.environ, CHROME_HANG="1", CHROME_SILENT="1", CHROME_PIDFILE=str(pidf)):
             c = subprocess.Popen([str(B / "chrome-relay"), "--headless", "--dump-dom", "page.html"], cwd=str(self.wt),
                                  env=dict(os.environ, **self.broker.env()), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -8336,7 +8400,7 @@ class RenderRelayTests(unittest.TestCase):
         folder = self.root / "render-end"; folder.mkdir()
         b = self.rr.Broker(folder, [self.wt, self.tmp], str(self.chrome), timeout=20, private=str(self.private))
         b.__enter__()
-        pidf = self.root / "end.pid"
+        pidf = self.stub_out / "end.pid"
         with patch.dict(os.environ, CHROME_DELAY="3", CHROME_PIDFILE=str(pidf)):
             c = subprocess.Popen([str(B / "chrome-relay"), "--headless", "--screenshot=late.png", "page.html"],
                                  cwd=str(self.wt), env=dict(os.environ, **b.env()), stdout=subprocess.DEVNULL,
@@ -8397,10 +8461,296 @@ class RenderRelayTests(unittest.TestCase):
             os.environ.pop("BUILDER_HOST_CHROME", None)
             self.assertEqual(bh.builder_chrome(h), str(stub / "chromium"), "the sweep's PATH, as renderrelay finds it")
 
+    @unittest.skipUnless((B / "builder-host").is_file(), "builder-host is private (off the allowlist)")
+    def test_builder_host_probe_wall_opens_probe_dir_not_home_list(self):
+        bh = importlib.machinery.SourceFileLoader("bh_chrome_probe", str(B / "builder-host")).load_module()
+        cs = importlib.machinery.SourceFileLoader("cs_probe", str(B / "chromeshell.py")).load_module()
+        seen = {}
+        fake_chrome = self.root / "fake-chrome"
+        fake_chrome.write_text("#!/bin/sh\nfor a; do case \"$a\" in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n' > \"${a#--screenshot=}\";; esac; done\n")
+        fake_chrome.chmod(0o755)
+        bh_home = self.root / "bh-home"; bh_home.mkdir()
+        h = SimpleNamespace(vendor="codex", home=bh_home, ocfg=self.root / "ocfg", cfg=self.root / "cfg",
+                            again=lambda: "again")
+        def fake_walled(binary, args, work, reads):
+            seen["args"] = (binary, list(args), work, list(reads))
+            self.assertIsInstance(work, str)
+            self.assertTrue(os.path.isdir(work))
+            return [binary] + list(args)
+        def fake_run(argv, **kw):
+            seen["env"] = dict(kw.get("env") or {})
+            return subprocess.run(argv, capture_output=True, text=True,
+                                  env=dict(os.environ, **(kw.get("env") or {})), timeout=30)
+        lines = []
+        with patch.object(bh, "on_mac", return_value=False), \
+             patch.object(bh, "on_linux", return_value=False), \
+             patch.object(bh, "is_root", return_value=True), \
+             patch.object(bh, "builder_pythons", return_value=[sys.executable]), \
+             patch.object(bh, "user_base", return_value=str(self.root / "ub")), \
+             patch.object(bh, "has_yaml", return_value=True), \
+             patch.object(bh, "builder_chrome", return_value=str(fake_chrome)), \
+             patch.object(bh, "relay", return_value=SimpleNamespace(walled=fake_walled, Refused=self.rr.Refused)), \
+             patch.object(bh, "shellinstall", return_value=cs), \
+             patch.object(bh, "run", side_effect=fake_run), \
+             patch.object(bh, "say", side_effect=lambda w, t: lines.append((w, t))):
+            bh.check_tools(h)
+        work = seen["args"][2]
+        self.assertEqual(seen["env"].get("TMPDIR"), work)
+        self.assertEqual(seen["env"].get("BUILDER_PROBE_DIR"), work)
+        self.assertFalse(os.path.exists(work), "probe_dir cleaned up after check_tools")
+        self.assertIn(("ok", "headless Chrome as codex: one screenshot written"), lines)
+
     def test_the_relay_is_never_its_own_chrome(self):
         with patch.dict(os.environ, KEEL_CHROME=str(B / "chrome-relay"), REGATTA_RENDER_CHROME=""):
             got = self.rr.chrome()
         self.assertNotEqual(got, str(B / "chrome-relay"))
+        staged = self.root / "staged-relay"; staged.mkdir()
+        copied = Path(self.rr.stage_client(staged))
+        with patch.dict(os.environ, KEEL_CHROME=str(copied), REGATTA_RENDER_CHROME="", PATH=str(self.root / "empty")), \
+             patch.object(self.rr, "SHELLS", str(self.root / "no-shells")), \
+             patch.object(self.rr, "MAC_CHROME", str(self.root / "no-mac-chrome")):
+            self.assertIsNone(self.rr.chrome(), "staged copy of chrome-relay in KEEL_CHROME is skipped")
+            self.assertIsNone(self.rr.chrome(env={"REGATTA_RENDER_CHROME": str(copied)}),
+                              "staged copy in REGATTA_RENDER_CHROME is skipped")
+            with patch.object(sys, "platform", "darwin"):
+                self.assertIsNone(self.rr.arm_chrome(), "arm_chrome ignores staged copy")
+        with patch.dict(os.environ, KEEL_CHROME=str(self.chrome), REGATTA_RENDER_CHROME=""):
+            self.assertIsNone(self.rr.chrome(drop=("KEEL_CHROME",)))
+
+    def test_plan_splits_read_roots_from_output_roots(self):
+        priv = self.root / "split-priv"; priv.mkdir()
+        (self.tmp / "only_tmp.html").write_text("<p>tmp</p>\n")
+        # Read from wt, write to tmp: allowed when roots=[wt], out_roots=[tmp]
+        _, copies, _ = self.rr.plan(
+            ["--headless=new", "--screenshot=" + str(self.tmp / "shot.png"), "page.html"],
+            str(self.wt), [str(self.wt)], str(priv), out_roots=[str(self.tmp)],
+        )
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(os.path.realpath(copies[0][1]), os.path.realpath(str(self.tmp)))
+        # Write to wt (not in out_roots) is refused; read from tmp (not in roots) is refused.
+        with self.assertRaisesRegex(self.rr.Refused, "outside"):
+            self.rr.plan(["--headless=new", "--screenshot=shot.png", "page.html"],
+                         str(self.wt), [str(self.wt)], str(priv), out_roots=[str(self.tmp)])
+        with self.assertRaisesRegex(self.rr.Refused, "outside"):
+            self.rr.plan(["--headless=new", "--screenshot=" + str(self.tmp / "shot.png"), str(self.tmp / "only_tmp.html")],
+                         str(self.wt), [str(self.wt)], str(priv), out_roots=[str(self.tmp)])
+        got = self.rr.run_one(
+            ["--headless=new", "--screenshot=" + str(self.tmp / "s.png"), "page.html"],
+            str(self.wt), [str(self.wt)], str(self.chrome), 20, private=str(priv), out_roots=[str(self.tmp)],
+        )
+        self.assertEqual(got["rc"], 0, got["stderr"])
+        self.assertEqual((self.tmp / "s.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_chrome_runs_with_a_scrubbed_environment(self):
+        env_chrome = self.root / "env-chrome"
+        env_chrome.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "sys.stdout.write('<html>' + json.dumps(dict(os.environ)) + '</html>')\n"
+        )
+        env_chrome.chmod(0o755)
+        priv = self.root / "env-priv"; priv.mkdir()
+        leak_env = {"OPENAI_API" + "_KEY": "tok-oai-test", "ANTHROPIC_API" + "_KEY": "sk-" + "ant-test",
+                    "HARNESS_SOCKET": "/tmp/sock", "CHROME_LOG": "", "REGATTA_RENDER_CHROME": "",
+                    "REGATTA_RENDER_SHELLS": str(self.root), "STUB_FOO": "1"}
+        with patch.dict(os.environ, leak_env):
+            got = self.rr.run_one(["--headless=new", "--dump-dom", "page.html"],
+                                  str(self.wt), [str(self.wt)], str(env_chrome), 20, private=str(priv))
+        self.assertEqual(got["rc"], 0, got["stderr"])
+        body = got["stdout"].split("<html>", 1)[1].rsplit("</html>", 1)[0]
+        seen = json.loads(body)
+        for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HARNESS_SOCKET"):
+            self.assertNotIn(k, seen)
+        self.assertEqual(seen["PATH"], "/usr/bin:/bin")
+        self.assertTrue(os.path.realpath(seen["HOME"]).startswith(os.path.realpath(str(priv)) + os.sep))
+        self.assertEqual(os.path.realpath(seen["TMPDIR"]), os.path.dirname(os.path.realpath(seen["HOME"])))
+        with patch.dict(os.environ, REGATTA_UNATTENDED="1", REGATTA_RENDER_SHELLS=str(self.root), STUB_FOO="1",
+                        CHROME_LOG="", REGATTA_RENDER_CHROME=""):
+            env = self.rr._chrome_env(str(priv))
+        self.assertEqual(set(env), {"HOME", "TMPDIR", "PATH"})
+
+    def test_a_script_stand_in_reads_no_arm_forbidden_file(self):
+        # S5: script stand-in as Chrome trying to read arm-forbidden files (outside roots, /Users, /private/tmp,
+        # symlink target, and writing outside work) under the unmodified fence.profile wall.
+        forbidden = self.out / "arm-forbidden"; forbidden.write_text("VALUE-FORBIDDEN")
+        link = self.wt / "escape-link"
+        link.symlink_to(forbidden)
+        probe_chrome = self.root / "probe-chrome"
+        probe_chrome.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "targets = json.loads(sys.argv[-1].split('#', 1)[1]) if '#' in sys.argv[-1] else {}\n"
+            "out = {}\n"
+            "for k, p in json.loads(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[1 if False else -1].replace('file://', ''))), 'targets.json')).read()).items():\n"
+            "    try:\n"
+            "        if os.path.isdir(p): os.listdir(p); out[k] = 'allowed'\n"
+            "        else: open(p).read(); out[k] = 'allowed'\n"
+            "    except OSError as e:\n"
+            "        out[k] = f'denied:{e.errno}'\n"
+            "wtarget = json.loads(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[-1].replace('file://', ''))), 'targets.json')).read())['write_out']\n"
+            "try:\n"
+            "    open(wtarget, 'w').write('x'); out['write'] = 'allowed'\n"
+            "except OSError as e:\n"
+            "    out['write'] = f'denied:{e.errno}'\n"
+            "sys.stdout.write('<html>' + json.dumps(out) + '</html>')\n"
+        )
+        probe_chrome.chmod(0o755)
+        targets = {
+            "forbidden": str(forbidden),
+            "symlink": str(link),
+            "etc_hosts": "/etc/hosts",
+            "page": str(self.wt / "page.html"),
+            "users": "/Users",
+            "private_tmp": "/private/tmp",
+            "write_out": str(self.out / "written"),
+        }
+        (self.wt / "targets.json").write_text(json.dumps(targets))
+        priv = self.root / "wall-priv"; priv.mkdir()
+        with patch.object(self.fence, "profile", self.real_profile):
+            if sys.platform == "darwin":
+                got = self.rr.run_one(["--headless=new", "--dump-dom", "page.html"],
+                                      str(self.wt), [str(self.wt)], str(probe_chrome), 20, private=str(priv))
+                self.assertEqual(got["rc"], 0, got["stderr"])
+                verdicts = json.loads(got["stdout"].split("<html>", 1)[1].rsplit("</html>", 1)[0])
+                for k in ("forbidden", "symlink", "users", "private_tmp", "write"):
+                    self.assertTrue(verdicts[k].startswith("denied:"), (k, verdicts))
+                self.assertEqual(verdicts["etc_hosts"], "allowed")
+                self.assertEqual(verdicts["page"], "allowed")
+                self.assertFalse((self.out / "written").exists())
+            else:
+                with patch.object(self.rr.sys, "platform", "darwin"), \
+                     patch.object(self.fence, "available", return_value=True), \
+                     patch.object(self.fence, "developer_dir", return_value=None):
+                    cmd = self.rr.walled(str(probe_chrome), ["--headless=new"], str(priv), [str(self.wt)])
+                prof = cmd[2]
+                self.assertIn("(deny default)", prof)
+                self.assertIn(self.fence.CLOSED.strip(), prof)
+                self.assertNotIn(str(self.out.resolve()), prof)
+                self.assertNotIn(str(self.tmp.resolve()), prof)
+
+    def test_arm_chrome_is_headless_shell_only_and_serve_round_trips(self):
+        with patch.object(self.rr.sys, "platform", "linux"):
+            self.assertIsNone(self.rr.arm_chrome())
+        shell_fixture = os.path.join(self.rr.MAC_SHELLS, "157", self.rr.SHELL_NAME)
+        with patch.object(self.rr.sys, "platform", "darwin"), \
+             patch.object(self.rr, "shell", return_value=shell_fixture):
+            with patch.dict(os.environ, REGATTA_RENDER_CHROME=str(self.chrome), KEEL_CHROME=str(self.chrome),
+                            REGATTA_UNATTENDED="1"):
+                self.assertEqual(self.rr.arm_chrome(), shell_fixture,
+                                 "unattended arm ignores REGATTA_RENDER_CHROME and KEEL_CHROME")
+            with patch.dict(os.environ, REGATTA_RENDER_CHROME=str(self.chrome), REGATTA_UNATTENDED="",
+                            CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED=""):
+                self.assertEqual(self.rr.arm_chrome(), str(self.chrome))
+        srv_dir = self.root / "serve-req"; srv_dir.mkdir()
+        srv_priv = self.root / "serve-priv"; srv_priv.mkdir()
+        p = subprocess.Popen(
+            [sys.executable, str(B / "renderrelay.py"), "serve",
+             "--folder", str(srv_dir), "--read", str(self.wt), "--out", str(self.tmp),
+             "--private", str(srv_priv), "--binary", str(self.chrome), "--timeout", "15"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(p.stdout.readline().strip(), "ready")
+            r = subprocess.run(
+                [str(B / "chrome-relay"), "--headless=new", "--screenshot=" + str(self.tmp / "srv.png"), "page.html"],
+                cwd=str(self.wt),
+                env=dict(os.environ, REGATTA_RENDER_DIR=str(srv_dir), REGATTA_RENDER_WAIT="15"),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((self.tmp / "srv.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            p.terminate()
+            out, err = p.communicate(timeout=10)
+            self.assertEqual(p.returncode, 0, out + err)
+            self.assertEqual(p.poll(), 0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+            for s in (p.stdin, p.stdout, p.stderr):
+                s.close()
+
+    def test_arm_broker_stages_and_leaves_no_process(self):
+        # Broker as the arm's user: stages chrome-relay in box/.relay, stages renderrelay.py+fence.py via fence,
+        # serves requests, and on exit tears down its process group via kill_as when a member ignores EOF/SIGTERM,
+        # leaving zero processes in pgid (note: launchd's com.apple.hiservices-xpcservice lives outside Chrome's
+        # process group under the arm user per docs/one-sandbox-2026-11-21.md and is allowed by name in snapshots).
+        arm_dir = self.root / "arm"; arm_dir.mkdir()
+        box_dir = arm_dir / "box"
+        (box_dir / "copy").mkdir(parents=True)
+        (box_dir / "copy/page.html").write_text("<p>arm</p>\n")
+        (box_dir / "tmp").mkdir()
+        killed = []
+        linger_mode = [False]
+
+        class StubFence:
+            __file__ = os.path.abspath(self.fence.__file__)
+
+            @staticmethod
+            def stage_render(d, files, user):
+                rd = self.fence.render_dir(d)
+                os.mkdir(rd, 0o700)
+                for src in files:
+                    shutil.copy2(src, os.path.join(rd, os.path.basename(src)))
+                for sub in ("private", "home", "tmp"):
+                    os.mkdir(os.path.join(rd, sub), 0o700)
+                return rd
+
+            @staticmethod
+            def unstage_render(d, user=None):
+                shutil.rmtree(self.fence.render_dir(d), ignore_errors=True)
+
+            @staticmethod
+            def hook_python():
+                return sys.executable
+
+            @staticmethod
+            def sudo_as(user, argv, env=None):
+                if linger_mode[0]:
+                    # Stand-in process in the broker's pgid that ignores stdin EOF and SIGTERM so ArmBroker.__exit__
+                    # exercises _group_left() -> kill_as(user, pgid).
+                    return [sys.executable, "-c",
+                            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"]
+                return ["/usr/bin/env", "-i"] + ["%s=%s" % kv for kv in sorted((env or {}).items())] + list(argv)
+
+            @staticmethod
+            def kill_as(user, pgid):
+                killed.append((user, pgid))
+                with contextlib.suppress(OSError):
+                    os.killpg(pgid, signal.SIGKILL)
+
+        self.assertIsNotNone(self.rr.arm_broker(str(self.chrome)))
+        with patch.dict(os.environ, REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED=""):
+            b = self.rr.arm_broker(str(self.chrome))(str(box_dir), str(arm_dir), "acct-a", StubFence())
+            ro = b.stage()
+            self.assertEqual(ro, [os.path.realpath(str(box_dir / ".relay")) + "/"])
+            self.assertTrue(os.access(box_dir / ".relay/chrome-relay", os.X_OK))
+            with b:
+                pgid = b.proc.pid
+                env = b.env()
+                self.assertEqual(env["KEEL_CHROME"], str((box_dir / ".relay/chrome-relay").resolve()))
+                r = subprocess.run(
+                    [env["KEEL_CHROME"], "--headless=new", "--screenshot=arm-shot.png", "page.html"],
+                    cwd=str(box_dir / "copy"), env=dict(os.environ, **env),
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual((box_dir / "copy/arm-shot.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
+            deadline = time.monotonic() + 5
+            while self.rr._group_left(pgid):
+                self.assertLess(time.monotonic(), deadline, "arm broker left a process in group %d" % pgid)
+                time.sleep(0.05)
+
+            # Second subcase: force _group_left() -> kill_as(user, pgid) when a group member ignores EOF and SIGTERM.
+            linger_mode[0] = True
+            b2 = self.rr.arm_broker(str(self.chrome))(str(box_dir), str(arm_dir), "acct-a", StubFence())
+            b2.stage()
+            with b2:
+                pgid2 = b2.proc.pid
+            self.assertEqual(killed, [("acct-a", pgid2)], "kill_as must fire for the lingering process group")
+            self.assertFalse(self.rr._group_left(pgid2), "kill_as terminated the lingering process group")
+            self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
 
 
 class LinuxRelayGateTests(unittest.TestCase):

@@ -134,6 +134,17 @@
   Vendor requeues skip Claude's cut-turn commit and brief rewrite; a deferred queue entry waits
   for its stopped vendor's snapshot to reach origin before another host may continue it.
 
+- one-sandbox S5: `bin/renderrelay.py` compiles each render's macOS wall with `fence.profile()` (deleting
+  `wall_profile()` and `default_deny()` so one seatbelt compiler remains), splits read roots (`roots`) from
+  writable output roots (`out_roots`) in `plan()`, scrubs Chrome's environment (`_chrome_env`), adds
+  `renderrelay.py serve`, `arm_chrome()` (headless shell only), and `ArmBroker` / `arm_broker()` (staging
+  `chrome-relay` read-only at `box/.relay/chrome-relay` and tearing down the user's process group cleanly on exit).
+  Enables the relay for Codex builds (`vendorlib.py`, `run-vendor`), `codex` and `agy` harness runs (including
+  Codex `research` non-review arms on their own user, passing `Box.relay_env` into `research_argv()`, and stripping
+  inherited relay variables in `codex.child_env()`), and Orca's Codex
+  terminal (`orca.py` via `Box.command(..., relay=...)`), loading `renderrelay.py` through shared
+  `lib/renderrelay_path.py` while keeping `lib/core_path.py` identical to `wharf`'s copy.
+
 - The host policy's readers (scope-hosts-readers): rc-hosts, blueprintlib's `hosts_of`, yard-node's `registry_owed` and
   builder-host's printed registry row read the core's `repo_host_policy`, so a registry without the open repos' `hosts`
   retires no Remote Control host and refuses no blueprint host, and `berths: []` admits nobody. berth keeps an unread

@@ -1796,6 +1796,27 @@ False
 False" \
     "stage_install(): the CLI cloned beside the arm's dir, never in it (F7's scan reads that whole), read and run by the user, never written; the same files as install_of's road (its whole folder, links as links, or a home's binary alone); a folder there already refused (the landing review's S2)"
   : > "$T/sudo.log"
+  echo "render-src" > "$T/render_file"
+  check "$(U <<PY
+import os, subprocess
+ace = lambda p: [l.split(": ", 1)[1] for l in subprocess.run(["/bin/ls", "-led", p], capture_output=True, text=True).stdout.splitlines() if "nobody" in l]
+root = fence.stage_render("$R/arms/agy_r", ["$T/render_file"], "nobody")
+print(root == fence.render_dir("$R/arms/agy_r") == "$R/arms/.agy_r.render",
+      open(root + "/render_file").read().strip(),
+      all(os.path.isdir(root + "/" + s) for s in ("private", "home", "tmp")),
+      ace(root), ace(root + "/render_file"), ace(root + "/private"))
+try:
+    fence.stage_render("$R/arms/agy_r", ["$T/render_file"], "nobody"); print("reused")
+except fence.FenceError:
+    print("refused")
+fence.unstage_render("$R/arms/agy_r", user="nobody")
+print(os.path.exists(root))
+PY
+)/$(grep -c -- '-n -u nobody -- /bin/rm -rf ' "$T/sudo.log")" "True render-src True ['user:nobody allow list,search,readattr,readextattr,readsecurity'] ['user:nobody allow read,readattr,readextattr,readsecurity'] ['user:nobody allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit']
+refused
+False/1" \
+    "stage_render()/unstage_render(): files and private, home, tmp folders staged beside the arm's dir, ACLs for the user, reused dir refused, unstage removes rw as the user first"
+  : > "$T/sudo.log"
   check "$(U <<PY
 p = fence.write_profile("$R/arms/agy/arm.sb", fence.profile("$UB", None, ro=["$UH/.gemini/config/hooks.json", "$UB/hook/"]))
 bad = fence.probe(p, "$UB", None, ro=["$UH/.gemini/config/hooks.json", "$UB/hook/"], holders={}, user="nobody")

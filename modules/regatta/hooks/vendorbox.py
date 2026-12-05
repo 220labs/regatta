@@ -40,6 +40,7 @@ LOGINS = ("kept", "withdrawn")      # the login kept for the turn; withdrawn at 
 RUNNER_ROAD = "-"                   # a user meaning "the runner's own road here" (fence.RUNNER_ROAD's word)
 USER_NAME = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")   # fence.USER_NAME's rule
 DEPTH_KEYS = ("DISPATCH_DEPTH", "DISPATCH_MAX_DEPTH")   # the depth a turn keeps: harness and dispatch stop a chain by it
+RELAY_KEYS = ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")
 TURN_MARK = "vendor-build"          # REGATTA_UNATTENDED and CLAUDE_UNATTENDED for every builder turn
 STOP_WAIT = 10                      # s a stopped turn's process has to end after TERM before KILL
 
@@ -127,9 +128,11 @@ REFUSALS = (
     (lambda s, p: s.tree_kind == "copy" and (s.door != "proxy" or s.login != "withdrawn"),
      "an arm's door is the proxy and its login withdrawn, on either wall (R4)"),
     (lambda s, p: s.wall == "seatbelt" and p != "darwin", "the seatbelt is macOS's: no seatbelt on %(platform)s"),
-    (lambda s, p: s.broker is not None and s.user == RUNNER_ROAD, "no render relay on the runner's road"),
+    (lambda s, p: s.broker is not None and (s.user == RUNNER_ROAD or (s.tree_kind == "copy" and not s.user)),
+     "no render relay on the runner's road"),
     (lambda s, p: s.broker is not None and s.review, "a review renders nothing: no relay"),
-    (lambda s, p: s.broker is not None and not s.temp, "a relay needs the turn's own temp folder"),
+    (lambda s, p: s.broker is not None and s.wall != "seatbelt" and not s.temp,
+     "a relay needs the turn's own temp folder"),
     # the login is withdrawn at the proxy, on the CLI's first request through it: no door, nothing to withdraw at
     (lambda s, p: s.login == "withdrawn" and s.door != "proxy", "a login is withdrawn at the proxy: no door, no withdrawal"),
 )
@@ -184,7 +187,7 @@ def turn_env(base, *, drop=(), add=None, mark=TURN_MARK, worktree=None, keep_dis
     harness's existing dispatch environment; its adapter still strips the keys its CLI must not inherit."""
     env = dict(base)
     for k in list(env):
-        if (not keep_dispatch and k.startswith("DISPATCH_") and k not in DEPTH_KEYS) or k in drop:
+        if (not keep_dispatch and k.startswith("DISPATCH_") and k not in DEPTH_KEYS) or k in drop or k in RELAY_KEYS:
             env.pop(k, None)
     env.update(add or {})
     if mark:
@@ -243,9 +246,15 @@ class Box:
         self._fence = fence
         self._stack = contextlib.ExitStack()
         self._relay_env = {}
+        self._broker = None
         # the seatbelt's parts, once seatbelt() raised them: the CLI's real path, the proxy (kept past close(), so its
         # decisions still read), its port, the profile's path, and the arm's environment
         self.real = self.proxy = self.port = self.profile = self.arm_env = None
+
+    @property
+    def relay_env(self) -> dict:
+        """Render relay environment variables set for this box (empty when no relay runs)."""
+        return dict(self._relay_env)
 
     @property
     def fence(self):
@@ -279,7 +288,8 @@ class Box:
             raise Refused("vendorbox: a relay needs the turn's own temp folder")
         folder = tempfile.mkdtemp(prefix=prefix, dir=self.temp)
         roots = [self.temp] if roots is None else list(roots)   # a list, never a path a broker would iterate by letter
-        self._relay_env = dict(self._stack.enter_context(self.spec.broker(folder, roots)).env())
+        self._broker = self._stack.enter_context(self.spec.broker(folder, roots))
+        self._relay_env = dict(self._broker.env())
         return dict(self._relay_env)
 
     def environ(self, base, *, drop=(), add=None, mark=TURN_MARK, worktree=None, keep_dispatch=False):
@@ -300,14 +310,15 @@ class Box:
         self._stack.pop_all()
         self.temp = None
 
-    def command(self, argv, *, drop=(), add=None):
+    def command(self, argv, *, drop=(), add=None, relay=None):
         """A shell command for a terminal, whose supervisor waits for the CLI and removes the scratch at exit
         (normal, failed exec, HUP, INT or TERM). The caller closes on registration failure and disowns only after
         the terminal accepts it. Environment deltas, not the launcher's whole environment: the terminal keeps its
-        own PATH, HOME and terminal identity. The adapter still supplies the vendor's argv and wall.
+        own PATH, HOME and terminal identity. The adapter still supplies the vendor's argv and wall. RELAY, when
+        given, is the `renderrelay serve` argv started in its own session before the CLI and stopped before cleanup.
 
-        This road is the caller's own user, without a broker; those lifetimes cannot be handed to a terminal yet.
-        The runner is embedded so a terminal needs no later read of this checkout. Its command is one line."""
+        This road is the caller's own user, without an in-process broker; those lifetimes cannot be handed to a
+        terminal. The runner is embedded so a terminal needs no later read of this checkout. Its command is one line."""
         self._bare_refused("a terminal")
         if self.spec.user not in (None, RUNNER_ROAD) or self.spec.broker is not None:
             raise Refused("vendorbox: a terminal needs the caller's user and no broker")
@@ -320,8 +331,11 @@ class Box:
         if self.temp:
             values["TMPDIR"] = self.temp
         env += ["%s=%s" % kv for kv in values.items()]
+        import json
+        drop_relay = [] if relay else [k for k in RELAY_KEYS if k not in values]
+        relay_arg = json.dumps(list(relay)) if relay else (json.dumps({"drop": drop_relay}) if drop_relay else "")
         cmd = env + [sys.executable, "-I", "-c", "exec(%r)" % _TERMINAL_RUNNER,
-                     self.temp or "", self.spec.tree] + list(argv)
+                     self.temp or "", self.spec.tree, relay_arg] + list(argv)
         return " ".join(shlex.quote(str(c)) for c in cmd)
 
     def _bare_refused(self, road):
@@ -361,6 +375,11 @@ class Box:
         if self.proxy is not None:
             raise Refused("vendorbox: one seatbelt per box")
         f, cli, user = self.fence, self.spec.cli, self._own_user()
+        if self.spec.broker is not None and not user:
+            raise Refused("vendorbox: no render relay on the runner's road")
+        broker_ctx = self.spec.broker(root, arm, user, f) if self.spec.broker is not None else None
+        if broker_ctx is not None:
+            ro = list(ro) + list(broker_ctx.stage())
         if user:
             f.share_box(root, user, ro, top=top or arm)
             self.real, reads = f.stage_install(binary, arm, user)
@@ -379,7 +398,12 @@ class Box:
             e = f.FenceError("the seatbelt does not hold: %s" % "; ".join(bad)[:400])
             e.probe = list(bad)
             raise e
-        self.arm_env = f.arm_env(cli, root, self.port, home_env, extra=extra, path_first=reads, user=user)
+        merged_extra = dict(extra or {})
+        if broker_ctx is not None:
+            self._broker = self._stack.enter_context(broker_ctx)
+            self._relay_env = dict(self._broker.env())
+            merged_extra.update(self._relay_env)
+        self.arm_env = f.arm_env(cli, root, self.port, home_env, extra=merged_extra, path_first=reads, user=user)
         return dict(self.arm_env)
 
     def wrap(self, argv: Sequence[str], pipe: Optional[Tuple[str, bytes]] = None) -> List[str]:
@@ -467,11 +491,34 @@ class Box:
             os.killpg(pgid, sig)
         return as_user
 
+    def close_fds(self) -> List[int]:
+        """Parent sockets and broker pipes a forked research wrapper must close (never keep bound or hold EOF)."""
+        fds: List[int] = []
+        if self.proxy is not None and getattr(self.proxy, "server", None) is not None:
+            try:
+                fd = self.proxy.server.fileno()
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                fds.append(fd)
+        proc = getattr(self._broker, "proc", None) if self._broker is not None else None
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None and not getattr(stream, "closed", True):
+                    try:
+                        fd = stream.fileno()
+                    except OSError:
+                        fd = -1
+                    if fd >= 0:
+                        fds.append(fd)
+        return fds
+
     def close(self):
         """The seatbelt's proxy stopped (registered last, so first), the broker stopped (its renders killed, its
         folder gone), then the temp folder removed: what a probe that does not hold ends too. Idempotent."""
         stack, self._stack = self._stack, contextlib.ExitStack()
         self._relay_env = {}
+        self._broker = None
         try:
             stack.close()
         finally:
@@ -495,8 +542,8 @@ def _group_left(pgid):
 # group already: forwarding INT again would send two interrupts to the CLI (often "cancel", then "exit"). A caught
 # no-op, rather than SIG_IGN, leaves the child's exec with its normal INT disposition. Reap before removing scratch.
 _TERMINAL_RUNNER = """\
-import os, shutil, signal, subprocess, sys
-p = None
+import json, os, shutil, signal, subprocess, sys
+p = broker = None
 pending = []
 def forward(sig, frame):
     if p is None:
@@ -510,7 +557,19 @@ signal.signal(signal.SIGINT, lambda *a: None)
 for sig in (signal.SIGHUP, signal.SIGTERM):
     signal.signal(sig, forward)
 try:
-    p = subprocess.Popen(sys.argv[3:], cwd=sys.argv[2])
+    cfg = json.loads(sys.argv[3]) if sys.argv[3] else None
+    if isinstance(cfg, dict):
+        for k in cfg.get('drop') or ():
+            os.environ.pop(k, None)
+    elif cfg:
+        try:
+            broker = subprocess.Popen(cfg, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+            broker.stdout.readline()
+            broker.stdout.close()
+        except OSError:
+            broker = None
+    p = subprocess.Popen(sys.argv[4:], cwd=sys.argv[2])
     for sig in pending:
         forward(sig, None)
     code = p.wait()
@@ -518,6 +577,22 @@ except OSError as e:
     print('vendorbox: could not start terminal: %s' % e, file=sys.stderr)
     code = 127
 finally:
+    if broker is not None:
+        if broker.stdin:
+            try:
+                broker.stdin.close()
+            except OSError:
+                pass
+        if broker.poll() is None:
+            try:
+                broker.terminate()
+                broker.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    broker.kill()
+                    broker.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
     if sys.argv[1]:
         shutil.rmtree(sys.argv[1], ignore_errors=True)
 sys.exit(code if code >= 0 else 128 - code)

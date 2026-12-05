@@ -53,6 +53,8 @@ The folder's files: `<16 hex>.req` (the client's JSON: argv, cwd), `<id>.beat` (
 broker file op goes through the folder's descriptor, opened once, so a folder renamed or replaced by a link is not
 followed; a file it reads must be a plain one (a FIFO would block it).
 """
+import argparse
+import contextlib
 import json
 import os
 import platform
@@ -140,14 +142,35 @@ def env_number(name, default):
         return default
 
 
-def chrome():
+def _is_relay_client(path: str) -> bool:
+    """True if PATH is chrome-relay or a staged/copied relay wrapper (never run as a real Chrome)."""
+    try:
+        if os.path.realpath(path) == os.path.realpath(CLIENT):
+            return True
+    except OSError:
+        return False
+    try:
+        if not os.path.isfile(path):
+            return False
+        with open(path, "rb") as f:
+            head = f.read(1024)
+    except OSError:
+        return False
+    return b"REGATTA_CHROME_RELAY" in head or (b"chrome-relay" in head and b"REGATTA_RENDER_DIR" in head)
+
+
+def chrome(env=None, drop=()):
     """The real Chrome the broker runs: REGATTA_RENDER_CHROME, else KEEL_CHROME (never the relay itself), else an
     installed chrome-headless-shell (shell()), else Google Chrome on a Mac, else chromium / google-chrome on PATH, else
     None (then no broker: the suites skip their renders)."""
+    src = os.environ if env is None else env
+    drop_set = set(drop)
     for k in ("REGATTA_RENDER_CHROME", "KEEL_CHROME"):
-        p = os.environ.get(k)
+        if k in drop_set:
+            continue
+        p = src.get(k)
         if p:
-            if os.path.realpath(p) == os.path.realpath(CLIENT):
+            if _is_relay_client(p):
                 continue
             return p if os.access(p, os.X_OK) and os.path.isfile(p) else None
     s = shell()
@@ -165,6 +188,17 @@ def chrome():
 LINUX_RELAY_KEY = "wharf-runs/linux-relay"
 
 
+def _add_core():
+    """Put the core's hooks/ folder on sys.path via core_path when installed."""
+    import sys as _sys
+    if (HERE.parent / "lib" / "core_path.py").is_file():
+        lib = str(HERE.parent / "lib")
+        if lib not in _sys.path:
+            _sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib core_path
+        import core_path
+        core_path.add()
+
+
 def relay_allowed(first=None, system=None):
     """Whether a builder turn's broker may run Chrome here: always off Linux (a Mac walls its reads), and on Linux only
     where LINUX_RELAY_KEY's first line says `on`. A Linux relay has no file wall, so a page could read what the builder
@@ -178,6 +212,7 @@ def relay_allowed(first=None, system=None):
         return True
     if first is None:
         try:
+            _add_core()
             import common
             first = (common.config_lines(LINUX_RELAY_KEY) or [""])[0] or ""
         except Exception:   # noqa: BLE001 - a reader that cannot be used is no key: no relay
@@ -185,9 +220,29 @@ def relay_allowed(first=None, system=None):
     return first.strip() == "on"
 
 
-def broker_chrome():
+def broker_chrome(env=None, drop=()):
     """The Chrome a builder turn's broker runs: chrome() where relay_allowed(), else None (no broker, no relay)."""
-    return chrome() if relay_allowed() else None
+    if not relay_allowed():
+        return None
+    return chrome(env=env, drop=drop) if (env is not None or drop) else chrome()
+
+
+def _unattended():
+    return any(os.environ.get(k) for k in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED"))
+
+
+def arm_chrome():
+    """The Chrome an arm's broker runs: the pinned headless shell only on macOS (never full Chrome, never PATH,
+    never KEEL_CHROME); REGATTA_RENDER_CHROME only for an attended caller (suites)."""
+    if sys.platform != "darwin":
+        return None
+    if not _unattended():
+        p = os.environ.get("REGATTA_RENDER_CHROME")
+        if p:
+            if not _is_relay_client(p) and os.access(p, os.X_OK) and os.path.isfile(p):
+                return p
+            return None
+    return shell()
 
 
 def shell_platform(machine=None, system=None):
@@ -323,12 +378,14 @@ def _dest(value, cwd, roots, hidden=()):
     return got[0], got[1], name
 
 
-def plan(argv, cwd, roots, private, hidden=()):
+def plan(argv, cwd, roots, private, hidden=(), out_roots=None):
     """(the argv to run, [(chrome's own output path, root, parts, name)], dump) for a client's ARGV; Refused names the
     first argument that may not run. PRIVATE is the broker's own folder for this call; HIDDEN the broker's request
-    folder, under a root yet neither read nor written."""
+    folder, under a root yet neither read nor written. ROOTS are the read roots (pages); OUT_ROOTS (ROOTS by default)
+    are where written outputs may land."""
     if not os.path.isabs(cwd):
         raise Refused("the caller's folder is not absolute")
+    out_roots = roots if out_roots is None else out_roots
     out, copies, pages, headless = [], [], [], False
     for a in argv:
         if not a.startswith("-"):
@@ -338,7 +395,7 @@ def plan(argv, cwd, roots, private, hidden=()):
         if flag in WRITTEN:
             if eq and not val:
                 raise Refused("%s= names no file" % flag)
-            root, parts, name = _dest(val or WRITTEN[flag], cwd, roots, hidden)
+            root, parts, name = _dest(val or WRITTEN[flag], cwd, out_roots, hidden)
             mine = os.path.join(private, "%d-%s" % (len(copies), name))
             copies.append((mine, root, parts, name))
             out.append("%s=%s" % (flag, mine))
@@ -384,41 +441,63 @@ def _profile(private):
     return prof
 
 
-def default_deny():
-    """What the wall denies by default: the builder's home and the launcher's temp folder (the run's agy box, its
-    sign-in token, the turn's log), real paths: the sandbox matches a file's resolved path (/private/var, not /var)."""
-    return sorted({os.path.realpath(os.path.expanduser("~")), os.path.realpath(tempfile.gettempdir())})
+def _fence():
+    """The core's fence.py (staged beside this file for an arm, else via wharf-runs' core_path)."""
+    import sys as _sys
+    if "fence" in _sys.modules:
+        return _sys.modules["fence"]
+    if (HERE / "fence.py").is_file():
+        if str(HERE) not in _sys.path:
+            _sys.path.insert(0, str(HERE))   # cq: path-load prepend staged dir for fence
+    else:
+        _add_core()
+    import fence
+    return fence
 
 
-def _sb(path):
-    """PATH as an SBPL string literal."""
-    return '"%s"' % path.replace("\\", "\\\\").replace('"', '\\"')
+def _install_reads(binary):
+    """What of BINARY's install the render profile opens for reading and exec: the shell's install folder for
+    chrome-headless-shell (its dylibs and pak sit beside it), the .app bundle for Chrome.app, else the file alone."""
+    real = os.path.realpath(shutil.which(binary) or binary)
+    if os.path.basename(real) == SHELL_NAME:
+        return [os.path.dirname(real)]
+    if ".app/Contents/MacOS/" in real:
+        return [real[:real.index(".app/Contents/MacOS/") + 4]]
+    return [real]
 
 
-def wall_profile(deny, allow):
-    """The SBPL profile around Chrome: everything allowed but a data read under DENY, which ALLOW re-opens (the later
-    rule wins). Metadata stays readable: a path under the home resolves, its bytes do not."""
-    lines = ["(version 1)", "(allow default)"]
-    if deny:
-        lines.append("(deny file-read-data %s)" % " ".join("(subpath %s)" % _sb(p) for p in deny))
-        if allow:
-            lines.append("(allow file-read-data %s)" % " ".join("(subpath %s)" % _sb(p) for p in allow))
-    return "\n".join(lines) + "\n"
-
-
-def walled(binary, args, deny, allow):
-    """The command that runs BINARY with ARGS: on a Mac under the wall, with Chrome's own sandbox off (it cannot start
-    inside another); on Linux with it off too (Ubuntu's AppArmor refuses it an unprivileged user namespace: the shell
-    exits 133, "No usable sandbox", node-chrome's build review, reproduced on a node), as keel's chrome_run passes it;
-    elsewhere as it is. Refused on a Mac with no sandbox-exec: a render past the wall never runs."""
+def walled(binary, args, work, reads):
+    """The command that runs BINARY with ARGS: on a Mac under fence.profile(WORK, None, reads=READS + install),
+    with Chrome's own sandbox off (it cannot start inside another); on Linux with it off too (Ubuntu's AppArmor
+    refuses it an unprivileged user namespace: the shell exits 133, "No usable sandbox", node-chrome's build review,
+    reproduced on a node), as keel's chrome_run passes it; elsewhere as it is. Refused on a Mac with no fence or
+    sandbox-exec: a render past the wall never runs."""
     if sys.platform.startswith("linux"):
         return [binary, "--no-sandbox"] + args
     if sys.platform != "darwin":
         return [binary] + args
-    if not os.access(SANDBOX_EXEC, os.X_OK):
+    try:
+        f = _fence()
+    except ImportError as e:
+        raise Refused("no fence.py here: the relay's file wall cannot stand, so nothing renders") from e
+    if not f.available():
         raise Refused("no %s here: the relay's file wall cannot stand, so nothing renders" % SANDBOX_EXEC)
-    allow = [os.path.realpath(a) for a in allow]
-    return [SANDBOX_EXEC, "-p", wall_profile([os.path.realpath(d) for d in deny], allow), binary, "--no-sandbox"] + args
+    prof = f.profile(os.path.realpath(work), None, reads=list(reads) + _install_reads(binary))
+    return [SANDBOX_EXEC, "-p", prof, binary, "--no-sandbox"] + args
+
+
+def _chrome_env(work):
+    """Scrubbed environment for Chrome: its own empty HOME and TMPDIR in WORK, stock PATH, and test stub controls
+    only when a stub is configured."""
+    home = os.path.join(work, "home")
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    env = {"HOME": home, "TMPDIR": work, "PATH": "/usr/bin:/bin"}
+    if (os.environ.get("CHROME_LOG") or os.environ.get("REGATTA_RENDER_CHROME")
+            or (os.environ.get("REGATTA_RENDER_SHELLS") and not _unattended())):
+        for k, v in os.environ.items():
+            if k.startswith("CHROME_") or (k.startswith("STUB_") and not _unattended()):
+                env[k] = v
+    return env
 
 
 def _plain(path, dir_fd=None):
@@ -468,19 +547,19 @@ def _size(path):
 
 
 def run_one(argv, cwd, roots, binary, timeout, spawn=None, quit=None, private=None, release=None, root_fds=None,
-            deny=None, hidden=()):
+            hidden=(), out_roots=None):
     """One call: {rc, stdout, stderr}, or None when nobody waits for it (QUIT() said so: the caller gone, the turn
     over). A refusal is rc 2 with the reason on stderr, Chrome never started. SPAWN(cmd, **kw) starts Chrome (None:
-    the broker is stopping); RELEASE(p) once it is dead. ROOT_FDS: each root's descriptor, opened once. DENY: what
-    the wall denies Chrome's reads (None: default_deny()); the roots and this call's own folder are re-opened."""
+    the broker is stopping); RELEASE(p) once it is dead. ROOT_FDS: each root's descriptor, opened once. ROOTS: the read
+    roots (pages); OUT_ROOTS: where written outputs may land (ROOTS by default)."""
     spawn = spawn or (lambda cmd, **kw: subprocess.Popen(cmd, **kw))
     quit = quit or (lambda: False)
     release = release or (lambda p: None)
-    work = tempfile.mkdtemp(prefix="render-", dir=private or private_root())
+    work = os.path.realpath(tempfile.mkdtemp(prefix="render-", dir=private or private_root()))
     try:
         try:
-            args, copies, dump = plan(argv, cwd, roots, work, hidden)
-            cmd = walled(binary, args, default_deny() if deny is None else deny, list(roots) + [work])
+            args, copies, dump = plan(argv, cwd, roots, work, hidden, out_roots=out_roots)
+            cmd = walled(binary, args, work, roots)
         except Refused as e:
             return {"rc": 2, "stdout": "", "stderr": "chrome-relay: refused: %s\n" % e}
         if quit():
@@ -489,7 +568,7 @@ def run_one(argv, cwd, roots, binary, timeout, spawn=None, quit=None, private=No
             # its own temp files in WORK too, which goes with the call (a killed Chrome leaves no profile behind); Chrome
             # on a Mac still leaves zero-byte `.com.google.Chrome.*` files in the per-user temp folder, whatever TMPDIR says
             p = spawn(cmd, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                      stderr=subprocess.PIPE, start_new_session=True, env=dict(os.environ, TMPDIR=work))
+                      stderr=subprocess.PIPE, start_new_session=True, env=_chrome_env(work))
         except OSError as e:
             return {"rc": 127, "stdout": "", "stderr": "chrome-relay: %s did not start: %s\n" % (binary, e)}
         if p is None:
@@ -607,10 +686,11 @@ class Broker:
     """The launcher's side for one turn: `with Broker(folder, roots, binary) as b:` — b.env() is what the turn adds to
     its environment. The folder is the caller's to make and remove; the broker only uses it."""
 
-    def __init__(self, folder, roots, binary, timeout=None, private=None, deny=None):
+    def __init__(self, folder, roots, binary, timeout=None, private=None, out_roots=None, client=None):
         self.folder, self.binary = str(folder), binary
-        self.deny = default_deny() if deny is None else [os.path.realpath(d) for d in deny]
+        self.client = str(client or CLIENT)
         self.roots = [os.path.realpath(r) for r in roots]
+        self.out_roots = self.roots if out_roots is None else [os.path.realpath(r) for r in out_roots]
         # Longer than every caller's own bound (keel's ui_frames waits 180 s): a caller's timeout must fire
         # first, so its own "did not finish" road (a SKIP in keel ui check) decides, not this one's rc 124.
         self.timeout = timeout or env_number("REGATTA_RENDER_TIMEOUT", 300)
@@ -626,14 +706,14 @@ class Broker:
 
     def env(self):
         # the client outwaits one queued slot and its own render: REGATTA_RENDER_TIMEOUT moves both (the build review)
-        return {"KEEL_CHROME": str(CLIENT), "CHROME": str(CLIENT), "REGATTA_RENDER_DIR": self.folder,
+        return {"KEEL_CHROME": self.client, "CHROME": self.client, "REGATTA_RENDER_DIR": self.folder,
                 "REGATTA_RENDER_WAIT": "%d" % (2 * self.timeout + 30)}
 
     def __enter__(self):
         self.private = self.private or private_root()
         # each root opened once: a root renamed and replaced by a link later is never followed by a copy
         try:
-            for r in self.roots:
+            for r in dict.fromkeys(self.roots + self.out_roots):
                 self.root_fds[r] = os.open(r, os.O_RDONLY | DIRECTORY)
             self.fd = os.open(self.folder, os.O_RDONLY | DIRECTORY)
         except OSError:
@@ -746,8 +826,8 @@ class Broker:
                 argv, cwd = self._read(rid)
                 res = run_one(argv, cwd, self.roots, self.binary, self.timeout, spawn=self._spawn,
                               quit=lambda: self.stop.is_set() or self._gone(rid), private=self.private,
-                              release=self._release, root_fds=self.root_fds, deny=self.deny,
-                              hidden=[os.path.realpath(self.folder)])
+                              release=self._release, root_fds=self.root_fds,
+                              hidden=[os.path.realpath(self.folder)], out_roots=self.out_roots)
             except (OSError, ValueError) as e:
                 res = {"rc": 2, "stdout": "", "stderr": "chrome-relay: refused: %s\n" % e}
             if res is not None and not self.stop.is_set():
@@ -776,3 +856,174 @@ class Broker:
 def turn_roots(wt, tmp):
     """What a builder turn's renders may read and write: its worktree and its own temp folder (its TMPDIR)."""
     return [str(wt), str(tmp)]
+
+
+def stage_client(folder):
+    """Copy chrome-relay into FOLDER (inside the turn's scratch or an arm's box) and return its path."""
+    dst = os.path.join(str(folder), "chrome-relay")
+    shutil.copy2(str(CLIENT), dst)
+    os.chmod(dst, 0o755)
+    return dst
+
+
+def _group_left(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+class ArmBroker:
+    """An arm's render broker: `chrome-relay` staged read-only in the box, `renderrelay serve` staged beside the
+    arm dir and running as the arm's own macOS user outside the seatbelt, stopped and cleaned up on exit."""
+
+    def __init__(self, root, arm, user, binary, fence, timeout=None):
+        self.root = os.path.realpath(root)
+        self.arm = os.path.abspath(arm)
+        self.user = user
+        self.binary = binary
+        self.fence = fence
+        self.timeout = timeout or env_number("REGATTA_RENDER_TIMEOUT", 300)
+        self.folder = None
+        self.client = None
+        self.stage_dir = None
+        self.proc = None
+
+    def stage(self):
+        """Prepare the request folder inside box/tmp and stage chrome-relay read-only inside box/.relay."""
+        tmp = os.path.join(self.root, "tmp")
+        os.makedirs(tmp, mode=0o700, exist_ok=True)
+        self.folder = os.path.realpath(tempfile.mkdtemp(prefix="regatta-render.", dir=tmp))
+        relay_dir = os.path.join(self.root, ".relay")
+        os.makedirs(relay_dir, mode=0o755, exist_ok=True)
+        self.client = stage_client(relay_dir)
+        return [os.path.realpath(relay_dir) + "/"]
+
+    def env(self):
+        return {"KEEL_CHROME": self.client, "CHROME": self.client, "REGATTA_RENDER_DIR": self.folder,
+                "REGATTA_RENDER_WAIT": "%d" % (2 * self.timeout + 30)}
+
+    def __enter__(self):
+        fence_file = os.path.abspath(getattr(self.fence, "__file__", "") or "")
+        files = [os.path.abspath(__file__)] + ([fence_file] if fence_file and os.path.isfile(fence_file) else [])
+        self.stage_dir = self.fence.stage_render(self.arm, files, self.user)
+        serve_env = {"HOME": os.path.join(self.stage_dir, "home"),
+                     "TMPDIR": os.path.join(self.stage_dir, "tmp"),
+                     "PATH": "/usr/bin:/bin",
+                     "LANG": os.environ.get("LANG") or "en_US.UTF-8"}
+        if (os.environ.get("CHROME_LOG") or os.environ.get("REGATTA_RENDER_CHROME")) and not _unattended():
+            for k, v in os.environ.items():
+                if k.startswith(("CHROME_", "STUB_")) or k == "REGATTA_RENDER_CHROME":
+                    serve_env[k] = v
+        argv = self.fence.sudo_as(self.user, [
+            self.fence.hook_python(), "-I", os.path.join(self.stage_dir, "renderrelay.py"), "serve",
+            "--folder", self.folder,
+            "--read", os.path.join(self.root, "copy"),
+            "--read", os.path.join(self.root, "tmp"),
+            "--out", os.path.join(self.root, "copy"),
+            "--out", os.path.join(self.root, "tmp"),
+            "--private", os.path.join(self.stage_dir, "private"),
+            "--binary", self.binary,
+            "--timeout", str(int(self.timeout)),
+        ], env=serve_env)
+        try:
+            self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         start_new_session=True, text=True)
+            line_box = []
+            t = threading.Thread(target=lambda: line_box.append(self.proc.stdout.readline()), daemon=True)
+            t.start()
+            t.join(20)
+            if not line_box or line_box[0].strip() != "ready":
+                err = ""
+                if self.proc.poll() is not None:
+                    err = (self.proc.stderr.read() or "").strip()[-300:]
+                raise Refused("arm render broker did not start%s" % (": " + err if err else ""))
+        except BaseException:   # cq: broad-except stop broker process before reraise
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        p = self.proc
+        self.proc = None
+        if p is not None:
+            with contextlib.suppress(OSError):
+                if p.stdin and not p.stdin.closed:
+                    p.stdin.close()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if _group_left(p.pid):
+                        self.fence.kill_as(self.user, p.pid)
+                    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                        os.killpg(p.pid, signal.SIGKILL)
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        p.wait(timeout=5)
+            if _group_left(p.pid):
+                self.fence.kill_as(self.user, p.pid)
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(p.pid, signal.SIGKILL)
+            for s in (p.stdout, p.stderr):
+                with contextlib.suppress(OSError):
+                    if s and not s.closed:
+                        s.close()
+        if self.stage_dir is not None:
+            self.stage_dir = None
+            self.fence.unstage_render(self.arm, user=self.user)
+        return False
+
+
+def arm_broker(binary, timeout=None):
+    """Factory for an arm's Box.seatbelt(): returns an ArmBroker for (root, arm, user, fence)."""
+    return lambda root, arm, user, fence: ArmBroker(root, arm, user, binary, fence, timeout=timeout)
+
+
+def serve(argv):
+    """Run Broker in-process until stdin closes or SIGTERM/SIGINT/SIGHUP arrives; print `ready` once up."""
+    ap = argparse.ArgumentParser(prog="renderrelay.py serve")
+    ap.add_argument("--folder", required=True)
+    ap.add_argument("--read", action="append", dest="reads", required=True)
+    ap.add_argument("--out", action="append", dest="outs", default=[])
+    ap.add_argument("--private", default=None)
+    ap.add_argument("--binary", default=None)
+    ap.add_argument("--timeout", type=float, default=None)
+    ap.add_argument("--arm", action="store_true")
+    a = ap.parse_args(argv)
+    binary = a.binary or (arm_chrome() if a.arm else broker_chrome())
+    if not binary:
+        sys.stderr.write("renderrelay serve: no Chrome binary available\n")
+        return 2
+    done = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_a: done.set())
+
+    def watch_stdin():
+        try:
+            while sys.stdin.read(1):
+                pass
+        except (OSError, ValueError):
+            pass
+        done.set()
+
+    threading.Thread(target=watch_stdin, daemon=True).start()
+    with Broker(a.folder, a.reads, binary, timeout=a.timeout, private=a.private,
+                out_roots=a.outs or None):
+        sys.stdout.write("ready\n")
+        sys.stdout.flush()
+        done.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]:
+        sys.exit(serve(sys.argv[2:]))
+    sys.stderr.write("usage: renderrelay.py serve --folder DIR --read DIR ...\n")
+    sys.exit(2)

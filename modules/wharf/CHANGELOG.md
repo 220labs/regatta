@@ -87,6 +87,11 @@
   `REGATTA_CONFIG_BUDGET` (300 s), logged in `regatta/.config-run.log`, a failure said once at the next attended
   start; never on a primary with tracked edits, nor while `lighthouse/drive` dangles (Drive away: no run, no stamp);
   `REGATTA_CONFIG_ON_MOVE=off|inline` (config-on-move, 2026-12-02).
+- one-sandbox S5: `bin/council` locates `wharf-runs/bin/renderrelay.py` as `harness` is found (`renderrelay_bin()`,
+  returning `None` when `wharf-runs` is absent so arms still start without a relay) and attaches
+  `renderrelay.arm_broker()` in `run_claude()` and `run_agy()` via `vendorbox.Box.seatbelt()` on the arm's own macOS
+  user (never on the runner's road).
+
 - Quality's fallback regressions also run the core suite's reporting path, checking that its CI output retains
   the WAIVER and affected filename on success, lint failure and tool failure.
 

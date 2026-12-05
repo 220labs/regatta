@@ -177,8 +177,21 @@ s = socket.create_connection((h, int(p)), timeout=5); s.sendall(b"CONNECT chatgp
 [ -n "${STUB_CODEX_KID:-}" ] && { sleep 60 & echo $! > kid.pid; }   # left running by the arm's shell (round 3)
 ( echo "codex $*" >> "$STUB_CODEX_CALLS"; echo "stdin: $in" >> "$STUB_CODEX_CALLS"
   echo "env: RU=${REGATTA_UNATTENDED:-unset} CU=${CLAUDE_UNATTENDED:-unset} SID=${CLAUDE_CODE_SESSION_ID:-unset} PH=${PLAN_HARNESS:-unset} TMP=${TMPDIR:-unset}" >> "$STUB_CODEX_CALLS" ) 2>/dev/null
-python3 -c 'import json, os, sys; print(json.dumps({"type": "stub", "argv": sys.argv[1], "stdin": sys.argv[2], "cwd": os.getcwd(),
-  "env": {k: os.environ.get(k) for k in ("CODEX_HOME", "HOME", "HTTPS_PROXY")}, "names": sorted(os.environ)}))' "$*" "$in"
+python3 -c 'import json, os, sys
+rc = None
+if os.environ.get("STUB_CODEX_RENDER") and os.environ.get("KEEL_CHROME"):
+    import subprocess
+    d = os.environ["TMPDIR"]
+    open(os.path.join(d, "page.html"), "w").write("<p>codex</p>\n")
+    r = subprocess.run([os.environ["KEEL_CHROME"], "--headless=new", "--screenshot=shot.png", "page.html"],
+                       cwd=d, capture_output=True, text=True)
+    shot = os.path.join(d, "shot.png")
+    rc = {"rc": r.returncode, "err": r.stderr[:200],
+          "png": os.path.isfile(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n",
+          "kc": os.environ["KEEL_CHROME"], "rw": os.access(os.environ["KEEL_CHROME"], os.W_OK)}
+print(json.dumps({"type": "stub", "argv": sys.argv[1], "stdin": sys.argv[2], "cwd": os.getcwd(),
+  "env": {k: os.environ.get(k) for k in ("CODEX_HOME", "HOME", "HTTPS_PROXY", "KEEL_CHROME", "TMPDIR")},
+  "render": rc, "names": sorted(os.environ)}))' "$*" "$in"
 [ -z "${STUB_CODEX_LATE:-}" ] || sleep "$STUB_CODEX_LATE"   # a start that keeps its caller waiting
 echo '{"type":"thread.started","thread_id":"'"${STUB_CODEX_THREAD:-th-000001}"'"}'
 echo '{"type":"turn.started"}'
@@ -1038,6 +1051,82 @@ STUB_CODEX_THREAD=th-cccc0003 HC resume th-aaaa0001 --prompt again --fork --json
 has "$STUB_CODEX_CALLS" "} fork th-aaaa0001 -" "  exec fork THREAD: headless in 0.162.1"
 check "$(jget "$T/cf.json" '(d["session_id"], d["native"]["resumed_from"], d["native"]["fork"])')" "('th-cccc0003', 'th-aaaa0001', True)" "  a new thread, forked from the old"
 check "$(grep -o "TMP=$HARNESS_CODEX_SCRATCH/codex-run-[^ ]*" "$STUB_CODEX_CALLS" | sort -u | wc -l | tr -d ' ')" 2 "  resume and fork: each child's TMPDIR its own scratch, two distinct paths"
+
+cat > "$T/render-chrome" <<'PY'
+#!/usr/bin/env python3
+import sys
+for x in sys.argv[1:]:
+    if x.startswith("--screenshot="):
+        open(x.split("=", 1)[1], "wb").write(b"\x89PNG\r\n\x1a\ncodex-stub")
+PY
+chmod +x "$T/render-chrome"
+mkdir -p "$T/config/wharf-runs"; echo "on" > "$T/config/wharf-runs/linux-relay"
+STUB_CODEX_THREAD=th-rend0001 REGATTA_RENDER_CHROME="$T/render-chrome" STUB_CODEX_RENDER=1 \
+  HC run --harness codex --cwd "$CW" --name cx-relay --prompt x --json > "$T/cxr.json" 2>"$T/err"
+check "$?" 0 "codex harness run with render relay: exit 0"
+check "$(cx_state th-rend0001 completed)" "completed" "  completed cleanly"
+check "$(python3 - "$(jget "$T/cxr.json" 'd["native"]["events"]')" <<'PY'
+import json, os, sys, time
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{") and json.loads(l).get("type") == "stub"]
+d = rows[-1]
+r = d["render"]
+end = time.monotonic() + 3
+while os.path.exists(d["env"]["TMPDIR"]) and time.monotonic() < end:
+    time.sleep(0.05)
+print(r["rc"], r["png"], r["kc"] == os.path.join(d["env"]["TMPDIR"], "chrome-relay"), os.path.exists(d["env"]["TMPDIR"]))
+PY
+)" "0 True True False" "  KEEL_CHROME staged in codex-run-* scratch, rendered PNG, scratch cleaned after exit"
+STUB_CODEX_THREAD=th-rend0002 KEEL_CHROME="$T/render-chrome" CHROME="$T/render-chrome" REGATTA_RENDER_DIR="$T/no-broker" \
+  HC run --harness codex --cwd "$CW" --name cx-nested-drop --prompt x --json > "$T/cxn.json" 2>"$T/err"
+check "$?" 0 "nested codex harness run ignores parent RELAY_KEYS"
+check "$(python3 - "$(jget "$T/cxn.json" 'd["native"]["events"]')" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{") and json.loads(l).get("type") == "stub"]
+print(any(rows[-1]["env"].get(k) is not None for k in ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")))
+PY
+)" "False" "  nested codex run clears parent KEEL_CHROME/REGATTA_RENDER_DIR before broker lookup"
+check "$(python3 - "$B/harness_adapters/codex.py" "$B/../lib" <<'PY'
+import sys, types
+sys.path.insert(0, sys.argv[2])   # cq: path-load test harness adapter with core_path
+import core_path; core_path.add()
+sys.path.insert(0, sys.path[0])
+m = types.ModuleType("cx_argv"); m.__file__ = sys.argv[1]
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), m.__dict__)
+import vendorbox
+class StubBroker:
+    def __init__(self, r, a, u, f): pass
+    def stage(self): return ("/b/.relay",)
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def env(self): return {"KEEL_CHROME": "/b/.relay/chrome-relay", "CHROME": "/b/.relay/chrome-relay",
+                           "REGATTA_RENDER_DIR": "/b/tmp/r", "REGATTA_RENDER_WAIT": "630"}
+class Wall:
+    PROXY = object()
+    class FenceError(Exception): pass
+    VENDOR_HOSTS = {"codex": ("chatgpt.com",)}
+    class Proxy:
+        def __init__(self, *a, **k): pass
+        def start(self): return 4242
+        def stop(self): pass
+    def share_box(self, *a, **k): pass
+    def stage_install(self, b, d, u): return d + "/.s/codex", d + "/.s"
+    def profile(self, *a, **k): return "(version 1)"
+    def write_profile(self, p, t): return p
+    def let_read(self, *a, **k): pass
+    def stand_in_holders(self, *a, **k): return {}
+    def probe(self, *a, **k): return []
+    def arm_env(self, *a, **k): return dict(k.get("extra") or {})
+with vendorbox.Box(vendorbox.Spec("codex", "/b/copy", tree_kind="copy", user="acct-a", wall="seatbelt", door="proxy",
+                                  login="withdrawn", temp=None, broker=StubBroker), fence=Wall(), platform="darwin") as vb:
+    vb.seatbelt("/b", "/arm", "codex", {"CODEX_HOME": "/b/h/.codex"})
+    argv = m.research_argv({}, "/b/copy", vb.real, vb.port, extra_set=dict(m._git_safe("/b/copy"), **vb.relay_env))
+set_arg = next(a for a in argv if a.startswith("shell_environment_policy.set="))
+bare = " ".join(m.research_argv({}, "/b/copy", vb.real, vb.port))
+print(all(k + "=" in set_arg for k in ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")),
+      "KEEL_CHROME=" in bare)
+PY
+)" "True False" "  codex research_argv() puts vb.relay_env (KEEL_CHROME, CHROME, REGATTA_RENDER_DIR, REGATTA_RENDER_WAIT) into shell_environment_policy.set"
+rm -f "$T/config/wharf-runs/linux-relay"
 git -C "$CW" checkout -q --detach
 HC resume th-aaaa0001 --prompt x > /dev/null 2>"$T/err"; check "$?" 2 "a thread whose worktree left its claude/* branch: not resumed there (run's rule, F5)"
 has "$T/err" "not a claude/* branch" "  saying why"
@@ -1530,6 +1619,62 @@ import os; os.environ["STUB_MSUDO_RC"] = "0"
 print("domain sets" in (m.managed_why("nobody") or ""))' "$B/../../regatta/hooks")/$(grep -c -- '^-n -u nobody -- /usr/bin/env -i HOME=[^ ]* PATH=/usr/bin:/bin /usr/bin/defaults read com.openai.codex config_toml_base64$' "$RS/msudo.log")" "None
 True/2" \
   "managed_why(): on the user road the com.openai.codex domain is read as the arm's user, its HOME its own (the runner's domain is not the one codex reads there); a key there refuses"
+check "$(REGATTA_RENDER_CHROME="$T/render-chrome" cxa '
+import os, sys, types
+from unittest.mock import patch
+rr = m._renderrelay(respect_council=True)
+assert rr is not None and m._renderrelay() is rr
+f = m._fence()
+sys.path.insert(0, os.path.dirname(os.path.abspath(f.__file__)))
+import vendorbox
+got, started = [], []
+class FakeBox:
+    def __init__(self, spec, **kw):
+        self.spec = spec
+        self.real = "/real/codex"
+        self.port = 4242
+        self.profile = "/x/arm.sb"
+        self.proxy = types.SimpleNamespace(server=types.SimpleNamespace(fileno=lambda: 0))
+        self.relay_env = {"KEEL_CHROME": "/b/.relay/chrome-relay", "CHROME": "/b/.relay/chrome-relay",
+                          "REGATTA_RENDER_DIR": "/b/tmp/r", "REGATTA_RENDER_WAIT": "630"} if spec.broker else {}
+        got.append((spec.user, spec.review, spec.broker is not None))
+    def close_fds(self): return [0, 99] if self.spec.broker else [0]
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def seatbelt(self, *a, **k): return {}
+    def wrap(self, argv): return list(argv)
+    def close(self): pass
+def fake_start(ctx, req, cwd, *a, argv=None, close=(), **kw):
+    started.append((next(x for x in argv if x.startswith("shell_environment_policy.set=")), list(close)))
+    raise SystemExit(0)
+codex_home = os.path.join(os.path.dirname(sys.argv[3]), "home", ".codex")
+os.makedirs(codex_home, exist_ok=True)
+open(os.path.join(codex_home, "auth.json"), "w").write("{}")
+with patch.object(rr, "arm_chrome", return_value=os.environ["REGATTA_RENDER_CHROME"]), \
+     patch.object(m, "_fence", return_value=f), \
+     patch.object(f, "available", return_value=True), \
+     patch.object(f, "box_why", return_value=None), \
+     patch.object(f, "install_of", return_value=("/real/codex", "/real")), \
+     patch.object(f, "codex_features", return_value=([], None)), \
+     patch.object(m, "managed_why", return_value=None), \
+     patch.object(m, "_claim_slot", return_value=None), \
+     patch.object(m, "_start", fake_start), \
+     patch.object(f.Credential, "in_box", return_value=types.SimpleNamespace(withdraw=lambda *a: None)), \
+     patch.object(vendorbox, "Box", FakeBox):
+    def _fail(msg, code=1):
+        raise AssertionError("unexpected fail(%s): %s" % (code, msg))
+    for u, rv in ((None, False), ("nobody", True), ("nobody", False)):
+        with patch.object(f, "arm_user", return_value=u):
+            try:
+                m.research(types.SimpleNamespace(fail=_fail),
+                           {"cwd": sys.argv[3], "prompt": "p", "timeout": 5, "arm-user": u or f.RUNNER_ROAD,
+                            "review": "main" if rv else None})
+            except SystemExit:
+                pass
+keys = ("KEEL_CHROME=", "CHROME=", "REGATTA_RENDER_DIR=", "REGATTA_RENDER_WAIT=")
+print(got, [all(k in s for k in keys) for s, _ in started], [c for _, c in started])
+' "$CP")" "[(None, False, False), ('nobody', True, False), ('nobody', False, True)] [False, False, True] [[0], [0], [0, 99]]" \
+  "codex research mode: render broker enabled only for non-review arm on its own user (never runner road or --review), shell_environment_policy.set carries relay env, and close_fds() passes broker fds"
 echo "codex research mode: F7, the login withdrawn at codex's first request to chatgpt.com"
 STUB_CODEX_VENDOR=1 STUB_CODEX_CMD=1 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --json > "$T/r7.json" 2>"$T/err"
 check "$?" 0 "a turn whose codex asks chatgpt.com first, then runs a command"

@@ -888,6 +888,39 @@ def harness_bin():
     return override("COUNCIL_HARNESS") or (sib if os.path.isfile(sib) else str(common.tool("harness") or "harness"))
 
 
+def renderrelay_bin():
+    """Find renderrelay.py as harness is found; None when wharf-runs is not installed (arms run with no relay)."""
+    ov = override("COUNCIL_RENDER_RELAY")
+    if ov is not None:
+        return ov if ov and os.path.isfile(ov) else None
+    sib = os.path.join(os.path.dirname(WHARF), "wharf-runs", "bin", "renderrelay.py")
+    if os.path.isfile(sib):
+        return sib
+    found = common.tool("renderrelay.py")
+    return str(found) if found and os.path.isfile(str(found)) else None
+
+
+_RENDERRELAY, _RENDERRELAY_LOCK = {}, threading.Lock()
+
+
+def arm_broker(user):
+    """The render broker for an arm running as its own macOS user, or None (runner's road, no wharf-runs, or no
+    headless shell installed)."""
+    if not user:
+        return None
+    p = renderrelay_bin()
+    if not p:
+        return None
+    key = os.path.realpath(p)
+    with _RENDERRELAY_LOCK:
+        rr = _RENDERRELAY.get(key)
+        if rr is None:
+            rr = common.load_source("council_renderrelay", p)
+            _RENDERRELAY[key] = rr
+    binary = rr.arm_chrome()
+    return rr.arm_broker(binary) if binary else None
+
+
 VERSION_RE = re.compile(r"\d+\.\d+")
 _VERSIONS, _VERSIONS_LOCK = {}, threading.Lock()
 
@@ -921,7 +954,7 @@ def stub_env(var):
     return {k: v for k, v in os.environ.items() if k.startswith(STUB)} if os.environ.get(var) else {}
 
 
-def arm_box(cli, tree, user=None):
+def arm_box(cli, tree, user=None, broker=None):
     """One arm's box (the core's vendorbox, the launcher every vendor turn's box is composed in): the CLI in its copy
     TREE, on the seatbelt with the proxy its one door and the login withdrawn there, as USER (fence.arm_user's) or the
     runner (None), its folders council's own (no temp folder of the box's). Made with this file's fence, so a suite that
@@ -929,7 +962,7 @@ def arm_box(cli, tree, user=None):
     old order; its wrap() the CLI's argv under it; its close() shuts the door, and net() reads what it decided."""
     vb = _vendorbox()
     return vb.Box(vb.Spec(cli, tree, tree_kind="copy", user=user, wall="seatbelt", door="proxy",
-                          login="withdrawn", temp=None), fence=fence)
+                          login="withdrawn", temp=None, broker=broker), fence=fence)
 
 
 def _holds(cred, obj):
@@ -1060,7 +1093,7 @@ def run_claude(rec, row, prompt, d, box, timeout, cfg, research, user=None):
     agent = {"principal-arm": {"description": "One blind arm of a council: a complete design from its own copy.",
                                "prompt": "You are one arm of a council. Work in the current directory, a copy of your "
                                          "own; never outside it. Answer with the paper the user asks for, in Markdown."}}
-    with arm_box("claude", copy, user) as vb:
+    with arm_box("claude", copy, user, broker=arm_broker(user)) as vb:
         env = vb.seatbelt(box, d, claude_bin(), home_env, ro=ro, extra=extra, research=research, on_vendor=cred.withdraw,
                           trigger=fence.SIGNIN_HOSTS.get("claude"), top=os.path.dirname(os.path.dirname(d)))
         log = os.path.join(d, "claude.jsonl")
@@ -1233,7 +1266,7 @@ def run_agy(rec, row, prompt, d, box, timeout, research, user=None):
     rec.update(user=user or fence._user(), own_user=bool(user))
     home_env, ro, cred = fence.arm_home("agy", box, research=research)
     cred.user = user   # its login withdrawn as that user (fence.Credential.withdraw)
-    with arm_box("agy", copy, user) as vb:
+    with arm_box("agy", copy, user, broker=arm_broker(user)) as vb:
         env = vb.seatbelt(box, d, agy_bin(), home_env, ro=ro, extra=stub_env("COUNCIL_AGY"), research=research,
                           on_vendor=cred.withdraw, trigger=fence.SIGNIN_HOSTS.get("agy"),
                           top=os.path.dirname(os.path.dirname(d)))

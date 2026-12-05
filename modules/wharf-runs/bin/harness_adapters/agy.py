@@ -612,8 +612,13 @@ def _init_wait():
 
 
 def _child_env():
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID",
-                                                            "HARNESS_DISPATCHED")}
+    try:
+        import vendorbox
+        relay_drop = tuple(vendorbox.RELAY_KEYS)
+    except ImportError:
+        relay_drop = ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")
+    drop = ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "HARNESS_DISPATCHED") + relay_drop
+    env = {k: v for k, v in os.environ.items() if k not in drop}
     env["PLAN_HARNESS"] = "agy"
     # one deeper than its caller, as codex.py's child_env counts: a dispatch from inside agy is the chain's next step
     d = env.get("DISPATCH_DEPTH") or "0"
@@ -641,10 +646,30 @@ def _wrap(path, argv, prompt, cwd):
         raise
 
 
+def _renderrelay():
+    if "renderrelay_path" not in sys.modules and os.sep in __file__:
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib helper
+    try:
+        import renderrelay_path
+        return renderrelay_path.load(__file__)
+    except ImportError:
+        return None
+
+
 def _wrap_run(path, argv, prompt, cwd):
-    """The harness keeps its caller's home and temp folder, and the adapter's environment rules, through Box."""
+    """The harness keeps its caller's home and the adapter's environment rules, through Box, with the render relay
+    on macOS (or where linux-relay says on)."""
     import vendorbox
-    with vendorbox.Box(vendorbox.Spec("agy", cwd, temp=None)) as box:
+    rr = _renderrelay()
+    binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
+    with vendorbox.Box(vendorbox.Spec(
+        "agy", cwd, temp="agy-tmp." if binary else None,
+        broker=(lambda folder, roots: rr.Broker(folder, roots, binary)) if binary else None
+    )) as box:
+        if binary:
+            box.render(roots=rr.turn_roots(cwd, box.temp))
         return _stream_run(path, argv, prompt, cwd, box)
 
 

@@ -21,6 +21,7 @@ core_path.require()
 import common
 import buildercoin
 import agybuild
+import renderrelay
 import vendorbox   # the core's launcher: both builders' turns compose their box through it (one-sandbox S2)
 from harness_adapters import codex
 
@@ -298,10 +299,21 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     why = codex_guards()
     if why:
         raise Refused(why)
+    binary = None if review else renderrelay.broker_chrome()
     # the turn's box (vendorbox): its own temp folder (vendor-turn.), the Codex scratch and TMPDIR, removed at its end;
-    # no relay yet (Codex builds render from one-sandbox's S5)
-    with vendorbox.Box(vendorbox.Spec("codex", str(wt), review=review)) as box:
+    # for a writing turn, chrome-relay is staged in the scratch (Codex's fence keeps scratch open while denying
+    # the regatta checkout on other repos) and the broker runs beside it (one-sandbox S5)
+    with vendorbox.Box(vendorbox.Spec(
+        "codex", str(wt), review=review,
+        broker=(lambda folder, roots: renderrelay.Broker(
+            folder, roots, binary, client=renderrelay.stage_client(os.path.dirname(folder)))) if binary else None
+    )) as box:
         scratch = box.temp
+        if not review:
+            try:
+                box.render(roots=renderrelay.turn_roots(wt, scratch))
+            except (OSError, ValueError, subprocess.CalledProcessError) as ex:
+                raise Refused("the codex turn's render relay did not start: %s" % ex) from ex
         # A review is a plain exec under the read-only rewrite below, never `codex exec review`: review mode ignores
         # the format it is given and writes its own "Review comment: - [P1] ..." text, which no parser here reads
         # (probed on codex-cli 0.166.0, the landing review, 2026-11-05).

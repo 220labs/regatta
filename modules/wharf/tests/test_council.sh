@@ -168,6 +168,15 @@ vendor = None if os.environ.get("STUB_NO_VENDOR") else door(b"api.anthropic.com"
 prompt = sys.stdin.read()
 tools = a[a.index("--tools") + 1].split(",") if "--tools" in a else []
 cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+def tryrender():
+    kc = os.environ.get("KEEL_CHROME")
+    if not os.environ.get("STUB_RENDER") or not kc:
+        return None
+    d = os.environ["TMPDIR"]
+    open(os.path.join(d, "page.html"), "w").write("<p>arm</p>\n")
+    r = subprocess.run([kc, "--headless=new", "--screenshot=shot.png", "page.html"], cwd=d, capture_output=True, text=True)
+    shot = os.path.join(d, "shot.png")
+    return {"rc": r.returncode, "err": r.stderr[:200], "png": os.path.isfile(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n", "kc": kc, "rw": trywrite(kc)}
 obs = {"type": "stub", "cwd": os.getcwd(), "argv": a, "prompt": prompt, "env": sorted(os.environ), "home": os.environ.get("HOME"),
        "cfg": cfg, "cfg_files": sorted(os.listdir(cfg)) if cfg and os.path.isdir(cfg) else None,
        "proxy": os.environ.get("HTTPS_PROXY"), "agents": os.path.isfile("AGENTS.md"), "git": os.path.isdir(".git"),
@@ -176,6 +185,7 @@ obs = {"type": "stub", "cwd": os.getcwd(), "argv": a, "prompt": prompt, "env": s
        "look": {p: look(p) for p in os.environ.get("STUB_LOOK", "").split(":") if p},
        "cfg_write": trywrite(os.path.join(cfg, "settings.json")) if cfg else None, "door": door(),
        "pipe": len(TOKEN), "vendor": vendor is not None,
+       "render": tryrender(),
        "reads": {p: tryread(p) for p in os.environ.get("STUB_READS", "").split(":") if p}}
 ev = lambda d: print(json.dumps(d))
 ev({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": []})
@@ -289,11 +299,21 @@ raw = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "gemin
                      capture_output=True, text=True).stdout.strip() if os.environ.get("STUB_AGY_LOG") == "login" else ""
 if not os.environ.get("STUB_NO_VENDOR"):
     vendor()
+def tryrender():
+    kc = os.environ.get("KEEL_CHROME")
+    if not os.environ.get("STUB_RENDER") or not kc:
+        return None
+    d = os.environ["TMPDIR"]
+    open(os.path.join(d, "page.html"), "w").write("<p>agy-arm</p>\n")
+    r = subprocess.run([kc, "--headless=new", "--screenshot=shot.png", "page.html"], cwd=d, capture_output=True, text=True)
+    shot = os.path.join(d, "shot.png")
+    return {"rc": r.returncode, "err": r.stderr[:200], "png": os.path.isfile(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n", "kc": kc, "rw": trywrite(kc)}
 print(json.dumps({"type": "stub", "cwd": os.getcwd(), "argv": sys.argv[1:], "stdin": text, "home": h, "names": sorted(os.environ),
                   "agy_item": item, "agy_item_after": kc("gemini", "antigravity"),
                   "claude_item": kc("Claude Code-credentials", os.environ.get("USER", "")),
                   "hook": {"%s %s" % (t, v): hook(t, v) for t in ("run_command", "call_mcp_tool") for v in ("1.4.10", "1.4.11")},
                   "hooks_write": trywrite(os.path.join(h, ".gemini", "config", "hooks.json")),
+                  "render": tryrender(),
                   # agy 1.4.12 writes its refreshed sign-in here (S4's live run): refused to the arm
                   "token_write": trywrite(os.path.join(h, ".gemini", "antigravity-cli", "antigravity-oauth-token"))}))
 mode = os.environ.get("STUB_AGY", "ok")
@@ -422,6 +442,39 @@ print(c.codex_features_now(sys.argv[3]).get("why") == c.OLD_CORE, c._vendorbox_r
 unknown True
 refused
 True True" "  every road that needs S4's parts refuses or reads unknown, never a traceback"
+
+echo "council without wharf-runs installed starts arms with no relay"
+check "$(COUNCIL_RENDER_RELAY="" council_py 'print(c.renderrelay_bin(), c.arm_broker("nobody"))')" \
+  "None None" "  COUNCIL_RENDER_RELAY empty (no wharf-runs beside wharf): no renderrelay_bin, arm_broker is None"
+check "$(council_py '
+c.override = lambda k: None
+c.WHARF = "/nonexistent/wharf"
+c.common.tool = lambda name: None
+print(c.renderrelay_bin(), c.arm_broker("nobody"))')" \
+  "None None" "  no sibling wharf-runs and common.tool absent: renderrelay_bin and arm_broker return None"
+check "$(COUNCIL_RENDER_RELAY="$B/../../wharf-runs/bin/renderrelay.py" council_py '
+import threading, time
+loads = []
+real_load = c.common.load_source
+def slow_load(name, path):
+    loads.append((name, path))
+    time.sleep(0.05)
+    return real_load(name, path)
+c.common.load_source = slow_load
+c._RENDERRELAY.clear()
+bar = threading.Barrier(8)
+out = []
+lock = threading.Lock()
+def worker():
+    bar.wait()
+    c.arm_broker("nobody")
+    with lock:
+        out.append(1)
+ts = [threading.Thread(target=worker) for _ in range(8)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(len(loads), len(out), len(c._RENDERRELAY))
+' | tail -1)" "1 8 1" "  arm_broker() locks and caches renderrelay load across concurrent fan() threads"
 
 echo "the rows: wharf's own table, through the core's gate"
 check "$(python3 -c "
@@ -712,6 +765,66 @@ check "$(jget "$R/run.json" '(d["arms"]["codex"]["state"], d["arms"]["codex"]["u
 check "$(grep -c -- '^-n -u nobody -- /usr/bin/env -i .*/usr/bin/sandbox-exec -f .*/arms/codex/arm.sb /bin/sh -c' "$T/sudo.log")/$(ls -a "$R/arms" | grep -c '^\.codex\.install$')/$(cat "$R/arms/codex/box-user")" "1/0/nobody" \
   "  harness shared the box and staged codex to the user (dropped with the box), and probed as it under the arm's profile"
 echo "$HN:-" > "$(cfg_own regatta/council-codex-user)"
+
+# S5: arm render relay (CONNECT first, render via box/.relay/chrome-relay, cleaned up on exit; off on runner's road; absent without wharf-runs)
+cat > "$T/bin/render-chrome" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+for x in sys.argv[1:]:
+    if x.startswith("--screenshot="):
+        open(x.split("=", 1)[1], "wb").write(b"\x89PNG\r\n\x1a\narm-stub")
+PY
+chmod +x "$T/bin/render-chrome"
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"
+STUB_RENDER=1 REGATTA_RENDER_CHROME="$T/bin/render-chrome" C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1
+check "$?" 0 "runner's road gets no render relay even with stand-in chrome"
+R=$(lastrun); check "$(stub "$R/arms/opus/claude.jsonl" '(d["render"], ".relay" in str(d["env"]))')" "(None, False)" "  KEEL_CHROME not passed on runner's road"
+echo "$HN:nobody" > "$(cfg_own regatta/council-claude-user)"; : > "$T/sudo.log"
+check "$(REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" REGATTA_RENDER_CHROME="$T/bin/render-chrome" STUB_RENDER=1 council_py '
+c.fence.probe = lambda *a, **k: []
+sys.exit(c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "opus"]))' "$H" "$T/brief.md" > /dev/null 2>&1; echo $?)" \
+  "0" "Claude arm on its own user CONNECTs through the proxy first and renders through box/.relay/chrome-relay"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(stub "$R/arms/opus/claude.jsonl" '(d["vendor"], d["render"]["rc"], d["render"]["png"], d["render"]["rw"], d["render"]["kc"].endswith("/box/.relay/chrome-relay"))')" \
+  "(True, 0, True, 'PermissionError', True)" "  proxy withdrawal came first, render wrote PNG bytes, chrome-relay read-only inside box"
+check "$(ls -a "$R/arms" | grep -c '^\.opus\.render$')/$(grep -c -- '-n -u nobody -- /bin/rm -rf ' "$T/sudo.log")" "0/1" \
+  "  render broker unstaged as the user and removed cleanly on exit (com.apple.hiservices-xpcservice is launchd-parented outside the process group and allowed by name)"
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"
+# Verify ArmBroker teardown runs kill_as via sudo when a broker process group member ignores EOF and SIGTERM
+: > "$T/sudo.log"
+check "$(REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_RENDER_RELAY="$B/../../wharf-runs/bin/renderrelay.py" council_py '
+import os, signal, sys
+sys.path.insert(0, os.path.dirname(c.renderrelay_bin()))
+import renderrelay
+real_sudo_as = c.fence.sudo_as
+c.fence.sudo_as = lambda u, argv, env=None: [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(\"ready\", flush=True); time.sleep(60)"] if "serve" in argv else real_sudo_as(u, argv, env=env)
+d = sys.argv[3] + "/killcase"; os.makedirs(d + "/box/copy"); os.makedirs(d + "/box/tmp")
+br = renderrelay.ArmBroker(d + "/box", d, "nobody", "/usr/bin/true", c.fence, timeout=5)
+br.stage()
+with br:
+    pgid = br.proc.pid
+print("left", renderrelay._group_left(pgid))
+' "$T" 2>/dev/null)/$(grep -c -- '^-n -u nobody -- /bin/kill -KILL -' "$T/sudo.log")" "left False/1" \
+  "  ArmBroker teardown sends kill_as (sudo -n -u nobody -- /bin/kill -KILL -PGID) when a group member ignores EOF/SIGTERM"
+echo "$HN:nobody" > "$(cfg_own regatta/council-agy-user)"; : > "$T/sudo.log"
+check "$(REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" REGATTA_RENDER_CHROME="$T/bin/render-chrome" STUB_RENDER=1 council_py '
+c.fence.probe = lambda *a, **k: []
+sys.exit(c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "antigravity"]))' "$H" "$T/brief.md" > /dev/null 2>&1; echo $?)" \
+  "0" "agy arm on its own user CONNECTs first and renders through box/.relay/chrome-relay"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(stub "$R/arms/antigravity/agy.jsonl" '(d["render"]["rc"], d["render"]["png"], d["render"]["rw"], d["render"]["kc"].endswith("/box/.relay/chrome-relay"))')" \
+  "(0, True, 'PermissionError', True)" "  agy arm rendered PNG bytes and could not overwrite staged chrome-relay"
+check "$(ls -a "$R/arms" | grep -c '^\.antigravity\.render$')/$(grep -c -- '-n -u nobody -- /bin/rm -rf ' "$T/sudo.log")" "0/1" \
+  "  agy arm broker unstaged cleanly"
+# Without wharf-runs installed: arm still runs as own user with no relay
+echo "$HN:nobody" > "$(cfg_own regatta/council-claude-user)"; : > "$T/sudo.log"
+check "$(COUNCIL_RENDER_RELAY="" REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" STUB_RENDER=1 council_py '
+c.fence.probe = lambda *a, **k: []
+sys.exit(c.main(["run", "--home", sys.argv[3], "--brief", sys.argv[4], "--arms", "opus"]))' "$H" "$T/brief.md" > /dev/null 2>&1; echo $?)" \
+  "0" "without wharf-runs installed, Claude arm starts with no relay"
+R=$(ls -td "$UT"/council-* | head -1)
+check "$(stub "$R/arms/opus/claude.jsonl" 'd["render"]')" "None" "  KEEL_CHROME not offered without wharf-runs"
+echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"
 echo "$HN:nobody" > "$(cfg_own regatta/council-claude-user)"; echo "$HN:nobody" > "$(cfg_own regatta/council-codex-user)"
 REGATTA_FENCE_SUDO="$T/sudo" COUNCIL_TMP="$UT" C run --home "$H" --brief "$T/brief.md" --arms opus > /dev/null 2>&1
 R=$(ls -td "$UT"/council-* | head -1)

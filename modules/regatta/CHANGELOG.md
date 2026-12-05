@@ -15,6 +15,15 @@
   every confidential `-agent` yard: such a yard is no scope's node only where this host tells it as a shared node the
   berths name (positive evidence; one it cannot tell stays fenced). `scope_yard_hosts(…, shared_out=[])` names those
   shared nodes apart from the scope's own, whose held folder keeps its reason.
+- one-sandbox S5: `hooks/fence.py` adds `render_dir()`, `stage_render()`, and `unstage_render()` to stage
+  `renderrelay.py` and `fence.py` read-only beside an arm dir for the arm's own macOS user (`unstage_render` cleans
+  writable subfolders as that user via `_rmtree_ro`; `drop_box()` and `unstage_install()` share `_rmtree_ro`).
+  `hooks/vendorbox.py` refuses a render relay on the runner's road, strips inherited `RELAY_KEYS` in `turn_env()` and
+  `Box.command()` when no relay runs, integrates `ArmBroker` into `Box.seatbelt()`
+  (staging `box/.relay` before `share_box`, `profile`, and `probe`, entering only once the probe holds, and merging
+  `broker.env()` into `arm_env`, exposing `Box.relay_env`), and adds `relay=` on `Box.command()` for Orca terminal brokers running in
+  their own session.
+
 - The core's quality check forwards captured `WAIVER shellcheck` lines on success and failure, keeping
   memory fallbacks and their affected files visible in Linux CI. Regression coverage runs its actual reporting
   statements against quality exits 0, 1 and 2.

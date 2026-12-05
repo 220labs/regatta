@@ -127,6 +127,18 @@ def _fence():
     return common.load_source("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py"))
 
 
+def _renderrelay(respect_council=False):
+    if "renderrelay_path" not in sys.modules and os.sep in __file__:
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib helper
+    try:
+        import renderrelay_path
+        return renderrelay_path.load(__file__, respect_council=respect_council)
+    except ImportError:
+        return None
+
+
 # The owner's ceiling on a Codex run's reasoning effort (2026-11-09: "limit Astra to something reasonable like xhigh,
 # now and moving forward"; hand-run panels had asked GPT-6 Astra for `ultra`). A live limit: `regatta limit set
 # wharf-runs/codex-effort-max <level>`. Every road this module and orca.py give codex an effort on passes
@@ -1113,7 +1125,8 @@ def child_env(scratch=None, env=None):
     with the marker under both names when the caller is unattended, and TMPDIR in the run's scratch dir."""
     env = dict(os.environ if env is None else env)
     mark = caller_unattended(env)
-    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"):
+    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "KEEL_CHROME", "CHROME",
+              "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT"):
         env.pop(k, None)
     env["PLAN_HARNESS"] = "codex"
     if mark:
@@ -1334,6 +1347,15 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                     _drop_scratch(rec)
                     return
                 if box is not None:
+                    import vendorbox
+                    rr = _renderrelay()
+                    binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
+                    if binary:
+                        folder = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
+                        client = rr.stage_client(box.temp)
+                        b = box._stack.enter_context(
+                            rr.Broker(folder, rr.turn_roots(cwd, box.temp), binary, client=client))
+                        env = dict(env or {}, **b.env())
                     p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
                 else:   # research mode: ARGV is wrapped in its box's seatbelt already (research(), vendorbox)
                     p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
@@ -1700,9 +1722,13 @@ def research(ctx, req):
     # the arm's box: the core's launcher, on the seatbelt with this run's fence, so a suite's stand-in reaches it too.
     # Its seatbelt(): the box shared to the arm's user and codex cloned beside the arm's dir (the box-user file beside it
     # tells council's drop_box to remove it as that user), the proxy, the profile over the box, the probe (F4)
+    rr = _renderrelay(respect_council=True)
+    binary = rr.arm_chrome() if (rr and user and not req.get("review")) else None
     try:
-        vb = vendorbox.Box(vendorbox.Spec("codex", cwd, tree_kind="copy", user=user, wall="seatbelt", door="proxy",
-                                          login="withdrawn", temp=None), fence=fence)
+        vb = vendorbox.Box(vendorbox.Spec(
+            "codex", cwd, tree_kind="copy", user=user, wall="seatbelt", door="proxy",
+            login="withdrawn", temp=None, review=bool(req.get("review")),
+            broker=rr.arm_broker(binary) if binary else None), fence=fence)
     except vendorbox.Refused as e:
         ctx.fail("no fence: %s" % e, 2)
     first = None
@@ -1737,11 +1763,12 @@ def research(ctx, req):
         extra = {"mode": "research", "council": req.get("council"), "timeout": req["timeout"], "review": req.get("review"),
                  "deadline": deadline, "unattended": bool(req.get("unattended")), "waited": req.get("waited"),
                  "web": bool(req.get("web")), "profile": vb.profile, "codex_home": home, "arm_user": user}
-        argv = vb.wrap(research_argv(req, cwd, vb.real, port, extra_set=git_safe))
+        argv = vb.wrap(research_argv(req, cwd, vb.real, port, extra_set=dict(git_safe, **vb.relay_env)))
         try:
             # the box stays here, its door with it: the detached wrapper gets the wrapped argv and closes the proxy's
-            # socket (a wrapper holding it kept the port bound past the proxy's stop; round 6)
-            rec = _start(ctx, req, cwd, None, name, extra=extra, env=env, argv=argv, close=[vb.proxy.server.fileno()])
+            # socket and any broker pipes (holding them kept the port bound or stalled ArmBroker.__exit__; round 6 / S5)
+            close = vb.close_fds() if hasattr(vb, "close_fds") else [vb.proxy.server.fileno()]
+            rec = _start(ctx, req, cwd, None, name, extra=extra, env=env, argv=argv, close=close)
         finally:
             getattr(ctx, "started", lambda: None)()   # codex runs: dispatch's start lock goes back (bin/harness)
         path = rec["native"]["run"]

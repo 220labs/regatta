@@ -1826,8 +1826,8 @@ def run(a):
                       "Never fetch, merge, rebase, push, run /finish, pr, dispatch, or start other agents. "
                       % (title, brief.relative_to(wt), branch, name, addr, branch, BUILDER_CUT_RULE))
             prompt += FOREGROUND
-            if a.cli == "antigravity" and v.agybuild.renderrelay.broker_chrome():
-                # agybuild.turn names the relay in the turn's KEEL_CHROME and CHROME (renderrelay's header); before the
+            if a.cli in ("codex", "antigravity") and v.agybuild.renderrelay.broker_chrome():
+                # agybuild.turn and vendorlib.turn name the relay in the turn's KEEL_CHROME and CHROME (renderrelay's header); before the
                 # closing line, which stays the prompt's last
                 prompt += ("Headless Chrome cannot start inside your sandbox: run it as \"$KEEL_CHROME\" with Chrome's "
                            "own flags (--headless=new, --window-size=W,H, --screenshot=PATH, --dump-dom) and one local "
