@@ -182,6 +182,18 @@ def brief(i, text=None):
     return "\n".join(head) + "\n"
 
 
+def steered_roads(coin, weights):
+    """buildercoin's road weights of WEIGHTS, multiplied by the drain's vendor steer where lighthouse/drain says `on`,
+    as its draw rolls them (account-drain S5's landing review: the slack split by unsteered odds overspent a steered
+    vendor's slack); `advise` and `off` roll the owner's odds, and a coin with no steer (before S5) reads unsteered."""
+    roads = coin.road_weights(weights)
+    if hasattr(coin, "steer_weights") and hasattr(coin, "steered"):
+        steer, mode, _why = coin.steer_weights()
+        if mode == "on" and steer:
+            roads = coin.steered(roads, steer)
+    return roads
+
+
 class Reads:
     """Every live read a start judges by. A read that does not answer is None, and None never grants room."""
 
@@ -210,7 +222,7 @@ class Reads:
             if size in coin.SIZE_ODDS:
                 weights = coin.sized_weights(weights, size)
             out = Counter()
-            for arm, w in zip(coin.ARMS, coin.road_weights(weights)):
+            for arm, w in zip(coin.ARMS, steered_roads(coin, weights)):
                 if w > 0 and (arm[3] == "claude" or not fields.get("confidential")):
                     out[arm[3]] += w
             return dict(out) or {"claude": 1}
@@ -259,7 +271,7 @@ class Reads:
             if weights is None:
                 return None
             out = Counter()
-            for arm, w in zip(coin.ARMS, coin.road_weights(weights)):
+            for arm, w in zip(coin.ARMS, steered_roads(coin, weights)):
                 if w > 0:
                     out[arm[3]] += w
             return dict(out) or {"claude": 1}

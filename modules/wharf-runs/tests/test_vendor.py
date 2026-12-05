@@ -1990,6 +1990,20 @@ class VendorEndTests(unittest.TestCase):
                 self.assertNotIn("retry not confirmed", body)
         self.assertEqual(self.runner.VENDOR_NEXT, {k: self.q.VENDOR_NEXT[k] for k in ("held", "cap")})
 
+    def test_a_limit_stop_after_its_build_marks_the_next_run_a_resume(self):
+        # account-drain S5's landing review: a stop on a usage limit after the build turn committed (a review or fix turn
+        # met it) makes the next run a resume, sticky across a later limit stop whose own run built nothing
+        saved = dict(ref='refs/wip/claude/laptop/build', sha='c' * 40, files=2, added=5, deleted=1, pushed=True)
+        lim = dict(outcome='limit', end_reason='usage limit: You\'ve hit your usage limit', snapshot=saved)
+        for built, carried, want in ((False, None, False), (True, None, True), (False, True, True)):
+            with self.subTest(built=built, carried=carried):
+                e = self.entry()
+                if carried:
+                    e['vendor_limit_built'] = True
+                es = {'shop/build': e}
+                self.assertEqual(self.q.apply_op(es, self.op(e, self.record(built=built, **lim))), (True, 'set'))
+                self.assertIs(e['vendor_limit_built'], want)
+
     def test_the_retry_resumes_only_what_the_failed_run_itself_built(self):
         e = self.entry()
         self.assertFalse(self.op(e, self.record(built=False))["fields"]["vendor_retry_built"])
@@ -2867,6 +2881,21 @@ sys.exit(m.main())
         prompt = self.calls()[0]["prompt"]
         self.assertIn("The build is already on this branch", prompt)
         self.assertTrue(prompt.endswith("\n\nVendor retry after failed run: agy turn timed out"), prompt[-300:])
+
+    def test_a_run_after_a_limit_stop_over_its_build_resumes_and_may_commit_nothing(self):
+        # account-drain S5's landing review: the queue's vendor_limit_built makes the next run a resume, told the build
+        # is there and stopped on a limit, with no failure to fix; a turn that adds nothing is no failure
+        self.small_seed()
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        d = self.state(); d.update(vendor_limit_built="1"); self.record.write_text(json.dumps(d))
+        r = self.launch(NO_COMMIT="1", CLEAN_REVIEWS="1", BUILD_ANSWER="Nothing left to add.")
+        s = self.state()
+        self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
+        prompt = self.calls()[0]["prompt"]
+        self.assertIn("stopped later on a usage limit", prompt)
+        self.assertNotIn("Vendor retry after failed run", prompt)
 
     def test_a_later_steps_retry_over_an_earlier_build_still_must_commit(self):
         # the failed run committed nothing (no vendor_retry_built), though the branch holds an earlier step's build
@@ -6205,6 +6234,7 @@ class AntigravityTests(unittest.TestCase):
                     v.limits_gate('antigravity', self.wt)
                 self.assertNotIsInstance(cm.exception, v.LimitStop, 'no spent plan: parked for a person, never requeued')
         for text, cls in (('You have exhausted your daily quota (fixture)', v.LimitStop),
+                          ('You have exhausted your quota on this model. (an empty wallet, fixture)', v.Refused),
                           ('RESOURCE_EXHAUSTED: per-minute rate (fixture)', v.Refused), ('agy exited 1 (fixture)', v.Refused)):
             with self.subTest(text=text), patch.object(v.agybuild, 'turn', side_effect=v.agybuild.Error(text)):
                 with self.assertRaises(cls) as cm:

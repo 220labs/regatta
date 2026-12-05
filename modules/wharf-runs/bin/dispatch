@@ -966,7 +966,8 @@ coin_roads="${DISPATCH_COIN_ROADS:-}"; unset DISPATCH_COIN_ROADS   # the tests' 
 # a vendor retry's failure and whether the failed run had committed its build (vendor-end-loud): read once, never
 # handed on to the session or a --next
 vendor_retry_why="${DISPATCH_VENDOR_RETRY_WHY:-}"; vendor_retry_built="${DISPATCH_VENDOR_RETRY_BUILT:-}"
-unset DISPATCH_VENDOR_RETRY_WHY DISPATCH_VENDOR_RETRY_BUILT
+vendor_limit_built="${DISPATCH_VENDOR_LIMIT_BUILT:-}"
+unset DISPATCH_VENDOR_RETRY_WHY DISPATCH_VENDOR_RETRY_BUILT DISPATCH_VENDOR_LIMIT_BUILT
 # the word's grammar is buildercoin.py's WORD_GRAMMAR (its case in test_builder_coin.sh holds this copy and the draw's)
 [[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
 # `new` with no word: the caller starts the next step by a plain dispatch (helm's S2, a refused --next its tick starts):
@@ -4766,6 +4767,7 @@ chain_record() {
   [ -n "${note:-}" ] && crec+=(note="$note")
   [ -n "$vendor_retry_why" ] && crec+=(vendor_retry_why="$vendor_retry_why")
   [ -n "$vendor_retry_why" ] && [ "$vendor_retry_built" = 1 ] && crec+=(vendor_retry_built=1)
+  [ "$vendor_limit_built" = 1 ] && crec+=(vendor_limit_built=1)   # a limit stop after its build: the run resumes
   crec+=(prio="$prio")   # the run's rank in the queue (dispatch --priority); S4's --next inherits it
   crec+=(max_h="$max_h")   # the lifetime cap's hours, dispatch-rc's watcher's (run_max_s); `life` names a landing's
   [ -n "$life" ] && crec+=(life="$life")

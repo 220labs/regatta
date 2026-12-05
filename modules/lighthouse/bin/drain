@@ -86,7 +86,7 @@ starved start once, from the hosts rows: account's R10) join the kinds above.
 
 The steer (S5, the design's "The walk, the steer and the backlog seam", R11). Per vendor (account's provider words: claude,
 codex, antigravity), over its draining logins: not the primary, a report row, a lend row, a confidential scope's login,
-or a login whose registry row (lighthouse/accounts.json) says `rules.drain` or `rules.overdraw` other than true; only one whose newest scheduled week reset S1 recorded
+a row room_of keeps out of every lift (confined, a probe with no first turn, not eligible), or a login whose registry row (lighthouse/accounts.json) says `rules.drain` or `rules.overdraw` other than true; only one whose newest scheduled week reset S1 recorded
 `fixed`; needed sums (drain_to − week) ÷ the hours from its reading to its reset (an hour at least), achieved their gain
 over the last STEER_SPAN in points an hour (a login with no reading a whole span back counts on neither side); weight =
 needed ÷ achieved within ¼ to 4 (nothing gained with something needed is 4, nothing either way 1), expiring at the
@@ -1218,26 +1218,6 @@ def room_of(e, r, narrow, now):
     return max(0, math.floor(round(slack * 10, 6)) / 10), None
 
 
-def drain_off():
-    """(the labels no open draw can drain, None): a registry row whose `rules.drain` is other than true (a login that may
-    be someone else's, which no lift touches, as account's drain_rule reads it) or whose `rules.overdraw` is present and
-    other than true (no lift past its week bar, as account's may_overdraw reads it); or (None, why) where the registry
-    is present and does not read: then no weight is published (R6: a narrowing that does not read never widens)."""
-    reg, why = read_json_file(registry_path())
-    if why and why != "absent" or reg is not None and not isinstance(reg, dict):
-        return None, "the login registry %s" % (why or "is not an object")
-    rows = reg.get("accounts") if isinstance(reg, dict) else None
-    if rows is not None and not isinstance(rows, list):
-        return None, "the login registry's accounts is not a list"   # no row reads: every narrowing fails closed
-    out = set()
-    for a in rows or []:
-        rules = a.get("rules") if isinstance(a, dict) and isinstance(a.get("rules"), dict) else {}
-        if isinstance(a, dict) and isinstance(a.get("label"), str) and (
-                ("drain" in rules and rules["drain"] is not True) or ("overdraw" in rules and rules["overdraw"] is not True)):
-            out.add(a["label"])
-    return out, None
-
-
 def fixed_week(rows, key):
     """Whether S1 recorded the account's week as a fixed window: its newest scheduled week reset says `fixed`."""
     rs = week_resets(rows, key, 0)
@@ -1246,7 +1226,8 @@ def fixed_week(rows, key):
 
 def steer(rows, now, accounts, newest, off, scoped=frozenset()):
     """{provider: {weight, needed, achieved, logins, resets}} (S5, R11): per vendor, needed sums (drain_to − week) ÷ h
-    over its draining logins (not the primary, a lend row, a report row, a row in OFF (drain_off), or a confidential
+    over its draining logins (not the primary, a lend row, a report row, a row in OFF (narrowed's keys), one room_of
+    keeps out of every lift (confined by the tenants file, a probe that reached no first turn, not eligible), or a confidential
     scope's login in SCOPED, which only that scope's runs drain while the weight steers the open draws; only one whose week
     S1 recorded as fixed; h from the reading's own sample time to its reset, an hour at least), achieved their gain over
     the last STEER_SPAN in points an hour; weight = needed ÷ achieved within STEER_MIN to STEER_MAX (nothing gained with
@@ -1257,6 +1238,7 @@ def steer(rows, now, accounts, newest, off, scoped=frozenset()):
         r = newest.get(key) or {}
         prov = r.get("provider") or "claude"
         if (prov not in STEER_PROVIDERS or r.get("primary") is True or r.get("report") is True or e.get("lend")
+                or r.get("confined") is True or r.get("probe") is True or r.get("eligible") is not True
                 or set(e.get("labels") or []) & (off | set(scoped)) or not fixed_week(rows, key)):
             continue
         wk, at, end = r.get("week"), r.get("sampled"), r.get("week_resets")
@@ -1303,6 +1285,9 @@ def plan(now):
     except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
         narrow, nwhy = None, "the registry did not read (%s)" % type(e).__name__
     room, slack = ({}, {}) if nwhy is None else (None, None)
+    # the steer judges the same one read by the same rule (S5's landing review: a second reader widened an absent
+    # registry under the overlay); kept apart from nwhy, which a room_of exception below overwrites
+    off, swhy = (None, nwhy) if narrow is None else (set(narrow), None)
     newest = {}
     for r in rows:
         if r["kind"] != "account" or r["at"] != last or not num(r.get("week_resets")) or r["week_resets"] <= now:
@@ -1331,7 +1316,6 @@ def plan(now):
             except Exception as e:   # noqa: BLE001  # cq: broad-except the unpublished room never stops the plan the desk publishes
                 room, slack, nwhy = None, None, "the room did not read (%s)" % type(e).__name__
     out.update(runs_why=rwhy, room=room, slack=slack, room_why=nwhy)
-    off, swhy = drain_off()
     out["vendors"] = {} if off is None else steer(rows, now, out["accounts"], newest, off, logins)
     out["steer_why"] = swhy
     if len(out["accounts"]) > PLAN_ACCOUNTS_MAX:   # dispatch-queue's drain_refusal: said here, at the source

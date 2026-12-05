@@ -66,8 +66,10 @@ class LimitStop(Held):
 # UsageLimitReachedError and its `usage_limit_reached` code, not seen in a live stop): a usage limit, never a crash.
 # Plan-level words only: a per-minute RESOURCE_EXHAUSTED or 429, a disk's "quota exceeded" and a billing account out of
 # credit (`insufficient_quota`) stay failures, which spend the one retry and reach a person. A word a model writes in
-# its answer never reaches this: only a turn's failure text does.
-LIMIT_RE = re.compile(r"you(?:'|’)ve hit your usage limit|usage[_ ]limit[_ ]reached|exhausted your (?:daily )?quota", re.I)
+# its answer never reaches this: only a turn's failure text does. The quota words need "daily": an agy before its
+# prepaid-wallet fix said "You have exhausted your quota on this model." for an empty wallet, which is billing (agy
+# 1.5.25's changelog; S5's landing review).
+LIMIT_RE = re.compile(r"you(?:'|’)ve hit your usage limit|usage[_ ]limit[_ ]reached|exhausted your daily quota", re.I)
 
 
 def limit_words(text):

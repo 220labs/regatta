@@ -4093,6 +4093,10 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     fields.update(free_fields(e, repo, h, t, qid))
     fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
     fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t, vendor_limit_at=t)
+    # sticky: a stop after the build turn committed (a review or fix turn met the limit) makes the next run a resume,
+    # as a failure retry over a built branch is, or a builder that rightly adds nothing fails "committed nothing" (the
+    # S5 landing review); a later limit stop whose run built nothing keeps an earlier stop's build
+    fields["vendor_limit_built"] = bool(rec.get("built")) or bool(e.get("vendor_limit_built"))
     # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
     fields["refused_by"] = dict(_as_dict(e.get("refused_by")), **{h: t})
     fields["refused_until"] = dict(_as_dict(e.get("refused_until")), **{h: t + VENDOR_LIMIT_WAIT})
@@ -4499,7 +4503,7 @@ def ledger_to_finish(cur, finish, tip):
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}))
     for f in ("after", "arm_need", "after_clear_at", "vendor_retries", "vendor_started", "vendor_retry_why",
-              "vendor_retry_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
+              "vendor_retry_built", "vendor_limit_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
               *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
@@ -9225,6 +9229,8 @@ def start_job(ctx, store, key, e, label):
         env["DISPATCH_VENDOR_RETRY_WHY"] = str(e["vendor_retry_why"])
         if e.get("vendor_retry_built"):
             env["DISPATCH_VENDOR_RETRY_BUILT"] = "1"   # the failed run had committed: the retry resumes its build
+    if e.get("vendor_limit_built"):
+        env["DISPATCH_VENDOR_LIMIT_BUILT"] = "1"   # a run stopped on a usage limit had committed: the next resumes it
     # one claim per chain (claim-after-failed-start's landing review, S1): a job a failed job's exit claim starts
     # carries the mark, and its own failed exit claims nothing, so a host-wide failure (origin down, a broken
     # worktree add) ends each chain at the slots free when its one exit claim ran, never a cascade through the

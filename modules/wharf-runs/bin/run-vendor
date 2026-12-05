@@ -1850,13 +1850,22 @@ def run(a):
             # loop starts at the check (vendor-end-loud's landing review: the one retry was spent on "committed nothing")
             # Only the failed run's own commits count (its record's `built`, carried as vendor_retry_built): a later
             # step on a branch that holds an earlier step's build is no resume (the landing review's second round)
-            resuming = (bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in ("1", "True", "true")
-                        and built_past_fork(wt, "origin/" + main))
-            if resuming:
+            # A run stopped on a usage limit after its build turn committed resumes the same way (vendor_limit_built,
+            # the queue's sticky mark: account-drain S5's landing review), with no failure to fix
+            yes = ("1", "True", "true")
+            retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
+            limit_resume = str(state.get("vendor_limit_built") or "") in yes
+            resuming = (retry_resume or limit_resume) and built_past_fork(wt, "origin/" + main)
+            if resuming and retry_resume:
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
                            "its check and review loop. Read what the branch holds, finish what the brief still asks and "
                            "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
                            "check and review rounds go on from this tip.")
+            elif resuming:
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later on "
+                           "a usage limit, in its check and review loop. Read what the branch holds and finish what the "
+                           "brief still asks; commit nothing when nothing is left, and the launcher's check and review "
+                           "rounds go on from this tip.")
             if state.get("note"):
                 prompt += "\n\n" + state["note"]
             if state.get("vendor_retry_why"):

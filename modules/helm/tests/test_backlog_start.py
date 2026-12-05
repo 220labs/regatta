@@ -1022,6 +1022,17 @@ class LiveShapes(unittest.TestCase):
                     self.assertEqual(st.Reads().arms("/repo", "Task: x\nTier: sr-worker\n"), want)
         with patch.object(b, "load_peer", return_value=None):
             self.assertIsNone(st.Reads().arms("/repo", "x"))
+        # account-drain S5's landing review: under lighthouse/drain `on` the slack is split by the steered odds the draw
+        # rolls; `advise` and `off` keep the owner's, and a coin with no steer reads unsteered
+        for mode, want in (("on", {"codex": 300, "antigravity": 400}), ("advise", {"codex": 3, "antigravity": 1}),
+                           ("off", {"codex": 3, "antigravity": 1})):
+            with self.subTest(mode=mode):
+                coin = Coin()
+                coin.steer_weights = lambda m=mode: ({"antigravity": 4.0} if m != "off" else {}, m, "fixture")
+                coin.steered = lambda w, sw: tuple(x * int(round(100 * sw.get(arms[i][3], 1.0))) for i, x in enumerate(w))
+                with patch.object(b, "load_peer", return_value=coin):
+                    self.assertEqual(st.Reads().arms("/repo", "Task: x\nTier: sr-worker\n"), want)
+                    self.assertEqual(st.Reads().odds(), want)
 
     def test_a_torn_queue_store_is_unread(self):
         for d, want in (({"entries": [], "unreadable": True, "why": ["torn"]}, None),

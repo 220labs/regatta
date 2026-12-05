@@ -12,7 +12,9 @@
   `drain put` takes the plan's `vendors` (a weight per vendor, ¼ to 4). buildercoin multiplies the owner's odds by the
   published weight under lighthouse/drain `mode=on`, logs it alone in `advise` (a `steer` row in drain.jsonl), weighs 1
   under `off` or with no fresh copy; the fire path records the weight in force (`steer` in the arm), and `buildercoin.py
-  steer` prints what a draw would read.
+  steer` prints what a draw would read. A limit stop after the build turn committed marks the entry
+  `vendor_limit_built`, so the next run resumes (a turn that adds nothing is no failure); the quota words need "daily"
+  (an older agy's empty-wallet words stay a failure).
 - `yard-node up` (`node-open-clones`): `up_clones` and `expansion` now add open-scope repos that no tenant of the
   tenants file holds beside the owner tenant's open-scope repos, still gated by `repo_host_policy` and excluding
   confidential scopes (logins-fenced included), `hosts: []` and repos held by another tenant. The tenancy handover
