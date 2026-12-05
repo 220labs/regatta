@@ -361,8 +361,8 @@ What differs, and why: wharf's worktree lock is Claude's alone (a vendor session
 it; checkpoint's VENDOR), and dispatch's launch-time deny list (pushes, GitHub, ssh, deploys, the queue's verbs)
 is checkpoint's rule for an unattended vendor run, where Claude's own permission rules carry it for a Claude run.
 GitHub differs between the two today (docs/runs-gh-split-2026-12-01.md): a Claude run's gh rules come from wharf's
-`hooks/run_gh.py`, which denies gh's writes and lets its reads reach the classifier (step 1), while checkpoint still
-denies an unattended vendor run every gh call by its own verb test; step 2 opens a vendor run's plain gh read.
+`hooks/run_gh.py`, which denies gh's writes and lets its reads reach the classifier (step 1), while checkpoint passes
+an unattended vendor run one plain gh read judged by the same file's lists and denies it any other gh call (step 2).
 Antigravity keeps its login in the macOS keychain first, which no file guard reaches; its fallback files are walled. `tests/parity.sh` runs each rule on each CLI.
 On Linux, `vendor-hooks apply` writes agy's hooks and `GEMINI.md` under `.gemini`
 in HOME even when `GEMINI_CLI_HOME` is set: the native Linux CLI ignores that

@@ -154,6 +154,10 @@ except Exception as exc:  # not ImportError alone: a syntax error, an unreadable
     if __name__ != "__main__":
         raise
     common, core_error = None, exc
+try:
+    import run_gh  # noqa: E402 — the gh read lists beside this file (runs-gh-split S2): vendor_denied's words road
+except Exception:  # cq: broad-except a run_gh that will not import leaves every gh call to the reader, denied
+    run_gh = None
 
 SUMMARY_NAME = "commit-summary.md"
 MAX_DERIVED_LEN = 1200  # cap on a chat-response-derived summary — see derive_summary()
@@ -314,10 +318,23 @@ ROOT = "."
 # either name (unattended_mark), is also refused what dispatch's launch-time `denied=(…)` list refuses a
 # Claude run (vendor_denied), since a Codex or Antigravity run never reads Claude's permission rules.
 VENDOR = ""
+# Where a vendor run's session started (vendor_hook's `regatta_start`, from the CLI's own record), set by main(): the
+# gh fence judges "inside a confidential scope" by it, never by the call's workdir, which the model names (R10).
+START = []
+GH_READ_HINT = (" A read of GitHub passes as one plain gh command and nothing else on the line: `gh pr view|list|checks|"
+                "diff|status`, `gh run view|list|watch`, `gh issue view|list`, or `gh api repos/<owner>/<name>/…`, "
+                "each flag on the read list, with no pipe, redirect, chain, `cd`, variable or glob; gh's own `--jq` "
+                "and `--limit` stand in for a pipe to jq, head or tail (runs-gh-split S2).")
+# the refusals the hint answers: a text that is no plain gh command, or one off the lists; a fence's, a registry's or a
+# crash's refusal names its own cause, and a plain read would meet it too
+GH_SHAPE_HITS = ("gh", "gh (no read verb on the list)", "gh (a flag off the read list)",
+                 "gh api (the endpoint comes first and starts repos/<owner>/<name>)")
 # dispatch's denied list, verb by verb, judged on each simple command's words (a commit message that
 # mentions `pr merge` is a word, never a verb): (what the refusal names, a test of the words). The
-# Claude rules are prefixes (`Bash(gh:*)`) or substrings (`Bash(*bin/pr merge*)`); this reads the verb
-# itself, so `git -C x push` and `env X=1 gh …` are caught too. wharf's test_checkpoint.sh reads the list
+# Claude rules are prefixes (`Bash(git push:*)`) or substrings (`Bash(*bin/pr merge*)`), and a Claude run's gh rules
+# come from hooks/run_gh.py; this reads the verb itself, so `git -C x push` and `env X=1 gh …` are caught too. gh
+# (runs-gh-split S2): a text that is one plain gh command is judged by run_gh's read lists alone (gh_read); any other
+# gh command is denied whole, as before. wharf's test_checkpoint.sh reads the list
 # from wharf-runs' dispatch and fails on an entry no test here covers.
 # kick, --kick and dispatch-rc kick-listen: dispatch-queue S8 added them to dispatch's list (landed beside this
 # rule, which then failed its own count on main; build-review's landing, 2026-10-31). kicked, the receiver, is on
@@ -328,14 +345,159 @@ DISPATCH_FLAGS = ("--claim", "--poll", "--requeue", "--kick", "--queue-finish", 
 DISPATCH_RC_VERBS = {"kick-listen"}
 
 
+_GH = {}   # one hook process's fence, remotes and deadline, each read once
+# Every git call the gh road makes shares one deadline, well under vendor_hook's 25 s for the guards together: a guard
+# still working at that budget reads as no answer, which allows the call (the build review: three 9.5 s git calls let
+# a fenced read through). Past it, a call is refused.
+GH_BUDGET = 12.0
+
+
+def _gh_git(args, cwd):
+    """`git -C CWD ARGS` within the gh road's deadline, in the C locale (gh_remotes reads git's English), stdin closed;
+    raises TimeoutError once the deadline is spent."""
+    left = _GH.setdefault("deadline", time.monotonic() + GH_BUDGET) - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the gh road's git deadline")
+    return subprocess.run(["git", "-C", cwd] + args, capture_output=True, stdin=subprocess.DEVNULL, timeout=left,
+                          env=dict(os.environ, LC_ALL="C", LANGUAGE="C"))
+
+
+def _start_key(start):
+    """START's git top level in START's own spelling (git prints the real path: a linked temp folder on a Mac reads as
+    its target), as dispatch keys its fence on the repo; START itself where git names none. A git past the deadline
+    raises: the caller denies."""
+    try:
+        top = _gh_git(["rev-parse", "--show-toplevel"], start).stdout.decode("utf-8", "replace").strip()
+    except TimeoutError:
+        raise   # an OSError too: a spent deadline would otherwise key the raw start, which a glob may read as inside
+    except (OSError, ValueError):
+        top = ""
+    cand = start
+    while top:
+        if os.path.realpath(cand) == os.path.realpath(top):
+            return cand
+        if os.path.dirname(cand) == cand:
+            break
+        cand = os.path.dirname(cand)
+    return top or start
+
+
+def _registry():
+    """One hook process's read of the scope registry, shared by the git prefilter and gh_fence (one read judges all)."""
+    if "registry" not in _GH:
+        _GH["registry"] = common.read_registry()
+    return _GH["registry"]
+
+
+def gh_fence():
+    """run_gh's confidential fence for this vendor run, from one read of the registry (None: no read passes). Keyed
+    on the run's start (START), never the call's workdir (R10): a run with several starts is fenced by every scope one
+    of them is outside, and a run with none counts as inside no scope, as secrets_guard's fence counts it."""
+    if "fence" not in _GH:
+        starts = [s for s in START if isinstance(s, str) and os.path.isabs(s)]
+        read = _registry()   # once, every start judged against it (AGENTS.md's registry trap)
+        if not read[1] and not common.confidential_scopes(reg=read[0] if read[0] is not None else {}):
+            _GH["fence"] = run_gh.OPEN   # no confidential scope: no fence, whatever the start, and no git call to key it
+            return _GH["fence"]
+        fences = [run_gh.gh_fence(common, _start_key(s), read) for s in starts] or [run_gh.gh_fence(common, "", read)]
+        _GH["fence"] = None if any(f is None for f in fences) else (
+            any(f[0] for f in fences), frozenset().union(*(f[1] for f in fences)))
+    return _GH["fence"]
+
+
+def gh_remotes():
+    """What names the repository gh reads in ROOT, the call's workdir: `git remote -v` (git's url rewrite applied) and
+    every `remote.*.gh-resolved` key, which gh takes its base repository from and `git remote -v` never prints (probe
+    17). Raises where git cannot answer (a workdir that does not exist, bytes that are no UTF-8): the caller denies."""
+    if "remotes" not in _GH:
+        out = []
+        for args in (["remote", "-v"], ["config", "--get-regexp", r"^remote\..*\.gh-resolved$"]):
+            r = _gh_git(args, os.path.abspath(ROOT))
+            # `config --get-regexp` exits 1 with nothing to say when no key matches; outside a checkout gh reads no
+            # remote either
+            if r.returncode and not (args[0] == "config" and r.returncode == 1 and not r.stderr) \
+                    and b"not a git repository" not in r.stderr:
+                raise RuntimeError("git %s exited %d" % (args[0], r.returncode))
+            out.append(r.stdout.decode("utf-8"))
+        _GH["remotes"] = "\n".join(out)
+    return _GH["remotes"]
+
+
+def gh_read(command):
+    """None when COMMAND is not one plain gh command (main's reader below judges it); else run_gh's verdict, the whole
+    verdict: its refusal, or "" for a read. In probe 17's order: the words by the lists first, before git or the
+    registry is read; then the fence; then, where one is drawn, the checkout's remotes. Any exception is a denial
+    (R15): a hook that crashed here would let the call through."""
+    if run_gh is None or not isinstance(command, str):
+        return None
+    try:
+        words = run_gh.plain(command)
+        if words is None:
+            return None
+        why = run_gh.read_denied(words)
+        if why:
+            return why
+        fence, text = gh_fence(), command + "\nGH_REPO=" + os.environ.get("GH_REPO", "")
+        why = run_gh.read_denied(words, fence, text)
+        if why or not fence[0] or not fence[1]:   # no slug to find: the remotes could only add a git failure
+            return why or ""
+        return run_gh.read_denied(words, fence, text, gh_remotes()) or ""
+    except Exception as e:  # cq: broad-except a read that cannot be judged is refused, never passed
+        return "gh (the read could not be judged: %s)" % type(e).__name__
+
+
+# git verbs that never reach a URL nor set one themselves. A local verb can still carry one (`rebase --exec`, `bisect
+# run`, `-c diff.x.textconv=…`), so its text is judged too (R8: a git command that names a fenced slug), but first
+# against every confidential slug, from the registry alone: a commit that names none pays no git call, and a fence that
+# cannot be judged never refuses a local verb (a commit stays free). Every other verb, an unknown word (an alias, or a
+# global option git_verb reads as the verb) included, is judged and refused when it cannot be: `remote`, `config` and
+# `clone` set the repository gh reads, and `fetch`, `pull`, `ls-remote` or `archive --remote` read a confidential
+# repository through git itself (the narrow round; the fix round)
+GIT_LOCAL_VERBS = frozenset((
+    "add", "am", "apply", "bisect", "blame", "branch", "cat-file", "check-attr", "check-ignore", "checkout",
+    "cherry", "cherry-pick", "clean", "commit", "commit-tree", "count-objects", "describe", "diff", "diff-files",
+    "diff-index", "diff-tree", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "init", "log",
+    "ls-files", "ls-tree", "merge", "merge-base", "mv", "name-rev", "notes", "range-diff", "read-tree", "rebase",
+    "reflog", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "stash",
+    "status", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var", "version", "whatchanged",
+    "worktree", "write-tree"))
+
+
+def git_slug(command, words):
+    """The refusal for a git command whose text names a slug of a confidential scope this run is outside, or None (gh
+    reads its repository from the remotes a `git remote add` writes, a fetch reads the repository itself, and a local
+    verb may run either). A fence that will not read judges nothing here, as on main; a crash refuses, but for a local
+    verb (GIT_LOCAL_VERBS), which a crash passes."""
+    if run_gh is None:
+        return None
+    text = command + "\n" + " ".join(words)
+    local = git_verb(words)[0] in GIT_LOCAL_VERBS
+    try:
+        # every confidential slug, whatever the start (no git call): a local verb that names none is done here
+        if local and not run_gh.slug_denied(text, run_gh.gh_fence(common, "", _registry())):
+            return None
+        return run_gh.slug_denied(text, gh_fence())
+    except Exception as e:  # cq: broad-except a git line that cannot be judged is refused, never passed
+        return None if local else "git (the fence could not be judged: %s)" % type(e).__name__
+
+
 def vendor_denied(command):
     """The first verb of dispatch's launch-time deny list that COMMAND runs, as text, or None."""
+    # gh (runs-gh-split S2): a text that is one plain gh command is judged by run_gh's lists, and that is the whole
+    # verdict; every other text meets the reader below, where any gh command is `gh`, as before
+    gh = gh_read(command)
+    if gh is not None:
+        return gh or None
     for words, _, _ in simple_commands(command):
         if not words or words[0] in ("(", ")"):
             continue
         base = [os.path.basename(w) for w in words]
         if base[0] == "git" and git_verb(words)[0] == "push":
             return "git push"
+        if base[0] == "git":
+            slug = git_slug(command, words)
+            if slug:
+                return slug
         if base[0] in ("gh", "ssh"):
             return base[0]
         if any(w.endswith("scripts/deploy.py") for w in words[:2]):
@@ -3959,6 +4121,8 @@ def main():
     data = json.loads(raw)
     cli = data.get("regatta_cli")
     VENDOR = cli if isinstance(cli, str) and cli not in ("", "claude-code") else ""
+    st = data.get("regatta_start")
+    START[:] = st if isinstance(st, list) else [st] if isinstance(st, str) else []
     # cwd first: after EnterWorktree the session runs in the worktree, while
     # CLAUDE_PROJECT_DIR may still name the checkout it was started from.
     ROOT = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
@@ -4028,13 +4192,25 @@ def main():
 
         # the raw text: QUOTED_RE blanked `bash -c '<script>'`, whose script simple_commands parses as its own
         hit = VENDOR and unattended_mark() and vendor_denied((data.get("tool_input") or {}).get("command", ""))
+        if hit and hit.startswith("git ("):
+            why = ("The scope registry or this checkout could not be read in time, so a git command that may reach "
+                   "a remote is refused; try it again." if "could not be judged" in hit else
+                   "gh reads its repository from this checkout's remotes, and git can fetch one itself, so a git "
+                   "command of a run outside a confidential scope may not name one of its repositories (runs-gh-split "
+                   "S2; a dispatched Claude run's rules from hooks/run_gh.py deny the same). Leave the remotes as they "
+                   "are.")
+            print(json.dumps(deny(
+                f"⛔ Unattended {VENDOR} run ({unattended_mark()}): `{hit}`. {why} Commits and the other local git "
+                "commands that name no such repository are unaffected."), ensure_ascii=False))
+            return
         if hit:
             print(json.dumps(deny(
                 f"⛔ Unattended {VENDOR} run ({unattended_mark()}): `{hit}` is on the list a dispatched Claude run "
-                "is denied at its launch (dispatch's `denied=(…)`: pushes, GitHub, ssh, deploys, merging or "
+                "is denied at its launch (dispatch's `denied=(…)`: pushes, GitHub but its reads, ssh, deploys, merging or "
                 f"readying a pull request, the queue's verbs), and this hook is the same rule in {VENDOR}'s own "
                 "socket (docs/codex-agy-gaps-2026-10-29.md, D2-A). Commit on the claude/* branch and stop there; "
-                "the checkpoint pushes and /finish lands it."), ensure_ascii=False))
+                "the checkpoint pushes and /finish lands it." + (GH_READ_HINT if run_gh and hit in GH_SHAPE_HITS else "")),
+                ensure_ascii=False))
             return
         undo = ready_undo((data.get("tool_input") or {}).get("command", ""))
         if undo:

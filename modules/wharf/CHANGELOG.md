@@ -6,6 +6,22 @@
   fails rather than waiting out the timeout; the side ref's header names the vendor reader, its lease and
   the recovery refs.
 
+- checkpoint's `vendor_denied` (runs-gh-split S2, docs/runs-gh-split-2026-12-01.md): an unattended Codex or
+  Antigravity run may read GitHub as one gh command of plain words, each on `hooks/run_gh.py`'s lists (`plain`,
+  `read_denied`: 13 read verb paths, or `gh api` with a `repos/<owner>/<name>` endpoint first, and 35 flags); every other
+  text keeps main's verdict, any gh command denied, and the refusal names `--jq` and `--limit`. Where a confidential
+  scope is fenced, a slug in the text, `GH_REPO`, a remote or a `remote.*.gh-resolved` key, a placeholder other than
+  `{owner}/{repo}`, `--search`, a search qualifier's value holding a parenthesis or a blank, and a `gh api` endpoint
+  that reads other repositories (an issue's timeline or events, forks, a compare naming a fork) or holds `#` or `;`
+  refuse the read,
+  "inside the scope" judged by the run's start (vendor_hook's `regatta_start`), never the call's workdir; a git command naming a fenced slug (a remote
+  set, a fetch, or a local verb carrying one through `rebase --exec` or `-c`) is refused with its own message; a local
+  verb (commit, status, diff…) that names no confidential slug makes no git call, and one whose fence cannot be judged
+  passes. The words are judged before
+  git or the registry is read, and a registry, a workdir or remotes that will not read, a git past the road's 12 s
+  deadline (under vendor_hook's 25 s budget, past which a guard's silence allows), or any crash, deny. The shared
+  readers (`strip_heredocs`, `tokenize`, `simple_commands`, `strip_wrappers`) are unchanged; test_checkpoint.sh holds
+  probe 11's acceptance list and a differential that runs every text the shape passes through each shell on the host.
 - check.yml's `macos (advisory)` job (free CI S4, docs/free-ci-2026-11-03.md): the twin runs the macOS share on
   `macos-latest` too, after `plan`, never read by `gather` and on no pull request (helloworld's nightly holds on any red
   or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;

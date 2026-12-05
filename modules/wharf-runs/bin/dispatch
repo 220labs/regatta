@@ -4330,9 +4330,9 @@ esac
 # (docs/runs-gh-fence-2026-11-25.md, D1-A): who reads a repository on GitHub is the token, so run_gh's gh_fence,
 # handed the core and the run's repo, adds a deny for each slug of a confidential scope the run is outside, `gh
 # search`, `gh api` outside repos/, GH_REPO and the roads that name no slug, and a registry that will not read denies
-# every gh call. A Codex or Antigravity run keeps gh denied whole until the split's step 2
-# (docs/runs-gh-split-2026-12-01.md): it never receives this list, and checkpoint's vendor_denied, its own copy of
-# it (wharf's suite checks it against this literal line, where `Bash(gh:*)` no longer stands), denies it any gh call.
+# every gh call. A Codex or Antigravity run never receives this list: checkpoint's vendor_denied, its own copy of it
+# (wharf's suite checks it against this literal line, where `Bash(gh:*)` no longer stands), passes it one plain gh
+# read judged by run_gh's lists and denies it any other gh call (docs/runs-gh-split-2026-12-01.md S2).
 denied=("Bash(git push:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Bash(*bin/pr merge*)" "Bash(*libexec/pr ready*)" "Bash(*libexec/pr merge*)" "Bash(*regatta pr ready*)" "Bash(*regatta pr merge*)" "Bash(python3 scripts/deploy.py:*)" "Bash(*dispatch-queue enqueue*)" "Bash(*dispatch-queue claim*)" "Bash(*dispatch-queue sweep*)" "Bash(*dispatch --claim*)" "Bash(*dispatch --poll*)" "Bash(*dispatch-queue poll*)" "Bash(*dispatch-queue jobs*)" "Bash(*dispatch --queue-jobs*)" "Bash(*dispatch-queue unreserve*)" "Bash(*dispatch --requeue*)" "Bash(*dispatch-queue requeue*)" "Bash(*dispatch --kick*)" "Bash(*dispatch --queue-finish*)" "Bash(*dispatch-queue finished*)" "Bash(*dispatch-queue kick*)" "Bash(*dispatch-rc kick-listen*)" AskUserQuestion)
 # The fence (dispatch-queue S7's Linux half): a run never reads a confidential scope's work it was not started
 # in. A host that carries one beside open repos (a scope's node opened to fleet work) denies the run's Read and

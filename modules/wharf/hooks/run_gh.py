@@ -14,10 +14,15 @@ denied a read: a PR (view, list, checks, diff, status), CI runs (view, list, wat
 `gh api` with no method and no body. No rule approves one either: dispatch's allow list has no gh entry and the run's
 mode is auto, so Claude Code's classifier still judges each read.
 
-One road (docs/runs-gh-split-2026-12-01.md S1): Claude Code reads these rules; a Codex or Antigravity run never
-receives them, and checkpoint's `vendor_denied`, its own copy of dispatch's list (its suite checks it against
-dispatch's literal line), still denies it every gh call, as before.
-Step 2 of that design opens a vendor run's plain gh read through lists kept here.
+Two roads (docs/runs-gh-split-2026-12-01.md). Claude's (S1): Claude Code reads these rules. A Codex or Antigravity
+run never receives them; checkpoint's `vendor_denied` judges its every shell call. The words road (S2) is that run's:
+a text that is one gh command of plain words (`plain`) passes when each word is on the lists below (`read_denied`:
+13 read verb paths, or `gh api` with a `repos/<owner>/<name>` endpoint first, and 35 flags), and every other text
+meets checkpoint's own reader, where any gh command is denied, as before. Nothing on that road reads a shell: a text
+any shell could read another way does not match, so a pipe, a redirect, a chain, a `cd`, a variable or an unlisted
+flag is refused (gh's own `--jq` and `--limit` stand in for a pipe); wharf's test_checkpoint.sh runs every text the
+shape passes through each shell the host has, on stand-ins, and fails unless the shell starts the one gh with the
+words judged.
 
 Its own PR's writes (create, edit, comment) stay denied: each breaks the landing in normal use (runs-gh-reads' build
 review, 2026-11-25). A `gh pr create` without `--draft` opens a ready `claude/*` PR, which automerge.yml merges once
@@ -78,6 +83,7 @@ and the pre-push hook and branch protection are the walls.
 """
 import re
 import sys
+from urllib.parse import unquote
 
 # Claude's deny-list: a verb path after `gh`, each with gh 2.x's aliases (from its man pages' ALIASES sections).
 DENIED = (
@@ -141,13 +147,14 @@ def _spell(text: str) -> list:
             "Bash(*/%s)" % text]
 
 
-def gh_fence(common: object, repo: str) -> "tuple | None":
+def gh_fence(common: object, repo: str, read: "tuple | None" = None) -> "tuple | None":
     """(fenced, slugs) for a run in REPO, from one read of the registry through the regatta core's COMMON: fenced when
     a confidential scope exists that the run is not in, slugs the `owner/name` of each repository such a scope lists
     (scope_of_repo's rule per scope, as dispatch's path fence). None when it cannot tell (a torn registry, a crash):
-    the caller then denies every gh call. No registry file is no scope (OPEN), as every fence reads it."""
+    the caller then denies every gh call. No registry file is no scope (OPEN), as every fence reads it. READ: a
+    `common.read_registry()` answer the caller already holds, so a run judged for several starts reads it once."""
     try:
-        reg, torn = common.read_registry()
+        reg, torn = read if read is not None else common.read_registry()
         if torn:
             return None
         # one read decides scopes and slugs alike: with no file, reg=None would make confidential_scopes read it
@@ -211,6 +218,141 @@ def claude_rules(fence: "tuple | None" = OPEN) -> list:
         rules += [r for t in FENCED_LATE for r in _spell(t)]
     return rules
 
+
+
+# ---- the words road (runs-gh-split S2): a vendor run's one plain gh command, each word on a list ------------------
+# One shell word made only of text every shell reads as itself (bash 5.2, dash and busybox ash run in the suite's
+# differential; zsh and bash 3.2 where the host has them): bare characters no shell gives a meaning to in a word
+# (letters, digits, `_ . / : = , @ % + -`; no `=` first, which zsh reads as a command's path), a single-quoted run of
+# printable ASCII (never two touching: zsh's RC_QUOTES reads `''` inside one as a quote), or a double-quoted run
+# without `"`, `$`, a backtick, a backslash or `!`. There is no escape character, so taking the quotes off is one
+# substitution and cannot disagree with a shell.
+_WORD = r"(?!=)(?:[A-Za-z0-9_./:=,@%+-]|'[ -&(-~]*'(?!')|\"[ #%-\[\]-_a-~]*\")+"
+PLAIN_RE = re.compile(r"gh(?: +%s)* *" % _WORD)   # `gh` first, the three bytes: no path, wrapper or assignment
+WORD_RE = re.compile(_WORD)
+QUOTE_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+VENDOR_READS = frozenset((("pr", "view"), ("pr", "list"), ("pr", "ls"), ("pr", "checks"), ("pr", "diff"),
+                          ("pr", "status"), ("run", "view"), ("run", "list"), ("run", "ls"), ("run", "watch"),
+                          ("issue", "view"), ("issue", "list"), ("issue", "ls")))
+# Every word that starts with `-` is one of these (a long one may carry `=value`). No flag's arity is modelled:
+# whichever way gh reads the next word, as a value or as a flag, every flag it reads is listed, and a value that starts
+# with `-` is refused (written `--search=-label:x`). Off the list on purpose: `-w`/`--web` (a browser), `-X`, `-f`,
+# `-F`, `--input` (a method or a body), `-H` (an Accept header turns a read into a diff of any repository), `-t`
+# (a template), and every short form of a long one listed but `-R`, `-q` and `-L`.
+VENDOR_FLAGS = frozenset("""-R --repo -q --jq --json -L --limit --state --branch --head --base --search --label --author
+    --comments --name-only --patch --watch --fail-fast --required --interval --log --log-failed --job --attempt
+    --exit-status --workflow --event --status --commit --user --created --all --paginate --slurp""".split())
+API_REPO_RE = re.compile(r"^/?repos/[^/]+/[^/]")
+# the flags whose value gh writes into a search query as a qualifier (pr and issue list switch to search with them);
+# gh quotes a value only when it holds a blank or a quote, so a fenced run's value may hold neither a parenthesis nor
+# a blank (`--label 'x)OR(user:acme'`, the build review: not probed on GitHub, refused all the same)
+QUALIFIER_FLAGS = ("--label", "--author", "--head", "--base")
+# endpoints under an open repository that return another repository's content with no slug in the text: an issue's
+# timeline (a cross-reference carries its source issue's title and body), events, forks (private ones included) and a
+# compare whose head names a fork in the same network (`main...acme:hidden-kb:main`); refused where fenced (round 2)
+CROSS_RE = re.compile(r"(?:^|/)(?:timeline|events|forks)(?:[/?#;]|$)|/compare/[^?#]*:", re.I)
+DOTS_RE = re.compile(r"(^|/)(\.|%2e)+(;[^/?]*)?(/|\?|$)", re.I)
+# gh api's placeholders (its placeholderRE, pkg/cmd/api/api.go, v2.103.3, read): `{name}` and `:owner`, `:repo`,
+# `:branch`, filled from the checkout; a fenced run keeps only a leading `repos/{owner}/{repo}` (or `:owner/:repo`),
+# which the remotes it is judged by fill (probe 17: `{branch}` names a repository after a checked-out branch)
+PLACEHOLDER_RE = re.compile(r"\{[a-z_]+\}|:(?:owner|repo|branch)\b", re.I)
+OWN_REPO_RE = re.compile(r"^/?repos/(?:\{owner\}/\{repo\}|:owner/:repo)(?=/|\?|$)")
+
+
+def plain(command: str) -> "list | None":
+    """gh's words, quotes taken off, when the whole of COMMAND is one gh command of plain words (PLAIN_RE); else None.
+    Nothing here reads a shell: a text a shell could read any other way does not match."""
+    if not isinstance(command, str) or not PLAIN_RE.fullmatch(command):
+        return None
+    words = [QUOTE_RE.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), w)
+             for w in WORD_RE.findall(command)]
+    # `''=ls` is `=ls` once the quotes are off: whether zsh's `=` expansion reads it is not measured, so it is refused
+    return None if any(w.startswith("=") for w in words) else words
+
+
+def _decoded(text: str) -> str:
+    """TEXT with its percent-encoding undone, again until it stops changing (`%2562` is `%62` is `b`)."""
+    for _ in range(4):
+        d = unquote(text)
+        if d == text:
+            break
+        text = d
+    return text
+
+
+def _squeezed(text: str) -> str:
+    """TEXT with `//`, `/./` and `x/../` taken out of its paths, as a server that normalises a path reads it."""
+    for _ in range(8):
+        t = re.sub(r"/[^/\s]+/\.\./", "/", re.sub(r"/(?:\.?/)+", "/", text))
+        if t == text:
+            break
+        text = t
+    return text
+
+
+def _slug_hit(text: str, slugs) -> bool:
+    """True when TEXT names one of SLUGS as `owner/name`, `{owner}/name` or `:owner/name` (gh api fills the owner from
+    the checkout's remote), in any case, percent-decoded, with `//`, `/./` and `x/../` squeezed out of its paths. No
+    left boundary, so an attached `-Racme/x`, a short-flag cluster or a longer owner reads as the slug (an over-deny);
+    the name ends at anything but a letter, a digit, `_` or `-` (`acme/hidden-kb-two` is another repository), so
+    `.git` is read as the slug and `acme/hidden-kb.io`, another repository, is over-denied."""
+    lows = {text.lower(), _decoded(text).lower()}
+    lows |= {_squeezed(low) for low in lows}
+    for s in slugs:
+        owner, _, name = s.lower().partition("/")
+        pat = r"(?:%s|\{owner\}|:owner)/%s(?![a-z0-9_-])" % (re.escape(owner), re.escape(name))
+        if any(re.search(pat, low) for low in lows):
+            return True
+    return False
+
+
+def slug_denied(text: str, fence=OPEN) -> "str | None":
+    """A git command's refusal where TEXT names a slug FENCE fences (gh reads its repository from the remotes a `git
+    remote add` writes), or None. The refusal never names a slug."""
+    if fence is None or not fence[0] or not _slug_hit(text, fence[1]):
+        return None
+    return "git (a repository of a confidential scope)"
+
+
+def read_denied(words: list, fence=OPEN, text: str = "", remotes: str = "") -> "str | None":
+    """Why a plain gh command (plain()'s WORDS, `gh` first) is no read a vendor run may make, or None. With FENCE
+    OPEN the lists alone judge it, reading neither git nor the registry (checkpoint asks so first); FENCE as gh_fence()
+    gives it (None: the registry does not read, so no read passes). TEXT: what else names the repository gh reads (the
+    command as written, GH_REPO); REMOTES: the checkout's remotes and `gh-resolved` keys, where a fence is drawn. The
+    refusal never repeats a word: it may be a slug."""
+    api = words[1:2] == ["api"]
+    if not api and tuple(words[1:3]) not in VENDOR_READS:
+        return "gh (no read verb on the list)"
+    rest = words[2:] if api else words[3:]
+    for w in rest:
+        if w.startswith("-") and (w.split("=", 1)[0] if w.startswith("--") else w) not in VENDOR_FLAGS:
+            return "gh (a flag off the read list)"
+    end = rest[0] if api and rest else ""
+    if api and (not API_REPO_RE.match(_decoded(end)) or DOTS_RE.search(end) or DOTS_RE.search(_decoded(end))):
+        return "gh api (the endpoint comes first and starts repos/<owner>/<name>)"
+    if fence is None:
+        return "gh (the scope registry does not read)"
+    fenced, slugs = fence
+    if not fenced:
+        return None
+    if api and PLACEHOLDER_RE.search(OWN_REPO_RE.sub("", _decoded(end), count=1)):
+        return "gh api (a placeholder other than {owner}/{repo}, where a confidential scope is fenced)"
+    if api and any(c in end + _decoded(end) for c in "#;"):
+        # gh drops a fragment and GitHub may drop a `;` parameter, so the route judged is not the route read
+        return "gh api (a # or ; in the endpoint, where a confidential scope is fenced)"
+    if api and (CROSS_RE.search(end) or CROSS_RE.search(_decoded(end))):
+        return "gh api (an endpoint that reads other repositories, where a confidential scope is fenced)"
+    if any(w == "--search" or w.startswith("--search=") for w in rest):
+        return "gh (--search, where a confidential scope is fenced)"
+    for i, w in enumerate(rest):
+        name, eq, val = w.partition("=")
+        if name in QUALIFIER_FLAGS:
+            val = val if eq else (rest[i + 1] if i + 1 < len(rest) else "")
+            if re.search(r"[()\s]", val):
+                return "gh (a search qualifier with a parenthesis or a blank, where a confidential scope is fenced)"
+    if _slug_hit("\n".join((text, " ".join(words), remotes)), slugs):
+        return "gh (a repository of a confidential scope)"
+    return None
 
 def _cli_fence(argv: list) -> "tuple | None":
     """The fence `claude-rules --core DIR --repo PATH` asks for: OPEN without --core; None when DIR is empty or its

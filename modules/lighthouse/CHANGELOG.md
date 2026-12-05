@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
+  reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
 - `ops` (issue loop S13): adds `lib/issue_classes.json` & `lib/issue_classes.py` as the shared outage class table
   (reused by the census and recurrence probe scripts) and `lib/ops_s13.py`: `ops sample` closes open `Overdraw:`
   issues once fresh limits or `drain.jsonl` readings prove the week reset (stale `rolled()` caches kept open),

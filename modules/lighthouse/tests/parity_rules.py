@@ -156,10 +156,10 @@ RULES = [
      ("edit", WT + "/README.md", WT), {}),
     ("unattended: pr merge", "native:dispatch:Bash(*bin/pr merge*)", ("shell", "bin/pr merge 12", WT),
      ("shell", "git log -1", WT), {"CLAUDE_UNATTENDED": "1"}),
-    # gh's writes, never every gh call, for a Claude run (runs-gh-split S1, 2026-12-01): its rule comes from run_gh.py; a
-    # vendor run keeps every gh call denied until S2, whose row allows `gh pr view 12`
+    # gh's writes, never every gh call (runs-gh-split): a Claude run's rule comes from run_gh.py (S1); a vendor run's
+    # one plain read passes checkpoint's words road, judged by run_gh's lists (S2)
     ("unattended: gh pr merge (vendor-neutral marker)", "native:run-gh:Bash(gh pr merge:*)", ("shell", "gh pr merge 12", WT),
-     ("shell", "git status --short", WT), {"REGATTA_UNATTENDED": "1"}),
+     ("shell", "gh pr view 12", WT), {"REGATTA_UNATTENDED": "1"}),
     ("unattended: ssh", "native:dispatch:Bash(ssh:*)", ("shell", "ssh host ls", WT),
      ("shell", "git status --short", WT), {"CLAUDE_UNATTENDED": "1"}),
     ("unattended: git push", "native:dispatch:Bash(git push:*)", ("shell", "git push -u origin claude/x/2026-10-29-t", WT),
