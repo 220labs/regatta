@@ -8720,7 +8720,9 @@ class RenderRelayTests(unittest.TestCase):
             @staticmethod
             def sudo_as(user, argv, env=None):
                 if die_mode[0]:
-                    return [sys.executable, "-c", "import sys; sys.stderr.write('boom'); sys.exit(1)"]
+                    # EOF on stdout can precede process exit: the refusal must still retain stderr.
+                    return [sys.executable, "-c", "import os, sys, time; sys.stderr.write('boom'); sys.stderr.flush(); "
+                            "os.close(1); time.sleep(0.2); sys.exit(1)"]
                 if linger_mode[0]:
                     # Stand-in process in the broker's pgid that ignores stdin EOF and SIGTERM so ArmBroker.__exit__
                     # exercises _group_left() -> kill_as(user, pgid).

@@ -80,3 +80,5 @@ Read `README.md` first: it is the chart. For an agent:
 - Fleet pinning reads canonical and rotated pending-answer batches in every worktree. A row's recorded branch
   owns its intake even after a checkout switches branches; file presence on the currently checked-out branch alone
   cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.
+- A broker's stdout EOF can precede its process exit. Collect startup stderr with a bounded wait after EOF;
+  `poll()` alone can discard the refusal's diagnostic. prose: pipe closure and process reaping can race.

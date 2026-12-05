@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
+  collection replaces the process-status check that could lose the diagnostic.
+
 - The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
   `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
 

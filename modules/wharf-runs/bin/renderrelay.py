@@ -966,8 +966,12 @@ class ArmBroker:
             t.join(20)
             if not line_box or line_box[0].strip() != "ready":
                 err = ""
-                if self.proc.poll() is not None:
-                    err = (self.proc.stderr.read() or "").strip()[-300:]
+                if line_box:   # stdout EOF can precede process exit; collect stderr with a bound, not poll()
+                    try:
+                        _, err = self.proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                err = (err or "").strip()[-300:]
                 raise Refused("no ready line from its broker%s" % (": " + err if err else ""))
         except BaseException:   # cq: broad-except stop broker process before reraise
             self.__exit__(None, None, None)
