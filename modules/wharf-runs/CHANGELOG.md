@@ -37,6 +37,9 @@
   A tenant entry naming a folder inside a repo leaves that repo tenanted. `FENCE_HOLD_UNBOUND` names the Codex
   logins the hold would take were no standing key bound, and node-up keeps them off its fence where the tenancy
   did not stand. A `clones.open` that is not UTF-8 reads as unknown on the Mac too.
+  Its fifth round: a hand repair keeps a closed key on the record, a render-only up with no mark prunes the record
+  to the checkouts that stand, and a standing key the handover closes (two tenants, or no login of its tenant)
+  stays in the plan as a kept key rather than dropping into no tenant; a closed key holds no Codex login back.
 
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
