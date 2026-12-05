@@ -215,6 +215,9 @@ def fake_must(ctx, argv, timeout=60):
 with patch.object(m, "_must", fake_must), patch.object(m, "_own"):
     m._codex_terminal(Ctx(), "ws1", wt, "n1", {})
 cmd_on = captured[-1]
+if sys.platform != "darwin":   # off a Mac the Codex terminal gets no relay, linux-relay on or not (the S5 landing review)
+    print("no relay", "KEEL_CHROME=" in cmd_on, "renderrelay.py" in cmd_on)
+    sys.exit(0)
 assert "KEEL_CHROME=" in cmd_on and "/chrome-relay " in cmd_on and "renderrelay.py" in cmd_on, cmd_on
 p = subprocess.run(["/bin/sh", "-c", "exec " + cmd_on], capture_output=True, text=True, timeout=30)
 assert p.returncode == 0, p.stderr
@@ -236,8 +239,7 @@ assert os.path.realpath(os.environ["KEEL_CHROME"]).startswith(os.path.realpath(o
 PY
 chmod +x "$T/orca_cli.py"
 check "$(HARNESS_CODEX_SCRATCH="$T/scratch" REGATTA_RENDER_CHROME="$T/render-chrome" "$PY" "$T/orca_relay_check.py" "$B/harness_adapters/orca.py" "$AR" "$T/orca_cli.py" 2>&1)" \
-  "ran True True
-off False False" "Orca Codex terminal starts renderrelay serve, stages chrome-relay in scratch, renders PNG, and leaves relay off when Chrome is absent"
+  "$( [ "$(uname)" = Darwin ] && printf 'ran True True\noff False False' || echo "no relay False False")" "Orca Codex terminal starts renderrelay serve, stages chrome-relay in scratch, renders PNG, and leaves relay off when Chrome is absent (off a Mac: none for Codex)"
 
 [ "$fails" = 0 ] && echo "  all passed" || echo "  $fails failed"
 [ "$fails" = 0 ]

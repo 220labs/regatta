@@ -299,7 +299,7 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     why = codex_guards()
     if why:
         raise Refused(why)
-    binary = None if review else renderrelay.broker_chrome()
+    binary = None if review else renderrelay.broker_chrome(cli="codex")
     # the turn's box (vendorbox): its own temp folder (vendor-turn.), the Codex scratch and TMPDIR, removed at its end;
     # for a writing turn, chrome-relay is staged in the scratch (Codex's fence keeps scratch open while denying
     # the regatta checkout on other repos) and the broker runs beside it (one-sandbox S5)

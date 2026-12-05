@@ -1349,7 +1349,7 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                 if box is not None:
                     import vendorbox
                     rr = _renderrelay()
-                    binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
+                    binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS, cli="codex") if rr else None
                     if binary:
                         try:   # the relay's own failure named as the relay's, never as codex's (S5's landing review)
                             folder = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)

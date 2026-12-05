@@ -220,8 +220,12 @@ def relay_allowed(first=None, system=None):
     return first.strip() == "on"
 
 
-def broker_chrome(env=None, drop=()):
-    """The Chrome a builder turn's broker runs: chrome() where relay_allowed(), else None (no broker, no relay)."""
+def broker_chrome(env=None, drop=(), cli=None):
+    """The Chrome a builder turn's broker runs: chrome() where relay_allowed(), else None (no broker, no relay).
+    CLI `codex` gets none off a Mac whatever LINUX_RELAY_KEY says: that key's probe judged agy's Linux sandbox, while
+    Codex's own fence denies the builder's home, which an unwalled Linux Chrome would read (S5's landing review)."""
+    if cli == "codex" and not sys.platform.startswith("darwin"):
+        return None
     if not relay_allowed():
         return None
     return chrome(env=env, drop=drop) if (env is not None or drop) else chrome()
@@ -893,7 +897,16 @@ class ArmBroker:
         self.proc = None
 
     def stage(self):
-        """Prepare the request folder inside box/tmp and stage chrome-relay read-only inside box/.relay."""
+        """Prepare the request folder inside box/tmp and stage chrome-relay read-only inside box/.relay; a failure is
+        the fence's refusal, as __enter__'s is (S5's landing review)."""
+        try:
+            return self._stage()
+        except Refused as e:
+            raise self._start_failed(str(e)) from e
+        except OSError as e:
+            raise self._start_failed("%s: %s" % (type(e).__name__, e)) from e
+
+    def _stage(self):
         tmp = os.path.join(self.root, "tmp")
         os.makedirs(tmp, mode=0o700, exist_ok=True)
         self.folder = os.path.realpath(tempfile.mkdtemp(prefix="regatta-render.", dir=tmp))

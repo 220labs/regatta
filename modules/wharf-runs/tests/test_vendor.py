@@ -5405,12 +5405,20 @@ First step description.
         gd = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         relay_cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/linux-relay"
         relay_cfg.parent.mkdir(parents=True, exist_ok=True); relay_cfg.write_text("on\n"); self.addCleanup(relay_cfg.unlink, True)
-        r = self.launch(REGATTA_RENDER_CHROME=str(chrome), RENDER_IN_TURN="1", CHROME_LOG=str(self.root / "chrome.log"))
+        mac = sys.platform.startswith("darwin")
+        r = self.launch(REGATTA_RENDER_CHROME=str(chrome), RENDER_IN_TURN="1" if mac else "",
+                        CHROME_LOG=str(self.root / "chrome.log"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         calls = [json.loads(l) for l in self.audit.read_text().splitlines()]
         build = calls[0]
         self.assertEqual(build["mode"], "build")
         self.assertTrue(Path(build["tmpdir"]).name.startswith("vendor-turn."), build["tmpdir"])
+        if not mac:
+            # off a Mac a Codex turn gets no relay, linux-relay on or not: that key's probe judged agy, and a Linux
+            # relay's Chrome has no file wall while Codex's fence denies the builder's home (S5's landing review)
+            self.assertEqual((build["relay"], build["render_dir"]), ("", ""), "no relay for Codex off a Mac")
+            self.assertNotIn('run it as "$KEEL_CHROME"', build["prompt"])
+            return
         want_relay = os.path.join(build["tmpdir"], "chrome-relay")
         self.assertEqual((build["relay"], build["chrome"]), (want_relay, want_relay),
                          "Codex builds stage chrome-relay inside box.temp")
@@ -8676,8 +8684,8 @@ class RenderRelayTests(unittest.TestCase):
     def test_arm_broker_stages_and_leaves_no_process(self):
         # Broker as the arm's user: stages chrome-relay in box/.relay, stages renderrelay.py+fence.py via fence,
         # serves requests, and on exit tears down its process group via kill_as when a member ignores EOF/SIGTERM,
-        # leaving zero processes in pgid (note: launchd's com.apple.hiservices-xpcservice lives outside Chrome's
-        # process group under the arm user per docs/one-sandbox-2026-11-21.md and is allowed by name in snapshots).
+        # leaving zero processes in pgid. It checks the process group only, as the runner: the census of the arm user's
+        # processes (launchd's com.apple.hiservices-xpcservice allowed by name) is S8's live proof.
         arm_dir = self.root / "arm"; arm_dir.mkdir()
         box_dir = arm_dir / "box"
         (box_dir / "copy").mkdir(parents=True)
@@ -8768,6 +8776,13 @@ class RenderRelayTests(unittest.TestCase):
                 with b3:
                     pass
             self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
+            # ...and so is a stage() that cannot make its folders (a full volume, a box it may not write): a file
+            # where box/tmp goes fails makedirs for root too, where a read-only mode would not
+            bad_box = self.root / "bad-arm" / "box"; bad_box.mkdir(parents=True)
+            (bad_box / "tmp").write_text("not a folder\n")
+            b4 = self.rr.arm_broker(str(self.chrome))(str(bad_box), str(bad_box.parent), "acct-a", StubFence())
+            with self.assertRaisesRegex(self.fence.FenceError, "the render relay did not start: FileExistsError"):
+                b4.stage()
 
 
 class LinuxRelayGateTests(unittest.TestCase):
@@ -8791,10 +8806,14 @@ class LinuxRelayGateTests(unittest.TestCase):
             self.assertIsNone(self.rr.broker_chrome(), "Linux, no key in this config: the broker gets no Chrome")
             cfg.write_text("on\n"); self.addCleanup(cfg.unlink, True)
             self.assertEqual(self.rr.broker_chrome(), "/some/chrome", "  …and chrome() once it says on")
+            self.assertEqual(self.rr.broker_chrome(cli="antigravity"), "/some/chrome", "  …for an agy turn")
+            self.assertIsNone(self.rr.broker_chrome(cli="codex"),
+                              "  …but never a Codex turn's: the key's probe judged agy, and Codex's fence denies the home")
         with patch.object(self.rr, "sys", SimpleNamespace(platform="darwin")), \
                 patch.object(self.rr, "chrome", lambda: "/some/chrome"):
             cfg.unlink()
             self.assertEqual(self.rr.broker_chrome(), "/some/chrome", "a Mac: chrome(), no key asked")
+            self.assertEqual(self.rr.broker_chrome(cli="codex"), "/some/chrome", "a Mac: a Codex turn's too (its wall)")
 
 
 class ShellPickTests(unittest.TestCase):

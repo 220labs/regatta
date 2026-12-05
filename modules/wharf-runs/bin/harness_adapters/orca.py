@@ -365,7 +365,7 @@ def _codex_terminal(ctx, where, path, name, req):
         if mark:
             env.update(REGATTA_UNATTENDED=mark, CLAUDE_UNATTENDED=mark)
         rr = _renderrelay()
-        binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
+        binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS, cli="codex") if rr else None
         relay_argv = None
         if binary:
             render_dir = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)

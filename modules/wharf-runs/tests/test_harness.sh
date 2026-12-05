@@ -1073,9 +1073,13 @@ r = d["render"]
 end = time.monotonic() + 3
 while os.path.exists(d["env"]["TMPDIR"]) and time.monotonic() < end:
     time.sleep(0.05)
-print(r["rc"], r["png"], r["kc"] == os.path.join(d["env"]["TMPDIR"], "chrome-relay"), os.path.exists(d["env"]["TMPDIR"]))
+if sys.platform != "darwin":   # off a Mac a Codex run gets no relay, the key on or not (the S5 landing review)
+    print("no relay", r, d["env"]["KEEL_CHROME"], os.path.exists(d["env"]["TMPDIR"]))
+else:
+    print(r["rc"], r["png"], r["kc"] == os.path.join(d["env"]["TMPDIR"], "chrome-relay"), os.path.exists(d["env"]["TMPDIR"]))
 PY
-)" "0 True True False" "  KEEL_CHROME staged in codex-run-* scratch, rendered PNG, scratch cleaned after exit"
+)" "$( [ "$(uname)" = Darwin ] && echo "0 True True False" || echo "no relay None None False")" \
+  "  KEEL_CHROME staged in codex-run-* scratch, rendered PNG, scratch cleaned after exit (off a Mac: no relay for Codex, linux-relay on)"
 STUB_CODEX_THREAD=th-rend0002 KEEL_CHROME="$T/render-chrome" CHROME="$T/render-chrome" REGATTA_RENDER_DIR="$T/no-broker" \
   HC run --harness codex --cwd "$CW" --name cx-nested-drop --prompt x --json > "$T/cxn.json" 2>"$T/err"
 check "$?" 0 "nested codex harness run ignores parent RELAY_KEYS"
