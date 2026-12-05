@@ -40,6 +40,7 @@ SCOPE_BOOK_REL = Path(".regatta") / "comms.json"
 COMMS_STATE_REL = Path(".regatta") / "comms-state"
 SALT_REL = Path("comms") / "salt"
 PROPOSAL_ID = re.compile(r"p-[0-9a-f]{8}")
+MAX_REPORT_DAYS = 36500
 ADDRESS = re.compile(r"(?<![^@\s<>])[^@\s<>,;:\"()\[\]\\]+@[^@\s<>,;:\"()\[\]\\]+\.[A-Za-z]{2,}")
 _SCRUB_ADDRESS = re.compile(r"(?<![^\s@<>])[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
 _SCRUB_AT = re.compile(r"(?<![^\s<>])[^\s<>]*@[^\s<>]*")
@@ -365,8 +366,10 @@ def ensure_dir_0700(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def write_atomic_0600(path: Path, text: str) -> None:
-    ensure_dir_0700(path.parent)
+def write_atomic_0600(path: Path, text: str, *, own_dir: bool = True) -> None:
+    """Replace `path` atomically with a 0600 file; `own_dir` False leaves a folder comms did not make as it is."""
+    if own_dir:
+        ensure_dir_0700(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
     replaced = False
     try:
@@ -678,6 +681,24 @@ def read_sends_today_for_dir(cdir: Path | None, now: dt.datetime | None = None) 
     return n, True
 
 
+def _stamp(ts: dt.datetime | str | None) -> str:
+    """A ledger row's time: a given string must read, or one bad row would turn the account's count unreadable."""
+    if isinstance(ts, str):
+        if parse_iso_utc(ts) is None:
+            raise Refused("refused: the time stamp does not read")
+        return ts
+    return format_iso_utc(ts)
+
+
+def state_key(acct: Mapping[str, Any]) -> str:
+    """The key of an account in the book's disk-state maps: its file's scope and its id.
+
+    Two confidential scopes may each hold an account of the same id; a bare id would make them
+    share one send permission and one daily count.
+    """
+    return "%s/%s" % (acct.get("_file") or "", acct["id"])
+
+
 def load_disk_state(
     book: Mapping[str, Any],
     *,
@@ -694,12 +715,12 @@ def load_disk_state(
         salt = read_salt(st_dir, home=hm)
     except Refused:
         for a in book["accounts"]:
-            sends_errors.add(str(a["id"]))
+            sends_errors.add(state_key(a))
             if CHANNEL[a["rig"]] == MAIL:
-                perm[str(a["id"])] = False
+                perm[state_key(a)] = False
         return {"send_permission": perm, "sends_today": sends_today_map, "sends_errors": sends_errors}
     for a in book["accounts"]:
-        aid = str(a["id"])
+        aid = state_key(a)
         if salt is None:
             if CHANNEL[a["rig"]] == MAIL:
                 perm[aid] = False
@@ -806,7 +827,7 @@ def log_send(
         projects_dir=projects_dir, home=home, env=env, create=True,
     )
     assert cdir is not None
-    ts_str = ts if isinstance(ts, str) else format_iso_utc(ts)
+    ts_str = _stamp(ts)
     raw_kind = getattr(caller, "kind", None)
     if isinstance(raw_kind, str) and raw_kind:
         c_kind = raw_kind
@@ -998,7 +1019,7 @@ def record_draft(
     assert cdir is not None
     r_hash = hash_recipients(recipients_addrs, (), (), state_dir=st_dir, create=True, home=home, env=env)
     t_hash = hash_text(text, subject, state_dir=st_dir, create=True, home=home, env=env)
-    ts_str = created_at if isinstance(created_at, str) else format_iso_utc(created_at)
+    ts_str = _stamp(created_at)
     with file_lock(cdir / ".card.lock"), file_lock(cdir / ".drafts.lock"):
         rows, ok = read_jsonl(cdir / "drafts.jsonl")
         if not ok:
@@ -1103,8 +1124,8 @@ def sends_report(
     days: int = 7,
     now: dt.datetime | None = None,
 ) -> list[dict[str, Any]]:
-    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
-        raise Refused("refused: --days must be 1 or more")
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > MAX_REPORT_DAYS:
+        raise Refused("refused: --days must be 1 to %d" % MAX_REPORT_DAYS)
     cur = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     cutoff = cur - dt.timedelta(days=days)
     out: list[dict[str, Any]] = []
@@ -1273,12 +1294,20 @@ def record_proposal(
         raise Refused("read only")
     clean_name, clean_handle = _validate_contact_input(name, channel, handle)
     scopes, _ = _resolve_target_scopes(book, caller, scope)
+    # R10: a confidential scope's state is kept on its berths only, so its proposals are too.
+    if account_id:
+        a0 = find_entry(book["accounts"], "id", account_id, caller)
+        held_by = a0.get("_file") if a0 is not None else None
+    else:
+        held_by = caller.scope if caller.confidential else None
+    if held_by is not None and not on_berth({"_file": held_by}, book.get("raw_reg")):
+        raise Refused("refused: this host is no berth of the account's scope")
     pdir, acct = _proposal_dir_for_caller(book, caller, account_id=account_id, channel=channel, create=True)
     assert pdir is not None
     file_scope = acct.get("_file") if acct is not None else (caller.scope if caller.confidential else None)
     disp_raw = safe_word(display or clean_name)[:40] or clean_name[:40]
     dom = clean_handle.rsplit("@", 1)[1].lower() if channel == MAIL else ""
-    ts_str = created_at if isinstance(created_at, str) else format_iso_utc(created_at)
+    ts_str = _stamp(created_at)
     pfile = pdir / "proposals.json"
     with file_lock(pdir / ".card.lock"), file_lock(pdir / ".proposals.lock"):
         rows, ok = _proposals_in_dir(pdir)
@@ -1286,7 +1315,8 @@ def record_proposal(
             raise Refused("refused: proposals.json does not read cleanly")
         existing_ids = {r.get("id") for r in rows}
         pid = "p-" + secrets.token_hex(4)
-        while pid in existing_ids:
+        # A run of digits reads as a number to the output scrub, which would hide the id the owner types.
+        while pid in existing_ids or scrub_pii(pid) != pid:
             pid = "p-" + secrets.token_hex(4)
         row: dict[str, Any] = {
             "v": 1,
@@ -1446,10 +1476,14 @@ def _load_raw_book_for_edit(path: Path, file_scope: str | None, anchor: Path | N
     return data
 
 
-def _save_raw_book(path: Path, data: Mapping[str, Any], file_scope: str | None, anchor: Path | None) -> None:
+def _save_raw_book(
+    path: Path, data: Mapping[str, Any], file_scope: str | None, anchor: Path | None, book: Mapping[str, Any],
+) -> None:
     if file_scope is not None and anchor is not None:
         ensure_git_exclude(anchor, "/.regatta/comms.json")
-    write_atomic_0600(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    # A shared book linked in from elsewhere (the overlay) is written in place; its folder is not comms' to chmod.
+    linked = file_scope is None and os.path.islink(resolve_roots(book=book)[1] / BOOK_REL)
+    write_atomic_0600(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", own_dir=not linked)
 
 
 def add_contact(
@@ -1505,7 +1539,7 @@ def add_contact(
         else:
             entry = {"name": clean_name, "scopes": scopes, "send": "confirm", "handles": {channel: clean_handle}}
             contacts.append(entry)
-        _save_raw_book(target_path, raw, file_scope, anchor)
+        _save_raw_book(target_path, raw, file_scope, anchor, book)
     return dict(entry)
 
 
@@ -1532,7 +1566,7 @@ def set_contact_send(book: Mapping[str, Any], caller: Any, *, name: str, send: s
         if hit is None:
             raise Refused("no such contact")
         hit["send"] = send
-        _save_raw_book(target_path, raw, file_scope, anchor)
+        _save_raw_book(target_path, raw, file_scope, anchor, book)
     return dict(hit)
 
 
@@ -1575,7 +1609,7 @@ def remove_contact(
         else:
             raw["contacts"].pop(idx)
             removed_all = True
-        _save_raw_book(target_path, raw, file_scope, anchor)
+        _save_raw_book(target_path, raw, file_scope, anchor, book)
     return {"name": c["name"], "removed_all": removed_all, "channel": channel}
 
 

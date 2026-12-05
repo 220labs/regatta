@@ -1015,7 +1015,9 @@ def _load_scope_books(
             scoped.append((sname, cdata))
     shared_anchors: dict[str, set[str]] = {}
     for real_a, owners in anchor_owners.items():
-        if len(owners) > 1:
+        # Two scopes may share a checkout until comms keeps something there: a book or custody state.
+        holds = os.path.lexists(Path(real_a) / SCOPE_BOOK_REL) or os.path.lexists(Path(real_a) / COMMS_STATE_REL)
+        if len(owners) > 1 and holds:
             shared_anchors[real_a] = set(owners)
             for sname in owners:
                 scope_present.add(sname)
@@ -1083,9 +1085,17 @@ def load_book(
 # ---------------------------------------------------------------- R13: is the sender who the From line says
 
 
+def _header_pairs(headers: object) -> list[tuple[str, str]]:
+    """The (name, value) pairs of a header list; an entry that is no pair of strings is left out."""
+    if not isinstance(headers, (list, tuple)):
+        return []
+    return [(e[0], e[1]) for e in headers
+            if isinstance(e, (list, tuple)) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], str)]
+
+
 def one_from(headers: Sequence[Sequence[str]]) -> str | None:
     """The message's one From address, A-Z lowered, or None: two From fields, two mailboxes, or none."""
-    fields = [v for n, v in headers if isinstance(n, str) and isinstance(v, str) and n.lower() == "from"]
+    fields = [v for n, v in _header_pairs(headers) if isinstance(n, str) and isinstance(v, str) and n.lower() == "from"]
     if len(fields) != 1:
         return None
     boxes = [a for _, a in email.utils.getaddresses(fields) if a]
@@ -1140,7 +1150,7 @@ def sender_ok(
     if addr is None:
         return False, None
     domain = addr.rsplit("@", 1)[1].lower()
-    fields = [v for n, v in headers if isinstance(n, str) and isinstance(v, str)
+    fields = [v for n, v in _header_pairs(headers) if isinstance(n, str) and isinstance(v, str)
               and n.lower() == "authentication-results"]
     serv, results = authres(fields[0]) if fields else (None, [])
     by: dict[str, list[dict[str, Any]]] = {}
@@ -1178,7 +1188,7 @@ def sender_ok(
     # organisation's own internal mark, and only for the account's own domain
     acct_addr = (acct or {}).get("address")
     acct_dom = acct_addr.rsplit("@", 1)[1].lower() if isinstance(acct_addr, str) and "@" in acct_addr else ""
-    marks = [v.strip().lower() for n, v in headers
+    marks = [v.strip().lower() for n, v in _header_pairs(headers)
              if isinstance(n, str) and isinstance(v, str) and n.lower() == "x-ms-exchange-organization-authas"]
     shape_ok = not fields or (len(by.get("compauth", [])) == 1 and not any(r["result"] == "fail" for r in results))
     internal = (bool(acct_dom) and (acct or {}).get("same_tenant") == "trusted" and marks == ["internal"]
@@ -1420,7 +1430,8 @@ def _account_can_send(
         state_map = book.get("state")
         st_perm = state_map.get("send_permission") if isinstance(state_map, Mapping) else None
         perm_map = st_perm if isinstance(st_perm, Mapping) else {}
-    aid = str(acct["id"])
+    skey = comms_state.state_key(acct)
+    aid = skey if skey in perm_map else str(acct["id"])
     if aid in perm_map:
         state_can = perm_map[aid] is True
     else:
@@ -1439,18 +1450,8 @@ def _send_draft_decision(
 ) -> Decision:
     if not caller.attended:
         return Decision("refused: unattended: the owner sends a draft, or says send in an attended session", account=acct)
-    state_map = book.get("state") if isinstance(book.get("state"), Mapping) else {}
-    drafts_list = state_map.get("drafts") if isinstance(state_map, Mapping) else None
-    tstr = str(target).strip()
-    if isinstance(drafts_list, Sequence):
-        d = next((x for x in drafts_list if isinstance(x, Mapping) and "#%d" % x.get("n", -1) == tstr
-                  and x.get("account") == acct["id"] and x.get("status", "waiting") == "waiting"), None)
-        if d is None:
-            return Decision("no such draft", account=acct)
-        if d.get("recipients_changed") or d.get("text_changed"):
-            return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
-        return _finish_draft_checks(book, caller, acct, d, flags, facts_map)
-    return _verify_disk_draft(book, caller, acct, tstr, flags, facts_map)
+    # The ledger on disk is the only road: a draft list a caller keeps in the book carries no hashes.
+    return _verify_disk_draft(book, caller, acct, str(target).strip(), flags, facts_map)
 
 
 def _finish_draft_checks(
@@ -1554,16 +1555,17 @@ def decide(
 
 def _effective_sends_today(
     book: Mapping[str, Any],
-    acct_id: str,
+    acct: Mapping[str, Any],
     arg_sends: int | None,
     facts_map: Mapping[str, Any],
 ) -> int | None:
     state_map = book.get("state") if isinstance(book.get("state"), Mapping) else {}
     sends_errs = state_map.get("sends_errors") if isinstance(state_map, Mapping) else ()
-    if isinstance(sends_errs, (set, frozenset, list, tuple)) and acct_id in sends_errs:
+    skey = comms_state.state_key(acct)
+    if isinstance(sends_errs, (set, frozenset, list, tuple)) and skey in sends_errs:
         return None
     disk_map = state_map.get("sends_today") if isinstance(state_map, Mapping) else None
-    disk_val = disk_map.get(acct_id) if isinstance(disk_map, Mapping) else None
+    disk_val = disk_map.get(skey) if isinstance(disk_map, Mapping) else None
     cands: list[int] = []
     has_fact = "sends_today" in facts_map
     vals = [arg_sends, facts_map["sends_today"] if has_fact else None, disk_val]
@@ -1609,7 +1611,7 @@ def _send_or_reply(
             return Decision(err, account=acct)
     if caller.confidential and any(not is_conf(c) for c in recipients):
         return Decision("read only", account=acct)
-    eff_sends = _effective_sends_today(book, str(acct["id"]), sends_today, facts_map)
+    eff_sends = _effective_sends_today(book, acct, sends_today, facts_map)
     auto = not unknown and own(caller, acct) and all(c["send"] == "auto" and own(caller, c) for c in recipients)
     under_cap = eff_sends is not None and 0 <= eff_sends < acct["cap"] and "overcap" not in flags
     attached = bool(facts_map.get("attached")) or "attach" in flags

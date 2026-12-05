@@ -17,6 +17,7 @@ import tempfile
 import termios
 import threading
 from pathlib import Path
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
@@ -434,6 +435,37 @@ def write_scope_book(anchor: Path, data: dict[str, Any], mode: int = 0o600) -> P
     return p
 
 
+def write_draft_ledgers(commslib: Any, book: Mapping[str, Any], drafts: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Write `drafts` as real ledger rows (their own numbers, hashed as a rig would) and return the facts
+    a rig hands `send-draft` for each, keyed `<account>#<n>`: the mail app's draft as it stands now.
+    `recipients_changed` and `text_changed` make the ledger's hash differ from what the app now holds."""
+    hm, _cfg, st, _pj = commslib.comms_state.resolve_roots(book=book)
+    by_id = {str(a["id"]): a for a in book["accounts"]}
+    rows_by: dict[str, list[dict[str, Any]]] = {}
+    facts: dict[str, dict[str, Any]] = {}
+    for d in drafts:
+        addrs = []
+        for name in d.get("to") or ():
+            c = next((c for c in book["contacts"] if c["name"] == name and "mail" in c["handles"]), None)
+            addrs.append(c["handles"]["mail"] if c else em(str(name).split()[0].lower(), "gone.example"))
+        text = "draft %d" % d["n"]
+        led_addrs = addrs + [em("else", "other.example")] if d.get("recipients_changed") else addrs
+        led_text = text + " before an edit" if d.get("text_changed") else text
+        rows_by.setdefault(str(d["account"]), []).append({
+            "v": 1, "n": d["n"], "account": str(d["account"]), "provider_id": "pd-%d" % d["n"], "thread_id": None,
+            "created_at": commslib.comms_state.format_iso_utc(None),
+            "recipients_hash": commslib.hash_recipients(led_addrs, (), (), state_dir=st, create=True, home=hm),
+            "text_hash": commslib.hash_text(led_text, "", state_dir=st, create=True, home=hm),
+            "to": [] if d.get("unknown_sender") else list(d.get("to") or ()),
+            "unknown_sender": bool(d.get("unknown_sender")), "status": "waiting",
+        })
+        facts["%s#%d" % (d["account"], d["n"])] = {"to_addrs": addrs, "text": text}
+    for aid, rows in rows_by.items():
+        cdir = commslib.comms_state._account_comms_dir(by_id[aid], book=book, create=True)
+        commslib.comms_state._write_drafts_rows(cdir, rows)
+    return facts
+
+
 def example_books() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], set[str]]:
     addrs: set[str] = set()
 
@@ -628,7 +660,11 @@ def run_suite(T: Path) -> None:
     # Verify the book loader's closed shapes and live counts against book-example.json's `_closed`.
     book = commslib.load_book()
     book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
-    book["state"]["drafts"] = [dict(d) for d in SYNTHETIC_DRAFTS]
+    # The ledgers get a state dir of their own: the suite's other books walk the shared one.
+    draft_state = T / "draft-state"
+    draft_state.mkdir(mode=0o700)
+    book["_paths"] = dict(book["_paths"], state=draft_state)
+    draft_facts = write_draft_ledgers(commslib, book, SYNTHETIC_DRAFTS)
     check("book-example `_closed` expectations have 0 disagreements", book["disagree"], [])
     check("live accounts count", len(book["accounts"]), 10)
     check("live contacts count", len(book["contacts"]), 11)
@@ -673,7 +709,11 @@ def run_suite(T: Path) -> None:
             )
         caller = caller_cache[ckey]
         cur_book = torn_book_obj if cword == "torn:" else (corrupt_scope_book if "tornbook" in flags_set else book)
-        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), flags_set,
+        facts_in: Any = flags_set
+        if verb == "send-draft":
+            facts_in = {"flags": flags_set,
+                        **draft_facts.get(acct_id + fmt(raw_target), {"to_addrs": [], "text": ""})}
+        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), facts_in,
                               sends_today=0, headers=HEADERS)
         if got != expected:
             mismatches += 1
@@ -1113,7 +1153,7 @@ def run_suite(T: Path) -> None:
           (r_half.returncode, "Traceback" in r_half.stderr, r_half.stderr.count("\n") <= 1), (2, False, True))
 
     _run_review_regressions(T, hm, cfg, projects, reg_data, torn_reg, book, open_caller, acme, commslib)
-    _run_sender_and_mutate_tests(commslib, T, reg_data, shared, acme, beta)
+    _run_sender_and_mutate_tests(commslib, T, reg_data, shared, acme, beta, draft_facts)
     _run_s3_hardening_tests(commslib, T, hm, cfg, projects, reg_data, reg_file, run_cli)
     _run_s13_custody_and_ledgers(commslib, T, hm, run_cli)
 
@@ -1443,7 +1483,7 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ("one Internal among several counts", "commslib.py", 'marks == ["internal"]', '"internal" in marks'),
     ("Internal vouches for any domain", "commslib.py", "and shape_ok and domain == acct_dom)", "and shape_ok)"),
     ("unattended sends draft", "commslib.py", 'if not caller.attended:\n        return Decision("refused: unattended: the owner sends a draft', 'if False:\n        return Decision("refused: unattended: the owner sends a draft'),
-    ("edited draft sent", "commslib.py", 'if d.get("recipients_changed") or d.get("text_changed"):', "if False:"),
+    ("edited draft sent", "commslib.py", 'if r_hash != d.get("recipients_hash") or t_hash != d.get("text_hash"):', "if False:"),
     ("draft sent without send permission", "commslib.py", 'if not _account_can_send(book, acct, CHANNEL[acct["rig"]], flags, facts_map):\n        return Decision("refused: this account holds no send permission"', 'if False:\n        return Decision("refused: this account holds no send permission"'),
     ("every caller sees confidential entry", "comms_state.py", 'return bool(caller.confidential and caller.scope == entry["_file"])', "return True"),
     ("confidential sends from public account", "commslib.py", 'caller.kind == "mixed" or (caller.confidential and not is_conf(acct)):', 'caller.kind == "mixed":'),
@@ -1458,7 +1498,7 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ("confidential account files ideas", "commslib.py", 'if is_conf(acct):\n            return Decision("refused: a confidential account files no ideas"', 'if False:\n            return Decision("refused: a confidential account files no ideas"'),
     ("login runs without terminal", "commslib.py", 'if not caller.terminal:\n        return Decision("refused: a terminal only", account=acct)', 'if False:\n        return Decision("refused: a terminal only", account=acct)'),
     ("unknown sender draft sent from chat", "commslib.py", 'if d.get("unknown_sender") or not isinstance(to_names, Sequence) or isinstance(to_names, str) or not to_names:', "if False:"),
-    ("draft whose text changed is sent", "commslib.py", 'if d.get("recipients_changed") or d.get("text_changed"):', 'if d.get("recipients_changed"):'),
+    ("draft whose text changed is sent", "commslib.py", 'if r_hash != d.get("recipients_hash") or t_hash != d.get("text_hash"):', 'if r_hash != d.get("recipients_hash"):'),
     ("contact-set runs without terminal", "commslib.py", 'return Decision("runs at the terminal") if caller.terminal else Decision("refused: a terminal only")', 'return Decision("runs at the terminal")'),
     ("contact-set runs unattended", "commslib.py", 'if verb in ("contact-set", "contact-remove"):\n        if not caller.attended:', 'if verb in ("contact-set", "contact-remove"):\n        if False:'),
     ("contact-set reaches hidden contact", "commslib.py", 'c = find(book["contacts"], "name", str(target), caller)\n        if c is None:', "c = None\n        if False:"),
@@ -1521,7 +1561,7 @@ def run_cases(lib):
     }
     book = lib.compile_book(data["reg"], data["shared"], [("acme", data["acme"]), ("beta", data["beta"])])
     book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
-    book["state"]["drafts"] = data["drafts"]
+    book["_paths"] = {"home": None, "config": None, "state": data["draft_state"], "projects": None}
     torn_book = lib.compile_book(None, None, ())
     torn_book["torn_registry"] = True
     corrupt_book = lib.compile_book(data["reg"], data["shared"], [("acme", data["acme"])])
@@ -1533,7 +1573,10 @@ def run_cases(lib):
         caller = callers[(cword, att == "yes", "tty" in fl)]
         cur_b = torn_book if cword == "torn:" else (corrupt_book if "tornbook" in fl else book)
         try:
-            got = str(lib.decide(cur_b, caller, verb, acct_id, target, fl, sends_today=0, headers=data["headers"]))
+            facts_in = fl
+            if verb == "send-draft":
+                facts_in = {"flags": fl, **data["draft_facts"].get(acct_id + target, {"to_addrs": [], "text": ""})}
+            got = str(lib.decide(cur_b, caller, verb, acct_id, target, facts_in, sends_today=0, headers=data["headers"]))
         except Exception:
             return 1
         if got != expected:
@@ -1572,6 +1615,7 @@ def _run_sender_and_mutate_tests(
     shared: dict[str, Any],
     acme: dict[str, Any],
     beta: dict[str, Any],
+    draft_facts: dict[str, dict[str, Any]],
 ) -> None:
     check("one_from rejects two mailboxes, two headers and invalid shape",
           [commslib.one_from(h) for h in (
@@ -1607,7 +1651,8 @@ def _run_sender_and_mutate_tests(
         "acme": acme,
         "beta": beta,
         "headers": HEADERS,
-        "drafts": list(SYNTHETIC_DRAFTS),
+        "draft_facts": draft_facts,
+        "draft_state": str(T / "draft-state"),
         "cases": resolved_cases,
         "mutations": list(MUTATIONS),
     }
@@ -1936,7 +1981,7 @@ def _run_s13_custody_and_ledgers(
     rc_sr, out_sr, _ = run_cli(["sends", "--report", "--days", "7", "--json"], cwd=lhm, extra_env=senv)
     rep_rows = {r["account"]: r for r in json.loads(out_sr)}
     check("token send_permission + sends.jsonl cap & sent_message_ids + sends --report",
-          (b2["state"]["send_permission"]["acct-pub"], b2["state"]["send_permission"]["acct-out"],
+          (b2["state"]["send_permission"]["/acct-pub"], b2["state"]["send_permission"]["/acct-out"],
            commslib.sends_today_count(acct_pub, now=now, book=b2),
            str(commslib.decide(b2, open_c, "send", "acct-pub", "Auto Pal")),
            sorted(commslib.sent_message_ids(acct_pub, book=b2)),
@@ -2091,6 +2136,7 @@ def _run_s13_drafts_contacts_and_r10(
           (0, True, 1, True, 1, 1, True, 1, True, 1, 2, True))
     _run_s13_review2_regressions(commslib, lhm.parent, now)
     _run_s13_review3_regressions(commslib, lhm.parent, now, run_cli)
+    _run_landing_review_regressions(commslib, lhm.parent, now, run_cli)
 
 
 def _run_s13_review2_regressions(commslib: Any, box: Path, now: dt.datetime) -> None:
@@ -2250,6 +2296,112 @@ def _run_s13_review3_regressions(commslib: Any, box: Path, now: dt.datetime, run
            "Clean Mail", "Target Null Handles", True,
            [], 5, 5,
            ["FAIL  custody: 1 path fail custody or git ignore"]))
+
+
+def _run_landing_review_regressions(commslib: Any, box: Path, now: dt.datetime, run_cli: Any) -> None:
+    """The S13 landing review's confirmed findings, each as the state that showed it."""
+    lr = box / "landing-review"
+    lhm, lcfg, lst, lpj = lr / "hm", lr / "cfg", lr / "st", lr / "hm" / "projects"
+    for d in (lhm, lst, lcfg / "wharf", lcfg / "wharf-runs", lcfg / "comms"):
+        d.mkdir(parents=True)
+    (lcfg / "wharf-runs" / "host").write_text("node-a\n", encoding="utf-8")
+    for r in ("acme", "beta", "gamma", "open1"):
+        init_repo(lpj / r, exclude="/.regatta/comms.json\n/.regatta/comms-state/")
+    reg = {"repos": {"acme": {}, "beta": {}, "gamma": {}, "open1": {}},
+           "scopes": {"acme": {"repos": ["acme"], "confidential": True, "berths": ["node-a"]},
+                      "beta": {"repos": ["beta"], "confidential": True, "berths": ["node-a"]},
+                      "gamma": {"repos": ["gamma"], "confidential": True, "berths": ["elsewhere"]},
+                      "open1": {"repos": ["open1"]}}}
+    reg_p = lcfg / "wharf" / "repos.json"
+    reg_p.write_text(json.dumps(reg), encoding="utf-8")
+    # The shared book is a link into a folder comms did not make (the overlay's).
+    ext = lr / "overlay-share"
+    ext.mkdir()
+    ext.chmod(0o755)
+    (ext / "book.json").write_text(json.dumps({"v": 1, "accounts": [], "contacts": []}), encoding="utf-8")
+    (lcfg / "comms" / "book.json").symlink_to(ext / "book.json")
+    for sc in ("acme", "beta"):
+        write_scope_book(lpj / sc, {
+            "v": 1, "scope": sc,
+            "accounts": [{"id": "work", "rig": "gmail", "address": em("me", sc + ".example"), "scopes": [sc], "cap": 1}],
+            "contacts": [{"name": "Pal " + sc.title(), "scopes": [sc], "send": "auto",
+                          "handles": {"mail": em("pal", sc + ".example")}}],
+        })
+    lenv = {"HOME": str(lhm), "REGATTA_CONFIG": str(lcfg), "REGATTA_STATE": str(lst), "CLAUDE_REPOS_JSON": str(reg_p)}
+    kw: dict[str, Any] = {"config_dir": lcfg, "state_dir": lst, "projects_dir": lpj, "home": lhm, "reg_path": reg_p}
+    commslib.ensure_salt(lst)
+    book = commslib.load_book(**kw)
+    work = {a["_file"]: a for a in book["accounts"] if a["id"] == "work"}
+    acme_c = commslib.Caller("conf:acme", attended=False, reg=reg)
+    acme_att = commslib.Caller("conf:acme", attended=True, reg=reg)
+
+    # Two scopes' accounts of one id keep their own cap and permission: acme is at its cap with no
+    # token, beta holds a send token and no sends.
+    commslib.log_send(work["acme"], verb="send", road="auto", exit_code=0, caller=acme_c, ts=now, book=book)
+    pb = commslib.account_paths(work["beta"], book=book, create=True)
+    commslib.comms_state.ensure_dir_0700(pb["rig_state_dir"])
+    (pb["rig_state_dir"] / "token.json").write_text(json.dumps({"host": "node-a", "scopes": ["gmail.compose"]}), encoding="utf-8")
+    (pb["rig_state_dir"] / "token.json").chmod(0o600)
+    book = commslib.load_book(**kw)
+    twin = str(commslib.decide(book, acme_c, "send", "work", "Pal Acme"))
+
+    # A draft list a caller keeps in the book is no road past the ledger's hashes.
+    book["state"]["drafts"] = [{"n": 1, "account": "work", "to": ["Pal Acme"], "status": "waiting"}]
+    kept = str(commslib.decide(book, acme_att, "send-draft", "work", "#1",
+                               {"to_addrs": [em("pal", "acme.example")], "text": "edited"}))
+
+    # A malformed header entry is a refusal, never a raise.
+    bad_hdr = str(commslib.decide(book, acme_att, "reply", "work", "", {"headers": [["From", "x", "y"]]}))
+
+    # A time stamp that does not read is refused at write, before it can blind the day's count.
+    ts_refused = False
+    try:
+        commslib.log_send(work["acme"], verb="send", road="auto", exit_code=0, caller=acme_c, ts="today", book=book)
+    except commslib.Refused:
+        ts_refused = True
+
+    # A proposal id the output scrub would hide (a run of digits) is drawn again.
+    open_c = commslib.Caller("open:", attended=False, reg=reg)
+    draws = iter(["12345678", "abcdef01"])
+    rand = commslib.comms_state.secrets
+    real_hex = rand.token_hex
+    setattr(rand, real_hex.__name__, lambda _n=None: next(draws))
+    try:
+        prow = commslib.record_proposal(book, open_c, name="Kim Sample", channel="whatsapp", handle="Kim Sample")
+    finally:
+        setattr(rand, real_hex.__name__, real_hex)
+
+    # A confidential scope's proposal is refused off its berths (R10), so check stays clean.
+    rc_off, _, err_off = run_cli(["contact", "propose", "Kim Other", "--channel", "imessage"], cwd=lpj / "gamma", extra_env=lenv)
+
+    # A huge --days is a refusal, not a traceback.
+    rc_days, _, err_days = run_cli(["sends", "--report", "--days", "999999999"], cwd=lhm, extra_env=lenv)
+
+    # Editing a linked shared book leaves the link's folder as it was.
+    att_env = {**lenv, "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+    rc_link, _, _ = run_cli(["contact", "add", "Kim Link", "--channel", "whatsapp"], cwd=lhm, extra_env=att_env)
+
+    # Two confidential scopes may share a checkout until comms keeps something there.
+    reg2 = json.loads(json.dumps(reg))
+    reg2["scopes"]["legal"] = {"repos": ["gamma"], "confidential": True, "berths": ["node-a"]}
+    reg2_p = lcfg / "wharf" / "repos2.json"
+    reg2_p.write_text(json.dumps(reg2), encoding="utf-8")
+    rc_free, _, _ = run_cli(["accounts"], cwd=lpj / "open1", extra_env={**lenv, "CLAUDE_REPOS_JSON": str(reg2_p)})
+    reg2["scopes"]["legal"]["repos"] = ["acme"]
+    reg2_p.write_text(json.dumps(reg2), encoding="utf-8")
+    rc_held, _, _ = run_cli(["accounts"], cwd=lpj / "open1", extra_env={**lenv, "CLAUDE_REPOS_JSON": str(reg2_p)})
+
+    check("landing review: twin ids, kept draft list, header shape, stamp, proposal id, off-berth, --days, linked book, shared anchor",
+          (twin, kept, bad_hdr, ts_refused, prow["id"],
+           rc_off, "no berth" in err_off,
+           rc_days, "Traceback" in err_days,
+           rc_link, ext.stat().st_mode & 0o777, (lcfg / "comms" / "book.json").is_symlink(),
+           rc_free, rc_held),
+          ("draft", "no such draft", "refused: the message has no single From address", True, "p-abcdef01",
+           2, True,
+           2, False,
+           0, 0o755, True,
+           0, 2))
 
 
 def _prepare_standalone_env(made: Path) -> None:
