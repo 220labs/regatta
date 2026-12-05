@@ -3181,7 +3181,7 @@ except ValueError:
 q = d.get("qid") or ""
 v = dict(q_res=d.get("result") or "", q_qid=q, q_ours="1" if q and q in (d.get("claimed") or []) else "0", q_berth=d.get("berth_prefer") or "",
          q_rank=str(d.get("rank") or "?"), q_off=d.get("offline") or "", q_why=d.get("no_room") or "", q_err=d.get("error") or "",
-         q_hold=d.get("start_hold") or "")
+         q_hold=d.get("start_hold") or "", q_elig=d.get("elig_hold") or "")
 print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 }
 # A run now on this Mac, through the queue: enqueued and, with room here, claimed and started at once.
@@ -3195,7 +3195,7 @@ print(" ".join("%s=%s" % (k, shlex.quote(x)) for k, x in v.items()))'
 # --next as a direct run (S3, queue_close); one branch live on another host stays a refusal, exit 2 with the cap's
 # waiting words (CAP_RE and ASK_EXEMPT_RE key on them), --replace naming the way past it.
 queue_dispatch() {
-  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_berth=""
+  local out rc pin="" pref="" by="${CLAUDE_CODE_SESSION_ID:-}" qerr q_res="" q_qid="" q_ours=0 q_rank="" q_off="" q_err="" q_why="" qhow="" q_hold="" q_elig="" q_berth=""
   # a direct run's start is read from the bytes its job writes after this (run_shown); a --next set it already
   [ "$next" = 1 ] || { size0=0; [ -f "$log" ] && size0=$(wc -c < "$log"); }
   [ "$next" = 1 ] && [ -n "${REGATTA_UNATTENDED:-${CLAUDE_UNATTENDED:-}}" ] && pref="$self_host"
@@ -3324,6 +3324,13 @@ queue_dispatch() {
     echo "queued as $q_qid ($prio), rank $q_rank: left to $q_berth, the repo's first berth up with room — it claims first; any eligible host with room, this Mac too, once it finds no room or after its grace, one sweep (dispatch --queue; dispatch $branch --cancel takes it off)"
   elif [ -n "$q_hold" ]; then
     echo "queued as $q_qid ($prio), rank $q_rank: $q_hold here — a claim can take it when the floor drops, or on another eligible host (dispatch --queue)"
+  elif [ -n "$q_elig" ]; then
+    case "$q_elig" in
+      *"landing switch is off"*)
+        echo "queued as $q_qid ($prio), rank $q_rank: $q_elig — stays queued until a host with the switch on (or this host once armed) claims it (dispatch --queue; dispatch $branch --cancel takes it off)" ;;
+      *)
+        echo "queued as $q_qid ($prio), rank $q_rank: $q_elig — stays queued until an eligible host claims it (dispatch --queue; dispatch $branch --cancel takes it off)" ;;
+    esac
   else
     echo "queued as $q_qid ($prio), rank $q_rank: no room on this Mac now${q_why:+ ($q_why)} — it starts once a slot frees and a claim takes it (dispatch --queue; dispatch $branch --cancel takes it off)"
   fi

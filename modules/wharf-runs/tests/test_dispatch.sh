@@ -6,7 +6,7 @@
 set -u
 # A dispatch session runs this suite inside its own run: its depth, brief and marker would change
 # what is tested (re-review 2026-10-05: "a person's run is depth 1" failed under DISPATCH_DEPTH=1).
-unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
+unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED AUTOFINISH_STATE_DIR CLAUDE_CODE_DISABLE_BACKGROUND_TASKS DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
       DISPATCH_MAX_DEPTH DISPATCH_MAX_RUNS DISPATCH_MAX_H DISPATCH_FINISH_MAX_H DISPATCH_CHECK_STOP_S DISPATCH_SCRATCH_ROOT \
       RUN_SEED_DEPTH RUN_SEED_BRIEF RUN_SEED_LABEL RUN_SEED_LOG RUN_SEED_YEAR \
       DISPATCH_MANAGER DISPATCH_MANAGER_ACCOUNT DISPATCH_MANAGER_HOST DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_TASK ASK_ACCOUNT DISPATCH_REPO DISPATCH_PIN DISPATCH_HOST_PIN DISPATCH_HOST_PIN_WHY DISPATCH_HOST_PREFER CLAUDE_CODE_SESSION_ID \
@@ -8337,5 +8337,25 @@ env -u DISPATCH_LABEL DISPATCH_ASK="$T/ask-pend" "$B/dispatch" claude/laptop/202
 check "$? $(ls "$T/repo/.claude/worktrees" 2>/dev/null | grep -c nowhere) $(grep -c 'ask pend' "$T/calls")" "7 0 0" "  no clone and no record of the branch: exit 7, no worktree made, pend never run"
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 s7reset
+AFD="$T/afstate"; mkdir -p "$AFD"
+rm -f "$AFD/landings" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)"
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state needs) $(qplists "$HA" | wc -l | tr -d ' ')" "0 queued ['landings'] 0" \
+  "issue loop S10: --needs landings with no switch on queues instead of refusing, and loads nothing"
+has "$T/out" "the landing switch is off here (bin/autofinish arm --landings)" "  and says why it stays queued"
+echo '{"by": "t", "ts": "2026-11-01T17:00:00"}' > "$AFD/landings"
+AUTOFINISH_STATE_DIR="$AFD" DISPATCH_HOST=laptop DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--demo state)" "claimed" "  once the landing switch turns on, a claim takes it"
+s7reset
+printf 'codex\n' > "$(cfg_own wharf-runs/only)"; echo "laptop:codex" > "$(cfg_own wharf-runs/features)"
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state) $(qplists "$HA" | wc -l | tr -d ' ')" "0 queued 0" \
+  "  an only builder host keeps non-vendor --needs landings queued even with a stale switch file"
+has "$T/out" "this host takes only entries that need codex" "  naming the only restriction"
+s7reset
+AUTOFINISH_STATE_DIR="$AFD" env -u DISPATCH_LABEL DISPATCH_HOST=laptop "$B/dispatch" $BR --repo "$T/repo" --needs codex,landings --headless > "$T/out" 2>&1
+check "$? $(qget repo--demo state)" "0 claimed" "  a vendor build (--needs codex,landings) bypasses landings on the builder host"
+s7reset
+rm -f "$AFD/landings" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)"
 fi
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; printf 'FAILED assertion: %s\n' "${failed[@]+"${failed[@]}"}"; exit 1; }

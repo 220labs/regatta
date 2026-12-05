@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class StartFloor(unittest.TestCase):
@@ -495,6 +496,70 @@ sys.exit(0)
         self.assertIn("the draw stands", out)
         self.assertNotIn("account pick", out)
         self.assertEqual(rc, 1, out)
+
+    def test_landings_need_queues_when_off_and_claims_when_on(self):
+        repo = Path(self.scratch.name) / "lrepo"
+        origin = Path(self.scratch.name) / "lorigin.git"
+        gcfg = Path(self.scratch.name) / "gitconfig"
+        gcfg.write_text("[user]\nname = T\nemail = t@t\n[init]\ndefaultBranch = main\n")
+        launchctl = Path(self.scratch.name) / "launchctl"
+        launchctl.write_text("#!/bin/sh\nexit 0\n")
+        launchctl.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "DISPATCH", "REGATTA_UNATTENDED"))}
+        env.update(REGATTA_CONFIG=str(self.config), HOME=self.scratch.name, DISPATCH_HOST="laptop",
+                   DISPATCH_LAUNCHCTL=str(launchctl), DISPATCH_MAX_RUNS="5",
+                   BUILDERCOIN_PUBLISH="off", HEADROOM_SAMPLE="60 0 0",
+                   GIT_CONFIG_GLOBAL=str(gcfg), GIT_CONFIG_SYSTEM=os.devnull,
+                   AUTOFINISH_STATE_DIR=str(Path(self.scratch.name) / "af-state"))
+        for args in (["init", "--bare", str(origin)], ["init", "-b", "main", str(repo)],
+                     ["-C", str(repo), "commit", "--allow-empty", "-m", "i"],
+                     ["-C", str(repo), "remote", "add", "origin", str(origin)],
+                     ["-C", str(repo), "push", "origin", "main"],
+                     ["-C", str(repo), "branch", "claude/laptop/2026-12-04-bl-bug-7-x"],
+                     ["-C", str(repo), "push", "origin", "claude/laptop/2026-12-04-bl-bug-7-x"]):
+            subprocess.run(["git", *args], env=env, check=True, capture_output=True)
+        qrepo = Path(self.scratch.name) / "queue.git"
+        subprocess.run(["git", "init", "--bare", str(qrepo)], env=env, check=True, capture_output=True)
+        (self.config / "wharf-runs").mkdir(parents=True, exist_ok=True)
+        (self.config / "wharf-runs/queue-repo").write_text(str(qrepo) + "\n")
+        (self.config / "wharf-runs/hosts-sample").write_text("off\n")
+        dq = str(self.root / "modules/wharf-runs/bin/dispatch-queue")
+        # Landing switch off everywhere: still queues with --needs landings, never claimed, names the switch
+        p = subprocess.run(["python3", dq, "enqueue", "--repo", str(repo),
+                            "--branch", "claude/laptop/2026-12-04-bl-bug-7-x",
+                            "--priority", "normal", "--needs", "landings", "--claim"],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual(res["result"], "queued", res)
+        self.assertEqual(res["claimed"], [], res)
+        self.assertIn("landing switch is off here", res.get("elig_hold") or "", res)
+        # Cannot spoof `landings` through wharf-runs/features, and vendor_road bypasses `landings`
+        feats = {"laptop": {"landings", "codex"}}
+        with patch.dict(os.environ, env):
+            self.assertFalse(self.q.builtin_met("landings", "laptop"))
+            self.assertIn("landing switch is off here",
+                          self.q.eligibility({"repo": "lrepo", "needs": ["landings"]}, "laptop", feats) or "")
+            self.assertIsNone(self.q.eligibility({"repo": "lrepo", "needs": ["codex", "landings"], "arm_need": "codex"},
+                                                 "laptop", feats))
+        # Turning autofinish landings on lets the host claim it
+        af = Path(env["AUTOFINISH_STATE_DIR"])
+        af.mkdir(parents=True, exist_ok=True)
+        (af / "landings").write_text('{"by":"tester","ts":"2026-12-04T00:00:00"}\n')
+        c = subprocess.run(["python3", dq, "claim", "--launchctl", str(launchctl)],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        self.assertIn("claimed fleet:lrepo--bl-bug-7-x", c.stdout, c.stdout + c.stderr)
+        # Missing codex on a vendor+landings put must not blame the landing switch in elig_hold
+        (self.config / "wharf-runs/features").write_text("laptop:\nbuilder:codex\n")
+        pv = subprocess.run(["python3", dq, "enqueue", "--repo", str(repo),
+                             "--branch", "claude/laptop/2026-12-04-bl-bug-7-v",
+                             "--priority", "normal", "--needs", "codex,landings", "--arm-need", "codex", "--claim"],
+                            env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(pv.returncode, 0, pv.stderr)
+        vr = json.loads(pv.stdout)
+        self.assertEqual(vr["claimed"], [], vr)
+        self.assertIsNone(vr.get("elig_hold"), vr)
 
 
 if __name__ == "__main__":

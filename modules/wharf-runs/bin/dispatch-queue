@@ -507,7 +507,8 @@ AGY_NEED = "agy"
 # S2 of docs/queue-no-eat-2026-11-16.md (R20): every ledger entry carries this need, which code from before S2 does not
 # know, so it never claims one (it reads an unknown need as unmet); code meets it only from LEDGER_PROTOCOL on (builtin_met)
 KEEP_NEED = "keep"
-BUILTIN_NEEDS = {FINISH_NEED, KEEP_NEED}
+LANDINGS_NEED = "landings"
+BUILTIN_NEEDS = {FINISH_NEED, KEEP_NEED, LANDINGS_NEED}
 # host-store (2026-11-30): host H meets `H-store` with no features line, and no other host does. A run whose data or model
 # store never leaves one host needs that host's own feature: a preference lapses at the host's cap, a need never does, so
 # the entry waits for it. Built in, not a line, so every host's copy judges it the same once regatta's main reaches it
@@ -561,6 +562,10 @@ def builtin_met(n, h):
         # the ledger's need (S2): met only by code whose callers settle (LEDGER_PROTOCOL, S3's), since code that still
         # ends a run by `remove` would claim a ledger job and hold it for good; a peer judges itself on its own claim
         return QUEUE_PROTOCOL >= LEDGER_PROTOCOL
+    if n == LANDINGS_NEED:
+        if h == host_name() and any(only_here()):
+            return False
+        return h != host_name() or bool(common.autofinish_landings())
     if h == host_name() and any(only_here()):
         return False   # a builder user never runs /finish, even on Darwin
     return h != host_name() or sys.platform == "darwin" or finish_readiness()["reason"] is None
@@ -3384,7 +3389,8 @@ def cmd_fresh(a, ctx):
             print(json.dumps({"hosts": [], "why": "the retirement register does not read: %s" % x}, sort_keys=True))
             return 3
         retired = {}
-    e = {"repo": repo_word(os.path.realpath(a.repo)), "needs": needs, "host": (a.pin or "").lower()}
+    eff = [n for n in needs if n != LANDINGS_NEED] if set(needs) & {"codex", AGY_NEED} else needs
+    e = {"repo": repo_word(os.path.realpath(a.repo)), "needs": eff, "host": (a.pin or "").lower()}
     # the lane switches from the same sha (fleet-switch): a builder switched off is no host a draw may count on
     try:
         sw = {"rows": {}, "bad": set(), "unreadable": None}
@@ -3393,7 +3399,7 @@ def cmd_fresh(a, ctx):
         sw = {"rows": {}, "bad": set(), "unreadable": str(x)}
     feats = features()
     t, out, said = now(), [], []
-    for h in sorted(x for x, names in feats.items() if all((n in names and n != KEEP_NEED) or builtin_met(n, x) for n in needs)):
+    for h in sorted(x for x, names in feats.items() if all((n in names and n not in (KEEP_NEED, LANDINGS_NEED)) or builtin_met(n, x) for n in eff)):
         why = eligibility(e, h, feats)
         row = rows.get(row_name(h))
         at = _num((row or {}).get("at"))
@@ -7851,11 +7857,14 @@ def eligibility(e, h, feats=None):
         veto = finish_feature_refusal(h, feats) if FINISH_NEED in needs else None
         if veto:
             return veto
+        eff_needs = [n for n in needs if n != LANDINGS_NEED] if vendor_road(e) else needs
         grants = feats.get(h, set())
         # A coin arm needs a declared builder host. agy-road's optimistic peer probe is
         # only for a typed harness run; it cannot keep an orphaned coin arm queued.
-        # `keep` is the code's own (S3, S2's build review): no features line grants it, only LEDGER_PROTOCOL meets it
-        miss = [n for n in needs if (n not in grants or n == KEEP_NEED)
+        # `keep` and `landings` are the code's own (S3, issue loop S10): no features line grants them;
+        # `keep` requires LEDGER_PROTOCOL, `landings` reads autofinish's landing switch on this host
+        # (outside vendor_road, whose finish hands off cleanly to a landing host).
+        miss = [n for n in eff_needs if (n not in grants or n in (KEEP_NEED, LANDINGS_NEED))
                 and (n == e.get("arm_need") or not builtin_met(n, h))]
         if FINISH_NEED in miss and h == host_name():
             if any(only_here()):
@@ -7864,6 +7873,13 @@ def eligibility(e, h, feats=None):
                     return why_only
             elif finish_readiness()["reason"]:
                 return "finish-queue: " + finish_readiness()["reason"]
+        if LANDINGS_NEED in miss and h == host_name():
+            if any(only_here()):
+                why_only = only_refusal(e)
+                if why_only:
+                    return why_only
+                return "this host runs builds only, so cannot meet landings"
+            return "the landing switch is off here (bin/autofinish arm --landings)"
         if miss:
             return "%s %s %s" % (h, "lacks" if h in feats else "has no feature line, so lacks", ", ".join(miss))
         if AGY_NEED in needs and "--harness" in (e.get("args") or []) and h == host_name() and not agy_here():
@@ -10500,16 +10516,20 @@ def cmd_enqueue(a, ctx):
     # a node-local queue is claimed by this host alone: the peers' lines cannot help it
     if isinstance(store, Scope) and getattr(store, "spawn", False):
         probe["spawn"] = True
-    hosts_for = fleet_hosts(probe, local=not isinstance(store, Fleet), scope=scope_of_store(store))
-    verdicts = {x: eligibility(probe, x, feats) or (scope_fence(dict(probe, confined=confined), x, store.scope)
-                                                    if isinstance(store, Scope) else None) for x in hosts_for}
+    # no host with the switch on still queues for later (as fleet-switch's hosts do): `landings` is a host's
+    # live landing switch, judged at claim time so a disarmed fleet holds the run queued rather than refusing it
+    enqueue_probe = dict(probe, needs=[n for n in needs if n != LANDINGS_NEED]) if LANDINGS_NEED in needs else probe
+    hosts_for = fleet_hosts(enqueue_probe, local=not isinstance(store, Fleet), scope=scope_of_store(store))
+    verdicts = {x: eligibility(enqueue_probe, x, feats) or (scope_fence(dict(enqueue_probe, confined=confined), x, store.scope)
+                                                            if isinstance(store, Scope) else None) for x in hosts_for}
     if isinstance(store, Scope) and (confined or getattr(store, "spawn", False)) and (not verdicts or all(verdicts.values())):
         # a spawn or a confined put (an open repo) that no berth of its scope may take: this host's own folder, as
         # main queued it and migrate_local keeps such an entry ("which runs it as before"), judged as main judged it,
         # by this host alone (the build review's round 1)
         store = Local("_spawn") if getattr(store, "spawn", False) else Local(store.scope)
         probe.pop("spawn", None)
-        verdicts = {x: eligibility(probe, x, feats) for x in fleet_hosts(probe, local=True)}
+        enqueue_probe = dict(probe, needs=[n for n in needs if n != LANDINGS_NEED]) if LANDINGS_NEED in needs else probe
+        verdicts = {x: eligibility(enqueue_probe, x, feats) for x in fleet_hosts(enqueue_probe, local=True)}
     if verdicts and all(verdicts.values()):
         raise Refused("dispatch-queue: no host meets this run — %s — refused, never queued"
                       % "; ".join("%s: %s" % kv for kv in sorted(verdicts.items())), 3)
@@ -10556,7 +10576,7 @@ def cmd_enqueue(a, ctx):
     scoped = isinstance(store, Scope)
     refusal_pin, refusal_prefer = pin, prefer   # an automatic held pin never erases the fire's refusal history
     if not live_here and (scoped or (not pin and prefer == h and isinstance(store, Fleet) and not a.refused
-                                    and not eligibility(probe, h, feats))):
+                                    and not eligibility(enqueue_probe, h, feats))):
         # S12: a put preferring this host whose worktree here holds what the step needs — commits origin lacks,
         # uncommitted work, answers waiting for its next start — is pinned here at the put, with why: the judge the
         # run's end uses (free_fields), so a re-dispatch where a run stopped (helm's stall retry, a session's own
@@ -10572,7 +10592,7 @@ def cmd_enqueue(a, ctx):
             event("held-here-unread", key=k, host=h, why="%s: %s" % (type(x).__name__, x))
         if need and pin and pin != h:
             raise Refused("dispatch-queue: work held on %s cannot be queued with a pin to %s" % (h, pin), 3)
-        if need and scoped and (need_unread or off_berths or eligibility(probe, h, feats)):
+        if need and scoped and (need_unread or off_berths or eligibility(enqueue_probe, h, feats)):
             # in a scope's store only a berth may hold the pin, and one to this host, off the berths, could never be
             # claimed there; unpinned, a berth would claim the step without the work only this worktree holds. So it
             # stays in this host's own folder, pinned here, as migrate_local keeps such a step (its next sweep moves
@@ -10583,7 +10603,7 @@ def cmd_enqueue(a, ctx):
         if need:
             pin, prefer, pinned_why = h, "", need
             event("pinned-at-put", key=k, host=h, why=need)
-    elif not pin and fin is None and isinstance(store, Fleet) and not a.refused and not live_here and not eligibility(probe, h, feats):
+    elif not pin and fin is None and isinstance(store, Fleet) and not a.refused and not live_here and not eligibility(enqueue_probe, h, feats):
         # overhead-s7 D1-B: a put that does not prefer this host (helm's limit road: `--account auto`, no --on) still pins here when
         # only this host's preparation receipt can restore the step's brief (prepared_here: its publication to origin's
         # intent ref failed, D2-C, or a brief restored here is not pushed yet)
@@ -10888,6 +10908,10 @@ def cmd_enqueue(a, ctx):
                 # the entry the store kept: a re-put keeps the higher stored rank, which may pass the floor (round 3)
                 cur = entries.get(k) or e
                 out["start_hold"] = listed_hold(cur, fleet=open_fleet(store), scope=scope_of_store(store))
+                elig_why = eligibility(cur, h, feats)
+                if elig_why and ("the landing switch is off" in elig_why or (
+                        LANDINGS_NEED in (cur.get("needs") or []) and any(only_here()) and not vendor_road(cur))):
+                    out["elig_hold"] = elig_why
             poll_tend(ctx, closed=retired_skip())
         if open_fleet(store) and not store.offline and r in ("queued", "replaced") \
                 and out["qid"] not in (out["claimed"] or []):
@@ -11097,11 +11121,13 @@ def cmd_resume(a, ctx):
         op["seed_n"] = seed_n
     if not guarded:
         target = fallback if absent else cur
+        enqueue_target = dict(target, needs=[n for n in (target.get("needs") or []) if n != LANDINGS_NEED]) \
+            if LANDINGS_NEED in (target.get("needs") or []) else target
         feats = features()
         if open_fleet(store):
             # what the round would queue, judged by every host the config names, as a plain put's "no host meets
             # this run": a step no host may claim would sit for good while the skipper's outbox read it as queued
-            verdicts = {x: eligibility(target, x, feats) for x in fleet_hosts(target)}
+            verdicts = {x: eligibility(enqueue_target, x, feats) for x in fleet_hosts(enqueue_target)}
             if verdicts and all(verdicts.values()):
                 raise resume_refused("no host meets this run — %s" % "; ".join("%s: %s" % kv for kv in sorted(verdicts.items())), FOR_NOW)
             if not verdicts:
@@ -11112,8 +11138,8 @@ def cmd_resume(a, ctx):
             # the scope may take goes to this host's own folder, which runs it as before (the absent case's fallback is
             # such a put), judged there by this host alone and written through local_fallback_put, which reserves the
             # branch in the shared store first, as cmd_enqueue's move does (fix round 1); any other is refused for now
-            verdicts = {x: eligibility(target, x, feats) or scope_fence(dict(target, confined=confined), x, store.scope)
-                        for x in fleet_hosts(target, scope=store.scope)}
+            verdicts = {x: eligibility(enqueue_target, x, feats) or scope_fence(dict(enqueue_target, confined=confined), x, store.scope)
+                        for x in fleet_hosts(enqueue_target, scope=store.scope)}
             if (not verdicts or all(verdicts.values())) and not (absent and (confined or spawn)):
                 raise resume_refused("no berth of its scope meets this run — %s" % ("; ".join(
                     "%s: %s" % kv for kv in sorted(verdicts.items())) or "none named"), FOR_NOW)
@@ -11121,7 +11147,9 @@ def cmd_resume(a, ctx):
                 shared = store
                 store = Local("_spawn") if spawn else Local(store.scope)
                 fallback.pop("spawn", None)
-                verdicts = {x: eligibility(fallback, x, feats) for x in fleet_hosts(fallback, local=True)}
+                enqueue_fallback = dict(fallback, needs=[n for n in (fallback.get("needs") or []) if n != LANDINGS_NEED]) \
+                    if LANDINGS_NEED in (fallback.get("needs") or []) else fallback
+                verdicts = {x: eligibility(enqueue_fallback, x, feats) for x in fleet_hosts(enqueue_fallback, local=True)}
                 if not verdicts:
                     raise resume_refused("no host may take %s here (no berth, clone host or feature line names this host)"
                                          % repo_word(repo), FOR_NOW)
@@ -11131,7 +11159,7 @@ def cmd_resume(a, ctx):
         elif isinstance(store, Local):
             # a node-local folder, which this host alone claims: judged by this host, as cmd_enqueue judges a put there
             # (round 1 of the fix round's review: the route gives such a folder directly, and nothing judged it)
-            verdicts = {x: eligibility(target, x, feats) for x in fleet_hosts(target, local=True)}
+            verdicts = {x: eligibility(enqueue_target, x, feats) for x in fleet_hosts(enqueue_target, local=True)}
             if not verdicts:
                 raise resume_refused("no host may take %s here (no berth, clone host or feature line names this host)"
                                      % repo_word(repo), FOR_NOW)

@@ -18,6 +18,10 @@
   retirement is held, a superseded completion consumes its snapshot, and a setext heading no longer reads as
   a conflict marker (one `CONFLICT_RE`, in vendorlib).
 
+- `dispatch-queue` / `dispatch` (issue loop S10): built-in `landings` need (`--needs landings`) requires a host whose
+  `autofinish` landing switch is on (bypassed only on a vendor arm's build, whose finish hands off to a landing host;
+  rejected on an `only` host). When no host currently has the landing switch on, enqueueing with `--needs landings` still
+  queues the entry instead of refusing and reports the landing-switch hold on output (`elig_hold`).
 - Vendor requeues and automatic retries keep their claim while a completed snapshot's retirement
   publication is owed. Finalization records that failure, deferred queue operations keep the same hold,
   and acknowledged retirement releases the retry without spending it early.
