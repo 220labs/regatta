@@ -1275,6 +1275,7 @@ SD=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; 
 mkdir -p "$SD"
 printf '{"pid": 99999, "sessionId": "s6-node-sess", "cwd": "%s"}\n' "$PJ/k" > "$SD/99999.json"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?:$(s6none)" "2:0" "a node session's dispatch from the open repo, no review: refused by its record's folder, nothing written"
+has "$T/err" "(asked from $PJ/k)" "  naming the record's folder that decided, not the open repo it was typed in"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --note "x" > /dev/null 2> "$T/err"); check "$?" "2" "  its --note to a reviewed spawn: refused"
 has "$T/err" "a --note from inside a confidential scope" "  saying why"
 (cd "$T/repo" && CLAUDE_CODE_SESSION_ID=s6-node-sess CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "0" "  a reviewed spawn from there: scheduled"
@@ -1327,6 +1328,7 @@ s6seed pushx; s6pub pushx
 echo "print('from the node')" > "$T/wt-pushx/code.py"; git -C "$T/wt-pushx" add code.py; git -C "$T/wt-pushx" commit -qm "code, never reviewed"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-pushx --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?:$(s6pl pushx | wc -l | tr -d ' ')" "2:0" "item 4: from inside the node, a commit origin lacks past the reviewed seed: refused, nothing written"
 has "$T/err" "origin has not got beyond its seed's brief and review (code.py)" "  naming the path the push would carry"
+has "$T/err" "(asked from $PJ/k)" "  and the folder it was judged from, a typed caller's"
 (cd "$T/repo" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-pushx --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "0" "  the same branch from an open caller: scheduled (an open session's own commits)"
 s6rm pushx
 # the sixth review's first pass: the same check where the only unpushed commit is the repo's own local main, ahead of

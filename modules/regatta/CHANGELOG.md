@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `spawn_gate`'s final refusals past the split check carry `caller`, the first caller's folder inside a confidential
+  scope, as a start does: dispatch names it to a direct caller from the gate's one registry read (overhead-roi's
+  landings, 2026-12-03).
+
 - `settings/models.json` gains the sites `todo.kind` and `todo.class` (wharf's `todo-md manifest`, the issue loop's
   S15).
 

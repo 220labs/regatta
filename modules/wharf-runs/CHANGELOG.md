@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- dispatch's final confidential-scope refusal names, for a direct caller, the caller's folder that put it inside a
+  confidential scope, its shell's or its session's (`(asked from <dir>)`): a paste run from a confidential repo's folder
+  read as a spawn out of that scope, and the words never said why (overhead-roi's landings, 2026-12-03). No folder
+  decided (an open caller's refusal), no suffix; a fired or claimed run's line is unchanged.
 - The vendor steer (account-drain S5): a Codex or Antigravity build stopped on a usage limit (agy's own login judged
   spent on a ceiling, lock or cooldown, `agybuild.LimitsSpent`, or the vendor's own spent-plan words in a failed turn: vendorlib's `LimitStop`) ends `limit` and goes back to the queue with its
   work kept, no failure retry spent (before any turn: the launcher's exit 4 hand-back); the host that met it skips it an

@@ -1287,7 +1287,8 @@ Spawn = collections.namedtuple("Spawn", "why mark scope final caller override", 
 Spawn.__doc__ = """spawn_gate's verdict: (why, mark, scope, final, caller, override). WHY None lets the run start; MARK is the
 origin it carries (None for an open run), SCOPE that origin's name by this host's registry (local state, never
 pushed); FINAL says no wait fixes the refusal, so a queue drops the entry rather than retry it; CALLER, on a
-start, the first caller's directory inside a confidential scope (None: an open caller), for the queue's route;
+start, the first caller's directory inside a confidential scope (None: an open caller), for the queue's route, and on
+a final refusal past the split check the same, which dispatch names to a direct caller (no verdict reads it there);
 OVERRIDE, on a start whose review says `override: owner`, {"code": override_code, "seed": the commit judged}, which
 the start site hands override_notice (override-intent S1), else None."""
 
@@ -1366,25 +1367,25 @@ def _spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None
     sha = _git_req(repo, "rev-parse", "--verify", "--quiet", "%s^{commit}" % commit, answers=(1,)) if commit else None
     if rs:
         return Spawn("its repo is in a confidential scope: a spawn out of one goes to an open repo, and no bridge "
-                     "waives that", final=True)
+                     "waives that", final=True, caller=inside)
     if cs:
         # the caller is inside a node (rs is empty here): what it hands the run must all be reviewed
         if start:
-            return Spawn("a --start from inside a confidential scope hands the run a prompt no review read", final=True)
+            return Spawn("a --start from inside a confidential scope hands the run a prompt no review read", final=True, caller=inside)
         if note:
-            return Spawn("a --note from inside a confidential scope rides with the run, and no review read it", final=True)
+            return Spawn("a --note from inside a confidential scope rides with the run, and no review read it", final=True, caller=inside)
         here = spawn_reviews(repo, sha, topic, strict=True) if sha else None
         if here is None:   # a branch this host has not fetched yet: waited out, never final
             return Spawn("no seed commit to judge here (%s)" % (commit or "none named"))
         if not here:
-            return Spawn("its seed carries no %s*.review of its own topic: the brief was never reviewed on its way out" % REVIEW_DIR, final=True)
+            return Spawn("its seed carries no %s*.review of its own topic: the brief was never reviewed on its way out" % REVIEW_DIR, final=True, caller=inside)
         brief = newest_brief(repo, sha, topic, strict=True)
         if not brief:
-            return Spawn("no brief of its own beside its review, for the review to vouch for", final=True)
+            return Spawn("no brief of its own beside its review, for the review to vouch for", final=True, caller=inside)
         rev = brief[:-len(".md")] + ".review"
         if rev not in here:
             return Spawn("its newest brief %s carries no %s beside it: a brief written after the seed's review "
-                         "was never reviewed on its way out" % (brief, rev.rsplit("/", 1)[-1]), final=True)
+                         "was never reviewed on its way out" % (brief, rev.rsplit("/", 1)[-1]), final=True, caller=inside)
         ok, why, mark, final, ov = _review_verdict(repo, sha, [rev], origin, reg, here_only)
         if ok and {scope_of_marker(mark, reg=reg)} != set(cs):
             # a brief reviewed out of another scope: the run would record that scope as its origin. And a caller in
@@ -1392,7 +1393,7 @@ def _spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None
             # one: what it hands the run may hold the other's text, which no review read (the sixth landing review)
             return Spawn("its review names another confidential scope as its origin than the one it is asked from, "
                          "or the caller is in more than one confidential scope and the review vouches for one",
-                         final=True)
+                         final=True, caller=inside)
         if ok and (inside or node):
             # what a push would send beyond the seed's own files: no review read it (item 4). A node queue's
             # claim too (the fifth landing review, item 5): its entry was asked from inside the node, and the
@@ -1413,7 +1414,7 @@ def _spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None
                              "a push from inside a confidential scope would carry them, and no review read them%s"
                              % (len(extra), ", ".join(extra[:3]) + (", …" if len(extra) > 3 else ""),
                                 "" if mine else "; they are all this repo's local %s, ahead of origin: the owner pushes it, or resets it to "
-                                "origin's, then dispatches it again" % prim[len("refs/heads/"):]), final=True)
+                                "origin's, then dispatches it again" % prim[len("refs/heads/"):]), final=True, caller=inside)
     else:
         seed = seed_commit(repo, sha, topic, strict=True) if sha else None
         if not seed and sha and revs:
@@ -1435,9 +1436,9 @@ def _spawn_gate(repo, commit, cwd, origin=None, path=None, topic=None, node=None
             brief = newest_brief(repo, sha, topic, strict=True) if ok else None
             if brief and brief[:-len(".md")] + ".review" not in here:
                 return Spawn("its seed carries %s, newer than the brief its review vouches for, which no review read: "
-                             "dispatch would hand the run that one" % brief, final=True)
+                             "dispatch would hand the run that one" % brief, final=True, caller=inside)
     if not ok:
-        return Spawn(why, final=final)
+        return Spawn(why, final=final, caller=inside)
     return Spawn(None, mark, scope_of_marker(mark, reg=reg), caller=inside,
                  override={"code": ov[0], "codes": ov, "seed": sha} if ov else None)
 

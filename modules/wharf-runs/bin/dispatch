@@ -1619,10 +1619,13 @@ squeue=""; case "$fromq" in
 esac
 ssid="${CLAUDE_CODE_SESSION_ID:-}"; [ "$fired" = 1 ] && ssid=""
 spawn_judge() {   # REPO REF — 0: sets origin_scope and origin_marker; 1: sets spawn_why and spawn_final
-  local out rc caller
-  spawn_why=""; spawn_final=0
+  local out rc caller nl=$'\n'
+  spawn_why=""; spawn_final=0; spawn_inside_dir=""
   out=$(python3 - "$core" "$1" "$2" "${DISPATCH_ORIGIN:-$PWD}" "$origin_marker" "$stopic" "$note" "$start" "$squeue" "$ssid" "${branch:-}" "${dry:-0}" <<'PY' 2>/dev/null
 import os, sys
+# a folder's own bytes reach bash, whatever the locale: a name no UTF-8 reads (Linux) must never turn this verdict's
+# exit into a crash's 1, which spawn_nocore may read as nothing to judge
+sys.stdout.reconfigure(errors="surrogateescape")
 sys.path.insert(0, sys.argv[1])
 import common
 here, sid = sys.argv[4], sys.argv[10]
@@ -1631,6 +1634,9 @@ v = common.spawn_gate(sys.argv[2], sys.argv[3] or None, cwds, sys.argv[5] or Non
                       node=sys.argv[9] or None, note=bool(sys.argv[7]), start=sys.argv[8] == "1")
 if v.why:
     print(v.why)
+    # the caller's folder that put it inside a confidential scope, from the gate's own read (Spawn.caller), named
+    # on a final refusal by spawn_refuse; always the last line, flattened to one
+    print("inside:" + " ".join(str((v.caller if v.final else None) or "").splitlines()))
     sys.exit(4 if v.final else 5)
 print(v.scope or "")
 print(v.mark or "")
@@ -1642,8 +1648,8 @@ if v.override:   # an owner override of the judge, named to the owner once (over
 PY
 ); rc=$?
   case "$rc" in
-    4) spawn_why="$out"; spawn_final=1; return 1;;
-    5) spawn_why="$out"; return 1;;
+    4) spawn_why="${out%"$nl"inside:*}"; spawn_inside_dir="${out##*"$nl"inside:}"; spawn_final=1; return 1;;
+    5) spawn_why="${out%"$nl"inside:*}"; return 1;;
     0) ;;
     *) if spawn_nocore "$1" "$2"; then
          echo "== the spawn check could not run here (exit $rc: no regatta core to judge by), and nothing here may be a spawn — no origin, no review of its topic, asked from inside its own repo: going on, as a torn registry does (confidential-reach S6)"
@@ -1689,7 +1695,14 @@ spawn_nocore() {   # REPO REF — 0: nothing here may be a spawn
 }
 spawn_refuse() {   # WHY — a final refusal fails a claimed entry (dropped, carded); one this host cannot judge yet hands it back
   if [ "$spawn_final" = 1 ]; then
-    echo "dispatch: $branch is refused for good, a run out of a confidential scope with no review that vouches for its brief — $1. Such a run starts only from \`pickup seed --from <scope>\`, which reviews the brief; dispatching it again changes none of that (confidential-reach S6)" >&2
+    # a direct caller (typed, or a run's own) is told the folder that put it inside a confidential scope, its
+    # shell's or its session's: a paste run from a confidential repo's folder read as a spawn out of that scope, and
+    # the words never said why (overhead-roi's landings, 2026-12-03). None where no caller's folder decided (an open
+    # caller's refusal judges the repo). A fired or claimed run's caller is its record's, and its line goes to a
+    # card: it stays as it was
+    local asked=""
+    [ "$fired" = 1 ] || [ -n "$fromq" ] || [ -z "${spawn_inside_dir:-}" ] || asked=" (asked from $spawn_inside_dir)"
+    echo "dispatch: $branch is refused for good, a run out of a confidential scope with no review that vouches for its brief — $1$asked. Such a run starts only from \`pickup seed --from <scope>\`, which reviews the brief; dispatching it again changes none of that (confidential-reach S6)" >&2
     # a fired one-shot's log is what helm's follow-up reads: a FAILED line saying "refused for good" marks its
     # retry spent (FOR_GOOD_RE), where the line above alone left the retry pending for ever (the fifth landing
     # review, item 9). spawn_back says the same on the fire path, defined below this first judgement
@@ -1786,7 +1799,7 @@ spawn_tip() {
   return 0
 }
 spawn_verdict() {   # 0: the tree passes the gate; 1: spawn_why and spawn_final say why not
-  sgone=""
+  sgone=""; spawn_inside_dir=""
   spawn_tip
   if [ -n "$snofetch" ]; then spawn_why="$snofetch"; spawn_final=0; return 1; fi
   if [ -n "$sgone" ]; then
