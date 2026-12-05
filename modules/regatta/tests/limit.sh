@@ -115,7 +115,7 @@ check "$(HEADROOM_HOST=host-a "$W/bin/headroom" limits 2>/dev/null)" "avail=20,r
 printf '1.5\nlog\n' > "$C/wharf-runs/load-max"
 "$L" limit set --why t load-max host-a:2 > /dev/null 2>&1
 check "$("$W/bin/berth" --load-key wharf-runs/load-max)" 2 "berth's load key: the plain layer replaces 1.5 log"
-check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1" "the builder coin's odds: no value reads the default, every arm 1 but Argon, Hydrogen in Argon's place (Neon 1 and Hydrogen xhigh 1, the owner's 2026-11-23 odds; Opus xhigh 1, appended by opus-xhigh)"
+check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1" "the builder coin's odds: no value reads the default, every arm 1 but Argon, Hydrogen in Argon's place (Neon 1 and Hydrogen xhigh 1, the owner's 2026-11-23 odds; Opus xhigh 1, appended by opus-xhigh)"
 printf 'opus-high=1,\nsonnet-high=2,\nargon-high=2\n' > "$C/wharf-runs/builder-odds"   # the overlay's one word per line
 "$L" limit set --why t builder-odds 'host-a:argon-high=0, carbon-high=2, opus-high=2,sonnet-high=1' > /dev/null 2>&1
 check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=2,sonnet-high=1,argon-high=0,carbon-high=2" "  set over the config's lines: the draw reads the layer's alone, in the arms' order"
@@ -279,6 +279,10 @@ check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1" "  eight p
 check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1:1" "  nine positional weights (Hydrogen xhigh) read the same (hydrogen-xhigh)"
 "$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1:1:1' --on host-a > /dev/null 2>&1
 check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "1:2:0:1:1:2:0:1:1:1" "  ten positional weights (Opus xhigh) read the same (opus-xhigh)"
+"$L" limit set --why t builder-odds '1:2:0:1:1:2:0:1:1:1:1' --on host-a > /dev/null 2>&1
+check "$?|$("$W/bin/buildercoin.py" odds 2>/dev/null)" "0|1:2:0:1:1:2:0:1:1:1:1" "  eleven positional weights include Neon xhigh"
+"$L" limit set --why t builder-odds-sr-worker 'host-a:neon-xhigh=1,neon-high=2,opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,opus-xhigh=1' > /dev/null 2>&1
+check "$?|$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "0|opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,opus-xhigh=1,neon-xhigh=1" "  named Neon xhigh reads in coin order (2026-12-05)"
 "$L" limit set --why t builder-odds-sr-worker 'host-a:opus-xhigh=1,opus-high=3,gpt-big=1,gpt-mid=1,hydrogen-high=2,hydrogen-xhigh=1,carbon-high=1' > /dev/null 2>&1
 check "$?|$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "0|opus-high=3,gpt-big=1,gpt-mid=1,carbon-high=1,hydrogen-high=2,hydrogen-xhigh=1,opus-xhigh=1" "  a named value takes opus-xhigh (the owner's 2026-11-24 sr-worker odds, as written), in the arms' order"
 "$L" limit set --why t builder-odds-sr-worker 'host-a:opus-high=4,gpt-big=2,carbon-high=1,hydrogen-high=1,hydrogen-xhigh=1' > /dev/null 2>&1
@@ -289,9 +293,9 @@ check "$("$W/bin/buildercoin.py" odds 2>/dev/null)" "opus-high=1,sonnet-high=2,a
 "$L" limit set --why t builder-odds 'host-a:opus-high=1,krypton-high=1' > /dev/null 2>&1
 check "$?" 2 "  an arm the coin lacks is refused"
 "$L" limit set --why t builder-odds '1:2:0:1:1:2' --on host-a > /dev/null 2>&1
-check "$("$W/bin/buildercoin.py" odds --size gpt-mid 2>/dev/null)" "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=0,opus-xhigh=0" \
+check "$("$W/bin/buildercoin.py" odds --size gpt-mid 2>/dev/null)" "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0" \
   "a worker brief's weights: no value reads SIZE_ODDS (the owner, 2026-11-16, 2026-11-17 and 2026-11-23)"
-check "$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=0,hydrogen-high=2,hydrogen-xhigh=1,opus-xhigh=1" "  and an sr-worker brief's"
+check "$("$W/bin/buildercoin.py" odds --size gpt-big 2>/dev/null)" "opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1" "  and an sr-worker brief's"
 for k in builder-odds-worker:gpt-mid builder-odds-sr-worker:gpt-big; do
   check "$(awk -v k="wharf-runs/${k%%:*}" '$1==k {print $3}' "$W/limits")" "$("$W/bin/buildercoin.py" odds --size "${k#*:}" 2>/dev/null)" "  the limits file's ${k%%:*} default is SIZE_ODDS"
 done

@@ -635,7 +635,7 @@ def skipper_road(s):
     return {k: d[k] for k in DISPATCH_KEYS if d.get(k)}
 
 
-ARM_WORD = re.compile(r"(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]")   # buildercoin's WORD_GRAMMAR (wharf-runs' test_builder_coin.sh holds it)
+ARM_WORD = re.compile(r"(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]")   # buildercoin's WORD_GRAMMAR (wharf-runs' test_builder_coin.sh holds it)
 
 
 def arm_word(d):

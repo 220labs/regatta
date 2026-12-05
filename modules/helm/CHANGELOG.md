@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stall retries retain the builder coin's `neon-xhigh:10:…` word, including its two-digit coin.
+
 - stalls: a vendor run record that ends `limit` (account-drain S5: a usage limit after a turn, exit 1, no retry flag) reads
   as queued, as a retry does, where the queue holds its branch: no S1 card for a build the queue put back.
 - backlog: under lighthouse/drain `on`, the slack starts are split by the steered odds the draw rolls (account-drain

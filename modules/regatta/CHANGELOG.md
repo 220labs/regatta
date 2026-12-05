@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Limit-reader cases cover eleven builder weights, named Neon xhigh and the 2026-12-05 size defaults.
+
 - one-sandbox S6's round 1: a vendor start whose rows stall or will not compose falls back or refuses; `wrap()`
   refuses after any refusal and wants the probed rows whole; `codex_policy` refuses every sandbox and profile override.
 - `spawn_gate`'s final refusals past the split check carry `caller`, the first caller's folder inside a confidential

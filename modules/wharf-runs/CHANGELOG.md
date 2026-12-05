@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The builder coin appends `neon-xhigh` as coin 10 (`gemini-4-neon-xhigh`, xhigh, agy). Every word grammar
+  accepts the two-digit coin; positional odds accept eleven places, and older values give the new arm 0.
+  Its base weight is 1, including unsized briefs. The owner's 2026-12-05 size defaults move sr-worker's
+  Hydrogen 2:1 to Neon High/xhigh and give workers Neon High and both Hydrogens at 1 each. Other weights stay.
+  Dispatch carries the arm through vendor routing, agy needs and inherited-mode handling. No live odds change.
+
 - dispatch's final confidential-scope refusal names, for a direct caller, the caller's folder that put it inside a
   confidential scope, its shell's or its session's (`(asked from <dir>)`): a paste run from a confidential repo's folder
   read as a spawn out of that scope, and the words never said why (overhead-roi's landings, 2026-12-03). No folder

@@ -142,15 +142,17 @@ r=""; for line in "Tier: worker" "Tier: Sonnet 5.5 high" "Tier: Opus 5.5 high" "
 done
 check "$r" "gpt-mid.gpt-mid.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.-.gpt-mid.-.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big.gpt-big." \
   "the size class (the odds read, 2026-11-14): a worker or Sonnet line is mid, sr-worker or any Opus line big, reasons and effort included; a principal tier, another tier word or no Tier line draws nothing"
+check "$(python3 "$B/buildercoin.py" odds --size gpt-big)" "opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1" "empty config: gpt-big prints the 2026-12-05 defaults"
+check "$(python3 "$B/buildercoin.py" odds --size gpt-mid)" "opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0" "empty config: gpt-mid prints the 2026-12-05 defaults"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-w = c.read_odds()[0]; print(w, [sum(c.coin_of(r, w) == k for r in range(sum(w))) for k in range(10)])' "$B")" "(1, 1, 0, 1, 1, 1, 1, 1, 1, 1) [1, 1, 0, 1, 1, 1, 1, 1, 1, 1]" \
-  "the coin: no builder-odds reads the default (the owner, 2026-11-20: one odds on every host; Hydrogen in Argon's place, google-models D1-B, 2026-11-22; Neon 1 and Hydrogen xhigh appended at 1, 2026-11-23; Opus xhigh appended at 1, 2026-11-24), and of 9 rolls each arm but Argon draws once"
+w = c.read_odds()[0]; print(w, [sum(c.coin_of(r, w) == k for r in range(sum(w))) for k in range(11)])' "$B")" "(1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1) [1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1]" \
+  "the coin: no builder-odds reads the default (the owner, 2026-11-20: one odds on every host; Hydrogen in Argon's place, google-models D1-B, 2026-11-22; Neon 1 and Hydrogen xhigh appended at 1, 2026-11-23; Opus xhigh appended at 1, 2026-11-24), and of 10 rolls each arm but Argon draws once (Neon xhigh appended at 1, 2026-12-05)"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-w = c.sized_weights(c.read_odds()[0], "gpt-mid"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(1, 2, 0, 1, 2, 0, 1, 1, 0, 0) [0, 1, 3, 4, 6, 7]" \
-  "  and no live value: a worker (gpt-mid) brief's draw lands on neon-high (coin 6) and hydrogen-high (coin 7), never on argon-high (coin 2), hydrogen-xhigh (coin 8) or opus-xhigh (coin 9)"
+w = c.sized_weights(c.read_odds()[0], "gpt-mid"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(1, 2, 0, 1, 2, 0, 1, 1, 1, 0, 0) [0, 1, 3, 4, 6, 7, 8]" \
+  "  and no live value: a worker (gpt-mid) brief's draw lands on neon-high (coin 6) and hydrogen-high (coin 7), and hydrogen-xhigh (coin 8), never argon-high, opus-xhigh or neon-xhigh"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-w = c.sized_weights(c.read_odds()[0], "gpt-big"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(3, 0, 0, 1, 1, 1, 0, 2, 1, 1) [0, 3, 4, 5, 7, 8, 9]" \
-  "  and an sr-worker (gpt-big) brief's draw can land on hydrogen-high (coin 7), hydrogen-xhigh (coin 8) and opus-xhigh (coin 9), never on sonnet-high or neon-high (the owner, 2026-11-24: Opus xhigh 1, Opus 3, Sol xhigh 1, Sol high 1, Hydrogen 2, Hydrogen xhigh 1, Carbon 1)"
+w = c.sized_weights(c.read_odds()[0], "gpt-big"); print(w, sorted({c.coin_of(r, w) for r in range(sum(w))}))' "$B")" "(3, 0, 0, 1, 1, 1, 2, 0, 0, 1, 1) [0, 3, 4, 5, 6, 9, 10]" \
+  "  an sr-worker (gpt-big) draws Neon High 2 and Neon xhigh 1, never Hydrogen (the owner, 2026-12-05)"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
 print(c.road_weights((1, 2, 0, 1, 1, 2), True), c.road_weights((1, 2, 0, 1, 1, 2)))' "$B")|$(DISPATCH_COIN_ROADS=antigravity python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
 print(c.road_weights((1, 2, 2, 1, 1, 2), True), c.road_weights((1, 2, 2, 1, 1, 2)))' "$B")" "(1, 2, 0, 1, 1, 2) (1, 2, 0, 1, 1, 2)|(1, 2, 2, 1, 1, 2) (1, 2, 2, 1, 1, 2)" \
@@ -212,7 +214,7 @@ argon_odds() { echo "opus-high=1,sonnet-high=1,argon-high=1,gpt-big=1,gpt-mid=1,
 echo "the draw, on the one-shot road"
 echo "until $UNTIL" > "$KEY"
 check "$(sched worker DISPATCH_COIN=1)" "sonnet-high:1:$UNTIL:1" "Tier: worker, a forced coin of 1: Sonnet, forced"
-has "$T/out" "builder rotation on until $UNTIL; odds opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1, gpt-mid draws 1:2:0:1:2:0:1:1:0:0; coin 1: sonnet-high (forced)" "  the caller is told, the size's odds too"
+has "$T/out" "builder rotation on until $UNTIL; odds opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1, gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0; coin 1: sonnet-high (forced)" "  the caller is told, the size's odds too"
 argon_odds   # from here Argon draws, until a case says otherwise
 check "$(sched plain DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "a plain-Opus brief, a forced coin of 0: Opus"
 check "$(sched worker DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  a worker brief draws Opus too, forced (the owner, 2026-11-16)"
@@ -522,7 +524,7 @@ None
 
 echo "the vendor arms: one grammar, held in every copy (S3 of docs/argon-builder-arm-2026-11-03.md; carbon-arm)"
 G=$(python3 "$B/buildercoin.py" grammar)
-check "$G" "(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" "buildercoin's grammar names the ten arms, its coin 0 to 9 (Neon and Hydrogen appended, google-models S3; Hydrogen xhigh, hydrogen-xhigh; Opus xhigh, opus-xhigh)"
+check "$G" "(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" "buildercoin's grammar names the eleven arms, its coin 0 to 10 (Neon and Hydrogen appended, google-models S3; Hydrogen xhigh, hydrogen-xhigh; Opus xhigh, opus-xhigh)"
 HB="$(cd "$B/../../helm/bin" && pwd)"
 check "$(grep -c -F -- "[[ \"\$arm_word\" =~ ^$G\$ ]]" "$B/dispatch")" "2" "dispatch's two tests (a carried word, the draw's) are the grammar, word for word"
 check "$(grep -c -F -- "ARM_WORD = re.compile(r\"$G\")" "$B/dispatch-queue")" "1" "dispatch-queue's ARM_WORD is the grammar"
@@ -573,9 +575,9 @@ q = importlib.machinery.SourceFileLoader("dq", sys.argv[1]).load_module()
 sys.path.insert(0, sys.argv[2])
 import stalls_tick as k
 u = sys.argv[3]
-for w in ("argon-high:2:%s:0" % u, "carbon-high:5:%s:0" % u, "opus-high:5:%s:1" % u, "argon-high:10:%s:0" % u,
-          "neon-high:6:%s:0" % u, "hydrogen-high:7:%s:0" % u, "hydrogen-high:10:%s:0" % u, "hydrogen-xhigh:8:%s:0" % u,
-          "opus-xhigh:9:%s:0" % u):
+for w in ("argon-high:2:%s:0" % u, "carbon-high:5:%s:0" % u, "opus-high:5:%s:1" % u, "argon-high:11:%s:0" % u,
+          "neon-high:6:%s:0" % u, "hydrogen-high:7:%s:0" % u, "hydrogen-high:11:%s:0" % u, "hydrogen-xhigh:8:%s:0" % u,
+          "opus-xhigh:9:%s:0" % u, "neon-xhigh:10:%s:0" % u):
     print(q.bad_args({"args": [], "env": {"DISPATCH_ARM": w}}))
 arm = {"name": "argon-high", "model": "gemini-4-argon-high", "effort": "high", "coin": 2, "until": u, "forced": False, "agent": "antigravity"}
 carm = {"name": "carbon-high", "model": "gemini-4-carbon-high", "effort": "high", "coin": 5, "until": u, "forced": False, "agent": "antigravity"}
@@ -592,14 +594,18 @@ print(q.arm_word({"model": "gemini-4-hydrogen-xhigh", "effort": "xhigh", "arm": 
 oarm = dict(harm, name="opus-xhigh", model="claude-opus-5-5", effort="xhigh", coin=9, agent="claude")
 print(k.arm_word({"model": "claude-opus-5-5", "effort": "xhigh", "arm": oarm}))
 print(q.arm_word({"model": "claude-opus-5-5", "effort": "xhigh", "arm": oarm}))
+narm = dict(xarm, name="neon-xhigh", model="gemini-4-neon-xhigh", coin=10)
+print(k.arm_word({"model": "gemini-4-neon-xhigh", "effort": "xhigh", "arm": narm}))
+print(q.arm_word({"model": "gemini-4-neon-xhigh", "effort": "xhigh", "arm": narm}))
 PY
 check "$(python3 "$T/copies.py" "$B/dispatch-queue" "$HB" "$UNTIL" 2>&1)" "None
 None
 None
-env DISPATCH_ARM 'argon-high:10:$UNTIL:0' is no builder arm
+env DISPATCH_ARM 'argon-high:11:$UNTIL:0' is no builder arm
 None
 None
-env DISPATCH_ARM 'hydrogen-high:10:$UNTIL:0' is no builder arm
+env DISPATCH_ARM 'hydrogen-high:11:$UNTIL:0' is no builder arm
+None
 None
 None
 argon-high:2:$UNTIL:0
@@ -611,16 +617,41 @@ neon-high:6:$UNTIL:0
 hydrogen-xhigh:8:$UNTIL:0
 hydrogen-xhigh:8:$UNTIL:0
 opus-xhigh:9:$UNTIL:0
-opus-xhigh:9:$UNTIL:0" "the queue holds argon-high, carbon-high, neon-high, hydrogen-high, hydrogen-xhigh, opus-xhigh and fallback words, refuses a coin past 9 (the grammar; buildercoin's arm refuses a name off its coin); helm's and the queue's retry rebuild each word"
+opus-xhigh:9:$UNTIL:0
+neon-xhigh:10:$UNTIL:0
+neon-xhigh:10:$UNTIL:0" "the queue holds argon-high, carbon-high, neon-high, hydrogen-high, hydrogen-xhigh, opus-xhigh, neon-xhigh and fallback words, refuses a coin past 10 (the grammar; buildercoin's arm refuses a name off its coin); helm's and the queue's retry rebuild each word"
 
 echo "the odds: a fleet limit, read at the draw"
 ODK="$(cfg_own wharf-runs/builder-odds)"
+cat > "$T/neon-odds.py" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import buildercoin as c
+key = Path(sys.argv[2])
+for text in ("1:1:0:1:1:1:1:1:1:1", c.named_text(dict(zip((a[0] for a in c.ARMS), c.ODDS_DEFAULT[:10])))):
+    key.write_text(text + "\n")
+    weights, _ = c.read_odds()
+    assert weights == c.ODDS_DEFAULT[:10] + (0,), weights
+    assert c.coin_of(sum(weights) - 1, weights) == 9
+key.unlink()
+for width in (10, 11, 12):
+    assert (c.odds_of(":".join(["1"] * width)) is not None) == (width <= 11)
+for word in ("neon-xhigh:11:2099-01-01:0", "neon-xhigh:010:2099-01-01:0", "neon-xhigh:9:2099-01-01:0"):
+    assert c.arm_of(word) is None, word
+arm = c.arm_of("neon-xhigh:10:2099-01-01:0")
+assert (arm["model"], arm["effort"], arm["agent"]) == ("gemini-4-neon-xhigh", "xhigh", "antigravity")
+assert c.need_of("neon-xhigh:10:2099-01-01:0") == "agy"
+assert c.fallback_word("neon-xhigh:10:2099-01-01:0") == "opus-high:10:2099-01-01:0"
+print("ok")
+PY
+check "$(python3 "$T/neon-odds.py" "$B" "$ODK")" "ok" "ten positional or named weights preserve every old arm and give Neon xhigh 0; eleven places and coin 10 read"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import buildercoin as c
-print([c.odds_of(x) for x in ("1:2:0:1:1:2", "0:0:0:1:1", "1:2:2", "3/5", "1/5", " 2 : 3 : 0 ", "3/2", "1:2", "1:2:0:1", "1:2:0:1:1:2:0:1:1:1:1", "x", "1:2:0:1:1:2:0:1", "1:2:0:1:1:2:1", "1:2:0:1:1:2:0:1:1", "1:2:0:1:1:2:0:1:1:1")])' "$B")" "[(1, 2, 0, 1, 1, 2), (0, 0, 0, 1, 1), (1, 2, 2), (2, 3, 0), (4, 1, 0), (2, 3, 0), None, None, None, None, None, (1, 2, 0, 1, 1, 2, 0, 1), (1, 2, 0, 1, 1, 2, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1, 1)]" \
-  "a row's odds in every form: 10-, 9-, 8-, 7-, 6-, 5- and 3-weight positional, and #459's n/d; eleven places read as none"
+print([c.odds_of(x) for x in ("1:2:0:1:1:2", "0:0:0:1:1", "1:2:2", "3/5", "1/5", " 2 : 3 : 0 ", "3/2", "1:2", "1:2:0:1", "1:2:0:1:1:2:0:1:1:1:1:1", "x", "1:2:0:1:1:2:0:1", "1:2:0:1:1:2:1", "1:2:0:1:1:2:0:1:1", "1:2:0:1:1:2:0:1:1:1")])' "$B")" "[(1, 2, 0, 1, 1, 2), (0, 0, 0, 1, 1), (1, 2, 2), (2, 3, 0), (4, 1, 0), (2, 3, 0), None, None, None, None, None, (1, 2, 0, 1, 1, 2, 0, 1), (1, 2, 0, 1, 1, 2, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1), (1, 2, 0, 1, 1, 2, 0, 1, 1, 1)]" \
+  "a row's odds in every form: 10-, 9-, 8-, 7-, 6-, 5- and 3-weight positional, and #459's n/d; twelve places read as none"
 echo "opus-high=0,sonnet-high=1,argon-high=0" > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "builder-odds with Sonnet's weight alone: an unforced draw is Sonnet"
-has "$T/out" "odds opus-high=0,sonnet-high=1,argon-high=0, gpt-mid draws 0:2:0:0:0:0:0:0:0:0; coin 1: sonnet-high" "  the caller is told the odds it drew by"
+has "$T/out" "odds opus-high=0,sonnet-high=1,argon-high=0, gpt-mid draws 0:2:0:0:0:0:0:0:0:0:0; coin 1: sonnet-high" "  the caller is told the odds it drew by"
 printf 'sonnet-high=1\n' > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "  an arm left out weighs 0"
 echo "argon-high=1" > "$ODK"
@@ -635,7 +666,7 @@ echo claude > "$OVR"
 check "$(python3 "$B/buildercoin.py" override)" "claude" "  and claude once the owner sets it"
 printf 'opus-high=0, sonnet-high=1 # the owner, a note\nargon-high=1\n' > "$ODK"
 check "$(sched worker)" "sonnet-high:1:$UNTIL:0" "a note after # (on its line and the lines after it) is no text, spaces split arms"
-has "$T/out" "odds opus-high=0,sonnet-high=1, gpt-mid draws 0:2:0:0:0:0:0:0:0:0; coin 1" "  read without it"
+has "$T/out" "odds opus-high=0,sonnet-high=1, gpt-mid draws 0:2:0:0:0:0:0:0:0:0:0; coin 1" "  read without it"
 echo "opus-high=0,sonnet-high=0,argon-high=0" > "$ODK"
 check "$(sched worker)" "" "every weight 0: no arm"
 has "$T/out" "gives every arm 0" "  said"
@@ -884,7 +915,7 @@ check "$(recof worker)" "{\"agent\": \"claude\", \"coin\": 2, \"effort\": \"high
   "  the record's arm: Opus under Argon's coin, fallback"
 check "$(python3 -c 'import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
-print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 2, 'argon-high', 'claude', True, '1:2:2:1:1:0:0:0:0:0')" \
+print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 2, 'argon-high', 'claude', True, '1:2:2:1:1:0:0:0:0:0:0')" \
   "  its row: drawn argon-high, run by claude, fallback, the odds as rolled (omitted carbon-high 0), the pre-flight fallback excluded from samples"
 clean
 rm -f "$OVR"
@@ -902,8 +933,8 @@ fire worker "carbon-high:5:$UNTIL:0"
 has "$T/claude.calls" "--model claude-opus-5-5 --effort high --permission-mode auto" "a carbon-high word under default odds fires Opus fallback outside a builder home"
 check "$(python3 -c 'import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
-print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 5, 'carbon-high', 'claude', True, '1:1:0:1:1:1:1:1:1:1')" \
-  "  its row: drawn carbon-high, coin 5, default odds 1:1:0:1:1:1:1:1:1:1"
+print(len(r), *[(x["arm"], x["coin"], x["drawn"], x["agent"], x["fallback"], x["odds"]) for x in r])' "$ROWS" 2>&1)" "1 ('opus-high', 5, 'carbon-high', 'claude', True, '1:1:0:1:1:1:1:1:1:1:1')" \
+  "  its row: drawn carbon-high, coin 5, default odds 1:1:0:1:1:1:1:1:1:1:1"
 clean
 : > "$H/fire-worker.log"
 fire worker "argon-high:2:$UNTIL:0"
@@ -1036,11 +1067,13 @@ r=""; for w in argon-high:2:$UNTIL:0 carbon-high:5:$UNTIL:0; do python3 "$B/buil
 python3 "$B/buildercoin.py" keeps "hydrogen-high:7:$UNTIL:0" gpt-mid; r="$r$?"
 python3 "$B/buildercoin.py" keeps "neon-high:6:$UNTIL:0" gpt-mid; r="$r$?"
 python3 "$B/buildercoin.py" keeps "hydrogen-xhigh:8:$UNTIL:0" gpt-mid; r="$r$?"
-check "$r" "11001" "  and a worker brief Hydrogen (Argon's draw since google-models D1-B) and Neon (2026-11-23), never Argon, Carbon or Hydrogen xhigh"
+check "$r" "11000" "  a worker keeps both Hydrogens and Neon High, never Argon or Carbon (2026-12-05)"
 r=""; for w in hydrogen-high:7:$UNTIL:0 hydrogen-xhigh:8:$UNTIL:0 neon-high:6:$UNTIL:0; do python3 "$B/buildercoin.py" keeps "$w" gpt-big; r="$r$?"; done
-check "$r" "001" "  and a big brief both Hydrogen arms (the owner, 2026-11-23), never Neon"
+check "$r" "110" "  a big brief keeps Neon High, never either Hydrogen (2026-12-05)"
 r=""; for s in gpt-big gpt-mid; do python3 "$B/buildercoin.py" keeps "opus-xhigh:9:$UNTIL:0" "$s"; r="$r$?"; done
 check "$r" "01" "  and Opus xhigh a big brief alone, never a worker (the owner, 2026-11-24)"
+r=""; for size in gpt-big gpt-mid; do python3 "$B/buildercoin.py" keeps "neon-xhigh:10:$UNTIL:0" "$size"; r="$r$?"; done
+check "$r" "01" "  Neon xhigh takes an sr-worker brief alone, never a worker"
 echo "buildbox:codex" > "$(cfg_own wharf-runs/features)"
 hostrow "$(date +%s)"
 echo "0:0:2:0:0" > "$ODK"
@@ -1050,22 +1083,25 @@ check "$(sched sr DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  and Opus at Claude
 check "$(sched worker DISPATCH_COIN=0)" "opus-high:0:$UNTIL:1" "  a worker draws Opus too, at 1 in its size's weights (the owner, 2026-11-16)"
 echo "1:1:1:1:1:1" > "$ODK"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
-has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:0:0:0" "equal odds: a big brief draws Opus 3, GPT big 1, GPT mid 1, Carbon 1 (the owner, 2026-11-24; the 6 places omit both Hydrogens and Opus xhigh, 0)"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:0:0:0:0" "equal odds: a big brief draws Opus 3, GPT big 1, GPT mid 1, Carbon 1 (the owner, 2026-11-24; the 6 places omit both Hydrogens and Opus xhigh, 0)"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
-has "$T/out" "gpt-mid draws 1:2:0:1:2:0:0:0:0:0" "  a worker brief Opus 1, Sonnet 2, Argon 0, GPT big 1, GPT mid 2 (the 6 places omit Neon and Hydrogen, 0)"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:0:0:0:0:0" "  a worker brief Opus 1, Sonnet 2, Argon 0, GPT big 1, GPT mid 2 (the 6 places omit Neon and Hydrogen, 0)"
 echo "1:1:1:1:1:1:1:1" > "$ODK"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
-has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:2:0:0" "  8 places, written before Hydrogen xhigh and Opus xhigh: both weigh 0, and a big brief draws Hydrogen High alone"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:0:0" "  8 places: a big brief draws Neon High, never Hydrogen; newer arms weigh 0"
 echo "1:1:1:1:1:1:1:1:1" > "$ODK"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
-has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:0:0" "  9 places, a worker brief draws Neon and Hydrogen, never Argon or Hydrogen xhigh (the owner, 2026-11-23)"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0" "  9 places: a worker draws Neon High and both Hydrogens (2026-12-05)"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
-has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:2:1:0" "  and a big brief both Hydrogen arms, never Neon; written before Opus xhigh, it weighs 0"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:0:0" "  a big brief draws Neon High; missing Opus xhigh and Neon xhigh weigh 0"
 echo "1:1:1:1:1:1:1:1:1:1" > "$ODK"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-mid > /dev/null 2> "$T/out"
-has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:0:0" "  and with every place weighed, a worker brief never draws Opus xhigh (the owner, 2026-11-24)"
+has "$T/out" "gpt-mid draws 1:2:0:1:2:0:1:1:1:0:0" "  and with every place weighed, a worker brief never draws Opus xhigh (the owner, 2026-11-24)"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
-has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:2:1:1" "  and a big brief Opus xhigh 1, Opus 3, GPT big 1, GPT mid 1, Carbon 1, Hydrogen 2, Hydrogen xhigh 1 (the owner, 2026-11-24)"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:0" "  ten places: a big brief draws Neon High 2, Opus xhigh 1, but omitted Neon xhigh 0"
+echo "1:1:1:1:1:1:1:1:1:1:1" > "$ODK"
+python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:1" "eleven places: a big brief draws Neon xhigh 1 too"
 echo "opus-high=1,gpt-big=3" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
 has "$T/out" "gpt-big draws 1:0:0:3:0:0" "  the size key replaces SIZE_ODDS live, no build (the owner, 2026-11-16)"
@@ -1073,7 +1109,7 @@ r=""; for w in opus-high:0:$UNTIL:0 argon-high:2:$UNTIL:0 gpt-big:3:$UNTIL:0; do
 check "$r" "010" "  and keeps reads it at fire: Argon at 0 no longer takes a sr-worker brief"
 echo "opus-high=x" > "$(cfg_own wharf-runs/builder-odds-sr-worker)"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
-has "$T/out" "gpt-big draws 3:0:0:1:1:1:0:2:1:1 (wharf-runs/builder-odds-sr-worker says" "  a value that does not read falls back to SIZE_ODDS, and says so"
+has "$T/out" "gpt-big draws 3:0:0:1:1:1:2:0:0:1:1 (wharf-runs/builder-odds-sr-worker says" "  a value that does not read falls back to SIZE_ODDS, and says so"
 echo "sonnet-high=1" > "$ODK"
 python3 "$B/buildercoin.py" draw "$R" --brief-class gpt-big > /dev/null 2> "$T/out"
 has "$T/out" "a gpt-big brief draws 0 on every arm wharf-runs/builder-odds weighs (wharf-runs/builder-odds-sr-worker says" "  odds its size zeroes name the size key's own why, the unreadable value's included"
@@ -1137,6 +1173,11 @@ DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/disp
 has "$T/dry-x" "DRY RUN: would run_vendor $w in " "dispatch --dry-run on hydrogen-xhigh names the arm: the vendor road"
 has "$T/dry-x" "with gemini-4-hydrogen-xhigh xhigh, needs agy" "  and runs gemini-4-hydrogen-xhigh at xhigh with needs agy"
 check "$(grep -c 'would fetch\|--model gemini\|hydrogen-high' "$T/dry-x")" "0" "  never Claude's road with a Gemini id, nor Hydrogen High's id"
+w="neon-xhigh:10:$UNTIL:0"
+DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --dry-run > "$T/dry-nx" 2>&1
+has "$T/dry-nx" "DRY RUN: would run_vendor $w in " "dispatch carries coin 10 onto the vendor road"
+has "$T/dry-nx" "with gemini-4-neon-xhigh xhigh, needs agy" "  Neon xhigh keeps its own id, effort and agy need"
+check "$(sched sr DISPATCH_COIN=10)" "neon-xhigh:10:$UNTIL:1" "a fresh sr-worker draw carries coin 10 through dispatch into its one-shot"
 # opus-xhigh: Claude's road at Opus xhigh, never run_vendor or an agy need, under the default odds
 w="opus-xhigh:9:$UNTIL:0"
 DISPATCH_ARM="$w" DISPATCH_LABEL=org.example.claude.dispatch.repo.sr.q1 "$B/dispatch" claude/laptop/2026-11-02-sr --repo "$R" --dry-run > "$T/dry-o" 2>&1

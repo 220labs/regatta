@@ -1581,7 +1581,7 @@ try:
 finally:
     q.berth_candidates, q.host_name, q.login_here = real_berths, real_host, real_login
 for word in ("argon-high:2:2026-12-01:0", "gpt-mid:4:2026-12-01:0", "neon-high:6:2026-12-01:0", "hydrogen-high:7:2026-12-01:0",
-             "hydrogen-xhigh:8:2026-12-01:0"):
+             "neon-xhigh:10:2026-12-01:0", "hydrogen-xhigh:8:2026-12-01:0"):
     assert q.vendor_login_refusal(["--account", "acct-x"], {"DISPATCH_ARM": word})
     assert q.vendor_login_refusal(["--account", "auto"], {"DISPATCH_ARM": word}) is None
     assert q.vendor_login_refusal(["--account", "bound"], {"DISPATCH_ARM": word}) is None

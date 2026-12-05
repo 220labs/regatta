@@ -4965,12 +4965,17 @@ First step description.
             v.codex.fence_bounded=real
         self.assertFalse(self.audit.exists())
 
-    def test_five_arms_and_zero_weights(self):
+    def test_eleven_arms_and_zero_weights(self):
         c=v.buildercoin
-        self.assertEqual([c.coin_of(n) for n in range(9)],[0,1,3,4,5,6,7,8,9])   # the default: every arm 1 but Argon (0), Hydrogen in Argon's place (google-models D1-B), Neon and Hydrogen xhigh 1 (2026-11-23), Opus xhigh 1 (2026-11-24)
+        self.assertEqual([c.coin_of(n) for n in range(10)],[0,1,3,4,5,6,7,8,9,10])   # the default: every arm 1 but Argon (0), Hydrogen in Argon's place (google-models D1-B), Neon and Hydrogen xhigh 1 (2026-11-23), Opus xhigh 1 (2026-11-24), Neon xhigh 1 (2026-12-05)
         self.assertEqual(c.arm_of("hydrogen-xhigh:8:2099-01-01:0")["model"],"gemini-4-hydrogen-xhigh")
         self.assertEqual(c.arm_of("hydrogen-xhigh:8:2099-01-01:0")["effort"],"xhigh")
         self.assertEqual(c.need_of("hydrogen-xhigh:8:2099-01-01:0"),"agy")
+        self.assertEqual({k:c.arm_of("neon-xhigh:10:2099-01-01:0")[k] for k in ("model","effort","agent")},
+                         {"model":"gemini-4-neon-xhigh","effort":"xhigh","agent":"antigravity"})
+        self.assertEqual(c.need_of("neon-xhigh:10:2099-01-01:0"),"agy")
+        self.assertEqual(c.sized_weights((1,)*11,"gpt-big"),(3,0,0,1,1,1,2,0,0,1,1))
+        self.assertEqual(c.sized_weights((1,)*11,"gpt-mid"),(1,2,0,1,2,0,1,1,1,0,0))
         # opus-xhigh: Claude's road at Opus 5.5 xhigh, no host feature, no Opus fallback in its place
         self.assertEqual({k:c.arm_of("opus-xhigh:9:2099-01-01:0")[k] for k in ("name","model","effort","agent")},
                          {"name":"opus-xhigh","model":"claude-opus-5-5","effort":"xhigh","agent":"claude"})
@@ -5007,19 +5012,19 @@ First step description.
         self.assertEqual(c.sized_weights((1,1,1,1,1,1),"gpt-big"),(3,0,0,1,1,1))   # the owner, 2026-11-24
         self.assertEqual(c.sized_weights((1,1,1,1,1,1),"gpt-mid"),(1,2,0,1,2,0))   # Argon's worker weight is 0 by default (google-models D1-B)
         self.assertEqual(c.sized_weights((1,1,1,1,1,1,0,1),"gpt-mid"),(1,2,0,1,2,0,0,1))   # Hydrogen draws in its place
-        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1),"gpt-mid"),(1,2,0,1,2,0,1,1,0))   # a worker: Neon too, never Hydrogen xhigh
-        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1),"gpt-big"),(3,0,0,1,1,1,0,2,1))   # an sr-worker: both Hydrogen arms, never Neon
-        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1,1),"gpt-mid"),(1,2,0,1,2,0,1,1,0,0))   # a worker never Opus xhigh
-        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1,1),"gpt-big"),(3,0,0,1,1,1,0,2,1,1))   # an sr-worker Opus xhigh 1 (2026-11-24)
+        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1),"gpt-mid"),(1,2,0,1,2,0,1,1,1))   # a worker: Neon High and both Hydrogens
+        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1),"gpt-big"),(3,0,0,1,1,1,2,0,0))   # an sr-worker: Neon High, never Hydrogen
+        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1,1),"gpt-mid"),(1,2,0,1,2,0,1,1,1,0))   # a worker never Opus xhigh
+        self.assertEqual(c.sized_weights((1,1,1,1,1,1,1,1,1,1),"gpt-big"),(3,0,0,1,1,1,2,0,0,1))   # an sr-worker Opus xhigh 1 (2026-11-24), Neon xhigh 1 (2026-12-05)
         self.assertEqual(c.sized_weights((1,0,0,1,1,0),"gpt-mid"),(1,0,0,1,2,0))   # Opus and GPT big take mid too
         self.assertEqual(c.sized_weights((0,1,2,0,1,2),"gpt-big"),(0,0,0,0,1,2))   # never Sonnet or Argon for big (GPT mid 1 since 2026-11-24)
-        self.assertEqual([c.sized_keeps(i,"gpt-big") for i in range(10)],[True,False,False,True,True,True,False,True,True,True])
-        self.assertEqual([c.sized_keeps(i,"gpt-mid") for i in range(10)],[True,True,False,True,True,False,True,True,False,False])
+        self.assertEqual([c.sized_keeps(i,"gpt-big") for i in range(11)],[True,False,False,True,True,True,True,False,False,True,True])
+        self.assertEqual([c.sized_keeps(i,"gpt-mid") for i in range(11)],[True,True,False,True,True,False,True,True,True,False,False])
         with patch.object(c,"_read_odds",return_value=((0,1,0,0,1,0),"","live")):
             self.assertEqual(c.sized_weights((1,1,1,1,1,1),"gpt-mid"),(0,1,0,0,1,0))   # the live size key wins
         with patch.object(c,"_read_odds",return_value=(None,None,"bad")):
-            self.assertEqual(c.size_odds("gpt-mid")[0],(1,2,0,1,2,0,1,1,0,0))   # unreadable: SIZE_ODDS, Hydrogen in Argon's worker draw (google-models D1-B), Neon beside it (2026-11-23)
-            self.assertEqual(c.size_odds("gpt-big")[0],(3,0,0,1,1,1,0,2,1,1))   # and an sr-worker's both Hydrogen arms (hydrogen-xhigh), Opus xhigh (opus-xhigh)
+            self.assertEqual(c.size_odds("gpt-mid")[0],(1,2,0,1,2,0,1,1,1,0,0))   # unreadable: SIZE_ODDS, Hydrogen in Argon's worker draw (google-models D1-B), Neon beside it (2026-11-23)
+            self.assertEqual(c.size_odds("gpt-big")[0],(3,0,0,1,1,1,2,0,0,1,1))   # and an sr-worker's Neon arms, with Opus xhigh
 
     def test_preflight_fallback(self):
         Path(os.environ["REGATTA_CONFIG"],"wharf-runs/only").write_text("agy\n")
@@ -7478,12 +7483,12 @@ class AntigravityTests(unittest.TestCase):
         cfg=Path(os.environ['REGATTA_CONFIG'])/'wharf-runs'
         (cfg/'builder-rotation').write_text('until 2099-01-01\n')
         (cfg/'builder-odds').write_text('opus-high=1,sonnet-high=2,argon-high=2,gpt-big=1,gpt-mid=1,carbon-high=2,'
-                                        'neon-high=1,hydrogen-high=1,hydrogen-xhigh=1\n')
+                                        'neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,neon-xhigh=1\n')
         # the typed default is Neon High, Antigravity's own (google-models S3; Carbon before)
         expected={'harness':'gemini-4-neon-high','model':'gemini-4-argon-high',
                   'coin':'gemini-4-argon-high','carbon-coin':'gemini-4-carbon-high',
                   'neon-coin':'gemini-4-neon-high','hydrogen-coin':'gemini-4-hydrogen-high',
-                  'hydrogen-xhigh-coin':'gemini-4-hydrogen-xhigh'}
+                  'hydrogen-xhigh-coin':'gemini-4-hydrogen-xhigh','neon-xhigh-coin':'gemini-4-neon-xhigh'}
         for selection, want_model in expected.items():
             with self.subTest(selection=selection):
                 # Restore the seed so each fire builds independently.
@@ -7505,6 +7510,7 @@ class AntigravityTests(unittest.TestCase):
                 if selection=='neon-coin': env['DISPATCH_ARM']='neon-high:6:2099-01-01:0'
                 if selection=='hydrogen-coin': env['DISPATCH_ARM']='hydrogen-high:7:2099-01-01:0'
                 if selection=='hydrogen-xhigh-coin': env['DISPATCH_ARM']='hydrogen-xhigh:8:2099-01-01:0'
+                if selection=='neon-xhigh-coin': env['DISPATCH_ARM']='neon-xhigh:10:2099-01-01:0'
                 # A checkpointed fire also publishes/consumes its side ref and hands over after
                 # the clean end line. Keep that cleanup inside the fixture's bounded wait under load.
                 r=cmd(dispatch,'claude/laptop/build','--repo',self.repo,*flags,env=env,timeout=600)
@@ -7513,8 +7519,8 @@ class AntigravityTests(unittest.TestCase):
                 self.assertIn('vendor end: clean',text)
                 self.assertEqual(set(fence_log.read_text().splitlines()),{'antigravity'})
                 self.assertEqual({c['model'] for c in self.calls()},sent_models(want_model))
-                if selection=='hydrogen-xhigh-coin':
-                    # the hydrogen-xhigh arm: every turn on its -xhigh id at --effort xhigh, never high beside it
+                if selection in ('hydrogen-xhigh-coin','neon-xhigh-coin'):
+                    # both xhigh arms: every turn on their own -xhigh id at --effort xhigh
                     self.assertEqual({c['effort'] for c in self.calls()},{'xhigh'})
                 gd=Path(v.git(self.wt,'rev-parse','--absolute-git-dir'))/'claude'
                 (gd/'owner.json').unlink(missing_ok=True)
@@ -7531,6 +7537,7 @@ class AntigravityTests(unittest.TestCase):
                                   ('neon','neon-high:6:2099-01-01:0','gemini-4-neon-high'),
                                   ('hydrogen','hydrogen-high:7:2099-01-01:0','gemini-4-hydrogen-high'),
                                   ('hydrogen-xhigh','hydrogen-xhigh:8:2099-01-01:0','gemini-4-hydrogen-xhigh'),
+                                  ('neon-xhigh','neon-xhigh:10:2099-01-01:0','gemini-4-neon-xhigh'),
                                   ('harness',None,'gemini-4-neon-high')):
             with self.subTest(arm=label):
                 v.git(self.wt,'reset','--hard',seed)

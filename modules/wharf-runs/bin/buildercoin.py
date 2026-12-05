@@ -8,17 +8,17 @@ counts only through the brief's line, and `wharf check` warns when they differ �
 Opus alone, no tier word and no effort but `high`, the rules' default written out (the owner, 2026-11-03) — and
 no principal or other tier (a sized brief, `sr-worker` included, draws as below), and that no `--model` or `--effort` was given for, draws its
 builder once, when dispatch enqueues or schedules it, by the odds the fleet limit `wharf-runs/builder-odds` gives
-(`opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1` by default — Opus 5.5, Sonnet 5.5, Gemini 4 Argon,
+(`opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1` by default — Opus 5.5, Sonnet 5.5, Gemini 4 Argon,
 Codex's gpt-6.1-sol at `xhigh` (gpt-big, the Opus mirror) and `high` (gpt-mid, the Sonnet one), Gemini 4 Carbon at `high`,
 Gemini 4 Neon and Hydrogen at `high` (appended by google-models S3, so a value written before them reads them 0;
 Hydrogen 1 in Argon's place by its D1-B, live on 2026-11-22 and the default since; Neon 1 by the owner's 2026-11-23 odds)
 Gemini 4 Hydrogen at `xhigh` (gemini-4-hydrogen-xhigh, appended by hydrogen-xhigh) and Opus 5.5 at `xhigh` (claude-opus-5-5
-on the Claude road, appended by opus-xhigh), 1:1:0:1:1:1:1:1:1:1 — the owner,
+on the Claude road, appended by opus-xhigh), and Gemini 4 Neon at `xhigh` (appended last by neon-xhigh), 1:1:0:1:1:1:1:1:1:1:1 — the owner,
 2026-11-14: "same odds for claude, codex, and agy - 2 models each", and 2026-11-20: "fix all the
 limits to be the same", the default every host reads; 1:1:0:1:1:1:0:1 until 2026-11-23, 1:2:0:1:1:2 before, the owner's 2026-11-10 pick moving Argon's share to
 Carbon; D2 of docs/argon-builder-arm-2026-11-03.md and S8's two Sol arms before it; 3 in 5 Sonnet from 2026-11-03 and 1 in 5
 before, both without Argon), each by full id; a positional live value
-(`0:0:0:1:1`, `1:1:1:1:1:1`, up to ten places) reads ahead of a named base line, an arm it omits weighing 0; blueprintlib's `brief_rotates` says which class, and the row keeps it as `brief_class`. No key, a passed day or a
+(`0:0:0:1:1`, `1:1:1:1:1:1`, up to eleven places) reads ahead of a named base line, an arm it omits weighing 0; blueprintlib's `brief_rotates` says which class, and the row keeps it as `brief_class`. No key, a passed day or a
 line that does not parse is today's dispatch, unchanged. The fence comes first, as the finisher's, one rule in the
 core (`scope_rotates`): a repo any of whose scopes says `"rotation": false` (or a `rotation` that is not a bool), a
 repo in no scope, or a registry that does not read or walk draws nothing. A confidential scope draws unless it opts
@@ -29,12 +29,11 @@ A sized brief — worker or Sonnet is mid, sr-worker or Opus big (`gpt_class`), 
 explicit effort included — draws by its size's weight for each arm (`SIZE_ODDS`), multiplied into the odds
 (`sized_weights`); an arm its size weighs 0 is never drawn for it (`sized_keeps`), and at fire only a Claude word is
 dropped for its size (dispatch's arm_apply: a vendor word fires as drawn). At the default odds a worker brief draws Opus 1,
-Sonnet 2, GPT big 1, GPT mid 2, Neon 1, Hydrogen 1 and never Argon, Carbon, Hydrogen xhigh or Opus xhigh (Argon 1 in
-Hydrogen's place until google-models D1-B; Neon 0 until 2026-11-23), an sr-worker brief Opus xhigh 1, Opus 3, GPT big 1,
-GPT mid 1, Hydrogen 2, Hydrogen xhigh 1, Carbon 1 and never Sonnet, Argon or Neon (the owner, 2026-11-24; Opus 4, GPT
-big 2, Carbon 1, Hydrogen 1, Hydrogen xhigh 1 from 2026-11-23; the owner, 2026-11-17: "save Gemini tokens", the default
-on every host since vendor-foreground). An unsized brief draws by builder-odds alone, so its Hydrogen xhigh 1 and Opus
-xhigh 1 draw those arms for it too, which the owner's asks (sr-worker) did not name.
+Sonnet 2, GPT big 1, GPT mid 2, Neon High 1, Hydrogen High 1 and Hydrogen xhigh 1, never Argon, Carbon, Opus xhigh or
+Neon xhigh. An sr-worker brief draws Opus xhigh 1, Opus 3, GPT big 1, GPT mid 1, Carbon 1, Neon High 2 and Neon xhigh 1,
+never Sonnet, Argon or Hydrogen (the owner, 2026-12-05: "sr worker should be neon high / neon xhigh, and worker brief
+should be hydrogen high / hydrogen xhigh / neon high"). An unsized brief draws by builder-odds alone, so the appended
+Neon xhigh 1 draws that arm too, although the owner named sr-worker.
 From 2026-11-16 a worker drew Opus 1, Sonnet 2, Argon 2, GPT big 1, GPT mid 2, Carbon 1 ("to see if the smaller builds
 benefit from larger models") and an sr-worker Opus 4, Argon 1, GPT big 2, Carbon 2 ("1 argon for 2 carbons"; GPT
 halved, "spending a bit more than we can"). From 2026-11-14 each vendor kept its whole share over its
@@ -43,7 +42,7 @@ arms of the size, a third each; before that a sized brief drew so only while bot
 every other class keep their Claude route; a vendor whose arms all weigh 0 (Codex off, 2026-11-07) leaves the brief to
 the others, and with none left it draws nothing. A zero-weight arm is never drawn, even by DISPATCH_COIN.
 
-An arm whose agent is no `claude` (Argon's, Carbon's, Neon's and both Hydrogens' `antigravity`, agy-road's provider word; `codex`, S8's) runs only on a builder host, one whose
+An arm whose agent is no `claude` (Argon's, Carbon's, both Neons' and both Hydrogens' `antigravity`, agy-road's provider word; `codex`, S8's) runs only on a builder host, one whose
 `wharf-runs/features` line names the agent's feature (`agy`, `codex`): the draw asks the hosts ref for a fresh row of such a host
 that may take the repo (`dispatch-queue fresh`), and dispatch adds the feature to the run's --needs. With none, or with no
 road for the agent in dispatch yet (ROADS: Codex's since S8, Antigravity's build loop is S4), it draws Opus in its place and says so: the word keeps
@@ -61,7 +60,7 @@ run record as `arm` ({name, model, effort, coin, until, forced, agent[, fallback
 forced coin); and one row goes to <logs>/builder-rotation.jsonl beside finisher-rotation.jsonl, outside git (its
 fenced copy on the hosts ref, below) — the fence asked again there, so a repo fenced meanwhile writes none. trim's collect
 joins the rows by session; run_vendor writes a vendor run's row at its end, with its conversation, cost,
-turns, rounds, outcome, ended, last answer and `stopped` (a stop by a person, the queue or a signal: no arm's failure). DISPATCH_COIN=0..9 forces the coin (the tests), and the row says `forced`;
+turns, rounds, outcome, ended, last answer and `stopped` (a stop by a person, the queue or a signal: no arm's failure). DISPATCH_COIN=0..10 forces the coin (the tests), and the row says `forced`;
 DISPATCH_COIN_ROADS (the tests' too, dispatch hands it to the draw alone) names agents the draw may treat as having a road.
 
 A visible run's row is written once its start is known (coin-fixes, 2026-11-05: agy-road drew Sonnet four times in 30
@@ -173,7 +172,9 @@ ARMS = (("opus-high", "claude-opus-5-5", "high", "claude"),
         # appended (hydrogen-xhigh): Hydrogen's -xhigh id, which agy sends at `--effort xhigh` (agy.effort_for)
         ("hydrogen-xhigh", "gemini-4-hydrogen-xhigh", "xhigh", "antigravity"),
         # appended (opus-xhigh): Opus 5.5 at xhigh, the Claude road, as a principal tier's run (dispatch's arm_apply)
-        ("opus-xhigh", "claude-opus-5-5", "xhigh", "claude"))
+        ("opus-xhigh", "claude-opus-5-5", "xhigh", "claude"),
+        # appended (neon-xhigh): keep every earlier coin and positional value on its original arm
+        ("neon-xhigh", "gemini-4-neon-xhigh", "xhigh", "antigravity"))
 # the feature a builder host's `wharf-runs/features` line names for an agent: what the run's --needs asks of a host
 AGENT_NEED = {"antigravity": "agy", "codex": "codex"}
 # the agents dispatch's fire path runs: Codex's since S8 (run_vendor); any other vendor arm weighs 0 at the draw until
@@ -196,15 +197,16 @@ OVERRIDE_KEY = "wharf-runs/draw-override"
 # the new models used ASAP"), live first, the default since google-odds-default.
 # The owner, 2026-11-23: Neon High 1 ("give worker brief and unsized neon-high at 1"), live first, the default since
 # hydrogen-xhigh, which appended Hydrogen xhigh at 1: the owner named sr-worker only, and an unsized brief draws by these
-# odds alone, so it draws Hydrogen xhigh too (sized briefs multiply by SIZE_ODDS, where a worker weighs it 0).
+# odds alone, so it draws Hydrogen xhigh too (a worker weighed it 0 then; the 2026-12-05 default below gives it 1).
 # The owner, 2026-11-24: Opus xhigh for sr-worker briefs (below), appended here at 1 by opus-xhigh: an unsized brief draws
 # by these odds alone, so it draws Opus xhigh too, which the owner's ask (sr-worker) did not name.
-ODDS_DEFAULT = (1, 1, 0, 1, 1, 1, 1, 1, 1, 1)   # Opus, Sonnet, Argon, GPT big, GPT mid, Carbon, Neon, Hydrogen, Hydrogen xhigh, Opus xhigh
+# Neon xhigh appended at 1 (2026-12-05): unsized briefs draw it too, although the owner named sr-worker.
+ODDS_DEFAULT = (1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1)   # ARMS order; existing base weights stay as written
 ODDS_MAX = 1000                        # a weight past this is a typo, never odds
 # The word's one grammar (S3 of the Argon doc): every copy is held to it, a case each (test_builder_coin.sh)
-WORD_GRAMMAR = r"(%s):[0-%d]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" % ("|".join(x[0] for x in ARMS), len(ARMS) - 1)
+WORD_GRAMMAR = r"(%s):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]" % "|".join(x[0] for x in ARMS)
 WORD_RE = re.compile(WORD_GRAMMAR)
-ODDS_RE = re.compile(r"^\d+(?::\d+){2}(?::\d+:\d+(?::\d+(?::\d+(?::\d+(?::\d+(?::\d+)?)?)?)?)?)?$")   # 3, 5, 6, 7, 8, 9 or 10 places
+ODDS_RE = re.compile(r"^\d+(?::\d+){2}(?::\d+:\d+(?::\d+){0,6})?$")   # 3 or 5 through 11 places
 ODDS_NAMED_RE = re.compile(r"^([a-z0-9-]+)=(\d+)$")   # one arm's weight in the limit
 ODDS_OLD_RE = re.compile(r"^(\d+)/(\d+)$")   # #459's row: n Sonnet draws in d, no Argon
 ROTATION_LOG = "builder-rotation.jsonl"   # in LOGS, outside git; its fenced copy on the hosts ref (shippable)
@@ -519,8 +521,8 @@ def gpt_class(text):
 
 # each arm's weight for a brief of each size, multiplied into wharf-runs/builder-odds by sized_weights; 0 is never drawn
 # for the size (sized_keeps; at fire only a Claude word is dropped for it). Coin order opus, sonnet, argon, gpt-big,
-# gpt-mid, carbon, neon, hydrogen, hydrogen-xhigh, opus-xhigh (Hydrogen holds Argon's worker draw by google-models D1-B, as in
-# ODDS_DEFAULT; Neon a worker's and Hydrogen both levels an sr-worker's since hydrogen-xhigh, below). These are the defaults: the fleet
+# gpt-mid, carbon, neon, hydrogen, hydrogen-xhigh, opus-xhigh, neon-xhigh (both Neons for sr-worker;
+# Hydrogen at both levels and Neon High for worker, the owner's 2026-12-05 odds). These are the defaults: the fleet
 # limits SIZE_KEYS replace them live (`regatta limit set builder-odds-worker …`), read as builder-odds is, at the draw
 # and again at fire (the owner, 2026-11-16: "we can't build this every time"). The owner, 2026-11-16: a worker
 # brief draws 1:2:2:1:2:1 "to see if the smaller builds benefit from larger models"; an sr-worker brief 4:0:1:2:0:2 —
@@ -535,11 +537,13 @@ def gpt_class(text):
 # The owner, 2026-11-24, for an sr-worker brief: "Opus xhigh 1, opus high 3, sol-xhigh 1, sol-high 1, hydrogen-high 2,
 # hydrogen-xhigh 1, carbon 1", live first but Opus xhigh (the same reason), the default since opus-xhigh; a worker brief
 # never draws Opus xhigh.
+# The owner, 2026-12-05: "sr worker should be neon high / neon xhigh, and worker brief should be hydrogen high /
+# hydrogen xhigh / neon high". Neon takes the sr-worker Hydrogen weights (2, 1); workers gain Hydrogen xhigh 1.
 SIZE_ODDS = {
     "gpt-big": {"opus-high": 3, "sonnet-high": 0, "argon-high": 0, "gpt-big": 1, "gpt-mid": 1, "carbon-high": 1,
-                "neon-high": 0, "hydrogen-high": 2, "hydrogen-xhigh": 1, "opus-xhigh": 1},
+                "neon-high": 2, "hydrogen-high": 0, "hydrogen-xhigh": 0, "opus-xhigh": 1, "neon-xhigh": 1},
     "gpt-mid": {"opus-high": 1, "sonnet-high": 2, "argon-high": 0, "gpt-big": 1, "gpt-mid": 2, "carbon-high": 0,
-                "neon-high": 1, "hydrogen-high": 1, "hydrogen-xhigh": 0, "opus-xhigh": 0},
+                "neon-high": 1, "hydrogen-high": 1, "hydrogen-xhigh": 1, "opus-xhigh": 0, "neon-xhigh": 0},
 }
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Trim's cases cover the Neon xhigh builder arm as `neon:xhigh`, with coin attribution and the existing Neon price.
+
 - `trim judge` (overhead-roi S10, `lib/judge.py`): evaluates every grouped overhead dial change in `limits.jsonl` /
   synced `limit-changes.jsonl` and each module's `limits` file git history against the dial stamps the landings' build
   rounds, finish/yard records and review gates read (`held`, `revert` or `thin`, in `trim judge`, `trim report`'s

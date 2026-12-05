@@ -42,7 +42,7 @@
 # effort but high) may instead draw its builder by coin: while
 # `wharf-runs/builder-rotation` says `until YYYY-MM-DD`, a run with no --model or --effort given draws once
 # where it is enqueued or scheduled (by the fleet limit wharf-runs/builder-odds, Opus:Sonnet:Argon:GPT-big:GPT-mid:Carbon:Neon:Hydrogen:
-# Hydrogen-xhigh:Opus-xhigh, 1:1:0:1:1:1:1:1:1:1 by default, Hydrogen in Argon's place by google-models D1-B, Neon and Hydrogen xhigh the owner's
+# Hydrogen-xhigh:Opus-xhigh:Neon-xhigh, 1:1:0:1:1:1:1:1:1:1:1 by default, Hydrogen in Argon's place by google-models D1-B, Neon and Hydrogen xhigh the owner's
 # 2026-11-23 odds, Opus xhigh (Claude at opus xhigh, as a principal tier runs) the owner's 2026-11-24; a Google draw (Argon, Carbon, Neon, Hydrogen at high or xhigh) adds --needs agy, or falls back to Opus with no fresh builder host), every road carries the
 # draw as DISPATCH_ARM, and the fire path runs it and records it; its row is written by the watcher once the run's
 # start is known (busy, or never_started), a headless run's at its start (bin/buildercoin.py's header; S6 of
@@ -969,7 +969,7 @@ vendor_retry_why="${DISPATCH_VENDOR_RETRY_WHY:-}"; vendor_retry_built="${DISPATC
 vendor_limit_built="${DISPATCH_VENDOR_LIMIT_BUILT:-}"
 unset DISPATCH_VENDOR_RETRY_WHY DISPATCH_VENDOR_RETRY_BUILT DISPATCH_VENDOR_LIMIT_BUILT
 # the word's grammar is buildercoin.py's WORD_GRAMMAR (its case in test_builder_coin.sh holds this copy and the draw's)
-[[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
+[[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
 # `new` with no word: the caller starts the next step by a plain dispatch (helm's S2, a refused --next its tick starts):
 # the draw opens a new step, as a --next's does
 step_new=0; [ -z "$arm_word" ] && [ "$arm_step" = new ] && step_new=1
@@ -2211,7 +2211,7 @@ if [ "$harness" = codex ]; then
 fi
 vendor_pending() {
   case "$harness" in codex|agy) return 0;; esac
-  case "$arm_word" in gpt-big:*|gpt-mid:*|argon-high:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*) return 0;; esac
+  case "$arm_word" in gpt-big:*|gpt-mid:*|argon-high:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) return 0;; esac
   return 1
 }
 # --harness agy (the header): what an agy run cannot be, refused here; and its need, so only a host with agy claims it.
@@ -3929,7 +3929,7 @@ if [ -z "$arm_word" ] && [ "$arm_none" = 0 ] && [ "$on_coin" = 1 ] && [ "$model_
     ${needs:+--needs "$needs"} ${dpin:+--pin "$dpin"} --brief-class "$rotates" --origin "${origin_marker:-${origin_held:-}}" \
     --branch "$branch" $dfresh) || arm_out=""
   arm_word=$(printf '%s\n' "$arm_out" | sed -n 1p); arm_step=$(printf '%s\n' "$arm_out" | sed -n 2p)
-  [[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh):[0-9]:[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
+  [[ "$arm_word" =~ ^(opus-high|sonnet-high|argon-high|gpt-big|gpt-mid|carbon-high|neon-high|hydrogen-high|hydrogen-xhigh|opus-xhigh|neon-xhigh):([0-9]|10):[0-9]{4}-[0-9]{2}-[0-9]{2}:[01]$ ]] || arm_word=""
   [[ "$arm_step" =~ ^(kept:[A-Za-z0-9-]{1,64}|new|redrawn:(odds0|confidential))$ ]] || arm_step=""
   [ -n "$arm_word" ] || arm_step=""
 fi
@@ -3974,7 +3974,7 @@ if vendor_pending; then codex_if_room; fi
 if vendor_pending && [ "$account_typed" = 0 ]; then case "$account" in ''|auto|bound) ;; *) login_free && account="";; esac; fi
 # A vendor build hands no landing, and a disarmed builder host never claims a yolo or dnd entry: an inherited mode
 # is dropped (a typed one stays, and a re-draw to Opus lands it on an armed host)
-case "$arm_word" in argon-high:*|gpt-big:*|gpt-mid:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*) [ "$mode_given" = 0 ] && case "$mode" in yolo|dnd) mode=default;; esac;; esac
+case "$arm_word" in argon-high:*|gpt-big:*|gpt-mid:*|carbon-high:*|neon-high:*|hydrogen-high:*|hydrogen-xhigh:*|neon-xhigh:*) [ "$mode_given" = 0 ] && case "$mode" in yolo|dnd) mode=default;; esac;; esac
 if [ -n "$at" ]; then
   [ "$probe" = 1 ] || skipper_env
   [ "$probe" = 1 ] || ship_mode >&2 || exit 2
@@ -6016,6 +6016,7 @@ fi
         :argon-high:*) case "$model" in gemini-*) ;; *) model=gemini-4-argon-high;; esac;;
         :carbon-high:*) case "$model" in gemini-*) ;; *) model=gemini-4-carbon-high;; esac;;
         :hydrogen-high:*) case "$model" in gemini-*) ;; *) model=gemini-4-hydrogen-high;; esac;;
+        :neon-xhigh:*) case "$model" in gemini-*) ;; *) model=gemini-4-neon-xhigh;; esac;;
         :hydrogen-xhigh:*) case "$model" in gemini-*) ;; *) model=gemini-4-hydrogen-xhigh;; esac;;
         # a typed `--harness agy` with no model runs Neon High, Antigravity's own default (google-models S3; was Carbon)
         agy:*|:neon-high:*) case "$model" in gemini-*) ;; *) model=gemini-4-neon-high;; esac;;
@@ -6178,7 +6179,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
   if ! why=$(principal_flags); then echo "FAILED: $rel — $why; not running at $model $effort"; exit 1; fi
   vendor_fire=0; vendor_kind=codex
   vendor_pending && vendor_fire=1
-  case "$harness:$arm_word" in agy:*|:argon-high:*|:carbon-high:*|:neon-high:*|:hydrogen-high:*|:hydrogen-xhigh:*) vendor_kind=agy;; esac
+  case "$harness:$arm_word" in agy:*|:argon-high:*|:carbon-high:*|:neon-high:*|:hydrogen-high:*|:hydrogen-xhigh:*|:neon-xhigh:*) vendor_kind=agy;; esac
   arm_apply   # the builder rotation's arm, on the brief as it fires (tier_run reset the pair to the given-or-default)
   if [ "$vendor_fire" = 1 ] && ! vendor_pending; then
     harness="$vendor_kind"; vendor_cancelled=1   # a disabled arm still returns to the fleet; no Claude in the builder home

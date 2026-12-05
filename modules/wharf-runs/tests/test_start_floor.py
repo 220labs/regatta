@@ -118,7 +118,7 @@ class StartFloor(unittest.TestCase):
         self.assertIsNone(self.q.start_floor_hold({"env": {"DISPATCH_ARM": "argon-high:2:2026-11-05:0"}}))
         # google-models S3: Neon and Hydrogen words are Antigravity's, judged by its floor (normal), never Claude's;
         # Hydrogen xhigh's too (hydrogen-xhigh)
-        for word in ("neon-high:6:2026-11-05:0", "hydrogen-high:7:2026-11-05:0", "hydrogen-xhigh:8:2026-11-05:0"):
+        for word in ("neon-high:6:2026-11-05:0", "hydrogen-high:7:2026-11-05:0", "neon-xhigh:10:2026-12-01:0", "hydrogen-xhigh:8:2026-11-05:0"):
             self.assertIsNone(self.q.start_floor_hold({"env": {"DISPATCH_ARM": word}}))
         self.assertEqual(self.q.start_floor_hold({"env": {"DISPATCH_ARM": "opus-high:2:2026-11-05:0"}}),
                          "held: below the start floor (high)")

@@ -264,17 +264,19 @@ print(run[run.index("--model") + 1], run[run.index("--effort") + 1])' "$STUB_AGY
 has "$T/argv" "gemini-4-neon-xhigh xhigh" "  sent gemini-4-neon-xhigh at --effort xhigh: the level the gate planned"
 check "$(jget "$(rec_of t4n)" effort)/$(jget "$(rec_of t4n)" effort_run)" "xhigh/xhigh" "  its record: xhigh asked, xhigh run"
 
-echo "effort: the hydrogen-xhigh arm's -xhigh id runs at --effort xhigh, whatever effort its turn asks (hydrogen-xhigh)"
+echo "effort: Hydrogen and Neon xhigh ids run at --effort xhigh, whatever effort the turn asks"
+for family in hydrogen neon; do
 for asked in xhigh high; do
   : > "$STUB_AGY_CALLS"
-  STUB_AGY_CONV=conv-0004hx$asked H run --harness agy --cwd "$WT" --prompt x --name t4x$asked --model gemini-4-hydrogen-xhigh --effort $asked > /dev/null 2>"$T/err"
-  check "$?" 0 "a run asked $asked on gemini-4-hydrogen-xhigh starts"
-  ended t4x$asked > /dev/null
+  STUB_AGY_CONV=conv-0004-$family-x$asked H run --harness agy --cwd "$WT" --prompt x --name t4-$family-x$asked --model gemini-4-$family-xhigh --effort $asked > /dev/null 2>"$T/err"
+  check "$?" 0 "a run asked $asked on gemini-4-$family-xhigh starts"
+  ended t4-$family-x$asked > /dev/null
   python3 -c 'import json, sys
 run = [json.loads(l)["argv"] for l in open(sys.argv[1]) if "--model" in l][-1]
 print(run[run.index("--model") + 1], run[run.index("--effort") + 1])' "$STUB_AGY_CALLS" > "$T/argv"
-  check "$(cat "$T/argv")" "gemini-4-hydrogen-xhigh xhigh" "  sent gemini-4-hydrogen-xhigh at --effort xhigh, never high beside it"
-  check "$(jget "$(rec_of t4x$asked)" effort_run)" "xhigh" "  its record: run xhigh"
+  check "$(cat "$T/argv")" "gemini-4-$family-xhigh xhigh" "  sent gemini-4-$family-xhigh at --effort xhigh, never high beside it"
+  check "$(jget "$(rec_of t4-$family-x$asked)" effort_run)" "xhigh" "  its record: run xhigh"
+done
 done
 
 echo "refused before agy runs (exit 2)"

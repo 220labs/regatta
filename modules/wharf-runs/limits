@@ -23,13 +23,14 @@ wharf-runs/headroom     host*  avail=10,rate=50  HEADROOM_HOST={host} bin/headro
 wharf-runs/load-max     plain  1.5               bin/berth --load-key wharf-runs/load-max
 wharf-runs/load-margin  plain  0.5               bin/berth --load-key wharf-runs/load-margin
 # builder-odds is the builder coin's weight per arm, by name here (bin/buildercoin.py; S3 and S8 of docs/argon-builder-arm-2026-11-03.md,
-# carbon-arm and google-models S3); a live value may also be positional, opus:sonnet:argon:gpt-big:gpt-mid:carbon:neon:hydrogen:hydrogen-xhigh:opus-xhigh. Read where a run is drawn and again
+# carbon-arm and google-models S3); a live value may also be positional, opus:sonnet:argon:gpt-big:gpt-mid:carbon:neon:hydrogen:hydrogen-xhigh:opus-xhigh:neon-xhigh. Read where a run is drawn and again
 # where it fires: a weight of 0 is never drawn. A fleet value, one line. Every arm 1 by default but Argon, whose 1 is Hydrogen's, so every host reads one
 # value (the owner, 2026-11-14: "same odds for claude, codex, and agy - 2 models each"; 2026-11-20: "fix all the limits to
 # be the same"; Neon and Hydrogen appended at 0, google-models S3; Hydrogen took Argon's 1 by its D1-B, 2026-11-22; Neon 1
 # by the owner's 2026-11-23 odds; Hydrogen xhigh appended at 1, hydrogen-xhigh; Opus xhigh appended at 1, opus-xhigh). Their 1s
-# here are meant for sr-worker briefs, the owner's asks, but an unsized brief draws by this line alone, so it draws both too.
-wharf-runs/builder-odds plain  opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1  bin/buildercoin.py odds
+# here are meant for sr-worker briefs, the owner's asks, but an unsized brief draws by this line alone, so it draws them too.
+# The owner, 2026-12-05: "sr worker should be neon high / neon xhigh"; Neon xhigh appended at 1 here also draws unsized briefs.
+wharf-runs/builder-odds plain  opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=1,neon-xhigh=1  bin/buildercoin.py odds
 # builder-odds-worker and builder-odds-sr-worker: each arm's weight for a worker or sr-worker brief (bin/buildercoin.py's
 # SIZE_KEYS), multiplied into builder-odds; 0 is never drawn for that size. The defaults are SIZE_ODDS (the owner,
 # 2026-11-16; 2026-11-17: "save Gemini tokens", worker Argon 2→1, Carbon →0, sr-worker Carbon 2→1, Argon 1→0; 2026-11-20:
@@ -37,8 +38,10 @@ wharf-runs/builder-odds plain  opus-high=1,sonnet-high=1,argon-high=0,gpt-big=1,
 # Hydrogen High 0→1 and Hydrogen xhigh 1, appended by hydrogen-xhigh; the owner, 2026-11-24, sr-worker: Opus xhigh 1, appended by
 # opus-xhigh, Opus 4→3, GPT big 2→1, GPT mid 0→1, Hydrogen High 1→2; a worker never draws Opus xhigh). Same forms as builder-odds; read where a run is drawn and again where it fires, where a Claude word its
 # size now weighs 0 runs today's builder and a vendor word fires as drawn. A fleet value, one line.
-wharf-runs/builder-odds-worker plain  opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=0,opus-xhigh=0  bin/buildercoin.py odds --size gpt-mid
-wharf-runs/builder-odds-sr-worker plain  opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=0,hydrogen-high=2,hydrogen-xhigh=1,opus-xhigh=1  bin/buildercoin.py odds --size gpt-big
+# The owner, 2026-12-05: "worker brief should be hydrogen high / hydrogen xhigh / neon high": each 1.
+wharf-runs/builder-odds-worker plain  opus-high=1,sonnet-high=2,argon-high=0,gpt-big=1,gpt-mid=2,carbon-high=0,neon-high=1,hydrogen-high=1,hydrogen-xhigh=1,opus-xhigh=0,neon-xhigh=0  bin/buildercoin.py odds --size gpt-mid
+# The owner, 2026-12-05: "sr worker should be neon high / neon xhigh": Neon takes the Hydrogen 2:1 weights.
+wharf-runs/builder-odds-sr-worker plain  opus-high=3,sonnet-high=0,argon-high=0,gpt-big=1,gpt-mid=1,carbon-high=1,neon-high=2,hydrogen-high=0,hydrogen-xhigh=0,opus-xhigh=1,neon-xhigh=1  bin/buildercoin.py odds --size gpt-big
 # draw-override: whether a vendor draw may become Claude by itself (bin/buildercoin.py's OVERRIDE_KEY). `none`, the default:
 # the draw stands, a vendor entry waits for its builder host. `claude`, the owner's override: the coin's Opus fallback, the
 # queue's 30-minute re-draw and dispatch's pre-flight fallback come back. A fleet value, one word.
