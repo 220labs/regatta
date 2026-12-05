@@ -64,3 +64,9 @@ Read `README.md` first: it is the chart. For an agent:
   Code spans share soft-line continuations, never a heading or another option's list item.
 - Reel extraction preserves explicit Markdown targets exactly. Only bare URLs lose prose punctuation:
   a period, comma or semicolon can be part of a signed query. Exercise both page rendering roads.
+- A stood item's build record is its last unfenced reply: `> **Applied.** Built on B.` (a marked set uses
+  `A + C` or `none`). Put the story above it; later prose makes the recorded pick unknown. Intake's
+  Reopened, Picked and Design pass lines are bookkeeping, skipped by this judge.
+  Every quote counts, including an undated bare owner name. Origin's answer uses origin's recommendation,
+  options and pick metadata; only the build records come from the local item.
+  prose: which reply is last depends on the edited doc, not the writer's intent.

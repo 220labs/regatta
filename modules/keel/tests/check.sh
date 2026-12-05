@@ -23,6 +23,7 @@ except (OSError, subprocess.TimeoutExpired): pass
 print("" if ok else (m.render_shell() or "/nonexistent/no-chrome"))' "$D/../bin/keel" 2>/dev/null) && [ -n "$kc" ] && export KEEL_CHROME="$kc"
 fi
 echo "== landing lint"; bash "$D/landing.sh" || rc=1
+echo "== overruled"; bash "$D/overruled.sh" || rc=1
 echo "== plan merge"; bash "$D/plan_merge.sh" || rc=1
 echo "== keel"; bash "$D/keel.sh" || rc=1
 # the other four share nothing (each its own mktemp dir and state dirs): side by side once keel.sh

@@ -214,6 +214,12 @@ never arm it for him. A build session marks its step with `keel step <doc> S3 do
 `keel list`, on the branch in `bin/repos --branches` and the 🌿 note, and stamped into the
 record's banner at launch (`keel status --stamp`): quote it when the owner asks whether a doc was seen.
 
+After a stand, a closed Answer pick different from the last reply's recorded pick reads `overruled`;
+prose reads `part-stood`, including origin's ahead box judged against local records. Redo on the picked
+option, then append `> **Applied.** Built on B.` as the last reply (a marked set: `A + C` or `none`).
+Put the story above the record. An unread answer needs the listed letter alone in the box.
+`keel landing` refuses both as `overruled:` or `unread answer:`; no new stand releases them.
+
 ## `/keel sheep <doc>` — the spacesheep page (the owner says *answered on the page*, *commented*)
 
 The page is the form, deployed from the committed memo (docs/memo-on-spacesheep-2026-10-11.md):

@@ -5069,6 +5069,25 @@ def landing_feedback(where):
     return pending
 
 
+def landing_answers(where, base=None):
+    """Changed stood docs whose box no longer agrees with the build; no network in the sweep's 30 s call."""
+    top = Path(git(Path(where), "rev-parse", "--show-toplevel").stdout.strip())
+    branch = git(top, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    out = []
+    for path, bad in sweep_docs(top, branch, base):
+        rel = path.relative_to(top).as_posix()
+        if bad or not stood_commit(top, branch, rel):
+            continue
+        try:
+            st = stand_status(path, fetch_first=False)
+        except (Stop, OSError, UnicodeDecodeError):
+            continue   # like the stand sweep, skip a doc status cannot read
+        prefix = "overruled" if st["verdict"] == "overruled" else "unread answer" if st.get("unread") else None
+        if prefix:
+            out.append("%s: %s — %s" % (prefix, rel, st["reason"]))
+    return out
+
+
 def landing(where, base=None):
     feedback = landing_feedback(where)
     for why in feedback:
@@ -5080,7 +5099,10 @@ def landing(where, base=None):
         print("refused: the branch's brief names %d open step%s; the build marks each done (`keel step <doc> <S> done "
               "--branch <b> --stamp`) or Aurora supersedes it — nothing written" % (len(found), "" if len(found) == 1 else "s"))
     cut = print_cuts(landing_unmet(where, base))
-    if found or cut or feedback:
+    answers = landing_answers(where, base)
+    for why in answers:
+        print(why)
+    if found or cut or feedback or answers:
         return 1
     print("landing: no brief on this branch names an open step")
     return 0
@@ -5481,7 +5503,10 @@ def landing_mark(where, base=None, dry=False):
         feedback = landing_feedback(top)   # as landing() holds on it: a dry run predicts the real one (round 2)
         for why in feedback:
             print("pending board feedback: %s" % why)
-        return 0 if not left and not cut and not feedback else 1
+        answers = landing_answers(top, base)
+        for why in answers:
+            print(why)
+        return 0 if not left and not cut and not feedback and not answers else 1
     return landing(top, base)
 
 
@@ -8093,15 +8118,24 @@ def decision_tier(it, lines, physical=None):
     return ("irreversible" if it["reversible"] == "no" else "safe"), ""
 
 
+def rec_pick(text, it):
+    """A recommendation as one listed pick (a marked set in canonical order), else None. No prose inference."""
+    rec, letters = " ".join((text or "").split()), [o[0] for o in it["options"]]
+    if not rec or CONDITIONAL_RE.search(rec):
+        return None
+    if pick_any(it):
+        named = _rec_set_of(rec, letters)
+        return set_text(named) if named is not None else None
+    m = REC_LETTER_RE.match(rec)
+    return m.group(1) if m and m.group(1) in letters else None
+
+
 def pick_letter(it):
     """The option letter the recommendation names (`B`, `B — why`), else '' (prose, a condition, no options). A marked
     item's is its recommended set's when that is one letter: `A, C` names no one letter there (rec_set gives the set;
     today's keel flagged A alone, readers.md)."""
-    if pick_any(it):
-        s = rec_set(it)
-        return s[0] if s and len(s) == 1 else ""
-    m = REC_LETTER_RE.match(" ".join((it["recommended"] or "").split()))
-    return m.group(1) if m and m.group(1) in dict(it["options"]) and not CONDITIONAL_RE.search(it["recommended"]) else ""
+    named = set_letters(rec_pick(it["recommended"], it))
+    return named[0] if len(named) == 1 else ""
 
 
 def choice_open(it: dict) -> bool:
@@ -16838,13 +16872,81 @@ def touches(p, top, branch, rel, link, since, skip=None):
     return sorted(found, key=lambda x: x[0])
 
 
+STAND_RECORD_RE = re.compile(r"^\s*>\s*\*\*Applied\.\*\*\s+Stood \d{4}-\d{2}-\d{2}: no objection by [^\n]+? — (.*)$")
+BUILD_RECORD_RE = re.compile(r"^\s*>\s*\*\*Applied\.\*\*\s+Built on ([A-Z](?: \+ [A-Z])*|none)\.?\s*$")
+
+
+def stood_answer(it, lines, box=None, answer_item=None):
+    """(verdict, reason) for a stood item: the closed box pick against the last reply's whole record.
+    None means no stand line. The caller proves the stand commit; origin supplies answer metadata, never records."""
+    replies = replies_under(it, lines)
+    stands = [i for i, line in enumerate(replies) if STOOD_REPLY_RE.match(line)]
+    if not stands:
+        return None, ""
+    release = "%s: type the listed letter alone in the Answer box (a set for Pick: any), or empty it" % WHO
+    if any(OWNER_REPLY_RE.match(line) for line in replies[stands[-1] + 1:]):
+        return "hold", "%s answered since the stand in a dated reply — keep that reply above the stand record; %s" % (
+            it["id"], release)
+    records = [line for line in replies if not (NOPICK_RE.match(line) or PICKED_RE.match(line)
+                                               or DESIGN_PASS_LINE_RE.match(line))]
+    last, built = records[-1], None
+    stand_line, build_line = STAND_RECORD_RE.fullmatch(last), BUILD_RECORD_RE.fullmatch(last)
+    if stand_line:
+        built = rec_pick(stand_line.group(1), it)
+    elif build_line:
+        named = _set_canon(build_line.group(1), [o[0] for o in it["options"]])
+        if named is not None and (pick_any(it) or len(named) == 1):
+            built = set_text(named)
+    answer_item = it if answer_item is None else answer_item
+    answer = answer_item["answer"] if box is None else box
+    if not (answer or "").strip():
+        return "stood", ""
+    cls, pick = item_pick_of(dict(answer_item, answer=answer))
+    if cls == "recommended":
+        pick = rec_pick(answer_item["recommended"], answer_item)
+    elif cls not in ("letter", "set"):
+        pick = None
+    if not answer_item["options"] or pick is None:
+        return "hold", "%s answered since the stand, no listed option read — %s" % (it["id"], release)
+    if built == pick:
+        return "stood", ""
+    return "overruled", ("%s stood on %s, the box picks %s — a redo on %s owed (a fix round), then "
+                         "> **Applied.** Built on %s." % (it["id"], built or "unknown", pick, pick, pick))
+
+
+def stand_answers(top, branch, rel, lines, items):
+    """Overrules and unread answers, local and origin's ahead boxes; the worse per-item verdict wins. Tip blobs only."""
+    remote, ref = {}, origin_ref(top, branch)
+    if ref and git(top, "merge-base", "--is-ancestor", ref, "HEAD", check=False).returncode == 1:
+        blob = git(top, "show", "%s:%s" % (ref, rel), check=False)
+        if blob.returncode == 0:
+            try:
+                remote = {it["id"]: it for it in parse(blob.stdout)[1]}
+            except Stop:
+                pass   # an origin copy that does not parse is not judged (the stand sweep's contract)
+    overruled, unread = [], []
+    rank = {None: 0, "stood": 0, "hold": 1, "overruled": 2}
+    for it in items:
+        verdict, why = stood_answer(it, lines)
+        if it["id"] in remote:
+            other, reason = stood_answer(it, lines, answer_item=remote[it["id"]])
+            if rank[other] > rank[verdict]:
+                verdict, why = other, reason + " (on origin; keel pull first)"
+        if verdict == "overruled":
+            overruled.append((it["id"], why))
+        elif verdict == "hold":
+            unread.append((it["id"], why))
+    return overruled, unread
+
+
 def stand_status(memo, fetch_first=True):
     """The verdict for one doc, as the dict `status --json` prints — the contract the autofinish
     launcher reads (E2/E10): doc, repo, branch, items, unanswered, deadline, verdict, reason. In
     order, the first that holds:
 
     blank        a scaffold placeholder remains: no fetch, deadline or decision card
-    stood        a commit on the doc carries `Stood-By: autofinish` and no item is open
+    overruled    a stood item's closed box pick differs from its last reply's recorded pick
+    stood        a commit on the doc carries `Stood-By: autofinish` and no item is open or overruled
     part-stood   the same commit, and items are still open: `no`, unmarked, conditional or reopened
                  ones a stand never takes (entry D4-A) — autofinish's rule D refuses it, so no
                  branch launches with them open; the owner's answers make it `stood`
@@ -16909,6 +17011,20 @@ def stand_status(memo, fetch_first=True):
         out["_open"] = open_items  # for --apply; not part of the printed contract
         return out
     sha = stood_commit(top, branch, rel)
+    if sha:
+        overruled, unread = stand_answers(top, branch, rel, lines, items)
+        held = {sid for sid, _ in unread}
+        open_items = [it for it in items if not answered(it, lines) or it["id"] in held]
+        take, left = standable([it for it in open_items if it["id"] not in held], lines)
+        left += [[sid, "answered since the stand, no listed option read"] for sid, _ in unread]
+        out.update(unanswered=len(open_items), standable=[it["id"] for it in take], unstandable=left)
+        if unread:
+            out["unread"] = [sid for sid, _ in unread]
+        if overruled:
+            out["overruled"] = [sid for sid, _ in overruled]
+            return done("overruled", "; ".join(why for _, why in overruled))
+        if unread:
+            return done("part-stood", "; ".join(why for _, why in unread))
     if sha and open_items:
         return done("part-stood", "stood (%s); %d still open: %s" % (
             sha, len(open_items), ", ".join("%s %s" % (i, w) for i, w in left) or
@@ -16973,7 +17089,7 @@ def stand(memo, by=None):
     the session's checkpoint commits it with
     the prompt that asked for it, and that one commit is not a touch (`skip` in `touches`)."""
     st = stand_status(memo)
-    if st["verdict"] in ("stood", "part-stood", "taken", "answered", "ask-mode", "too-big", "blank"):
+    if st["verdict"] in ("stood", "overruled", "part-stood", "taken", "answered", "ask-mode", "too-big", "blank"):
         raise Stop("%s never stands: %s" % (st["doc"], st["reason"]))
     p = Path(memo).expanduser().resolve()
     lines = p.read_text().split("\n")
@@ -18180,10 +18296,12 @@ def logged_opens(key, path=None):
 
 
 def replies_under(it, lines):
-    """The `>` reply lines under an item, up to the next item or heading (replied()'s span)."""
-    out, k = [], it["end"]
-    while k < len(lines) and not item_match(lines[k]) and not STOP_RE.match(lines[k].strip()):
-        if REPLY_RE.match(lines[k]):
+    """Reply lines outside fences, up to the next item, heading or feedback marker."""
+    out, mask, k = [], fenced(lines), it["end"]
+    while k < len(lines):
+        if not mask[k] and (item_match(lines[k]) or STOP_RE.match(lines[k].strip()) or is_feedback_marker(lines[k])):
+            break
+        if not mask[k] and lines[k].lstrip().startswith(">"):
             out.append(lines[k])
         k += 1
     return out
@@ -18281,7 +18399,9 @@ def review_phrase(rv, verdict=None, deadline=None):
         s += " (accept all)"
     if rv.get("taken"):  # memo yolo's picks: answered, never by the owner
         s += ", %d taken unattended" % rv["taken"]
-    if rv["stood"] and verdict == "part-stood":
+    if verdict == "overruled":
+        s += ", overruled"
+    elif rv["stood"] and verdict == "part-stood":
         s += ", part-stood"  # the sweep stood what it may; the owner still owes the rest (review 2026-10-16)
     elif rv["stood"]:
         s += ", stood"
