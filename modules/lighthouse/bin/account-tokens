@@ -5,8 +5,11 @@
 
 Reads each Claude row in `lighthouse/accounts.json` that names `"token_secret"`, resolves that secret
 inside the vault's `_secrets` folder (`SECRETS_DIR`, else `<config>/regatta/secrets`), and writes
-`<home>/.oauth-token` (mode 0600, mtime set to the token's mint time) on this Mac, each peer Mac in
+`<dir>/.oauth-token` (mode 0600, mtime set to the token's mint time) on this Mac, each peer Mac in
 `wharf-runs/ssh`, and each yard node in `wharf-runs/nodes/<node>/` whose `logins` fence lists the row.
+For a `"via": "orca"` row (no `home` in the shared registry), each Mac resolves the Orca profile home its
+own `account` synced into `.claude/account-orca.json` (never guessed, never `mkdir`'d or passed to
+`account add`), and each fenced node resolves the label's `home` from its own walk.
 Never prints or logs a secret value. Refuses live writes in an unattended session.
 
 `"token_secret"` formats inside `_secrets`:
@@ -272,9 +275,46 @@ def resolve_secret(label, spec):
     raise ValueError(f"{spec!r} is missing in {SECRETS}")
 
 
+def expand_home(raw):
+    s = str(raw)
+    return HOME / s[2:] if s.startswith("~/") else Path(s).expanduser()
+
+
+def is_local_node():
+    """True on a Linux yard node (its `wharf-runs/node/logins` fence exists; a Mac's copy at that path is its node's)."""
+    return sys.platform.startswith("linux") and (CONFIG / "wharf-runs" / "node" / "logins").exists()
+
+
+def local_core_root():
+    try:
+        line = (CONFIG / "home").read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError):
+        line = ""
+    return Path(line).expanduser() if line else None
+
+
+def local_walk_note(label, thome):
+    """On a local node: a word when its own walk lacks the token row (node-up's to write), else None."""
+    if not is_local_node():
+        return None
+    walk_p = CONFIG / "lighthouse" / "accounts.json"
+    kept_p = CONFIG / "lighthouse" / ".accounts.json.node"
+    if walk_p.is_symlink() and kept_p.is_file():
+        walk_p = kept_p
+    try:
+        doc = json.loads(walk_p.read_text(encoding="utf-8"))
+        rows = doc.get("accounts") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        rows = None
+    if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
+                                      and x.get("via") != "orca" and x.get("token_secret") for x in rows):
+        return None
+    return f"the node's walk has no token row {label}: `yard-node up` from the Mac with --label {thome}={label} writes it"
+
+
 def local_token_info(home):
     """→ (sha256, mtime, problem_or_None) of `<home>/.oauth-token` without returning the token."""
-    h = Path(home).expanduser()
+    h = expand_home(home)
     if h.is_symlink():
         return None, None, f"{h} is a symlink"
     p = h / OAUTH_FILE
@@ -314,18 +354,22 @@ def home_wired(h):
     return isinstance(cfg, dict) and bool(cfg.get("lastOnboardingVersion")) and isinstance(cfg.get("numStartups"), int)
 
 
-def add_owed(row_home):
+def add_owed(row_home, orca_profile=False):
     """True where a delivery into row_home would still run `account add`: the check and the dry run say so, so a
-    home whose add failed never reads ok there (the build review)."""
-    h = Path(row_home).expanduser()
+    home whose add failed never reads ok there (the build review). Orca wires its own profiles, and a node links
+    through link-logins instead, so never there."""
+    if orca_profile or not row_home or is_local_node():
+        return False
+    h = expand_home(row_home)
     return (h.is_dir() and h.resolve() != (HOME / ".claude").resolve() and not home_wired(h)
             and (BIN / "account").is_file())
 
 
 def ensure_claude_json(home):
     """Ensure `<home>/.claude.json` marks onboarding and the Chrome offer settled without touching auth keys."""
-    is_def = Path(home).resolve() == (HOME / ".claude").resolve()
-    p = HOME / ".claude.json" if is_def else Path(home) / ".claude.json"
+    h = expand_home(home)
+    is_def = h.resolve() == (HOME / ".claude").resolve()
+    p = HOME / ".claude.json" if is_def else h / ".claude.json"
     if p.is_symlink():
         raise OSError(f"{p} is a symlink")
     cur = {}
@@ -350,14 +394,18 @@ def ensure_claude_json(home):
         os.replace(tmp, p)
 
 
-def write_local_token(label, row_home, tok, mint_ts):
-    h = Path(row_home).expanduser()
+def write_local_token(label, row_home, tok, mint_ts, orca_profile=False):
+    h = expand_home(row_home)
     if h.is_symlink():
         raise OSError(f"{h} is a symlink")
-    was_missing = not h.is_dir()
-    h.mkdir(parents=True, exist_ok=True)
-    if was_missing and h.resolve() != (HOME / ".claude").resolve():
-        os.chmod(h, 0o700)
+    if orca_profile:
+        if not h.is_dir():
+            raise OSError(f"Orca profile dir {tilde_home(h)} is missing (sign {label} in through Orca, then `account orca-sync`)")
+    else:
+        was_missing = not h.is_dir()
+        h.mkdir(parents=True, exist_ok=True)
+        if was_missing and h.resolve() != (HOME / ".claude").resolve():
+            os.chmod(h, 0o700)
     want_sha = token_digest(tok)
     cur_sha, cur_mint, cur_prob = local_token_info(h)
     effective_mint = cur_mint if (cur_sha == want_sha and cur_mint and cur_mint <= mint_ts) else mint_ts
@@ -380,18 +428,28 @@ def write_local_token(label, row_home, tok, mint_ts):
         wrote = True
     ensure_claude_json(h)
     is_def = h.resolve() == (HOME / ".claude").resolve()
-    added = None
-    if not is_def and not home_wired(h) and (BIN / "account").is_file():
-        added = subprocess.run([sys.executable, str(BIN / "account"), "add", label, "--no-login"],
-                               capture_output=True, text=True, timeout=60)
+    wired, step = None, None
+    try:
+        if is_local_node():
+            core_root = local_core_root()
+            ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
+            if ll and ll.is_file():
+                step = "link-logins"
+                wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        elif not orca_profile and not is_def and not home_wired(h) and (BIN / "account").is_file():
+            step = f"account add {label} --no-login"
+            wired = subprocess.run([sys.executable, str(BIN / "account"), "add", label, "--no-login"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise OSError(f"token written, but `{step}` timed out") from None
     v_sha, v_mint, v_prob = local_token_info(h)
     if v_prob or v_sha != want_sha:
         raise OSError(v_prob or f"{p}: read-back digest mismatch")
-    if added is not None and added.returncode != 0:
+    if wired is not None and wired.returncode != 0:
         # the token stands, the home is not wired (no hooks, no links): a fail, never "delivered"; the next
         # delivery retries the add until home_wired holds (the landing review)
-        last = ((added.stderr or added.stdout or "").strip().splitlines() or ["no output"])[-1]
-        raise OSError(f"token written, but `account add {label} --no-login` exited {added.returncode}: {last}")
+        last = ((wired.stderr or wired.stdout or "").strip().splitlines() or ["no output"])[-1]
+        raise OSError(f"token written, but `{step}` exited {wired.returncode}: {last}")
     return "delivered" if wrote else "ok", v_mint
 
 
@@ -403,17 +461,23 @@ req = json.loads(sys.stdin.read())
 mode = req["mode"]
 kind = req["kind"]
 label = req["label"]
-rel_home = req["home"]
+via = req.get("via") or ""
+rel_home = req.get("home") or ""
 want_sha = req["sha256"]
 mint_ts = float(req["mint_ts"])
 
 HOME = Path.home()
 CFG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
-h = HOME / rel_home[2:] if rel_home.startswith("~/") else Path(rel_home).expanduser()
-p = h / ".oauth-token"
 
-def fail(msg, code=1):
-    print(json.dumps({"ok": False, "error": msg}))
+def tilde(path):
+    pt = Path(path).expanduser()
+    try:
+        return "~/" + str(pt.relative_to(HOME))
+    except ValueError:
+        return str(pt)
+
+def fail(msg, status="fail", code=1):
+    print(json.dumps({"ok": False, "status": status, "error": msg}))
     sys.exit(code)
 
 fence_p = CFG / "wharf-runs" / "node" / "logins"
@@ -428,26 +492,85 @@ if kind == "node" or (sys.platform.startswith("linux") and fence_p.exists()):
         print(json.dumps({"ok": True, "status": "skipped", "why": f"not in {fence_p}"}))
         sys.exit(0)
 
+orca_profile = False
+if via == "orca":
+    if kind == "node":
+        walk_p = CFG / "lighthouse" / "accounts.json"
+        kept_p = CFG / "lighthouse" / ".accounts.json.node"
+        if walk_p.is_symlink() and kept_p.is_file():
+            walk_p = kept_p
+        miss_st = "owed" if mode in ("check", "dry-run") else "fail"
+        if not walk_p.is_file():
+            fail(f"the node's walk ({tilde(walk_p)}) is missing — sign in on the node (`CLAUDE_CONFIG_DIR=<dir> claude auth login`) if fresh, then run `yard-node up --node <node> --label <dir>={label}`", status=miss_st)
+        try:
+            wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            fail(f"the node's walk ({tilde(walk_p)}) does not read ({e})")
+        wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
+        if not isinstance(wrows, list):
+            fail(f"the node's walk ({tilde(walk_p)}) does not read")
+        wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
+                     and x.get("provider", "claude") == "claude"), None)
+        wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
+        if not isinstance(wh, str) or not wh.strip():
+            fail(f"the node's walk ({tilde(walk_p)}) has no home for {label} — sign in on the node (`CLAUDE_CONFIG_DIR=<dir> claude auth login`) if fresh, then run `yard-node up --node <node> --label <dir>={label}`",
+                 status=miss_st)
+        rel_home = wh.strip()
+    else:
+        orca_f = HOME / ".claude" / "account-orca.json"
+        if orca_f.is_symlink() or orca_f.exists():
+            try:
+                synced = json.loads(orca_f.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                fail(f"{tilde(orca_f)} does not read ({e})")
+            if not isinstance(synced, dict):
+                fail(f"{tilde(orca_f)} does not read")
+        else:
+            synced = {}
+        ent = synced.get(label)
+        if ent is None or (isinstance(ent, dict) and ent.get("provider", "claude") != "claude"):
+            print(json.dumps({"ok": True, "status": "skipped",
+                              "why": f"its login is not in Orca here (no {label} in {tilde(orca_f)}; run `account orca-sync` if signed in)"}))
+            sys.exit(0)
+        if not isinstance(ent, dict) or not isinstance(ent.get("home"), str) or not ent["home"].strip():
+            fail(f"{tilde(orca_f)}'s entry for {label} does not read")
+        rel_home = ent["home"].strip()
+        orca_profile = True
+
+if not rel_home:
+    fail("row has no home")
+h = HOME / rel_home[2:] if rel_home.startswith("~/") else Path(rel_home).expanduser()
+tilde_h = tilde(h)
+oauth_name = ".oauth-token"
+p = h / oauth_name
+rel_p = f"{tilde_h}/{oauth_name}"
+if orca_profile:
+    if h.is_symlink():
+        fail(f"{h} is a symlink")
+    if not h.is_dir():
+        fail(f"Orca profile dir {tilde_h} is missing (sign {label} in through Orca, then `account orca-sync`)",
+             status="owed" if mode == "check" else "fail")
+
 def inspect():
     if h.is_symlink():
         return None, None, f"{h} is a symlink"
     try:
         st = p.lstat()
     except FileNotFoundError:
-        return None, None, f"{p} missing"
+        return None, None, f"{rel_p} missing"
     except OSError as e:
-        return None, None, f"{p}: {e.strerror or e}"
+        return None, None, f"{rel_p}: {e.strerror or e}"
     if not stat.S_ISREG(st.st_mode):
-        return None, None, f"{p} is not a regular file"
+        return None, None, f"{rel_p} is not a regular file"
     if st.st_uid != os.getuid():
-        return None, None, f"{p} not owned by uid {os.getuid()}"
-    mode_prob = f"{p} mode {oct(st.st_mode & 0o777)} != 0600" if st.st_mode & 0o077 else None
+        return None, None, f"{rel_p} not owned by uid {os.getuid()}"
+    mode_prob = f"{rel_p} mode {oct(st.st_mode & 0o777)} != 0600" if st.st_mode & 0o077 else None
     try:
         raw = p.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError) as e:
-        return None, None, mode_prob or f"{p}: unreadable ({e})"
+        return None, None, mode_prob or f"{rel_p}: unreadable ({e})"
     if not raw or any(c.isspace() or ord(c) < 32 for c in raw):
-        return None, None, mode_prob or f"{p}: invalid token format"
+        return None, None, mode_prob or f"{rel_p}: invalid token format"
     # a wrong mode alone keeps the digest and mint, so a same-bytes rewrite keeps the earlier mint
     return hashlib.sha256(raw.encode("utf-8")).hexdigest(), st.st_mtime, mode_prob
 
@@ -457,14 +580,19 @@ def walk_note():
     # on a node: a word when its own walk lacks the row (node-up's to write, never this agent's), else None
     if kind != "node":
         return None
+    walk_p = CFG / "lighthouse" / "accounts.json"
+    kept_p = CFG / "lighthouse" / ".accounts.json.node"
+    if walk_p.is_symlink() and kept_p.is_file():
+        walk_p = kept_p
     try:
-        doc = json.loads((CFG / "lighthouse" / "accounts.json").read_text(encoding="utf-8"))
+        doc = json.loads(walk_p.read_text(encoding="utf-8"))
         rows = doc.get("accounts") if isinstance(doc, dict) else None
     except (OSError, ValueError):
         rows = None
-    if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label and x.get("token_secret") for x in rows):
+    if isinstance(rows, list) and any(isinstance(x, dict) and x.get("label") == label
+                                      and x.get("via") != "orca" and x.get("token_secret") for x in rows):
         return None
-    return f"the node's walk has no token row {label}: `yard-node up` from the Mac with --label {rel_home}={label} writes it"
+    return f"the node's walk has no token row {label}: `yard-node up` from the Mac with --label {tilde_h}={label} writes it"
 
 def wired_here():
     # as the local road's home_wired: the skills link and the first-start keys only `account add` writes
@@ -484,30 +612,40 @@ except (OSError, IndexError):
 core_root = Path(core_line).expanduser() if core_line else None
 
 def add_owed():
-    # a peer's home a delivery would still `account add` (its tool here, not the default home): the check says so
+    # a peer's home a delivery would still `account add` (its tool here, not the default home, never Orca's): the check says so
     acct = core_root / "modules" / "lighthouse" / "bin" / "account" if core_root else None
-    return (kind != "node" and acct is not None and acct.is_file() and h.is_dir()
+    return (kind != "node" and not orca_profile and acct is not None and acct.is_file() and h.is_dir()
             and h.resolve() != (HOME / ".claude").resolve() and not wired_here())
 
 if mode == "check":
     late_mint = prob is None and cur_sha == want_sha and cur_mint > mint_ts
     unwired = prob is None and cur_sha == want_sha and not late_mint and add_owed()
     ok = prob is None and cur_sha == want_sha and not late_mint and not unwired
-    why = prob or ("digest differs from vault" if cur_sha != want_sha else
-                   "mint timestamp is later than vault" if late_mint else
-                   "home not wired (account add)" if unwired else "ok")
-    print(json.dumps({"ok": ok, "status": "ok" if ok else "owed", "why": why, "mint_ts": cur_mint, "note": walk_note()}))
+    why = prob or (f"{rel_p}: digest differs from vault" if cur_sha != want_sha else
+                   f"{rel_p}: mint timestamp is later than vault" if late_mint else
+                   f"{tilde_h}: home not wired (account add)" if unwired else
+                   f"{rel_p}: mode 0600")
+    print(json.dumps({"ok": ok, "status": "ok" if ok else "owed", "home": tilde_h, "why": why,
+                      "mint_ts": cur_mint, "note": walk_note()}))
     sys.exit(0 if ok else 1)
+
+if mode == "dry-run":
+    eff_mint = cur_mint if (cur_sha == want_sha and cur_mint and cur_mint <= mint_ts) else mint_ts
+    need = prob is not None or cur_sha != want_sha or cur_mint > mint_ts or add_owed()
+    print(json.dumps({"ok": True, "status": "would-deliver" if need else "ok", "home": tilde_h,
+                      "mint_ts": eff_mint, "note": walk_note()}))
+    sys.exit(0)
 
 tok = base64.b64decode(req["token_b64"].encode("ascii")).decode("utf-8")
 if hashlib.sha256(tok.encode("utf-8")).hexdigest() != want_sha:
     fail("payload digest mismatch")
 if h.is_symlink():
     fail(f"{h} is a symlink")
-was_missing = not h.is_dir()
-h.mkdir(parents=True, exist_ok=True)
-if was_missing and h.resolve() != (HOME / ".claude").resolve():
-    os.chmod(h, 0o700)
+if not orca_profile:
+    was_missing = not h.is_dir()
+    h.mkdir(parents=True, exist_ok=True)
+    if was_missing and h.resolve() != (HOME / ".claude").resolve():
+        os.chmod(h, 0o700)
 eff_mint = cur_mint if (cur_sha == want_sha and cur_mint and cur_mint <= mint_ts) else mint_ts
 wrote = False
 if prob is not None or cur_sha != want_sha or cur_mint > mint_ts:
@@ -555,13 +693,13 @@ try:
         ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
         if ll and ll.is_file():
             step = "link-logins"
-            wired = subprocess.run(["sh", str(ll)], capture_output=True, text=True, timeout=60)
+            wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     else:
         acct = core_root / "modules" / "lighthouse" / "bin" / "account" if core_root else None
         if add_owed():
             step = f"account add {label} --no-login"
             wired = subprocess.run([sys.executable, str(acct), "add", label, "--no-login"],
-                                   capture_output=True, text=True, timeout=60)
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 except subprocess.TimeoutExpired:
     fail(f"token written, but `{step}` timed out")
 
@@ -572,7 +710,7 @@ if wired is not None and wired.returncode != 0:
     # the token stands, the home is not wired: a fail, never "delivered" (the landing review)
     last = ((wired.stderr or wired.stdout or "").strip().splitlines() or ["no output"])[-1]
     fail(f"token written, but `{step}` exited {wired.returncode}: {last}")
-print(json.dumps({"ok": True, "status": "delivered" if wrote else "ok", "mint_ts": v_mint, "note": walk_note()}))
+print(json.dumps({"ok": True, "status": "delivered" if wrote else "ok", "home": tilde_h, "mint_ts": v_mint, "note": walk_note()}))
 """
 
 
@@ -580,7 +718,7 @@ def tilde_home(raw_home):
     s = str(raw_home or "").strip()
     if s.startswith("~/"):
         return s
-    p = Path(s).expanduser()
+    p = expand_home(s)
     try:
         return "~/" + str(p.relative_to(HOME))
     except ValueError:
@@ -633,12 +771,77 @@ def ssh_cmd(alias):
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias]
 
 
+def resolve_local_home(r):
+    """→ (home_str_or_None, why_or_None, hard_error, orca_profile) for row r on this host."""
+    label = r["label"]
+    local_node = is_local_node()
+    if local_node:
+        fence_p = CONFIG / "wharf-runs" / "node" / "logins"
+        if not fence_p.is_file():
+            return None, f"node fence {fence_p} missing", True, False
+        try:
+            fenced = {ln.strip() for ln in fence_p.read_text(encoding="utf-8").splitlines() if ln.strip()}
+        except OSError as e:
+            return None, f"node fence {fence_p}: {e.strerror or e}", True, False
+        if label not in fenced:
+            return None, f"not in {fence_p}", False, False
+    if r.get("via") != "orca":
+        raw = r.get("home")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "row has no home", True, False
+        return raw.strip(), None, False, False
+    if local_node:
+        walk_p = CONFIG / "lighthouse" / "accounts.json"
+        kept_p = CONFIG / "lighthouse" / ".accounts.json.node"
+        if walk_p.is_symlink() and kept_p.is_file():
+            walk_p = kept_p
+        if not walk_p.is_file():
+            return None, f"the node's walk ({tilde_home(walk_p)}) is missing — sign in on the node (`CLAUDE_CONFIG_DIR=<dir> claude auth login`) if fresh, then run `yard-node up --node <node> --label <dir>={label}`", "owed", False
+        try:
+            wdoc = json.loads(walk_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return None, f"the node's walk ({tilde_home(walk_p)}) does not read ({e})", True, False
+        wrows = wdoc.get("accounts") if isinstance(wdoc, dict) else None
+        if not isinstance(wrows, list):
+            return None, f"the node's walk ({tilde_home(walk_p)}) does not read", True, False
+        wrow = next((x for x in wrows if isinstance(x, dict) and x.get("label") == label
+                     and x.get("provider", "claude") == "claude"), None)
+        wh = wrow.get("home") if isinstance(wrow, dict) and wrow.get("via") != "orca" else None
+        if not isinstance(wh, str) or not wh.strip():
+            return None, f"the node's walk ({tilde_home(walk_p)}) has no home for {label} — sign in on the node (`CLAUDE_CONFIG_DIR=<dir> claude auth login`) if fresh, then run `yard-node up --node <node> --label <dir>={label}`", "owed", False
+        return wh.strip(), None, False, False
+    orca_f = Path(os.environ.get("ACCOUNT_ORCA_FILE") or HOME / ".claude" / "account-orca.json").expanduser()
+    if orca_f.is_symlink() or orca_f.exists():
+        try:
+            synced = json.loads(orca_f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return None, f"{tilde_home(orca_f)} does not read ({e})", True, True
+        if not isinstance(synced, dict):
+            return None, f"{tilde_home(orca_f)} does not read", True, True
+    else:
+        synced = {}
+    ent = synced.get(label)
+    if ent is None or (isinstance(ent, dict) and ent.get("provider", "claude") != "claude"):
+        return None, f"its login is not in Orca here (no {label} in {tilde_home(orca_f)}; run `account orca-sync` if signed in)", False, True
+    if not isinstance(ent, dict) or not isinstance(ent.get("home"), str) or not ent["home"].strip():
+        return None, f"{tilde_home(orca_f)}'s entry for {label} does not read", True, True
+    raw_dir = ent["home"].strip()
+    h = HOME / raw_dir[2:] if raw_dir.startswith("~/") else Path(raw_dir).expanduser()
+    if h.is_symlink():
+        return None, f"{h} is a symlink", True, True
+    if not h.is_dir():
+        return None, f"Orca profile dir {tilde_home(h)} is missing (sign {label} in through Orca, then `account orca-sync`)", True, True
+    return str(h), None, False, True
+
+
 def run_remote(alias, kind, mode, label, row, tok, want_sha, mint_ts):
+    via_orca = row.get("via") == "orca"
     payload = {
         "mode": mode,
         "kind": kind,
         "label": label,
-        "home": tilde_home(row.get("home")),
+        "via": "orca" if via_orca else "",
+        "home": "" if via_orca else tilde_home(row.get("home")),
         "sha256": want_sha,
         "mint_ts": mint_ts,
     }
@@ -648,9 +851,10 @@ def run_remote(alias, kind, mode, label, row, tok, want_sha, mint_ts):
     # and a plain ssh login lacks the login's .local/bin, where `claude` lives, which `account add` reads its version from
     # (lighthouse AGENTS.md; account's own peer legs prepend it the same way)
     cmd = ssh_cmd(alias) + ['PATH="$HOME/.local/bin:$PATH" python3 -c ' + shlex.quote(REMOTE_AGENT)]
+    env = {k: v for k, v in os.environ.items() if k not in ("ACCOUNTS_FILE", "ACCOUNT_ORCA_FILE")}
     try:
         # past the far agent's own 60 s `account add` and link-logins, so a slow one is never cut mid-way
-        r = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=150)
+        r = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, timeout=150, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "status": "fail", "why": f"ssh {alias}: {e}"}
     out = (r.stdout or "").strip().splitlines()
@@ -661,9 +865,10 @@ def run_remote(alias, kind, mode, label, row, tok, want_sha, mint_ts):
         ans = None
     if isinstance(ans, dict):
         if not ans.get("ok"):
-            return {"ok": False, "status": ans.get("status") or "fail", "why": ans.get("error") or ans.get("why") or "failed"}
-        return {"ok": True, "status": ans.get("status") or "ok", "why": ans.get("why") or "ok", "mint_ts": ans.get("mint_ts"),
-                "note": ans.get("note")}
+            return {"ok": False, "status": ans.get("status") or "fail", "home": ans.get("home"),
+                    "why": ans.get("error") or ans.get("why") or "failed", "note": ans.get("note")}
+        return {"ok": True, "status": ans.get("status") or "ok", "home": ans.get("home"), "why": ans.get("why") or "ok",
+                "mint_ts": ans.get("mint_ts"), "note": ans.get("note")}
     err = (r.stderr or r.stdout or "").strip().splitlines()
     return {"ok": False, "status": "fail", "why": f"ssh {alias}: {err[-1][:160] if err else f'exit {r.returncode}'}"}
 
@@ -697,79 +902,111 @@ def fmt_date(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%d")
 
 
+def process_local_target(label, tname, loc_home, loc_why, loc_hard, orca_prof, tok, want_sha, mint_ts, src_desc, args):
+    """→ (result_dict, new_mint_ts, is_bad) for the local target."""
+    if loc_home is None:
+        if not loc_hard and (not args.label or (not args.local_only and not args.host)):
+            return {"label": label, "host": tname, "status": "skipped", "source": src_desc,
+                    "sha256_prefix": want_sha[:12], "why": loc_why}, mint_ts, False
+        st = "owed" if ((args.check and loc_hard) or (args.dry_run and loc_hard == "owed")) else "fail"
+        return {"label": label, "host": tname, "status": st, "source": src_desc,
+                "sha256_prefix": want_sha[:12], "why": loc_why}, mint_ts, True
+    thome = tilde_home(loc_home)
+    note = local_walk_note(label, thome)
+    note_s = f" — {note}" if note else ""
+    loc_sha, loc_mint, loc_prob = local_token_info(loc_home)
+    ends_ts = mint_ts + 365 * 86400
+    if args.check:
+        late_mint = loc_prob is None and loc_sha == want_sha and loc_mint > mint_ts
+        unwired = loc_prob is None and loc_sha == want_sha and not late_mint and add_owed(loc_home, orca_prof)
+        ok = loc_prob is None and loc_sha == want_sha and not late_mint and not unwired
+        why = loc_prob or (f"{thome}/{OAUTH_FILE}: digest differs from vault" if loc_sha != want_sha
+                           else f"{thome}/{OAUTH_FILE}: mint timestamp is later than vault" if late_mint
+                           else f"{thome}: home not wired (account add)" if unwired
+                           else f"{thome}/{OAUTH_FILE} (mode 0600, minted {fmt_date(loc_mint)}, ends {fmt_date((loc_mint or mint_ts) + 365 * 86400)})")
+        return {"label": label, "host": tname, "status": "ok" if ok else "owed", "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12], "why": why + note_s}, mint_ts, not ok
+    if args.dry_run:
+        need = loc_prob is not None or loc_sha != want_sha or loc_mint > mint_ts or add_owed(loc_home, orca_prof)
+        return {"label": label, "host": tname, "status": "would-deliver" if need else "ok", "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12],
+                "why": f"{thome}/{OAUTH_FILE} (0600, ends {fmt_date(ends_ts)}){note_s}"}, mint_ts, False
+    try:
+        st_word, v_mint = write_local_token(label, loc_home, tok, mint_ts, orca_profile=orca_prof)
+        new_mint = min(mint_ts, v_mint) if v_mint else mint_ts
+        return {"label": label, "host": tname, "status": st_word, "home": thome,
+                "source": src_desc, "sha256_prefix": want_sha[:12],
+                "why": f"{thome}/{OAUTH_FILE} (0600, ends {fmt_date(v_mint + 365 * 86400)}){note_s}"}, new_mint, False
+    except (OSError, ValueError, subprocess.SubprocessError) as e:   # a torn .claude.json, a slow add
+        return {"label": label, "host": tname, "status": "fail", "why": f"{type(e).__name__}: {e}"}, mint_ts, True
+
+
 def process_row(r, targets, args):
     """→ (results_list, had_failure) for one token_secret registry row."""
     label = r["label"]
-    raw_home = r.get("home")
-    if not isinstance(raw_home, str) or not raw_home.strip():
+    if r.get("via") != "orca" and (not isinstance(r.get("home"), str) or not r["home"].strip()):
         return [{"label": label, "host": "-", "status": "fail", "why": "row has no home"}], True
+    loc_home, loc_why, loc_hard, orca_prof = resolve_local_home(r)
     try:
         tok, secret_mint, src_desc = resolve_secret(label, r.get("token_secret"))
     except ValueError as e:
         return [{"label": label, "host": "-", "status": "fail", "why": str(e)}], True
     want_sha = token_digest(tok)
-    loc_sha, loc_mint, loc_prob = local_token_info(raw_home)
+    loc_sha, loc_mint, _ = local_token_info(loc_home) if loc_home else (None, None, loc_why)
     mint_ts = loc_mint if (loc_sha == want_sha and loc_mint and loc_mint < secret_mint) else secret_mint
-    ends_ts = mint_ts + 365 * 86400
     out, bad = [], False
+    rmode = "check" if args.check else ("dry-run" if args.dry_run else "deliver")
 
     for tname, tkind, talias, tfence in targets:
         if tkind == "node" and tfence is not None and label not in tfence:
-            if args.host:
-                bad = True
-                out.append({"label": label, "host": tname, "status": "fail",
-                            "why": f"{label} is not in wharf-runs/nodes/{tname}/logins"})
-            else:
-                out.append({"label": label, "host": tname, "status": "skipped",
-                            "why": f"not in wharf-runs/nodes/{tname}/logins"})
+            fail_here = bool(args.host and args.label)
+            st = "fail" if fail_here else "skipped"
+            bad = bad or fail_here
+            out.append({"label": label, "host": tname, "status": st,
+                        "why": f"{label + ' is ' if fail_here else ''}not in wharf-runs/nodes/{tname}/logins"})
             continue
         if tkind == "local":
-            if args.check:
-                late_mint = loc_prob is None and loc_sha == want_sha and loc_mint > mint_ts
-                unwired = loc_prob is None and loc_sha == want_sha and not late_mint and add_owed(raw_home)
-                ok = loc_prob is None and loc_sha == want_sha and not late_mint and not unwired
-                why = loc_prob or ("digest differs from vault" if loc_sha != want_sha
-                                   else "mint timestamp is later than vault" if late_mint
-                                   else "home not wired (account add)" if unwired
-                                   else f"mode 0600, minted {fmt_date(loc_mint)}, ends {fmt_date((loc_mint or mint_ts) + 365 * 86400)}")
-                bad = bad or not ok
-                out.append({"label": label, "host": tname, "status": "ok" if ok else "owed",
-                            "source": src_desc, "sha256_prefix": want_sha[:12], "why": why})
-            elif args.dry_run:
-                need = loc_prob is not None or loc_sha != want_sha or loc_mint > mint_ts or add_owed(raw_home)
-                out.append({"label": label, "host": tname, "status": "would-deliver" if need else "ok",
-                            "source": src_desc, "sha256_prefix": want_sha[:12],
-                            "why": f"{tilde_home(raw_home)}/{OAUTH_FILE} (0600, ends {fmt_date(ends_ts)})"})
-            else:
-                try:
-                    st_word, v_mint = write_local_token(label, raw_home, tok, mint_ts)
-                    mint_ts = min(mint_ts, v_mint) if v_mint else mint_ts
-                    out.append({"label": label, "host": tname, "status": st_word,
-                                "source": src_desc, "sha256_prefix": want_sha[:12],
-                                "why": f"{tilde_home(raw_home)}/{OAUTH_FILE} (0600, ends {fmt_date(v_mint + 365 * 86400)})"})
-                except (OSError, ValueError, subprocess.SubprocessError) as e:   # a torn .claude.json, a slow add
-                    bad = True
-                    out.append({"label": label, "host": tname, "status": "fail", "why": f"{type(e).__name__}: {e}"})
+            item, mint_ts, lbad = process_local_target(
+                label, tname, loc_home, loc_why, loc_hard, orca_prof, tok, want_sha, mint_ts, src_desc, args)
+            bad = bad or lbad
+            out.append(item)
             continue
-        if args.dry_run:
-            out.append({"label": label, "host": tname, "status": "would-deliver",
-                        "source": src_desc, "sha256_prefix": want_sha[:12],
-                        "why": f"via ssh {talias} → {tilde_home(raw_home)}/{OAUTH_FILE} (0600, ends {fmt_date(ends_ts)})"})
-            continue
-        ans = run_remote(talias, tkind, "check" if args.check else "deliver",
-                         label, r, tok, want_sha, mint_ts)
+        ans = run_remote(talias, tkind, rmode, label, r, tok if rmode == "deliver" else None, want_sha, mint_ts)
         if not ans["ok"]:
             bad = True
-            out.append({"label": label, "host": tname, "status": ans["status"],
+            why = ans["why"] + (f" — {ans['note']}" if ans.get("note") else "")
+            item = {"label": label, "host": tname, "status": ans["status"],
+                    "source": src_desc, "sha256_prefix": want_sha[:12], "why": why}
+            if ans.get("home"):
+                item["home"] = ans["home"]
+            out.append(item)
+            continue
+        if ans["status"] == "skipped" and args.host and args.label:
+            bad = True
+            out.append({"label": label, "host": tname, "status": "fail",
                         "source": src_desc, "sha256_prefix": want_sha[:12], "why": ans["why"]})
+            continue
+        rhome = ans.get("home") or (tilde_home(r.get("home")) if r.get("home") else "?")
+        rmint = ans.get("mint_ts") or mint_ts
+        if ans["status"] == "skipped":
+            why = ans["why"]
+        elif args.check:
+            why = (f"{rhome}/{OAUTH_FILE} (mode 0600, minted {fmt_date(ans.get('mint_ts'))}, ends {fmt_date(rmint + 365 * 86400)})"
+                   if ans["status"] == "ok" else ans["why"])
+        elif args.dry_run:
+            why = f"via ssh {talias} → {rhome}/{OAUTH_FILE} (0600, ends {fmt_date(rmint + 365 * 86400)})"
         else:
-            rmint = ans.get("mint_ts") or mint_ts
-            why = ans["why"] if ans["status"] == "skipped" or args.check else (
-                f"{tilde_home(raw_home)}/{OAUTH_FILE} (0600, ends {fmt_date(rmint + 365 * 86400)})")
-            if ans.get("note"):
-                why += f" — {ans['note']}"
-            out.append({"label": label, "host": tname, "status": ans["status"],
-                        "source": src_desc, "sha256_prefix": want_sha[:12], "why": why})
+            why = f"{rhome}/{OAUTH_FILE} (0600, ends {fmt_date(rmint + 365 * 86400)})"
+        if ans.get("note"):
+            why += f" — {ans['note']}"
+        item = {"label": label, "host": tname, "status": ans["status"],
+                "source": src_desc, "sha256_prefix": want_sha[:12], "why": why}
+        if ans.get("home"):
+            item["home"] = ans["home"]
+        out.append(item)
+    if args.label and out and not bad and all(it["status"] == "skipped" for it in out):
+        bad = True
+        out[0]["status"] = "owed" if args.check else "fail"
     return out, bad
 
 

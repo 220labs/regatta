@@ -6177,6 +6177,366 @@ rm -f "$TK/usage-probe.json"
 check "$(ACCOUNT_BUDGETS="$T/tok-budgets.json" TENANTS_FILE="$T/tok-tenants.json" AK pick --repo owned-app --json) $(tok_field "['account']")" \
   "0 main" "at 30% of its week, seat-tok is refused for the owner tenant's repo (30% hard week ceiling) and pick moves to main"
 has "$T/out" "week 30% ≥ 30%" "…naming the 30% week ceiling refusal"
+# via: orca token-backed Claude login: per-host dir resolution (Orca profile on Macs, walk home on nodes),
+# never account add on Orca profiles, --check/--dry-run dir or no-home reporting, and OAuth fallback before delivery
+ORCA_LOC="$T/orca-loc"; ORCA_PEER="$T/peer-mac/.claude-orca-prof"
+mkdir -p "$ORCA_LOC" "$ORCA_PEER" "$T/peer-mac/.claude" "$T/peer-two/.claude" "$T/peer-two/.config/regatta" \
+  "$T/node-nowalk/.config/regatta/wharf-runs/node" "$T/node-nowalk/.config/regatta/lighthouse"
+python3 -c 'import json,sys; json.dump({"TOK1": sys.argv[1], "TOK1_MINTED": "2026-09-07T19:00:00Z"}, open(sys.argv[2], "w"))' "$TOKVAL" "$HOME/projects/privy/_secrets/claude.json"
+printf '{"seat-orca": {"home": "%s", "orca_id": "oid-loc"}}\n' "$ORCA_LOC" > "$T/orca-loc-map.json"
+printf '{"seat-orca": {"home": "%s", "orca_id": "oid-peer"}}\n' "$ORCA_PEER" > "$T/peer-mac/.claude/account-orca.json"
+printf '{}\n' > "$T/peer-two/.claude/account-orca.json"
+printf '{"accounts": [{"label": "seat-orca", "provider": "claude", "home": "~/.claude-orca-node"}]}\n' > "$T/node-fenced/.config/regatta/lighthouse/.accounts.json.node"
+ln -sf "$T/accounts.orca-tok.json" "$T/node-fenced/.config/regatta/lighthouse/accounts.json"
+printf '{"accounts": []}\n' > "$T/node-nowalk/.config/regatta/lighthouse/accounts.json"
+printf 'seat-orca\n' > "$T/node-fenced/.config/regatta/wharf-runs/node/logins"
+printf 'seat-orca\n' > "$T/node-nowalk/.config/regatta/wharf-runs/node/logins"
+cat > "$T/accounts.orca-tok.json" <<'EOF'
+{"accounts": [
+  {"label": "seat-orca", "provider": "claude", "via": "orca", "token_secret": "s.json",
+   "rules": {"week_max": 70, "window_max": 50}},
+  {"label": "main", "provider": "claude", "home": "~/.claude", "primary": true,
+   "rules": {"week_max": 95, "window_max": 80}}],
+ "capabilities": {}}
+EOF
+sed 's/"s.json"/"claude.json:TOK1"/' "$T/accounts.orca-tok.json" > "$T/accounts.orca-tok2.json" && mv "$T/accounts.orca-tok2.json" "$T/accounts.orca-tok.json"
+mkdir -p "$(cfg_own wharf-runs/nodes/box-a)" "$(cfg_own wharf-runs/nodes/box-b)" "$(cfg_own wharf-runs/nodes/box-c)"
+printf 'peerbox:peerbox-ssh\npeertwo:peertwo-ssh\n' > "$(cfg_own wharf-runs/ssh)"
+echo "agent@box-a-ssh" > "$(cfg_own wharf-runs/nodes/box-a/ssh)"
+printf 'seat-orca\n' > "$(cfg_own wharf-runs/nodes/box-a/logins)"
+echo "agent@box-b-ssh" > "$(cfg_own wharf-runs/nodes/box-b/ssh)"
+printf 'main\n' > "$(cfg_own wharf-runs/nodes/box-b/logins)"
+echo "agent@box-c-ssh" > "$(cfg_own wharf-runs/nodes/box-c/ssh)"
+printf 'seat-orca\n' > "$(cfg_own wharf-runs/nodes/box-c/logins)"
+cat > "$T/orca-tok-ssh" <<'EOF'
+#!/bin/sh
+echo "ssh $*" >> "$T_TOK_SSH_CALLS"
+host="$1"; shift
+case "$host" in
+  peerbox-ssh) H="$T_TOK_PEER" ;;
+  peertwo-ssh) H="$T_TOK_PEER2" ;;
+  agent@box-a-ssh) H="$T_TOK_NODE_A" ;;
+  agent@box-c-ssh) H="$T_TOK_NODE_C" ;;
+  *) exit 99 ;;
+esac
+HOME="$H" REGATTA_CONFIG="$H/.config/regatta" exec sh -c "$*"
+EOF
+chmod +x "$T/orca-tok-ssh"
+OAT() { ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop \
+  T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_PEER2="$T/peer-two" T_TOK_NODE_A="$T/node-fenced" T_TOK_NODE_C="$T/node-nowalk" \
+  ACCOUNT_SSH="$T/orca-tok-ssh" python3 "$B/account-tokens" "$@" > "$T/out" 2>&1; echo $?; }
+OAK() { ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop \
+  python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+# OAuth fallback before delivery: Orca profile dir has its own OAuth sign-in, no .oauth-token yet
+echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$ORCA_LOC/.claude.json"
+echo '{"claudeAiOauth": {"accessToken": "oa", "refreshToken": "or"}}' > "$ORCA_LOC/.credentials.json"
+echo "g@example.com" > "$ORCA_LOC/stub-login"
+tok_use "$ORCA_LOC" "10 10"
+echo '{"logins": {"seat-orca": {"email": "g@example.com", "macs": ["laptop"]}, "main": {"email": "m@example.com", "macs": ["laptop"]}}}' > "$T/orca-tok-logins.json"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']") $(tok_fx "'token_file' in d or 'token_login' in d")" \
+  "0 seat-orca False" "before token delivery, pick chooses via: orca token row on its dir's own OAuth sign-in without token_file"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK env seat-orca) $(grep -c 'CLAUDE_CODE_OAUTH_TOKEN' "$T/out")" "0 0" \
+  "…account env sets CLAUDE_CONFIG_DIR alone while running on OAuth fallback"
+check "$(PATH="$T/tokbin:$PATH" ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK run seat-orca -p hi) $(cat "$T/out")" \
+  "0 dir=[$ORCA_LOC] len=[0] match=[no] args=[-p hi]" "…account run starts on the Orca dir's own OAuth sign-in"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK check)" 1 "…while account check still flags .oauth-token delivery as owed"
+has "$T/out" "OAuth fallback active (.oauth-token owed)" "…naming the OAuth fallback and owed token"
+# If the Orca dir's OAuth sign-in belongs to another account than logins.json expects, fallback still refuses
+echo '{"oauthAccount": {"accountUuid": "u-wrong-9999", "emailAddress": "other@example.com"}}' > "$ORCA_LOC/.claude.json"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']")" "0 main" \
+  "OAuth fallback still enforces the login guard and refuses another account's OAuth sign-in"
+echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$ORCA_LOC/.claude.json"
+# During OAuth fallback, _probe_logged_out reports a claude auth status no-answer and prescribes token delivery, never setup-token
+touch "$ORCA_LOC/logged-out.json"
+cat > "$T/tok-fb-lo.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+reg = m.load_registry()
+r = [x for x in reg["accounts"] if x["label"] == "seat-orca"][0]
+m.auth_status = lambda a: None
+ok, why, _ = m._probe_logged_out(r)
+print(ok, "`claude auth status` gave no answer" in why, "deliver its token:" in why, "setup-token" in why)
+PY
+check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" ACCOUNT_LOGINS="$T/orca-tok-logins.json" python3 "$T/tok-fb-lo.py" "$B/account")" \
+  "False True True False" "_probe_logged_out during OAuth fallback reports claude auth status no-answer and prescribes token delivery, never setup-token"
+rm -f "$ORCA_LOC/logged-out.json" "$T/tok-fb-lo.py"
+# A fenced node whose walk lacks a home for the via: orca label is reported as owed, never guessed
+: > "$T/tok-ssh.calls"
+check "$(OAT --dry-run --label seat-orca)" 1 "a fenced node whose walk has no home for seat-orca fails dry-run rather than guessing a dir"
+has "$T/out" "seat-orca@box-c: owed" "…box-c marked owed"
+has "$T/out" "has no home for seat-orca" "…naming why box-c has no dir"
+has "$T/out" "claude auth login" "…missing-walk hint tells a fresh node dir to run claude auth login first"
+has "$T/out" "yard-node up --node <node> --label <dir>=seat-orca" "…and prescribes labelled yard-node up"
+rm_own "$(cfg_own wharf-runs/nodes/box-c)"
+# Dry-run across local Orca dir, peer Mac with Orca dir, peer Mac without Orca login, fenced node with walk home, unfenced node
+: > "$T/tok-ssh.calls"
+check "$(OAT --dry-run --label seat-orca)" 0 "account-tokens --dry-run --label seat-orca succeeds across fleet"
+has "$T/out" "seat-orca@laptop: would-deliver — $ORCA_LOC/.oauth-token" "…dry-run names this Mac's Orca profile dir"
+has "$T/out" "seat-orca@peerbox: would-deliver — via ssh peerbox-ssh → ~/.claude-orca-prof/.oauth-token" "…dry-run names peer Mac's own Orca profile dir"
+has "$T/out" "seat-orca@peertwo: skipped — its login is not in Orca here" "…dry-run explains why peer Mac without Orca login has no dir"
+has "$T/out" "seat-orca@box-a: would-deliver — via ssh agent@box-a-ssh → ~/.claude-orca-node/.oauth-token" "…dry-run names fenced node's walk home"
+has "$T/out" "the node's walk has no token row seat-orca" "…walk_note follows .accounts.json.node symlink fallback and ignores Mac via: orca row"
+has "$T/out" "seat-orca@box-b: skipped — not in wharf-runs/nodes/box-b/logins" "…dry-run explains why unfenced node is skipped"
+hasnt "$T/tok-ssh.calls" "$TOKVAL" "…dry-run never sends secret bytes over ssh"
+hasnt "$T/out" "$TOKVAL" "…nor prints the secret"
+check "$(if test -e "$ORCA_LOC/.oauth-token" || test -e "$ORCA_PEER/.oauth-token" || test -e "$T/node-fenced/.claude-orca-node/.oauth-token"; then echo 0; else echo 1; fi)" 1 \
+  "…dry-run writes nothing anywhere"
+# --check before delivery names each host's dir or why it has none
+check "$(OAT --check --label seat-orca)" 1 "account-tokens --check --label seat-orca before delivery: exit 1"
+has "$T/out" "seat-orca@laptop: owed — $ORCA_LOC/.oauth-token missing" "…check names this Mac's missing file"
+has "$T/out" "seat-orca@peerbox: owed — ~/.claude-orca-prof/.oauth-token missing" "…check names peer Mac's missing file"
+has "$T/out" "seat-orca@peertwo: skipped — its login is not in Orca here" "…check explains peer Mac with no Orca login"
+has "$T/out" "seat-orca@box-a: owed — ~/.claude-orca-node/.oauth-token missing" "…check names fenced node's missing file"
+has "$T/out" "the node's walk has no token row seat-orca" "…check preserves walk_note when remote status is owed"
+check "$(OAT --check --json --label seat-orca) $(python3 -c "import json; d = json.load(open('$T/out'))['results']; b = [x for x in d if x['host']=='box-a'][0]; print(b.get('home'), 'no token row seat-orca' in b.get('why',''))")" \
+  "1 ~/.claude-orca-node True" "…check --json keeps remote home and walk_note when remote ok is false"
+# Explicit --host with --label on a peer Mac without the Orca login or an unfenced node fails, while unscoped --local / --host skips
+check "$(OAT --check --label seat-orca --host peertwo)" 1 "--host peertwo with --label fails when seat-orca is not in Orca there"
+has "$T/out" "seat-orca@peertwo: fail — its login is not in Orca here" "…marked fail under explicit --label --host"
+check "$(OAT --check --label seat-orca --host box-b)" 1 "--host box-b with --label fails when seat-orca is not in box-b's fence"
+has "$T/out" "seat-orca@box-b: fail — seat-orca is not in wharf-runs/nodes/box-b/logins" "…marked fail on unfenced node under explicit --label --host"
+printf '{}\n' > "$T/orca-empty-map.json"
+mkdir -p "$T/peer-two/.claude-acct-tok"
+printf '%s\n' "$TOKVAL" > "$T/peer-two/.claude-acct-tok/.oauth-token"; chmod 600 "$T/peer-two/.claude-acct-tok/.oauth-token"
+python3 -c 'import os,sys; t = int(sys.argv[2]); os.utime(sys.argv[1], (t,t))' "$T/peer-two/.claude-acct-tok/.oauth-token" "$MINT_EP"
+echo '{"hasCompletedOnboarding": true, "claudeInChromeDefaultEnabled": false, "lastOnboardingVersion": "2.1.0", "numStartups": 1}' > "$T/peer-two/.claude-acct-tok/.claude.json"
+python3 - "$T/accounts.orca-tok.json" "$T/accounts.orca-mix.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["accounts"].insert(0, {"label": "seat-tok", "provider": "claude", "home": "~/.claude-acct-tok", "token_secret": d["accounts"][0]["token_secret"]})
+json.dump(d, open(sys.argv[2], "w"))
+PY
+OMIX() { ACCOUNTS_FILE="$T/accounts.orca-mix.json" ACCOUNT_ORCA_FILE="$T/orca-empty-map.json" ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop \
+  T_TOK_SSH_CALLS="$T/tok-ssh.calls" T_TOK_PEER="$T/peer-mac" T_TOK_PEER2="$T/peer-two" T_TOK_NODE_A="$T/node-fenced" T_TOK_NODE_C="$T/node-nowalk" \
+  ACCOUNT_SSH="$T/orca-tok-ssh" python3 "$B/account-tokens" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(OMIX --check --local)" 0 "unscoped --check --local succeeds when a via: orca row is absent from Orca on this Mac"
+has "$T/out" "seat-orca@laptop: skipped — its login is not in Orca here" "…unscoped --check --local marks absent via: orca row skipped"
+check "$(OMIX --dry-run --local)" 0 "unscoped --dry-run --local succeeds when a via: orca row is absent from Orca on this Mac"
+has "$T/out" "seat-orca@laptop: skipped — its login is not in Orca here" "…unscoped --dry-run --local marks absent via: orca row skipped"
+check "$(OMIX --check --host peertwo)" 0 "unscoped --check --host peertwo succeeds when via: orca row is absent on peertwo"
+has "$T/out" "seat-tok@peertwo: ok" "…wired fixed-home row checked ok on peertwo"
+has "$T/out" "seat-orca@peertwo: skipped — its login is not in Orca here" "…absent via: orca row skipped on peertwo"
+check "$(OMIX --dry-run --host peertwo)" 0 "unscoped --dry-run --host peertwo succeeds when via: orca row is absent on peertwo"
+check "$(OMIX --check --host box-b)" 0 "unscoped --check --host box-b skips rows not in box-b's fence"
+unset -f OMIX
+rm_own "$T/peer-two/.claude-acct-tok"
+rm -f "$T/orca-empty-map.json" "$T/accounts.orca-mix.json"
+# Missing Orca profile dir on disk refuses delivery and never mkdirs an unwired profile
+printf '{"seat-orca": {"home": "%s", "orca_id": "oid-gone"}}\n' "$T/orca-gone" > "$T/orca-gone-map.json"
+check "$(ACCOUNT_ORCA_FILE="$T/orca-gone-map.json" ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_NOW=$WED python3 "$B/account-tokens" --local --label seat-orca > "$T/out" 2>&1; echo $?)" 1 \
+  "a missing Orca profile dir refuses delivery"
+check "$(if test -e "$T/orca-gone"; then echo 0; else echo 1; fi)" 1 "…and never mkdirs the missing Orca profile dir"
+has "$T/out" "Orca profile dir" "…naming the missing Orca profile dir"
+# Deliver across fleet: writes .oauth-token to each host's resolved dir and NEVER runs account add on Orca profiles
+rm -f "$T/node-fenced/linked-flag"
+check "$(OAT --label seat-orca)" 0 "account-tokens delivers via: orca token across fleet"
+check "$(cat "$ORCA_LOC/.oauth-token") $(cat "$ORCA_PEER/.oauth-token") $(cat "$T/node-fenced/.claude-orca-node/.oauth-token")" \
+  "$TOKVAL $TOKVAL $TOKVAL" "…this Mac's Orca profile, peer Mac's Orca profile, and fenced node's walk home all received .oauth-token"
+check "$(if test -L "$ORCA_LOC/skills" || test -L "$ORCA_PEER/skills"; then echo added; else echo untouched; fi)" "untouched" \
+  "…never ran account add on this Mac's or peer Mac's Orca profile"
+check "$(if test -f "$T/node-fenced/linked-flag"; then echo 0; else echo 1; fi)" 0 "…while node still ran link-logins"
+check "$(OAT --check --label seat-orca)" 0 "account-tokens --check --label seat-orca after delivery: exit 0"
+has "$T/out" "seat-orca@laptop: ok — $ORCA_LOC/.oauth-token (mode 0600" "…check names this Mac's delivered file"
+has "$T/out" "seat-orca@peerbox: ok — ~/.claude-orca-prof/.oauth-token (mode 0600" "…check names peer Mac's delivered file"
+has "$T/out" "seat-orca@box-a: ok — ~/.claude-orca-node/.oauth-token (mode 0600" "…check names fenced node's delivered file"
+check "$(OAT --dry-run --label seat-orca)" 0 "dry-run after delivery reports ok on every delivered host"
+hasnt "$T/out" "would-deliver" "…nothing left owed"
+# After delivery, pick and core's token_login_env use the Orca profile's .oauth-token
+rm -f "$ORCA_LOC/usage-probe.json"
+check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']") $(tok_field "['token_file']")" \
+  "0 seat-orca $ORCA_LOC/.oauth-token" "after delivery, pick chooses seat-orca as a token login naming its Orca profile's .oauth-token"
+check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" CLAUDE_CONFIG_DIR="$ORCA_LOC" python3 -c "import sys; sys.path.insert(0, '$B/../../regatta/hooks'); import common; e = common.token_login_env(); print(e.get('CLAUDE_CODE_OAUTH_TOKEN') == '$TOKVAL')")" \
+  "True" "core's token_login_env resolves a via: orca token row's Orca profile home for child claude calls"
+# Token-only via: orca tenant: allowed omits VS Code profile, and doctor neither demands account vscode nor accepts a stale tied profile
+mkdir -p "$HOME/projects/orca-ten-app" "$T/vsc-orca/globalStorage" "$T/vsc-orca/profiles/po"
+git init -q "$HOME/projects/orca-ten-app" && git -C "$HOME/projects/orca-ten-app" commit -q --allow-empty -m init
+echo '{"acme": {"repos": ["orca-ten-app"], "logins": ["seat-orca"]}, "owner": {"repos": ["privy"], "logins": ["main"]}}' > "$T/orca-ten.json"
+cp "$T/orca-ten.json" "$T/.orca-ten.json.last"
+check "$(TENANTS_FILE="$T/orca-ten.json" OAK allowed "$HOME/projects/orca-ten-app")" 1 "token-only tenant repo is off main"
+has "$T/out" "orca-ten-app is off main: it is acme's, which runs on seat-orca only" "…naming the token-only tenant's login"
+has "$T/out" "use \`$B/account run seat-orca\` in a Terminal" "…prescribing account run in a Terminal"
+hasnt "$T/out" "VS Code profile" "…without prescribing a VS Code profile for a token login"
+echo '{"userDataProfiles": [], "profileAssociations": {"workspaces": {}}}' > "$T/vsc-orca/globalStorage/storage.json"
+cat > "$T/orca-ties.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, pathlib, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+vsc, orca_loc, repo = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4]).resolve().as_uri()
+reg = m.load_registry()
+t_none = [x for x in m.tenant_ties(reg) if x[0] != "default"]
+json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {}}},
+          open(vsc + "/globalStorage/storage.json", "w"))
+json.dump({"claudeCode.environmentVariables": [{"name": "CLAUDE_CONFIG_DIR", "value": orca_loc}]},
+          open(vsc + "/profiles/po/settings.json", "w"))
+t_untied = [x for x in m.tenant_ties(reg) if x[0] != "default"]
+json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {repo: "po"}}},
+          open(vsc + "/globalStorage/storage.json", "w"))
+t_tied = [x for x in m.tenant_ties(reg) if x[0] != "default"]
+# Mixed-login tenant (main + active token login seat-orca) with repo tied to seat-orca's stale VS Code profile
+ten_p = os.environ["TENANTS_FILE"]
+ten_keep = open(ten_p).read()
+try:
+    mix_doc = {"acme": {"repos": ["orca-ten-app"], "logins": ["main", "seat-orca"]}, "owner": {"repos": ["privy"], "logins": ["main"]}}
+    open(ten_p, "w").write(json.dumps(mix_doc))
+    open(pathlib.Path(ten_p).with_name("." + pathlib.Path(ten_p).name + ".last"), "w").write(json.dumps(mix_doc))
+    t_mix = [x for x in m.tenant_ties(m.load_registry()) if "orca-ten-app" in x[2]]
+    # the same tie where the tenant's non-token login has no dir on this Mac: `account vscode` would refuse it
+    reg_gone = m.load_registry()
+    for a in reg_gone["accounts"]:
+        if a["label"] == "main":
+            a["home"] = pathlib.Path(orca_loc).parent / "no-dir-here"
+    t_gone = [x for x in m.tenant_ties(reg_gone) if "orca-ten-app" in x[2]]
+finally:
+    open(ten_p, "w").write(ten_keep)
+    open(pathlib.Path(ten_p).with_name("." + pathlib.Path(ten_p).name + ".last"), "w").write(ten_keep)
+# Migrating via: orca token_secret login during token_oauth_fallback with pre-existing VS Code profile
+tok_p = pathlib.Path(orca_loc) / ".oauth-token"
+tok_bytes = tok_p.read_bytes()
+tok_st = tok_p.stat()
+try:
+    tok_p.unlink()
+    reg_fb = m.load_registry()
+    json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {}}},
+              open(vsc + "/globalStorage/storage.json", "w"))
+    t_fb_untied = [x for x in m.tenant_ties(reg_fb) if x[0] != "default"]
+    json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {repo: "px"}}},
+              open(vsc + "/globalStorage/storage.json", "w"))
+    t_fb_wrong = [x for x in m.tenant_ties(reg_fb) if x[0] != "default"]
+finally:
+    tok_p.write_bytes(tok_bytes)
+    os.chmod(tok_p, 0o600)
+    os.utime(tok_p, (tok_st.st_atime, tok_st.st_mtime))
+print(t_none == [], t_untied == [],
+      len(t_tied) == 1 and t_tied[0][1] == "fix" and "does not load seat-orca's .oauth-token" in t_tied[0][2],
+      len(t_mix) == 1 and t_mix[0][1] == "fix" and "does not load seat-orca's .oauth-token" in t_mix[0][2],
+      t_fb_untied == [],
+      len(t_fb_wrong) == 1 and t_fb_wrong[0][1] == "fix" and "Default profile" in t_fb_wrong[0][3] and "--profile seat-orca" not in t_fb_wrong[0][3],
+      len(t_gone) == 1 and t_gone[0][1] == "fix" and "Default profile" in t_gone[0][3] and "vscode main" not in t_gone[0][3])
+PY
+mkdir -p "$T/vsc-orca/profiles/px"
+check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" TENANTS_FILE="$T/orca-ten.json" ACCOUNT_VSCODE_USER="$T/vsc-orca" python3 "$T/orca-ties.py" "$B/account" "$T/vsc-orca" "$ORCA_LOC" "$HOME/projects/orca-ten-app")" \
+  "True True True True True True True" "tenant_ties omits profile demands for token and OAuth-fallback token rows, and flags stale token-profile ties on single and mixed tenants, with no account vscode line for a login with no dir here"
+cp "$P1/settings.json" "$T/p1-settings.orca-keep" 2>/dev/null || true
+for lk in projects sessions skills plugins agents rules; do
+  mkdir -p "$P1/$lk"
+  ln -sfn "$P1/$lk" "$ORCA_LOC/$lk"
+done
+ln -sfn "$P1/CLAUDE-work.md" "$ORCA_LOC/CLAUDE.md"
+printf '{"claudeMdExcludes": ["%s"], "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 \\"x/hooks/account_guard.py\\""}]}], "PermissionRequest": [{"matcher": "EnterWorktree|ExitWorktree", "hooks": [{"type": "command", "command": "python3 \\"x/hooks/worktree_allow.py\\""}]}]}}\n' "$P1/CLAUDE.md" > "$ORCA_LOC/settings.json"
+python3 - "$P1/settings.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p)) if os.path.exists(p) else {}
+d.setdefault("hooks", {})["PermissionRequest"] = [{"matcher": "EnterWorktree|ExitWorktree",
+    "hooks": [{"type": "command", "command": "python3 \"x/hooks/worktree_allow.py\""}]}]
+json.dump(d, open(p, "w"))
+PY
+signed
+CLAUDE_CONFIG_DIR="$ORCA_LOC" "$B/trust-projects" --no-external-imports > /dev/null 2>&1
+CLAUDE_CONFIG_DIR="$P1" "$B/trust-projects" --no-external-imports > /dev/null 2>&1
+touch "$ORCA_LOC/stub-fable" "$P1/stub-fable"; tok_use "$ORCA_LOC" "10 10"; tok_use "$P1" "10 10"
+rm -f "$ORCA_LOC/usage-probe.json" "$P1/usage-probe.json"
+echo '{"userDataProfiles": [], "profileAssociations": {"workspaces": {}}}' > "$T/vsc-orca/globalStorage/storage.json"
+check "$(TENANTS_FILE="$T/orca-ten.json" ACCOUNT_LOGINS="$T/orca-tok-logins.json" ACCOUNT_VSCODE_USER="$T/vsc-orca" OAK doctor --local)" 0 \
+  "account doctor --local exits 0 on a token-only via: orca tenant without a VS Code profile"
+hasnt "$T/out" "account vscode seat-orca" "…doctor never demands account vscode seat-orca"
+python3 -c 'import json,pathlib,sys; v,r=sys.argv[1],pathlib.Path(sys.argv[2]).resolve().as_uri(); json.dump({"userDataProfiles":[{"location":"po","name":"seat-orca"}],"profileAssociations":{"workspaces":{r:"po"}}}, open(v+"/globalStorage/storage.json","w"))' "$T/vsc-orca" "$HOME/projects/orca-ten-app"
+check "$(TENANTS_FILE="$T/orca-ten.json" ACCOUNT_LOGINS="$T/orca-tok-logins.json" ACCOUNT_VSCODE_USER="$T/vsc-orca" OAK doctor --local)" 1 \
+  "account doctor --local fails when a token-only tenant repo is still tied to seat-orca's stale VS Code profile"
+has "$T/out" "does not load seat-orca's .oauth-token" "…naming why the stale VS Code profile tie fails"
+if [ -f "$T/p1-settings.orca-keep" ]; then mv "$T/p1-settings.orca-keep" "$P1/settings.json"; else rm -f "$P1/settings.json"; fi
+rm -f "$P1/stub-fable" "$T/orca-ten.json" "$T/.orca-ten.json.last" "$T/orca-ties.py"
+rm_own "$HOME/projects/orca-ten-app" "$T/vsc-orca"
+# Symlinked token_secret home holding OAuth files is refused before reading through the symlink and never selected by pick
+mkdir -p "$T/link-real"
+echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$T/link-real/.claude.json"
+echo '{"claudeAiOauth": {"accessToken": "at-link", "refreshToken": "rt-link"}}' > "$T/link-real/.credentials.json"
+ln -sfn "$T/link-real" "$HOME/.claude-link-tok"
+python3 - "$T/accounts.orca-tok.json" "$T/accounts.link-tok.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+sec = d["accounts"][0]["token_secret"]
+out = {"accounts": [
+    {"label": "seat-link", "provider": "claude", "home": "~/.claude-link-tok", "token_secret": sec},
+    {"label": "main", "provider": "claude", "home": "~/.claude", "primary": True, "rules": {"week_max": 95, "window_max": 80}},
+]}
+json.dump(out, open(sys.argv[2], "w"))
+PY
+cat > "$T/link-tok.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+link_h, real_h = sys.argv[2], sys.argv[3]
+reads = []
+orig_rt = m.Path.read_text
+def spy_rt(self, *a, **kw):
+    reads.append(str(self))
+    return orig_rt(self, *a, **kw)
+m.Path.read_text = spy_rt
+try:
+    reg = m.load_registry()
+finally:
+    m.Path.read_text = orig_rt
+r = [x for x in reg["accounts"] if x["label"] == "seat-link"][0]
+ref = m.login_refusal(r) or ""
+through = [x for x in reads if x.startswith(link_h + "/") or x.startswith(real_h)]
+print(through == [], m.token_active(r), m.oauth_signin_held(r), m.uses_token_mode(r), f"{link_h} is a symlink" in ref)
+PY
+check "$(ACCOUNTS_FILE="$T/accounts.link-tok.json" python3 "$T/link-tok.py" "$B/account" "$HOME/.claude-link-tok" "$T/link-real")" \
+  "True False False True True" "symlinked token_secret home holding OAuth files is refused without reading through the symlink"
+check "$(ACCOUNTS_FILE="$T/accounts.link-tok.json" ACCOUNT_NOW=$WED python3 "$B/account" pick --cached --json > "$T/out" 2>&1; echo $?) $(tok_field "['account']")" \
+  "0 main" "…and account pick --cached refuses the symlinked token_secret home and selects main"
+has "$T/out" "is a symlink" "…naming the symlinked home in skipped"
+rm -f "$HOME/.claude-link-tok" "$T/accounts.link-tok.json" "$T/link-tok.py"
+rm_own "$T/link-real"
+# Local execution on a Linux yard node enforces wharf-runs/node/logins, skips add_owed, runs link-logins, and keeps walk_note
+mkdir -p "$T/lnode-user" "$T/lnode-cfg/wharf-runs/node" "$T/lnode-cfg/lighthouse" "$T/lnode-cfg/regatta" "$T/lnode-core/modules/wharf-runs/node" "$T/lnode-site"
+ln -sfn "$HOME/projects/privy/_secrets" "$T/lnode-cfg/regatta/secrets"
+echo "$T/lnode-core" > "$T/lnode-cfg/home"
+printf '#!/bin/sh\necho linked > "%s/lnode-linked"\n' "$T" > "$T/lnode-core/modules/wharf-runs/node/link-logins"
+chmod +x "$T/lnode-core/modules/wharf-runs/node/link-logins"
+printf 'seat-orca\nseat-fx-in\n' > "$T/lnode-cfg/wharf-runs/node/logins"
+printf '{"accounts": [{"label": "seat-orca", "provider": "claude", "home": "~/.claude-orca-node"}]}\n' > "$T/lnode-cfg/lighthouse/.accounts.json.node"
+python3 - "$T/accounts.orca-tok.json" "$T/lnode-overlay.json" <<'PY'
+import json, sys
+sec = json.load(open(sys.argv[1]))["accounts"][0]["token_secret"]
+doc = {"accounts": [
+    {"label": "seat-orca", "provider": "claude", "via": "orca", "token_secret": sec},
+    {"label": "seat-orca-out", "provider": "claude", "via": "orca", "token_secret": sec},
+    {"label": "seat-fx-in", "provider": "claude", "home": "~/.claude-fx-in", "token_secret": sec},
+    {"label": "seat-fx-out", "provider": "claude", "home": "~/.claude-fx-out", "token_secret": sec},
+]}
+json.dump(doc, open(sys.argv[2], "w"))
+PY
+ln -sfn "$T/lnode-overlay.json" "$T/lnode-cfg/lighthouse/accounts.json"
+printf 'import os, sys\nif os.environ.get("SIM_LINUX_NODE") == "1": sys.platform = "linux"\n' > "$T/lnode-site/sitecustomize.py"
+LNAT() { env -u ACCOUNTS_FILE -u ACCOUNT_ORCA_FILE -u SECRETS_DIR HOME="$T/lnode-user" REGATTA_CONFIG="$T/lnode-cfg" \
+  ACCOUNT_HOST=nodebox ACCOUNT_NOW=$WED SIM_LINUX_NODE=1 PYTHONPATH="$T/lnode-site${PYTHONPATH:+:$PYTHONPATH}" \
+  python3 "$B/account-tokens" "$@" > "$T/out" 2>&1; echo $?; }
+check "$(LNAT --dry-run --local)" 0 "Linux-node --dry-run --local skips unfenced rows and previews fenced rows"
+has "$T/out" "seat-orca@nodebox: would-deliver — ~/.claude-orca-node/.oauth-token" "…dry-run names local node walk home"
+has "$T/out" "the node's walk has no token row seat-orca" "…dry-run includes walk_note on local node"
+has "$T/out" "seat-orca-out@nodebox: skipped" "…unfenced via: orca row skipped on local node"
+has "$T/out" "seat-fx-out@nodebox: skipped" "…unfenced fixed-home row skipped on local node"
+check "$(LNAT --local)" 0 "Linux-node --local delivers fenced rows and runs link-logins instead of account add"
+check "$(if test -f "$T/lnode-linked" && ! test -e "$T/lnode-user/.claude-fx-out"; then echo 0; else echo 1; fi)" 0 \
+  "…local node ran link-logins and left unfenced home untouched"
+ln -s "$T" "$T/lnode-user/.claude-orca-node/skills"
+check "$(LNAT --check --local)" 0 "Linux-node --check --local exits 0 after delivery without demanding account add"
+has "$T/out" "seat-orca@nodebox: ok" "…fenced via: orca row checks ok on local node"
+has "$T/out" "seat-fx-in@nodebox: ok" "…fenced fixed-home row checks ok on local node"
+has "$T/out" "seat-orca-out@nodebox: skipped" "…unfenced via: orca row stays skipped on --check --local"
+has "$T/out" "the node's walk has no token row seat-orca" "…check --local includes walk_note on local node"
+check "$(LNAT --check --local --label seat-orca-out)" 1 "Linux-node --check --local --label fails for an unfenced label"
+unset -f LNAT
+rm -f "$T/lnode-linked" "$T/lnode-overlay.json"
+rm_own "$T/lnode-user" "$T/lnode-cfg" "$T/lnode-core" "$T/lnode-site"
+echo "server:server-claude" > "$(cfg_own wharf-runs/ssh)"
+rm_own "$(cfg_own wharf-runs/nodes)" "$ORCA_LOC" "$ORCA_PEER" "$T/peer-two" "$T/node-nowalk" "$T/node-fenced/.claude-orca-node"
+rm -f "$T/orca-loc-map.json" "$T/orca-gone-map.json" "$T/accounts.orca-tok.json" "$T/orca-tok-logins.json" "$T/orca-tok-ssh"
+unset -f OAT OAK
+
 rm_own "$TK" "$TK2" "$HOME/projects/privy" "$HOME/projects/regatta" "$HOME/projects/owned-app"
 rm -f "$P1/stub-login" "$T/tok-hdr.py" "$T/tok-logins.json" "$T/tok-budgets.json" "$T/tok-tenants.json" "$T/.tok-tenants.json.last" "$(cfg_own regatta/secrets)"
 unset -f AT AK tok_field tok_fx tok_use

@@ -393,6 +393,69 @@ $S1
 unset" "an unpinned session asking for Claude in Chrome walks past the token login"
 A pin "$WT" --release > /dev/null; cp "$T/accounts.tok-keep" "$ACCOUNTS_FILE"; rm_own "$TKH"
 
+echo "a via: orca token row in a tenant's repo: OAuth fallback before delivery, one-line refusal for Remote Control / Chrome after"
+ORCA_PROF="$T/orca-prof"; TR="$U/projects/acme-app"
+mkdir -p "$ORCA_PROF" "$TR"
+git init -q "$TR" && git -C "$TR" commit -q --allow-empty -m init
+TWT="$TR/trees/twt"; git -C "$TR" worktree add -q "$TWT" -b claude/twt 2>/dev/null
+printf '{"acct-orca": {"home": "%s", "orca_id": "oid-1"}}\n' "$ORCA_PROF" > "$P1/account-orca.json"
+echo '{"oauthAccount": {"accountUuid": "u-orca-0001"}}' > "$ORCA_PROF/.claude.json"
+echo '{"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}' > "$ORCA_PROF/.credentials.json"
+python3 -c "import json,time;json.dump({'at':time.time(),'account':'u-orca-0','limits':{'plan':'pro','locked':[],'five_hour':10,'five_hour_resets':None,'seven_day':10,'seven_day_resets':None,'kinds':['five_hour','seven_day']}},open('$ORCA_PROF/usage-probe.json','w'))"
+cp "$ACCOUNTS_FILE" "$T/accounts.orca-keep"
+python3 -c "import json;p='$ACCOUNTS_FILE';d=json.load(open(p));d['accounts'].insert(0,{'label':'acct-orca','provider':'claude','via':'orca','token_secret':'S','rules':{'week_max':70,'window_max':50}});json.dump(d,open(p,'w'))"
+echo '{"acme": {"repos": ["acme-app"], "logins": ["acct-orca"]}}' > "$ACCOUNTS_FILE.tenants"
+# Between registry edit and token delivery (.oauth-token missing): the Orca dir's own OAuth sign-in serves every session
+check "$(cd "$TR" && start chat --session-id=00000000-0000-4000-8000-000000000021; seen dir; seen token)" "0
+$ORCA_PROF
+unset" "between the registry edit and delivery, an unpinned chat in the tenant's repo starts on the Orca dir's OAuth sign-in"
+check "$(A pick --repo "$TR" --cached --json; python3 -c "import json;d=json.load(open('$T/aout'));print(d['account'], 'token_file' in d, 'token_login' in d)")" "0
+acct-orca False False" "…pick omits token_file and token_login while falling back to the dir's OAuth sign-in"
+A pin "$TWT" acct-orca > /dev/null
+check "$(cd "$TWT" && start term --model m "go"; seen dir; seen token)" "0
+$ORCA_PROF
+unset" "…a pinned worktree on acct-orca starts on the dir's OAuth sign-in too"
+check "$(cd "$TR" && start term --remote-control x "go"; seen dir)" "0
+$ORCA_PROF" "…and Remote Control still works while the dir's own OAuth sign-in serves"
+# An unreadable / loose .oauth-token (0644) also falls back to the dir's own OAuth sign-in rather than stopping the tenant
+printf '%s\n' "$TOKV" > "$ORCA_PROF/.oauth-token"; chmod 644 "$ORCA_PROF/.oauth-token"
+check "$(cd "$TR" && start chat --session-id=00000000-0000-4000-8000-000000000022; seen dir; seen token)" "0
+$ORCA_PROF
+unset" "a loose .oauth-token (0644) that does not read still falls back to the dir's own OAuth sign-in"
+# Without the dir's own OAuth sign-in either, a missing/unreadable token refuses cleanly
+rm -f "$ORCA_PROF/.oauth-token" "$ORCA_PROF/.credentials.json"
+check "$(cd "$TR" && start chat --session-id=00000000-0000-4000-8000-000000000023; test -e "$T/seen" && echo started || echo none)" "3
+none" "with neither a readable .oauth-token nor the dir's OAuth sign-in, the session is refused"
+has "$T/out" "not signed in" "…naming not signed in"
+# Once .oauth-token (0600) is delivered, Orca sessions run on the token; Remote Control and Chrome refuse in one plain line
+echo '{"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}' > "$ORCA_PROF/.credentials.json"
+printf '%s\n' "$TOKV" > "$ORCA_PROF/.oauth-token"; chmod 600 "$ORCA_PROF/.oauth-token"
+check "$(cd "$TR" && start chat --session-id=00000000-0000-4000-8000-000000000024; seen dir; seen token)" "0
+$ORCA_PROF
+$TOKV" "after delivery, an unpinned chat in the tenant's repo starts with the delivered token"
+check "$(cd "$TWT" && start term --model m "go"; seen dir; seen token)" "0
+$ORCA_PROF
+$TOKV" "…and a pinned terminal in the tenant's repo starts with the delivered token"
+hasnt "$ORCA_CLAUDE_LOG" "$TOKV" "…never logging the token"
+check "$(cd "$TR" && start term --remote-control x "go"; test -e "$T/seen" && echo started || echo none; wc -l < "$T/out" | tr -d ' ')" "3
+none
+1" "an unpinned Remote Control ask in the tenant's repo is refused in one plain line"
+has "$T/out" "acct-orca: setup-token login (inference-only): cannot serve Remote Control" "…naming the tenant's token login and why"
+hasnt "$T/out" "acct-spare" "…without listing other logins routed off the tenant's repo"
+hasnt "$T/out" "acct-main" "…nor the primary"
+check "$(cd "$TR" && start term --chrome "go"; test -e "$T/seen" && echo started || echo none; wc -l < "$T/out" | tr -d ' ')" "3
+none
+1" "an unpinned Chrome ask in the tenant's repo is refused in one plain line"
+has "$T/out" "acct-orca: setup-token login (inference-only): cannot serve Claude in Chrome" "…naming Claude in Chrome"
+hasnt "$T/out" "acct-spare" "…without listing other logins routed off the tenant's repo"
+check "$(cd "$TWT" && start term --chrome "go"; wc -l < "$T/out" | tr -d ' ')" "3
+1" "a pinned Chrome ask in the tenant's repo is refused in one plain line"
+has "$T/out" "cannot serve Claude in Chrome" "…naming why"
+A pin "$TWT" --release > /dev/null
+cp "$T/accounts.orca-keep" "$ACCOUNTS_FILE"
+rm -f "$ACCOUNTS_FILE.tenants" "$ACCOUNTS_FILE.tenants.last" "$P1/account-orca.json"
+rm_own "$ORCA_PROF" "$TR"
+
 echo "no claude to start"
 mkdir -p "$T/empty"; PY3=$(command -v python3)
 rm -f "$T/seen"; check "$(cd "$WT" && PATH="$T/empty" "$PY3" "$OC" --version > "$T/out" 2>&1; echo $?)" 127 "no claude on PATH nor a native install: exit 127"

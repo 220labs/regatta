@@ -295,6 +295,21 @@ def overdraw_log(d):
         pass
 
 
+def routed_off_skip(why):
+    """True when `account pick`'s skipped reason is tenancy, confinement, or a confidential scope's login."""
+    return isinstance(why, str) and (why.endswith(" (tenants)") or (why.startswith("scope ") and " runs on " in why))
+
+
+def refusal_why(skipped, err, code):
+    """One plain single-line refusal text: when other rows were skipped only because this repo is routed off them,
+    name only the repo's own candidate row(s) and why they refused."""
+    pairs = [(e[0], str(e[1])) for e in (skipped if isinstance(skipped, list) else ())
+             if isinstance(e, (list, tuple)) and len(e) == 2 and isinstance(e[0], str)]
+    relevant = [p for p in pairs if not routed_off_skip(p[1])] or pairs
+    raw = "; ".join(f"{lab}: {w}" for lab, w in relevant) or err or f"account exit {code}"
+    return " ".join(raw.split())
+
+
 def main(argv):
     env = dict(os.environ)
     try:
@@ -319,8 +334,7 @@ def main(argv):
         return exec_claude(argv, env, {**rec, "action": "no-registry", "dir": env.get("CLAUDE_CONFIG_DIR") or "default"})
     if code != 0 or not d or not d.get("account"):
         skipped = (d or {}).get("skipped") if code == REFUSED and d else None
-        why = ("; ".join(f"{e[0]}: {e[1]}" for e in skipped if isinstance(e, (list, tuple)) and len(e) == 2
-                         and isinstance(e[0], str)) if isinstance(skipped, list) else "") or err or f"account exit {code}"
+        why = refusal_why(skipped, err, code)
         log({**rec, "action": "refused", "code": code, "reason": why[:500]})
         print(f"orca-claude: no login may start this session — {why} (nothing started)", file=sys.stderr)
         return REFUSED

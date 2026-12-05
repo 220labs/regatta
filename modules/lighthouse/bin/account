@@ -56,8 +56,10 @@ above its static lend bar until the controller supplies held room. In drain mode
 
 Token-backed Claude rows (`"token_secret": "<spec>"` in the registry): long-lived 1-year
 `claude setup-token` logins, delivered from the vault's `_secrets` folder into `<home>/.oauth-token`
-(mode 0600, mtime at mint) by `bin/account-tokens`, never printed or logged. This tool's own starts (`run`, its
-probes) add `CLAUDE_CODE_OAUTH_TOKEN` from that file (`start_env`); what it prints never holds it: `env_of`, and so
+(mode 0600, mtime at mint) by `bin/account-tokens`, never printed or logged. While `<home>/.oauth-token`
+does not read yet (between the registry edit and delivery), a row whose home still holds its own OAuth
+sign-in falls back to that sign-in so its sessions keep starting (`token_oauth_fallback`). Once delivered,
+this tool's own starts (`run`, its probes) add `CLAUDE_CODE_OAUTH_TOKEN` from that file (`start_env`); what it prints never holds it: `env_of`, and so
 `pick --json`'s and `limits --json`'s `env`, has CLAUDE_CONFIG_DIR alone, with `token_file` beside it for a launcher
 to read the token from, and `account env` prints a shell substitution of the file. `login_ids` and
 `login_of` derive a stable non-secret seat prefix from the token, `login_ends` reads `mint + 365 d`
@@ -2173,23 +2175,26 @@ def routes_for(reg, a):
         rows = [r for r in reg.get("accounts") or [] if r.get("tenant") == name
                 and r.get("enabled", True) and r.get("provider", "claude") == "claude"]
         logins = [r["label"] for r in rows]
+        setup_logins = [r["label"] for r in rows if uses_token_mode(r)]
         routing = {p: [r["label"] for r in reg.get("accounts") or [] if r.get("tenant") == name
                        and r.get("enabled", True) and r.get("provider") == p] for p in ROUTING_PROVIDERS}
         # the default dir has no VS Code profile of its own name: use_line names the default profile for it (S7)
-        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute()), None)
+        default = next((r["label"] for r in rows if r.get("home") == DEFAULT_DIR.absolute() and not uses_token_mode(r)), None)
         for e in repos:
-            out.setdefault(e, dict(routing, tenant=name, logins=logins, default=default))
+            out.setdefault(e, dict(routing, tenant=name, logins=logins, setup_logins=setup_logins, default=default))
     # Fail closed on the one wall a deny list may have been (deny-drift's landing review, 2026-11-05): a row whose
     # ignored `repos.deny` names the vault, on a host where no tenant holds it, keeps the vault off until a tenant
     # does. Without this the landing itself would open the vault to that login and flip employer() (the yard node's
     # hand-kept rows). Every other entry of such a list routes nothing; doctor names the row and the tenant to write.
     if VAULT and stale_vault_deny(a) and not vault_tenanted(reg):
-        keep = [r["label"] for r in reg.get("accounts") or [] if r.get("enabled", True)
-                and r.get("provider", "claude") == "claude" and not stale_vault_deny(r)
-                and not r.get("tenant") and not r.get("implicit")]   # never another tenant's seat, or an unnamed one
+        keep_rows = [r for r in reg.get("accounts") or [] if r.get("enabled", True)
+                     and r.get("provider", "claude") == "claude" and not stale_vault_deny(r)
+                     and not r.get("tenant") and not r.get("implicit")]   # never another tenant's seat, or an unnamed one
+        keep = [r["label"] for r in keep_rows]
         out.setdefault(VAULT, dict({p: [] for p in ROUTING_PROVIDERS}, tenant=UNHELD, logins=keep,
-                                   default=next((r["label"] for r in reg.get("accounts") or []
-                                                 if r["label"] in keep and r.get("home") == DEFAULT_DIR.absolute()), None)))
+                                   setup_logins=[r["label"] for r in keep_rows if uses_token_mode(r)],
+                                   default=next((r["label"] for r in keep_rows
+                                                 if r.get("home") == DEFAULT_DIR.absolute() and not uses_token_mode(r)), None)))
     return out
 
 
@@ -2345,7 +2350,7 @@ def token_renew_line(a):
 
 
 def login_warn_s(a):
-    return TOKEN_WARN_S if token_row(a) else LOGIN_WARN_S
+    return TOKEN_WARN_S if uses_token_mode(a) else LOGIN_WARN_S
 
 
 def env_of(a):
@@ -2369,8 +2374,9 @@ def token_env(a):
 
 
 def token_file_of(a):
-    """The path of a token row's `.oauth-token` (not secret), for the JSON a launcher reads; None off a token row."""
-    return str(a["home"] / OAUTH_FILE) if token_row(a) else None
+    """The path of a token row's `.oauth-token` (not secret), for the JSON a launcher reads; None off a token row
+    or while the row is falling back to its dir's own OAuth sign-in before delivery."""
+    return str(a["home"] / OAUTH_FILE) if uses_token_mode(a) else None
 
 
 def start_env(a):
@@ -2393,11 +2399,66 @@ def _stored_oauth_account(a):
     return o if isinstance(o, dict) and o.get("accountUuid") else None
 
 
+def token_active(a):
+    """True when row a is a token_secret row whose `<home>/.oauth-token` reads cleanly."""
+    if not (token_row(a) and token_secret_of(a)):
+        return False
+    h = a.get("home")
+    try:
+        if not isinstance(h, Path) or h.is_symlink() or not h.is_dir():
+            return False
+    except OSError:
+        return False
+    st = read_oauth_token_state(h)
+    return bool(st and st[0] and (len(st) < 3 or not st[2]))
+
+
+def _oauth_credential_held(a):
+    try:
+        o = json.loads((a["home"] / ".credentials.json").read_text()).get("claudeAiOauth")
+        if isinstance(o, dict) and (o.get("accessToken") or o.get("refreshToken")):
+            return True
+    except (OSError, ValueError, AttributeError):
+        pass
+    sec = os.environ.get("ACCOUNT_SECURITY") or ("/usr/bin/security" if sys.platform == "darwin" else None)
+    if not sec:
+        return False
+    svc = "Claude Code-credentials" + ("" if is_default(a) else "-" + hashlib.sha256(str(a["home"]).encode()).hexdigest()[:8])
+    try:
+        r = subprocess.run([sec, "find-generic-password", "-s", svc], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return True if r.returncode == 0 else False if r.returncode == KEYCHAIN_GONE else None
+
+
+def oauth_signin_held(a):
+    """True when row a's home holds its own OAuth sign-in (.claude.json oauthAccount + credential store not gone)."""
+    h = a.get("home")
+    try:
+        if not isinstance(h, Path) or h.is_symlink() or not h.is_dir():
+            return False
+    except OSError:
+        return False
+    return bool(a.get("provider") == "claude" and _stored_oauth_account(a) and _oauth_credential_held(a) is not False)
+
+
+def token_oauth_fallback(a):
+    """True when row a has a valid `token_secret`, its `.oauth-token` does not read yet, and its home's own OAuth
+    sign-in can still serve sessions (between the registry edit and delivery)."""
+    return bool(token_row(a) and token_secret_of(a) and not token_active(a) and oauth_signin_held(a))
+
+
+def uses_token_mode(a):
+    """True when row a runs as a token login (a token_secret row not currently falling back to its dir's OAuth sign-in)."""
+    return bool(token_row(a) and not token_oauth_fallback(a))
+
+
 def login_of(a):
     """→ ((accountUuid, organizationUuid), email) of the dir's stored login, from its .claude.json (or
     `<home>/.oauth-token` on a token_secret row); (None, None) if unknown. Limits belong to the seat, so
     one account in two orgs is two keys."""
-    if token_row(a):
+    if uses_token_mode(a):
         if not token_secret_of(a):
             return None, None
         tok, _, prob = read_oauth_token_state(a["home"])
@@ -2424,30 +2485,16 @@ KEYCHAIN_GONE = 44   # security(1)'s exit for "The specified item could not be f
 
 def credential_held(a):
     """Does the row's credential store hold a Claude login? True, False, or None when it cannot be told without a
-    prompt (header, "The login guard"). For a token_secret row, `<home>/.oauth-token` (mode 0600) is the sole store.
-    Otherwise `<home>/.credentials.json` first, then on a Mac (or with ACCOUNT_SECURITY) the keychain entry by its
-    attributes alone. The token is never returned, printed or logged."""
-    if token_row(a):
+    prompt (header, "The login guard"). For a token_secret row (unless falling back to the dir's own OAuth sign-in
+    before delivery), `<home>/.oauth-token` (mode 0600) is the sole store. Otherwise `<home>/.credentials.json`
+    first, then on a Mac (or with ACCOUNT_SECURITY) the keychain entry by its attributes alone. The token is never
+    returned, printed or logged."""
+    if uses_token_mode(a):
         if not token_secret_of(a):
             return False
         tok, _, prob = read_oauth_token_state(a["home"])
         return bool(tok and not prob)
-    try:
-        o = json.loads((a["home"] / ".credentials.json").read_text()).get("claudeAiOauth")
-        if isinstance(o, dict) and (o.get("accessToken") or o.get("refreshToken")):
-            return True
-    except (OSError, ValueError, AttributeError):
-        pass
-    sec = os.environ.get("ACCOUNT_SECURITY") or ("/usr/bin/security" if sys.platform == "darwin" else None)
-    if not sec:
-        return False
-    svc = "Claude Code-credentials" + ("" if is_default(a) else "-" + hashlib.sha256(str(a["home"]).encode()).hexdigest()[:8])
-    try:
-        r = subprocess.run([sec, "find-generic-password", "-s", svc], stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return True if r.returncode == 0 else False if r.returncode == KEYCHAIN_GONE else None
+    return _oauth_credential_held(a)
 
 
 def guard_logins():
@@ -2501,7 +2548,7 @@ def _login_refusal(a):
     # keychain login it picks itself (header); an Orca report row is never walked
     if a.get("provider") != "claude" or a.get("report") or not a["home"].is_dir():
         return None   # a home that is not here: pick's "not set up on this machine" says so
-    if token_row(a):
+    if uses_token_mode(a):
         if not token_secret_of(a):
             return (f"its login cannot be checked: {REGISTRY.name}'s token_secret for {a['label']} does not read "
                     f"({a.get('token_secret')!r})")
@@ -2538,7 +2585,7 @@ def _login_refusal(a):
         if v is not None and not (isinstance(v, str) and v.strip()):
             return f"its login cannot be checked: the logins file's {k} for {a['label']} does not read ({v!r})"
     want_uuid, want_email = e.get("account_uuid"), e.get("email")
-    if token_row(a):
+    if uses_token_mode(a):
         stored = _stored_oauth_account(a)
         seen = stored.get("emailAddress") if stored else None
         want_row = row_email(a)
@@ -2835,12 +2882,17 @@ def use_line(t):
     if not t["logins"]:
         return no_login(t["tenant"])[0]
     prefix = (config_lines("lighthouse/cc-prefix") or [""])[0]
+    tok_set = set(t.get("setup_logins") or ())
     ways = []
     for label in t["logins"]:
         short = label[len(prefix):]
         cc = f"`cc {short}`" if label.startswith(prefix) and len(short) == 1 else f"`{BIN / 'account'} run {label}`"
-        ways.append(f"{'the default VS Code profile' if label == t.get('default') else 'VS Code profile ' + label}, or {cc} in a Terminal")
-    return "open it in " + "; or ".join(ways)
+        if label in tok_set:
+            ways.append(f"{cc} in a Terminal")
+        else:
+            ways.append(f"{'the default VS Code profile' if label == t.get('default') else 'VS Code profile ' + label}, or {cc} in a Terminal")
+    lead = "use " if t["logins"][0] in tok_set else "open it in "
+    return lead + "; or ".join(ways)
 
 
 def off_line(a, key):
@@ -3146,7 +3198,7 @@ def probe(a, tries=2, fallback=True):
         return probe_agy(a)
     if a["provider"] != "claude":
         return None
-    if token_row(a) and (not token_secret_of(a) or not read_oauth_token_state(a["home"])[0]):
+    if uses_token_mode(a) and (not token_secret_of(a) or not read_oauth_token_state(a["home"])[0]):
         return None
     req = {"type": "control_request", "request_id": "u1",
            "request": {"subtype": "get_usage", "skip_behaviors": True}}
@@ -3177,7 +3229,7 @@ def probe(a, tries=2, fallback=True):
             break
     # the haiku fallback only after get_usage answered (refused, or no windows), never after timeouts: a row is then
     # bounded by about tries x 30 s plus one 30 s haiku try, inside pickup's 150 s pick for two rows (the landing review)
-    if fallback and answered and token_row(a) and (got is None or (got.get("five_hour") is None and got.get("seven_day") is None)):
+    if fallback and answered and uses_token_mode(a) and (got is None or (got.get("five_hour") is None and got.get("seven_day") is None)):
         haiku = probe_haiku(a, env)
         if haiku is not None:
             return haiku
@@ -4135,13 +4187,14 @@ def _probe_logged_out(a):
             except FileNotFoundError:
                 pass
             return True, None, st
-        if token_row(a):
+        if uses_token_mode(a):
             if st is None:
                 return False, f"logged out (its token's usage probe gave no answer) — {token_renew_line(a)}", None
             return False, f"logged out (its token does not read here) — deliver it: {token_deliver_line(a)}", st
+        fix = f"deliver its token: {token_deliver_line(a)}" if token_row(a) else "run claude auth login"
         if st is None:
-            return False, "logged out (`claude auth status` gave no answer) — run claude auth login", None
-        return False, "logged out (claude auth status) — run claude auth login", st
+            return False, f"logged out (`claude auth status` gave no answer) — {fix}", None
+        return False, f"logged out (claude auth status) — {fix}", st
 
 
 def probe_logged_out(a):
@@ -4291,7 +4344,7 @@ def note_login_ends(a, st, t=None):
     login_read_blind refuses, a write that failed)."""
     if a.get("provider") != "claude" or not a["home"].is_dir():
         return None
-    if token_row(a):
+    if uses_token_mode(a):
         return token_ends_record(a, t=t, write=True)
     if login_read_blind():
         return None
@@ -4386,7 +4439,7 @@ def login_ends(a, cached=False, t=None):
     login_read_blind says so: then the record as it stands. A token_secret row's end is `<home>/.oauth-token` mint + 365 d."""
     if a.get("provider") != "claude" or not a["home"].is_dir():
         return None, None
-    if token_row(a):
+    if uses_token_mode(a):
         rec = token_ends_record(a, t=t, write=not cached)
         return rec.get("ends"), rec
     t = now() if t is None else t
@@ -6533,13 +6586,6 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
         return None
 
     for walk_idx, a in enumerate(rows):
-        if bound and token_row(a):
-            skipped.append((a["label"], "token login cannot serve account-bound work (Remote Control, Claude in Chrome, connectors)"))
-            continue
-        cap_off = token_row(a) and token_cap_refusal(remote_control, chrome)
-        if cap_off:
-            skipped.append((a["label"], cap_off))
-            continue
         if own and a["label"] != own[1]:
             skipped.append((a["label"], f"scope {own[0]} runs on {own[1]}"))
             continue
@@ -6550,6 +6596,13 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
         c = confined_out(reg, a, repo, bare=True)
         if c:
             skipped.append((a["label"], c))
+            continue
+        if bound and uses_token_mode(a):
+            skipped.append((a["label"], "token login cannot serve account-bound work (Remote Control, Claude in Chrome, connectors)"))
+            continue
+        cap_off = uses_token_mode(a) and token_cap_refusal(remote_control, chrome)
+        if cap_off:
+            skipped.append((a["label"], cap_off))
             continue
         if not a["home"].is_dir():  # one registry for both Macs; the always-on Mac has the primary only
             skipped.append((a["label"], "its login is not in Orca here (no orca-sync has found it)" if via_orca(a)
@@ -6655,7 +6708,7 @@ def lift(over, t, allow_overage, skipped, reg=None, repo=None, own=False):
 def auth_status(a):
     if a["provider"] != "claude":
         return None
-    if token_row(a):
+    if uses_token_mode(a):
         if not token_secret_of(a) or not read_oauth_token_state(a["home"])[0]:
             return {"loggedIn": False, "authMethod": "none", "loginExpiresAt": None}
         # `claude auth status` answers loggedIn for any token in its env, a revoked one included (probed, 2.1.332), so a
@@ -6932,9 +6985,12 @@ def cmd_check(reg):
             notes.append("NOT logged in — " + (token_deliver_line(a) if token_row(a) else orca_login_line(a) if via_orca(a) else
                          f"run {cmd}" + ("" if is_default(a) else " (it opens the /login)")))
         else:
-            who = st.get("email") or st.get("emailAddress") or ((row_email(a) or f"token ({token_secret_of(a) or '?'})") if token_row(a) else "?")
-            sub = st.get("subscriptionType") or (st.get("authMethod") if token_row(a) else None) or "?"
+            who = st.get("email") or st.get("emailAddress") or ((row_email(a) or f"token ({token_secret_of(a) or '?'})") if uses_token_mode(a) else "?")
+            sub = st.get("subscriptionType") or (st.get("authMethod") if uses_token_mode(a) else None) or "?"
             notes.append(f"{who} ({sub}{' / ' + seat_of(a) if seat_of(a) else ''})")
+        if token_oauth_fallback(a):
+            bad += 1
+            notes.append(f"OAuth fallback active (.oauth-token owed) — {token_deliver_line(a)}")
         lp = link_problems(a)
         if lp:
             bad += 1
@@ -6976,7 +7032,7 @@ def cmd_check(reg):
             bad += ex[0] == "fix"
         if ps:
             notes.append(ps[1])
-        mark = "ok" if not lp and not fs and not pv and not a.get("same_as") and not login_refusal(a) and not login_end_refusal(a, t) and (st or {}).get("loggedIn") and not (ex and ex[0] == "fix") else "⚠ "
+        mark = "ok" if not lp and not fs and not pv and not token_oauth_fallback(a) and not a.get("same_as") and not login_refusal(a) and not login_end_refusal(a, t) and (st or {}).get("loggedIn") and not (ex and ex[0] == "fix") else "⚠ "
         print(f"  {mark}  {a['label']}{' (primary)' if a.get('primary') else ''}: " + "; ".join(notes))
     return 1 if bad else 0
 
@@ -7379,9 +7435,10 @@ def cmd_setup(reg, record=True, peer=None):
         uid, email = login_of(a)
         want = e.get("email")
         if token_row(a):
-            if not uid:
+            if not token_active(a):
                 owed += 1
-                print(f"  ⚠   {a['label']}: not signed in on {mac} — deliver its token:\n      {token_deliver_line(a)}")
+                state_s = "OAuth fallback active, token owed" if token_oauth_fallback(a) else "not signed in"
+                print(f"  ⚠   {a['label']}: {state_s} on {mac} — deliver its token:\n      {token_deliver_line(a)}")
             elif email and want and email.lower() != want.lower():
                 owed += 1
                 print(f"  ⚠   {a['label']}: signed in as {email} on {mac}, the logins file says {want}:\n      {login_line(a, peer)}")
@@ -7971,7 +8028,7 @@ def cmd_orca_sync(reg, off=False):
         # its VS Code profile (orca-accounts D2), once, when first synced, in a GUI session here — never
         # over ssh, and never again after the owner deletes it (`account vscode LABEL` makes it again); a
         # failure is said, and the login stays synced: exit 1 means a login unsynced or a memory link not made, nothing else
-        if (new and a["enabled"] and not a.get("same_as") and not os.environ.get("SSH_CONNECTION")
+        if (new and a["enabled"] and not token_row(a) and not a.get("same_as") and not os.environ.get("SSH_CONNECTION")
                 and vscode_state()[0] is not None and os.path.exists(CODE_CLI)):
             if cmd_vscode(reg, label):
                 print(f"  ⚠       {label}: synced, but its VS Code profile is not set — `account vscode {label}` says why")
@@ -8046,7 +8103,7 @@ def load_ships():
 def ship_gone(reg, a, prov, repo, own, cached, landing, remote_control, chrome, skip_norm):
     """Why a ship's pinned row A may not keep it before its limits are read (a word that moves the ship), else falsy."""
     d = denied(a, repo)
-    cap_off = token_row(a) and token_cap_refusal(remote_control, chrome)
+    cap_off = uses_token_mode(a) and token_cap_refusal(remote_control, chrome)
     return (not a["enabled"] and "disabled") or (a["provider"] != prov and f"not a {prov} account") \
         or (not a["home"].is_dir() and "not here") or (landing and finish_skill_off(a) and "without the /finish skill") \
         or cap_off \
@@ -8436,7 +8493,7 @@ def pick_pinned(reg, path, remote_control=False, chrome=False):
     wt, label = got
     a = next((x for x in reg["accounts"] if x["label"] == label), None)
     why = pin_refusal(reg, a, path) if a is not None else "no row any more"
-    if not why and token_row(a):
+    if not why and a is not None and uses_token_mode(a):
         why = token_cap_refusal(remote_control, chrome)
     if why:
         ls = _LEND_SEEN.get(label)
@@ -8674,8 +8731,11 @@ def tenant_ties(reg):
     for name, entries in reg["tenants"].items():
         if name == CLOSED:   # every clone would be "no login's": tenancy_state's one fix line says it
             continue
-        rows = {a["label"]: a for a in reg["accounts"] if a.get("tenant") == name and a["enabled"] and a["provider"] == "claude"}
+        all_rows = {a["label"]: a for a in reg["accounts"] if a.get("tenant") == name and a["enabled"] and a["provider"] == "claude"}
+        tok_rows = {l: a for l, a in all_rows.items() if uses_token_mode(a)}
+        rows = {l: a for l, a in all_rows.items() if not uses_token_mode(a)}
         logins = list(rows)
+        non_tok = [l for l in logins if not token_row(rows[l])]
         # a glob by fnmatch on the key, as denied() reads it (`*` spans `/`), never Path.glob (review 2026-10-21)
         clones = [g.parent for pat in ("*/.git", "*/*/.git", "*/*/*/.git") for g in projects.glob(pat)
                   if ".claude" not in g.parts]
@@ -8693,28 +8753,61 @@ def tenant_ties(reg):
         for p in targets:
             loc = assoc.get(p.as_uri())
             prof = "default" if loc in (None, "__default__profile__") else by_loc.get(loc, loc)
-            label = logins[0] if logins else "-"
+            # only a repo VS Code ties to a profile can be tied to a token login's stale one: an untied repo opens
+            # on the default profile, which a token row labelled "default" never makes stale (g-token's review)
+            stale_tok = (None if loc in (None, "__default__profile__") else
+                         prof if prof in tok_rows else
+                         next((l for l, r in tok_rows.items() if profile_entry(loc) == str(r["home"])), None))
+            if not logins and tok_rows:
+                if loc not in (None, "__default__profile__"):
+                    tlab = stale_tok or next(iter(tok_rows))
+                    why_tie = (f"{p} is tied to VS Code profile {prof}, which does not load {tlab}'s {OAUTH_FILE}"
+                               if stale_tok else f"{p} opens on VS Code profile {prof}, which is refused {name}'s repos")
+                    out.append((tlab, "fix", why_tie,
+                                f"open {p} in VS Code and switch its window to the Default profile; run {name}'s sessions via Orca or `{BIN / 'account'} run {tlab}`"))
+                continue
+            label = non_tok[0] if non_tok else (logins[0] if logins else "-")
             # a profile is the login's only when its panel carries the login's dir: `code --profile X`
             # makes a bare one when X is missing, so the profile comes first (review 2026-10-20)
             ready = [l for l in logins if profiles.get(l) and profile_entry(profiles[l]) == str(rows[l]["home"])]
             if any(is_default(rows[l]) for l in logins):
                 ready.append("default")   # the default profile's panel runs on the default dir: the vault's tenant (S7)
+            non_tok_ready = [l for l in ready if l == "default" or not token_row(rows[l])]
             if prof in ready:
                 out.append((prof, "ok", f"{p} opens on VS Code profile {prof}, {name}'s login"))
-            elif logins and not ready:
+            elif logins and not non_tok:
+                if loc in (None, "__default__profile__"):
+                    continue
+                tlab = stale_tok or logins[0]
+                why_tie = (f"{p} is tied to VS Code profile {prof}, which does not load {stale_tok}'s {OAUTH_FILE}"
+                           if stale_tok else f"{p} opens on VS Code profile {prof}, which is refused {name}'s repos")
+                out.append((tlab, "fix", why_tie,
+                            f"open {p} in VS Code and switch its window to the Default profile"))
+            elif logins and not non_tok_ready:
                 # info where no tenant login has a dir on this Mac: nothing here can tie it, and doctor
                 # must be able to reach "every row ok" (review 2026-10-21, as the profile check above)
-                here = any(rows[l]["home"].is_dir() for l in logins)
-                out.append((label, "fix" if here else "info", f"{p} is {name}'s, and no VS Code profile runs its panel on {label}'s dir",
-                            f"{BIN / 'account'} vscode {label}   (then tie {p} to it: doctor names the line)"))
+                # the profile to make is a non-token login's with a dir here: `account vscode` refuses one without
+                # ("has no dir here yet"); with none here, a stale token tie is undone by the Default profile
+                # instead, and the tenant's sessions go through Orca or `account run` (g-token's review)
+                here_rows = [l for l in non_tok if rows[l]["home"].is_dir()]
+                here = bool(here_rows)
+                label = here_rows[0] if here_rows else label
+                why_tie = (f"{p} is tied to VS Code profile {prof}, which does not load {stale_tok}'s {OAUTH_FILE}, and no VS Code profile runs its panel on {label}'s dir"
+                           if stale_tok else f"{p} is {name}'s, and no VS Code profile runs its panel on {label}'s dir")
+                fix = (f"open {p} in VS Code and switch its window to the Default profile; run {name}'s sessions via Orca or `{BIN / 'account'} run {stale_tok}`"
+                       if stale_tok and not here else
+                       f"{BIN / 'account'} vscode {label}   (then tie {p} to it: doctor names the line)")
+                out.append((stale_tok or label, "fix" if (here or stale_tok) else "info", why_tie, fix))
             elif not logins:
                 why, fix = no_login(name)
                 out.append(("-", "fix", f"{p} is {name}'s, and {why}", fix))
             else:
-                label = ready[0]
+                label = non_tok_ready[0]
                 fix = (f"{shlex.quote(CODE_CLI)} --profile {label} {shlex.quote(str(p))}   (opens it in a window, tied to {label} for good)"
                        if label != "default" else f"open {p} in VS Code and switch its window to the Default profile")
-                out.append((label, "fix", f"{p} opens on VS Code profile {prof}, which is refused {name}'s repos", fix))
+                why_tie = (f"{p} is tied to VS Code profile {prof}, which does not load {stale_tok}'s {OAUTH_FILE}"
+                           if stale_tok else f"{p} opens on VS Code profile {prof}, which is refused {name}'s repos")
+                out.append((stale_tok or label, "fix", why_tie, fix))
     return out
 
 
@@ -9087,7 +9180,7 @@ def doctor_local(reg, logins, peer=None, record=True):
         if h in probed_raw:
             continue
         _, em = login_of(a)
-        is_blind = bool((peer or os.environ.get("SSH_CONNECTION")) and em and not token_row(a)
+        is_blind = bool((peer or os.environ.get("SSH_CONNECTION")) and em and not uses_token_mode(a)
                         and not ((DEFAULT_DIR if is_default(a) else a["home"]) / ".credentials.json").is_file())
         if not is_blind:
             probed_raw[h] = _probe_logged_out(a)[2]
@@ -9121,12 +9214,15 @@ def doctor_local(reg, logins, peer=None, record=True):
             continue
         problems = 0
         uid, email = login_of(a)  # the e-mail .claude.json remembers, not proof the login still works
-        has_login = bool(uid) if token_row(a) else bool(email)
+        has_login = bool(uid) if uses_token_mode(a) else bool(email)
         # Over ssh the peer's keychain is locked (work-account P1): a login held there, as Orca's GUI
         # sign-in is, reads logged out to every check here though its sessions run (an Orca work login, 2026-10-18)
         # SSH_CONNECTION too: the fix line for a failed peer leg runs `doctor --local` over ssh, no --peer
-        blind = bool((peer or os.environ.get("SSH_CONNECTION")) and has_login and not token_row(a)
+        blind = bool((peer or os.environ.get("SSH_CONNECTION")) and has_login and not uses_token_mode(a)
                      and not ((DEFAULT_DIR if is_default(a) else a["home"]) / ".credentials.json").is_file())
+        if token_oauth_fallback(a):
+            problems += 1
+            f(lab, "fix", "OAuth fallback active (.oauth-token owed) — deliver its token", token_deliver_line(a))
         h = str(a["home"].resolve())
         raw = probed_raw[h] if (has_login and not blind and h in probed_raw) else (auth_status(a) if has_login and not blind else None)
         if has_login and not blind and h not in probed_raw:   # _probe_logged_out kept its own answer's
@@ -9144,7 +9240,7 @@ def doctor_local(reg, logins, peer=None, record=True):
             f(lab, "fix", f"not signed in — {'deliver its token' if token_row(a) else ('sign in as ' + (want or 'its own account'))}",
               login_line(a, peer))
         elif not want:
-            if email and token_row(a) and email != (_stored_oauth_account(a) or {}).get("emailAddress"):
+            if email and uses_token_mode(a) and email != (_stored_oauth_account(a) or {}).get("emailAddress"):
                 email = None   # login_of's registry e-mail on a token row is an expectation, never an observed sign-in
             if email:
                 f(lab, "info", f"{email} recorded in the logins file" if record else f"{email}: the laptop records it",
@@ -9159,7 +9255,7 @@ def doctor_local(reg, logins, peer=None, record=True):
             f(lab, "fix", "`claude auth status` gave no answer (a timeout, or not JSON)")
         elif has_login and not blind and not st.get("loggedIn"):
             problems += 1
-            f(lab, "fix", (f"{a['home'] / OAUTH_FILE} present, but `claude auth status` says logged out" if token_row(a)
+            f(lab, "fix", (f"{a['home'] / OAUTH_FILE} present, but `claude auth status` says logged out" if uses_token_mode(a)
                            else f"{email} in {claude_json(a)}, but `claude auth status` says logged out"), login_line(a, peer))
         if a.get("same_as"):
             problems += 1
@@ -9168,7 +9264,7 @@ def doctor_local(reg, logins, peer=None, record=True):
         if off and a["enabled"]:
             problems += 1
             f(lab, "fix", f"never picked: {off}", login_line(a, peer))
-        elif not want and not e.get("account_uuid") and not token_row(a):
+        elif not want and not e.get("account_uuid") and not uses_token_mode(a):
             f(lab, "info", "the logins file names no e-mail for it: the pick never compares its home's sign-in with the row's")
         # the login's end (header, "The login's end"): a blind row's from the record its runs' session left, if any;
         # none for a row the guard refuses, whose home's date is another seat's
@@ -9263,7 +9359,7 @@ def doctor_local(reg, logins, peer=None, record=True):
             else:
                 f(lab, "info", f"{n} session(s) attributed in usage-report, last 7 days")
         if not problems:
-            f(lab, "ok", f"{email or ('token' if token_row(a) else '?')}" + (f" ({e.get('plan')})" if e.get("plan") else "")
+            f(lab, "ok", f"{email or ('token' if uses_token_mode(a) else '?')}" + (f" ({e.get('plan')})" if e.get("plan") else "")
               + ("" if is_default(a) else f"; guard {guard_state(a)}"))
     # the VS Code profile per enabled secondary (D2-C), on a Mac with VS Code
     profiles, _ = vscode_state()
@@ -9319,7 +9415,7 @@ def doctor_local(reg, logins, peer=None, record=True):
         else:
             f("-", "fix", f"{BUDGETS.name} names {label}, which no login row has",
               f"correct the label in {BUDGETS} to a row's of {REGISTRY}, or drop it")
-    if peer is None and any(not is_default(a) and not token_row(a) for a in claude_rows if a["home"].is_dir()):
+    if peer is None and any(not is_default(a) and not uses_token_mode(a) for a in claude_rows if a["home"].is_dir()):
         f("-", "info", "credential expiry: the keychain is not read here (it would prompt)")
     known = {a["home"] for a in reg["accounts"]}
     for d in sorted(HOME.glob(".claude-*")):
@@ -9333,7 +9429,7 @@ def cmd_doctor(reg, local=False, as_json=False, peer=None):
     if not logins:
         logged_out_rows(reg, probe=True, rows=[
             a for a in reg["accounts"] if a.get("provider") == "claude" and a["home"].is_dir()
-            and not bool((peer or os.environ.get("SSH_CONNECTION")) and login_of(a)[1] and not token_row(a)
+            and not bool((peer or os.environ.get("SSH_CONNECTION")) and login_of(a)[1] and not uses_token_mode(a)
                          and not ((DEFAULT_DIR if is_default(a) else a["home"]) / ".credentials.json").is_file())])
         print(f"account: no logins file at {path or 'the config dir (lighthouse/logins.json; Drive not mounted?)'} — nothing to check against")
         # the login guard reads the local copy too (a node may hold only `.logins.json.last`): say what the pick does
@@ -9476,7 +9572,7 @@ def limits_json(a, lim, at, t, repo=None, reg=None, own=False):
            # the login's end (header, "The login's end"): an epoch, when it was read, why it is unknown; None off Claude
            "login_ends": ends, "login_ends_read": (lrec or {}).get("at"),
            "login_ends_why": None if ends is not None or a["provider"] != "claude" else (
-               (lrec or {}).get("why") or (None if token_row(a) else login_read_blind()) or "never read"),
+               (lrec or {}).get("why") or (None if uses_token_mode(a) else login_read_blind()) or "never read"),
            # the end's own refusal, beside login_off: dispatch drops an inherited login on it (lends' road)
            "login_end_off": None if loff else login_end_refusal(a, t),
            # A builder's sign-in is its own: publish routing separately from this row's quota verdict.
@@ -9498,7 +9594,7 @@ def limits_json(a, lim, at, t, repo=None, reg=None, own=False):
            # the row has a lend bar this repo is not its own: dispatch's --next then walks rather than inherit the
            # login, so past the bar the step moves on (the lend bar's review, 2026-11-05); with a repo only
            "lends": bool(repo and reg is not None and lends_for(reg, a, repo, own))}
-    if token_row(a):   # the token itself never: a launcher reads this file (env_of's docstring)
+    if uses_token_mode(a):   # the token itself never: a launcher reads this file (env_of's docstring)
         out["token_login"], out["token_file"] = True, token_file_of(a)
     return out
 
@@ -9724,7 +9820,7 @@ def main(argv):
         a = row(reg, args.label)
         for k, v in env_of(a).items():
             print(f"{k}={shlex.quote(v)}")
-        if token_row(a):   # the token as the shell reads it at its start, never its value here
+        if uses_token_mode(a):   # the token as the shell reads it at its start, never its value here
             print(f'CLAUDE_CODE_OAUTH_TOKEN="$(tr -d \'\\r\\n\' < {shlex.quote(token_file_of(a))})"')
         return 0
     if args.cmd == "run":  # `cc i` (shell/cc.zsh): a hand-picked login, replacing `cswap switch`
@@ -9736,7 +9832,7 @@ def main(argv):
             print(f"account: {a['label']} is a {a['provider']} login — run starts claude only", file=sys.stderr)
             return 1
         cargs = args.claude_args[1:] if args.claude_args[:1] == ["--"] else list(args.claude_args)
-        if token_row(a):
+        if uses_token_mode(a):
             head = cargs[:cargs.index("--")] if "--" in cargs else cargs
             want_rc = any(x == "--remote-control" or x.startswith("--remote-control=") for x in head)
             want_ch = any(x == "--chrome" or x.startswith("--chrome=") for x in head)
@@ -10066,7 +10162,7 @@ def main(argv):
     if args.json:
         out = {"account": a["label"], "primary": bool(a.get("primary")), "provider": a["provider"],
                "env": env_of(a), "reason": why, "skipped": skipped}
-        if token_row(a):   # the token itself never: a launcher reads this file (env_of's docstring)
+        if uses_token_mode(a):   # the token itself never: a launcher reads this file (env_of's docstring)
             out["token_login"], out["token_file"] = True, token_file_of(a)
         email = row_email(a)
         if email:

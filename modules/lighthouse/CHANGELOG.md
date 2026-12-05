@@ -12,6 +12,17 @@
   present and not true, a routing login the tenants file confines, a login whose last probe reached no first turn
   (ops' weeks row and `drain record` carry `confined` and `probe` from `account limits --json`) and a row the desk read
   as not eligible, null where a figure does not read; `slack` sums it per provider.
+- `account-tokens`, `account`, `orca-claude`: `"via": "orca"` Claude rows may carry `"token_secret"`. `account-tokens`
+  resolves each host's target dir where it lives — on this Mac and peer Macs, `.claude/account-orca.json`'s Orca profile
+  home (skipping Macs without the login in Orca on unscoped runs, and never creating a missing Orca dir or running
+  `account add`); on fenced yard nodes (over ssh or `--local`), the node walk's `home` under `wharf-runs/node/logins`
+  with `link-logins` — and `--check` and `--dry-run` report each host's dir or why it has none without sending secret
+  bytes. While a `token_secret` row's `.oauth-token` is owed on a real dir, `account` falls back to the dir's own OAuth
+  sign-in (with the login guard enforced and `account check` flagging `.oauth-token` owed) so sessions keep starting
+  between the registry edit and delivery. `account doctor` and `allowed` omit VS Code profile expectations for token and
+  fallback-token logins (flagging stale tied profiles), and `orca-claude` refuses `--remote-control` and `--chrome` in a
+  token-only tenant's or scope's repo in one plain line naming the inference-only limit (`tests/account.sh`,
+  `tests/orca-claude.sh`).
 - parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
   reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
 - `drain plan` (account-drain S5): the steer's weight per vendor, needed ÷ achieved over its draining logins (fixed
