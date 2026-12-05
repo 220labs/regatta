@@ -794,7 +794,9 @@ so employer seats stay outside those repos there as here; the plan rides beside 
 node-up writes it only once the handed tenancy holds every clone it adds bar those `CLONES_OPEN` names, which it
 records (`clones.open`) and refuses to leave untenanted once the host gives them a tenant; a key a tenant later
 takes stays bound to it on the node (`CLONES_KEPT`) while its checkout stands past the expansion's fences (never
-cloned anew), and stays recorded in `clones.open` while the plan holds it. The initial boot keeps its
+cloned anew), and stays recorded in `clones.open` while the plan holds it; one the plan no longer takes and no tenant
+may keep (`CLONES_CLOSED`: a confidential scope, a host policy, no tenant) is bound on the node with no login, off the
+clones file and still recorded while it stands, until the owner moves it aside. The initial boot keeps its
 rendered scope and carry list; builders keep their existing clone set. Unread or linked tenancy, a
 tenant of the node's own or walk-level tenants stop the expansion alone (a FAIL line naming what
 needs reconciliation; the rest of `up` still runs). `add --like` never copies queue-repos, and `up`

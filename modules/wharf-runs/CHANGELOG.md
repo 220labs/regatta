@@ -27,7 +27,16 @@
   node-up refuses the handover and the expansion on it before writing the plan or cloning anything.
   Its third round: node-up records an open key that stands checked out before writing the tenancy that leaves it
   in no tenant, the hand road (`--clone --replace-clones`) keeps the record's open keys its plan still lists, and a
-  torn walk holds a shut tenant's own logins. A key two tenants hold is still refused until the owner moves it aside.
+  torn walk holds a shut tenant's own logins. A kept key two tenants hold is bound closed on the node; an owner-held
+  key a second tenant takes is still refused until the owner moves it aside (main's rule).
+  Its fourth round (the owner's one more cap): a standing open key the plan no longer takes and no tenant may keep
+  (a confidential scope, a host policy, the registry, no tenant) rides in `CLONES_CLOSED`, owed on the Mac; node-up
+  binds it in a handed entry with no login, takes it off the clones file and keeps it in `clones.open` while it
+  stands, so a refused handover never leaves it open to every login or still pulled. The hand road counts a key a
+  handed entry binds as no open key, so a typed tenancy that leaves a kept key's tenant out is refused as on main.
+  A tenant entry naming a folder inside a repo leaves that repo tenanted. `FENCE_HOLD_UNBOUND` names the Codex
+  logins the hold would take were no standing key bound, and node-up keeps them off its fence where the tenancy
+  did not stand. A `clones.open` that is not UTF-8 reads as unknown on the Mac too.
 
 - An arm broker that closes stdout before exiting retains its stderr in the startup refusal: a bounded
   collection replaces the process-status check that could lose the diagnostic.
