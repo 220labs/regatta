@@ -62,3 +62,5 @@ Read `README.md` first: it is the chart. For an agent:
   suffix-only fallback: no records list makes even a Markdown doc beside code. prose: these are cross-reader contracts.
   The derived summary and stamped header use `keel_derive`, so a blank verdict alone cannot keep them proposed.
   Code spans share soft-line continuations, never a heading or another option's list item.
+- Reel extraction preserves explicit Markdown targets exactly. Only bare URLs lose prose punctuation:
+  a period, comma or semicolon can be part of a signed query. Exercise both page rendering roads.

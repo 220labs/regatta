@@ -34,6 +34,10 @@
   only "nothing for you to do" is now told to take another line, as `NOTHING_ASKED` always meant, and a skippered run
   is no longer also told to relay it, unless the core reads the line as an ask by a D-item or a manual step,
   where the relay stands alone (waiting-you-negated).
+- A decision's HTTPS MP4, M4V, MOV or WebM reel links play as native players before its options on the form and the
+  hosted page, signed URLs kept whole, duplicates drawn once; other schemes, fenced source, inline code and HTML
+  comments draw none. PAGE_FMT 22 redeploys existing pages (keel-overruled-port).
+
 - `bin/paste-paths`: the Stop hook's later-work check takes `issue [<id>]` (lower-case `issue`, a valid 2–24-character key,
   backticked or wrapped across one line break, never a link or reference definition) and `todo-md`'s `outbox <op>` receipts
   (`bug-`, `df-`, `cm-` or `mr-` and 20 hex digits) as recorded homes beside `TODO.md` (the issue loop's S4).

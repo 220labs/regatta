@@ -33,6 +33,7 @@
 .dq pre { border: 1px solid var(--rule); border-radius: 18px; padding: 16px; font-size: 14px; }
 .dq pre code { background: transparent; }
 .dq .dq-ctx .opts { margin-left: 0; }   /* options in the doc's lines: the context already holds the 42 px */
+.dq .reel { display: block; width: 100%; max-height: 60vh; margin: .5rem 0; border-radius: 6px; background: #000; }
 .dq-cond { margin: 12px 0 0 42px; display: flex; gap: 8px; align-items: baseline; font: 500 14.5px/21px var(--sans); color: var(--ink-2); }
 .dq-cond .flagmark { color: var(--flag); display: inline-flex; }
 .dq-cond em { font-style: normal; color: var(--graphite); }

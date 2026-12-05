@@ -8123,6 +8123,47 @@ def choice_open(it: dict) -> bool:
 BUILD_REVIEW_ITEM_RE = re.compile(r"(?:Cap park\b|Redesign\?)")   # build-review's park and redesign titles
 
 
+# HTTPS only: an HTTP reel on the hosted page would be blocked or upgraded by the browser.
+# A file:// or smb:// share stays a link. Keep query strings and fragments for signed media URLs.
+REEL_URL_RE = re.compile(r"https://[^\s)<>\]`]+?\.(?:mp4|m4v|mov|webm)"
+                         r"(?:\?[^\s)<>\]`#]*)?(?:#[^\s)<>\]`]*)?(?=[.,;]?(?:[\s)\]`>]|$))", re.I)
+
+
+REEL_HIDDEN_RE = re.compile(r"`[^`]*`|<!--.*?(?:-->|$)")
+# the same over a decision's joined text: a comment to its end, a code span by its own run of backticks
+REEL_SPAN_RE = re.compile(r"<!--.*?(?:-->|\Z)|(`+).+?\1", re.S)
+
+
+def reel_urls(line):
+    """Explicit Markdown targets are exact; only bare URLs lose trailing prose punctuation. An inline
+    code span or an HTML comment is source, never a reel: blanked to its length before the scan."""
+    line = REEL_HIDDEN_RE.sub(lambda m: " " * len(m.group(0)), line)
+    at = 0
+    for m in LINE_LINK_RE.finditer(line):
+        yield from (url.rstrip(".,;") for url in REEL_URL_RE.findall(line[at:m.start()]))
+        target = m.group(2)
+        target = target[1:-1] if target.startswith("<") else target
+        if REEL_URL_RE.fullmatch(target):
+            yield target
+        at = m.end()
+    yield from (url.rstrip(".,;") for url in REEL_URL_RE.findall(line[at:]))
+
+
+def reel_html(it, lines):
+    """Players for reels linked before this decision's first options; never source in a code fence."""
+    body = lines[it["start"]:it["body_end"]] + [""] + between(it, lines)
+    runs = option_runs(body)
+    if not runs:
+        return ""
+    mask = fenced(body)
+    head = [("" if mask[k] else line) for k, line in enumerate(body[:min(runs)])]
+    # a comment or a code span may cross lines: blank it over the joined text, keeping every line's place
+    head = REEL_SPAN_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), "\n".join(head)).split("\n")
+    urls = dict.fromkeys(url for line in head for url in reel_urls(line))
+    return "".join('<video class="reel" controls preload="metadata" playsinline src="%s"></video>'
+                   % html.escape(url, quote=True) for url in urls)
+
+
 def decision_html(it, ctx):
     """One decision's markup: its number, question and tier; the doc's lines with the options as the component's
     rows (the recommended one flagged beside its letter) and the owner's words as the last row; the recommendation
@@ -8204,7 +8245,7 @@ def decision_html(it, ctx):
             "".join(rows))
     # the older pre-filled shape keeps its options as anchored lines (notes, spacesheep comments), never picks; one
     # with nothing pre-filled draws them as picks (choice_open)
-    body = card_body(it, src, ctx, pick=group if picks else False)
+    body = reel_html(it, lines) + card_body(it, src, ctx, pick=group if picks else False)
     mid = between(it, src)
     mid = render_md(mid, it["rec_end"], 0, ctx, pick=group if picks else False) if any(l.strip() for l in mid) else ""
     if drawn:
@@ -11735,7 +11776,8 @@ DEPLOY_MIN = 6
 # renumbered when it met main's 17) the strip's insides as the board's (the state a dot and a bold word, Copy answers,
 # Save ⌘↩) and the night theme's button. 19 (2026-11-22, keel-metby-column) a requirement's met-by column capped at
 # 30% of its row (ui/plan.css), so a page published before it stops squeezing a much-met requirement's sentence.
-PAGE_FMT = 19
+# 22 (2026-12-04, keel-overruled-port-redo) HTTPS reel players above options, player focus, exact targets (20-21 unused).
+PAGE_FMT = 22
 # The receipt (2026-10-20, the owner: "I don't think I've ever seen a receipt"). ss.emit returns nothing,
 # so all a Save could say was "handed over"; nothing ever came back. Now a pull that takes the page's
 # Saves answers on two paths: a live_push `replace` of the page's hidden RECEIPT_ID block, which every

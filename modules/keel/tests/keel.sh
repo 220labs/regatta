@@ -3338,7 +3338,7 @@ echo "the reading heartbeat (crew design S6): memo-read into reads.jsonl, and sh
 has "$S/page.html" '"read": "memo-read"' "the page carries the heartbeat's event name"
 check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); i=h.index("if (M.emit && M.read)"); b=h[i:i+900]; print(all(t in b for t in ("isTrusted", "\"wheel\", \"keydown\", \"pointerdown\", \"touchstart\"", "visibilityState", "60000", "15000")), "scroll" in b or "pointermove" in b)' "$S/page.html")" \
       "True False" "…counting only trusted wheel, keydown, pointerdown, touchstart while visible, once a minute on a 15 s timer — no scroll, no pointermove"
-check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[19]" "…and the pin is PAGE_FMT 19: an older page is redeployed with it"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[22]" "…and the pin is PAGE_FMT 22: an older page is redeployed with it"
 # a state of its own, so the cursors and logs above stay as the cases after them expect
 RS="$S/state-r" RM="$T/state-r"; mkdir -p "$RS"
 SMKEY=$(python3 -c 'import json,sys; print([k for k in json.load(open(sys.argv[1])) if k.endswith("docs/s.md")][0])' "$S/state/sheep.json")
@@ -5212,6 +5212,118 @@ has "$T/dia.html" 'id="next" title="Next decision or note">↓<span class="sr"> 
 has "$T/dia.html" '<span class="count" id="count" role="status">0/1<span class="cw"> answered</span></span>' "footer: the count as the doc stands"
 "$B/keel" build "$K/reo.md" -o "$T/reo.html" > /dev/null
 has "$T/reo.html" '>1/1<span class="cw"> answered</span></span>' "…an answered box counts"
+echo "the reel plays in the doc (layer D5, entry S11)"
+printf '%s\n' '# Reel' '' '- **D1 — Shot 01'"'"'s take** (reel [AB](https://nas.example/wip/x-shot01-AB.mp4); the file: file:///mnt/w/x-AB.mp4).' \
+  '  - A — take 1' '  - B — take 2' '' '  Reversible: yes' '' '  ➤ Recommended: B' '' '  ➤ Answer:' '' \
+  '- **D2 — Only a share path** smb://nas.example/w/x-AB.mp4' '  - A — one' '  - B — two' '' '  ➤ Recommended: A' '' '  ➤ Answer:' > "$K/reel.md"
+"$B/keel" build "$K/reel.md" -o "$T/reel.html" > /dev/null
+check "$(grep -o '<video class="reel"[^>]*src="[^"]*"' "$T/reel.html")" '<video class="reel" controls preload="metadata" playsinline src="https://nas.example/wip/x-shot01-AB.mp4"' "an https reel in the item: one player, above its options"
+check "$(grep -c '<video' "$T/reel.html")" "1" "…a file:// or smb:// link stays a link: no player"
+printf '%s\n' '# Http' '' '- **D1 — Take** (reel http://nas.example/wip/x-AB.mp4)' '  - A — one' '  - B — two' '' '  ➤ Recommended: A' '' '  ➤ Answer:' > "$K/reelh.md"
+"$B/keel" build "$K/reelh.md" -o "$T/reelh.html" > /dev/null
+check "$(grep -c '<video' "$T/reelh.html")" "0" "…an http reel: no player (an https page blocks it; review 2026-10-16)"
+check "$(python3 -c 'import sys; h = open(sys.argv[1]).read(); print(h.index("<video") < h.index("class=\"opts\""))' "$T/reel.html")" "True" "…the player comes before the options"
+python3 - "$B/keel" <<'PY' > "$T/reel-cases.out"
+import sys
+from html.parser import HTMLParser
+from importlib.machinery import SourceFileLoader as L
+m = L("reel_cases", sys.argv[1]).load_module()
+class Players(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.srcs = []
+        self.feed(text)
+    def handle_starttag(self, tag, attrs):
+        if tag == "video":
+            self.srcs.append(dict(attrs)["src"])
+urls = ["https://media.example/a.mp4?view=ab&sig=x#t=1", "https://media.example/b.M4V",
+        "https://media.example/c.mov", "https://media.example/d.webm"]
+urls += ["https://media.example/signed.mp4?sig=abc" + tail for tail in (".", ",", ";")]
+intro = "\n  ".join("Watch [reel](%s)." % url for url in urls + urls[:1])
+text = """# Reels
+
+https://media.example/outside.mp4
+
+- **D1 — Compare**
+  %s
+
+  ```text
+  https://media.example/source.mp4
+  ```
+
+  http://media.example/insecure.mp4
+  file:///mnt/reel.mp4
+  smb://media.example/reel.mp4
+  https://media.example/fake.mp4.exe
+  https://media.example/notes.html
+
+  - A — first
+  - B — second
+
+  Reversible: yes
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+
+- **D2 — No reel**
+  - A — first
+  - B — second
+
+  ➤ Recommended: A
+
+  ➤ Answer:
+""" % intro
+for page in (False, True):
+    _, _, _, parts, _ = m.page_parts(text, page=page, draw=False)
+    one = parts[1]
+    assert Players(one).srcs == urls, Players(one).srcs
+    assert one.index("<video") < one.index('class="opts'), "players must precede choices"
+    assert not Players(parts[3]).srcs, "a reel cannot leak into the next decision"
+    assert sum(len(Players(part).srcs) for part in parts) == len(urls)
+bare = text.replace(intro, "Watch https://media.example/a.mp4?sig=abc.")
+for page in (False, True):
+    _, _, _, parts, _ = m.page_parts(bare, page=page, draw=False)
+    assert Players(parts[1]).srcs == ["https://media.example/a.mp4?sig=abc"], Players(parts[1]).srcs
+late = """# Options after Recommended
+
+- **D1 — Compare** Watch https://media.example/first.mp4
+
+  ➤ Recommended: A
+
+  Also https://media.example/second.webm
+
+  - A — first
+  - B — second
+  - C — third
+
+  ➤ Answer:
+"""
+for page in (False, True):
+    _, items, _, parts, _ = m.page_parts(late, page=page, draw=False)
+    assert len(items[0]["options"]) == 3, items
+    one = parts[1]
+    assert Players(one).srcs == ["https://media.example/first.mp4", "https://media.example/second.webm"], Players(one).srcs
+    assert one.count('data-letter="') == 3, one
+    assert one.index("<video") < one.index('class="opts'), "late options must follow their players"
+evil = urls[0] + '\" onerror=\"alert(1)'
+ls, its, _ = m.parse(text.replace(urls[0], evil))
+player = m.reel_html(its[0], ls)
+assert ' onerror="' not in player, player
+assert '&amp;' in player and '&quot;' in player, player
+# an inline code span and an HTML comment are source, never a player (the S2 review of 2026-12-03)
+for hidden in ("See `https://media.example/code.mp4` in code.", "<!-- https://media.example/hidden.mp4 -->"):
+    assert list(m.reel_urls(hidden)) == [], hidden
+assert list(m.reel_urls("`x` then https://media.example/shown.mp4")) == ["https://media.example/shown.mp4"]
+# …across lines too: a multi-line comment and a double-backtick span (the landing review of 2026-12-04)
+for hidden in ("<!--\n  https://media.example/hidden-multi.mp4\n  -->", "``https://media.example/dbl.mp4``",
+               "<!-- open\n  https://media.example/unclosed.mp4"):
+    doc = late.replace("Also https://media.example/second.webm", hidden)
+    ls, its, _ = m.parse(doc)
+    assert m.reel_html(its[0], ls).count("<video") == 1, hidden
+print("passed")
+PY
+check "$?:$(cat "$T/reel-cases.out")" "0:passed" "reels: both page roads keep signed URLs, deduplicate, escape attributes and stay within the decision"
 has "$T/dia.html" '<button type="button" class="state" id="state" data-tone="idle">' "footer: the state is a word on a button (2026-10-20)…"
 has "$T/dia.html" '<span class="pop" id="status" role="status">Nothing saved yet.</span>' "…with the whole sentence in its pop-up"
 lacks "$T/dia.html" '<div data-ss-id="keel-receipt"' "…and no receipt block off spacesheep"

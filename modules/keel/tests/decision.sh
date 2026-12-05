@@ -678,6 +678,16 @@ else
   check "$out" "3 across; under its option; fits" "on a wide page the three cells sit side by side under the option"
 
   echo "the keys, in Chrome"
+  out=$(run reelkeys 'var s=$("card-D1"), v=document.createElement("video");v.controls=true;s.querySelector(".dq-ctx").prepend(v);
+    $("ans-D1").value="";KDC.sync(s);KDC.K.focus(s,"A",false);v.focus();v.click();
+    log.push(document.activeElement===v?"video":"refocused");
+    ["ArrowDown","ArrowUp","ArrowLeft","ArrowRight"," ","Enter","r","b"].forEach(function(k){
+      var e=new KeyboardEvent("keydown",{key:k,bubbles:true,cancelable:true});v.dispatchEvent(e);
+      log.push(e.defaultPrevented?"taken":"native");
+    });
+    log.push($("ans-D1").value===""?"unpicked":"picked");
+    var p=document.createElement("pre");p.id="probe";p.textContent=log.join(" ");document.body.appendChild(p);')
+  check "$out" "video native native native native native native native native unpicked" "clicking a reel with an option ringed keeps its focus and native play and seek keys without picking an option"
   KEYS='var key=function(k,o){var e=new KeyboardEvent("keydown",Object.assign({key:k,bubbles:true,cancelable:true},o||{}));(document.activeElement||document.body).dispatchEvent(e);};
     var at=function(){var s=KDC.K.cur();return (s?s.dataset.id:"-")+":"+(KDC.K.kopt==null?"-":KDC.K.kopt);};
     var v=function(i){return JSON.stringify($("ans-"+i).value);};

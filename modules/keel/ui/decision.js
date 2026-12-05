@@ -282,6 +282,7 @@
     var t = e.target, t0 = (e.composedPath && e.composedPath()[0]) || t, mod = e.metaKey || e.ctrlKey, k = e.key;
     var typing = !!t0 && (/^(TEXTAREA|INPUT|SELECT)$/.test(t0.tagName || '') || !!t0.isContentEditable);
     if (mod && k === 'Enter') { e.preventDefault(); cfg.save(); return; }
+    if (t && t.closest && t.closest('video, audio')) return;   // the reel's native play and seek keys
     if (typing) {
       if (k === 'Escape') { e.preventDefault(); t.blur(); }
       if (k === 'Enter' && !e.shiftKey && t.id && t.id.indexOf('free-') === 0) { e.preventDefault(); t.blur(); }
@@ -327,6 +328,7 @@
     K.focus(s, b.dataset.letter, false); KDC.pick(s, b.dataset.letter);
   };
   function onClick(e) {
+    if (e.target.closest && e.target.closest('video, audio')) return;   // a player keeps focus even with an option ringed
     var a = e.target.closest && e.target.closest('[data-act], [data-mode]');
     if (a && a.dataset.mode && a.closest('.cmode')) { KDC.setMode(a.dataset.mode); return; }
     var s = e.target.closest && e.target.closest('.dq[data-item]');
