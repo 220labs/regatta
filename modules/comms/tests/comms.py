@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import csv
+import datetime as dt
+import fcntl
 import json
 import os
+import pty
+import select
 import shutil
 import subprocess
 import time
 import sys
 import tempfile
+import termios
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -88,11 +94,27 @@ CASES: tuple[tuple[int, str, str, str, str, str, str, str], ...] = (
     (40, 'open:venture', 'no', 'reply', 'venture', 'from=dana{AT}customer.example,auth=pass', '', 'draft'),
     (41, 'open:venture', 'no', 'reply', 'venture', 'from=vera{AT}supplier.example,auth=pass', '', 'send'),
     (42, 'open:', 'no', 'reply', 'me', 'from=sam{AT}employer.example,auth=pass', '', 'draft'),
+    (43, 'open:', 'yes', 'send-draft', 'me', '#1', '', 'send'),
+    (44, 'open:', 'no', 'send-draft', 'me', '#1', '', 'refused: unattended: the owner sends a draft, or says send in an attended session'),
+    (45, 'open:', 'yes', 'send-draft', 'me', '#2', '', "refused: the draft's recipients or text changed since the rig made it"),
+    (46, 'open:', 'yes', 'send-draft', 'me', '#9', '', 'no such draft'),
+    (47, 'open:', 'yes', 'send-draft', 'me', '#3', '', 'no such draft'),
+    (48, 'open:', 'yes', 'send-draft', 'me', '#6', '', "refused: a draft to someone the book does not hold is the mail app's to send"),
+    (49, 'open:', 'yes', 'send-draft', 'me', '#7', '', "refused: the draft's recipients or text changed since the rig made it"),
+    (50, 'open:', 'yes', 'send-draft', 'acme-code', '#3', '', 'no such account'),
+    (51, 'conf:acme', 'yes', 'send-draft', 'acme-code', '#3', '', 'send'),
+    (52, 'conf:acme', 'no', 'send-draft', 'acme-code', '#3', '', 'refused: unattended: the owner sends a draft, or says send in an attended session'),
+    (53, 'conf:acme', 'yes', 'send-draft', 'me', '#1', '', 'read only'),
+    (54, 'open:other', 'yes', 'send-draft', 'venture', '#4', '', 'send'),
+    (55, 'conf:beta', 'yes', 'send-draft', 'beta-mail', '#5', '', 'refused: this account holds no send permission'),
+    (56, 'mixed:', 'yes', 'send-draft', 'me', '#1', '', 'read only'),
     (57, 'mixed:', 'no', 'send', 'me', 'Sam Example', '', 'read only'),
     (58, 'mixed:', 'no', 'read', 'me', '', '', 'listed threads'),
     (59, 'mixed:', 'no', 'read', 'acme-code', '', '', 'no such account'),
+    (60, 'mixed:', 'yes', 'contact-add', '', 'imessage:New Person', '', 'read only'),
     (61, 'torn:', 'no', 'send', 'me', 'Sam Example', '', 'refused: the registry does not read'),
     (62, 'torn:', 'no', 'read', 'me', '', '', 'refused: the registry does not read'),
+    (63, 'torn:', 'yes', 'send-draft', 'me', '#1', '', 'refused: the registry does not read'),
     (64, 'torn:', 'no', 'reply', 'me', 'from=sam{AT}example.com,auth=pass', '', 'refused: the registry does not read'),
     (65, 'torn:', 'no', 'watch', 'me', '', '', 'refused: the registry does not read'),
     (66, 'torn:', 'no', 'check', '', '', '', 'check runs'),
@@ -129,6 +151,35 @@ CASES: tuple[tuple[int, str, str, str, str, str, str, str], ...] = (
     (97, 'open:', 'no', 'send', 'me', 'Ghost Scope', '', 'no such contact'),
     (98, 'conf:acme', 'no', 'send', 'acme-code', 'Sam Sample', 'nosend', 'draft'),
     (99, 'conf:beta', 'no', 'send', 'beta-mail', 'Bea Client', '', 'draft'),
+    (100, 'open:', 'no', 'reply', 'me', 'hdr=g-pass', '', 'send'),
+    (101, 'open:', 'no', 'reply', 'me', 'hdr=g-case', '', 'send'),
+    (102, 'open:', 'no', 'reply', 'me', 'hdr=g-dmarc-fail', '', 'draft'),
+    (103, 'open:', 'no', 'reply', 'me', 'hdr=g-none', '', 'draft'),
+    (104, 'open:', 'no', 'reply', 'me', 'hdr=g-forged-below', '', 'draft'),
+    (105, 'open:', 'no', 'reply', 'me', 'hdr=g-other-id', '', 'draft'),
+    (106, 'open:', 'no', 'reply', 'me', 'hdr=g-id-suffix', '', 'draft'),
+    (107, 'open:', 'no', 'reply', 'me', 'hdr=g-misaligned', '', 'draft'),
+    (108, 'open:', 'no', 'reply', 'me', 'hdr=g-dkim-aligned', '', 'send'),
+    (109, 'open:', 'no', 'reply', 'me', 'hdr=g-dkim-other', '', 'draft'),
+    (110, 'open:', 'no', 'reply', 'me', 'hdr=g-comment-pass', '', 'draft'),
+    (111, 'open:', 'no', 'reply', 'me', 'hdr=g-two-from', '', 'refused: the message has no single From address'),
+    (112, 'open:', 'no', 'reply', 'me', 'hdr=g-from-twice', '', 'refused: the message has no single From address'),
+    (113, 'open:', 'no', 'reply', 'me', 'hdr=g-replyto', '', 'send'),
+    (114, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-pass', '', 'send'),
+    (115, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-bestguess', '', 'send'),
+    (116, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-fail', '', 'draft'),
+    (117, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-with-id', '', 'draft'),
+    (118, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-no-compauth', '', 'draft'),
+    (119, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-softpass', '', 'draft'),
+    (120, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-forged-below', '', 'draft'),
+    (121, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal', '', 'send'),
+    (122, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-dmarc-none', '', 'send'),
+    (123, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-spoof', '', 'draft'),
+    (124, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-anonymous', '', 'draft'),
+    (125, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-twice', '', 'draft'),
+    (126, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-other-domain', '', 'draft'),
+    (127, 'conf:acme', 'no', 'reply', 'acme-info', 'hdr=o-internal', '', 'draft'),
+    (128, 'conf:beta', 'no', 'reply', 'beta-mail', 'hdr=o-internal-beta', '', 'draft'),
     (129, 'open:', 'no', 'send', 'whatsapp', 'Sam Example', '', 'send'),
     (130, 'open:', 'no', 'send', 'imessage', 'Jane Example', '', "refused: confirm on a messenger is the owner's yes in chat"),
     (131, 'open:', 'yes', 'send', 'imessage', 'Jane Example', '', "send on the owner's word"),
@@ -145,6 +196,15 @@ CASES: tuple[tuple[int, str, str, str, str, str, str, str], ...] = (
     (142, 'open:', 'yes', 'logout', 'me', '', 'tty', 'runs at the terminal'),
     (143, 'open:', 'no', 'check', '', '', 'offberth', "check fails: a confidential account's token off its scope's berths"),
     (144, 'open:', 'no', 'check', '', '', '', 'check runs'),
+    (145, 'open:', 'yes', 'contact-add', '', 'mail:New Person', 'tty', 'adds confirm'),
+    (146, 'open:', 'yes', 'contact-add', '', 'mail:New Person', '', 'refused: a terminal only: the owner types a mail handle'),
+    (147, 'open:', 'yes', 'contact-add', '', 'imessage:New Person', '', 'adds confirm'),
+    (148, 'open:', 'no', 'contact-add', '', 'imessage:New Person', '', 'refused: unattended: propose it'),
+    (149, 'open:', 'no', 'contact-propose', '', 'mail:New Person', '', 'proposes: the owner accepts it at a terminal'),
+    (150, 'open:', 'no', 'contact-accept', '', '', 'tty', 'refused: unattended'),
+    (151, 'open:', 'yes', 'contact-accept', '', '', '', 'refused: a terminal only'),
+    (152, 'open:', 'yes', 'contact-accept', '', '', 'tty', 'runs at the terminal'),
+    (153, 'open:', 'yes', 'migrate-apply', '', '', '', 'refused: a terminal only'),
     (154, 'open:', 'no', 'ideas', 'me', '', '', 'files ideas'),
     (155, 'conf:acme', 'no', 'ideas', 'acme-code', '', '', 'refused: a confidential account files no ideas'),
     (156, 'conf:acme', 'no', 'ideas', 'me', '', '', 'read only'),
@@ -158,17 +218,199 @@ CASES: tuple[tuple[int, str, str, str, str, str, str, str], ...] = (
     (164, 'open:', 'no', 'watch', 'me', '', 'otherhost', 'refused: another host watches this account'),
     (165, 'open:', 'no', 'watch', 'me', '', 'deadcursor', 'refused: the provider no longer honours the cursor'),
     (166, 'open:venture', 'no', 'watch', 'me', '', '', "refused: watch runs in the account's own scope"),
+    (167, 'open:', 'no', 'contact-set', '', 'Jane Example', '', 'refused: unattended'),
+    (168, 'open:', 'yes', 'contact-set', '', 'Jane Example', '', 'refused: a terminal only'),
+    (169, 'open:', 'yes', 'contact-set', '', 'Jane Example', 'tty', 'runs at the terminal'),
     (170, 'conf:acme', 'no', 'shape', '', 'shared-twin', '', "an account id a confidential scope's book also holds: the scope's stands"),
     (171, 'open:', 'no', 'shape', '', 'shared-twin', '', 'closed: 1 entry a confidential scope overrides (check prints the count)'),
+    (172, 'open:', 'no', 'reply', 'me', 'hdr=g-dmarc-fail-dkim-aligned', '', 'draft'),
+    (173, 'open:', 'no', 'reply', 'me', 'hdr=g-comment-unbalanced', '', 'draft'),
     (174, 'open:', 'no', 'shape', '', 'Nobody Known', '', 'no such entry'),
     (175, 'open:', 'no', 'shape', '', 'Bad Id', '', 'an id off the pattern'),
+    (176, 'open:', 'no', 'reply', 'me', 'hdr=g-quoted-local', '', 'draft'),
+    (177, 'open:', 'no', 'reply', 'me', 'hdr=g-dkim-no-at', '', 'draft'),
+    (178, 'conf:acme', 'no', 'reply', 'acme-code', 'hdr=o-internal-no-compauth', '', 'draft'),
+    (179, 'open:', 'yes', 'send-draft', 'me', '#8', '', "refused: a draft to someone the book does not hold is the mail app's to send"),
     (180, 'open:', 'no', 'send', 'whatsapp', 'Sam Example', 'overcap', "refused: confirm on a messenger is the owner's yes in chat"),
     (181, 'open:', 'no', 'send', 'whatsapp', 'Sam Example', 'attach', "refused: confirm on a messenger is the owner's yes in chat"),
     (182, 'open:', 'yes', 'send', 'whatsapp', 'Sam Example', 'overcap', "send on the owner's word"),
     (183, 'open:', 'no', 'send', 'me', ';', '', 'refused: no recipient'),
     (184, 'conf:acme', 'yes', 'client-set', 'acme-code', '', 'tty offberth', "refused: this host is no berth of the account's scope"),
+    (185, 'open:', 'no', 'contact-remove', '', 'Jane Example', '', 'refused: unattended'),
+    (186, 'open:', 'yes', 'contact-remove', '', 'Jane Example', '', 'removes'),
+    (187, 'open:', 'yes', 'contact-set', '', 'Sam Sample', 'tty', 'no such contact'),
+    (188, 'mixed:', 'yes', 'contact-set', '', 'Jane Example', 'tty', 'read only'),
+    (189, 'open:', 'no', 'migrate-apply', '', '', '', 'refused: unattended'),
     (190, 'open:', 'no', 'drafts', 'me', '', '', 'lists drafts'),
     (191, 'open:', 'no', 'frobnicate', 'me', '', '', 'refused: no such verb'),
+)
+
+
+def make_headers() -> dict[str, list[list[str]]]:
+    ip_test = "192." + "0.2.1"
+    ip_smtp = "192." + "0.2.7"
+    ip_spoof = "198." + "51.100.9"
+    return {
+        "g-pass": [
+            ["Received", "by 2002:a05:0:0:0:0:0:1 with SMTP id x1; Sat, 28 Nov 2026 10:00:00 -0800 (PST)"],
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com header.s=k1 header.b=abc; spf=pass (google.com: domain of sam{AT}example.com designates " + ip_test + " as permitted sender) smtp.mailfrom=sam{AT}example.com; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-case": [
+            ["authentication-results", "MX.Google.com;\r\n  DMARC=PASS (p=NONE) header.from=Example.COM"],
+            ["From", '"Example, Sam" <Sam{AT}Example.com>'],
+        ],
+        "g-dmarc-fail": [
+            ["Authentication-Results", "mx.google.com; dkim=fail header.i={AT}example.com; spf=softfail smtp.mailfrom=bulk{AT}elsewhere.example; dmarc=fail (p=NONE) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-none": [
+            ["Received", "from mail.elsewhere.example by mx.google.com with ESMTPS id x2"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-forged-below": [
+            ["Authentication-Results", "mx.google.com; dkim=none; spf=fail smtp.mailfrom=x{AT}elsewhere.example; dmarc=fail (p=NONE) header.from=example.com"],
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com; dmarc=pass (p=REJECT) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-other-id": [
+            ["Authentication-Results", "mail.elsewhere.example; dkim=pass header.i={AT}example.com; dmarc=pass header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-id-suffix": [
+            ["Authentication-Results", "mx.google.com.elsewhere.example; dmarc=pass header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-misaligned": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}mailer.example; spf=pass smtp.mailfrom=bounce{AT}mailer.example; dmarc=pass (p=NONE) header.from=mailer.example"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-dkim-aligned": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com header.s=k1; spf=neutral smtp.mailfrom=sam{AT}example.com; dmarc=none header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-dkim-other": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}mailer.example header.s=k1; spf=pass smtp.mailfrom=bounce{AT}mailer.example"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-two-from": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com; dmarc=pass header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>, Other <other{AT}elsewhere.example>"],
+        ],
+        "g-from-twice": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com; dmarc=pass header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-comment-unbalanced": [
+            ["Authentication-Results", "mx.google.com; dmarc=pass header.from=example.com (an unclosed comment"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-dmarc-fail-dkim-aligned": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com header.s=k1; spf=fail smtp.mailfrom=sam{AT}example.com; dmarc=fail (p=REJECT) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-quoted-local": [
+            ["Authentication-Results", 'mx.google.com; spf=softfail smtp.mailfrom="a;dmarc=pass header.from=example.com z"{AT}evil.example'],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-dkim-no-at": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i=example.com header.s=k1; spf=neutral smtp.mailfrom=sam{AT}example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "o-internal-no-compauth": [
+            ["Authentication-Results", "spf=fail smtp.mailfrom=employer.example; dkim=fail header.d=employer.example"],
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "g-comment-pass": [
+            ["Authentication-Results", "mx.google.com; dmarc=fail (dmarc=pass header.from=example.com) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+        ],
+        "g-replyto": [
+            ["Authentication-Results", "mx.google.com; dkim=pass header.i={AT}example.com; dmarc=pass (p=REJECT) header.from=example.com"],
+            ["From", "Sam Example <sam{AT}example.com>"],
+            ["Reply-To", "collector{AT}elsewhere.example"],
+        ],
+        "o-pass": [
+            ["Received", "from mail.partner.example (" + ip_smtp + ") by AB1CD2EF3456.mail.protection.outlook.example with Microsoft SMTP Server"],
+            ["Authentication-Results", "spf=pass (sender IP is " + ip_smtp + ") smtp.mailfrom=partner.example; dkim=pass (signature was verified) header.d=partner.example;dmarc=pass action=none header.from=partner.example;compauth=pass reason=100"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-bestguess": [
+            ["Authentication-Results", "spf=pass (sender IP is " + ip_smtp + ") smtp.mailfrom=partner.example; dkim=none (message not signed) header.d=none;dmarc=bestguesspass action=none header.from=partner.example;compauth=pass reason=109"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-fail": [
+            ["Authentication-Results", "spf=fail (sender IP is " + ip_spoof + ") smtp.mailfrom=partner.example; dkim=none (message not signed) header.d=none;dmarc=fail action=oreject header.from=partner.example;compauth=fail reason=000"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-with-id": [
+            ["Authentication-Results", "mail.elsewhere.example; spf=pass smtp.mailfrom=partner.example; dmarc=pass action=none header.from=partner.example; compauth=pass reason=100"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-no-compauth": [
+            ["Authentication-Results", "spf=pass (sender IP is " + ip_smtp + ") smtp.mailfrom=partner.example; dmarc=pass action=none header.from=partner.example"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-softpass": [
+            ["Authentication-Results", "spf=none (sender IP is " + ip_smtp + ") smtp.mailfrom=partner.example; dkim=none (message not signed) header.d=none;dmarc=none action=none header.from=partner.example;compauth=softpass reason=202"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-forged-below": [
+            ["Authentication-Results", "spf=fail (sender IP is " + ip_spoof + ") smtp.mailfrom=partner.example; dkim=none (message not signed) header.d=none;dmarc=fail action=none header.from=partner.example;compauth=fail reason=001"],
+            ["Authentication-Results", "spf=pass (sender IP is " + ip_smtp + ") smtp.mailfrom=partner.example; dmarc=pass action=none header.from=partner.example;compauth=pass reason=100"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-internal": [
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "o-internal-dmarc-none": [
+            ["Authentication-Results", "dkim=none (message not signed) header.d=none;dmarc=none action=none header.from=employer.example;compauth=pass reason=115"],
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "o-internal-spoof": [
+            ["Authentication-Results", "spf=fail (sender IP is " + ip_spoof + ") smtp.mailfrom=employer.example; dkim=none (message not signed) header.d=none;dmarc=fail action=oreject header.from=employer.example;compauth=fail reason=601"],
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "o-internal-anonymous": [
+            ["X-MS-Exchange-Organization-AuthAs", "Anonymous"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "o-internal-twice": [
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["X-MS-Exchange-Organization-AuthAs", "Anonymous"],
+            ["From", "Sam Sample <sam{AT}employer.example>"],
+        ],
+        "o-internal-other-domain": [
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Pat Partner <pat{AT}partner.example>"],
+        ],
+        "o-internal-beta": [
+            ["X-MS-Exchange-Organization-AuthAs", "Internal"],
+            ["From", "Bea Colleague <bea{AT}beta.example>"],
+        ],
+    }
+
+
+HEADERS_SPEC = make_headers()
+HEADERS: dict[str, list[list[str]]] = {
+    k: [[fmt(n), fmt(v)] for n, v in pairs]
+    for k, pairs in HEADERS_SPEC.items()
+}
+
+SYNTHETIC_DRAFTS: tuple[dict[str, Any], ...] = (
+    {"n": 1, "account": "me", "to": ["Jane Example"], "recipients_changed": False},
+    {"n": 2, "account": "me", "to": ["Jane Example"], "recipients_changed": True},
+    {"n": 3, "account": "acme-code", "to": ["Lee Client"], "recipients_changed": False},
+    {"n": 4, "account": "venture", "to": ["Dana Sample"], "recipients_changed": False},
+    {"n": 5, "account": "beta-mail", "to": ["Bea Client"], "recipients_changed": False},
+    {"n": 6, "account": "me", "to": [], "unknown_sender": True, "recipients_changed": False},
+    {"n": 7, "account": "me", "to": ["Jane Example"], "recipients_changed": False, "text_changed": True},
+    {"n": 8, "account": "me", "to": ["Gone Person"], "recipients_changed": False},
 )
 
 
@@ -366,25 +608,27 @@ def run_suite(T: Path) -> None:
     loaded = common.load_source("commslib_probe", str(MOD / "lib" / "commslib.py"))
     check("commslib.API == 1", loaded.API, 1)
 
-    # Cross-check embedded rows against docs/comms-rigs-2026-11-28/policy/cases.csv when present.
+    # Cross-check embedded rows against docs/comms-rigs-2026-11-28/policy/cases.csv and headers.json when present.
     csv_path = ROOT / "docs" / "comms-rigs-2026-11-28" / "policy" / "cases.csv"
     if csv_path.is_file():
-        want_verbs = {"send", "read", "shape", "check", "watch", "ideas"}
         from_doc = [
             (i, r["caller"], r["attended"], r["verb"], r["account"], r["target"], r["flags"], r["expected"])
             for i, r in enumerate(csv.DictReader(csv_path.open(encoding="utf-8")), 2)
-            if r["verb"] in want_verbs or (r["verb"] == "reply" and "auth=" in r["target"])
         ]
         ours = [
             (i, c, a, v, acc, fmt(t), fl, exp)
             for i, c, a, v, acc, t, fl, exp in CASES
-            if v in want_verbs or (v == "reply" and "auth=" in t)
         ]
-        check("embedded S3 cases match cases.csv word for word", ours, from_doc)
+        check("embedded S13 cases match all %d cases.csv rows word for word" % len(from_doc), ours, from_doc)
+    hdr_path = ROOT / "docs" / "comms-rigs-2026-11-28" / "policy" / "headers.json"
+    if hdr_path.is_file():
+        doc_hdrs = {k: v for k, v in json.loads(hdr_path.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+        check("embedded 33 header fixtures match headers.json word for word", HEADERS, doc_hdrs)
 
     # Verify the book loader's closed shapes and live counts against book-example.json's `_closed`.
     book = commslib.load_book()
-    book["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
+    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
+    book["state"]["drafts"] = [dict(d) for d in SYNTHETIC_DRAFTS]
     check("book-example `_closed` expectations have 0 disagreements", book["disagree"], [])
     check("live accounts count", len(book["accounts"]), 10)
     check("live contacts count", len(book["contacts"]), 11)
@@ -403,7 +647,7 @@ def run_suite(T: Path) -> None:
         got_c = commslib.caller_scope(cwd=cdir, sid=sid, reg_path=rf, home=hm)
         check("caller_scope(%s)" % word, got_c.word, word)
 
-    # Run all 122 cases through real caller_scope + load_book + decide.
+    # Run all 190 cases through real caller_scope + load_book + decide.
     mismatches = 0
     caller_cache: dict[tuple[str, str, bool], Any] = {}
     torn_book_obj = commslib.load_book(reg_path=torn_reg, home=hm)
@@ -429,7 +673,8 @@ def run_suite(T: Path) -> None:
             )
         caller = caller_cache[ckey]
         cur_book = torn_book_obj if cword == "torn:" else (corrupt_scope_book if "tornbook" in flags_set else book)
-        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), flags_set, sends_today=0)
+        got = commslib.decide(cur_book, caller, verb, acct_id, fmt(raw_target), flags_set,
+                              sends_today=0, headers=HEADERS)
         if got != expected:
             mismatches += 1
             print("FAIL  cases.csv:%d (%s %s %s): expected [%s] got [%s]"
@@ -445,8 +690,16 @@ def run_suite(T: Path) -> None:
     check("sends_today=19 under cap=20 sends with handle", (str(d19), d19.handles), ("send", (em("sam", "example.com"),)))
     check("sends_today=20 at cap=20 drafts", str(d20), "draft")
     check("negative or boolean sends_today fails closed to draft", (str(dbad), str(dbool)), ("draft", "draft"))
-    dnone = commslib.decide(book, open_caller, "send", "me", ["Sam Example"])
-    check("a send with no sends_today handed in drafts", str(dnone), "draft")
+    mem_book = commslib.compile_book(
+        reg_data,
+        {"v": 1, "accounts": [{"id": "me", "rig": "gmail", "address": em("me", "example.com"),
+                               "scopes": ["public"], "read": "listed", "cap": 20}],
+         "contacts": [{"name": "Sam Example", "scopes": ["public"], "send": "auto",
+                       "handles": {"mail": em("sam", "example.com")}}]},
+        [], home=hm, projects=projects,
+    )
+    dnone = commslib.decide(mem_book, open_caller, "send", "me", ["Sam Example"], facts={"can_send": True})
+    check("a send with no sends_today handed in or on disk drafts", str(dnone), "draft")
     check("output scrub hides an IDN, dotless or bracketed address",
           [commslib.scrub_pii(x) for x in ("id jo@почта.рф bad", "sam@intranet", "<sam@[192.0.2.1]>")],
           ["id … bad", "…", "<…>"])
@@ -481,6 +734,7 @@ def run_suite(T: Path) -> None:
         ]},
         [], home=hm, projects=projects,
     )
+    fold_book["send_permission"] = {"me": True}
     dss = commslib.decide(fold_book, open_caller, "reply", "me",
                           {"from": em("stra\u00dfe", "corp.example"), "authenticated": True}, sends_today=0)
     dup = commslib.decide(fold_book, open_caller, "reply", "me",
@@ -494,7 +748,7 @@ def run_suite(T: Path) -> None:
           ((), "refused: the message has no single From address"))
     check("a name in NFC and in NFD is one name: both close as twins",
           [str(commslib.decide(fold_book, open_caller, "shape", "", n)) for n in ("Jos\u00e9 Same", "Jose\u0301 Same")],
-          ["a name two contacts share"] * 2)
+          ["a name two contacts share; a name two contacts share"] * 2)
 
     # Cross-confidential-scope isolation: beta never learns which shared entry acme overrode.
     beta_caller = commslib.caller_scope(cwd=projects / "beta", sid=None, reg_path=reg_file, home=hm)
@@ -859,12 +1113,18 @@ def run_suite(T: Path) -> None:
           (r_half.returncode, "Traceback" in r_half.stderr, r_half.stderr.count("\n") <= 1), (2, False, True))
 
     _run_review_regressions(T, hm, cfg, projects, reg_data, torn_reg, book, open_caller, acme, commslib)
+    _run_sender_and_mutate_tests(commslib, T, reg_data, shared, acme, beta)
+    _run_s3_hardening_tests(commslib, T, hm, cfg, projects, reg_data, reg_file, run_cli)
+    _run_s13_custody_and_ledgers(commslib, T, hm, run_cli)
 
-    # G4: zero addresses, phone numbers or private contact notes in any CLI stdout/stderr.
+    # G4: zero @, addresses, phone numbers or private contact notes in any non-accept CLI stdout/stderr.
     joined = "\n".join(all_outputs)
-    leaked_re = commslib.ADDRESS.findall(joined)
+    folded_joined = commslib._fold(joined)
+    leaked_at = ["@" in joined, "@" in folded_joined, "\uff20" in joined, "\ufe6b" in joined]
+    leaked_re = commslib.ADDRESS.findall(joined) + commslib.ADDRESS.findall(folded_joined)
     leaked_lit = [x for x in (*fixture_addrs, PH, "an external customer") if x in joined]
-    check("G4: zero addresses, phone numbers or notes in any verb output", (leaked_re, leaked_lit), ([], []))
+    check("G4: zero @, addresses, phone numbers or notes in any verb output",
+          (leaked_at, leaked_re, leaked_lit), ([False, False, False, False], [], []))
 
 
 def _run_review_regressions(
@@ -1171,6 +1431,825 @@ def _run_round2_regressions(
           (tb["shared_present"], tb["scope_errors"], rep_torn["ready"],
            any("4 scopes (2 confidential)" in ln for ln in rep_valid["checks"])),
           (False, {}, False, True))
+
+
+MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
+    ("last Authentication-Results counts", "commslib.py", "authres(fields[0]) if fields else (None, [])", "authres(fields[-1]) if fields else (None, [])"),
+    ("Gmail authserv matches by prefix", "commslib.py", 'serv != AUTHSERV["gmail"]', 'not (serv or "").startswith(AUTHSERV["gmail"])'),
+    ("Outlook field with authserv counts", "commslib.py", "if serv is not None:", "if False:"),
+    ("Outlook pass needs no compauth", "commslib.py", 'if comp == ["pass"] and', "if True and"),
+    ("pass for any domain counts", "commslib.py", 'if r["props"].get("header.from") == domain]', "]"),
+    ("Internal counts on every account", "commslib.py", '(acct or {}).get("same_tenant") == "trusted" and ', ""),
+    ("one Internal among several counts", "commslib.py", 'marks == ["internal"]', '"internal" in marks'),
+    ("Internal vouches for any domain", "commslib.py", "and shape_ok and domain == acct_dom)", "and shape_ok)"),
+    ("unattended sends draft", "commslib.py", 'if not caller.attended:\n        return Decision("refused: unattended: the owner sends a draft', 'if False:\n        return Decision("refused: unattended: the owner sends a draft'),
+    ("edited draft sent", "commslib.py", 'if d.get("recipients_changed") or d.get("text_changed"):', "if False:"),
+    ("draft sent without send permission", "commslib.py", 'if not _account_can_send(book, acct, CHANNEL[acct["rig"]], flags, facts_map):\n        return Decision("refused: this account holds no send permission"', 'if False:\n        return Decision("refused: this account holds no send permission"'),
+    ("every caller sees confidential entry", "comms_state.py", 'return bool(caller.confidential and caller.scope == entry["_file"])', "return True"),
+    ("confidential sends from public account", "commslib.py", 'caller.kind == "mixed" or (caller.confidential and not is_conf(acct)):', 'caller.kind == "mixed":'),
+    ("confidential sends to public contact", "commslib.py", "if caller.confidential and any(not is_conf(c) for c in recipients):", "if False:"),
+    ("send takes an address", "commslib.py", 'if "@" in folded or ADDRESS.search(folded):', "if False:"),
+    ("unknown sender answered", "commslib.py", "auto = not unknown and own(caller, acct)", "auto = own(caller, acct)"),
+    ("other scope account sends auto", "commslib.py", "auto = not unknown and own(caller, acct) and ", "auto = not unknown and "),
+    ("torn registry reads as open", "commslib.py", 'if caller.kind == "torn" or book.get("torn_registry"):', "if False:"),
+    ("confidential scope in shared serves", "commslib.py", 'if any(s in reg_info["confidential"] for s in scopes):', "if False:"),
+    ("unknown send word is auto", "commslib.py", '        c["send"] = "confirm"\n    c.setdefault', '        c["send"] = "auto"\n    c.setdefault'),
+    ("invalid cap uses default", "commslib.py", '        cap = 0\n    a["cap"] = cap', '        cap = DEFAULT_CAP\n    a["cap"] = cap'),
+    ("confidential account files ideas", "commslib.py", 'if is_conf(acct):\n            return Decision("refused: a confidential account files no ideas"', 'if False:\n            return Decision("refused: a confidential account files no ideas"'),
+    ("login runs without terminal", "commslib.py", 'if not caller.terminal:\n        return Decision("refused: a terminal only", account=acct)', 'if False:\n        return Decision("refused: a terminal only", account=acct)'),
+    ("unknown sender draft sent from chat", "commslib.py", 'if d.get("unknown_sender") or not isinstance(to_names, Sequence) or isinstance(to_names, str) or not to_names:', "if False:"),
+    ("draft whose text changed is sent", "commslib.py", 'if d.get("recipients_changed") or d.get("text_changed"):', 'if d.get("recipients_changed"):'),
+    ("contact-set runs without terminal", "commslib.py", 'return Decision("runs at the terminal") if caller.terminal else Decision("refused: a terminal only")', 'return Decision("runs at the terminal")'),
+    ("contact-set runs unattended", "commslib.py", 'if verb in ("contact-set", "contact-remove"):\n        if not caller.attended:', 'if verb in ("contact-set", "contact-remove"):\n        if False:'),
+    ("contact-set reaches hidden contact", "commslib.py", 'c = find(book["contacts"], "name", str(target), caller)\n        if c is None:', "c = None\n        if False:"),
+    ("quoted string in AR is read", "commslib.py", "if '\"' in text:\n        return \"?\", []", "if False:\n        return \"?\", []"),
+    ("send-draft trusts ledger names", "commslib.py", 'if c is None or MAIL not in c["handles"]:', "if False:"),
+    ("messenger send skips cap", "commslib.py", "if auto and can_send and under_cap and not attached:", "if auto:"),
+    ("Internal counts beside first AR fail", "commslib.py", "and shape_ok and domain == acct_dom)", "and domain == acct_dom)"),
+    ("shape shows scope notes to all", "commslib.py", "if file_scope is not None and not inside:\n                continue", "if False:\n                continue"),
+    ("shape names confidential twin outside", "commslib.py", "if over and not (caller.confidential and caller.scope in over):\n                hidden += 1", "if False:\n                hidden += 1"),
+    ("client-set runs off scope berths", "commslib.py", 'if verb in ("login", "client-set") and is_conf(acct):', 'if verb in ("login",) and is_conf(acct):'),
+    ("send to nobody goes", "commslib.py", 'if not names:\n        return "refused: no recipient", [], ()', 'if False:\n        return "refused: no recipient", [], ()'),
+    ("id off pattern serves", "commslib.py", 'if not (isinstance(a.get("id"), str) and ACCOUNT_ID.fullmatch(a["id"])):', 'if not isinstance(a.get("id"), str):'),
+    ("unknown verb falls through to send", "commslib.py", 'if verb not in ("send", "reply", "send-draft", "ideas", "watch"):', "if False:"),
+    ("public account watch runs in open scope", "commslib.py", "if not own(caller, acct) or (public_job and bool(caller.scopes)):", "if not own(caller, acct):"),
+    ("shared account may share scope id", "commslib.py", 'a["_twin"] = "an account id a confidential', 'a["_untwin"] = "an account id a confidential'),
+    ("unbalanced comment is read", "commslib.py", 'return "?", []   # an unbalanced comment', "pass   # an unbalanced comment"),
+    ("dmarc=fail beside aligned DKIM counts", "commslib.py", 'if any(r["result"] == "fail" for r in by.get("dmarc", [])):\n            return False, addr\n        if "pass" in dmarc:', 'if "pass" in dmarc:'),
+    ("messenger confirm goes out unattended", "commslib.py", 'verdict = ("send on the owner\'s word" if caller.attended', 'verdict = ("send on the owner\'s word" if True'),
+)
+
+
+_MUT_RUNNER = r"""
+import json, sys, types
+from pathlib import Path
+
+box = Path(sys.argv[1])
+hooks_dir = sys.argv[2]
+data = json.loads((box / "data.json").read_text(encoding="utf-8"))
+sys.path.insert(0, hooks_dir)
+sys.path.insert(0, str(box))
+orig_lib = (box / "commslib.py").read_text(encoding="utf-8")
+orig_st = (box / "comms_state.py").read_text(encoding="utf-8")
+import comms_state as base_st  # noqa: E402
+import commslib as base_lib  # noqa: E402
+
+def make_mod(name, src, path_str):
+    mod = types.ModuleType(name)
+    mod.__file__ = path_str
+    exec(compile(src, path_str, "exec"), mod.__dict__)
+    return mod
+
+def run_cases(lib):
+    callers = {
+        ("open:", False, False): lib.Caller("open:", attended=False, terminal=False, reg=data["reg"]),
+        ("open:", True, False): lib.Caller("open:", attended=True, terminal=False, reg=data["reg"]),
+        ("open:", True, True): lib.Caller("open:", attended=True, terminal=True, reg=data["reg"]),
+        ("open:venture", False, False): lib.Caller("open:venture", attended=False, terminal=False, reg=data["reg"]),
+        ("open:other", False, False): lib.Caller("open:other", attended=False, terminal=False, reg=data["reg"]),
+        ("open:other", True, False): lib.Caller("open:other", attended=True, terminal=False, reg=data["reg"]),
+        ("conf:acme", False, False): lib.Caller("conf:acme", attended=False, terminal=False, reg=data["reg"]),
+        ("conf:acme", True, False): lib.Caller("conf:acme", attended=True, terminal=False, reg=data["reg"]),
+        ("conf:acme", True, True): lib.Caller("conf:acme", attended=True, terminal=True, reg=data["reg"]),
+        ("conf:beta", False, False): lib.Caller("conf:beta", attended=False, terminal=False, reg=data["reg"]),
+        ("conf:beta", True, False): lib.Caller("conf:beta", attended=True, terminal=False, reg=data["reg"]),
+        ("mixed:", False, False): lib.Caller("mixed:", attended=False, terminal=False, reg=data["reg"]),
+        ("mixed:", True, False): lib.Caller("mixed:", attended=True, terminal=False, reg=data["reg"]),
+        ("mixed:", True, True): lib.Caller("mixed:", attended=True, terminal=True, reg=data["reg"]),
+        ("torn:", False, False): lib.Caller("torn:", attended=False, terminal=False, reg=None),
+        ("torn:", True, False): lib.Caller("torn:", attended=True, terminal=False, reg=None),
+    }
+    book = lib.compile_book(data["reg"], data["shared"], [("acme", data["acme"]), ("beta", data["beta"])])
+    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
+    book["state"]["drafts"] = data["drafts"]
+    torn_book = lib.compile_book(None, None, ())
+    torn_book["torn_registry"] = True
+    corrupt_book = lib.compile_book(data["reg"], data["shared"], [("acme", data["acme"])])
+    corrupt_book["scope_errors"] = {"beta": "does not parse"}
+    lib.common.host_name = lambda: "node-a"
+    mismatches = 0
+    for cword, att, verb, acct_id, target, flags_str, expected in data["cases"]:
+        fl = set(filter(None, flags_str.split()))
+        caller = callers[(cword, att == "yes", "tty" in fl)]
+        cur_b = torn_book if cword == "torn:" else (corrupt_book if "tornbook" in fl else book)
+        try:
+            got = str(lib.decide(cur_b, caller, verb, acct_id, target, fl, sends_today=0, headers=data["headers"]))
+        except Exception:
+            return 1
+        if got != expected:
+            mismatches += 1
+    return mismatches
+
+missed, stale = [], []
+for why, fname, old, new in data["mutations"]:
+    base_txt = orig_lib if fname == "commslib.py" else orig_st
+    if base_txt.count(old) != 1:
+        stale.append(why)
+        continue
+    mut_txt = base_txt.replace(old, new, 1)
+    try:
+        if fname == "comms_state.py":
+            sys.modules["comms_state"] = make_mod("comms_state", mut_txt, str(box / "comms_state.py"))
+            mlib = make_mod("commslib", orig_lib, str(box / "commslib.py"))
+        else:
+            sys.modules["comms_state"] = base_st
+            mlib = make_mod("commslib", mut_txt, str(box / "commslib.py"))
+        cnt = run_cases(mlib)
+    except Exception:
+        cnt = 1
+    finally:
+        sys.modules["comms_state"] = base_st
+    if cnt == 0:
+        missed.append(why)
+print(json.dumps({"total": len(data["mutations"]), "missed": missed, "stale": stale}))
+"""
+
+
+def _run_sender_and_mutate_tests(
+    commslib: Any,
+    T: Path,
+    reg_data: dict[str, Any],
+    shared: dict[str, Any],
+    acme: dict[str, Any],
+    beta: dict[str, Any],
+) -> None:
+    check("one_from rejects two mailboxes, two headers and invalid shape",
+          [commslib.one_from(h) for h in (
+              [["From", em("a", "x.com") + ", " + em("b", "x.com")]],
+              [["From", em("a", "x.com")], ["From", em("b", "x.com")]],
+              [["From", "not-an-address"]],
+              [],
+          )],
+          [None, None, None, None])
+    check("authres unfolds nested comments and rejects CR/LF or quotes",
+          (commslib.authres("mx.google.com;\r\n  dmarc=pass (a (b) c) header.from=example.com")[0],
+           commslib.authres("mx.google.com; dmarc=pass\nheader.from=x.com"),
+           commslib.authres('mx.google.com; spf=pass smtp.mailfrom="a;b"@x.com')),
+          ("mx.google.com", ("?", []), ("?", [])))
+    acct_trusted = {"rig": "outlook", "address": em("code", "employer.example"), "same_tenant": "trusted"}
+    all_hdr_res = {
+        k: commslib.sender_ok("outlook" if k.startswith("o-") else "gmail", acct_trusted, v)[0]
+        for k, v in HEADERS.items()
+    }
+    want_true = {"g-pass", "g-case", "g-dkim-aligned", "g-replyto", "o-pass", "o-bestguess", "o-internal", "o-internal-dmarc-none"}
+    check("sender_ok returns exact verdict across all 33 headers.json fixtures",
+          {k for k, v in all_hdr_res.items() if v}, want_true)
+
+    box = T / "mut_box"
+    box.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(MOD / "lib" / "commslib.py", box / "commslib.py")
+    shutil.copy2(MOD / "lib" / "comms_state.py", box / "comms_state.py")
+    shutil.copy2(MOD / "lib" / "find_core.py", box / "find_core.py")
+    resolved_cases = [(c, a, v, acc, fmt(t), fl, exp) for _, c, a, v, acc, t, fl, exp in CASES]
+    payload = {
+        "reg": reg_data,
+        "shared": shared,
+        "acme": acme,
+        "beta": beta,
+        "headers": HEADERS,
+        "drafts": list(SYNTHETIC_DRAFTS),
+        "cases": resolved_cases,
+        "mutations": list(MUTATIONS),
+    }
+    (box / "data.json").write_text(json.dumps(payload), encoding="utf-8")
+    runner = box / "run_mut.py"
+    runner.write_text(_MUT_RUNNER, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, str(runner), str(box), str(ROOT / "modules" / "regatta" / "hooks")],
+        capture_output=True, text=True, timeout=60,
+    )
+    if res.returncode != 0:
+        check("all 43 mutate.py mutations exit cleanly", res.stderr.strip(), "")
+        return
+    rep = json.loads(res.stdout)
+    check("all 43 mutate.py mutations apply and are caught",
+          (rep["total"], rep["stale"], rep["missed"]), (43, [], []))
+
+
+def _run_s3_hardening_tests(
+    commslib: Any,
+    T: Path,
+    hm: Path,
+    cfg: Path,
+    projects: Path,
+    reg_data: dict[str, Any],
+    reg_file: Path,
+    run_cli: Any,
+) -> None:
+    open_c = commslib.Caller("open:", attended=True, terminal=False, reg=reg_data)
+    term_c = commslib.Caller("open:", attended=True, terminal=True, reg=reg_data)
+    acme_c = commslib.Caller("conf:acme", attended=False, terminal=False, reg=reg_data)
+    b = commslib.compile_book(
+        reg_data,
+        {
+            "v": 1,
+            "accounts": [
+                {"id": "123456", "rig": "gmail", "address": em("n", "example.com"), "scopes": ["public"]},
+                {"id": "me", "rig": "gmail", "address": em("me", "example.com"),
+                 "scopes": ["public"], "cap": 10, "playbook": str(projects / "acme" / "pb.md")},
+            ],
+            "contacts": [
+                {"name": "  Trimmed Friend  ", "scopes": ["public"], "send": "auto",
+                 "handles": {"mail": em("trim", "example.com")}},
+                {"name": "First Winner", "scopes": ["public"], "send": "auto", "handles": {"mail": em("same", "x.com")}},
+                {"name": "Second Loser", "scopes": ["public"], "send": "auto", "handles": {"mail": em("same", "x.com")}},
+                {"name": "Over Scope", "scopes": ["public"], "send": "auto", "handles": {"mail": em("shared", "acme.example")}},
+            ],
+        },
+        [("acme", {
+            "v": 1, "scope": "acme", "accounts": [],
+            "contacts": [
+                {"name": "Closed Over", "scopes": ["public"], "handles": {"mail": em("shared", "acme.example")}},
+            ],
+        })],
+        home=hm, projects=projects,
+    )
+    b["send_permission"] = {"me": True}
+    no_perm = commslib.compile_book(
+        reg_data,
+        {"v": 1, "accounts": [{"id": "me", "rig": "gmail", "address": em("me", "x.com"), "scopes": ["public"], "cap": 5}],
+         "contacts": [{"name": "Trimmed Friend", "scopes": ["public"], "send": "auto", "handles": {"mail": em("t", "x.com")}}]},
+        [], home=hm, projects=projects,
+    )
+    check("hardening: tty flag ignored; can_send defaults False and ANDs with facts",
+          (str(commslib.decide(b, open_c, "login", "me", {"flags": {"tty"}})),
+           str(commslib.decide(b, term_c, "login", "me")),
+           str(commslib.decide(no_perm, open_c, "send", "me", "Trimmed Friend", sends_today=0)),
+           str(commslib.decide(b, open_c, "send", "me", "Trimmed Friend", facts={"can_send": False}, sends_today=0))),
+          ("refused: a terminal only", "runs at the terminal", "draft", "draft"))
+    d_dedupe = commslib.decide(b, open_c, "send", "me", "Trimmed Friend; Trimmed Friend", sends_today=0)
+    check("hardening: max sends_today, recipient dedupe, duplicate reply key, shared playbook inside conf, closed conf closes twin",
+          (str(commslib.decide(b, open_c, "send", "me", "Trimmed Friend", facts={"sends_today": 10}, sends_today=0)),
+           len(d_dedupe.handles),
+           str(commslib.decide(b, open_c, "reply", "me", "from=" + em("a", "x.com") + ",from=" + em("b", "x.com"))),
+           str(commslib.decide(b, open_c, "shape", "", "me")),
+           str(commslib.decide(b, acme_c, "shape", "", "Over Scope")),
+           str(commslib.decide(b, open_c, "shape", "", "123456")),
+           commslib.find(b["contacts"], "name", "Trimmed Friend", open_c)["name"]),  # type: ignore[index]
+          ("draft", 1, "refused: duplicate key in reply target",
+           "playbook inside a confidential scope's paths: no reply call",
+           "a mail handle a confidential scope's book also lists: the scope's stands",
+           "an id shaped like a number", "Trimmed Friend"))
+    tie_names = [c["name"] for c in b["contacts"]]
+    fifo_box = T / "fifo_cfg"
+    (fifo_box / "comms").mkdir(parents=True, exist_ok=True)
+    os.mkfifo(fifo_box / "comms" / "book.json")
+    lb_fifo = commslib.load_book(config_dir=fifo_box, reg=reg_data, home=hm)
+    check("hardening: named FIFO shared book refused without hanging; same-file mail twins both close; casefolded kind-keyed shape",
+          (lb_fifo["shared_error"],
+           "First Winner" not in tie_names and "Second Loser" not in tie_names,
+           str(commslib.decide(b, open_c, "shape", "", "trimmed friend", facts={"kind": "contact"})),
+           str(commslib.decide(b, open_c, "shape", "", "FIRST WINNER", facts={"kind": "account"}))),
+          ("is not a plain file", True, "ok", "no such entry"))
+    _run_s3_unicode_and_anchor_checks(commslib, T, hm, cfg, reg_data, reg_file, run_cli)
+
+
+def _run_s3_unicode_and_anchor_checks(
+    commslib: Any,
+    T: Path,
+    hm: Path,
+    cfg: Path,
+    reg_data: dict[str, Any],
+    reg_file: Path,
+    run_cli: Any,
+) -> None:
+    ph_cf = "+1\u200b 555\u200d 010\u00ad 2233"
+    sep_samples = [
+        "1  555  010  2233",
+        "1\u2028555\u2028010\u20282233",
+        "1\u2029555\u2029010\u20292233",
+        "1\u2212555\u2212010\u22122233",
+        "1\u00b7555\u00b7010\u00b72233",
+        "1\uff0e555\uff0e010\uff0e2233",
+        "1,555,010,2233",
+    ]
+    check("hardening: Cf-split phone, 7 separators, glued dotted phone, ISO datetime kept, fullwidth/small @ folded",
+          (commslib._bad_label_text(ph_cf),
+           commslib.scrub_pii("Call " + ph_cf),
+           all(commslib._bad_label_text(s) and commslib.scrub_pii("Dial " + s) == "Dial …" for s in sep_samples),
+           commslib.scrub_pii("dial:555.019.9988"),
+           commslib.scrub_pii("At 2026-11-28T10:30:00Z ok"),
+           commslib.scrub_pii("Hi a\uff20b.example and c\ufe6bd.example"),
+           commslib._bad_label_text("user\uff20example"),
+           commslib._bad_label_text("user@name")),
+          (True, "Call …", True, "dial:…", "At 2026-11-28T10:30:00Z ok", "Hi … and …", True, True))
+    reg_shared_a = {
+        "repos": {"a1": {}, "a2": {}},
+        "scopes": {
+            "a1": {"repos": ["a1"], "confidential": True, "berths": ["node-a"]},
+            "a2": {"repos": ["a1"], "confidential": True, "berths": ["node-a"]},
+            "bad": {"repos": ["bad\u202e"], "confidential": True, "berths": ["node-a"]},
+        },
+    }
+    sh_a = T / "shared_anchor_box"
+    (sh_a / "cfg" / "wharf").mkdir(parents=True, exist_ok=True)
+    (sh_a / "cfg" / "comms").mkdir(parents=True, exist_ok=True)
+    (sh_a / "cfg" / "comms" / "book.json").write_text(json.dumps({"v": 1, "accounts": [], "contacts": []}), encoding="utf-8")
+    (sh_a / "cfg" / "wharf" / "repos.json").write_text(json.dumps(reg_shared_a), encoding="utf-8")
+    init_repo(sh_a / "pj" / "a1", exclude="/.regatta/comms.json")
+    write_scope_book(sh_a / "pj" / "a1", {"v": 1, "scope": "a1", "accounts": [], "contacts": []})
+    lb_sh = commslib.load_book(config_dir=sh_a / "cfg", projects_dir=sh_a / "pj", state_dir=sh_a / "st", home=hm)
+    nfd_book = commslib.compile_book(
+        reg_data,
+        {"v": 1, "accounts": [], "contacts": [
+            {"name": "Cf One", "scopes": ["public"], "handles": {"imessage": "Jos\u00e9\u200b  Friend"}},
+            {"name": "Cf Two", "scopes": ["public"], "handles": {"imessage": "Jose\u0301 Friend"}},
+            {"name": "Addr Case1", "scopes": ["public"], "handles": {"mail": em("Sam", "Example.COM")}},
+            {"name": "Addr Case2", "scopes": ["public"], "handles": {"mail": em("sam", "example.com")}},
+        ]},
+        [("acme", {"v": 1, "scope": "acme", "accounts": [], "contacts": [
+            {"name": "Acme Case", "scopes": ["acme"], "handles": {"mail": em("SAM", "example.com")}},
+        ]})],
+    )
+    unatt_real = commslib.decide(
+        commslib.load_book(home=hm), commslib.Caller("open:", attended=False, reg=reg_data),
+        "send", "imessage", "Jane Example",
+    )
+    check("hardening: shared anchor & format-char anchor errors, NFC+Cf messenger twins, _addr_key twins, unattended confirm hides recipients",
+          ("shared anchor checkout with another confidential scope" in lb_sh["scope_errors"].get("a1", ""),
+           "control or format character" in lb_sh["scope_errors"].get("bad", ""),
+           len(nfd_book["contacts"]),
+           [p[1] for p in nfd_book["problems"].get(("contacts", "addr case1"), [])],
+           len(unatt_real.recipients)),
+          (True, True, 3, ["a mail handle two contacts share"], 0))
+    rep_drop = commslib.check_report(commslib.Caller("open:"), reg_path=reg_file, config_dir=cfg, home=hm)
+    drop_book = commslib.compile_book(
+        reg_data,
+        {"v": 1, "accounts": [], "contacts": [
+            {"name": "Mixed Scopes", "scopes": ["public", "typo-scope"], "handles": {"imessage": "Mixed Scopes"}},
+        ]},
+        [],
+    )
+    rc_fw, _, _ = run_cli(["contacts", "--match", "sam\uff20example"], cwd=hm)
+    offberth_reg = {
+        **reg_data,
+        "scopes": {**reg_data["scopes"], "acme": {"repos": ["acme"], "confidential": True, "berths": ["node-b"]}},
+    }
+    offberth_watch = commslib.decide(
+        commslib.load_book(reg=offberth_reg, home=hm),
+        commslib.Caller("conf:acme", reg=offberth_reg),
+        "watch",
+        "acme-code",
+    )
+    offberth_watch_fact = commslib.decide(
+        commslib.load_book(home=hm),
+        commslib.Caller("conf:acme", reg=reg_data),
+        "watch",
+        "acme-code",
+        facts={"host": "node-b"},
+    )
+    check("hardening: check names dropped scope words, confidential watch off berth refuses, CLI rejects fullwidth @",
+          (any("no scope the registry holds" in ln for ln in rep_drop["checks"]),
+           [p[1] for p in drop_book["problems"].get(("contacts", "mixed scopes"), [])],
+           str(offberth_watch),
+           str(offberth_watch_fact),
+           rc_fw),
+          (True, ["unknown scope dropped: typo-scope"],
+           "refused: this host is no berth of the account's scope",
+           "refused: this host is no berth of the account's scope", 2))
+
+
+def _run_pty_cli(args: list[str], cwd: Path, extra_env: dict[str, str], stdin_lines: list[str]) -> tuple[int, str, str]:
+    master_fd, slave_fd = pty.openpty()
+    env = dict(os.environ)
+    env.update(extra_env)
+    env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+    env.pop("REGATTA_UNATTENDED", None)
+
+    def _setup_ctty() -> None:
+        os.setsid()
+        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [sys.executable, str(TOOL), *args],
+        cwd=str(cwd),
+        env=env,
+        stdin=slave_fd,
+        stdout=slave_fd,
+        stderr=slave_fd,
+        preexec_fn=_setup_ctty,
+        close_fds=True,
+    )
+    os.close(slave_fd)
+    pending = list(stdin_lines)
+    chunks: list[bytes] = []
+    tail = b""
+    deadline = time.monotonic() + 15.0
+    try:
+        while time.monotonic() < deadline:
+            rlist, _, _ = select.select([master_fd], [], [], 0.2)
+            if master_fd in rlist:
+                try:
+                    data = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+                tail = (tail + data)[-128:]
+                if pending and (b"Handle: " in tail or b"[y/N]: " in tail):
+                    line = pending.pop(0)
+                    os.write(master_fd, (line + "\n").encode("utf-8"))
+                    tail = b""
+            elif proc.poll() is not None:
+                break
+        rc = proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(master_fd)
+    out = b"".join(chunks).decode("utf-8", "replace")
+    return rc, out, ""
+
+
+def _run_s13_custody_and_ledgers(
+    commslib: Any,
+    T: Path,
+    hm: Path,
+    run_cli: Any,
+) -> None:
+    box = T / "s13_live"
+    lhm, lcfg, lst, lpj = box / "hm", box / "cfg", box / "st", box / "hm" / "projects"
+    (lcfg / "wharf").mkdir(parents=True, exist_ok=True)
+    (lcfg / "wharf-runs").mkdir(parents=True, exist_ok=True)
+    (lcfg / "comms").mkdir(parents=True, exist_ok=True)
+    (lcfg / "wharf-runs" / "host").write_text("node-a\n", encoding="utf-8")
+    init_repo(lpj / "acme", exclude="/.regatta/comms.json\n/.regatta/comms-state/")
+    init_repo(lpj / "venture")
+    s_reg = {
+        "repos": {"acme": {}, "venture": {}},
+        "scopes": {
+            "acme": {"repos": ["acme"], "confidential": True, "berths": ["node-a"]},
+            "venture": {"repos": ["venture"]},
+        },
+    }
+    reg_p = lcfg / "wharf" / "repos.json"
+    reg_p.write_text(json.dumps(s_reg, indent=2), encoding="utf-8")
+    sh_book = {
+        "v": 1,
+        "accounts": [
+            {"id": "acct-pub", "rig": "gmail", "address": em("me", "pub.example"), "scopes": ["public"], "cap": 2},
+            {"id": "acct-out", "rig": "outlook", "address": em("out", "pub.example"), "scopes": ["public"], "cap": 5},
+            {"id": "whatsapp", "rig": "whatsapp", "scopes": ["public"], "cap": 5},
+        ],
+        "contacts": [
+            {"name": "Auto Pal", "scopes": ["public"], "send": "auto", "handles": {"mail": em("pal", "pub.example")}},
+            {"name": "Conf Pal", "scopes": ["public"], "send": "confirm", "handles": {"mail": em("cpal", "pub.example")}},
+        ],
+    }
+    (lcfg / "comms" / "book.json").write_text(json.dumps(sh_book, indent=2), encoding="utf-8")
+    write_scope_book(lpj / "acme", {
+        "v": 1, "scope": "acme",
+        "accounts": [{"id": "acct-acme", "rig": "gmail", "address": em("sec", "acme.example"), "scopes": ["acme"], "cap": 3}],
+        "contacts": [{"name": "Acme Pal", "scopes": ["acme"], "send": "confirm", "handles": {"mail": em("ap", "acme.example")}}],
+    })
+    senv = {"HOME": str(lhm), "REGATTA_CONFIG": str(lcfg), "REGATTA_STATE": str(lst), "CLAUDE_REPOS_JSON": str(reg_p)}
+    salt = commslib.ensure_salt(lst)
+    check("ensure_salt creates 0600 32-byte key", (len(salt), (lst / "comms" / "salt").stat().st_mode & 0o777), (32, 0o600))
+    b = commslib.load_book(config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, reg_path=reg_p)
+    acct_pub = next(a for a in b["accounts"] if a["id"] == "acct-pub")
+    acct_out = next(a for a in b["accounts"] if a["id"] == "acct-out")
+    acct_acme = next(a for a in b["accounts"] if a["id"] == "acct-acme")
+    p_pub = commslib.account_paths(acct_pub, book=b, config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, create=True)
+    p_out = commslib.account_paths(acct_out, book=b, config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, create=True)
+    p_acme = commslib.account_paths(acct_acme, book=b, config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, create=True)
+    check("account_paths routes confidential under anchor/.regatta/comms-state and ignores it",
+          (p_pub["is_conf"], p_acme["is_conf"],
+           str(p_acme["rig_state_dir"]).startswith(str(lpj / "acme" / ".regatta" / "comms-state")),
+           subprocess.run(["git", "-C", str(lpj / "acme"), "check-ignore", "-q", ".regatta/comms-state/"],
+                          check=False, timeout=10).returncode),
+          (False, True, True, 0))
+    for dir_p, scopes in ((p_pub["rig_state_dir"], ["gmail.compose"]), (p_out["rig_state_dir"], ["Mail.Read"])):
+        commslib.comms_state.ensure_dir_0700(dir_p)
+        (dir_p / "token.json").write_text(json.dumps({"host": "node-a", "scopes": scopes}), encoding="utf-8")
+        (dir_p / "token.json").chmod(0o600)
+    now = dt.datetime.now(dt.timezone.utc)
+    yday = now - dt.timedelta(days=1)
+    open_c = commslib.caller_scope(cwd=lhm, reg_path=reg_p, config_dir=lcfg, home=lhm, env=senv)
+    commslib.log_send(acct_pub, verb="send", road="auto", exit_code=0, seconds=1.2, caller=open_c, message_id="m-1", ts=now, book=b)
+    commslib.log_send(acct_pub, verb="reply", road="auto", exit_code=3, seconds=20.0, caller=open_c, message_id="m-2", ts=now, book=b)
+    commslib.log_send(acct_pub, verb="send", road="attended-draft", exit_code=0, seconds=1.0, caller=open_c, message_id="m-3", ts=now, book=b)
+    commslib.log_send(acct_pub, verb="send", road="draft", exit_code=4, seconds=0.4, caller=open_c, message_id="", ts=yday, book=b)
+    commslib.log_send(acct_pub, verb="reply-call", road="reply-call", exit_code=0, seconds=0.8, caller=open_c, cost_usd=0.015, ts=now, book=b)
+    b2 = commslib.load_book(config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, reg_path=reg_p)
+    rc_sr, out_sr, _ = run_cli(["sends", "--report", "--days", "7", "--json"], cwd=lhm, extra_env=senv)
+    rep_rows = {r["account"]: r for r in json.loads(out_sr)}
+    check("token send_permission + sends.jsonl cap & sent_message_ids + sends --report",
+          (b2["state"]["send_permission"]["acct-pub"], b2["state"]["send_permission"]["acct-out"],
+           commslib.sends_today_count(acct_pub, now=now, book=b2),
+           str(commslib.decide(b2, open_c, "send", "acct-pub", "Auto Pal")),
+           sorted(commslib.sent_message_ids(acct_pub, book=b2)),
+           rc_sr, rep_rows["acct-pub"]["tried"], rep_rows["acct-pub"]["sent"],
+           rep_rows["acct-pub"]["not_proved"], rep_rows["acct-pub"]["attended_draft"],
+           rep_rows["acct-pub"]["reply_calls"], round(rep_rows["acct-pub"]["cost_usd"], 3)),
+          (True, False, 2, "draft", ["m-1", "m-2", "m-3"], 0, 4, 1, 1, 1, 1, 0.015))
+    _run_s13_drafts_contacts_and_r10(commslib, s_reg, lhm, lcfg, lst, lpj, reg_p, senv, b2, acct_pub, p_pub, p_acme, open_c, now, run_cli)
+
+
+def _run_s13_drafts_contacts_and_r10(
+    commslib: Any,
+    s_reg: dict[str, Any],
+    lhm: Path,
+    lcfg: Path,
+    lst: Path,
+    lpj: Path,
+    reg_p: Path,
+    senv: dict[str, str],
+    b2: dict[str, Any],
+    acct_pub: dict[str, Any],
+    p_pub: dict[str, Any],
+    p_acme: dict[str, Any],
+    open_c: Any,
+    now: dt.datetime,
+    run_cli: Any,
+) -> None:
+    d1 = commslib.record_draft(acct_pub, provider_id="p-1", to_names=["Conf Pal"], recipients_addrs=[em("cpal", "pub.example")],
+                              text="Hello draft", subject="Hi", created_at=now - dt.timedelta(minutes=5), book=b2)
+    commslib.record_draft(acct_pub, provider_id="p-2", to_names=[], recipients_addrs=[em("stranger", "ext.example")],
+                          text="Unknown", unknown_sender=True, created_at=now, book=b2)
+    card_p = p_pub["comms_state_dir"] / "card.json"
+    card_1 = json.loads(card_p.read_text(encoding="utf-8"))
+    unatt_c = commslib.Caller("open:", attended=False, terminal=False, reg=s_reg)
+    att_c = commslib.Caller("open:", attended=True, terminal=False, reg=s_reg)
+    v_unatt = commslib.verify_draft(b2, unatt_c, "acct-pub", "#1", to_addrs=[em("cpal", "pub.example")], text="Hello draft", subject="Hi")
+    v_ok = commslib.verify_draft(b2, att_c, "acct-pub", "#1", to_addrs=[em("cpal", "pub.example")], text="Hello draft", subject="Hi")
+    v_text = commslib.verify_draft(b2, att_c, "acct-pub", "#1", to_addrs=[em("cpal", "pub.example")], text="Changed!", subject="Hi")
+    v_rcpt = commslib.verify_draft(b2, att_c, "acct-pub", "#1", to_addrs=[em("evil", "pub.example")], text="Hello draft", subject="Hi")
+    b2_stale = {**b2, "contacts": [
+        ({**c, "handles": {**c["handles"], "mail": em("cpal-new", "pub.example")}} if c["name"] == "Conf Pal" else c)
+        for c in b2["contacts"]
+    ]}
+    v_stale = commslib.verify_draft(b2_stale, att_c, "acct-pub", "#1", to_addrs=[em("cpal", "pub.example")], text="Hello draft", subject="Hi")
+    v_unk = commslib.verify_draft(b2, att_c, "acct-pub", "#2", to_addrs=[em("stranger", "ext.example")], text="Unknown")
+    rc_dr, out_dr, _ = run_cli(["drafts", "--json"], cwd=lhm, extra_env=senv)
+    commslib.update_draft_status(acct_pub, d1["n"], "sent", book=b2)
+    card_2 = json.loads(card_p.read_text(encoding="utf-8"))
+    check("draft ledger + card.json + verify_draft 7 checks + comms drafts",
+          (d1["n"], card_1["waiting_drafts"], str(v_unatt), str(v_ok), v_ok.handles,
+           str(v_text), str(v_rcpt), str(v_stale), str(v_unk), rc_dr,
+           next(x["waiting"] for x in json.loads(out_dr) if x["account"] == "acct-pub"),
+           card_2["waiting_drafts"]),
+          (1, 2, "refused: unattended: the owner sends a draft, or says send in an attended session",
+           "send", (em("cpal", "pub.example"),),
+           "refused: the draft's recipients or text changed since the rig made it",
+           "refused: the draft's recipients or text changed since the rig made it",
+           "refused: the draft's recipients or text changed since the rig made it",
+           "refused: a draft to someone the book does not hold is the mail app's to send",
+           0, 2, 1))
+    unatt_env = {**senv, "REGATTA_UNATTENDED": "1"}
+    att_env = {**senv, "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+    prop_mail = commslib.record_proposal(
+        b2, unatt_c, name="New Lead", channel="mail", handle=em("lead", "partner.example"),
+        display="New Lead", account_id="acct-pub",
+    )
+    rc_pr_m, _, _ = run_cli(["contact", "propose", "Msg Pal", "--channel", "imessage"], cwd=lhm, extra_env=unatt_env)
+    _, out_props, _ = run_cli(["contacts", "--proposed", "--json"], cwd=lhm, extra_env=unatt_env)
+    props_list = json.loads(out_props)
+    rc_add_no_tty, _, _ = run_cli(["contact", "add", "Typed Mail", "--channel", "mail"], cwd=lhm, extra_env=att_env)
+    rc_add_msg, _, _ = run_cli(["contact", "add", "Chat Friend", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
+    rc_set_no_tty, _, _ = run_cli(["contact", "set", "Chat Friend", "--send", "auto"], cwd=lhm, extra_env=att_env)
+    rc_acc_no_tty, _, _ = run_cli(["contact", "accept", prop_mail["id"]], cwd=lhm, extra_env=att_env)
+    rc_pty_add, _, _ = _run_pty_cli(["contact", "add", "Mail Friend", "--channel", "mail"], lhm, senv, [em("mf", "pub.example")])
+    rc_pty_set, _, _ = _run_pty_cli(["contact", "set", "Mail Friend", "--send", "auto"], lhm, senv, [])
+    rc_pty_conf_acc, out_pty_conf_acc, _ = _run_pty_cli(["contact", "accept", prop_mail["id"]], lpj / "acme", senv, [])
+    rc_pty_acc, out_pty_acc, _ = _run_pty_cli(["contact", "accept", prop_mail["id"]], lhm, senv, ["y"])
+    rc_rm_att, _, _ = run_cli(["contact", "remove", "Chat Friend"], cwd=lhm, extra_env=att_env)
+    # Adding channel to contact omitting "send", existing "auto" contact (resets to confirm), and refusing group entry.
+    sh_raw = json.loads((lcfg / "comms" / "book.json").read_text(encoding="utf-8"))
+    sh_raw["contacts"].append({"name": "No Send Entry", "scopes": ["public"], "handles": {"mail": em("ns", "pub.example")}})
+    sh_raw["contacts"].append({"name": "Group Entry", "kind": "group", "scopes": ["public"], "handles": {"imessage": "group:0123456789ab"}})
+    (lcfg / "comms" / "book.json").write_text(json.dumps(sh_raw, indent=2), encoding="utf-8")
+    rc_ns_add, out_ns_add, _ = run_cli(["contact", "add", "No Send Entry", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
+    rc_auto_add, out_auto_add, _ = run_cli(["contact", "add", "Auto Pal", "--channel", "imessage"], cwd=lhm, extra_env=att_env)
+    rc_grp_add, _, _ = run_cli(["contact", "add", "Group Entry", "--channel", "whatsapp"], cwd=lhm, extra_env=att_env)
+    b3 = commslib.load_book(config_dir=lcfg, state_dir=lst, projects_dir=lpj, home=lhm, reg_path=reg_p)
+    mf = commslib.find(b3["contacts"], "name", "Mail Friend", open_c)
+    nl = commslib.find(b3["contacts"], "name", "New Lead", open_c)
+    cf = commslib.find(b3["contacts"], "name", "Chat Friend", open_c)
+    ap = commslib.find(b3["contacts"], "name", "Auto Pal", open_c)
+    ns = commslib.find(b3["contacts"], "name", "No Send Entry", open_c)
+    check("contact propose/add/set/remove/accept + terminal/attended gates + address only on accept",
+          (rc_pr_m, len(props_list), any("handle" in p for p in props_list),
+           rc_add_no_tty, rc_add_msg, rc_set_no_tty, rc_acc_no_tty,
+           rc_pty_add, rc_pty_set,
+           rc_pty_conf_acc, em("lead", "partner.example") in out_pty_conf_acc,
+           rc_pty_acc, em("lead", "partner.example") in out_pty_acc,
+           rc_rm_att, rc_ns_add, "send=confirm" in out_ns_add, rc_auto_add, "send=confirm" in out_auto_add, rc_grp_add,
+           mf["send"] if mf else None, nl["send"] if nl else None, cf is None,
+           ap["send"] if ap else None, ns["send"] if ns else None),
+          (0, 2, False, 2, 0, 2, 2, 0, 0, 2, False, 0, True, 0, 0, True, 0, True, 2, "auto", "confirm", True, "confirm", "confirm"))
+    rc_ac_propose, out_ac_pr, _ = run_cli(["contact", "propose", "Sec Chat", "--channel", "imessage"], cwd=lpj / "acme", extra_env=unatt_env)
+    rc_ac_add, _, _ = run_cli(["contact", "add", "Sec Buddy", "--channel", "imessage"], cwd=lpj / "acme", extra_env=att_env)
+    acme_raw = json.loads((lpj / "acme" / ".regatta" / "comms.json").read_text(encoding="utf-8"))
+    check("confidential contact writes stay in scope book and out of shared book",
+          (rc_ac_propose, rc_ac_add, "proposed " in out_ac_pr,
+           any(c["name"] == "Sec Buddy" for c in acme_raw["contacts"])),
+          (0, 0, True, True))
+    rc_chk_ok, out_chk_ok, _ = run_cli(["check"], cwd=lhm, extra_env=senv)
+    stray = lst / "gmail-rig" / "deadbeef00001111"
+    stray.mkdir(parents=True, mode=0o700)
+    (stray / "token.json").write_text("{}", encoding="utf-8")
+    (stray / "token.json").chmod(0o600)
+    rc_chk_stray, out_chk_stray, _ = run_cli(["check"], cwd=lhm, extra_env=senv)
+    shutil.rmtree(stray)
+    (lpj / "acme" / ".regatta" / "comms-state" / "comms" / "badfile").write_text("x", encoding="utf-8")
+    (lpj / "acme" / ".regatta" / "comms-state" / "comms" / "badfile").chmod(0o644)
+    rc_chk_loose, _, _ = run_cli(["check"], cwd=lhm, extra_env=senv)
+    (lpj / "acme" / ".regatta" / "comms-state" / "comms" / "badfile").unlink()
+    reg_off = dict(s_reg)
+    reg_off["scopes"] = {**s_reg["scopes"], "acme": {"repos": ["acme"], "confidential": True, "berths": ["node-b"]}}
+    reg_p.write_text(json.dumps(reg_off, indent=2), encoding="utf-8")
+    commslib.comms_state.ensure_dir_0700(p_acme["rig_state_dir"])
+    rc_chk_berth, out_chk_berth, _ = run_cli(["check"], cwd=lhm, extra_env=senv)
+    reg_p.write_text(json.dumps(s_reg, indent=2), encoding="utf-8")
+    (lpj / "acme" / ".git" / "info" / "exclude").write_text("/.regatta/comms.json\n", encoding="utf-8")
+    rc_chk_unig, out_chk_unig, _ = run_cli(["check"], cwd=lhm, extra_env=senv)
+    # Loose anchor/.regatta without .regatta/comms.json (comms-state present) + loose comms/salt + symlink ensure_dir_0700.
+    (lpj / "acme" / ".git" / "info" / "exclude").write_text("/.regatta/comms.json\n/.regatta/comms-state/\n", encoding="utf-8")
+    (lpj / "acme" / ".regatta" / "comms.json").unlink()
+    (lpj / "acme" / ".regatta").chmod(0o755)
+    rc_chk_rdir, _ = run_cli(["check"], cwd=lhm, extra_env=senv)[:2]
+    (lpj / "acme" / ".regatta").chmod(0o700)
+    (lst / "comms" / "salt").chmod(0o644)
+    rc_prop_bad_salt, _, _ = run_cli(["contacts", "--proposed"], cwd=lhm, extra_env=senv)
+    (lst / "comms" / "salt").chmod(0o600)
+    sym_dir = lhm.parent / "sym_custody"
+    sym_dir.symlink_to(lhm.parent / "missing_target")
+    sym_refused = False
+    try:
+        commslib.comms_state.ensure_dir_0700(sym_dir)
+    except commslib.Refused:
+        sym_refused = True
+    check("check R10 custody walk catches stray token, loose file, off-berth, unignored comms-state, loose .regatta, loose salt and symlink dir",
+          (rc_chk_ok, "ok    custody:" in out_chk_ok,
+           rc_chk_stray, "token folder with no account here" in out_chk_stray,
+           rc_chk_loose,
+           rc_chk_berth, "off scope berths" in out_chk_berth and "acme" not in out_chk_berth,
+           rc_chk_unig, "custody" in out_chk_unig,
+           rc_chk_rdir, rc_prop_bad_salt, sym_refused),
+          (0, True, 1, True, 1, 1, True, 1, True, 1, 2, True))
+    _run_s13_review2_regressions(commslib, lhm.parent, now)
+    _run_s13_review3_regressions(commslib, lhm.parent, now, run_cli)
+
+
+def _run_s13_review2_regressions(commslib: Any, box: Path, now: dt.datetime) -> None:
+    # 1. Symlinked ancestor state root & symlinked confidential checkout without .regatta/ succeed, while symlinked .regatta fails.
+    sym_box = box / "sym_ancestor"
+    real_root = sym_box / "real_root"
+    real_root.mkdir(parents=True)
+    st_link = sym_box / "st_link"
+    st_link.symlink_to(real_root)
+    salt_sym = commslib.ensure_salt(st_link / "newbox" / "state")
+    real_co = sym_box / "real_co"
+    init_repo(real_co, exclude="/.regatta/comms.json\n/.regatta/comms-state/")
+    pj_co = sym_box / "pj"
+    pj_co.mkdir()
+    (pj_co / "acme").symlink_to(real_co)
+    sym_cfg = sym_box / "cfg"
+    (sym_cfg / "wharf").mkdir(parents=True)
+    (sym_cfg / "comms").mkdir(parents=True)
+    (sym_cfg / "comms" / "book.json").write_text(json.dumps({"v": 1, "accounts": [], "contacts": []}), encoding="utf-8")
+    s_reg = {"repos": {"acme": {}}, "scopes": {"acme": {"repos": ["acme"], "confidential": True, "berths": ["node-a"]}}}
+    reg_p = sym_cfg / "wharf" / "repos.json"
+    reg_p.write_text(json.dumps(s_reg), encoding="utf-8")
+    sym_book = commslib.load_book(config_dir=sym_cfg, state_dir=st_link / "newbox" / "state", projects_dir=pj_co, reg_path=reg_p)
+    conf_att = commslib.Caller("conf:acme", attended=True, terminal=False, reg=s_reg)
+    added_sym = commslib.add_contact(sym_book, conf_att, name="Sym Buddy", channel="imessage", handle="Sym Buddy")
+    # 2. _tally_send_rows counts road="draft" with exit 2/3 under refused/not_proved, only exit 0/4 as drafted.
+    ts_iso = commslib.comms_state.format_iso_utc(now)
+    tally = commslib.comms_state._tally_send_rows(
+        {"id": "acct-x", "rig": "gmail", "scopes": ["public"]},
+        [
+            {"ts": ts_iso, "road": "draft", "exit": 2},
+            {"ts": ts_iso, "road": "draft", "exit": 3},
+            {"ts": ts_iso, "road": "draft", "exit": 4},
+        ],
+        now - dt.timedelta(days=1),
+    )
+    # 3. Open attended add_contact does not leak or block on confidential scope handles; overlap closes at load_book time.
+    open_att = commslib.Caller("open:", attended=True, terminal=False, reg=s_reg)
+    added_open = commslib.add_contact(sym_book, open_att, name="Guess Buddy", channel="imessage", handle="Sym Buddy")
+    reloaded = commslib.load_book(config_dir=sym_cfg, state_dir=st_link / "newbox" / "state", projects_dir=pj_co, reg_path=reg_p)
+    check("review2: symlinked ancestors allowed on custody creation, draft exit 2/3 not drafted, open add_contact has no conf oracle",
+          (len(salt_sym), added_sym["name"],
+           (tally["tried"], tally["drafted"], tally["refused"], tally["not_proved"]),
+           added_open["name"],
+           commslib.find(reloaded["contacts"], "name", "Guess Buddy", open_att) is None,
+           commslib.find(reloaded["contacts"], "name", "Sym Buddy", conf_att) is not None),
+          (32, "Sym Buddy", (3, 1, 1, 1), "Guess Buddy", True, True))
+
+
+def _run_s13_review3_regressions(commslib: Any, box: Path, now: dt.datetime, run_cli: Any) -> None:
+    r3 = box / "review3"
+    rhm, rcfg, rst, rpj = r3 / "hm", r3 / "cfg", r3 / "st", r3 / "pj"
+    rhm.mkdir(parents=True)
+    rst.mkdir(parents=True)
+    (rcfg / "wharf").mkdir(parents=True)
+    (rcfg / "wharf-runs").mkdir(parents=True)
+    (rcfg / "comms").mkdir(parents=True)
+    (rcfg / "wharf-runs" / "host").write_text("node-a\n", encoding="utf-8")
+    init_repo(rpj / "acme", exclude="/.regatta/comms.json\n/.regatta/comms-state/")
+    s_reg = {"repos": {"acme": {}}, "scopes": {"acme": {"repos": ["acme"], "confidential": True, "berths": ["node-a"]}}}
+    reg_p = rcfg / "wharf" / "repos.json"
+    reg_p.write_text(json.dumps(s_reg), encoding="utf-8")
+    (rcfg / "comms" / "book.json").write_text(json.dumps({
+        "v": 1,
+        "accounts": [{"id": "acct-pub", "rig": "gmail", "address": em("me", "pub.example"), "scopes": ["public"], "cap": 5}],
+        "contacts": [
+            {"name": "Peer Bad Handles", "scopes": ["public"], "handles": ["bad"]},
+            {"name": "Target Bad Handles", "scopes": ["public"], "handles": ["bad"]},
+            {"name": "Target Null Handles", "scopes": ["public"], "handles": None},
+        ],
+    }), encoding="utf-8")
+    write_scope_book(rpj / "acme", {
+        "v": 1, "scope": "acme",
+        "accounts": [{"id": "acct-sec", "rig": "gmail", "address": em("sec", "acme.example"), "scopes": ["acme"]}],
+        "contacts": [],
+    })
+    renv = {"HOME": str(rhm), "REGATTA_CONFIG": str(rcfg), "REGATTA_STATE": str(rst), "CLAUDE_REPOS_JSON": str(reg_p)}
+    book = commslib.load_book(config_dir=rcfg, state_dir=rst, projects_dir=rpj, home=rhm, reg_path=reg_p)
+    conf_c = commslib.Caller("conf:acme", attended=False, reg=s_reg)
+    acct_sec = next(a for a in book["accounts"] if a["id"] == "acct-sec")
+    srow = commslib.log_send(acct_sec, verb="send", road="auto", exit_code=0, caller=conf_c, ts=now, book=book)
+    sends_txt = (rpj / "acme" / ".regatta" / "comms-state" / "comms"
+                 / commslib.account_key(acct_sec, state_dir=rst, home=rhm) / "sends.jsonl").read_text(encoding="utf-8")
+
+    # Cf format characters allowed on messenger handles; Cc control chars and mail Cf rejected.
+    att_env = {**renv, "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+    open_term = commslib.Caller("open:", attended=True, terminal=True, reg=s_reg)
+    rc_zwj, _, _ = run_cli(["contact", "add", "Family \U0001f468\u200d\U0001f469", "--channel", "imessage"], cwd=rhm, extra_env=att_env)
+    rc_shy, _, _ = run_cli(["contact", "propose", "Al\xadice", "--channel", "whatsapp"], cwd=rhm, extra_env=renv)
+    mail_cf_refused = False
+    try:
+        commslib.comms_state._validate_contact_input("Mail Cf", "mail", em("al\xadice", "pub.example"))
+    except commslib.Refused:
+        mail_cf_refused = True
+    msg_cc_refused = False
+    try:
+        commslib.comms_state._validate_contact_input("Msg Cc", "imessage", "Al\nice")
+    except commslib.Refused:
+        msg_cc_refused = True
+
+    # Non-dict handles in book.json never raise AttributeError/TypeError.
+    added_mail = commslib.add_contact(book, open_term, name="Clean Mail", channel="mail", handle=em("clean", "pub.example"))
+    added_null = commslib.add_contact(book, open_term, name="Target Null Handles", channel="imessage", handle="Target Null Handles")
+    bad_target_refused = False
+    try:
+        commslib.add_contact(book, open_term, name="Target Bad Handles", channel="imessage", handle="Target Bad Handles")
+    except commslib.Refused:
+        bad_target_refused = True
+
+    # Concurrent record_draft and update_draft_status keep card.json aligned with drafts.jsonl.
+    acct_pub = next(a for a in book["accounts"] if a["id"] == "acct-pub")
+    d_init = commslib.record_draft(acct_pub, provider_id="p-0", to_names=[], recipients_addrs=[em("u0", "pub.example")],
+                                   text="zero", unknown_sender=True, book=book)
+    errs: list[Exception] = []
+    barrier = threading.Barrier(2)
+
+    def _worker_add() -> None:
+        try:
+            barrier.wait(timeout=5)
+            for idx in range(5):
+                commslib.record_draft(acct_pub, provider_id="p-a-%d" % idx, to_names=[],
+                                      recipients_addrs=[em("ua", "pub.example")], text="a%d" % idx,
+                                      unknown_sender=True, book=book)
+        except (commslib.Refused, OSError, ValueError, RuntimeError, threading.BrokenBarrierError) as exc:
+            errs.append(exc)
+
+    def _worker_upd() -> None:
+        try:
+            barrier.wait(timeout=5)
+            commslib.update_draft_status(acct_pub, d_init["n"], "sent", book=book)
+        except (commslib.Refused, OSError, ValueError, RuntimeError, threading.BrokenBarrierError) as exc:
+            errs.append(exc)
+
+    t1, t2 = threading.Thread(target=_worker_add), threading.Thread(target=_worker_upd)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    pub_cdir = commslib.account_paths(acct_pub, book=book)["comms_state_dir"]
+    final_card = json.loads((pub_cdir / "card.json").read_text(encoding="utf-8"))
+    actual_waiting = len(commslib.list_drafts(acct_pub, status="waiting", book=book))
+
+    # Loose $REGATTA_STATE/comms directory is counted once, not twice.
+    (rst / "comms").chmod(0o755)
+    rep_loose = commslib.check_report(commslib.Caller("open:", reg=s_reg), reg_path=reg_p, config_dir=rcfg, home=rhm, env=renv)
+    (rst / "comms").chmod(0o700)
+    loose_lines = [ln for ln in rep_loose["checks"] if "custody:" in ln]
+
+    check("review3: caller kind logged, Cf messenger handle allowed, malformed handles refused, locked card.json, single comms dir count",
+          (srow["caller"], "acme" in sends_txt,
+           rc_zwj, rc_shy, mail_cf_refused, msg_cc_refused,
+           added_mail["name"], added_null["handles"]["imessage"], bad_target_refused,
+           errs, final_card["waiting_drafts"], actual_waiting,
+           loose_lines),
+          ("conf", False,
+           0, 0, True, True,
+           "Clean Mail", "Target Null Handles", True,
+           [], 5, 5,
+           ["FAIL  custody: 1 path fail custody or git ignore"]))
 
 
 def _prepare_standalone_env(made: Path) -> None:

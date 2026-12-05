@@ -14,6 +14,7 @@ Stdlib only, Python 3.9+.
 """
 from __future__ import annotations
 
+import email.utils
 import fnmatch
 import json
 import os
@@ -25,56 +26,95 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+_LIB_DIR = str(Path(__file__).resolve().parent)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)  # cq: path-load commslib finds find_core and comms_state beside itself
 if "common" not in sys.modules:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))  # cq: path-load commslib finds find_core beside itself
     import find_core  # noqa: E402
     sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common
 import common  # noqa: E402
+import comms_state  # noqa: E402
+from comms_state import (  # noqa: E402
+    ADDRESS,
+    BOOK_REL,
+    CHANNEL,
+    CHANNELS,
+    COMMS_STATE_REL,
+    GROUP,
+    MAIL,
+    MAIL_RIGS,
+    NUMBERISH,
+    PHONE_IN_TEXT,
+    PROPOSAL_ID,
+    PUBLIC,
+    RIG_DIR,
+    SALT_REL,
+    SCOPE_BOOK_REL,
+    Refused,
+    accept_proposal,
+    account_key,
+    account_paths,
+    add_contact,
+    anchor_checkout,
+    config_root,
+    drafts_summary,
+    ensure_salt,
+    entry_tier,
+    find_proposal,
+    hash_recipients,
+    hash_text,
+    is_conf,
+    is_numberish,
+    list_drafts,
+    list_proposals,
+    log_send,
+    on_berth,
+    projects_root,
+    read_salt,
+    record_draft,
+    record_proposal,
+    refresh_card,
+    remove_contact,
+    scope_berths,
+    scrub_address,
+    scrub_pii,
+    sees,
+    sends_report,
+    sends_today_count,
+    sent_message_ids,
+    set_contact_send,
+    state_root,
+    update_draft_status,
+)
 
 API = 1
-PUBLIC = "public"
-MAIL = "mail"
-CHANNELS = ("mail", "whatsapp", "imessage", "telegram")
-CHANNEL = {
-    "gmail": "mail",
-    "outlook": "mail",
-    "whatsapp": "whatsapp",
-    "imessage": "imessage",
-    "telegram": "telegram",
-}
 DEFAULT_CAP = 10
-# Each address pattern starts only at a token start: unanchored, a long token with no `@` cost quadratic time.
-# A handle or From may hold no list separator, quote, bracket or backslash: a mail parser reads a local part
-# holding a comma as two recipients. A quoted local part refuses, failing closed.
-ADDRESS = re.compile(r"(?<![^@\s<>])[^@\s<>,;:\"()\[\]\\]+@[^@\s<>,;:\"()\[\]\\]+\.[A-Za-z]{2,}")
-_SCRUB_ADDRESS = re.compile(r"(?<![^\s@<>])[^\s@<>]*@[^\s@<>]+\.[A-Za-z]{2,}")
-# Any token still holding an `@` after the address pass (an IDN domain, a dotless or bracketed host):
-# output never prints one, whatever its shape.
-_SCRUB_AT = re.compile(r"(?<![^\s<>])[^\s<>]*@[^\s<>]*")
-# A phone-length digit run glued to a word (`Sam_15550000003`), which PHONE_IN_TEXT's word boundaries
-# skip; never one that starts inside a longer number or at a whole date.
-_GLUED_DIGITS = re.compile(r"(?<!\d)(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\+?\d(?:[.\-()/_]?\d){6,}")
-# Direction controls a display name may not carry; other format characters (ZWJ, a soft hyphen) may.
-_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
-NUMBERISH = re.compile(r"[\s\d+().\-]{5,}")
-ISO_DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")
-_PHONE_SEP = r"(?:(?! \d{4}-\d{2}\b)(?: ?(?:[.\-/_]? ?\(|(?:\) ?[.\-/_]?)|[.\-/_]) ?| ))?"
-PHONE_IN_TEXT = re.compile(
-    r"(?<![\w+-])"
-    r"(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))"
-    rf"(?:\+ ?)?(?:\(\d{{2,4}}\)(?:{_PHONE_SEP}\d){{5,}}|\d(?:{_PHONE_SEP}\d){{6,}})"
-    r"(?![\w-])"
-)
-GROUP = re.compile(r"group:[0-9a-f]{12}")
+AUTHSERV = {"gmail": "mx.google.com", "outlook": None}  # Microsoft's own field carries no authserv-id
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
-HAND = frozenset({"login", "client-set", "logout"})
-BOOK_REL = Path("comms") / "book.json"
-SCOPE_BOOK_REL = Path(".regatta") / "comms.json"
+HAND = frozenset({"login", "client-set", "logout", "contact-accept", "migrate-apply"})
+HAND_NO_ACCT = frozenset({"contact-accept", "migrate-apply"})
 _UNSET = object()
 
-
-class Refused(Exception):
-    """A plain refusal: printed as one line, exit 2."""
+_has_ctrl = comms_state.has_ctrl
+_fold = comms_state.fold_text
+_sub_folded = comms_state.sub_folded
+_safe_word = comms_state.safe_word
+_has_label_ctrl = comms_state.has_label_ctrl
+_bad_label_text = comms_state.bad_label_text
+_numberish_whole = comms_state.numberish_whole
+_home_of = comms_state.home_of
+_safe_realpath = comms_state.safe_realpath
+_safe_isdir = comms_state.safe_isdir
+_run_git = comms_state.run_git
+_name_key = comms_state.name_key
+_messenger_handle_key = comms_state.messenger_handle_key
+_addr_key = comms_state.addr_key
+find = comms_state.find_entry
+_BIDI = comms_state._BIDI
+_SCRUB_ADDRESS = comms_state._SCRUB_ADDRESS
+_SCRUB_AT = comms_state._SCRUB_AT
+_GLUED_DIGITS = comms_state._GLUED_DIGITS
+_LONG_DIGITS = comms_state._LONG_DIGITS
 
 
 class Decision(str):
@@ -105,63 +145,16 @@ class Decision(str):
         return str(self)
 
 
-def _has_ctrl(s: str) -> bool:
-    return any(unicodedata.category(c).startswith("C") for c in s)
-
-
-def _fold(s: str) -> str:
-    """The text the number patterns read: every space (Zs) a plain space, every dash (Pd) a `-`, one
-    character for one, so a match's span is the original's."""
-    return "".join(" " if unicodedata.category(c) == "Zs" else "-" if unicodedata.category(c) == "Pd" else c
-                   for c in s)
-
-
-def _sub_folded(rx: re.Pattern[str], repl: str, s: str) -> str:
-    """`rx.sub(repl, s)`, matched on `_fold(s)` and cut from `s` itself."""
-    out, last = [], 0
-    for m in rx.finditer(_fold(s)):
-        out += [s[last:m.start()], repl]
-        last = m.end()
-    out.append(s[last:])
-    return "".join(out)
-
-
-def is_numberish(s: str) -> bool:
-    t = _fold(s).strip()
-    return bool(t and any(c.isdigit() for c in t) and NUMBERISH.fullmatch(t) and not ISO_DATE.fullmatch(t))
-
-
-def scrub_address(text: str) -> str:
-    """Replace anything shaped like an e-mail address, or any other token holding `@`, with `…`."""
-    return _SCRUB_AT.sub("…", _SCRUB_ADDRESS.sub("…", text))
-
-
-def scrub_pii(text: str) -> str:
-    """Replace anything shaped like an e-mail address or phone number with `…`."""
-    return _sub_folded(_GLUED_DIGITS, "…", _sub_folded(PHONE_IN_TEXT, "…", scrub_address(text)))
-
-
-def _safe_word(val: object) -> str:
-    s = "".join(c for c in str(val) if not unicodedata.category(c).startswith("C"))
-    s = scrub_pii(s)
-    if is_numberish(s):
-        return "…"
-    return s[:60]
-
-
 def _scrub_label_part(raw: str) -> str:
     s = "".join(" " if c in "\r\n\t" else c for c in (raw or "")
                 if c in "\r\n\t" or not unicodedata.category(c).startswith("C"))
-    s = _SCRUB_ADDRESS.sub(" … ", s)
-    s = _SCRUB_AT.sub(" … ", s)
-    s = _sub_folded(PHONE_IN_TEXT, " … ", s)
+    s = _sub_folded(_SCRUB_ADDRESS, " … ", s)
+    s = _sub_folded(_SCRUB_AT, " … ", s)
     s = _sub_folded(_GLUED_DIGITS, " … ", s)
+    s = _sub_folded(PHONE_IN_TEXT, " … ", s)
     s = _sub_folded(_LONG_DIGITS, " … ", s)
     s = " ".join(s.split())
     return "…" if is_numberish(s) else s
-
-
-_LONG_DIGITS = re.compile(r"(?<![\w-])(?!\d{4}-\d{2}(?:-\d{2})?(?![\w-]))\d{5,}(?![\w-])")
 
 
 def sender_label(display: str, address: str) -> str:
@@ -172,82 +165,6 @@ def sender_label(display: str, address: str) -> str:
     out = ("%s (%s)" % (clean, dom) if clean and dom else clean or dom or "unknown")
     out = "".join(c for c in out if not unicodedata.category(c).startswith("C"))
     return scrub_pii(out[:40]).strip() or "unknown"
-
-
-def _home_of(home: Path | str | None = None, env: Mapping[str, str] | None = None) -> Path:
-    if home is not None:
-        return Path(home).expanduser()
-    e = os.environ if env is None else env
-    h = e.get("HOME")
-    return Path(h).expanduser() if h else Path.home()
-
-
-def config_root(
-    config_dir: Path | str | None = None,
-    *,
-    env: Mapping[str, str] | None = None,
-    home: Path | str | None = None,
-) -> Path:
-    if config_dir is not None and str(config_dir):
-        return Path(config_dir).expanduser()
-    e = os.environ if env is None else env
-    v = e.get("REGATTA_CONFIG")
-    if v:
-        return Path(v).expanduser()
-    return _home_of(home, e) / ".config" / "regatta"
-
-
-def state_root(
-    state_dir: Path | str | None = None,
-    *,
-    env: Mapping[str, str] | None = None,
-    home: Path | str | None = None,
-) -> Path:
-    if state_dir is not None and str(state_dir):
-        return Path(state_dir).expanduser()
-    e = os.environ if env is None else env
-    v = e.get("REGATTA_STATE")
-    if v:
-        return Path(v).expanduser()
-    return _home_of(home, e) / ".local" / "state" / "regatta"
-
-
-def projects_root(
-    projects_dir: Path | str | None = None,
-    config_dir: Path | str | None = None,
-    home: Path | str | None = None,
-    *,
-    env: Mapping[str, str] | None = None,
-) -> Path:
-    if projects_dir is not None:
-        return Path(projects_dir).expanduser()
-    hm = _home_of(home, env)
-    cfg = config_root(config_dir, env=env, home=hm) / "regatta" / "projects"
-    try:
-        lines = [ln.strip() for ln in cfg.read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
-    except (OSError, UnicodeDecodeError):
-        lines = []
-    if lines and not _has_ctrl(lines[0]) and os.path.isabs(os.path.expanduser(lines[0])):
-        return Path(lines[0]).expanduser()
-    return hm / "projects"
-
-
-def _safe_realpath(p: str | Path) -> str | None:
-    if _has_ctrl(str(p)):
-        return None
-    try:
-        return os.path.realpath(p)
-    except (OSError, ValueError):
-        return None
-
-
-def _safe_isdir(p: str | Path) -> bool:
-    if _has_ctrl(str(p)):
-        return False
-    try:
-        return stat.S_ISDIR(os.stat(p).st_mode)
-    except (OSError, ValueError):
-        return False
 
 
 def _repo_key_at(repo: str | Path | None, projects: Path) -> str | None:
@@ -303,41 +220,6 @@ def _logical_checkout(path: str) -> str | None:
         p = parent
 
 
-def anchor_checkout(
-    scope_name: str,
-    reg: dict[str, Any] | None,
-    projects_dir: Path | str | None = None,
-    config_dir: Path | str | None = None,
-) -> Path | None:
-    """The confidential scope's first `repos` member on this host; never a later member."""
-    scopes = (reg or {}).get("scopes") or {}
-    repos = (reg or {}).get("repos") or {}
-    sc = scopes.get(scope_name)
-    # book.md: the anchor is scope_members(sc, repos)[0], so a first glob with no hits moves on.
-    members = common.scope_members(sc, repos) if isinstance(sc, dict) else []
-    if not (members and isinstance(members[0], str) and members[0]):
-        return None
-    key = members[0]
-    if _has_ctrl(key):
-        return None
-    if key.startswith("/"):
-        top = Path(key)
-    elif key not in repos:
-        return None
-    else:
-        top = projects_root(projects_dir, config_dir) / key
-    return top if _safe_isdir(top) else None
-
-
-def scope_berths(scope_name: str, reg: dict[str, Any] | None) -> tuple[str, ...]:
-    scopes = (reg or {}).get("scopes") or {}
-    sc = scopes.get(scope_name)
-    bs = sc.get("berths") if isinstance(sc, dict) else None
-    if not isinstance(bs, list):
-        return ()
-    return tuple(b.strip().lower() for b in bs if isinstance(b, str) and b.strip())
-
-
 def _host_fact_differs(facts_map: Mapping[str, Any], real: str) -> bool:
     """A `host` fact only narrows (R10): one that names another host than this one refuses; it never stands in
     for the real host, so a berth or watch host named in facts never widens a check."""
@@ -345,13 +227,6 @@ def _host_fact_differs(facts_map: Mapping[str, Any], real: str) -> bool:
         return False
     raw = facts_map["host"]
     return (raw if isinstance(raw, str) else str(raw)).strip().lower() != real
-
-
-def on_berth(acct: Mapping[str, Any], reg: dict[str, Any] | None, host: str | None = None) -> bool:
-    if acct.get("_file") is None:
-        return True
-    h = (host if host is not None else common.host_name()).strip().lower()
-    return bool(h) and h in scope_berths(str(acct["_file"]), reg)
 
 
 # ---------------------------------------------------------------- the caller
@@ -693,51 +568,8 @@ def caller_scope(
 # ---------------------------------------------------------------- the book: two file shapes, closed by shape
 
 
-def is_conf(entry: Mapping[str, Any]) -> bool:
-    return entry.get("_file") is not None
-
-
-def sees(caller: Caller, entry: Mapping[str, Any]) -> bool:
-    if is_conf(entry):
-        return caller.confidential and caller.scope == entry["_file"]
-    return True
-
-
 def own(caller: Caller, entry: Mapping[str, Any]) -> bool:
     return PUBLIC in entry["scopes"] or any(s in entry["scopes"] for s in caller.scopes)
-
-
-def entry_tier(entry: Mapping[str, Any]) -> str:
-    if is_conf(entry):
-        return "own"
-    if PUBLIC in entry["scopes"]:
-        return PUBLIC
-    return ",".join(entry["scopes"])
-
-
-def _name_key(text: object) -> str:
-    """A name or id as twins and lookups compare it: NFC first, so a composed and a decomposed spelling match."""
-    return unicodedata.normalize("NFC", str(text)).casefold()
-
-
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-
-
-def _addr_key(address: str) -> str:
-    """A mail address as a reply matches it: A-Z lowered, every other character exact (spec/sender.md step 6).
-    casefold() would match an eszett to a double s, a different mailbox; a non-ASCII mismatch reads unknown."""
-    return address.translate(_ASCII_LOWER)
-
-
-def find(
-    items: Sequence[dict[str, Any]],
-    key: str,
-    value: str,
-    caller: Caller,
-) -> dict[str, Any] | None:
-    hits = [i for i in items if _name_key(i.get(key)) == _name_key(value) and sees(caller, i)]
-    hits.sort(key=lambda i: not is_conf(i))
-    return hits[0] if hits else None
 
 
 def contact_by_address(book: Mapping[str, Any], caller: Caller, address: str) -> dict[str, Any] | None:
@@ -747,19 +579,33 @@ def contact_by_address(book: Mapping[str, Any], caller: Caller, address: str) ->
     return hits[0] if hits else None
 
 
-def scopes_problem(entry: dict[str, Any], file_scope: str | None, reg_info: Mapping[str, set[str]]) -> str | None:
+def _scopes_check(
+    entry: dict[str, Any],
+    file_scope: str | None,
+    reg_info: Mapping[str, set[str]],
+) -> tuple[str | None, list[str]]:
     scopes = entry.get("scopes")
     if not (isinstance(scopes, list) and scopes and all(isinstance(s, str) for s in scopes)):
-        return "no scopes"
+        return "no scopes", []
     if file_scope is not None:
-        return None if scopes == [file_scope] else "an entry of another scope in a scope's file"
+        return (None, []) if scopes == [file_scope] else ("an entry of another scope in a scope's file", [])
     if any(s in reg_info["confidential"] for s in scopes):
-        return "a confidential scope's entry in the shared file"
+        return "a confidential scope's entry in the shared file", []
     known = [s for s in scopes if s == PUBLIC or s in reg_info["open"]]
     if not known:
-        return "no scope the registry holds"
+        return "no scope the registry holds", []
+    dropped = [s for s in scopes if s != PUBLIC and s not in reg_info["open"]]
+    notes: list[str] = []
+    if dropped:
+        words = ", ".join(_safe_word(s) for s in dropped)
+        notes.append("unknown scope dropped: %s" % words)
     entry["scopes"] = known
-    return None
+    return None, notes
+
+
+def scopes_problem(entry: dict[str, Any], file_scope: str | None, reg_info: Mapping[str, set[str]]) -> str | None:
+    why, _ = _scopes_check(entry, file_scope, reg_info)
+    return why
 
 
 def _playbook_inside(pb: str, scope_name: str, raw_reg: dict[str, Any] | None,
@@ -783,16 +629,17 @@ def account_problems(
 ) -> tuple[str | None, list[str]]:
     if not (isinstance(a.get("id"), str) and ACCOUNT_ID.fullmatch(a["id"])):
         return "an id off the pattern", []
+    if scrub_pii(a["id"]) != a["id"] or is_numberish(a["id"]):
+        return "an id shaped like a number", []
     if not isinstance(a.get("rig"), str) or a["rig"] not in CHANNEL:
         return "an unknown rig", []
-    why = scopes_problem(a, file_scope, reg_info)
+    why, notes = _scopes_check(a, file_scope, reg_info)
     if why:
         return why, []
     if CHANNEL[a["rig"]] == MAIL and not (
         isinstance(a.get("address"), str) and not _has_ctrl(a["address"]) and ADDRESS.fullmatch(a["address"])
     ):
         return "a mail account with no address", []
-    notes: list[str] = []
     a["_default_read"] = "read" not in a
     if a.get("read", "listed") not in ("listed", "all"):
         notes.append("read `%s` is neither listed nor all: reads as listed" % _safe_word(a["read"]))
@@ -822,6 +669,9 @@ def account_problems(
         elif file_scope is not None and not _playbook_inside(pb, file_scope, raw_reg, hm, pj):
             notes.append("playbook outside its scope's paths: no reply call")
             del a["playbook"]
+        elif file_scope is None and any(_playbook_inside(pb, cs, raw_reg, hm, pj) for cs in reg_info["confidential"]):
+            notes.append("playbook inside a confidential scope's paths: no reply call")
+            del a["playbook"]
     return None, notes
 
 
@@ -832,9 +682,11 @@ def _has_label_ctrl(s: str) -> bool:
 
 
 def _bad_label_text(s: object) -> bool:
-    return (not (isinstance(s, str) and s.strip())
-            or _has_label_ctrl(s) or "@" in s
-            or bool(PHONE_IN_TEXT.search(_fold(s))) or bool(_GLUED_DIGITS.search(_fold(s)))
+    if not (isinstance(s, str) and s.strip()) or _has_label_ctrl(s):
+        return True
+    folded = _fold(s)
+    return ("@" in folded or bool(ADDRESS.search(folded))
+            or bool(PHONE_IN_TEXT.search(folded)) or bool(_GLUED_DIGITS.search(folded))
             or _numberish_whole(s))
 
 
@@ -853,7 +705,8 @@ def contact_problems(
         return "a name holding a direction control", []
     if _bad_label_text(c.get("name")):
         return "a name shaped like an address or a number", []
-    why = scopes_problem(c, file_scope, reg_info)
+    c["name"] = c["name"].strip()
+    why, notes = _scopes_check(c, file_scope, reg_info)
     if why:
         return why, []
     kind = c.get("kind", "person")
@@ -865,7 +718,6 @@ def contact_problems(
         return "no handle", []
     handles = dict(raw_handles)
     c["handles"] = handles
-    notes: list[str] = []
     valid_channels = set(CHANNEL.values())
     for ch, h in list(handles.items()):
         if not isinstance(ch, str) or ch not in valid_channels:
@@ -894,6 +746,19 @@ def contact_problems(
     return None, notes
 
 
+def _contact_handles_map(c: Mapping[str, Any]) -> Mapping[str, Any]:
+    h = c.get("handles")
+    return h if isinstance(h, Mapping) else {}
+
+
+def _same_handle(ch: str, h1: str, h2: object) -> bool:
+    if not isinstance(h2, str) or not h2.strip():
+        return False
+    if ch == MAIL:
+        return _addr_key(h1) == _addr_key(h2)
+    return _messenger_handle_key(h1) == _messenger_handle_key(h2)
+
+
 def _mark_twins(book: dict[str, Any]) -> None:
     for kind, key in (("accounts", "id"), ("contacts", "name")):
         live = [e for e in book[kind] if not e["_closed_by"]]
@@ -902,23 +767,26 @@ def _mark_twins(book: dict[str, Any]) -> None:
                    and _name_key(o.get(key)) == _name_key(e.get(key)) for o in live):
                 e["_twin"] = "a%s %s two %s share" % ("n" if key == "id" else "", key, kind)
     live_contacts = [c for c in book["contacts"] if not c["_closed_by"]]
+    conf_contacts = [c for c in book["contacts"] if c["_file"] is not None]
     for c in live_contacts:
         for ch, h in c["handles"].items():
-            same = [o for o in live_contacts if o is not c and o["handles"].get(ch, "").casefold() == h.casefold()]
-            if any(o["_file"] == c["_file"] for o in same) and ch == MAIL:
+            same_file = [o for o in live_contacts
+                         if o is not c and o["_file"] == c["_file"] and _same_handle(ch, h, o["handles"].get(ch))]
+            if same_file and ch == MAIL:
                 c["_twin"] = "a mail handle two contacts share"
                 c.pop("_over", None)
                 break
             if c["_file"] is None and "_twin" not in c:
-                over = frozenset(o["_file"] for o in same if o["_file"] is not None)
+                over = frozenset(o["_file"] for o in conf_contacts
+                                 if _same_handle(ch, h, _contact_handles_map(o).get(ch)))
                 if over:
                     c["_twin"] = "a %s handle a confidential scope's book also lists: the scope's stands" % ch
                     c["_over"] = over
     live_accts = [a for a in book["accounts"] if not a["_closed_by"]]
+    conf_accts = [a for a in book["accounts"] if a["_file"] is not None and isinstance(a.get("id"), str)]
     for a in live_accts:
         if a["_file"] is None and "_twin" not in a:
-            over = frozenset(o["_file"] for o in live_accts
-                             if o["_file"] is not None and _name_key(o["id"]) == _name_key(a["id"]))
+            over = frozenset(o["_file"] for o in conf_accts if _name_key(o["id"]) == _name_key(a["id"]))
             if over:
                 a["_twin"] = "an account id a confidential scope's book also holds: the scope's stands"
                 a["_over"] = over
@@ -944,6 +812,7 @@ def compile_book(
         "finding_rows": [],
         "disagree": [],
         "labels": set(),
+        "state": {},
     }
     files: list[tuple[str | None, dict[str, Any]]] = [
         (None, shared if shared is not None else {"v": 1, "accounts": [], "contacts": []})
@@ -956,8 +825,9 @@ def compile_book(
             for raw_e in items:
                 if not isinstance(raw_e, dict):
                     label = _safe_word(raw_e)
-                    book["labels"].add((file_scope, label))
-                    book["problems"].setdefault(label, []).append((file_scope, "not an object", frozenset()))
+                    nkey = (kind, _name_key(label))
+                    book["labels"].add((file_scope, kind, _name_key(label)))
+                    book["problems"].setdefault(nkey, []).append((file_scope, "not an object", frozenset()))
                     book["finding_rows"].append((file_scope, label, "not an object", frozenset()))
                     continue
                 e, want = dict(raw_e), raw_e.get("_closed")
@@ -965,23 +835,26 @@ def compile_book(
                                    "_want", "_label", "_default_read", "_default_send"):
                     e.pop(internal_k, None)
                 e["_file"] = file_scope
-                label = _safe_word(e.get(key)) if e.get(key) is not None else "(unnamed)"
-                raw_label = str(e.get(key))
-                book["labels"].add((file_scope, raw_label))
+                raw_val = e.get(key)
                 if kind == "accounts":
                     closed, notes = account_problems(e, file_scope, reg_info, raw_reg, home, projects)
                 else:
                     closed, notes = contact_problems(e, file_scope, reg_info)
+                label = _safe_word(e.get(key) if not closed else raw_val) if raw_val is not None else "(unnamed)"
+                raw_label = str(e.get(key) if not closed else raw_val)
+                book["labels"].add((file_scope, kind, _name_key(raw_label)))
                 e["_closed_by"], e["_notes"], e["_want"], e["_label"] = closed, notes, want, label
+                e["_shape_key"] = (kind, _name_key(raw_label))
                 book[kind].append(e)
     _mark_twins(book)
-    for kind, key in (("accounts", "id"), ("contacts", "name")):
+    for kind, _key in (("accounts", "id"), ("contacts", "name")):
         for e in book[kind]:
             over = e.pop("_over", frozenset())
+            nkey = e.pop("_shape_key")
             e["_closed_by"] = e["_closed_by"] or e.pop("_twin", None)
             reasons = [e["_closed_by"]] if e["_closed_by"] else e["_notes"]
             for why in reasons:
-                book["problems"].setdefault(str(e.get(key)), []).append((e["_file"], why, over))
+                book["problems"].setdefault(nkey, []).append((e["_file"], why, over))
                 book["finding_rows"].append((e["_file"], e["_label"], why, over))
             if "_closed" in e:
                 got = e["_closed_by"] or "; ".join(e["_notes"]) or None
@@ -998,12 +871,22 @@ def _read_book_json(path: Path, allow_symlink: bool) -> tuple[object, bool, str 
         return None, False, None
     except OSError as e:
         return None, True, e.strerror or type(e).__name__
-    if not allow_symlink and stat.S_ISLNK(st.st_mode):
-        return None, True, "is a link, not a plain file"
-    if not allow_symlink and not stat.S_ISREG(st.st_mode):
-        return None, True, "is not a plain file"
-    if not allow_symlink and st.st_nlink > 1:
-        return None, True, "has more than one hard link"
+    if not allow_symlink:
+        if stat.S_ISLNK(st.st_mode):
+            return None, True, "is a link, not a plain file"
+        if not stat.S_ISREG(st.st_mode):
+            return None, True, "is not a plain file"
+        if st.st_nlink > 1:
+            return None, True, "has more than one hard link"
+    else:
+        try:
+            target_st = os.stat(path)
+        except FileNotFoundError:
+            return None, True, "is a broken link"
+        except OSError as e:
+            return None, True, e.strerror or type(e).__name__
+        if not stat.S_ISREG(target_st.st_mode):
+            return None, True, "is not a plain file"
     try:
         text = path.read_text(encoding="utf-8")
         return json.loads(text), True, None
@@ -1026,16 +909,6 @@ def _validate_book_top(data: object, expected_scope: str | None) -> str | None:
         if k in data and not isinstance(data[k], list):
             return "%s is not a list" % k
     return None
-
-
-def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    parent = os.path.dirname(os.path.realpath(repo))
-    env["GIT_CEILING_DIRECTORIES"] = parent
-    try:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=10, env=env)
-    except (OSError, subprocess.SubprocessError):
-        return None
 
 
 def _scope_custody_faults(anchor: Path) -> list[str]:
@@ -1073,73 +946,58 @@ def _scope_custody_faults(anchor: Path) -> list[str]:
     return faults
 
 
-def load_book(
-    *,
-    reg: dict[str, Any] | None = None,
-    torn_reg: bool = False,
-    reg_path: str | Path | None = None,
-    config_dir: str | Path | None = None,
-    projects_dir: str | Path | None = None,
-    home: str | Path | None = None,
-    env: Mapping[str, str] | None = None,
-) -> dict[str, Any]:
-    """Read both book files from disk against one registry snapshot."""
-    e = os.environ if env is None else env
-    hm = _home_of(home, e)
-    cfg = config_root(config_dir, env=e, home=hm)
-    if reg is None and not torn_reg:
-        eff_reg: str | Path = (
-            reg_path if reg_path is not None
-            else (e["CLAUDE_REPOS_JSON"] if e.get("CLAUDE_REPOS_JSON") else cfg / "wharf" / "repos.json")
-        )
-        reg, torn_reg = common.read_registry(eff_reg)
-    if torn_reg:
-        out = compile_book(None, None, ())
-        out.update(
-            torn_registry=True,
-            shared_present=False,
-            shared_error=None,
-            scope_errors={},
-            scope_custody={},
-            scope_present=set(),
-        )
-        return out
-    pj = projects_root(projects_dir, cfg, hm, env=e)
-    shared_path = cfg / BOOK_REL
-    sdata, spresent, serr = _read_book_json(shared_path, allow_symlink=True)
-    if spresent and serr is None:
-        serr = _validate_book_top(sdata, expected_scope=None)
-    shared_dict = sdata if (spresent and serr is None and isinstance(sdata, dict)) else None
+def _scope_dir_check(
+    anchor: Path,
+    sname: str,
+    scope_present: set[str],
+    scope_errors: dict[str, str],
+) -> bool:
+    reg_dir = anchor / ".regatta"
+    try:
+        dir_st: os.stat_result | None = os.lstat(reg_dir)
+    except FileNotFoundError:
+        return False
+    except OSError as err_os:
+        scope_present.add(sname)
+        scope_errors[sname] = err_os.strerror or type(err_os).__name__
+        return False
+    if stat.S_ISLNK(dir_st.st_mode):
+        scope_present.add(sname)
+        scope_errors[sname] = ".regatta is a link, not a plain directory"
+        return False
+    if not stat.S_ISDIR(dir_st.st_mode):
+        scope_present.add(sname)
+        scope_errors[sname] = ".regatta is not a directory"
+        return False
+    return True
+
+
+def _load_scope_books(
+    reg: dict[str, Any] | None,
+    pj: Path,
+    cfg: Path,
+) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, str], dict[str, list[str]], set[str], dict[str, set[str]]]:
     scoped: list[tuple[str, dict[str, Any]]] = []
     scope_errors: dict[str, str] = {}
     scope_custody: dict[str, list[str]] = {}
     scope_present: set[str] = set()
+    anchor_owners: dict[str, list[str]] = {}
+    scopes_map = (reg or {}).get("scopes") or {}
+    repos_map = (reg or {}).get("repos") or {}
     for sname in sorted(common.confidential_scopes(reg=reg or {})):
+        sc = scopes_map.get(sname)
+        members = common.scope_members(sc, repos_map) if isinstance(sc, dict) else []
+        if members and isinstance(members[0], str) and _has_ctrl(members[0]):
+            scope_present.add(sname)
+            scope_errors[sname] = "anchor key holds a control or format character"
+            continue
         anchor = anchor_checkout(sname, reg, projects_dir=pj, config_dir=cfg)
         if anchor is None:
             continue
-        reg_dir = anchor / ".regatta"
-        dir_err: str | None = None
-        try:
-            dir_st: os.stat_result | None = os.lstat(reg_dir)
-        except FileNotFoundError:
-            dir_st = None
-        except OSError as err_os:
-            dir_st = None
-            dir_err = err_os.strerror or type(err_os).__name__
-        if dir_err is not None:
-            scope_present.add(sname)
-            scope_errors[sname] = dir_err
-            continue
-        if dir_st is None:
-            continue
-        if stat.S_ISLNK(dir_st.st_mode):
-            scope_present.add(sname)
-            scope_errors[sname] = ".regatta is a link, not a plain directory"
-            continue
-        if not stat.S_ISDIR(dir_st.st_mode):
-            scope_present.add(sname)
-            scope_errors[sname] = ".regatta is not a directory"
+        real_a = _safe_realpath(anchor)
+        if real_a is not None:
+            anchor_owners.setdefault(real_a, []).append(sname)
+        if not _scope_dir_check(anchor, sname, scope_present, scope_errors):
             continue
         p = anchor / SCOPE_BOOK_REL
         cdata, cpresent, cerr = _read_book_json(p, allow_symlink=False)
@@ -1155,6 +1013,58 @@ def load_book(
             scope_errors[sname] = cerr or "does not read"
         else:
             scoped.append((sname, cdata))
+    shared_anchors: dict[str, set[str]] = {}
+    for real_a, owners in anchor_owners.items():
+        if len(owners) > 1:
+            shared_anchors[real_a] = set(owners)
+            for sname in owners:
+                scope_present.add(sname)
+                scope_errors.setdefault(sname, "shared anchor checkout with another confidential scope")
+    return scoped, scope_errors, scope_custody, scope_present, shared_anchors
+
+
+def load_book(
+    *,
+    reg: dict[str, Any] | None = None,
+    torn_reg: bool = False,
+    reg_path: str | Path | None = None,
+    config_dir: str | Path | None = None,
+    state_dir: str | Path | None = None,
+    projects_dir: str | Path | None = None,
+    home: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read both book files and per-account host state against one registry snapshot."""
+    e = os.environ if env is None else env
+    hm = _home_of(home, e)
+    cfg = config_root(config_dir, env=e, home=hm)
+    st_dir = state_root(state_dir, env=e, home=hm)
+    if reg is None and not torn_reg:
+        eff_reg: str | Path = (
+            reg_path if reg_path is not None
+            else (e["CLAUDE_REPOS_JSON"] if e.get("CLAUDE_REPOS_JSON") else cfg / "wharf" / "repos.json")
+        )
+        reg, torn_reg = common.read_registry(eff_reg)
+    if torn_reg:
+        out = compile_book(None, None, ())
+        out.update(
+            torn_registry=True,
+            shared_present=False,
+            shared_error=None,
+            scope_errors={},
+            scope_custody={},
+            scope_present=set(),
+            shared_anchors={},
+            _paths={"home": hm, "config": cfg, "state": st_dir, "projects": None},
+        )
+        return out
+    pj = projects_root(projects_dir, cfg, hm, env=e)
+    shared_path = cfg / BOOK_REL
+    sdata, spresent, serr = _read_book_json(shared_path, allow_symlink=True)
+    if spresent and serr is None:
+        serr = _validate_book_top(sdata, expected_scope=None)
+    shared_dict = sdata if (spresent and serr is None and isinstance(sdata, dict)) else None
+    scoped, scope_errors, scope_custody, scope_present, shared_anchors = _load_scope_books(reg, pj, cfg)
     out = compile_book(reg, shared_dict, scoped, home=hm, projects=pj)
     out.update(
         torn_registry=False,
@@ -1163,49 +1073,215 @@ def load_book(
         scope_errors=scope_errors,
         scope_custody=scope_custody,
         scope_present=scope_present,
+        shared_anchors=shared_anchors,
+        _paths={"home": hm, "config": cfg, "state": st_dir, "projects": pj},
     )
+    out["state"] = comms_state.load_disk_state(out, cfg=cfg, st_dir=st_dir, pj=pj, hm=hm, reg=reg)
     return out
+
+
+# ---------------------------------------------------------------- R13: is the sender who the From line says
+
+
+def one_from(headers: Sequence[Sequence[str]]) -> str | None:
+    """The message's one From address, A-Z lowered, or None: two From fields, two mailboxes, or none."""
+    fields = [v for n, v in headers if isinstance(n, str) and isinstance(v, str) and n.lower() == "from"]
+    if len(fields) != 1:
+        return None
+    boxes = [a for _, a in email.utils.getaddresses(fields) if a]
+    if len(boxes) != 1:
+        return None
+    box = boxes[0]
+    if _has_ctrl(box) or not ADDRESS.fullmatch(box):
+        return None
+    return _addr_key(box)
+
+
+def authres(value: str) -> tuple[str | None, list[dict[str, Any]]]:
+    """(authserv-id or None, [{method, result, props}]) of one Authentication-Results value: unfolded, comments
+    cut (nested ones too), split on `;`. A first part with no `=` is the authserv-id (RFC 8601, 2.2)."""
+    text = re.sub(r"\r?\n[ \t]+", " ", value)
+    if "\n" in text or "\r" in text or _has_ctrl(text.replace("\t", "")):
+        return "?", []
+    while re.search(r"\([^()]*\)", text):
+        text = re.sub(r"\([^()]*\)", " ", text)
+    if "(" in text or ")" in text:
+        return "?", []   # an unbalanced comment: no result is read from it
+    if '"' in text:
+        return "?", []   # a quoted string (a sender-chosen local part) may hide a `;`: no result is read from it
+    parts = [p.strip() for p in text.split(";")]
+    serv = None
+    if parts and "=" not in parts[0]:
+        serv = (parts.pop(0).split() or [""])[0].lower()
+    out: list[dict[str, Any]] = []
+    for p in parts:
+        words = p.split()
+        if not words or "=" not in words[0]:
+            continue
+        method, result = words[0].split("=", 1)
+        props = dict(w.split("=", 1) for w in words[1:] if "=" in w)
+        out.append({
+            "method": method.lower(),
+            "result": result.lower(),
+            "props": {k.lower(): v.lower() for k, v in props.items()},
+        })
+    return serv, out
+
+
+def sender_ok(
+    rig: str,
+    acct: Mapping[str, Any] | None,
+    headers: Sequence[Sequence[str]],
+) -> tuple[bool, str | None]:
+    """(passed, the From address or None). Only the provider's own check counts: the FIRST Authentication-Results
+    field (the receiving provider prepends its own; one below it came with the message or from an earlier hop),
+    and only when its authserv-id is the provider's. The result must be about the From line's own domain."""
+    addr = one_from(headers)
+    if addr is None:
+        return False, None
+    domain = addr.rsplit("@", 1)[1].lower()
+    fields = [v for n, v in headers if isinstance(n, str) and isinstance(v, str)
+              and n.lower() == "authentication-results"]
+    serv, results = authres(fields[0]) if fields else (None, [])
+    by: dict[str, list[dict[str, Any]]] = {}
+    for r in results:
+        by.setdefault(r["method"], []).append(r)
+    dmarc = [r["result"] for r in by.get("dmarc", []) if r["props"].get("header.from") == domain]
+    if rig == "gmail":
+        if not fields or serv != AUTHSERV["gmail"]:
+            return False, addr
+        if any(r["result"] == "fail" for r in by.get("dmarc", [])):
+            return False, addr
+        if "pass" in dmarc:
+            return True, addr
+        aligned = any(
+            r["result"] == "pass"
+            and domain in (r["props"].get("header.i", "").partition("@")[2], r["props"].get("header.d"))
+            for r in by.get("dkim", [])
+        )
+        return aligned, addr
+    if rig != "outlook":
+        return False, addr
+    # outlook: Microsoft's field has no authserv-id and carries its own `compauth` result
+    verdict = "none"
+    if fields:
+        if serv is not None:
+            return False, addr
+        comp = [r["result"] for r in by.get("compauth", [])]
+        if "fail" in comp or any(r["result"] == "fail" for r in by.get("dmarc", [])):
+            return False, addr
+        if comp == ["pass"] and (set(dmarc) & {"pass", "bestguesspass"}):
+            verdict = "pass"
+    if verdict == "pass":
+        return True, addr
+    # same-tenant mail: no DMARC pass is stamped on it. It counts only on an account the owner marked, by the
+    # organisation's own internal mark, and only for the account's own domain
+    acct_addr = (acct or {}).get("address")
+    acct_dom = acct_addr.rsplit("@", 1)[1].lower() if isinstance(acct_addr, str) and "@" in acct_addr else ""
+    marks = [v.strip().lower() for n, v in headers
+             if isinstance(n, str) and isinstance(v, str) and n.lower() == "x-ms-exchange-organization-authas"]
+    shape_ok = not fields or (len(by.get("compauth", [])) == 1 and not any(r["result"] == "fail" for r in results))
+    internal = (bool(acct_dom) and (acct or {}).get("same_tenant") == "trusted" and marks == ["internal"]
+                and shape_ok and domain == acct_dom)
+    return internal, addr
 
 
 # ---------------------------------------------------------------- the decision
 
 
-def _shape_decision(book: Mapping[str, Any], caller: Caller, target: str) -> Decision:
+def _shape_decision(
+    book: Mapping[str, Any],
+    caller: Caller,
+    target: str,
+    account_id: str = "",
+    facts_map: Mapping[str, Any] | None = None,
+) -> Decision:
+    raw_kind = (facts_map or {}).get("kind")
+    if raw_kind in ("account", "accounts"):
+        kinds: tuple[str, ...] = ("accounts",)
+    elif raw_kind in ("contact", "contacts"):
+        kinds = ("contacts",)
+    elif account_id and not target:
+        kinds = ("accounts",)
+    else:
+        kinds = ("accounts", "contacts")
+    q = _name_key(target or account_id)
     mine: list[str] = []
     hidden = 0
-    for file_scope, why, over in book["problems"].get(target, []):
-        inside = caller.confidential and caller.scope == file_scope
-        if file_scope is not None and not inside:
-            continue
-        if over and not (caller.confidential and caller.scope in over):
-            hidden += 1
-            continue
-        mine.append(why)
+    for kind in kinds:
+        for file_scope, why, over in book["problems"].get((kind, q), []):
+            inside = caller.confidential and caller.scope == file_scope
+            if file_scope is not None and not inside:
+                continue
+            if over and not (caller.confidential and caller.scope in over):
+                hidden += 1
+                continue
+            mine.append(why)
     if mine:
         return Decision("; ".join(mine))
     if hidden:
         word = "entry" if hidden == 1 else "entries"
         return Decision("closed: %d %s a confidential scope overrides (check prints the count)" % (hidden, word))
-    known = any(lab == target and (f is None or (caller.confidential and caller.scope == f))
-                for f, lab in book["labels"])
+    known = any(
+        kind in kinds and lab == q and (f is None or (caller.confidential and caller.scope == f))
+        for f, kind, lab in book["labels"]
+    )
     return Decision("ok" if known else "no such entry")
 
 
-def _parse_reply_target(target: object, facts_map: Mapping[str, Any]) -> tuple[bool, str | None]:
+def _parse_reply_fields(target: str) -> tuple[dict[str, str] | None, str | None]:
+    fields: dict[str, str] = {}
+    for raw_part in target.split(","):
+        if "=" not in raw_part:
+            continue
+        k, v = raw_part.split("=", 1)
+        kl = k.strip().lower()
+        if kl in fields:
+            return None, "refused: duplicate key in reply target"
+        fields[kl] = v
+    return fields, None
+
+
+def _parse_reply_target(
+    target: object,
+    facts_map: Mapping[str, Any],
+    acct: Mapping[str, Any],
+    headers: Mapping[str, Any] | None,
+) -> tuple[bool, str | None, str | None]:
+    hdr_list: Any = None
+    if isinstance(target, Mapping) and "headers" in target:
+        hdr_list = target.get("headers")
+    elif "headers" in facts_map:
+        hdr_list = facts_map.get("headers")
+    elif isinstance(target, str) and "=" in target:
+        fields, dup_err = _parse_reply_fields(target)
+        if dup_err or fields is None:
+            return False, None, dup_err or "refused: duplicate key in reply target"
+        if "hdr" in fields:
+            if not headers or fields["hdr"] not in headers:
+                return False, None, "refused: the message has no single From address"
+            hdr_list = headers[fields["hdr"]]
+        else:
+            addr = fields.get("from")
+            passed = (fields["authenticated"].strip().lower() in ("true", "pass")
+                      if "authenticated" in fields else (fields.get("auth") == "pass"))
+            if not isinstance(addr, str) or _has_ctrl(addr) or not ADDRESS.fullmatch(addr.strip()):
+                return False, None, None
+            return passed, addr.strip(), None
+    if hdr_list is not None:
+        if not isinstance(hdr_list, Sequence) or isinstance(hdr_list, (str, bytes)):
+            return False, None, None
+        passed, addr = sender_ok(str(acct["rig"]), acct, hdr_list)
+        return passed, addr, None
     if isinstance(target, Mapping):
         addr = target.get("from")
         passed = (target["authenticated"] is True) if "authenticated" in target else (target.get("auth") == "pass")
-    elif isinstance(target, str) and "=" in target:
-        fields = dict(f.split("=", 1) for f in target.split(",") if "=" in f)
-        addr = fields.get("from")
-        passed = (fields["authenticated"].strip().lower() in ("true", "pass")
-                  if "authenticated" in fields else (fields.get("auth") == "pass"))
     else:
         addr = facts_map.get("from")
         passed = (facts_map["authenticated"] is True) if "authenticated" in facts_map else (facts_map.get("auth") == "pass")
     if not isinstance(addr, str) or _has_ctrl(addr) or not ADDRESS.fullmatch(addr.strip()):
-        return False, None
-    return passed, addr.strip()
+        return False, None, None
+    return passed, addr.strip(), None
 
 
 def _resolve_send_recipients(
@@ -1213,30 +1289,42 @@ def _resolve_send_recipients(
     caller: Caller,
     target: object,
     channel: str,
-) -> tuple[str | None, list[dict[str, Any]]]:
+) -> tuple[str | None, list[dict[str, Any]], tuple[str, ...]]:
     if isinstance(target, str):
-        if "@" in target or ADDRESS.search(target):
-            return "refused: a verb takes a name, never an address", []
+        folded = _fold(target)
+        if "@" in folded or ADDRESS.search(folded):
+            return "refused: a verb takes a name, never an address", [], ()
         names = [n.strip() for n in target.split(";") if n.strip()]
     elif isinstance(target, (list, tuple)):
-        if any(not isinstance(n, str) or "@" in n or ADDRESS.search(n) for n in target):
-            return "refused: a verb takes a name, never an address", []
+        if any(not isinstance(n, str) or "@" in _fold(n) or ADDRESS.search(_fold(n)) for n in target):
+            return "refused: a verb takes a name, never an address", [], ()
         names = [n.strip() for n in target if n.strip()]
     else:
-        return "refused: no recipient", []
+        return "refused: no recipient", [], ()
     if not names:
-        return "refused: no recipient", []
+        return "refused: no recipient", [], ()
     out: list[dict[str, Any]] = []
+    seen_contacts: set[int] = set()
+    handles: list[str] = []
+    seen_handles: set[str] = set()
     for name in names:
         c = find(book["contacts"], "name", name, caller)
         if c is None or channel not in c["handles"]:
-            return "no such contact", []
-        out.append(c)
-    return None, out
+            return "no such contact", [], ()
+        if id(c) not in seen_contacts:
+            seen_contacts.add(id(c))
+            out.append(c)
+        h = c["handles"][channel]
+        hkey = _addr_key(h) if channel == MAIL else _messenger_handle_key(h)
+        if hkey not in seen_handles:
+            seen_handles.add(hkey)
+            handles.append(h)
+    return None, out, tuple(handles)
 
 
 def _watch_decision(
     acct: dict[str, Any],
+    book: Mapping[str, Any],
     caller: Caller,
     flags: set[str],
     facts_map: Mapping[str, Any],
@@ -1244,17 +1332,158 @@ def _watch_decision(
     public_job = PUBLIC in acct["scopes"]
     if not own(caller, acct) or (public_job and bool(caller.scopes)):
         return Decision("refused: watch runs in the account's own scope", account=acct)
+    host = common.host_name().strip().lower()
+    if is_conf(acct) and ("offberth" in flags or _host_fact_differs(facts_map, host)
+                          or not on_berth(acct, book.get("raw_reg"), host=host)):
+        return Decision("refused: this host is no berth of the account's scope", account=acct)
     if "otherhost" in flags:
         return Decision("refused: another host watches this account", account=acct)
     watch_host = acct.get("watch")
     if not isinstance(watch_host, str) or not watch_host.strip():
         return Decision("refused: the account names no watch host", account=acct)
-    host = common.host_name().strip().lower()
     if _host_fact_differs(facts_map, host) or not host or watch_host.strip().lower() != host:
         return Decision("refused: another host watches this account", account=acct)
     if "deadcursor" in flags or facts_map.get("dead_cursor"):
         return Decision("refused: the provider no longer honours the cursor", account=acct)
     return Decision("watches", account=acct)
+
+
+def _contact_decision(
+    book: Mapping[str, Any],
+    caller: Caller,
+    verb: str,
+    target: object,
+) -> Decision:
+    if caller.kind == "mixed":
+        return Decision("read only")
+    if verb == "contact-propose":
+        return Decision("proposes: the owner accepts it at a terminal")
+    if verb in ("contact-set", "contact-remove"):
+        if not caller.attended:
+            return Decision("refused: unattended")
+        c = find(book["contacts"], "name", str(target), caller)
+        if c is None:
+            return Decision("no such contact")
+        if caller.confidential and not is_conf(c):
+            return Decision("read only")
+        if verb == "contact-remove":
+            return Decision("removes", recipients=(c,))
+        return Decision("runs at the terminal") if caller.terminal else Decision("refused: a terminal only")
+    if not caller.attended:
+        return Decision("refused: unattended: propose it")
+    if str(target).split(":", 1)[0] == MAIL and not caller.terminal:
+        return Decision("refused: a terminal only: the owner types a mail handle")
+    return Decision("adds confirm")
+
+
+def _hand_decision(
+    book: Mapping[str, Any],
+    caller: Caller,
+    verb: str,
+    acct: dict[str, Any] | None,
+    flags: set[str],
+    facts_map: Mapping[str, Any],
+) -> Decision:
+    if verb in HAND_NO_ACCT:
+        if caller.kind == "mixed":
+            return Decision("read only")
+        if not caller.attended:
+            return Decision("refused: unattended")
+        if not caller.terminal:
+            return Decision("refused: a terminal only")
+        return Decision("runs at the terminal")
+    if acct is None:
+        return Decision("no such account")
+    if not caller.attended:
+        return Decision("refused: unattended", account=acct)
+    if not caller.terminal:
+        return Decision("refused: a terminal only", account=acct)
+    if verb in ("login", "client-set") and is_conf(acct):
+        host = common.host_name().strip().lower()
+        if ("offberth" in flags or _host_fact_differs(facts_map, host)
+                or not on_berth(acct, book.get("raw_reg"), host=host)):
+            return Decision("refused: this host is no berth of the account's scope", account=acct)
+    return Decision("runs at the terminal", account=acct)
+
+
+def _account_can_send(
+    book: Mapping[str, Any],
+    acct: Mapping[str, Any],
+    channel: str,
+    flags: set[str],
+    facts_map: Mapping[str, Any],
+) -> bool:
+    top_perm = book.get("send_permission")
+    if isinstance(top_perm, Mapping):
+        perm_map = top_perm
+    else:
+        state_map = book.get("state")
+        st_perm = state_map.get("send_permission") if isinstance(state_map, Mapping) else None
+        perm_map = st_perm if isinstance(st_perm, Mapping) else {}
+    aid = str(acct["id"])
+    if aid in perm_map:
+        state_can = perm_map[aid] is True
+    else:
+        state_can = channel != MAIL
+    fact_can = (facts_map["can_send"] is True) if "can_send" in facts_map else True
+    return state_can and fact_can and ("nosend" not in flags)
+
+
+def _send_draft_decision(
+    book: Mapping[str, Any],
+    caller: Caller,
+    acct: dict[str, Any],
+    target: object,
+    flags: set[str],
+    facts_map: Mapping[str, Any],
+) -> Decision:
+    if not caller.attended:
+        return Decision("refused: unattended: the owner sends a draft, or says send in an attended session", account=acct)
+    state_map = book.get("state") if isinstance(book.get("state"), Mapping) else {}
+    drafts_list = state_map.get("drafts") if isinstance(state_map, Mapping) else None
+    tstr = str(target).strip()
+    if isinstance(drafts_list, Sequence):
+        d = next((x for x in drafts_list if isinstance(x, Mapping) and "#%d" % x.get("n", -1) == tstr
+                  and x.get("account") == acct["id"] and x.get("status", "waiting") == "waiting"), None)
+        if d is None:
+            return Decision("no such draft", account=acct)
+        if d.get("recipients_changed") or d.get("text_changed"):
+            return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
+        return _finish_draft_checks(book, caller, acct, d, flags, facts_map)
+    return _verify_disk_draft(book, caller, acct, tstr, flags, facts_map)
+
+
+def _finish_draft_checks(
+    book: Mapping[str, Any],
+    caller: Caller,
+    acct: dict[str, Any],
+    d: Mapping[str, Any],
+    flags: set[str],
+    facts_map: Mapping[str, Any],
+) -> Decision:
+    to_names = d.get("to")
+    if d.get("unknown_sender") or not isinstance(to_names, Sequence) or isinstance(to_names, str) or not to_names:
+        return Decision("refused: a draft to someone the book does not hold is the mail app's to send", account=acct)
+    resolved: list[dict[str, Any]] = []
+    for n in to_names:
+        c = find(book["contacts"], "name", str(n), caller)
+        if c is None or MAIL not in c["handles"]:
+            return Decision("refused: a draft to someone the book does not hold is the mail app's to send", account=acct)
+        resolved.append(c)
+    if caller.confidential and any(not is_conf(c) for c in resolved):
+        return Decision("read only", account=acct)
+    if "to_addrs" in facts_map:
+        if facts_map.get("cc_addrs") or facts_map.get("bcc_addrs"):
+            return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
+        raw_to = facts_map.get("to_addrs")
+        got_addrs = {_addr_key(str(x).strip()) for x in raw_to} if isinstance(raw_to, (list, tuple)) else set()
+        want_addrs = {_addr_key(c["handles"][MAIL]) for c in resolved}
+        if got_addrs != want_addrs:
+            return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
+    if not _account_can_send(book, acct, CHANNEL[acct["rig"]], flags, facts_map):
+        return Decision("refused: this account holds no send permission", account=acct)
+    handles = tuple(c["handles"][MAIL] for c in resolved)
+    return Decision("send", account=acct, recipients=tuple(resolved), handles=handles)
 
 
 def decide(
@@ -1266,6 +1495,7 @@ def decide(
     facts: object = None,
     *,
     sends_today: int | None = None,
+    headers: Mapping[str, Any] | None = None,
 ) -> Decision:
     """Decide whether `caller` may run `verb` on `account_id` and `target`."""
     if facts is None:
@@ -1280,8 +1510,6 @@ def decide(
         facts_map, flags = {}, set(filter(None, facts.split()))
     else:
         facts_map, flags = {}, set(facts)  # type: ignore[arg-type]
-    if "sends_today" in facts_map:
-        sends_today = facts_map["sends_today"]
     if caller.kind == "torn" or book.get("torn_registry"):
         return Decision("check runs" if verb == "check" else "refused: the registry does not read")
     if verb == "check":
@@ -1292,28 +1520,20 @@ def decide(
     if book.get("scope_errors") or "tornbook" in flags:
         return Decision("refused: a confidential scope's book does not read")
     if verb == "shape":
-        return _shape_decision(book, caller, str(target))
+        return _shape_decision(book, caller, str(target), account_id=account_id, facts_map=facts_map)
+    if verb in ("contact-add", "contact-propose", "contact-set", "contact-remove"):
+        return _contact_decision(book, caller, verb, target)
     acct = find(book["accounts"], "id", account_id, caller) if isinstance(account_id, str) and account_id else None
     if account_id and acct is None:
         return Decision("no such account")
     if verb in HAND:
-        if acct is None:
-            return Decision("no such account")
-        if not caller.attended:
-            return Decision("refused: unattended", account=acct)
-        if not (caller.terminal or "tty" in flags):
-            return Decision("refused: a terminal only", account=acct)
-        if verb in ("login", "client-set") and is_conf(acct):
-            if ("offberth" in flags or _host_fact_differs(facts_map, common.host_name().strip().lower())
-                    or not on_berth(acct, book.get("raw_reg"))):
-                return Decision("refused: this host is no berth of the account's scope", account=acct)
-        return Decision("runs at the terminal", account=acct)
+        return _hand_decision(book, caller, verb, acct, flags, facts_map)
     if verb == "read":
         return Decision("no such account") if acct is None else Decision(
             "all mail" if acct.get("read") == "all" else "listed threads", account=acct)
     if verb == "drafts":
         return Decision("no such account") if acct is None else Decision("lists drafts", account=acct)
-    if verb not in ("send", "reply", "ideas", "watch"):
+    if verb not in ("send", "reply", "send-draft", "ideas", "watch"):
         return Decision("refused: no such verb")
     if acct is None:
         return Decision("no such account")
@@ -1326,8 +1546,34 @@ def decide(
             return Decision("refused: a confidential account files no ideas", account=acct)
         return Decision("files ideas" if acct.get("ideas") else "refused: the account names no ideas inbox", account=acct)
     if verb == "watch":
-        return _watch_decision(acct, caller, flags, facts_map)
-    return _send_or_reply(book, caller, verb, acct, target, flags, facts_map, sends_today)
+        return _watch_decision(acct, book, caller, flags, facts_map)
+    if verb == "send-draft":
+        return _send_draft_decision(book, caller, acct, target, flags, facts_map)
+    return _send_or_reply(book, caller, verb, acct, target, flags, facts_map, sends_today, headers)
+
+
+def _effective_sends_today(
+    book: Mapping[str, Any],
+    acct_id: str,
+    arg_sends: int | None,
+    facts_map: Mapping[str, Any],
+) -> int | None:
+    state_map = book.get("state") if isinstance(book.get("state"), Mapping) else {}
+    sends_errs = state_map.get("sends_errors") if isinstance(state_map, Mapping) else ()
+    if isinstance(sends_errs, (set, frozenset, list, tuple)) and acct_id in sends_errs:
+        return None
+    disk_map = state_map.get("sends_today") if isinstance(state_map, Mapping) else None
+    disk_val = disk_map.get(acct_id) if isinstance(disk_map, Mapping) else None
+    cands: list[int] = []
+    has_fact = "sends_today" in facts_map
+    vals = [arg_sends, facts_map["sends_today"] if has_fact else None, disk_val]
+    for v in vals:
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None
+        cands.append(v)
+    return max(cands) if cands else None
 
 
 def _send_or_reply(
@@ -1339,21 +1585,18 @@ def _send_or_reply(
     flags: set[str],
     facts_map: Mapping[str, Any],
     sends_today: int | None,
+    headers: Mapping[str, Any] | None = None,
 ) -> Decision:
     channel = CHANNEL[acct["rig"]]
-    state_map = book.get("state")
-    perm_raw = state_map.get("send_permission") if isinstance(state_map, Mapping) else None
-    if not isinstance(perm_raw, Mapping):
-        perm_raw = book.get("send_permission")
-    perm_map = perm_raw if isinstance(perm_raw, Mapping) else {}
-    raw_can_send = facts_map["can_send"] if "can_send" in facts_map else perm_map.get(acct["id"], True)
-    can_send = (raw_can_send is True) and ("nosend" not in flags)
+    can_send = _account_can_send(book, acct, channel, flags, facts_map)
     unknown = False
     handles: tuple[str, ...] = ()
     if verb == "reply":
         if channel != MAIL:
             return Decision("refused: no such verb", account=acct)
-        passed, addr = _parse_reply_target(target, facts_map)
+        passed, addr, rerr = _parse_reply_target(target, facts_map, acct, headers)
+        if rerr:
+            return Decision(rerr, account=acct)
         if addr is None:
             return Decision("refused: the message has no single From address", account=acct)
         c = contact_by_address(book, caller, addr) if passed else None
@@ -1361,27 +1604,77 @@ def _send_or_reply(
         unknown = c is None
         handles = (c["handles"][MAIL],) if c and MAIL in c["handles"] else (addr,)
     else:
-        err, recipients = _resolve_send_recipients(book, caller, target, channel)
+        err, recipients, handles = _resolve_send_recipients(book, caller, target, channel)
         if err:
             return Decision(err, account=acct)
-        handles = tuple(c["handles"][channel] for c in recipients)
     if caller.confidential and any(not is_conf(c) for c in recipients):
         return Decision("read only", account=acct)
+    eff_sends = _effective_sends_today(book, str(acct["id"]), sends_today, facts_map)
     auto = not unknown and own(caller, acct) and all(c["send"] == "auto" and own(caller, c) for c in recipients)
-    under_cap = (not isinstance(sends_today, bool) and isinstance(sends_today, int)
-                 and 0 <= sends_today < acct["cap"] and "overcap" not in flags)
+    under_cap = eff_sends is not None and 0 <= eff_sends < acct["cap"] and "overcap" not in flags
     attached = bool(facts_map.get("attached")) or "attach" in flags
-    if auto and bool(can_send) and under_cap and not attached:
+    if auto and can_send and under_cap and not attached:
         return Decision("send", account=acct, recipients=tuple(recipients), handles=handles, unknown_sender=unknown)
     if channel != MAIL:
         verdict = ("send on the owner's word" if caller.attended
                    else "refused: confirm on a messenger is the owner's yes in chat")
-        return Decision(verdict, account=acct, recipients=tuple(recipients),
+        return Decision(verdict, account=acct,
+                        recipients=tuple(recipients) if caller.attended else (),
                         handles=handles if caller.attended else (), unknown_sender=unknown)
     return Decision("draft", account=acct, recipients=tuple(recipients), handles=handles, unknown_sender=unknown)
 
 
-# ---------------------------------------------------------------- views for the CLI verbs
+def _verify_disk_draft(
+    book: Mapping[str, Any],
+    caller: Caller,
+    acct: dict[str, Any],
+    tstr: str,
+    flags: set[str],
+    facts_map: Mapping[str, Any],
+) -> Decision:
+    try:
+        cdir = comms_state._account_comms_dir(acct, book=book, create=False)
+    except Refused:
+        return Decision("no such draft", account=acct)
+    if cdir is None:
+        return Decision("no such draft", account=acct)
+    rows, ok = comms_state.read_jsonl(cdir / "drafts.jsonl")
+    if not ok:
+        return Decision("refused: drafts.jsonl does not read cleanly", account=acct)
+    d = next((r for r in rows if "#%s" % r.get("n") == tstr and r.get("status") == "waiting"), None)
+    if d is None:
+        return Decision("no such draft", account=acct)
+    to_addrs = facts_map.get("to_addrs")
+    text = facts_map.get("text")
+    if not (isinstance(to_addrs, (list, tuple)) and isinstance(text, str)):
+        return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
+    hm, _cfg, st_dir, _pj = comms_state.resolve_roots(book=book)
+    r_hash = hash_recipients(to_addrs, facts_map.get("cc_addrs") or (), facts_map.get("bcc_addrs") or (),
+                             state_dir=st_dir, create=False, home=hm)
+    t_hash = hash_text(text, str(facts_map.get("subject") or ""), state_dir=st_dir, create=False, home=hm)
+    if r_hash != d.get("recipients_hash") or t_hash != d.get("text_hash"):
+        return Decision("refused: the draft's recipients or text changed since the rig made it", account=acct)
+    return _finish_draft_checks(book, caller, acct, d, flags, facts_map)
+
+
+def verify_draft(
+    book: Mapping[str, Any],
+    caller: Caller,
+    account_id: str,
+    draft_ref: str,
+    *,
+    to_addrs: Sequence[str],
+    cc_addrs: Sequence[str] = (),
+    bcc_addrs: Sequence[str] = (),
+    text: str,
+    subject: str = "",
+    facts: Mapping[str, Any] | None = None,
+) -> Decision:
+    """Verify all 7 checks of `spec/verbs.md` for `send --draft #N`."""
+    merged = dict(facts or {})
+    merged.update(to_addrs=list(to_addrs), cc_addrs=list(cc_addrs), bcc_addrs=list(bcc_addrs),
+                  text=text, subject=subject)
+    return decide(book, caller, "send-draft", account_id, draft_ref, merged)
 
 
 def visible_accounts(book: Mapping[str, Any], caller: Caller, rig: str | None = None) -> list[dict[str, str]]:
@@ -1478,6 +1771,7 @@ def check_report(
         checks.append("ok    comms/book.json: %d accounts, %d contacts" % (sh_a, sh_c))
     ready = _append_scope_file_checks(book, caller, checks, findings) and ready
     ready = _append_shape_checks(book, caller, checks, findings) and ready
+    ready = comms_state.check_r10_custody(book, caller, checks, findings) and ready
     def_r = sum(1 for a in book["accounts"] if sees(caller, a) and a.get("_default_read"))
     def_s = sum(1 for c in book["contacts"] if sees(caller, c) and c.get("_default_send"))
     checks.append("ok    defaults: %d accounts rely on read=listed, %d contacts rely on send=confirm" % (def_r, def_s))

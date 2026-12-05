@@ -7,12 +7,19 @@ One book of accounts and contacts for every communication rig (`gmail-rig`, `out
 ```bash
 comms check [--json]
 comms accounts [--rig gmail|outlook|whatsapp|imessage|telegram] [--json]
-comms contacts [--channel mail|whatsapp|imessage|telegram] [--match TEXT] [--json]
+comms contacts [--channel mail|whatsapp|imessage|telegram] [--match TEXT] [--proposed] [--json]
+comms contact add NAME --channel mail|whatsapp|imessage|telegram [--scope public|own|<open>]
+comms contact set NAME --send auto|confirm
+comms contact remove NAME [--channel mail|whatsapp|imessage|telegram]
+comms contact propose NAME --channel whatsapp|imessage|telegram [--account ID] [--scope public|own|<open>]
+comms contact accept ID
+comms drafts [--json]
+comms sends --report [--days N] [--json]
 ```
 
 Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or `FAIL`), `2` refused or usage error.
 
-No verb takes or prints an e-mail address or a phone number on stdout, stderr or `--json`. Rigs load `modules/comms/lib/commslib.py` in process through the core (`common.module_path("comms")` and `common.load_source`), check `commslib.API == 1`, and receive resolved handles on `Decision.handles`.
+No verb takes or prints an e-mail address or a phone number on stdout, stderr or `--json` (the single exception is `comms contact accept` on the owner's terminal before confirmation). Rigs load `modules/comms/lib/commslib.py` in process through the core (`common.module_path("comms")` and `common.load_source`), check `commslib.API == 1`, and receive resolved handles on `Decision.handles`.
 
 ## Where the book lives
 

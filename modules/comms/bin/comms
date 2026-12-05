@@ -3,8 +3,15 @@
 
   comms check [--json]                            both files' shapes, custody and registry; exit 0 ready, 1 owed/FAIL
   comms accounts [--rig R] [--json]               accounts this caller sees: id, rig, tier, read
-  comms contacts [--channel C] [--match TEXT] [--json]
-                                                  contacts this caller sees: name, send, tier, channels
+  comms contacts [--channel C] [--match TEXT] [--proposed] [--json]
+                                                  contacts or waiting proposals this caller sees
+  comms contact add NAME --channel C [--scope public|own|<open>]
+  comms contact set NAME --send auto|confirm
+  comms contact remove NAME [--channel C]
+  comms contact propose NAME --channel C [--account ID] [--scope public|own|<open>]
+  comms contact accept ID
+  comms drafts [--json]                           waiting drafts per visible account
+  comms sends --report [--days N] [--json]        send outcomes and reply-call cost per visible account
 
 No verb takes or prints an address or a phone number. Rigs load `commslib` (`API == 1`) in
 process to ask who the caller is and whether a verb sends, drafts or refuses; handles stay
@@ -17,6 +24,7 @@ Files:
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -88,18 +96,176 @@ def cmd_accounts(a: argparse.Namespace) -> int:
     return 0
 
 
+def _reject_address_arg(val: str) -> None:
+    folded = commslib._fold(val)
+    if ("@" in folded or commslib.ADDRESS.search(folded)
+            or commslib.PHONE_IN_TEXT.search(folded)
+            or commslib.comms_state._GLUED_DIGITS.search(folded)
+            or commslib.is_numberish(val)):
+        raise commslib.Refused("refused: a verb takes a name, never an address")
+
+
 def cmd_contacts(a: argparse.Namespace) -> int:
     if a.match is not None:
-        if ("@" in a.match or commslib.ADDRESS.search(a.match)
-                or commslib.PHONE_IN_TEXT.search(commslib._fold(a.match)) or commslib.is_numberish(a.match)):
-            raise commslib.Refused("refused: a verb takes a name, never an address")
+        _reject_address_arg(a.match)
     caller, book = _open_book()
+    if a.proposed:
+        rows = commslib.list_proposals(book, caller, channel=a.channel, match=a.match)
+        if a.json:
+            print(_dump_json(rows))
+            return 0
+        if not rows:
+            print("no waiting proposals")
+            return 0
+        w_id = max(len(str(r["id"])) for r in rows)
+        w_dp = max(len(str(r["display"])) for r in rows)
+        w_dm = max(len(str(r["domain"])) for r in rows)
+        w_ch = max(len(str(r["channel"])) for r in rows)
+        w_ac = max(len(str(r["account"])) for r in rows)
+        w_tr = max(len(str(r["tier"])) for r in rows)
+        for r in rows:
+            line = "%-*s  %-*s  %-*s  %-*s  %-*s  %-*s  %s" % (
+                w_id, r["id"], w_dp, r["display"], w_dm, r["domain"],
+                w_ch, r["channel"], w_ac, r["account"], w_tr, r["tier"], r["age"],
+            )
+            print(_clean_out(line))
+        return 0
     rows = commslib.visible_contacts(book, caller, channel=a.channel, match=a.match)
     if a.json:
         print(_dump_json(rows))
         return 0
     for r in rows:
         print(_clean_out("%-22s %-8s %-12s %s" % (r["name"], r["send"], r["tier"], ", ".join(r["channels"]))))
+    return 0
+
+
+def cmd_contact_add(a: argparse.Namespace) -> int:
+    _reject_address_arg(a.name)
+    caller, book = _open_book()
+    if caller.kind == "mixed":
+        raise commslib.Refused("read only")
+    if not caller.attended:
+        raise commslib.Refused("refused: unattended: propose it")
+    if a.channel == commslib.MAIL:
+        if not caller.terminal:
+            raise commslib.Refused("refused: a terminal only: the owner types a mail handle")
+        commslib.comms_state.validate_contact_name(a.name)
+        commslib.comms_state._resolve_target_scopes(book, caller, a.scope)
+        try:
+            handle = getpass.getpass("Handle: ")
+        except (EOFError, KeyboardInterrupt):
+            raise commslib.Refused("refused: cancelled")
+    else:
+        handle = a.name
+    res = commslib.add_contact(book, caller, name=a.name, channel=a.channel, handle=handle, scope=a.scope)
+    tier = "own" if caller.confidential else ",".join(res.get("scopes") or [commslib.PUBLIC])
+    print(_clean_out("added %s (%s, send=%s, %s)" % (res["name"], a.channel, res.get("send", "confirm"), tier)))
+    return 0
+
+
+def cmd_contact_set(a: argparse.Namespace) -> int:
+    _reject_address_arg(a.name)
+    caller, book = _open_book()
+    res = commslib.set_contact_send(book, caller, name=a.name, send=a.send)
+    print(_clean_out("set %s: send=%s" % (res["name"], res["send"])))
+    return 0
+
+
+def cmd_contact_remove(a: argparse.Namespace) -> int:
+    _reject_address_arg(a.name)
+    caller, book = _open_book()
+    res = commslib.remove_contact(book, caller, name=a.name, channel=a.channel)
+    detail = " (%s)" % res["channel"] if res.get("channel") else ""
+    print(_clean_out("removed %s%s" % (res["name"], detail)))
+    return 0
+
+
+def cmd_contact_propose(a: argparse.Namespace) -> int:
+    _reject_address_arg(a.name)
+    if a.channel == commslib.MAIL:
+        raise commslib.Refused("refused: a mail address is proposed from a thread, not on the command line")
+    caller, book = _open_book()
+    row = commslib.record_proposal(
+        book, caller, name=a.name, channel=a.channel, handle=a.name,
+        account_id=a.account, scope=a.scope,
+    )
+    print(_clean_out("proposed %s: %s (%s)" % (row["id"], row["display"], row["channel"])))
+    return 0
+
+
+def cmd_contact_accept(a: argparse.Namespace) -> int:
+    caller, book = _open_book()
+    if caller.kind == "mixed":
+        raise commslib.Refused("read only")
+    if not caller.attended:
+        raise commslib.Refused("refused: unattended")
+    if not caller.terminal:
+        raise commslib.Refused("refused: a terminal only")
+    prop, pdir, acct = commslib.find_proposal(book, caller, a.id)
+    if caller.confidential and prop.get("file_scope") is None:
+        raise commslib.Refused("read only")
+    tier = "own" if prop.get("file_scope") else ",".join(prop.get("scopes") or [commslib.PUBLIC])
+    print("id:      %s" % prop["id"])
+    print("name:    %s" % _clean_out(str(prop["name"])))
+    print("channel: %s" % prop["channel"])
+    print("handle:  %s" % prop["handle"])
+    print("tier:    %s" % tier)
+    try:
+        ans = input("Accept contact as send=confirm? [y/N]: ")
+    except (EOFError, KeyboardInterrupt):
+        raise commslib.Refused("refused: cancelled")
+    if ans.strip().lower() not in ("y", "yes"):
+        raise commslib.Refused("refused: cancelled")
+    res = commslib.accept_proposal(book, caller, a.id, prop=prop, pdir=pdir, acct=acct)
+    print(_clean_out("accepted %s: %s (%s, send=%s, %s)" % (a.id, res["name"], prop["channel"], res.get("send", "confirm"), tier)))
+    return 0
+
+
+def cmd_drafts(a: argparse.Namespace) -> int:
+    caller, book = _open_book()
+    rows = commslib.drafts_summary(book, caller)
+    if a.json:
+        print(_dump_json(rows))
+        return 0
+    if not rows:
+        print("no accounts visible")
+        return 0
+    w_id = max(len(str(r["account"])) for r in rows)
+    w_rg = max(len(str(r["rig"])) for r in rows)
+    w_tr = max(len(str(r["tier"])) for r in rows)
+    for r in rows:
+        line = "%-*s  %-*s  %-*s  waiting=%d  oldest=%s" % (
+            w_id, r["account"], w_rg, r["rig"], w_tr, r["tier"], r["waiting"], r["oldest_age"],
+        )
+        print(_clean_out(line))
+    return 0
+
+
+def cmd_sends(a: argparse.Namespace) -> int:
+    if not a.report:
+        raise commslib.Refused("refused: pass --report")
+    caller, book = _open_book()
+    rows = commslib.sends_report(book, caller, days=a.days)
+    if a.json:
+        print(_dump_json(rows))
+        return 0
+    if not rows:
+        print("no accounts visible")
+        return 0
+    w_id = max(len(str(r["account"])) for r in rows)
+    w_rg = max(len(str(r["rig"])) for r in rows)
+    w_tr = max(len(str(r["tier"])) for r in rows)
+    for r in rows:
+        line = (
+            "%-*s  %-*s  %-*s  tried=%d  sent=%d  drafted=%d  refused=%d"
+            "  not_proved=%d  attended_draft=%d  confirm_auto=%d  reply_calls=%d  cost=$%.2f"
+        ) % (
+            w_id, r["account"], w_rg, r["rig"], w_tr, r["tier"],
+            r["tried"], r["sent"], r["drafted"], r["refused"],
+            r["not_proved"], r["attended_draft"], r["confirm_auto"],
+            r["reply_calls"], r["cost_usd"],
+        )
+        print(_clean_out(line))
     return 0
 
 
@@ -116,8 +282,41 @@ def build_parser() -> SafeParser:
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)
     con.add_argument("--match")
+    con.add_argument("--proposed", action="store_true")
     con.add_argument("--json", action="store_true")
     con.set_defaults(fn=cmd_contacts)
+    ct = ws.add_parser("contact")
+    cts = ct.add_subparsers(dest="contact_verb", required=True, parser_class=SafeParser)
+    c_add = cts.add_parser("add")
+    c_add.add_argument("name")
+    c_add.add_argument("--channel", choices=commslib.CHANNELS, required=True)
+    c_add.add_argument("--scope")
+    c_add.set_defaults(fn=cmd_contact_add)
+    c_set = cts.add_parser("set")
+    c_set.add_argument("name")
+    c_set.add_argument("--send", choices=("auto", "confirm"), required=True)
+    c_set.set_defaults(fn=cmd_contact_set)
+    c_rm = cts.add_parser("remove")
+    c_rm.add_argument("name")
+    c_rm.add_argument("--channel", choices=commslib.CHANNELS)
+    c_rm.set_defaults(fn=cmd_contact_remove)
+    c_pr = cts.add_parser("propose")
+    c_pr.add_argument("name")
+    c_pr.add_argument("--channel", choices=commslib.CHANNELS, required=True)
+    c_pr.add_argument("--account")
+    c_pr.add_argument("--scope")
+    c_pr.set_defaults(fn=cmd_contact_propose)
+    c_ac = cts.add_parser("accept")
+    c_ac.add_argument("id")
+    c_ac.set_defaults(fn=cmd_contact_accept)
+    dr = ws.add_parser("drafts")
+    dr.add_argument("--json", action="store_true")
+    dr.set_defaults(fn=cmd_drafts)
+    sn = ws.add_parser("sends")
+    sn.add_argument("--report", action="store_true")
+    sn.add_argument("--days", type=int, default=7)
+    sn.add_argument("--json", action="store_true")
+    sn.set_defaults(fn=cmd_sends)
     return p
 
 
