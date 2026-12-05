@@ -906,7 +906,22 @@ class ArmBroker:
         return {"KEEL_CHROME": self.client, "CHROME": self.client, "REGATTA_RENDER_DIR": self.folder,
                 "REGATTA_RENDER_WAIT": "%d" % (2 * self.timeout + 30)}
 
+    def _start_failed(self, why):
+        """A broker that did not start, as the fence's own refusal: council's one_arm and harness research record a
+        FenceError as the arm's named refusal, never a crash or a traceback (S5's landing review)."""
+        err = getattr(self.fence, "FenceError", None)
+        cls = err if isinstance(err, type) and issubclass(err, Exception) else Refused
+        return cls("the render relay did not start: %s" % why)
+
     def __enter__(self):
+        try:
+            return self._enter()
+        except Refused as e:
+            raise self._start_failed(str(e)) from e
+        except OSError as e:
+            raise self._start_failed("%s: %s" % (type(e).__name__, e)) from e
+
+    def _enter(self):
         fence_file = os.path.abspath(getattr(self.fence, "__file__", "") or "")
         files = [os.path.abspath(__file__)] + ([fence_file] if fence_file and os.path.isfile(fence_file) else [])
         self.stage_dir = self.fence.stage_render(self.arm, files, self.user)
@@ -940,7 +955,7 @@ class ArmBroker:
                 err = ""
                 if self.proc.poll() is not None:
                     err = (self.proc.stderr.read() or "").strip()[-300:]
-                raise Refused("arm render broker did not start%s" % (": " + err if err else ""))
+                raise Refused("no ready line from its broker%s" % (": " + err if err else ""))
         except BaseException:   # cq: broad-except stop broker process before reraise
             self.__exit__(None, None, None)
             raise

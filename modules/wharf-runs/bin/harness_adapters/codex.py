@@ -1351,10 +1351,15 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                     rr = _renderrelay()
                     binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS) if rr else None
                     if binary:
-                        folder = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
-                        client = rr.stage_client(box.temp)
-                        b = box._stack.enter_context(
-                            rr.Broker(folder, rr.turn_roots(cwd, box.temp), binary, client=client))
+                        try:   # the relay's own failure named as the relay's, never as codex's (S5's landing review)
+                            folder = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
+                            client = rr.stage_client(box.temp)
+                            b = box._stack.enter_context(
+                                rr.Broker(folder, rr.turn_roots(cwd, box.temp), binary, client=client))
+                        except OSError as e:
+                            why = "the codex run's render relay did not start: %s" % e
+                            _update(path, ended=time.time(), exit=127, end_reason=why)
+                            return
                         env = dict(env or {}, **b.env())
                     p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
                 else:   # research mode: ARGV is wrapped in its box's seatbelt already (research(), vendorbox)

@@ -8514,7 +8514,10 @@ class RenderRelayTests(unittest.TestCase):
                               "staged copy in REGATTA_RENDER_CHROME is skipped")
             with patch.object(sys, "platform", "darwin"):
                 self.assertIsNone(self.rr.arm_chrome(), "arm_chrome ignores staged copy")
-        with patch.dict(os.environ, KEEL_CHROME=str(self.chrome), REGATTA_RENDER_CHROME=""):
+        # the Mac's own pinned shell or Chrome hidden too, or a host that has one installed finds it (S5's landing)
+        with patch.dict(os.environ, KEEL_CHROME=str(self.chrome), REGATTA_RENDER_CHROME="", PATH=str(self.root / "empty")), \
+             patch.object(self.rr, "SHELLS", str(self.root / "no-shells")), \
+             patch.object(self.rr, "MAC_CHROME", str(self.root / "no-mac-chrome")):
             self.assertIsNone(self.rr.chrome(drop=("KEEL_CHROME",)))
 
     def test_plan_splits_read_roots_from_output_roots(self):
@@ -8682,9 +8685,11 @@ class RenderRelayTests(unittest.TestCase):
         (box_dir / "tmp").mkdir()
         killed = []
         linger_mode = [False]
+        die_mode = [False]
 
         class StubFence:
             __file__ = os.path.abspath(self.fence.__file__)
+            FenceError = self.fence.FenceError
 
             @staticmethod
             def stage_render(d, files, user):
@@ -8706,6 +8711,8 @@ class RenderRelayTests(unittest.TestCase):
 
             @staticmethod
             def sudo_as(user, argv, env=None):
+                if die_mode[0]:
+                    return [sys.executable, "-c", "import sys; sys.stderr.write('boom'); sys.exit(1)"]
                 if linger_mode[0]:
                     # Stand-in process in the broker's pgid that ignores stdin EOF and SIGTERM so ArmBroker.__exit__
                     # exercises _group_left() -> kill_as(user, pgid).
@@ -8750,6 +8757,16 @@ class RenderRelayTests(unittest.TestCase):
                 pgid2 = b2.proc.pid
             self.assertEqual(killed, [("acct-a", pgid2)], "kill_as must fire for the lingering process group")
             self.assertFalse(self.rr._group_left(pgid2), "kill_as terminated the lingering process group")
+            self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
+
+            # Third subcase (S5's landing review): a serve that dies before `ready` is the fence's own refusal, which
+            # council's one_arm and harness research record as the arm's named refusal, and its folder goes.
+            die_mode[0] = True
+            b3 = self.rr.arm_broker(str(self.chrome))(str(box_dir), str(arm_dir), "acct-a", StubFence())
+            b3.stage()
+            with self.assertRaisesRegex(self.fence.FenceError, "the render relay did not start: .*boom"):
+                with b3:
+                    pass
             self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
 
 

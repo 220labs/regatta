@@ -788,7 +788,7 @@ R=$(ls -td "$UT"/council-* | head -1)
 check "$(stub "$R/arms/opus/claude.jsonl" '(d["vendor"], d["render"]["rc"], d["render"]["png"], d["render"]["rw"], d["render"]["kc"].endswith("/box/.relay/chrome-relay"))')" \
   "(True, 0, True, 'PermissionError', True)" "  proxy withdrawal came first, render wrote PNG bytes, chrome-relay read-only inside box"
 check "$(ls -a "$R/arms" | grep -c '^\.opus\.render$')/$(grep -c -- '-n -u nobody -- /bin/rm -rf ' "$T/sudo.log")" "0/1" \
-  "  render broker unstaged as the user and removed cleanly on exit (com.apple.hiservices-xpcservice is launchd-parented outside the process group and allowed by name)"
+  "  render broker unstaged as the user and its folder removed on exit (the as-the-user process census, hiservices named, is S8's live proof)"
 echo "$HN:-" > "$(cfg_own regatta/council-claude-user)"
 # Verify ArmBroker teardown runs kill_as via sudo when a broker process group member ignores EOF and SIGTERM
 : > "$T/sudo.log"
