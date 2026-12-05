@@ -671,10 +671,10 @@ else
     # error it does not catch exits 1, read as red, as on main.
     # --ci-pending's window applies to the local line only where the helper reached this branch's CI road (it wrote
     # ci-road): a checkout the road never reached (a confidential scope, no gh, no PR workflow) runs its only check whole
-    # ...and only where its local inputs' list reads (the helper writes ci-road after it): a window over a line whose
-    # local inputs are unknown could never say they passed
-    [ -n "$pending" ] && [ -f "$out/ci-road" ] && [ -f "$out/ci-local-commands" ] && [ -r "$out/ci-local-commands" ] \
-      && linger_on=1
+    # ...even where its local inputs' list does not read (a refresh refused or out of time after it unlinked the old
+    # one): the window still bounds the line, and on_linger ends INTERRUPTED, since unknown inputs never read as passed
+    # (S1's landing review: without the window that line ran unbounded past the linger)
+    [ -n "$pending" ] && [ -f "$out/ci-road" ] && linger_on=1
     case "$rc" in
       0|1|3) exit "$rc" ;;
       76) [ -z "$pending" ] || exit 4; exit 75 ;;
@@ -702,7 +702,7 @@ if [ -n "${cip:-}" ]; then read_contract refresh; fi   # the helper may have mer
 # The helper's explicit local inputs are owed even if they were branch-only. Its refreshed
 # list, rather than the pre-merge line, is the fallback's PENDING contract too.
 linger_input() { [ -n "$linger_on" ] && grep -qxF -- "$1" "$out/ci-local-commands" 2>/dev/null; }
-if [ -n "$linger_on" ]; then
+if [ -n "$linger_on" ] && [ -r "$out/ci-local-commands" ]; then
   while IFS= read -r lc; do
     [ -n "$lc" ] || continue
     hit=""; for c in "${cmds[@]}"; do [ "$c" != "$lc" ] || hit=1; done

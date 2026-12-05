@@ -4920,7 +4920,7 @@ out=$(br cap "$WV"); check "$out" "5" "cap reads the reviewed loop's cap, as a h
 # checked: refusals first, nothing written
 grun() {   # a check run's --out folder $1: its summary's last line $2 (and $4 more lines before it), its meta's head $3
   rm -rf "$1"; mkdir -p "$1"; { [ -z "${4:-}" ] || printf '%s\n' "$4"; printf '%s\n' "$2"; } > "$1/summary"
-  python3 -c 'import json, sys; print(json.dumps({"version": 1, "head": sys.argv[1], "partial": sys.argv[2] or None, "dirty": False}))' \
+  python3 -c 'import json, sys; print(json.dumps({"version": 1, "head": sys.argv[1], "partial": sys.argv[2] or None, "dirty": False, "untracked": False}))' \
     "$3" "${5:-}" > "$1/.check-run.json"; }
 GR="$T/rv-green"
 out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV"); check "$?" "2" "checked with no check run named: a usage error"
@@ -4938,6 +4938,12 @@ has "$out" "no whole line's" "  saying so"
 grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)"
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["dirty"] = None; json.dump(m, open(sys.argv[1], "w"))' "$GR/.check-run.json"
 out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run whose tree state was not read (dirty null): refused"
+grun "$GR" "DONE 1/1" "$(git -C "$WV" rev-parse HEAD)"
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["untracked"] = True; json.dump(m, open(sys.argv[1], "w"))' "$GR/.check-run.json"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run that read untracked files: refused, its green may lean on files the commit lacks"
+has "$out" "untracked True" "  saying so"
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); del m["untracked"]; json.dump(m, open(sys.argv[1], "w"))' "$GR/.check-run.json"
+out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a run whose meta predates the untracked field: refused"
 rm -f "$GR/.check-run.json"
 out=$(CLAUDE_CODE_SESSION_ID=tick br checked "$WV" --summary "$GR"); check "$?" "2" "checked on a folder with no run's meta: refused"
 git -C "$T/rv" commit -q --allow-empty -m "off the branch"

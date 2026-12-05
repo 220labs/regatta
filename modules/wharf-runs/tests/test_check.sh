@@ -833,6 +833,7 @@ check "$(grep -c stale "$T/bld/.check-commands.tsv"):$(python3 -c 'import json, 
 # untracked files are no part of HEAD: the meta's dirty reads tracked changes only, as the judge does
 touch "$T/wt-land/left-by-a-suite"; python3 "$CC" meta --worktree "$T/wt-land" --out "$T/bld" --road local
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["dirty"])' "$T/bld/.check-run.json")" "False" "an untracked file in the worktree: the meta reads clean"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["untracked"])' "$T/bld/.check-run.json")" "True" "  and records the untracked file apart, for build-review's checked"
 rm -f "$T/wt-land/left-by-a-suite"
 # unattended, the meta's line names the branch-only (UNRUN) commands too
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commands"])' "$T/extra/.check-run.json")" \

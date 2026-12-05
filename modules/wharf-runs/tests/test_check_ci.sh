@@ -3255,6 +3255,41 @@ First step description.
 
 
 
+    def test_pending_merge_out_of_time_is_no_red(self):
+        # S1's landing review: under --ci-pending the merge's call is capped at the window, so a merge that only ran
+        # out of time is aborted and read as no answer, never FAILED "merge of origin/main conflicted"
+        from unittest.mock import patch
+        self.advance_main()
+        self.set_state(pr=True)
+        self.env['CHECK_CI_PENDING'] = '600'
+        m = self.ci_module()
+        real = m.CI.run
+        def run(ci_self, *args, **kw):
+            if args[:3] == ('git', 'merge', '--no-edit'):
+                raise m.Timeout('command could not answer: git merge (timed out)')
+            return real(ci_self, *args, **kw)
+        with patch.object(m.CI, 'run', run):
+            rc, _ = self.run_main(m, minutes='2', merge='1')
+        summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+        self.assertNotEqual(rc, 1, summary)
+        self.assertNotIn('conflicted', summary)
+        self.assertNotIn('FAILED', summary)
+
+    def test_pending_cancel_judgement_cut_is_no_pending(self):
+        # S1's landing review: a cancelled required row whose void-cancel judgement the window cuts is no verdict
+        # owed, so main() keeps PENDING off it as check's kill road does (red_judging)
+        from unittest.mock import patch
+        self.set_state(pr=True, rows=[['cancel', 'https://github.com/example/checks/actions/runs/9'], ['pending', '']])
+        self.env['CHECK_CI_PENDING'] = '600'
+        m = self.ci_module()
+        def api(ci_self, *a, **k):
+            raise m.Deadline(m.WAIT_EXPIRED)
+        with patch.object(m.CI, '_api', api):
+            rc, _ = self.run_main(m, minutes='2')
+        summary = (self.out / 'summary').read_text() if (self.out / 'summary').exists() else ''
+        self.assertNotEqual(rc, 76, summary)
+        self.assertNotIn('PENDING CI', summary)
+
 suite = (unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:], module=sys.modules[__name__])
          if len(sys.argv) > 1 else unittest.defaultTestLoader.loadTestsFromTestCase(CheckCI))
 result = unittest.TextTestRunner(verbosity=2).run(suite)

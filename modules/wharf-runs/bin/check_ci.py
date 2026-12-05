@@ -1187,6 +1187,12 @@ class CI:
             self.dirty_since = head
             return
         self.existing_red = False
+        # DIRTY confirmed: no verdict is owed from here, so the passed marker goes at once, not at retake() (a helper
+        # killed between them would leave check's kill road saying PENDING on a PR GitHub runs no CI for)
+        with self.marks_lock:
+            self.dirty_read = True
+            if self.pending is not None:
+                self.unmark("ci-local-passed")
         raise Dirty(dirty_why(number))
 
     def cancelled_whole(self, reds: list, head: "str | None") -> str:
@@ -1473,6 +1479,21 @@ class CI:
         except Dirty as e:
             return self.retake(pr, head, names, str(e))
 
+    def abort_timed_merge(self) -> bool:
+        """A merge that ran out of time undone: True once no merge is in progress and the tree is HEAD's again. A git
+        killed before it began the merge leaves nothing to abort, which `merge --abort` refuses, so that reads True."""
+        try:
+            self.git("merge", "--abort", cleanup=True)
+            return True
+        except Unavailable:
+            pass
+        try:
+            started = self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", ok=(0, 1), cleanup=True)
+            changed = self.git("status", "--porcelain", "--untracked-files=no", cleanup=True)
+        except Unavailable:
+            return False
+        return not started and not changed
+
     def merge_origin_main(self, common: object) -> "int | None":
         """Merge origin/main into this branch (planmerge settles plan headers); None when merged, else failed()'s rc."""
         before_merge = self.git("rev-parse", "HEAD")
@@ -1481,6 +1502,11 @@ class CI:
             self.git("merge", "--no-edit", "origin/main")
         except Deadline:
             raise   # run() refused to start it: no merge exists to abort
+        except Timeout:
+            # out of time, not a conflict (the window caps the call: S1's landing review): abort, then no answer
+            if not self.abort_timed_merge():
+                return self.failed("merge of origin/main could not be aborted; inspect the worktree")
+            raise
         except Unavailable:
             # Read before settle stages them: a commit refused after it still names the files (the landing's review)
             files = self.git("diff", "--name-only", "--diff-filter=U", cleanup=True).splitlines()
@@ -1489,6 +1515,11 @@ class CI:
                     raise
                 # strip: MERGE_MSG's "# Conflicts:" lines never reach a settled merge's message
                 self.git("commit", "--no-edit", "--cleanup=strip")
+            except (Timeout, Deadline):
+                # the settled commit ran out of time: no conflict to report, the merge is aborted and no answer read
+                if not self.abort_timed_merge():
+                    return self.failed("merge of origin/main could not be aborted; inspect the worktree")
+                raise
             except Unavailable:
                 try:
                     self.git("merge", "--abort", cleanup=True)
@@ -1541,7 +1572,7 @@ def main():
             ci.defer_failure = False
             return ci.failed("a local input failed (%s), then CI could not answer (%s)" % ("; ".join(ci.local_red), why))
         if ci.pending is not None and ci.pushed and ci.local_all_passed and not ci.dirty_read \
-                and not isinstance(e, Dirty) \
+                and not ci.red_judging and not isinstance(e, Dirty) \
                 and not why.startswith(("hosted CI did not start", "CI run cancelled whole")):
             # (a PR reading DIRTY runs no CI, and a run cancelled whole answers only once rerun: no verdict is owed
             # there, so they keep their fallback, as a job GitHub never started does)

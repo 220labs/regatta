@@ -1757,13 +1757,14 @@ def empty_tree(wt):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def append(wt, branch, subject, trailer, pushed=False, expect=None):
+def append(wt, branch, subject, trailer, pushed=False, expect=None, push=True):
     """One empty-tree commit on the branch's round ref, its parent the ref's tip, then a push to origin on a claude/*
     branch. The work branch, its index and its working tree are never touched. (sha, None); ("", why) where there is
     no ref to write (a detached HEAD); (None, why) when the write failed. A push that fails is said on stderr, never a
     failure: the ref holds the round here and the next sync or write pushes it again. PUSHED: a refused push is
     (sha, why) instead, for a write another host must read before it acts (park's count). EXPECT: the tip the caller
-    judged ("" none): a ref moved since is no write, so a round another session added is never buried (checked)."""
+    judged ("" none): a ref moved since is no write, so a round another session added is never buried (checked).
+    PUSH False: no push here, the caller pushes with push_ref once its record is saved (checked)."""
     ref = round_ref(branch)
     if not ref:
         return "", "a detached HEAD has no branch to count on"
@@ -1785,7 +1786,7 @@ def append(wt, branch, subject, trailer, pushed=False, expect=None):
                        capture_output=True, text=True)
     if u.returncode:
         return None, "git update-ref failed: %s" % last_line(u.stderr)
-    perr = push_ref(wt, branch)
+    perr = push_ref(wt, branch) if push else None
     return sha, ("not pushed to origin: %s" % perr if pushed and perr else None)
 
 
@@ -6042,12 +6043,16 @@ def green_run(summary: str) -> tuple:
         return "", "its summary ends %r, no green" % (lines[-1][:80] if lines else "")
     if any(x.startswith("UNRUN ") for x in lines):
         return "", "its summary holds UNRUN lines: a command of the line never ran"
+    # untracked too: a local line hashes and runs files the commit lacks (S1's landing review), so only a run that read
+    # none vouches for its head
     if not isinstance(meta, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(meta.get("head"))) or meta.get("partial") \
-            or meta.get("dirty") is not False:
-        return "", "its run is no whole line's on a clean tree (.check-run.json: head %s, partial %s, dirty %s)" % (
+            or meta.get("dirty") is not False or meta.get("untracked") is not False:
+        return "", ("its run is no whole line's on a clean tree (.check-run.json: head %s, partial %s, dirty %s, "
+                    "untracked %s)") % (
             str((meta or {}).get("head"))[:12] if isinstance(meta, dict) else "?",
             (meta or {}).get("partial") if isinstance(meta, dict) else "?",
-            (meta or {}).get("dirty") if isinstance(meta, dict) else "?")
+            (meta or {}).get("dirty") if isinstance(meta, dict) else "?",
+            (meta or {}).get("untracked") if isinstance(meta, dict) else "?")
     return meta["head"], ""
 
 
@@ -6123,14 +6128,21 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
     # the clean commit a clean end writes, so the branch's next step counts afresh from here (rounds_on_branch)
     sha, why = append(wt, branch, "Review loop ended clean after %d round(s), its check green at %s" % (
         len(d.get("rounds") or []), rev[:9]), "clean session=%s source=%s%s" % (
-        d.get("session") or "-", phase, clean_steps(wt, branch, phase)), expect=judged if round_ref(branch) else None)
+        d.get("session") or "-", phase, clean_steps(wt, branch, phase)), expect=judged if round_ref(branch) else None,
+        push=False)
     if sha is None:
         return refuse("the clean commit was not written on the round ref (%s); run it again once the ref takes a write"
                       % why)
+    # asked again right before the save, and the push only after it (S1's landing review): a round the session saved
+    # while this ran is never overwritten by this stale copy, and no network wait sits between the ask and the save
+    if moved():
+        return refuse("the record changed while the clean commit was written (another session's round or end): run "
+                      "it again")
     d.clear(); d.update(done)
     if not log(d, path):
         return refuse("the record stays reviewed: run it again once the log is writable")
     save(path, d)
+    push_ref(wt, branch)
     print("build-review: checked: the loop that ended reviewed after %d round(s) is clean, its check green at %s"
           % (len(d.get("rounds") or []), rev[:9]))
     if phase == "build":

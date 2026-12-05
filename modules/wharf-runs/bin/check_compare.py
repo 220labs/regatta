@@ -179,12 +179,15 @@ def meta(wt, out, road, ci_known, covered, commands="", partial=""):
     rec = {"version": 1, "host": host_name(), "login": login(), "mode": mode(), "worktree": os.path.realpath(wt),
            "road": road, "ci_known": bool(ci_known), "ci_covered": [c for c in covered.splitlines() if c.strip()],
            "commands": [c for c in commands.splitlines() if c.strip()], "partial": partial or None,
-           "head": None, "base": None, "dirty": None, "started": int(time.time())}
+           "head": None, "base": None, "dirty": None, "untracked": None, "started": int(time.time())}
     try:
         rec["head"] = git(wt, "rev-parse", "HEAD")
         rec["base"] = git(wt, "merge-base", base_ref(wt), "HEAD")
         # tracked changes only, as judge() reads the worktree: an untracked file a suite left is no part of HEAD
         rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
+        # untracked files before any suite ran: a green that may lean on them is no green of HEAD for build-review's
+        # `checked` (S1's landing review)
+        rec["untracked"] = bool(git(wt, "status", "--porcelain", "--untracked-files=normal"))
     except Unreadable:
         pass
     write_json(os.path.join(out, RUN_META), rec)
@@ -203,11 +206,12 @@ def rehead(wt, out):
             return
     except (OSError, ValueError):
         return
-    rec.update(head=None, base=None, dirty=None)
+    rec.update(head=None, base=None, dirty=None, untracked=None)
     try:
         rec["head"] = git(wt, "rev-parse", "HEAD")
         rec["base"] = git(wt, "merge-base", base_ref(wt), "HEAD")
         rec["dirty"] = bool(git(wt, "status", "--porcelain", "--untracked-files=no"))
+        rec["untracked"] = bool(git(wt, "status", "--porcelain", "--untracked-files=normal"))
     except Unreadable:
         pass
     write_json(path, rec)

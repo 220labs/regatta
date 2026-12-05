@@ -95,6 +95,11 @@
 - `check --ci-pending` stops local inputs running beside CI at the finish's linger, including after CI already
   answered green. An input stopped at that window supplies no pass, even when its TERM handler exits zero;
   unjudged inputs leave the check interrupted instead of a late PENDING or DONE (finish-two-phase S1).
+- S1's landing review: a merge of origin/main that only ran out of the window is aborted and read as no answer, never
+  FAILED as a conflict; the linger bounds the fallback line wherever the CI road was reached, its inputs' list read or
+  not; a confirmed DIRTY withdraws `ci-local-passed` at once, and a cut red judgement keeps PENDING off. `build-review
+  checked` refuses a run that read untracked files (`.check-run.json`'s new `untracked`), and pushes its clean commit
+  only after re-reading the record and saving it.
 
 - The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
   `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
