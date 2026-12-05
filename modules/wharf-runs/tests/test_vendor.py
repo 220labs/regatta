@@ -6700,6 +6700,21 @@ class AntigravityTests(unittest.TestCase):
             pubfile.write_text(json.dumps(pub))
 
         own_gate()
+        # The builder's native home may be signed in to someone else's account (the overlay's agy row says whoever
+        # it is signed in as runs), so its synthetic row carries rules.drain false: the drain line never lifts it
+        # (drain-overlay, the S2 build review's follow-up).
+        seen, real_load = [], v.agybuild.common.load_source
+        def spy(name, path):
+            m = real_load(name, path)
+            real_judge = m.judge
+            def judge(a, *args, **kw):
+                seen.append(dict(a.get('rules') or {}))
+                return real_judge(a, *args, **kw)
+            m.judge = judge
+            return m
+        with patch.object(v.agybuild.common, 'load_source', spy):
+            own_gate()
+        self.assertEqual(seen, [{'drain': False}])
         for rf5, rfw, window in ((0.0, 0.84, 'five_hour'), (0.80, 0.0, 'seven_day')):
             with self.subTest(window=window):
                 (gemini / 'exhaustion.jsonl').unlink(missing_ok=True)

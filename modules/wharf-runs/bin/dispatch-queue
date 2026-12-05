@@ -2920,7 +2920,14 @@ def row_sig(row):
     runs = row.get("runs")
     # checks (S4) is a gauge too: a check's start or end is no push of its own; so is load_by (reef-blame-fix: the
     # cores each class of process used)
-    keep = {k: v for k, v in row.items() if k not in ("at", "history", "load", "mem", "headroom", "runs", "checks", "load_by")}
+    keep = {k: v for k, v in row.items() if k not in ("at", "history", "load", "mem", "headroom", "runs", "checks", "load_by",
+                                                     "drain")}
+    # drain (account-drain S2/S4) keeps its mode and whether it read; its counts are a rolling day's gauge (lifts,
+    # granted, granted_by, granted_last, starved move as rows enter and leave the day), which ROW_REFRESH carries to
+    # the desk within a sweep, as it does the load (drain-overlay: each moved count pushed the hosts ref)
+    dv = row.get("drain")
+    if dv is not None:
+        keep["drain"] = {k: dv.get(k) for k in ("mode", "unread")} if isinstance(dv, dict) else dv
     keep.update(room=hr.get("room"), near=hr.get("near"),
                 runs=None if not isinstance(runs, list) else
                 # session: a run replaced by another of its topic (a fix round) is a change; the page's watch link reads it

@@ -6,6 +6,10 @@
   confidential scope, its shell's or its session's (`(asked from <dir>)`): a paste run from a confidential repo's folder
   read as a spawn out of that scope, and the words never said why (overhead-roi's landings, 2026-12-03). No folder
   decided (an open caller's refusal), no suffix; a fired or claimed run's line is unchanged.
+- drain-overlay (account-drain S2's follow-ups): `dispatch-queue hosts put` reads a host row's `drain` counts (lifts,
+  grants, starved, a rolling day's) as a gauge, keeping only its mode and `unread` in `row_sig`, so a moved count no
+  longer pushes the hosts ref (ROW_REFRESH carries it within a sweep); agybuild's own-login gate judges its native agy
+  row with `rules.drain` false, as that home may be signed in to someone else's account.
 - The vendor steer (account-drain S5): a Codex or Antigravity build stopped on a usage limit (agy's own login judged
   spent on a ceiling, lock or cooldown, `agybuild.LimitsSpent`, or the vendor's own spent-plan words in a failed turn: vendorlib's `LimitStop`) ends `limit` and goes back to the queue with its
   work kept, no failure retry spent (before any turn: the launcher's exit 4 hand-back); the host that met it skips it an

@@ -296,7 +296,11 @@ def _builder_own_limits_gate():
         if not tool:
             raise ValueError("account tool missing")
         acct = common.load_source("agy_builder_account", str(tool))
-        a = {"label": "builder-agy", "provider": "antigravity", "home": acct.run_home("antigravity"), "rules": {}}
+        # rules.drain false (drain-overlay): the native home is signed in to whoever set it up, which may be someone
+        # else's account (the overlay's agy row vouches for the home, never the sign-in), so the drain
+        # line (account-drain S2) never lifts this row's week bar; its static bar alone judges the build
+        a = {"label": "builder-agy", "provider": "antigravity", "home": acct.run_home("antigravity"),
+             "rules": {"drain": False}}
         if not a["home"].is_dir():
             raise ValueError("native agy home missing")
         c = acct.read_cache(a)

@@ -104,6 +104,11 @@ printf 'alpha: macos, gpu\nbeta: linux\n' > "$(cfg_own wharf-runs/features)"
 
 echo "hosts sample: the row"
 row=$(python3 "$H" sample); echo "$row" > "$T/row.json"
+# every key the sampler writes is one the schema names (drain-overlay: drain was missing); the schema is a private
+# doc, so the twin, which never receives it, skips the case
+if [ -f "$R/docs/fleet-page-2026-11-01/host-row.schema.json" ]; then
+  check "$(python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['properties']; print(sorted(set(json.load(open(sys.argv[2]))) - set(s)))" "$R/docs/fleet-page-2026-11-01/host-row.schema.json" "$T/row.json")" "[]" "every key of the sampled row is a property of host-row.schema.json"
+fi
 check "$(echo "$row" | j 'd["host"], d["limits"]["cap"], d["slots"]["busy"], d["mem"]["avail"], d["headroom"]["room"]')" "('alpha', 3, 1, 60.0, True)" "host, cap, slots, memory and headroom read"
 check "$(echo "$row" | j 'sorted(r["topic"] for r in d["runs"])')" "['addressed', 'nologin', 'picked', 'plain']" "the open repo's four runs are rows"
 check "$(echo "$row" | j 'd["fence"]')" "{'confined': 4, 'unreadable': False}" "a confidential run is a count, never a row (the umbrella scope listed first hides nothing); so is an open repo's worktree inside a confidential folder, a spawn out of a scope and a run from a node's queue"
@@ -235,6 +240,8 @@ PY2
 check "$(python3 "$Q" hosts put --file "$T/row-fine.json" | j 'd["result"]')" "unchanged" "fine gauges, headroom's words and a start time moved, nothing the page acts on: not pushed"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['checks'] = {'busy': 2, 'cap': 3, 'waiting': 4}; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-cks.json"
 check "$(python3 "$Q" hosts put --file "$T/row-cks.json" | j 'd["result"]')" "unchanged" "a check started or ended is a gauge too: not pushed alone"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dv=dict(d.get('drain') or {}, mode=(d.get('drain') or {}).get('mode', 'off')); dv.update(lifts=7, granted=3, granted_by={'acct-a': 3}, granted_last={'acct-a': d['at'] - 30}, starved=[d['at'] - 60]); d['drain'] = dv; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-dcount.json"
+check "$(python3 "$Q" hosts put --file "$T/row-dcount.json" | j 'd["result"]')" "unchanged" "drain's day counts moved alone (lifts, grants, starved): a gauge, not pushed (drain-overlay)"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['checks'] = None; d['features'] = None; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-null.json"
 python3 "$Q" hosts put --file "$T/row-null.json" > /dev/null 2>&1; check "$?" 0 "checks and features null (unread) are accepted"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['protocol'] = 'one'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-proto.json"
@@ -245,6 +252,8 @@ check "$(DISPATCH_QUEUE_NOW=$(( $(date +%s) + 16 * 60 )) python3 "$Q" hosts put 
 check "$(python3 "$Q" hosts put --refresh --file "$T/row-changed.json" | j 'd["result"]')" "pushed" "the sweep's put (--refresh) pushes an unchanged row at once: a claim's push between sweeps never makes the sweep skip"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['runs'][0]['session'] = 'ffff0000'; json.dump(d, open(sys.argv[2], 'w'))" "$T/row-changed.json" "$T/row-session.json"
 check "$(python3 "$Q" hosts put --file "$T/row-session.json" | j 'd["result"]')" "pushed" "a run replaced by another of its topic (a new session) is a change"
+python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dv=dict(d.get('drain') or {}); dv['mode'] = 'advise' if dv.get('mode') != 'advise' else 'on'; d['drain'] = dv; json.dump(d, open(sys.argv[2], 'w'))" "$T/row-session.json" "$T/row-dmode.json"
+check "$(python3 "$Q" hosts put --file "$T/row-dmode.json" | j 'd["result"]')" "pushed" "drain's mode changed: a change the desk acts on, pushed"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['host'] = 'beta'; d['load']['per_core_5m'] = 0.5; json.dump(d, open(sys.argv[2], 'w'))" "$T/row.json" "$T/row-beta.json"
 DISPATCH_HOST=beta python3 "$Q" hosts put --file "$T/row-beta.json" > /dev/null
 check "$(git --git-dir="$T/home.git" ls-tree -r --name-only refs/regatta/hosts | tr '\n' ' ')" "hosts/alpha.json hosts/beta.json " "a second host's put keeps the first host's row"
