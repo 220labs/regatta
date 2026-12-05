@@ -10,7 +10,7 @@
 #   --schedule   write and load that plist
 #   --remove     unload it and delete the plist
 # and the backlog's starter (backlog S4): `helm backlog start` every hour at minute 25, after the queue sweep's
-# first pass of the hour; it acts only on weekly_host("backlog") and starts nothing until `helm/backlog-arm` says on:
+# first pass of the hour; it acts only on weekly_host("backlog") and starts nothing until `helm/backlog-arm` says on (or bugs, bugs alone):
 #   --plist-backlog | --schedule-backlog | --remove-backlog   the same three for that job
 # A landing's end on that host kickstarts it (wharf-runs' autofinish-run), so the next step need not wait the hour.
 # Nothing here runs by itself: the job exists only after someone runs --schedule (or the overlay's).
@@ -120,7 +120,7 @@ PY
       echo "schedule:     off (sh $here/install.sh --schedule)"
     fi
     if "$lc" print "gui/$uid/$blabel" >/dev/null 2>&1; then
-      echo "backlog:      loaded ($blabel, hourly at :25; starts only where helm/backlog-arm is on)"
+      echo "backlog:      loaded ($blabel, hourly at :25; starts only where helm/backlog-arm is on or bugs)"
     else
       echo "backlog:      off (sh $here/install.sh --schedule-backlog, on the weekly host)"
     fi
@@ -132,7 +132,7 @@ PY
     write_plist "$bplist" backlog
     "$lc" bootout "gui/$uid/$blabel" 2>/dev/null || true
     "$lc" bootstrap "gui/$uid" "$bplist" 2>/dev/null || { sleep 2; "$lc" bootstrap "gui/$uid" "$bplist"; }
-    echo "helm: scheduled $blabel (hourly at :25; dry until helm/backlog-arm is on) — $bplist"
+    echo "helm: scheduled $blabel (hourly at :25; dry until helm/backlog-arm is on or bugs) — $bplist"
     ;;
   --remove-backlog)
     "$lc" bootout "gui/$uid/$blabel" 2>/dev/null || true

@@ -50,6 +50,17 @@ def bug_head(ops, body):
     return {}
 
 
+def bug_evidence(body, head):
+    """The issue body's prose after its head's first blank line, never comments."""
+    lines = str(body or "").replace("\r\n", "\n").split("\n")
+    if head:
+        for idx, line in enumerate(lines):
+            if not line.strip():
+                return "\n".join(lines[idx + 1:]).strip()
+        return ""
+    return "\n".join(lines).strip()
+
+
 def issue_keys(text):
     """Issue references outside quoted examples. Only qualified references count: a bare `#N` may name any
     repo's own tracker (twin issues share numbers), so it never marks a logbook bug at sea. The todo skill's
@@ -215,10 +226,16 @@ def project_names(seg):
 LIVE_ENTRY = ("queued", "transferring", "claimed", "waiting", "running")   # dispatch-queue's STATES, ended aside
 
 
+def sea_source(ref):
+    """A branch ref as one name, whichever spelling read it: `claude/x` for refs/heads/, origin/ or a bare name."""
+    return re.sub(r"^(?:refs/heads/|refs/remotes/origin/|origin/)", "", str(ref or ""))
+
+
 class Sources:
     def __init__(self, common, fence, repos=None, fetch_entries=False):
         self.common, self.fence, self.fetch_entries = common, fence, bool(fetch_entries)
         self.states, self.docs, self.items, self.sea, self.takeable = {}, {}, [], set(), {}
+        self.sea_by = {}   # key -> what read it at sea (a branch's name, `pr:<head>`): the starter's retry road reads it
         self.repos = {}
         roots = [Path(p).expanduser().absolute() for p in repos] if repos else [common.PROJECTS / k for k in (fence.reg.get("repos") or {})]
         if not roots and not repos:
@@ -548,13 +565,24 @@ class Sources:
             aliases = {ref} | {issue_identity(k + "#" + str(row["number"])) for k in origins}
             v = next((v for k, v in reversed(verdicts.items()) if k in aliases), {})
             failed, takeable, word, desk, wait = bug_judgement(v, head, labels, repo)
+            if takeable and self.states.get("bug_verdicts") != "ok":
+                # an unread verdict log may hide the desk's veto: blocked here, so rank gives the bug no Sailing slot
+                # that the starter would only refuse (the S10 landing review)
+                takeable, wait = False, "the desk's verdicts are unread"
+            num = row["number"] if isinstance(row.get("number"), int) and not isinstance(row.get("number"), bool) else None
+            node_id = row.get("node_id") if isinstance(row.get("node_id"), str) and row.get("node_id").strip() else None
             i = item(repo, "bug", key, str(row.get("title") or ref), lines=BUG_LINES.get(size),
                      size=size if size in BUG_LINES else None,
                      class_sails=not word, decisions=int(word), blocked=not takeable,
                      blocked_why=wait if not takeable and not word else None, word_why=wait if word else None,
                      failed_attempt=failed, at_sea=not failed and "ops:auto" in labels,
                      issue_ref=ref, issue_url="https://github.com/" + slug + "/issues/" + str(row["number"]),
-                     desk_verdict=desk, wait_why=wait)
+                     desk_verdict=desk, wait_why=wait,
+                     takeable=bool(takeable), node_id=node_id, issue_slug=slug, issue_number=num,
+                     issue_key=sid if re.fullmatch(r"[\w-]{1,24}", sid) else None,
+                     issue_auto=head.get("Auto"), issue_reversible=head.get("Reversible"),
+                     issue_where=head.get("Where"), done_means=head.get("Done means"),
+                     evidence=bug_evidence(row.get("body"), head))
             keyed.setdefault(key, []).append(i)
             self.add(i, repo)
             self.bug_aliases.setdefault("bug:" + ref, i["key"])
@@ -664,6 +692,13 @@ class Sources:
             if self.states.get("branches") in (None, "ok"):
                 self.states["branches"] = "some branch briefs unread"
 
+    def mark_sea(self, keys, source):
+        """Put KEYS at sea, remembering SOURCE (a branch name without its remote, or `pr:<head>`) for each."""
+        keys = set(keys)
+        self.sea.update(keys)
+        for k in keys:
+            self.sea_by.setdefault(k, set()).add(source)
+
     def at_sea(self, key, root):
         if self.fence.hidden(key):
             return
@@ -708,13 +743,13 @@ class Sources:
             if not isinstance(p, dict):
                 continue
             keys = brief_keys(str(p.get("body") or ""), key, docs, root=root)
-            self.sea.update(keys)
+            self.mark_sea(keys, "pr:%s" % p.get("headRefName"))
             labels = label_names(p.get("labels"))
             topic = str(p.get("headRefName") or "").rsplit("/", 1)[-1]
             bug = re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}-)?bl-bug-([1-9]\d*)-[\w-]+", topic)
             if "ops:auto" in labels and bug and not any(k.startswith("bug:") for k in keys):
-                self.sea.update(i["key"] for i in self.items if i["kind"] == "bug" and i["project"] == key
-                                and i["issue_ref"].endswith("#" + bug.group(1)))
+                self.mark_sea((i["key"] for i in self.items if i["kind"] == "bug" and i["project"] == key
+                               and i["issue_ref"].endswith("#" + bug.group(1))), "pr:%s" % p.get("headRefName"))
             # An open PR may have no local ref (a different builder or a fork). Read its brief
             # directly as data through GitHub, never by fetching or checking out the branch.
             if p.get("number") and self.git(root, "cat-file", "-e", str(p.get("headRefOid")) + "^{commit}") is None:
@@ -745,7 +780,7 @@ class Sources:
                     if self.states.get("branches") in (None, "ok"):
                         self.states["branches"] = "some branch briefs unread"
                 elif text:
-                    self.sea.update(brief_keys(text, key, docs, root=root))
+                    self.mark_sea(brief_keys(text, key, docs, root=root), sea_source(branch))
         self.states.setdefault("branches", "ok")
 
     def gh_prs(self, root):
@@ -786,7 +821,7 @@ class Sources:
             except (ValueError, KeyError, UnicodeError):
                 self.states["prs"] = "some PR briefs unread"
                 return
-            self.sea.update(brief_keys(brief, key, docs, root=root))
+            self.mark_sea(brief_keys(brief, key, docs, root=root), "pr:%s" % pr.get("headRefName"))
 
     def set_of(self, project, rel):
         """{slug: rel} of the nested set `rel` is in, the entry's under "entry" — keel's set_names over the
@@ -914,8 +949,13 @@ class Sources:
         for key, root in self.repos.items():
             self.at_sea(key, root)
         self.sea = {self.bug_aliases.get(k, k) for k in map(issue_identity, self.sea)}
+        by = {}
+        for k, srcs in self.sea_by.items():
+            by.setdefault(self.bug_aliases.get(issue_identity(k), issue_identity(k)), set()).update(srcs)
         for i in self.items:
             self.dependencies(i)
+            if i["kind"] == "bug":   # what reads a bug at sea; its own label counts as one more reason
+                i["sea_by"] = sorted(by.get(i["key"], set()) | ({"label:ops:auto"} if i["at_sea"] else set()))
             i["at_sea"] = not i.get("failed_attempt", False) and (i["at_sea"] or i["key"] in self.sea)
             if i["kind"] == "todo" and i.get("sha") and self.takeable.get(i["key"]) == i["sha"]:
                 i.update(takeable=True, class_sails=True, word_why=None)

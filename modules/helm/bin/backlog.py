@@ -87,7 +87,10 @@ def limit_value(name, common=None):
     if why:
         raise ValueError("backlog limit unreadable")
     value = " ".join(words).strip() if words else str(LIMITS[name])
-    if name in ("arm", "model"):
+    if name == "arm":
+        if value not in ("off", "bugs", "on"):
+            raise ValueError("backlog switch must be off, bugs, or on")
+    elif name == "model":
         if value not in ("off", "on"):
             raise ValueError("backlog switch must be off or on")
     elif name == "project-share":
@@ -415,6 +418,8 @@ def fold(items):
             old = by_key[i["key"]]
             old["at_sea"] |= i["at_sea"]
             old["origins"] = sorted(set(old["origins"] + i["origins"]))
+            if "sea_by" in old or "sea_by" in i:
+                old["sea_by"] = sorted(set(old.get("sea_by") or []) | set(i.get("sea_by") or []))
     # A cycle has no canonical parent: retain its units. Resolve chains before deleting children.
     parents = {k: next((c for c in i["citations"] if c in by_key and c != k), None) for k, i in by_key.items()}
     for key in list(by_key):
@@ -426,6 +431,8 @@ def fold(items):
             src, target = by_key[key], by_key[dest]
             target["at_sea"] |= src["at_sea"]
             target["origins"] = sorted(set(target["origins"] + src["origins"]))
+            if "sea_by" in target or "sea_by" in src:
+                target["sea_by"] = sorted(set(target.get("sea_by") or []) | set(src.get("sea_by") or []))
     return [v for k, v in by_key.items() if not parents[k] or _cyclic(k, parents)]
 
 

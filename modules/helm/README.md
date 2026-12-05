@@ -190,7 +190,9 @@ past the grace or that the owner answered sail, approve or raise. Each is judged
 `worker` or `sr-worker` tier, `not started`, no hands, no open `Reversible: no`, no kind segment naming
 another repo or a host, no decision owed, in a repo whose workflow.json names no physical work; a
 TODO item only when tidy's sort called it `auto` twice a day apart on its text as it stands (D2-B), or
-on your approve, at most `backlog-todo-starts` a pass. Then the budgets, read live: every arm the
+on your approve, at most `backlog-todo-starts` a pass; a logbook bug with `ops:takeable` (no `ops:failed`),
+`Auto: yes`, `Size` `xs` or `s`, `Reversible: yes`, a `Done means` head field and an issue `node_id` (sharing
+`backlog-todo-starts`). Then the budgets, read live: every arm the
 builder odds can draw passes its start floor for a normal entry (`dispatch-queue start-floor --check`,
 D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling above 0; the vendor's
 week spend under it has no reader yet); the week's `backlog-week-list-usd` and each project's share
@@ -199,11 +201,21 @@ branch in `state/helm/backlog-started.json`) under `backlog-queue-max`; `backlog
 read CI lane for an item that reaches CI. Any at-sea read that did not answer (branches, PRs, seeds, the
 queue) holds every start, as does an unread queue store or start record; a login whose last probe failed
 grants no room. A repo whose checkout is behind origin's main holds its starts, and a step that reads `done`
-(keel's own parse) on origin's main or an unmerged `claude/*` ref is barred before rank, as is every bug until
-issue loop S10. A brief past pickup's own cap (60 lines, 4,000 characters) is not started, a seed
-pickup refused waits a day, and an item the starter seeded is not seeded again for 30 days. A word
-on an item outside D2's class (a doc revised back to proposed) starts it only if it is approve. With `backlog-arm` on (off by default) a start is
-`pickup seed bl-<slug> --file <brief> --no-start`, then `dispatch <branch> --repo <repo>`: unpinned,
+(keel's own parse) on origin's main or an unmerged `claude/*` ref is barred before rank. A brief past
+pickup's own cap (60 lines, 4,000 characters; bug prose clipped inside it as untrusted data) is not started,
+a seed pickup refused waits a day, an item the starter seeded is not seeded again for 30 days, and a bug
+attempt recorded by `node_id` is kept for good (adding `ops:auto` before removing `ops:takeable` on
+start, restoring `ops:takeable` before deleting `ops:auto` on failure). A bug starts only where the desk's verdict
+log reads on the backlog host, never into a public repo (`projects/oss/`, or a name in `wharf-runs/public-repos`,
+whose absence holds every bug), and under `bugs` a takeable bug in ready is judged too, as rank's Sailing slots may
+go to dry items. A dispatch that refuses a seeded bug gives its label back and is retried a day on, dispatching
+that same seed again, only while that seed alone reads it at sea, no live queue entry holds it and origin still has
+it (gone, it is seeded afresh), and at most three times; a dispatch that does not answer, or whose queue put may have
+landed, keeps `ops:auto` and is never retried; a failed label rollback (`label_error`) holds the bug until its row is removed from
+`state/helm/backlog-started.json` by hand, once its labels are put right. A word
+on an item outside D2's class (a doc revised back to proposed) starts it only if it is approve. With `backlog-arm` `on` (or `bugs` for bugs alone while steps and TODO items stay dry; `off` by default) a start is
+`pickup seed bl-<slug> --file <brief> --no-start`, then `dispatch <branch> --repo <repo>` (`--needs landings`
+for a bug, queueing cleanly if no host's landing switch is on): unpinned,
 normal, under `REGATTA_UNATTENDED` with `DISPATCH_DEPTH` one below `DISPATCH_MAX_DEPTH`, so the run
 is its chain's last and its own `--next` meets dispatch's depth refusal. The brief carries `Task:
 Build S<n> of <doc>`, `Backlog: <key>` (at-sea and calibration read it) and "this step only". No

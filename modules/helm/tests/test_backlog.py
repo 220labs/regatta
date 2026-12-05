@@ -1820,6 +1820,13 @@ process.stdout.write(view.html());
         cli = BIN.parent / "libexec/helm"
         p = subprocess.run([str(cli), "backlog", "--limit", "arm"], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("off, bugs, or on", p.stderr)
+        (cfg / "live/helm/backlog-arm").write_text("bugs")
+        p = subprocess.run([str(cli), "backlog", "--limit", "arm"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "bugs"), p.stderr)
+        (cfg / "live/helm/backlog-model").write_text("bugs")
+        p = subprocess.run([str(cli), "backlog", "--limit", "model"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("off or on", p.stderr)
         (cfg / "live/helm/backlog-arm").write_text("on")
         p = subprocess.run([str(cli), "backlog", "--limit", "arm"], env=env, capture_output=True, text=True, timeout=30)

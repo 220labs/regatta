@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `backlog_start.py` / `backlog_sources.py` / `backlog.py` (issue loop S10): the backlog's starter now takes
+  `ops:takeable` logbook bugs under `helm/backlog-todo-starts` and every starter budget; `helm/backlog-arm` gains
+  `bugs` (bugs only, steps and TODOs stay dry without spending bug budgets). Before seeding, the starter records the
+  attempt by GitHub `node_id` in `backlog-started.json` (kept for good past 30 days and branch deletion), swaps
+  `ops:auto` on before removing `ops:takeable` (restoring `ops:takeable` before deleting `ops:auto` if seed or
+  dispatch fails), seeds topic `bl-bug-<n>-<slug>` with a bounded brief (`Task`, `Issue`, `Backlog`, `Tier: worker`,
+  optional `Where`, `Done means`, `Not this`, and quoted body prose — never comments), and dispatches at `normal`
+  priority, unpinned, under `--needs landings`. The landing review added: no bug starts while the desk's verdict log
+  is unread, or into a public repo (`projects/oss/`, `wharf-runs/public-repos`, an unset list holding all); under
+  `bugs` a takeable bug in ready is judged too; a dispatch refusal records `dispatch_refused` and redispatches the
+  same seed a day on (only while its own seed alone reads it at sea, at most three times; an unanswered dispatch keeps
+  `ops:auto`), and the at-sea read keeps what put each bug at sea (`sea_by`). keel's `brief_docs` skips the brief's quoted prose, and todo-md's lint exempts the blueprint copy.
 - `stalls.py` (issue loop S13): `S3` (`max lifetime`) retries via `ACTIONS` (`"S3": "retry"`, carrying `owner` and `cut.limit` when present) so the tick retries lifetime ends and closes escalated S3 issues on proof as it closes `S1` run-gone issues; a run the cap cut after a closing line or with open asks is still raised, never retried.
 - The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
   account-drain S3): a preference walks on at fire time.
