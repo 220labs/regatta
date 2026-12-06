@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The sounding skill's preflight check requires refused runs to relay the printed ways forward
+  and restart from the brief in a new session when that is the selected way (preflight-fix carry).
 - `sparks` restores intake stdin and both log streams even when its caller closed standard
   descriptors. A held intake pass lock stays quiet on a hand run unless verbose, and says
   the whole pass is left to its owner; background runs keep their dated status line.

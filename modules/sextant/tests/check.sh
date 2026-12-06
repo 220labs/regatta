@@ -138,9 +138,12 @@ sec = open(sys.argv[1]).read().split("## 6b.", 1)[1].split("\n## ", 1)[0]
 pre, run, spawn = sec.find("<principal> run --check --doc"), sec.find("<principal> run --doc"), sec.find("spawn the head on the draft")
 assert 0 <= pre < run < spawn, (pre, run, spawn)
 assert "**stop" in sec[pre:run] and "spawn no head" in sec[pre:run]
+assert "relay the lines it prints" in sec[pre:run] and "ways forward it prints" in sec[pre:run]
+session_way = sec[pre:run].split("a new session", 1)[1]
+assert "from step 1" in session_way and "in that session" in session_way
 assert "`answered: 0`" in sec and "spawn none unless the owner asks for one" in sec
 ORDER
-ok $? "  the preflight, principal run --check, comes before the spawn and stops on a refusal; no synthesis on answered: 0"
+ok $? "  the preflight stops before any spawn, relays its ways and restarts in a new session where needed; no synthesis on answered: 0"
 python3 "$D/bin/principal" run --help | grep -q -- '--check'; ok $? "  …and --check is principal run's"
 if [ -n "$KEEL" ]; then python3 "$KEEL" lint --help >/dev/null 2>&1 && grep -q '^PRINCIPAL_SINCE' "$KEEL"; ok $? "  keel's principal rule, which --strict runs, is there"; fi
 # the sounding queue (the Sounding's S7): scratch dirs and git only, any OS
