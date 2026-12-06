@@ -1042,6 +1042,23 @@ root = Path(sys.argv[1]); b = branches.collect(root)[sys.argv[2]]; tgt = branche
 print(branches.prove(root, b, tgt), branches.probably(root, b, tgt))' "$R" "$SN")" "None None" "branches.py: not launched, not even probably (R1)"
 check "$(CLAUDE_CODE_SESSION_ID=$Q P seed omega --file "$SB" --no-fetch)" 1 "the same topic again: refused (R7)"
 has "$T/out" "omega is already open as $SN" "…naming the branch"
+# seed-fast: seed judges only the branches its topic can clash with, never the whole listing (802 branches
+# outran dispatch --ship's 300 s seed timeout, 2026-12-05)
+cat > "$T/only_probe.py" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+l = SourceFileLoader("pk_only", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_only", l)); l.exec_module(m)
+seen = []
+real = m.branch_info
+m.branch_info = lambda root, main, name, *a, **k: (seen.append(name), real(root, main, name, *a, **k))[1]
+root = m.Path(sys.argv[2])
+d = m.collect(root, fetch=False, only=lambda n: m.parse_name(n)[2] == "omega")
+none = m.collect(root, fetch=False, only=lambda n: m.parse_name(n)[2] == "no-such-topic")
+print(seen == [sys.argv[3]], [b["name"] for b in d["branches"]] == [sys.argv[3]], none["branches"], bool(none["host"]))
+PY
+check "$(python3 "$T/only_probe.py" "$B/pickup" "$R" "$SN" 2>&1)" "True True [] True" \
+  "seed's listing (collect only=): judges its topic's branch alone, and none for a fresh topic"
 python3 -c 'print("Task: x\n" + "y" * 5000)' > "$T/big.md"
 check "$(P seed bigone --file "$T/big.md" --no-fetch)" 1 "a brief over 4,000 characters: refused"
 has "$T/out" "over 60 lines or 4,000 characters" "…and says what the cap is"
@@ -1058,7 +1075,7 @@ check "$(CLAUDE_CODE_SESSION_ID=$Q PSR seed sbxseed --file "$T/sbx.md" --repo "$
 has "$T/out" "seeded $SXN in demo — docs/handoff/$TODAY-sbxseed.md, 7 lines; pushed" "…laid and pushed, the line helm send reads"
 has "$T/out" "and its one-step blueprint docs/blueprints/$TODAY-sbxseed.md" "…with the blueprint the yard lays"
 hasnt "$T/out" "PermissionError" "…never the sandbox's refusal"
-check "$(grep -c -- '-o lstart=' "$T/ps.refused")" "2" "…the live registry asked twice (before the seed and after), refused each time"
+check "$(grep -c -- '-o lstart=' "$T/ps.refused")" "1" "…the live registry asked once, after the seed, and refused (a fresh topic's check reads no registry since seed-fast)"
 git log -1 --format=%B $SXN > "$T/msg"
 has "$T/msg" "Seeded-By: demo/9aaaaaaa on $HN" "…who seeded it from the session's env, as with ps answering"
 check "$(git rev-parse origin/$SXN)" "$(git rev-parse $SXN)" "…on origin, where the yard reads it"

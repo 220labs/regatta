@@ -595,17 +595,17 @@ has "$T/out" "is not in scope node" "  by from_scope_refusal"
 check "$(wc -l < "$T/claude.calls" | tr -d ' ') $(nothing sbxout) $(wc -l < "$T/ps.refused" | tr -d ' ')" "0 none 0" "  no judge, nothing written, ps never asked"
 mark; check "$(CLAUDE_REPOS_JSON="$T/torn.json" SX sbxtorn --from node --repo "$P/demo" --file "$T/clean.md")" 1 "  a torn registry: refused"
 check "$(nothing sbxtorn) $(wc -l < "$T/ps.refused" | tr -d ' ')" "none 0" "  nothing written, ps never asked"
-# a fence after collect(): the scope-pass judge, which reads the brief once ps was asked and refused
+# a fence after collect(): the scope-pass judge (a fresh topic's collect reads no registry since seed-fast)
 mark; check "$(SX sbxleak --from node --repo "$P/demo" --file "$T/leaky.md")" 1 "  a brief the judge calls a leak, past the refused ps: refused"
 has "$T/out" "judged a leak by the gate's scope.brief judge" "  by the judge"
-check "$(nothing sbxleak) $(grep -c -- '-o lstart=' "$T/ps.refused")" "none 1" "  nothing written, the live registry asked and refused first"
+check "$(nothing sbxleak) $(grep -c -- '-o lstart=' "$T/ps.refused")" "none 0" "  nothing written, and no registry read: a fresh topic's check judges no branch (seed-fast)"
 SXN=claude/laptop/$TODAY-sbxfrom
 mark; check "$(SX sbxfrom --from node --repo "$P/demo" --file "$T/clean.md")" 0 "ps refused: seed --from node, reviewed: seeded"
 has "$T/out" "reviewed: the brief leaving node is clean" "  reviewed first"
 check "$(git -C "$P/demo" diff --name-only main $SXN | tr '\n' ' ')" "docs/blueprints/$TODAY-sbxfrom.md docs/handoff/$TODAY-sbxfrom.md docs/handoff/$TODAY-sbxfrom.review " \
   "  the brief, its review and its blueprint"
 has "$T/dispatch.calls" "dispatch $SXN --repo $P/demo --next --origin $NM" "  started by dispatch with the marker as --origin"
-check "$(grep -c -- '-o lstart=' "$T/ps.refused")" "2" "  the live registry asked, and refused, before the seed and after"
+check "$(grep -c -- '-o lstart=' "$T/ps.refused")" "1" "  the live registry asked, and refused, once: after the seed (a fresh topic's check reads none since seed-fast)"
 hasnt "$T/out" "PermissionError" "  never the sandbox's refusal"
 mark; check "$(CWD="$P/demo" SX sbxopen --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "ps refused: an open repo's own plain seed: seeded"
 has "$T/out" "seeded claude/laptop/$TODAY-sbxopen in demo" "  laid"

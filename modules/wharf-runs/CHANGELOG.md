@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `pickup seed` judges only the branches its topic can clash with (`collect(..., only=)`), before the seed and
+  when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
+  listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
+  fresh topic's dry run now takes about 6 s there; a taken topic still refuses.
 - finish-two-phase S2 review: hand-over preflight inspects review refs without fetching, replaying or publishing,
   including logged-skip coverage. Unsent rounds stay local; diverged or unavailable remote history refuses
   until the ordinary review workflow synchronizes it. Dry runs and later fact refusals leave the refs untouched.

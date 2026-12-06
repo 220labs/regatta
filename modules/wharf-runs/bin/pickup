@@ -1224,7 +1224,12 @@ def branch_info(root, main, name, loc, rem, wt, pr, transcripts, live, me, verdi
     return b
 
 
-def collect(root, fetch=True):
+def collect(root, fetch=True, only=None):
+    """Every claude/* branch of ROOT, judged (branch_info). ONLY, a predicate over branch names, judges
+    just the names it keeps: `seed` asks whether its topic is taken and then reads back the branch it made,
+    and the whole listing (several git calls per branch, a `git status` per worktree, every transcript)
+    outran dispatch --ship's 300 s seed timeout on a repo of 802 branches and 318 worktrees (seed-fast,
+    2026-12-05). With no name kept, nothing per branch is read: no PR list, transcripts or survey."""
     notes = []
     has_origin = git(root, "remote", "get-url", "origin").returncode == 0
     if fetch and has_origin:
@@ -1242,6 +1247,9 @@ def collect(root, fetch=True):
                     "refs/remotes/origin/claude/").splitlines():
         ref, ts = (line.split("\t") + [""])[:2]
         remote[ref[len("origin/"):]] = {"time": int(ts or 0)}
+    names = sorted(n for n in set(local) | set(remote) if not n.endswith("-raw") and (only is None or only(n)))
+    if only is not None and not names:
+        return {"root": root, "main": main, "branches": [], "notes": notes, "host": common.host_name()}
     prs, note = pull_requests(root) if has_origin else ({}, None)
     if note:
         notes.append(note)
@@ -1259,7 +1267,7 @@ def collect(root, fetch=True):
         notes.append(note)
     branches = [branch_info(root, main, n, local.get(n), remote.get(n), wts.get(n), prs.get(n),
                             transcripts, live, me, verdicts.get(n))
-                for n in sorted(set(local) | set(remote)) if not n.endswith("-raw")]
+                for n in names]
     branches.sort(key=lambda b: b["active"], reverse=True)
     return {"root": root, "main": main, "branches": branches, "notes": notes,
             "host": common.host_name()}
@@ -4997,7 +5005,7 @@ def cmd_seed(data, me, args):
         print(f"  no blueprint beside the brief: {bnote}")
     if behind not in ("", "0"):
         print(f"  ⚠ local {main} is {behind} behind origin — the follow-up rebases at its /finish")
-    fresh = collect(root, fetch=False)
+    fresh = collect(root, fetch=False, only=lambda n: n == name)   # the one branch this seed made
     b = resolve(name, fresh["branches"])
     if scope:   # dispatched with its origin, or the line to: never a tab or a window here
         if args.no_start or not dispatch_fresh(root, b, args, origin=mark):
@@ -5671,7 +5679,8 @@ def main(argv):
             why = confined_refusal(root)
             if why:
                 raise Stop(f"seed: {why}")
-        cmd_seed(collect(root, fetch=not args.no_fetch), me, args)
+        # only the names that can be taken by this topic: cmd_seed's `taken` reads no other
+        cmd_seed(collect(root, fetch=not args.no_fetch, only=lambda n: parse_name(n)[2] == args.ref), me, args)
         return 0
     if cmd == "list":
         roots = all_roots(root) if args.all else [root]
