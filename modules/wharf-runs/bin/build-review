@@ -2304,6 +2304,13 @@ def _handoff_unreadable(top):
     return None
 
 
+# A branch date after `Build-review: dispatched` reached the fleet: todo-routes-trips landed on 2026-12-05/06, and a
+# host runs the new dispatch only once its checkout fast-forwards, so the cutoff is a week on. A briefless branch dated
+# earlier may be a build an old dispatch fired, with no trace, so build_trace keeps its trip the owner's. Erring late
+# only keeps a typed branch on the owner's road; erring early fails open.
+TRACE_SINCE = "2026-12-13"
+
+
 def build_trace(wt, branch, ts=None, finish=False):
     """Why this branch may have been a dispatched build whose brief this host cannot find, else None. A brief /finish
     curated away on another host leaves no `<branch>-raw` here and no receipt, and gone_brief's `git log` reads a
@@ -2314,10 +2321,15 @@ def build_trace(wt, branch, ts=None, finish=False):
     lacks (or failure reading them), a `<branch>-raw` whose tree holds this topic's brief or origin's
     `refs/build-intent/<branch>` (prepare's own traces, _prepare_trace; failure reading either), a `dispatched` commit
     on `refs/build-review/<branch>` or an unreadable round ref (on this host or origin), and on a landing's round
-    (FINISH) this worktree's git dir holds a build-phase record or the round ref carries a build-phase trailer."""
+    (FINISH) this worktree's git dir holds a build-phase record or the round ref carries a build-phase trailer. A
+    branch dated before TRACE_SINCE is a trace by its date alone: the dispatch that fired it wrote no trace."""
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
     if not topic:
         return "its branch names no topic"
+    dated = re.match(r"^(\d{4}-\d{2}-\d{2})-", branch.rsplit("/", 1)[-1])
+    if dated and dated.group(1) < TRACE_SINCE:
+        # a build dispatched before dispatch wrote its trace carries none: fail closed for such a branch, as main did
+        return "its branch is dated %s, before dispatch traces were written (%s)" % (dated.group(1), TRACE_SINCE)
     mine = re.compile(r"(?:^|/)\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
     top = git(wt, "rev-parse", "--show-toplevel")
     blocks, err = _removal_blocks(top or wt, branch, topic)

@@ -563,7 +563,7 @@ export CLAUDE_CODE_SESSION_ID=s0
 echo "== rabbit holes: the branch's count and the two divergence rules (docs/rabbit-holes-2026-11-02.md S1)"
 DM="$(cfg_own wharf-runs/diverge-mode)"
 rm -f "$DM"
-nwt() { git -C "$T/repo" worktree add -q -b "claude/laptop/2026-11-03-$1" "$T/wt-$1" main
+nwt() { git -C "$T/repo" worktree add -q -b "claude/laptop/${NWT_DATE:-2026-11-03}-$1" "$T/wt-$1" main
   [ "${2:-}" = bare ] || git -C "$T/wt-$1" commit -q --allow-empty -m work; printf '%s' "$T/wt-$1"; }
 rec() { printf '%s' "$(git -C "$1" rev-parse --absolute-git-dir)/claude/build-review.json"; }
 # the worktree's round ref, and its tip's subject and trailer
@@ -4886,7 +4886,7 @@ check "$(python3 "$T/s8r2.py" "$B/build-review" "$T" 2>/dev/null | tr '\n' '|')"
   "S2 docs/good.md|doc: 2 2 0 True False|mixed: True 2 True 5 True|exact: True True True True|" \
   "split handles unparseable Course docs and drops unknown step IDs; mixed ask+split stays owner's; owners_trip and flat_loop exactness"
 echo "-- a briefless branch's trip is judged by its Deployed: record (todo-routes-trips)"
-WNB=$(nwt s8-nobrief)
+WNB=$(NWT_DATE=2099-12-31 nwt s8-nobrief)
 rnd nb1 "$WNB" 9 >/dev/null; rnd nb1 "$WNB" 8 >/dev/null
 out=$(rnd nb1 "$WNB" 7); check "$?" "0" "briefless branch with no Deployed: line: first trip continues (exit 0)"
 has "$out" "continued by D11-B's rule" "  saying the rule continued it"
@@ -4897,14 +4897,14 @@ lacks "$out" "live system" "  and road_why names no live system"
 check "$(js "$(rec "$WNB")" 'd["rounds"][-1]["diverge"]["road"], "live system" in d["rounds"][-1]["diverge"]["road_why"]')" "('split', False)" \
   "  record holds split road and no live-system reason"
 
-WND=$(nwt s8-dep)
+WND=$(NWT_DATE=2099-12-31 nwt s8-dep)
 git -C "$WND" commit -q --allow-empty -m "$(printf 'deploy it\n\nDeployed: staging (acct-a)')"
 git -C "$WND" commit -q --allow-empty -m "follow-up fix"
 rnd nd1 "$WND" 9 >/dev/null; rnd nd1 "$WND" 8 >/dev/null
 out=$(rnd nd1 "$WND" 7); check "$?" "5" "briefless branch with Deployed: on non-tip commit: owner's (exit 5)"
 has "$out" "a live system (the branch's Deployed: staging (acct-a))" "  reason names the Deployed value"
 
-WNO=$(nwt s8-depno)
+WNO=$(NWT_DATE=2099-12-31 nwt s8-depno)
 git -C "$WNO" commit -q --allow-empty -m "$(printf 'not live\n\nDeployed: no')"
 rnd no1 "$WNO" 9 >/dev/null; rnd no1 "$WNO" 8 >/dev/null
 out=$(rnd no1 "$WNO" 7); check "$?" "0" "briefless branch with Deployed: no: first trip continues (exit 0)"
@@ -4922,7 +4922,7 @@ has "$out" "the owner's: the brief does not read: whether the build reaches a li
   "  keeps today's words for an unreadable brief"
 else echo "skip: the unreadable-brief case under root"; fi
 
-WGL=$(nwt s8-gitlog)
+WGL=$(NWT_DATE=2099-12-31 nwt s8-gitlog)
 rnd gl1 "$WGL" 9 >/dev/null; rnd gl1 "$WGL" 8 >/dev/null
 REAL_GIT=$(command -v git)
 mkdir -p "$T/badgit"
@@ -4977,9 +4977,22 @@ print(
     isinstance(out_core, str) and "deploy record does not read" in out_core,
 )
 PYD
-check "$(python3 "$T/s8deploy_err.py" "$B/build-review" "$WGL" "claude/laptop/2026-11-03-s8-gitlog" "$T/allbadgit" 2>/dev/null)" \
+check "$(python3 "$T/s8deploy_err.py" "$B/build-review" "$WGL" "claude/laptop/2099-12-31-s8-gitlog" "$T/allbadgit" 2>/dev/null)" \
   "True True True" "owners_trip / deploy_record fail closed on unconditional git log failure, timeout, and missing core"
-WTR=$(nwt s8-trace)
+# a briefless branch dated before TRACE_SINCE may be a build the old dispatch fired, with no trace: the owner's
+WOD=$(nwt s8-olddated)
+cat > "$T/s8olddated.py" <<'PYT'
+import importlib.machinery, importlib.util, sys
+spec = importlib.util.spec_from_file_location("br_old", sys.argv[1], loader=importlib.machinery.SourceFileLoader("br_old", sys.argv[1]))
+br = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(br)
+old = br.build_trace(sys.argv[2], "claude/laptop/2026-11-03-s8-olddated") or ""
+new = br.build_trace(sys.argv[2], "claude/laptop/2099-12-31-s8-olddated")
+print("before dispatch traces were written" in old, new is None)
+PYT
+check "$(python3 "$T/s8olddated.py" "$B/build-review" "$WOD" 2>&1)" "True True" \
+  "a briefless branch dated before TRACE_SINCE is a trace by its date; one dated after is judged by its traces"
+WTR=$(NWT_DATE=2099-12-31 nwt s8-trace)
 mkdir -p "$T/delgit"
 cat > "$T/delgit/git" <<GITSTUB3
 #!/bin/sh
@@ -5017,7 +5030,7 @@ print(isinstance(o_build, str) and "build-phase round" in o_build and "the brief
       isinstance(o_sync, str) and "origin's round ref did not read" in o_sync,
       isinstance(o_del, str) and "removed-brief history does not read" in o_del and "stub removal log failed" in o_del)
 PYT
-check "$(python3 "$T/s8trace.py" "$B/build-review" "$WTR" "claude/laptop/2026-11-03-s8-trace" "$T/delgit" 2>/dev/null)" \
+check "$(python3 "$T/s8trace.py" "$B/build-review" "$WTR" "claude/laptop/2099-12-31-s8-trace" "$T/delgit" 2>/dev/null)" \
   "True True True True True" "a briefless landing round with a build-phase trace, an unread origin round ref, or a removal log that does not read, stays the owner's"
 cat > "$T/s8trace_d1a.py" <<'PYD1A'
 import contextlib, importlib.machinery, importlib.util, io, os, subprocess, sys
@@ -5047,7 +5060,7 @@ g(repo, "rm", "-q", "docs/handoff/2026-10-01-s8-d1.md")
 g(repo, "commit", "-q", "-m", "old brief removed on main")
 g(repo, "push", "-q", "origin", "main")
 
-branch = "claude/laptop/2026-12-03-s8-d1"
+branch = "claude/laptop/2099-12-31-s8-d1"
 bld = {"findings": "", "source": "build"}
 fin = {"findings": "", "source": "finish"}
 fin_t = [{"kind": "round", "source": "finish"}]
@@ -5172,7 +5185,7 @@ o_err_tree = with_path(tree_bad, lambda: br.owners_trip(wt, branch, bld, {}, [])
 o_err_idx = with_path(idx_bad, lambda: br.owners_trip(wt, branch, bld, {}, []))
 
 # 7. Non-ASCII brief path: git C-quoting must not hide HEAD/index/removed briefs
-br_utf = "claude/laptop/2026-12-03-caf\u00e9"
+br_utf = "claude/laptop/2099-12-31-caf\u00e9"
 wt_utf = os.path.join(tdir, "d1_wt_utf")
 g(repo, "worktree", "add", "-q", "-b", br_utf, wt_utf, "origin/main")
 utf_rel = os.path.join("docs", "handoff", "2026-12-03-caf\u00e9.md")
@@ -5234,6 +5247,9 @@ spec = importlib.util.spec_from_file_location(
 br = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(br)
 tdir, real_git = Path(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, sys.argv[4])
+import own_config
+own_config.own(sys.argv[2], "test_build_review.sh")
 
 def g(cwd, *args):
     r = subprocess.run([real_git, "-C", str(cwd), *args], capture_output=True, text=True)
@@ -5252,7 +5268,7 @@ g(hostx, "push", "-q", "origin", "main")
 
 # 1. Finish-only dispatched build: hostX dispatches (writes & pushes Build-review: dispatched),
 # /finish curates brief away and later landings overwrite -raw; hostY clones fresh with no -raw/record/intent.
-br_fin = "claude/laptop/2026-12-05-finonly"
+br_fin = "claude/laptop/2099-12-31-finonly"
 wx = tdir / "d2a_wx"
 g(hostx, "worktree", "add", "-q", "-b", br_fin, str(wx), "origin/main")
 (wx / "docs/handoff").mkdir(parents=True, exist_ok=True)
@@ -5323,7 +5339,7 @@ rep_tip = br.replay(wx, c_sha, d_sha)
 rep_kinds = [t["kind"] for t in br.trailers(wx, rep_tip)]
 
 # 3. Typed branch on hostY (no dispatched trace, only finish round on origin): still goes to deploy_record
-br_typ = "claude/laptop/2026-12-05-typed"
+br_typ = "claude/laptop/2099-12-31-typed"
 wtx = tdir / "d2a_wtx"
 g(hostx, "worktree", "add", "-q", "-b", br_typ, str(wtx), "origin/main")
 (wtx / "t.py").write_text("z = 3\n")
@@ -5369,7 +5385,7 @@ finally:
     os.environ["PATH"] = old_path
 
 # 5. forge none (--no-origin): writes locally, does not push to origin, and build_trace detects it
-br_local = "claude/laptop/2026-12-05-localonly"
+br_local = "claude/laptop/2099-12-31-localonly"
 wl = tdir / "d2a_wl"
 g(hostx, "worktree", "add", "-q", "-b", br_local, str(wl), "origin/main")
 with contextlib.redirect_stdout(io.StringIO()):
@@ -5390,7 +5406,7 @@ br._SYNCED.clear()
 o_corrupt = br.owners_trip(wty, br_typ, fin, {})
 
 # 8. Corrupt (non-commit) origin round ref after sync_ref and on CLI round 3 fails closed
-br_co = "claude/laptop/2026-12-05-corruptorig"
+br_co = "claude/laptop/2099-12-31-corruptorig"
 wco = tdir / "d2a_wco"
 g(hostx, "worktree", "add", "-q", "-b", br_co, str(wco), "origin/main")
 (wco / "co.py").write_text("\n".join("y_%d = %d" % (i, i) for i in range(250)) + "\n")
@@ -5414,7 +5430,7 @@ r2_co = run_br("round", str(wco_y), "--phase", "finish", "--verdicts", str(vf5),
 r3_co = run_br("round", str(wco_y), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
 
 # 9. Unreadable docs/handoff/ directory fails closed cleanly without PermissionError (tracked, staged, untracked)
-br_perm = "claude/laptop/2026-12-05-permcli"
+br_perm = "claude/laptop/2099-12-31-permcli"
 wp = tdir / "d2a_wp"
 g(hostx, "worktree", "add", "-q", "-b", br_perm, str(wp), "origin/main")
 (wp / "p.py").write_text("\n".join("p_%d = %d" % (i, i) for i in range(250)) + "\n")
@@ -5423,14 +5439,14 @@ g(hostx, "worktree", "add", "-q", "-b", br_perm, str(wp), "origin/main")
 g(wp, "add", "p.py", "docs/handoff/2026-12-05-permcli.md")
 g(wp, "commit", "-q", "-m", "seed perm brief")
 
-br_perm_stg = "claude/laptop/2026-12-05-permstg"
+br_perm_stg = "claude/laptop/2099-12-31-permstg"
 wps = tdir / "d2a_wps"
 g(hostx, "worktree", "add", "-q", "-b", br_perm_stg, str(wps), "origin/main")
 (wps / "docs" / "handoff").mkdir(parents=True, exist_ok=True)
 (wps / "docs" / "handoff" / "2026-12-05-permstg.md").write_text("# staged perm\n\nLive: prod\n")
 g(wps, "add", "docs/handoff/2026-12-05-permstg.md")
 
-br_perm_unt = "claude/laptop/2026-12-05-permunt"
+br_perm_unt = "claude/laptop/2099-12-31-permunt"
 wpu = tdir / "d2a_wpu"
 g(hostx, "worktree", "add", "-q", "-b", br_perm_unt, str(wpu), "origin/main")
 (wpu / "p.py").write_text("\n".join("u_%d = %d" % (i, i) for i in range(250)) + "\n")
@@ -5439,24 +5455,30 @@ g(wpu, "commit", "-q", "-m", "untracked code")
 (wpu / "docs" / "handoff").mkdir(parents=True, exist_ok=True)
 (wpu / "docs" / "handoff" / "2026-12-05-permunt.md").write_text("# untracked perm\n\nLive: prod\n")
 
-for d_perm in (wp, wps, wpu):
-    os.chmod(d_perm / "docs" / "handoff", 0o000)
-try:
-    br._SYNCED.clear()
-    o_perm_tracked = br.owners_trip(wp, br_perm, fin, {})
-    t_perm_tracked = br.build_trace(wp, br_perm)
-    o_perm_staged = br.owners_trip(wps, br_perm_stg, fin, {})
-    t_perm_staged = br.build_trace(wps, br_perm_stg)
-    o_perm_untracked = br.owners_trip(wpu, br_perm_unt, fin, {})
-    rp1 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-    rp2 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-    rp3 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-    rpu1 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-    rpu2 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-    rpu3 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
-finally:
+if os.geteuid() == 0:   # root reads through mode 000: the shell case's root skip, these read as passing
+    o_perm_tracked = o_perm_staged = o_perm_untracked = "the brief does not read (skipped under root)"
+    t_perm_tracked = t_perm_staged = "does not read (skipped under root)"
+    rp1 = rp2 = rpu1 = rpu2 = subprocess.CompletedProcess([], 0)
+    rp3 = rpu3 = subprocess.CompletedProcess([], 5)
+else:
     for d_perm in (wp, wps, wpu):
-        os.chmod(d_perm / "docs" / "handoff", 0o755)
+        os.chmod(d_perm / "docs" / "handoff", 0o000)
+    try:
+        br._SYNCED.clear()
+        o_perm_tracked = br.owners_trip(wp, br_perm, fin, {})
+        t_perm_tracked = br.build_trace(wp, br_perm)
+        o_perm_staged = br.owners_trip(wps, br_perm_stg, fin, {})
+        t_perm_staged = br.build_trace(wps, br_perm_stg)
+        o_perm_untracked = br.owners_trip(wpu, br_perm_unt, fin, {})
+        rp1 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+        rp2 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+        rp3 = run_br("round", str(wp), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+        rpu1 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+        rpu2 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+        rpu3 = run_br("round", str(wpu), "--phase", "finish", "--verdicts", str(vf5), "--fixed", "6", "--check", "green")
+    finally:
+        for d_perm in (wp, wps, wpu):
+            os.chmod(d_perm / "docs" / "handoff", 0o755)
 
 print(
     rc_disp == 0,
@@ -5493,7 +5515,7 @@ print(
 PYD2A
 D2CFG="$T/d2a-cfg"; mkdir -p "$D2CFG/wharf-runs"
 cp -R "$(cfg_own wharf-runs)/." "$D2CFG/wharf-runs/"
-check "$(REGATTA_CONFIG="$D2CFG" python3 "$T/s8d2a.py" "$B/build-review" "$T" "$REAL_GIT" 2>/dev/null)" \
+check "$(REGATTA_CONFIG="$D2CFG" python3 "$T/s8d2a.py" "$B/build-review" "$T" "$REAL_GIT" "$B/../../regatta/tests" 2>/dev/null)" \
   "True True True True True True True True True True True True True True True True True True True True True True True True True True True True True True" \
   "build-review dispatched travels with the branch across finish-only, multi-landing, fresh clone, replay, and forge-none, while failing closed on unreadable refs and keeping typed branches on deploy_record"
 rm -f "$DM"; pin_road

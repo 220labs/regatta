@@ -119,7 +119,9 @@
   that trace, a matching brief removal in `HEAD` or `<branch>-raw` since `origin/main` that `gone_brief` could not
   read, a brief in `HEAD`'s tree or the index missing from disk, a `<branch>-raw` holding the brief or origin's
   `refs/build-intent/<branch>`, any unreadable local/origin round ref, plus on a landing round a build-phase record on
-  this host or a build-phase round on the round ref; todo-routes-trips D2-A).
+  this host or a build-phase round on the round ref; todo-routes-trips D2-A). A briefless branch dated before
+  `TRACE_SINCE` (2026-12-13, a week after the trace reached the fleet) counts as a trace by its date: a build an
+  old dispatch fired wrote none.
 - Vendor checkpoints, the landing review's round: a live turn's snapshot stays local (no hook, clean filter,
   signer or push) and publishes after the turn's trust check; the trust digest covers hooks and code-running
   config keys by value, so a sibling's `push -u` no longer taints a turn. The queue's two vendor holds end
