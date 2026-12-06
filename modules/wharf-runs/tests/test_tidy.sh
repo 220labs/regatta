@@ -741,6 +741,12 @@ if args[:2] == ["run", "list"]:
     ]))
     sys.exit(0)
 
+if args[:1] == ["api"]:
+    assert len(args) == 2 and args[1].startswith("repos/example/logbook/issues/comments?since="), args
+    assert "&per_page=100&page=" in args[1], args
+    print("[]")
+    sys.exit(0)
+
 if args[:2] == ["issue", "list"]:
     assert "-R" in args and args[args.index("-R") + 1] == "example/logbook", args
     print(json.dumps([
@@ -4412,6 +4418,101 @@ s2_env python3 "$SCRATCH_REGATTA" tidy --apply --max-starts 0 --json > "$T/s7ref
 printf 'buildbox\n' > "$(cfg_own aurora/host)"
 check "$([ -e "$T/sort.jsonl" ] && echo called || echo none) $(python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["classes"]["C11"]["sort"]; print(s["status"], "aurora/host is empty" in s["why"])' "$T/s7refuse.json")" "none skipped True" "S7: a weekly-host key that does not read is named as C11's reason"
 rm -f "$S7F"
+
+echo "== S17. Online lint, overflow evidence and the daily census"
+python3 - "$TIDY" "$T" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+ld = importlib.machinery.SourceFileLoader("tidy_seams", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+repo = Path(sys.argv[2]) / "projects/example"
+body = "- A src/a.py: a defect [edge-one]\n<!-- regatta-op: cm-" + "a" * 20 + " -->"
+comment = {"id": 2, "issue_url": "https://api.github.com/repos/synthetic/logbook/issues/4", "body": body}
+calls = []
+def gh(args, timeout=25):
+    assert args[0] == "api"
+    calls.append(args[1])
+    if "/comments?" in args[1]:
+        if args[1].endswith("&page=1"):
+            return [comment] + [{"body": "ordinary comment"}] * 99, None
+        return [], None
+    assert args[1] == comment["issue_url"]
+    return {"number": 4, "body": "Repo: example\r\nKey: edge-one\r\n", "state": "closed"}, None   # CRLF, as a web edit keeps
+fence = SimpleNamespace(repo_fenced=lambda r: False)
+with patch.object(m, "run_gh_json", side_effect=gh), patch.object(m.common, "repo_key", return_value="example"):
+    rows, why = m.collect_overflow("synthetic/logbook", [repo], fence, "2026-12-03T08:00:00Z")
+    assert why is None and len(rows) == 1 and rows[0]["findings"] == [body.splitlines()[0]]
+    assert any("page=2" in x for x in calls)
+    assert len(m.collect_overflow("SYNTHETIC/LOGBOOK", [repo], fence, "2026-12-03T08:00:00Z")[0]) == 1
+    fence.repo_fenced = lambda r: True
+    assert m.collect_overflow("synthetic/logbook", [repo], fence, "2026-12-03T08:00:00Z")[0] == []
+with patch.object(m, "run_gh_json", return_value=(None, "offline")):
+    assert m.collect_overflow("synthetic/logbook", [repo], fence, "2026-12-03T08:00:00Z")[1] == "offline"
+with patch.object(m.common, "tool", return_value="todo-md"), patch.object(m.subprocess, "run") as run:
+    run.return_value = SimpleNamespace(returncode=1, stdout="  FAIL TODO.md:3: a missing key\n", stderr="")
+    assert m.lint_online([repo])[0]["state"] == "failed"
+    assert run.call_args.args[0][-1] == "--online"
+    assert run.call_args.kwargs["timeout"] == 120
+    run.return_value.stdout = "  FAIL online: unread issues; keys unjudged (offline)\n"
+    assert m.lint_online([repo])[0]["state"] == "unread"
+    run.return_value.stdout += "  FAIL TODO.md:3: id [a] is a duplicate\n"
+    assert m.lint_online([repo])[0]["state"] == "failed", "an offline failure beside an unread online read is a failure"
+    run.return_value = SimpleNamespace(returncode=1, stdout="", stderr="Traceback (most recent call last):\n  boom\n")
+    assert m.lint_online([repo])[0]["state"] == "unread", "a crashed lint (exit 1) is unread, never failed"
+    run.return_value = SimpleNamespace(returncode=2, stdout="", stderr="usage")
+    assert m.lint_online([repo])[0]["state"] == "unread"
+    run.side_effect = m.subprocess.TimeoutExpired("lint", 120)
+    assert m.lint_online([repo])[0]["state"] == "unread"
+    run.reset_mock()
+    with patch.object(m.time, "monotonic", side_effect=[0, 301]):
+        assert m.lint_online([repo])[0]["state"] == "unread"
+        run.assert_not_called()
+cls = {"C%d" % n: {"count": n} for n in range(1, 14)}
+cls["C9"]["overflow"] = rows
+report = {"scope": None, "classes": cls, "online_lint": [{"repo": str(repo), "state": "failed"}],
+          "window": {"partial": False, "default": True}}
+quiet = {"classes": {"C1": {"items": []}, "C8": {"items": []}, "C9": {"overflow": rows}}}
+assert m.has_findings(quiet, []), "overflow alone must reach the published report"
+assert not m.has_findings(dict(quiet, classes=dict(quiet["classes"], C9={"overflow": [{"findings": []}]})), [])
+logs = Path(sys.argv[2]) / "seams-logs"
+with patch.object(m.common, "LOG_DIR", logs), patch.object(m, "read_candidates", return_value=([{"title": "never-copy"}], None)):
+    m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+    path = logs / "tidy/days/2026-12-03.json"
+    got = json.loads(path.read_text())
+    assert (got["candidates"], got["overflow"], got["census"]["C11"], got["lint"]["failed"]) == (1, 1, 11, 1)
+    assert not any(x in path.read_text() for x in (str(repo), "edge-one", "never-copy"))
+    report["scope"] = "private"
+    m.file_day_census(report, m.parse_ts("2026-12-05T07:30:00Z"))
+    assert len(list(path.parent.iterdir())) == 1
+    report["scope"] = None
+    before = path.read_text()
+    report["window"] = {"partial": True, "default": True}
+    cls["C11"]["count"] = 1
+    m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+    m.file_day_census(report, m.parse_ts("2026-12-05T07:30:00Z"))
+    assert path.read_text() == before and len(list(path.parent.iterdir())) == 1
+    report["window"] = {"partial": False, "default": False}   # a typed --since, --all or --until
+    m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+    assert path.read_text() == before, "a typed window never replaces the open pass's snapshot"
+    report["window"]["default"], cls["C11"]["count"] = True, 11
+    with patch.object(m, "read_candidates", return_value=([], None)):
+        m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+        assert json.loads(path.read_text())["candidates"] is None
+        cls["C11"]["sort"] = {"status": "ran", "filed": True}
+        m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+        assert json.loads(path.read_text())["candidates"] == 0
+    cls["C2"]["logs_complete"], cls["C5"]["holds_all"] = False, True
+    m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+    got = json.loads(path.read_text())
+    assert got["census"]["C1"] is None and got["census"]["C2"] is None
+    with patch.dict(m.os.environ, {"DAY_REPORT_TZ": "UTC"}):   # the file is named for day-report's own day
+        m.file_day_census(report, m.parse_ts("2026-12-04T07:30:00Z"))
+    assert (path.parent / "2026-12-04.json").exists()
+print("S17: overflow read across pages, closed parents, fences, online lint and count-only San Francisco snapshot")
+PY
+check "$?" 0 "S17: tidy seams"
 
 echo
 if [ "$fails" -eq 0 ]; then

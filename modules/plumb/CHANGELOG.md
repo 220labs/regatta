@@ -14,6 +14,9 @@
   redacted confidential rows), and `trim advise` surfaces an un-reverted `revert` verdict as a one-word `take` line while
   holding new loosenings back. Refuses any confidential scope's repo and torn registries, fails closed on unreadable
   node folders, and strips confidential nodes, scope/builder logins, scopes and project words from every output.
+- `day-report` folds tidy's daily census and candidate/overflow counts into its JSON, Markdown and page, read on
+  tidy's weekly host (here, or by a read-only ssh probe where the fenced peer list holds it), C1 to C13 in order; a
+  missing or torn census reads unread (issue loop S17; vendor spend left it for S21 by D4-A).
 - `asks`' theme calls (`evolve.theme`) start `claude -p` in `gate.claude_env()`, so on a token login they carry its token
   (token-children).
 - trim's fleet fence and usage-report's peer words skip a confidential scope's yard that is a shared node its berths

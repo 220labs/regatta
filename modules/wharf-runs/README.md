@@ -31,6 +31,11 @@ themselves. Requires the core (`regatta`); the rest of the module moves in piece
 | `libexec/tidy` | a read-only windowed census (`regatta tidy`) over thirteen classes of unfinished work across `--repo` and the window, printing a Markdown digest or `--json`, dry unless `--apply` (confidential scopes walked from one registry snapshot and failed closed; peer and laptop worktrees and dispatched runs read over `ssh … bash -s` with nothing copied, GitHub standing in when the laptop does not answer; the census reads `pr stuck --json --dry-run` for C1–C3 (S8); `--apply` takes C1, C8 and C9's actions (S2) and C2's lander refinish road where `pr stuck` asked it (S8), sorts C11's whole TODO items with Sonnet on the weekly host (the gate's `tidy.todo` row, off to turn it off) and files each `auto` one in the log dir's `tidy/last-report.json` as a candidate `helm backlog` reads, starting no build of it (S7), and writes its report and asks ledger on a report branch of its own (S3), pruned of reports over 30 days old; `--scheduled` is the daily run, the open pass and a pass of each confidential scope this host is the yard of (`--shards`), whose report stays on the scope's anchor repo, run by the overlay's launchd job and a node's `yard-tidy.timer` (S4)) |
 | `hooks/close_reason.py` | a host session rc-hosts closed says why in its own last line (SessionEnd; wire it last, and give SessionEnd hooks 30 s) |
 
+Tidy reads updated review overflow comments across pages, including comments on closed issues, as report evidence;
+it starts no work from them. Its apply pass runs online TODO lint and saves a count-only daily census under the log
+dir's `tidy/days/`, for the rendering host's day-report. Scoped and repository-limited passes leave that open snapshot
+alone. Overflow findings alone are enough to publish the pass's report.
+
 The tools after `orca-serve-agent` find the core as wharf does (`lib/core_path.py`) and every peer
 through `common.tool()`: wharf (a hard edge: `branches`, `checkpoint`, `session_status`), keel,
 plumb's `tier_check`, lighthouse's `account` and the project-management tools `ask`, `helm` and

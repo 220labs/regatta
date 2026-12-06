@@ -547,7 +547,8 @@ process.stdout.write(view.html());
         self.assertNotIn("bug:#42", r.bug_aliases)
 
     def test_issue_brief_refs_ignore_fenced_examples(self):
-        for ref in ("bug:route-fix", "route-fix", "issue [route-fix]"):
+        citation = "issue"
+        for ref in ("bug:route-fix", "route-fix", f"{citation} [route-fix]"):
             self.assertEqual(s.brief_keys("Issue: " + ref, "demo", []), {"bug:route-fix"})
         text = "```\nIssue: bug:route-fix\n```\n> Issue: bug:other-fix\n"
         self.assertEqual(s.brief_keys(text, "demo", []), set())

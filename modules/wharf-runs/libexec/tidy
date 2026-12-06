@@ -58,6 +58,11 @@ a scoped pass adds its `scope`). The pass starts no build of an item and writes 
 item leaves TODO.md, its text changes or a sort calls it otherwise, and 7 days after it was last judged. A repo guarded by
 name (`regatta/guarded`) is sent nowhere; a linked TODO.md is never followed.
 
+Every pass reads the logbook's review overflow comments (the issue loop's S17), fenced by each parent issue's `Repo:`
+line, as evidence in its report. --apply also runs `todo-md lint --online` on each repo (read-only, bounded), and an open
+pass over a default window writes a count-only census (classes, candidates, overflow, lint states; no text, repo, host or
+scope) to `<log dir>/tidy/days/<day>.json`, the day day-report cuts, which day-report reads on this host over ssh.
+
 The schedule (S4): `--scheduled` is what the overlay's launchd job (every Mac but the laptops) and the node's systemd timer
 run at 06:00 Pacific: the open `--apply` pass, then one `--apply --scope NAME` for each scope `--shards` lists (a confidential
 scope this host is the yard of), each its own process. A scoped pass keeps its report inside its scope, on the scope's anchor
@@ -2173,6 +2178,51 @@ def collect_stray_briefs(repos):
     return {"count": None if errors else len(items), "items": items, "errors": errors}
 
 
+def collect_overflow(logbook, repos, fence, since):
+    """Read updated review overflow comments, including those on closed issues; never turn one into a brief."""
+    out, parents, seen = [], {}, set()
+    deadline = time.monotonic() + 120
+
+    def read(path):
+        left = deadline - time.monotonic()
+        if left < 1:
+            return None, "overflow comments exhausted their read budget: later comments unread"
+        return run_gh_json(["api", path], timeout=min(25, left))
+    for page in range(1, 31):
+        rows, why = read("repos/%s/issues/comments?since=%s&per_page=100&page=%d" % (logbook, since, page))
+        if not isinstance(rows, list):
+            return out, why or "overflow comments did not read"
+        for r in rows:
+            if not isinstance(r, dict):
+                return out, "an overflow comment did not read"
+            body = str(r.get("body") or "")
+            if not re.search(r"<!-- regatta-op: cm-[0-9a-f]{20} -->", body):
+                continue
+            if not isinstance(r.get("id"), int):
+                return out, "an overflow comment has no id"
+            if r["id"] in seen:
+                continue
+            seen.add(r["id"])
+            url = str(r.get("issue_url") or "")
+            if not re.fullmatch(r"https://api.github.com/repos/%s/issues/\d+" % re.escape(logbook), url, re.I):
+                continue
+            if url not in parents:
+                parents[url], why = read(url)
+                if not isinstance(parents[url], dict):
+                    return out, why or "an overflow comment's issue did not read"
+            match = re.search(r"^Repo:[ \t]*(\S+)[ \t]*$", str(parents[url].get("body") or "").replace("\r\n", "\n"), re.M)
+            repo = next((p for p in repos if match and common.repo_key(str(p)) == match[1]), None)
+            if repo is None or fence.repo_fenced(str(repo)):
+                continue
+            lines = [x for x in body.splitlines() if re.match(r"^- [AB] .+ \[[a-z0-9-]+\]$", x)]
+            if lines:
+                out.append({"repo": str(repo), "number": parents[url].get("number"), "comment": r.get("id"),
+                            "findings": lines})
+        if len(rows) < 100:
+            return out, None
+    return out, "overflow comments reached 30 full pages: later comments unread"
+
+
 def collect_logbook(repos, fence, wh_verdict, wh_line):
     """C9: open issues in `helm/logbook-repo` by label, plus stalls whose branch already landed."""
     logbook = (common.config_line("helm/logbook-repo") or "").strip()
@@ -2292,6 +2342,78 @@ def collect_logbook(repos, fence, wh_verdict, wh_line):
                     c9["landed_unjudged"] = True   # a read that failed: the landed count is unknown, never 0
     c9["by_label"] = dict(labels_c)
     return c9
+
+
+def lint_online_state(r):
+    """ok, failed or unread from one `todo-md lint --online` run R (None: not run). Exit 1 is a lint's FAIL lines; it is
+    also any uncaught Python error, so a traceback is unread, never failed. A FAIL other than the online read's own
+    `online: unread` is a failure even beside one (S17's build review)."""
+    if r is None or r.returncode not in (0, 1) or "Traceback (most recent call last)" in (r.stderr or ""):
+        return "unread"
+    if r.returncode == 0:
+        return "ok"
+    fails = [l.strip()[len("FAIL"):].strip() for l in (r.stdout or "").splitlines() if l.strip().startswith("FAIL")]
+    return "failed" if any(not f.startswith("online: unread") for f in fails) else "unread"
+
+
+
+def lint_online(repos):
+    """The scheduled pass's read-only lint; failures remain evidence, never a reason to skip its report."""
+    tool = common.tool("todo-md")
+    out = []
+    deadline = time.monotonic() + 300
+    for repo in repos:
+        left = deadline - time.monotonic()
+        if left < 1:
+            out.append({"repo": str(repo), "state": "unread"})
+            continue
+        try:
+            r = subprocess.run([sys.executable, str(tool), "lint", str(repo), "--online"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=min(120, left)) if tool else None
+            out.append({"repo": str(repo), "state": lint_online_state(r)})
+        except (OSError, subprocess.SubprocessError):
+            out.append({"repo": str(repo), "state": "unread"})
+    return out
+
+
+def file_day_census(report, now_ep):
+    """A local count-only snapshot for day-report, on San Francisco's day. No text, repo, host or scope leaves it."""
+    win = report.get("window") or {}
+    if report.get("scope") or win.get("partial") or not win.get("default"):
+        return   # a restricted pass, or a typed window (--since, --all, --until), never overwrites the open pass's snapshot
+    from zoneinfo import ZoneInfo
+    cls = report["classes"]
+    candidates, why = read_candidates(candidates_path())
+    sort = cls["C11"].get("sort") or {}
+    candidates_unread = why or (not candidates and not candidates_path().exists() and
+                                not (sort.get("status") == "ran" and sort.get("filed")))
+    c9 = cls["C9"]
+    counts = {k: v.get("open_count", v.get("count")) for k, v in cls.items()}
+    if (report.get("github") or {}).get("status") == "run" and not report["github"].get("errors"):
+        counts.update({k: len(cls[k]["items"]) for k in ("C1", "C2", "C3")})
+    if not cls["C2"].get("logs_complete", True):
+        counts["C2"] = None
+    if cls["C5"].get("holds_all") or cls["C5"].get("unreadable"):
+        counts["C1"] = None
+    hosts = list(cls["C4"].get("hosts", {}).values())
+    counts["C4"] = None if cls["C4"].get("unread_peers") or any(h.get("stale") is None for h in hosts) else sum(h["stale"] for h in hosts)
+    counts["C5"] = None if cls["C5"].get("unreadable") or cls["C5"].get("holds_all") else cls["C5"].get("queued_count")
+    counts["C6"] = None if cls["C6"].get("unread") else len(cls["C6"].get("idle_room", []))
+    counts["C7"] = None if cls["C7"].get("holds_unread") or not cls["C7"].get("logs_complete", True) else cls["C7"].get("unheld_total_lines")
+    counts["C9"] = c9.get("open_count") if c9.get("status") == "run" and not c9.get("errors") else None
+    counts["C13"] = cls["C13"].get("total")
+    snap = {"as_of": fmt_iso(now_ep), "census": counts,
+            "candidates": None if candidates_unread else len(candidates),
+            "overflow": None if c9.get("overflow_error") or "overflow" not in c9 else
+            sum(len(r["findings"]) for r in c9["overflow"]),
+            "lint": dict(collections.Counter(r["state"] for r in report.get("online_lint", [])))}
+    # day-report's own day: its DAY_REPORT_TZ, else San Francisco's, so the file it looks for is the one written here
+    day = dt.datetime.fromtimestamp(now_ep, ZoneInfo(os.environ.get("DAY_REPORT_TZ") or "America/Los_Angeles")).date().isoformat()
+    path = common.LOG_DIR / "tidy" / "days" / (day + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(snap, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 
 def probably_readonly(repo, branch, tgt):
@@ -2633,6 +2755,12 @@ def render_markdown(report):
     w("| C12 unstarted seeds | %s (%s built elsewhere) | `branches.empty` + open PRs |" % (n(c12["count"]), n(c12["built_elsewhere_count"])))
     w("| C13 dirty worktrees with no live session | %s | worktree census |" % dirty_row)
     w("")
+    if c9.get("overflow"):
+        w("## Review overflow — evidence for a later pass")
+        for row in c9["overflow"]:
+            for finding in row["findings"]:
+                w("%s (issue #%s)" % (finding, row["number"]))
+        w("")
     if c2["restack_items"]:
         w("## Other ready DIRTY PRs — restack's (unjudged)")
         w("")
@@ -4663,11 +4791,11 @@ def apply_answers(ap, report, text, rows, whole):
 
 
 def has_findings(report, rows):
-    """Whether the pass found anything a report is for: a keyed follow-up, a start, a close, a refusal, a stray brief, a red
-    PR, or the week guard's stop. Skips, counts, a quiet census and the constant C9 why-open line are no finding."""
+    """A report needs a follow-up, action, refusal, overflow, stray brief, red PR or week stop; quiet counts are no finding."""
     cls = report["classes"]
     apl = report.get("apply") or {}
     return bool(any(key for key, _t, _a in rows) or cls["C1"]["items"] or cls["C8"]["items"]
+                or any(r.get("findings") for r in cls.get("C9", {}).get("overflow", []))
                 or apl.get("started") or apl.get("moved") or apl.get("closed") or apl.get("refused") or apl.get("week"))
 
 
@@ -5475,6 +5603,12 @@ def census_main(args):
     c8 = collect_stray_briefs(repos)
     not_verified.extend(c8["errors"])
     c9 = collect_logbook(repos, fence, wh_verdict, wh_line)
+    logbook = (common.config_line("helm/logbook-repo") or "").strip()
+    if c9["status"] == "run":
+        c9["overflow"], c9["overflow_error"] = collect_overflow(logbook, repos, fence, fmt_iso(since_ep))
+        if c9["overflow_error"]:
+            # evidence only: it never holds C9's count or the window's mark, or a long window could stall it for good
+            not_verified.append("review overflow comments did not read (%s)" % c9["overflow_error"])
     # the laptop's GitHub stand-in is the designed view from every other host (pushed branches only), no failed read
     wts_unread = any(not v.get("complete", True) and v.get("source") != "github-standin"
                      for v in c4_hosts.values()) or bool(c13.get("unread_peers"))
@@ -5560,7 +5694,11 @@ def census_main(args):
     # a typed --repo or --scope marks its own repos, but its Window: line never says `whole`: with no mark file, a
     # report's whole window stands in for every repo's start (report_window_until)
     report["window"]["partial"] = bool(args.repo or args.scope)
+    report["window"]["default"] = win_mode in ("mark", "24h") and not args.until   # the census takes no typed window
     if args.apply:
+        report["online_lint"] = lint_online(repos)
+        not_verified.extend("online TODO lint %s on %s" % (r["state"], r["repo"])
+                            for r in report["online_lint"] if r["state"] != "ok")
         cap, why = read_limit(MAX_STARTS_KEY)
         if why:
             print("tidy: %s" % why, file=sys.stderr)
@@ -5580,6 +5718,12 @@ def census_main(args):
             report["ledger"]["mark"] = "kept"
         if report["ledger"]["why"]:
             not_verified.append("the report: %s" % report["ledger"]["why"])
+        # best-effort, after the ledger and the mark: no failure here may leave the pass's actions unrecorded
+        try:
+            file_day_census(report, now_ep)
+        except Exception as exc:  # noqa: BLE001  # cq: broad-except the daily census is evidence only, never a stop
+            print("tidy: the daily census did not write (%s)" % type(exc).__name__, file=sys.stderr)
+            not_verified.append("the daily census did not write (%s)" % type(exc).__name__)
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))

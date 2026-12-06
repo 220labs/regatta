@@ -15,6 +15,8 @@
   dark host is kept on the event's rows), never `skipped`. A run this host's harness cannot read ends as a push no
   host accounts for, so rule 3 waits OWNER_TTL after its last push. A row with no field, or no row, keeps the old
   hand-over; a row's age is not read, so a host that stopped sampling keeps its last word.
+- Paste-path fixtures construct synthetic issue citations through a variable, preserving their runtime cases
+  while keeping their keys out of online TODO lint (S17 review).
 - A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
   the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
   gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes

@@ -6,11 +6,21 @@
   deny entries, the runner's sudoers rule with its mode set), public; `council-arm-user` and wharf-runs' `builder-user`
   call it. council's agy arm takes its flags from the core's `fence.AGY_USE`.
 
+- Online TODO lint reads up to 100 pages of the logbook (ask's lookups stop at 30), and a repo whose route is off by
+  policy (guarded, a confidential scope without its own logbook, a never-destination, no logbook writer), judged on the
+  repo alone, reads no issues, where a route that did not read, or one only the calling session fences, stays unread (S17 build review).
+- Online TODO lint reads an issue body edited on github.com, whose lines end in CRLF (S17 landing review).
 - `repos --clone` leaves out trust-projects' `answered …` lines (an entry given the external-imports dialog's No) as it
   leaves out `trusted …`, printing only the summary and what failed.
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
   before and after taking answers in.
 
+- Online-lint fixture-source coverage includes helm's backlog and keel's paste-path cases, alongside the TODO
+  import suite, so synthetic citations in those peer fixtures cannot become logbook dependencies (S17 review).
+- TODO import fixtures construct synthetic issue citations through variables. The online-lint regression scans
+  the fixture source itself, so its synthetic keys cannot become real logbook dependencies (S17 review).
+- Online TODO lint recognizes an issue's body key after a title edit, while retaining title-key matching for older
+  issues and the source-repo and pull-request checks (S17 review).
 - one-sandbox S6's round 1: council loads against a core older than S6, keeping its own verdict reader and the
   seatbelt; the vendor monthly canary is judged by the wall's own words, whatever the umask.
 - council saves its records unwritable by group and others, whatever the umask: under 002 (a Linux node's)
@@ -52,6 +62,9 @@
   deadline (under vendor_hook's 25 s budget, past which a guard's silence allows), or any crash, deny. The shared
   readers (`strip_heredocs`, `tokenize`, `simple_commands`, `strip_wrappers`) are unchanged; test_checkpoint.sh holds
   probe 11's acceptance list and a differential that runs every text the shape passes through each shell on the host.
+- `todo-md lint --online` checks live issue citations against every page of the routed logbook, closed issues included,
+  matching the source repo and excluding pull requests. An unread route or page leaves keys unjudged; filing-off repos
+  keep the offline road without an issue read (issue loop S17).
 - check.yml's `macos (advisory)` job (free CI S4, docs/free-ci-2026-11-03.md): the twin runs the macOS share on
   `macos-latest` too, after `plan`, never read by `gather` and on no pull request (helloworld's nightly holds on any red
   or queued check of the twin PR), its share's outcome and minutes against the 20-minute bar in its last step's notice;

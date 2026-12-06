@@ -12,6 +12,11 @@
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A
   fresh topic's dry run now takes about 6 s there; a taken topic still refuses.
+- Tidy's census skips a typed `--since`, `--all` or `--until` pass, names its file by day-report's own day
+  (`DAY_REPORT_TZ`, else San Francisco's), and reads a crashed online lint as unread and an offline failure beside an
+  unread online read as failed (S17 build review).
+- Tidy writes its daily census after the ledger and the mark, catching any failure as unverified; an overflow
+  read that fails no longer holds C9's count or the window's mark; a CRLF issue body reads (S17 landing review).
 - finish-two-phase S2 review: hand-over preflight inspects review refs without fetching, replaying or publishing,
   including logged-skip coverage. Unsent rounds stay local; diverged or unavailable remote history refuses
   until the ordinary review workflow synchronizes it. Dry runs and later fact refusals leave the refs untouched.
@@ -165,6 +170,8 @@
 - The lander's stand road refuses overruled docs as a dead road with the redo and record owed;
   `keel landing`'s `overruled:` and `unread answer:` lines are final holds too. Rule D carries the reason.
 
+- Tidy keeps repository-limited passes out of the global daily census and publishes a report when review overflow
+  findings are its only evidence (S17 review).
 - queue-no-eat S4's second landing review: that host-local wait writes no skip where the entry is pinned to the
   refusing host or only prefers it (the preference is released), unless it carries a login's skip, which still skips a
   pinned entry's only host (the narrow round); a host's login refusal (`arm` with its skip) sets no
@@ -228,6 +235,9 @@
   and its dependents with it, rather than reading the landing as the step's end; holds a blocked step's seed with no
   entry, attended too; and `dispatch --cancel` of a ship step says the doc is what keeps it cancelled (its sixth
   landing review).
+- Tidy reads paginated review overflow comments, including closed issues, as evidence for later passes; its apply
+  pass runs `todo-md lint --online` and saves a count-only daily census for day-report, cut on San Francisco's day.
+  Scoped passes keep the open snapshot, and unread sources keep unknown counts (issue loop S17).
 - Vendor requeues and automatic retries keep their claim while a completed snapshot's retirement
   publication is owed. Finalization records that failure, deferred queue operations keep the same hold,
   and acknowledged retirement releases the retry without spending it early.

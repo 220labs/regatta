@@ -49,6 +49,10 @@ returns ordinary curation to its raw-backup proof. Review and merge gates still 
 | `agents/` | nine agents: `architect`, `sr-architect` and `principal-architect` (one body, which sextant's `sounder` shares), `worker`, `sr-worker` and `principal-worker` (one body), `reviewer` and `reviewer-high` (one body), `code-reviewer` |
 | `tests/check.sh` | the suites and the bin/ name rule; scratch repos, a scratch registry and config, a fake `gh` and `ssh`, no network |
 
+`todo-md lint --online` also verifies live issue keys against the routed logbook, including closed issues, matching
+their source repo and body key, with title-key matching for older issues. Filing off keeps the offline road;
+an unread route or incomplete page leaves keys unjudged.
+
 Needs the core (`regatta`) and git. `gh` for `ci-provider`, which drives GitHub through it, and for
 `repos --hooks`, which opens its pull requests with `gh pr create`; elsewhere `repos` and `pr` call
 GitHub's API with a token (`GH_TOKEN`, `~/.git-credentials`, else `gh auth token`). Optional peers, each found through the

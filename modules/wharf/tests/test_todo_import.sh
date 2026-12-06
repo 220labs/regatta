@@ -13,6 +13,7 @@ hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: [$2] found in [$1]"; fails=$((fa
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 C="TODO.md"   # a citation in a fixture is spelled through $C, so this file holds none the repo's lint would judge
+I="issue"   # synthetic issue citations follow the same rule, including expected rewritten text
 
 STUB="$B/../../helm/tests/gh_bug_stub.py"
 if [ ! -f "$STUB" ] || [ ! -f "$B/../../helm/bin/ask" ]; then
@@ -86,7 +87,7 @@ gh_reset() {
   : > "$T/calls"
 }
 gh_set() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=int(sys.argv[3]); json.dump(d,open(p,"w"))' "$T/gh.json" "$@"; }
-q() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); i=d["repos"]["synthetic/logbook"].get("issues",{}); print(eval(sys.argv[2]))' "$T/gh.json" "$1"; }
+q() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); i=d["repos"]["synthetic/logbook"].get("issues",{}); I="issue"; print(eval(sys.argv[2]))' "$T/gh.json" "$1"; }
 m() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e={x["id"]: x for x in d["items"]}; print(eval(sys.argv[2]))' "$M/manifest.json" "$1"; }
 creates() { grep -c '"method": "POST", "path": "/repos/synthetic/logbook/issues"' "$T/calls" | tr -d ' '; }
 gh_reset; : > "$T/model.log"
@@ -161,10 +162,10 @@ check "$(q '(len(i["2"]["body"]) <= 4000, i["2"]["body"].count("\n") <= 60, "fin
   "(True, True, True)" "a long item's body lists its findings within the brief caps"
 check "$(q '"finding number 40 goes wrong" in i["2"]["comments"][0]["body"]')" True "  and its first comment holds it whole"
 check "$("$TM" list | cut -f1 | tr '\n' ' ')" "beta-2 gamma epsilon zeta " "TODO.md keeps the owner's items, the tasks and the split vote"
-has "$(cat TODO.md)" "it follows issue [alpha]." "  an item that cites a moved one now cites its issue"
-check "$(cat src/code.py)" "$(printf '# see issue [alpha]\n# and issue [alpha], `issue [alpha]`, issue\n    [alpha]; %s [gamma] stays' "$C")" \
+has "$(cat TODO.md)" "it follows $I [alpha]." "  an item that cites a moved one now cites its issue"
+check "$(cat src/code.py)" "$(printf '# see %s [alpha]\n# and %s [alpha], `%s [alpha]`, %s\n    [alpha]; %s [gamma] stays' "$I" "$I" "$I" "$I" "$C")" \
   "live citations rewritten in each shape, another item's kept"
-check "$(cat src/other.py)" 'x = "issue [delta]"' "  in every live file"
+check "$(cat src/other.py)" "x = \"$I [delta]\"" "  in every live file"
 check "$(cat docs/old-2026-10-01.md)" "see $C [alpha]" "  a record keeps its own"
 check "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1])).items()))' "$M/todo-moved.json")" \
   "[('alpha', 1), ('delta', 2), ('eta', 3)]" "  and todo-moved.json says which issue each item became"
@@ -196,7 +197,7 @@ out=$("$TM" move --manifest "$M/manifest.json" 2>&1); check "$?" 3 "an edited it
 has "$out" "left, edited since the sort (run manifest again): alpha" "  the edited item said"
 has "$out" "left, the key is another defect's: eta (#1)" "  the held key said"
 check "$("$TM" list | cut -f1 | tr '\n' ' ')" "alpha beta-2 gamma epsilon zeta eta " "  both stay in the list"
-check "$(q '[("item [alpha]" in c["body"], "item [eta]" in c["body"], "issue [eta]" in c["body"]) for c in i["2"]["comments"]]')" \
+check "$(q '[("item [alpha]" in c["body"], "item [eta]" in c["body"], I + " [eta]" in c["body"]) for c in i["2"]["comments"]]')" \
   "[(True, True, False)]" "  and an issue cites neither of them as an issue"
 
 echo "== move: an issue retitled between two runs"
@@ -231,7 +232,7 @@ git checkout -q -- . ; cp "$T/manifest.sorted" "$M/manifest.json"; "$TM" move --
 echo "== move: a citation the first run could not rewrite"
 printf 'x = "%s [alpha]"\n' "$C" > src/other.py   # as a run that died before reaching this file left it
 "$TM" move --manifest "$M/manifest.json" >/dev/null 2>&1
-check "$?|$(cat src/other.py)" '0|x = "issue [alpha]"' "the next run rewrites it from todo-moved.json"
+check "$?|$(cat src/other.py)" "0|x = \"$I [alpha]\"" "the next run rewrites it from todo-moved.json"
 
 echo "== move: another defect filed under a key while it waits for the outbox"
 git checkout -q -- . ; gh_reset; cp "$T/manifest.sorted" "$M/manifest.json"; rm -f "$M/todo-moved.json" "$T/held"
@@ -347,7 +348,8 @@ print(h["size"], h["auto"])
 print(ti.head_of({"kinds": ["bug-auto", "bug-auto"], "finding_classes": ["d", "none"]})["note"])
 print(ti.cite_issue(tm, "see `the %s` [alpha] x" % cite, {"alpha"}))
 old = "- [xx] old, see %s [alpha]" % cite
-for now in ("- [xx] old, see issue [alpha]", "- [xx] old, see issue [alpha], and a person's new words"):
+I = "issue"
+for now in (f"- [xx] old, see {I} [alpha]", f"- [xx] old, see {I} [alpha], and a person's new words"):
     ti.blocks_of = lambda tm, repo, now=now: [{"id": "xx", "sha": ti.sha_of(now), "block": now}]
     doc = {"items": [{"id": "xx", "sha": ti.sha_of(old)}]}
     print(ti.restamp(tm, ".", doc, {"xx": {"sha": ti.sha_of(old), "block": old}}, {"alpha"}))
@@ -379,7 +381,7 @@ print(ti.neutral(tm, "don`t; see %s [ab] and later `x` y" % cite) == "don`t; see
 print(ti.unlinked("https://h/a#12 [l](https://h/p#3) #4\n~~~\ngrep '#5' f\n~~~\n") == "https://h/a#12 [l](https://h/p#3) #\u200b4\n~~~\ngrep '#5' f\n~~~\n")
 PY
 U="$P/units"; git init -q "$U"; mkdir -p "$U/src"
-printf '# see (%s\n# [alpha]) and TODO [alpha]\n# once [alpha] lands; issue [alpha] stays\n' "$C" > "$U/src/a.py"
+printf '# see (%s\n# [alpha]) and TODO [alpha]\n# once [alpha] lands; %s [alpha] stays\n' "$C" "$I" > "$U/src/a.py"
 git -C "$U" add -A
 echo Sam > "$(cfg_own regatta/owner)"
 got=$(python3 "$T/unit.py" "$TM" "$U" 2>&1)
@@ -413,5 +415,64 @@ PY
 out=$(GATE_TABLE="$T/off.json" "$TM" manifest --out "$T/off-manifest.json" 2>&1); check "$?" 3 "a sort's row off: exit 3"
 has "$out" "no sort, so no manifest" "  said"
 
+python3 - "$TM" "$T" "$B/../tests/test_todo_import.sh" "$B/../../helm/tests/test_backlog.py" "$B/../../keel/tests/paste-paths.sh" <<'PY'
+import importlib.machinery, importlib.util, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+ld = importlib.machinery.SourceFileLoader("online_todo", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+c = SimpleNamespace(read_registry=lambda: ({"repos": {}}, False), git_checkout=lambda r: r, repo_key=lambda r: "open")
+rows = [{"number": 1, "title": "open: fixed [alpha]", "body": "Repo: open", "state": "closed"},
+        {"number": 2, "title": "foreign: fixed [beta]", "body": "Repo: foreign\nKey: beta"},
+        {"number": 3, "title": "open: PR [gamma]", "body": "Repo: open\nKey: gamma", "pull_request": {}}]
+calls = []
+def pages(dest, query, pages=30):
+    assert (dest, query) == ("synthetic/logbook", "state=all")
+    assert pages * 100 > 3000, "the online read is bounded past ask's 3,000-row lookup"
+    calls.append(1)
+    return rows, None
+a = SimpleNamespace(issue_pages=pages)
+with patch.object(m, "cmd_lint", return_value=0) as lint:
+    assert m.main(["lint", sys.argv[2], "--online"]) == 0
+    assert lint.call_args.args[-1] is True
+with patch.object(m, "core", return_value=c), patch.object(m, "issues_value", return_value=("logbook", None)), \
+     patch.object(m, "session_places", return_value=([sys.argv[2]], None)), \
+     patch.object(m, "route_of", return_value=("synthetic/logbook", None)), patch.object(m, "ask", return_value=(a, None)):
+    assert m.online_keys(sys.argv[2], {"alpha"}) == []
+    assert len(m.online_keys(sys.argv[2], {"beta", "gamma"})) == 2
+    with patch.object(m, "issues_value", return_value=(None, "no `issues` key for it")):
+        assert m.online_keys(sys.argv[2], {"missing"}) == []
+    with patch.object(m, "route_of", return_value=(None, "filing is off: a guarded repo's bugs are never filed")):
+        assert m.online_keys(sys.argv[2], {"missing"}) == [], "a route off by policy keeps the offline road"
+    guarded_session = lambda repo, places, to=None: (None, "filing is off: a guarded repo, or a session in one, files nothing") \
+        if places else ("synthetic/logbook", None)
+    with patch.object(m, "route_of", side_effect=guarded_session):
+        assert "unread route" in m.online_keys(sys.argv[2], {"alpha"})[0], "a session's own fence never passes a repo's lint"
+    with patch.object(m, "route_of", return_value=(None, "filing is off: the session's scope cannot be judged")):
+        assert "unread route" in m.online_keys(sys.argv[2], {"alpha"})[0], "an off that is a failed read stays unread"
+    with patch.object(m, "session_places", return_value=(None, "the session's scope did not read")):
+        assert "unread route" in m.online_keys(sys.argv[2], {"alpha"})[0], "a session that cannot be judged is unread"
+    assert len(calls) == 2
+    rows[0].update(title="renamed by a person", body="Repo: open\nKey: alpha")
+    assert m.online_keys(sys.argv[2], {"alpha"}) == []
+    rows[0].update(body="Repo: open\r\nKey: alpha\r\n")   # a body edited on github.com keeps CRLF
+    assert m.online_keys(sys.argv[2], {"alpha"}) == []
+    assert len(m.online_keys(sys.argv[2], {"beta", "gamma"})) == 2
+    with patch.object(a, "issue_pages", return_value=(None, "page 2 failed")):
+        assert "unread" in m.online_keys(sys.argv[2], {"alpha"})[0]
+    with patch.object(c, "read_registry", return_value=(None, True)):
+        assert "unread registry" in m.online_keys(sys.argv[2], {"alpha"})[0]
+    rows.clear()
+    for arg in sys.argv[3:]:
+        source = Path(arg).resolve()
+        if not source.is_file():
+            print("skipped absent peer fixture:", source.name)
+            continue
+        with patch.object(m, "repo_files", return_value=[source.name]):
+            assert m.cmd_lint(str(source.parent), online=True) == 0, "synthetic issue citations in " + source.name
+print("S17: online lint checks closed issues, repo identity and complete reads; filing off reads no issues")
+PY
+check "$?" 0 "S17: online issue keys"
 [ "$fails" -eq 0 ] && echo "todo-import: all passed" || echo "todo-import: $fails failed"
 [ "$fails" -eq 0 ]

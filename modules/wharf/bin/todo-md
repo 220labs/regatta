@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """todo-md — the ids of a repo's TODO.md items: lint them, list them, delete one, migrate a numbered list.
 
-  todo-md lint [<repo>] [--base <ref>]   fail on an item without an id, a duplicate id, a numbered
+  todo-md lint [<repo>] [--base <ref>] [--online]
+                                         --online also checks live issue keys in the routed logbook;
+                                         offline lint never needs a token
+                                         fail on an item without an id, a duplicate id, a numbered
                                          citation anywhere, a citation of an id TODO.md lacks in a live
                                          file, no `TODO.md merge=union` in .gitattributes, or an item a
                                          todo-moved.json in the repo (not ignored) says `move` filed, or
@@ -530,7 +533,54 @@ def moved_unread(repo):
             and read_moved(os.path.join(repo, rel)) is None]
 
 
-def cmd_lint(repo, base=None):
+# The online read's own page bound: ask's OP_PAGES (30 pages, 3,000 rows) is a lookup's, and the shared logbook, closed
+# issues and pull requests included, passed 1,400 rows in its first five weeks; 100 pages (10,000 rows) keeps the daily
+# lint reading for months at that rate. Past it the read says unread, never "names no issue" (S17's build review).
+ONLINE_PAGES = 100
+# route_of's answers that are policy, not a read that failed: these repos file no bugs, so they read no issues. Any
+# other "filing is off" (a session or a value that did not read) stays unread.
+POLICY_OFF = re.compile(r"filing is off: (`issues` is off|a guarded repo|the repo or the session is in a confidential "
+                        r"scope|helm's ask is not installed|\S+ is .+, never a bug's home)")
+
+
+def online_keys(repo, keys):
+    """Read every page once, including closed bugs. Filing-off repos keep their offline road: `issues: off`, no
+    `issues` key, and every route that says filing is off by policy (a guarded repo, a confidential scope with no
+    logbook of its own, a destination that may never take bugs, no logbook writer here)."""
+    if not keys:
+        return []
+    c = core()
+    reg, torn = c.read_registry()
+    if torn or not isinstance(reg, dict):
+        return ["online: unread registry; issue keys unjudged"]
+    key = c.repo_key(c.git_checkout(repo) or repo)
+    val, why = issues_value(key, reg)
+    if (val == "off" and not why) or why == "no `issues` key for it":
+        return []
+    places, why = session_places()
+    dest, why = route_of(repo, places) if places is not None else (None, why)
+    if not dest and places is not None and POLICY_OFF.match(str(why)):
+        # policy about the repo itself, judged without the caller's places: a session started in a guarded or
+        # confidential folder must not turn another repo's lint into a pass that read nothing
+        alone, awhy = route_of(repo, [])
+        if not alone and POLICY_OFF.match(str(awhy)):
+            return []
+        why = "filing is off for this session, not for the repo: %s" % why
+    if not dest:
+        return ["online: unread route; issue keys unjudged (%s)" % why]
+    a, why = ask()
+    rows, why = a.issue_pages(dest, "state=all", pages=ONLINE_PAGES) if a else (None, why)
+    if rows is None:
+        return ["online: unread issues; keys unjudged (%s)" % why]
+    body = lambda r: str(r.get("body") or "").replace("\r\n", "\n")   # a body edited on github.com keeps CRLF
+    found = {m.group(1) for r in rows if "pull_request" not in r
+             and re.search(r"^Repo:[ \t]*%s[ \t]*$" % re.escape(key), body(r), re.M)
+             for m in [re.search(r"^Key:[ \t]*([a-z0-9-]+)[ \t]*$", body(r), re.M)
+                       or re.search(r" \[([a-z0-9-]+)\]$", str(r.get("title") or ""))] if m}
+    return ["online: issue [%s] names no issue for this repo" % k for k in sorted(keys - found)]
+
+
+def cmd_lint(repo, base=None, online=False):
     fails = []
     gone = done_on(repo, base) if base else set()
     done_here = done_on_branch(repo, base) if base else set()
@@ -573,7 +623,7 @@ def cmd_lint(repo, base=None):
     for rel in (changelogs_without_union(repo) if have_todo else [])[:1]:
         fails.append(f".gitattributes: no `CHANGELOG.md merge=union` line ({rel} merges by text), so two branches "
                      "that each add a line under `## Unreleased` conflict (todo-md migrate adds it)")
-    n_cites = 0
+    n_cites, issue_keys = 0, set()
     for rel in repo_files(repo):
         raw = read_text(os.path.join(repo, rel))
         if not raw or ("TODO" not in raw and "ssue" not in raw):
@@ -600,6 +650,8 @@ def cmd_lint(repo, base=None):
                              f"joined by hyphens, a letter among them, 2 to {ID_MAX} characters)")
                 continue
             n_cites += 1   # its form alone: whether the logbook has the key is a read online, never this lint's
+            if not for_other_repos(rel):
+                issue_keys.add(iid)
         for m in CITE_RE.finditer(text):
             iid = m.group(1)
             if iid[:1] in ("<", "{", "$"):
@@ -613,6 +665,8 @@ def cmd_lint(repo, base=None):
                 continue
             if iid not in ids and not (rel.startswith("docs/handoff/") and iid in done_here):
                 fails.append(f"{rel}:{line_of(text, m.start())}: TODO.md [{iid}] names no item in TODO.md")
+    if online:
+        fails += online_keys(repo, issue_keys)
     for f in fails:
         print(f"  FAIL {f}")
     note = "" if have_todo else " (no TODO.md: citations judged for their form only)"
@@ -1866,7 +1920,8 @@ def main(argv):
         return 0 if argv else 2
     verb, rest = argv[0], argv[1:]
     if verb == "lint":
-        base, pos = None, []
+        base, pos, online = None, [], "--online" in rest
+        rest = [a for a in rest if a != "--online"]
         it = iter(rest)
         for a in it:
             if a == "--base":
@@ -1879,7 +1934,7 @@ def main(argv):
                 pos.append(a)
         if len(pos) > 1:
             die("lint takes one repo")
-        return cmd_lint(top(pos[0] if pos else "."), base)
+        return cmd_lint(top(pos[0] if pos else "."), base, online)
     if verb == "check-id" and 1 <= len(rest) <= 2:
         return cmd_check_id(top(rest[1] if len(rest) > 1 else "."), rest[0])
     if verb == "list" and len(rest) <= 1:

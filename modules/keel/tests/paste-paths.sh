@@ -287,19 +287,19 @@ tr_ "$T/ld.jsonl" $'Follow-ups:\n- a\n- b\n\nBoth dispatched: claude/x/a, claude
 check "$(sh_ "$T/ld.jsonl" | wc -c | tr -d ' ')" 0 "  a list dispatched in the paragraph after it passes"
 tr_ "$T/le.jsonl" $'A few follow-up questions:\n- a\n\nFollow-up fixes:\n- b\n\nFor later reference:\n- c\n\nReview of `modes-followups-2`:\n- d'
 check "$(sh_ "$T/le.jsonl" | wc -c | tr -d ' ')" 0 "  questions, fixes, a reference list and a branch in inline code defer nothing"
-IS=issue  # split the negative cases so todo-md lint reads no live malformed citation here
-tr_ "$T/lf.jsonl" $'Notes for later:\n- Stale readings.\n\nSee issue [ci-lanes-session].'
+IS=issue  # construct fixture citations so online lint reads no synthetic key or malformed citation here
+tr_ "$T/lf.jsonl" $'Notes for later:\n- Stale readings.\n\nSee '"$IS"$' [ci-lanes-session].'
 check "$(sh_ "$T/lf.jsonl" | wc -c | tr -d ' ')" 0 "stop: issue [<id>] passes as a recorded home (issue loop S4)"
-tr_ "$T/lg.jsonl" $'Notes for later:\n- Stale readings (`issue [ci-lanes-session]`).\n\n### Follow-ups\n- Retry limit stops — issue\n  [retry-limit-stops].'
+tr_ "$T/lg.jsonl" $'Notes for later:\n- Stale readings (`'"$IS"$' [ci-lanes-session]`).\n\n### Follow-ups\n- Retry limit stops — '"$IS"$'\n  [retry-limit-stops].'
 check "$(sh_ "$T/lg.jsonl" | wc -c | tr -d ' ')" 0 "  backticked and line-wrapped issue [<id>] citations pass too"
-tr_ "$T/lg2.jsonl" $'Notes for later:\n- issue [stale-cache]: the cache reads stale\n- Filed issue [ci-lanes]: the logbook has it'
+tr_ "$T/lg2.jsonl" $'Notes for later:\n- '"$IS"$' [stale-cache]: the cache reads stale\n- Filed '"$IS"$' [ci-lanes]: the logbook has it'
 check "$(sh_ "$T/lg2.jsonl" | wc -c | tr -d ' ')" 0 "  an issue [<id>]: followed by its description passes (only a colon then a URL is a reference definition)"
 for bad in 'Issue [ci-lanes-session]' "$IS [WIP]" "$IS [12]" "$IS [<id>]" "$IS [bad_key]" \
            "$IS [abcdefghijklmnopqrstuvwxyz]" "$IS [foo-bar](https://example.com)" $'issue\n[foo-bar]: https://example.com'; do
   tr_ "$T/lh.jsonl" $'Notes for later:\n- Stale readings — '"$bad"
   check "$(sh_ "$T/lh.jsonl" | grep -c 'later work with no home')" 1 "  not an issue key ($bad): still blocks"
 done
-tr_ "$T/li.jsonl" $'Tracked earlier under issue [ci-lanes-session].\n\n**Notes for later:**\n- window_max.\n\nShipped.'
+tr_ "$T/li.jsonl" $'Tracked earlier under '"$IS"$' [ci-lanes-session].\n\n**Notes for later:**\n- window_max.\n\nShipped.'
 check "$(sh_ "$T/li.jsonl" | grep -c 'later work with no home (Notes for later:)')" 1 "  issue [<id>] outside the list's own block homes nothing"
 tr_ "$T/lj.jsonl" $'Notes for later:\n- Stale readings (`outbox bug-0123456789abcdef0123: [stale-readings] waits`).'
 check "$(sh_ "$T/lj.jsonl" | wc -c | tr -d ' ')" 0 "stop: todo-md outbox bug-<20hex> receipt passes as a recorded home"
