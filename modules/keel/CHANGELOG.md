@@ -181,7 +181,10 @@
   line that names "the same paste" is refused even as a report; any block in the reply passes; a skippered run's ask leaves as a relay, as for the inline
   check; and where the hand-off check says to dispatch a session, its finding replaces this one. Two phrasing exceptions:
   a determined verb pair ("the copy and paste above") and a quoted phrase (`` `the same paste` ``, "the paste above" in
-  quotes) are no pointer; a ✅ line closes only as a fixed closing line, so a body checklist's "✅ tests" is no ✅ report.
+  quotes) are no pointer, and "paste above 100 lines" is a quantity, no place. A fixed closing line wins wherever it
+  stands, typed with no mark too; with none, the reply's last line (links after it aside, by the core's link rule)
+  closes by its typed 🛑 or ⏳ mark, never when it ends a run of marked lines, so a body checklist's "✅ tests" or
+  "⏳ CI" is no report.
 - keel and paste-paths load their peers through the core's `common.load_source` (their `_common()`); keel's loads of a file beside it (sheep, sheep_gate), sheep, which loads with no core, and the figure skill use the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
 - /embark lists a due doc's standable items as `code beside it (the lander's, after G4)` where the stand sweep
   skips it outside dnd and yolo, and a stray backtick above a Reversible, Recommended or Answer line no longer

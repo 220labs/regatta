@@ -447,6 +447,23 @@ tr_ "$T/q57.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — 
 check "$(sh_ "$T/q57.jsonl" | grep -cF "$ASK")" 0 "paste ask: a quoted phrase names the pointer, never points"
 tr_ "$T/q58.jsonl" $'Built it.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — review the hook that refuses `the same paste` with no block'
 check "$(sh_ "$T/q58.jsonl" | grep -cF "$ASK")" 0 "  …a backticked one too"
+tr_ "$T/q59.jsonl" $'Built it.\n\nSAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste from my last message'
+check "$(sh_ "$T/q59.jsonl" | grep -cF "$ASK")" 1 "paste ask: a fixed WAITING FOR YOU line typed with no mark is judged by its kind"
+tr_ "$T/q60.jsonl" $'Built it.\n\n🛑 Waiting on you: re-run the same paste\n\n- [doc](/srv/x/a b.md)'
+check "$(sh_ "$T/q60.jsonl" | grep -cF "$ASK")" 1 "paste ask: a bulleted link, its path holding a space, is a link line after the 🛑 line"
+tr_ "$T/q61.jsonl" $'Built it.\n\n🛑 Waiting on you: the log is long; don\'t paste above 100 lines into the chat'
+check "$(sh_ "$T/q61.jsonl" | grep -cF "$ASK")" 0 "paste ask: \"paste above 100 lines\" is a quantity, no place"
+q62="$(python3 -c 'print("Built it.\n\n" + ",".join(["https://x"] * 24) + " x")')"
+tr_ "$T/q62.jsonl" "$q62"
+check "$(sh_ "$T/q62.jsonl" | grep -cF "$ASK")" 0 "paste ask: comma-joined URLs on the last line end at once (no backtracking)"
+tr_ "$T/q63.jsonl" $'Fixed the token.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — re-run the same paste.\n\n⏳ CI still running'
+check "$(sh_ "$T/q63.jsonl" | grep -cF "$ASK")" 1 "paste ask: a ⏳ note after the fixed 🛑 line is no ⏳ report"
+tr_ "$T/q64.jsonl" $'**Do this now:** re-run the same paste from my last message.\n\nI checked:\n✅ tests\n⏳ CI'
+check "$(sh_ "$T/q64.jsonl" | grep -cF "$ASK")" 1 "paste ask: a body checklist's ⏳ line is no ⏳ closing line"
+tr_ "$T/q65.jsonl" $'**Do this now:** re-run the same paste.\n\n⏳ CI is still running on the PR.\n\nAnything else: just ask.'
+check "$(sh_ "$T/q65.jsonl" | grep -cF "$ASK")" 1 "  …nor one with prose after it"
+tr_ "$T/q66.jsonl" $'Your step ran: the same paste started 40 runs.\n\n⏳ Waiting on the 40 runs, about 3 h.\n\n[regatta#1 (x)](https://github.com/o/r/pull/1)'
+check "$(sh_ "$T/q66.jsonl" | grep -cF "$ASK")" 0 "paste ask: a free-form ⏳ last line still reports with a link after it"
 tr2_() {  # tr2_ <file> <first message> <last message>: one turn, a tool round between its two messages
   python3 - "$@" <<'PY2'
 import json, sys

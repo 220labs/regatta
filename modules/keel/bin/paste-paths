@@ -3738,7 +3738,7 @@ INLINE_HEAD = "a command given inline only"
 # "re-run the same command", "the command above", "this paste") costs less than a reply blocked; under a ✅ or ⏳ closing line nothing
 # is judged, unlike the inline check: "the same paste started 40 runs" there is a report (q20, q24).
 PASTE_ASK = re.compile(r"\b(?:the|that|my)\s+(?:same|earlier|last|previous)\s+pastes?\b(?![-\u2010\u2011])"
-                       r"|(?<![-\u2010-\u2015\u2212/+\w])pastes?\s+(?:above|(?:from|in)\s+my\s+(?:last|earlier|previous)"
+                       r"|(?<![-\u2010-\u2015\u2212/+\w])pastes?\s+(?:above(?!\s+\d)|(?:from|in)\s+my\s+(?:last|earlier|previous)"
                        r"\s+(?:message|reply|answer|turn)s?)\b",
                        re.I)
 # "the copy and paste above", "a cut & paste", "the copy – paste": the verb pair as a noun, with its determiner, is no
@@ -3749,7 +3749,6 @@ COPY_BEFORE = re.compile(r"\b(?:the|a|that|this|your|my)\s+(?:copy|cut)\s*(?:(?:
 PASTE_ASK_HEAD = "a paste asked for with no block in the reply"
 
 
-LINKS_ONLY = re.compile(r"^(?:(?:\[[^\]]*\]\([^)\s]*\)|<?https?://\S+>?)[\s|·,—-]*)+$")
 QUOTED = re.compile(r'`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d')
 
 
@@ -3770,11 +3769,16 @@ def paste_ask_findings(text: str) -> list[str]:
     # free-form "⏳ Waiting on the runs" reports (its second round), unless the line ends a run of marked lines
     def typed(l: str) -> str:
         return l.strip().lstrip("*_")
-    closing = next((i for i in reversed(range(len(outside)))
-                    if typed(outside[i]).startswith(CLOSING_MARKS) and _common().closing_kind(outside[i])), None)
+    # a fixed line is found by its kind alone, as the core's ending() finds it: one typed with no mark still asks
+    # (the landing review's verifier: its pointer went unjudged, and the mark's correction is never re-checked)
+    closing = next((i for i in reversed(range(len(outside))) if _common().closing_kind(outside[i])), None)
     if closing is None:
+        # a link line is the core's (_LINK_RE, linear: the links-only pattern before it backtracked exponentially on
+        # comma-joined URLs, 15 of them 4 s, and missed a bulleted link or a path with a space), never a marked line
+        def link_line(l: str) -> bool:
+            return bool(_common()._LINK_RE.search(l)) and not typed(l).startswith(CLOSING_MARKS)
         last = next((i for i in reversed(range(len(outside)))
-                     if outside[i].strip() and not LINKS_ONLY.match(outside[i].strip())), None)
+                     if outside[i].strip() and not link_line(outside[i])), None)
         run = last is not None and last > 0 and typed(outside[last - 1]).startswith(CLOSING_MARKS)  # a checklist
         if last is not None and not run and typed(outside[last]).startswith(("🛑", "⏳")):
             closing = last
