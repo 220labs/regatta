@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
+  second token login on a scope node). A label another confidential scope's login names refuses the render.
+  `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),
+  else holds it off the node with an owed line, and names it in `FENCE_HOLD_UNBOUND` so node-up keeps it off its
+  fence where the handover does not stand. A scope node's existing `logins` key, ignored until now, is read from this
+  change: a scope node with none walks its scope's login alone, as before.
 - `pickup seed` judges only the branches its topic can clash with (`collect(..., only=)`), before the seed and
   when it reads back the branch it made, never the whole listing: on a repo of 802 branches and 318 worktrees each
   listing took minutes, so `dispatch --ship`'s 300 s seed timeout failed every seed (seed-fast, 2026-12-05). A

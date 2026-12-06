@@ -823,6 +823,13 @@ needs reconciliation; the rest of `up` still runs). `add --like` never copies qu
 writes that fence only when the node folder explicitly supplies it. Existing node fences stay in
 place until deliberately removed.
 
+A scope node walks its scope's `login` and the labels its node folder's `logins` key names beside it (the owner,
+2026-12-06); a label that is another confidential scope's login refuses the render. Such an extra login serves the
+node's open carried repos alone: `up` sends it only where the tenancy it hands over holds every repo of the scope by
+tenants that do not name it (`scope_extras`), else holds it off `--fence`, `--label` and `--mapped` with an owed line,
+and asks node-up (`FENCE_HOLD_UNBOUND`) to keep it off its fence where that handover does not stand on the node. A
+scope node with no `logins` key walks its scope's login alone, as before.
+
 The agy builder's fence reads the node owner's Antigravity verdict (dispatch-rc's
 `_publish_antigravity`), which needs an Antigravity row in the node's own walk, while
 the agy sign-in is the builder's, so no signed-in row carries one (node-agy-walk,
