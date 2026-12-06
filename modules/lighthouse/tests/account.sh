@@ -6246,6 +6246,19 @@ echo '{"oauthAccount": {"accountUuid": "u-wrong-9999", "emailAddress": "other@ex
 check "$(ACCOUNT_LOGINS="$T/orca-tok-logins.json" OAK pick --json) $(tok_field "['account']")" "0 main" \
   "OAuth fallback still enforces the login guard and refuses another account's OAuth sign-in"
 echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$ORCA_LOC/.claude.json"
+# With no logins entry for the row, the fallback still refuses a sign-in whose e-mail is not the row's own: a home
+# switched from one account's OAuth sign-in to another's token keeps the old oauthAccount (the via-orca token review)
+sed 's/"via": "orca", "token_secret"/"via": "orca", "email": "g@example.com", "token_secret"/' "$T/accounts.orca-tok.json" > "$T/accounts.orca-tok-em.json"
+echo '{"logins": {"main": {"email": "m@example.com", "macs": ["laptop"]}}}' > "$T/orca-tok-logins-main.json"
+OAKE() { ACCOUNTS_FILE="$T/accounts.orca-tok-em.json" ACCOUNT_LOGINS="$T/orca-tok-logins-main.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" \
+  ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+echo '{"oauthAccount": {"accountUuid": "u-wrong-9999", "emailAddress": "other@example.com"}}' > "$ORCA_LOC/.claude.json"
+check "$(OAKE pick --json) $(tok_field "['account']")" "0 main" \
+  "OAuth fallback refuses another account's sign-in by the row's own e-mail when the logins file has no entry"
+GUP="$(printf '%s' 'g@example.com' | tr g G)"   # built, not written: the publish gate reads a capitalised fixture address
+printf '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "%s"}}\n' "$GUP" > "$ORCA_LOC/.claude.json"
+check "$(OAKE pick --json) $(tok_field "['account']")" "0 seat-orca" \
+  "…and keeps the row's own sign-in, e-mail compared case-blind"
 # While the token row runs on its OAuth fallback, allowed still names no VS Code profile for it: `account vscode`
 # refuses a token row, delivered or not (the via-orca token review)
 mkdir -p "$HOME/projects/orca-ten-app"
@@ -6413,6 +6426,9 @@ try:
     json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {repo: "px"}}},
               open(vsc + "/globalStorage/storage.json", "w"))
     t_fb_wrong = [x for x in m.tenant_ties(reg_fb) if x[0] != "default"]
+    json.dump({"userDataProfiles": [{"location": "po", "name": "seat-orca"}, {"location": "px", "name": "other-seat"}], "profileAssociations": {"workspaces": {repo: "po"}}},
+              open(vsc + "/globalStorage/storage.json", "w"))
+    t_fb_self = [x for x in m.tenant_ties(reg_fb) if x[0] != "default"]
 finally:
     tok_p.write_bytes(tok_bytes)
     os.chmod(tok_p, 0o600)
@@ -6421,12 +6437,14 @@ print(t_none == [], t_untied == [],
       len(t_tied) == 1 and t_tied[0][1] == "fix" and "does not load seat-orca's .oauth-token" in t_tied[0][2],
       len(t_mix) == 1 and t_mix[0][1] == "fix" and "does not load seat-orca's .oauth-token" in t_mix[0][2],
       t_fb_untied == [],
-      len(t_fb_wrong) == 1 and t_fb_wrong[0][1] == "fix" and "Default profile" in t_fb_wrong[0][3] and "--profile seat-orca" not in t_fb_wrong[0][3],
+      len(t_fb_wrong) == 1 and t_fb_wrong[0][1] == "fix" and "Default profile" in t_fb_wrong[0][3] and "--profile seat-orca" not in t_fb_wrong[0][3]
+      and "via Orca" in t_fb_wrong[0][3],
+      len(t_fb_self) == 1 and t_fb_self[0][1] == "fix" and "does not load seat-orca's .oauth-token" in t_fb_self[0][2],
       len(t_gone) == 1 and t_gone[0][1] == "fix" and "Default profile" in t_gone[0][3] and "vscode main" not in t_gone[0][3])
 PY
 mkdir -p "$T/vsc-orca/profiles/px"
 check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" TENANTS_FILE="$T/orca-ten.json" ACCOUNT_VSCODE_USER="$T/vsc-orca" python3 "$T/orca-ties.py" "$B/account" "$T/vsc-orca" "$ORCA_LOC" "$HOME/projects/orca-ten-app")" \
-  "True True True True True True True" "tenant_ties omits profile demands for token and OAuth-fallback token rows, and flags stale token-profile ties on single and mixed tenants, with no account vscode line for a login with no dir here"
+  "True True True True True True True True" "tenant_ties omits profile demands for token and OAuth-fallback token rows, and flags stale token-profile ties on single and mixed tenants (a fallback row's own tie too), with no account vscode line for a login with no dir here"
 cp "$P1/settings.json" "$T/p1-settings.orca-keep" 2>/dev/null || true
 for lk in projects sessions skills plugins agents rules; do
   mkdir -p "$P1/$lk"

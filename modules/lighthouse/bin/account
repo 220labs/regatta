@@ -2456,6 +2456,13 @@ def token_oauth_fallback(a):
     if c is not None and c[0] == h:
         return c[1]
     v = bool(token_row(a) and token_secret_of(a) and not token_active(a) and oauth_signin_held(a))
+    if v:
+        # a home switched from one account's OAuth sign-in to another's token keeps the old oauthAccount (login_of's
+        # token branch drops it for that reason): never fall back onto a sign-in whose e-mail is not the row's
+        stored = (_stored_oauth_account(a) or {}).get("emailAddress")
+        want = row_email(a)
+        if isinstance(stored, str) and isinstance(want, str) and stored.strip().lower() != want.strip().lower():
+            v = False
     a["_tok_fallback"] = (h, v)
     return v
 
@@ -8743,8 +8750,9 @@ def tenant_ties(reg):
         if name == CLOSED:   # every clone would be "no login's": tenancy_state's one fix line says it
             continue
         all_rows = {a["label"]: a for a in reg["accounts"] if a.get("tenant") == name and a["enabled"] and a["provider"] == "claude"}
-        tok_rows = {l: a for l, a in all_rows.items() if uses_token_mode(a)}
-        rows = {l: a for l, a in all_rows.items() if not uses_token_mode(a)}
+        # by token_row, as routes_for: a token row is no VS Code profile's, delivered or still on its OAuth fallback
+        tok_rows = {l: a for l, a in all_rows.items() if token_row(a)}
+        rows = {l: a for l, a in all_rows.items() if not token_row(a)}
         logins = list(rows)
         non_tok = [l for l in logins if not token_row(rows[l])]
         # a glob by fnmatch on the key, as denied() reads it (`*` spans `/`), never Path.glob (review 2026-10-21)
