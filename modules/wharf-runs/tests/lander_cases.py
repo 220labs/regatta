@@ -3474,6 +3474,13 @@ sys.exit(int(os.environ.get("HANDOVER_READY_RC", "0")))
             git(wt, "update-ref", "-d", ref)
             with patch.object(br, "covers", return_value=(True, "covered")):
                 check(invoke(dry=True)[0], 0, "handover: a current logged skip rechecks coverage")
+                with open(os.environ["REVIEW_GATE_LOG"]) as f:
+                    logged = f.read()
+                with open(os.environ["REVIEW_GATE_LOG"], "w") as f:
+                    f.write('{"ts": "2026-12-0\n' + logged)
+                check(invoke(dry=True)[0], 0, "handover: a torn row of the shared review log leaves a valid skip readable")
+                with open(os.environ["REVIEW_GATE_LOG"], "w") as f:
+                    f.write(logged)
                 path = br.where(wt, "finish")[0]
                 real_read = type(path).read_text
 

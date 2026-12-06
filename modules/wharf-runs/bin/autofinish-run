@@ -6736,11 +6736,7 @@ def handover_review(t, st):
     # skipped() logs no head or session: bind its time and repo to this run, then ask covers again.
     rg = common.load_source("handover_review_gate", str(common.tool("review-gate")))
     started = datetime.datetime.fromisoformat(st["started"]).timestamp()
-    try:
-        with open(rg.log_path()) as f:
-            rows = [json.loads(line) for line in f if line.strip()]
-    except FileNotFoundError:
-        return "no finish review loop or logged skip for this run"
+    rows = br.jsonl(rg.log_path())   # a torn row of the shared log is skipped, as gate_heads reads it
     skip = any(isinstance(r, dict) and r.get("phase") == "finish" and r.get("branch") == t.branch
                and r.get("project") == t.repo and r.get("skipped")
                and os.path.realpath(r.get("repo") or "/") == os.path.realpath(t.path)
