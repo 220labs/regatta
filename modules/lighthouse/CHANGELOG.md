@@ -6,6 +6,7 @@
   `live`): true armed with a pass within the hour, false disarmed, null armed with no recent pass (a Mac just awake)
   or when keel does not answer. keel's host rule acts for a branch's run host only where the row says false, and
   hands the event to it otherwise (lookout-dead-host).
+- Mail custody guards include temporary client/token files in discovery and literal rules, for shared and confidential storage. Anchor Grep checks strip initial UTF-8 BOMs before detecting ignore-file negations, matching ripgrep; the existing denial matrix also covers temporary files and BOM-prefixed `.ignore`/`.rgignore` rules.
 - `drain plan --json` carries the backlog's room beside the plan (account-drain S6), never published: per account the
   week points its drain line leaves unspent at its recorded burn, the fleet's committed builds counted (a lend row only
   its held room, in its last 48 h), 0 for the primary, a report row, a registry `rules.drain` or `rules.overdraw`
@@ -39,6 +40,26 @@
   landings and owner classes (later openings comment on it; gated on `ops arm`, and an unarmed desk logs
   `would` and queues nothing). A pass's openings wait in `ops-recur-pending.jsonl` until recurrence drains them
   under `recur.lock`; a filing is looked up by its op before any POST, so a lost reply never files twice.
+- `secrets_guard` (comms S5): closed the remaining custody walk and bypass shapes (`anchor_logins`
+  now unions disk `<projects>/*/.regatta/comms*` globs with the registry so a torn registry drops
+  no anchor row; recursive readers with no path inside custody/anchor roots, `git clean -x`/`-X`,
+  `git add -f`, `git diff --no-index`, `git grep --no-index`/`--untracked`/`-f`, `pushd`/`popd`,
+  `env -C`, `xargs` pipelines (including `find ... | xargs` and `xargs ... <<<` here-strings),
+  `<<<` here-string execution, `.reg*` globs and Darwin APFS case variants stay refused), while Claude's own `Grep` without `glob` passes on a clean git anchor
+  root after an fsmonitor-safe, `GIT_*`-stripped verify that custody rows are untracked and
+  git-ignored with no ancestor `.ignore`/`.rgignore` `!` negations or `RIPGREP_CONFIG_PATH`
+  (`tests/hooks.sh`, `tests/parity.sh`; settles `[comms-anchor-walks]`). `bash_hit` runs origin/main's reader
+  beside the new parser and either one's denial stands, so no denial main had is lost (the parser alone passed
+  4,614 of main's 46,537 in a differential run of 95,625 generated commands, with the files and guarded walls; the
+  shared walker helpers are the floor's too, so the fence's grep `-E`/`--color` shapes were lost until the S5 landing
+  review kept rg's own value options to rg); git's custody reading (`git add -f`, `git clean -x`…) is the custody
+  wall's alone, every other wall keeping main's git; the anchor check matches ignore lines by exact case, as
+  ripgrep does, whatever `core.ignorecase` says, and refuses an anchor whose `.git` is a submodule's or a
+  separate-git-dir's gitfile or that holds a nested repo above a custody row (rg skips the exclude there); a here-string
+  that names a custody path stays refused, as main refused it. xargs's options are read as getopt reads them
+  (`-Ipath`, `-i`, `-0I{}`, `-J`), an `-a` file is judged where xargs runs, a chained xargs keeps the first one's
+  placeholder, git grep's `-3f` reads a file, a find's names count as handed to git, and an expanded xargs's
+  output reaches the next pipe (the build review's narrow round).
 - Held room (account-drain S4): `drain plan|apply|log`. The desk's `apply`, run by `ops sample` after `drain record`,
   publishes per account the held curve, burn rate, the fleet's committed runs and a backed-off drain_to (R15) at the
   hosts ref's root. A torn registry or no fresh sample publishes nothing. `account`'s `lend_bar` lends a lend row's held

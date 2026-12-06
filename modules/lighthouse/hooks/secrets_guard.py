@@ -155,6 +155,8 @@ PreToolUse payload into this one's and this answer into that CLI's (bin/vendor-h
 Fails open: an error in here lets the call through rather than blocking every tool in every
 session. Tests: tests/hooks.sh, "secrets_guard" and "the fence"; tests/parity.sh, each rule per CLI.
 """
+from __future__ import annotations
+
 import fnmatch
 import functools
 import glob
@@ -168,6 +170,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+DARWIN = sys.platform == "darwin"
+
+
+def _fold(path: str) -> str:
+    """macOS APFS is case-insensitive, so .REGATTA/COMMS.JSON opens .regatta/comms.json."""
+    return path.casefold() if DARWIN else path
 
 CONFIG = os.path.expanduser(os.environ.get("REGATTA_CONFIG") or os.path.join("~", ".config", "regatta"))
 
@@ -374,6 +383,8 @@ _RIG_STATE_PREFIXES = "|".join(dict.fromkeys([
 ]))
 MAIL_RIGS = ("gmail-rig", "outlook-rig")
 _MAIL_RIG = r"(?:gmail-rig|outlook-rig)/[^/\s'\"]+"
+_MAIL_CLIENT = r"(?:client\.json|\.client\.json\.[^/\s'\"]+\.tmp)"
+_MAIL_TOKEN = r"(?:token\.json|\.token\.json\.[^/\s'\"]+\.tmp)"
 _COMMS_STATE = r"comms/(?:[^/\s'\"]+/proposals\.json|salt)"
 _DISCORD_CHANNEL_DIRS = ([os.path.expanduser(os.environ["DISCORD_STATE_DIR"])]
                          if os.environ.get("DISCORD_STATE_DIR") else [])
@@ -384,21 +395,24 @@ _DISCORD_STATE_PREFIXES = "|".join(dict.fromkeys([
     r"\$\{?DISCORD_STATE_DIR(?::-[^}\s'\"]*)?\}?",
     *[re.escape(resolve(p)) for p in _DISCORD_CHANNEL_DIRS for resolve in (os.path.normpath, os.path.realpath)],
 ]))
+_CLI_FLAGS = re.IGNORECASE if DARWIN else 0
 CLI_LOGINS_LITERAL = re.compile(
     r"(?:^|/)(?:(?:\.claude[^/\s'\"]*|\$\{?CLAUDE_CONFIG_DIR\}?|claude-profiles/[^/\s'\"]+/home)/\.oauth-token"
     r"|(?:\.codex[^/\s'\"]*|\$\{?CODEX_HOME\}?|codex-accounts/[^/\s'\"]+/home)/auth\.json"
     r"|(?:\.gemini|\$\{?GEMINI_CLI_HOME\}?)/(?:[^\s'\"]*/)?(?:" + _AG_NAMES + r")"
     r"|(?:" + _DISCORD_STATE_PREFIXES + r")/\.env"
     r"|(?:" + _RIG_CFG_PREFIXES + r")/(?:discord-rig/bot\.json|telegram-rig/(?:" + _TG_CFG_NAMES + r")|"
-    + _MAIL_RIG + r"/client\.json|comms/book\.json)"
+    + _MAIL_RIG + r"/" + _MAIL_CLIENT + r"|comms/book\.json)"
     r"|(?:" + _RIG_STATE_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_STATE_NAMES + r")|"
-    + _MAIL_RIG + r"/token\.json|" + _COMMS_STATE + r")"
-    r"|\.regatta/(?:comms\.json|comms-state/(?:" + _MAIL_RIG + r"/(?:client|token)\.json|"
-    + _COMMS_STATE + r")))(?=$|[\s'\"])"
+    + _MAIL_RIG + r"/" + _MAIL_TOKEN + r"|" + _COMMS_STATE + r")"
+    r"|\.regatta/(?:comms\.json|comms-state/(?:" + _MAIL_RIG + r"/(?:" + _MAIL_CLIENT + r"|" + _MAIL_TOKEN + r")|"
+    + _COMMS_STATE + r")))(?=$|[\s'\"])",
+    _CLI_FLAGS,
 )
 CLI_LOGINS_CANDIDATE = re.compile(
     r"[^\s'\"()\[\]{},;=<>|&`]*(?:\.oauth-token|auth\.json|" + _AG_NAMES + "|" + _TG_CFG_NAMES + "|" + _TG_STATE_NAMES
-    + r"|\.env|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*"
+    + r"|\.env|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*",
+    _CLI_FLAGS,
 )
 CLI_LOGINS_REASON = ("⛔ {what}: a coding CLI's own login (Claude's .oauth-token, Codex's auth.json, Antigravity's oauth_creds.json and token files, "
                      "telegram-rig's bot.json, api.json and user.session), discord-rig's bot.json or the Discord channel's .env, a mail rig's client or token, "
@@ -478,8 +492,7 @@ def cli_logins():
         files.append(os.path.join(cfg, "discord-rig", "bot.json"))
         files += [os.path.join(cfg, "telegram-rig", n) for n in TG_CONFIG_LOGINS]
         files += [os.path.join(cfg, "comms", "book.json")]
-        for rig in MAIL_RIGS:
-            files += glob.glob(os.path.join(glob.escape(cfg), rig, "*", "client.json"))
+        files += _mail_logins(cfg, "client.json")
     for st in {_regatta_state()} | {os.path.join(h, ".local", "state", "regatta") for h in own_homes()}:
         files += [os.path.join(st, "telegram-rig", n) for n in TG_STATE_LOGINS]
         files += comms_state_logins(st)
@@ -487,43 +500,76 @@ def cli_logins():
     return sorted({os.path.realpath(f) for f in files if os.path.lexists(f)})
 
 
-def anchor_logins() -> list:
-    """Each confidential scope's anchor custody files, real paths. The book's anchor is the FIRST member,
-    even when it is not cloned. Inside sessions also need these rows: the scope fence deliberately opens
-    their own scope to them. An error reading one scope drops that scope's rows alone, never another's
-    or the guard's other walls (the S4 landing review: a NUL in a member name raised here and the hook's
-    fail-open handler let a `_secrets` read through)."""
+def _anchor_dir_rows(base: str) -> list:
+    """Custody file candidates inside one `<anchor>/.regatta/comms-state` root."""
+    rows = comms_state_logins(base) + [os.path.join(os.path.dirname(base), "comms.json")]
+    rows += _mail_logins(base, "client.json")
+    return rows
+
+
+def _anchor_roots(projects: Path, proj_bases: list) -> list:
+    """Candidate anchor checkout roots from the registry unioned with disk `.regatta` globs."""
+    roots, seen = [], set()
+
+    def add(p: Path) -> None:
+        k = str(p)
+        if k not in seen:
+            seen.add(k)
+            roots.append(p)
+
     try:
         repos, scopes = _registry()
-        projects = _path_key("projects", Path.home() / "projects")
-    except Exception:   # cq: broad-except any failure drops only these rows
-        return []
-    out = []
-    for sc in scopes.values():
+        for sc in scopes.values():
+            try:
+                if isinstance(sc, dict) and sc.get("confidential") is True:
+                    members = _members(sc, repos)
+                    if members:
+                        add(projects / members[0])
+            except Exception:   # cq: broad-except one scope's failure drops only its rows
+                continue
+    except Exception:   # cq: broad-except torn registry keeps disk globs below
+        repos, scopes = {}, {}
+    for base_dir in proj_bases:
         try:
-            if not isinstance(sc, dict) or sc.get("confidential") is not True:
-                continue
-            members = _members(sc, repos)
-            if not members:
-                continue
-            base = projects / members[0] / ".regatta" / "comms-state"
-            rows = comms_state_logins(str(base)) + [str(base.parent / "comms.json")]
-            for rig in MAIL_RIGS:
-                rows += glob.glob(os.path.join(glob.escape(str(base)), rig, "*", "client.json"))
-            out += [os.path.realpath(f) for f in rows if os.path.lexists(f)]
-        except Exception:   # cq: broad-except one scope's failure drops only its rows
+            esc = glob.escape(str(base_dir))
+            for reg in glob.glob(os.path.join(esc, "*", ".regatta")) + glob.glob(os.path.join(esc, "*", "*", ".regatta")):
+                add(Path(reg).parent)
+        except Exception:   # cq: broad-except unreadable projects dir skips its glob
             continue
-    return out
+    return roots
+
+
+def anchor_logins() -> list:
+    """Each confidential scope's anchor custody files, real paths. Unions registry rows with
+    `<projects>/*/.regatta` globs so a torn registry never drops existing anchor rows (comms-anchor-walks)."""
+    try:
+        projects = _path_key("projects", Path.home() / "projects")
+    except Exception:   # cq: broad-except unreadable projects key falls back to default home
+        projects = Path.home() / "projects"
+    proj_bases = [projects] + [Path(h) / "projects" for h in own_homes() if Path(h) / "projects" != projects]
+    out = []
+    for root in _anchor_roots(projects, proj_bases):
+        try:
+            rows = _anchor_dir_rows(str(root / ".regatta" / "comms-state"))
+            out += [os.path.realpath(f) for f in rows if os.path.lexists(f)]
+        except Exception:   # cq: broad-except one anchor's failure drops only its rows
+            continue
+    return list(dict.fromkeys(out))
+
+def _mail_logins(base: str, name: str) -> list:
+    return [p for rig in MAIL_RIGS for pattern in (name, f".{name}.*.tmp")
+            for p in glob.glob(os.path.join(glob.escape(base), rig, "*", pattern))]
+
 
 def comms_state_logins(state: str) -> list:
     """Mail credentials and contact data in either the state dir or a scope's own state root."""
     return ([os.path.join(state, "comms", "salt")]
             + glob.glob(os.path.join(glob.escape(state), "comms", "*", "proposals.json"))
-            + [p for rig in MAIL_RIGS for p in glob.glob(os.path.join(glob.escape(state), rig, "*", "token.json"))])
+            + _mail_logins(state, "token.json"))
 
 
-def cli_logins_rules():
-    return Rules(cli_logins(), CLI_LOGINS_LITERAL, CLI_LOGINS_CANDIDATE, HARMLESS, files=True)
+def cli_logins_rules() -> Rules:
+    return Rules(cli_logins(), CLI_LOGINS_LITERAL, CLI_LOGINS_CANDIDATE, HARMLESS, files=True, anchor_grep=True, custody_git=True)
 
 
 CLI_HOOKS_REASON = ("⛔ {tool} of {path} is refused: a coding CLI's own hooks and trust file hold the entries that "
@@ -545,10 +591,19 @@ class Rules:
     the fence only — whether a command after a `cd` into a folder counts as touching it, git
     judged by the tree it runs in and a grep's pattern taken as text."""
 
-    def __init__(self, dirs, literal, candidate, harmless, fence=False, files=False):
+    def __init__(self, dirs: list, literal: object, candidate: object, harmless: set,
+                 fence: bool = False, files: bool = False, anchor_grep: bool = False,
+                 custody_git: bool = False) -> None:
         self.dirs, self.literal, self.candidate, self.harmless, self.fence = dirs, literal, candidate, harmless, fence
         self.files = files   # the wall's entries are files (the CLI logins): a word the shell expands is judged by its matches
+        self.anchor_grep = anchor_grep
+        # git's own walks (`add -f`, `clean -x`, `diff --no-index`…) judged against the wall: the custody
+        # wall's alone; every other wall keeps main's reading of git (the bulletin's tracked file, the
+        # guarded and secrets dirs; comms-s5's landing review)
+        self.custody_git = custody_git
         self.present = [d for d in dirs if os.path.lexists(d)] if fence else dirs
+        self.dirs_cmp = [_fold(d) for d in dirs]
+        self.present_cmp = [_fold(d) for d in self.present]
 
 
 def resolve(path, cwd, follow=True):
@@ -560,40 +615,90 @@ def resolve(path, cwd, follow=True):
     return os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
 
 
-def inside(path, cwd, r, follow=True):
+def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
     if not path:
         return False
     if r.literal and r.literal.search(path):
         return True
     if r.files and any(c in path for c in "*?["):   # `cat ~/.codex/auth*`: each match judged, the file itself included
-        if any(resolve(hit, cwd, follow) in r.dirs for hit in expand(path, cwd)):
+        if any(_fold(resolve(hit, cwd, follow)) in r.dirs_cmp for hit in expand(path, cwd)):
             return True
     if r.fence and any(c in path for c in "*?["):   # a word the shell expands: `cat <projects>/*/memory/x.md`
         # a match below a fenced folder; the folder's own name is a name, as glob_reaches() lets a Glob
         # of the repos' names pass (`ls -d <projects>/*`, `for r in <projects>/*/`); a walker counts it (fence_hit)
         for hit in expand(path, cwd):
-            if any(x.startswith(d + os.sep) for x in (resolve(hit, cwd, follow),) for d in r.dirs):
+            x = _fold(resolve(hit, cwd, follow))
+            if any(x.startswith(d + os.sep) for d in r.dirs_cmp):
                 return True
     p = resolve(path, cwd, follow)
     # A relative filename is still closed before creation, when discovery has no entry for it.
     if r.files and r.literal and r.literal.search(p):
         return True
-    return any(p == d or p.startswith(d + os.sep) for d in r.dirs)
+    fp = _fold(p)
+    return any(fp == d or fp.startswith(d + os.sep) for d in r.dirs_cmp)
 
 
-def holds(path, cwd, r):
-    """path is a folder one of the rules' folders sits somewhere under. The fence counts only the
-    folders this Mac has: a scope's checkout on another Mac leaves `find <projects>` alone here."""
-    p = resolve(path, cwd)
-    return any(d.startswith(p.rstrip(os.sep) + os.sep) for d in (r.present if r.fence else r.dirs))
+def holds(path: str, cwd: str, r: Rules) -> bool:
+    """path (or glob's matches) is a folder one of the rules' folders sits somewhere under."""
+    targets = expand(path, cwd) if any(c in path for c in "*?[") else [path]
+    pool = r.present_cmp if r.fence else r.dirs_cmp
+    for target in targets:
+        p = _fold(resolve(target, cwd)).rstrip(os.sep) + os.sep
+        if any(d.startswith(p) for d in pool):
+            return True
+    return False
 
 
-def expand(word, cwd):
+def _iglob_icase(pat: str) -> list:
+    """Case-insensitive glob fallback on APFS where glob.iglob returns [] for `.REG*`."""
+    if not DARWIN:
+        return []
+    need_dir = pat.endswith(os.sep)
+    head, parts = ("/", pat.lstrip("/").split("/")) if pat.startswith("/") else (".", pat.split("/"))
+    dirs = [head]
+    for part in parts:
+        if not part or part == ".":
+            continue
+        nxt, low, has_glob = [], part.casefold(), any(c in part for c in "*?[")
+        for d in dirs:
+            if part == "..":
+                nxt.append(os.path.join(d, ".."))
+                continue
+            try:
+                with os.scandir(d or ".") as it:
+                    for ent in it:
+                        match = fnmatch.fnmatchcase(ent.name.casefold(), low) if has_glob else ent.name.casefold() == low
+                        if match:
+                            nxt.append(os.path.join(d, ent.name))
+            except OSError:
+                continue
+            if len(nxt) >= 2000:
+                break
+        dirs = nxt[:2000]
+        if not dirs:
+            return []
+    return [d + os.sep for d in dirs if os.path.isdir(d)] if need_dir else dirs
+
+
+def expand(word: str, cwd: str) -> list:
     """The shell's matches of a word with `*?[` (at most 2000), else the word itself."""
     if not any(c in word for c in "*?["):
         return [word]
     e = os.path.expanduser(os.path.expandvars(word))
-    return list(itertools.islice(glob.iglob(e if os.path.isabs(e) else os.path.join(cwd, e)), 2000)) or [word]
+    pat = e if os.path.isabs(e) else os.path.join(cwd, e)
+    hits = list(itertools.islice(glob.iglob(pat), 2000))
+    if DARWIN:
+        seen = {_fold(os.path.abspath(h)) for h in hits}
+        for h in _iglob_icase(pat):
+            if len(hits) >= 2000:
+                break
+            k = _fold(os.path.abspath(h))
+            if k not in seen:
+                seen.add(k)
+                hits.append(h)
+    else:
+        hits = hits or _iglob_icase(pat)
+    return hits or [word]
 
 
 class _Quoted(str):
@@ -739,7 +844,7 @@ def code_hit(verb, code, cwd, r, depth):
     """A heredoc body or `-c` string: shell code is judged as a command, other code by the
     paths it names."""
     if verb in SHELL:
-        return bash_hit(code, cwd, r, depth + 1) if depth < 3 else None
+        return _parsed_bash_hit(code, cwd, r, depth + 1) if depth < 3 else None
     if r.files:
         # A file wall judges all code text, comments included, without parsing a language.
         # Code punctuation can end a path; an absolute path may start anywhere in code.
@@ -773,7 +878,7 @@ GIT_TREE_OPTS = ("-C", "--git-dir", "--work-tree")
 # A grep option that carries the pattern, so the first word is a file: `-e x`, `-ex`, `-rnex`,
 # `--regexp=x`, `-f list`; and rg's that take none at all (`rg --files <dir>` lists a tree).
 GREP_PATTERN_OPT = re.compile(r"^(-[A-Za-z0-9]*[ef]|--regexp(=|$)|--file(=|$))")
-GREP_NO_PATTERN = {"--files", "--type-list"}
+GREP_NO_PATTERN = {"--files", "--type-list", "--version", "-V", "--help"}
 # The greps that recurse with no -r, and read the cwd when given no path.
 WALKS_BY_DEFAULT = {"rg", "ag", "ack"}
 # Walkers that walk the cwd when handed no path (find on macOS needs one).
@@ -781,10 +886,26 @@ CWD_WALKERS = {"grep", "egrep", "fgrep", "ls", "du", "tree"} | WALKS_BY_DEFAULT
 # Copiers walk their sources, never their target (`cp x <projects>/` copies one file in).
 COPIERS = {"cp", "ditto", "rsync", "scp"}
 RECURSE_FLAG = re.compile(r"^(-[A-Za-z0-9]*[rR]|--recursive$|--dereference-recursive$|--directories=recurse$)")
-# Options whose value is the next word, not a path: rg's and grep's globs, types, counts, context.
+# Options whose value is the next word, not a path, for every grep-family walker: main's set alone.
+# A word skipped here is never judged as a walked folder, so an option that takes no value in some
+# walker (grep's `-E`, `--color`, `--context`; ag's and ack's `--color`) must never join it: it would
+# swallow the pattern and the folder after it with it (comms-s5's landing review).
 WALK_VALUE_OPTS = {"-g", "--glob", "--iglob", "-t", "-T", "--type", "--type-not", "--include", "--exclude",
                    "--exclude-dir", "-f", "--file", "--ignore-file", "-m", "--max-count", "-A", "-B", "-C",
                    "-e", "--regexp", "--max-depth", "-d"}
+# rg's further options whose value is the next word; skipped only when the verb is rg.
+RG_VALUE_OPTS = {
+    "--type-add", "--type-clear", "--exclude-from", "--context", "-j", "--threads", "-M", "--max-columns",
+    "--max-filesize", "--binary-files", "-D", "--devices", "--directories", "--color", "--colour",
+    "--context-separator", "--field-context-separator", "--field-match-separator", "--path-separator",
+    "-E", "--encoding", "--engine", "--hostname-bin", "--pre", "--pre-glob", "--replace", "--sort",
+    "--sortr", "--colors", "--label",
+}
+
+
+def _walk_value_opt(verb: str, w: str) -> bool:
+    """`w` takes the next word as its value in `verb`."""
+    return w in WALK_VALUE_OPTS or (verb == "rg" and (w in RG_VALUE_OPTS or w == "-r"))
 
 
 def fence_walks(verb, opts):
@@ -798,9 +919,81 @@ def fence_walks(verb, opts):
     return verb in {"find", "du", "tree", "tar", "zip", "ditto", "rsync", "scp"}   # rg, ag, ack: unless they read a pipe
 
 
-def walk_paths(verb, rest):
-    """The words a walker walks: find's before its expression, else every word that is not an
-    option or an option's value."""
+def _tar_members(rest: list, cmd_cwd: str) -> tuple[list[tuple[str, str]], list[str], list[tuple[str, str]], list[str]]:
+    """Parse `tar` args, tracking `-C`/`--directory`, `-f`/bundled `-*f` archives and `-T`/`-X` lists."""
+    members, archives, list_files, dirs = [], [], [], []
+    active, stop_opts, expect = cmd_cwd, False, ""
+    for w in rest:
+        if expect:
+            if expect == "dir":
+                active = resolve(w, active)
+                dirs.append(active)
+            elif expect == "arch":
+                archives.append(w)
+            elif expect == "list":
+                list_files.append((w, active))
+            expect = ""
+            continue
+        if stop_opts:
+            members.append((w, active))
+            continue
+        if w == "--":
+            stop_opts = True
+        elif w in ("-C", "--directory"):
+            expect = "dir"
+        elif w.startswith("--directory="):
+            active = resolve(w.split("=", 1)[1], active)
+            dirs.append(active)
+        elif w.startswith("-C") and len(w) > 2:
+            active = resolve(w[2:], active)
+            dirs.append(active)
+        elif w in ("-T", "--files-from", "-X", "--exclude-from"):
+            expect = "list"
+        elif w.startswith(("--files-from=", "--exclude-from=")):
+            list_files.append((w.split("=", 1)[1], active))
+        elif w.startswith(("-T", "-X")) and len(w) > 2:
+            list_files.append((w[2:], active))
+        elif w in ("-f", "--file"):
+            expect = "arch"
+        elif w.startswith("--file="):
+            archives.append(w.split("=", 1)[1])
+        elif w.startswith("-") and not w.startswith("--") and "f" in w[1:]:
+            fi = w.index("f", 1)
+            if fi == len(w) - 1:
+                expect = "arch"
+            else:
+                archives.append(w[fi + 1:])
+        elif not w.startswith("-"):
+            members.append((w, active))
+    return members, archives, list_files, dirs
+
+
+def _tar_hit(rest: list, cmd_cwd: str, r: Rules) -> str | None:
+    """Deny `tar` reading or archiving protected paths under any active `-C`/`--directory`."""
+    members, archives, list_files, dirs = _tar_members(rest, cmd_cwd)
+    for af in archives:
+        if inside(af, cmd_cwd, r):
+            return f"`tar` on {af}"
+    for lf, lcwd in list_files:
+        if inside(lf, cmd_cwd, r) or inside(lf, lcwd, r):
+            return f"`tar -T` reading {lf}"
+    for d in dirs:
+        if inside(d, d, r):
+            return f"`tar -C` into {d}"
+    for m, mcwd in members:
+        items = expand(m, mcwd) if any(c in m for c in "*?[") else [m]
+        for item in items:
+            if inside(item, mcwd, r) or holds(item, mcwd, r):
+                return f"`tar` over {m}, which holds the folder" if holds(item, mcwd, r) and not inside(item, mcwd, r) else f"`tar` reading {m}"
+    if dirs and not members and not list_files:
+        for d in dirs:
+            if holds(d, d, r):
+                return f"`tar` over {d}, which holds the folder"
+    return None
+
+
+def walk_paths(verb: str, rest: list) -> list:
+    """The words a walker walks: find's before its expression, else every non-option, non-value word."""
     if verb == "find":
         out = []
         for w in rest:
@@ -809,11 +1002,17 @@ def walk_paths(verb, rest):
             if not w.startswith("-"):
                 out.append(w)
         return out
-    out, skip = [], False
+    if verb == "tar":
+        return [m for m, _ in _tar_members(rest, ".")[0]]
+    out, skip, stop_opts = [], False, False
     for w in rest:
         if skip:
             skip = False
-        elif w in WALK_VALUE_OPTS:
+        elif stop_opts:
+            out.append(w)
+        elif w == "--":
+            stop_opts = True
+        elif _walk_value_opt(verb, w) or (verb in ("grep", "egrep", "fgrep", "rg") and re.match(r"^-[A-Za-z0-9]*[ef]$", w)):
             skip = True
         elif not w.startswith("-"):
             out.append(w)
@@ -845,6 +1044,8 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
         trees += [w.split("=", 1)[1] for w in rest if w.startswith(("--git-dir=", "--work-tree=", "--output="))]
         if GIT_READS_PATHS & set(args[:1] + [a for a in args[:3] if a in GIT_READS_PATHS]):
             trees += [a for a in args[1:] if a not in GIT_READS_PATHS]
+        if "grep" in args[:3] and ("--no-index" in rest or "--untracked" in rest):
+            trees += [a for a in args if a != "grep"]
         hit = next((t for t in trees for m in expand(t, cwd) if inside(m, cwd, r)), None) or (cwd if inside(cwd, cwd, r) else None)
         return (f"`git` in {hit}" if hit else ""), args
     if verb not in r.harmless and inside(cwd, cwd, r):
@@ -859,6 +1060,11 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
     walks = fence_walks(verb, opts) or (verb in WALKS_BY_DEFAULT and not piped and "-" not in rest
                                         and not NO_WALK & set(opts))
     if walks or (verb == "ls" and not any(re.match(r"^-[A-Za-z0-9]*d", o) for o in opts)):
+        if verb == "tar":
+            thit = _tar_hit(rest, cwd, r)
+            if thit:
+                return thit, args
+            return None, args
         # an option's value (`-g '*.md'`, `-m 5`, `-e x`) is no path: the walked folders are the
         # words that exist, each glob expanded, a copier's sources only; none, and a walker that
         # defaults to it walks the cwd
@@ -898,10 +1104,542 @@ def _exec_harmless(rest, harmless):
     return True
 
 
-def bash_hit(cmd, cwd, r, depth=0):
-    """What the command would read or write in the rules' folders, or None."""
+def _step_dir_cmd(verb: str, args: list, cwd: str, stack: list, r: Rules) -> tuple:
+    """Update tracked cwd and directory stack for cd, pushd and popd."""
+    if verb not in ("cd", "pushd", "popd"):
+        return False, cwd
+    if verb == "popd":
+        return True, (stack.pop() if stack else cwd)
+    if not args:
+        if verb == "pushd":
+            if not stack:
+                return True, cwd
+            nxt = stack.pop()
+            stack.append(cwd)
+            return True, nxt
+        return True, os.path.expanduser("~")
+    if verb == "pushd":
+        stack.append(cwd)
+    target = expand(args[0], cwd)[0] if (r.fence or r.files) else args[0]
+    return True, resolve(target, cwd)
+
+
+def _unwrap_env(words: list, cmd_cwd: str, r: Rules) -> tuple:
+    """Strip `env` and its flags (-C, -u, -i, -S, VAR=VAL), returning (remaining words, updated cwd)."""
+    words = words[1:]
+    while words:
+        w = words[0]
+        if w == "--":
+            words = words[1:]
+            break
+        if w in ("-i", "--ignore-environment", "-0", "--null", "-v", "--debug"):
+            words = words[1:]
+        elif w in ("-C", "--chdir") and len(words) > 1:
+            cmd_cwd = resolve(words[1], cmd_cwd)
+            words = words[2:]
+        elif w.startswith("--chdir="):
+            cmd_cwd = resolve(w.split("=", 1)[1], cmd_cwd)
+            words = words[1:]
+        elif w.startswith("-C") and len(w) > 2:
+            cmd_cwd = resolve(w[2:], cmd_cwd)
+            words = words[1:]
+        elif w in ("-u", "--unset") and len(words) > 1:
+            words = words[2:]
+        elif w.startswith("--unset=") or (w.startswith("-u") and len(w) > 2):
+            words = words[1:]
+        elif w in ("-S", "--split-string") and len(words) > 1:
+            try:
+                split = shlex.split(words[1])
+            except ValueError:
+                split = words[1].split()
+            words = split + words[2:]
+        elif w.startswith("--split-string="):
+            spec = w.split("=", 1)[1]
+            try:
+                split = shlex.split(spec)
+            except ValueError:
+                split = spec.split()
+            words = split + words[1:]
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            m = re.match(r"^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$", w)
+            if r.fence and m and inside(m.group(2), cmd_cwd, r):
+                return words, cmd_cwd
+            words = words[1:]
+        elif w.startswith("-"):
+            words = words[1:]
+        else:
+            break
+    return words, cmd_cwd
+
+
+# xargs' short options, GNU's and BSD's together, read as getopt reads a word: left to right, and the first option
+# that takes a value ends the word, its value the rest of the word or else the next word (`-0I{}`, `-rI{}`, `-Ipath`:
+# the `a` in `path` is I's value, never `-a`; the narrow round's findings 1, 2 and 5, comms S5). GNU's `-e`, `-i`
+# and `-l` take an optional value, attached only; `-i` alone is `-I {}`.
+_XARGS_VALUE = frozenset("adEIJLnPRSs")
+_XARGS_OPTIONAL = frozenset("eil")
+_XARGS_LONG = ("arg-file", "delimiter", "eof", "exit", "interactive", "max-args", "max-chars", "max-lines",
+               "max-procs", "no-run-if-empty", "null", "open-tty", "process-slot-var", "replace", "show-limits",
+               "verbose", "version", "help")
+_XARGS_LONG_VALUE = frozenset({"arg-file", "delimiter", "max-args", "max-chars", "max-procs", "process-slot-var"})
+
+
+def _unwrap_xargs(words: list) -> tuple:
+    """Strip `xargs` and its options, returning (remaining words, -a files, the replacement string or "").
+    getopt takes a long option's unambiguous prefix (`--arg=F`); an ambiguous one is read as each name it could be."""
+    words, arg_files, repl = words[1:], [], ""
+    while words:
+        w, take = words[0], 1
+        if w == "--":
+            words = words[1:]
+            break
+        if not w.startswith("-") or w == "-":
+            break
+        if w.startswith("--"):
+            name, eq, val = w[2:].partition("=")
+            names = [n for n in _XARGS_LONG if n.startswith(name)]
+            if not eq and set(names) & _XARGS_LONG_VALUE and len(words) > 1:
+                val, take = words[1], 2
+            if "arg-file" in names and (eq or take == 2):
+                arg_files.append(val)
+            if "replace" in names:
+                repl = val or "{}"
+        else:
+            for i, c in enumerate(w[1:], 1):
+                if c in _XARGS_VALUE:
+                    val = w[i + 1:]
+                    if not val and len(words) > 1:
+                        val, take = words[1], 2
+                    if c == "a" and val:
+                        arg_files.append(val)
+                    elif c in "IJ" and val:
+                        repl = val
+                    break
+                if c in _XARGS_OPTIONAL:
+                    if c == "i":
+                        repl = w[i + 1:] or "{}"
+                    break
+        words = words[take:]
+    return words, arg_files, repl
+
+
+def _unwrap_cmd(words: list, cwd: str, r: Rules) -> tuple:
+    """Consume assignments and wrappers (`env`, `xargs`, `timeout`, `nice`, `sudo`, etc.) before verb.
+    Each `xargs -a` file comes back with the cwd that xargs opens it in: a later `env -C` moves only the
+    command (`xargs -a held.dat env -C /tmp cat`, which main denied; findings 4 and 9). The first xargs's words,
+    cwd and replacement string come back together: it is the one a pipe or here-string feeds, and a chained
+    xargs's own `-I` never names its placeholder (finding 2)."""
+    cmd_cwd, via_xargs, arg_files, repl, xwords, xcwd = cwd, False, [], "", [], cwd
+    while words:
+        w = words[0]
+        m = re.match(r"^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$", w)
+        if m:
+            if r.fence and inside(m.group(2), cmd_cwd, r):
+                return words, cmd_cwd, via_xargs, arg_files, repl, xwords, xcwd, f"`git` in {m.group(2)}"
+            words = words[1:]
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or (r.fence and w in KEYWORDS):
+            words = words[1:]
+            continue
+        b = os.path.basename(w)
+        if b == "env":
+            words, cmd_cwd = _unwrap_env(words, cmd_cwd, r)
+        elif b == "xargs":
+            words, af, xr = _unwrap_xargs(words)
+            arg_files += [(a, cmd_cwd) for a in af]
+            if not via_xargs:
+                xwords, xcwd, repl = list(words), cmd_cwd, xr
+            via_xargs = True
+        elif b == "timeout":
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in ("-k", "-s", "--kill-after", "--signal") and len(words) > 1 else words[1:]
+            if words and not words[0].startswith("-"):
+                words = words[1:]
+        elif b == "nice":
+            words = words[1:]
+            if words and words[0] in ("-n", "--adjustment") and len(words) > 1:
+                words = words[2:]
+            elif words and (words[0].startswith("--adjustment=") or re.match(r"^-\d+$", words[0])):
+                words = words[1:]
+        elif b == "sudo":
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in ("-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U") and len(words) > 1 else words[1:]
+        elif b == "command":
+            words = words[1:]
+            if words and any(re.match(r"^-[pvV]+$", x) and ("v" in x or "V" in x) for x in words[:2]):
+                return [], cmd_cwd, via_xargs, arg_files, repl, xwords, xcwd, None
+            while words and words[0] == "-p":
+                words = words[1:]
+        elif w in WRAPPERS or b in WRAPPERS:
+            words = words[1:]
+        else:
+            break
+    return words, cmd_cwd, via_xargs, arg_files, repl, xwords, xcwd, None
+
+
+def _git_clean_env(rp: str, *, ceiling: bool = True) -> dict:
+    """Clean env for git inspection: strips all GIT_* vars and optionally sets ceiling above rp."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if ceiling:
+        parent = os.path.dirname(os.path.realpath(rp))
+        if parent:
+            env["GIT_CEILING_DIRECTORIES"] = parent
+    return env
+
+
+def _git_clean_run(args: list, rp: str, stdin_bytes: bytes | None = None, *, ceiling: bool = True) -> subprocess.CompletedProcess | None:
+    """Run git in rp with hooks, fsmonitor and custom excludes disabled; ignore lines matched by
+    exact case, as ripgrep matches them (a repo's core.ignorecase would let a miscased line pass)."""
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=", "-c", "core.ignorecase=false", "-C", rp] + args
+    try:
+        return subprocess.run(cmd, input=stdin_bytes, capture_output=True, env=_git_clean_env(rp, ceiling=ceiling), timeout=5)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _held_rows_under(rp: str, r: Rules) -> list:
+    """Target rows in r.dirs strictly inside resolved directory rp."""
+    prefix = _fold(resolve(rp, os.sep if os.path.isabs(rp) else ".")).rstrip(os.sep) + os.sep
+    return [d for d in r.dirs if _fold(d).startswith(prefix)]
+
+
+def _has_unignored_custody(target: str, cwd: str, r: Rules) -> bool:
+    """True when target holds custody files that are tracked or not gitignored in its repo."""
+    rp = resolve(target, cwd)
+    held = _held_rows_under(rp, r)
+    if not held:
+        return False
+    top_r = _git_clean_run(["rev-parse", "--show-toplevel"], rp, ceiling=False)
+    if top_r is None or top_r.returncode != 0:
+        return False
+    real_top = os.path.realpath(top_r.stdout.decode("utf-8", "replace").strip())
+    rels = []
+    for d in held:
+        try:
+            rel = os.path.relpath(d, real_top).replace(os.sep, "/")
+        except ValueError:
+            return True
+        if rel.startswith(".."):
+            return True
+        rels.append(rel)
+    ls = _git_clean_run(["ls-files", "--cached", "-z"], real_top)
+    if ls is None or ls.returncode != 0:
+        return True
+    want_rels = {_fold(s) for s in rels}
+    for entry in ls.stdout.split(b"\0"):
+        if entry and _fold(entry.decode("utf-8", "replace").rstrip("/")) in want_rels:
+            return True
+    ci = _git_clean_run(["check-ignore", "-z", "--stdin"], real_top, b"".join(s.encode("utf-8") + b"\0" for s in rels))
+    if ci is None or ci.returncode != 0:
+        return True
+    ignored = {_fold(x.decode("utf-8", "replace")) for x in ci.stdout.split(b"\0") if x}
+    return not want_rels.issubset(ignored)
+
+
+def _split_git_args(rest: list, cwd: str, r: Rules) -> tuple:
+    """Parse git global options (-C, --work-tree, --git-dir) and subcommand options/args."""
+    git_cwd, i = cwd, 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "-C" and i + 1 < len(rest):
+            git_cwd, i = resolve(rest[i + 1], git_cwd), i + 2
+        elif w.startswith("-C") and len(w) > 2:
+            git_cwd, i = resolve(w[2:], git_cwd), i + 1
+        elif w in ("--work-tree", "--git-dir") and i + 1 < len(rest):
+            if w == "--work-tree":
+                git_cwd = resolve(rest[i + 1], git_cwd)
+            elif inside(rest[i + 1], git_cwd, r):
+                return "", git_cwd, [], [], [], f"`git` in {rest[i + 1]}"
+            i += 2
+        elif w.startswith("--work-tree="):
+            git_cwd, i = resolve(w.split("=", 1)[1], git_cwd), i + 1
+        elif w.startswith("--git-dir="):
+            val = w.split("=", 1)[1]
+            if inside(val, git_cwd, r):
+                return "", git_cwd, [], [], [], f"`git` in {val}"
+            i += 1
+        elif w in ("-c", "--exec-path", "--namespace", "--super-prefix") and i + 1 < len(rest):
+            i += 2
+        elif w.startswith("-"):
+            i += 1
+        else:
+            break
+    sub, sub_rest = (rest[i], rest[i + 1:]) if i < len(rest) else ("", [])
+    sub_opts, sub_args, file_opts, stop, skip = [], [], [], False, False
+    for idx, w in enumerate(sub_rest):
+        if skip:
+            skip = False
+        elif stop:
+            sub_args.append(w)
+        elif w == "--":
+            stop = True
+        elif (
+            w in ("--file", "--output")
+            or (sub != "grep" and re.match(r"^-[A-Za-z0-9]*F$", w))
+            or (sub == "grep" and re.match(r"^-[A-Za-z0-9]*f$", w))
+        ) and idx + 1 < len(sub_rest):
+            file_opts.append(sub_rest[idx + 1])
+            sub_opts.append(w)
+            skip = True
+        elif w.startswith(("--file=", "--output=")):
+            file_opts.append(w.split("=", 1)[1])
+            sub_opts.append(w)
+        elif sub != "grep" and (cf := re.match(r"^-[A-Za-z0-9]*F(.+)$", w)):
+            file_opts.append(cf.group(1))
+            sub_opts.append(w)
+        elif sub == "grep" and (gf := re.match(r"^-[A-Za-z0-9]*f(.+)$", w)):
+            file_opts.append(gf.group(1))
+            sub_opts.append(w)
+        elif sub == "grep" and w in {
+            "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+            "-m", "--max-count", "--threads", "--max-depth", "-O", "--open-files-in-pager",
+        } and idx + 1 < len(sub_rest):
+            sub_opts.append(w)
+            skip = True
+        elif sub == "grep" and (w in ("-e", "--regexp") or re.match(r"^-[A-Za-z0-9]*e$", w)) and idx + 1 < len(sub_rest):
+            sub_opts.append(w)
+            skip = True
+        elif w.startswith("-"):
+            sub_opts.append(w)
+        else:
+            sub_args.append(w)
+    return sub, git_cwd, sub_opts, sub_args, file_opts, None
+
+
+def _implicit_diff_no_index(rp: str, sub_args: list) -> bool:
+    """True when `git diff` with 2+ args runs outside a worktree or names an outside path."""
+    if len(sub_args) < 2:
+        return False
+    top = _git_clean_run(["rev-parse", "--show-toplevel"], rp, ceiling=False)
+    if top is None or top.returncode != 0:
+        return True
+    real_top = _fold(os.path.realpath(top.stdout.decode("utf-8", "replace").strip())).rstrip(os.sep)
+    for a in sub_args:
+        resolved = resolve(a, rp)
+        if os.path.exists(resolved):
+            folded = _fold(resolved)
+            if folded != real_top and not folded.startswith(real_top + os.sep):
+                return True
+    return False
+
+
+def _git_nonfence_hit(rest: list, cwd: str, r: Rules) -> str | None:
+    """Deny git commands that clean, stage, read --no-index or read -f/-F custody files."""
+    sub, git_cwd, sub_opts, sub_args, file_opts, hit = _split_git_args(rest, cwd, r)
+    if hit:
+        return hit
+    for f in file_opts:
+        if sub != "check-ignore" and inside(f, git_cwd, r):
+            return f"`git {sub}` reading {f}"
+    if sub == "clean":
+        force_ign = any(re.match(r"^-[A-Za-z]*[xX]", o) for o in sub_opts)
+        for a in (sub_args or [git_cwd]):
+            if inside(a, git_cwd, r) or (force_ign and holds(a, git_cwd, r)):
+                return f"`git clean` over {a}"
+            if holds(a, git_cwd, r) and _has_unignored_custody(a, git_cwd, r):
+                return f"`git clean` over unignored {a}"
+    elif sub == "add":
+        force_add = any(o == "--force" or (o.startswith("-") and not o.startswith("--") and "f" in o[1:]) for o in sub_opts)
+        has_all = any(o in ("-A", "--all") or (o.startswith("-") and not o.startswith("--") and "A" in o[1:]) for o in sub_opts)
+        raw_targets = sub_args or ([git_cwd] if has_all else [])
+        targets = [(a, t) for a in raw_targets for t in (expand(a, git_cwd) if (sub_args and any(c in a for c in "*?[")) else [a])]
+        for raw, a in targets:
+            if inside(a, git_cwd, r) or (force_add and holds(a, git_cwd, r)):
+                return f"`git add` over {raw}"
+            if not force_add and holds(a, git_cwd, r) and _has_unignored_custody(a, git_cwd, r):
+                return f"`git add` over unignored {raw}"
+    elif sub == "diff" and ("--no-index" in sub_opts or _implicit_diff_no_index(git_cwd, sub_args)):
+        for a in sub_args:
+            if inside(a, git_cwd, r) or holds(a, git_cwd, r):
+                return f"`git diff --no-index` on {a}"
+    elif sub == "grep" and ("--no-index" in sub_opts or "--untracked" in sub_opts or "--recurse-submodules" in sub_opts):
+        has_pat = any(o in ("-e", "-f", "--file", "--and", "--or", "--regexp") or o.startswith(("--regexp=", "--file=")) or bool(re.match(r"^-[A-Za-z0-9]*[ef]", o)) for o in sub_opts)
+        for a in ((sub_args if has_pat else sub_args[1:]) or [git_cwd]):
+            if inside(a, git_cwd, r) or holds(a, git_cwd, r):
+                return f"`git grep` over {a}"
+    return None
+
+
+_PRINTF_SPEC = re.compile(r"%(%|[-+ #0]*\d*(?:\.\d+)?[a-zA-Z])")
+_FILTER_VAL_OPTS = {
+    "head": {"-n", "-c", "--lines", "--bytes"},
+    "tail": {"-n", "-c", "--lines", "--bytes"},
+    "sort": {"-k", "-t", "-o", "-S", "-T", "--key", "--field-separator", "--output", "--buffer-size",
+             "--temporary-directory", "--parallel", "--compress-program", "--random-source", "--batch-size"},
+    "uniq": {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars", "--group"},
+    "cut": {"-b", "-c", "-d", "-f", "--bytes", "--characters", "--delimiter", "--fields", "--output-delimiter"},
+    "nl": {"-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"},
+    "fold": {"-w", "--width"},
+    "fmt": {"-w", "--width", "-p", "--prefix"},
+    "sed": {"-e", "--expression", "-f", "--file"},
+    "awk": {"-F", "--field-separator", "-v", "--assign", "-f", "--file"},
+    "gawk": {"-F", "--field-separator", "-v", "--assign", "-f", "--file"},
+    "mawk": {"-F", "--field-separator", "-v", "--assign", "-f", "--file"},
+    "nawk": {"-F", "--field-separator", "-v", "--assign", "-f", "--file"},
+}
+_PASSTHROUGH_SIMPLE = {"cat", "tac", "rev", "strings"}
+
+
+def _printf_words(vals: list) -> list:
+    if not vals:
+        return []
+    fmt = vals[0].replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n")
+    if "%" not in fmt:
+        return [tok for v in vals for tok in v.replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n").split()]
+    fargs = vals[1:]
+    out, idx, specs = [], 0, 0
+    while True:
+        used = [False]
+
+        def _sub(m: re.Match) -> str:
+            nonlocal idx
+            if m.group(1) == "%":
+                return "%"
+            used[0] = True
+            val = fargs[idx] if idx < len(fargs) else ""
+            idx += 1
+            return val.replace("\\n", "\n").replace("\\t", "\t").replace("\\0", "\n") if m.group(1).endswith("b") else val
+
+        out.append(_PRINTF_SPEC.sub(_sub, fmt))
+        specs += 1
+        if not used[0] or idx >= len(fargs) or specs > 2000:
+            break
+    return [tok for chunk in out for tok in chunk.split()]
+
+
+def _filter_pos_args(rest: list, val_opts: set) -> tuple[list, list]:
+    opts, pos, skip, stop = [], [], False, False
+    for w in rest:
+        if skip:
+            skip = False
+        elif stop:
+            pos.append(w)
+        elif w == "--":
+            stop = True
+        elif w in val_opts:
+            opts.append(w)
+            skip = True
+        elif w.startswith("-") and w != "-":
+            opts.append(w)
+        else:
+            pos.append(w)
+    return opts, pos
+
+
+def _is_stdin_passthrough(verb: str, rest: list, opts: list) -> bool:
+    if verb in ("tr", "tee"):
+        return True
+    if verb in GREPS:
+        if set(opts) & GREP_NO_PATTERN:
+            return False
+        wp = walk_paths(verb, rest)
+        has_pat = any(GREP_PATTERN_OPT.match(o) for o in opts)
+        files = wp if has_pat else wp[1:]
+        return all(f == "-" for f in files)
+    if verb in _PASSTHROUGH_SIMPLE:
+        _, pos = _filter_pos_args(rest, set())
+        return all(a == "-" for a in pos)
+    if verb not in _FILTER_VAL_OPTS:
+        return False
+    fopts, pos = _filter_pos_args(rest, _FILTER_VAL_OPTS[verb])
+    if verb == "sed":
+        if any(o in ("-i", "--in-place") or o.startswith("--in-place=") or (o.startswith("-") and not o.startswith("--") and "i" in o[1:]) for o in fopts):
+            return False
+        has_sc = any(o in ("-e", "--expression", "-f", "--file") or o.startswith(("--expression=", "--file=")) or (o.startswith("-") and not o.startswith("--") and ("e" in o[1:] or "f" in o[1:])) for o in fopts)
+        return all(a == "-" for a in (pos if has_sc else pos[1:]))
+    if verb in ("awk", "gawk", "mawk", "nawk"):
+        has_sc = any(o in ("-f", "--file") or o.startswith("--file=") or (o.startswith("-") and not o.startswith("--") and "f" in o[1:]) for o in fopts)
+        return all(a == "-" for a in (pos if has_sc else pos[1:]))
+    return all(a == "-" for a in pos)
+
+
+def _pipe_next(verb: str, rest: list, opts: list, args: list, cmd_cwd: str, r: Rules, pipe_words: list, pipe_dirs: list, piped: bool, has_stdin_redir: bool) -> tuple:
+    if not r.fence and verb == "find":
+        return _pipe_upstream(verb, rest, args, cmd_cwd)
+    if not r.fence and piped and not has_stdin_redir and (pipe_words or pipe_dirs):
+        if _is_stdin_passthrough(verb, rest, opts):
+            return pipe_words, pipe_dirs
+    return [], []
+
+
+def _pipe_upstream(verb: str, rest: list, args: list, cmd_cwd: str) -> tuple:
+    """Items an upstream echo, printf, ls or find would send over a pipe to xargs."""
+    if verb == "echo":
+        out = [w for a in args if not re.match(r"^-[neE]+$", a) for w in (expand(a, cmd_cwd) if any(c in a for c in "*?[") else a.split())]
+        return out, []
+    if verb == "printf" and args:
+        vals = [a for a in args if a != "--" and not re.match(r"^-v$", a)]
+        return _printf_words(vals), []
+    if verb == "ls":
+        return [], [resolve(a, cmd_cwd) for a in args] or [cmd_cwd]
+    if verb == "find":
+        return [], [resolve(a, cmd_cwd) for a in (walk_paths("find", rest) or [cmd_cwd])]
+    return [], []
+
+
+def _xargs_hit(verb: str, rest: list, args: list, cmd_cwd: str, r: Rules, pipe_words: list, pipe_dirs: list, repl: str, depth: int = 0) -> str | None:
+    """Inspect upstream piped/here-string names fed into xargs."""
+    if verb in r.harmless and verb != "git":
+        return None
+    walks = verb in RECURSIVE or verb in CWD_WALKERS or (verb == "find" and not _exec_harmless(rest, r.harmless))
+    sub_code = [a.replace(repl, pw) for a in args if repl in a for pw in pipe_words] if repl and pipe_words else []
+    if sub_code and (verb in SHELL or INTERPRETER.match(verb) or verb == "eval"):
+        code_verb = "sh" if verb == "eval" else verb
+        for code in sub_code:
+            hit = code_hit(code_verb, code, cmd_cwd, r, depth)
+            if hit:
+                return hit
+    cands = list(pipe_words) + sub_code
+    for item in cands:
+        if inside(item, cmd_cwd, r) or (walks and holds(item, cmd_cwd, r)):
+            return f"`xargs {verb}` on {item}"
+    # a find or ls upstream sends the names under its folders: any of them may be a custody file, and git reads a
+    # name it is handed in more subcommands than a list keeps (`commit -F`, `hash-object`; finding 7), so git counts
+    for d in pipe_dirs:
+        if inside(d, cmd_cwd, r) or holds(d, cmd_cwd, r):
+            return f"`xargs {verb}` over {d}"
+    return None
+
+
+def _nonfence_walk_hit(verb: str, rest: list, opts: list, cmd_cwd: str, r: Rules, piped: bool, has_stdin_redir: bool) -> str | None:
+    """Judge recursive readers and cwd walkers (grep -r, rg, tar -C, cp -R, find -exec) for non-fence rules."""
+    if verb in GREPS:
+        for idx, o in enumerate(rest):
+            if (o == "--file" or re.match(r"^-[A-Za-z0-9]*f$", o)) and idx + 1 < len(rest) and inside(rest[idx + 1], cmd_cwd, r):
+                return f"`{verb} -f` reading {rest[idx + 1]}"
+            if o.startswith("--file=") and inside(o.split("=", 1)[1], cmd_cwd, r):
+                return f"`{verb}` reading {o.split('=', 1)[1]}"
+            if (gf := re.match(r"^-[A-Za-z0-9]*f(.+)$", o)) and inside(gf.group(1), cmd_cwd, r):
+                return f"`{verb} -f` reading {gf.group(1)}"
+    is_rec_grep = verb in ("grep", "egrep", "fgrep") and any(RECURSE_FLAG.match(o) for o in opts)
+    eff_piped = piped and not has_stdin_redir
+    is_default_walk = verb in WALKS_BY_DEFAULT and not eff_piped and "-" not in rest and not (NO_WALK & set(opts))
+    walks = is_rec_grep or is_default_walk or (verb in RECURSIVE and verb not in GREPS) or (verb == "find" and bool({"-exec", "-execdir", "-ok", "-okdir"} & set(rest)))
+    if not (walks or (verb in WALKS_BY_DEFAULT and walk_paths(verb, rest))):
+        return None
+    if verb == "tar":
+        return _tar_hit(rest, cmd_cwd, r)
+    words = walk_paths(verb, rest)
+    if verb in GREPS and words and not any(GREP_PATTERN_OPT.match(o) for o in opts) and not (GREP_NO_PATTERN & set(opts)):
+        words = words[1:]
+    if verb == "find" and not words:
+        words = ["."]
+    for a in words:
+        if holds(a, cmd_cwd, r):
+            return f"`{verb}` over {a}, which holds the folder"
+    if walks and (is_rec_grep or verb in WALKS_BY_DEFAULT):
+        found = [m for a in words for m in expand(a, cmd_cwd) if os.path.lexists(resolve(m, cmd_cwd))]
+        if not found and holds(cmd_cwd, cmd_cwd, r):
+            return f"`{verb}` over {cmd_cwd}, which holds the folder"
+    return None
+
+
+def _heredocs_and_subst_hit(cmd: str, cwd: str, r: Rules, depth: int) -> tuple:
+    """Scan heredoc bodies and $(…)/backtick substitutions, returning (stripped cmd, hit)."""
     cmd, bodies = split_heredocs(cmd)
-    for line, body, _ in bodies:   # a body is data unless an interpreter or a shell reads it
+    for line, body, _ in bodies:
         try:
             seg = next((s for s in segments(line) if any(t.startswith("<<") for t in s)), [])
         except ValueError:
@@ -910,10 +1648,225 @@ def bash_hit(cmd, cwd, r, depth=0):
         if INTERPRETER.match(verb) or verb in SHELL or verb == "eval":
             hit = code_hit(verb, body, cwd, r, depth)
             if hit:
+                return cmd, hit
+    if depth < 3:
+        for m in SUBST.finditer(blank_single_quoted(cmd)):
+            hit = _parsed_bash_hit(m.group(1) or m.group(2) or "", cwd, r, depth + 1)
+            if hit:
+                return cmd, hit
+    return cmd, None
+
+
+def _strip_seg_redirects(seg: list, cwd: str, r: Rules) -> tuple:
+    """Strip redirections from seg, returning (words, here_strings, has_stdin_redir, hit)."""
+    words, skip, here_strings, has_stdin_redir = [], False, [], False
+    for i, tok in enumerate(seg):
+        if skip:
+            skip = False
+            continue
+        if is_redirect(tok):
+            nxt = seg[i + 1] if i + 1 < len(seg) else ""
+            skip = True
+            if tok == "<<<":
+                if nxt:
+                    here_strings.append(nxt)
+                has_stdin_redir = True
+            else:
+                if "<" in tok:
+                    has_stdin_redir = True
+                if nxt and not nxt.isdigit() and not nxt.startswith("&") and inside(nxt, cwd, r):
+                    return [], [], has_stdin_redir, f"a redirection {'into' if '>' in tok else 'from'} {nxt}"
+            continue
+        words.append(tok)
+    return words, here_strings, has_stdin_redir, None
+
+
+def _xargs_expanded_hit(
+    xwords: list, xcwd: str, r: Rules, items: list, xrepl: str, has_stdin_redir: bool, depth: int,
+) -> tuple[str | None, list, list]:
+    """Re-evaluate post-`xargs` tokens with `-I` substitutions or appended pipe/here-string items, returning
+    (hit, the words and folders those commands would send down a pipe): `echo <file> | xargs echo | xargs cat`
+    and `… | xargs -I% find % | xargs cat` hand the expanded names on (finding 8)."""
+    if not xwords or not items or depth >= 3:
+        return None, [], []
+    cands = (
+        [[w.replace(xrepl, it) if xrepl in w else w for w in xwords] for it in items[:200]]
+        if xrepl
+        else [xwords + items]
+    )
+    out_words, out_dirs = [], []
+    for sub_words in cands:
+        hit, npw, npd, _ = _eval_seg(sub_words, xcwd, [], r, [], [], [], False, has_stdin_redir, depth + 1)
+        if hit:
+            return hit, [], []
+        out_words += npw[:2000 - len(out_words)]
+        out_dirs += npd[:2000 - len(out_dirs)]
+    return None, out_words, out_dirs
+
+
+def _eval_seg(
+    words: list, cwd: str, dir_stack: list, r: Rules,
+    pipe_words: list, pipe_dirs: list, here_strings: list,
+    piped: bool, has_stdin_redir: bool, depth: int,
+) -> tuple[str | None, list, list, str]:
+    """Evaluate one redirect-stripped simple command segment, returning (hit, pipe_words, pipe_dirs, cwd)."""
+    # a cd behind env, xargs, sudo or timeout runs in a child and leaves the shell where it was
+    lead = next((w for w in words if not (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or (r.fence and w in KEYWORDS))), "")
+    in_shell = os.path.basename(lead) in ("cd", "pushd", "popd", "command")
+    words, cmd_cwd, via_xargs, xfiles, xrepl, xwords, xcwd, uhit = _unwrap_cmd(words, cwd, r)
+    if uhit:
+        return uhit, [], [], cwd
+    items, xpw, xpd = [], [], []
+    if via_xargs:
+        for af, acwd in xfiles:
+            if inside(af, acwd, r):
+                return f"`xargs -a` reading {af}", [], [], cwd
+        items = pipe_words + [tok for hs in here_strings for tok in hs.split()]
+        xhit, xpw, xpd = _xargs_expanded_hit(xwords, xcwd, r, items, xrepl, has_stdin_redir, depth)
+        if xhit:
+            return xhit, [], [], cwd
+    hit, npw, npd, new_cwd = _eval_verb(words, cwd, cmd_cwd, dir_stack if in_shell else [], r, pipe_words, pipe_dirs, items, here_strings,
+                                        piped, has_stdin_redir, depth, via_xargs, xrepl)
+    if not in_shell:
+        new_cwd = cwd
+    return (hit, [], [], new_cwd) if hit else (None, npw + xpw, npd + xpd, new_cwd)
+
+
+def _eval_verb(
+    words: list, cwd: str, cmd_cwd: str, dir_stack: list, r: Rules,
+    pipe_words: list, pipe_dirs: list, items: list, here_strings: list,
+    piped: bool, has_stdin_redir: bool, depth: int, via_xargs: bool, xrepl: str,
+) -> tuple[str | None, list, list, str]:
+    """_eval_seg's verb, once its wrappers are unwrapped: (hit, pipe_words, pipe_dirs, cwd)."""
+    if not words:
+        return None, [], [], cwd
+    verb, rest = os.path.basename(words[0]), words[1:]
+    if (((verb == "git" and not _reads_only(words))
+            or (verb != "git" and verb not in JOIN_NEVER and verb not in r.harmless and verb not in ("eval", "watch")))
+            and depth < 3 and any(w in SHELL_OPS or w in QUOTED_PARENS or isinstance(w, _Quoted) for w in rest)):
+        hit = code_hit("sh", " ".join(words), cmd_cwd, r, depth)
+        if hit:
+            return hit, [], [], cwd
+    opts, args = [w for w in rest if w.startswith("-")], [w for w in rest if not w.startswith("-")]
+    stepped, new_cwd = _step_dir_cmd(verb, args, cmd_cwd, dir_stack, r)
+    if stepped:
+        return None, [], [], new_cwd
+    if (verb == "secrets" or any(w.endswith("bin/secrets") for w in words)) and "--fix" in words:
+        return "`secrets check --fix` — link with `ln -s`; empty placeholders arrive at the next session start", [], [], cwd
+    if via_xargs:
+        xhit2 = _xargs_hit(verb, rest, args, cmd_cwd, r, items, pipe_dirs, xrepl, depth)
+        if xhit2:
+            return xhit2, [], [], cwd
+    if r.fence:
+        hit, args = fence_hit(verb, rest, args, cmd_cwd, r, piped and not via_xargs and not has_stdin_redir)
+        if hit is not None:
+            if hit:
+                return hit, [], [], cwd
+            npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd)
+            return None, npw, npd, cwd
+    if r.custody_git and verb == "git":
+        ghit = _git_nonfence_hit(rest, cmd_cwd, r)
+        if ghit:
+            return ghit, [], [], cwd
+        return None, [], [], cwd
+    if verb in r.harmless and not (verb == "find" and not _exec_harmless(rest, r.harmless)):
+        npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd)
+        return None, npw, npd, cwd
+    if verb == "ln" and any(re.match(r"^-[A-Za-z]*s|^--symbolic$", o) for o in opts):
+        return None, pipe_words, pipe_dirs, cwd
+    follow = verb not in LINK_ITSELF
+    eq = [w for w in rest if "=" in w and not (r.fence and verb in GREPS and not (w.startswith("-") and not w.startswith("--regexp=")))]
+    for v in [words[0]] + args + [w.split("=", 1)[1] for w in eq]:
+        if inside(v, cmd_cwd, r, follow):
+            return f"`{verb}` on {v}", [], [], cwd
+    if verb == "watch" and rest:
+        hit = code_hit("sh", " ".join(rest), cmd_cwd, r, depth)
+        if hit:
+            return hit, [], [], cwd
+    if INTERPRETER.match(verb) or verb in SHELL or verb == "eval":
+        code = [rest[j + 1] for j, o in enumerate(rest[:-1]) if re.match(r"^-[A-Za-z]*[ce]$", o)]
+        if here_strings and (verb in SHELL or verb == "eval" or (INTERPRETER.match(verb) and _interp_args(rest)[1])):
+            code += here_strings
+        for c in (code if verb != "eval" else rest + [" ".join(rest)] + here_strings):
+            hit = code_hit("sh" if verb == "eval" else verb, c, cmd_cwd, r, depth)
+            if hit:
+                return hit, [], [], cwd
+    if not r.fence:
+        whit = _nonfence_walk_hit(verb, rest, opts, cmd_cwd, r, piped and not via_xargs, has_stdin_redir)
+        if whit:
+            return whit, [], [], cwd
+    npw, npd = _pipe_next(verb, rest, opts, args, cmd_cwd, r, pipe_words, pipe_dirs, piped, has_stdin_redir)
+    return None, npw, npd, cwd
+
+
+def _parsed_bash_hit(cmd: str, cwd: str, r: Rules, depth: int = 0) -> str | None:
+    """The parser's reading of a command (bash_hit runs it beside main's)."""
+    cmd, hit = _heredocs_and_subst_hit(cmd, cwd, r, depth)
+    if hit:
+        return hit
+    try:
+        segs = list(segments_with_seps(cmd))
+    except ValueError:
+        for c in r.candidate.findall(cmd):
+            if ("/" in c or c == ".env") and inside(c, cwd, r):
+                return f"{c}, in a command this guard could not parse"
+        return None
+    dir_stack, pipe_words, pipe_dirs = [], [], []
+    for seg, sep in segs:
+        piped = sep in ("|", "|&")
+        if not piped:
+            pipe_words, pipe_dirs = [], []
+        words, here_strings, has_stdin_redir, rhit = _strip_seg_redirects(seg, cwd, r)
+        if rhit:
+            return rhit
+        if r.fence and words and words[0] == "for":
+            continue
+        hit, pipe_words, pipe_dirs, cwd = _eval_seg(
+            words, cwd, dir_stack, r, pipe_words, pipe_dirs, here_strings, piped, has_stdin_redir, depth,
+        )
+        if hit:
+            return hit
+    return None
+
+
+def bash_hit(cmd: str, cwd: str, r: Rules, depth: int = 0) -> str | None:
+    """What the command would read or write in the rules' folders, or None.
+
+    Two readers, either one's denial stands. The parser (_parsed_bash_hit) follows wrappers, pipes and
+    xargs to the command that runs and the folder it runs in; main's reader (_main_bash_hit, origin/main's
+    at comms S5's fork) treats every word after a wrapper as a path in the segment's cwd. Alone, the parser
+    passed 4,614 of the 46,537 commands main denied in a differential run over 95,625 generated commands
+    (`xargs -a <file> env -C /tmp cat`, `sudo -u x ls <file>`; 3,564 after the narrow round's fixes, comms S5).
+    AGENTS.md's trap says a guard narrowed against a false positive keeps every denial main had, and this one
+    narrows nothing on purpose (its one allow is Claude's own Grep, in touches), so main's reader is its floor:
+    with it the same run loses none. Deleting it needs that differential run again."""
+    return _parsed_bash_hit(cmd, cwd, r, depth) or _main_bash_hit(cmd, cwd, r, depth)
+
+
+def _main_code_hit(verb, code, cwd, r, depth):
+    """code_hit for main's reader: shell code goes back to it."""
+    if verb in SHELL:
+        return _main_bash_hit(code, cwd, r, depth + 1) if depth < 3 else None
+    return code_hit(verb, code, cwd, r, depth)
+
+
+def _main_bash_hit(cmd, cwd, r, depth=0):
+    """origin/main's bash_hit as comms S4 left it, word for word but for its own recursion: the floor under the
+    parser above (see bash_hit)."""
+    cmd, bodies = split_heredocs(cmd)
+    for line, body, _ in bodies:   # a body is data unless an interpreter or a shell reads it
+        try:
+            seg = next((s for s in segments(line) if any(t.startswith("<<") for t in s)), [])
+        except ValueError:
+            seg = line.split()
+        verb = verb_of(seg)
+        if INTERPRETER.match(verb) or verb in SHELL or verb == "eval":
+            hit = _main_code_hit(verb, body, cwd, r, depth)
+            if hit:
                 return hit
     if depth < 3:   # $(…) and backticks run even inside double quotes; not inside single ones
         for m in SUBST.finditer(blank_single_quoted(cmd)):
-            hit = bash_hit(m.group(1) or m.group(2) or "", cwd, r, depth + 1)
+            hit = _main_bash_hit(m.group(1) or m.group(2) or "", cwd, r, depth + 1)
             if hit:
                 return hit
     try:
@@ -962,7 +1915,7 @@ def bash_hit(cmd, cwd, r, depth=0):
         if (((verb == "git" and not _reads_only(words))
                 or (verb != "git" and verb not in JOIN_NEVER and verb not in r.harmless and verb not in ("eval", "watch")))
                 and depth < 3 and any(w in SHELL_OPS or w in QUOTED_PARENS or isinstance(w, _Quoted) for w in rest)):
-            hit = code_hit("sh", " ".join(words), cwd, r, depth)
+            hit = _main_code_hit("sh", " ".join(words), cwd, r, depth)
             if hit:
                 return hit
         opts = [w for w in rest if w.startswith("-")]
@@ -993,13 +1946,13 @@ def bash_hit(cmd, cwd, r, depth=0):
         # eval and watch join their words with spaces and parse the line again, so an escaped `\;` that stays inside
         # its word here splits there: judge the joined line too, as main's tokenizer split it (the finish review, 2026-11-07)
         if verb == "watch" and rest:
-            hit = code_hit("sh", " ".join(rest), cwd, r, depth)
+            hit = _main_code_hit("sh", " ".join(rest), cwd, r, depth)
             if hit:
                 return hit
         if INTERPRETER.match(verb) or verb in SHELL or verb == "eval":
             code = [rest[j + 1] for j, o in enumerate(rest[:-1]) if re.match(r"^-[A-Za-z]*[ce]$", o)]
             for c in (code if verb != "eval" else rest + [" ".join(rest)]):
-                hit = code_hit("sh" if verb == "eval" else verb, c, cwd, r, depth)
+                hit = _main_code_hit("sh" if verb == "eval" else verb, c, cwd, r, depth)
                 if hit:
                     return hit
         if not r.fence and (verb in RECURSIVE or (verb == "find" and {"-exec", "-execdir", "-ok", "-okdir"} & set(rest))):   # the fence: fence_hit
@@ -1839,7 +2792,7 @@ def main():
             yield r, GUARDED_REASON
         yield cli_logins_rules(), CLI_LOGINS_REASON   # guarded dirs and the CLI logins: with or without Drive
     for r, reason in walls():
-        what = touches(tool, inp, cwd, r)
+        what = touches(tool, inp, cwd, r, data)
         if what:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -1852,7 +2805,135 @@ def main():
             "permissionDecisionReason": why}}, ensure_ascii=False))
 
 
-def touches(tool, inp, cwd, r):
+_CLAUDE_GREP_KEYS = frozenset({
+    "pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context",
+    "-n", "-i", "type", "head_limit", "offset", "multiline",
+})
+
+
+def _negation_ignores_exist(rp: str, held_raw: list) -> bool:
+    """True when any .ignore/.rgignore along ancestors of rp or custody rows is untrusted or uses `!`."""
+    dirs, seen = [], set()
+    for p in [Path(rp), *Path(rp).parents, *(par for d in held_raw for par in Path(d).parents)]:
+        s = str(p)
+        if s not in seen:
+            seen.add(s)
+            dirs.append(p)
+    for d in dirs:
+        for ign in (".ignore", ".rgignore"):
+            cand = d / ign
+            try:
+                if not os.path.lexists(str(cand)):
+                    continue
+                if cand.is_symlink():
+                    return True
+                text = cand.read_text(encoding="utf-8").lstrip("\ufeff")
+            except (OSError, UnicodeDecodeError):
+                return True
+            if any(ln.lstrip().startswith("!") for ln in text.splitlines()):
+                return True
+    return False
+
+
+def _rg_reads_git_dir(top: str) -> bool:
+    """ripgrep reads `info/exclude` where git does: `top/.git` is a real folder, or a linked worktree's
+    gitfile whose gitdir holds `commondir`. A submodule's or a `--separate-git-dir` clone's gitfile is
+    neither, and rg then ignores the exclude git honours (comms-s5's landing review)."""
+    gitp = os.path.join(top, ".git")
+    if os.path.isdir(gitp) and not os.path.islink(gitp):
+        return True
+    if not os.path.isfile(gitp) or os.path.islink(gitp):
+        return False
+    try:
+        with open(gitp, encoding="utf-8") as f:
+            line = f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not line.startswith("gitdir:"):
+        return False
+    gd = line[len("gitdir:"):].strip()
+    gd = gd if os.path.isabs(gd) else os.path.join(top, gd)
+    return os.path.isfile(os.path.join(gd, "commondir"))
+
+
+def _nested_git_below(top: str, rows: list) -> bool:
+    """A `.git` in a folder between `top` and a custody row: rg stops applying top's ignore lines there."""
+    for d in rows:
+        cur = d if os.path.isdir(d) and not os.path.islink(d) else os.path.dirname(d)
+        while _fold(cur).startswith(_fold(top) + os.sep):
+            if os.path.lexists(os.path.join(cur, ".git")):
+                return True
+            cur = os.path.dirname(cur)
+    return False
+
+
+def _anchor_grep_ok(path: str, cwd: str, r: Rules, inp: dict, data: dict | None) -> bool:
+    """Narrow allow ONLY for Claude's own Grep without a `glob` on a clean git anchor root."""
+    if not r.anchor_grep or (data and data.get("regatta_cli")) or inp.get("glob"):
+        return False
+    if not set(inp).issubset(_CLAUDE_GREP_KEYS) or os.environ.get("RIPGREP_CONFIG_PATH"):
+        return False
+    rp = resolve(path, cwd)
+    held_raw = _held_rows_under(rp, r)
+    if not held_raw:
+        return False
+    try:
+        has_exact_reg = any(ent.name == ".regatta" and ent.is_dir(follow_symlinks=False) for ent in os.scandir(rp))
+    except OSError:
+        return False
+    if not has_exact_reg:
+        return False
+    reg_prefix = _fold(os.path.join(rp, ".regatta")) + os.sep
+    if not all(_fold(d).startswith(reg_prefix) for d in held_raw):
+        return False
+    top_r = _git_clean_run(["rev-parse", "--show-toplevel"], rp)
+    if top_r is None or top_r.returncode != 0:
+        return False
+    real_rp = os.path.realpath(rp)
+    if _fold(os.path.realpath(top_r.stdout.decode("utf-8", "replace").strip())) != _fold(real_rp):
+        return False
+    if not _rg_reads_git_dir(real_rp) or _nested_git_below(real_rp, [os.path.realpath(d) for d in held_raw]):
+        return False
+    rels = []
+    for d in held_raw:
+        try:
+            rel = os.path.relpath(d, real_rp).replace(os.sep, "/")
+        except ValueError:
+            return False
+        if not (rel == ".regatta/comms.json" or rel.startswith(".regatta/comms-state/")):
+            return False
+        rels.append(rel)
+    ls_r = _git_clean_run(["ls-files", "--cached", "-z"], real_rp)
+    if ls_r is None or ls_r.returncode != 0:
+        return False
+    custody_roots = {_fold(".regatta/comms.json"), _fold(".regatta/comms-state")} | {_fold(s) for s in rels}
+    state_prefix = _fold(".regatta/comms-state/")
+    reg_exact = _fold(".regatta")
+    for entry in ls_r.stdout.split(b"\0"):
+        if not entry:
+            continue
+        fe = _fold(entry.decode("utf-8", "replace").rstrip("/"))
+        if fe == reg_exact or fe in custody_roots or fe.startswith(state_prefix) or any(s.startswith(fe + "/") for s in custody_roots):
+            return False
+    ci_r = _git_clean_run(["check-ignore", "-z", "--stdin"], real_rp, b"".join(s.encode("utf-8") + b"\0" for s in rels))
+    if ci_r is None or ci_r.returncode != 0:
+        return False
+    ignored = {_fold(x.decode("utf-8", "replace")) for x in ci_r.stdout.split(b"\0") if x}
+    if not {_fold(s) for s in rels}.issubset(ignored):
+        return False
+    un_r = _git_clean_run(["ls-files", "--others", "--exclude-standard", "-z"], real_rp)
+    if un_r is None or un_r.returncode != 0:
+        return False
+    for entry in un_r.stdout.split(b"\0"):
+        if not entry:
+            continue
+        fe = _fold(entry.decode("utf-8", "replace"))
+        if fe in custody_roots or fe.startswith(state_prefix):
+            return False
+    return not _negation_ignores_exist(real_rp, held_raw)
+
+
+def touches(tool: str, inp: dict, cwd: str, r: Rules, data: dict | None = None) -> str | None:
     """What the call would read or write in the rules' folders, or None."""
     if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
@@ -1860,7 +2941,9 @@ def touches(tool, inp, cwd, r):
             return f"{tool} of {path}"
     elif tool == "Grep":
         path = inp.get("path") or cwd
-        if inside(path, cwd, r) or holds(path, cwd, r):
+        if inside(path, cwd, r):
+            return f"Grep over {path}"
+        if holds(path, cwd, r) and not _anchor_grep_ok(path, cwd, r, inp, data):
             return f"Grep over {path}"
     elif tool == "Bash":
         return bash_hit(inp.get("command") or "", cwd, r)

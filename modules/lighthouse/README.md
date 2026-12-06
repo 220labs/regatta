@@ -314,7 +314,11 @@ credential path anywhere in that text refuses, even as a prefix of a longer file
 shell verbs still allow neighbouring files.
 
 The mail and comms file wall also applies inside a confidential scope: its clients, tokens,
-proposed contacts and book stay closed in the anchor checkout's `.regatta` folder. The scope's
+proposed contacts and book stay closed in the anchor checkout's `.regatta` folder, including
+recursive walks without an explicit path, `git clean -x/-X`, `git add -f`, `git diff --no-index`,
+`git grep --no-index`, `pushd`/`env -C`, `xargs`, `<<<` here-strings, globs and macOS case
+variants; Claude's own `Grep` without `glob` is allowed on the anchor root when git cleanly ignores
+all custody rows and no ancestor `.ignore`/`.rgignore` negates them. The scope's
 fence closes the remaining state to outsiders. A commit message may name these paths; use the rigs' and comms' verbs to read mail and work with contacts.
 
 **Connector scopes.** `connector_guard` runs independently on `mcp__.*`. The server key is between

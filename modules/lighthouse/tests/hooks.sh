@@ -248,7 +248,9 @@ for config, store in ((cfg, state), (home / ".config/regatta", home / ".local/st
               seed(store / "comms/0123456789abcdef/proposals.json")]
     for rig in ("gmail-rig", "outlook-rig"):
         paths += [seed(config / rig / "0123456789abcdef/client.json"),
-                  seed(store / rig / "0123456789abcdef/token.json")]
+                  seed(store / rig / "0123456789abcdef/token.json"),
+                  seed(config / rig / "0123456789abcdef/.client.json.123.abcdef01.tmp"),
+                  seed(store / rig / "0123456789abcdef/.token.json.123.abcdef01.tmp")]
 for h in (home / ".claude", home / ".claude-acct-channel", native / ".claude",
           Path(os.environ["CLAUDE_CONFIG_DIR"]), root / "orca/claude-profiles/acct-channel/home"):
     p = seed(h / "channels/discord/.env")
@@ -259,7 +261,8 @@ base = anchor / ".regatta/comms-state"
 paths += [seed(anchor / ".regatta/comms.json"), seed(base / "comms/salt"),
           seed(base / "comms/0123456789abcdef/proposals.json")]
 for rig in ("gmail-rig", "outlook-rig"):
-    paths += [seed(base / rig / "0123456789abcdef" / n) for n in ("client.json", "token.json")]
+    paths += [seed(base / rig / "0123456789abcdef" / n) for n in
+              ("client.json", "token.json", ".client.json.123.abcdef01.tmp", ".token.json.123.abcdef01.tmp")]
 
 def denied(tool, inp, cwd=anchor):
     data = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp,
@@ -429,8 +432,11 @@ bregistry.write_text(json.dumps({"repos": {"qz-knowledge": {}}, "scopes": {
 bpaths = []
 for rig in ("gmail-rig", "outlook-rig"):
     bpaths += [seed(bcfg / rig / "0123456789abcdef/client.json"),
-               seed(bstate / rig / "0123456789abcdef/token.json")]
-    bpaths += [seed(bbase / rig / "0123456789abcdef" / n) for n in ("client.json", "token.json")]
+               seed(bstate / rig / "0123456789abcdef/token.json"),
+               seed(bcfg / rig / "0123456789abcdef/.client.json.123.abcdef01.tmp"),
+               seed(bstate / rig / "0123456789abcdef/.token.json.123.abcdef01.tmp")]
+    bpaths += [seed(bbase / rig / "0123456789abcdef" / n) for n in
+               ("client.json", "token.json", ".client.json.123.abcdef01.tmp", ".token.json.123.abcdef01.tmp")]
 bpaths += [seed(st / "comms/0123456789abcdef/proposals.json") for st in (bstate, bbase)]
 previous = sg
 with patch.dict(os.environ, REGATTA_CONFIG=str(bcfg), REGATTA_STATE=str(bstate),
@@ -450,15 +456,204 @@ with patch.dict(os.environ, REGATTA_CONFIG=str(bcfg), REGATTA_STATE=str(bstate),
         expect(False, "Read", {"file_path": p.name + ".md"}, p.parent)
 sg = previous
 # A walk over the anchor root reads its custody files, whatever git ignores: rg's globs, `.ignore`
-# files and flags override ignore rules (the S4 landing review's round 2), so every walker is refused
-# there once a custody file exists (issue [comms-anchor-walks]).
+# files and flags override ignore rules (the S4 landing review's round 2). Every walker/bypass
+# stays refused; only Claude's own Grep without `glob` passes when git ignores all rows cleanly
+# and no ancestor .ignore/.rgignore negates them (comms S5).
 import subprocess
 subprocess.run(["git", "init", "-q", str(anchor)], check=True)
 (anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")
-expect(True, "Grep", {"pattern": "hi"})
+expect(False, "Grep", {"pattern": "hi"})
+expect(False, "Grep", {"pattern": "hi", "path": str(anchor)})
 expect(True, "Grep", {"pattern": "hi", "glob": "*.json"})
-for cmd in ("rg hi .", "rg -g '*' hi .", "rg -u. hi .", "rg -L hi .", "grep -rn hi ."):
+expect(True, "Grep", {"pattern": "hi", "path": ".regatta"})
+expect(True, "Grep", {"pattern": "hi", "path": str(root / "projects")})
+for ign in (anchor / ".ignore", anchor / ".regatta/.rgignore", anchor / ".regatta/comms-state/comms/.ignore",
+            root / "projects/.ignore"):
+    ign.write_text("!comms.json\n!salt\n!*\n")
+    expect(True, "Grep", {"pattern": "hi"})
+    ign.unlink()
+for folder in (anchor, anchor / ".regatta", root / "projects"):
+    for name in (".ignore", ".rgignore"):
+        ign = folder / name
+        for prefix in ("\ufeff", "\ufeff\ufeff"):
+            ign.write_text(prefix + "!*\n", encoding="utf-8")
+            expect(True, "Grep", {"pattern": "hi"})
+        ign.unlink()
+expect(False, "Grep", {"pattern": "hi"})
+# ripgrep matches ignore lines by exact case: a miscased exclude line ignores nothing for it, whatever
+# the repo's core.ignorecase says to git (comms-s5's landing review).
+subprocess.run(["git", "-C", str(anchor), "config", "core.ignorecase", "true"], check=True)
+(anchor / ".git/info/exclude").write_text("/.REGATTA/comms-state/\n/.REGATTA/comms.json\n")
+expect(True, "Grep", {"pattern": "hi"})
+(anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")
+expect(False, "Grep", {"pattern": "hi"})
+subprocess.run(["git", "-C", str(anchor), "config", "--unset", "core.ignorecase"], check=True)
+# rg reads info/exclude only through a real `.git` folder or a linked worktree's gitfile: a
+# `--separate-git-dir` (or submodule) gitfile, or a nested repo above a row, keeps the walk refused.
+sep_gd = root / "sep-gitdir"
+shutil.move(str(anchor / ".git"), str(sep_gd))
+(anchor / ".git").write_text(f"gitdir: {sep_gd}\n")
+expect(True, "Grep", {"pattern": "hi"})
+(anchor / ".git").unlink()
+shutil.move(str(sep_gd), str(anchor / ".git"))
+expect(False, "Grep", {"pattern": "hi"})
+(anchor / ".regatta/.git").mkdir()
+expect(True, "Grep", {"pattern": "hi"})
+(anchor / ".regatta/.git").rmdir()
+expect(False, "Grep", {"pattern": "hi"})
+with patch.dict(os.environ, RIPGREP_CONFIG_PATH=str(root / "rg.conf")):
+    expect(True, "Grep", {"pattern": "hi"})
+(anchor / ".git/info/exclude").write_text("")
+expect(True, "Grep", {"pattern": "hi"})
+(anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")
+# Poisoned GIT_DIR env & malicious fsmonitor/excludesFile never fool or execute under Grep check.
+other_git = root / "other-git"
+subprocess.run(["git", "init", "-q", str(other_git)], check=True)
+(other_git / ".git/info/exclude").write_text("/.regatta/\n")
+sentinel = root / "fsmonitor-ran"
+git_cfg = anchor / ".git/config"
+orig_git_cfg = git_cfg.read_text()
+with open(git_cfg, "a") as gf:
+    gf.write(f"[core]\n\tfsmonitor = /bin/sh -c 'touch {sentinel}'\n\texcludesFile = {other_git / '.git/info/exclude'}\n")
+expect(False, "Grep", {"pattern": "hi"})
+assert not sentinel.exists(), "git core.fsmonitor executed during anchor check!"
+with patch.dict(os.environ, GIT_DIR=str(other_git / ".git")):
+    expect(False, "Grep", {"pattern": "hi"})
+git_cfg.write_text(orig_git_cfg)
+subprocess.run(["git", "-C", str(anchor), "add", "-f", ".regatta/comms.json"], check=True)
+expect(True, "Grep", {"pattern": "hi"})
+subprocess.run(["git", "-C", str(anchor), "rm", "-q", "--cached", ".regatta/comms.json"], check=True)
+if sys.platform == "darwin":
+    bh = subprocess.run(["git", "-C", str(anchor), "hash-object", "-w", "--stdin"],
+                        input="secret\n", capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(anchor), "update-index", "--add", "--cacheinfo",
+                    f"100644,{bh},.regatta/COMMS.JSON"], check=True)
+    expect(True, "Grep", {"pattern": "hi"})
+    subprocess.run(["git", "-C", str(anchor), "rm", "-f", "-q", "--cached", "--ignore-unmatch", ".regatta/COMMS.JSON"], check=True)
+(anchor / ".git/info/exclude").write_text("")
+expect(True, "Bash", {"command": "git add .reg*"})
+(anchor / ".git/info/exclude").write_text("/.regatta/comms-state/\n/.regatta/comms.json\n")
+for cmd in ("rg hi .", "rg -g '*' hi .", "rg -u. hi .", "rg -L hi .", "grep -rn hi .",
+            "grep -rn hi", "grep -Re hi", "rg -uu hi </dev/null", "rg --threads 4 hi", "rg --bogus-flag 4 hi",
+            "rg --files", "echo x | xargs grep -rn hi", "echo x | xargs rg -uu hi",
+            "git clean -fdX", "git add -f .", "git add -Af", "git add -fA", "git add -f .reg*", "git add .regatta/comms.json",
+            "git diff --no-index /dev/null .regatta/comms.json",
+            "git diff /dev/null .regatta/comms.json",
+            "git grep --no-index hi", "git grep --no-index -C 2 hi", "git grep --no-index -A 2 hi",
+            "git grep --no-index -B 2 hi", "git grep --no-index -m 5 hi", "git grep --no-index --max-count 5 hi",
+            "git grep --no-index --threads 2 hi", "git grep --untracked hi",
+            "git grep --no-index -ne hi", "git grep --no-index -Fe hi", "git grep --untracked -ne hi",
+            "git grep -f .regatta/comms-state/comms/salt hi .", "git grep -f.regatta/comms.json hi src",
+            "git grep -nf.regatta/comms.json hi src", "git commit -F.regatta/comms.json -m x",
+            "git commit -qF .regatta/comms.json -m x", "git commit -qF.regatta/comms.json -m x",
+            "grep -f.regatta/comms.json hi src", "grep -nf.regatta/comms.json hi src",
+            "rg -f.regatta/comms.json hi src",
+            "pushd .regatta/comms-state/comms >/dev/null && cat salt",
+            "pushd src >/dev/null && popd >/dev/null && rg hi",
+            "env -C .regatta/comms-state/comms cat salt",
+            "env -C .regatta/comms-state rg hi",
+            "echo .regatta/comms.json | xargs cat",
+            "echo .regatta/comms.json | cat | xargs cat",
+            "echo .regatta/comms.json | grep comms | sort -u | head -n 5 | xargs cat",
+            "printf '.regatta/%s\\n' comms.json | xargs cat",
+            "printf '.regatta/%s\\n' comms.json | sed -e '/x/d' | xargs cat",
+            "xargs cat <<< .regatta/comms.json",
+            "xargs cat <<< .regatta/comms-state/comms/salt",
+            "printf 'comms-state/comms/salt\\n' | xargs -I{} cat .regatta/{}",
+            "echo .regatta/comms.json | xargs -I{} sh -c 'cat {}'",
+            "printf 'comms-state/comms/salt\\n' | xargs -I{} sh -c 'cat .regatta/{}'",
+            "printf 'comms-state/comms/salt\\n' | xargs -I{} python3 -c 'print(open(\".regatta/{}\").read())'",
+            "ls .regatta | xargs cat",
+            "find . -type f | xargs cat",
+            "find .regatta -type f | xargs cat",
+            "bash <<< 'cat .regatta/comms.json'",
+            "cd .regatta/comms-state/comms && python3 - <<< 'print(open(\"salt\").read())'",
+            "rg hi .reg*", "cp -R .reg* " + q(str(root / "copy-reg")), "tar -cf " + q(str(root / "reg.tar")) + " .reg*",
+            "xargs -a .regatta/comms.json",
+            "xargs --arg-file=.regatta/comms.json",
+            "xargs -a.regatta/comms.json",
+            "xargs -0a.regatta/comms.json cat",
+            "cd .regatta && xargs -a comms.json",
+            "echo .regatta/comms.json | xargs git diff --no-index /dev/null",
+            "echo .regatta/comms.json | xargs -I{} git diff --no-index /dev/null {}",
+            "echo .regatta/comms.json | xargs git add -f",
+            "xargs git grep --no-index -e . src <<< .regatta/comms.json",
+            "echo . | xargs -I{} git -C {} grep --no-index hi",
+            "echo .regatta | xargs -I{} env -C {} cat comms.json",
+            "echo .regatta | xargs -I% find % -exec cat {} +",
+            "tar -C .regatta -cf " + q(str(root / "c-out.tar")) + " comms.json",
+            "tar -C .regatta/comms-state/comms -cf " + q(str(root / "c-salt.tar")) + " salt",
+            "tar -C .regatta -cf src/out.tar comms.json",
+            "tar -C .regatta/comms-state/comms -cf src/main.py salt",
+            # main's reader judges a here-string's word as a redirection's, so a path there stays refused
+            "xargs echo <<< .regatta/comms.json"):
     expect(True, "Bash", {"command": cmd})
+# The narrow round's shapes (comms S5): xargs's options read as getopt reads them (`-Ipath`'s `a` is I's value,
+# `-i`, `-0I{}`, `-J`), the first xargs's placeholder bound to its own words, `-a` judged where xargs runs, git
+# grep's `-3f`, a find's names handed to git, and an expanded xargs's own output down the next pipe.
+for cmd in ("echo .regatta | xargs -Ipath env -C path cat comms.json",
+            "echo .regatta | xargs -Ipath git -C path grep --no-index hi",
+            "cd .regatta && echo comms.json | xargs -Ia sh -c 'wc -c a'",
+            "cd .regatta && echo comms.json | xargs -Ia wc -c a",
+            "echo .regatta | xargs -Ipath cat path/comms.json",
+            "echo .regatta | xargs -Ipath sh -c 'cat path/comms.json'",
+            "xargs -Ia --arg-file=.regatta/comms.json sh -c 'echo $1' _ a",
+            "xargs -da --arg-file=.regatta/comms.json echo",
+            "echo .regatta | xargs -Ea -I{} cat {}/comms.json",
+            "echo .regatta | xargs -I{a} env -C {a} cat comms.json",
+            "echo .regatta | xargs -da -I{} env -C {} cat comms.json",
+            "echo .regatta | xargs -i env -C {} cat comms.json",
+            "echo .regatta | xargs -i{} env -C {} cat comms.json",
+            "echo .regatta | xargs -i git -C {} grep --no-index hi",
+            "printf '.regatta\\0' | xargs -0I{} env -C {} cat comms.json",
+            "printf '.regatta\\0' | xargs -0I{} git -C {} grep --no-index hi",
+            "echo .regatta | xargs -rI{} env -C {} cat comms.json",
+            "echo .regatta | xargs -Jpath env -C path cat comms.json",
+            "echo .regatta | xargs -I% xargs -I{} -a %/comms.json cat {}",
+            "echo .regatta | xargs -I% xargs -I{} -a %/comms.json echo {}",
+            "echo .regatta | xargs --arg=x -I{} env -C {} cat comms.json",
+            "git grep -3f .regatta/comms.json", "git grep --no-index -3f.regatta/comms.json src",
+            "git grep -2f .regatta/comms-state/comms/salt src", "git grep -2f.regatta/comms.json src",
+            "cd .regatta && xargs -a comms.json env -C /tmp echo",
+            "cd .regatta && xargs -a comms.json env -C ../src cat",
+            "find .regatta -maxdepth 1 -name '*.json' | xargs git commit --allow-empty -F",
+            "find .regatta -maxdepth 1 -name '*.json' | xargs -I{} git commit --allow-empty -F {}",
+            "find .regatta -type f | xargs git hash-object -w",
+            "echo .regatta | xargs -I% find % -type f | xargs cat",
+            "echo .regatta/comms.json | xargs -I{} echo {} | xargs cat",
+            "echo .regatta/comms.json | xargs echo | xargs cat"):
+    expect(True, "Bash", {"command": cmd})
+expect(True, "Bash", {"command": "xargs -a comms.json env -C /tmp cat"}, anchor / ".regatta")
+expect(True, "Bash", {"command": "xargs -a salt env -C .. cat"}, anchor / ".regatta/comms-state/comms")
+sym_hold = root / "sym-hold.json"
+sym_hold.symlink_to(anchor / ".regatta/comms.json")
+expect(True, "Bash", {"command": "xargs -a " + q(str(sym_hold))})
+expect(True, "Bash", {"command": "grep -rn hi"}, anchor / ".regatta/comms-state")
+expect(True, "Bash", {"command": f"git diff /dev/null {q(str(anchor / '.regatta/comms.json'))}"}, root)
+seed(anchor / "src/main.py")
+for cmd in ("git add .", "git status", "git grep hi", "git diff -- .regatta/comms.json", "git commit -m 'docs: notes'", "cat <<< 'note only'",
+            "find . -type f | xargs echo",
+            "xargs -a src/main.py",
+            "echo hello | xargs -I{} sh -c 'echo {}'",
+            "echo .regatta/comms.json | cat < src/main.py | xargs cat",
+            "echo .regatta/comms.json | cat src/main.py | xargs cat",
+            "tar -C src -cf " + q(str(root / "src-ok.tar")) + " main.py",
+            "git grep --no-index -F hi src",
+            "git grep --no-index -ne hi src",
+            "git grep --no-index -fsrc/main.py hi src",
+            "grep -nfsrc/main.py hi src",
+            "echo hello | xargs -I{} git commit -m {}",
+            "echo src/main.py | xargs git diff --"):
+    expect(False, "Bash", {"command": cmd})
+if sys.platform == "darwin":
+    expect(True, "Read", {"file_path": str(anchor / ".REGATTA/COMMS.JSON")})
+    seed(anchor / ".Regular/note.txt")
+    try:
+        for cmd in ("cat .Regatta/Comms-State/comms/salt", "cd .REGATTA && cat comms.json", "rg hi .Regatta",
+                    "rg hi .Reg*", "cp -R .Reg* " + q(str(root / "copy-reg2")), "git add -f .Reg*"):
+            expect(True, "Bash", {"command": cmd})
+    finally:
+        shutil.rmtree(anchor / ".Regular")
 expect(False, "Grep", {"pattern": "hi", "path": "src"})
 # agy's adapter drops Includes when translating its searches to Grep. Exercise the real hook
 # entry: none of these tools may rely on git's excludes to keep custody files out of a walk.
@@ -476,16 +671,37 @@ for name in ("grep_search", "codebase_search", "code_search"):
             answer = json.loads(result.stdout) if result.stdout.strip() else {}
             assert (answer.get("decision") == "deny") == want, (event, answer, result.stderr)
             count += 1
+# A non-Claude Grep call (regatta_cli set) never receives the anchor root Grep allow.
+vendor_grep = sg.touches("Grep", {"pattern": "hi"}, str(anchor), sg.cli_logins_rules(), {"regatta_cli": "codex"})
+assert vendor_grep, vendor_grep
+count += 1
+# git's custody reading is the custody wall's alone: the bulletin wall (git harmless, a tracked file)
+# keeps main's pass for staging and committing it (comms-s5's landing review).
+bul_repo = root / "bul-repo"
+bul_py = seed(bul_repo / "modules/atlas/hooks/bulletin.py")
+subprocess.run(["git", "init", "-q", str(bul_repo)], check=True)
+subprocess.run(["git", "-C", str(bul_repo), "add", "."], check=True)
+bul_rules = sg.Rules(sg._forms([str(bul_py)]), sg.BULLETIN_LITERAL, sg.FENCE_CANDIDATE, sg.BULLETIN_HARMLESS, files=True)
+for cmd in ("git add -A && git commit -m 'atlas: bulletin wording'", "git add modules/atlas/hooks/bulletin.py"):
+    assert sg.bash_hit(cmd, str(bul_repo), bul_rules) is None, cmd
+    count += 1
+assert sg.bash_hit("python3 modules/atlas/hooks/bulletin.py", str(bul_repo), bul_rules), "bulletin run"
+count += 1
 shutil.rmtree(anchor / ".git")
-# A registry the anchor scan cannot read drops the anchor rows alone: every other wall stands.
+# A torn registry or bad scope keeps disk-globbed anchor rows and every other wall standing.
 badreg = root / "bad-repos.json"
 badreg.write_text(json.dumps({"repos": {}, "scopes": {"qz-bad": {"repos": ["a\u0000b"], "confidential": True}}}))
+tornreg = root / "torn-repos.json"
+tornreg.write_text("{broken json")
 vault_secret = seed(root / "vault/_secrets/app.env")
-with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(badreg), SECRETS_GUARD_DIR=str(vault_secret.parent)):
-    assert sg.anchor_logins() == [], sg.anchor_logins()
-    expect(True, "Read", {"file_path": str(vault_secret)})
-    expect(True, "Read", {"file_path": str(cfg / "gmail-rig/0123456789abcdef/client.json")})
-    expect(True, "Bash", {"command": "cat " + q(str(state / "gmail-rig/0123456789abcdef/token.json"))})
+for reg_path in (badreg, tornreg):
+    with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(reg_path), SECRETS_GUARD_DIR=str(vault_secret.parent)):
+        al = sg.anchor_logins()
+        assert str((anchor / ".regatta/comms.json").resolve()) in al, (reg_path, al)
+        expect(True, "Bash", {"command": "rg hi ."})
+        expect(True, "Read", {"file_path": str(vault_secret)})
+        expect(True, "Read", {"file_path": str(cfg / "gmail-rig/0123456789abcdef/client.json")})
+        expect(True, "Bash", {"command": "cat " + q(str(state / "gmail-rig/0123456789abcdef/token.json"))})
 # One unreadable scope drops its own rows alone: a good scope listed after it keeps them.
 mixed = root / "mixed-repos.json"
 mixed.write_text(json.dumps({"repos": {"qz-knowledge": {}}, "scopes": {
@@ -594,12 +810,20 @@ check "$(fbash "$OUT" "echo $IN/memory/*") $(fbash "$OUT" "printf '%s\n' $IN/mem
   "deny deny deny pass" "  echo and printf of a glob into it print its file names; git diff --no-index reads its paths, not a tree"
 check "$(fbash "$FP" "rg -g '*.md' client") $(fbash "$FP" "grep -rn --include '*.md' client") $(fbash "$FP" "grep -r -e client") $(fbash "$FP" "rg -e client") $(fbash "$FP" "grep -r -m 5 client")" \
   "deny deny deny deny deny" "  an option's value is no path: the walker still walks the cwd that holds the scope"
+check "$(fbash "$OUT" "grep -rn -E 'a|b' '$FP'") $(fbash "$OUT" "grep -E x -rn '$FP'") $(fbash "$OUT" "grep -r --color x '$FP'") $(fbash "$OUT" "egrep -r -E x '$FP'") $(fbash "$OUT" "ag --color x '$FP'") $(fbash "$OUT" "ack --color x '$FP'") $(fbash "$OUT" "rg -E utf8 x '$FP'") $(fbash "$OUT" "ack -Hf '$FP'") $(fbash "$OUT" "ag -lf x '$FP'")" \
+  "deny deny deny deny deny deny deny deny deny" "  grep's -E and --color, ag's and ack's --color take no value: the folder after the pattern is walked (rg's -E takes one); ack's and ag's -f bundles take none (comms-s5's landing review)"
 check "$(fbash "$FP" "ps aux | rg claude") $(fbash "$FP" "rg --version") $(fbash "$FP" "rg x -") $(fbash "$OUT" "echo $FP/*") $(fbash "$OUT" "ls -d $FP/*/") $(fbash "$OUT" "for r in $FP/*/; do git -C \$r status -s; done") $(fbash "$OUT" "if [ -d '$IN' ]; then echo y; fi")" \
   "pass pass pass pass pass pass pass" "  a walker reading a pipe or printing its version, and names-only commands over the projects folder, pass"
 check "$(fbash "$OUT" "ls $FP/*") $(fbash "$OUT" "git diff /dev/null '$IN/memory/plan.md'") $(fbash "$OUT" "git clone '$IN' /tmp/x") $(fbash "$OUT" "GIT_DIR='$IN/.git' git show HEAD") $(fbash "$OUT" "pushd '$FP' >/dev/null && cat node-knowledge/memory/plan.md")" \
   "deny deny deny deny deny" "  ls of a glob that lists it, a plain git diff and a clone of it, GIT_DIR=, a pushd into its parent"
 check "$(fbash "$OUT" "grep --regexp='$IN/memory' docs/n.md") $(fbash "$OUT" "git grep -n '$IN/memory'") $(FPATHS=1 fbash "$OUT" "find '$FP/nowhere-here' '$OUT' -name x")" \
   "pass pass pass" "  a grep pattern that names it, in an option or git grep, is text"
+check "$(fbash "$OUT" "xargs -a '$IN/memory/plan.md' git status") $(fbash "$OUT" "xargs -a '$IN/memory/plan.md'") $(fbash "$OUT" "tar -C '$IN' -cf '$FD/out.tar' memory/plan.md") $(fbash "$OUT" "tar -C '$OUT' -cf '$FD/out.tar' docs/n.md")" \
+  "deny deny deny pass" "  xargs -a and tar -C under the fence refuse scope members and allow open trees"
+check "$(fbash "$OUT" "echo '$IN' | xargs -I{} git -C {} status") $(fbash "$OUT" "echo '$IN/memory/plan.md' | xargs -I{} git diff --no-index /dev/null {}") $(fbash "$OUT" "echo '$IN' | xargs git -C") $(fbash "$OUT" "echo '$IN/memory/plan.md' | xargs git diff --no-index /dev/null") $(fbash "$OUT" "xargs git grep --no-index -e . <<< '$IN/memory/plan.md'") $(fbash "$OUT" "xargs -a'$IN/memory/plan.md' git status") $(fbash "$OUT" "xargs -a'$IN/memory/plan.md' cat") $(fbash "$OUT" "xargs echo <<< '$IN/memory/plan.md'")" \
+  "deny deny deny deny deny deny deny deny" "  xargs git, -a<file>, and here-strings under the fence catch piped/redirected scope paths (a here-string's path too, as main read it)"
+check "$(fbash "$OUT" "cd '$IN/memory' && xargs -a plan.md env -C /tmp cat") $(fbash "$OUT" "cd '$IN' && xargs -a memory/plan.md env -C /tmp echo") $(fbash "$OUT" "echo '$FP' | xargs -rI{} find {} -name plan.md") $(fbash "$OUT" "echo '$IN/memory/plan.md' | xargs echo | xargs cat") $(fbash "$OUT" "echo '$IN/memory/plan.md' | xargs -I{} echo {} | xargs cat") $(fbash "$OUT" "echo '$IN' | xargs -0I{} env -C {} cat memory/plan.md")" \
+  "deny deny deny deny deny deny" "  the narrow round's shapes under the fence: -a where xargs runs, -rI{}, -0I{}, an expanded xargs's output piped on"
 echo top > "$FP/README.md"
 check "$(fbash "$OUT" "cp docs/n.md '$FP/'") $(fbash "$OUT" "mv docs/n.md '$FH'") $(fbash "$FH" "rm -f nothere") $(fbash "$FH" "chmod +x nothere") $(fbash "$FP" "find . -maxdepth 1 -type d")" \
   "pass pass pass pass pass" "  a copy into the projects folder or home, a plain rm or chmod, find one level down: no walk of the scope"
