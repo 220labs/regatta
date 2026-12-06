@@ -1993,11 +1993,49 @@ def answered_at(ts, armed_sha):
     return next((t["sha"] for t in (ts or [])[at + 1:] if t["kind"] in ANSWERS_HIT), None)
 
 
-def ref_stop(wt, branch):
+def ref_stop(wt, branch, *, sync=True):
     """(armed, why) of the branch's armed stop for gate and covers: origin's ref fetched first (S1's landing: they read
     this host's ref alone); (0, None) for none or a detached HEAD; (None, why) when the ref does not read, which they
-    read as a stop (S1's landing: an unreadable ref read as no hit)."""
+    read as a stop (S1's landing: an unreadable ref read as no hit). sync=False refuses unknown history without writes."""
+    if not sync:
+        return inspect_ref_stop(wt, branch)
     return ref_stop_snapshot(wt, branch)[:2]
+
+
+def inspect_ref_stop(wt, branch):
+    """Read the stop without fetching, publishing or repairing refs. Unknown remote history refuses credit."""
+    ref = round_ref(branch)
+    if not ref:
+        return 0, None
+    present, err = _ref_exists(wt, ref)
+    if err:
+        return None, "the round ref does not read: " + err
+    tip = ref_tip(wt, ref) if present else ""
+    if present and not tip:
+        return None, "the round ref holds no commit"
+    has_origin, err = _has_origin(wt)
+    if err:
+        return None, "its remotes do not read: " + err
+    if has_origin:
+        out, err = _ls_remote_origin(wt, ref)
+        if err:
+            return None, "origin's round ref does not read: " + err
+        rows = [line.split() for line in out.splitlines() if line.strip()]
+        if rows and (len(rows) != 1 or len(rows[0]) != 2 or rows[0][1] != ref
+                     or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", rows[0][0])):
+            return None, "origin's round ref does not read: malformed advertisement"
+        remote = rows[0][0] if rows else ""
+        if remote:
+            if git(wt, "rev-parse", "-q", "--verify", remote + "^{commit}") != remote:
+                return None, "origin's round ref history is not readable here: synchronize it before hand-over"
+            if not tip or tip == remote or ancestor(wt, tip, remote):
+                tip = remote
+            elif not ancestor(wt, remote, tip):
+                return None, "the local and origin round refs diverged: synchronize them before hand-over"
+    ts = trailers(wt, tip)
+    if ts is None:
+        return None, "the round ref history does not read"
+    return armed_since_continue(ts), None
 
 
 def ref_stop_snapshot(wt, branch):
@@ -3201,9 +3239,9 @@ def audit_draw(d, share=None):
     return draw < share, draw, share
 
 
-def covers(wt, base, *, record=None, road=None, audit=True):
+def covers(wt, base, *, record=None, road=None, audit=True, sync=True):
     """(True, why) when the finish may skip its review (the header's `covers`), else (False, why). road=YARD is the yard's
-    stricter read (the header's `covers --road yard`)."""
+    stricter read (the header's `covers --road yard`). sync=False inspects round refs without repairing or publishing."""
     yard = road == YARD
     path, branch, repo = where(wt)
     project = os.path.basename(repo)
@@ -3213,7 +3251,7 @@ def covers(wt, base, *, record=None, road=None, audit=True):
         return False, "the worktree has uncommitted changes: commit them, then ask again"
     # the branch's armed stop, from the round ref as gate reads it: a stop no continue answered is never vouched past,
     # whatever this worktree's record says (the round-2 review), nor a ref that does not read (S1's landing)
-    armed, why = ref_stop(wt, branch)
+    armed, why = ref_stop(wt, branch) if sync else ref_stop(wt, branch, sync=False)
     if armed is None:
         return False, why
     if armed:

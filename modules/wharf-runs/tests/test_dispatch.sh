@@ -2938,7 +2938,9 @@ FIRE=" " STUB_WHICH=acct-c DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check 
 grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "0" "  …schedules the next step on acct-c (work-account E5)"
 own sess-A
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist
-FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; check "$?" "0" "--next from a session on a login that lends (a lend bar, not its repo)…"
+FIRE=" " STUB_WHICH=acct-c STUB_LIMITS=lends DISPATCH_ACCOUNT="$T/acct" nx > "$T/out" 2>&1; next_lends_rc=$?
+[ "$next_lends_rc" = 0 ] || cat "$T/out"
+check "$next_lends_rc" "0" "--next from a session on a login that lends (a lend bar, not its repo)…"
 grep -l "<string>--account</string><string>acct-c</string>" "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist >/dev/null 2>&1; check "$?" "1" "  …does not inherit it: the fire-time pick walks (lighthouse's lend bar)"
 own sess-A
 rm_own "$HOME"/.local/state/wharf-runs/jobs/org.example.claude.dispatch.repo.step.*.plist

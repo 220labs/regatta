@@ -68,6 +68,17 @@ git -C "$R" send-pack "$T/origin.git" "$BR:refs/heads/$BR" "main:refs/heads/main
 git -C "$R" update-ref refs/remotes/origin/main main  # as a fetched primary has it
 GD="$(git -C "$W" rev-parse --absolute-git-dir)"; CD="$R/.git"
 STATE="$GD/claude/autofinish.json"; LOCK="$GD/claude/owner.json"
+echo "finish-two-phase S2: hand-over command contract"
+"$B/autofinish-run" lander handover --worktree "$W" > "$T/handover.out" 2>&1
+check "$?" "2" "handover requires the check output and report"
+has "$T/handover.out" "--summary CHECK_OUT --body-file REPORT" "  naming both evidence paths"
+"$B/autofinish-run" lander handover --worktree "$W" --summary "$T/check" --body-file "$T/report" --dry > "$T/handover.out" 2>&1
+check "$?" "3" "handover refuses an attended caller, even dry"
+has "$T/handover.out" "own unattended finish" "  naming the caller fact"
+"$B/autofinish-run" lander armed --road verdict --worktree "$W" > "$T/handover.out" 2>&1
+check "$?" "3" "handover's verdict road is unarmed before S4"
+"$B/autofinish-run" lander show --summary "$T/check" > "$T/handover.out" 2>&1
+check "$?" "2" "handover evidence flags are refused on other verbs"
 next_tip() { git -C "$W" commit -q --allow-empty -m "$1"; }
 
 # claude: snapshots what it finds at its start, then plays STUB_RUN — reply with STUB_REPLY's text and

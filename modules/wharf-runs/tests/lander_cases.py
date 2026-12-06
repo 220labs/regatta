@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -3150,6 +3151,447 @@ finally:
         if os.path.exists(p):
             os.remove(p)
     clear_store()
+
+def handover_cases():
+    """Real git, check/review evidence and store; only GitHub, the tick and pr ready are stood in for."""
+    hm = m.common.load_source("afr_handover", os.path.join(B, "autofinish-run"))
+    root = os.path.join(T, "handover")
+    repo, wt, remote = [os.path.join(root, n) for n in ("repo", "worktree", "origin.git")]
+    os.makedirs(root)
+    git(T, "init", "-q", "--bare", remote)
+    git(T, "init", "-q", "-b", "main", repo)
+    protection = os.path.join(repo, ".github", "main-protection.json")
+    os.makedirs(os.path.dirname(protection))
+
+    def write(path, value):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(value, f)
+
+    write(protection, {"required_status_checks": {"checks": [{"context": "check"}, {"context": "linux"}]}})
+    commands = ["python3 scripts/new_check.py", "python3 scripts/extra_check.py"]
+    with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+        f.write("- check: `" + " && ".join(commands) + "`\n")
+    os.makedirs(os.path.join(repo, "scripts"))
+    for name in ("new_check.py", "extra_check.py"):
+        with open(os.path.join(repo, "scripts", name), "w") as f:
+            f.write("print('passed')\n")
+    with open(os.path.join(repo, "code.py"), "w") as f:
+        f.write("value = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "remote", "add", "origin", "https://github.com/test/handover.git")
+    git(repo, "config", "url." + remote + ".insteadOf", "https://github.com/test/handover.git")
+    branch = "claude/laptop/2026-12-05-handover"
+    git(repo, "worktree", "add", "-qb", branch, wt)
+    with open(os.path.join(wt, "code.py"), "a") as f:
+        f.write("other = 2\n")
+    git(wt, "commit", "-qam", "work")
+    git(repo, "send-pack", remote, branch + ":refs/heads/" + branch, "main:refs/heads/main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    t, sid = hm.Tree(wt), "handover-session"
+    summary, report, calls = [os.path.join(root, n) for n in ("check", "report.md", "calls.json")]
+    review = os.path.join(t.state_dir, "build-review-finish.json")
+    owner = os.path.join(t.state_dir, hm.common.OWNER_FILE)
+    key = hm.lander_key(t.primary, branch)
+    row = {"number": 7, "head": {"sha": t.tip, "ref": branch}, "base": {"ref": "main"},
+           "state": "open", "merged": False, "merged_at": None,
+           "draft": True, "labels": [], "auto_merge": None, "node_id": "PR_test"}
+    run = dict(session=sid, started=iso(60), ended=None, by="handed", tip=t.tip)
+    reviewed = dict(session=sid, phase="finish", branch=branch, ended=time.time(), outcome="reviewed", tip=t.tip)
+    meta = dict(head=t.tip, worktree=wt, dirty=False, untracked=False, partial=None)
+    write(owner, {"session": sid})
+    hm.write_state(t, run)
+    write(review, reviewed)
+    write(os.path.join(summary, ".check-run.json"), meta)
+    with open(os.path.join(summary, "summary"), "w") as f:
+        f.write("PENDING CI — the verdict is owed\n")
+    with open(report, "w") as f:
+        f.write("The finish report\n")
+    ready = os.path.join(root, "pr")
+    with open(ready, "w") as f:
+        f.write("#!" + sys.executable + "\n" + '''import json, os, sys
+assert sys.argv[1:3] == ["ready", "--body-file"]
+assert len(sys.argv) in (4, 5)
+assert len(sys.argv) == 4 or sys.argv[4] == "--hold"
+assert open(sys.argv[3]).read() == "The finish report\\n"
+store = json.load(open(os.environ["HANDOVER_STORE"]))
+assert store[os.environ["HANDOVER_KEY"]]["verdict"]["head"] == os.environ["HANDOVER_HEAD"]
+json.dump(sys.argv[1:], open(os.environ["HANDOVER_CALLS"], "w"))
+sys.exit(int(os.environ.get("HANDOVER_READY_RC", "0")))
+''')
+    os.chmod(ready, 0o755)
+
+    def api(method, path, body=None, **kwargs):
+        if method == "GET" and "/pulls?state=open" in path:
+            return 200, [{"number": 7}]
+        if method == "GET" and path.endswith("/pulls/7"):
+            return 200, row
+        if method == "GET" and path.endswith("/protection/required_status_checks"):
+            return 200, {"contexts": ["check", "linux"]}
+        if method == "POST" and path == "/graphql":
+            assert "markPullRequestReadyForReview" in body["query"]
+            row["draft"] = False
+            return 0, None   # GitHub applied the mutation; its response was lost
+        raise AssertionError("unexpected GitHub call " + path)
+
+    def invoke(**kw):
+        return hm.lander_handover(t, summary, report, **kw)
+
+    def refuses(word, label, **kw):
+        before = hm.lander_read()
+        if os.path.exists(calls):
+            os.remove(calls)
+        rc, text = invoke(**kw)
+        check((rc, word in text, hm.lander_read(), os.path.exists(calls)), (3, True, before, False), label)
+
+    env = {"CLAUDE_CODE_SESSION_ID": sid, "REGATTA_UNATTENDED": "1", "HANDOVER_STORE": str(hm.lander_path()),
+           "HANDOVER_KEY": key, "HANDOVER_HEAD": t.tip, "HANDOVER_CALLS": calls,
+           "REVIEW_GATE_LOG": os.path.join(root, "review-gate.jsonl"), "CHECK_LOGS": os.path.join(root, "checks"),
+           "CHECK_PASS_TTL": "86400"}
+    with patch.dict(os.environ, env), patch.object(hm.common, "api", side_effect=api), \
+            patch.object(hm, "lander_armed", return_value=None), patch.object(hm, "roads_dead", return_value=None), \
+            patch.object(hm, "pr_bin", return_value=ready):
+        before = hm.lander_read()
+        rc, text = invoke(dry=True)
+        check((rc, "would record verdict" in text, hm.lander_read(), os.path.exists(calls)), (0, True, before, False),
+              "handover dry: the facts pass, no store write and no ready")
+        with patch.object(hm, "unattended_caller", return_value=False):
+            refuses("own unattended finish", "handover: an attended caller is refused")
+        write(owner, {"session": "another-session"})
+        refuses("own unattended finish", "handover: another worktree owner is refused")
+        write(owner, {"session": sid})
+        hm.write_state(t, dict(run, ended=iso()))
+        refuses("own unattended finish", "handover: an ended finish is refused")
+        hm.write_state(t, run)
+        for flag in ("here", "local"):
+            refuses("today's finish", "handover: --" + flag + " keeps today's road", **{flag: True})
+        workflow = os.path.join(repo, ".claude", "workflow.json")
+        write(workflow, {"in_place": ["code.py"]})
+        refuses("in_place", "handover: a vault keeps today's road")
+        os.remove(workflow)
+        registry = os.path.join(root, "torn-registry.json")
+        with open(registry, "w") as f:
+            f.write("{torn")
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=registry):
+            refuses("registry does not read", "handover: a torn registry refuses before a write")
+        with patch.object(hm.common, "fenced_scopes", return_value={"qz-sealed"}):
+            refuses("confidential scope", "handover: a confidential scope without whole-line CI refuses")
+        real_load = hm.common.load_source
+
+        class Unanswered(Exception):
+            pass
+
+        def ci_raises(name, path):
+            if name != "handover_check_ci":
+                return real_load(name, path)
+            def stalled(*args, **kwargs):
+                raise Unanswered("git ls-tree timed out")
+            return types.SimpleNamespace(CI=stalled)
+        with patch.object(hm.common, "fenced_scopes", return_value={"qz-sealed"}), \
+                patch.object(hm.common, "load_source", side_effect=ci_raises):
+            refuses("did not answer", "handover: CI's unanswered reading of main is a refusal line, not a crash")
+        with open(os.path.join(wt, "untracked"), "w") as f:
+            f.write("dirt")
+        refuses("not clean", "handover: untracked work refuses")
+        os.remove(os.path.join(wt, "untracked"))
+        git(repo, "update-ref", "refs/remotes/origin/" + branch, t.tip)
+        git(repo, "send-pack", remote, ":refs/heads/" + branch)
+        refuses("origin's branch head", "handover: a cached tracking ref cannot prove publication")
+        git(repo, "send-pack", remote, branch + ":refs/heads/" + branch)
+        with patch.dict(row["head"], sha="a" * 40):
+            refuses("PR's head", "handover: a mismatched PR head refuses")
+        with patch.dict(row["base"], ref="other"):
+            refuses("target", "handover: a different PR base refuses")
+        with patch.object(hm, "open_pr_row", return_value=("test/handover", None)):
+            refuses("open PR", "handover: no open PR refuses")
+        # The list still names #7; its detail changed before the second read. Never let ready create #8.
+        for changed in ({"state": "closed"}, {"merged": True}, {"merged_at": iso()}, {"merged": None}):
+            with patch.dict(row, changed):
+                refuses("open and unmerged", "handover: open-list / changed-detail race refuses " + str(changed))
+        for field, value in (("outcome", "cap"), ("session", "another-session"), ("ended", None), ("tip", "main")):
+            write(review, dict(reviewed, **{field: value}))
+            refuses("review", "handover: review " + field + " mismatch refuses")
+        for outcome in ("clean", "fixed-at-cap", "reviewed"):
+            write(review, dict(reviewed, outcome=outcome))
+            check(invoke(dry=True)[0], 0, "handover: ended " + outcome + " on this code passes")
+        for field, value in (("head", "a" * 40), ("dirty", True), ("untracked", True), ("partial", "--only one"),
+                             ("worktree", repo)):
+            write(os.path.join(summary, ".check-run.json"), dict(meta, **{field: value}))
+            refuses("check summary", "handover: summary " + field + " mismatch refuses")
+        write(os.path.join(summary, ".check-run.json"), meta)
+        with open(os.path.join(summary, "summary"), "a") as f:
+            f.write("FAILED a later check\n")
+        refuses("end PENDING", "handover: only the final summary line supplies its colour")
+        with open(os.path.join(summary, "summary"), "w") as f:
+            f.write("PENDING CI — the verdict is owed\n")
+        with open(os.path.join(summary, "summary"), "w") as f:
+            f.write("".join("UNRUN " + c + "\n" for c in commands) + "PENDING CI — the verdict is owed\n")
+        refuses("UNRUN commands", "handover: PENDING with unpassed UNRUN commands refuses")
+        for i, command in enumerate(commands):
+            checked = subprocess.run([os.path.join(B, "check"), wt, "--local", "--only", command.split()[1],
+                                      "--out", os.path.join(root, "hand-check-%d" % i)],
+                                     capture_output=True, text=True, timeout=60)
+            check((checked.returncode, checked.stdout.endswith("DONE 1/1\n")), (0, True),
+                  "handover: check records a real pass for " + command)
+            if i == 0:
+                refuses(commands[1], "handover: one passed UNRUN command leaves the other owed")
+        check(invoke(dry=True)[0], 0, "handover: every UNRUN command's recorded pass on this head is accepted")
+        cache = os.path.join(env["CHECK_LOGS"], "passed", git(wt, "rev-parse", "HEAD^{tree}"))
+        with open(cache) as f:
+            receipts = f.read()
+        for bad_receipts, label in ((receipts.replace(t.tip, "a" * 40), "a different head"),
+                                    ("\n".join("0\t" + r.split("\t", 1)[1] for r in receipts.splitlines()), "expired passes"),
+                                    ("not a receipt\n", "malformed passes")):
+            with open(cache, "w") as f:
+                f.write(bad_receipts)
+            refuses("UNRUN commands", "handover: " + label + " cannot discharge UNRUN")
+        with open(cache, "w") as f:
+            f.write(receipts)
+        with patch.dict(os.environ, CHECK_PASS_TTL="0"):
+            refuses("UNRUN commands", "handover: disabled pass memory cannot discharge UNRUN")
+        with patch.dict(os.environ, CHECK_PASS_TTL=""):
+            rc, text = invoke(dry=True)
+            check("UNRUN" in text, False, "handover: an empty CHECK_PASS_TTL reads as check's default, not memory off")
+        with open(os.path.join(summary, "summary"), "w") as f:
+            f.write("PENDING CI — the verdict is owed\n")
+        for contexts in ([], ["check"]):
+            with patch.object(hm.common, "required_contexts", return_value=contexts):
+                refuses("live protection", "handover: protection off or a missing live context refuses")
+        real_git = hm.git
+        with patch.object(hm, "git", side_effect=lambda where, *args: "{" if args[:1] == ("show",)
+                          and args[-1].endswith("main-protection.json") else real_git(where, *args)):
+            refuses("protection contexts", "handover: main's unreadable protection file refuses")
+        with patch.object(hm, "lander_armed", return_value="verdict road is off"):
+            refuses("road is off", "handover: an unarmed verdict road refuses")
+        hm.lander_update(key, lambda e: e.update(state="stuck"))
+        refuses("stuck", "handover: a stuck entry refuses even in dry mode", dry=True)
+        hm.lander_update(key, lambda e: e.update(state=None, reruns=1))
+        with patch.dict(os.environ, HANDOVER_READY_RC="3"):
+            rc, text = invoke()
+        check((rc, "taken back" in text, hm.lander_entry(t).get("verdict"), hm.lander_entry(t)["reruns"]),
+              (3, True, None, 1), "handover: refused ready takes back the verdict and keeps caps")
+        prior = dict(head=t.tip, tree=git(wt, "rev-parse", "HEAD^{tree}"), pr=6, session="prior", at=iso())
+        hm.lander_update(key, lambda e: e.update(verdict=prior))
+        with patch.dict(os.environ, HANDOVER_READY_RC="3"):
+            invoke()
+        check(hm.lander_entry(t)["verdict"], prior, "handover: a failed repeat preserves the earlier verdict")
+        real_run = subprocess.run
+
+        def lost_ready(cmd, *args, **kwargs):
+            if cmd[0] != ready:
+                return real_run(cmd, *args, **kwargs)
+            # Exercise the real GraphQL ready reader, not just a nonzero stand-in exit.
+            check(hm.common.ready_pr(dict(row)), False, "handover: a lost GraphQL reply reports ready as failed")
+            return subprocess.CompletedProcess(cmd, 1, "", "ready reply lost")
+
+        with patch.object(hm.subprocess, "run", side_effect=lost_ready):
+            rc, text = invoke()
+        check((rc, "verdict retained" in text, row["draft"], hm.lander_entry(t)["verdict"]["pr"]),
+              (3, True, False, 7), "handover: ready despite a lost response keeps the new verdict")
+
+        def timed_out_ready(cmd, *args, **kwargs):
+            if cmd[0] != ready:
+                return real_run(cmd, *args, **kwargs)
+            row["draft"] = False
+            raise subprocess.TimeoutExpired(cmd, 120)
+
+        hm.lander_update(key, lambda e: e.update(verdict=prior))
+        with patch.object(hm.subprocess, "run", side_effect=timed_out_ready):
+            rc, text = invoke()
+        check((rc, "verdict retained" in text, hm.lander_entry(t)["verdict"]["pr"]), (3, True, 7),
+              "handover: a timeout after readiness keeps the verdict")
+        row["draft"] = True
+        hm.lander_update(key, lambda e: e.update(verdict=prior))
+        reads = []
+
+        def readback_denied(method, path, **kwargs):
+            if method == "GET" and path.endswith("/pulls/7"):
+                reads.append(path)
+                if len(reads) > 1:
+                    return 503, None
+            return api(method, path, **kwargs)
+
+        with patch.object(hm.common, "api", side_effect=readback_denied), patch.dict(os.environ, HANDOVER_READY_RC="3"):
+            rc, text = invoke()
+        check((rc, "verdict retained" in text, hm.lander_entry(t)["verdict"]["pr"]), (3, True, 7),
+              "handover: an unreadable ready read-back keeps the verdict")
+        for label in ("hold", hm.LANDER_HOLD):
+            hm.lander_update(key, lambda e: e.update(verdict=prior))
+            with patch.dict(row, draft=False, labels=[{"name": label}]), patch.dict(os.environ, HANDOVER_READY_RC="3"):
+                rc, text = invoke()
+            check((rc, "taken back" in text, hm.lander_entry(t)["verdict"]), (3, True, prior),
+                  "handover: a confirmed disarmed " + label + " restores the prior verdict")
+        with patch.dict(row, draft=False, labels=[{"name": "hold"}], auto_merge={"merge_method": "rebase"}), \
+                patch.dict(os.environ, HANDOVER_READY_RC="3"):
+            rc, text = invoke()
+        check((rc, "verdict retained" in text, hm.lander_entry(t)["verdict"]["pr"]), (3, True, 7),
+              "handover: a hold whose auto-merge is still armed cannot erase tracking")
+        hm.write_state(t, dict(run, hold="the keel holds it (--hold)"))
+        rc, text = invoke()
+        got = hm.lander_entry(t)["verdict"]
+        check((rc, got["head"], got["tree"], got["pr"], got["session"], bool(got["at"])),
+              (0, t.tip, git(wt, "rev-parse", "HEAD^{tree}"), 7, sid, True), "handover: records the head, tree, PR, time and session")
+        check(json.load(open(calls))[-1], "--hold", "handover: a held launch passes its hold to pr ready")
+        check(hm.common.closing_kind(text), "lander", "handover: success prints the lander closing line")
+        # A refusal-only entry can age out, but a verdict must survive another branch's store write.
+        pruned = hm.lander_read()
+        pruned[key] = dict(hm.fresh_entry(), verdict=got)
+        hm.prune_entries(pruned)
+        check(pruned[key]["verdict"], got, "handover: verdict survives pruning")
+        os.remove(review)
+        write(os.environ["REVIEW_GATE_LOG"], {})
+        refuses("logged skip", "handover: no current skip is no review proof")
+        skip = dict(ts=iso(), repo=wt, project=t.repo, branch=branch, phase="finish", skipped="build-reviewed clean")
+        write(os.environ["REVIEW_GATE_LOG"], skip)
+        br = hm.yard_br()
+        with patch.object(hm, "yard_br", return_value=br):
+            # The round ref is authoritative even when a failed save leaves the old reviewed JSON in place.
+            br._SYNCED[(wt, branch)] = True  # all round writes in this fixture stay local
+            ref = br.round_ref(branch)
+            sha, why = br.append(wt, branch, "a later unanswered stop",
+                                 "round 1 phase=finish session=" + sid + " found=1 armed=1", push=False)
+            check((bool(sha), why), (True, None), "handover: the later armed stop is recorded on the actual ref")
+            write(review, reviewed)
+            with patch.object(br, "save", side_effect=PermissionError("save refused")):
+                try:
+                    br.save(br.where(wt, "finish")[0], dict(reviewed, ended=None, outcome=None))
+                except PermissionError:
+                    pass
+            check(json.load(open(review)), reviewed, "handover: a refused reopen save leaves the stale reviewed record")
+            check(br.ref_stop(wt, branch), (1, None), "handover: the actual ref reader sees the unanswered stop")
+            refuses("armed stop", "handover: a stale reviewed record cannot overrule the armed ref")
+            os.remove(review)
+            with patch.object(br, "covers", return_value=(True, "covered")):
+                refuses("armed stop", "handover: logged skip coverage cannot overrule the armed ref")
+            git(wt, "update-ref", ref, git(wt, "rev-parse", "HEAD^{tree}"))
+            write(review, reviewed)
+            check(br.ref_stop(wt, branch)[0], None, "handover: a non-commit round ref is unreadable")
+            refuses("round ref does not read", "handover: an unreadable ref cannot credit a reviewed record")
+            os.remove(review)
+            with patch.object(br, "covers", return_value=(True, "covered")):
+                refuses("round ref does not read", "handover: an unreadable ref cannot credit a logged skip")
+            git(wt, "update-ref", "-d", ref)
+            with patch.object(br, "covers", return_value=(True, "covered")):
+                check(invoke(dry=True)[0], 0, "handover: a current logged skip rechecks coverage")
+                path = br.where(wt, "finish")[0]
+                real_read = type(path).read_text
+
+                def denied_record(p, *args, **kwargs):
+                    if p == path:
+                        raise PermissionError("review record denied")
+                    return real_read(p, *args, **kwargs)
+
+                write(review, reviewed)
+                with patch.object(type(path), "read_text", denied_record):
+                    refuses("record does not read", "handover: a denied review record cannot fall through to a valid skip")
+                path.write_text("{torn")
+                refuses("malformed JSON", "handover: malformed review JSON cannot fall through to a valid skip")
+                for malformed in (None, [], {}, dict(reviewed, session=None)):
+                    write(review, malformed)
+                    refuses("malformed record", "handover: malformed review shape cannot fall through to a valid skip")
+                os.remove(review)
+                path.symlink_to(path.with_name("absent-review"))
+                refuses("dangling link", "handover: a dangling review link is not an absent record")
+                path.unlink()
+                write(review, dict(reviewed, session="earlier-session"))
+                check(invoke(dry=True)[0], 0, "handover: an older finish record cannot hide this run's valid skip")
+                for changed in ({"outcome": "cap"}, {"ended": None}):
+                    write(review, dict(reviewed, **changed))
+                    refuses("review loop", "handover: a logged skip cannot bypass this run's blocked or open loop")
+                os.remove(review)
+            with patch.object(br, "covers", return_value=(False, "code moved")):
+                refuses("no longer covers", "handover: a logged skip alone cannot vouch for moved code")
+
+            # Preflight must never heal or publish an unsent or diverged round ref, including inside covers.
+            plan = os.path.join(root, "review-plan")
+            with open(plan, "w") as f:
+                f.write("#!" + sys.executable + "\nimport sys\n"
+                        "assert sys.argv[1:] == ['plan', '--json', '--base', 'origin/main']\n"
+                        "print('{\"principal\": false}')\n")
+            os.chmod(plan, 0o755)
+            build = dict(session="build-session", branch=branch, ended=time.time(), outcome="clean",
+                         rounds=[{"reviewed": t.tip}])
+            unsent, why = br.append(wt, branch, "unsent clean review", "clean session=build-session", push=False)
+            check((bool(unsent), why), (True, None), "handover: an unsent round ref is prepared locally")
+
+            def snapshot():
+                return (git(wt, "for-each-ref"), git(remote, "for-each-ref"),
+                        git(wt, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+                        hm.lander_read(), os.path.exists(calls))
+
+            def preflight(label, want_rc, word, **kwargs):
+                if os.path.exists(calls):
+                    os.remove(calls)
+                br._SYNCED.pop((wt, branch), None)
+                before = snapshot()
+                writes = []
+
+                def observe(cmd, *args, **kw):
+                    if cmd[0] == "git" and any(verb in cmd[1:] for verb in
+                            ("fetch", "push", "update-ref", "commit-tree", "mktree", "send-pack")):
+                        writes.append(cmd)
+                        return subprocess.CompletedProcess(cmd, 1, "", "preflight may not mutate round refs")
+                    return real_run(cmd, *args, **kw)
+
+                with patch.object(hm.subprocess, "run", side_effect=observe):
+                    rc, text = invoke(**kwargs)
+                check((rc, word in text, writes, snapshot() == before), (want_rc, True, [], True), label)
+
+            with patch.object(br, "covering_record", return_value=(build, "the build's record")), \
+                    patch.object(br, "oversight", return_value={"claude": br.ALL}), \
+                    patch.object(br, "review_gate", return_value=plan):
+                for source in ("ended review", "logged skip"):
+                    if source == "ended review":
+                        write(review, reviewed)
+                    elif os.path.exists(review):
+                        os.remove(review)
+                    preflight("handover: dry " + source + " leaves unsent refs untouched", 0,
+                              "would record verdict", dry=True)
+                    with patch.object(hm.common, "required_contexts", return_value=[]):
+                        preflight("handover: protection-refused " + source + " leaves unsent refs untouched", 3,
+                                  "live protection")
+                    with patch.object(hm, "lander_armed", return_value="verdict road is off"):
+                        preflight("handover: road-refused " + source + " leaves unsent refs untouched", 3,
+                                  "road is off")
+
+                local, _ = br.append(wt, branch, "local round", "round 1 source=finish found=0", push=False)
+                git(wt, "update-ref", ref, unsent)
+                other, _ = br.append(wt, branch, "origin's newer stop",
+                                     "round 1 source=finish found=1 armed=1", push=False)
+                check((bool(local), bool(other), local != other), (True, True, True),
+                      "handover: distinct local and remote round histories are prepared")
+                # Both histories' objects exist here; only the bare fixture receives this remote tip.
+                git(wt, "send-pack", remote, ref + ":" + ref)
+                git(wt, "update-ref", ref, local)
+                for source in ("ended review", "logged skip"):
+                    if source == "ended review":
+                        write(review, reviewed)
+                    elif os.path.exists(review):
+                        os.remove(review)
+                    preflight("handover: diverged " + source + " refuses without replay or publication", 3,
+                              "diverged", dry=True)
+                before = snapshot()
+                covered, why = br.covers(wt, "origin/main", audit=False, sync=False)
+                check((covered, "diverged" in why, snapshot() == before), (False, True, True),
+                      "handover: read-only skip coverage also refuses divergence without repair")
+                git(wt, "update-ref", ref, unsent)
+                preflight("handover: a readable newer remote stop is judged without updating the local ref", 3,
+                          "armed stop", dry=True)
+                with patch.object(br, "_ls_remote_origin", return_value=("f" * 40 + "\t" + ref + "\n", None)):
+                    preflight("handover: unavailable remote history refuses without a fetch", 3,
+                              "not readable here", dry=True)
+                with patch.object(br, "_ls_remote_origin", return_value=("", "read refused")):
+                    preflight("handover: unreadable origin refuses without synchronization", 3,
+                              "round ref does not read", dry=True)
+    with patch.dict(sys.modules, stalls_tick=argparse.Namespace(LANDER_ROADS=True)):
+        check("no verdict road" in hm.tick_roads("verdict"), True, "handover: an old tick leaves verdict unarmed")
+    with patch.dict(sys.modules, stalls_tick=argparse.Namespace(VERDICT_ROAD=True)):
+        check(hm.tick_roads("verdict"), None, "handover: S4's tick switch arms the verdict road")
+
+
+print("finish-two-phase S2: the hand-over facts, record and ready rollback")
+handover_cases()
 
 print("every writer under the lock")
 

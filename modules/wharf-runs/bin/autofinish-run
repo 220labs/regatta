@@ -6,7 +6,11 @@
                    [--road refinish|login|limit|stand] [--merge | --hold]
                    [--digest D] [--session ID] [--on here] [--priority high|force] [--dry]
     autofinish-run notify [WORKTREE]      the run's own session: whom to message, and the text (below)
-    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand (below)
+    autofinish-run lander VERB …          the lander's store: show|hold|lift|stuck|reset|spend|armed|stand|handover (below)
+    autofinish-run lander handover --worktree W --summary CHECK_OUT --body-file REPORT [--dry]
+                                         this worktree's unattended finish: record a pending verdict, then pr ready
+    autofinish-run lander armed --road verdict [--worktree W]
+                                         reads helm's VERDICT_ROAD switch (off until finish-two-phase S4)
     autofinish-run queued QID --repo R --branch B   a claimed finish's start: its launchd job's verb (Where, below)
     autofinish-run landing-road [--host H] [--band B|any]   this host's `wharf-runs/landing-road`, by band (The yard, below)
     autofinish-run waiter                 detach()'s exec'd grandchild, its spec in AUTOFINISH_WAITER_SPEC; never typed
@@ -1209,7 +1213,7 @@ def prune_entries(d, keep=None):
     now = time.time()
     for k in [k for k in d if k != keep]:
         e = d[k]
-        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at")):
+        if entry_problem(e) or any(e.get(n) for n in ("hold", "state", "stop", "spent", "stop_for", "first_stop", "round_at", "verdict")):
             continue
         if any(e.get(n) for n in COUNTERS) or any((e.get("relaunches") or {}).values()):
             continue
@@ -1255,9 +1259,13 @@ def entry_problem(e):
         # narrows, never reads as no round (the S3 landing's fix round); a time no clock prints (inf, milliseconds)
         # would crash the tick's wait text every pass (its round 1)
         return "has round_at %r, no time" % (e.get("round_at"),)
-    for k in ("spent", "stop", "hold", "refusals", "road_logged"):
+    for k in ("spent", "stop", "hold", "refusals", "road_logged", "verdict"):
         if e.get(k) is not None and not isinstance(e.get(k), dict):
             return "has %s %r, no object" % (k, e.get(k))
+    v = e.get("verdict")
+    if v is not None and (any(not isinstance(v.get(k), str) or not v[k] for k in ("head", "tree", "session", "at"))
+                          or not isinstance(v.get("pr"), int) or isinstance(v["pr"], bool) or v["pr"] <= 0):
+        return "has a verdict without head, tree, PR, time and session"
     return None
 
 
@@ -6665,7 +6673,7 @@ def relaunch_gate_off():
     return None
 
 
-def lander_armed():
+def lander_armed(road=None):
     """None when a stop on this Mac will be moved by a road: the relaunch gate is on (autofinish's `armed`; the
     `landings` switch, task-shape S3's) and a tick runs here. Else why not."""
     off = relaunch_gate_off()
@@ -6675,10 +6683,10 @@ def lander_armed():
         lander_read()
     except StoreUnreadable as e:
         return "the lander's store %s does not read (%s): no start but a person's runs here" % (lander_path(), e)
-    return tick_here() or tick_roads()
+    return tick_here() or tick_roads(road)
 
 
-def tick_roads():
+def tick_roads(road=None):
     """None once helm's tick roads a lander stop (stalls_tick's `LANDER_ROADS`, which S3 sets in its own change),
     else why not: a gate and an armed tick with no road would end a stop on ⏳ that nothing moves (S7's landing
     review: the gate already read armed on a fleet node before S3)."""
@@ -6686,7 +6694,246 @@ def tick_roads():
         import stalls_tick
     except Exception as e:  # noqa: BLE001 — what cannot be told is no road
         return "helm's tick did not load (%s)" % type(e).__name__
+    if road == "verdict":
+        return None if getattr(stalls_tick, "VERDICT_ROAD", False) is True else "helm's tick has no verdict road yet (finish-two-phase S4)"
     return None if getattr(stalls_tick, "LANDER_ROADS", False) is True else "helm's tick has no lander roads yet (S3)"
+
+
+def handover_review(t, st):
+    """The finish's own ended loop on this code, or its logged skip with coverage still valid."""
+    br = yard_br()
+    path, _, _ = br.where(t.path, "finish")
+    armed, why = br.ref_stop(t.path, t.branch, sync=False)
+    if armed is None:
+        return "the finish review's round ref does not read: " + (why or "unknown stop")
+    if armed:
+        return "the finish review's round %s has an unanswered armed stop" % armed
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        if path.is_symlink():
+            return "the finish review record does not read: dangling link"
+        d = None
+    except OSError:
+        return "the finish review record does not read"
+    else:
+        try:
+            d = json.loads(text)
+        except ValueError:
+            return "the finish review record does not read: malformed JSON"
+        if (not isinstance(d, dict) or not isinstance(d.get("session"), str) or not d["session"]
+                or not isinstance(d.get("branch"), str) or not d["branch"] or d.get("phase") != "finish"):
+            return "the finish review record does not read: malformed record"
+    if d is not None and d.get("session") == st["session"]:
+        if (d.get("branch") != t.branch or d.get("phase") != "finish"
+                or not d.get("ended") or d.get("outcome") not in ("reviewed", "clean", "fixed-at-cap")):
+            return "the finish review loop has not ended reviewed, clean or fixed-at-cap for this session"
+        reviewed = d.get("tip")
+        then = br.code_patch(t.path, base_of(t), reviewed) if reviewed else None
+        if then is None or then != br.code_patch(t.path, base_of(t), t.tip):
+            return "the code moved since the finish review loop ended"
+        return None
+    # skipped() logs no head or session: bind its time and repo to this run, then ask covers again.
+    rg = common.load_source("handover_review_gate", str(common.tool("review-gate")))
+    started = datetime.datetime.fromisoformat(st["started"]).timestamp()
+    try:
+        with open(rg.log_path()) as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return "no finish review loop or logged skip for this run"
+    skip = any(isinstance(r, dict) and r.get("phase") == "finish" and r.get("branch") == t.branch
+               and r.get("project") == t.repo and r.get("skipped")
+               and os.path.realpath(r.get("repo") or "/") == os.path.realpath(t.path)
+               and (br.epoch(r.get("ts")) or 0) >= started for r in rows)
+    if not skip:
+        return "no finish review loop or logged skip for this run"
+    covered, why = br.covers(t.path, base_of(t), audit=False, sync=False)
+    return None if covered else "the logged review skip no longer covers this code: " + why
+
+
+def handover_unrun(t, lines):
+    """UNRUN commands need check's fresh pass receipts for this exact head and tree."""
+    owed = {line[len("UNRUN "):] for line in lines if line.startswith("UNRUN ")}
+    if not owed:
+        return None
+    ttl = os.environ.get("CHECK_PASS_TTL") or "86400"
+    if not ttl.isdecimal() or int(ttl) <= 0:
+        return "UNRUN commands need enabled check pass memory on this head"
+    tree = git(t.path, "rev-parse", t.tip + "^{tree}")
+    if not tree:
+        return "UNRUN commands: this head's tree does not read"
+    cache = os.environ.get("CHECK_LOGS") or os.path.join(HOME, "Library", "Caches", "check-runs")
+    try:
+        with open(os.path.join(cache, "passed", tree)) as f:
+            rows = f.read().splitlines()
+    except FileNotFoundError:
+        rows = []
+    except OSError:
+        return "UNRUN commands: check's pass memory does not read"
+    passed, now = set(), int(time.time())
+    for row in rows:
+        fields = row.split("\t", 3)
+        if len(fields) != 4 or fields[1] not in ("attended", "unattended") or fields[2] != t.tip:
+            continue
+        try:
+            age = now - int(fields[0])
+        except ValueError:
+            continue
+        if 0 <= age <= int(ttl):
+            passed.add(fields[3])
+    missing = sorted(owed - passed)
+    return "UNRUN commands have no recorded pass on this head: " + "; ".join(missing) if missing else None
+
+
+def handover_pending(t, folder):
+    """A whole check of this clean HEAD whose last line says PENDING; never a caller's colour."""
+    with open(os.path.join(folder, ".check-run.json")) as f:
+        meta = json.load(f)
+    if (not isinstance(meta, dict) or meta.get("head") != t.tip or meta.get("dirty") is not False
+            or meta.get("untracked") is not False or meta.get("partial")
+            or os.path.realpath(meta.get("worktree") or "/") != os.path.realpath(t.path)):
+        return "the check summary does not describe a whole check of this clean HEAD and worktree"
+    with open(os.path.join(folder, "summary")) as f:
+        lines = f.read().splitlines()
+    if not lines or not lines[-1].startswith("PENDING "):
+        return "this head's check summary does not end PENDING"
+    return handover_unrun(t, lines)
+
+
+def handover_facts(t, summary, here=False, local=False):
+    """Read R3 before any write; (why, state, PR). A refusal leaves today's finish in charge."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    st = read_state(t) or {}
+    owner = common.read_owner(t.state_dir) or {}
+    if not unattended_caller() or not sid or st.get("session") != sid or st.get("ended") or owner.get("session") != sid:
+        return "the caller is not this worktree's own unattended finish", None, None
+    if here or local:
+        return "--here and --local keep today's finish", None, None
+    if t.problem():
+        return t.problem(), None, None
+    reg, bad = common.read_registry()
+    if bad:
+        return "the scope registry does not read", None, None
+    if yard_br().in_place(t.path, t.primary, base_of(t)):
+        return "a repo with in_place keeps today's finish", None, None
+    fenced = common.fenced_scopes(t.path, reg)
+    if fenced:
+        if "guarded" in fenced:
+            why = "guarded scope"
+        else:
+            try:
+                ci = common.load_source("handover_check_ci", os.path.join(HERE, "check_ci.py"))
+                why = ci.CI(t.path, summary, 0, False).main_runs_line()
+            except Exception as e:  # noqa: BLE001  # cq: broad-except check_ci raises its own Unavailable and Timeout
+                return "confidential scope: CI's reading of main did not answer (%s)" % type(e).__name__, None, None
+        if why:
+            return "confidential scope: " + why, None, None
+    rc, dirty, _ = quiet_git(t.path, "status", "--porcelain")
+    if rc or dirty:
+        return "the worktree is not clean or its status does not read", None, None
+    rc, remote, _ = quiet_git(t.path, "ls-remote", "--exit-code", "origin", "refs/heads/" + t.branch)
+    if rc or remote.split()[:1] != [t.tip]:
+        return "HEAD is not origin's branch head or origin does not read", None, None
+    s, pr = open_pr_row(t)
+    if isinstance(s, Refusal) or not s or not pr:
+        return "the branch's open PR does not read", None, None
+    if pr.get("state") != "open" or pr.get("merged") is not False or pr.get("merged_at") is not None:
+        return "the PR detail is not open and unmerged", None, None
+    head = pr.get("head")
+    if not isinstance(head, dict) or head.get("sha") != t.tip or head.get("ref") != t.branch:
+        return "HEAD is not the PR's head", None, None
+    base = pr["base"].get("ref") if isinstance(pr.get("base"), dict) else None
+    if base != main_of(t):
+        return "the PR does not target the repo's main branch", None, None
+    if not isinstance(pr.get("number"), int) or isinstance(pr["number"], bool) or pr["number"] <= 0:
+        return "the open PR has no number", None, None
+    why = handover_review(t, st) or handover_pending(t, summary)
+    if why:
+        return why, None, None
+    text = git(t.path, "show", "refs/remotes/origin/%s:.github/main-protection.json" % base)
+    try:
+        rule = json.loads(text)["required_status_checks"]
+        expected = set(rule.get("contexts") or []) | {r["context"] for r in rule.get("checks") or []}
+        if any(not isinstance(c, str) or not c for c in expected):
+            raise ValueError("invalid contexts")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return "main's required protection contexts do not read", None, None
+    live = common.required_contexts(s, base)
+    if not expected or not live or not expected <= set(live):
+        return "live protection is unreadable, empty, or missing main's required contexts", None, None
+    if lander_entry(t).get("state") == "stuck":
+        return "the lander's entry is stuck", None, None
+    why = lander_armed(road="verdict") or roads_dead(t.path)
+    return why, st, pr
+
+
+def handover_ready_refused(t, record):
+    """Only a fresh read of this head still draft or safely held proves ready did not release it."""
+    s = slug(t)
+    if not s:
+        return False
+    try:
+        status, pr = common.api("GET", "/repos/%s/pulls/%d" % (s, record["pr"]))
+    except (OSError, ValueError, TypeError):
+        return False
+    if status != 200 or not isinstance(pr, dict) or pr.get("state") != "open":
+        return False
+    head = pr.get("head")
+    if not isinstance(head, dict) or head.get("sha") != record["head"]:
+        return False
+    if pr.get("draft") is True:
+        return True
+    labels = pr_labels(pr)
+    return (pr.get("draft") is False and "auto_merge" in pr and pr["auto_merge"] is None
+            and labels is not None and bool({"hold", LANDER_HOLD} & set(labels)))
+
+
+def lander_handover(t, summary, body_file, dry=False, here=False, local=False):
+    """Record before ready; only a confirmed draft or safely held refusal takes the verdict back."""
+    try:
+        why, st, pr = handover_facts(t, summary, here, local)
+        if why:
+            return 3, "refused: " + why
+        with open(body_file) as f:
+            f.read()   # fail before the store write if the report cannot be handed to pr
+        tool = pr_bin()
+        if not tool:
+            return 3, "refused: pr is not installed"
+        record = {"head": t.tip, "tree": git(t.path, "rev-parse", "HEAD^{tree}"), "pr": pr["number"],
+                  "at": now_iso(), "session": st["session"]}
+        if not record["tree"]:
+            return 3, "refused: HEAD's tree does not read"
+        if dry:
+            return 0, "would record verdict %s, then pr ready --body-file %s%s" % (
+                json.dumps(record, sort_keys=True), body_file, " --hold" if st.get("hold") or st.get("keel_hold") else "")
+        with hold_locked(t):
+            key = lander_key(t.primary, t.branch)
+            before = lander_entry(t).get("verdict")
+            lander_update(key, lambda e: e.update(verdict=record))
+            cmd = [tool, "ready", "--body-file", os.path.abspath(body_file)]
+            if st.get("hold") or st.get("keel_hold"):
+                cmd.append("--hold")
+            try:
+                r = subprocess.run(cmd, cwd=t.path, capture_output=True, text=True, timeout=120)
+                failed = r.returncode != 0
+                detail = (r.stderr or r.stdout).strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                failed, detail = True, str(e)
+            if failed:
+                if not handover_ready_refused(t, record):
+                    return 3, "pr ready outcome is uncertain; verdict retained: " + detail
+                def restore(e):
+                    if e.get("verdict") == record:
+                        if before is None:
+                            e.pop("verdict", None)
+                        else:
+                            e["verdict"] = before
+                lander_update(key, restore)
+                return 3, "pr ready refused; verdict taken back: " + detail
+        line = common.LANDER_PREFIX + "PR #%s's check verdict on %s" % (pr["number"], t.tip[:12])
+        return 0, common.marked("lander", line)
+    except (OSError, ValueError, TypeError, KeyError, StoreUnreadable) as e:
+        return 3, "refused: hand-over facts or store did not read (%s)" % e
 
 
 def roads_dead(path):
@@ -6707,11 +6954,16 @@ def lander_cmd(argv):
     """`autofinish-run lander VERB` — the store's verbs (the header's "The lander")."""
     ap = argparse.ArgumentParser(prog="autofinish-run lander")
     ap.add_argument("verb", choices=("show", "hold", "lift", "stuck", "reset", "spend", "armed", "settle", "readied",
-                                     "round", "stand"))
+                                     "round", "stand", "handover"))
     ap.add_argument("what", nargs="?", choices=tuple(SPEND_CAPS), help="spend's counter")
     ap.add_argument("--worktree")
     ap.add_argument("--repo")
     ap.add_argument("--branch")
+    ap.add_argument("--road", choices=("verdict",), help="armed: the verdict road's own switch")
+    ap.add_argument("--summary", help="handover: check's --out folder")
+    ap.add_argument("--body-file", help="handover: the finish report passed to pr ready")
+    ap.add_argument("--here", action="store_true", help="handover: refuse; keep today's finish")
+    ap.add_argument("--local", dest="keep_local", action="store_true", help="handover: refuse; keep today's finish")
     ap.add_argument("--head", help="hold: the PR's head the hold was taken at")
     ap.add_argument("--reason", choices=HOLD_REASONS, help="hold: why the lander holds the PR")
     ap.add_argument("--started", action="store_true", help="hold: the road's session has started")
@@ -6723,8 +6975,19 @@ def lander_cmd(argv):
                     help="stand: say what it would mark and stand; write nothing. round: judge it and say the dispatch, "
                          "spending nothing")
     a = ap.parse_args(argv)
+    if a.road and a.verb != "armed":
+        ap.error("--road verdict goes with armed only")
+    if a.verb != "handover" and (a.summary or a.body_file or a.here or a.keep_local):
+        ap.error("--summary, --body-file, --here and --local go with handover only")
+    if a.verb == "handover":
+        if not a.worktree or a.repo or a.branch or not a.summary or not a.body_file:
+            ap.error("handover takes --worktree W --summary CHECK_OUT --body-file REPORT")
+        t = Tree(os.path.abspath(os.path.expanduser(a.worktree)))
+        rc, text = lander_handover(t, a.summary, a.body_file, a.dry, a.here, a.keep_local)
+        print(text, file=sys.stderr if rc else sys.stdout)
+        return rc
     if a.dry and a.verb not in ("stand", "round"):
-        print("autofinish-run lander: --dry goes with stand or round only", file=sys.stderr)
+        print("autofinish-run lander: --dry goes with stand, round or handover only", file=sys.stderr)
         return 2
     if a.verb == "stand":
         if not a.worktree or a.repo or a.branch:
@@ -6732,7 +6995,7 @@ def lander_cmd(argv):
             return 2
         return lander_stand(a.worktree, dry=a.dry)
     if a.verb == "armed":
-        why = lander_armed()
+        why = lander_armed(a.road) if a.road else lander_armed()
         if not why and a.worktree:
             why = roads_dead(a.worktree)
         print("armed: a stop here is the lander's" if not why else "not armed: %s" % why)

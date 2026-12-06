@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- finish-two-phase S2 review: hand-over preflight inspects review refs without fetching, replaying or publishing,
+  including logged-skip coverage. Unsent rounds stay local; diverged or unavailable remote history refuses
+  until the ordinary review workflow synchronizes it. Dry runs and later fact refusals leave the refs untouched.
+
 - `autofinish-run` reads a lost queue claim as `never-started` at `refused` even when the session wrote a
   reply, so a requeued claim can start on the same tip, as long as the run left nothing behind: no closing line,
   ⚠ or launch marker, no login or limit end, no push and HEAD unmoved. Anything else keeps its outcome; the
@@ -20,6 +24,17 @@
   Hydrogen 2:1 to Neon High/xhigh and give workers Neon High and both Hydrogens at 1 each. Other weights stay.
   Dispatch carries the arm through vendor routing, agy needs and inherited-mode handling. No live odds change.
 
+- finish-two-phase S2 review: hand-over refuses an unanswered or unreadable round ref, and an unreadable or
+  malformed finish-review record cannot borrow logged-skip coverage. PR details must still be open and unmerged
+  after the list read. The imported review gate is now covered by `autofinish_leaks`.
+- finish-two-phase S2 review: every `UNRUN` command needs a fresh check pass receipt for the exact hand-over
+  head and tree. A failed or timed-out `pr ready` keeps its verdict unless a fresh PR read confirms that head
+  is still draft or held with auto-merge disarmed; a lost ready response can no longer erase tracking.
+- finish-two-phase S2: `autofinish-run lander handover --worktree W --summary CHECK_OUT --body-file REPORT`
+  reads the unattended finish's ownership, clean published head, review or logged skip, pending check and live
+  protection before recording a verdict and calling `pr ready` with its existing rights. A refused ready restores
+  the previous verdict. `--dry` writes nothing; `lander armed --road verdict` stays off until helm's tick carries
+  `VERDICT_ROAD`. Verdict records survive the store's refusal-count pruning.
 - dispatch's final confidential-scope refusal names, for a direct caller, the caller's folder that put it inside a
   confidential scope, its shell's or its session's (`(asked from <dir>)`): a paste run from a confidential repo's folder
   read as a spawn out of that scope, and the words never said why (overhead-roi's landings, 2026-12-03). No folder
