@@ -306,6 +306,13 @@ nothing from the core, so it guards where the core is missing too; `account_guar
 `design_route` fail closed when the core is missing or broken (a refusal naming the repair). They
 stop accidents, not intent: each header says what it does not see.
 
+The credential wall also closes `discord-rig/bot.json` in the config dir and the Discord channel
+plugin's `.env` under the home folder's `.claude/channels/discord` (other Claude homes and
+`DISCORD_STATE_DIR` included). Neighbours such as `.env.example` and `access.json` stay open.
+Interpreter code is checked as whole text, including comments, for credential paths. A discovered
+credential path anywhere in that text refuses, even as a prefix of a longer filename; file tools and
+shell verbs still allow neighbouring files.
+
 The mail and comms file wall also applies inside a confidential scope: its clients, tokens,
 proposed contacts and book stay closed in the anchor checkout's `.regatta` folder. The scope's
 fence closes the remaining state to outsiders. A commit message may name these paths; use the rigs' and comms' verbs to read mail and work with contacts.

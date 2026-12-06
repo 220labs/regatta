@@ -23,6 +23,8 @@
   fallback-token logins (flagging stale tied profiles), and `orca-claude` refuses `--remote-control` and `--chrome` in a
   token-only tenant's or scope's repo in one plain line naming the inference-only limit (`tests/account.sh`,
   `tests/orca-claude.sh`).
+- Discord rig S2 review: credential file walls judge whole interpreter code as text, including comments, f-strings, Node regexes and template expressions. Discovered paths and their home-relative spellings refuse as substrings; code punctuation ends literal paths without widening shell matching. Spaced-root cases cover command-line code and heredocs; file tools and shell verbs still allow neighbouring files.
+- Discord rig S2: the secrets guard closes `discord-rig/bot.json` in configured and native config dirs, and the channel plugin's `.env` in Claude homes or `DISCORD_STATE_DIR`. Existing credential denials and neighbouring-file allowances run beside the new cases, including all three CLIs' payloads.
 - parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
   reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
 - `drain plan` (account-drain S5): the steer's weight per vendor, needed ÷ achieved over its draining logins (fixed

@@ -889,7 +889,12 @@ def _read_book_json(path: Path, allow_symlink: bool) -> tuple[object, bool, str 
         if not stat.S_ISREG(target_st.st_mode):
             return None, True, "is not a plain file"
     try:
-        text = path.read_text(encoding="utf-8")
+        # A shared book may be an overlay link, but its opened target must be regular too.
+        # NONBLOCK prevents a FIFO (including one swapped in after lstat) waiting for a writer.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, True, "is not a plain file"
+            text = stream.read()
         return json.loads(text), True, None
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None, True, "does not parse as UTF-8 JSON"
@@ -1615,6 +1620,10 @@ def _send_or_reply(
         recipients = [c] if c else []
         unknown = c is None
         handles = (c["handles"][MAIL],) if c and MAIL in c["handles"] else (addr,)
+    elif channel != MAIL and target == "self":
+        # The rig owns its self destination: no contact or handle. Keep the missing
+        # can_send default true here when contact sends acquire a draft default.
+        recipients = []
     else:
         err, recipients, handles = _resolve_send_recipients(book, caller, target, channel)
         if err:

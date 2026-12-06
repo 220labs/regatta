@@ -1157,6 +1157,8 @@ def run_suite(T: Path) -> None:
     _run_sender_and_mutate_tests(commslib, T, reg_data, shared, acme, beta, draft_facts)
     _run_s3_hardening_tests(commslib, T, hm, cfg, projects, reg_data, reg_file, run_cli)
     _run_s13_custody_and_ledgers(commslib, T, hm, run_cli)
+    _run_self_cases(commslib, reg_data)
+    _run_book_file_cases(T, hm)
 
     # G4: zero @, addresses, phone numbers or private contact notes in any non-accept CLI stdout/stderr.
     joined = "\n".join(all_outputs)
@@ -1166,6 +1168,87 @@ def run_suite(T: Path) -> None:
     leaked_lit = [x for x in (*fixture_addrs, PH, "an external customer") if x in joined]
     check("G4: zero @, addresses, phone numbers or notes in any verb output",
           (leaked_at, leaked_re, leaked_lit), ([False, False, False, False], [], []))
+
+
+def _run_self_cases(lib: Any, reg: dict[str, Any]) -> None:
+    # No contact or provider identifier belongs in a self notice's decision.
+    rows = (
+        ("open", (), True, "dm", 0, "send"),
+        ("open", (), False, "dm", 1, "send"),
+        ("open", (), False, "dm", 2, "refused: confirm on a messenger is the owner's yes in chat"),
+        ("open", (), True, "dm", 2, "send on the owner's word"),
+        ("conf", ("acme",), False, "dm", 0, "read only"),
+        ("conf", ("acme",), False, "own-dm", 0, "send"),
+        ("mixed", ("acme",), False, "dm", 0, "read only"),
+        ("torn", (), False, "dm", 0, "refused: the registry does not read"),
+    )
+    for rig in ("discord", "telegram", "imessage", "whatsapp"):
+        shared = {"v": 1, "accounts": [{"id": "dm", "rig": rig, "scopes": ["public"], "cap": 2}],
+                  "contacts": []}
+        scoped = {"v": 1, "scope": "acme", "accounts": [
+            {"id": "own-dm", "rig": rig, "scopes": ["acme"], "cap": 2}], "contacts": []}
+        book = lib.compile_book(reg, shared, [("acme", scoped)])
+        for i, (kind, scopes, attended, account, count, want) in enumerate(rows, 1):
+            caller = lib.Caller(kind, scopes=scopes, attended=attended)
+            got = lib.decide(book, caller, "send", account, "self", sends_today=count)
+            check("%s self spec row %d: verdict and no recipients or handles" % (rig, i),
+                  (str(got), got.recipients, got.handles), (want, (), ()))
+        caller = lib.Caller("open", attended=False)
+        book["state"] = {"send_permission": {}}
+        check("%s self stays send with no can_send entry (future contact draft default exempt)" % rig,
+              lib.decide(book, caller, "send", "dm", "self", sends_today=0), "send")
+        for facts in ({}, {"can_send": False}, {"can_send": "true"}, {"flags": "nosend"}, {"attached": True}):
+            # Missing permission permits self; explicit denial and attachments still need the owner's word.
+            want = "send" if not facts else "refused: confirm on a messenger is the owner's yes in chat"
+            got = lib.decide(book, caller, "send", "dm", "self", facts=facts, sends_today=0)
+            check("%s self permission shape %r" % (rig, facts), str(got), want)
+        check("%s self with unknown daily count refuses unattended" % rig,
+              str(lib.decide(book, caller, "send", "dm", "self")),
+              "refused: confirm on a messenger is the owner's yes in chat")
+        book["state"]["send_permission"] = {"dm": False}
+        check("%s explicit book send denial still applies to self" % rig,
+              str(lib.decide(book, caller, "send", "dm", "self", sends_today=0)),
+              "refused: confirm on a messenger is the owner's yes in chat")
+    mail = lib.compile_book(reg, {"v": 1, "accounts": [
+        {"id": "mail", "rig": "gmail", "address": em("me", "example.invalid"), "scopes": ["public"]}],
+        "contacts": []}, [])
+    check("mail self still resolves as an ordinary contact name",
+          str(lib.decide(mail, lib.Caller("open"), "send", "mail", "self", sends_today=0)), "no such contact")
+
+
+def _run_book_file_cases(T: Path, hm: Path) -> None:
+    cfg = T / "discord-book-config"
+    path = cfg / "comms/book.json"
+    path.parent.mkdir(parents=True)
+    data = {"v": 1, "accounts": [{"id": "dm", "rig": "discord", "scopes": ["public"]}], "contacts": []}
+    regular = T / "regular-book.json"
+    regular.write_text(json.dumps(data), encoding="utf-8")
+    fifo = T / "book-fifo"
+    os.mkfifo(fifo)
+    directory = T / "book-directory"
+    directory.mkdir()
+    env = {"REGATTA_CONFIG": str(cfg), "CLAUDE_REPOS_JSON": str(T / "absent-registry")}
+    path.symlink_to(regular)
+    rc, out, _ = run_cli(["accounts", "--rig", "discord", "--json"], hm, env)
+    check("CLI accepts --rig discord and shared link to a regular book",
+          (rc, json.loads(out)), (0, [{"id": "dm", "rig": "discord", "tier": "public", "read": "listed"}]))
+    path.unlink()
+    for kind in ("directory", "fifo", "link-directory", "link-fifo", "dangling", "device"):
+        if kind == "directory":
+            path.mkdir()
+        elif kind == "fifo":
+            os.mkfifo(path)
+        else:
+            path.symlink_to({"link-directory": directory, "link-fifo": fifo,
+                             "dangling": T / "absent-book", "device": Path("/dev/null")}[kind])
+        for args, want in ((["check"], 1), (["accounts", "--rig", "discord"], 2), (["contacts"], 2)):
+            rc, _, err = run_cli(args, hm, env)
+            check("non-regular shared book %s: %s refuses without traceback" % (kind, args[0]),
+                  (rc, "Traceback" in err), (want, False))
+        if path.is_dir() and not path.is_symlink():
+            path.rmdir()
+        else:
+            path.unlink()
 
 
 def _run_review_regressions(

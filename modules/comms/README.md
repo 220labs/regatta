@@ -1,17 +1,17 @@
 # comms
 
-One book of accounts and contacts for every communication rig (`gmail-rig`, `outlook-rig`, and once migrated `whatsapp-rig`, `imessage-rig` and `telegram-rig`), with the caller and policy rules that decide who sees an entry, who reads an account, and whether a send goes out, becomes a draft or is refused.
+One book of accounts and contacts for every communication rig (`gmail-rig`, `outlook-rig`, `discord-rig`, and once migrated `whatsapp-rig`, `imessage-rig` and `telegram-rig`), with the caller and policy rules that decide who sees an entry, who reads an account, and whether a send goes out, becomes a draft or is refused.
 
 ## Verbs
 
 ```bash
 comms check [--json]
-comms accounts [--rig gmail|outlook|whatsapp|imessage|telegram] [--json]
-comms contacts [--channel mail|whatsapp|imessage|telegram] [--match TEXT] [--proposed] [--json]
-comms contact add NAME --channel mail|whatsapp|imessage|telegram [--scope public|own|<open>]
+comms accounts [--rig gmail|outlook|whatsapp|imessage|telegram|discord] [--json]
+comms contacts [--channel mail|whatsapp|imessage|telegram|discord] [--match TEXT] [--proposed] [--json]
+comms contact add NAME --channel mail|whatsapp|imessage|telegram|discord [--scope public|own|<open>]
 comms contact set NAME --send auto|confirm
-comms contact remove NAME [--channel mail|whatsapp|imessage|telegram]
-comms contact propose NAME --channel whatsapp|imessage|telegram [--account ID] [--scope public|own|<open>]
+comms contact remove NAME [--channel mail|whatsapp|imessage|telegram|discord]
+comms contact propose NAME --channel whatsapp|imessage|telegram|discord [--account ID] [--scope public|own|<open>]
 comms contact accept ID
 comms drafts [--json]
 comms sends --report [--days N] [--json]
@@ -25,6 +25,8 @@ No verb takes or prints an e-mail address or a phone number on stdout, stderr or
 
 - **Non-confidential entries**: `$REGATTA_CONFIG/comms/book.json` (by default `.config/regatta` in the home folder), supplied by the overlay.
 - **A confidential scope's entries**: `.regatta/comms.json` inside that scope's anchor checkout (its first `repos` member in `repos.json`), mode `0600`, kept out of git through `.git/info/exclude`. Outside that scope, the file is read only to subtract its handles and ids from the shared file; another scope's entry answers word for word as a missing name.
+
+Both books must be regular files. The shared book may link to a regular file supplied by the overlay; a directory, FIFO, device or a link to one refuses without reading it.
 
 ```json
 {
@@ -58,6 +60,7 @@ A confidential scope's file carries `"scope": "<scope>"` at the top level and en
 
 ## Rules
 
+- **Messenger self notices**: `decide(book, caller, "send", account_id, "self", sends_today=count)` on a non-mail account needs no contact and returns no handle. The rig resolves its own destination. Scope checks, explicit send denial, attachments and the daily cap still apply. Missing `can_send` permits `self`, including when contact sends gain a draft default; at the cap an unattended caller refuses and an attended caller gets `send on the owner's word`. Mail still treats `self` as a contact name. `API` remains `1`.
 - **Closed shapes**: an unknown `rig`, an account id off `[a-z0-9][a-z0-9-]{0,30}`, a mail account with no address, a confidential scope named in the shared file, another scope or `public` in a scope's file, an empty or unknown `scopes` list, a contact name shaped like an address or a number, a group with a mail handle or without a `group:<12 hex>` handle, duplicate ids, names or mail handles in one file, and a shared account id or contact handle that a confidential scope's book also lists (the scope's stands; outside that scope `check` prints only a count).
 - **Narrowing defaults**: an absent or unrecognised `send` reads as `confirm`, an absent or unrecognised `read` reads as `listed`, an invalid `cap` reads as `0`, `ideas` on a confidential account is off, and a confidential account's `playbook` outside its scope's paths is off. `check` names every invalid word and counts entries relying on the defaults.
 - **The caller**: `torn` (the registry is present and unreadable: every verb but `check` refuses), `conf:<scope>` (every folder of `caller_dirs` is inside that one confidential scope: reads non-confidential and its own, sends only from its own accounts to its own contacts), `mixed` (folders touch a confidential scope without all lying inside one: reads non-confidential, sends nothing), `open:<scopes>` (every open scope taking the working checkout), or `open:` (outside every repo).

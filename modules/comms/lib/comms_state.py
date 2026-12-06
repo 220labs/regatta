@@ -25,13 +25,14 @@ import common
 
 PUBLIC = "public"
 MAIL = "mail"
-CHANNELS = ("mail", "whatsapp", "imessage", "telegram")
+CHANNELS = ("mail", "whatsapp", "imessage", "telegram", "discord")
 CHANNEL = {
     "gmail": "mail",
     "outlook": "mail",
     "whatsapp": "whatsapp",
     "imessage": "imessage",
     "telegram": "telegram",
+    "discord": "discord",
 }
 MAIL_RIGS = ("gmail-rig", "outlook-rig")
 RIG_DIR = {"gmail": "gmail-rig", "outlook": "outlook-rig"}

@@ -221,6 +221,9 @@ anchor = projects / "qz-knowledge"
 outer = projects / "open"
 outer.mkdir(parents=True)
 os.environ["REGATTA_STATE"] = str(state)
+os.environ["DISCORD_STATE_DIR"] = str(root / "channel-state")
+os.environ["CLAUDE_CONFIG_DIR"] = str(root / "claude-config")
+os.environ["ACCOUNT_ORCA_DATA"] = str(root / "orca")
 spec = importlib.util.spec_from_file_location("comms_guard", sys.argv[1])
 sg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sg)
@@ -240,11 +243,18 @@ def seed(path):
 
 for config, store in ((cfg, state), (home / ".config/regatta", home / ".local/state/regatta"),
                       (native / ".config/regatta", native / ".local/state/regatta")):
+    paths += [seed(config / "discord-rig/bot.json")]
     paths += [seed(config / "comms/book.json"), seed(store / "comms/salt"),
               seed(store / "comms/0123456789abcdef/proposals.json")]
     for rig in ("gmail-rig", "outlook-rig"):
         paths += [seed(config / rig / "0123456789abcdef/client.json"),
                   seed(store / rig / "0123456789abcdef/token.json")]
+for h in (home / ".claude", home / ".claude-acct-channel", native / ".claude",
+          Path(os.environ["CLAUDE_CONFIG_DIR"]), root / "orca/claude-profiles/acct-channel/home"):
+    p = seed(h / "channels/discord/.env")
+    if p not in paths:
+        paths.append(p)
+paths += [seed(Path(os.environ["DISCORD_STATE_DIR"]) / ".env")]
 base = anchor / ".regatta/comms-state"
 paths += [seed(anchor / ".regatta/comms.json"), seed(base / "comms/salt"),
           seed(base / "comms/0123456789abcdef/proposals.json")]
@@ -304,6 +314,101 @@ for i, p in enumerate(paths):
     expect(True, "Bash", {"command": "cd " + q(str(p.parent)) + " && echo x > " + p.name})
     expect(False, "Write", {"file_path": p.name + ".md"}, p.parent)
     seed(p)
+
+for name in ("config.json", "bot.json.md", "bot.json.example"):
+    expect(False, "Read", {"file_path": str(cfg / "discord-rig" / name)})
+for folder in (home / ".claude/channels/discord", Path(os.environ["DISCORD_STATE_DIR"])):
+    for name in (".env.example", "access.json", "config.json", "inbox/1"):
+        expect(False, "Read", {"file_path": str(folder / name)})
+expect(False, "Read", {"file_path": str(seed(home / ".claude/channels/other/.env"))})
+expect(True, "Bash", {"command": 'cat "$DISCORD_STATE_DIR"/.env'})
+expect(True, "Bash", {"command": 'cat ${DISCORD_STATE_DIR:-/absent}/.env'})
+
+# Interpreter code must retain a whole configured path, including spaces.
+spaced = home / "custody spaces"
+scfg, schannel, sclaude = (spaced / n for n in ("config space", "channel state", "claude home"))
+spaths = [seed(scfg / "discord-rig/bot.json"), seed(schannel / ".env"),
+          seed(sclaude / "channels/discord/.env")]
+linked_home = root / "home-link"
+linked_home.symlink_to(home, target_is_directory=True)
+previous = sg
+with patch.dict(os.environ, REGATTA_CONFIG=str(scfg), DISCORD_STATE_DIR=str(schannel),
+                CLAUDE_CONFIG_DIR=str(sclaude)):
+    spec = importlib.util.spec_from_file_location("spaced_guard", sys.argv[1])
+    sg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sg)
+    sg.pwd = previous.pwd
+    assert {str(p.resolve()) for p in spaths} <= set(sg.cli_logins())
+    for p in spaths:
+        expect(True, "Read", {"file_path": str(p)})
+        expect(True, "Bash", {"command": "cat " + q(str(p))})
+        for path in (p, seed(p.with_name(p.name + ".example"))):
+            want = path == p
+            expect(want, "Read", {"file_path": str(path)})
+            expect(want, "Bash", {"command": "cat " + q(str(path))})
+            # Code text containing a discovered credential path errs to no permission,
+            # including a longer filename. File tools and shell verbs keep exact names.
+            for quote in ("'", '"'):
+                literal = quote + str(path) + quote
+                code = "print(open(" + literal + ").read())"
+                for cmd in ("python3 -c " + q(code), "python3 - <<'PY'\n" + code + "\nPY",
+                            "node -e " + q("require('fs').readFileSync(" + literal + ")")):
+                    expect(True, "Bash", {"command": cmd})
+                for comment in ("# owner's credential file\n", '# owner\'s "credential file"\n'):
+                    commented = comment + code
+                    for cmd in ("python3 -c " + q(commented), "python3 - <<'PY'\n" + commented + "\nPY"):
+                        expect(True, "Bash", {"command": cmd})
+            template = "require('fs').readFileSync(`" + str(path) + "`)"
+            for comment in ("", "// owner's credential file\n", "/* owner's credential file */\n"):
+                code = comment + template
+                for cmd in ("node -e " + q(code), "node <<'JS'\n" + code + "\nJS"):
+                    expect(True, "Bash", {"command": cmd})
+        # These are judged as text even on Python older than 3.12; no code is executed.
+        pyread = 'open("' + str(p) + '").read()'
+        jsread = 'require("fs").readFileSync("' + str(p) + '")'
+        forms = (
+            ("python3", 'print(f"{' + pyread + '}")'),
+            ("python3", 'print(f"""{' + pyread + '}""")'),
+            ("node", 'const slash = /[//]/; ' + jsread),
+            ("node", r'const slash = /\//; ' + jsread),
+            ("node", 'console.log(`${' + jsread + '}`)'),
+            ("python3", "# " + str(p)),
+            ("node", "// " + str(p)),
+        )
+        for verb, code in forms:
+            flag = "-c" if verb == "python3" else "-e"
+            for cmd in (verb + " " + flag + " " + q(code), verb + " <<'CODE'\n" + code + "\nCODE"):
+                expect(True, "Bash", {"command": cmd})
+        # Discovered paths also match their home-relative spellings, without parsing.
+        for h in (home, linked_home):
+            with patch.dict(os.environ, HOME=str(h)):
+                for prefix in ("~", "$HOME"):
+                    spelling = prefix + "/" + p.relative_to(home).as_posix()
+                    for verb, code in (("python3", "# " + spelling), ("node", "// " + spelling)):
+                        flag = "-c" if verb == "python3" else "-e"
+                        expect(True, "Bash", {"command": verb + " " + flag + " " + q(code)})
+        # Without discovery, code punctuation must end a literal path, while a path
+        # continuation still makes a neighbour. The shell literal is not widened.
+        p.unlink()
+        for tail in ("`", ")", "}", ";", ","):
+            for verb in ("python3", "node"):
+                code = "x(" + str(p) + tail
+                flag = "-c" if verb == "python3" else "-e"
+                for cmd in (verb + " " + flag + " " + q(code), verb + " <<'CODE'\n" + code + "\nCODE"):
+                    expect(True, "Bash", {"command": cmd})
+        for verb, code in (("python3", pyread), ("node", jsread)):
+            flag = "-c" if verb == "python3" else "-e"
+            for cmd in (verb + " " + flag + " " + q(code), verb + " <<'CODE'\n" + code + "\nCODE"):
+                expect(True, "Bash", {"command": cmd})
+        for tail in (".example", "-example", "_example", "x"):
+            for verb in ("python3", "node"):
+                code = '"' + str(p) + tail + '"'
+                flag = "-c" if verb == "python3" else "-e"
+                expect(False, "Bash", {"command": verb + " " + flag + " " + q(code)})
+        seed(p)
+        expect(False, "Bash", {"command": "git commit -m " + q("docs: mention " + str(p))})
+sg = previous
+shutil.rmtree(spaced)
 
 spool = seed(base / "gmail-rig/0123456789abcdef/spool.jsonl")
 expect(False, "Read", {"file_path": str(spool)})
@@ -397,8 +502,10 @@ expect(True, "Read", {"file_path": str(target)})
 print("  ok   comms custody: %d file-tool and shell cases" % count)
 (cfg / "regatta/projects").unlink()
 for config in (cfg, home / ".config/regatta"):
-    for name in ("gmail-rig", "outlook-rig", "comms"):
+    for name in ("gmail-rig", "outlook-rig", "comms", "discord-rig"):
         shutil.rmtree(config / name)
+shutil.rmtree(home / ".claude/channels")
+shutil.rmtree(home / ".claude-acct-channel")
 shutil.rmtree(home / ".local/state/regatta/comms")
 for rig in ("gmail-rig", "outlook-rig"):
     shutil.rmtree(home / ".local/state/regatta" / rig)

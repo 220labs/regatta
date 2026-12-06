@@ -137,6 +137,8 @@ telegram-rig S4) telegram-rig's credential files (`telegram-rig/bot.json` and `t
 in the config dir, `telegram-rig/user.session` in the state dir). Since comms S4, the mail rigs'
 per-account client and token files, both comms books, proposed contacts and the hash key join
 this wall, including confidential accounts' custody files inside their anchor checkout.
+Discord rig S2 adds the config dir's discord-rig/bot.json and the channel plugin's .env
+under .claude/channels/discord, other Claude homes or DISCORD_STATE_DIR.
 A keychain item is out of a file guard's reach; `security find-generic-password -w` is
 the road to it, and only an agent's own shell could take it, which no guard here reads (said in the doc). A
 spelled path is caught by its shape (CLI_LOGINS_LITERAL) whether or not the file is here; a word the shell
@@ -373,11 +375,21 @@ _RIG_STATE_PREFIXES = "|".join(dict.fromkeys([
 MAIL_RIGS = ("gmail-rig", "outlook-rig")
 _MAIL_RIG = r"(?:gmail-rig|outlook-rig)/[^/\s'\"]+"
 _COMMS_STATE = r"comms/(?:[^/\s'\"]+/proposals\.json|salt)"
+_DISCORD_CHANNEL_DIRS = ([os.path.expanduser(os.environ["DISCORD_STATE_DIR"])]
+                         if os.environ.get("DISCORD_STATE_DIR") else [])
+if os.environ.get("CLAUDE_CONFIG_DIR"):
+    _DISCORD_CHANNEL_DIRS.append(os.path.join(os.path.expanduser(os.environ["CLAUDE_CONFIG_DIR"]), "channels", "discord"))
+_DISCORD_STATE_PREFIXES = "|".join(dict.fromkeys([
+    r"(?:\.claude[^/\s'\"]*|\$\{?CLAUDE_CONFIG_DIR\}?|claude-profiles/[^/\s'\"]+/home)/channels/discord",
+    r"\$\{?DISCORD_STATE_DIR(?::-[^}\s'\"]*)?\}?",
+    *[re.escape(resolve(p)) for p in _DISCORD_CHANNEL_DIRS for resolve in (os.path.normpath, os.path.realpath)],
+]))
 CLI_LOGINS_LITERAL = re.compile(
     r"(?:^|/)(?:(?:\.claude[^/\s'\"]*|\$\{?CLAUDE_CONFIG_DIR\}?|claude-profiles/[^/\s'\"]+/home)/\.oauth-token"
     r"|(?:\.codex[^/\s'\"]*|\$\{?CODEX_HOME\}?|codex-accounts/[^/\s'\"]+/home)/auth\.json"
     r"|(?:\.gemini|\$\{?GEMINI_CLI_HOME\}?)/(?:[^\s'\"]*/)?(?:" + _AG_NAMES + r")"
-    r"|(?:" + _RIG_CFG_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_CFG_NAMES + r")|"
+    r"|(?:" + _DISCORD_STATE_PREFIXES + r")/\.env"
+    r"|(?:" + _RIG_CFG_PREFIXES + r")/(?:discord-rig/bot\.json|telegram-rig/(?:" + _TG_CFG_NAMES + r")|"
     + _MAIL_RIG + r"/client\.json|comms/book\.json)"
     r"|(?:" + _RIG_STATE_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_STATE_NAMES + r")|"
     + _MAIL_RIG + r"/token\.json|" + _COMMS_STATE + r")"
@@ -386,10 +398,10 @@ CLI_LOGINS_LITERAL = re.compile(
 )
 CLI_LOGINS_CANDIDATE = re.compile(
     r"[^\s'\"()\[\]{},;=<>|&`]*(?:\.oauth-token|auth\.json|" + _AG_NAMES + "|" + _TG_CFG_NAMES + "|" + _TG_STATE_NAMES
-    + r"|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*"
+    + r"|\.env|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*"
 )
 CLI_LOGINS_REASON = ("⛔ {what}: a coding CLI's own login (Claude's .oauth-token, Codex's auth.json, Antigravity's oauth_creds.json and token files, "
-                     "telegram-rig's bot.json, api.json and user.session), a mail rig's client or token, "
+                     "telegram-rig's bot.json, api.json and user.session), discord-rig's bot.json or the Discord channel's .env, a mail rig's client or token, "
                      "or comms' book, proposed contacts or hash key is "
                      "closed to agents of every CLI — it is the account itself, and a transcript that holds it "
                      "leaves with the session. The CLI reads it in its own process: `codex login status`, "
@@ -450,14 +462,20 @@ def cli_logins():
     `antigravity-cli/`, a plugin's own). Gemini CLI still reads GEMINI_CLI_HOME on Linux, where agy reads the
     native home, so both homes are guarded. telegram-rig's bot.json and api.json sit in the config dir and
     user.session in the state dir. The mail rigs and comms use the config/state dirs and confidential scopes'
-    anchor checkouts."""
+    anchor checkouts. Discord's bot.json uses the config dir; the channel's .env uses its state-dir
+    override or a Claude home, including the native home under a moved HOME."""
     files = [os.path.join(h, ".oauth-token") for h in claude_homes()]
+    files += [os.path.join(h, "channels", "discord", ".env") for h in claude_homes()]
+    files += [os.path.join(h, ".claude", "channels", "discord", ".env") for h in own_homes()]
+    if os.environ.get("DISCORD_STATE_DIR"):
+        files.append(os.path.join(os.path.expanduser(os.environ["DISCORD_STATE_DIR"]), ".env"))
     files += [os.path.join(h, "auth.json") for h in codex_homes()]
     homes = {os.path.join(h, ".gemini") for h in own_homes()} | {os.environ.get("GEMINI_CLI_HOME") or ag_home()}
     for ag in homes:
         for n in AG_LOGINS:
             files += [os.path.join(ag, n)] + glob.glob(os.path.join(ag, "*", n)) + glob.glob(os.path.join(ag, "*", "*", n))
     for cfg in {_regatta_config()} | {os.path.join(h, ".config", "regatta") for h in own_homes()}:
+        files.append(os.path.join(cfg, "discord-rig", "bot.json"))
         files += [os.path.join(cfg, "telegram-rig", n) for n in TG_CONFIG_LOGINS]
         files += [os.path.join(cfg, "comms", "book.json")]
         for rig in MAIL_RIGS:
@@ -722,6 +740,24 @@ def code_hit(verb, code, cwd, r, depth):
     paths it names."""
     if verb in SHELL:
         return bash_hit(code, cwd, r, depth + 1) if depth < 3 else None
+    if r.files:
+        # A file wall judges all code text, comments included, without parsing a language.
+        # Code punctuation can end a path; an absolute path may start anywhere in code.
+        # The shell's literal retains its own boundaries.
+        if r.literal:
+            pattern = r.literal.pattern.removeprefix(r"(?:^|/)")
+            pattern = pattern.replace(r"(?=$|[\s'\"])", r"(?![A-Za-z0-9._-])")
+            hit = re.search(pattern, code, r.literal.flags)
+            if hit:
+                return f"`{verb}` code that names {hit.group()}"
+        home = os.path.realpath(os.path.expanduser("~")).rstrip(os.sep) + os.sep
+        for path in r.dirs:
+            forms = [path]
+            if path.startswith(home):
+                forms += [prefix + os.sep + path[len(home):] for prefix in ("~", "$HOME")]
+            for c in forms:
+                if c in code:
+                    return f"`{verb}` code that names {c}"
     for c in r.candidate.findall(code):
         if inside(c, cwd, r):
             return f"`{verb}` code that names {c}"
