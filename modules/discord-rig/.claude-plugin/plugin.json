@@ -1,0 +1,12 @@
+{
+  "name": "discord-rig",
+  "version": "0.1.0",
+  "description": "Your Discord from a session: a bot of your own over Discord's HTTP API, with no daemon and no dependency.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta",
+    "comms"
+  ]
+}

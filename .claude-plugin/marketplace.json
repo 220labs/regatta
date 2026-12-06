@@ -71,6 +71,11 @@
       "description": "Your Telegram from a session: a bot of your own takes the ideas you type to it into Sparks and messages you back, over the Bot API with no dependency."
     },
     {
+      "name": "discord-rig",
+      "source": "./modules/discord-rig",
+      "description": "Your Discord from a session: a bot of your own over Discord's HTTP API, with no daemon and no dependency."
+    },
+    {
       "name": "tailscale-rig",
       "source": "./modules/tailscale-rig",
       "description": "The fleet's tailnet from a session: check the CLI and credentials, read this host's node id and fleet drift without a secret, and list or manage devices through Tailscale's API."
