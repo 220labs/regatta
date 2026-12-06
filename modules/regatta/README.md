@@ -6,13 +6,32 @@ dependency by bare name.
 | Piece | What it does |
 | --- | --- |
 | `hooks/common.py` | the shared library: host name, the GitHub client on the token git already holds, the worktree lock, the fixed closing lines and their readers, the money formatter, and discovery (below) |
+| `hooks/path_classes.py` | the class 1/2 judges and leak gates, their import and exec walk shared by the class check and small review lane |
 | `bin/gate` | which provider and model each call site uses, read from one table (`show`, `set`, `check`) |
 | `bin/jev` | the client for TypeSafe's Jev, the gate's classifier |
 | `bin/cost` | a model cost as list and effective, `$1.33 ($0.02 effective)`; `cost lint <doc>` |
 | `bin/secrets` | each repo's `.env` against its `.env.example`, in a shared folder |
 | `bin/regatta` | `root`, `has <module>`, `which <tool>`, `check`, `shim <path>`, and `regatta <name>` for a tool kept off PATH |
-| `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on Regatta's public repo with the evidence attached (below) |
+| `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |
+
+`cost tokens [--provider google|openai] [--model M] [--at YYYY-MM-DD] --input N --output N [--cache N]` prices the
+Gemini 4 families' (Argon, Carbon, Neon, Hydrogen) and Codex's token totals per model (`--model`: `gemini-4-neon-high`,
+the typed agy build's default, for Google, `gpt-6.1-sol` for OpenAI by default), at the rate of the day `--at` names
+(today by default). A host's key wins whole, with no date: `wharf-runs/argon-price`, `wharf-runs/carbon-price`,
+`wharf-runs/neon-price`, `wharf-runs/hydrogen-price`, `wharf-runs/openai-price` for OpenAI's gpt-6.1-sol
+(`in=<dollars per million> out=<dollars per million>`, and `cache=<dollars per million>` for cache reads; one line
+or split lines). No Google key stands in for another. Without its key, each is priced by `settings/prices.json` (read
+date and source on each row): Google's entry is a dated list per family (`since`, `until`), read from Google's page on
+2026-11-20 — Argon and Carbon $2 in / $10 out / $0.10 cache to 2026-11-30 and $4 / $20 / $0.20 from 2026-12-01, Neon
+$3 / $15 / $0.15, Hydrogen $1.50 / $7.50 / $0.075 — and OpenAI's one row $2 / $10 / $0.10 from OpenAI's page on
+2026-11-14. A Google model of no Gemini 4 family, a day no row of its family covers, an OpenAI model other than
+gpt-6.1-sol, a key that exists and does not parse, and cache reads with no `cache` rate read `tokens only`. agy counts
+cache reads apart from input; Codex counts cached input inside `input_tokens` (and reasoning inside
+`output_tokens`), so its cached share is priced in place; `--cache` is counted apart from `--input` for either. It
+prints list and effective, the effective at the ratio of the bag the tokens are bought through (each row's `ratio`:
+`codex` for OpenAI, `agy-gemini` for Google; `common.price_ratio_key`). `common.token_cost` gives trim the same
+reading; other providers may supply measured `list_usd` or `cost_usd` in their end rows, including TypeSafe's Jev.
 
 ## Install
 
@@ -46,7 +65,8 @@ As a plugin (the session face): `claude plugin marketplace add <this repo>`, the
   never exported), and its default is `${REGATTA_CONFIG}/<module>/<file>`. For the core:
   `regatta/models.json` (the gate's table; a site it lacks runs the module's row beside the gate),
   `regatta/cost-ratio.json`, `regatta/.env` and `regatta/.env.fallback` (Jev's key; the second read
-  only where no first exists), `regatta/laptop` (the host that types every cross-machine leg),
+  only where no first exists), `regatta/laptop` (this Mac's laptop: its own name on a laptop, the primary elsewhere),
+  `regatta/laptops` (every laptop, one per line, the primary first; absent, `regatta/laptop` alone),
   `regatta/secrets` (the shared `.env` folder), `wharf/repos.json` (the registry, read by
   `common.repos_json()`, `CLAUDE_REPOS_JSON` over it).
 - **Private values**: one plain file each, one item per line (blank lines and a UTF-8 BOM
@@ -66,6 +86,9 @@ As a plugin (the session face): `claude plugin marketplace add <this repo>`, the
   | `regatta/log-dir` | where `jev.jsonl` and `gate.jsonl` go, and `sheep/`: the account's spacesheep plan as last read (`plan.json`, an hour) and this Mac's 24-hour deploy log keel and helm share (`deploys.jsonl`); a leading `~` is the home folder of the moment | `.local/state/regatta` in the home folder |
   | `regatta/projects` | the projects folder `secrets` reads repo names under, `~` as above | `projects` in the home folder |
   | `regatta/attribution` | where the attribution file is (an absolute path, `~` as above); written empty it turns attribution off (below). Optional even with an overlay, and read only when a report asks: a relative or unreadable value turns attribution off with one stderr line, never an ImportError | `.local/state/regatta/attribution.jsonl` in the home folder, whatever `regatta/log-dir` says |
+  | `regatta/council-agy-user` | the macOS user the council's Gemini arm runs as on each host, `<host>:<user>` a line (`fence.arm_user`; `<host>:-` keeps the runner's road there): agy through sudo, the OS's wall beside the seatbelt; a line that does not read, a user not on that Mac, root, the runner, another vendor's builder user, another CLI's arm's user or one with no `sudo -n` refuses the arm there, never runs it as the runner. wharf's `council-arm-user` makes the account | no host has one: the Gemini arm runs as the runner |
+  | `regatta/council-claude-user`, `regatta/council-codex-user` | the same, for the Claude and the Codex arm (council-arm-users) | the CLI's builder user (`claude`, `codex`) where that Mac has one, run through sudo (wharf-runs' `builder-user <vendor> --runner <runner>` makes the user and the rule; a Mac with that user and no rule refuses the arm, naming that command), else the runner |
+  | `regatta/board-keys` | the passkeys a board land is verified against (helm-board-ux S5): one `<credential id>.<public key>` word per enrolled browser (the board's `/enrol` shows it), base64url, no space. Read from the config table of the overlay's `bootstrap.sh` (`config_table`, or `config_values` in the older shape) as it is committed on its `main`, through git, and refused when the config dir's copy differs: a key written only here pins nothing (wharf-runs' `boardsign.py`). Read when a land is judged, never an ImportError | nothing lands from the board |
   | `sheep/machines` | how many machines publish from the spacesheep account: each Mac's part of the 24-hour publish cap is the cap divided by it (`common.sheep_budget`; read when used, never an ImportError) | the hosts `lighthouse/hosts` lists, else 1 |
 - **A module's own private values** are listed in its `config-keys` file (one key per line, `#`
   comments); `regatta check` reports each one that is unreadable, or missing where an overlay is
@@ -84,15 +107,79 @@ value; `regatta check` prints one note per live key. Which keys are limits, thei
 before it is written are in each module's `limits` file and `libexec/limit`'s header; a value the key's own reader
 would read as anything else is refused, and a host the verb cannot reach is named, its value unchanged.
 
-Lighthouse's `week-max-finish` and `overdraw-max` are login limits beside `week-max`: `regatta limit set
-week-max-finish '<login>:97' --all --why '…'` raises the effective week ceiling for a launcher's finish pick
-alone (its own line wins over `*:`, a `*:` line serves only a login that sets no week ceiling of its own, as
-`week-max`'s does, and a lower or malformed value leaves the normal ceiling); `regatta limit set overdraw-max
-'<login>:60' --all --why '…'` caps the week bar `account pick --overdraw` lifts a row to in place of 100.
+Local read-back (`get`, `list` and after a write) runs the reader from the checkout named in the config dir's
+`home` file, as it does on a peer. A missing or unreadable home, or a checkout without that module, falls back
+to the running checkout with a stderr note. A set's scratch trial keeps the running checkout's reader: it
+validates the value this version would write, while read-back reports what the host actually reads.
+
+A module's `limits` file can declare a `provider` shape for `<provider>:<value>` lines (`*:` for a default).
+The writer normalizes CLI aliases (`agy` to `antigravity`) when setting, unsetting and reading history, so
+either spelling replaces the same live line. Login limits keep their login names unchanged.
+
+A `repository` shape changes an Actions repository variable through wharf's `ci-provider`:
+`regatta limit set check-timeout 180 --repo . --why 'allow a longer check'` or
+`regatta limit set ci-share-jobs 3 --repo . --why 'three commands at once'`.
+`get KEY --repo CHECKOUT` reads the live value and `list --repo CHECKOUT` reads both; the checkout's GitHub
+origin identifies the repository (default checkout: `.`). A plain `list` names these keys without contacting
+GitHub. These limits reject `--on` and `--all`, and write no host config. Timeout accepts 1–360 minutes;
+share jobs accepts 1–9999, as the share's reader does. `unset KEY --repo . --why 'restore default'` deletes the
+variable, restoring 120 minutes or 2 commands. Each write is read back; an unread variable or a workflow
+without the supported consumer refuses. The same reason, history and recent-undo guard apply, keyed by
+repository across the fleet's logs, and unattended callers cannot write through either tool.
+An acknowledged mutation's row is written at GitHub's acknowledgement (`verified` null, with the rollback),
+before the core reads it back; a failed or stalled read-back exits 3 and names the rollback on stderr. A
+SIGTERM, SIGHUP or SIGINT during the write stops the adapter and settles it as a cut write; one at any other moment of
+the write waits until its row is written (SIGINT exiting 130 after it; peer copies run in their own session), a dead
+stderr silences stderr alone rather than dropping the row, and an inherited ignore (`nohup`) is kept. A peer whose history cannot be read, or a host `lighthouse/hosts` names with no road from here, holds a write unless `--over` (recorded as `blind` on the row unless an undo was overridden too), and each row is copied to
+every reachable peer. Share concurrency history uses the share's effective value (2 for an invalid
+existing variable), with the raw previous value retained for rollback.
+The adapter saves a receipt before the write and again on its acknowledgement, so history and rollback also
+survive a stall that reaches the core's 25-second deadline; a write cut with no answer is settled by a fresh
+read, or said as unknown with its rollback (exit 3).
+Before writing, the adapter compares its raw reading with the guarded snapshot. A change refreshes both the
+value and history and reruns the guard; three changing snapshots refuse without writing.
+
+Lighthouse's account limits are login pairs (`week-soft-max`, `week-hard-max`, `week-finish-hard-max`,
+`window-soft-max`, `window-hard-max`), each `<login>:<pct>` or `*:<pct>` (a `*:` line serves any login that sets no
+own rule in `accounts.json` or `budgets.json`; `week-finish-hard-max` raises the week ceiling for a launcher's
+receipted finish pick alone). The older `week-max` (own line hard, `*:` soft), `week-max-finish` and `overdraw-max`
+keep reading and are marked as aliases in `regatta limit list`.
 
   | File | What it holds | Without it |
   | --- | --- | --- |
-  | `regatta/fleet-ssh` | the peers `regatta limit` writes over ssh, `<host>:<alias>` a line; wharf-runs also uses `<host>:<user>@localhost` to select a local builder user's peer cap row | for limits, the peers `wharf-runs/ssh` names; for peer caps, `<owner-host>-<user>` |
+  | `regatta/fleet-ssh` | the peers `regatta limit` writes over ssh, `<host>:<alias>` a line; wharf-runs also uses `<host>:<user>@localhost` to select a local builder user's peer cap row, and fence's `builder_why` reads a builder host's `<host>:<user>@…` line, and plumb's trim reads each peer's builder rotation ledger, never a confidential scope's own node (`nodes_here`; a registry or node folder that will not read leaves the collect unanswered); a node's alias here reaches no other reader | for limits, the peers `wharf-runs/ssh` names; for peer caps, `<owner-host>-<user>` |
+
+An overhead group is declared on the next key by `# group: overhead` and `# bounds: …` in a module's
+`limits` file. `regatta limit list --group overhead [--all]` prints those keys, their bounds and last changes,
+then a `DRIFT` line per differing value across the hosts it reached. `--all` also names every features-table
+host with no fleet SSH road, whose values are not compared; such a builder login holds no history a repository
+write must read, so it never holds one. Its `ADVICE` lines are trim's standing advice (plumb's `trim advise
+--standing`: each tuned repo's newest night line, a confidential scope's never); the core stores no advice, and
+where plumb's trim is absent or does not answer the line says so.
+
+The `project` shape takes `PROJECT:VALUE` lines and `*:` for the rest. For example,
+`regatta limit set KEY 'shop:lt300=1,ge1000=2' --all --why 'tune this project'` changes only shop's line;
+`get KEY --project shop` selects it and `unset KEY shop --all --why 'restore default'` removes it.
+An own project line wins over `*:`, including an own config line under a live wildcard. Without either,
+the declaring file's default wins. The trial probe can use `{project}` for the project being read.
+`hooks/limit_values.py` supplies `project_value(entries, project, default)` to consumers, with the entries
+`common.config_read_project(key)` reads (a bare line is `*:`, a run of bare tokens one value).
+
+A banded value uses `docs`, `lt100`, `lt300`, `lt1000`, `ge1000`; an omitted band takes the next larger
+explicit band's value. `lt300=1,ge1000=2` therefore reads 1 for docs and under 300, 2 from 300 on. It must
+include `ge1000`; duplicate or unknown band names in a banded value are refused. A scalar serves every band.
+Consumers share `limit_values.band_value(value, band)`. Simple numeric or enum bounds are checked in the
+writer for every resolved band; detailed field bounds and all floors stay in each consumer's trial read.
+
+`regatta limit preset overhead lean|standard|thorough --all --why '…'` applies a write recipe, with
+`--project shop` to target shop's project-shaped keys (otherwise `*:`), refused before any write while a recipe
+key is not project-shaped, since it would reach every project; `--on` may replace `--all`.
+It preflights every value and history guard before writing any key, skips matching values and records
+each changed row's `preset` and the shared why in `limits.jsonl`. It writes ordinary live keys: a later
+`set` always takes effect, with no preset layer left to mask it. Unreachable hosts are named with exit 3;
+reachable writes still take effect. Presets require every recipe key and reader to be installed; S4
+supplies the core recipes, while the overhead readers and floors ship in their later steps. A missing key
+or an unsupported value refuses the entire preset before writes. Like `set`, `preset` refuses unattended callers.
 
 Every change carries its history (limit-history, 2026-11-02). A set or unset takes `--why`, one line kept in its row
 of `limits.jsonl` with the value before and after and the session id; before it writes it prints each host's last
@@ -118,11 +205,16 @@ regatta flare --dry-run "keel line prints nothing for a doc without D-items" --c
 regatta flare "keel line prints nothing for a doc without D-items" --client-id keel-line-001 --tag keel --attach out.log --json
 ```
 
-It files through `gh` as you; signed out, it prints a prefilled new-issue link instead. The same
-`--client-id` again returns the first issue, never a second. The issue is public, so the text meets
+It files through `gh` as you; signed out, it cannot read whether a repo is private, so only a send given
+`--public` falls back to a prefilled new-issue link. The same
+`--client-id` again returns the first issue, never a second. `regatta/flare-repo` in the config dir
+sends flares to another repo, a fleet's private one. flare reads the destination's visibility from
+GitHub and refuses a send or a link to any repo GitHub does not say is private, exit 2, unless
+`--public` is given: a bug found inside never goes public by a default, and a stranger with no config
+line adds `--public` to the send above on their yes. Whatever the destination, the text meets
 helloworld's file scan first (machine and home paths, addresses, credential shapes, a private word
-list where there is one) and a finding stops it, exit 3; an unattended run only dry-runs. `regatta/flare-repo` in the config dir sends flares to
-another repo, a fork's own. Without Claude Code: the repo's Bug and Idea forms on GitHub.
+list where there is one) and a finding stops it, exit 3; an unattended run only dry-runs or links, never with `--public`. Without
+Claude Code: the repo's Bug and Idea forms on GitHub.
 
 ## Attribution: whose time and money was it
 
@@ -164,7 +256,7 @@ weekly report uses it; a new reader of per-project time or cost goes through it,
 A session a launcher starts is named `<verb>-<topic>`, so a list of runs reads as a list of jobs:
 `build-queue-rank`, `design-evolve`, `finish-vendor-hooks-names`, `steer-regatta`. The verb says
 which agent runs it or what it is for; `regatta session-name --verbs` lists them (build, design,
-finish, steer, work, probe, see, sound, evolve). The name fits a soft cap, 27 characters by default
+finish, steer, work, probe, see, sound, evolve, merge, fix: a bug's run, its brief carrying an `Issue:` line). The name fits a soft cap, 27 characters by default
 (`Regatta: arm yard remaining`): whole words go from the end first, and the verb and the topic's first
 word always stay whole. A session the owner works in keeps `<repo>: <topic>`, whole: dispatch-rc ties a
 pickup window to its session by that name, so it must stay unique in its repo.
@@ -180,7 +272,43 @@ never its own format; an agent that names one (`/rename`, `--name`) follows the 
 A dispatched run's Remote Control name is the session name plus ` · <machine>`; its window keeps the
 whole topic, `run · <topic> · <repo>`. The skipper's stays `skipper · <scope>`, which asks are addressed to.
 
+## Scope publishing
+
+`common.scope_sheep(path, reg=None)` reads the publishing policy the owner set by hand on a confidential
+scope (`scopes set <scope> --sheep-publish … --sheep-team …`): `{"publish": "pages" | "status" | "all", "team": "<slug>"}`,
+or `None`, which writes nothing to spacesheep. It infers no Team from a path's spelling: git names the main
+checkout of the file the OS opens (a link is its target, a relative path the cwd's file), the registry's keys
+whose folder is that checkout are the repository, and the core's entry rule over every scope judges those keys,
+so a glob takes configured keys only, never a folder on disk. It answers the one confidential scope that takes
+them and carries a valid block; anything else is `None`: a missing path, no key, keys the scopes place
+differently, two confidential takers (an open umbrella hides none), a taker of the checkout's own key or the
+file's path as given that is not that scope, a toplevel none of the checkout's worktrees (a `.git` link or `gitdir:`
+file elsewhere), a guarded name in a key or a file or checkout at or under a guarded folder (`transcripts`
+always), a guarded list that does not read (a registry `guarded` that is no list of names too), a hard-linked file, a submodule or a path outside git, and a torn
+registry (one read; `reg` may pass that snapshot). It never raises and returns a copy. Why the rule is this
+narrow: `docs/sheep-scope-rule-2026-11-07.md`. Wharf's `scopes set` writes the policy.
+
+`pages` permits Course pages in that Team. `all` also opens the scope's session reporting on every
+host holding its repos, using the existing sessions sink without Team routing. `scope_sessions(scope)`
+says what a scope's sessions send: `all`; `status` for no block, `pages` or `status` (keel's gate sends a
+Claude Code session's state, never its transcript; `status` names the default explicitly); `none` for an
+invalid block. Session-tab control folders and Talk nudges share `confidential_roots(sessions=True)`,
+which fences every scope but `all`; the gate's full drop, audit and forget-private read
+`sessions="dark"`, which passes the status scopes too (a core before it reads it as `True`: everything
+fenced). Any other closed confidential scope taking a repo keeps it fenced. Guarded names,
+`transcripts`, secrets and unread policy still fence sessions. The default roots, page mirrors and
+the shared board retain the confidential fence; Course pages still use `scope_sheep`'s Team.
+
 ## Check
 
 `bash modules/regatta/tests/check.sh` — scratch paths only; it runs `tests/flare.sh` and
 `tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub).
+
+## Without GitHub
+
+The core reads each repo's forge with `common.forge(repo)`: `none` (no remote), `git` (any plain
+git remote) or `github`. `.claude/workflow.json`'s `"forge"` key on main's committed copy sets it, else
+the registry entry's `forge`, else detection (no origin: `none`; a github.com origin: `github`, whatever
+a setting says; any other: `git`). The checkpoint, sync, `pr`, keel's line, helloworld and ci-provider
+ask it before they call GitHub (hookwatch keeps a copy of its reading, as it loads no core); dispatch, pickup and the lander still go by the
+origin's GitHub slug until github-optional S4.

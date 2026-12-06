@@ -4,17 +4,59 @@
     CHECK_CMDS="<one command a line>" check_scope.py <checkout> <base> "<changed paths, one a line>"
 
 Prints a `SCOPE<tab><said>` line, then one `RUN<tab><why>` or `SKIP<tab><why>` per command, in order.
-The rules are `check`'s header (lines 8-30): a module's suite runs when the module changed, or one it
+The rules are `check`'s header (its scope paragraphs): a module's suite runs when the module changed, or one it
 uses (its plugin.json dependencies, followed through, or a module its files name by path, one hop);
 a change outside modules/ (bar docs/ and .github/, though .github/ci/ counts: the shares' scripts and list,
 which wharf's and wharf-runs' suites test; free CI's S2, 2026-11-04) runs the whole line; check.yml and
-check-linux.yml run wharf's suite, which reads them. Moved out of `check`'s heredoc
+check-linux.yml run wharf's suite, which reads them. A path under an in_place entry the base's own .gitignore
+ignores (wharf's `pr route` calls such an entry local state: a scope pass's records, landed through their own
+records PR) reaches no suite either, as docs/ does (evolve-in-place's landing review, 2026-12-04: regatta's records PRs
+ran the whole line); the base is CHECK_SCOPE_BASE, else the <base> argument where it names a commit, and the judge is
+`pr`'s base_ignores, the one pr route, review-gate and build-review read; anything that does not read keeps the
+whole line. Moved out of `check`'s heredoc
 (2026-10-30) so the Linux PR trigger (.github/workflows/check-linux.yml) asks the same question.
+
+A repo's own scope map (check-scope-repos, 2026-11-24; regatta#159's reader on today's code) scopes a line that
+is not one suite per module, or adds to the module rule: CHECK_MAP holds the text of `.claude/check-scope.json`,
+CHECK_MAP_SRC the name it is said by (`.claude/check-scope.json`, or `origin/main:.claude/check-scope.json`
+unattended). The caller reads it, from the ref its check line came from, so a branch cannot widen its own skips;
+with CHECK_MAP_SRC unset no map is read and the verdicts are the module rule's alone (share.sh's callers: regatta's
+PR CI is unchanged). The map: {"commands": {"<command>": ["<glob>", …]}, "untested": ["<glob>", …]}. A key names a
+command of the line as `check --only` does (its script's path, that path's `~` spelling, its basename, the
+basename without .sh, or the whole command); its globs are the paths that command covers, fnmatch's (a `*` crosses `/`; a trailing `/` stands
+for the folder's every file). A command the map names runs when a changed path matches one of its globs and is a
+SKIP otherwise; a command it names nowhere runs every time; a changed path that no command's globs and no
+`untested` glob match runs the whole line, so a wrong or stale map fails safe (the map itself, changed, is such a
+path unless a glob claims it). With a map, the module rule covers only the modules/<m>/ that hold
+.claude-plugin/plugin.json where the map was read (CHECK_MAP_REF, the ref, unattended; else the checkout), and
+places a module's paths only where the line holds that module's own suite (a module without one leaves its paths to
+the map, its dependents' suites still following it), so a
+plain modules/ folder (a Terraform repo's) or one a branch adds is a path like any other, and the two add up: a
+command runs when the module rule or the map runs it, and a path runs the whole line when neither places it. The
+module rule's leniency for docs/, .github/ and root Markdown is the map's to give: with a map, such a path the map
+leaves unplaced runs the whole line too. A map that cannot be read runs the whole line, said; a key naming no
+command of the line is a `NOTE<tab><text>` line after the verdicts. No line printed holds a line break.
 """
-import json, os, re, sys
+import fnmatch, json, os, re, subprocess, sys
 wt, base, changed = sys.argv[1], sys.argv[2], [p for p in sys.argv[3].split("\n") if p]
 cmds = [l for l in os.environ.get("CHECK_CMDS", "").split("\n") if l.strip()]   # in the environment: argv holds the paths
-mods = sorted(d for d in os.listdir(os.path.join(wt, "modules")) if os.path.isdir(os.path.join(wt, "modules", d)))
+mapsrc, mapref = os.environ.get("CHECK_MAP_SRC", ""), os.environ.get("CHECK_MAP_REF", "")
+def plugin_mods():
+    """with a map: the modules/<m>/ holding .claude-plugin/plugin.json where the map was read, None unreadable"""
+    if mapref:
+        try:
+            out = subprocess.run(["git", "-C", wt, "ls-tree", "-r", "--name-only", mapref, "--", "modules"],
+                                 capture_output=True, text=True, check=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return sorted({m.group(1) for m in (re.match(r"modules/([^/]+)/\.claude-plugin/plugin\.json$", l) for l in out.split("\n")) if m})
+    d = os.path.join(wt, "modules")
+    return sorted(x for x in os.listdir(d) if os.path.isfile(os.path.join(d, x, ".claude-plugin", "plugin.json"))) if os.path.isdir(d) else []
+if mapsrc:
+    mods = plugin_mods(); modrepo = bool(mods)
+else:
+    modrepo = os.path.isdir(os.path.join(wt, "modules"))
+    mods = sorted(d for d in os.listdir(os.path.join(wt, "modules")) if os.path.isdir(os.path.join(wt, "modules", d))) if modrepo else []
 def declared(m):
     """m's plugin.json dependencies, every name (a module since removed still counts)"""
     try:
@@ -26,31 +68,114 @@ def suite_of(c):
         m = re.match(r"modules/([^/]+)/tests/", w)
         if m and m.group(1) in mods: return m.group(1)
     return None
+notes = []   # said after the verdicts, whatever they are
+def local_state():
+    """The base's in_place entries its own .gitignore ignores, each as `<entry>/`; [] where any of it does not read
+    (no commit, no workflow.json, a judge that fails), which keeps the whole line for such a path."""
+    ref = os.environ.get("CHECK_SCOPE_BASE") or base
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, timeout=60)
+        if git("rev-parse", "-q", "--verify", ref + "^{commit}").returncode:
+            return []
+        wf = git("show", ref + ":.claude/workflow.json")
+        entries = json.loads(wf.stdout).get("in_place") if wf.returncode == 0 else None
+        if not entries or not isinstance(entries, list) or any(not isinstance(e, str) or not e.strip("/") for e in entries):
+            return []
+        import importlib.machinery, importlib.util
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "wharf", "libexec", "pr")
+        ld = importlib.machinery.SourceFileLoader("check_scope_pr", src)
+        pr = importlib.util.module_from_spec(importlib.util.spec_from_loader("check_scope_pr", ld))
+        ld.exec_module(pr)  # cq: path-load wharf's pr has no .py name to import by
+        return [e.strip("/") + "/" for e in pr.base_ignores(ref, list(entries), cwd=wt)]
+    except (Exception, SystemExit):  # noqa: BLE001  # cq: broad-except a judge that fails keeps the whole line
+        return []
+_LOCAL = []
+def local_path(p):
+    """p lies under an in_place entry the base ignores (read once, and only for a path nothing else placed)"""
+    if not _LOCAL:
+        _LOCAL.append(local_state())
+    return any(p.startswith(e) for e in _LOCAL[0])
 def say(line, verdicts):
-    print("SCOPE\t" + line)
-    for v in verdicts: print(v)
+    one = lambda t: re.sub(r"[\r\n]+", " ", t)   # a map's key or a path may hold a line break: one line each, always
+    print("SCOPE\t" + one(line))
+    for v in verdicts: print(one(v))
+    for x in notes: print("NOTE\t" + one(x))
+if mods is None:
+    why = "the modules of %s could not be read" % mapref
+    say("the whole line: " + why, ["RUN\t" + why] * len(cmds)); sys.exit(0)
 if not changed:
     say("the whole line: nothing changed since %s" % base, ["RUN\tnothing changed since %s" % base] * len(cmds)); sys.exit(0)
+home = os.environ.get("HOME", "")
+def script_of(c):
+    """check's script_of: the first word with a / or a .sh/.py ending (a NAME=value assignment skipped), a lead
+    of `~`, `$HOME` or `${HOME}` before a slash expanded as bash will, else the first word"""
+    ws = c.split()
+    for w in ws:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w): continue
+        lead = re.match(r"(~|\$HOME|\$\{HOME\})/", w)
+        if lead: return home + w[len(lead.group(1)):]
+        if "/" in w or w.endswith((".sh", ".py")): return w
+    return ws[0] if ws else ""
+# cover: command index -> the globs the map gives it; untested: paths no command needs
+cover, untested = {}, []
+if mapsrc:
+    try:
+        mp = json.loads(os.environ.get("CHECK_MAP", ""))
+        if not isinstance(mp, dict): raise ValueError("not a JSON object")
+        cmap, untested = mp.get("commands", {}), mp.get("untested", [])
+        if not (isinstance(cmap, dict) and isinstance(untested, list) and all(isinstance(g, str) for g in untested)
+                and all(isinstance(v, list) and all(isinstance(g, str) for g in v) for v in cmap.values())):
+            raise ValueError('not {"commands": {name: [glob, …]}, "untested": [glob, …]}')
+    except (ValueError, RecursionError) as e:   # a JSONDecodeError is a ValueError
+        why = "%s could not be read (%s)" % (mapsrc, e)
+        say("the whole line: " + why, ["RUN\t" + why] * len(cmds)); sys.exit(0)
+    globs = lambda gs: [g + "*" if g.endswith("/") else g for g in gs]
+    untested = globs(untested)
+    for key, gs in cmap.items():
+        hit = False
+        for i, c in enumerate(cmds):
+            sc = script_of(c); b = os.path.basename(sc)
+            # as --only: the script's path, its `~` spelling, its basename, that without .sh, the whole command
+            tilde = "~" + (sc[len(home):] if home and sc.startswith(home) else sc)
+            if key in (sc, tilde, b, b[:-3] if b.endswith(".sh") else b, c):
+                cover.setdefault(i, []).extend(globs(gs)); hit = True
+        if not hit: notes.append("%s names %s, which the check line has not" % (mapsrc, key))
+matches = lambda p, gs: any(fnmatch.fnmatchcase(p, g) for g in gs)
+claimed, mapped = {}, []   # claimed: command index -> the first changed path its globs match; mapped: paths the map placed
 # own: modules whose own suite runs; deep: changes other modules' suites follow (code, not a suite or prose)
 own, deep, roots, why_all = set(), set(), False, None
+# with a map, the module rule places a module's paths only where the line holds that module's own suite: a module
+# whose suite is not on the line (a repo whose line is one runner) leaves its paths for the map to place, or the
+# whole line runs; its dependents still follow it
+suited = {suite_of(c) for c in cmds} if mapsrc else set(mods)
 for p in changed:
-    m = re.match(r"modules/([^/]+)/(.*)", p)
-    if m:
-        name, rest = m.group(1), m.group(2)
-        own.add(name)
-        # a suite or prose is the module's own; a skill or an agent is behaviour another suite may read
-        if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
-        continue
-    m = re.match(r"\.([^/]+)/", p)
-    if m and m.group(1) in mods: own.add(m.group(1))
-    # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)
-    elif p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml") and "wharf" in mods: own.add("wharf")
-    # .github/ci/ holds share.sh and its list (.circleci/ until S2, where it ran the whole line): still does
-    elif p.startswith("docs/") or (p.startswith(".github/") and not p.startswith(".github/ci/")): pass
-    elif "/" not in p and p.endswith(".md"): roots = True
+    hits = [i for i, gs in cover.items() if matches(p, gs)]
+    for i in hits: claimed.setdefault(i, p)
+    placed = bool(hits) or matches(p, untested)
+    if modrepo:
+        m = re.match(r"modules/([^/]+)/(.*)", p)
+        if m and (not mapsrc or m.group(1) in mods):
+            name, rest = m.group(1), m.group(2)
+            own.add(name)
+            # a suite or prose is the module's own; a skill or an agent is behaviour another suite may read
+            if name not in mods or not (rest.startswith("tests/") or (rest.endswith(".md") and not rest.startswith(("skills/", "agents/")))): deep.add(name)
+            if not mapsrc or name in suited: continue
+        m = re.match(r"\.([^/]+)/", p)
+        if m and m.group(1) in mods and m.group(1) in suited: own.add(m.group(1)); continue
+        # the two check workflows are wharf's suite's input (its roads and trigger cases read them, free CI's S2)
+        if p in (".github/workflows/check.yml", ".github/workflows/check-linux.yml") and "wharf" in suited: own.add("wharf"); continue
+        # .github/ci/ holds share.sh and its list (.circleci/ until S2, where it ran the whole line): still does
+        rootmd = "/" not in p and p.endswith(".md")
+        if rootmd: roots = True
+        # with a map, this leniency is the map's to give: a path it leaves unplaced runs the whole line below
+        if (rootmd or p.startswith("docs/") or (p.startswith(".github/") and not p.startswith(".github/ci/"))) and not mapsrc: continue
+        if not mapsrc and not placed and local_path(p): continue
+    if placed: mapped.append(p)
     else: why_all = why_all or p
 if why_all:
-    say("the whole line: %s changed, outside modules/" % why_all, ["RUN\t%s changed, outside modules/" % why_all] * len(cmds)); sys.exit(0)
+    why = ("%s changed, which no command in %s claims" % (why_all, mapsrc) if mapsrc
+           else "%s changed, outside modules/" % why_all)
+    say("the whole line: " + why, ["RUN\t" + why] * len(cmds)); sys.exit(0)
 names = sorted(set(mods) | own)
 def mentions(m):
     """the modules m's files (not Markdown) name by path"""
@@ -87,10 +212,15 @@ for m in mods:
     elif m in universal and (own or deep): run_why[m] = "modules/%s checks every module" % m
     elif roots and not declared(m): run_why[m] = "a root Markdown file changed, which modules/%s checks" % m
 out = []
-for c in cmds:
+for i, c in enumerate(cmds):
     s = suite_of(c)
-    if s is None: out.append("RUN\tnot a module's suite: runs every time")
-    elif s in run_why: out.append("RUN\t" + run_why[s])
-    else: out.append("SKIP\tno change under modules/%s or what it uses since %s" % (s, base))
+    if s is not None and s in run_why: out.append("RUN\t" + run_why[s])
+    elif i in claimed: out.append("RUN\t%s changed, which %s gives it" % (claimed[i], mapsrc))
+    elif i in cover: out.append("SKIP\tno change in what %s gives it since %s" % (mapsrc, base))
+    elif s is not None: out.append("SKIP\tno change under modules/%s or what it uses since %s" % (s, base))
+    elif modrepo: out.append("RUN\tnot a module's suite: runs every time")
+    else: out.append("RUN\tnot in %s: runs every time" % mapsrc)
 n = sum(1 for v in out if v.startswith("RUN"))
-say("%d of %d script(s): %s changed since %s" % (n, len(cmds), ", ".join(["modules/" + m for m in sorted(own)] + (["a root Markdown file"] if roots else [])), base), out)
+what = ["modules/" + m for m in sorted(own)] + (["a root Markdown file"] if roots else [])
+if mapped: what.append(mapped[0] + (" and %d more" % (len(mapped) - 1) if len(mapped) > 1 else ""))
+say("%d of %d script(s): %s changed since %s" % (n, len(cmds), ", ".join(what), base), out)

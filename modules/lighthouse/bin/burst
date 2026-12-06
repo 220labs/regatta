@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""burst — lighthouse wakes stopped cloud runner VMs when the Linux CI queue outgrows the usual runners, and puts them
+back to sleep when it drains, inside a month's credit ceiling (docs/ci-burst-vms-2026-12-03.md; the rule is
+lib/burst.py).
+
+    burst plan [--json] [--config FILE] [--reading FILE] [--status FILE]
+                     what a tick would do now, and why: GitHub's reading (`ci-provider REPO --overflow reading`), each
+                     VM's power state (`gcloud compute instances describe`), the month's ledger and the state the
+                     last live tick left; reads only, writes nothing
+    burst tick --dry-run [same flags]
+                     the same, with its own clocks kept between dry runs (the dry state file beside the live one), so
+                     a run each minute shows the sustain and calm clocks as a live tick would hold them, and the
+                     ledger rows it would write; uncommitted intervals stay in dry state until the live ledger covers
+                     them. Never a gcloud verb but describe, never a ledger row written
+    burst status [--json] [--config FILE] [--status FILE]
+                     the config as read, each VM's state, price and jobs per dollar, the month's spend and the ceiling
+
+S1 plans only: the live tick (start, stop, the ledger, the roster the overflow tick reads, `burst arm`) is S4's, so
+`tick` without --dry-run refuses. The only gcloud verb this file can run is `compute instances describe`, always with
+the VM's `--configuration`, `--project` and `--zone` from the config (R6); S4 adds start and stop.
+
+Config: `lighthouse/burst.json` in the regatta config dir (the overlay's: projects, zones and aliases are names public
+code never holds), lib/burst.py's `config()` its reader; absent, nothing is read and nothing moves (exit 0, no
+gcloud or GitHub call). --config FILE reads another (a fixture); --reading FILE takes a saved `--overflow reading`
+answer and --status FILE a saved `{vm: {"status": …, "last_start": …}}` in place of the live reads.
+
+Exit 0 judged (a hold included, no config included); 2 a usage error, a config that does not read, or the live tick;
+3 a read that failed (gcloud missing or signed out, a VM's state, the reading): said, nothing judged on it.
+Python 3.9, stdlib only.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule and finds the core, as in every lighthouse tool
+import burst as rule  # noqa: E402
+import find_core  # noqa: E402
+
+sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
+import common  # noqa: E402
+
+KEY = "lighthouse/burst.json"
+GCLOUD_VERBS = (("compute", "instances", "describe"),)   # S4 adds start and stop, with --async; nothing else, ever
+GCLOUD_TIMEOUT = 60
+READING_TIMEOUT = 100
+
+
+def state_dir():
+    return Path.home() / ".local" / "state" / "regatta"
+
+
+def state_file(dry):
+    return state_dir() / ("burst-dry.json" if dry else "burst.json")
+
+
+def ledger_file():
+    return state_dir() / "burst-ledger.jsonl"
+
+
+def config_path(a):
+    return Path(a.config) if a.config else common.CONFIG / KEY
+
+
+def load_config(a):
+    """(cfg, path, None), (None, path, None) when there is no config, or (None, path, why)."""
+    path = config_path(a)
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        return (None, path, "unreadable: %s" % e) if path.is_symlink() else (None, path, None)
+    except (OSError, ValueError) as e:
+        return None, path, "unreadable: %s" % e
+    cfg, why = rule.config(obj)
+    return cfg, path, why
+
+
+def read_json(path, what):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")), None
+    except (OSError, ValueError) as e:
+        return None, "%s %s unread: %s" % (what, path, e)
+
+
+def gcloud(vm, verb):
+    """(rc, stdout or why) of one gcloud call on VM, VERB one of GCLOUD_VERBS; rc None when gcloud could not run."""
+    if verb not in GCLOUD_VERBS:
+        raise ValueError("gcloud %s is not a verb burst runs" % " ".join(verb))
+    exe = shutil.which("gcloud")
+    if not exe:
+        return None, "gcloud is not installed here"
+    cmd = [exe] + list(verb) + [vm["instance"], "--configuration=%s" % vm["gcloud_configuration"],
+                                "--project=%s" % vm["project"], "--zone=%s" % vm["zone"], "--format=json", "--quiet"]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=GCLOUD_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "gcloud: %s" % e
+    if r.returncode != 0:
+        tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        return r.returncode, "gcloud exit %d: %s" % (r.returncode, tail[-1] if tail else "no output")
+    return 0, r.stdout
+
+
+def describe(vm):
+    """({"status", "last_start", "machine_type"}, None) or (None, why)."""
+    rc, out = gcloud(vm, GCLOUD_VERBS[0])
+    if rc != 0:
+        return None, out
+    try:
+        d = json.loads(out)
+    except ValueError:
+        return None, "gcloud describe %s: not JSON" % vm["name"]
+    if not isinstance(d, dict) or not isinstance(d.get("status"), str):
+        return None, "gcloud describe %s: no status" % vm["name"]
+    mt = str(d.get("machineType") or "").rsplit("/", 1)[-1] or None
+    return {"status": d["status"], "last_start": rule.stamp(d.get("lastStartTimestamp")),
+            "last_stop": rule.stamp(d.get("lastStopTimestamp")), "machine_type": mt}, None
+
+
+def statuses_of(cfg, a):
+    """({vm: status dict or None}, [why…])."""
+    if a.status:
+        got, why = read_json(a.status, "--status")
+        if why:
+            return {vm["name"]: None for vm in cfg["vms"]}, [why]
+        out = {}
+        for vm in cfg["vms"]:
+            s = got.get(vm["name"]) if isinstance(got, dict) else None
+            out[vm["name"]] = ({"status": s["status"], "last_start": rule.stamp(s.get("last_start")),
+                                "last_stop": rule.stamp(s.get("last_stop")), "machine_type": s.get("machine_type")}
+                               if isinstance(s, dict) and isinstance(s.get("status"), str) else None)
+        whys = ["%s: no status in %s" % (n, a.status) for n, s in out.items() if s is None]
+        return out, whys
+    out, whys = {}, []
+    if not shutil.which("gcloud"):
+        return {vm["name"]: None for vm in cfg["vms"]}, ["gcloud is not installed here: every VM's state unread"]
+    for vm in cfg["vms"]:
+        out[vm["name"]], why = describe(vm)
+        if why:
+            whys.append("%s: %s" % (vm["name"], why))
+    return out, whys
+
+
+def reading_of(cfg, a):
+    """(reading dict or None, why or None)."""
+    if a.reading:
+        raw, why = read_json(a.reading, "--reading")
+        if why:
+            return None, why
+    else:
+        cp = common.tool("ci-provider")
+        if not cp:
+            return None, "wharf's ci-provider is not installed"
+        repo = common.PROJECTS / cfg["repo"]
+        if not (repo / ".git").exists():
+            return None, "%s is not cloned at %s" % (cfg["repo"], repo)
+        try:
+            r = subprocess.run([str(cp), str(repo), "--overflow", "reading"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=READING_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, "ci-provider --overflow reading: %s" % e
+        if r.returncode != 0:
+            tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
+            return None, "ci-provider --overflow reading exit %d: %s" % (r.returncode, tail[-1] if tail else "no output")
+        raw = None
+        # the last line that reads as JSON: a warning line before it is no answer (AGENTS.md's 2>&1 trap)
+        for line in reversed(r.stdout.splitlines()):
+            try:
+                raw = json.loads(line)
+                break
+            except ValueError:
+                continue
+        if raw is None:
+            return None, "ci-provider --overflow reading printed no JSON"
+    # The producer samples after its GitHub reads, later than our subprocess start.
+    return rule.reading(raw, cfg["vms"], time.time())
+
+
+def ledger_rows():
+    """(rows, None), or (None, why) for a ledger that does not read: no file is no spend, but a file that cannot be
+    opened, or a torn line before its last (the last may be a write in flight), is unknown spend, which the caller
+    holds on (the ceiling must never read an unreadable ledger as 0 spent)."""
+    try:
+        with ledger_file().open(encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return [], None
+    except (OSError, UnicodeDecodeError) as e:
+        return None, "the ledger %s unread: %s" % (ledger_file(), e)
+    rows = []
+    for i, line in enumerate(lines):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            if i < len(lines) - 1:
+                return None, "the ledger %s has a torn line %d" % (ledger_file(), i + 1)
+    return rows, None
+
+
+def load_state(dry):
+    try:
+        d = json.loads(state_file(dry).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(dry, d):
+    f = state_file(dry)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    # a name of its own: two dry ticks at once never replace each other's half-written file
+    fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=f.name + ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(d, sort_keys=True) + "\n")
+    os.replace(tmp, f)
+
+
+def per_dollar(vm):
+    return vm["jobs_per_hour"] / vm["usd_per_hour"]
+
+
+def cmd_status(a):
+    cfg, path, why = load_config(a)
+    if why:
+        print("burst: %s refused: %s" % (path, why), file=sys.stderr)
+        return 2
+    if cfg is None:
+        print("burst: no config (%s): nothing to do" % path)
+        return 0
+    sts, whys = statuses_of(cfg, a)
+    now = time.time()
+    rows, lwhy = ledger_rows()
+    if lwhy:
+        whys.append(lwhy)
+    spend = rule.month_spend(rows or [], now)
+    disks = rule.disk_month(cfg)
+    if a.json:
+        print(json.dumps({"config": str(path), "ceiling_usd": cfg["month_ceiling_usd"], "spent_usd": round(spend, 4),
+                          "disks_usd_month": round(disks, 4), "vms": {vm["name"]: sts.get(vm["name"]) for vm in cfg["vms"]},
+                          "unread": whys}, sort_keys=True))
+    else:
+        print("burst: %s, repo %s" % (path, cfg["repo"]))
+        print("  month: %.2f USD of compute spent, %.2f of disks, ceiling %.2f (list-only, from credits)" % (
+            spend, disks, cfg["month_ceiling_usd"]))
+        for vm in cfg["vms"]:
+            s = sts.get(vm["name"])
+            print("  %s: %s, %s, %.3f USD/h, %.0f jobs/h, %.0f jobs a dollar, runners %s-*" % (
+                vm["name"], (s or {}).get("status") or "unread", (s or {}).get("machine_type") or vm.get("machine_type") or "?",
+                vm["usd_per_hour"], vm["jobs_per_hour"], per_dollar(vm), vm["runner_prefix"]))
+        for w in whys:
+            print("  unread: %s" % w)
+    return 3 if whys else 0
+
+
+def cmd_plan(a, dry_tick=False):
+    cfg, path, why = load_config(a)
+    if why:
+        print("burst: %s refused: %s" % (path, why), file=sys.stderr)
+        return 2
+    if cfg is None:
+        print("burst: no config (%s): nothing to do" % path)
+        return 0
+    sts, whys = statuses_of(cfg, a)
+    rd, rwhy = reading_of(cfg, a)
+    if rwhy:
+        whys.append(rwhy)
+    # judged at the clock after the reads: a slow describe never makes the queue's wait look younger than it is
+    now = time.time()
+    state = load_state(dry_tick)
+    rows, lwhy = ledger_rows()
+    if lwhy:
+        # unknown spend: hold, as on any read that failed (nothing moves; the ceiling cannot be judged)
+        whys.append(lwhy)
+        rd = None
+    bill_rows, prev = rule.bill(state.get("bill") or {}, sts, cfg, now)
+    pending = rule.uncommitted((state.get("uncommitted") or []) + bill_rows, rows or [])
+    # an unreadable ledger is unknown spend, never 0: the ceiling judges it spent, so every VM up stops, busy or
+    # not, while starts and drains stay held (rd is None)
+    spend = float("inf") if lwhy else rule.month_spend((rows or []) + pending, now)
+    v = rule.judge(rd, sts, cfg, spend, state.get("rule") or {}, now)
+    if dry_tick:
+        save_state(True, {"rule": v.state, "bill": prev, "uncommitted": pending})
+    out = v.as_dict()
+    out.update({"unread": whys, "reading": rd, "statuses": sts, "would_bill": bill_rows,
+                "uncommitted": pending, "compute_spend_usd": spend,
+                "plan": "dry tick" if dry_tick else "plan"})
+    if a.json:
+        print(json.dumps(out, sort_keys=True, default=str))
+    else:
+        print("burst %s: %s" % (cfg["repo"], v.why))
+        for word, names in (("start", v.starts), ("keep awake", v.undrains), ("drain", v.drains), ("stop", v.stops)):
+            for n in names:
+                print("  would %s %s" % (word, n))
+        for r in bill_rows:
+            print("  would bill %s: %.0f s, %.4f USD%s" % (r["vm"], r["seconds"], r["usd"], " (unread: billed as running)" if r["unread"] else ""))
+        for w in whys:
+            print("  unread: %s" % w)
+    return 3 if whys or (rd and not 0 <= now - rd["at"] <= rule.READING_MAX) else 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="burst", description="cloud runner VMs woken for a Linux CI backlog (S1: plans only)")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    for name in ("plan", "tick", "status"):
+        p = sub.add_parser(name)
+        p.add_argument("--config", metavar="FILE")
+        p.add_argument("--status", metavar="FILE")
+        p.add_argument("--json", action="store_true")
+        if name != "status":
+            p.add_argument("--reading", metavar="FILE")
+        if name == "tick":
+            p.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    if a.verb == "status":
+        return cmd_status(a)
+    if a.verb == "tick" and not a.dry_run:
+        print("burst: the live tick is S4's (docs/ci-burst-vms-2026-12-03.md): S1 plans only, run `tick --dry-run`",
+              file=sys.stderr)
+        return 2
+    return cmd_plan(a, dry_tick=a.verb == "tick")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

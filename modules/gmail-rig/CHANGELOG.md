@@ -1,0 +1,8 @@
+# Changelog — gmail-rig
+
+## Unreleased
+
+- Keys, folders and the salt are comms' own (`commslib.account_paths`, `read_salt`, `ensure_salt`): gmail-rig no longer writes a raw salt comms cannot read, nor keys a confidential account from an anchor salt comms never looks at; `token.json` adds the `scopes` list comms' send permission reads; a browser `login` starts is never waited on or killed; git's ignore checks match by exact case, as ripgrep does; `login` checks the state side's custody before asking for consent and revokes a grant it could not store; `check` counts an unreadable rig folder as a fault and still prints its report (the S5 landing review).
+- Clean temporary credential files after write, sync, close, chmod or replacement failures. Validate required Gmail grants at login, refresh and check, retaining the scopes actually returned. Serialize login replacement and logout with refresh; logout verifies mailbox binding before revocation or deletion. Socket-free lifecycle and controlled race regressions cover these review fixes.
+- Credential requests refuse HTTP redirects, keeping bearer headers and OAuth credentials at their validated endpoint; regressions exercise urllib's redirect processor for all redirect statuses on GET and POST.
+- `gmail-rig` (comms S5): new module with `client set`, `login` (loopback OAuth2 with PKCE `S256` and `users.getProfile` mailbox check), `logout`, token refresh under `token.lock` (failing on `invalid_grant` without deleting the dead file), `check` (verifying custody, `host`, `users.getProfile` mailbox match with 401 refresh retry, confidential scope error isolation, and berth placement even alongside non-registry failures), and `commslib.API == 1` enforcement (`tests/check.sh`).

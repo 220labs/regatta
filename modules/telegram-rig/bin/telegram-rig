@@ -1,0 +1,912 @@
+#!/usr/bin/env python3
+"""telegram-rig — the owner's Telegram from a session: the bot road.
+
+  telegram-rig check                        the token, Telegram's answer, the pairing, the ideas intake; exit 0 ready
+  telegram-rig bot set                      the bot's token, typed on a terminal without echo, into bot.json (0600)
+  telegram-rig bot pair [--wait S] [--replace] [--skip-backlog]   a t.me link: whoever starts the bot with it owns it
+  telegram-rig send --self TEXT [--dry-run] a message from the bot to the paired owner, proved by Telegram's copy
+  telegram-rig ideas [--dry-run]            the owner's messages to the bot → the Sparks inbox, one note each
+
+Exit codes, the family's (whatsapp-rig's): 0 done or ready, 1 `check` not ready, 2 refused, 3 not proved.
+
+The bot road is a bot the owner makes at BotFather, reached over the Bot API with the standard library alone:
+no `api_id`, no account session, no venv. Its token opens the bot's own chats and nothing else. The user road
+(`chats`, `read`, `send --to`, as the owner) is a later piece of this rig and is not here yet.
+
+Anyone can find a bot and message it, so `bot pair` fixes the one account whose messages count: it prints a
+`t.me/<bot>?start=<nonce>` link, and the private chat that starts the bot with that nonce becomes the owner.
+`ideas` files only text the owner typed in that private chat; anyone else's message, a forward, an edit, a
+command, a group message and a message with no text are counted and left, never filed and never answered.
+
+`ideas` reads the updates Telegram still holds, up to 100 a run (no stored offset: after a week with no updates Telegram picks
+the next update's id at random, and a new bot numbers its own, so a kept offset could drop them unread). It
+writes a note per idea, records the message as filed in its state, puts a reaction on it (the owner's receipt),
+and only then confirms the updates read, in the same run; a pairing's fresh start is left for `bot pair`. A run cut before its confirmation reads them again
+and skips each message its state records, whether or not Sparks has moved the note away; a state folder it
+cannot write refuses before any note. Telegram keeps an unfetched update 24 hours at most: `check` fails on the
+intake's host when its last run is over 12 hours old. Only one host may poll a bot (two would split the ideas
+between them), so `ideas.host` names it and `ideas` refuses anywhere else; on that host one run at a time.
+
+Credentials: the token lives in `$REGATTA_CONFIG/telegram-rig/bot.json` (by default `.config/regatta` in the
+home folder), a file of mode 0600 that no verb prints; a looser mode, or a link, is refused. `bot set` and
+`bot pair` are the owner's: both refuse under an unattended marker, and `bot set` reads the token on a
+terminal only, without echo, so it reaches no argv, log or output. Telegram's own words are scrubbed of the token
+before any refusal quotes them.
+
+Config: `$REGATTA_CONFIG/telegram-rig/config.json`:
+  {"ideas": {"inbox": "<a Sparks inbox>", "host": "<the one host that polls>"}}
+State (the messages filed lately and the last run): `$REGATTA_STATE/telegram-rig/` (by default `.local/state/regatta` in the
+home folder).
+
+Test seams: TELEGRAM_RIG_BOT_API (the Bot API's base URL: Telegram's own host or a loopback address),
+TELEGRAM_RIG_HOST (this host's name), TELEGRAM_RIG_POLL (seconds between `bot pair`'s polls),
+TELEGRAM_RIG_TIMEOUT (seconds for one call).
+"""
+import argparse
+import datetime as dt
+import fcntl
+import http.client
+import json
+import math
+import os
+import re
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+API = "https://api.telegram.org"
+TOKEN_RE = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")  # ASCII digits: a str \d takes any script's
+MAX_TEXT = 4096  # the Bot API's sendMessage: "1-4096 characters after entities parsing"
+UPDATES = ["message", "edited_message"]  # allowed_updates persists per bot: every call passes the same list
+RECEIPT = [{"type": "emoji", "emoji": "\U0001F44D"}]
+STALE = 12 * 3600  # the intake's last run older than this fails `check`: Telegram keeps an update 24 h at most
+UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")
+FILED_HOURS = 48  # a filed message is remembered past Telegram's 24 h, so a replayed update is always known
+PAGE = 100  # getUpdates' default limit: a run reads one page
+PAIRING = 600  # seconds a `/start <nonce>` stays unconfirmed by `ideas`, so a `bot pair` polling meanwhile still sees it
+NONCE_RE = re.compile(r"/start [0-9a-f]{16}")
+COMMAND_RE = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]+)?(?:\s|$)")  # Telegram's command shape
+SKIPS = ("not the owner", "not private", "forward", "via a bot", "not text", "blank", "command", "edit", "other")
+
+
+class Refused(Exception):
+    """A plain refusal: printed as one line, exit 2."""
+
+
+def seconds(name: str, default: str, positive: bool = False) -> float:
+    """A seconds seam read as a refusal when it is not a number, never a traceback read as "not ready"."""
+    raw = os.environ.get(name, default)
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not (0 < value if positive else 0 <= value) or not value < 1e6:  # NaN, a negative and inf fail this too
+        raise Refused("%s must be a number of seconds%s, not %r" % (name, " above 0" if positive else "", raw))
+    return value
+
+
+class Unreached(Exception):
+    """No answer from Telegram came back: the call may or may not have reached it."""
+
+
+class Said(Exception):
+    """Telegram answered, and not ok."""
+
+    def __init__(self, code: object, description: str, retry_after: object = None) -> None:
+        Exception.__init__(self, "%s: %s" % (code, description))
+        self.code = code
+        self.description = description
+        self.retry_after = retry_after
+
+
+# ---------------------------------------------------------------- where things live
+
+
+def config_root() -> Path:
+    return Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config/regatta").expanduser()
+
+
+def rig_dir() -> Path:
+    return config_root() / "telegram-rig"
+
+
+def bot_file() -> Path:
+    return rig_dir() / "bot.json"
+
+
+def state_dir() -> Path:
+    root = Path(os.environ.get("REGATTA_STATE") or Path.home() / ".local/state/regatta").expanduser()
+    return root / "telegram-rig"
+
+
+def config() -> dict:
+    p = rig_dir() / "config.json"
+    if not p.exists():
+        return {}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Refused("%s does not read: %s" % (p, e))
+    if not isinstance(doc, dict):
+        raise Refused("%s is not a JSON object" % p)
+    return doc
+
+
+def ideas_config() -> dict:
+    cfg = config().get("ideas") or {}
+    if not isinstance(cfg, dict):
+        raise Refused("ideas in the config is not an object: {\"inbox\": …, \"host\": …}")
+    return cfg
+
+
+def host_name() -> str:
+    """The short, lower-case name the core's host_name gives: the config dir's `wharf-runs/host` (a builder
+    host's row), else macOS's LocalHostName, else the kernel's."""
+    name = os.environ.get("TELEGRAM_RIG_HOST", "")
+    if not name:
+        try:
+            lines = (config_root() / "wharf-runs" / "host").read_text(encoding="utf-8").split("\n")
+            name = norm_host(next((ln.strip() for ln in lines if ln.strip()), ""))
+        except (OSError, ValueError):
+            name = ""
+    if not norm_host(name) and sys.platform == "darwin":
+        try:
+            name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+    name = norm_host(name) or socket.gethostname().split(".")[0]
+    return norm_host(name) or "host"
+
+
+def norm_host(name: str) -> str:
+    """A host name as the core spells it: lower case, anything but a letter, a digit or a dash a dash."""
+    return re.sub(r"[^a-z0-9-]", "-", str(name).lower()).strip("-")
+
+
+def unattended() -> str:
+    return next(("%s=%s" % (n, os.environ[n]) for n in UNATTENDED if os.environ.get(n)), "")
+
+
+def owners_only(verb: str) -> None:
+    marker = unattended()
+    if marker:
+        raise Refused("%s is the owner's, on a terminal: refused under %s" % (verb, marker))
+
+
+# ---------------------------------------------------------------- the credential file
+
+
+def cred_problem(p: Path) -> str:
+    """"" for a regular file of mode 0600 or tighter; else what is wrong, never its content."""
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as e:
+        return "unreadable (%s)" % e.strerror
+    if stat.S_ISLNK(st.st_mode):
+        return "a link: keep the file itself here, mode 600"
+    if not stat.S_ISREG(st.st_mode):
+        return "not a file"
+    if st.st_mode & 0o077:
+        return "mode %03o, looser than 600: chmod 600 %s" % (stat.S_IMODE(st.st_mode), p)
+    return ""
+
+
+def load_bot() -> dict:
+    p = bot_file()
+    why = cred_problem(p)
+    if why == "absent":
+        raise Refused("no bot token here (%s): the owner runs `telegram-rig bot set` in a terminal" % p)
+    if why:
+        raise Refused("the bot token's file %s is %s" % (p, why))
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Refused("the bot token's file %s does not read as JSON" % p)  # never its text: it holds the token
+    if not isinstance(doc, dict) or not isinstance(doc.get("token"), str) or not TOKEN_RE.fullmatch(doc["token"]):
+        raise Refused("the bot token's file %s holds no token of a bot token's shape" % p)
+    owner = doc.get("owner")
+    if owner is not None and (not isinstance(owner, int) or isinstance(owner, bool)):
+        raise Refused("the bot token's file %s holds an owner that is not a whole number: pair again" % p)
+    return doc
+
+
+def write_secret(p: Path, doc: dict) -> None:
+    """The file whole or not at all, never readable by another user even for a moment."""
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = p.parent / (".%s.%d.part" % (p.name, os.getpid()))
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(doc, indent=1) + "\n")
+        os.chmod(tmp, 0o600)  # whatever the umask did
+        os.replace(tmp, p)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def secret_input(prompt: str) -> str:
+    """A line from the terminal with its echo off: the token never shows on the screen, in argv or in a log."""
+    import termios
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    new = list(old)
+    new[3] &= ~termios.ECHO
+    # echo off before the prompt shows: whatever is typed after the prompt is never echoed
+    termios.tcsetattr(fd, termios.TCSAFLUSH, new)
+    try:
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        sys.stderr.write("\n")
+    return line.strip()
+
+
+# ---------------------------------------------------------------- the Bot API
+
+
+def api_base() -> str:
+    base = os.environ.get("TELEGRAM_RIG_BOT_API") or API
+    u = urllib.parse.urlsplit(base)
+    loopback = u.hostname in ("127.0.0.1", "localhost", "::1")
+    # Telegram's own host, or this machine for the suite's stub: the credentials wall names `check` as the
+    # allowed road to bot.json, so a host an environment word names must not take the token. A loopback base
+    # takes only a test's short credential (Api's check), so no local listener reads a real one either.
+    if u.scheme == "https" and (u.hostname == "api.telegram.org" or loopback):
+        return base.rstrip("/")
+    if u.scheme == "http" and loopback:
+        return base.rstrip("/")  # the suite's stub: the token never leaves the machine in clear text
+    raise Refused("TELEGRAM_RIG_BOT_API must be https://api.telegram.org or a loopback address")
+
+
+class Api:
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.base = api_base()
+        # A base other than Telegram's own takes only a test's short credential: a real token's secret part is
+        # 35 characters, and a loopback listener of any local process would read it from the request path.
+        if self.base != API and len(token.split(":", 1)[-1]) >= 30:
+            raise Refused("TELEGRAM_RIG_BOT_API is a test seam: a real bot token goes to https://api.telegram.org only")
+        # a loopback base (the suite's stub) goes direct: a proxy from the environment, or macOS's system
+        # settings, would carry the request and the token off the machine
+        local = urllib.parse.urlsplit(self.base).hostname in ("127.0.0.1", "localhost", "::1")
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if local else urllib.request.build_opener()
+
+    def scrub(self, text: object) -> str:
+        return str(text).replace(self.token, "<token>")
+
+    def call(self, method: str, **params: object) -> object:
+        url = "%s/bot%s/%s" % (self.base, self.token, method)
+        req = urllib.request.Request(url, data=json.dumps(params).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        timeout = seconds("TELEGRAM_RIG_TIMEOUT", "20", positive=True)  # 0 would never connect
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read()  # Telegram's error is JSON too, with its own words
+            except (OSError, http.client.HTTPException):
+                body = b""
+            if not body:
+                raise Said(e.code, "HTTP %d with no body" % e.code)
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            raise Unreached(self.scrub(getattr(e, "reason", None) or e))
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            raise Unreached("Telegram's answer to %s is not JSON" % method)
+        if not isinstance(doc, dict):
+            raise Unreached("Telegram's answer to %s is not a JSON object" % method)
+        if doc.get("ok") is True:
+            return doc.get("result")
+        params = doc.get("parameters") if isinstance(doc.get("parameters"), dict) else {}
+        raise Said(doc.get("error_code"), self.scrub(doc.get("description") or "no description"),
+                   params.get("retry_after"))
+
+
+def overlapped(e: "Said") -> bool:
+    """Telegram's 409 for a getUpdates another getUpdates of this bot ended (telegram-bot-api's abort_long_poll):
+    two polls met, not a webhook or a second intake host."""
+    return e.code == 409 and "terminated by other getUpdates" in str(e.description)
+
+
+def asked(api: "Api", method: str, what: str, *, overlap: object = None, **params: object) -> object:
+    """A call whose failure is a refusal: Telegram's own words, the token scrubbed, a wait never retried. With
+    overlap, a poll another poll ended answers that value instead, for a caller that polls again."""
+    try:
+        return api.call(method, **params)
+    except Unreached as e:
+        raise Refused("Telegram could not be reached for %s (%s)" % (what, e))
+    except Said as e:
+        if overlap is not None and overlapped(e):
+            return overlap
+        if e.retry_after:
+            raise Refused("Telegram asks to wait %ss before %s (%s): not retried" % (e.retry_after, what, e))
+        raise Refused("Telegram refused %s (%s)" % (what, e))
+
+
+def bot_name(me: object) -> str:
+    return "@%s" % me.get("username") if isinstance(me, dict) and me.get("username") else "the bot"
+
+
+# ---------------------------------------------------------------- verbs
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    ok = True
+    p = bot_file()
+    why = cred_problem(p)
+    if why == "absent":
+        print("FAIL  the bot token: absent (%s) — the owner runs `telegram-rig bot set` in a terminal" % p)
+        return 1
+    if why:
+        print("FAIL  the bot token: %s" % why)
+        return 1
+    try:
+        bot = load_bot()
+    except Refused as e:
+        print("FAIL  the bot token: %s" % e)
+        return 1
+    print("ok    the bot token: present (mode %03o)" % stat.S_IMODE(os.stat(p).st_mode))
+    api = Api(bot["token"])
+    try:
+        me = api.call("getMe")
+        print("ok    the bot: %s answers" % bot_name(me))
+    except (Unreached, Said) as e:
+        print("FAIL  the bot: Telegram did not answer getMe (%s)" % e)
+        return 1
+    try:
+        hook = api.call("getWebhookInfo") or {}
+        if not isinstance(hook, dict):
+            hook = {}
+        if hook.get("url"):
+            # the URL is never printed: it may name a private endpoint
+            print("FAIL  the webhook: one is set, so getUpdates cannot poll this bot — a bot of the rig's own has none")
+            ok = False
+        else:
+            print("ok    the webhook: none, so the bot can be polled (%d update%s waiting)"
+                  % (hook.get("pending_update_count") or 0, "" if hook.get("pending_update_count") == 1 else "s"))
+    except (Unreached, Said) as e:
+        print("FAIL  the webhook: Telegram did not answer getWebhookInfo (%s)" % e)
+        ok = False
+    if bot.get("owner"):
+        print("ok    the pairing: an owner is paired")
+    else:
+        print("FAIL  the pairing: none yet — `telegram-rig bot pair` in a terminal (send --self and ideas wait for it)")
+        ok = False
+    try:
+        cfg = ideas_config()
+    except Refused as e:
+        print("FAIL  the ideas intake: %s" % e)
+        return 1
+    if not cfg:
+        print("owed  the ideas intake: no ideas in the config")
+        return 0 if ok else 1
+    here = host_name()
+    try:
+        host = ideas_host(cfg)
+    except Refused as e:
+        print("FAIL  the ideas intake: %s" % e)
+        return 1
+    if host and host != here:
+        print("ok    the ideas intake: runs on %s, not on this host (%s)" % (host, here))
+        return 0 if ok else 1
+    try:  # the inbox is the intake host's own path: judged only there, as ideas judges it
+        inbox = ideas_inbox(cfg)
+    except Refused as e:
+        print("FAIL  the ideas intake: %s" % e)
+        return 1
+    good = bool(cfg.get("inbox")) and inbox.is_dir()
+    print(("ok    " if good else "FAIL  ") + "the ideas inbox: %s" % (inbox if cfg.get("inbox") else "not set"))
+    ok = ok and good
+    if not host:
+        print("owed  ideas.host: not set — two hosts polling one bot would split the ideas between them")
+    try:
+        last = read_state().get("last_run")
+    except Refused as e:
+        print("FAIL  the intake's state: %s" % e)
+        return 1
+    if last is None:
+        print("owed  the intake's last run: never on this host")
+    else:
+        age = time.time() - float(last)
+        fresh = age <= STALE
+        print(("ok    " if fresh else "FAIL  ") + "the intake's last run: %s, %s ago%s"
+              % (stamp(last), span(age), "" if fresh else " — over 12 h: Telegram drops an idea unfetched for 24 h"))
+        ok = ok and fresh
+    return 0 if ok else 1
+
+
+def cmd_bot_set(a: argparse.Namespace) -> int:
+    owners_only("bot set")
+    if not sys.stdin.isatty():
+        raise Refused("bot set reads the token from a terminal only: run it in your own terminal")
+    token = secret_input("The bot's token from BotFather (it is not shown as you type): ")
+    if not token:
+        raise Refused("no token typed: nothing saved")
+    if not TOKEN_RE.fullmatch(token):
+        raise Refused("that is not a bot token's shape (digits, a colon, then letters and digits): nothing saved")
+    api = Api(token)
+    me = asked(api, "getMe", "the token (nothing saved)")
+    if not isinstance(me, dict) or not isinstance(me.get("id"), int) or not me.get("is_bot"):
+        raise Refused("Telegram's getMe did not describe a bot: nothing saved")
+    old = {}
+    if cred_problem(bot_file()) == "":
+        try:
+            old = load_bot()
+        except Refused:
+            old = {}
+    doc = {"token": token, "bot_id": me["id"], "bot_username": me.get("username") or ""}
+    kept = old.get("bot_id") == me["id"] and old.get("owner")
+    if kept:
+        doc["owner"] = old["owner"]  # the same bot, a new token (BotFather's revoke): its owner stays paired
+    write_secret(bot_file(), doc)
+    print("saved: %s's token in %s (mode 600); %s"
+          % (bot_name(me), bot_file(), "its pairing kept" if kept else "pair it next: telegram-rig bot pair"))
+    return 0
+
+
+def cmd_bot_pair(a: argparse.Namespace) -> int:
+    owners_only("bot pair")
+    if a.wait < 1:
+        raise Refused("--wait takes 1 second or more")
+    bot = load_bot()
+    if bot.get("owner") and not a.replace:
+        raise Refused("the bot is paired already: --replace pairs another account, and the old one's messages stop counting")
+    intake_host = ideas_host(ideas_config())
+    if a.replace and intake_host and intake_host != host_name():
+        # the intake host keeps the old owner until its bot.json changes, and confirms the new owner's ideas away
+        # as a stranger's once the start is ten minutes old: re-pair where the ideas are read. The guard sees
+        # only this host's config, so the README puts config.json, ideas.host set, beside every bot.json
+        raise Refused("--replace runs on %s (ideas.host), not here (%s): the intake host would read the new owner's "
+                      "ideas as a stranger's and drop them" % (intake_host, host_name()))
+    poll = seconds("TELEGRAM_RIG_POLL", "2")  # read before the link prints: a bad value spends no start
+    api = Api(bot["token"])
+    me = asked(api, "getMe", "the bot's name")
+    if not isinstance(me, dict) or not me.get("username"):
+        raise Refused("Telegram's getMe gave no username for the bot: no link to print")
+    if a.skip_backlog and bot.get("owner"):
+        raise Refused("--skip-backlog confirms every update the bot holds, the paired owner's unfiled ideas among them: "
+                      "run `telegram-rig ideas` first, then `bot pair --replace` without it")
+    if a.skip_backlog:
+        # a negative offset reads the newest update and forgets every one before it; the next call confirms it
+        last = asked(api, "getUpdates", "the backlog's skip", offset=-1, timeout=0, allowed_updates=UPDATES)
+        if isinstance(last, list) and last and isinstance(last[-1], dict) and isinstance(last[-1].get("update_id"), int):
+            asked(api, "getUpdates", "the backlog's skip", offset=last[-1]["update_id"] + 1, timeout=0,
+                  allowed_updates=UPDATES)
+            print("the backlog is skipped: the updates the bot held are confirmed and gone")
+    nonce = secrets.token_hex(8)
+    print("Open this link on your phone and tap Start: https://t.me/%s?start=%s" % (me["username"], nonce), flush=True)
+    want = "/start " + nonce
+    deadline = time.time() + a.wait
+    full = False
+    while True:
+        # no offset: a call with one confirms every update below it, and the ideas job's would be lost
+        # an `ideas` run's poll may end this one with a 409: read as an empty page, and poll again
+        updates = asked(api, "getUpdates", "the pairing's poll", overlap=[], timeout=0, allowed_updates=UPDATES)
+        full = full or (isinstance(updates, list) and len(updates) >= PAGE)
+        for u in updates if isinstance(updates, list) else []:
+            m = u.get("message") if isinstance(u, dict) else None
+            if not isinstance(m, dict):
+                continue
+            chat, sender = m.get("chat") or {}, m.get("from") or {}
+            if (chat.get("type") == "private" and isinstance(sender.get("id"), int) and not sender.get("is_bot")
+                    and chat.get("id") == sender["id"] and str(m.get("text") or "").strip() == want):
+                bot = load_bot()  # re-read: the file is written whole, the pairing added to what it holds now
+                bot["owner"] = sender["id"]
+                write_secret(bot_file(), bot)
+                print("paired: the account that started %s is its owner; anyone else's messages are counted, "
+                      "never filed — copy %s to the intake host and each host that sends before its next run"
+                      % (bot_name(me), bot_file()))
+                return 0
+        if time.time() >= deadline:
+            if full:
+                raise Refused("no start with this link within %ds: nothing paired — the bot holds %d or more unread "
+                              "updates and the start may lie past them; `bot pair --skip-backlog` confirms them first, "
+                              "or they expire within 24 h" % (a.wait, PAGE))
+            raise Refused("no start with this link within %ds: nothing paired" % a.wait)
+        time.sleep(poll)
+
+
+def encodes(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeError:  # a lone surrogate: bytes argv could not decode, or a \ud800 escape in JSON
+        return False
+    return True
+
+
+# The Bot API server is tdlib, whose clean_input_string (td/telegram/misc.cpp) drops a carriage return and the
+# marks below, turns every other C0 control but a newline into a space and, in replace_offending_characters, all
+# but the last of a run of LRM/RLM marks into U+200C, before the message is trimmed; the rig
+# sends the text already so, and the copy Telegram returns then compares exactly (read from tdlib's source).
+TG_DROP = re.compile("[\r\u2028-\u202e\u030a\u0333\u033f]")
+TG_SPACE = re.compile("[\x00-\x09\x0b\x0c\x0e-\x1f]")
+TG_MARKS = re.compile("[\u200e\u200f]{2,}")  # all but a run's last mark become U+200C
+
+
+def telegram_text(text: str) -> str:
+    text = TG_SPACE.sub(" ", TG_DROP.sub("", text))
+    return TG_MARKS.sub(lambda m: "\u200c" * (len(m.group()) - 1) + m.group()[-1], text).strip()
+
+
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 code units
+
+
+def cmd_send(a: argparse.Namespace) -> int:
+    if a.to:
+        raise Refused("send --to is the user road (as you, to a chat of yours), which this rig does not have yet: "
+                      "the bot can message only you, with --self")
+    text = telegram_text(a.text)  # cleaned and trimmed as Telegram keeps it, so the copy it returns compares
+    if not text:
+        raise Refused("nothing to send")
+    if not encodes(text):
+        raise Refused("the text is not valid UTF-8: nothing sent")
+    n = utf16_len(text)
+    if n > MAX_TEXT:
+        raise Refused("the text is %d characters, over Telegram's %d for one message: shorten it (the rig never "
+                      "splits a message)" % (n, MAX_TEXT))
+    bot = load_bot()
+    owner = bot.get("owner")
+    if not owner:
+        raise Refused("the bot is not paired here: the owner runs `telegram-rig bot pair` in a terminal, or copies "
+                      "the paired bot.json from the host that paired")
+    if a.dry_run:
+        print("would send to yourself, %d characters, as %s" % (n, bot_name({"username": bot.get("bot_username")})))
+        return 0
+    api = Api(bot["token"])
+    try:
+        # no parse_mode, and the text cleaned as tdlib cleans it: the text sent is the text Telegram keeps
+        msg = api.call("sendMessage", chat_id=owner, text=text)
+    except Unreached as e:
+        print("not proved: Telegram's answer did not arrive (%s) — the message may have gone" % e)
+        return 3
+    except Said as e:
+        if isinstance(e.code, int) and e.code >= 500:
+            print("not proved: Telegram answered %s — the message may have gone" % e)
+            return 3
+        if e.retry_after:
+            raise Refused("Telegram asks to wait %ss (%s): not sent, not retried" % (e.retry_after, e))
+        raise Refused("Telegram refused the message (%s): not sent" % e)
+    if (isinstance(msg, dict) and isinstance(msg.get("message_id"), int) and msg.get("text") == text
+            and isinstance(msg.get("chat"), dict) and msg["chat"].get("id") == owner):
+        print("sent to yourself: proved by Telegram's copy (message %d)" % msg["message_id"])
+        return 0
+    print("not proved: the Message Telegram returned is not this text in your chat")
+    return 3
+
+
+def classify(u: object, owner: int) -> tuple:
+    """(kind, message): "idea" only for text the paired owner typed in the private chat with the bot."""
+    if not isinstance(u, dict):
+        return "other", None
+    if "edited_message" in u:
+        return "edit", None  # an edit of a filed message never files it twice
+    m = u.get("message")
+    if not isinstance(m, dict):
+        return "other", None
+    chat, sender = m.get("chat") or {}, m.get("from") or {}
+    if chat.get("type") != "private":
+        return "not private", None
+    if sender.get("is_bot") or sender.get("id") != owner or chat.get("id") != owner:
+        return "not the owner", None
+    if m.get("forward_origin") or m.get("is_automatic_forward"):
+        return "forward", None  # another's words, though the owner sent them
+    if m.get("via_bot"):
+        return "via a bot", None
+    text = m.get("text")
+    if not isinstance(text, str) or not encodes(text):
+        return "not text", None
+    if not text.strip():
+        return "blank", None
+    if COMMAND_RE.match(text.lstrip()):
+        return "command", None  # a command's shape only: "/etc/hosts trick" is an idea
+    if not isinstance(m.get("message_id"), int):
+        return "other", None
+    return "idea", m
+
+
+def state_file() -> Path:
+    return state_dir() / "ideas.json"
+
+
+def is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def read_state() -> dict:
+    """{"last_run": epoch, "filed": [{"bot", "chat", "message", "date"}…]}: what `ideas` filed lately, never text."""
+    p = state_file()
+    if not p.exists():
+        return {"filed": []}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("not a JSON object")
+        last = doc.get("last_run")
+        if last is not None and (not isinstance(last, (int, float)) or isinstance(last, bool) or not math.isfinite(last)
+                                 or not 0 <= last <= time.time() + 86400):
+            raise ValueError("last_run is not a time")
+        filed = doc.get("filed", [])
+        if not isinstance(filed, list) or not all(isinstance(r, dict) and all(is_int(r.get(k)) for k in
+                                                  ("bot", "chat", "message", "date")) for r in filed):
+            raise ValueError("filed is not a list of filed messages")
+        doc["filed"] = filed
+    except (OSError, ValueError) as e:
+        # never a fresh start: the filed list is what keeps a replayed update from filing twice
+        raise Refused("the intake's state %s does not read (%s) — fix it, or remove it if no update Telegram "
+                      "still holds was filed (it holds them 24 h)" % (p, e))
+    return doc
+
+
+def write_atomic(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (".%s.%d.part" % (path.name, os.getpid()))
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def write_state(doc: dict) -> None:
+    try:
+        write_atomic(state_file(), json.dumps(doc) + "\n")
+    except OSError as e:
+        raise Refused("the intake's state %s does not write (%s)" % (state_file(), e.strerror or e))
+
+
+def intake_lock() -> int:
+    """One `ideas` run at a time on this host: the lock is the open file's, gone with the process."""
+    d = state_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(d / "ideas.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise Refused("the intake's state folder %s does not write (%s): nothing filed" % (d, e.strerror or e))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise Refused("another `ideas` run is going on this host: nothing filed")
+    return fd
+
+
+def note_name(inbox: Path, message_id: int, text: str) -> tuple:
+    """(name, already): telegram-bot-<message id>.md, or with -2, -3… where another message's note holds the name (a
+    new bot, or a new pairing, numbers its messages from 1 again); already when a note of that name holds exactly
+    this text, which a run cut between the note and its record left: it is this message's own, never a second one."""
+    name, n = "telegram-bot-%d.md" % message_id, 1
+    while (inbox / name).exists():
+        try:
+            if (inbox / name).read_bytes() == (text + "\n").encode("utf-8"):  # bytes: a \r reads back as it was
+                return name, True
+        except (OSError, ValueError) as e:
+            # it may be this message's own, left by a cut run: never a second note beside it
+            raise Refused("the note %s does not read (%s): nothing more filed, the updates stay unconfirmed for "
+                          "the next run" % (inbox / name, getattr(e, "strerror", None) or e))
+        n += 1
+        name = "telegram-bot-%d-%d.md" % (message_id, n)
+    return name, False
+
+
+def ideas_host(cfg: dict) -> str:
+    """ideas.host normalised; "" only when the key is absent or null. A present key that does not read narrows
+    to no host at all: ideas refuses everywhere, rather than letting every host poll one bot."""
+    v = cfg.get("host")
+    if v is None:
+        return ""
+    if not isinstance(v, str) or not norm_host(v):
+        raise Refused("ideas.host is %r, which names no host: ideas runs nowhere until it names one" % (v,))
+    return norm_host(v)
+
+
+def ideas_inbox(cfg: dict) -> Path:
+    try:
+        return Path(str(cfg.get("inbox") or "")).expanduser()
+    except RuntimeError as e:  # `~name/…` for a user this machine lacks
+        raise Refused("the ideas inbox %s does not expand (%s)" % (cfg.get("inbox"), e))
+
+
+def cmd_ideas(a: argparse.Namespace) -> int:
+    cfg = ideas_config()
+    if not cfg.get("inbox"):
+        raise Refused("no ideas.inbox in the config: where Sparks reads written notes")
+    host, here = ideas_host(cfg), host_name()
+    if host and host != here:
+        raise Refused("ideas runs on %s (ideas.host), not here (%s): two hosts polling one bot split the ideas" % (host, here))
+    inbox = ideas_inbox(cfg)
+    if not inbox.is_dir():
+        raise Refused("the ideas inbox %s is not a folder" % inbox)
+    bot = load_bot()
+    owner = bot.get("owner")
+    if not owner:
+        raise Refused("the bot is not paired here: nothing filed — the owner runs `telegram-rig bot pair` in a terminal, "
+                      "or copies the paired bot.json from the host that paired")
+    bot_id = bot["bot_id"] if is_int(bot.get("bot_id")) else int(bot["token"].split(":", 1)[0])
+    lock = None if a.dry_run else intake_lock()  # a dry run writes nothing, a lock file and its folder included
+    try:
+        return intake(a, inbox, bot, bot_id, owner)
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def intake(a: argparse.Namespace, inbox: Path, bot: dict, bot_id: int, owner: int) -> int:
+    st = read_state()
+    if not a.dry_run:
+        write_state(st)  # proves the state writable before any note: an unrecorded note would file again
+    api = Api(bot["token"])
+    try:
+        # no offset: a run reads what Telegram holds (one page, up to 100), and confirms only what it read, below
+        updates = api.call("getUpdates", timeout=0, allowed_updates=UPDATES)
+    except Unreached as e:
+        raise Refused("Telegram could not be reached (%s): nothing filed" % e)
+    except Said as e:
+        if e.code == 409:
+            raise Refused("Telegram refuses getUpdates (%s): %s; nothing filed" % (e, "another poll of this bot met "
+                          "this one (a `bot pair`, or a second intake)" if overlapped(e) else
+                          "a webhook is set on this bot, or another host polls it"))
+        raise Refused("Telegram refused getUpdates (%s): nothing filed" % e)
+    if not isinstance(updates, list):
+        raise Refused("Telegram's getUpdates answered no list: nothing filed")
+    updates = [u for u in updates if isinstance(u, dict) and is_int(u.get("update_id"))]
+    updates.sort(key=lambda u: u["update_id"])
+    counts = {}
+    picked = []
+    for u in updates:
+        kind, m = classify(u, owner)
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind == "idea":
+            picked.append(m)
+    known = {(r["bot"], r["chat"], r["message"]) for r in st["filed"]}
+    filed = again = 0
+    for m in picked:
+        key = (bot_id, owner, m["message_id"])
+        date = m["date"] if is_int(m.get("date")) else int(time.time())
+        text = m["text"].strip()
+        if key in known:
+            again += 1  # filed by a run cut before it confirmed: its note may be in Sparks already
+        elif a.dry_run:
+            name, there = note_name(inbox, m["message_id"], text)
+            if there:
+                print("would record %s (written before, by a run cut short)" % name)
+                again += 1
+            else:
+                print("would file %s (%s, %d characters)" % (name, stamp(date), utf16_len(text)))
+            continue
+        elif note_name(inbox, m["message_id"], text)[1]:
+            # the note is here and unrecorded: a run cut between the two. Record it, never write a second
+            st["filed"].append({"bot": bot_id, "chat": owner, "message": m["message_id"], "date": date})
+            known.add(key)
+            write_state(st)
+            again += 1
+        else:
+            name = note_name(inbox, m["message_id"], text)[0]
+            tmp = inbox / (".%s.%d.part" % (name, os.getpid()))
+            try:
+                tmp.write_text(text + "\n", encoding="utf-8")
+                os.utime(tmp, (date, date))  # Sparks dates a written note by its mtime: the message's own time
+                os.replace(tmp, inbox / name)  # a dot-file until whole: Sparks skips it meanwhile
+            except OSError as e:
+                if tmp.exists():
+                    tmp.unlink()
+                raise Refused("the note %s did not write (%s): the updates stay unconfirmed for the next run"
+                              % (inbox / name, e.strerror or e))
+            st["filed"].append({"bot": bot_id, "chat": owner, "message": m["message_id"], "date": date})
+            known.add(key)
+            write_state(st)  # recorded before the receipt and the confirmation
+            filed += 1
+            print("filed %s (%s)" % (name, stamp(date)))
+        if not a.dry_run:
+            receipt(api, owner, m["message_id"])
+    skipped = ", ".join("%d %s" % (counts[k], k) for k in SKIPS if counts.get(k))
+    if again:
+        skipped = ("%d filed before, " % again) + skipped if skipped else "%d filed before" % again
+    if a.dry_run:
+        print("%d would file%s; nothing written, nothing confirmed" % (len(picked) - again, "; left: " + skipped if skipped else ""))
+        return 0
+    confirmed = ""
+    # a fresh `/start <nonce>` is a pairing under way (here or on another host): the updates from it on stay for
+    # `bot pair` to read, and the next run reads them again, skipping what it filed
+    now = time.time()
+    starts = [u["update_id"] for u in updates if isinstance(u.get("message"), dict)
+              and NONCE_RE.fullmatch(str(u["message"].get("text") or "").strip())
+              and is_int(u["message"].get("date")) and now - u["message"]["date"] <= PAIRING]
+    upto = starts[0] if starts else (updates[-1]["update_id"] + 1 if updates else None)
+    n = len([u for u in updates if upto is not None and u["update_id"] < upto])
+    if n:
+        try:
+            api.call("getUpdates", offset=upto, limit=1, timeout=0, allowed_updates=UPDATES)
+            confirmed = "; %d update%s confirmed" % (n, "" if n == 1 else "s")
+        except (Unreached, Said) as e:
+            print("telegram-rig: the updates were not confirmed (%s): the next run reads them again and files "
+                  "nothing twice" % e, file=sys.stderr)
+    if starts:
+        confirmed += "; %d left for a pairing's start" % (len(updates) - n)
+    st["filed"] = [r for r in st["filed"] if r["date"] >= now - FILED_HOURS * 3600]
+    st["last_run"] = now
+    write_state(st)
+    print("%d idea%s filed%s%s" % (filed, "" if filed == 1 else "s", "; left: " + skipped if skipped else "", confirmed))
+    return 0
+
+
+def receipt(api: "Api", owner: int, message_id: int) -> None:
+    """The owner's receipt: a reaction on the filed message. A miss leaves the note filed."""
+    try:
+        api.call("setMessageReaction", chat_id=owner, message_id=message_id, reaction=RECEIPT)
+    except (Unreached, Said) as e:
+        print("telegram-rig: the receipt on message %d did not set (%s); the note is filed" % (message_id, e),
+              file=sys.stderr)
+
+
+def stamp(epoch: "float | None") -> str:
+    if epoch is None:
+        return "-"
+    return dt.datetime.fromtimestamp(float(epoch)).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def span(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return "%d min" % (seconds // 60)
+    return "%d h %02d min" % (seconds // 3600, seconds % 3600 // 60)
+
+
+def main(argv: "list | None" = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:  # a locale that cannot spell a dash or a name prints a stand-in, never a traceback
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
+    p = argparse.ArgumentParser(prog="telegram-rig", description=__doc__.split("\n", 1)[0])
+    vs = p.add_subparsers(dest="verb", required=True)
+    vs.add_parser("check").set_defaults(fn=cmd_check)
+    b = vs.add_parser("bot")
+    bs = b.add_subparsers(dest="bot_verb", required=True)
+    bs.add_parser("set").set_defaults(fn=cmd_bot_set)
+    bp = bs.add_parser("pair")
+    bp.add_argument("--wait", type=int, default=300, help="seconds to wait for the start (default 300)")
+    bp.add_argument("--replace", action="store_true", help="pair another account in place of the paired one")
+    bp.add_argument("--skip-backlog", action="store_true",
+                    help="confirm every update the bot holds before the link (refused while an owner is paired)")
+    bp.set_defaults(fn=cmd_bot_pair)
+    s = vs.add_parser("send")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--self", action="store_true", help="the paired owner, from the bot")
+    g.add_argument("--to", help="a chat of yours, as you: the user road, not built yet")
+    s.add_argument("text")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_send)
+    i = vs.add_parser("ideas")
+    i.add_argument("--dry-run", action="store_true")
+    i.set_defaults(fn=cmd_ideas)
+    a = p.parse_args(argv)
+    try:
+        return a.fn(a)
+    except Refused as e:
+        print("telegram-rig: %s" % e, file=sys.stderr)
+        return 2
+    except OSError as e:  # a file that would not read or write: a refusal, never a traceback read as "not ready"
+        print("telegram-rig: %s%s" % (e.strerror or e, " (%s)" % e.filename if getattr(e, "filename", None) else ""),
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

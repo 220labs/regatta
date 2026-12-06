@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""gmail-rig — Gmail sign-in and credential custody over loopback OAuth2 with PKCE.
+
+    gmail-rig [--account ID] check [--json]
+        check comms API, client/token custody, token expiry/refresh, and berth placement
+    gmail-rig [--account ID] client set
+        store Google OAuth client_id and client_secret at mode 0600 on a terminal
+    gmail-rig [--account ID] login [--port N] [--wait N]
+        loopback OAuth2 redirect with PKCE, verify mailbox via users.getProfile, store 0600 token
+    gmail-rig [--account ID] logout
+        revoke Gmail token at Google and delete local token file
+
+All configuration and books come from comms (API == 1). Exit 0 ok, 1 check fail, 2 refused.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import NoReturn
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+sys.path.insert(0, str(LIB_DIR))  # cq: path-load loads gmail-rig's own library directory
+
+import gmaillib  # noqa: E402
+
+
+def _add_account_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--account", dest="sub_account", default=argparse.SUPPRESS,
+                        help="account id in comms book (optional when only one gmail account is visible)")
+
+
+class SafeParser(argparse.ArgumentParser):
+    """ArgumentParser that scrubs email and phone PII from usage errors."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        sys.stderr.write(f"{self.prog}: error: {gmaillib.scrub_text(message)}\n")
+        sys.exit(2)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = SafeParser(prog="gmail-rig", description=__doc__.split("\n", maxsplit=1)[0])
+    p.add_argument("--account", default="", help="account id in comms book")
+    vs = p.add_subparsers(dest="verb", required=True, parser_class=SafeParser)
+
+    ck = vs.add_parser("check", help="check custody, endpoints, token life, and placement")
+    ck.add_argument("--json", action="store_true", help="emit JSON report")
+    _add_account_flag(ck)
+
+    cl = vs.add_parser("client", help="manage OAuth client credentials")
+    cs = cl.add_subparsers(dest="client_verb", required=True, parser_class=SafeParser)
+    cset = cs.add_parser("set", help="read client_id and client_secret on a terminal and save 0600")
+    _add_account_flag(cset)
+
+    lg = vs.add_parser("login", help="sign in over loopback OAuth2 with PKCE")
+    lg.add_argument("--port", type=int, default=0, help="loopback port to bind (default 0, ephemeral)")
+    lg.add_argument("--wait", type=float, default=None, help="seconds to wait for browser redirect")
+    _add_account_flag(lg)
+
+    lo = vs.add_parser("logout", help="revoke token at Google and delete local token file")
+    _add_account_flag(lo)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
+    a = _build_parser().parse_args(argv)
+    account_id = getattr(a, "sub_account", a.account)
+    commslib, _, comms_err = gmaillib.load_comms()
+    comms_refused = getattr(commslib, "Refused", gmaillib.Refused) if commslib is not None else gmaillib.Refused
+    try:
+        if a.verb == "check":
+            return gmaillib.cmd_check(commslib, comms_err, account_id, json_out=a.json)
+        if commslib is None:
+            print(f"gmail-rig: {gmaillib.scrub_text(str(comms_err))}", file=sys.stderr)
+            return 2
+        if a.verb == "client" and a.client_verb == "set":
+            return gmaillib.cmd_client_set(commslib, account_id)
+        if a.verb == "login":
+            return gmaillib.cmd_login(commslib, account_id, port=a.port, wait_s=a.wait)
+        if a.verb == "logout":
+            return gmaillib.cmd_logout(commslib, account_id)
+    except (gmaillib.Refused, comms_refused) as e:
+        print(f"gmail-rig: {gmaillib.scrub_text(str(e), commslib)}", file=sys.stderr)
+        return 1 if a.verb == "check" else int(getattr(e, "code", 2))
+    except OSError as e:
+        msg = gmaillib.scrub_text(e.strerror or str(e), commslib)
+        print(f"gmail-rig: {msg}", file=sys.stderr)
+        return 1 if a.verb == "check" else 2
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

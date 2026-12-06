@@ -29,8 +29,11 @@ export COST_RATIO="$T/cost-ratio.json" USAGE_KNOWLEDGE_COMMIT="$T/kc.sh"
 printf '#!/bin/sh\necho "$@" >> "$(dirname "$0")/kc.txt"\n' > "$T/kc.sh"; chmod +x "$T/kc.sh"
 # the tick's `account refresh` (S4): a stub the tick runs with python, recording its argv, never the real login tooling
 export USAGE_ACCOUNT="$T/acct.py"; printf 'import sys\nprint("refresh: stub", sys.argv[1:])\n' > "$T/acct.py"
-export USAGE_CONFIG="$T/none.json" USAGE_CC="$T/cc" USAGE_ARCHIVE="$T/archive" USAGE_CLAUDE_JSON="$T/claude.json" USAGE_APP="$T/app"
+export USAGE_CONFIG="$T/none.json" USAGE_CC="$T/cc" USAGE_CODEX="$T/codex" USAGE_ARCHIVE="$T/archive" USAGE_CLAUDE_JSON="$T/claude.json" USAGE_APP="$T/app"
 export USAGE_NOW="2026-09-20T07:10:00-07:00"
+export USAGE_DAY_REPORT=0   # the daily render calls bin/day-report: off unless a case stubs it (it reads ssh peers and gh)
+# the core's dial log a push and a pull carry (overhead-roi S2): a scratch one, never this Mac's own
+export USAGE_LIMIT_LOG="$T/limit-log.jsonl"
 # The report is written under a scratch ~/projects and published by bin/publish to a scratch NAS and Drive
 export USAGE_LOCAL_REPORTS="$T/projects/usage/reports" USAGE_PUBLISH=data
 export PUBLISH_PROJECTS="$T/projects" PUBLISH_NAS="$T/nas" PUBLISH_DRIVE="$T/drive" PUBLISH_STATE="$T/pstate"
@@ -108,6 +111,13 @@ check "$(py 'print(sorted({r["agent"] for r in rows}))')" "['main', 'reviewer']"
 check "$(py 'print([r["skill"] for r in rows if r["skill"]])')" "['finish']" "skill attribution kept"
 check "$(py 'print(rows[0]["host"])')" "testmac" "host is a column"
 check "$(py 'print(round(sum(float(r["cost"]) for r in rows if r["model"]=="claude-fable-5-1"),4))')" "0.195" "fable priced: 300k read + 1k 1h-write + 2k out"
+python3 - "$B/usage-report" > "$T/f52.txt" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+u = SourceFileLoader("usage_report", sys.argv[1]).load_module()
+print(round(u.cost_of("claude-fable-5-2", 0, 2000, 300000, 0, 1000), 4), "claude-fable-5-2" in u.PRICES)
+PY
+check "$(cat "$T/f52.txt")" "0.156 True" "fable 5.2 priced at its own row, not the unknown-model fallback: the same calls cost 0.156"
 check "$(py 'print(sum(int(r["calls_over_400k"]) for r in rows))')" "1" "context above 400k counted"
 check "$(test -f "$T/data/testmac/calls/2026-09-20.csv" && echo yes)" "yes" "today's calls land in today's file"
 check "$(python3 -c "import json;d=json.load(open('$T/data/testmac/calibration.json'));print(d['table'],d['claude_code'],d['unknown_models'])")" "10.0 10.0 ['claude-mystery-9']" "calibration prices Claude Code's own tokens; unknown model named"
@@ -261,6 +271,148 @@ if [ -f "$B/../lib/trimlib.py" ]; then has "$R" "- **Trim:** no verdict on this 
 else lacks "$R" "**Trim:**" "no plumb trim here (the public twin): no trim line"; fi
 cmp -s "$R" "$RP/latest.md" && echo "  ok   latest.md is the same report" || { echo "  FAIL latest.md"; fails=$((fails+1)); }
 
+echo "shares — one project's part of the week (embark 2026-10-24 D10)"
+SD="$T/sdata"; mkdir -p "$SD/testmac/calls" "$SD/other/calls"
+python3 - "$SD" <<'PY'
+import csv, sys
+F = ["day", "host", "source", "session", "title", "project", "model", "effort", "skill", "agent", "entry", "calls", "input",
+     "output", "cache_read", "cache_write_5m", "cache_write_1h", "calls_over_200k", "calls_over_400k", "cost", "first", "last", "account"]
+def put(path, rows):
+    with open(path, "w", newline="") as fh:
+        w = csv.DictWriter(fh, F); w.writeheader()
+        for day, host, project, cost in rows:
+            w.writerow({**{k: 0 for k in F}, "day": day, "host": host, "session": project, "title": project, "project": project,
+                        "model": "claude-opus-5-5", "agent": "main", "skill": "", "entry": "cli", "cost": cost, "account": "",
+                        "first": f"{day}T10:00:00Z", "last": f"{day}T11:00:00Z"})
+put(f"{sys.argv[1]}/testmac/calls/2026-09-19.csv", [("2026-09-19", "testmac", "harbor", 2.0), ("2026-09-19", "testmac", "dock/yard", 1.0)])
+put(f"{sys.argv[1]}/other/calls/2026-09-18.csv", [("2026-09-18", "other", "harbor", 4.0), ("2026-09-18", "other", "loft", 1.0)])
+put(f"{sys.argv[1]}/testmac/calls/2026-09-01.csv", [("2026-09-01", "testmac", "loft", 100.0)])  # outside the 7 days
+PY
+printf '{"shares": [{"project": "harbor", "warn": 25}, {"project": "dock/yard", "label": "org/dock"}, {"project": "gone"}]}' > "$T/share.json"
+sh_() { USAGE_CONFIG="$T/share.json" USAGE_DATA="$SD" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports" "$B/usage-report" "$@"; }
+sh_ render --day 2026-09-19 > /dev/null
+has "$T/sreports/2026-09-19.md" '| `harbor` share of the week | 75% of spend |' "the report: a share row per watched project, over every host's last 7 days"
+has "$T/sreports/2026-09-19.md" '| `org/dock` share of the week | 12% of spend |' "  under its label"
+has "$T/sreports/2026-09-19.md" '| `gone` share of the week | 0% of spend |' "  and a watched project with no spend reads 0%"
+out=$(sh_ share --cwd /Users/x/projects/harbor/.claude/worktrees/topic)
+check "$(echo "$out" | grep -c '^Share: `harbor` took 75% of the spend from 09-18 to 09-19')" 1 "share: past its mark, a session in a worktree of the project gets one line"
+echo "$out" | grep -qF 'beside `org/dock` 12%; `gone` 0% — past its 25% mark'; check $? 0 "  naming the other watched projects and the mark"
+echo "$out" | grep -qF 'hosts other, testmac'; check $? 0 "  and the hosts it counted"
+check "$(sh_ share --cwd /Users/x/projects/dock/yard)" "" "  a watched project with no mark: nothing"
+check "$(sh_ share --cwd /Users/x/projects/loft)" "" "  an unwatched project: nothing"
+printf '{"shares": [{"project": "harbor", "warn": 80}]}' > "$T/share80.json"
+check "$(USAGE_CONFIG="$T/share80.json" USAGE_DATA="$SD" "$B/usage-report" share --cwd /Users/x/projects/harbor)" "" "  under its mark: nothing"
+check "$(USAGE_DATA="$SD" "$B/usage-report" share --cwd /Users/x/projects/harbor)" "" "  no shares in the config: nothing"
+printf '{"shares": [{"project": "harbor", "warn": 25}, {"project": "loft"}]}' > "$T/share-c.json"
+printf '{"repos": {"loft": {}, "harbor": {}}, "scopes": {"s-hidden": {"repos": ["loft"], "confidential": true}}}' > "$T/share-repos.json"
+shc() { CLAUDE_REPOS_JSON="$1" USAGE_CONFIG="$T/share-c.json" USAGE_DATA="$SD" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-$2" "$B/usage-report" "${@:3}"; }
+shc "$T/share-repos.json" c render --day 2026-09-19 > /dev/null
+has "$T/sreports-c/2026-09-19.md" '| `harbor` share of the week | 75% of spend |' "a confidential scope's project in shares: the open one keeps its row"
+grep -q '`loft` share' "$T/sreports-c/2026-09-19.md"; check $? 1 "  and the confidential one gets none, unnamed"
+out=$(shc "$T/share-repos.json" c share --cwd /Users/x/projects/harbor)
+echo "$out" | grep -q '^Share: `harbor` took 75%'; check $? 0 "  share's line still fires for the open one"
+echo "$out" | grep -q loft; check $? 1 "  and never names the confidential one beside it"
+printf '{"repos": ' > "$T/share-torn.json"
+shc "$T/share-torn.json" t render --day 2026-09-19 > /dev/null
+grep -q 'share of the week' "$T/sreports-t/2026-09-19.md"; check $? 1 "a torn registry: no share row, never one read as 0% from relabelled rows"
+check "$(shc "$T/share-torn.json" t share --cwd /Users/x/projects/harbor)" "" "  and no share line"
+printf '{"shares": [{"project": "harbor", "warn": 10}, {"project": "loft"}, {"project": "loft-notes"}, {"project": "dock"}, {"project": "harbor", "label": "loft twin"}]}' > "$T/share-c.json"
+printf '{"repos": {"harbor": {}}, "scopes": {"s-hidden": {"repos": ["loft*"], "confidential": true}}}' > "$T/share-glob.json"
+shc "$T/share-glob.json" g render --day 2026-09-19 > /dev/null
+has "$T/sreports-g/2026-09-19.md" '| `harbor` share of the week |' "a glob member the core quotes: the open entry keeps its row"
+check "$(grep -cE '`(loft|loft-notes)` share' "$T/sreports-g/2026-09-19.md")" 0 "  the member and a project the glob takes in get none"
+shc "$T/share-glob.json" g share --cwd /Users/x/projects/harbor | grep -qE '`loft(-notes)?`'; check $? 1 "  nor a place in share's line"
+shc "$T/share-repos.json" l render --day 2026-09-19 > /dev/null
+check "$(grep -cE '`(loft-notes|loft twin)` share' "$T/sreports-l/2026-09-19.md")" 0 "a listed member: a project or a label holding its word gets no share row"
+printf '{"repos": {"dock/yard": {}, "harbor": {}}, "scopes": {"s-hidden": {"repos": ["dock/yard"], "confidential": true}}}' > "$T/share-dock.json"
+shc "$T/share-dock.json" d render --day 2026-09-19 > /dev/null
+grep -q '`dock` share' "$T/sreports-d/2026-09-19.md"; check $? 1 "a folder holding a confidential checkout: no share row"
+SD3="$T/sdata3"; mkdir -p "$SD3/testmac/calls"
+python3 - "$SD3" <<'PY2'
+import csv, sys
+F = ["day", "host", "source", "session", "title", "project", "model", "effort", "skill", "agent", "entry", "calls", "input",
+     "output", "cache_read", "cache_write_5m", "cache_write_1h", "calls_over_200k", "calls_over_400k", "cost", "first", "last", "account"]
+with open(f"{sys.argv[1]}/testmac/calls/2026-09-19.csv", "w", newline="") as fh:
+    w = csv.DictWriter(fh, F); w.writeheader()
+    for project, cost in (("harbor", 3.0), ("loft", 1.0)):  # one session, a cd into the confidential checkout
+        w.writerow({**{k: 0 for k in F}, "day": "2026-09-19", "host": "testmac", "session": "one", "title": "t", "project": project,
+                    "model": "claude-opus-5-5", "agent": "main", "skill": "", "entry": "cli", "cost": cost, "account": "",
+                    "first": "2026-09-19T10:00:00Z", "last": "2026-09-19T11:00:00Z"})
+PY2
+printf '{"shares": [{"project": "harbor"}]}' > "$T/share-r.json"
+CLAUDE_REPOS_JSON="$T/share-repos.json" USAGE_CONFIG="$T/share-r.json" USAGE_DATA="$SD3" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-r" "$B/usage-report" render --day 2026-09-19 > /dev/null
+has "$T/sreports-r/2026-09-19.md" '| `harbor` share of the week | 75% of spend |' "a session fenced for its cd into a confidential checkout still counts in the open project's share"
+printf '{"shares": [{"project": 5}, {"project": "harbor"}]}' > "$T/share-n.json"
+CLAUDE_REPOS_JSON="$T/share-repos.json" USAGE_CONFIG="$T/share-n.json" USAGE_DATA="$SD3" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-n" "$B/usage-report" render --day 2026-09-19 > /dev/null; rc=$?
+check "$rc" 0 "a shares entry whose project is not a string is skipped, the report still written"
+for lab in 5 '["x"]' true; do
+  printf '{"shares": [{"project": "harbor", "label": %s, "warn": 10}]}' "$lab" > "$T/share-l.json"
+  rm -rf "$T/sreports-l"
+  CLAUDE_REPOS_JSON="$T/share-repos.json" USAGE_CONFIG="$T/share-l.json" USAGE_DATA="$SD3" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-l" "$B/usage-report" render --day 2026-09-19 > /dev/null; rc=$?
+  check "$rc" 0 "a shares label $lab, not a string: the report still written"
+  has "$T/sreports-l/2026-09-19.md" '| `harbor` share of the week | 75% of spend |' "  the entry keeps its row under its project name"
+  CLAUDE_REPOS_JSON="$T/share-repos.json" USAGE_CONFIG="$T/share-l.json" USAGE_DATA="$SD3" "$B/usage-report" share --cwd /Users/x/projects/harbor > /dev/null; rc=$?
+  check "$rc" 0 "  and share exits 0"
+done
+for w in '"25%"' '[25]' false NaN -Infinity "1$(printf '%0400d' 0)"; do
+  printf '{"shares": [{"project": "harbor", "warn": %s}]}' "$w" > "$T/share-w.json"
+  out=$(USAGE_CONFIG="$T/share-w.json" USAGE_DATA="$SD" "$B/usage-report" share --cwd /Users/x/projects/harbor); rc=$?
+  check "$rc:$out" "0:" "a shares warn ${w:0:12}, not a finite number: share exits 0 with no line"
+done
+SD4="$T/sdata4"; mkdir -p "$SD4/testmac/calls"
+python3 - "$SD4" <<'PY4'
+import csv, sys
+F = ["day", "host", "source", "session", "title", "project", "model", "effort", "skill", "agent", "entry", "calls", "input",
+     "output", "cache_read", "cache_write_5m", "cache_write_1h", "calls_over_200k", "calls_over_400k", "cost", "first", "last", "account"]
+with open(f"{sys.argv[1]}/testmac/calls/2026-09-19.csv", "w", newline="") as fh:
+    w = csv.DictWriter(fh, F); w.writeheader()
+    for project, cost in (("harbor", 1.0), ("harbor/src", 2.0), ("dock", 1.0), ("dock/yard", 2.0), ("harbor2", 2.0)):
+        w.writerow({**{k: 0 for k in F}, "day": "2026-09-19", "host": "testmac", "session": project, "title": "t", "project": project,
+                    "model": "claude-opus-5-5", "agent": "main", "skill": "", "entry": "cli", "cost": cost, "account": "",
+                    "first": "2026-09-19T10:00:00Z", "last": "2026-09-19T11:00:00Z"})
+PY4
+printf '{"shares": [{"project": "harbor", "warn": 20}, {"project": "dock", "warn": 5}, {"project": "dock/yard"}]}' > "$T/share-s.json"
+USAGE_CONFIG="$T/share-s.json" USAGE_DATA="$SD4" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-s" "$B/usage-report" render --day 2026-09-19 > /dev/null
+has "$T/sreports-s/2026-09-19.md" '| `harbor` share of the week | 38% of spend |' "a session in a watched project's subfolder counts in its share (harbor2 does not)"
+has "$T/sreports-s/2026-09-19.md" '| `dock` share of the week | 12% of spend |' "  a nested watched project keeps its own rows, the longest match"
+has "$T/sreports-s/2026-09-19.md" '| `dock/yard` share of the week | 25% of spend |' "  and its parent never counts them twice"
+out=$(USAGE_CONFIG="$T/share-s.json" USAGE_DATA="$SD4" "$B/usage-report" share --cwd /Users/x/projects/harbor/src)
+check "$(echo "$out" | grep -c '^Share: `harbor` took 38%')" 1 "share: a session started in a subfolder gets its project's line"
+check "$(USAGE_CONFIG="$T/share-s.json" USAGE_DATA="$SD4" "$B/usage-report" share --cwd /Users/x/projects/dock/yard)" "" "  a session in a nested watched project with no mark: no line from its parent's"
+printf '{"shares": [{"project": "harbor/", "warn": 20}, {"project": "/"}]}' > "$T/share-t.json"
+USAGE_CONFIG="$T/share-t.json" USAGE_DATA="$SD4" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-t" "$B/usage-report" render --day 2026-09-19 > /dev/null
+has "$T/sreports-t/2026-09-19.md" '| `harbor` share of the week | 38% of spend |' "a shares project written with a slash reads as the project, its own rows included"
+out=$(USAGE_CONFIG="$T/share-t.json" USAGE_DATA="$SD4" "$B/usage-report" share --cwd /Users/x/projects/harbor)
+check "$(echo "$out" | grep -c '^Share: `harbor` took 38%')" 1 "  and a session at its root gets the line"
+printf '{"repos": {"harbor": {}, "dock": {}}, "scopes": {"s-q": {"repos": ["harbor/vault*"], "confidential": true}}}' > "$T/share-vault.json"
+printf '{"shares": [{"project": "harbor", "warn": 25}]}' > "$T/share-v.json"
+CLAUDE_REPOS_JSON="$T/share-vault.json" USAGE_CONFIG="$T/share-v.json" USAGE_DATA="$SD4" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-v" "$B/usage-report" render --day 2026-09-19 > /dev/null
+has "$T/sreports-v/2026-09-19.md" '| `harbor` share of the week | 38% of spend |' "a subfolder that is not confidential still rolls up into its project"
+SD5="$T/sdata5"; mkdir -p "$SD5/testmac/calls"
+python3 - "$SD5" <<'PY5'
+import csv, sys
+F = ["day", "host", "source", "session", "title", "project", "model", "effort", "skill", "agent", "entry", "calls", "input",
+     "output", "cache_read", "cache_write_5m", "cache_write_1h", "calls_over_200k", "calls_over_400k", "cost", "first", "last", "account"]
+with open(f"{sys.argv[1]}/testmac/calls/2026-09-19.csv", "w", newline="") as fh:
+    w = csv.DictWriter(fh, F); w.writeheader()
+    for project, cost in (("harbor", 1.0), ("harbor/vault-x", 3.0), ("dock", 1.0)):
+        w.writerow({**{k: 0 for k in F}, "day": "2026-09-19", "host": "testmac", "session": project, "title": "t", "project": project,
+                    "model": "claude-opus-5-5", "agent": "main", "skill": "", "entry": "cli", "cost": cost, "account": "",
+                    "first": "2026-09-19T10:00:00Z", "last": "2026-09-19T11:00:00Z"})
+PY5
+CLAUDE_REPOS_JSON="$T/share-vault.json" USAGE_CONFIG="$T/share-v.json" USAGE_DATA="$SD5" USAGE_PUBLISH= USAGE_LOCAL_REPORTS="$T/sreports-v5" "$B/usage-report" render --day 2026-09-19 > /dev/null
+has "$T/sreports-v5/2026-09-19.md" '| `harbor` share of the week | 20% of spend |' "a confidential checkout inside an open project, named by a glob only: its spend stays out of the share"
+check "$(CLAUDE_REPOS_JSON="$T/share-vault.json" USAGE_CONFIG="$T/share-v.json" USAGE_DATA="$SD5" "$B/usage-report" share --cwd /Users/x/projects/harbor)" "" "  and share's line reads it under the mark"
+check "$(CLAUDE_REPOS_JSON="$T/share-vault.json" USAGE_CONFIG="$T/share-v.json" USAGE_DATA="$SD5" "$B/usage-report" share --cwd /Users/x/projects/harbor/vault-x)" "" "  a session in that checkout gets no line of the open project's"
+mkdir "$T/gone" && out=$(cd "$T/gone" && rmdir "$T/gone" && USAGE_DATA="$SD" python3 "$B/usage-report" no-such-verb 2>&1)
+echo "$out" | grep -q FileNotFoundError; check $? 1 "  run from a removed folder, usage-report still reaches its own argument check"
+tc() { printf '{"session_id": "%s", "cwd": "%s"}' "$1" "$2" | CLAUDE_TIER_SEEN="$T/seen" CLAUDE_TIER_SETTINGS="$T/none.json" \
+  CLAUDE_TIER_CLAUDE_JSON="$T/none.json" CLAUDE_TIER_APP_HISTORY="$T/none.json" USAGE_CONFIG="$T/share.json" USAGE_DATA="$SD" \
+  python3 "$B/../hooks/tier_check.py"; }
+out=$(tc s1 /Users/x/projects/harbor/.claude/worktrees/topic)
+check "$(echo "$out" | grep -c '^⚙️ Tier check')|$(echo "$out" | grep -c '^Share:')" "1|0" "tier_check: the report, and no share line, past the mark included (the owner, 2026-11-21: no budget warnings)"
+check "$(tc s4 /Users/x/projects/harbor/src | grep -c '^Share:')" 0 "  nor in a subfolder of the project"
+
 echo "render — published through bin/publish, to Drive only (2026-10-19)"
 for f in 2026-09-19.md latest.md latest-line.txt; do
   cmp -s "$RP/$f" "$T/drive/project_data/$SH/$f" && ! test -e "$T/nas/project_data/$SH/$f" \
@@ -309,13 +461,24 @@ has "$T/tick7.out" "refresh: line 7" "  …its last line among them"
 check "$(grep -cx 'refresh: line 1' "$T/tick7.out")" "0" "  …and drops a seventh"
 has "$T/tick1.out" "branches testmac:" "the first tick fills the branch column of the host's past days, once"
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ok"])' "$T/data/testmac/.branches-split")" "True" "  …and marks it done"
-USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20T07:10:00-07:00" "$B/usage-report" tick > "$T/tick2.out"
+has "$T/tick1.out" "branch-sessions backfill testmac:" "the first tick reads the hook's branch-sessions rows back from the host's transcripts, once"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ok"])' "$T/data/testmac/.branch-sessions-backfilled")" "True" "  …and marks it done"
+printf 'import sys\nprint("day-report stub", sys.argv[1:])\n' > "$T/dayrep.py"
+USAGE_DAY_REPORT="$T/dayrep.py" USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20T07:10:00-07:00" "$B/usage-report" tick > "$T/tick2.out"
+has "$T/tick2.out" "day-report stub ['--deploy']" "the daily render calls day-report, deployed, which picks its own zone's day (the issue loop's S5)"
 has "$T/tick2.out" "notify: sent" "after 07:05 it renders and sends"
 has "$T/tick2.out" "published project_data/$SH/2026-09-19.md → drive" "the log says where the report went"
 has "$T/sent.txt" "Claude 09-19:" "the line is what gets sent"
-USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20T07:25:00-07:00" "$B/usage-report" tick > "$T/tick3.out"
+USAGE_DAY_REPORT="$T/dayrep.py" USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20T07:25:00-07:00" "$B/usage-report" tick > "$T/tick3.out"
 lacks "$T/tick3.out" "notify" "once a day, not every tick"
 lacks "$T/tick3.out" "branches" "the backfill runs once per host, not every tick"
+lacks "$T/tick3.out" "day-report" "  …and day-report once a day with it"
+lacks "$T/tick3.out" "branch-sessions backfill" "  …and so does the branch-sessions backfill"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version"))' "$T/data/testmac/.branch-sessions-backfilled")" "2" \
+  "  …its marker names the rules' version"
+python3 -c 'import json,sys; json.dump({"at": "2026-09-20T06:50:00-07:00", "ok": True}, open(sys.argv[1], "w"))' "$T/data/testmac/.branch-sessions-backfilled"
+USAGE_DAY_REPORT="$T/dayrep.py" USAGE_CONFIG="$T/cfg.json" USAGE_NOW="2026-09-20T07:40:00-07:00" "$B/usage-report" tick > "$T/tick3b.out"
+has "$T/tick3b.out" "branch-sessions backfill testmac:" "a marker of older rules (no version) runs the backfill again, the same day"
 USAGE_RENDER=0 USAGE_NOW="2026-09-21T09:00:00-07:00" "$B/usage-report" tick > "$T/tick4.out"
 has "$T/tick4.out" "does not render" "a collector-only host never renders"
 # the backfill's marker (trim-usage-key): a run that read no transcript, or raised, is not done; it is
@@ -325,10 +488,15 @@ tk() { USAGE_CC="$1" USAGE_ARCHIVE="$TK/none" USAGE_DATA="$TK/data" USAGE_RENDER
 tkok() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ok"])' "$TK/data/testmac/.branches-split"; }
 tk "$TK/empty" 2026-09-20T09:00:00-07:00
 check "$(grep -c 'no transcript call read; tried again tomorrow' "$TK/t.out"):$(tkok)" "1:False" "a backfill that read no transcript: said, and not marked done"
+bsok() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ok"])' "$TK/data/testmac/.branch-sessions-backfilled"; }
+check "$(grep -c 'branch-sessions backfill: no transcript read; tried again tomorrow' "$TK/t.out"):$(bsok)" "1:False" \
+  "a branch-sessions backfill that read no transcript: said, and not marked done"
 tk "$BS/cc" 2026-09-20T09:15:00-07:00
 lacks "$TK/t.out" "branches" "  not tried again the same day"
+lacks "$TK/t.out" "branch-sessions backfill" "  …either backfill"
 tk "$BS/cc" 2026-09-21T09:00:00-07:00
 check "$(grep -c '^branches testmac:' "$TK/t.out"):$(tkok)" "1:True" "  the next day: run, and marked done"
+check "$(grep -c '^branch-sessions backfill testmac:' "$TK/t.out"):$(bsok)" "1:True" "  …the branch-sessions backfill too"
 # a day before collect's window, which collect never rewrites, that cannot be read
 rm -f "$TK/data/testmac/.branches-split"; cp "$BS/before.csv" "$TK/data/testmac/calls/2026-09-15.csv"; chmod 000 "$TK/data/testmac/calls/2026-09-15.csv"
 tk "$BS/cc" 2026-09-22T09:00:00-07:00; rc=$?
@@ -393,7 +561,7 @@ cat > "$T/stubbin/rsync" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$(dirname "$0")/../rsync.txt"
 for a; do src=$last; last=$a; done
-rm -rf "$(dirname "$0")/../sent"; cp -R "$src" "$(dirname "$0")/../sent"
+rm -rf "$(dirname "$0")/../sent"; cp -Rp "$src" "$(dirname "$0")/../sent"   # -p: what a copy's mtime says is the code's
 [ -e "$(dirname "$0")/../rsync-fail" ] && { echo "ssh: connect to host refused" >&2; exit 12; }
 exit 0
 SH
@@ -419,21 +587,25 @@ check "$(calls)" "2" "  even with a changed file"
 ptick 2026-09-20T10:05:00-07:00
 check "$(calls)" "4" "an hour on, with a change since: pushes again"
 ptick 2026-09-20T11:10:00-07:00
-check "$(calls)" "4" "an hour on, nothing changed: no push"
+check "$(calls)" "6" "an hour on, unchanged CSVs: re-filter and push so fresh session evidence is applied"
 echo x >> "$PD/testmac/limits.jsonl"; ptick 2026-09-20T12:12:00-07:00
-check "$(calls)" "4" "  a file outside calls/ changed: no push either (calls/ alone is sent)"
+check "$(calls)" "8" "  the next hour re-filters again; plan samples still stay here"
 touch "$T/rsync-fail"; sleep 1; touch "$PD/testmac/calls/2026-09-19.csv"   # a day file changed, so the hour's push is due
-ptick 2026-09-20T12:15:00-07:00; rc=$?
+ptick 2026-09-20T13:15:00-07:00; rc=$?
 check "$rc" "0" "a failed push does not fail the tick"
 has "$T/ptick.out" "push me@peer:usage/testmac/: FAILED ssh: connect to host refused" "  it is reported, with rsync's error"
 has "$T/ptick.out" "tick testmac:" "  and the tick goes on"
-ptick 2026-09-20T12:30:00-07:00
-check "$(calls)" "6" "  not retried within the hour"
+ptick 2026-09-20T13:30:00-07:00
+check "$(calls)" "10" "  not retried within the hour"
 rm -f "$T/rsync-fail"
-ptick 2026-09-20T13:20:00-07:00
-check "$(calls)" "8" "  retried the hour after, though nothing changed"
-check "$(USAGE_DATA="$PD" USAGE_CONFIG="$T/cfg-push.json" USAGE_NOW=2026-09-20T13:25:00-07:00 PATH="$T/stubbin:$PATH" "$B/usage-report" push > /dev/null; echo $?; calls)" "0
-10" "push by hand runs at once, whatever the hour"
+ptick 2026-09-20T14:20:00-07:00
+check "$(calls)" "12" "  retried the hour after, though nothing changed"
+check "$(USAGE_DATA="$PD" USAGE_CONFIG="$T/cfg-push.json" USAGE_NOW=2026-09-20T14:25:00-07:00 PATH="$T/stubbin:$PATH" "$B/usage-report" push > /dev/null; echo $?; calls)" "0
+14" "push by hand runs at once, whatever the hour"
+sleep 1; printf '{"key": "wharf-runs/build-review-rounds", "new": "2"}\n' >> "$USAGE_LIMIT_LOG"; ptick 2026-09-20T15:30:00-07:00
+check "$(calls):$(cat "$T/sent/limit-changes.jsonl" 2>/dev/null)" '16:{"key": "wharf-runs/build-review-rounds", "new": "2"}' \
+  "an hour on, a record changed (the dial log): pushes again, and the record goes as limit-changes.jsonl"
+rm -f "$USAGE_LIMIT_LOG"
 # a target naming another host's folder would overwrite its day files: refused, rsync never runs for it
 printf '{"hosts": {"testmac": {"push": ["me@peer:usage/peerhost/"]}}}' > "$T/cfg-cross.json"
 rm -f "$T/rsync.txt"
@@ -529,6 +701,7 @@ def cj(name, uuid, oa, at, session, weekly):
       "utilization": {"limits": [{"kind": "session", "percent": session}, {"kind": "weekly_all", "percent": weekly}],
                       "extra_usage": {"is_enabled": False}}}}, open(f"{T}/{name}", "w"))
 cj("max.json", "aaaaaaaa-1111", {"organizationType": "claude_max", "organizationRateLimitTier": "default_claude_max_20x"}, "2026-09-26T08:15:00-07:00", 40, 100)
+cj("ultra.json", "eeeeeeee-5555", {"organizationType": "claude_max", "organizationRateLimitTier": "default_claude_max_20x", "planDisplayName": "Ultra"}, "2026-09-26T09:05:00-07:00", 0, 12)
 cj("pro1.json", "bbbbbbbb-2222", {"organizationType": "claude_pro", "organizationRateLimitTier": "default_claude_ai"}, "2026-09-26T09:00:00-07:00", 0, 31)
 cj("pro2.json", "bbbbbbbb-2222", {"organizationType": "claude_pro", "organizationRateLimitTier": "default_claude_ai"}, "2026-09-27T09:00:00-07:00", 0, 33)
 # a stale login: the cache still holds the old account while the profile is the new one — no plan claimed
@@ -542,6 +715,9 @@ two() { USAGE_DATA="$T/d2" USAGE_APP="$T/app2" USAGE_LOCAL_REPORTS="$T/rp2" USAG
 for f in max pro1 stale; do USAGE_CLAUDE_JSON="$T/$f.json" two "$B/usage-report" sample > /dev/null; done
 check "$(python3 -c "import json;r=[json.loads(l) for l in open('$T/d2/testmac/limits.jsonl') if '\"cache\"' in l];print([(x['account'],x['plan']) for x in r])")" \
   "[('aaaaaaaa', 'Max 20x'), ('bbbbbbbb', 'Pro'), ('cccccccc', None)]" "each Claude Code sample names its account and plan; a stale cache claims no plan"
+USAGE_CLAUDE_JSON="$T/ultra.json" USAGE_DATA="$T/d2u" USAGE_APP="$T/app2" "$B/usage-report" sample > /dev/null
+check "$(python3 -c "import json;print([json.loads(l)['plan'] for l in open('$T/d2u/testmac/limits.jsonl') if '\"cache\"' in l])")" \
+  "['Ultra']" "  …a login's planDisplayName wins over its tier, which still reads max_20x on Ultra"
 USAGE_CLAUDE_JSON="$T/pro1.json" USAGE_NOW="2026-09-27T07:10:00-07:00" two "$B/usage-report" render > /dev/null
 R2="$T/rp2/2026-09-26.md"
 has "$R2" "weekly (Max 20x) at 100% from Sat 09-26 08:10 to Sun 09-27 09:00" "the app's run and the Max account's sample are one hit, named for the account"
@@ -687,23 +863,32 @@ for d in 2026-09-10:900 2026-09-22:1000 2026-09-27:1000 2026-09-29:1500 2026-10-
   printf '%s\n%s,testmac,cc,s,t,p,m,high,,,,1,0,0,0,0,0,0,0,%s,%sT18:00:00Z,%sT19:00:00Z\n' "$hdr" "${d%%:*}" "${d##*:}" "${d%%:*}" "${d%%:*}" >"$RD/${d%%:*}.csv"
 done
 rm -f "$COST_RATIO" "$T/kc.txt"
-USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio1.out"
+# these cases price the Max 20x era (2026-09-16 on), so they name that plan: the default is Ultra from 2026-11-02
+printf '{"plan": {"name": "Max 20x", "since": "2026-09-16"}}' > "$T/rplan.json"
+USAGE_CONFIG="$T/rplan.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio1.out"
 has "$T/ratio1.out" 'ratio: list × 0.0230 — $46.00 a week over an average $2,000 of list spend (2 weeks to 2026-10-04)' "two complete Mon–Sun weeks on the plan; the Pro week and today left out"
 # work-account E6: a work-login session on the second Mac is not this plan's week
 mkdir -p "$T/rdata/buildbox/calls"
 printf '%s,account\n2026-09-29,buildbox,cc,sf,t,p,m,high,,,,1,0,0,0,0,0,0,0,3000,2026-09-29T18:00:00Z,2026-09-29T19:00:00Z,work\n2026-09-29,buildbox,cc,s4,t,p,m,high,,,,1,0,0,0,0,0,0,0,0,2026-09-29T18:00:00Z,2026-09-29T19:00:00Z,main\n' "$hdr" > "$T/rdata/buildbox/calls/2026-09-29.csv"
 printf '{"accounts": [{"label": "work", "home": "~/.claude-work"}, {"label": "main", "home": "~/.claude", "primary": true}]}' > "$T/racc.json"
-ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNTS_FILE="$T/racc.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio2.out"
+USAGE_CONFIG="$T/rplan.json" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNTS_FILE="$T/racc.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio2.out"
 has "$T/ratio2.out" 'ratio: list × 0.0230 — $46.00 a week over an average $2,000 of list spend (2 weeks to 2026-10-04)' "a work row (employer-paid) leaves the ratio as it was"
 has "$T/ratio2.out" 'ratio: excluded $3,000 of list spend on other accounts (43% of the weeks' "…and the excluded share is named"
-ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNTS_FILE="$T/no-registry.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio3.out"
+USAGE_CONFIG="$T/rplan.json" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNTS_FILE="$T/no-registry.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio3.out"
 check "$(grep -c 'excluded' "$T/ratio3.out")" "0" "an unreadable registry excludes nothing: a label it cannot place counts as the plan's"
 rm -rf "$T/rdata/buildbox"
+# an account label a node's export blanked (a confidential scope's login there) is not the plan's either
+mkdir -p "$T/rdata/node-c/calls"
+printf '%s,account\n2026-09-29,node-c,cc,sc,t,p,m,high,,,,1,0,0,0,0,0,0,0,3000,2026-09-29T18:00:00Z,2026-09-29T19:00:00Z,(confidential)\n' "$hdr" > "$T/rdata/node-c/calls/2026-09-29.csv"
+USAGE_CONFIG="$T/rplan.json" ACCOUNT_ORCA_FILE="$T/no-orca.json" ACCOUNTS_FILE="$T/no-registry.json" USAGE_DATA="$T/rdata" USAGE_NOW="2026-10-05T09:00:00-07:00" "$B/usage-report" ratio > "$T/ratio4.out"
+has "$T/ratio4.out" 'ratio: list × 0.0230 — $46.00 a week over an average $2,000 of list spend (2 weeks to 2026-10-04)' "an exported row whose account is blanked leaves the ratio as it was"
+has "$T/ratio4.out" 'ratio: excluded $3,000 of list spend on other accounts' "  …counted as excluded, never the plan's"
+rm -rf "$T/rdata/node-c"
 check "$([ -e "$COST_RATIO" ] && echo yes || echo no)" "no" "without --write nothing is written"
 cat > "$COST_RATIO" <<'EOF'
 {"providers": {"other": {"ratio": 0.5}, "anthropic": {"ratio": 1, "week_ending": "2026-09-27"}}}
 EOF
-printf '{"hosts": {"testmac": {"render": true}}}' > "$T/rcfg.json"
+printf '{"hosts": {"testmac": {"render": true}}, "plan": {"name": "Max 20x", "since": "2026-09-16"}}' > "$T/rcfg.json"
 mkdir -p "$T/rdata/testmac"; touch "$T/rdata/testmac/.collected-2026-10-05" "$T/rdata/testmac/.collected-2026-10-06"
 USAGE_CONFIG="$T/rcfg.json" USAGE_DATA="$T/rdata" USAGE_PUBLISH= USAGE_NOW="2026-10-05T07:10:00-07:00" "$B/usage-report" tick > "$T/rtick1.out"
 has "$T/rtick1.out" "ratio: commit done" "the first render after a week ends commits the ratio"
@@ -728,6 +913,14 @@ COST_RATIO="$T/list.json" USAGE_CONFIG="$T/rcfg.json" USAGE_DATA="$T/rdata" USAG
 has "$T/rtick4.out" "ratio: FAILED" "a ratio file of the wrong shape fails the ratio step, loudly"
 has "$T/rtick4.out" "render 2026-10-07" "…and the day's report is rendered all the same"
 check "$(cat "$T/list.json")" "[]" "…and the file is left as it was"
+# the default plan is Ultra from 2026-11-02 (the subscription-bags revision, 2026-11-11): a Max 20x week is not its week
+UD="$T/udata/testmac/calls"; mkdir -p "$UD"
+for d in 2026-10-27:3000 2026-11-01:2500 2026-11-03:1000 2026-11-10:9999; do
+  printf '%s\n%s,testmac,cc,s,t,p,m,high,,,,1,0,0,0,0,0,0,0,%s,%sT18:00:00Z,%sT19:00:00Z\n' "$hdr" "${d%%:*}" "${d##*:}" "${d%%:*}" "${d%%:*}" >"$UD/${d%%:*}.csv"
+done
+USAGE_DATA="$T/udata" USAGE_NOW="2026-11-11T09:00:00-08:00" "$B/usage-report" ratio --write > "$T/ultra.out"
+has "$T/ultra.out" 'ratio: list × 0.0460 — $46.00 a week over an average $1,000 of list spend (1 week to 2026-11-08)' "the default plan is Ultra from 11-02: the Max 20x weeks before it and today left out"
+check "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["providers"]["anthropic"]; print(e["plan"], [w["monday"] for w in e["weeks"]])' "$COST_RATIO")" "Ultra ['2026-11-02']" "…and the entry it writes names Ultra and its one week"
 
 
 echo "no peers: plumb with the regatta core alone (regatta-modules G13, G15, G25, G35, G36, G37)"
@@ -810,6 +1003,10 @@ mu() { CLAUDE_REPOS_JSON="$KH/repos.json" bash -c "$(declare -f load); load '$B/
 check "$(mu)" "['app']" "a confidential scope's repo linked into the vault is unlinked; an open one there is linked"
 s=$(python3 -c "import re,sys;print(re.sub('[^A-Za-z0-9]','-',sys.argv[1]))" "$PJ/app"); ln -sfn "$PJ/acme-knowledge/memory/app" "$KH/login/projects/$s/memory"
 check "$(mu)" "[]" "  linked into its knowledge repo: linked"
+printf '{"repos": {"app": {}' > "$KH/torn.json"
+check "$(CLAUDE_REPOS_JSON="$KH/torn.json" bash -c "$(declare -f load); load '$B/knowledge-numbers' kn \"(setattr(kn, 'PROJECTS', Path('$PJ')), setattr(kn, 'VAULT', Path('$KH/vault')), kn.memory_unlinked(__import__('time').time(), dirs=[Path('$KH/login')]))[2]\"" 2> "$T/kn-torn.err")" \
+  "['(registry unreadable)']" "  a torn registry: no link judged, the report says why"
+has "$T/kn-torn.err" "knowledge-numbers: the registry cannot be read — memory links not judged" "  …and a stderr line says so"
 
 echo "knowledge-numbers: the fence (knowledge-layers S4)"
 ln -sfn "$KH/vault/memory/app" "$KH/login/projects/$s/memory"; rm "$KH/login/projects/$(python3 -c "import re,sys;print(re.sub('[^A-Za-z0-9]','-',sys.argv[1]))" "$PJ/tools")/memory"
@@ -921,12 +1118,982 @@ check "$(xp "$T/frepos2.json")" "6" "  a torn registry between two pushes: the t
 fp "$T/ftorn.json"; rc=$?
 check "$rc:$(calls):$(test -d "$T/sent" && echo sent || echo none)" "1:0:none" "a torn registry: nothing sent, the push fails"
 has "$T/fp.out" "push: REFUSED — the scope registry cannot be read" "  …and says why"
+echo "push and pull: each host's loop, gate and dial records (overhead-roi S2), fenced as the calls are"
+# the day CSVs of the fence's cases (sessions v1 and s1 are the scope's), with each record beside them: per file one
+# open line that goes and the lines a confidential scope may be read from, which stay
+RD="$T/rdata"; mkdir -p "$RD/testmac/calls"; cp "$FD/testmac/calls/2026-09-19.csv" "$RD/testmac/calls/"
+NP="$T/noproj"; RL="$T/rlimits.jsonl"
+cat > "$T/rdata.py" <<'PY'
+import json, sys
+RD, NP, RL = sys.argv[1:4]
+def w(f, rows):
+    with open(f, "w") as fh:
+        for r in rows:
+            fh.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+w(f"{RD}/build-review.jsonl", [
+    {"branch": "claude/x/2026-09-19-open-loop", "session": "o1", "repo": f"{NP}/harbor", "project": "harbor",
+     "worktree": f"{NP}/harbor/.claude/worktrees/open-loop", "rounds": [{"round": 1, "found": 0}], "ended": 1},
+    # a member of the scope's glob the registry does not list, by its path alone: no fence word in it
+    {"branch": "claude/x/2026-09-19-other-loop", "session": "q1", "repo": f"{NP}/lab/other", "project": "other",
+     "worktree": f"{NP}/lab/other/.claude/worktrees/other-loop", "rounds": [], "ended": 1},
+    # an open repo's loop in a session the calls fence (s1 ran in the scope's checkout)
+    {"branch": "claude/x/2026-09-19-hot-loop", "session": "s1", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    # an open repo's loop whose finding names the scope's repo
+    {"branch": "claude/x/2026-09-19-word-loop", "session": "o2", "repo": f"{NP}/harbor", "project": "harbor",
+     "rounds": [{"round": 1, "findings": ["x.py:1 - [S2] the vault deploy reads a stale key"]}], "ended": 1},
+    {"branch": "claude/x/2026-09-19-nowhere", "rounds": [], "ended": 1},   # no path, no project: unknown
+    "not json",
+    # a divergence line names its project alone: judged by it, an open one goes, the scope's stays
+    {"kind": "diverge", "session": "o1", "project": "harbor", "branch": "claude/x/2026-09-19-div-open", "round": 2},
+    {"kind": "diverge", "session": "q1", "project": "vault", "branch": "claude/x/2026-09-19-div-hidden", "round": 2},
+    # a session the day files do not hold yet (it started after the day's collect): unknown while a scope is confidential
+    {"branch": "claude/x/2026-09-19-late-loop", "session": "v9", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+])
+w(f"{RD}/review-gate.jsonl", [
+    {"ts": "2026-09-19T10:00:00-0700", "repo": f"{NP}/harbor/.claude/worktrees/open-loop", "project": "harbor",
+     "branch": "claude/x/2026-09-19-open-loop", "phase": "build", "pairs": []},
+    {"ts": "2026-09-19T11:00:00-0700", "repo": f"{NP}/harbor", "project": "harbor", "branch": "claude/x/2026-09-19-pair",
+     "pairs": [{"a": "the s-hidden pass leaks", "b": "fine"}]},
+])
+w(RL, [
+    {"at": "2026-09-19T10:00:00-07:00", "host": "testmac", "key": "wharf-runs/build-review-rounds", "old": "3", "new": "2",
+     "why": "align: the cap of 2", "session": "o1"},
+    {"at": "2026-09-19T11:00:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "old": "3", "new": "1",
+     "why": "lab/vault's deploy needs the host", "session": "o3"},
+    {"at": "2026-09-19T12:00:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "old": "1", "new": "3",
+     "why": "back", "session": "v1"},
+    {"at": "2026-09-19T13:00:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "why": "busy tonight", "session": "v9"},
+    # a repository's limit: judged by the registry entry whose github is its repository
+    {"at": "2026-09-19T14:00:00-07:00", "host": "repository-openorg/harbor", "repository": "openorg/harbor",
+     "key": "wharf/check-timeout", "why": "slow suite", "session": "o1"},
+    {"at": "2026-09-19T14:10:00-07:00", "host": "repository-northwind/portal", "repository": "northwind/portal",
+     "key": "wharf/check-timeout", "why": "slow suite", "session": "q1"},
+    {"at": "2026-09-19T14:20:00-07:00", "host": "repository-stranger/x", "repository": "stranger/x",
+     "key": "wharf/check-timeout", "why": "slow suite", "session": "o1"},
+    {"at": "2026-09-19T15:00:00-07:00", "key": "k", "session": ["x"]},   # another shape: dropped, never a crash
+])
+PY
+python3 "$T/rdata.py" "$RD" "$NP" "$RL"
+# the fence's registry with each repo's GitHub name, which a repository's dial change carries
+printf '{"repos": {"lab/vault": {"github": "northwind/portal"}, "harbor": {"github": "OpenOrg/harbor"}}, "scopes": {"s-hidden": {"repos": ["lab/*"], "confidential": true}, "s-open": {"repos": ["harbor"]}}}\n' > "$T/frepos-gh.json"
+rpush() { rm -f "$T/rsync.txt" "$RD/testmac/.pushed"; rm -rf "$T/sent"; CLAUDE_REPOS_JSON="$1" USAGE_LIMIT_LOG="$RL" USAGE_DATA="$RD" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/rpush.out" 2>&1; }
+rpush "$T/no-repos.json"; rc=$?
+check "$rc:$(cd "$T/sent" && ls -A | LC_ALL=C sort | tr '\n' ' ')" "0:build-review.jsonl calls limit-changes.jsonl review-gate.jsonl " \
+  "no registry: the three records go beside calls/, the dial log as limit-changes.jsonl (limits.jsonl there is the plan samples)"
+check "$(cat "$T/sent/build-review.jsonl" "$T/sent/review-gate.jsonl" "$T/sent/limit-changes.jsonl" | wc -l | tr -d ' ')" "17" \
+  "  every line that parses, as written (one that does not, or whose session is not a string, stays here)"
+check "$(grep -vF '["x"]' "$RL" | cmp -s - "$T/sent/limit-changes.jsonl" && echo same)" "same" "  the dial log's lines byte for byte"
+rpush "$T/frepos-gh.json"; rc=$?
+check "$rc:$(python3 -c 'import json,sys; print(" ".join(json.loads(l).get("repository") or json.loads(l).get("branch") or json.loads(l).get("key") for f in sys.argv[1:] for l in open(f)))' "$T/sent/build-review.jsonl" "$T/sent/review-gate.jsonl" "$T/sent/limit-changes.jsonl")" \
+  "0:claude/x/2026-09-19-open-loop claude/x/2026-09-19-div-open claude/x/2026-09-19-open-loop wharf-runs/build-review-rounds openorg/harbor" \
+  "a confidential scope: the open loop, its gate line, an open project's divergence and the open dial changes go; the scope's glob member by path, a session the calls fence, a line naming its repo or scope (a finding, a pair, a why), the scope's divergence by its project, one with no path or project and one that does not parse stay here"
+check "$(cat "$T/sent/"*.jsonl | grep -cE "$SECRETS|lab/other|other-loop|hot-loop|word-loop|nowhere|s-hidden|div-hidden")" "0" "  no confidential name in any record that left"
+check "$(cat "$T/sent/"*.jsonl | grep -cE 'late-loop|busy tonight|northwind|stranger')" "0" \
+  "  a session the day files do not hold yet (its loop and its dial change), a repository the scope's entry names and one no entry names: kept here"
+check "$(wc -l < "$RD/build-review.jsonl" | tr -d ' '):$(wc -l < "$RL" | tr -d ' ')" "9:8" "  this host's own records keep every line"
+check "$(grep -o 'push me@peer:usage/testmac/: ok.*' "$T/rpush.out")" "push me@peer:usage/testmac/: ok (8 confidential rows kept here) (14 record lines kept here)" "  the log counts the lines that stayed, naming none"
+check "$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime) == int(os.stat(sys.argv[2]).st_mtime))' "$RD/build-review.jsonl" "$T/sent/build-review.jsonl")" "True" "  each copy keeps its source's mtime"
+rpush "$T/ftorn.json"; rc=$?
+check "$rc:$(calls):$(test -d "$T/sent" && echo sent || echo none)" "1:0:none" "a torn registry: no record sent either, the push fails"
+has "$T/rpush.out" "push: REFUSED — the scope registry cannot be read" "  …and says why"
+# an umbrella open scope ("*") listed before the confidential one: scope_of_repo's first match would read lab/other as
+# s-all (open), and so would a cross-host builder path, an unlisted bare-project divergence or a project dial row
+cat > "$T/rumb.py" <<'PY'
+import json, os, sys
+RD, NP, RL = sys.argv[1:4]
+xh = os.path.join(os.sep, "home", "acct-b", "projects", "lab", "other")
+with open(f"{RD}/build-review.jsonl", "a") as fh:
+    fh.write(json.dumps({"branch": "claude/x/2026-09-19-xhost-loop", "session": "q1", "repo": xh, "project": "other", "rounds": [], "ended": 1}) + "\n")
+    fh.write(json.dumps({"kind": "diverge", "session": "q1", "project": "other", "branch": "claude/x/2026-09-19-div-other", "round": 2}) + "\n")
+with open(RL, "a") as fh:
+    fh.write(json.dumps({"at": "2026-09-19T16:00:00-07:00", "host": "testmac", "key": "wharf-runs/build-review-rounds",
+                         "word": "lab/other", "line": "lab/other:1", "why": "tighten", "session": "q1"}) + "\n")
+    fh.write(json.dumps({"at": "2026-09-19T16:05:00-07:00", "host": "testmac", "key": "plumb/project-rounds",
+                         "word": "other", "line": "other:1", "why": "tighten", "session": "q1"}) + "\n")
+    fh.write(json.dumps({"at": "2026-09-19T16:10:00-07:00", "host": "repository-shared/portal", "repository": "shared/portal",
+                         "key": "wharf/check-timeout", "why": "slow", "session": "q1"}) + "\n")
+PY
+python3 "$T/rumb.py" "$RD" "$NP" "$RL"
+printf '{"repos": {"lab/vault": {"github": "shared/portal"}, "harbor-mirror": {"github": "shared/portal"}, "harbor": {"github": "OpenOrg/harbor"}}, "scopes": {"s-all": {"repos": ["*"]}, "s-hidden": {"repos": ["lab/*"], "confidential": true}}}\n' > "$T/frepos-umb.json"
+rpush "$T/frepos-umb.json"; rc=$?
+check "$rc:$(cat "$T/sent/"*.jsonl | grep -cE "$SECRETS|lab/other|other-loop|xhost-loop|div-other|shared/portal|project-rounds")" "0:0" \
+  "an umbrella scope before the confidential one: unlisted glob members (here, cross-host, bare diverge, project dial) and a shared GitHub slug stay here"
+check "$(python3 -c 'import json,sys; print(" ".join(json.loads(l).get("repository") or json.loads(l).get("branch") or json.loads(l).get("key") for f in sys.argv[1:] for l in open(f)))' "$T/sent/build-review.jsonl" "$T/sent/review-gate.jsonl" "$T/sent/limit-changes.jsonl")" \
+  "claude/x/2026-09-19-open-loop claude/x/2026-09-19-div-open claude/x/2026-09-19-open-loop wharf-runs/build-review-rounds openorg/harbor" \
+  "  and the open rows still go"
+# round-1 review edges: paths outside PROJECTS, login/node/yard dials, vendor & Codex sessions, pruned CSV days, NUL & surrogates
+ED="$T/edata"; mkdir -p "$ED/testmac/calls" "$T/codex/sessions" "$T/econfig/regatta" "$T/econfig/wharf-runs/nodes/box1"
+cp "$T/config/regatta/projects" "$T/econfig/regatta/projects"
+cp "$FD/testmac/calls/2026-09-19.csv" "$ED/testmac/calls/2026-09-19.csv"
+sed 's/2026-09-19/2026-09-10/g; s/,o1,/,claude-sep-1,/g; s/,v1,/,claude-sep-sec,/g' "$FD/testmac/calls/2026-09-19.csv" > "$ED/testmac/calls/2026-09-10.csv"
+printf 's-hidden\n' > "$T/econfig/wharf-runs/nodes/box1/scope"
+printf 'box1-ssh\n' > "$T/econfig/wharf-runs/nodes/box1/ssh"
+EL="$T/elimits.jsonl"
+cat > "$T/edata.py" <<'PY'
+import json, sys
+ED, NP, EL, CX = sys.argv[1:5]
+with open(f"{CX}/sessions/rollout-open.jsonl", "w") as fh:
+    fh.write(json.dumps({"type": "session_meta", "payload": {"id": "codex-open-99", "cwd": f"{NP}/harbor"}}) + "\n")
+with open(f"{CX}/sessions/rollout-sec.jsonl", "w") as fh:
+    fh.write(json.dumps({"type": "session_meta", "payload": {"id": "codex-sec-99", "cwd": f"{NP}/lab/other"}}) + "\n" +
+             json.dumps({"type": "turn_context", "payload": {"cwd": f"{NP}/harbor"}}) + "\n")
+def w(f, rows):
+    with open(f, "w") as fh:
+        for r in rows:
+            fh.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+w(f"{ED}/build-review.jsonl", [
+    # vendor build loops on open harbor (not in calls/*.csv): kept
+    {"branch": "claude/x/2026-09-19-agy-open", "session": "agy-sess-1", "agent": "antigravity", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    {"branch": "claude/x/2026-09-19-cx-open", "session": "cx-sess-1", "agent": "codex", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    # vendor loop whose Codex session touched a confidential cwd: dropped
+    {"branch": "claude/x/2026-09-19-cx-hot", "session": "codex-sec-99", "agent": "codex", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    # historical Claude loop from 2026-09-10 (kept even after 2026-09-10.csv is pruned), and a confidential one from that day
+    {"branch": "claude/x/2026-09-10-sep-open", "session": "claude-sep-1", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    {"branch": "claude/x/2026-09-10-sep-sec", "session": "claude-sep-sec", "repo": f"{NP}/harbor", "project": "harbor", "rounds": [], "ended": 1},
+    # paths outside PROJECTS and /<Users|home>/<user>/projects: dropped while a scope is confidential
+    {"branch": "claude/x/2026-09-19-srv-other", "session": "q1", "repo": "/srv/projects/lab/other", "project": "other", "rounds": [], "ended": 1},
+    # lone UTF-16 surrogate and embedded NUL byte: dropped without aborting push
+    '{"branch": "claude/x/2026-09-19-surr", "session": "o1", "repo": "' + f"{NP}/harbor" + '", "project": "harbor", "why": "bad \\ud800 byte"}',
+    '{"branch": "claude/x/2026-09-19-nul", "session": "o1", "repo": "' + f"{NP}/harbor" + '\\u0000x", "project": "harbor"}',
+])
+w(f"{ED}/review-gate.jsonl", [
+    {"ts": "2026-09-19T10:00:00-0700", "repo": f"{NP}/harbor", "project": "harbor", "branch": "claude/x/2026-09-19-rg-open", "pairs": []},
+    {"ts": "2026-09-19T10:05:00-0700", "repo": "/srv/projects/lab/other", "project": "other", "branch": "claude/x/2026-09-19-rg-srv", "pairs": []},
+    {"ts": "2026-09-19T10:10:00-0700", "repo": "/tmp/wt-other", "project": "other", "branch": "claude/x/2026-09-19-rg-wt", "pairs": []},
+])
+w(EL, [
+    # open login dial row when confidential scope has *-seat glob: kept (word on login key is not a project)
+    {"at": "2026-09-19T10:00:00-07:00", "host": "testmac", "key": "lighthouse/week-hard-max", "word": "open-seat", "why": "room", "session": "o1"},
+    # Codex session dial row (from local Codex rollout) and historical Claude dial row: kept
+    {"at": "2026-09-19T10:05:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "why": "codexok", "session": "codex-open-99"},
+    {"at": "2026-09-10T10:05:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "why": "sepok", "session": "claude-sep-1"},
+    # bare unlisted project, "?", confidential login, council login, yard, node peer and node ssh alias: all dropped
+    {"at": "2026-09-19T11:00:00-07:00", "host": "testmac", "key": "wharf-runs/build-review-rounds", "project": "other", "word": "other", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:01:00-07:00", "host": "testmac", "key": "wharf-runs/build-review-rounds", "project": "?", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:02:00-07:00", "host": "testmac", "key": "lighthouse/week-hard-max", "word": "acme-seat", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:03:00-07:00", "host": "testmac", "key": "lighthouse/week-hard-max", "word": "council-seat", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:04:00-07:00", "host": "yard9-agent", "key": "wharf-runs/run-cap", "word": "yard9-agent", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:05:00-07:00", "host": "box1-agent", "key": "wharf-runs/run-cap", "word": "box1-agent", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:06:00-07:00", "host": "box1-ssh", "key": "wharf-runs/run-cap", "word": "box1-ssh", "why": "x", "session": "o1"},
+    {"at": "2026-09-19T11:07:00-07:00", "host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "why": "cxhot", "session": "codex-sec-99"},
+])
+PY
+python3 "$T/edata.py" "$ED" "$NP" "$EL" "$T/codex"
+printf '{"repos": {"lab/vault": {}, "harbor": {}}, "scopes": {"s-hidden": {"repos": ["lab/*", "*-seat"], "confidential": true, "login": "acme-seat", "yard": "yard9-agent", "council": {"codex": "council-seat", "antigravity": "agy-seat"}}, "s-open": {"repos": ["harbor"]}}}\n' > "$T/frepos-edge.json"
+epush() { rm -f "$T/rsync.txt" "$ED/testmac/.pushed"; rm -rf "$T/sent"; REGATTA_CONFIG="$T/econfig" CLAUDE_REPOS_JSON="$1" USAGE_LIMIT_LOG="$EL" USAGE_DATA="$ED" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/epush.out" 2>&1; }
+epush "$T/frepos-edge.json"; rc=$?
+check "$rc:$(python3 -c 'import json,sys; print(" ".join(json.loads(l).get("branch") or json.loads(l).get("why") for f in sys.argv[1:] for l in open(f)))' "$T/sent/build-review.jsonl" "$T/sent/review-gate.jsonl" "$T/sent/limit-changes.jsonl")" \
+  "0:claude/x/2026-09-19-agy-open claude/x/2026-09-19-cx-open claude/x/2026-09-10-sep-open claude/x/2026-09-19-rg-open room codexok sepok" \
+  "vendor loops, open login & Codex dials go; outside-PROJECTS paths, bare/unknown projects, confidential login/council/yard/node rows, NUL and lone surrogates stay"
+rm "$ED/testmac/calls/2026-09-10.csv"
+epush "$T/frepos-edge.json"; rc=$?
+check "$rc:$(python3 -c 'import json,sys; print(" ".join(json.loads(l).get("branch") or json.loads(l).get("why") for f in sys.argv[1:] for l in open(f)))' "$T/sent/build-review.jsonl" "$T/sent/limit-changes.jsonl")" \
+  "0:claude/x/2026-09-19-agy-open claude/x/2026-09-19-cx-open claude/x/2026-09-10-sep-open room codexok sepok" \
+  "  pruning an older day CSV keeps previously judged open Claude records and still drops that day's confidential session"
+rm -f "$T/econfig/wharf-runs/nodes/box1/ssh"
+epush "$T/frepos-edge.json"; rc=$?
+check "$rc:$(test -d "$T/sent" && echo sent || echo none)" "1:none" "  a confidential node folder with no ssh alias (held): push fails closed"
+has "$T/epush.out" "push: REFUSED — a confidential scope's node folder names no ssh alias" "  …and says why without naming the scope"
+printf 'box1-ssh\n' > "$T/econfig/wharf-runs/nodes/box1/ssh"
+epush "$T/frepos.json"; rc=$?
+check "$rc:$(grep -c 'claude-sep-1\|sepok' "$T/sent/build-review.jsonl" "$T/sent/limit-changes.jsonl" | awk -F: '{s+=$2} END {print s}')" "0:0" \
+  "  a fence change resets cumulative pushed sessions, so a pruned day's session is not carried into a tighter fence"
+# round-2 review edges: unlisted open repo under <dir>/*, top-level confidential glob, vendor diverge inheritance,
+# outside-PROJECTS CSV row, Orca/accounts/archived Codex rollouts & immutable WAL sqlite, and confidential_peers under a held sibling node
+check "$(python3 - "$B/usage-report" "$T" "$NP" <<'PYR2E'
+import csv, json, os, sqlite3, stat, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+ur = SourceFileLoader("ur", sys.argv[1]).load_module()
+t, np = Path(sys.argv[2]) / "r2edge", Path(sys.argv[3])
+t.mkdir(parents=True, exist_ok=True)
+cfg = t / "cfg"
+(cfg / "regatta").mkdir(parents=True)
+(cfg / "regatta" / "projects").write_text(str(np) + "\n")
+(cfg / "wharf-runs" / "nodes" / "box1").mkdir(parents=True)
+(cfg / "wharf-runs" / "nodes" / "box1" / "scope").write_text("s-hidden\n")
+(cfg / "wharf-runs" / "nodes" / "box1" / "ssh").write_text("box1-ssh\n")
+(cfg / "wharf-runs" / "nodes" / "box2").mkdir(parents=True)
+(cfg / "wharf-runs" / "nodes" / "box2" / "scope").write_text("s-hidden\n")  # held: no ssh
+h = t / "fakehome"
+(h / ".codex" / "sessions").mkdir(parents=True)
+(h / ".codex" / "sessions" / "sec.jsonl").write_text(
+    json.dumps({"type": "session_meta", "payload": {"id": "cx-dot-sec", "cwd": str(np / "lab" / "other")}}) + "\n"
+)
+orca_h = t / "orca" / "codex-accounts" / "acc1" / "home"
+(orca_h / "sessions").mkdir(parents=True)
+(orca_h / "sessions" / "open.jsonl").write_text(
+    json.dumps({"type": "session_meta", "payload": {"id": "cx-orca-open", "cwd": str(np / "harbor")}}) + "\n"
+)
+acct_h = t / "acct-codex"
+(acct_h / "archived_sessions").mkdir(parents=True)
+arch_f = acct_h / "archived_sessions" / "arch1.jsonl"
+arch_f.write_text(
+    json.dumps({"type": "session_meta", "payload": {"id": "cx-arch-sec", "cwd": str(np / "harbor")}}) + "\n" +
+    json.dumps({"type": "turn_context", "payload": {"cwd": str(np / "lab" / "other")}}) + "\n"
+)
+db = acct_h / "state_5.sqlite"
+con = sqlite3.connect(str(db))
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT)")
+con.execute("INSERT INTO threads VALUES (?,?,?)", ("cx-arch-sec", str(arch_f), str(np / "harbor")))
+con.execute("INSERT INTO threads VALUES (?,?,?)", ("cx-unread-rp", str(acct_h / "missing.jsonl"), str(np / "harbor")))
+con.commit(); con.close()
+os.chmod(acct_h, 0o555)
+accts_json = cfg / "lighthouse" / "accounts.json"
+accts_json.parent.mkdir(parents=True)
+accts_json.write_text(json.dumps({"accounts": [{"label": "cx-acct", "provider": "codex", "home": str(acct_h)}]}))
+orca_sync = h / ".claude" / "account-orca.json"
+orca_sync.parent.mkdir(parents=True)
+orca_sync.write_text(json.dumps({"orca-cx": {"provider": "codex", "home": str(orca_h)}}))
+repos_json = t / "repos.json"
+repos_json.write_text(json.dumps({
+    "repos": {"lab/vault": {}, "harbor": {}},
+    "scopes": {
+        "s-hidden": {"repos": ["lab/*", "secret-*"], "confidential": True, "login": "acme-seat",
+                     "yard": "yard9-agent", "council": {"codex": "council-seat"}},
+        "s-open": {"repos": ["harbor"]},
+    },
+}))
+os.environ.pop("USAGE_CODEX", None)
+os.environ["XDG_CONFIG_HOME"] = str(t / "xdg")
+os.environ["CODEX_HOME"] = str(t / "empty-codex")
+os.environ["ACCOUNT_ORCA_DATA"] = str(t / "orca")
+os.environ["ACCOUNTS_FILE"] = str(accts_json)
+os.environ["ACCOUNT_ORCA_FILE"] = str(orca_sync)
+os.environ["CLAUDE_REPOS_JSON"] = str(repos_json)
+ur.HOME = h
+ur.common.CONFIG = cfg
+ur.common.PROJECTS = np
+# 1. With box2 held (no ssh), fence_words still keeps all readable peers & logins, fence_rows redacts them, and fence_records fails closed
+fw = ur.fence_words()
+assert {"acme-seat", "box1-agent", "box1-ssh", "box2-agent", "council-seat", "yard9-agent"} <= fw, fw
+fr = ur.fence_rows([{"session": "o1", "project": "harbor", "title": "Fix acme-seat and box1-ssh on yard9-agent", "skill": "", "agent": "main", "branch": "claude/x/council-seat"}])
+assert fr[0]["title"] == "(confidential)" and fr[0]["branch"] == "", fr
+tmp_lim = t / "held-lim.jsonl"; tmp_lim.write_text(json.dumps({"host": "testmac", "key": "lighthouse/week-hard-max", "word": "acme-seat", "session": "o1"}) + "\n")
+out_held = t / "out-held"; out_held.mkdir()
+ur.fence_records({"limit-changes.jsonl": tmp_lim}, out_held, ur.common.read_registry(), ur.snapshot_fence(ur.common.read_registry()), lambda x: False, set(), {"o1"})
+assert (out_held / "limit-changes.jsonl").read_text() == ""
+# 2. Fix box2 ssh; check fence_print changes when PROJECTS moves, and run push_copy
+(cfg / "wharf-runs" / "nodes" / "box2" / "ssh").write_text("box2-ssh\n")
+fp1 = ur.fence_print()
+ur.common.PROJECTS = t / "other-projects"
+fp2 = ur.fence_print()
+ur.common.PROJECTS = np
+assert fp1 and fp2 and fp1 != fp2, (fp1, fp2)
+src = t / "src" / "testmac"; (src / "calls").mkdir(parents=True)
+fields = ["day","host","source","session","title","project","model","effort","skill","agent","entry","calls","input","output","cache_read","cache_write_5m","cache_write_1h","calls_over_200k","calls_over_400k","cost","first","last","account","branch"]
+with (src / "calls" / "2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=fields); w.writeheader()
+    for s, p in (("b1", "tools"), ("o1", "harbor"), ("srv-sec", "/srv/projects/lab/other")):
+        w.writerow({k: ("1" if k in ("calls","cost") else s if k=="session" else p if k=="project" else "2026-09-19" if k=="day" else "testmac" if k=="host" else "") for k in fields})
+br = t / "br.jsonl"; rg = t / "rg.jsonl"; lim = t / "lim.jsonl"
+br.write_text("\n".join([
+    json.dumps({"branch": "b-tools", "session": "b1", "repo": str(np / "tools"), "project": "tools"}),
+    json.dumps({"branch": "b-agy", "session": "agy-1", "agent": "antigravity", "repo": str(np / "harbor"), "project": "harbor"}),
+    json.dumps({"kind": "diverge", "branch": "b-agy", "session": "agy-1", "project": "harbor", "round": 2}),
+    json.dumps({"branch": "b-topglob", "session": "q1", "repo": str(np / "harbor"), "project": "secret-app"}),
+    json.dumps({"branch": "b-dotsec", "session": "cx-dot-sec", "agent": "codex", "repo": str(np / "harbor"), "project": "harbor"}),
+    json.dumps({"branch": "b-archsec", "session": "cx-arch-sec", "agent": "codex", "repo": str(np / "harbor"), "project": "harbor"}),
+    json.dumps({"branch": "b-srvsec", "session": "srv-sec", "repo": str(np / "harbor"), "project": "harbor"}),
+]) + "\n")
+rg.write_text(json.dumps({"branch": "g-tools", "repo": str(np / "tools"), "project": "tools"}) + "\n")
+lim.write_text("\n".join([
+    json.dumps({"host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "session": "cx-orca-open", "why": "orca-ok"}),
+    json.dumps({"host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "session": "cx-unread-rp", "why": "unread-rp"}),
+    json.dumps({"host": "testmac", "key": "wharf-runs/run-cap", "word": "testmac", "session": "srv-sec", "why": "srv-lim"}),
+]) + "\n")
+out = t / "out"
+assert ur.push_copy(src, out, {"build-review.jsonl": br, "review-gate.jsonl": rg, "limit-changes.jsonl": lim}) is not None
+os.chmod(acct_h, 0o755)
+csv_s = [r["session"] for r in csv.DictReader((out / "calls" / "2026-09-19.csv").open())]
+br_b = [(json.loads(l).get("kind") or "loop", json.loads(l)["branch"]) for l in (out / "build-review.jsonl").read_text().splitlines()]
+rg_b = [json.loads(l)["branch"] for l in (out / "review-gate.jsonl").read_text().splitlines()]
+lim_w = [json.loads(l)["why"] for l in (out / "limit-changes.jsonl").read_text().splitlines()]
+print(csv_s, br_b, rg_b, lim_w)
+PYR2E
+)" "['b1', 'o1', 'srv-sec'] [('loop', 'b-tools'), ('loop', 'b-agy'), ('diverge', 'b-agy'), ('loop', 'b-srvsec')] ['g-tools'] ['orca-ok', 'srv-lim']" \
+  "round-2 edges: unlisted open repo, vendor diverge and an outside-PROJECTS CSV session (judged as main's push judged it) kept; top-level glob, archived/Orca/unread Codex rollouts & held-node fence_words enforced"
+check "$(python3 "$(dirname "$0")/usage_finish_r2.py" "$B/usage-report" "$T" 2>&1 | tail -1)" \
+  '[[false, false, false, false, false, false, false, true], [true, false], [true, true, []], [false, 1, true, []], [true, false]]' \
+  "the finish review's round 2: a confidential glob member by any projects spelling stays here, a cached clean line is judged again once its path is a confidential worktree, and a push whose every row is dropped (one on the CSV's verdict alone) sends its records, calls/ excluded and not counted cleaned; a worktree made mid-push is judged again on the next push (round 3)"
+check "$(python3 - "$B/usage-report" "$T" <<'PYTEXT'
+import copy, importlib.machinery, json, sys
+from pathlib import Path
+ur = importlib.machinery.SourceFileLoader("ur_text", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "record-text"
+t.mkdir()
+ur.common.CONFIG = t / "config"
+ur.common.PROJECTS = t / "projects"
+reg = ({"repos": {"lab/vault": {"github": "northwind/portal"}, "harbor": {}},
+        "scopes": {"umbrella": {"repos": ["*"]},
+                   "hidden": {"repos": ["lab/*"], "confidential": True}}}, False)
+fence = ur.snapshot_fence(reg)
+hit = ur.fence_hit(ur.fence_words(reg), ur.floor_parts(reg))
+places = [str(ur.common.PROJECTS / "lab/other/config"), "lab/other/config",
+          str(ur.common.PROJECTS / "lab/team space/config")]
+foreign = Path("/") / "home" / "acct-b" / "projects"
+foreign_paths = [foreign / "lab/other/config.py", foreign / "harbor/../lab/other/config.py",
+                 foreign / "lab/../harbor/config.py"]
+records, expected = {}, {}
+for name, field in (("build-review.jsonl", "findings"), ("review-gate.jsonl", "pairs"),
+                    ("limit-changes.jsonl", "why")):
+    base = {"repo": str(ur.common.PROJECTS / "harbor"), "project": "harbor", "session": "open",
+            "worktree": str(ur.common.PROJECTS / "harbor/.claude/worktrees/build"), "branch": "open"}
+    if name == "limit-changes.jsonl":
+        base = {"host": "laptop", "key": "wharf-runs/run-cap", "session": "open"}
+    def with_text(text):
+        row = copy.deepcopy(base)
+        if field == "findings":
+            row["rounds"] = [{"findings": [text]}]
+        elif field == "pairs":
+            row["pairs"] = [{"a": text, "b": "open"}]
+        else:
+            row["why"] = text
+        return row
+    rows = [with_text("see %s for the fix" % places[0]),
+            with_text("see path=%s for the fix" % places[1]),
+            with_text("see `%s` for the fix" % places[2])]
+    # Both spellings of a foreign confidential path stay here; normalizing must not erase original taint.
+    rows += [with_text("see `%s` for the fix" % p) for p in foreign_paths]
+    rows += [with_text("see NORTHWIND/PORTAL for the fix")]
+    # Path resolution must never see a lone surrogate; an invalid line must not abort the file.
+    for key in ("repo", "worktree", "project", "why"):
+        row = copy.deepcopy(base)
+        row[key] = str(ur.common.PROJECTS / "harbor") + "/bad\ud800"
+        rows.append(row)
+    good = with_text("see `%s` or openorg/harbor for the fix" % (ur.common.PROJECTS / "harbor/config"))
+    rows.append(good)
+    p = t / name
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    records[name], expected[name] = p, good
+out = t / "out"
+out.mkdir()
+assert ur.fence_records(records, out, reg, fence, hit, set(), {"open"}) == (24 + 3 * len(foreign_paths), [])
+for name, good in expected.items():
+    assert [json.loads(l) for l in (out / name).read_text().splitlines()] == [good], name
+# Judge unregistered bare names, including names inside a quoted sentence, and file:line[:column].
+for pattern, mentions in (("secret-*", ["secret-app", "`secret-app`", "\"see secret-app for the fix\"", "secret-app/config.py"]),
+                          ("lab/??", ["lab/ab", "lab/ab:12", "lab/ab:12:3", "lab/ab:12:3.",
+                                      "file:lab/ab:12", "file:lab/ab#L12-L15", "path:lab/ab:12:3",
+                                      "**file:lab/ab:12**", "`file:lab/ab:12`",
+                                      "**lab/ab:12**", "_lab/ab:12_", "__lab/ab:12__", "***lab/ab:12***.",
+                                      "lab/ab#L12", "lab/ab#L12-L15", "lab/ab#L12-15",
+                                      "**lab/ab#L12-L15**", "_lab/ab#L12_", "**path=lab/ab#L12**",
+                                      "**lab/ab**:12", "_lab/ab_#L12-L15", "**lab**/ab:12",
+                                      "_lab_/ab#L12", "lab/**ab**#L12-L15", "**lab**/**_a**:12"]),
+                          ("lab/?_", ["lab/a_", "**lab/a_**", "_lab/a__", "lab/a_#L12"])):
+    reg[0]["scopes"]["hidden"]["repos"] = [pattern]
+    hit = ur.fence_hit(ur.fence_words(reg), ur.floor_parts(reg))
+    for name, good in expected.items():
+        field = "findings" if name == "build-review.jsonl" else "pairs" if name == "review-gate.jsonl" else "why"
+        rows = []
+        for mention in mentions:
+            row = copy.deepcopy(good)
+            text = "see %s for the fix" % mention
+            if field == "findings":
+                row["rounds"] = [{"findings": [text]}]
+            elif field == "pairs":
+                row["pairs"] = [{"a": text, "b": "open"}]
+            else:
+                row["why"] = text
+            rows.append(row)
+        records[name].write_text("\n".join(json.dumps(r) for r in rows + [good]) + "\n")
+    assert ur.fence_records(records, out, reg, ur.snapshot_fence(reg), hit, set(), {"open"}) == (3 * len(mentions), [])
+    for name, good in expected.items():
+        assert [json.loads(l) for l in (out / name).read_text().splitlines()] == [good], (pattern, name)
+# The same relative reference can be open from one repo and confidential from another. Test both
+# cache orders, and each record context independently, without a confidential cwd on the record itself.
+reg[0]["scopes"]["hidden"]["repos"] = ["lab/??"]
+hit = ur.fence_hit(ur.fence_words(reg), ur.floor_parts(reg))
+safe = str(ur.common.PROJECTS / "public/harbor")
+near = str(ur.common.PROJECTS / "harbor")
+for name, good in expected.items():
+    rows = []
+    for tag, repo, worktree, reference in (
+            ("safe", safe, safe, "../lab/ab:12"),
+            ("repo", near, safe, "../lab/ab:12"),
+            ("worktree", safe, near, "`../lab/ab#L12-L15`"),
+            ("foreign", str(foreign / "harbor"), safe, "**../lab/ab:12**"),
+            ("control", near, near, "../notes/file.py:12")):
+        row = dict(good, repo=repo, worktree=worktree, case=tag, reference=reference)
+        rows.append(row)
+    for ordered in (rows, list(reversed(rows))):
+        records[name].write_text("\n".join(json.dumps(r) for r in ordered) + "\n")
+        assert ur.fence_records({name: records[name]}, out, reg, ur.snapshot_fence(reg), hit,
+                                set(), {"open"}) == (3, [])
+        assert [json.loads(l)["case"] for l in (out / name).read_text().splitlines()] == [
+            r["case"] for r in ordered if r["case"] in ("safe", "control")], name
+# A dot can belong to the confidential filename, rather than the surrounding prose.
+reg[0]["scopes"]["hidden"]["repos"] = ["lab/vault", "lab/?.cfg."]
+p = records["limit-changes.jsonl"]
+bad = dict(expected[p.name], why="see %s" % (ur.common.PROJECTS / "lab/a.cfg."))
+p.write_text(json.dumps(bad) + "\n" + json.dumps(expected[p.name]) + "\n")
+hit = ur.fence_hit(ur.fence_words(reg), ur.floor_parts(reg))
+assert ur.fence_records({p.name: p}, out, reg, ur.snapshot_fence(reg), hit, set(), {"open"}) == (1, [])
+assert [json.loads(l) for l in (out / p.name).read_text().splitlines()] == [expected[p.name]]
+print("all three records fenced; valid neighbors kept")
+PYTEXT
+)" "all three records fenced; valid neighbors kept" \
+  "embedded confidential paths, parent-relative references by repo/worktree and GitHub names stay here; harmless contexts and valid neighbors go"
+check "$(python3 - "$B/usage-report" "$T" <<'PYRECORDTAINT'
+import csv, importlib.machinery, json, os, sys
+from pathlib import Path
+ur = importlib.machinery.SourceFileLoader("ur_record_taint", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "record-taint"
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+reg = ({"repos": {"lab/zz": {"github": "northwind/portal"}, "harbor": {}},
+        "scopes": {"hidden": {"repos": ["lab/??"], "confidential": True}}}, False)
+for source in ur.RECORDS:
+    case = t / source
+    ur.common.CONFIG = case / "config"
+    ur.common.PROJECTS = case / "projects"
+    src = case / "data/testmac"
+    (src / "calls").mkdir(parents=True)
+    day = src / "calls/2026-09-19.csv"
+    with day.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+        w.writeheader()
+        for sid in ("session-a", "session-b"):
+            w.writerow({"session": sid, "project": "harbor", "title": "open"})
+    files, rows = {}, {}
+    # Put dial records before either review file to catch taint discovered only after another file was written.
+    for name in reversed(ur.RECORDS):
+        files[name] = case / "data" / name
+        rows[name] = []
+        for sid in ("session-a", "session-b"):
+            row = {"session": sid, "project": "harbor", "repo": str(ur.common.PROJECTS / "harbor")}
+            if name == "limit-changes.jsonl":
+                row = {"session": sid, "host": "laptop", "key": "wharf-runs/run-cap", "new": "2"}
+            rows[name].append(row)
+    secret = dict(rows[source][0], repo=str(ur.common.PROJECTS / "lab/ab"))
+    path_field = "repo"
+    if source == "limit-changes.jsonl":
+        secret = {"session": "session-a", "repository": "northwind/portal", "key": "wharf/check-timeout"}
+        path_field = "repository"
+    # A malformed path must be dropped without poisoning a valid neighboring session.
+    rows[source].append(dict(secret, session="session-b", **{path_field: ["invalid"]}))
+    def write_records():
+        for name, path in files.items():
+            path.write_text("\n".join(json.dumps(r) for r in rows[name]) + "\n")
+    write_records()
+    assert ur.push_copy(src, case / "before", files, parsed=reg) is not None
+    assert len(list(csv.DictReader((case / "before/calls/2026-09-19.csv").open()))) == 2
+    rows[source].append(secret)
+    write_records()
+    result = ur.push_copy(src, case / "after", files, parsed=reg)
+    assert result is not None and result[0] == 1, (source, result)
+    def only_open(dest):
+        assert [r["session"] for r in csv.DictReader((dest / "calls/2026-09-19.csv").open())] == ["session-b"]
+        for name in ur.RECORDS:
+            assert [json.loads(l)["session"] for l in (dest / name).read_text().splitlines()] == ["session-b"], name
+    only_open(case / "after")
+    saved = json.loads((src / ".pushed-sessions").read_text())
+    assert ur._sid_key("session-a") in saved["hot"] and ur._sid_key("session-a") not in saved["known"]
+    assert ur._sid_key("session-b") in saved["known"] and ur._sid_key("session-b") not in saved["hot"]
+    # Once the evidence ages out, the remembered taint still fences the session on the next export.
+    rows[source].remove(secret)
+    write_records()
+    assert ur.push_copy(src, case / "later", files, parsed=reg) is not None
+    only_open(case / "later")
+    # A fence change (a member added: a tighter fence) resets `known` only; the retained taint still holds.
+    tighter = ({"repos": dict(reg[0]["repos"], **{"lab/yy": {}}), "scopes": reg[0]["scopes"]}, False)
+    assert ur.fence_print(tighter) != ur.fence_print(reg)
+    assert ur.push_copy(src, case / "tighter", files, parsed=tighter) is not None
+    only_open(case / "tighter")
+print("record paths taint every export and persist")
+PYRECORDTAINT
+)" "record paths taint every export and persist" \
+  "validated paths in each record file taint the session across CSVs, all records and saved state; invalid paths never taint neighbors"
+# written to a file first: the body holds apostrophes, which macOS bash 3.2 cannot pair inside "$(…)" (AGENTS.md)
+cat > "$T/pystate.py" <<'PYSTATE'
+import csv, importlib.machinery, json, os, sqlite3, sys
+from pathlib import Path
+ur = importlib.machinery.SourceFileLoader("ur_state", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "push-state"
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+ur.common.CONFIG = t / "config"
+ur.common.PROJECTS = t / "projects"
+reg = ({"repos": {"lab/zz": {}, "harbor": {}}, "scopes": {"hidden": {"repos": ["lab/??"], "confidential": True}}}, False)
+src = t / "data/testmac"
+(src / "calls").mkdir(parents=True)
+with (src / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+    w.writeheader()
+    w.writerow({"session": "s-open", "project": "harbor", "title": "open"})
+br = t / "build-review.jsonl"
+br.write_text(json.dumps({"session": "s-open", "project": "harbor", "repo": str(ur.common.PROJECTS / "harbor"),
+                          "why": "see harbor/notes.md"}) + "\n")
+files = {"build-review.jsonl": br}
+out = []
+# 1. One read of the node folders serves the whole push.
+calls = []
+real = ur._peers_read
+ur._peers_read = lambda parsed=None: calls.append(1) or real(parsed)
+assert ur.push_copy(src, t / "o1", files, parsed=reg) is not None
+ur._peers_read = real
+out.append(len(calls))
+# 2. The line's embedded-path verdict is kept under the fence print and read back on the next push.
+saved = json.loads((src / ".pushed-sessions").read_text())
+assert saved["lines"] and set(saved["lines"].values()) == {False}, saved
+saved["lines"] = {k: True for k in saved["lines"]}
+(src / ".pushed-sessions").write_text(json.dumps(saved))
+r = ur.push_copy(src, t / "o2", files, parsed=reg)
+out.append((r[2], (t / "o2/build-review.jsonl").read_text()))
+# ...and a changed fence print judges the line anew.
+tighter = ({"repos": dict(reg[0]["repos"], **{"lab/yy": {}}), "scopes": reg[0]["scopes"]}, False)
+r = ur.push_copy(src, t / "o3", files, parsed=tighter)
+out.append(r[2])
+# 3. A state file that exists but will not read refuses, saying why; it is never read as no taint.
+(src / ".pushed-sessions").write_text('{"fence": "x", "hot": [')
+ts = {}
+out.append((ur.push_copy(src, t / "o4", files, parsed=reg, taint_state=ts), ".pushed-sessions does not read" in ts.get("why", "")))
+# 4. With no confidential scope an unreadable rollout reads as unknown, not hot; with one it taints.
+cx = t / "codex"
+cx.mkdir()
+con = sqlite3.connect(str(cx / "state_5.sqlite"))
+con.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT)")
+con.execute("INSERT INTO threads VALUES (?,?,?)", ("cx-gone", str(cx / "gone.jsonl"), str(ur.common.PROJECTS / "harbor")))
+con.commit(); con.close()
+os.environ["USAGE_CODEX"] = str(cx)
+never = lambda *a: False
+out.append((sorted(ur.codex_sessions(never, never, False)[1]), sorted(ur.codex_sessions(never, never, True)[1])))
+# 5. A malformed account-orca.json entry is skipped, never a crash.
+os.environ.pop("USAGE_CODEX")
+h = t / "fakehome"
+h.mkdir()
+(t / "orca.json").write_text(json.dumps({"cx": "x"}))
+(t / "accounts.json").write_text(json.dumps({"accounts": [{"label": "cx", "provider": "codex", "via": "orca"}]}))
+os.environ.update({"ACCOUNT_ORCA_FILE": str(t / "orca.json"), "ACCOUNTS_FILE": str(t / "accounts.json"),
+                   "XDG_CONFIG_HOME": str(t / "xdg"), "ACCOUNT_ORCA_DATA": str(t / "orca-data")})
+os.environ.pop("CODEX_HOME", None)
+ur.HOME = h
+out.append(isinstance(ur.codex_homes(), list))
+# 6. A push refused because every row drops still keeps the taint it found: once the evidence is gone the
+#    session stays fenced.
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+src2 = t / "data2/testmac"
+(src2 / "calls").mkdir(parents=True)
+with (src2 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+    w.writeheader()
+    w.writerow({"session": "", "project": "lab/zz", "title": "x"})
+    w.writerow({"session": "s-x", "project": "harbor", "title": "open work"})
+br2 = t / "br2.jsonl"
+br2.write_text(json.dumps({"session": "s-x", "project": "lab/zz", "repo": str(ur.common.PROJECTS / "lab/zz")}) + "\n")
+# every row dropped, one on the CSV's verdict alone: the day files held, the records sent (records_only), and
+# the second push, its record gone, still finds s-x tainted, so it holds the days again (the finish review's round 2)
+ts1, ts2 = {}, {}
+first = ur.push_copy(src2, t / "p1", {"build-review.jsonl": br2}, parsed=reg, taint_state=ts1)
+br2.write_text("")
+second = ur.push_copy(src2, t / "p2", {"build-review.jsonl": br2}, parsed=reg, taint_state=ts2)
+out.append((first is not None and bool(ts1.get("records_only")), second is not None and bool(ts2.get("records_only"))))
+# 7. A record line whose repo sits outside the projects folder is dropped itself, and never taints its
+#    session out of the day CSVs (a CSV row is judged by the scope rule alone).
+src3 = t / "data3/testmac"
+(src3 / "calls").mkdir(parents=True)
+with (src3 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+    w.writeheader()
+    w.writerow({"session": "s-y", "project": str(t / "elsewhere/tool"), "title": "y"})
+    w.writerow({"session": "s-open", "project": "harbor", "title": "open"})
+rg3 = t / "rg3.jsonl"
+rg3.write_text(json.dumps({"session": "s-y", "project": "tool", "repo": str(t / "elsewhere/tool")}) + "\n")
+r3 = ur.push_copy(src3, t / "p3", {"review-gate.jsonl": rg3}, parsed=reg)
+out.append((r3[2], [r["session"] for r in csv.DictReader((t / "p3/calls/2026-09-19.csv").open())]))
+print(out)
+PYSTATE
+check "$(python3 "$T/pystate.py" "$B/usage-report" "$T")" "[1, (1, ''), 0, (None, True), ([], ['cx-gone']), True, (True, True), (1, ['s-y', 's-open'])]" \
+  "a push reads the node folders once, keeps each line's path verdict under its fence print, refuses an unreadable session state, taints an unreadable rollout only under a confidential scope, skips a malformed orca entry, keeps a refused push's taint, and lets no outside record repo drop a CSV row"
+check "$(python3 - "$B/usage-report" "$T" <<'PYEVIDENCE'
+import csv, importlib.machinery, io, json, os, shutil, sys
+from pathlib import Path
+ur = importlib.machinery.SourceFileLoader("ur_evidence", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "codex-refilter"
+src = t / "data/testmac"
+(src / "calls").mkdir(parents=True)
+cx = t / "codex/sessions"
+cx.mkdir(parents=True)
+ur.common.CONFIG = t / "config"
+ur.common.PROJECTS = t / "projects"
+os.environ["USAGE_CODEX"] = str(cx.parent)
+os.environ["USAGE_LIMIT_LOG"] = str(t / "no-limit-log")
+registry = t / "repos.json"
+registry.write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {
+    "hidden": {"repos": ["secret-*"], "confidential": True}}}))
+registry_text = registry.read_text()
+os.environ["CLAUDE_REPOS_JSON"] = str(registry)
+rollout = cx / "one.jsonl"
+rollout.write_text(json.dumps({"type": "session_meta", "payload": {
+    "id": "cx-1", "cwd": str(ur.common.PROJECTS / "harbor")}}) + "\n")
+other_rollout = cx / "other.jsonl"
+other_rollout.write_text(json.dumps({"type": "session_meta", "payload": {
+    "id": "other", "cwd": str(ur.common.PROJECTS / "harbor")}}) + "\n")
+day = src / "calls/2026-09-19.csv"
+with day.open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+    w.writeheader()
+    for sid in ("cx-1", "other"):
+        w.writerow({"session": sid, "project": "harbor", "title": "open"})
+br = t / "data/build-review.jsonl"
+br.write_text("\n".join(json.dumps({"session": sid, "repo": str(ur.common.PROJECTS / "harbor"),
+                                   "project": "harbor", "agent": "codex", "branch": "open"})
+                        for sid in ("cx-1", "other")) + "\n")
+before = (day.stat().st_mtime_ns, br.stat().st_mtime_ns)
+calls, real_run = [], ur.subprocess.run
+mirror = t / "mirror"
+def run(argv, **kwargs):
+    if argv[0] != "rsync":
+        return real_run(argv, **kwargs)
+    calls.append(argv)
+    shutil.copytree(argv[-2], mirror, dirs_exist_ok=True)
+    return ur.subprocess.CompletedProcess(argv, 0, "", "")
+ur.subprocess.run = run
+c = {"data": t / "data", "host": "testmac", "push": ["peer:usage/testmac/"],
+     "tz_now": ur.dt.datetime.fromisoformat("2026-09-20T09:00:00-07:00")}
+# Keep command logging out of the shell assertion; no real transfer is made.
+with ur.contextlib.redirect_stdout(io.StringIO()):
+    assert ur.cmd_push(c)
+    assert (mirror / "build-review.jsonl").read_text()
+    with rollout.open("a") as fh:
+        fh.write(json.dumps({"type": "turn_context", "payload": {
+            "cwd": str(ur.common.PROJECTS / "secret-app")}}) + "\n")
+    c["tz_now"] += ur.dt.timedelta(minutes=30)
+    assert ur.cmd_push(c) and len(calls) == 1
+    c["tz_now"] += ur.dt.timedelta(minutes=90)
+    assert ur.cmd_push(c) and len(calls) == 2
+    assert [json.loads(l)["session"] for l in (mirror / "build-review.jsonl").read_text().splitlines()] == ["other"]
+    assert [r["session"] for r in csv.DictReader((mirror / "calls/2026-09-19.csv").open())] == ["other"]
+    with other_rollout.open("a") as fh:
+        fh.write(json.dumps({"type": "turn_context", "payload": {
+            "cwd": str(ur.common.PROJECTS / "secret-app")}}) + "\n")
+    # A torn registry still sends nothing even when session evidence taints the entire export.
+    registry.write_text("{torn")
+    c["tz_now"] += ur.dt.timedelta(hours=1)
+    assert not ur.cmd_push(c) and len(calls) == 2
+    assert (mirror / "build-review.jsonl").read_text()
+    registry.write_text(registry_text)
+    c["tz_now"] += ur.dt.timedelta(hours=1)
+    assert ur.cmd_push(c) and len(calls) == 3
+assert (day.stat().st_mtime_ns, br.stat().st_mtime_ns) == before
+assert (mirror / "build-review.jsonl").read_text() == ""
+assert list(csv.DictReader((mirror / "calls/2026-09-19.csv").open())) == []
+assert (mirror / "calls/2026-09-19.csv").read_text().strip() == "session,project,title"
+print("changed Codex evidence re-filtered without a collect")
+PYEVIDENCE
+)" "changed Codex evidence re-filtered without a collect" \
+  "an hourly push clears verified tainted sessions even when every CSV row disappears; a torn registry sends nothing"
+check "$(python3 - "$B/usage-report" "$T" <<'PYHISTORY'
+import contextlib, csv, fnmatch, importlib.machinery, io, json, os, shutil, sys
+from pathlib import Path
+ur = importlib.machinery.SourceFileLoader("ur_history", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "tainted-history"
+src = t / "data/testmac"
+(src / "calls").mkdir(parents=True)
+ur.common.CONFIG = t / "config"
+ur.common.PROJECTS = t / "projects"
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+os.environ["USAGE_LIMIT_LOG"] = str(t / "no-limit-log")
+registry = t / "repos.json"
+registry.write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {
+    "hidden": {"repos": ["lab/??"], "confidential": True}}}))
+os.environ["CLAUDE_REPOS_JSON"] = str(registry)
+old, current = src / "calls/2026-09-10.csv", src / "calls/2026-09-19.csv"
+for day in (old, current):
+    with day.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["session", "project", "title"])
+        w.writeheader()
+        for sid in ("session-a", "session-b"):
+            w.writerow({"session": sid, "project": "harbor", "title": "open"})
+targets = {"peer-a:usage/testmac": t / "peer-a", "peer-b:usage/testmac": t / "peer-b"}
+c = {"data": t / "data", "host": "testmac", "push": list(targets),
+     "tz_now": ur.dt.datetime.fromisoformat("2026-09-20T09:00:00-07:00")}
+calls, failed, real_run = [], set(), ur.subprocess.run
+def run(argv, **kwargs):
+    if argv[0] != "rsync":
+        return real_run(argv, **kwargs)
+    dst = argv[-1].rstrip("/")
+    patterns = [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--exclude"]
+    calls.append((dst, patterns))
+    if dst in failed:
+        return ur.subprocess.CompletedProcess(argv, 12, "", "connection refused")
+    incoming, target = Path(argv[-2]), targets[dst]
+    target.mkdir(parents=True, exist_ok=True)
+    def protected(rel):
+        return any(fnmatch.fnmatchcase("/" + rel.as_posix(), pattern) for pattern in patterns)
+    for p in target.rglob("*"):
+        rel = p.relative_to(target)
+        if p.is_file() and not (incoming / rel).exists() and not protected(rel):
+            p.unlink()
+    for p in incoming.rglob("*"):
+        rel = p.relative_to(incoming)
+        if p.is_file() and not protected(rel):
+            (target / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, target / rel)
+    return ur.subprocess.CompletedProcess(argv, 0, "", "")
+ur.subprocess.run = run
+def push():
+    c["tz_now"] += ur.dt.timedelta(hours=1)
+    with contextlib.redirect_stdout(io.StringIO()):
+        return ur.cmd_push(c)
+assert push()
+before = json.loads((src / ".pushed").read_text())
+old.unlink()
+assert push()
+assert all(patterns for _, patterns in calls[-2:])
+assert all((target / "calls/2026-09-10.csv").exists() for target in targets.values())
+# The registry is unchanged; a review log alone reveals the session was confidential.
+br = t / "data/build-review.jsonl"
+br.write_text(json.dumps({"session": "session-a", "repo": str(ur.common.PROJECTS / "lab/ab"),
+                          "project": "harbor", "agent": "codex"}) + "\n")
+failed.add("peer-b:usage/testmac")
+assert not push()
+assert all(not patterns for _, patterns in calls[-2:]), calls[-2:]
+assert not (targets["peer-a:usage/testmac"] / "calls/2026-09-10.csv").exists()
+assert (targets["peer-b:usage/testmac"] / "calls/2026-09-10.csv").exists()
+pending = json.loads((src / ".pushed").read_text())
+assert pending["fence"] == before["fence"] and pending["sent"] == ["peer-a:usage/testmac"], pending
+# Retry from the saved marker after the source evidence ages out. Only the failed target still needs cleanup.
+br.write_text("")
+failed.clear()
+kept = targets["peer-a:usage/testmac"] / "calls/2026-09-09.csv"
+kept.write_text("already filtered history\n")
+assert push()
+assert calls[-2][0] == "peer-a:usage/testmac" and calls[-2][1]
+assert calls[-1] == ("peer-b:usage/testmac", [])
+assert kept.exists()
+assert all(not (target / "calls/2026-09-10.csv").exists() for target in targets.values())
+for target in targets.values():
+    assert [r["session"] for r in csv.DictReader((target / "calls/2026-09-19.csv").open())] == ["session-b"]
+assert set(json.loads((src / ".pushed").read_text())["sent"]) == set(targets)
+print("taint resets pruned history until each cleanup succeeds")
+PYHISTORY
+)" "taint resets pruned history until each cleanup succeeds" \
+  "new record taint removes pruned remote days; failed targets retry cleanup while successful targets regain history protection"
+# an again-push: the target already sent (its .pushed kept), the taint unchanged since
+rpush_again() { rm -f "$T/rsync.txt"; rm -rf "$T/sent"; CLAUDE_REPOS_JSON="$1" USAGE_LIMIT_LOG="$RL" USAGE_DATA="$RD" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/rpush.out" 2>&1; }
+mv "$RD/review-gate.jsonl" "$RD/review-gate.jsonl.keep"
+ln -s "$T/no-such-mount/review-gate.jsonl" "$RD/review-gate.jsonl"
+rpush "$T/frepos.json"; rc=$?
+check "$rc:$(cd "$T/sent" && ls -A | LC_ALL=C sort | tr '\n' ' '):$(grep -c -- '--exclude /review-gate.jsonl' "$T/rsync.txt")" "0:build-review.jsonl calls limit-changes.jsonl :0" \
+  "a dangling record link on a first push (a cleanup mirror): not excluded, so the target's old copy goes (it may hold a session now tainted; the landing review)"
+rm -f "$RD/review-gate.jsonl" && cp "$RD/review-gate.jsonl.keep" "$RD/review-gate.jsonl"
+rpush "$T/frepos.json"; rm -f "$RD/review-gate.jsonl"; ln -s "$T/no-such-mount/review-gate.jsonl" "$RD/review-gate.jsonl"
+rpush_again "$T/frepos.json"; rc=$?
+check "$rc:$(cd "$T/sent" && ls -A | LC_ALL=C sort | tr '\n' ' '):$(grep -o -- '--exclude /[a-z-]*\.jsonl' "$T/rsync.txt")" "0:build-review.jsonl calls limit-changes.jsonl :--exclude /review-gate.jsonl" \
+  "a dangling record link (an unmounted share) at a target already sent: excluded as unread, never mirrored away"
+rm -f "$RD/review-gate.jsonl" && mv "$RD/review-gate.jsonl.keep" "$RD/review-gate.jsonl"
+rpush "$T/frepos.json"
+chmod 000 "$RD/review-gate.jsonl"
+if cat "$RD/review-gate.jsonl" > /dev/null 2>&1; then echo "  skip: a file with no permissions still reads here (root), so the unread record's case"; else
+rpush_again "$T/frepos.json"; rc=$?
+check "$rc:$(cd "$T/sent" && ls -A | LC_ALL=C sort | tr '\n' ' '):$(grep -o -- '--exclude /[a-z-]*\.jsonl' "$T/rsync.txt")" "0:build-review.jsonl calls limit-changes.jsonl :--exclude /review-gate.jsonl" \
+  "a record that will not read: not sent, and excluded, so --delete keeps the target's last copy"
+has "$T/rpush.out" "push: 1 record(s) could not be read, a target already sent keeps its copy: review-gate.jsonl" "  …and named"
+fi
+chmod 644 "$RD/review-gate.jsonl"
+# pull: rsync a stub that copies a local source as rsync would, says a missing one is missing, and records each call
+mkdir -p "$T/pullbin" "$T/remote/udata/peerhost/calls"
+cat > "$T/pullbin/rsync" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$(dirname "$0")/../pull.txt"
+for a; do src=$dst; dst=$a; done
+[ -e "$(dirname "$0")/../pull-fail" ] && { echo "ssh: connect to host refused" >&2; exit 12; }
+[ -e "$(dirname "$0")/../pull-quick-check" ] && exec python3 "$(dirname "$0")/quick-check.py" "$@"
+case "$src" in
+  /*) if [ -d "$src" ]; then cp -R "$src". "$dst"; elif [ -e "$src" ]; then cp "$src" "$dst"; else
+        echo "rsync: link_stat \"$src\" failed: No such file or directory (2)" >&2; exit 23; fi ;;
+esac
+exit 0
+SH
+cat > "$T/pullbin/quick-check.py" <<'PY'
+import shutil, sys
+from pathlib import Path
+# The rsync default quick check compares size and mtime; --checksum also judges changed contents.
+src, dest = map(Path, sys.argv[-2:])
+for p in src.rglob("*"):
+    target = dest / p.relative_to(src)
+    if p.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+        continue
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        old, new = target.stat(), p.stat()
+        if "--checksum" not in sys.argv and (old.st_size, old.st_mtime_ns) == (new.st_size, new.st_mtime_ns):
+            continue
+    shutil.copy2(p, target)
+PY
+cat > "$T/pullbin/ssh" <<'SH'
+#!/bin/sh
+[ "$1 $2 $3 $4" = '-o BatchMode=yes -o ConnectTimeout=10' ] || exit 2
+case "$6" in *socket.gethostname*) ;; *) exit 2 ;; esac
+if [ -f "$(dirname "$0")/../pull-owner" ]; then cat "$(dirname "$0")/../pull-owner"; exit 0; fi
+case "$5" in me@peer) echo peerhost ;; me@node) echo node1 ;; *) exit 255 ;; esac
+SH
+chmod +x "$T/pullbin/rsync" "$T/pullbin/ssh"
+for name in build-review.jsonl review-gate.jsonl; do
+  cp "$RD/$name" "$T/remote/udata/peerhost/$name"
+  printf '{"relay": "different-host"}\n' > "$T/remote/udata/$name"
+done
+cp "$RL" "$T/remote/udata/peerhost/limit-changes.jsonl"
+cp "$FD/testmac/calls/2026-09-19.csv" "$T/remote/udata/peerhost/calls/"
+PU="$T/pulldata"
+printf '{"hosts": {"testmac": {"pull": ["%s/"]}}}' "$T/remote/udata/peerhost" > "$T/cfg-pull.json"
+upull() { rm -f "$T/pull.txt"; USAGE_DATA="$PU" USAGE_CONFIG="$1" PATH="$T/pullbin:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; }
+upull "$T/cfg-pull.json"; rc=$?
+check "$rc:$(cd "$PU/peerhost" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "0:./build-review.jsonl ./calls/2026-09-19.csv ./limit-changes.jsonl ./review-gate.jsonl " \
+  "pull: a relayed host folder keeps its own three records, never the relay logs in its parent"
+for name in build-review.jsonl review-gate.jsonl limit-changes.jsonl; do
+  check "$(cmp -s "$T/remote/udata/peerhost/$name" "$PU/peerhost/$name" && echo same)" "same" \
+    "  $name stays raw and belongs to the requested host"
+done
+check "$(grep -c 'limits.jsonl\|limit-changes' "$T/pull.txt")" "0" "  a local folder: no dial log (its home would be this host's)"
+lacks "$T/pull.out" "FAILED" "  and nothing reads as failed"
+printf '{"value":"public"}\n' > "$T/remote/udata/peerhost/build-review.jsonl"
+printf '{"value":"secret"}\n' > "$PU/peerhost/build-review.jsonl"
+python3 - "$T/remote/udata/peerhost/build-review.jsonl" "$PU/peerhost/build-review.jsonl" <<'PY'
+import os, sys
+for p in sys.argv[1:]:
+    os.utime(p, (1600000000, 1600000000))
+a, b = map(os.stat, sys.argv[1:])
+assert (a.st_size, a.st_mtime_ns) == (b.st_size, b.st_mtime_ns)
+PY
+touch "$T/pull-quick-check"
+upull "$T/cfg-pull.json"; rc=$?
+check "$rc:$(cat "$PU/peerhost/build-review.jsonl")" '0:{"value":"public"}' \
+  "staged pull: a filtered record with unchanged size and mtime replaces the old destination contents"
+rm -f "$T/pull-quick-check"
+printf '{"hosts": {"testmac": {"pull": ["me@peer:usage/peerhost/"]}}}' > "$T/cfg-rpull.json"
+upull "$T/cfg-rpull.json"; rc=$?
+check "$rc:$(grep 'me@peer:' "$T/pull.txt" | sed -n '2,$p' | awk '{print $(NF-1), $NF}' | sed 's|/[^ ]*/usage-pull-[^/]*/peerhost/|<incoming>/peerhost/|g' | tr '\n' '|')" \
+  "0:me@peer:usage/build-review.jsonl <incoming>/peerhost/build-review.jsonl|me@peer:usage/review-gate.jsonl <incoming>/peerhost/review-gate.jsonl|me@peer:.local/state/regatta/limits.jsonl <incoming>/peerhost/limit-changes.jsonl|" \
+  "a host whose SSH hostname matches: its missing records come from its own parent and home before merging"
+printf '{"hosts": {"testmac": {"pull": ["me@peer:peerhost/"]}}}' > "$T/cfg-rootpull.json"
+upull "$T/cfg-rootpull.json"; rc=$?
+check "$rc:$(grep 'me@peer:' "$T/pull.txt" | sed -n '2,$p' | awk '{print $(NF-1), $NF}' | sed 's|/[^ ]*/usage-pull-[^/]*/peerhost/|<incoming>/peerhost/|g' | tr '\n' '|')" \
+  "0:me@peer:build-review.jsonl <incoming>/peerhost/build-review.jsonl|me@peer:review-gate.jsonl <incoming>/peerhost/review-gate.jsonl|me@peer:.local/state/regatta/limits.jsonl <incoming>/peerhost/limit-changes.jsonl|" \
+  "a top-level relative remote host folder: the matching owner supplies missing parent and home records too"
+check "$(tail -1 "$T/pull.txt" | awk '{print $NF}')" "$PU/peerhost/" \
+  "  the destination folder uses the remote path basename alone"
+printf 'relayhost\n' > "$T/pull-owner"
+upull "$T/cfg-rpull.json"; rc=$?
+check "$rc:$(grep 'me@peer:' "$T/pull.txt" | wc -l | tr -d ' ')" "0:1" \
+  "an alias reaching a different host: no parent or home records fetched"
+has "$T/pull.out" "parent records skipped" "  the missing ownership proof is said"
+printf 'two\nlines\n' > "$T/pull-owner"
+upull "$T/cfg-rpull.json"; rc=$?
+check "$rc:$(grep 'me@peer:' "$T/pull.txt" | wc -l | tr -d ' ')" "0:1" \
+  "an unreadable SSH hostname answer grants no parent-log fallback"
+rm -f "$T/pull-owner"
+# A local source supplies its in-folder records only: a record inside its host folder is kept, and the parent
+# logs are never copied in (build-review's compare would read <data>/<name> and its copy twice).
+mkdir -p "$PU/localpeer/calls"
+cp "$RD/build-review.jsonl" "$PU/localpeer/build-review.jsonl"
+printf '{"parent": "other-log"}\n' > "$PU/build-review.jsonl"
+cp "$RD/review-gate.jsonl" "$PU/review-gate.jsonl"
+printf '{"hosts": {"testmac": {"pull": ["%s/localpeer/"]}}}' "$PU" > "$T/cfg-ownpull.json"
+upull "$T/cfg-ownpull.json"; rc=$?
+check "$rc:$(cmp -s "$RD/build-review.jsonl" "$PU/localpeer/build-review.jsonl" && echo inner):$([ -e "$PU/localpeer/review-gate.jsonl" ] && echo copied || echo absent):$(grep -c 'parent records skipped' "$T/pull.out")" "0:inner:absent:0" \
+  "a local source: preserve the supplied loop record, copy no parent log, and say nothing of it"
+printf '{"hosts": {"testmac": {"pull": ["me@peer:", "me@peer:."]}}}' > "$T/cfg-nohost.json"
+upull "$T/cfg-nohost.json"; rc=$?
+check "$rc:$(grep -c 'FAILED the source names no host folder' "$T/pull.out")" "1:2" \
+  "a remote spec that names no host folder fails, said, never merged into the data root"
+# a record that fails otherwise is said, and the pull, which gates the weekly ratio on the CSVs, still succeeds
+printf '#!/bin/sh\ncase "$*" in *review-gate*) echo "rsync: send_files failed to open: Permission denied (13)" >&2; exit 23 ;; esac\nexec "%s" "$@"\n' "$T/pullbin/rsync" > "$T/pullbin2-rsync"
+mkdir -p "$T/pullbin2"; mv "$T/pullbin2-rsync" "$T/pullbin2/rsync"; chmod +x "$T/pullbin2/rsync"
+cp "$T/pullbin/ssh" "$T/pullbin2/ssh"
+rm -f "$T/pull.txt"; USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-rpull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc" "0" "a record that fails other than missing: the pull still succeeds (the ratio reads the CSVs alone)"
+has "$T/pull.out" "pull me@peer:usage/peerhost/ review-gate.jsonl: FAILED rsync: send_files failed to open: Permission denied (13)" "  …and the record's failure is said"
+printf '#!/bin/sh\ncase "$*" in *review-gate*) echo "openrsync: error: lstat: review-gate.jsonl: No such file or directory" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$T/pullbin/rsync" > "$T/pullbin2/rsync"; chmod +x "$T/pullbin2/rsync"
+rm -f "$T/pull.txt"; USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-rpull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc" "0" "openrsync's exit 1 on a missing record: quiet too"
+lacks "$T/pull.out" "FAILED" "  …and nothing reads as failed"
+# a yard node or builder host with no <data>/<host>/ folder (holds loop/gate logs in <data>/ and limits.jsonl in home)
+printf '{"hosts": {"testmac": {"pull": ["me@node:logs/node1/"]}}}' > "$T/cfg-npull.json"
+cat > "$T/pullbin2/rsync" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/pull.txt"
+for a; do src=\$dst; dst=\$a; done
+case "\$src" in
+  me@node:logs/node1/) echo 'rsync: change_dir "/srv/logs/node1" failed: No such file or directory (2)' >&2; exit 23 ;;
+  me@node:logs/build-review.jsonl)
+    if [ -e "$T/pull-dial-only" ]; then echo 'rsync: link_stat "build-review.jsonl" failed: No such file or directory (2)' >&2; exit 23; fi
+    cp "$RD/build-review.jsonl" "\$dst" ;;
+  me@node:logs/review-gate.jsonl) echo 'rsync: link_stat "/srv/logs/review-gate.jsonl" failed: No such file or directory (2)' >&2; exit 23 ;;
+  me@node:.local/state/regatta/limits.jsonl) cp "$RL" "\$dst" ;;
+  *) exec "$T/pullbin/rsync" "\$@" ;;
+esac
+exit 0
+SH
+chmod +x "$T/pullbin2/rsync"
+touch "$T/pull-dial-only"
+rm -f "$T/pull.txt"; rm -rf "$PU/node1"; USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-npull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc" "1" "a first pull with no CSV source or review logs but a readable home dial log: fails, holding the ratio"
+has "$T/pull.out" "pull me@node:logs/node1/: FAILED" "  …a dial transfer cannot vouch for missing spend"
+for declaration in false '"true"'; do
+  printf '{"hosts": {"testmac": {"pull": [{"source": "me@node:logs/node1/", "records_only": %s}]}}}' "$declaration" > "$T/cfg-npull.json"
+  USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-npull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+  check "$rc" "1" "  records_only $declaration grants no missing-CSV exception"
+done
+printf '{"hosts": {"testmac": {"pull": [{"source": "me@node:logs/node1/", "records_only": true}]}}}' > "$T/cfg-npull.json"
+USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-npull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc:$(test -f "$PU/node1/limit-changes.jsonl" && echo dial)" "0:dial" \
+  "an explicitly records-only source may supply just its dial log without CSVs"
+rm -f "$T/pull-dial-only"
+rm -f "$T/pull.txt"; rm -rf "$PU/node1"; USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-npull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc:$(cd "$PU/node1" && ls -A | LC_ALL=C sort | tr '\n' ' ')" "0:build-review.jsonl limit-changes.jsonl " \
+  "a declared records-only node with no <data>/<host>/ folder (exit 23 missing): ok, and its loop and dial logs still pulled"
+has "$T/pull.out" "pull me@node:logs/node1/: ok" "  …reported ok"
+lacks "$T/pull.out" "FAILED" "  …with no failure"
+# an unmounted share where both <src>/ and every record are missing, or <dest>/calls/ already held CSVs, or mixed SSH warning + Permission denied: fails
+cat > "$T/pullbin2/rsync" <<'SH'
+#!/bin/sh
+echo 'rsync: change_dir "/mnt/nas/usage/deadpeer" failed: No such file or directory (2)' >&2
+echo 'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338)' >&2
+exit 23
+SH
+chmod +x "$T/pullbin2/rsync"
+printf '{"hosts": {"testmac": {"pull": ["me@peer:/mnt/nas/usage/deadpeer/"]}}}' > "$T/cfg-deadpull.json"
+USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-deadpull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc" "1" "an unmounted share where the folder and every record are missing: fails, holding the weekly ratio"
+has "$T/pull.out" "pull me@peer:/mnt/nas/usage/deadpeer/: FAILED" "  …reported FAILED"
+mkdir -p "$PU/node1/calls"; cp "$FD/testmac/calls/2026-09-19.csv" "$PU/node1/calls/"
+USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-npull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1; rc=$?
+check "$rc" "1" "a peer that previously supplied CSVs whose folder goes missing: fails immediately"
+cat > "$T/pullbin2/rsync" <<'SH'
+#!/bin/sh
+for a; do src=$dst; dst=$a; done
+case "$src" in
+  *review-gate*)
+    echo 'Warning: Identity file /nonexistent/id_ed25519 not accessible: No such file or directory.' >&2
+    echo 'rsync: [sender] send_files failed to open "/u/review-gate.jsonl": Permission denied (13)' >&2
+    exit 23 ;;
+esac
+exit 0
+SH
+chmod +x "$T/pullbin2/rsync"
+USAGE_DATA="$PU" USAGE_CONFIG="$T/cfg-rpull.json" PATH="$T/pullbin2:$PATH" "$B/usage-report" pull > "$T/pull.out" 2>&1
+has "$T/pull.out" "review-gate.jsonl: FAILED" "an SSH missing-key warning beside Permission denied is never mistaken for a missing source"
+touch "$T/pull-fail"; upull "$T/cfg-rpull.json"; rc=$?
+check "$rc:$(wc -l < "$T/pull.txt" | tr -d ' ')" "1:1" "a host that does not answer: the pull fails once, its records not tried"
+has "$T/pull.out" "pull me@peer:usage/peerhost/: FAILED ssh: connect to host refused" "  …and said"
+rm -f "$T/pull-fail"
 AD="$T/adata"; mkdir -p "$AD/testmac/calls"; grep -E '^day,|,v[12],' "$FD/testmac/calls/2026-09-19.csv" > "$AD/testmac/calls/2026-09-19.csv"
 # and a session-less row of the scope's project, which the push drops too: still every row (the landing review)
 grep -E ',v1,' "$FD/testmac/calls/2026-09-19.csv" | head -1 | sed 's/,v1,/,,/' >> "$AD/testmac/calls/2026-09-19.csv"
 rm -f "$T/rsync.txt"; CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_DATA="$AD" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/fp.out" 2>&1; rc=$?
 check "$rc:$(calls)" "1:0" "every row fenced: refused, the target keeps its copy (a fence that drops all reads the registry wrong)"
 has "$T/fp.out" "it fences every row; nothing sent" "  …and says why"
+# every row carries a session, each fenced on fence_rows' verdict alone: still refused, on this push and on the
+# next, where the saved taint is the CSV's own and vouches for no empty export (the landing review)
+AD2="$T/adata2"; mkdir -p "$AD2/testmac/calls"; grep -E '^day,|,v[12],' "$FD/testmac/calls/2026-09-19.csv" > "$AD2/testmac/calls/2026-09-19.csv"
+rm -f "$T/rsync.txt"; CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_DATA="$AD2" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/fp2.out" 2>&1; rc=$?
+check "$rc:$(calls):$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["csv_hot"]))' "$AD2/testmac/.pushed-sessions")" "1:0:2" \
+  "every session-bearing row fenced by the CSV's verdict alone: refused, the taint saved apart as the CSV's"
+rm -f "$T/rsync.txt"; CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_DATA="$AD2" USAGE_CONFIG="$T/cfg-fpush.json" PATH="$T/stubbin:$PATH" "$B/usage-report" push > "$T/fp2.out" 2>&1; rc=$?
+check "$rc:$(calls)" "1:0" "  …and the next push, the CSV's saved taint alone: refused again, the target keeps its copy"
 # the real rsync into a local target (the third review, 2026-10-28): what a stub cannot show
 if ! command -v rsync > /dev/null; then echo "  skip: no rsync here, so the push's mirror cases"; else
 MD="$T/mdata"; MT="$T/mtarget/testmac"; mkdir -p "$MD/testmac/calls" "$MT/calls"
@@ -1056,7 +2223,7 @@ USAGE_CC="$XD/cc" USAGE_ARCHIVE="$XD/none" USAGE_DATA="$XD/data" "$B/usage-repor
 check "$(python3 -c 'import csv,sys; print(sorted((r["session"], r["project"], r["branch"].rpartition("-")[2]) for r in csv.DictReader(open(sys.argv[1]))))' "$XD/data/testmac/calls/2026-09-19.csv")" \
   "[('so', 'harbor', 'b'), ('sx', 'harbor', 'a'), ('sx', 'lab/vault', 'draft')]" "collect: each branch row takes its own calls' project"
 check "$(CLAUDE_REPOS_JSON="$T/frepos.json" load "$B/usage-report" ur "ur.push_copy(Path('$XD/data/testmac'), Path('$XD/out'))"):$(cut -d, -f4 "$XD/out/calls/2026-09-19.csv" | tr '\n' ' '):$(grep -c 'contract' "$XD/out/calls/2026-09-19.csv")" \
-  "(2, []):session so :0" "  push: the session is fenced whole (both its rows dropped), its confidential branch name never leaves"
+  "(2, [], 0, []):session so :0" "  push: the session is fenced whole (both its rows dropped), its confidential branch name never leaves"
 
 echo "the fence's floor: a short member key part is matched as a token, never a substring (trim-usage-key)"
 SD="$T/sdata"; SR="$T/sfence/reports"; mkdir -p "$SD/testmac/calls"
@@ -1127,5 +2294,2054 @@ has "$FR/2026-09-19.md" "- **Trim:** 1 not named (a confidential scope's, or the
 check "$(grep '^- \*\*Trim' "$FR/2026-09-19.md" | grep -cE 'vault|[: ]w coding')" "0" "    its repo nowhere in the line"
 rm -rf "$FD/nighthost" "$T/logdir/testmac"
 else echo "  skip  plumb's trim is not here (the public twin, until trim S8)"; fi
+
+echo "export — a node's one fenced folder of what trim reads, and the tick's hourly pull (trim-node-usage)"
+# A node named after its confidential scope (s-hidden-node), its records beside its data: an open repo's rows (harbor)
+# and a confidential one's (lab/vault) in every source trim reads. Each row goes by its own repo; the host's own name
+# in a row is no fence word.
+XD="$T/xdata"; XW="$T/xweekly"; NP="$T/noproj"; XH=s-hidden-node; XO="$XD/export/$XH"
+mkdir -p "$XD/$XH/calls" "$XW/run-seed-runs"
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-open,build alpha,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-alpha\n' "$XH" >> "$XD/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-shut,build beta,lab/vault,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,2.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-beta\n' "$XH" >> "$XD/$XH/calls/2026-09-19.csv"
+cat > "$T/xrows.py" <<'PY'
+import json, sys
+XW, XD, NP, XH = sys.argv[1:5]
+row = lambda repo, **k: json.dumps(dict({"ts": "2026-09-19T10:00:00Z", "host": XH, "primary": repo, "model": "claude-opus-5-5",
+                                         "arm": "opus-high"}, **k))
+open(XW + "/builder-rotation.jsonl", "w").write("\n".join([
+    row(NP + "/harbor", session="x-open", branch="claude/n/2026-09-19-alpha", title="run on " + XH),
+    row(NP + "/lab/vault", session="x-shut", branch="claude/n/2026-09-19-beta"),
+    row(NP + "/harbor", session="x-said", branch="claude/n/2026-09-19-gamma", confidential=True),
+    row(NP + "/harbor", session="x-word", branch="claude/n/2026-09-19-vault-notes"),
+    row("", session="x-none", branch="claude/n/2026-09-19-delta"),
+    "not json"]) + "\n")
+open(XW + "/finisher-rotation.jsonl", "w").write(row(NP + "/harbor", session="f-open", branch="claude/n/2026-09-19-alpha") + "\n"
+                                                 + row(NP + "/lab/vault", session="f-shut", branch="claude/n/2026-09-19-beta") + "\n")
+open(XD + "/review-gate.jsonl", "w").write(json.dumps({"repo": NP + "/harbor/.claude/worktrees/alpha", "project": "harbor", "branch": "claude/n/2026-09-19-alpha"}) + "\n"
+                                          + json.dumps({"repo": NP + "/lab/vault", "project": "lab/vault", "branch": "claude/n/2026-09-19-beta"}) + "\n")
+for s, repo in (("x-open", NP + "/harbor"), ("x-shut", NP + "/lab/vault")):
+    json.dump({"session": s, "repo": repo, "branch": "claude/n/2026-09-19-" + s, "topic": s, "started": 1790000000, "pid": 4242,
+               "wt": repo + "/.claude/worktrees/" + s, "model": "claude-opus-5-5", "effort_run": "high"}, open("%s/run-seed-runs/%s.json" % (XW, s), "w"))
+H = lambda b, repo: "== Sat Sep 19 10:00:00 PDT 2026 dispatch %s (claude-opus-5-5 high) in %s" % (b, repo)
+open(XW + "/2026-09-19-dispatch-alpha.log", "w").write("\n".join([
+    "a line before any header", H("claude/n/2026-09-19-alpha", NP + "/harbor"),
+    "== builder coin: opus-high:4 — claude-opus-5-5 high", "some noise the run printed",
+    "== started: claude/n/2026-09-19-alpha, session 11111111-2222-3333-4444-555555555555",
+    H("claude/n/2026-09-19-beta", NP + "/lab/vault"),
+    "== started: claude/n/2026-09-19-beta, session 66666666-2222-3333-4444-555555555555"]) + "\n")
+PY
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+xr() { CLAUDE_REPOS_JSON="${XR:-$T/frepos.json}" USAGE_HOST=$XH USAGE_DATA="$XD" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" "$@"; }
+xr export > "$T/x.out" 2>&1; check "$?" 0 "export: exit 0"
+has "$T/x.out" "export $XH: 1 day file(s), 1 builder, 1 finisher and 1 gate row(s), 1 run record(s), 1 dispatch log(s)" "  …each source's open rows counted"
+check "$(python3 -c 'import json,sys; print([json.loads(l)["session"] for l in open(sys.argv[1])])' "$XO/builder-rotation.jsonl")" "['x-open']" \
+  "  the builder rows: the open repo's alone (not a confidential repo's, one its writer called confidential, one naming a fence word, one with no repo)"
+check "$(python3 -c 'import json,sys; print([json.loads(l)["session"] for l in open(sys.argv[1])])' "$XO/finisher-rotation.jsonl")" "['f-open']" "  the finisher rows: the open one"
+check "$(python3 -c 'import json,sys; print([json.loads(l)["project"] for l in open(sys.argv[1])])' "$XO/review-gate.jsonl")" "['harbor']" "  the gate rows: the open one"
+check "$(ls "$XO/runs")" "x-open.json" "  the run records: the open one"
+check "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$XO/runs/x-open.json")" "['branch', 'effort_run', 'model', 'repo', 'session', 'started', 'topic']" \
+  "    with the keys trim reads (the effort a run was sent among them), never its pid or worktree path"
+check "$(tr '\n' '|' < "$XO/dispatch/2026-09-19-dispatch-alpha.log" | sed 's/session [0-9a-f-]\{36\}/session <sid>/')" \
+  "== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in $NP/harbor|== builder coin: opus-high:4 — claude-opus-5-5 high|== started: claude/n/2026-09-19-alpha, session <sid>|" \
+  "  the dispatch log: the open run's lines trim reads, nothing before a header, no noise, not the confidential run"
+check "$(cut -d, -f4 "$XO/calls/2026-09-19.csv" | tr '\n' ' ')" "session x-open " "  the day CSV: the open session's row, as the push fences it"
+check "$(grep -rliE 'vault|x-shut|f-shut' "$XO" | wc -l | tr -d ' ')" "0" "  no confidential repo, session or word anywhere in the folder"
+check "$(grep -c "$XH" "$XO/builder-rotation.jsonl")" "1" "  the host's own name kept: it names the node, not its scope"
+# a mirror: a source gone since takes its file out of the export
+rm "$XW/run-seed-runs/x-open.json"; : > "$XO/runs/.x-open.json.999"
+xr export > /dev/null 2>&1
+check "$(ls -A "$XO" | tr '\n' ' ')" "builder-rotation.jsonl calls dispatch finisher-rotation.jsonl review-gate.jsonl " "  a record gone here leaves the export, its folder and a scratch file too"
+# a registry that does not read writes nothing, and the last export stands
+cp "$XO/builder-rotation.jsonl" "$T/x-last"
+XR="$T/ftorn.json" xr export > "$T/x.out" 2>&1; check "$?" 1 "a torn registry: exit 1"
+has "$T/x.out" "export: REFUSED" "  …REFUSED"
+cmp -s "$XO/builder-rotation.jsonl" "$T/x-last"; check "$?" 0 "  …and the last export stands as it was"
+# the node's job: `tick --export`, on a tick that does not render
+rm -rf "$XO"; xr tick --export > "$T/x.out" 2>&1
+check "$(ls "$XO" | tr '\n' ' ')" "builder-rotation.jsonl calls dispatch finisher-rotation.jsonl review-gate.jsonl " "tick --export writes the export"
+rm -rf "$XO"; xr tick > /dev/null 2>&1
+check "$(ls -d "$XO" 2>/dev/null)" "" "  a plain tick writes none"
+# the build review's fence cases, from fresh records: a glob over a key `repos` does not list, an agy header after an
+# open run, a fence word that reaches past the host's own name, and day files holding the scope's sessions alone
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+printf '{"repos": {"harbor": {}}, "scopes": {"s-hidden": {"repos": ["lab/*"], "confidential": true}, "s-open": {"repos": ["harbor"]}}}\n' > "$T/frepos-unlisted.json"
+XR="$T/frepos-unlisted.json" xr export > "$T/x.out" 2>&1; check "$?" 0 "a scope's glob over a key the registry's repos lack: exit 0"
+check "$(python3 -c 'import json,sys; print(sorted(json.loads(l)["session"] for l in open(sys.argv[1])))' "$XO/builder-rotation.jsonl")" "['x-open', 'x-word']" \
+  "  its repo's rows stay here all the same (each scope judged alone), whatever words the fence then reads"
+check "$(ls "$XO/runs")" "x-open.json" "  …and its run record"
+{ printf '== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== started: claude/n/2026-09-19-alpha, session 11111111-2222-3333-4444-555555555555\n'
+  printf '== Sat Sep 19 12:00:00 PDT 2026 dispatch claude/n/2026-09-19-gamma (agy, through harness) in %s/lab/vault\n' "$NP"
+  printf '== builder coin: argon-high:2 — argon-high high\n'
+  printf '== started: claude/n/2026-09-19-gamma, session 99999999-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-agy.log"
+xr export > /dev/null 2>&1
+check "$(tr '\n' '|' < "$XO/dispatch/2026-09-19-dispatch-agy.log" | sed 's/session [0-9a-f-]\{36\}/session <sid>/')" \
+  "== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in $NP/harbor|== started: claude/n/2026-09-19-alpha, session <sid>|" \
+  "an agy header (which trim's header pattern does not read) ends the open run before it: its lines stay here"
+rm -f "$XW/2026-09-19-dispatch-agy.log"
+printf '{"repos": {"harbor": {}, "s-hidden-node-tools": {}}, "scopes": {"s-hidden": {"repos": ["s-hidden-node-tools"], "confidential": true}}}\n' > "$T/frepos-host.json"
+python3 - "$XW" "$NP" "$XH" <<'PY2'
+import json, sys
+XW, NP, XH = sys.argv[1:4]
+row = lambda s, title: json.dumps({"ts": "2026-09-19T10:00:00Z", "host": XH, "primary": NP + "/harbor", "model": "claude-opus-5-5",
+                                   "arm": "opus-high", "session": s, "branch": "claude/n/2026-09-19-" + s, "title": title})
+open(XW + "/builder-rotation.jsonl", "w").write(row("h-own", "run on " + XH) + "\n" + row("h-past", "port " + XH + "-tools fix") + "\n")
+PY2
+XR="$T/frepos-host.json" xr export > /dev/null 2>&1
+check "$(python3 -c 'import json,sys; print([json.loads(l)["session"] for l in open(sys.argv[1])])' "$XO/builder-rotation.jsonl")" "['h-own']" \
+  "a fence word inside the host's own name is no hit; one that reaches past it (a member key extending the name) still is"
+# the landing review's: the host's name excuses only as a whole token, a screen line rides only under its own run's
+# header, and the global report fences a host name holding a confidential word
+python3 - "$XW" "$NP" "$XH" <<'PY7'
+import json, sys
+XW, NP, XH = sys.argv[1:4]
+row = lambda s, title: json.dumps({"ts": "2026-09-19T10:00:00Z", "host": XH, "primary": NP + "/harbor", "model": "claude-opus-5-5",
+                                   "arm": "opus-high", "session": s, "branch": "claude/n/2026-09-19-" + s, "title": title})
+open(XW + "/builder-rotation.jsonl", "w").write(row("h-own", "run on " + XH) + "\n" + row("h-glued", XH + "ic ledger") + "\n")
+PY7
+XR="$T/frepos-host.json" xr export > /dev/null 2>&1
+check "$(python3 -c 'import json,sys; print([json.loads(l)["session"] for l in open(sys.argv[1])])' "$XO/builder-rotation.jsonl")" "['h-own']" \
+  "the host's name inside a longer word excuses nothing"
+cat > "$T/xland.py" <<'PY8'
+import importlib.machinery as m, importlib.util as u, sys, tempfile
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+NP = sys.argv[2]
+log = Path(tempfile.mkdtemp(dir=sys.argv[3])) / "d.log"
+log.write_text(
+    "== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-beta (claude-opus-5-5 high) in %s/lab/vault\n"
+    "== Sat Sep 19 10:00:30 PDT 2026 dispatch claude/n/2026-09-19-beta (claude-sonnet-5-5 high) in %s/harbor\n"
+    "== claude 4242, session 99999999-2222-3333-4444-555555555555, screen run-vault-beta, Remote Control\n"
+    "== claude 4243, session 11111111-2222-3333-4444-555555555555, screen run-harbor-beta, Remote Control\n" % (NP, NP))
+judge = (lambda r: r.endswith("/harbor"), lambda t: True)
+print(" ".join(l.split("session ")[1][:8] for l in ur.export_dlog(log, judge) if "session " in l))
+rows = [{"host": "s-hidden-node", "project": "harbor", "title": "t", "skill": "", "agent": "", "branch": "", "session": "a",
+         "scope": ""}]
+fence = lambda *p: "quote"
+a = ur.fence_rows([dict(r) for r in rows], fence)[0]["host"]
+b = ur.fence_rows([dict(r) for r in rows], fence, hosts=True)[0]["host"]
+print(a, "|", b)
+PY8
+check "$(CLAUDE_REPOS_JSON="$T/frepos.json" python3 "$T/xland.py" "$B/usage-report" "$NP" "$T" 2>&1 | head -1)" "" \
+  "another run's screen line under an open header (two runs of one topic): it and the rest stay here"
+check "$(CLAUDE_REPOS_JSON="$T/frepos-host.json" python3 "$T/xland.py" "$B/usage-report" "$NP" "$T" 2>&1 | tail -1)" "s-hidden-node | (confidential host)" \
+  "the global report's rows (hosts=True) fence a host name holding a confidential word; the push's keep it"
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+XD2="$T/xdata2"; mkdir -p "$XD2/$XH/calls"   # its own day file: the tick above re-collected XD's
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD2/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-shut,build beta,lab/vault,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,2.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-beta\n' "$XH" >> "$XD2/$XH/calls/2026-09-19.csv"
+CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD2" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > "$T/x.out" 2>&1
+check "$?" 0 "day files holding the scope's sessions alone: no refusal (the registry read)"
+check "$(ls "$XD2/export/$XH" | tr '\n' ' ')" "builder-rotation.jsonl dispatch finisher-rotation.jsonl runs " "  …the records go, the day files stay here"
+# the second build review's cases: an absolute glob over a checkout outside the projects folder, a short fence part
+# at the start of a line in a gate row's text, a header glued to an unterminated line, another run's start line under
+# an open header, and the node's branches, which hold its own name, kept in its day CSVs
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+python3 - "$XW" "$XD" "$NP" "$XH" <<'PY3'
+import json, os, sys
+XW, XD, NP, XH = sys.argv[1:5]
+row = lambda s, repo: json.dumps({"ts": "2026-09-19T10:00:00Z", "host": XH, "primary": repo, "model": "claude-opus-5-5",
+                                  "arm": "opus-high", "session": s, "branch": "claude/n/2026-09-19-" + s})
+open(XW + "/builder-rotation.jsonl", "w").write(row("x-open", NP + "/harbor") + "\n" + row("x-abs", os.path.dirname(NP) + "/outside/srv/conf/ledgerx") + "\n")
+gate = lambda b, text: json.dumps({"repo": NP + "/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-" + b, "findings": text})
+open(XD + "/review-gate.jsonl", "w").write(gate("g-line", "line one\nab is the thing") + "\n" + gate("g-word", "about the abc case") + "\n")
+PY3
+printf '{"repos": {"harbor": {}, "lab/ab": {}}, "scopes": {"s-abs": {"repos": ["%s/outside/srv/conf/*"], "confidential": true}, "s-short": {"repos": ["lab/ab"], "confidential": true}}}\n' "$T" > "$T/frepos-abs.json"
+XR="$T/frepos-abs.json" xr export > "$T/x.out" 2>&1; check "$?" 0 "a confidential scope's absolute glob: exit 0"
+check "$(python3 -c 'import json,sys; print([json.loads(l)["session"] for l in open(sys.argv[1])])' "$XO/builder-rotation.jsonl")" "['x-open']" \
+  "  a checkout its glob takes, outside the projects folder, stays here"
+check "$(python3 -c 'import json,sys; print([json.loads(l)["branch"][-6:] for l in open(sys.argv[1])])' "$XO/review-gate.jsonl")" "['g-word']" \
+  "  a short fence part that starts a line of a gate row's text is a hit; one inside a longer word is not"
+{ printf '== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== started: claude/n/2026-09-19-other, session 77777777-2222-3333-4444-555555555555\n'
+  printf '== started: claude/n/2026-09-19-alpha, session 11111111-2222-3333-4444-555555555555\n'
+  printf 'a tail with no newline== Sat Sep 19 12:00:00 PDT 2026 dispatch claude/n/2026-09-19-beta (claude-opus-5-5 high) in %s/lab/vault\n' "$NP"
+  printf '== builder coin: opus-high:2 — claude-opus-5-5 high\n'
+  printf '== started: claude/n/2026-09-19-beta, session 66666666-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-glued.log"
+xr export > /dev/null 2>&1
+check "$(tr '\n' '|' < "$XO/dispatch/2026-09-19-dispatch-glued.log" | sed 's/session [0-9a-f-]\{36\}/session <sid>/')" \
+  "== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in $NP/harbor|== started: claude/n/2026-09-19-alpha, session <sid>|" \
+  "a header glued to a line ends the open run, and a start line for another branch stays here"
+rm -f "$XW/2026-09-19-dispatch-glued.log"
+XD3="$T/xdata3"; mkdir -p "$XD3/$XH/calls"
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD3/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-open,finish on %s,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/%s/2026-09-19-alpha\n' "$XH" "$XH" "$XH" >> "$XD3/$XH/calls/2026-09-19.csv"
+CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD3" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(cut -d, -f5,24 "$XD3/export/$XH/calls/2026-09-19.csv" | tr -d '\r' | sed -n 2p)" "finish on $XH,claude/$XH/2026-09-19-alpha" \
+  "the export's day CSV keeps a branch and a title that hold the host's own name (the push would blank them)"
+# the node's tick collects the last day again at most hourly (`.collected-hour`), so the night has its day CSVs
+xt() { CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD3" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" USAGE_NOW="$1" "$B/usage-report" tick --export > "$T/xt.out" 2>&1; }
+hat() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["at"][11:16])' "$XD3/$XH/.collected-hour" 2>/dev/null; }
+xt 2026-09-20T09:00:00-07:00; check "$(hat)" "09:00" "tick --export: the day's first collect stamps the hour"
+xt 2026-09-20T09:40:00-07:00; check "$(hat)" "09:00" "  within the hour: no second collect"
+xt 2026-09-20T10:01:00-07:00; check "$(hat)" "10:01" "  an hour on: the last day collected again"
+CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD3" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" USAGE_NOW=2026-09-20T12:00:00-07:00 "$B/usage-report" tick > /dev/null 2>&1
+check "$(hat)" "10:01" "  a plain tick never does"
+# round 2's: a confidential run's tail glued to an open header, an umbrella scope listed before a confidential glob,
+# and a registry torn after the export's first read
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-beta (claude-opus-5-5 high) in %s/lab/vault\n' "$NP"
+  printf '== started: claude/n/2026-09-19-beta, session 66666666-2222-3333-4444-555555555555\n'
+  printf 'client ACME ledger figures left unterminated== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== started: claude/n/2026-09-19-alpha, session 11111111-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-tail.log"
+xr export > /dev/null 2>&1
+check "$(tr '\n' '|' < "$XO/dispatch/2026-09-19-dispatch-tail.log" | sed 's/session [0-9a-f-]\{36\}/session <sid>/')" \
+  "== Sat Sep 19 11:00:00 PDT 2026 dispatch claude/n/2026-09-19-alpha (claude-opus-5-5 high) in $NP/harbor|== started: claude/n/2026-09-19-alpha, session <sid>|" \
+  "a run's unterminated tail glued to an open header stays here: the header leaves from its match on"
+rm -f "$XW/2026-09-19-dispatch-tail.log"
+printf '{"repos": {"harbor": {}}, "scopes": {"all": {"repos": ["*"]}, "s-hidden": {"repos": ["lab/*"], "confidential": true}}}\n' > "$T/frepos-umbrella.json"
+XD4="$T/xdata4"; mkdir -p "$XD4/$XH/calls"
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD4/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-open,build alpha,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-alpha\n' "$XH" >> "$XD4/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-shut,ledger build,lab/vault,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,2.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-beta\n' "$XH" >> "$XD4/$XH/calls/2026-09-19.csv"
+CLAUDE_REPOS_JSON="$T/frepos-umbrella.json" USAGE_HOST=$XH USAGE_DATA="$XD4" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(cut -d, -f4 "$XD4/export/$XH/calls/2026-09-19.csv" | tr -d '\r' | tr '\n' ' ')" "session x-open " \
+  "an umbrella scope before a confidential glob: the glob's repo's day rows stay here, as its records do"
+cat > "$T/xtear.py" <<'PY4'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+c = {"data": Path(sys.argv[2]), "host": sys.argv[3], "weekly": Path(sys.argv[4])}
+X = c["data"] / "export" / c["host"]
+ur.cmd_export(c)
+before = sorted(str(p.relative_to(X)) for p in X.rglob("*") if p.is_file())
+orig, n = ur.common.read_registry, {"i": 0}
+def torn_after_first(path=None):
+    n["i"] += 1
+    return (None, True) if n["i"] >= 2 else orig(path)
+ur.common.read_registry = torn_after_first
+ok = ur.cmd_export(c)
+print(ok, bool(before) and before == sorted(str(p.relative_to(X)) for p in X.rglob("*") if p.is_file()))
+PY4
+check "$(CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" python3 "$T/xtear.py" "$B/usage-report" "$XD" "$XH" "$XW" 2>&1 | tail -1)" \
+  "False True" "a registry torn after the export's first read: refused, and the last export stands whole"
+cat > "$T/xtear1.py" <<'PY5'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+c = {"data": Path(sys.argv[2]), "host": sys.argv[3], "weekly": Path(sys.argv[4])}
+X = c["data"] / "export" / c["host"]
+ls = lambda: sorted((str(p.relative_to(X)), p.read_bytes()) for p in X.rglob("*") if p.is_file())
+ur.cmd_export(c)
+before, orig, bad = ls(), ur.common.read_registry, []
+for k in range(1, 30):
+    n = {"i": 0}
+    def one_torn(path=None, k=k):
+        n["i"] += 1
+        return (None, True) if n["i"] == k else orig(path)
+    ur.common.read_registry = one_torn
+    ur.cmd_export(c)
+    if ls() != before:
+        bad.append(k)
+    ur.common.read_registry = orig
+    ur.cmd_export(c)
+print(bool(before), bad)
+PY5
+check "$(CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" python3 "$T/xtear1.py" "$B/usage-report" "$XD" "$XH" "$XW" 2>&1 | tail -1)" \
+  "True []" "a registry torn at any one of the export's reads, each in turn: the export is refused or the same, never emptied (round 3)"
+# the build review's cap: a scope_registry() read torn inside the fence's own build, the export's one parse whole:
+# the fence comes from that parse (gather_fence's reg), so the confidential day row still stays here
+cat > "$T/xtear2.py" <<'PY6'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+c = {"data": Path(sys.argv[2]), "host": sys.argv[3], "weekly": Path(sys.argv[4])}
+ur.common.scope_registry = lambda path=None: ({}, {})
+ur.cmd_export(c)
+f = c["data"] / "export" / c["host"] / "calls" / "2026-09-19.csv"
+print(" ".join(l.split(",")[3] for l in f.read_text().splitlines()[1:]) if f.is_file() else "none")
+PY6
+rm -rf "$XD4/export"
+check "$(CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD4" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" python3 "$T/xtear2.py" "$B/usage-report" "$XD4" "$XH" "$XW" 2>&1 | tail -1)" \
+  "x-open" "a scope_registry() read torn inside the fence's build: the confidential day row stays here (the cap's gap 1)"
+# collect reads each login dir's own projects/ (a node's may be no link: round 3), one root per real folder
+mkdir -p "$T/lr/cc" "$T/lr/acct-a/projects" "$T/lr/acct-b" "$T/lr/arch"; ln -s "$T/lr/cc" "$T/lr/acct-b/projects"
+check "$(python3 -c '
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+L = Path(sys.argv[2])
+print([str(p.relative_to(L)) for p in ur.transcript_roots({"claude_projects": L / "cc", "accounts": [L / "acct-a", L / "acct-b"], "archive": L / "arch"})])' "$B/usage-report" "$T/lr")" \
+  "['cc', 'acct-a/projects', 'arch']" "collect's roots: a login dir's own projects/ read, one linked to ~/.claude's not read twice"
+
+# the project label on any host: a checkout under this HOME's projects folder reads as its key, a worktree as its checkout
+# (a node: its projects folder is HOME's)
+check "$(HOME="$T/h" python3 -c '
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", sys.argv[1])); ur = u.module_from_spec(sp); sp.loader.exec_module(ur)
+ur.common.PROJECTS = Path(sys.argv[2]) / "projects"
+print(ur.project_of(sys.argv[2] + "/projects/harbor/.claude/worktrees/x"), ur.project_of("/Users/x/projects/dock/yard"))' "$B/usage-report" "$T/h")" \
+  "harbor dock/yard" "project_of: this HOME's checkout and a Mac's, by their keys"
+
+# the tick's pull: on a tick that does not render, at most hourly, failed or not; a host with no pull does nothing
+mkdir -p "$T/pullbin" "$T/pulldata"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$(dirname "$0")/../pull.txt"\n[ -e "$(dirname "$0")/../pull-fail" ] && exit 12\nexit 0\n' > "$T/pullbin/rsync"; chmod +x "$T/pullbin/rsync"
+printf '{"hosts": {"testmac": {"pull": ["me@node:usage/export/node/"]}}}' > "$T/cfg-pull.json"
+pt() { USAGE_DATA="${PDX:-$T/pulldata}" USAGE_RENDER=0 USAGE_CONFIG="${PC:-$T/cfg-pull.json}" USAGE_NOW="$1" PATH="$T/pullbin:$PATH" "$B/usage-report" tick > "$T/pt.out" 2>&1; }
+# one source rsync per host pulled (a source ends in its folder's slash), failed or not: the staged merge after it
+# and a record fetched beside it are other lines
+pulls() { if [ -f "$T/pull.txt" ]; then grep -c 'me@[^ ]*/ ' "$T/pull.txt"; else echo 0; fi; }
+merges() { grep -e '--checksum' "$T/pull.txt" | sed 's|[^ ]*/usage-pull-[^/]*/|<incoming>/|g'; }
+rm -f "$T/pull.txt"   # the pull cases above leave theirs
+pt 2026-09-20T09:00:00-07:00
+check "$(pulls)" "1" "a tick that does not render pulls each host it names"
+has "$T/pt.out" "pull me@node:usage/export/node/: ok" "  …and says so"
+check "$(merges | sed -n 1p):$(wc -l < "$T/pull.txt" | tr -d ' ')" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/:2" \
+  "  …staged, then into <data>/<host>/ with --checksum and, for an export source, --delete; nothing fetched beside it"
+pt 2026-09-20T09:40:00-07:00; check "$(pulls)" "1" "within the hour: no pull"
+touch "$T/pull-fail"; pt 2026-09-20T10:01:00-07:00; check "$(pulls)" "2" "an hour on: pulls again"
+has "$T/pt.out" "pull me@node:usage/export/node/: FAILED" "  …a failure is its line, never the tick's"
+pt 2026-09-20T10:30:00-07:00; check "$(pulls)" "2" "  …and a failed pull waits its hour too"
+rm -f "$T/pull-fail"
+PDX="$T/pulldata2" PC="$T/none.json" pt 2026-09-20T12:00:00-07:00; check "$(pulls)" "2" "a host with no pull: no pull"
+check "$(ls -A "$T/pulldata2/testmac" 2>/dev/null | grep -c '^\.pulled$')" "0" "  …and no pull marker"
+# pull's flags per source (D2): an export source gets --delete too (after `:` or `/`, trailing slash or not); a plain
+# host folder gets --checksum alone; a source naming this host or export itself is refused
+rm -f "$T/pull.txt"
+printf '{"hosts": {"testmac": {"pull": ["me@node:export/node", "me@peer:usage/peer/"]}}}' > "$T/cfg-pull-flags.json"
+USAGE_DATA="$T/pulldata" USAGE_CONFIG="$T/cfg-pull-flags.json" PATH="$T/pullbin:$PATH" "$B/usage-report" pull > "$T/pf.out" 2>&1; rc=$?
+check "$rc:$(pulls)" "0:2" "pull: export and plain sources both run"
+check "$(merges | sed -n 1p)" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/" \
+  "  an export right after a colon without a trailing slash: --checksum --delete, trailing slash added"
+check "$(merges | sed -n 2p)" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum <incoming>/peer/ $T/pulldata/peer/" \
+  "  a plain host folder (not under export/): --checksum alone, no --delete"
+rm -f "$T/pull.txt"
+printf '{"hosts": {"testmac": {"pull": ["me@peer:usage/testmac/", "me@node:usage/export/"]}}}' > "$T/cfg-pull-bad.json"
+USAGE_DATA="$T/pulldata" USAGE_CONFIG="$T/cfg-pull-bad.json" PATH="$T/pullbin:$PATH" "$B/usage-report" pull > "$T/pbad.out" 2>&1; rc=$?
+check "$rc:$(pulls)" "1:0" "pull: a source naming this host or export itself is refused, no rsync"
+has "$T/pbad.out" "REFUSED — a source must end in another host's folder name" "  …and says why"
+# an export is all the puller reads of a node: no parent or home record, even where the node's ssh name matches
+rm -f "$T/pull.txt"; printf 'node\n' > "$T/pull-owner"
+printf '{"hosts": {"testmac": {"pull": ["me@node:usage/export/node/"]}}}' > "$T/cfg-pull-own.json"
+USAGE_DATA="$T/pulldata" USAGE_CONFIG="$T/cfg-pull-own.json" PATH="$T/pullbin:$PATH" "$B/usage-report" pull > "$T/pown.out" 2>&1; rc=$?
+check "$rc:$(wc -l < "$T/pull.txt" | tr -d ' '):$(grep -c 'jsonl' "$T/pull.txt")" "0:2:0" \
+  "pull: an export source whose host answers to its name still takes no parent or home record"
+rm -f "$T/pull-owner"
+if ! command -v rsync > /dev/null; then echo "  skip: no rsync here, so the pull's mirror cases"; else
+python3 "$T/xrows.py" "$XW" "$XD" "$NP" "$XH"
+XD5="$T/xdata5"; PD3="$T/pulldata3"; PL="$T/plain/peer"; mkdir -p "$XD5/$XH/calls" "$PD3/peer" "$PL/calls"
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD5/$XH/calls/2026-09-19.csv"
+printf '2026-09-19,%s,claude-code,x-open,Tune vault now,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-alpha\n' "$XH" >> "$XD5/$XH/calls/2026-09-19.csv"
+cp "$XD5/$XH/calls/2026-09-19.csv" "$PL/calls/2026-09-19.csv"
+printf 'kept\n' > "$PD3/peer/limits.jsonl"
+CLAUDE_REPOS_JSON="$T/no-repos.json" USAGE_HOST=$XH USAGE_DATA="$XD5" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+printf '{"hosts": {"testmac": {"pull": ["%s/export/%s/", "%s/"]}}}' "$XD5" "$XH" "$PL" > "$T/cfg-rpull.json"
+USAGE_DATA="$PD3" USAGE_CONFIG="$T/cfg-rpull.json" "$B/usage-report" pull > /dev/null 2>&1; rc=$?
+check "$rc:$(test -f "$PD3/$XH/runs/x-shut.json" && echo yes):$(grep -c 'Tune vault now' "$PD3/$XH/calls/2026-09-19.csv")" "0:yes:1" \
+  "real rsync pull, before the scope is confidential: the export's run record and 14-char title arrive"
+CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XD5" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+python3 -c 'import os, sys; p = sys.argv[1]; st = os.stat(p); s = open(p).read().replace("Tune vault now", "(confidential)"); open(p, "w").write(s); os.utime(p, (st.st_atime, st.st_mtime))' "$PL/calls/2026-09-19.csv"
+USAGE_DATA="$PD3" USAGE_CONFIG="$T/cfg-rpull.json" "$B/usage-report" pull > /dev/null 2>&1; rc=$?
+check "$rc:$(test -e "$PD3/$XH/runs/x-shut.json" && echo stale || echo gone):$(grep -c 'Tune vault now' "$PD3/$XH/calls/2026-09-19.csv"):$(grep -c '(confidential)' "$PD3/$XH/calls/2026-09-19.csv")" \
+  "0:gone:0:1" "  the scope made confidential: the dropped run record is deleted and the same-size, same-mtime blanked row is updated"
+check "$(grep -c 'Tune vault now' "$PD3/peer/calls/2026-09-19.csv"):$(grep -c '(confidential)' "$PD3/peer/calls/2026-09-19.csv"):$(cat "$PD3/peer/limits.jsonl")" \
+  "0:1:kept" "  a plain host's pull updates the same-size row (--checksum) and keeps files the source lacks (no --delete)"
+fi
+
+# landing review (round 4): a pulled node's confidential host name fenced in numbers, share and fail-closed render;
+# a non-claude/* dispatch header ends the open run before it; parent folders above unlisted or absolute confidential
+# globs stay here; and overlapping or prefix short fence tokens never hide behind the host's own name
+HD="$T/hdata"; HR="$T/hreports"; mkdir -p "$HD/$XH/calls" "$HD/other-sec-node/calls" "$HD/testmac/calls"
+printf '{"repos": {"harbor": {}}, "scopes": {"s-hidden": {"repos": ["lab/*"], "confidential": true}, "other-sec": {"repos": ["other/*"], "confidential": true}, "s-open": {"repos": ["harbor"]}}}\n' > "$T/frepos-two.json"
+printf '{"shares": [{"project": "harbor", "warn": 10}]}\n' > "$T/cfg-hshare.json"
+for pair in "$XH:s-open-a:30.0" "other-sec-node:s-open-b:20.0" "testmac:s-open-c:10.0"; do
+  h=${pair%%:*}; rest=${pair#*:}; sid=${rest%%:*}; cost=${rest#*:}
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$HD/$h/calls/2026-09-19.csv"
+  printf '2026-09-19,%s,claude-code,%s,Open harbor build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,%s,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-alpha\n' "$h" "$sid" "$cost" >> "$HD/$h/calls/2026-09-19.csv"
+done
+hu() { CLAUDE_REPOS_JSON="$1" USAGE_DATA="$HD" USAGE_LOCAL_REPORTS="$HR" USAGE_PUBLISH= USAGE_CONFIG="$T/cfg-hshare.json" USAGE_NOW=2026-09-20T09:00:00-07:00 "$B/usage-report" "${@:2}"; }
+hu "$T/frepos-two.json" numbers --json > "$T/hn.json"
+hu "$T/frepos-two.json" numbers > "$T/hn.txt"
+hu "$T/frepos-two.json" numbers --json --scope other-sec > "$T/hn-other.json"
+hu "$T/frepos-two.json" numbers --json --scope s-hidden > "$T/hn-own.json"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["by_host"])' "$T/hn.json")" "{'(confidential host)': 50.0, 'testmac': 10.0}" \
+  "numbers: pulled confidential node host names sum under (confidential host), open host kept"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["by_host"])' "$T/hn-other.json")" "{'(confidential host)': 50.0, 'testmac': 10.0}" \
+  "  --scope names no confidential node host in by_host either"
+check "$(cat "$T/hn.json" "$T/hn.txt" "$T/hn-other.json" "$T/hn-own.json" | grep -cE 's-hidden-node|other-sec-node')" "0" \
+  "  no confidential node host in numbers text or JSON"
+hu "$T/frepos-two.json" share --cwd /Users/x/projects/harbor > "$T/hshare.txt"
+has "$T/hshare.txt" "hosts (confidential host), testmac)" "share: pulled confidential node host names fenced in tier_check's line"
+check "$(grep -cE 's-hidden-node|other-sec-node' "$T/hshare.txt")" "0" "  no confidential node host in share"
+hu "$T/ftorn.json" render --day 2026-09-19 > /dev/null
+has "$HR/2026-09-19.md" "hosts: (confidential host))." "a torn registry: render fences every host name too"
+check "$(cat "$HR/2026-09-19.md" "$HR/latest.md" "$HR/latest-line.txt" | grep -cE 's-hidden-node|other-sec-node|Open harbor build')" "0" \
+  "  neither the pulled node host nor the open title in any report file"
+check "$(hu "$T/ftorn.json" numbers --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["by_host"])')" "{'(confidential host)': 60.0}" \
+  "  and numbers fences every host when the registry is torn"
+check "$(hu "$T/ftorn.json" share --cwd /Users/x/projects/harbor)" "" "  and share emits nothing when the registry is torn"
+REGATTA_CONFIG="$T/oconfig" hu "$T/no-repos.json" render --day 2026-09-19 > /dev/null
+has "$HR/2026-09-19.md" "hosts: (confidential host))." "no registry beside the overlay: render fails closed on rows and hosts"
+check "$(cat "$HR/2026-09-19.md" "$HR/latest.md" "$HR/latest-line.txt" | grep -cE 's-hidden-node|other-sec-node|Open harbor build')" "0" \
+  "  neither the pulled node host nor the open title in any report file without a registry beside the overlay"
+check "$(REGATTA_CONFIG="$T/oconfig" hu "$T/no-repos.json" numbers --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["by_host"])')" "{'(confidential host)': 60.0}" \
+  "  and numbers fences every host without a registry beside the overlay"
+check "$(REGATTA_CONFIG="$T/oconfig" hu "$T/no-repos.json" share --cwd /Users/x/projects/harbor)" "" \
+  "  and share emits nothing without a registry beside the overlay"
+# a confidential scope's node folder that does not read: its name is not in the words, so numbers and share fence every
+# host, as the render's fence_rows does (the build review)
+NC="$T/nconfig"; mkdir -p "$NC/regatta" "$NC/wharf-runs/nodes/gs"; cp "$T/config/regatta/projects" "$NC/regatta/projects"
+cp "$T/config/regatta/log-dir" "$NC/regatta/log-dir"   # numbers reads common.LOG_DIR as well as USAGE_DATA
+printf 'gs\n' > "$NC/wharf-runs/nodes/gs/name"; printf 'gs-node\n' > "$NC/wharf-runs/nodes/gs/ssh"; ln -s "$T/nowhere" "$NC/wharf-runs/nodes/gs/scope"
+ND="$T/ndata"; mkdir -p "$ND/gs-agent/calls"
+# qz-sealed, this and the export cases' confidential scope: a scope name is a fence word matched inside any text, and
+# their record rows and Codex threads carry this suite's temp path. Named `zz` until 2026-11-28, they failed on a Linux
+# runner whose temp path held "zz" (plumb-export-red): a fixture's name is one no runner's path is likely to hold
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n2026-09-19,gs-agent,claude-code,s-gs,Open build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,7.0,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-gs\n' > "$ND/gs-agent/calls/2026-09-19.csv"
+printf '{"repos": {"harbor": {}, "lab/vault": {}}, "scopes": {"qz-sealed": {"repos": ["lab/vault"], "confidential": true}}}\n' > "$T/frepos-gs.json"
+nu() { REGATTA_CONFIG="$NC" CLAUDE_REPOS_JSON="$T/frepos-gs.json" USAGE_DATA="$ND" USAGE_LOCAL_REPORTS="$HR" USAGE_PUBLISH= USAGE_CONFIG="$T/cfg-hshare.json" USAGE_NOW=2026-09-20T09:00:00-07:00 "$B/usage-report" "$@"; }
+check "$(nu numbers --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["by_host"])')" "{'(confidential host)': 7.0}" \
+  "numbers: a confidential node folder that does not read fences every host name"
+check "$(nu share --cwd /Users/x/projects/harbor | grep -c gs-agent)" "0" "  and share names no such host"
+
+printf '{"repos": {"app": {}}, "scopes": {"s-open": {"repos": ["app"]}, "s-hidden": {"repos": ["lab/*"], "confidential": true}}}\n' > "$T/frepos-app.json"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-tidy (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== started: claude/n/2026-09-19-tidy, session 11111111-2222-3333-4444-555555555555\n'
+  printf '== Sat Sep 19 10:05:00 PDT 2026 dispatch main (claude-opus-5-5 high) in %s/lab/app\n' "$NP"
+  printf '== claude 101, session 22222222-2222-2222-2222-222222222222, screen run-app-tidy, Remote Control\n'; } > "$XW/2026-09-19-dispatch-start.log"
+XR="$T/frepos-app.json" xr export > /dev/null 2>&1
+check "$(tr '\n' '|' < "$XO/dispatch/2026-09-19-dispatch-start.log" | sed 's/session [0-9a-f-]\{36\}/session <sid>/'):$(grep -c '22222222' "$XO/dispatch/2026-09-19-dispatch-start.log")" \
+  "== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-tidy (claude-opus-5-5 high) in $NP/app|== started: claude/n/2026-09-19-tidy, session <sid>|:0" \
+  "a dispatch --start header on a non-claude/* branch ends the open run before it: its confidential session line stays here"
+rm -f "$XW/2026-09-19-dispatch-start.log"
+
+cat > "$T/xr4.py" <<'PY9'
+import importlib.machinery as m, importlib.util as u, json, os, subprocess, sys
+from pathlib import Path
+UR, T, NP = sys.argv[1:4]
+os.makedirs(NP + "/lab/vault", exist_ok=True)
+os.makedirs(T + "/outside/srv/conf/ledgerx", exist_ok=True)
+os.makedirs(T + "/outside/open", exist_ok=True)
+def load_ur(reg_path):
+    os.environ["CLAUDE_REPOS_JSON"] = reg_path
+    sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+    return mod
+r_rel = T + "/r4-rel.json"
+Path(r_rel).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-hidden": {"repos": ["lab/*"], "confidential": True}}}))
+ur = load_ur(r_rel)
+rok, _ = ur.export_judge("node-x")
+# never "~/projects": the suite runs on the real HOME, and a folder above a glob entry is held only where a match
+# exists under it (entry_holds), so its verdict would read that home's disk
+print([rok(x) for x in ("lab", NP + "/lab", NP, os.path.realpath(NP), "lab/vault", "harbor")])
+r_abs = T + "/r4-abs.json"
+Path(r_abs).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-abs": {"repos": [T + "/outside/srv/conf/*"], "confidential": True}}}))
+ur = load_ur(r_abs)
+rok, _ = ur.export_judge("node-x")
+print([rok(x) for x in (T + "/outside/srv/conf", T + "/outside/srv", T + "/outside", os.path.realpath(T + "/outside/srv"),
+                        T + "/outside/srv/conf/ledgerx", "harbor", T + "/outside/open")])
+r_ov = T + "/r4-ov.json"
+Path(r_ov).write_text(json.dumps({"repos": {"harbor": {}, "lab/a-b": {}, "lab/b-c": {}},
+                                  "scopes": {"s-hidden": {"repos": ["lab/a-b", "lab/b-c"], "confidential": True}}}))
+ur = load_ur(r_ov)
+_, tok = ur.export_judge("node-a-b")
+print(tok("fix node-a-b"), tok("fix node-a-b-c"))
+r_pre = T + "/r4-pre.json"
+Path(r_pre).write_text(json.dumps({"repos": {"harbor": {}, "lab/a": {}, "lab/a-b": {}},
+                                   "scopes": {"s-hidden": {"repos": ["lab/a", "lab/a-b"], "confidential": True}}}))
+code = ("import importlib.machinery as m, importlib.util as u, sys; "
+        "sp = u.spec_from_loader('ur', m.SourceFileLoader('ur', sys.argv[1])); mod = u.module_from_spec(sp); sp.loader.exec_module(mod); "
+        "_, tok = mod.export_judge('node-a'); print(tok('fix node-a'), tok('fix node-a-b'))")
+seeds = {subprocess.check_output([sys.executable, "-c", code, UR],
+         env=dict(os.environ, CLAUDE_REPOS_JSON=r_pre, PYTHONHASHSEED=str(s)), text=True).strip() for s in range(6)}
+print(sorted(seeds))
+PY9
+out_r4=$(python3 "$T/xr4.py" "$B/usage-report" "$T" "$NP" 2>&1)
+check "$(echo "$out_r4" | sed -n 1p)" "[False, False, False, False, False, True]" \
+  "export_judge repo_ok: parent and group folders above an unlisted confidential glob stay here"
+check "$(echo "$out_r4" | sed -n 2p)" "[False, False, False, False, False, True, True]" \
+  "  …and above an absolute confidential glob outside the projects folder (both normpath and realpath)"
+check "$(echo "$out_r4" | sed -n 3p)" "True False" \
+  "fence_spans: overlapping hyphenated short tokens (a-b and b-c) are not masked by the host's own name"
+check "$(echo "$out_r4" | sed -n 4p)" "['True False']" \
+  "  …nor a longer short token sharing a prefix with another (a and a-b), under any hash seed"
+
+# the finish review: two runs of one topic in two repos share a log and a branch; once a refused header names the
+# branch, no later started line of the open run leaves (either run's)
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-twin (claude-opus-5-5 high) in %s/lab/app\n' "$NP"
+  printf '== Sat Sep 19 10:00:01 PDT 2026 dispatch claude/n/2026-09-19-twin (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== started: claude/n/2026-09-19-twin, session aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n'
+  printf '== started: claude/n/2026-09-19-twin, session 11111111-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-twin.log"
+XR="$T/frepos-app.json" xr export > /dev/null 2>&1
+check "$(grep -c 'aaaaaaaa' "$XO/dispatch/2026-09-19-dispatch-twin.log"):$(grep -c '11111111' "$XO/dispatch/2026-09-19-dispatch-twin.log")" "0:0" \
+  "a refused run of the same branch in the same log: neither started line leaves the node"
+rm -f "$XW/2026-09-19-dispatch-twin.log"
+# a coin line names no branch: in a log that holds a refused run of another branch of the topic, it stays here, and
+# so does the rest of its block: the started line would leave under the header's pre-coin model
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-18-coin (claude-opus-5-5 high) in %s/lab/app\n' "$NP"
+  printf '== Sat Sep 19 10:00:01 PDT 2026 dispatch claude/n/2026-09-19-coin (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== builder coin: gpt-high:3 — gpt-5.5 high\n'
+  printf '== started: claude/n/2026-09-19-coin, session 11111111-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-coin.log"
+XR="$T/frepos-app.json" xr export > /dev/null 2>&1
+check "$(grep -c 'builder coin' "$XO/dispatch/2026-09-19-dispatch-coin.log"):$(grep -c '11111111' "$XO/dispatch/2026-09-19-dispatch-coin.log"):$(grep -c '2026-09-19-coin (claude' "$XO/dispatch/2026-09-19-dispatch-coin.log")" "0:0:1" \
+  "  a coin line under an open run, in a log holding a refused run: it and the rest of its run stay here (D3-A); its header leaves"
+rm -f "$XW/2026-09-19-dispatch-coin.log"
+
+# a day CSV that does not parse this tick keeps its last exported copy (the pull's --delete would drop it too)
+XD6="$T/xdata6"; mkdir -p "$XD6/$XH/calls"
+for d in 2026-09-18 2026-09-19; do
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD6/$XH/calls/$d.csv"
+  printf '%s,%s,claude-code,x-%s,Open build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-alpha\n' "$d" "$XH" "$d" "$d" "$d" "$d" >> "$XD6/$XH/calls/$d.csv"
+done
+x6() { CLAUDE_REPOS_JSON="$T/no-repos.json" USAGE_HOST=$XH USAGE_DATA="$XD6" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+x6 > /dev/null 2>&1
+check "$(ls "$XD6/export/$XH/calls" | tr '\n' ' ')" "2026-09-18.csv 2026-09-19.csv " "export: both day files out"
+printf '\377\376 not utf-8\n' >> "$XD6/$XH/calls/2026-09-18.csv"
+x6 > "$T/x6.out" 2>&1
+check "$(ls "$XD6/export/$XH/calls" | tr '\n' ' '):$(grep -c 'x-2026-09-18' "$XD6/export/$XH/calls/2026-09-18.csv")" "2026-09-18.csv 2026-09-19.csv :1" \
+  "  a day that no longer parses keeps its last exported copy"
+has "$T/x6.out" "1 day file(s) did not parse here: 2026-09-18.csv" "  …and the export says so"
+has "$T/x6.out" "their last exported copies were judged again: calls/2026-09-18.csv" "  …and that its exported copy was judged again"
+
+# entry_holds: a folder above a confidential `*/name` entry is held only where a folder the glob matches exists
+cat > "$T/xr5.py" <<'PY10'
+import importlib.machinery as m, importlib.util as u, json, os, sys
+from pathlib import Path
+UR, T, NP = sys.argv[1:4]
+r = T + "/r5.json"
+Path(r).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-c": {"repos": ["*/secret"], "confidential": True}}}))
+os.environ["CLAUDE_REPOS_JSON"] = r
+def judge():
+    sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+    return mod.export_judge("node-x")[0]
+os.makedirs(NP + "/harbor", exist_ok=True)
+rok = judge()
+print(rok("harbor"), rok("grp/other"))
+os.makedirs(NP + "/grp/secret", exist_ok=True)
+rok = judge()
+print(rok("harbor"), rok("grp"), rok("grp/secret"))
+# the core's rule spans folders (`*` over `a/b`), and a dot folder counts: every folder above a match is held
+os.makedirs(NP + "/deep/b/secret", exist_ok=True)
+os.makedirs(NP + "/dot/.x/secret", exist_ok=True)
+rok = judge()
+print(rok("deep"), rok("deep/b"), rok("dot"), rok("dot/.x"), rok("harbor"))
+# another user's home stays absolute (project_of), so an absolute confidential glob over it still refuses it
+Path(r).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"sec": {"repos": ["/home/builder-x/projects/acme-*"], "confidential": True}}}))
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+key = mod.project_of("/home/builder-x/projects/acme-x/.claude/worktrees/t")
+print(key, mod.export_judge("node-x")[0](key))
+PY10
+out_r5=$(python3 "$T/xr5.py" "$B/usage-report" "$T" "$NP" 2>&1)
+check "$(echo "$out_r5" | sed -n 1p)" "True True" "entry_holds: a \`*/secret\` entry with no such folder fences no top-level open repo"
+check "$(echo "$out_r5" | sed -n 2p)" "True False False" "  …and a folder above a real match (grp/secret) is held, the match itself refused"
+check "$(echo "$out_r5" | sed -n 3p)" "False False False False True" "  …a folder above a deeper match (\`*\` spans folders) or under a dot folder is held too"
+check "$(echo "$out_r5" | sed -n 4p)" "/home/builder-x/projects/acme-x False" "project_of: another user's home stays absolute, and its absolute confidential glob refuses it"
+
+# holds() by the landing review's shapes (D2-B): a `**` entry's own folder, a linked folder, a nested checkout, a
+# checkout's own .git and worktrees, a link loop, the walk's budget and its pruning
+cat > "$T/xr6.py" <<'PY11'
+import importlib.machinery as m, importlib.util as u, json, os, sys
+from pathlib import Path
+UR, T, NP = sys.argv[1:4]
+r = T + "/r6.json"
+os.environ["CLAUDE_REPOS_JSON"] = r
+def judge(*entries):
+    Path(r).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-c": {"repos": list(entries), "confidential": True}}}))
+    sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+    return mod.export_judge("node-x")[0]
+def mk(*ps):
+    for q in ps:
+        os.makedirs(os.path.join(NP, q), exist_ok=True)
+mk("harbor", "acme6")
+rok = judge("acme6/**", "zed6/**")
+print(rok("acme6"), rok("zed6"), rok("harbor"))
+mk("lab6"); os.makedirs(T + "/elsewhere6/secret6", exist_ok=True)
+os.symlink(T + "/elsewhere6", NP + "/lab6/link")
+rok = judge("lab6/*/secret6")
+print(rok("lab6"), rok("harbor"))
+mk("grp6/app/.git", "grp6/app/secret6", "nest6/b/.git", "nest6/b/secret7")
+rok = judge("g*/*/secret6", "*/secret7")
+print(rok("grp6"), rok("nest6"), rok("nest6/b"), rok("harbor"))
+mk("own6/.git/hooks6", "own6/.claude/worktrees/t/hooks6")
+os.symlink(NP + "/own6", NP + "/own6/loop")
+rok = judge("*/hooks6")
+print(rok("own6"), rok("harbor"))
+mk("wide6/a", "wide6/b", "wide6/c")
+os.environ["USAGE_WALK_MAX"] = "2"
+rok = judge("*/none6")
+print(rok("wide6"))
+rok = judge("acme-*/x")
+print(rok("wide6"))
+os.environ.pop("USAGE_WALK_MAX")
+rok = judge("*/none6")
+print(rok("wide6"))
+PY11
+out_r6=$(python3 "$T/xr6.py" "$B/usage-report" "$T" "$NP" 2>&1)
+check "$(echo "$out_r6" | sed -n 1p)" "False False True" "holds: a \`**\` entry's own folder is held, empty or absent; an open repo beside it is not"
+check "$(echo "$out_r6" | sed -n 2p)" "False True" "  …a match under a linked folder holds the folder above the link"
+check "$(echo "$out_r6" | sed -n 3p)" "False False False True" "  …a match inside a nested checkout holds the folders above it"
+check "$(echo "$out_r6" | sed -n 4p)" "True True" "  …a checkout's own .git and .claude/worktrees match nothing, and a link loop ends"
+check "$(echo "$out_r6" | sed -n 5p)" "False" "  …a walk past its budget holds the entry (fails closed)"
+check "$(echo "$out_r6" | sed -n 6p)" "True" "  …a folder no match could lie under is not walked, so the budget never holds it"
+check "$(echo "$out_r6" | sed -n 7p)" "True" "  …and the same folder under the default budget, with no match, stays open"
+
+# project_of: this HOME is replaced only as a whole folder; a sibling user's (`<home>-b`) stays absolute
+cat > "$T/xr7.py" <<'PY12'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+UR, T = sys.argv[1:3]
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+mod.HOME = Path(T + "/seat")
+print(mod.project_of(T + "/seat-b/projects/acme-x") == T + "/seat-b/projects/acme-x", mod.project_of(T + "/seat/lab/x") == "~" + "/lab/x")
+PY12
+check "$(python3 "$T/xr7.py" "$B/usage-report" "$T" 2>&1)" "True True" "project_of: a sibling user's folder stays absolute; this HOME's reads ~"
+
+echo "numbers — review economy weekly signal (docs/review-economy-2026-11-10.md S3)"
+RED="$T/rev-econ-data"; mkdir -p "$RED/testmac/calls"
+RER="$T/rev-econ-repo"; git init -q -b main "$RER"
+mkdir -p "$RER/src" "$RER/docs"
+# Before the window: two traps; in it, two new ones and an old one re-dated (a recurrence), so 3, 1 from review
+cat > "$RER/AGENTS.md" <<'EOF'
+# regatta
+
+## Traps
+
+- **Old trap** (2026-08-01): before the window.
+- **Amended trap** (2026-09-01): seen once.
+EOF
+GIT_AUTHOR_DATE="2026-09-10T10:00:00Z" GIT_COMMITTER_DATE="2026-09-10T10:00:00Z" \
+  git -C "$RER" add AGENTS.md && \
+  GIT_AUTHOR_DATE="2026-09-10T10:00:00Z" GIT_COMMITTER_DATE="2026-09-10T10:00:00Z" \
+  git -C "$RER" commit -qm "Rules: first traps"
+cat > "$RER/AGENTS.md" <<'EOF'
+# regatta
+
+## Traps
+
+- **Old trap** (2026-08-01): before the window.
+- **Amended trap** (2026-09-01): seen once. Seen again in a run (2026-09-20).
+- **Landing trap** (2026-09-18): caught in the landing review of s1.
+- **Runtime trap** (2026-09-19): hit in production, no review mentioned.
+EOF
+printf 'a = 1\nb = 2\n' > "$RER/src/app.py"
+GIT_AUTHOR_DATE="2026-09-17T10:00:00Z" GIT_COMMITTER_DATE="2026-09-17T10:00:00Z" \
+  git -C "$RER" add AGENTS.md src/app.py && \
+  GIT_AUTHOR_DATE="2026-09-17T10:00:00Z" GIT_COMMITTER_DATE="2026-09-17T10:00:00Z" \
+  git -C "$RER" commit -qm "App: initial"
+# Same-PR rebase commit sharing %ct ("Review fixes"): neither inflates landed_prs nor counts as a later-PR fix
+printf 'a = 2\nb = 2\n' > "$RER/src/app.py"
+GIT_AUTHOR_DATE="2026-09-17T09:55:00Z" GIT_COMMITTER_DATE="2026-09-17T10:00:00Z" \
+  git -C "$RER" commit -qam "Review fixes"
+# A later PR fixing line 1 of src/app.py introduced by the first PR (>10m committer margin)
+printf 'a = 10\nb = 2\n' > "$RER/src/app.py"
+GIT_AUTHOR_DATE="2026-09-18T12:00:00Z" GIT_COMMITTER_DATE="2026-09-18T12:00:00Z" \
+  git -C "$RER" commit -qam "App: fix off-by-one in a"
+# A third landed PR touching prose only (not a code fix, even with (#103) in prose)
+printf '# note\n' > "$RER/docs/note.md"
+git -C "$RER" add docs/note.md
+GIT_AUTHOR_DATE="2026-09-19T12:00:00Z" GIT_COMMITTER_DATE="2026-09-19T12:00:00Z" \
+  git -C "$RER" commit -qm "Docs: fix typo (#103)"
+
+# Stub gh for scheduled check.yml runs
+GH_STUB="$T/gh-stub"
+cat > "$GH_STUB" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "run" ] && [ "$2" = "list" ]; then
+  cat <<'JSON'
+[
+  {"databaseId": 901, "createdAt": "2026-09-18T09:17:00Z", "conclusion": "success", "headSha": "aaa", "displayTitle": "check"},
+  {"databaseId": 902, "createdAt": "2026-09-19T09:17:00Z", "conclusion": "failure", "headSha": "bbb", "displayTitle": "check"},
+  {"databaseId": 899, "createdAt": "2026-09-01T09:17:00Z", "conclusion": "failure", "headSha": "old", "displayTitle": "check"}
+]
+JSON
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "view" ] && [ "$3" = "902" ]; then
+  cat <<'JSON'
+{"jobs": [{"name": "nightly (1)", "conclusion": "failure", "steps": [{"name": "nightly helm", "conclusion": "failure"}, {"name": "nightly keel", "conclusion": "success"}]}]}
+JSON
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$GH_STUB"
+
+# Write build-review.jsonl and calls CSV in the 7-day window (2026-09-16 .. 2026-09-22 for USAGE_NOW=2026-09-23)
+python3 - "$RED/testmac" <<'PY'
+import datetime as dt, json, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+t_in = int(dt.datetime.fromisoformat("2026-09-18T15:00:00+00:00").timestamp())
+f_r1 = (
+    "src/app.py:1 — [S1] crashes on zero\n"
+    "verdict: WRONG\n"
+    "class: A\n"
+    "evidence: traced\n\n"
+    "src/app.py:2 — [S2] pre-existing issue on main\n"
+    "verdict: OK-BUT\n"
+    "evidence: main already has this behaviour before the branch\n"
+)
+f_r2 = (
+    "src/app.py:1 — [S2] edge case\n"
+    "verdict: WRONG\n"
+    "class: A\n"
+    "evidence: traced\n"
+)
+f_r3 = (
+    "src/app.py:2 — [S2] third round A-class\n"
+    "verdict: WRONG\n"
+    "class: A\n"
+    "evidence: traced\n\n"
+    "src/app.py:9 — [S1] unverified theory without evidence\n"
+    "verdict: WRONG\n"
+    "class: A\n"
+    "evidence: none\n"
+)
+f_unconfirmed_a = (
+    "src/app.py:10 — [S1] theory on main\n"
+    "verdict: WRONG\n"
+    "class: A\n"
+    "evidence: none\n"
+    "fix: x\n"
+)
+recs = [
+    {
+        "project": "regatta", "branch": "claude/testmac/2026-09-18-b1", "session": "s1",
+        "started": t_in - 600, "ended": t_in, "outcome": "clean",
+        "rounds": [
+            {"round": 1, "raised": 2, "found": 1, "fixed": 1, "findings": f_r1, "classes": {"A": 2}},
+            {"round": 2, "raised": 1, "found": 1, "fixed": 1, "findings": f_r2, "classes": {"A": 1}},
+            {"round": 3, "raised": 2, "found": 1, "fixed": 1, "findings": f_r3},
+        ],
+    },
+    {
+        "project": "regatta", "branch": "claude/testmac/2026-09-18-b1", "session": "s2",
+        "phase": "finish", "started": t_in + 100, "ended": t_in + 400, "outcome": "cap",
+        "rounds": [{"round": 1, "raised": 1, "found": 1, "fixed": 0, "findings": f_unconfirmed_a, "classes": {"B": 1}}],
+    },
+    {
+        "project": "regatta", "branch": "claude/testmac/2026-09-19-b2", "session": "s3",
+        "phase": "finish", "started": t_in + 500, "ended": t_in + 800, "outcome": "fixed-at-cap",
+        "rounds": [{"round": 1, "raised": 1, "found": 1, "fixed": 1, "classes": {"A": 1}}],
+    },
+]
+(d / "build-review.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+(d / "calls" / "2026-09-18.csv").write_text(
+    "host,session,title,project,branch,model,effort,skill,agent,entry,source,account,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last\n"
+    "testmac,s1,Build b1,regatta,claude/testmac/2026-09-18-b1,claude-opus-4-7,high,,reviewer,cli,cc,max,1,100,50,0,0,0,0,0,6.00,2026-09-18T14:00:00Z,2026-09-18T14:05:00Z\n"
+    "testmac,s3,Finish b2,regatta,claude/testmac/2026-09-19-b2,claude-opus-4-7,high,code-review,general-purpose,cli,cc,max,1,100,50,0,0,0,0,0,4.00,2026-09-19T14:00:00Z,2026-09-19T14:05:00Z\n"
+    "testmac,s9,Main work,regatta,claude/testmac/2026-09-18-b1,claude-opus-4-7,high,,main,cli,cc,max,1,100,50,0,0,0,0,0,10.00,2026-09-18T14:10:00Z,2026-09-18T14:20:00Z\n"
+)
+PY
+re_json=$(USAGE_DATA="$RED" USAGE_REPO="$RER" USAGE_GH="$GH_STUB" USAGE_NOW=2026-09-23T08:00:00+00:00 "$B/usage-report" numbers --json --economy)
+check "$(printf '%s' "$re_json" | python3 -c 'import json,sys; r=json.load(sys.stdin)["review_economy"]; print(r["escapes"]["main_ok_but"], r["escapes"]["later_pr_fixes"]["fixes"], r["escapes"]["later_pr_fixes"]["landed_prs"], r["escapes"]["traps_added"]["total"], r["escapes"]["traps_added"]["from_review"], r["escapes"]["nightlies"]["red"], r["escapes"]["nightlies"]["total"], r["escapes"]["nightlies"]["causes"], r["a_by_round"]["r1"], r["a_by_round"]["r2"], r["a_by_round"]["r3+"], r["caps"]["finish_caps"], r["caps"]["finish_loops"], r["caps"]["fixed_at_cap"], r["spend_per_branch"]["branches"], r["spend_per_branch"]["usd"], r["spend_per_branch"]["per_branch_usd"])')" \
+  "1 1 3 3 1 1 2 {'nightly helm': 1} 3 1 1 1 2 1 2 10.0 5.0" \
+  "numbers --json: review_economy has G4's 4 escapes, A-class by round (r1, r2, r3+), caps into a fix round, and review spend a branch"
+re_txt=$(USAGE_DATA="$RED" USAGE_REPO="$RER" USAGE_GH="$GH_STUB" USAGE_NOW=2026-09-23T08:00:00+00:00 "$B/usage-report" numbers)
+printf '%s\n' "$re_txt" > "$T/re-numbers.txt"
+has "$T/re-numbers.txt" 'Review economy (last 7 days): escapes — 1/3 PR(s) reworking a landed PR'"'"'s lines (upper bound, 33.3 per 100), 1 "main already has" OK-BUT, 3 Trap(s) added or re-dated on main (1 from review), red nightlies 1/2 (nightly helm 1); A-class by round r1 3, r2 1, r3+ 1; caps into a fix round 1/2 (50%, 1 fixed-at-cap); review spend $5.00' \
+  "numbers text: prints the weekly review-economy line"
+re_norepo=$(USAGE_DATA="$RED" USAGE_REPO="" USAGE_GH="$GH_STUB" USAGE_NOW=2026-09-23T08:00:00+00:00 "$B/usage-report" numbers --json --economy)
+check "$(printf '%s' "$re_norepo" | python3 -c 'import json,sys; print(json.load(sys.stdin)["review_economy"]["escapes"]["nightlies"]["measured"])')" \
+  "False" \
+  "USAGE_REPO=\"\" skips gh nightlies query (measured False)"
+re_plain=$(USAGE_DATA="$RED" USAGE_REPO="$RER" USAGE_GH="$GH_STUB" USAGE_NOW=2026-09-23T08:00:00+00:00 "$B/usage-report" numbers --json)
+check "$(printf '%s' "$re_plain" | python3 -c 'import json,sys; print(json.load(sys.stdin)["review_economy"])')" \
+  "None" \
+  "numbers --json without --economy reads no main history or gh (lighthouse's ops gives the call 10 s)"
+check "$(python3 - "$B/usage-report" "$T" <<'PYR2'
+import json, pathlib, subprocess, sys
+from importlib.machinery import SourceFileLoader
+ur = SourceFileLoader("ur", sys.argv[1]).load_module()
+t = pathlib.Path(sys.argv[2])
+
+# 1. Pure insertion hunk (on == 0) + multiple fix commits per PR group
+rp = t / "re-pure"
+rp.mkdir(parents=True, exist_ok=True)
+subprocess.run(["git", "init", "-q", str(rp)], check=True)
+subprocess.run(["git", "-C", str(rp), "config", "user.email", "t@t"], check=True)
+subprocess.run(["git", "-C", str(rp), "config", "user.name", "T"], check=True)
+(rp / "app.py").write_text("a = 1\nb = 2\nc = 3\n")
+subprocess.run(["git", "-C", str(rp), "add", "app.py"], check=True)
+subprocess.run(["git", "-C", str(rp), "commit", "-q", "-m", "feat: init", "--date", "@1762700000 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762700000 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+(rp / "app.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
+subprocess.run(["git", "-C", str(rp), "commit", "-qam", "fix: append line 4", "--date", "@1762703600 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762703600 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+r_pure = ur._later_pr_fixes(rp, "HEAD", 1762690000, 1762710000)
+(rp / "app.py").write_text("a = 10\nb = 2\nc = 3\nd = 4\n")
+subprocess.run(["git", "-C", str(rp), "commit", "-qam", "fix: change line 1", "--date", "@1762707200 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762707200 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+(rp / "app.py").write_text("a = 10\nb = 20\nc = 3\nd = 4\n")
+subprocess.run(["git", "-C", str(rp), "commit", "-qam", "fix: second fix in same PR", "--date", "@1762707200 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762707200 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+r_two = ur._later_pr_fixes(rp, "HEAD", 1762690000, 1762710000)
+# a subject that never says "fix" still reworks a line an earlier PR wrote (curated subjects say what changed)
+(rp / "app.py").write_text("a = 11\nb = 20\nc = 3\nd = 4\n")
+subprocess.run(["git", "-C", str(rp), "commit", "-qam", "wharf: the fix round lands", "--date", "@1762708000 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762708000 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+r_noun = ur._later_pr_fixes(rp, "HEAD", 1762690000, 1762710000)
+# a PR landed before the window is still a landed PR: its rework inside the window counts (the time blame reads)
+r_before = ur._later_pr_fixes(rp, "HEAD", 1762707100, 1762710000)
+# the old lines of a deleted file stay its own; an added file has none; each diff --git starts afresh
+dl = ur._diff_old_lines("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -5,0 +6 @@\n+x\n"
+                        "diff --git a/b.py b/b.py\n--- a/b.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-y\n-z\n"
+                        "diff --git a/c.py b/c.py\n--- /dev/null\n+++ b/c.py\n@@ -0,0 +1 @@\n+w\n"
+                        "diff --git a/d.md b/d.md\n--- a/d.md\n+++ b/d.md\n@@ -1 +1 @@\n-q\n+r\n")
+dl = sorted((k, sorted(v)) for k, v in dl.items())
+# a git that times out costs the figure ("unmeasured"), never the whole numbers run
+real_run = ur.subprocess.run
+def slow(*a, **k):
+    raise ur.subprocess.TimeoutExpired(a[0] if a else "git", 10)
+ur.subprocess.run = slow
+r_slow = ur._later_pr_fixes(rp, "HEAD", 1762690000, 1762710000), ur._main_ref(rp), ur._traps_added(rp, "HEAD", "2026-09-16", "2026-09-22", 1, 2)
+ur.subprocess.run = real_run
+# only the read of the base fails: no figure, never every trap counted new
+real_git = ur._git
+def base_fails(repo, *args, **k):
+    if args[:1] == ("show",) and args[1].endswith(":AGENTS.md") and not args[1].startswith(head):
+        return None
+    return real_git(repo, *args, **k)
+head = real_git(rp, "rev-parse", "HEAD").strip()
+(rp / "AGENTS.md").write_text("## Traps\n\n- **One** (2026-09-01): x.\n")
+subprocess.run(["git", "-C", str(rp), "add", "AGENTS.md"], check=True)
+subprocess.run(["git", "-C", str(rp), "commit", "-qm", "Rules: one trap", "--date", "@1762708500 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762708500 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+(rp / "AGENTS.md").write_text("## Traps\n\n- **One** (2026-09-01): x.\n- **Two** (2026-09-02): y.\n")
+subprocess.run(["git", "-C", str(rp), "commit", "-qam", "Rules: two traps", "--date", "@1762709500 +0000"],
+               env={"GIT_COMMITTER_DATE": "@1762709500 +0000", "PATH": "/usr/bin:/bin:/usr/local/bin"}, check=True)
+head = real_git(rp, "rev-parse", "HEAD").strip()
+t_ok = ur._traps_added(rp, "HEAD", "2026-09-01", "2026-09-30", 1762709000, 1762710000)
+ur._git = base_fails
+t_base = ur._traps_added(rp, "HEAD", "2026-09-01", "2026-09-30", 1762709000, 1762710000)
+ur._git = real_git
+
+# 2. Paired sibling-repo branches (sibling and regatta) in spend_per_branch
+dp = t / "re-pair"
+(dp / "m1").mkdir(parents=True, exist_ok=True)
+t_in = int(ur.dt.datetime.fromisoformat("2026-09-18T15:00:00+00:00").timestamp())
+(dp / "m1" / "build-review.jsonl").write_text(
+    json.dumps({"project": "sibling", "branch": "claude/mac/2026-09-18-pair", "session": "s1", "started": t_in - 100, "ended": t_in, "outcome": "clean", "rounds": []}) + "\n" +
+    json.dumps({"project": "regatta", "branch": "claude/mac/2026-09-18-pair", "session": "s2", "started": t_in - 100, "ended": t_in, "outcome": "clean", "rounds": []}) + "\n"
+)
+rows = [
+    {"project": "sibling", "branch": "claude/mac/2026-09-18-pair", "agent": "reviewer", "skill": "", "cost": 10.0},
+    {"project": "regatta", "branch": "claude/mac/2026-09-18-pair", "agent": "reviewer", "skill": "", "cost": 14.0},
+]
+c = {"data": dp, "tz_now": ur.dt.datetime.fromisoformat("2026-09-23T08:00:00+00:00")}
+import os
+os.environ["USAGE_REPO"] = ""
+sp = ur.review_economy(c, rows, "2026-09-16", "2026-09-22")["spend_per_branch"]
+
+# 3. Backticked header with no blank line in _split_verifier_blocks
+bks = ur._split_verifier_blocks(
+    "`src/a.py:1` — [S2] first\nverdict: OK-BUT\nclass: C\nevidence: e1\nfix: f1\n"
+    "`src/b.py:2` — [S2] second\nverdict: WRONG\nclass: A\nevidence: none\nfix: f2\n"
+)
+# a WRONG the verifier could not evidence, demoted to OK-BUT, is a theory: no "main already has" escape
+dm = t / "re-demoted"
+(dm / "m1").mkdir(parents=True, exist_ok=True)
+(dm / "m1" / "build-review.jsonl").write_text(json.dumps({
+    "project": "regatta", "branch": "claude/mac/2026-09-18-dm", "session": "s1", "started": t_in - 100, "ended": t_in,
+    "outcome": "clean", "rounds": [{"round": 1, "findings":
+        "x.py:3 — [S1] pre-existing race\nverdict: WRONG\nclass: A\nevidence: none (a theory)\n\n"
+        "y.py:4 — [S2] main already has it\nverdict: OK-BUT\nclass: B\nevidence: read main\n"}]}) + "\n")
+dmo = ur.review_economy({"data": dm, "tz_now": c["tz_now"]}, [], "2026-09-16", "2026-09-22")["escapes"]["main_ok_but"]
+print(r_pure, r_two, r_noun, r_before, dl, dmo, r_slow, t_ok, t_base, (sp["branches"], sp["usd"], sp["per_branch_usd"]), [(w, cl) for w, cl, _ in bks])
+PYR2
+)" "(0, 2, 0.0, True, False) (1, 3, 33.3, True, False) (2, 4, 50.0, True, False) (2, 2, 100.0, True, False) [('b.py', [1, 2])] 1 ((0, 0, 0.0, False, False), None, (0, 0, 0, 0, False)) (1, 0, 1, 0, True) (0, 0, 0, 0, False) (2, 24.0, 12.0) [('OK-BUT', 'C'), ('OK-BUT', 'A')]" \
+  "review fixes: pure insertion no rework, 1 per PR group, rework whatever the subject, a PR landed before the window, a deleted file's own lines, a demoted WRONG no escape, a timed-out git unmeasured, a failed base read no trap figure, paired (project, branch) spend, and backticked block boundary"
+
+# finish-two-phase S1: a loop that ended reviewed (its check owed) and one `build-review checked` completed, by their
+# last lines: the caps' counts, and the line says them only once there is one
+check "$(python3 - "$B/usage-report" "$T" <<'PYRV'
+import json, pathlib, sys
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("ur_rv", sys.argv[1])
+ur = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur_rv", loader))
+loader.exec_module(ur)
+d = pathlib.Path(sys.argv[2]) / "re-reviewed" / "m1"
+d.mkdir(parents=True, exist_ok=True)
+t = int(ur.dt.datetime.fromisoformat("2026-09-18T15:00:00+00:00").timestamp())
+rec = lambda **k: json.dumps(dict({"project": "regatta", "branch": "claude/mac/2026-09-18-rv", "started": t - 100,
+                                   "rounds": [{"round": 1, "found": 0}]}, **k))
+(d / "build-review.jsonl").write_text("\n".join([
+    rec(session="f1", phase="finish", ended=t, outcome="reviewed"),                     # still owed
+    rec(session="f2", phase="finish", ended=t, outcome="reviewed"),                     # then checked: its last line clean
+    rec(session="f2", phase="finish", ended=t, outcome="clean", checked={"at": t + 50, "tip": "a" * 40, "by": ""}),
+    rec(session="b1", ended=t, outcome="reviewed"),
+    rec(session="b2", ended=t, outcome="clean")]) + "\n")
+import os
+os.environ["USAGE_REPO"] = ""
+c = {"data": d.parent, "tz_now": ur.dt.datetime.fromisoformat("2026-09-23T08:00:00+00:00")}
+rev = ur.review_economy(c, [], "2026-09-16", "2026-09-22")
+cp = rev["caps"]
+line = ur.review_economy_line(rev)
+quiet = dict(rev, caps=dict(cp, finish_reviewed=0, build_reviewed=0, checked=0))
+print(cp["finish_reviewed"], cp["build_reviewed"], cp["checked"], cp["finish_loops"],
+      "2 still reviewed (check owed), 1 checked to clean)" in line, "reviewed" not in ur.review_economy_line(quiet))
+PYRV
+)" "1 1 1 2 True True" \
+  "review economy: a loop still reviewed per phase, one checked to clean by its last line, said only when there is one"
+
+# the build review's fixes to the export (round 1)
+# a coin line the text test refuses (a fence word in its arm) ends its block too: the started line would leave under
+# the header's pre-coin model
+printf '{"repos": {"app": {}, "lab/gpt": {}}, "scopes": {"s-hidden": {"repos": ["lab/*"], "confidential": true}}}\n' > "$T/frepos-gpt.json"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-word (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== builder coin: gpt-high:3 — gpt-5.5 high\n'
+  printf '== started: claude/n/2026-09-19-word, session 11111111-2222-3333-4444-555555555555\n'; } > "$XW/2026-09-19-dispatch-word.log"
+XR="$T/frepos-gpt.json" xr export > /dev/null 2>&1
+check "$(grep -c 'builder coin' "$XO/dispatch/2026-09-19-dispatch-word.log"):$(grep -c '11111111' "$XO/dispatch/2026-09-19-dispatch-word.log"):$(grep -c 'dispatch claude' "$XO/dispatch/2026-09-19-dispatch-word.log")" "0:0:1" \
+  "export: a coin line holding a fence word stays here, and so does the rest of its run; its header leaves"
+rm -f "$XW/2026-09-19-dispatch-word.log"
+# an open run's exit line leaves (trim reads a run's end from it); in a log holding a refused run it stays (it names no branch)
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-ends (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== started: claude/n/2026-09-19-ends, session 11111111-2222-3333-4444-555555555555\n'
+  printf '== exit 0 at Sat Sep 19 10:30:00 PDT 2026\n'; } > "$XW/2026-09-19-dispatch-ends.log"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-18-twin2 (claude-opus-5-5 high) in %s/lab/app\n' "$NP"
+  printf '== Sat Sep 19 10:00:01 PDT 2026 dispatch claude/n/2026-09-19-twin2 (claude-opus-5-5 high) in %s/app\n' "$NP"
+  printf '== started: claude/n/2026-09-19-twin2, session 11111111-2222-3333-4444-555555555555\n'
+  printf '== exit 0 at Sat Sep 19 10:30:00 PDT 2026\n'; } > "$XW/2026-09-19-dispatch-twin2.log"
+XR="$T/frepos-app.json" xr export > /dev/null 2>&1
+check "$(grep -c '== exit 0 at' "$XO/dispatch/2026-09-19-dispatch-ends.log"):$(grep -c '== exit 0 at' "$XO/dispatch/2026-09-19-dispatch-twin2.log")" "1:0" \
+  "  an open run's exit line leaves; beside a refused run it stays here"
+rm -f "$XW/2026-09-19-dispatch-ends.log" "$XW/2026-09-19-dispatch-twin2.log"
+# a run record's end leaves with it (overhead reads a build's stop from it)
+python3 -c 'import json,sys; json.dump({"session": "x-end", "repo": sys.argv[2] + "/harbor", "started": 1790000000, "ended": 1790003600, "pid": 1}, open(sys.argv[1] + "/run-seed-runs/x-end.json", "w"))' "$XW" "$NP"
+xr export > /dev/null 2>&1
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ended"))' "$XO/runs/x-end.json" 2>&1)" "1790003600" "  a run record's ended leaves with it"
+# a source that does not read keeps its last exported copy (the pull's --delete would drop it on the Mac too)
+check "$(grep -c x-open "$XO/builder-rotation.jsonl")" "1" "  (before: the builder rows exported)"
+chmod 000 "$XW/builder-rotation.jsonl" "$XW/run-seed-runs/x-end.json"
+if [ -r "$XW/builder-rotation.jsonl" ]; then echo "  skip  an unreadable source (this user reads every file)"
+else
+  xr export > "$T/x8.out" 2>&1
+  check "$(grep -c x-open "$XO/builder-rotation.jsonl"):$(ls "$XO/runs" | grep -c x-end.json)" "1:1" "  a rotation file and a run record that do not read keep their last exported copies"
+  has "$T/x8.out" "2 file(s) did not read here; their last exported copies were judged again" "  …and the export says so"
+fi
+chmod 644 "$XW/builder-rotation.jsonl" "$XW/run-seed-runs/x-end.json"; rm -f "$XW/run-seed-runs/x-end.json"
+# days this host no longer holds: older than its oldest stay exported; with no day file at all, every one stays
+XD7="$T/xdata7"; mkdir -p "$XD7/$XH/calls"
+for d in 2026-09-17 2026-09-18 2026-09-19; do
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD7/$XH/calls/$d.csv"
+  printf '%s,%s,claude-code,x-%s,Open build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-alpha\n' "$d" "$XH" "$d" "$d" "$d" "$d" >> "$XD7/$XH/calls/$d.csv"
+done
+x7() { CLAUDE_REPOS_JSON="$T/no-repos.json" USAGE_HOST=$XH USAGE_DATA="$XD7" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+x7 > /dev/null 2>&1
+check "$(ls "$XD7/export/$XH/calls" | tr '\n' ' ')" "2026-09-17.csv 2026-09-18.csv 2026-09-19.csv " "export: three days out"
+rm "$XD7/$XH/calls/2026-09-17.csv" "$XD7/$XH/calls/2026-09-19.csv"
+x7 > /dev/null 2>&1
+check "$(ls "$XD7/export/$XH/calls" | tr '\n' ' ')" "2026-09-17.csv 2026-09-18.csv " "  a day older than this host's oldest stays exported; a newer one gone here leaves"
+mv "$XD7/$XH/calls" "$T/xdata7-calls"
+x7 > "$T/x7.out" 2>&1
+check "$(ls "$XD7/export/$XH/calls" | tr '\n' ' ')" "2026-09-17.csv 2026-09-18.csv " "  a data folder with no calls/ keeps every exported day"
+has "$T/x7.out" "this host holds no day file; the 2 exported stay, judged again" "  …and the export says so"
+
+# holds(): a folder reached by two spellings (a link beside its target) is walked under each, whichever comes first
+cat > "$T/xr8.py" <<'PY13'
+import importlib.machinery as m, importlib.util as u, json, os, sys
+from pathlib import Path
+UR, T, NP = sys.argv[1:4]
+r = T + "/r8.json"
+os.environ["CLAUDE_REPOS_JSON"] = r
+Path(r).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-c": {"repos": ["*/clients8/*/ledger8"], "confidential": True}}}))
+keys = []
+for i in range(6):
+    for real in ("aaa", "zzz"):
+        k = "x8%s%d" % (real, i)
+        os.makedirs("%s/%s/%s/acme/ledger8" % (NP, k, real), exist_ok=True)
+        os.symlink("%s/%s/%s" % (NP, k, real), "%s/%s/clients8" % (NP, k))
+        keys.append(k)
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+rok = mod.export_judge("node-x")[0]
+print(sorted({rok(k) for k in keys}))
+# project_of: this HOME's projects folder is a bare key only where it is the projects folder keys are judged at
+mod.HOME = Path(T + "/seat8")
+print(mod.project_of(T + "/seat8/projects/acme-x") == "~" + "/projects/acme-x")
+mod.common.PROJECTS = Path(T + "/seat8/projects")
+print(mod.project_of(T + "/seat8/projects/acme-x"))
+PY13
+out_r8=$(python3 "$T/xr8.py" "$B/usage-report" "$T" "$NP" 2>&1)
+check "$(echo "$out_r8" | sed -n 1p)" "[False]" "holds: a match under a link beside its target holds every such folder, whichever spelling the walk meets first"
+check "$(echo "$out_r8" | sed -n 2p)" "True" "project_of: this HOME's projects folder, elsewhere than the projects folder, keeps its ~ form"
+check "$(echo "$out_r8" | sed -n 3p)" "acme-x" "  …and where it is the projects folder, a bare key"
+
+# a fence that changed since the last export: a day this host no longer holds stays, judged again by today's fence
+# (D5-B), so its open repo's rows stay out
+mv "$T/xdata7-calls" "$XD7/$XH/calls"
+printf '{"repos": {"harbor": {}, "acme": {}}, "scopes": {"s-acme": {"repos": ["acme"], "confidential": true}}}\n' > "$T/frepos7.json"
+CLAUDE_REPOS_JSON="$T/frepos7.json" USAGE_HOST=$XH USAGE_DATA="$XD7" USAGE_WEEKLY="$XW" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(ls "$XD7/export/$XH/calls" | tr '\n' ' '):$(grep -c x-2026-09-17 "$XD7/export/$XH/calls/2026-09-17.csv"):$(ls -A "$XD7/export/$XH" | grep -c fence)" "2026-09-17.csv 2026-09-18.csv :1:0" \
+  "export: once the fence changed, a day this host no longer holds stays, its open rows judged again; nothing of a marker in the pulled folder"
+# a link DAG (pnpm's node_modules: every package linked from the others) is walked once per real folder and pattern
+# state, so a small budget still reads the repo open
+cat > "$T/xr9.py" <<'PY14'
+import importlib.machinery as m, importlib.util as u, json, os, sys
+from pathlib import Path
+UR, T, NP = sys.argv[1:4]
+r = T + "/r9.json"
+os.environ["CLAUDE_REPOS_JSON"] = r
+os.environ["USAGE_WALK_MAX"] = "400"
+Path(r).write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {"s-c": {"repos": ["*/secret9"], "confidential": True}}}))
+base = NP + "/dag9/node_modules/.pnpm"
+pk = ["p%02d" % i for i in range(20)]
+for p in pk:
+    for sub in ("a", "b", "c"):
+        os.makedirs("%s/%s/node_modules/%s/%s" % (base, p, p, sub), exist_ok=True)
+for p in pk:
+    for q in pk:
+        if q != p:
+            os.symlink("%s/%s/node_modules/%s" % (base, q, q), "%s/%s/node_modules/%s" % (base, p, q))
+sp = u.spec_from_loader("ur", m.SourceFileLoader("ur", UR)); mod = u.module_from_spec(sp); sp.loader.exec_module(mod)
+print(mod.export_judge("node-x")[0]("dag9"))
+# a marker whose time is naive (a hand edit) reads as due, never stops the tick
+mk = Path(T + "/naive-marker"); mk.write_text(json.dumps({"at": "2026-11-15T10:00:00"}))
+print(mod.pull_due({"tz_now": mod.now_local()}, mk))
+PY14
+out_r9=$(python3 "$T/xr9.py" "$B/usage-report" "$T" "$NP" 2>&1)
+check "$(echo "$out_r9" | sed -n 1p)" "True" "holds: a pnpm-shaped link DAG is walked once per real folder and state, inside a small budget"
+check "$(echo "$out_r9" | sed -n 2p)" "True" "pull_due: a marker holding a naive time is due, never a TypeError"
+
+# D5-B: every file the export keeps from its last run is judged again by today's fence, so a change the registry's keys
+# never show still re-fences it: a glob over no listed key, an absolute glob, a checkout made later under a `*/name`
+# entry; an unread rotation file's exported copy too. A marker an older build left (not UTF-8 here) goes.
+XD9="$T/xdata9"; XW9="$T/xweekly9"; mkdir -p "$XD9/$XH/calls" "$XW9" "$XD9/export"
+for d in 2026-09-17 2026-09-18; do
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XD9/$XH/calls/$d.csv"
+  for pr in harbor acme-two acme-three lab9; do
+    printf '%s,%s,claude-code,x9-%s-%s,Open build,%s,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-alpha\n' "$d" "$XH" "$pr" "$d" "$pr" "$d" "$d" "$d" >> "$XD9/$XH/calls/$d.csv"
+  done
+done
+printf '{"ts": "2026-09-17T10:00:00Z", "session": "x9-rot", "primary": "%s/acme-two", "branch": "claude/n/2026-09-17-rot", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" > "$XW9/builder-rotation.jsonl"
+printf '{"ts": "2026-09-17T10:00:00Z", "session": "x9-hbr", "primary": "%s/harbor", "branch": "claude/n/2026-09-17-hbr", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" >> "$XW9/builder-rotation.jsonl"
+printf '\377\376 a marker an older build wrote\n' > "$XD9/export/.$XH.fence"
+x9() { printf '{"repos": {"harbor": {}, "acme-one": {}}, "scopes": {"s-acme": {"repos": %s, "confidential": true}}}\n' "$1" > "$T/frepos9.json"
+       CLAUDE_REPOS_JSON="$T/frepos9.json" USAGE_HOST=$XH USAGE_DATA="$XD9" USAGE_WEEKLY="$XW9" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+p9() { cut -d, -f6 "$XD9/export/$XH/calls/2026-09-17.csv" | sed 1d | tr '\n' ' '; }
+x9 '["acme-one"]' > "$T/x9.out" 2>&1
+check "$?:$(p9):$(ls -A "$XD9/export" | grep -c fence)" "0:harbor acme-two acme-three lab9 :0" \
+  "export: every open repo's rows out, and a marker an older build left (not UTF-8) goes, never stopping the export"
+rm "$XD9/$XH/calls/2026-09-17.csv"
+chmod 000 "$XW9/builder-rotation.jsonl"
+x9 '["acme-one", "acme-tw*"]' > "$T/x9.out" 2>&1
+check "$?:$(p9)" "0:harbor acme-three lab9 " "  a glob over no listed key added to a confidential scope: the day this host no longer holds loses that repo's rows"
+if [ -r "$XW9/builder-rotation.jsonl" ]; then echo "  skip  an unreadable rotation file (this user reads every file)"
+else check "$(grep -c x9-rot "$XD9/export/$XH/builder-rotation.jsonl"):$(grep -c x9-hbr "$XD9/export/$XH/builder-rotation.jsonl")" "0:1" \
+  "  an unread rotation file's exported copy, judged again: the newly fenced repo's row goes, the open one's stays"; fi
+chmod 644 "$XW9/builder-rotation.jsonl"
+x9 "[\"acme-one\", \"acme-tw*\", \"$NP/acme-th*\"]" > "$T/x9.out" 2>&1
+check "$?:$(p9)" "0:harbor lab9 " "  an absolute glob added: that repo's rows go too"
+x9 "[\"acme-one\", \"acme-tw*\", \"$NP/acme-th*\", \"*/secret9d5\"]" > "$T/x9.out" 2>&1
+check "$?:$(p9)" "0:harbor lab9 " "  a \`*/name\` entry with no folder under the repo matching it: the repo stays open"
+mkdir -p "$NP/lab9/secret9d5"
+x9 "[\"acme-one\", \"acme-tw*\", \"$NP/acme-th*\", \"*/secret9d5\"]" > "$T/x9.out" 2>&1
+check "$?:$(p9):$(cut -d, -f6 "$XD9/export/$XH/calls/2026-09-18.csv" | sed 1d | tr '\n' ' ')" "0:harbor :harbor " \
+  "  the same registry once a checkout matching it is made under the repo: its rows go, the kept day's and the held one's"
+rm -rf "$NP/lab9"
+
+# the build review's round 1 on D5-B: a session an export dropped stays dropped on every day, though a day is judged from
+# its exported copy (which holds none of its fenced rows); the list sits beside the export, never in the pulled folder
+XDA="$T/xdataA"; XWA="$T/xweeklyA"; mkdir -p "$XDA/$XH/calls" "$XWA"
+dayA() {  # dayA <day> <project>: one row of session S1 on that day
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XDA/$XH/calls/$1.csv"
+  printf '%s,%s,claude-code,x-hbr-%s,Open build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-hbr\n' "$1" "$XH" "$1" "$1" "$1" "$1" >> "$XDA/$XH/calls/$1.csv"
+  printf '%s,%s,claude-code,S1-span,Plan the migration,%s,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-mig\n' "$1" "$XH" "$2" "$1" "$1" "$1" >> "$XDA/$XH/calls/$1.csv"
+}
+xa() { CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XDA" USAGE_WEEKLY="$XWA" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+dayA 2026-09-18 harbor; dayA 2026-09-19 lab/vault
+xa > /dev/null 2>&1
+check "$(cat "$XDA/export/$XH/calls/"*.csv | grep -c S1-span):$(grep -c S1-span "$XDA/export/.$XH.hot")" "0:1" \
+  "export: a session with a confidential row on one day goes from every day, and is held beside the export"
+check "$(ls -A "$XDA/export/$XH" | grep -c hot):$(grep -c 'vault\|harbor\|migration' "$XDA/export/.$XH.hot")" "0:0" "  …the list outside the pulled folder, session ids and day file names alone"
+printf '\377\n' >> "$XDA/$XH/calls/2026-09-19.csv"
+xa > "$T/xa.out" 2>&1
+check "$?:$(cat "$XDA/export/$XH/calls/"*.csv | grep -c S1-span):$(grep -c x-hbr-2026-09-18 "$XDA/export/$XH/calls/2026-09-18.csv")" "0:0:1" \
+  "  its confidential day no longer parses (judged from the exported copy): its open row on the other day stays here"
+dayA 2026-09-18 lab/vault; dayA 2026-09-19 harbor; rm -f "$XDA/export/.$XH.hot"; rm -rf "$XDA/export/$XH"
+xa > /dev/null 2>&1; mv "$XDA/$XH/calls/2026-09-18.csv" "$T/xa-0918.csv"
+xa > "$T/xa2.out" 2>&1
+check "$(cat "$XDA/export/$XH/calls/"*.csv | grep -c S1-span):$(ls "$XDA/export/$XH/calls" | tr '\n' ' ')" "0:2026-09-18.csv 2026-09-19.csv " \
+  "  its confidential day gone here (older than the oldest, judged from the copy): its open row on the newer day stays here"
+has "$T/xa2.out" "1 session(s) stay held from an earlier export" "  …and the export says a session stays held"
+# the held entry is released once its day is read from this host's own file again, and today's judge decides afresh
+mv "$T/xa-0918.csv" "$XDA/$XH/calls/2026-09-18.csv"
+xa > "$T/xa2.out" 2>&1
+check "$(cat "$XDA/export/$XH/calls/"*.csv | grep -c S1-span):$(grep -c 'stay held' "$T/xa2.out")" "0:0" "  its day back here: released, and judged afresh (still confidential, still here)"
+# a drop that clears (a scope made confidential for one export, then reverted; a walk that failed once) never holds a
+# session for good: every day that fenced it is read from source, so the next export lets its open rows out again
+printf '{"repos": {"harbor": {}, "lab/vault": {}}, "scopes": {"s-h": {"repos": ["harbor", "lab/*"], "confidential": true}}}\n' > "$T/frepos-all.json"
+CLAUDE_REPOS_JSON="$T/frepos-all.json" USAGE_HOST=$XH USAGE_DATA="$XDA" USAGE_WEEKLY="$XWA" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(ls "$XDA/export/$XH/calls" 2>/dev/null | wc -l | tr -d ' '):$(grep -c x-hbr-2026-09-19 "$XDA/export/.$XH.hot")" "0:1" "  every repo confidential for one export: no day leaves, every session held"
+xa > /dev/null 2>&1
+check "$(cat "$XDA/export/$XH/calls/"*.csv | grep -c 'x-hbr-'):$(cat "$XDA/export/$XH/calls/"*.csv | grep -c S1-span)" "2:0" \
+  "  reverted: the open sessions (one a day) leave again (their days read from source), the confidential one stays here"
+cp "$XDA/export/$XH/calls/2026-09-19.csv" "$T/xa-before.csv"; printf 'not json\n' > "$XDA/export/.$XH.hot"
+xa > "$T/xa.out" 2>&1
+check "$?:$(cmp -s "$T/xa-before.csv" "$XDA/export/$XH/calls/2026-09-19.csv" && echo same)" "1:same" "  a held list that does not read: refused, the last export stands"
+has "$T/xa.out" "does not read" "  …and says which file"
+rm -f "$XDA/export/.$XH.hot"
+# a row whose repo holds a NUL (no filesystem path can) is dropped, never a traceback every tick
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "x-nul", "primary": "har\\u0000bor", "branch": "claude/n/2026-09-19-nul", "model": "claude-opus-5-5", "arm": "opus-high"}\n' > "$XWA/builder-rotation.jsonl"
+xa > "$T/xa.out" 2>&1
+check "$?:$(grep -c x-nul "$XDA/export/$XH/builder-rotation.jsonl" 2>/dev/null || true)" "0:" "export: a record row whose repo holds a NUL is dropped, the export carries on"
+# a lone surrogate (an escape a writer kept from a byte that did not decode): in a repo, the row is dropped; in an open
+# row's text, it leaves as its escape; never a traceback every tick
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "x-sur", "primary": "har\\ud800bor", "branch": "claude/n/2026-09-19-sur", "model": "claude-opus-5-5", "arm": "opus-high"}\n' > "$XWA/builder-rotation.jsonl"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "x-caf", "primary": "%s/harbor", "topic": "caf\\udc80", "branch": "claude/n/2026-09-19-caf", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" >> "$XWA/builder-rotation.jsonl"
+xa > "$T/xa.out" 2>&1
+check "$?:$(grep -c x-sur "$XDA/export/$XH/builder-rotation.jsonl"):$(grep -c 'x-caf.*caf\\udc80' "$XDA/export/$XH/builder-rotation.jsonl")" "0:0:1" \
+  "export: a lone surrogate in a row's repo drops it; in an open row's text it leaves escaped; the export carries on"
+rm -f "$XWA/builder-rotation.jsonl"
+# one export at a time: a second waits for the lock the first holds
+python3 - "$XDA/export/.$XH.lock" "$T/xa-locked" <<'PYL' &
+import fcntl, sys, time
+fh = open(sys.argv[1], "a"); fcntl.flock(fh, fcntl.LOCK_EX); open(sys.argv[2], "w").close(); time.sleep(6)
+PYL
+lockpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$T/xa-locked" ] && break; sleep 0.3; done
+# a bound in python: macOS ships no timeout(1)
+waited=$(python3 -c 'import subprocess, sys
+try:
+    subprocess.run(sys.argv[1:], timeout=2, capture_output=True); print("ran")
+except subprocess.TimeoutExpired:
+    print("waited")' env CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XDA" USAGE_WEEKLY="$XWA" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export)
+check "$waited" "waited" "export: a second export waits while another holds the lock"
+kill "$lockpid" 2>/dev/null; wait "$lockpid" 2>/dev/null
+
+# the narrow round on round 2: a session is held with every day it was dropped from, not only the days of its rows that
+# fired, so a later copy of a day that lost its row (judged from the copy) keeps it held once the firing row clears
+XDB="$T/xdataB"; mkdir -p "$XDB/$XH/calls" "$NP/labh/app/secret" "$NP/labh/web"
+dayB() {  # dayB <day> <S1's project>: S1 there, S2 in harbor
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n' > "$XDB/$XH/calls/$1.csv"
+  printf '%s,%s,claude-code,S1-hb,Lab build,%s,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-s1\n' "$1" "$XH" "$2" "$1" "$1" "$1" >> "$XDB/$XH/calls/$1.csv"
+  printf '%s,%s,claude-code,S2-hb,Open build,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/%s-s2\n' "$1" "$XH" "$1" "$1" "$1" >> "$XDB/$XH/calls/$1.csv"
+}
+printf '{"repos": {"harbor": {}}, "scopes": {"qz-sealed": {"repos": ["labh/*/secret"], "confidential": true}}}\n' > "$T/freposB.json"
+xb() { CLAUDE_REPOS_JSON="$T/freposB.json" USAGE_HOST=$XH USAGE_DATA="$XDB" USAGE_WEEKLY="$XWA" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+dayB 2026-11-18 labh/app; dayB 2026-11-19 labh/web; dayB 2026-11-20 harbor
+xb > /dev/null 2>&1
+check "$(cat "$XDB/export/$XH/calls/"*.csv | grep -c S1-hb):$(cat "$XDB/export/$XH/calls/"*.csv | grep -c S2-hb):$(python3 -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["S1-hb"]))' "$XDB/export/.$XH.hot")" \
+  "0:3:2026-11-18.csv 2026-11-19.csv 2026-11-20.csv" "export: a session fenced on one day is held with every day it was dropped from"
+printf '\377\n' >> "$XDB/$XH/calls/2026-11-19.csv"; mv "$NP/labh/app/secret" "$NP/labh/web/secret"
+xb > "$T/xb.out" 2>&1
+check "$?:$(cat "$XDB/export/$XH/calls/"*.csv | grep -c S1-hb):$(grep -c S1-hb "$XDB/export/.$XH.hot")" "0:0:1" \
+  "  its firing row cleared while a day it was dropped from reads from the copy: still held, none of its rows leave"
+dayB 2026-11-19 labh/web; rm -rf "$NP/labh/web/secret"
+xb > "$T/xb.out" 2>&1
+check "$?:$(cat "$XDB/export/$XH/calls/"*.csv | grep -c S1-hb):$(grep -c S1-hb "$XDB/export/.$XH.hot")" "0:3:0" \
+  "  every such day read from source and nothing fences it: released, its rows leave"
+rm -rf "$NP/labh"
+
+# the build review on the merge: a record row whose text names a path a confidential glob takes stays here, as the
+# push's fence_records keeps it here (embedded_judge, one test for both)
+XDE="$T/xdataE"; XWE="$T/xweeklyE"; mkdir -p "$XDE/$XH/calls" "$XWE" "$NP/labe/app/secret" "$NP/harbor"
+printf '{"repos": {"harbor": {}}, "scopes": {"qz-sealed": {"repos": ["labe/*/secret", "/srv/vaults/*/keys"], "confidential": true}}}\n' > "$T/freposE.json"
+printf '{"repo": "%s/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-e1", "session": "e-1", "pairs": [{"a": "reads %s/labe/app/secret/token.py and finds it fine"}]}\n' "$NP" "$NP" > "$XDE/review-gate.jsonl"
+printf '{"repo": "%s/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-e2", "session": "e-2", "pairs": [{"a": "a plain claim"}]}\n' "$NP" >> "$XDE/review-gate.jsonl"
+printf '{"repo": "%s/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-e3", "session": "e-3", "pairs": [{"a": "see labe/app/secret/notes.md"}]}\n' "$NP" >> "$XDE/review-gate.jsonl"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "e-4", "primary": "%s/harbor", "branch": "claude/n/2026-09-19-e4", "model": "claude-opus-5-5", "arm": "opus-high", "last_answer": "copied /srv/vaults/acme/keys/id into the fixture"}\n' "$NP" > "$XWE/builder-rotation.jsonl"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "e-5", "primary": "%s/harbor", "branch": "claude/n/2026-09-19-e5", "model": "claude-opus-5-5", "arm": "opus-high", "last_answer": "done"}\n' "$NP" >> "$XWE/builder-rotation.jsonl"
+CLAUDE_REPOS_JSON="$T/freposE.json" USAGE_HOST=$XH USAGE_DATA="$XDE" USAGE_WEEKLY="$XWE" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > "$T/xe.out" 2>&1
+check "$?:$(python3 -c 'import json, sys; print(" ".join(json.loads(l)["session"] for f in sys.argv[1:] for l in open(f)))' "$XDE/export/$XH/review-gate.jsonl" "$XDE/export/$XH/builder-rotation.jsonl")" "0:e-2 e-5" \
+  "export: a record row naming a confidential glob's path (absolute, projects-relative or an absolute glob's) stays here"
+
+# the build review on the merge: the whole build reads the node folders once (peers_snapshot), so a key that does not
+# read for a moment mid-build never fences every row and so never removes the exported days, a pruned one included
+XDF="$T/xdataF"; mkdir -p "$XDF/$XH/calls"
+for d in 2026-09-17 2026-09-19; do
+  printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n%s,%s,claude-code,s-%s,t,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,%sT10:00:00Z,%sT11:00:00Z,,claude/n/x\n' "$d" "$XH" "$d" "$d" "$d" > "$XDF/$XH/calls/$d.csv"
+done
+xf() { CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XDF" USAGE_WEEKLY="$XWA" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$@"; }
+xf "$B/usage-report" export > /dev/null 2>&1; rm "$XDF/$XH/calls/2026-09-17.csv"
+cat > "$T/xf.py" <<'PYF'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("ur", sys.argv[1])
+spec = importlib.util.spec_from_loader("ur", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+real, real_fr = m._peers_read, m.fence_rows
+inside = [False]
+def fr(*a, **k):
+    inside[0] = True
+    try:
+        return real_fr(*a, **k)
+    finally:
+        inside[0] = False
+def flaky(parsed=None):
+    # a key that does not read for the moment fence_rows would read it, and reads before and after
+    w, p, l = real(parsed)
+    return ("the nodes here cannot be told: a key does not read", p, l) if inside[0] else (w, p, l)
+m._peers_read, m.fence_rows = flaky, fr
+print(m.cmd_export(m.load_config()))
+PYF
+xf python3 "$T/xf.py" "$B/usage-report" > "$T/xf.out" 2>&1
+check "$(tail -1 "$T/xf.out"):$(ls "$XDF/export/$XH/calls" | tr '\n' ' '):$(cat "$XDF/export/.$XH.hot" 2>/dev/null | grep -c 's-2026')" "True:2026-09-17.csv 2026-09-19.csv :0" \
+  "export: a node folder unreadable mid-build fences nothing alone: the exported days, the pruned one too, stand"
+
+# round 2 on the merge: one set of sessions for every part, as the push's session-wide rule. A session export_copy drops
+# loses its record rows, run record and dispatch block; a session a record row fences loses its day-CSV rows, and stays
+# held once the record is gone
+XDG="$T/xdataG"; XWG="$T/xweeklyG"; mkdir -p "$XDG/$XH/calls" "$XWG/run-seed-runs" "$NP/harbor" "$NP/lab/vault"
+SA=aaaaaaaa-1111-2222-3333-444444444444; SB=bbbbbbbb-1111-2222-3333-444444444444; SC=cccccccc-1111-2222-3333-444444444444
+{ printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n'
+  printf '2026-09-19,%s,claude-code,%s,Mixed run,lab/vault,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-mix\n' "$XH" "$SA"
+  printf '2026-09-19,%s,claude-code,%s,Mixed run,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-mix\n' "$XH" "$SA"
+  printf '2026-09-19,%s,claude-code,%s,Port the ledger import,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-ledger\n' "$XH" "$SB"
+  printf '2026-09-19,%s,claude-code,%s,Open run,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-open\n' "$XH" "$SC"; } > "$XDG/$XH/calls/2026-09-19.csv"
+for x in "$SA:mix" "$SC:open"; do
+  printf '{"ts": "2026-09-19T10:00:00Z", "session": "%s", "primary": "%s/harbor", "branch": "claude/n/2026-09-19-%s", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "${x%%:*}" "$NP" "${x#*:}" >> "$XWG/builder-rotation.jsonl"
+  python3 -c 'import json, sys; json.dump({"session": sys.argv[2], "repo": sys.argv[3] + "/harbor", "branch": "claude/n/2026-09-19-" + sys.argv[4], "topic": sys.argv[4], "started": 1790000000}, open(sys.argv[1] + "/run-seed-runs/" + sys.argv[2] + ".json", "w"))' "$XWG" "${x%%:*}" "$NP" "${x#*:}"
+  { printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-%s (claude-opus-5-5 high) in %s/harbor\n' "${x#*:}" "$NP"
+    printf '== started: claude/n/2026-09-19-%s, session %s\n' "${x#*:}" "${x%%:*}"; } > "$XWG/2026-09-19-dispatch-${x#*:}.log"
+done
+printf '{"repo": "%s/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-mix", "session": "%s", "pairs": [{"a": "fine"}]}\n' "$NP" "$SA" > "$XDG/review-gate.jsonl"
+printf '{"repo": "%s/lab/vault/.claude/worktrees/ledger", "project": "harbor", "branch": "claude/n/2026-09-19-ledger", "session": "%s", "pairs": [{"a": "fine"}]}\n' "$NP" "$SB" >> "$XDG/review-gate.jsonl"
+printf '{"repo": "%s/harbor", "project": "harbor", "branch": "claude/n/2026-09-19-open", "session": "%s", "pairs": [{"a": "fine"}]}\n' "$NP" "$SC" >> "$XDG/review-gate.jsonl"
+xg() { CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XDG" USAGE_WEEKLY="$XWG" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+xg > "$T/xg.out" 2>&1
+XG="$XDG/export/$XH"
+check "$?:$(cat "$XG/calls/"*.csv "$XG/builder-rotation.jsonl" "$XG/review-gate.jsonl" "$XG/dispatch/"* 2>/dev/null | grep -c "$SA"):$(ls "$XG/runs" | tr '\n' ' ')" "0:0:$SC.json " \
+  "export: a session its day CSVs fence leaves no record row, run record or dispatch block"
+check "$(grep -c "$SB" "$XG/calls/2026-09-19.csv"):$(grep -c "$SC" "$XG/calls/2026-09-19.csv"):$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$XDG/export/.$XH.hot" "$SB")" \
+  "0:1:['(records)', '2026-09-19.csv']" "  a session a record row fences (a confidential worktree) leaves no day-CSV row, held under (records)"
+check "$(cat "$XG/dispatch/2026-09-19-dispatch-open.log" | wc -l | tr -d ' '):$(ls -A "$XDG/export" | grep -c '\.[0-9]')" "2:0" \
+  "  the open session's block leaves whole; no temp file beside the folder"
+ino=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$XG/review-gate.jsonl")
+sed -i.bak '/ledger/d' "$XDG/review-gate.jsonl" && rm -f "$XDG/review-gate.jsonl.bak"
+xg > /dev/null 2>&1
+check "$(grep -c "$SB" "$XG/calls/2026-09-19.csv"):$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino == int(sys.argv[2]))' "$XG/review-gate.jsonl" "$ino")" "0:True" \
+  "  the record gone: the session stays held (the push's taint only widens); an unchanged file is not placed again"
+# a session line glued to another run's unterminated output leaves from its own `== claude ` on, never the text before it
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-18-t (claude-opus-5-5 high) in %s/lab/vault\n' "$NP"
+  printf '== Sat Sep 19 10:01:00 PDT 2026 dispatch claude/n/2026-09-19-t (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf 'GLUED STEP 3 of the other run, unterminated== claude 4242, session dddddddd-1111-2222-3333-444444444444, screen run-harbor-t, Remote Control\n'; } > "$XWG/2026-09-19-dispatch-t.log"
+xg > /dev/null 2>&1
+check "$(grep -c 'GLUED' "$XG/dispatch/2026-09-19-dispatch-t.log"):$(grep -c '^== claude 4242, session dddddddd' "$XG/dispatch/2026-09-19-dispatch-t.log")" "0:1" \
+  "export: a glued session line leaves cut at its own == claude, the other run's output stays here"
+rm -f "$XWG/2026-09-19-dispatch-t.log"
+# the node's own name both ways: a rotation row naming its `wharf-runs/host` row, where the kernel's name differs
+HC="$T/hconfig"; mkdir -p "$HC/regatta" "$HC/wharf-runs"; cp "$T/config/regatta/projects" "$HC/regatta/projects"; printf 's-hidden-agent\n' > "$HC/wharf-runs/host"
+XDH="$T/xdataH"; XWH="$T/xweeklyH"; mkdir -p "$XDH/instance-7/calls" "$XWH"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "x-own", "primary": "%s/harbor", "host": "s-hidden-agent", "branch": "claude/s-hidden-agent/2026-09-19-own", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" > "$XWH/builder-rotation.jsonl"
+REGATTA_CONFIG="$HC" CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=instance-7 USAGE_DATA="$XDH" USAGE_WEEKLY="$XWH" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$?:$(grep -c x-own "$XDH/export/instance-7/builder-rotation.jsonl" 2>/dev/null)" "0:1" \
+  "export: a row naming the node's wharf-runs/host row leaves where the kernel's name differs"
+
+# round 3: the text a dispatch line is judged by is the text kept; every session id of a line is read; a branch whose
+# start line names a dropped session has its header refused, so two interleaved runs of one topic each get their own
+SO=0000aaaa-1111-2222-3333-444444444444; SN=99999999-1111-2222-3333-444444444444
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-g (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== s-hidden ledger for %s/lab/vault/q3, unterminated== claude 4242, session %s, screen run-harbor-g, Remote Control\n' "$NP" "$SN"; } > "$XWG/2026-09-19-dispatch-g.log"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-i (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf 'tool said session %s ok== claude 4243, session %s, screen run-harbor-i, Remote Control\n' "$SO" "$SA"; } > "$XWG/2026-09-19-dispatch-i.log"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/mac/2026-09-19-u (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== Sat Sep 19 10:00:05 PDT 2026 dispatch claude/n/2026-09-19-u (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== started: claude/mac/2026-09-19-u, session %s\n' "$SA"
+  printf '== started: claude/n/2026-09-19-u, session %s\n' "$SN"; } > "$XWG/2026-09-19-dispatch-u.log"
+xg > /dev/null 2>&1
+check "$(grep -c 's-hidden ledger' "$XG/dispatch/2026-09-19-dispatch-g.log"):$(grep -c "^== claude 4242, session $SN" "$XG/dispatch/2026-09-19-dispatch-g.log")" "0:1" \
+  "export: a glued dispatch line starting '== ' is judged and kept from its own == claude, its head stays here"
+check "$(cat "$XG/dispatch/2026-09-19-dispatch-i.log" 2>/dev/null | grep -c "$SA")" "0" "  a line naming a dropped session after another id stays here"
+check "$(grep -c 'claude/mac/2026-09-19-u' "$XG/dispatch/2026-09-19-dispatch-u.log"):$(grep -c "claude/n/2026-09-19-u" "$XG/dispatch/2026-09-19-dispatch-u.log")" "0:2" \
+  "  two interleaved runs of a topic: the dropped session's header stays here, the open run's header and start leave"
+rm -f "$XWG"/2026-09-19-dispatch-[giu].log
+# a row no path can be made of (a lone high surrogate beside a slash) or whose session is not a string is dropped, the
+# export carries on
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "x-hi", "primary": "%s/harbor", "topic": "see a/b\\ud800", "branch": "claude/n/2026-09-19-hi", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" >> "$XWG/builder-rotation.jsonl"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": {"a": 1}, "primary": "%s/harbor", "branch": "claude/n/2026-09-19-dict", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$NP" >> "$XWG/builder-rotation.jsonl"
+python3 -c 'import json, sys; json.dump({"session": ["x"], "repo": sys.argv[2] + "/harbor", "branch": "claude/n/2026-09-19-list", "topic": "list", "started": 1790000000}, open(sys.argv[1] + "/run-seed-runs/x-list.json", "w"))' "$XWG" "$NP"
+xg > "$T/xg2.out" 2>&1
+check "$?:$(grep -c 'x-hi\|2026-09-19-dict' "$XG/builder-rotation.jsonl"):$(grep -c "$SC" "$XG/builder-rotation.jsonl"):$(ls "$XG/runs" | grep -c list)" "0:0:1:0" \
+  "export: a row with a lone high surrogate in a path, or a session that is no string, is dropped; the export carries on"
+rm -f "$XWG/run-seed-runs/x-list.json"
+# a record row's session is fenced by the scope rule, never the disk walk: a folder the walk cannot list for one export
+# holds the row and the day, and once it lists again the session is released, never held for good under (records)
+XDI="$T/xdataI"; XWI="$T/xweeklyI"; mkdir -p "$XDI/$XH/calls" "$XWI" "$NP/harbor/locked"
+printf '{"repos": {"harbor": {}}, "scopes": {"qz-sealed": {"repos": ["*/secret"], "confidential": true}}}\n' > "$T/freposI.json"
+{ printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n'
+  printf '2026-09-19,%s,claude-code,%s,Walk run,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-walk\n' "$XH" "$SC"; } > "$XDI/$XH/calls/2026-09-19.csv"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "%s", "primary": "%s/harbor", "branch": "claude/n/2026-09-19-walk", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$SC" "$NP" > "$XWI/builder-rotation.jsonl"
+xi() { CLAUDE_REPOS_JSON="$T/freposI.json" USAGE_HOST=$XH USAGE_DATA="$XDI" USAGE_WEEKLY="$XWI" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export; }
+chmod 000 "$NP/harbor/locked"; xi > /dev/null 2>&1; chmod 755 "$NP/harbor/locked"
+check "$(cat "$XDI/export/$XH/calls/"*.csv 2>/dev/null | grep -c "$SC"):$(grep -c 'records' "$XDI/export/.$XH.hot")" "0:0" \
+  "export: a folder the walk cannot list holds the repo's rows here, its session never under (records)"
+xi > /dev/null 2>&1
+check "$(grep -c "$SC" "$XDI/export/$XH/calls/2026-09-19.csv"):$(grep -c "$SC" "$XDI/export/$XH/builder-rotation.jsonl"):$(grep -c "$SC" "$XDI/export/.$XH.hot")" "1:1:0" \
+  "  the folder lists again: the session is released, its day row and record row leave"
+rm -rf "$NP/harbor/locked"
+
+# the narrow round on round 3: a record row's taint keeps every clause of the scope rule but the disk walk (a `~` entry,
+# a `**` entry's own folder); dispatch logs: a held run with no start line (`--start`) or a glued one is refused by its
+# own screen or start text, an open run before a held one keeps its lines, and a dropped session's text glued before
+# a header drops the run before it
+XDJ="$T/xdataJ"; XWJ="$T/xweeklyJ"; mkdir -p "$XDJ/$XH/calls" "$XWJ"
+printf '{"repos": {"harbor": {}}, "scopes": {"qz-sealed": {"repos": ["%s/work/acme-j", "acmeh/**"], "confidential": true}}}\n' '~' > "$T/freposJ.json"   # the ~ apart: the publish gate reads a literal home path
+SW=eeee0001-1111-2222-3333-444444444444; SX=eeee0002-1111-2222-3333-444444444444
+{ printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n'
+  for x in "$SW" "$SX" "$SC"; do printf '2026-09-19,%s,claude-code,%s,Open part,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-j\n' "$XH" "$x"; done; } > "$XDJ/$XH/calls/2026-09-19.csv"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "%s", "primary": "%s/work/acme-j", "branch": "claude/n/2026-09-19-w", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$SW" '~' > "$XWJ/builder-rotation.jsonl"
+printf '{"ts": "2026-09-19T10:00:00Z", "session": "%s", "primary": "%s/acmeh", "branch": "claude/n/2026-09-19-x", "model": "claude-opus-5-5", "arm": "opus-high"}\n' "$SX" "$NP" >> "$XWJ/builder-rotation.jsonl"
+CLAUDE_REPOS_JSON="$T/freposJ.json" USAGE_HOST=$XH USAGE_DATA="$XDJ" USAGE_WEEKLY="$XWJ" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(grep -c "$SW\|$SX" "$XDJ/export/$XH/calls/2026-09-19.csv"):$(grep -c "$SC" "$XDJ/export/$XH/calls/2026-09-19.csv"):$(python3 -c 'import json, sys; print(sum("(records)" in v for v in json.load(open(sys.argv[1])).values()))' "$XDJ/export/.$XH.hot")" "0:1:2" \
+  "export: a record row in a confidential ~ entry or a ** entry's own folder fences its session's day rows (no walk needed)"
+SH=ffff0001-1111-2222-3333-444444444444; SO2=ffff0002-1111-2222-3333-444444444444
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-v (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== Sat Sep 19 10:00:05 PDT 2026 dispatch claude/m/2026-09-19-v (claude-opus-5-5 high) in %s/dock\n' "$NP"
+  printf '== claude 11, session %s, screen run-harbor-v, Remote Control\n' "$SA"
+  printf '== started: claude/m/2026-09-19-v, session %s\n' "$SO2"
+  printf '== claude 12, session %s, screen run-dock-v, Remote Control\n' "$SO2"; } > "$XWG/2026-09-19-dispatch-v.log"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-w (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== Sat Sep 19 10:00:05 PDT 2026 dispatch claude/m/2026-09-19-w (claude-opus-5-5 high) in %s/dock\n' "$NP"
+  printf 'partial out== started: claude/n/2026-09-19-w, session %s\n' "$SA"
+  printf '== started: claude/m/2026-09-19-w, session %s\n' "$SO2"; } > "$XWG/2026-09-19-dispatch-w.log"
+{ printf '== Sat Sep 19 09:00:00 PDT 2026 dispatch claude/m/2026-09-19-s (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== builder coin: opus-high:1 — claude-opus-5-5 high\n'
+  printf '== claude 13, session %s, screen run-harbor-s, Remote Control\n' "$SO2"
+  printf '== started: claude/m/2026-09-19-s, session %s\n' "$SO2"
+  printf '== exit 0 at Sat Sep 19 09:30:00 PDT 2026\n'
+  printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-s (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== started: claude/n/2026-09-19-s, session %s\n' "$SA"; } > "$XWG/2026-09-19-dispatch-s.log"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-y (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf 'resuming session %s now== Sat Sep 19 10:05:00 PDT 2026 dispatch claude/m/2026-09-19-y (claude-opus-5-5 high) in %s/dock\n' "$SA" "$NP"
+  printf '== started: claude/m/2026-09-19-y, session %s\n' "$SO2"; } > "$XWG/2026-09-19-dispatch-y.log"
+xg > /dev/null 2>&1
+check "$(grep -c 'claude/n/2026-09-19-v' "$XG/dispatch/2026-09-19-dispatch-v.log"):$(grep -c "$SO2" "$XG/dispatch/2026-09-19-dispatch-v.log")" "0:2" \
+  "export: a held run with no start line (its screen) stays here, the other run of its topic leaves whole"
+check "$(grep -c 'claude/n/2026-09-19-w' "$XG/dispatch/2026-09-19-dispatch-w.log"):$(grep -c "claude/m/2026-09-19-w" "$XG/dispatch/2026-09-19-dispatch-w.log")" "0:2" \
+  "  a glued start line naming a dropped session refuses its run's header too"
+check "$(cat "$XG/dispatch/2026-09-19-dispatch-s.log" | wc -l | tr -d ' '):$(grep -c "claude/n/2026-09-19-s" "$XG/dispatch/2026-09-19-dispatch-s.log")" "5:0" \
+  "  an open run that ended before a held run keeps its coin, session, start and exit lines"
+check "$(grep -c 'claude/n/2026-09-19-y' "$XG/dispatch/2026-09-19-dispatch-y.log"):$(grep -c "claude/m/2026-09-19-y" "$XG/dispatch/2026-09-19-dispatch-y.log")" "0:2" \
+  "  a dropped session's text glued before a header drops the run before it"
+{ printf '== Sat Sep 19 10:00:00 PDT 2026 dispatch claude/n/2026-09-19-z (claude-opus-5-5 high) in %s/harbor\n' "$NP"
+  printf '== resuming session %s now== Sat Sep 19 10:05:00 PDT 2026 dispatch claude/m/2026-09-19-z (claude-opus-5-5 high) in %s/dock\n' "$SA" "$NP"
+  printf '== started: claude/m/2026-09-19-z, session %s\n' "$SO2"; } > "$XWG/2026-09-19-dispatch-z.log"
+xg > /dev/null 2>&1
+check "$(grep -c 'claude/n/2026-09-19-z' "$XG/dispatch/2026-09-19-dispatch-z.log"):$(grep -c "claude/m/2026-09-19-z" "$XG/dispatch/2026-09-19-dispatch-z.log")" "0:2" \
+  "  …and so does one whose glued text itself starts '== ' (where the header's match begins)"
+rm -f "$XWG"/2026-09-19-dispatch-[vwsyz].log
+
+# the build review of the fix round: a non-trailing `**` holds nothing by its head; a Codex thread whose cwd entered a
+# confidential checkout fences its rotation row's session (the push's rollout taint); an empty node's export is still a folder
+XDK="$T/xdataK"; XWK="$T/xweeklyK"; mkdir -p "$XDK/$XH/calls" "$XWK" "$T/codexK/sessions"
+printf '{"repos": {"harbor": {}}, "scopes": {"qz-sealed": {"repos": ["**/secretq", "harbor/**/bq", "lab/vault"], "confidential": true}}}\n' > "$T/freposK.json"
+SK=abab0001-1111-2222-3333-444444444444
+printf 'day,host,source,session,title,project,model,effort,skill,agent,entry,calls,input,output,cache_read,cache_write_5m,cache_write_1h,calls_over_200k,calls_over_400k,cost,first,last,account,branch\n2026-09-19,%s,claude-code,%s,Open part,harbor,claude-opus-5-5,high,,,cli,1,0,0,0,0,0,0,0,1.5,2026-09-19T10:00:00Z,2026-09-19T11:00:00Z,,claude/n/2026-09-19-k\n' "$XH" "$SK" > "$XDK/$XH/calls/2026-09-19.csv"
+for s in "$SK" codex-k-1; do printf '{"ts": "2026-09-19T10:00:00Z", "session": "%s", "primary": "%s/harbor", "branch": "claude/n/2026-09-19-k", "model": "gpt-5.5", "arm": "codex"}\n' "$s" "$NP"; done > "$XWK/builder-rotation.jsonl"
+{ printf '{"type": "session_meta", "payload": {"id": "codex-k-1", "cwd": "%s/harbor"}}\n' "$NP"
+  printf '{"type": "turn_context", "payload": {"cwd": "%s/lab/vault"}}\n' "$NP"; } > "$T/codexK/sessions/rollout-k.jsonl"
+CLAUDE_REPOS_JSON="$T/freposK.json" USAGE_CODEX="$T/codexK" USAGE_HOST=$XH USAGE_DATA="$XDK" USAGE_WEEKLY="$XWK" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$(grep -c "$SK" "$XDK/export/$XH/calls/2026-09-19.csv"):$(grep -c "$SK" "$XDK/export/$XH/builder-rotation.jsonl"):$(grep -c codex-k-1 "$XDK/export/$XH/builder-rotation.jsonl")" "1:1:0" \
+  "export: '**/x' and 'a/**/b' with nothing below hold no repo; a Codex thread that entered a confidential checkout keeps its row here"
+check "$(python3 -c 'import json, sys; h = json.load(open(sys.argv[1])); print(sorted(k for k, v in h.items() if "(records)" in v))' "$XDK/export/.$XH.hot")" "['codex-k-1']" \
+  "  …held under (records), and the open session is not"
+XDN="$T/xdataN"; mkdir -p "$XDN" "$T/xweeklyN"
+CLAUDE_REPOS_JSON="$T/frepos.json" USAGE_HOST=$XH USAGE_DATA="$XDN" USAGE_WEEKLY="$T/xweeklyN" USAGE_RENDER=0 USAGE_CONFIG="$T/none.json" "$B/usage-report" export > /dev/null 2>&1
+check "$?:$([ -d "$XDN/export/$XH" ] && echo dir):$(ls -A "$XDN/export/$XH" | wc -l | tr -d ' ')" "0:dir:0" \
+  "export: a node with nothing to export yet still has its folder (the pull reads it)"
+# a file the export removes while the pull lists it (rsync's exit 24): one more pass, with --delete, and the pull is ok
+mkdir -p "$T/pullbin24"
+cat > "$T/pullbin24/rsync" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/pull24.txt"
+case "\$*" in *--checksum*) exit 0 ;; *--delete*) exit 0 ;; *me@node:usage/export/nodeq/*) echo 'file has vanished: "/x/runs/a.json"' >&2; exit 24 ;; esac
+exit 0
+SH
+chmod +x "$T/pullbin24/rsync"
+printf '{"hosts": {"testmac": {"pull": ["me@node:usage/export/nodeq/"]}}}' > "$T/cfg-pull24.json"
+rm -f "$T/pull24.txt"; USAGE_DATA="$T/pulldata24" USAGE_CONFIG="$T/cfg-pull24.json" PATH="$T/pullbin24:$PATH" "$B/usage-report" pull > "$T/pull24.out" 2>&1; rc=$?
+check "$rc:$(grep -c 'me@node:usage/export/nodeq/' "$T/pull24.txt"):$(grep -c -e '--delete me@node:usage/export/nodeq/' "$T/pull24.txt")" "0:2:1" \
+  "pull: an export source's vanished file (exit 24) gets one more pass with --delete, and the pull is ok"
+
+# Nodes publish an export, not a regular push: the loop log must take that road too. Use the
+# host's configured data dir (no USAGE_DATA override), then a real local rsync pull of that export.
+cat > "$T/node-review.py" <<'PYNODE'
+import csv, json, os, subprocess, sys
+from pathlib import Path
+
+tool = Path(sys.argv[1]) / "usage-report"
+t = Path(sys.argv[2]) / "node-review"
+data, weekly, night = t / "data", t / "weekly", t / "night"
+host = "s-hidden-node"
+for p in (data / host / "calls", weekly, night):
+    p.mkdir(parents=True)
+projects = Path(sys.argv[2]) / "noproj"
+registry, config = t / "repos.json", t / "usage.json"
+registry.write_text(json.dumps({"repos": {"harbor": {}, "lab/vault": {}}, "scopes": {
+    "all": {"repos": ["*"]}, "s-hidden": {"repos": ["lab/*"], "confidential": True}}}))
+source = data / "export" / host
+config.write_text(json.dumps({"hosts": {host: {"data": str(data)},
+    "night": {"data": str(night), "pull": [str(source) + "/"]}}}))
+env = dict(os.environ, USAGE_DATA="", USAGE_CONFIG=str(config), USAGE_HOST=host,
+           USAGE_WEEKLY=str(weekly), USAGE_RENDER="0", CLAUDE_REPOS_JSON=str(registry))
+
+def run(*args, ok=True, **overrides):
+    r = subprocess.run([str(tool), *args], env=dict(env, **overrides),
+                       capture_output=True, text=True, timeout=60)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    return r.stdout
+
+def write_rows(path, rows):
+    path.write_text("".join(json.dumps(d) + "\n" for d in rows))
+
+def rows(path):
+    return [json.loads(l) for l in path.read_text().splitlines()]
+
+def loop(session, project="harbor", **kw):
+    return dict(session=session, project=project, repo=str(projects / project),
+                host=host, branch="claude/" + host + "/2026-09-17-build", **kw)
+
+# This day is older than tick's recollect window, so its synthetic session evidence stays intact.
+with (data / host / "calls" / "2026-09-17.csv").open("w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=["day", "host", "session", "project", "title", "calls", "cost"])
+    w.writeheader()
+    for sid, project in (("n-open", "harbor"), ("n-csv-hot", "lab/vault"), ("n-record-hot", "harbor"), ("n-mid", "harbor")):
+        w.writerow(dict(day="2026-09-17", host=host, session=sid, project=project, title="build", calls=1, cost=1))
+good = [loop("n-open", ended=1, outcome="clean", rounds=[{"round": 1, "found": 0, "dials": {"bar": "S2"}}]),
+        {"kind": "diverge", "project": "harbor", "session": "n-open", "round": 2},
+        loop("n-codex", agent="codex", rounds=[]), loop("n-agy", agent="antigravity", rounds=[])]
+log = data / "build-review.jsonl"
+write_rows(log, good + [loop("n-csv-hot"), loop("n-record-hot", "lab/other"), loop("n-record-hot"),
+                       loop("n-word", rounds=[{"findings": "vault rollout"}]), {"session": "n-unknown"},
+                       loop("n-said", confidential=True), {"session": ["bad"], "project": "harbor"},
+                       # build-review's own diverge shape: the checkout's basename, no repo, mid-loop (no loop row
+                       # yet); `other` is lab/other's, an unlisted member of the confidential `lab/*`
+                       {"kind": "diverge", "project": "other", "branch": "claude/" + host + "/2026-09-17-other-ledger",
+                        "session": "n-div", "round": 3},
+                       # the same shape whose basename is a listed confidential key's (`lab/vault`): its session's
+                       # open CSV row stays here too, as the push's where() fences it (the finish review)
+                       {"kind": "diverge", "project": "vault", "branch": "claude/" + host + "/2026-09-17-vault-ledger",
+                        "session": "n-mid", "round": 2}])
+with log.open("a") as f:
+    f.write("not json\n")
+raw = log.read_bytes()
+for path in (data / "review-gate.jsonl", weekly / "builder-rotation.jsonl"):
+    write_rows(path, [loop("n-open"), loop("n-record-hot")])
+
+assert "4 build-review row(s)" in run("tick", "--export")
+assert rows(source / log.name) == good, "open loops and divergence must retain their round evidence"
+assert [r["session"] for r in csv.DictReader((source / "calls/2026-09-17.csv").open())] == ["n-open"]
+for name in ("review-gate.jsonl", "builder-rotation.jsonl"):
+    assert [r["session"] for r in rows(source / name)] == ["n-open"], "loop taint must fence the other records too"
+assert "lab/other" not in (source / log.name).read_text()
+assert "n-div" not in (source / log.name).read_text(), "an unlisted confidential glob member's bare diverge row stays here"
+assert log.read_bytes() == raw, "the raw log must stay here, as written"
+# the line cache sits beside the held list, outside the pulled folder, and a second tick reads it to the same export
+lines = data / "export" / (".%s.lines" % host)
+cached = json.loads(lines.read_text())
+assert cached and all(isinstance(v, bool) for v in cached.values()), "the export keeps its embedded-path verdicts"
+assert not any(p.name.endswith(".lines") for p in source.rglob("*"))
+first = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+assert "4 build-review row(s)" in run("export")
+assert first == {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+assert json.loads(lines.read_text()) == cached, "a tick over the same lines keeps the same verdicts, and no more"
+run("pull", USAGE_HOST="night")
+assert rows(night / host / log.name) == good, "the night pull must receive the node's loop log"
+
+# A directory at the source path simulates an unreadable log even for a privileged test user.
+saved = t / "saved-build-review.jsonl"
+log.rename(saved)
+log.mkdir()
+try:
+    assert "last exported copies were judged again" in run("export")
+    assert rows(source / log.name) == good, "an unreadable log must retain its last fenced export"
+    run("pull", USAGE_HOST="night")
+    assert rows(night / host / log.name) == good
+finally:
+    log.rmdir()
+    saved.rename(log)
+assert log.read_bytes() == raw
+
+# A torn registry publishes no new bytes; an export source's pull reads no parent log.
+before = {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+with log.open("a") as f:
+    f.write(json.dumps(loop("n-late")) + "\n")
+registry.write_text("{")
+assert "REFUSED" in run("export", ok=False)
+assert before == {p.relative_to(source): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+run("pull", USAGE_HOST="night")
+assert rows(night / host / log.name) == good
+
+# A changed fence rejudges the last copy of an unreadable log before the next night pull.
+registry.write_text(json.dumps({"repos": {"harbor": {}}, "scopes": {
+    "s-hidden": {"repos": ["harbor", "lab/*"], "confidential": True}}}))
+log.rename(saved)
+log.mkdir()
+try:
+    run("export")
+finally:
+    log.rmdir()
+    saved.rename(log)
+assert not (source / log.name).exists()
+run("pull", USAGE_HOST="night")
+assert not (night / host / log.name).exists(), "the pull must delete a log that the new fence removed"
+print("all green")
+PYNODE
+if ! command -v rsync > /dev/null; then echo "  skip: no rsync here, so the node build-review pull case"
+elif python3 "$T/node-review.py" "$B" "$T" > "$T/node-review.out" 2>&1; then
+  echo "  ok   node build-review: tick --export and the night pull carry open loops, fence sessions and stop on a torn registry"
+else
+  cat "$T/node-review.out"; check 1 0 "node build-review export and pull"
+fi
+
+echo "branch-sessions.jsonl (trim-builder-join): carried on push, export, and pull, feeding record_taints and session-wide fence"
+cat > "$T/bs_ur.py" <<'PYBSUR'
+import csv, hashlib, json, os, shutil, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+ur = SourceFileLoader("ur_bs", sys.argv[1]).load_module()
+t = Path(sys.argv[2]) / "bs-ur"
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+ur.common.CONFIG = t / "config"
+ur.common.PROJECTS = t / "projects"
+reg = ({"repos": {"harbor": {}, "lab/vault": {}},
+        "scopes": {"hidden": {"repos": ["lab/*"], "confidential": True},
+                   "open": {"repos": ["harbor"]}}}, False)
+
+# 1. push: open session stays whole; session tainted by confidential repo in branch-sessions drops from CSV & records,
+# leaving only a session-less hashed marker on open repo with no confidential words; word-bearing branch drops whole
+src = t / "push-src/testmac"
+(src / "calls").mkdir(parents=True)
+with (src / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["session", "project", "title", "cost"])
+    w.writeheader()
+    w.writerow({"session": "bs-open", "project": "harbor", "title": "open", "cost": "2"})
+    w.writerow({"session": "bs-tainted-here", "project": "harbor", "title": "later in harbor", "cost": "3"})
+bs_src = src / "branch-sessions.jsonl"
+bs_src.write_text("\n".join([
+    json.dumps({"session": "bs-open", "repo": "harbor", "branch": "claude/t/2026-09-19-open", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "bs-tainted-here", "repo": "lab/vault", "branch": "claude/t/2026-09-19-sec", "ts": "2026-09-19T10:01:00Z"}),
+    json.dumps({"session": "bs-tainted-here", "repo": "harbor", "branch": "claude/t/2026-09-19-cross-open", "ts": "2026-09-19T10:02:00Z"}),
+    json.dumps({"session": "bs-tainted-here", "repo": "harbor", "branch": "claude/t/2026-09-19-cross-open", "ts": "2026-09-19T10:05:00Z"}),
+    json.dumps({"session": "bs-tainted-here", "repo": "harbor", "branch": "claude/t/2026-09-19-vault-word", "ts": "2026-09-19T10:06:00Z"}),
+    json.dumps({"session": "bs-unknown", "repo": "harbor", "branch": "claude/t/2026-09-19-unknown", "ts": "2026-09-19T10:07:00Z"}),
+    json.dumps({"session": "bs-tainted-here", "repo": "harbor", "branch": "claude/t/2026-09-19-pushonly", "ts": "2026-09-19T10:08:00Z", "kind": "push"}),
+]) + "\n")
+recs = ur.record_sources({"data": t / "push-src", "host": "testmac"})
+pout = t / "push-out"
+res = ur.push_copy(src, pout, recs, parsed=reg)
+assert res is not None, res
+csv_sids = [r["session"] for r in csv.DictReader((pout / "calls/2026-09-19.csv").open())]
+assert csv_sids == ["bs-open"], csv_sids
+pb_lines = [json.loads(l) for l in (pout / "branch-sessions.jsonl").read_text().splitlines()]
+assert len(pb_lines) == 2, pb_lines
+assert pb_lines[0]["session"] == "bs-open" and pb_lines[0]["branch"] == "claude/t/2026-09-19-open", pb_lines
+want_bid = hashlib.sha256(b"harbor\0claude/t/2026-09-19-cross-open").hexdigest()[:16]
+assert pb_lines[1] == {"fenced": True, "repo": "harbor", "branch_id": want_bid, "ts": "2026-09-19"}, pb_lines[1]
+raw_pb = (pout / "branch-sessions.jsonl").read_text()
+assert not any(w in raw_pb for w in ("vault", "bs-tainted-here", "cross-open", "bs-unknown")), raw_pb
+# a confidential session's push is a visit: it leaves no marker
+assert hashlib.sha256(b"harbor\0claude/t/2026-09-19-pushonly").hexdigest()[:16] not in raw_pb, raw_pb
+
+# 2. export: record_taints reads branch-sessions.jsonl and fences CSV + records; re-judging keeps safe tombstones
+xdata = t / "exp-data"
+xnode = xdata / "node-b"
+xwk = t / "exp-wk"
+(xnode / "calls").mkdir(parents=True)
+(xwk / "run-seed-runs").mkdir(parents=True)
+with (xnode / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["day","host","source","session","title","project","model","effort","skill","agent","entry","calls","input","output","cache_read","cache_write_5m","cache_write_1h","calls_over_200k","calls_over_400k","cost","first","last","account","branch"])
+    w.writeheader()
+    for sid in ("bs-open", "bs-sec"):
+        w.writerow({"day":"2026-09-19","host":"node-b","source":"claude-code","session":sid,"title":"t","project":"harbor","model":"claude-opus-5-5","effort":"high","calls":"1","cost":"1.5","first":"2026-09-19T10:00:00Z","last":"2026-09-19T11:00:00Z","branch":"claude/n/2026-09-19-x"})
+(xnode / "branch-sessions.jsonl").write_text("\n".join([
+    json.dumps({"session": "bs-open", "repo": "harbor", "branch": "claude/n/2026-09-19-open", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "bs-sec", "repo": str(t / "projects/lab/vault"), "branch": "claude/n/2026-09-19-sec", "ts": "2026-09-19T10:01:00Z"}),
+    json.dumps({"session": "bs-sec", "repo": str(t / "projects/harbor"), "branch": "claude/n/2026-09-19-cross", "ts": "2026-09-19T10:02:00Z"}),
+    json.dumps({"session": "bs-sec", "repo": "harbor", "branch": "claude/n/2026-09-19-vault-branch", "ts": "2026-09-19T10:03:00Z"}),
+    json.dumps({"session": "bs-sec", "repo": "harbor", "branch": "claude/n/2026-09-19-pushonly", "ts": "2026-09-19T10:04:00Z", "kind": "push"}),
+]) + "\n")
+c = {"data": xdata, "host": "node-b", "weekly": xwk, "tz_now": ur.dt.datetime(2026, 9, 19, 12, tzinfo=ur.dt.timezone.utc)}
+xout = t / "exp-out"
+xout.mkdir()
+stats = ur.export_build(c, xout, parsed=reg)
+assert stats is not None and stats["branch-sessions.jsonl"] == 2, stats
+xcsv = [r["session"] for r in csv.DictReader((xout / "calls/2026-09-19.csv").open())]
+assert xcsv == ["bs-open"], xcsv
+xb_lines = [json.loads(l) for l in (xout / "branch-sessions.jsonl").read_text().splitlines()]
+want_xb = hashlib.sha256(b"harbor\0claude/n/2026-09-19-cross").hexdigest()[:16]
+assert xb_lines[0]["session"] == "bs-open", xb_lines
+assert xb_lines[1] == {"fenced": True, "repo": "harbor", "branch_id": want_xb, "ts": "2026-09-19"}, xb_lines[1]
+raw_xb = (xout / "branch-sessions.jsonl").read_text()
+assert not any(w in raw_xb for w in ("vault", "bs-sec", "cross")), raw_xb
+assert hashlib.sha256(b"harbor\0claude/n/2026-09-19-pushonly").hexdigest()[:16] not in raw_xb, raw_xb
+
+# 3. export drops malformed non-string ts (int / list) in branch-sessions.jsonl without crashing
+xdata3 = t / "exp-data3"
+xnode3 = xdata3 / "node-c"
+(xnode3 / "calls").mkdir(parents=True)
+with (xnode3 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=["day","host","source","session","title","project","model","effort","skill","agent","entry","calls","input","output","cache_read","cache_write_5m","cache_write_1h","calls_over_200k","calls_over_400k","cost","first","last","account","branch"])
+    w.writeheader()
+    for sid in ("bs-none-ts", "bs-sec3"):
+        w.writerow({"day":"2026-09-19","host":"node-c","source":"claude-code","session":sid,"title":"t","project":"harbor","model":"claude-opus-5-5","effort":"high","calls":"1","cost":"1.5","first":"2026-09-19T10:00:00Z","last":"2026-09-19T11:00:00Z","branch":"claude/n/2026-09-19-x"})
+(xnode3 / "branch-sessions.jsonl").write_text("\n".join([
+    json.dumps({"session": "bs-badts-open", "repo": "harbor", "branch": "claude/n/2026-09-19-intts", "ts": 12345}),
+    json.dumps({"session": "bs-sec3", "repo": str(t / "projects/lab/vault"), "branch": "claude/n/2026-09-19-s3", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "bs-sec3", "repo": "harbor", "branch": "claude/n/2026-09-19-listts", "ts": [1, 2]}),
+    json.dumps({"session": "bs-sec3", "repo": "harbor", "branch": "claude/n/2026-09-19-freetextts", "ts": "not-a-date"}),
+    json.dumps({"fenced": True, "repo": "harbor", "branch_id": "0123456789abcdef", "ts": "arbitrary"}),
+    json.dumps({"session": "bs-none-ts", "repo": "harbor", "branch": "claude/n/2026-09-19-nots", "ts": None}),
+]) + "\n")
+c3 = {"data": xdata3, "host": "node-c", "weekly": xwk, "tz_now": ur.dt.datetime(2026, 9, 19, 12, tzinfo=ur.dt.timezone.utc)}
+xout3 = t / "exp-out3"
+xout3.mkdir()
+stats3 = ur.export_build(c3, xout3, parsed=reg)
+assert stats3 is not None, stats3
+xb3 = [json.loads(l) for l in (xout3 / "branch-sessions.jsonl").read_text().splitlines()]
+want_ft = hashlib.sha256(b"harbor\0claude/n/2026-09-19-freetextts").hexdigest()[:16]
+assert xb3 == [
+    {"fenced": True, "repo": "harbor", "branch_id": want_ft, "ts": ""},
+    {"session": "bs-none-ts", "repo": "harbor", "branch": "claude/n/2026-09-19-nots", "ts": None},
+], xb3
+
+# 4. export drops uncollected branch-sessions rows not in known while a confidential scope is active (P7),
+# while keeping sessions known via prior exported CSVs or Codex rollouts
+xdata4 = t / "exp-data4"
+xnode4 = xdata4 / "node-d"
+xprior4 = t / "exp-prior4"
+xcodex4 = t / "codex4"
+(xnode4 / "calls").mkdir(parents=True)
+(xprior4 / "calls").mkdir(parents=True)
+(xcodex4 / "sessions").mkdir(parents=True)
+csv_fields = ["day","host","source","session","title","project","model","effort","skill","agent","entry","calls","input","output","cache_read","cache_write_5m","cache_write_1h","calls_over_200k","calls_over_400k","cost","first","last","account","branch"]
+with (xnode4 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=csv_fields); w.writeheader()
+    w.writerow({"day":"2026-09-19","host":"node-d","source":"claude-code","session":"s-collected","title":"t","project":"harbor","model":"claude-opus-5-5","effort":"high","calls":"1","cost":"1.0","first":"2026-09-19T10:00:00Z","last":"2026-09-19T11:00:00Z","branch":"claude/n/2026-09-19-c"})
+with (xprior4 / "calls/2026-09-18.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=csv_fields); w.writeheader()
+    w.writerow({"day":"2026-09-18","host":"node-d","source":"claude-code","session":"s-prior","title":"t","project":"harbor","model":"claude-opus-5-5","effort":"high","calls":"1","cost":"1.0","first":"2026-09-18T10:00:00Z","last":"2026-09-18T11:00:00Z","branch":"claude/n/2026-09-18-p"})
+(xcodex4 / "sessions/rollout-1.jsonl").write_text(
+    json.dumps({"type": "session_meta", "payload": {"id": "s-codex-open", "cwd": str(t / "projects/harbor")}}) + "\n"
+)
+(xnode4 / "branch-sessions.jsonl").write_text("\n".join([
+    json.dumps({"session": "s-collected", "repo": "harbor", "branch": "claude/n/2026-09-19-c", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "s-prior", "repo": "harbor", "branch": "claude/n/2026-09-18-p", "ts": "2026-09-18T10:00:00Z"}),
+    json.dumps({"session": "s-codex-open", "repo": "harbor", "branch": "claude/n/2026-09-19-cx", "ts": "2026-09-19T10:01:00Z"}),
+    json.dumps({"session": "s-uncollected-conf", "repo": "harbor", "branch": "claude/n/2026-09-19-leak", "ts": "2026-09-19T10:05:00Z"}),
+]) + "\n")
+os.environ["USAGE_CODEX"] = str(xcodex4)
+c4 = {"data": xdata4, "host": "node-d", "weekly": xwk, "tz_now": ur.dt.datetime(2026, 9, 19, 12, tzinfo=ur.dt.timezone.utc)}
+xout4 = t / "exp-out4"; xout4.mkdir()
+stats4 = ur.export_build(c4, xout4, dest=xprior4, parsed=reg)
+assert stats4 is not None, stats4
+xb4 = [json.loads(l)["session"] for l in (xout4 / "branch-sessions.jsonl").read_text().splitlines()]
+assert xb4 == ["s-collected", "s-prior", "s-codex-open"], xb4
+os.environ["USAGE_CODEX"] = str(t / "no-codex")
+
+# 5. a session fenced by a loose CSV label alone (the projects folder, the home folder, an unknown one) drops its rows
+# but leaves no fenced marker, on the push and on the export; one with a scope's own row beside it keeps its marker
+# (`?` and no project: the labels this fixture's registry fences; `~/projects` and `~` take the same LOOSE_PROJECTS road)
+def loose_rows(w, host):
+    for sid, proj in (("bs-plain", "harbor"), ("bs-loose", "?"), ("bs-home", ""), ("bs-mixed", "?"), ("bs-mixed", "lab/vault"),
+                      ("bs-cd", "?"), ("bs-cd", "harbor")):
+        w.writerow({"day":"2026-09-19","host":host,"source":"claude-code","session":sid,"title":"t","project":proj,"model":"claude-opus-5-5","effort":"high","calls":"1","cost":"1.0","first":"2026-09-19T10:00:00Z","last":"2026-09-19T11:00:00Z","branch":""})
+loose_bs = "\n".join([
+    json.dumps({"session": "bs-loose", "repo": "harbor", "branch": "claude/t/2026-09-19-loose", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "bs-home", "repo": "harbor", "branch": "claude/t/2026-09-19-home", "ts": "2026-09-19T10:00:00Z"}),
+    json.dumps({"session": "bs-mixed", "repo": "harbor", "branch": "claude/t/2026-09-19-mixed", "ts": "2026-09-19T10:00:00Z"}),
+    # started outside any repo, then into an open one: its open row is judged by its own verdict, so still no marker
+    json.dumps({"session": "bs-cd", "repo": "harbor", "branch": "claude/t/2026-09-19-cd", "ts": "2026-09-19T10:00:00Z"}),
+]) + "\n"
+bid = lambda b: hashlib.sha256(b"harbor\0" + b.encode()).hexdigest()[:16]
+src5 = t / "push-src5/testmac"
+(src5 / "calls").mkdir(parents=True)
+with (src5 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=csv_fields); w.writeheader(); loose_rows(w, "testmac")
+(src5 / "branch-sessions.jsonl").write_text(loose_bs)
+pout5 = t / "push-out5"
+assert ur.push_copy(src5, pout5, ur.record_sources({"data": t / "push-src5", "host": "testmac"}), parsed=reg) is not None
+p5 = (pout5 / "branch-sessions.jsonl").read_text() if (pout5 / "branch-sessions.jsonl").exists() else ""
+assert [json.loads(l) for l in p5.splitlines()] == [
+    {"fenced": True, "repo": "harbor", "branch_id": bid("claude/t/2026-09-19-mixed"), "ts": "2026-09-19"}], p5
+assert not any(s in p5 for s in ("bs-loose", "bs-home", "bs-mixed")), p5
+# and on every later push: the state file keeps the loose-label taint apart (a second push sent the markers again)
+pout5b = t / "push-out5b"
+assert ur.push_copy(src5, pout5b, ur.record_sources({"data": t / "push-src5", "host": "testmac"}), parsed=reg) is not None
+p5b = (pout5b / "branch-sessions.jsonl").read_text() if (pout5b / "branch-sessions.jsonl").exists() else ""
+assert p5b == p5, (p5b, p5)
+xnode5 = t / "exp-data5/node-e"
+(xnode5 / "calls").mkdir(parents=True)
+with (xnode5 / "calls/2026-09-19.csv").open("w", newline="") as fh:
+    w = csv.DictWriter(fh, fieldnames=csv_fields); w.writeheader(); loose_rows(w, "node-e")
+(xnode5 / "branch-sessions.jsonl").write_text(loose_bs)
+c5 = {"data": t / "exp-data5", "host": "node-e", "weekly": xwk, "tz_now": ur.dt.datetime(2026, 9, 19, 12, tzinfo=ur.dt.timezone.utc)}
+xout5 = t / "exp-out5"; xout5.mkdir()
+assert ur.export_build(c5, xout5, parsed=reg) is not None
+x5 = (xout5 / "branch-sessions.jsonl").read_text() if (xout5 / "branch-sessions.jsonl").exists() else ""
+assert [json.loads(l) for l in x5.splitlines()] == [
+    {"fenced": True, "repo": "harbor", "branch_id": bid("claude/t/2026-09-19-mixed"), "ts": "2026-09-19"}], x5
+# and once that day is read from the exported copy alone (the source's day gone): the held list keeps the loose mark,
+# so a loose session still leaves no marker (the landing review, 2026-11-26)
+xout5b = t / "exp-out5b"; xout5b.mkdir()
+(t / "exp-out5-hold").mkdir()
+held5 = ur.export_build(c5, t / "exp-out5-hold", parsed=reg)["hot"]
+assert any("(loose)" in ds for ds in held5.values()), held5
+(xnode5 / "calls/2026-09-19.csv").unlink()
+assert ur.export_build(c5, xout5b, dest=xout5, held=held5, parsed=reg) is not None
+x5b = (xout5b / "branch-sessions.jsonl").read_text() if (xout5b / "branch-sessions.jsonl").exists() else ""
+assert x5b == x5, (x5b, x5)
+print("branch_sessions_ok")
+PYBSUR
+check "$(python3 "$T/bs_ur.py" "$B/usage-report" "$T" 2>&1 | tail -1)" "branch_sessions_ok" \
+  "push and export fence branch-sessions.jsonl, taint confidential sessions across CSVs, and emit session-less branch digests for cross-repo open landings"
+# pull copies <host>/branch-sessions.jsonl from a peer or export folder alongside calls/
+BS_SRC="$T/bs-pull-src/node-b" BS_DST="$T/bs-pull-dst"; mkdir -p "$BS_SRC/calls" "$BS_DST" "$T/bspullbin"
+cat > "$T/bspullbin/rsync" <<'SH'
+#!/bin/sh
+for a; do src=$dst; dst=$a; done
+if [ -d "$src" ]; then cp -R "$src". "$dst"; fi
+SH
+chmod +x "$T/bspullbin/rsync"
+cp "$FD/testmac/calls/2026-09-19.csv" "$BS_SRC/calls/"
+printf '{"session":"p1","repo":"harbor","branch":"claude/n/2026-09-19-a","ts":"2026-09-19T10:00:00Z"}\n' > "$BS_SRC/branch-sessions.jsonl"
+printf '{"hosts":{"testmac":{"pull":["%s/"]}}}\n' "$BS_SRC" > "$T/cfg-bspull.json"
+USAGE_DATA="$BS_DST" USAGE_CONFIG="$T/cfg-bspull.json" PATH="$T/bspullbin:$PATH" "$B/usage-report" pull > "$T/bspull.out" 2>&1
+check "$?:$(grep -c 'claude/n/2026-09-19-a' "$BS_DST/node-b/branch-sessions.jsonl")" "0:1" \
+  "pull carries <host>/branch-sessions.jsonl alongside calls/"
+
+echo "branch-sessions backfill: the hook's rows read back from transcripts (each signal, errors, forks, weak claims, dedupe, --dry-run, --since, the push fence)"
+cat > "$T/bf.py" <<'PYBF'
+import hashlib, importlib.util, json, os, subprocess, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+ur_path, t = sys.argv[1], Path(sys.argv[2]) / "bf"
+P = Path(sys.argv[3])                       # the suite's projects folder (the config dir's regatta/projects)
+H, V, D = P / "harbor", P / "lab/vault", P / "dock"
+for r in (H, V, D):
+    (r / ".git").mkdir(parents=True, exist_ok=True)     # a checkout here: a main checkout's rows key by it
+wt = lambda r, n: str(r / ".claude/worktrees" / n)
+cc, data = t / "cc", t / "data"
+(cc / "-p").mkdir(parents=True)
+B = lambda n: "claude/t/2026-09-19-" + n
+
+def line(sid, ts, cwd, gb, content, typ="assistant", **kw):
+    d = {"type": typ, "sessionId": sid, "timestamp": ts, "cwd": cwd, "gitBranch": gb,
+         "message": {"role": typ, "content": content}}
+    d.update(kw)
+    return json.dumps(d)
+
+def bash(sid, ts, cwd, gb, cmd, tid):
+    return line(sid, ts, cwd, gb, [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}])
+
+def result(sid, ts, cwd, gb, tid, text="ok", err=None):
+    c = {"type": "tool_result", "tool_use_id": tid, "content": text}
+    if err is not None:
+        c["is_error"] = err
+    return line(sid, ts, cwd, gb, [c], typ="user")
+
+def tool(sid, ts, cwd, gb, name, inp, tid):
+    return line(sid, ts, cwd, gb, [{"type": "tool_use", "id": tid, "name": name, "input": inp}])
+
+files = {
+    # made a worktree and handed it on: a weak claim, dropped where s-build committed on it
+    "s-create": [bash("s-create", "2026-09-19T10:00:00.000Z", str(H), "main",
+                      "cd " + str(H) + " && git worktree add .claude/worktrees/wt1 -b " + B("wt1") + " main", "t1"),
+                 result("s-create", "2026-09-19T10:00:01.000Z", str(H), "main", "t1")],
+    # a branch made alone stays (no one else built it); its push makes a push row
+    "s-solo": [bash("s-solo", "2026-09-19T10:01:00.000Z", str(H), "main", "git checkout -b " + B("solo"), "t2"),
+               bash("s-solo", "2026-09-19T10:02:00.000Z", str(H), B("solo"),
+                    "git -C " + str(H) + " push -u origin " + B("solo"), "t3")],
+    # commits in its cwd: the entry's gitBranch; a heredoc body naming a rename is no command; a dry push is no push
+    "s-build": [bash("s-build", "2026-09-19T11:00:00.000Z", wt(H, "wt1"), B("wt1"),
+                     "git add -A && git commit -F - <<'EOF'\ngit branch -m x " + B("fake") + "\nEOF", "t4"),
+                bash("s-build", "2026-09-19T11:01:00.000Z", wt(H, "wt1"), B("wt1"),
+                     "git push --dry-run origin " + B("wt1") + "; git push origin HEAD:" + B("wt1") + "-2", "t5")],
+    # a subagent renames its own worktree's branch (the agents' first action)
+    "s-rename": [bash("s-rename", "2026-09-19T12:00:00.000Z", wt(H, "agent-x"), "worktree-agent-x",
+                      "git branch -m worktree-agent-x " + B("agent"), "t6")],
+    # EnterWorktree: its result names the branch it entered
+    "s-enter": [tool("s-enter", "2026-09-19T13:00:00.000Z", str(H), "main", "EnterWorktree", {"path": wt(H, "wt3")}, "t7"),
+                result("s-enter", "2026-09-19T13:00:01.000Z", str(H), "main", "t7",
+                       "Entered worktree at “" + wt(H, "wt3") + "” on branch “" + B("wt3") + "”. The session is now working in the worktree.")],
+    # an Edit into a worktree from the main checkout: the worktree's branch, by the worktree add that made it
+    "s-edit": [tool("s-edit", "2026-09-19T14:00:00.000Z", str(H), "main", "Edit",
+                    {"file_path": wt(H, "wt1") + "/a.py", "old_string": "a", "new_string": "b"}, "t8")],
+    # a refused call made nothing
+    "s-err": [bash("s-err", "2026-09-19T15:00:00.000Z", wt(H, "wt1"), B("wt1"), "git branch -m " + B("denied"), "t9"),
+              result("s-err", "2026-09-19T15:00:01.000Z", wt(H, "wt1"), B("wt1"), "t9", "denied", True)],
+    # a fork's inherited lines are its source's; its own after the cutoff count
+    "s-fork": [json.dumps({"type": "forked-from", "sessionId": "s-fork", "cutoff": "2026-09-19T16:30:00.000Z"}),
+               bash("s-fork", "2026-09-19T16:00:00.000Z", wt(H, "wt5"), B("wt5"), "git commit -m inherited", "t10"),
+               bash("s-fork", "2026-09-19T17:00:00.000Z", wt(H, "wt6"), B("wt6"), "git commit -m own", "t11")],
+    # a confidential session: a commit in the scope and one in an open repo
+    "s-conf": [bash("s-conf", "2026-09-19T18:00:00.000Z", wt(V, "v1"), B("v1"), "git commit -m a", "t12"),
+               bash("s-conf", "2026-09-19T18:05:00.000Z", wt(H, "wt4"), B("wt4"), "git commit -m b", "t13")],
+    # a commit in a scratch repo outside the projects folder that no longer exists: no row
+    "s-scratch": [bash("s-scratch", "2026-09-19T19:00:00.000Z", str(t / "gone/.claude/worktrees/x"), B("scratch"),
+                       "git commit -m x", "t14")],
+    # one branch name in two repos (they pair by design): a row each, the hook's dock row already there
+    "s-pair": [bash("s-pair", "2026-09-19T19:10:00.000Z", wt(H, "pair"), B("pair"), "git commit -m h", "t20"),
+               bash("s-pair", "2026-09-19T19:11:00.000Z", wt(D, "pair"), B("pair"), "git commit -m d", "t21")],
+    # a call that ran and failed still committed (the hook records before it runs)
+    "s-fail": [bash("s-fail", "2026-09-19T19:20:00.000Z", wt(H, "wt8"), B("wt8"), "git commit -m wip && bash t.sh", "t22"),
+               result("s-fail", "2026-09-19T19:20:01.000Z", wt(H, "wt8"), B("wt8"), "t22", "Exit code 1\nred", True)],
+    # a subshell's cd ends with it; a here-string opens no heredoc
+    "s-sub": [bash("s-sub", "2026-09-19T19:30:00.000Z", wt(H, "wt9"), B("wt9"),
+                   "(cd " + wt(H, "wt1") + " && git status) && git commit -m x", "t23")],
+    "s-here": [bash("s-here", "2026-09-19T19:31:00.000Z", wt(H, "wt10"), B("wt10"), "grep x <<<\"EOF\"\ngit add -A", "t24")],
+    # a reused worktree folder: the enter's own result names the branch, not the folder's older one
+    "s-old": [bash("s-old", "2026-09-19T09:00:00.000Z", wt(H, "fix"), B("oldfix"), "git commit -m old", "t25")],
+    "s-reent": [tool("s-reent", "2026-09-19T13:30:00.000Z", str(H), "main", "EnterWorktree", {"path": wt(H, "fix")}, "t26"),
+                result("s-reent", "2026-09-19T13:30:01.000Z", str(H), "main", "t26",
+                       "Entered worktree at \u201c" + wt(H, "fix") + "\u201d on branch \u201c" + B("newfix") + "\u201d.")],
+    # an old fork with no cutoff repeats its source's call: the source keeps it
+    "s-copy": [json.dumps({"type": "ai-title", "sessionId": "s-copy", "aiTitle": "\U0001f500 fork of s-src"}),
+               bash("s-copy", "2026-09-19T19:40:00.000Z", wt(H, "w9"), B("w9"), "git commit -m src", "t30")],
+    "s-src": [bash("s-src", "2026-09-19T19:40:00.000Z", wt(H, "w9"), B("w9"), "git commit -m src", "t30")],
+    # a failed worktree add makes no row (the hook never records one) and tells nothing of the folder: a later Edit
+    # there from the main checkout files no row either
+    "s-wtfail": [bash("s-wtfail", "2026-09-19T19:50:00.000Z", str(H), "main",
+                      "cd " + str(H) + " && git worktree add .claude/worktrees/wt11 -b " + B("ghostwt"), "t31"),
+                 result("s-wtfail", "2026-09-19T19:50:01.000Z", str(H), "main", "t31", "Exit code 128\nfatal: already exists", True)],
+    "s-wted": [tool("s-wted", "2026-09-19T19:55:00.000Z", str(H), "main", "Edit",
+                    {"file_path": wt(H, "wt11") + "/a.py", "old_string": "a", "new_string": "b"}, "t32")],
+    # next day, for --since
+    "s-late": [bash("s-late", "2026-09-20T09:00:00.000Z", wt(H, "wt7"), B("wt7"), "git commit -m late", "t15")],
+}
+for sid, ls in files.items():
+    (cc / "-p" / (sid + ".jsonl")).write_text("\n".join(ls) + "\n")
+# an api-request row repeats a call with no timestamp: never read
+(cc / "-p" / "s-api.jsonl").write_text(json.dumps({"type": "api-request-blob", "sessionId": "s-api", "cwd": str(H),
+    "message": {"content": [{"type": "tool_use", "id": "t16", "name": "Bash", "input": {"command": "git checkout -b " + B("ghost")}}]}}) + "\n")
+# the hook already wrote s-build's write row
+(data / "testmac").mkdir(parents=True)
+bsf = data / "testmac/branch-sessions.jsonl"
+bsf.write_text(json.dumps({"session": "s-build", "repo": "harbor", "branch": B("wt1"), "ts": "2026-09-19T11:00:00Z", "kind": "write"}) + "\n"
+               + json.dumps({"session": "s-pair", "repo": "dock", "branch": B("pair"), "ts": "2026-09-19T19:11:00Z", "kind": "write"}) + "\n")
+env = dict(os.environ, USAGE_CC=str(cc), USAGE_ARCHIVE=str(t / "archive"), USAGE_DATA=str(data), USAGE_HOST="testmac")
+
+def run(*args):
+    r = subprocess.run([sys.executable, ur_path, "branch-sessions", "backfill", *args], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    return r.stdout
+
+before = bsf.read_text()
+out = run("--dry-run")
+assert bsf.read_text() == before, "a dry run wrote"
+assert "would write 17 row(s) (write=15, push=2;" in out and "in place of 0 an earlier run wrote" in out, out
+assert "2 already present; 1 weak claim(s)" in out, out
+assert "s-conf" not in out and "vault" not in out and "claude/" not in out, out    # counts only, never a name
+
+out = run()
+rows = [json.loads(l) for l in bsf.read_text().splitlines()]
+new = [r for r in rows if r.get("source") == "backfill"]
+got = sorted((r["session"], r["repo"], r["branch"], r["kind"], r["signal"]) for r in new)
+want = sorted([
+    ("s-solo", "harbor", B("solo"), "write", "create"),
+    ("s-solo", "harbor", B("solo"), "push", "push"),
+    ("s-build", "harbor", B("wt1") + "-2", "push", "push"),
+    ("s-rename", "harbor", B("agent"), "write", "rename"),
+    ("s-enter", "harbor", B("wt3"), "write", "enter"),
+    ("s-edit", "harbor", B("wt1"), "write", "edit"),
+    ("s-fork", "harbor", B("wt6"), "write", "commit"),
+    ("s-conf", "lab/vault", B("v1"), "write", "commit"),
+    ("s-conf", "harbor", B("wt4"), "write", "commit"),
+    ("s-late", "harbor", B("wt7"), "write", "commit"),
+    ("s-pair", "harbor", B("pair"), "write", "commit"),
+    ("s-fail", "harbor", B("wt8"), "write", "commit"),
+    ("s-sub", "harbor", B("wt9"), "write", "commit"),
+    ("s-here", "harbor", B("wt10"), "write", "change"),
+    ("s-old", "harbor", B("oldfix"), "write", "commit"),
+    ("s-reent", "harbor", B("newfix"), "write", "enter"),
+    ("s-src", "harbor", B("w9"), "write", "commit"),
+])
+assert got == want, got
+assert len(rows) == len(new) + 2, rows             # the hook's own rows kept, never doubled
+assert [r["ts"] for r in new if r["session"] == "s-solo" and r["kind"] == "write"] == ["2026-09-19T10:01:00Z"], new
+assert set(new[0]) == {"session", "repo", "branch", "ts", "kind", "source", "signal"}, new[0]
+
+again = run()
+assert "wrote 17 row(s)" in again and "in place of 17 an earlier run wrote" in again, again
+assert sorted(bsf.read_text().splitlines()) == sorted(json.dumps(x) for x in rows), "a second run is not the first's"
+
+# a run replaces what an earlier run wrote for a session it read: a row the old rules got wrong goes, the hook's rows
+# stay as written, and a row of a session whose transcript is gone (swept) stays; with --since only the rows from that
+# day on are replaced; a run that read no transcript writes nothing
+stale = {"session": "s-solo", "repo": "harbor", "branch": B("wrong"), "ts": "2026-09-19T09:00:00Z", "kind": "write",
+         "source": "backfill", "signal": "edit"}
+older = dict(stale, ts="2026-09-10T09:00:00Z", branch=B("older"))
+gone = dict(stale, session="s-gone", branch=B("gone"))
+bsf.write_text(bsf.read_text() + "".join(json.dumps(x) + "\n" for x in (stale, older, gone)))
+out = run()
+txt = bsf.read_text()
+assert B("wrong") not in txt and B("older") not in txt and "in place of 19 an earlier run wrote" in out, out
+assert sorted(txt.splitlines()) == sorted([json.dumps(x) for x in rows] + [json.dumps(gone)]), "a row changed or went"
+bsf.write_text(txt + json.dumps(stale) + "\n" + json.dumps(older) + "\n")
+out = run("--since", "2026-09-15")
+txt = bsf.read_text()
+assert B("older") in txt and B("wrong") not in txt and B("gone") in txt, out
+before = bsf.read_bytes()
+empty = t / "no-cc"
+empty.mkdir(exist_ok=True)
+out = subprocess.run([sys.executable, ur_path, "branch-sessions", "backfill"], capture_output=True, text=True,
+                     env=dict(env, USAGE_CC=str(empty), USAGE_ARCHIVE=str(empty))).stdout
+assert bsf.read_bytes() == before and "0 of 0 transcript file(s) read" in out, out
+bsf.write_text("\n".join(json.dumps(x) for x in rows) + "\n")
+
+# the swap (bf_swap) carries over what the hook appended after the read, a row it was still writing whole, and
+# leaves the file as it is where another writer rewrote it meanwhile
+spec = importlib.util.spec_from_loader("ur_swap", SourceFileLoader("ur_swap", ur_path))
+ur = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ur)
+sw = t / "swap.jsonl"
+sw.write_bytes(b'{"a": 1}\n{"b": 2')                    # the read meets a row half-written
+raw = sw.read_bytes()
+raw = raw[:raw.rfind(b"\n") + 1]
+with open(sw, "ab") as fh:
+    fh.write(b'2}\n{"c": 3}\n')                         # the hook finishes it and appends one more
+import io, contextlib
+with contextlib.redirect_stderr(io.StringIO()):
+    assert ur.bf_swap(sw, raw, b'{"a": 1}\n{"new": 1}\n')
+assert sw.read_bytes() == b'{"a": 1}\n{"new": 1}\n{"b": 22}\n{"c": 3}\n', sw.read_bytes()
+assert not list(t.glob(".swap.jsonl.*.tmp")), "a temp file left"
+sw.write_bytes(b'{"x": 1}\n')
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    assert not ur.bf_swap(sw, b'{"a": 1}\n', b'{"new": 1}\n')
+assert sw.read_bytes() == b'{"x": 1}\n' and "changed under the backfill" in err.getvalue(), err.getvalue()
+with contextlib.redirect_stderr(io.StringIO()), \
+        __import__("unittest.mock").mock.patch.object(ur.os, "replace", side_effect=OSError(16, "busy")):
+    assert not ur.bf_swap(sw, b'{"x": 1}\n', b'{"new": 1}\n')
+assert sw.read_bytes() == b'{"x": 1}\n' and not list(t.glob(".swap.jsonl.*.tmp")), "a failed swap left its temp file"
+
+# --since: a day after drops the 09-19 signals
+bsf.write_text("")
+out = run("--since", "2026-09-20", "--dry-run")
+assert "would write 1 row(s)" in out, out
+for bad in ("09/20", "2026-02-30"):
+    r = subprocess.run([sys.executable, ur_path, "branch-sessions", "backfill", "--since", bad], env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "YYYY-MM-DD" in (r.stdout + r.stderr) and "Traceback" not in r.stderr, r
+bsf.write_text("\n".join(json.dumps(x) for x in rows) + "\n")
+
+# the push fences backfilled rows as it fences the hook's: the confidential session leaves only its open repo's marker
+spec = importlib.util.spec_from_loader("ur_bf", SourceFileLoader("ur_bf", ur_path))
+ur = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ur)
+ur.common.PROJECTS = P
+reg = ({"repos": {"harbor": {}, "lab/vault": {}},
+        "scopes": {"hidden": {"repos": ["lab/*"], "confidential": True}, "open": {"repos": ["harbor"]}}}, False)
+(data / "testmac/calls").mkdir(exist_ok=True)
+(data / "testmac/calls/2026-09-19.csv").write_text("session,project,title,cost\ns-solo,harbor,open,1\n")
+res = ur.push_copy(data / "testmac", t / "push-out", ur.record_sources({"data": data, "host": "testmac"}), parsed=reg)
+assert res is not None, res
+pushed = (t / "push-out/branch-sessions.jsonl").read_text()
+pl = [json.loads(l) for l in pushed.splitlines()]
+assert not any(w in pushed for w in ("s-conf", "vault", B("v1"), B("wt4"))), pushed
+bid = hashlib.sha256(("harbor\0" + B("wt4")).encode()).hexdigest()[:16]
+assert {"fenced": True, "repo": "harbor", "branch_id": bid, "ts": "2026-09-19"} in pl, pl
+assert any(x.get("session") == "s-solo" and x.get("source") == "backfill" for x in pl), pl
+# the walker reads a command as the hook's did: no hang on a heredoc with no end, redirects, keywords, wrappers and a
+# shell's -c payload off, a subshell's cd scoped, and nothing read after a cd that does not resolve
+import signal
+signal.alarm(20)
+WX, WY = wt(H, "x"), wt(H, "y")
+steps = lambda c: [(d, v, a) for d, v, a in ur.bf_git_steps(c, WX)]
+assert steps("cat <<EOF > f\nhello\n") == [] and steps("echo $((1 << n))\ngit commit -m x") == [], "heredoc"
+assert steps("git branch -m worktree-agent-x " + B("r") + " 2>&1") == [(WX, "branch", ["-m", "worktree-agent-x", B("r")])]
+assert steps("timeout 60 git push -u origin " + B("p")) == [(WX, "push", ["-u", "origin", B("p")])]
+assert steps("bash -c 'git commit -m \"a b\"'") == [(WX, "commit", ["-m", "a b"])]
+assert steps("{ cd " + WY + " && git commit -m z; }") == [(WY, "commit", ["-m", "z"])]
+assert steps("(cd " + WY + " && git status) && git commit -m a")[-1] == (WX, "commit", ["-m", "a"])
+assert steps("cd $X && git commit -m b") == [], "an unresolved cd leaves the rest unread"
+signal.alarm(0)
+
+def scan(name, lines, since=None):
+    f = t / "unit" / (name + ".jsonl")
+    f.parent.mkdir(exist_ok=True)
+    f.write_text("\n".join(lines) + "\n")
+    return sorted((r["session"], r["repo"], r["branch"], r["signal"]) for r, _ in ur.bf_rows(ur.bf_scan([f], since))[0])
+# a nested worktree add from inside worktree x names q's folder, never x's
+assert scan("nested", [bash("sx", "2026-09-19T09:00:00.000Z", WX, B("x"), "git worktree add .claude/worktrees/q -b " + B("q"), "u1"),
+                       tool("sm", "2026-09-19T11:00:00.000Z", str(H), "main", "Edit", {"file_path": WX + "/a.py"}, "u2")]) == [
+    ("sm", "harbor", B("x"), "edit"), ("sx", "harbor", B("q"), "create")]
+# --since: a folder's branch named before the window still places a signal inside it
+fixl = [line("sa", "2026-09-18T10:00:00.000Z", wt(H, "fix"), B("a"), []),
+        line("sb", "2026-09-22T10:00:00.000Z", wt(H, "fix"), B("b"), []),
+        tool("se", "2026-09-20T10:00:00.000Z", str(H), "main", "Edit", {"file_path": wt(H, "fix") + "/a.py"}, "u3")]
+assert scan("since", fixl, "2026-09-20") == [("se", "harbor", B("a"), "edit")]
+# a grep that prints an old "Entered worktree" line names no folder's branch
+g = "Entered worktree at \u201c" + wt(H, "g") + "\u201d on branch \u201c" + B("old") + "\u201d."
+assert scan("grep", [bash("sg", "2026-09-19T08:00:00.000Z", str(H), "main", "grep -r Entered .", "u4"),
+                     result("sg", "2026-09-19T08:00:01.000Z", str(H), "main", "u4", g),
+                     tool("sg", "2026-09-19T08:30:00.000Z", str(H), "main", "Edit", {"file_path": wt(H, "g") + "/a.py"}, "u5")]) == []
+# a linked worktree outside .claude/worktrees keys by its repo's checkout, as the hook's git_checkout does
+side = P / "harbor-side"
+side.mkdir(exist_ok=True)
+(H / ".git/worktrees/side").mkdir(parents=True, exist_ok=True)
+(side / ".git").write_text("gitdir: " + str(H / ".git/worktrees/side") + "\n")
+assert scan("side", [bash("ss", "2026-09-19T08:00:00.000Z", str(side), B("side"), "git commit -m s", "u6")]) == [
+    ("ss", "harbor", B("side"), "commit")]
+# a dry run makes no folder and no lock file
+fresh = dict(env, USAGE_DATA=str(t / "dry-data"))
+assert subprocess.run([sys.executable, ur_path, "branch-sessions", "backfill", "--dry-run"], env=fresh,
+                      capture_output=True, text=True).returncode == 0 and not (t / "dry-data").exists()
+
+# a folder that cannot be locked: said, and written unlocked (calls_lock's rule), never a failed run
+import contextlib, fcntl, io
+os.environ.update(env)
+def no_lock(*a):
+    raise OSError(45, "Operation not supported")
+bsf.write_text("")
+err = io.StringIO()
+with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+        __import__("unittest.mock").mock.patch.object(ur.fcntl, "flock", no_lock):
+    got_read, got_new, got_ok = ur.cmd_branch_sessions_backfill(ur.load_config())
+assert got_ok and got_new == len(bsf.read_text().splitlines()) > 0 and "cannot be locked" in err.getvalue(), (got_new, err.getvalue())
+
+# the hook appends during the run (no lock): a row it was half-way through at the read, and one it adds while the new
+# file is written, each come over once; a malformed earlier row is kept, never a crash
+from unittest import mock
+hook_a = json.dumps({"session": "s-ha", "repo": "harbor", "branch": B("ha"), "ts": "2026-09-19T12:00:00Z", "kind": "write"})
+hook_b = json.dumps({"session": "s-hb", "repo": "harbor", "branch": B("hb"), "ts": "2026-09-19T12:01:00Z", "kind": "write"})
+odd = json.dumps({"session": ["s-solo"], "repo": "harbor", "branch": B("odd"), "source": "backfill", "kind": "write"})
+odd2 = json.dumps({"session": "s-x", "repo": "harbor", "branch": B("odd2"), "kind": "write", "signal": ["edit"]})
+bsf.write_text(odd + "\n" + odd2 + "\n" + hook_a[:20])
+real_fsync = ur.os.fsync
+def hook_writes(fd):
+    with open(bsf, "a") as fh:
+        fh.write(hook_a[20:] + "\n" + hook_b + "\n")
+    return real_fsync(fd)
+with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(ur.os, "fsync", hook_writes):
+    _, n, ok = ur.cmd_branch_sessions_backfill(ur.load_config())
+lines = bsf.read_text().splitlines()
+assert ok and n > 0 and lines.count(hook_a) == 1 and lines.count(hook_b) == 1 and odd in lines and odd2 in lines, lines
+# an error after the swap (the closing append) reports the rewrite as made, never "NOT written"
+bsf.write_text(hook_a + "\n")
+real_open = open
+def no_append(p, mode="r", *a, **k):
+    if str(p) == str(bsf) and "a" in mode:
+        raise OSError(28, "No space left on device")
+    return real_open(p, mode, *a, **k)
+def hook_more(fd):
+    with real_open(bsf, "a") as fh:
+        fh.write(hook_b + "\n")
+    return real_fsync(fd)
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(ur.os, "fsync", hook_more), \
+        mock.patch("builtins.open", no_append):
+    _, n, ok = ur.cmd_branch_sessions_backfill(ur.load_config())
+assert ok and n > 0 and "rewritten, but" in err.getvalue() and "NOT written" not in out.getvalue(), (out.getvalue(), err.getvalue())
+# …and where the file did not exist yet, the hook's first row written meanwhile is kept
+bsf.unlink()
+def first_row(fd):
+    with open(bsf, "a") as fh:
+        fh.write(hook_b + "\n")
+    return real_fsync(fd)
+with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(ur.os, "fsync", first_row):
+    ur.cmd_branch_sessions_backfill(ur.load_config())
+assert bsf.read_text().splitlines().count(hook_b) == 1, bsf.read_text()
+
+# a rewrite left undone says so and leaves the tick's marker not done, so tomorrow's tries again
+bsf.write_text(hook_a + "\n")
+dry = io.StringIO()
+with contextlib.redirect_stdout(dry):
+    ur.cmd_branch_sessions_backfill(ur.load_config(), dry_run=True)
+import re
+present_n = re.search(r"; (\d+) already present;", dry.getvalue()).group(1)
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+        mock.patch.object(ur.os, "replace", side_effect=OSError(16, "busy")):
+    c0 = ur.load_config()
+    ur.tick_backfill(c0, c0["tz_now"])
+mk = json.loads((data / "testmac/.branch-sessions-backfilled").read_text())
+assert mk["ok"] is False and mk["version"] == ur.BF_VERSION and "NOT written" in out.getvalue() \
+    and "rewrite was left undone" in out.getvalue() and bsf.read_text() == hook_a + "\n", (mk, out.getvalue())
+assert f"; {present_n} already present;" in out.getvalue(), (present_n, out.getvalue())   # the dry run's count
+print("backfill_ok")
+PYBF
+check "$(python3 "$T/bf.py" "$B/usage-report" "$T" "$T/noproj" 2>&1 | tail -1)" "backfill_ok" \
+  "branch-sessions backfill: each signal, refused calls, forks, api rows, weak claims, dedupe, --dry-run, --since, and the push fence"
 
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi

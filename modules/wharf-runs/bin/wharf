@@ -4,25 +4,25 @@ docs/orchestration-orca-2026-10-15.md, its section 4 Q2 table; the owner's D1-A:
 
     wharf check <blueprint.md> [--plan ID] [--accept] [--json]
         Validate the blueprint (bin/blueprintlib.py) and print its graph; with a plan, say whether
-        its digest is the one accepted; --accept records it there. Warns, never refuses (the block
-        rule, trim S4): a block whose `lines:` is past the window's top (blueprintlib's BLOCK_LINES,
-        1,000 today), and two or more work blocks none of which waits on another.
+        its digest is the one accepted; --accept records it there. Warns, never refuses (the step
+        rule, trim S4): a step whose `lines:` is past the window's top (blueprintlib's STEP_LINES,
+        1,000 today), and two or more work steps none of which waits on another.
     wharf check <doc.md> [--json]
         A Course doc (no front matter, an Action plan heading): each step with its `· lines: <n>`, the
         expected code lines the architects size it by, and a warning for one past the window's top
-        (BLOCK_LINES). A step with no size is listed, never an error. Reads only.
+        (STEP_LINES). A step with no size is listed, never an error. Reads only.
     wharf apply <blueprint.md> [--plan ID] [--dry-run | --once] [--json]
-        The live compile: one Orca Run per ship, a Task per block, a gate per decision block, then
-        every row the diff names acted on — ready blocks started, answered gates resolved, ended
-        blocks completed — pass after pass until a pass acts on nothing. --once is one pass and
+        The live compile: one Orca Run per ship, a Task per step, a gate per decision step, then
+        every row the diff names acted on — ready steps started, answered gates resolved, ended
+        steps completed — pass after pass until a pass acts on nothing. --once is one pass and
         never the first compile (the tick's form). --dry-run is B6's: the diff, nothing written.
     wharf apply --once --all [--dry-run]
         The tick's (`helm tick`): one pass over every ship with a Run, in every plan on this Mac. On a
         scope's yard, from the tick itself (no session, no dispatched run, no skipper, no ship's
-        block: tick_caller()), a ship's `launch: finish` block whose predecessor ended is launched
+        step: tick_caller()), a ship's `launch: finish` step whose predecessor ended is launched
         (skipper-resilience S6): `autofinish-run <wt> --merge --by ship --digest <the pin's>` when
         plan.json's `merge` says yes, else `--by ship --hold`, at most 2 launches at once in its repo. Off a
-        yard, or from any other caller, the block is raised for the skipper as before.
+        yard, or from any other caller, the step is raised for the skipper as before.
     wharf apply --yard <blueprint.md> [--plan ID] [--no-merge] [--gen N] [--json]
         Lay a ship on its scope's yard (skipper-resilience S2): the blueprint as committed and pushed,
         pinned {repo, branch, rel, digest} and read there from origin/<branch>:<rel>, its text kept in
@@ -41,7 +41,7 @@ docs/orchestration-orca-2026-10-15.md, its section 4 Q2 table; the owner's D1-A:
     wharf apply --watch <blueprint.md>... [--plan ID] [--every MIN] [--launch] [--launches N]
         The skipper's one command per ship (yard-smooth, 2026-10-19): an apply every MIN minutes
         (default 5), each a fresh `bin/wharf apply` process, until every ship named has ended or the
-        process is stopped. --launch: a `launch: finish` block whose predecessor ended is launched by
+        process is stopped. --launch: a `launch: finish` step whose predecessor ended is launched by
         `bin/autofinish-run <wt> --session <this session>` once the worktree's lock is free or
         handed over, at most N launches at once in its repo (default 2, from the worktrees'
         autofinish.json) and never past dispatch's run cap; its PR merged, it is reported `launched`;
@@ -49,41 +49,41 @@ docs/orchestration-orca-2026-10-15.md, its section 4 Q2 table; the owner's D1-A:
         is started again once a run ends. Attended only: refused under CLAUDE_UNATTENDED, the tick
         stays disarmed (D5-A).
 
-What a pass does besides the diff's rows (yard-smooth): a block it ends — Orca completed it, or its
+What a pass does besides the diff's rows (yard-smooth): a step it ends — Orca completed it, or its
 worker reported failed and its done_when holds all the same — has its worktree lock marked handed
-over and its worker stopped (`worker-stop`); a block Orca put back to ready is not started again
+over and its worker stopped (`worker-stop`); a step Orca put back to ready is not started again
 when its done_when holds; each question a ship's worker asked the coordinator is relayed once to
 the skipper (the file queue its next prompt prints, else the plan's `waiting` report). A
 `skipper: scope` ship's question is hailed instead (S6) to the scope's skipper while it holds the
 lease (helm's skipper, S5): `hail <its session> --kind ask --when idle --no-file` with HAIL_SPACE its
-Talk page, a pointer naming the plan, the block and the question id (the question's text stays in
+Talk page, a pointer naming the plan, the step and the question id (the question's text stays in
 Orca: the pointer says how to read it), under hail's 400 characters. Never the file road, which a
 scope skipper never reads: a hail no road took, or a ship no live skipper holds, is carded on the
 board.
-Work already on main is never built again (skipper-resilience S9): before a worker block starts, and
+Work already on main is never built again (skipper-resilience S9): before a worker step starts, and
 before an S1 retry of one, after one `git fetch origin <main>` per pass, `Ship.on_main` reads, cheapest
-first: (1) done_when's `file` or `marker` on origin/<main>; (2) a merged PR whose head is the block's
-branch (GitHub, PLAN_NO_GH skips it); (3) every file the block's branch changed identical on origin/<main>
-(branches.prove, as `bin/pr` proves a carried branch); a hit ends the block `launched via <sha>` or
+first: (1) done_when's `file` or `marker` on origin/<main>; (2) a merged PR whose head is the step's
+branch (GitHub, PLAN_NO_GH skips it); (3) every file the step's branch changed identical on origin/<main>
+(branches.prove, as `bin/pr` proves a carried branch); a hit ends the step `launched via <sha>` or
 `launched via #N`. (4), before the first start only: an owned path (`owns:`, else the files its
-predecessors' branches changed) moved on origin/<main> since the plan was made by a commit of no block of
+predecessors' branches changed) moved on origin/<main> since the plan was made by a commit of no step of
 this ship raises `a sibling may have built this (<sha>)` to the skipper, a `waiting` report; any later
-report of the block (`helm report --status planned`) clears it, `--status launched` closes it. A fetch or
+report of the step (`helm report --status planned`) clears it, `--status launched` closes it. A fetch or
 API failure is no hit, with one line on stderr: the reads only prevent duplicate work.
-A `launch: finish` block whose predecessors were ended that way is ended too (launch_on_main).
+A `launch: finish` step whose predecessors were ended that way is ended too (launch_on_main).
     wharf status [<blueprint.md> | <ship>] [--plan ID] [--json]
-        Where each block stands: the plan's status, Orca's Task, its newest Dispatch. Reads only.
+        Where each step stands: the plan's status, Orca's Task, its newest Dispatch. Reads only.
     wharf status --orphans [--json]
         The Orca repos and Runs no plan on this Mac accounts for (a scratch ship's leftovers; Orca can
         remove neither). Reads only.
     wharf next <branch> [--repo DIR] [--json]
-        `dispatch --next`'s question (wharf-on-orca S5, B9): is the caller a block of a ship with a
-        block after it? The caller's own record decides: DISPATCH_SHIP (or the older DISPATCH_PLAN)
+        `dispatch --next`'s question (wharf-on-orca S5, B9): is the caller a step of a ship with a
+        step after it? The caller's own record decides: DISPATCH_SHIP (or the older DISPATCH_PLAN)
         and DISPATCH_TASK, the ship and
-        block id wharf starts a session with, the block found in a blueprint that plan recorded (and
+        step id wharf starts a session with, the step found in a blueprint that plan recorded (and
         in --repo's, when given); never a match of branch names across plans. Exit 0 and the next
-        block(s) when one follows; exit 1, printing nothing, when the caller is no ship's block, is
-        wharf's own start (a ship id without a block), or nothing follows it; exit 2 and a line on
+        step(s) when one follows; exit 1, printing nothing, when the caller is no ship's step, is
+        wharf's own start (a ship id without a step), or nothing follows it; exit 2 and a line on
         stderr when the check itself failed. Reads only; Orca is not asked: the graph is the file's,
         and `--next` must work with the Orca app shut.
 
@@ -107,17 +107,17 @@ come `--from`, and a script has none of its own — P2, P6). Orca refuses a call
 state: a Task is found again by its title (the diff's `record` row), a Dispatch by `worker-list`,
 a Run by its objective in `run-list`. What stays ours, because Orca has no slot for it: the
 blueprint and its digest, the plan's ids and ledger, `done_when`, the memo answers behind a gate,
-the gates on a start (`physical: none`, the week, depth 0, attended only), the worktree (made our
+the gates on a start (the week, depth 0, attended only), the worktree (made our
 way and handed by `path:`, B6a's pick A), and the launch — Orca never launches.
 
 Words: `skipper:` is read beside `manager:`; `launch:` is the release verb. Helm's words since rename
-S5 (helm-vocabulary H1): its events are `helm report`'s, a block it reports merged is `launched` (`landed`
-and `launched` both read as ended), a task names its block and its doer `by`, a seeded session gets
+S5 (helm-vocabulary H1): its events are `helm report`'s, a step it reports merged is `launched` (`landed`
+and `launched` both read as ended), a task names its step and its doer `by`, a seeded session gets
 DISPATCH_SHIP beside DISPATCH_PLAN, and the ship's `started` is set by its first live apply. The store
-keeps its names (plans/<id>/plan.json). An Orca block on another host (`host:` one of
+keeps its names (plans/<id>/plan.json). An Orca step on another host (`host:` one of
 the repo's hosts in repos.json) starts there: its house worktree made over ssh in the host's clone,
 then `worker-start --on <host> --worktree path:<it>` (wharf-on-orca S3); refused while no Orca
-environment is paired under the host's name. A claude-code block there starts by `dispatch --pin`. Python 3.9, PyYAML (blueprintlib's), nothing of Claude's imported; no model call.
+environment is paired under the host's name. A claude-code step there starts by `dispatch --pin`. Python 3.9, PyYAML (blueprintlib's), nothing of Claude's imported; no model call.
 """
 import argparse
 import fcntl
@@ -130,7 +130,6 @@ import subprocess
 import sys
 import time
 import types
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -142,7 +141,7 @@ import common  # noqa: E402
 import blueprintlib  # noqa: E402
 # helmlib (ships, their locks and events) and asklib are helm's (M11), still the overlay's until
 # B12: found through the core, after this folder; without them there is no ship to check or apply.
-# Exit 1, which dispatch's --next reads from `wharf next` as "not a ship's block": true where helm is
+# Exit 1, which dispatch's --next reads from `wharf next` as "not a ship's step": true where helm is
 # absent, since every ship is helm's.
 _HELMLIB = common.tool("helmlib.py")
 if not _HELMLIB:
@@ -159,13 +158,16 @@ except Exception:  # noqa: BLE001
 
 ENDED = ("done", "landed", "launched")   # `launched` is rename S2's word for `landed`: read both
 PASSES = 10          # an apply's passes at most; a pass that acts on nothing ends it sooner
-SHELL_TIMEOUT = 300  # a shell block's own timeout_seconds wins; over ~500 s it starts only from an attended apply (the tick has 600 s)
+SHELL_TIMEOUT = 300  # a shell step's own timeout_seconds wins; over ~500 s it starts only from an attended apply (the tick has 600 s)
 SESSION_START = 400  # what a session start may take: worker-start's 300 s and its 90 s wait, or pickup seed
 SENT_GIT = 30        # sent_branch's fetch, and its ls-remote, per candidate branch (two at most)
-SENT_START = SESSION_START - 4 * SENT_GIT   # a sent block's plain dispatch: the lookup and the call inside SESSION_START,
-                     # never on top of it — the yard's tick has at most about 545 s when wharf begins (ask poll's 600,
-                     # less the ping reserve, wharf_once's margin and the stalls pass before it), and start() wants
-                     # need_s + 30 of it. The local git calls of the lookup are not counted: milliseconds in practice
+SENT_START = SESSION_START - 4 * SENT_GIT   # a sent step's plain dispatch: the lookup and the call inside SESSION_START,
+                     # never on top of it — start() wants need_s + 30 of the caller's time. On a yard that time is
+                     # ask poll's own wharf step (helm tick --wharf-only, its poll_wharf): up to 600 s, less
+                     # wharf_once's 15 s margin and the ships' reads before the start. Inside the tick, after the
+                     # stall judge and the passes that run to its deadline, a busy yard left wharf under a minute
+                     # (a busy yard, 2026-11-30), so every start was refused. The local git calls of the lookup are
+                     # not counted: milliseconds in practice
 TICK_STARTS = 2      # session starts per tick, every ship together: the run cap counts only a non-Claude worker (start_refusal)
 HAIL_TEXT_MAX = 400  # bin/hail's TEXT_MAX: a hail's text is a pointer, and hail refuses a longer one
 HAIL_TIMEOUT = 120   # one hail: its socket readback (HAIL_READBACK_S) and a Talk post, well inside the tick
@@ -200,7 +202,18 @@ def brief_needs(text):
 
 
 def _mod(name, path):
-    return SourceFileLoader(name, str(path)).load_module()
+    return common.load_source(name, str(path))
+
+
+def _gone_elsewhere(rec, holder, wt, state):
+    """bin/autofinish's gone_elsewhere for a lock's live holder, loaded once; an error reads as not
+    gone (busy), as main judged every busy holder."""
+    try:
+        af = _cache.get("autofinish") or _mod("autofinish_bin", HERE / "autofinish")
+        _cache["autofinish"] = af
+        return bool(af.gone_elsewhere(dict(rec, sessionId=holder), Path(wt), state))
+    except Exception:
+        return False
 
 
 _cache = {}
@@ -423,32 +436,34 @@ def memo_answered(bp, rec=None, mode=None):
     In mode dnd or yolo (skipper-modes S3) a gate whose open items keel yolo would all take — under
     dnd none held (keel's dnd_held), under yolo every one with a bare pick — resolves as taken, with
     "taken unattended (dnd)" in its text: nothing is written to the doc here (it may sit in another
-    session's worktree), and the block after it, a run in the same mode, writes the picks itself
-    through its prompt's `keel yolo` gate. One item held, and the gate waits on the owner as before. dnd
-    reads the contract's `physical:` in the doc's checkout — a pinned doc's in the ship's main —
-    and with no checkout to read it in holds the item (keel's dnd_held reads None as physical)."""
+    session's worktree), and the step after it, a run in the same mode, writes the picks itself
+    through its prompt's `keel yolo` gate. One item held, and the gate waits on the owner as before."""
     memo = _mod("memo", common.tool("keel") or HERE / "keel")
 
-    def takeable(it, lines, physical):
+    def takeable(it, lines):
         if mode == "dnd":
-            return memo.dnd_held(it, lines, physical) is None
+            # Older Keel versions still require this retired argument. Never read a contract.
+            return memo.dnd_held(it, lines, "- physical: none") is None
         rec = " ".join((it.get("recommended") or "").split())
-        return bool(rec) and not memo.CONDITIONAL_RE.search(rec) and not memo.reopened(it, lines)
+        # keel yolo's stops: no pick, a conditional one, a reopened item, and (keel-answer-shapes S2) a `Pick: any` item
+        # whose pick is no set; a keel without the mark has none to stop on
+        no_set = hasattr(memo, "pick_any") and memo.pick_any(it) and memo.rec_set(it) is None
+        return bool(rec) and not memo.CONDITIONAL_RE.search(rec) and not memo.reopened(it, lines) and not no_set
 
     def answered(rel, items):
         # the pinned branch's copy first; when it does not settle every item, doc_path's places too:
         # a doc answered on main (or a keel branch merged there) must not be hidden by a stale branch copy
         pinned = pinned_doc(rec, rel) if rec else None
         if pinned is not None:
-            got = settle(pinned, rel, items, Path(rec["main"], rel) if rec.get("main") else None)
+            got = settle(pinned, rel, items)
             if got[0]:
                 return got
         p = doc_path(bp, rel, rec)
         if p is None:
             return got if pinned is not None else (False, "%s not found" % rel)
-        return settle(p.read_text(), rel, items, p)
+        return settle(p.read_text(), rel, items)
 
-    def settle(text, rel, items, path):
+    def settle(text, rel, items):
         lines, found, _ = memo.parse(text)
         got = {it["id"]: it for it in found}
         missing = [i for i in items if i not in got]
@@ -457,15 +472,8 @@ def memo_answered(bp, rec=None, mode=None):
         # yolo_settled, not answered: a session's own `> Proceeding with B` must not open a gate
         ok = all(memo.yolo_settled(got[i], lines) for i in items)
         if not ok and mode in ("dnd", "yolo"):
-            # keel's doc_physical reads the checkout from the doc's folder, and a pinned doc new on its
-            # branch has no folder in the ship's main: there, the nearest folder that is (the pinned
-            # dnd case, skipper-modes follow-ups — it read None, so dnd held every such doc)
-            at = path
-            while at and not at.parent.is_dir() and at.parent != at.parent.parent:
-                at = at.parent
-            physical = memo.doc_physical(at) if mode == "dnd" and at else None
             open_ = [i for i in items if not memo.yolo_settled(got[i], lines)]
-            if all(takeable(got[i], lines, physical) for i in open_):
+            if all(takeable(got[i], lines) for i in open_):
                 return True, "taken unattended (%s): %s" % (mode, "; ".join(
                     "%s %s" % (i, " ".join((got[i].get("recommended") or "").split())[:40]) for i in open_))
         return ok, "; ".join("%s %s" % (i, (got[i].get("answer") or "").strip().splitlines()[0][:40] if (got[i].get("answer") or "").strip() else "replied")
@@ -524,7 +532,7 @@ def bp_mode_judge(pid, bp, once=False):
 def change_text(rec, d, sd):
     if rec.get("digest") == d:
         return "the digest accepted %s matches" % helmlib.iso(rec.get("accepted"))[:16]
-    added, changed, removed = blueprintlib.changes(rec.get("blocks"), sd)
+    added, changed, removed = blueprintlib.changes(rec.get("steps", rec.get("blocks")), sd)
     parts = [("%s %s" % (w, ", ".join(x))) for w, x in (("added", added), ("changed", changed), ("removed", removed)) if x]
     return "changed since accepted %s: %s" % (helmlib.iso(rec.get("accepted"))[:16], "; ".join(parts) or "the front matter or the preamble")
 
@@ -549,7 +557,7 @@ def orca_reads(run, coordinator=None):
     orca adapter's one CLI path (HARNESS_ORCA, ELECTRON_RUN_AS_NODE cleared). Reads only."""
     o = orca()
     if not o._app_up():
-        return None, "Orca is not running here (the app's runtime answers the CLI)"
+        return None, "Orca is not running here (%s)" % o.not_running_hint("reads", harness().machine())
     out = {}
     res, err = o._call(None, ["orchestration", "run-show", "--id", run])
     if err:
@@ -588,7 +596,7 @@ def plan_status(pid):
 # ---------------------------------------------------------------------------- check (B6's `plan chain`)
 
 def check_doc(a):
-    """`wharf check <doc.md>` on a Course doc, not a blueprint (trim S4, the block rule): each Action plan
+    """`wharf check <doc.md>` on a Course doc, not a blueprint (trim S4, the step rule): each Action plan
     step with its expected code lines (`· lines: <n>`), a warning for one past the window. None when the
     file is a blueprint or has no Action plan, so the blueprint's own read and its errors go on as before."""
     try:
@@ -605,7 +613,7 @@ def check_doc(a):
         return 2
     steps, warnings = got
     if a.json:
-        print(json.dumps({"doc": a.file, "window": list(blueprintlib.BLOCK_LINES),
+        print(json.dumps({"doc": a.file, "window": list(blueprintlib.STEP_LINES),
                           "steps": [{"id": s[0], "what": s[1], "lines": s[2], "line": s[3]} for s in steps],
                           "warnings": warnings},
                          indent=1, ensure_ascii=False, sort_keys=True))
@@ -621,7 +629,7 @@ def cmd_check(a):
         return rc
     bp = load_blueprint(a.file, a.plan)
     here = helmlib.host()
-    d, sd = blueprintlib.digest(bp), blueprintlib.block_digests(bp)
+    d, sd = blueprintlib.digest(bp), blueprintlib.step_digests(bp)
     if a.json and a.accept:
         raise SystemExit("wharf check: --json prints the graph only; --accept separately")
     if a.json:
@@ -663,7 +671,7 @@ def cmd_check(a):
 
 def accept(rec, path, d, sd):
     f = Path(path).resolve()
-    rec.update(file=str(f), digest=d, blocks=sd, accepted=helmlib.now(), by=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    rec.update(file=str(f), digest=d, steps=sd, accepted=helmlib.now(), by=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     pin = rec.get("pin")
     if pin:
         # a pinned ship (wharf apply --yard): its file is the plan's copy, in no checkout; where it sits
@@ -703,13 +711,13 @@ def paired(name):
 
 
 def remote_refusal(s):
-    """Why a block on another host does not start, or None: an Orca block starts once Orca here holds
+    """Why a step on another host does not start, or None: an Orca step starts once Orca here holds
     an environment paired under the host's name (Ship.start_orca: a house worktree there over ssh, then
     `worker-start --on <host> --worktree path:<it>`, the start S3 proved on 2026-10-18)."""
     h = s["host"]
     doc = "docs/wharf-on-orca-2026-10-17.md S3"
     if s.get("provider") == "claude-code":
-        return "host: %s — a claude-code block there starts by `dispatch --pin %s`, not from apply yet (%s)" % (h, h, doc)
+        return "host: %s — a claude-code step there starts by `dispatch --pin %s --why ...`, not from apply yet (%s)" % (h, h, doc)
     ok = paired(h)
     if ok is None:
         return "host: %s — Orca could not list its environments (orca environment list)" % h
@@ -718,37 +726,32 @@ def remote_refusal(s):
     return None
 
 
-def start_refusal(bp, st, repo):
-    """Why this block may not start now, or None. A session start (orca, claude-code) is attended
-    and at depth 0 only (bin/harness's guard; the 10-15 doc's Q2: a ship is flat), on a repo whose
-    contract says `physical: none`, with a login whose week is not tight (bin/autofinish's
-    week_tight: `account pick --cached`). A shell block passes the first two: it starts no session."""
+def start_refusal(bp, st, repo, dry=False):
+    """Why this step may not start now, or None. A session start (orca, claude-code) is attended
+    and at depth 0 only (bin/harness's guard; the 10-15 doc's Q2: a ship is flat),
+    with a login whose week is not tight (bin/autofinish's
+    week_tight: `account pick --cached`). A shell step passes the first two: it starts no session."""
     s = st["raw"]
     if blueprintlib.remote_host(s, helmlib.host()):
         why = remote_refusal(s)
         if why:
             return why
-    if s.get("physical") and s["physical"] != "none":
-        return "physical: %s — apply starts only physical: none" % s["physical"]
-    why = harness().physical_ok(str(repo))
-    if why:
-        return why
     if s.get("provider") == "shell":
         return None
     if core().unattended():
         return "a session start is attended only (%s): the tick starts it from launchd" % core().unattended_label()
     depth = os.environ.get("DISPATCH_DEPTH") or "0"
     if depth not in ("", "0"):
-        return "a ship starts its blocks at depth 0 (DISPATCH_DEPTH=%s)" % depth
+        return "a ship starts its steps at depth 0 (DISPATCH_DEPTH=%s)" % depth
     if s.get("provider") == "orca" and s.get("agent") == "codex" and harness().public_repo(str(repo)):
         return "Codex does not run in %s: a public repo (contract E4)" % repo
     agent = s.get("agent") or "claude"
     if s.get("provider") == "orca":
-        # an Orca block starts a worker around dispatch, as `harness run --runner orca` does: the same spawn gate
-        # (confidential-reach S6), so a `wharf apply` typed in a node session never starts an open repo's block
+        # an Orca step starts a worker around dispatch, as `harness run --runner orca` does: the same spawn gate
+        # (confidential-reach S6), so a `wharf apply` typed in a node session never starts an open repo's step
         # with a prompt no review read (the fifth landing review, item 4). The tick's launchd caller (`/`) is open
-        # the branch the worker runs, when it exists here (a block's new branch forks from main, judged as the
-        # repo's HEAD): the gate judged the main checkout's HEAD for every block (the sixth review, second pass)
+        # the branch the worker runs, when it exists here (a step's new branch forks from main, judged as the
+        # repo's HEAD): the gate judged the main checkout's HEAD for every step (the sixth review, second pass)
         req = {"runner": "orca", "agent": agent}
         try:
             br = blueprintlib.branch_of(bp, st, helmlib.host())
@@ -757,7 +760,7 @@ def start_refusal(bp, st, repo):
         if br and any(_git(repo, "rev-parse", "--verify", "--quiet", r) for r in ("refs/heads/%s" % br, "refs/remotes/origin/%s" % br)):
             req["branch"] = br
         elif br:
-            # not here: a new block's branch (worktree() forks it from main: HEAD judged), or one on origin this host
+            # not here: a new step's branch (worktree() forks it from main: HEAD judged), or one on origin this host
             # has not fetched, which the gate refuses for now — origin's own "no such branch" (exit 2) is the new one
             try:
                 lr = subprocess.run(["git", "-C", str(repo), "ls-remote", "--exit-code", "origin", "refs/heads/%s" % br],
@@ -766,7 +769,7 @@ def start_refusal(bp, st, repo):
                 lr = 128
             if lr != 2:
                 req["branch"] = br
-        why = harness().spawn_refusal(req, "orca", str(repo))
+        why = harness().spawn_refusal(req, "orca", str(repo), dry=dry, site="wharf")   # a dry pass files no notice
         if why:
             return why
     if s.get("provider") == "orca" and agent != "claude":
@@ -783,6 +786,10 @@ def start_refusal(bp, st, repo):
         if slots[0] >= slots[1]:
             return ("%d runs are busy of %d (dispatch --slots): no %s worker starts; the next step waits for a run "
                     "to end" % (slots[0], slots[1], agent))
+        # and the owner's own ceiling (wharf-runs/own-cap): a ship's Orca worker of another vendor is an own run
+        why = harness().own_run_refusal()
+        if why:
+            return why
     if not os.environ.get("WHARF_NO_WEEK"):
         try:
             af = _cache.get("autofinish") or _mod("autofinish_bin", HERE / "autofinish")
@@ -830,7 +837,7 @@ echo "$p"
 def marker_built(lines, anchor):
     """Whether a done_when marker holds in the doc's lines: its anchor's item says "built" (the one reader,
     for the worktree's file and for a blob on origin/main alike)."""
-    # the convention (iac section 6): the block wrote "Built" under its item — the item's own
+    # the convention (iac section 6): the step wrote "Built" under its item — the item's own
     # lines only (up to the next item or heading), and the word, never "not built" or "rebuilt"
     item = re.compile(r"(^#|^\s*(?:[-*]|\d+\.)\s|^\s*\*\*|^\s*\|)")
     built = re.compile(r"(?<![\w-])built(?![\w-])", re.I)   # never "built-ins"
@@ -857,7 +864,7 @@ class Ship:
 
     def __init__(self, pid, bp, dry, launch=None):
         self.pid, self.bp, self.dry = pid, bp, dry
-        self.launch = launch   # {"launches": N, "session": id or None}: --launch starts `launch: finish` blocks
+        self.launch = launch   # {"launches": N, "session": id or None}: --launch starts `launch: finish` steps
         self.p = need(pid)
         self.rec = (self.p.get("blueprints") or {}).get(bp["name"]) or {}
         self.repo_key, self.repo = ship_repo(bp, self.rec)
@@ -871,13 +878,13 @@ class Ship:
         self.rec = (self.p.get("blueprints") or {}).get(self.bp["name"]) or {}
 
     def clash(self):
-        """A block id that is already another ship's plan task: plan task ids are one namespace per
+        """A step id that is already another ship's plan task: plan task ids are one namespace per
         plan, so a second ship's `build` would read the first one's ended `build` as its own."""
         mine = self.bp["name"]
         # a task with no ship is one made by hand (`helm task`) or by `helm compile`: its reports
-        # would read as the block's own (a `done` there completes the block's Task unstarted)
+        # would read as the step's own (a `done` there completes the step's Task unstarted)
         return ["%s (%s)" % (s["id"], ("ship %s" % t["ship"]) if t.get("ship") else "a plan task of no ship")
-                for s in self.bp["blocks"] for t in [(self.p.get("tasks") or {}).get(s["id"])]
+                for s in self.bp["steps"] for t in [(self.p.get("tasks") or {}).get(s["id"])]
                 if t is not None and t.get("ship") != mine]
 
     def save(self):
@@ -903,7 +910,7 @@ class Ship:
             for sid, t in (self.p.get("tasks") or {}).items():
                 if sid in self.bp["by_id"] or t.get("ship") == self.bp["name"]:
                     # the keys wharf writes (plan_fields' and its own), set or removed; the rest (an ETA, a
-                    # `helm task --owns` on a block that declares no owns) is whoever wrote it since this apply read the plan
+                    # `helm task --owns` on a step that declares no owns) is whoever wrote it since this apply read the plan
                     have, owned = ft.setdefault(sid, {}), self.owned_keys(sid)
                     for k in owned:
                         if k in t:
@@ -928,12 +935,22 @@ class Ship:
 
     # -- the request ledger: one line before each call, completed after it --------------------
 
-    def intent(self, op, block, **k):
-        e = dict(op=op, block=block, at=helmlib.now(), state="sent", **k)
-        self.rec.setdefault("ledger", []).append(e)
+    def ledger(self):
+        """Read legacy rows here too: an independently installed Helm may predate steps."""
+        rows = self.rec.get("ledger")
+        if rows is None:
+            rows = self.rec["ledger"] = []
+        for row in rows:
+            if "step" not in row and "block" in row:
+                row["step"] = row["block"]
+        return rows
+
+    def intent(self, op, step, **k):
+        e = dict(op=op, step=step, at=helmlib.now(), state="sent", **k)
+        self.ledger().append(e)
         self.save()
-        crash = os.environ.get("WHARF_CRASH")   # tests: "<op>:<block>" dies after the call, before the record
-        return e, crash == "%s:%s" % (op, block)
+        crash = os.environ.get("WHARF_CRASH")   # tests: "<op>:<step>" dies after the call, before the record
+        return e, crash == "%s:%s" % (op, step)
 
     def settle(self, e, crash, result=None, error=None):
         if crash:
@@ -949,19 +966,19 @@ class Ship:
     def dangling(self):
         """Ledger lines sent and never settled: a crash between a call and its record. Each is
         marked once, and Orca's own state decides what follows (module docstring)."""
-        out = [e for e in self.rec.get("ledger") or [] if e.get("state") == "sent"]
+        out = [e for e in self.ledger() if e.get("state") == "sent"]
         for e in out:
             e["state"] = "unknown"
         if out:
             self.save()
         return out
 
-    def call(self, op, block, args, timeout=120):
+    def call(self, op, step, args, timeout=120):
         """One Orca mutation through the adapter's CLI path, ledgered: (result, None) or (None, why)."""
-        e, crash = self.intent(op, block)
+        e, crash = self.intent(op, step)
         res, err = orca()._call(None, args, timeout=timeout)
         o = orca()
-        self.settle(e, crash, {"id": o._first(res or {}, "task.id", "gate.id", "run.id", "dispatch.id", "id"),
+        self.settle(e, crash, {"id": o._first(res or {}, "task.id", "taskId", "gate.id", "run.id", "dispatch.id", "id"),
                                "request": o._first(res or {}, "mutation.requestId", "requestId")}, err)
         return res, err
 
@@ -1013,7 +1030,7 @@ class Ship:
             return run, coord
         # a failed run-create counts too: Orca's own CLI says an unknown-outcome error "may already
         # have taken effect", and our timeout reads as failed; the objective names this plan, so a hit is ours
-        lost = [e for e in self.rec.get("ledger") or [] if e.get("op") == "run-create" and e.get("state") in ("unknown", "failed")]
+        lost = [e for e in self.ledger() if e.get("op") == "run-create" and e.get("state") in ("unknown", "failed")]
         if lost:
             hit, cursor = [], None
             for _ in range(20):
@@ -1046,7 +1063,7 @@ class Ship:
     # -- the worktree, our way ------------------------------------------------------------------
 
     def worktree(self, st):
-        """(path, branch) of a block's worktree: `.claude/worktrees/<topic>` on its branch from local
+        """(path, branch) of a step's worktree: `.claude/worktrees/<topic>` on its branch from local
         main (or the newer origin/<main> on_main fetched this pass), the .env linked (rules/git-workflow.md's recipe; B6a's pick A). Made once; a second
         apply finds it."""
         br = blueprintlib.branch_of(self.bp, st, self.here)
@@ -1061,7 +1078,7 @@ class Ship:
             owner = (Path(gd) / "wharf-ship") if gd else None
             had = owner.read_text().strip() if owner and owner.is_file() else None
             if had and had != mine:
-                raise Refused("%s is ship %s's worktree, not %s's (a block id two ships share)" % (path, had, mine), 2)
+                raise Refused("%s is ship %s's worktree, not %s's (a step id two ships share)" % (path, had, mine), 2)
             # R1 here too: a worktree an earlier apply left after refusing it is still refused
             if not had and subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", "main", "HEAD"],
                                           capture_output=True).returncode:
@@ -1094,7 +1111,7 @@ class Ship:
         return path, br
 
     def remote_worktree(self, st, host):
-        """(path on HOST, branch) of an Orca block's worktree there: worktree()'s recipe and checks, run
+        """(path on HOST, branch) of an Orca step's worktree there: worktree()'s recipe and checks, run
         over ssh in the host's clone (~/projects/<this repo's path under ~/projects>), the path read
         back from the host for the exact `path:` selector — Orca refuses `current` and `new-child`
         remotely. The ssh alias is bin/harness's PEERS; WHARF_SSH stands in for ssh (tests)."""
@@ -1121,27 +1138,27 @@ class Ship:
         return lines[-1], br
 
     def branch(self, st):
-        """A block's branch: the one pickup seed made (read back), else the blueprint's."""
+        """A step's branch: the one pickup seed made (read back), else the blueprint's."""
         return (self.p.get("tasks") or {}).get(st["id"], {}).get("seeded_branch") or blueprintlib.branch_of(self.bp, st, self.here)
 
     def wt_of(self, sid):
         st = self.bp["by_id"].get(sid)
         br = self.branch(st) if st else None
-        if not br or blueprintlib.remote_host(st["raw"], self.here):   # a remote block's worktree is on its host
+        if not br or blueprintlib.remote_host(st["raw"], self.here):   # a remote step's worktree is on its host
             return None
         return self.repo / ".claude" / "worktrees" / re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
 
     # -- the starts, one per provider -----------------------------------------------------------
 
     def started(self, sid, task=None):
-        """The ledger line of a shell or claude-code block this ship already started, or None: Orca
-        keeps its Task `ready`, so the ledger is the word (an Orca block's start is Orca's own Dispatch).
-        A shell line counts for its own Task only: a re-specced block's new Task runs its command. A
-        seed counts for the block (its branch exists whatever the Task); one cut off mid-call
+        """The ledger line of a shell or claude-code step this ship already started, or None: Orca
+        keeps its Task `ready`, so the ledger is the word (an Orca step's start is Orca's own Dispatch).
+        A shell line counts for its own Task only: a re-specced step's new Task runs its command. A
+        seed counts for the step (its branch exists whatever the Task); one cut off mid-call
         (`unknown`) counts only when its branch is there to prove it."""
         hit = []
-        for e in self.rec.get("ledger") or []:
-            if e.get("block") != sid or e.get("state") not in ("done", "unknown"):
+        for e in self.ledger():
+            if e.get("step") != sid or e.get("state") not in ("done", "unknown"):
                 continue
             if e.get("op") == "shell" and (task is None or e.get("task") in (None, task)):
                 hit.append(e)
@@ -1185,21 +1202,21 @@ class Ship:
         return True
 
     def spent(self, st):
-        """Why a block's starts are used up, or None. Asked before the tick counts a start. A start
-        that ran (a Dispatch made, a seed made) counts against the first and the block's retries
+        """Why a step's starts are used up, or None. Asked before the tick counts a start. A start
+        that ran (a Dispatch made, a seed made) counts against the first and the step's retries
         (0–2); one that failed before anything ran counts against two more, so a passing hiccup is
         tried again and a start that always fails still stops. Per Orca Task for a worker: a
-        re-specced block starts afresh."""
+        re-specced step starts afresh."""
         s, sid = st["raw"], st["id"]
         op = {"orca": "worker-start", "claude-code": "seed"}.get(s["provider"])
         if not op:
             return None
         cur = ((self.p.get("tasks") or {}).get(sid) or {}).get("orca_task")
-        mine = [e for e in self.rec.get("ledger") or [] if e.get("block") == sid and e.get("op") == op
+        mine = [e for e in self.ledger() if e.get("step") == sid and e.get("op") == op
                 and (op == "seed" or e.get("task") in (None, cur))]
         ran = [e for e in mine if e.get("state") != "failed"]
         # a sent branch's dispatch refused in the cap's waiting words (start_sent) waited, it did not fail
-        # nor do the old road's seeds of a sent block, which pickup refused for its open topic (before the send
+        # nor do the old road's seeds of a sent step, which pickup refused for its open topic (before the send
         # road, 2026-11-01): never a start that could have run, so a ship stalled by them starts on its branch now
         failed = [e for e in mine if e.get("state") == "failed" and not e.get("waited")
                   and not (e.get("road") is None and " is already open as claude/" in (e.get("error") or ""))]
@@ -1238,13 +1255,13 @@ class Ship:
         spent = self.spent(st)
         if spent:
             return spent
-        why = start_refusal(self.bp, st, self.repo)
+        why = start_refusal(self.bp, st, self.repo, dry=self.dry)
         if why:
             return "refused: %s" % why
         braked = None if blueprintlib.remote_host(s, self.here) else brake_refusal()
         if braked:
             # constant text: a standing refusal is said once (say_once), classed `refuse` and never
-            # escalated (the brake is the owner's own, on purpose). A block on another host is not
+            # escalated (the brake is the owner's own, on purpose). A step on another host is not
             # held: the brake read here is this Mac's, and the other Mac's is not read yet
             return "braked: a start waits for the studio brake"
         need_s = (int(s.get("timeout_seconds") or SHELL_TIMEOUT) if s["provider"] == "shell" else SESSION_START)
@@ -1273,7 +1290,7 @@ class Ship:
     def worktree_known(self, st, path):
         """False once, when Orca's own registry does not list the worktree git just made: the first
         S1 probe (2026-10-21) got `selector_not_found` seconds after `git worktree add`, and a start
-        that fails before anything ran counts against the block (spent()). Orca owns that registry
+        that fails before anything ran counts against the step (spent()). Orca owns that registry
         (no `worktree add` of ours), so the start waits one pass; a second pass that still finds it
         absent starts anyway, and a real failure then counts as it always did. A list that cannot be
         read, or is cut off before the path, never holds a start back."""
@@ -1285,7 +1302,7 @@ class Ship:
         want = os.path.realpath(str(path))
         if any(os.path.realpath(str(r.get("path") or "")) == want for r in rows if isinstance(r, dict)):
             if t.pop("wt_deferred", None):
-                self.save()   # owned (WHARF_KEYS), so save() drops it: the block's next new worktree waits again
+                self.save()   # owned (WHARF_KEYS), so save() drops it: the step's next new worktree waits again
             return True
         if t.get("wt_deferred"):
             return True
@@ -1328,9 +1345,9 @@ class Ship:
         s, sid = st["raw"], st["id"]
         h, o = harness(), orca()
         # Orca puts a Task whose worker exited back to `ready`: a start is counted, never looped —
-        # the first one and the block's own retries (0–2), then the plan says failed (spent())
+        # the first one and the step's own retries (0–2), then the plan says failed (spent())
         ctx = h.Ctx()
-        model, effort = blueprintlib.run_of(s)   # a principal tier's own, where the block names none
+        model, effort = blueprintlib.run_of(s)   # a principal tier's own, where the step names none
         req = {"agent": s.get("agent") or "claude", "model": model, "effort": effort,
                "account": "auto", "ship": self.bp["name"], "repo": str(self.repo)}
         # on another host the worker runs on the login that host's Orca holds: a pick here would name
@@ -1369,27 +1386,27 @@ class Ship:
         return "started dispatch %s on %s%s (login %s)" % (did, br, where, login[0] or ("%s's Orca's own" % on if on else "Orca's own"))
 
     def sent_candidates(self, st):
-        """The branches a block may have been sent on, read with no git call: the ship's pin branch and the
-        block's own `branch:`, each a claude/* name whose topic is the block's id (sent_branch)."""
+        """The branches a step may have been sent on, read with no git call: the ship's pin branch and the
+        step's own `branch:`, each a claude/* name whose topic is the step's id (sent_branch)."""
         pin = self.rec.get("pin") if isinstance(self.rec.get("pin"), dict) else {}
         return [b for b in dict.fromkeys(x for x in (pin.get("branch"), st["raw"].get("branch")) if isinstance(x, str) and x)
                 if b.startswith("claude/") and re.sub(r"^\d{4}-\d{2}-\d{2}-", "", b.rsplit("/", 1)[-1]) == st["id"]]
 
     def sent_branch(self, st):
-        """(branch, brief) when the block's branch is already on origin, holds its brief and is still a seed;
-        (None, None) when it has none, and the block is seeded; (None, why) when it cannot start either way.
+        """(branch, brief) when the step's branch is already on origin, holds its brief and is still a seed;
+        (None, None) when it has none, and the step is seeded; (None, why) when it cannot start either way.
 
-        A block's branch exists before its start when the ship was sent: `helm send --text` runs
+        A step's branch exists before its start when the ship was sent: `helm send --text` runs
         `pickup seed <topic> --no-start` on the sender's Mac and pushes claude/<sender>/<date>-<topic>
-        with the brief and the one-block blueprint whose block id is the topic, and the ship is pinned
-        to that branch (rec["pin"]["branch"]); a blueprint block may also name its own `branch:`. Seeding
+        with the brief and the one-step blueprint whose step id is the topic, and the ship is pinned
+        to that branch (rec["pin"]["branch"]); a blueprint step may also name its own `branch:`. Seeding
         it again here could never work: pickup refuses a topic already open on any branch ("… is already
         open as claude/<sender>/… — pick that up"), so a sent ship never started (the first sends after
-        the cutover, 2026-11-01). The branch is the block's when its topic is the block's id — the name
+        the cutover, 2026-11-01). The branch is the step's when its topic is the step's id — the name
         dispatch reads the brief by (docs/handoff/<date>-<topic>.md) — and it is still a seed: only briefs
         and blueprints since its fork from main (wharf's branches.seed_paths_ok). A branch that holds work
-        (a design branch whose blueprint has a block of its topic, or a sent run that already built) is no
-        block's to start: it is said, never dispatched again, and the skipper decides."""
+        (a design branch whose blueprint has a step of its topic, or a sent run that already built) is no
+        step's to start: it is said, never dispatched again, and the skipper decides."""
         sid = st["id"]
         env = batch_git_env(self.repo)
         for br in self.sent_candidates(st):
@@ -1406,7 +1423,7 @@ class Ship:
                 except (OSError, subprocess.TimeoutExpired):
                     lr = 128
                 if lr == 2:
-                    continue   # origin's own "no such branch": nothing was sent on it, the block is seeded
+                    continue   # origin's own "no such branch": nothing was sent on it, the step is seeded
                 return None, "the fetch of %s failed (ls-remote exit %d): whether it was sent cannot be told" % (br, lr)
             tree = _git(self.repo, "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff")
             if tree is None:
@@ -1436,8 +1453,10 @@ class Ship:
         branches.seed_paths_ok, where it is here, does not pass it (a Routed: line a seed writes into a doc);
         a branch with no such path is a seed, whatever else seed_paths_ok minds (a brief already on main, a
         tip main holds: on_main's to judge). No main to fork from reads as a seed: the brief and the topic
-        already name the block. Measured from main, not a `pickup seed --beside` source's tip: a seed off
-        another branch reads as holding that branch's work, and is said, never dispatched."""
+        already name the step. Measured from main, or from the source tip of a seed made beside another
+        branch (seeded_from): `pickup seed` takes that road by itself when the brief's Course doc is only on
+        the sender's branch (seed-plan-base, 2026-11-24), and helm send then sends such a seed, whose source's
+        commits are no work of its own."""
         main = self.main_ref() or next((r for r in ("refs/remotes/origin/main", "refs/heads/main")
                                         if _git(self.repo, "rev-parse", "--verify", "-q", r + "^{commit}")), None)
         if not main:
@@ -1445,6 +1464,7 @@ class Ship:
         base = _git(self.repo, "merge-base", main, ref)
         if not base:
             return False   # a merge-base that failed or timed out: unread, never a seed by default
+        base = self.seeded_from(base, ref) or base
         diff = _git(self.repo, "diff", "--name-only", "--no-renames", base, ref)
         if diff is None:
             return False
@@ -1464,8 +1484,25 @@ class Ship:
                 return None if ok else ", ".join(other[:3])
         return ", ".join(other[:3])
 
+    def seeded_from(self, base, ref):
+        """The source tip a seed on REF was made beside: the parent of the newest first-parent commit since `base`
+        that is a `Seed:` commit whose `Seeded-From:` trailer names that parent (branches.seed_base's test, made
+        on the line rather than the tip alone, since helm send commits its blueprint after the seed); None where
+        there is none or the log does not read. Commits after it stay the branch's own: a run's work still counts."""
+        log = _git(self.repo, "log", "--first-parent", "--format=%H%x1f%P%x1f%s%x1f%b%x1e", "%s..%s" % (base, ref))
+        if not log:
+            return None
+        for rec in log.split("\x1e"):
+            parts = rec.strip("\n").split("\x1f", 3)
+            if len(parts) != 4 or not parts[2].startswith("Seed: "):
+                continue
+            m = re.search(r"^Seeded-From: \S+ ([0-9a-f]{40})\s*$", parts[3], re.M)
+            if m and parts[1].split()[:1] == [m.group(1)]:
+                return m.group(1)
+        return None
+
     def start_sent(self, st, br, brief):
-        """A block whose branch is on origin with its brief (sent_branch), started by a plain `dispatch
+        """A step whose branch is on origin with its brief (sent_branch), started by a plain `dispatch
         <branch>`, never seeded. Plain, not --next: --next wants the step's brief to be the branch's last
         commit, and helm send commits the blueprint as sent (skipper: scope) after the seed's brief, so
         every sent branch would be refused "work was committed after" it; a plain dispatch reads the brief
@@ -1479,22 +1516,25 @@ class Ship:
         next pass, unless dispatch's mark names the branch since the line (dispatched_since: a script that
         failed after scheduling, then it started). A refusal that only waits (the cap's words; a queue that
         does not read, whose entry may have landed: one entry per branch, so asking again is safe) spends
-        none of the block's starts, and waits in a row keep one ledger line. Any other exit (a timeout, a
+        none of the step's starts, and waits in a row keep one ledger line. Any other exit (a timeout, a
         signal, bash's set -u abort) may have scheduled it: a start, raised, never sent twice. A 2 that names
         the branch's queue entry: it holds. The call has SENT_START, the lookup before it inside SESSION_START."""
         s, sid = st["raw"], st["id"]
         argv = [os.environ.get("WHARF_DISPATCH") or str(HERE / "dispatch"), br, "--repo", str(self.repo)]   # WHARF_DISPATCH: tests
         if s.get("account") and s["account"] != "auto":
             argv += ["--account", s["account"]]
+            argv += ["--account-why", "wharf: explicit login on the sent step"]
         text = _git_text(self.repo, "show", "refs/remotes/origin/%s:%s" % (br, brief))
         if text is None:
             # an unread brief is no brief without needs: a run sent with none could reach a host that lacks them
             return self.not_started(sid, "%s's brief did not read: its needs: cannot be told" % br)
         needs = brief_needs(text)
         if s.get("model"):
-            argv += ["--model", s["model"]]   # a block's own, as helm send --text writes it: dispatch's flag wins
+            argv += ["--model", s["model"]]   # a step's own, as helm send --text writes it: dispatch's flag wins
         if s.get("effort"):                   # over the brief's Tier: line, so a principal tier's stays its own
             argv += ["--effort", s["effort"]]
+        if s.get("model") or s.get("effort"):
+            argv += ["--model-why", "wharf: explicit model or effort on the sent step"]
         if needs:
             argv += ["--needs", needs]
         e, crash = self.intent("seed", sid, road="sent", sent=br)
@@ -1533,8 +1573,8 @@ class Ship:
             e["waited"] = True   # before settle's save: a kill between two saves would leave a counted failure
         self.settle(e, crash, None, "dispatch exit %s: %s" % (rc, last))
         if waited:
-            led = self.rec.get("ledger") or []
-            prev = next((x for x in reversed(led[:-1]) if x.get("block") == sid and x.get("op") == "seed"), None)
+            led = self.ledger()
+            prev = next((x for x in reversed(led[:-1]) if x.get("step") == sid and x.get("op") == "seed"), None)
             if led and led[-1] is e and prev and prev.get("waited") and prev.get("state") == "failed" and prev.get("sent") == br:
                 # a wait right after a wait on the same branch: that line kept, its time and error moved on and
                 # counted — dispatch's words carry counts that change from pass to pass, so the kind is matched,
@@ -1546,7 +1586,7 @@ class Ship:
 
     def dispatched_since(self, sid, br, at):
         """Whether dispatch's own mark, `<git common dir>/claude/dispatched/<topic>` ("<epoch> <host>
-        <branch>", written where each road succeeds), names BR from AT on: the block's topic is its id."""
+        <branch>", written where each road succeeds), names BR from AT on: the step's topic is its id."""
         common_dir = _git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         try:
             mark = Path(common_dir, "claude", "dispatched", sid).read_text().split() if common_dir else []
@@ -1557,8 +1597,8 @@ class Ship:
     def sent_before(self, sid, br):
         """Whether this ship dispatched BR for SID before: a sent line of its ledger names it, or dispatch's own
         mark does (whenever it was written)."""
-        if any(x.get("block") == sid and x.get("op") == "seed" and x.get("road") == "sent" and x.get("sent") == br
-               for x in self.rec.get("ledger") or []):
+        if any(x.get("step") == sid and x.get("op") == "seed" and x.get("road") == "sent" and x.get("sent") == br
+               for x in self.ledger()):
             return True
         return self.dispatched_since(sid, br, 0)
 
@@ -1570,7 +1610,7 @@ class Ship:
         """`not started: WHY`, said on the plan once (a standing refusal is not a new report each pass), and
         the tick's session start handed back: no session started, though start() took one. Unlike start_orca's
         hand-back, which is only for a start that never ran, this one follows a dispatch that ran and refused
-        too: each tick may then ask dispatch once for every waiting sent block, bounded by time_left."""
+        too: each tick may then ask dispatch once for every waiting sent step, bounded by time_left."""
         line = (("raised: not started — %s" if raised else "not started: %s") % why)[:300]
         if _cache.get("tick"):
             _cache["tick"] -= 1
@@ -1582,8 +1622,8 @@ class Ship:
         return line
 
     def start_claude_code(self, st, task, run, coord):
-        """The section as a seeded brief on the block's branch, started by dispatch (bin/pickup seed,
-        which commits docs/handoff/<date>-<topic>.md and starts it); Orca's Task mirrors it. A block whose
+        """The section as a seeded brief on the step's branch, started by dispatch (bin/pickup seed,
+        which commits docs/handoff/<date>-<topic>.md and starts it); Orca's Task mirrors it. A step whose
         branch is already on origin with its brief (a sent ship's) is started on it instead (sent_branch)."""
         s, sid = st["raw"], st["id"]
         br, brief = self.sent_branch(st)
@@ -1603,14 +1643,14 @@ class Ship:
             # work past it) is raised, for the skipper; one that did not read is tried again next pass
             return self.not_started(sid, brief, raised=not brief.endswith("cannot be told"))
         brief = Path(self.p.get("dir") or helmlib.plan_dir(self.pid)) / ("brief-%s.md" % sid)
-        brief.write_text("# %s — block of ship %s\n%s\n" % (sid, self.bp["name"], blueprintlib.spec_of(self.bp, st)))
-        argv = [os.environ.get("WHARF_PICKUP") or str(HERE / "pickup"), "seed", sid, "--file", str(brief), "--repo", str(self.repo), "--no-blueprint"]   # the block is this ship's: no one-block ship of its own (S5); WHARF_PICKUP: tests
+        brief.write_text("# %s — step of ship %s\n%s\n" % (sid, self.bp["name"], blueprintlib.spec_of(self.bp, st)))
+        argv = [os.environ.get("WHARF_PICKUP") or str(HERE / "pickup"), "seed", sid, "--file", str(brief), "--repo", str(self.repo), "--no-blueprint"]   # the step is this ship's: no one-step ship of its own (S5); WHARF_PICKUP: tests
         if s.get("account"):
             argv += ["--account", s["account"]]
         e, crash = self.intent("seed", sid)
         # DISPATCH_SHIP (and DISPATCH_PLAN until rename S8): the seeded session reports to this ship,
         # wherever wharf runs (launchd has no session id)
-        # (no DISPATCH_TASK: a caller that is itself a block must not make this start read as that block's
+        # (no DISPATCH_TASK: a caller that is itself a step must not make this start read as that step's
         # own `--next`, which `wharf next` would swallow)
         env = {k: v for k, v in os.environ.items() if k != "DISPATCH_TASK"}
         env.update(helmlib.env_pairs("ship", self.pid))
@@ -1643,7 +1683,7 @@ class Ship:
         return "seeded and dispatched %s" % (m.group(1) if m else sid)
 
     def start_shell(self, st, task, run, coord):
-        """The command in the repo's main checkout, `<wt>` the worktree of the block's one
+        """The command in the repo's main checkout, `<wt>` the worktree of the step's one
         predecessor with a branch; the Task `dispatched` first, so a crash mid-command is never
         run again blindly (dangling(): it fails the Task instead)."""
         s, sid = st["raw"], st["id"]
@@ -1682,15 +1722,15 @@ class Ship:
     # -- a settled builder ----------------------------------------------------------------------
 
     def built_before_retry(self, st, task):
-        """An Orca block Orca put back to `ready` after its worker ended (an exit, a stop): its
-        done_when read before a retry. When it holds in the block's worktree the work is done — the
+        """An Orca step Orca put back to `ready` after its worker ended (an exit, a stop): its
+        done_when read before a retry. When it holds in the step's worktree the work is done — the
         plan says done, the builder is released, nothing starts (rename S3, 2026-10-19: built and
         committed, a retry would have built it again). None when it does not hold, or there was no
-        start to retry, or the block names no done_when: today's retry stands."""
+        start to retry, or the step names no done_when: today's retry stands."""
         s, sid = st["raw"], st["id"]
         if s.get("provider") != "orca" or not s.get("done_when"):
             return None
-        ran = [e for e in self.rec.get("ledger") or [] if e.get("block") == sid and e.get("op") == "worker-start"
+        ran = [e for e in self.ledger() if e.get("step") == sid and e.get("op") == "worker-start"
                and e.get("state") != "failed" and e.get("task") in (None, task)]
         if not ran:
             return None
@@ -1794,14 +1834,14 @@ class Ship:
         return False
 
     def on_main(self, st, task):
-        """Work already on main is never built again: read before a block starts and before a retry of
+        """Work already on main is never built again: read before a step starts and before a retry of
         one, cheapest first, after one fetch of origin/<main> a pass. Returns the line (`launched via
-        <sha>` / `launched via #N`: the block is ended; `raised: a sibling may have built this (<sha>)`:
+        <sha>` / `launched via #N`: the step is ended; `raised: a sibling may have built this (<sha>)`:
         the skipper decides), or None, today's start. (1) done_when's file or marker on origin/<main>;
-        (2) a merged PR whose head is the block's branch; (3) the branch's changed files all identical
+        (2) a merged PR whose head is the step's branch; (3) the branch's changed files all identical
         on main (branches.prove, bin/pr's proof for a carried branch); (4), before the first start only,
-        the owned paths moved on main by a commit of no block of this ship. A read that cannot be made is
-        no hit, with a line said once. Blocks that build (an Orca worker, a seeded session) only."""
+        the owned paths moved on main by a commit of no step of this ship. A read that cannot be made is
+        no hit, with a line said once. Steps that build (an Orca worker, a seeded session) only."""
         s, sid = st["raw"], st["id"]
         if st["kind"] != "block" or s.get("provider") not in ("orca", "claude-code") or s.get("launch"):
             return None
@@ -1816,7 +1856,7 @@ class Ship:
         if not ref:
             return None
         op = "worker-start" if s["provider"] == "orca" else "seed"
-        ran = [e for e in self.rec.get("ledger") or [] if e.get("block") == sid and e.get("op") == op
+        ran = [e for e in self.ledger() if e.get("step") == sid and e.get("op") == op
                and e.get("state") != "failed" and (op == "seed" or e.get("task") in (None, task))]
         for read in (self.read_done_when_main, self.read_merged_pr, self.read_proved):
             try:
@@ -1829,7 +1869,7 @@ class Ship:
                 if self.dry:
                     return "%s — %s: would end it, not start it" % (how, what)
                 report(self.pid, sid, "launched", how)
-                # what launch_on_main reads: a block these reads ended, not one a launch landed
+                # what launch_on_main reads: a step these reads ended, not one a launch landed
                 self.task(sid)["on_main"] = how
                 self.save()
                 if ran:   # before a first start no builder of this ship ran: a lock there is someone else's
@@ -1844,7 +1884,7 @@ class Ship:
             return None
 
     def dw_parts(self, st):
-        """(kind, value, path) of a block's done_when when it is a `file` or a `marker` (the two a blob can
+        """(kind, value, path) of a step's done_when when it is a `file` or a `marker` (the two a blob can
         answer), else None. `check` and `memo_answered` need a worktree and are skipped."""
         dw = st["raw"].get("done_when")
         if not isinstance(dw, dict) or len(dw) != 1:
@@ -1858,7 +1898,7 @@ class Ship:
         return k, v, path
 
     def dw_holds(self, st, rev):
-        """Whether the block's done_when (file or marker) holds in the tree of `rev` (`git cat-file -e`,
+        """Whether the step's done_when (file or marker) holds in the tree of `rev` (`git cat-file -e`,
         then the blob); None when it is neither kind."""
         parts = self.dw_parts(st)
         if not parts:
@@ -1880,7 +1920,7 @@ class Ship:
     def read_done_when_main(self, st, ref):
         """(1) done_when's `file` or `marker` read from origin/<main>: (`launched via <sha>`, what) of the
         commit that last touched it, else None. Not evidence when it already held on main when the plan was
-        made (a path that always existed, a marker line that only describes the work): the block starts as
+        made (a path that always existed, a marker line that only describes the work): the step starts as
         today. A marker counts only against its doc as it stood on main then: a doc that landed later
         (a ship laid from its design branch) may say "built" of a step that is not started."""
         parts = self.dw_parts(st)
@@ -1896,7 +1936,7 @@ class Ship:
         return "launched via %s" % sha, "done_when %s %s is on %s" % (k, v, ref)
 
     def read_merged_pr(self, st, ref):
-        """(2) a merged pull request whose head is the block's branch (GitHub, `common.api` on the pulls
+        """(2) a merged pull request whose head is the step's branch (GitHub, `common.api` on the pulls
         list: `merged_at` set): (`launched via #N`, what) or None. A PR closed unmerged (rename S5's #428)
         is no hit, and neither is an answer that never came. While the branch is still here, the PR's
         head must be one of its tips (common.merged_pr's rule): a branch that went on committing after
@@ -1926,7 +1966,7 @@ class Ship:
         return None
 
     def read_proved(self, st, ref):
-        """(3) the content proof of a worker block's branch (prove_branch); when its done_when is a file or
+        """(3) the content proof of a worker step's branch (prove_branch); when its done_when is a file or
         a marker, it must hold at one of the branch's tips too: a branch that never made the thing it was
         to make is not proved by files that are the predecessors' own."""
         b = self.branch_obj(self.branch(st))
@@ -1951,7 +1991,7 @@ class Ship:
         return "launched via %s" % _git(self.repo, "rev-parse", "--short", ref), "%s on %s (%s)" % (b.name, ref, proof)
 
     def launch_on_main(self, st):
-        """A `launch: finish` block with nothing left to land: every predecessor was ended by the on-main
+        """A `launch: finish` step with nothing left to land: every predecessor was ended by the on-main
         reads (the task's `on_main`, never the progress text: a launch's own landing says `launched via
         #N` too) and it names no branch of its own, or its one branch is proved on origin/<main> (read 3,
         the #442 shape: a branch carried across by another's PR, with none of its own). Reported
@@ -1960,7 +2000,7 @@ class Ship:
         ps = plan_status(self.pid)
         how = [(self.p.get("tasks") or {}).get(d, {}).get("on_main") for d in deps]
         hit = None
-        # the flag counts while the reads' report is still the latest: a block reopened and rebuilt since
+        # the flag counts while the reads' report is still the latest: a step reopened and rebuilt since
         # reports again, and its rebuild is the launch's to land
         if deps and not st["raw"].get("branch") and all((ps.get(d) or {}).get("status") in ENDED and h
                                                          and str((ps.get(d) or {}).get("progress") or "") == h for d, h in zip(deps, how)):
@@ -1980,12 +2020,14 @@ class Ship:
         report(self.pid, st["id"], "launched", how)
         return "%s — %s: ended" % (how, what)
 
-    def block_sessions(self):
-        """The session ids of this ship's blocks, from the plan's reports."""
+    def step_sessions(self):
+        """The session ids of this ship's steps, from the plan's reports."""
         return {str(t.get("session")) for sid, t in plan_status(self.pid).items() if sid in self.bp["by_id"] and t.get("session")}
 
+    block_sessions = step_sessions
+
     def own_commit_ids(self, ref):
-        """(shas, patch ids) of what this ship's own block branches hold: /finish rewrites a branch and drops
+        """(shas, patch ids) of what this ship's own step branches hold: /finish rewrites a branch and drops
         its trailers, so a commit that landed from one of them is told by its patch. A branch sync has
         archived is read from `refs/archive/…` (launched, gone on GitHub, or empty: an empty one's range
         may hold main's own commits, which only errs toward no raise); a tip already on main has its
@@ -1995,7 +2037,7 @@ class Ship:
         if key in cache:
             return cache[key]
         shas, ids, base = set(), set(), self.main_at_created(ref)
-        for st in self.bp["blocks"]:
+        for st in self.bp["steps"]:
             if st["kind"] != "block" or st["raw"].get("provider") not in ("orca", "claude-code"):
                 continue
             b = self.branch_obj(self.branch(st), archived=True)
@@ -2024,11 +2066,11 @@ class Ship:
         return r.stdout.split()[0].decode() if r.returncode == 0 and r.stdout.split() else None
 
     def read_sibling(self, st, ref):
-        """(4) before the first start: the paths this block owns (`owns:`, else the files its predecessors'
-        branches changed) moved on origin/<main> since the plan was made, by a commit of no block of this
+        """(4) before the first start: the paths this step owns (`owns:`, else the files its predecessors'
+        branches changed) moved on origin/<main> since the plan was made, by a commit of no step of this
         ship (no `Claude-Session` trailer of one of its sessions, and not the patch of one of its branches'
         own commits). Raised to the skipper, once: `waiting`, with the commit's sha. The skipper closes the
-        block (`helm report --status launched`) or clears it (any later report, `--status planned`); a later
+        step (`helm report --status launched`) or clears it (any later report, `--status planned`); a later
         stranger raises again."""
         sid, created, bm = st["id"], self.p.get("created"), self.branches_mod()
         if not created:
@@ -2042,7 +2084,7 @@ class Ship:
                 for tip in (b.tips if b else []):
                     mb = _git(self.repo, "merge-base", ref, tip)
                     paths += (bm.changed_paths(self.repo, mb, tip) or []) if mb else []
-            # files every landing touches say nothing of who built this block
+            # files every landing touches say nothing of who built this step
             paths = [x for x in paths if x.rsplit("/", 1)[-1] not in self.SHARED and not x.startswith(".helloworld/")]
         paths = sorted(set(paths))
         if not paths:
@@ -2054,7 +2096,7 @@ class Ship:
                             "--format=%H%x1f%B%x1e", "--"] + paths, capture_output=True, text=True, timeout=30)
         if r.returncode:
             return None
-        mine, theirs = self.block_sessions(), None
+        mine, theirs = self.step_sessions(), None
         strangers = []
         for rec in r.stdout.split("\x1e"):
             sha, _, msg = rec.strip().partition("\x1f")
@@ -2087,7 +2129,7 @@ class Ship:
         return "raised: " + said
 
     def release_builder(self, st):
-        """A block the yard has ended: its worktree's lock marked handed over (owner.json's
+        """A step the yard has ended: its worktree's lock marked handed over (owner.json's
         `handover`, the field `pickup next` writes: the next writer takes it), and Orca asked to stop
         the worker. Every session runs the Session-tab waiter, so a finished builder reads `shell`
         and its lock would refuse the launch's /finish (bin/autofinish-run's lock_refusal);
@@ -2124,7 +2166,7 @@ class Ship:
     # -- the launch (--launch) -------------------------------------------------------------------
 
     def launch_wt(self, st):
-        """The worktree a `launch: finish` block launches: its own branch's, else its one predecessor's."""
+        """The worktree a `launch: finish` step launches: its own branch's, else its one predecessor's."""
         wt = self.wt_of(st["id"]) if st["raw"].get("branch") else None
         if wt and wt.is_dir():
             return wt
@@ -2186,7 +2228,7 @@ class Ship:
         return n, most
 
     def start_launch(self, st, task):
-        """--launch: a `launch: finish` block whose predecessor ended is launched by `bin/autofinish-run
+        """--launch: a `launch: finish` step whose predecessor ended is launched by `bin/autofinish-run
         <wt> --session <the skipper's>` (a fresh /finish --unattended, every gate run), once the
         worktree's lock is free or handed over and fewer than --launches run in the repo. Its PR
         merged: reported `launched` by wharf itself. A launch that stopped on this tip: reported
@@ -2229,10 +2271,12 @@ class Ship:
         me = (self.launch or {}).get("session")
         if holder and holder != me:
             # a dead holder frees it too: autofinish-run's own rule (its registry read) decides past this.
-            # Its lock_refusal, mirrored: an idle holder frees it; handed over, `shell` too; busy, never
+            # Its lock_refusal, mirrored: an idle holder frees it; handed over, `shell` too; busy, never,
+            # bar a holder gone to other work (bin/autofinish's gone_elsewhere), which it takes as idle
             import asklib
             rec = asklib.registry(holder)
-            if rec and pid_alive(rec.get("pid")) and rec.get("status") != "idle":
+            if rec and pid_alive(rec.get("pid")) and rec.get("status") != "idle" \
+                    and not _gone_elsewhere(rec, holder, wt, state):
                 if not lock.get("handover"):
                     return "raised: waits for its lock (session %s holds it, live, not handed over)" % holder[:8]
                 if rec.get("status") not in ("idle", "shell"):
@@ -2284,7 +2328,7 @@ class Ship:
     def relay_questions(self, run, coord):
         """Each question a worker of this ship asked the coordinator and nobody has read (the orca
         adapter's questions(): `check --peek --types question`, never a consuming check), relayed
-        once to the skipper with the block id and the text: the file queue its next prompt prints
+        once to the skipper with the step id and the text: the file queue its next prompt prints
         (hooks/ask_guard.py; asklib's file backend, bin/ask relay's road) when the skipper is live
         here, else the plan's `waiting` report the board shows. A `skipper: scope` ship's question is
         hailed to the scope's skipper while it holds the lease (skipper-resilience S6; S5 sent it by
@@ -2411,7 +2455,7 @@ class Ship:
     # -- done_when ------------------------------------------------------------------------------
 
     def done_when(self, st):
-        """(holds?, what was read) for a block Orca has completed (iac section 6's kinds)."""
+        """(holds?, what was read) for a step Orca has completed (iac section 6's kinds)."""
         dw = st["raw"].get("done_when")
         if not dw:
             return True, "no done_when"
@@ -2456,7 +2500,7 @@ class Ship:
         if k == "pr_merged":
             br = self.branch(st)
             if not br:
-                return False, "pr_merged: the block has no branch"
+                return False, "pr_merged: the step has no branch"
             if os.environ.get("PLAN_NO_GH"):
                 return False, "pr_merged: GitHub not asked (PLAN_NO_GH)"
             if self.dry:
@@ -2480,7 +2524,7 @@ class Ship:
         rows = blueprintlib.diff(bp, here, self.p.get("tasks") or {}, reads, answered=memo_answered(bp, self.rec, ship_mode(self.pid, bp)), ended=ended,
                                  cancelled=set(self.rec.get("respecced") or []), repo=self.repo_key)
         acted = []
-        # the plan's side first: every block a plan task, with the fields Orca has no slot for
+        # the plan's side first: every step a plan task, with the fields Orca has no slot for
         for act, sid, detail in rows["plan"]:
             if act in ("add", "update"):
                 t = self.task(sid)
@@ -2500,7 +2544,7 @@ class Ship:
 
         def held(st):
             # Orca makes a Task ready once its deps' Tasks complete; done_when is ours, so a dep the
-            # plan has not ended (done_when unmet, or not read yet) holds the block all the same
+            # plan has not ended (done_when unmet, or not read yet) holds the step all the same
             return [d for d in st["deps"] if (st_now.get(d) or {}).get("status") not in ENDED]
 
         def deps_done(tid):
@@ -2523,13 +2567,13 @@ class Ship:
                 res, err = self.call("task-create", sid, ["orchestration", "task-create", "--spec", blueprintlib.spec_of(bp, st),
                                                           "--task-title", sid, "--display-name", br or sid, "--run", run, "--from", coord]
                                      + (["--deps", json.dumps(deps)] if deps else []))
-                new = orca()._first(res or {}, "task.id", "id")
+                new = orca()._first(res or {}, "task.id", "taskId", "id")   # Orca answers {"taskId", "status"} since 2026-11 (was {"task": {…}})
                 if err or not new:
                     acted.append(("orca", "failed", sid, "task-create: %s" % (err or json.dumps(res)[:200])))
                     continue
                 self.task(sid)["orca_task"] = new
                 self.save()
-                tasks[new] = {"id": new, "status": orca()._first(res or {}, "task.status") or ("pending" if deps else "ready")}
+                tasks[new] = {"id": new, "status": orca()._first(res or {}, "task.status", "status") or ("pending" if deps else "ready")}
                 acted.append(("orca", act, sid, "task %s" % new))
             elif act == "gate":
                 tid = tid or None
@@ -2564,6 +2608,9 @@ class Ship:
                 if not err:
                     report(self.pid, sid, "done", "answered: %s" % text)
             elif act == "complete":
+                if not tid:
+                    acted.append(("orca", "wait", sid, "no Task recorded to complete yet"))
+                    continue
                 if st and st["kind"] == "decision" and not deps_done(tid):
                     acted.append(("orca", "wait", sid, "resolved; completed once its deps complete"))
                     continue
@@ -2594,15 +2641,15 @@ class Ship:
                                                         "--result", "cancelled", "--run", run, "--from", coord])
                 if not err:
                     self.task(sid).pop("orca_task", None)
-                    self.rec.setdefault("respecced", []).append(tid)   # never this block's Task again (diff's cancelled)
+                    self.rec.setdefault("respecced", []).append(tid)   # never this step's Task again (diff's cancelled)
                     self.save()
                 acted.append(("orca", "re-spec" if not err else "failed", sid, err or "task %s cancelled; created again next pass" % tid))
             else:
                 acted.append(("orca", act, sid, detail))
-        # done_when: a block Orca completed that the plan has not ended, and one whose worker
+        # done_when: a step Orca completed that the plan has not ended, and one whose worker
         # reported failed — its work may be done all the same (rename S3: built and committed, its
         # suites killed for low memory): read once it reported, never rebuilt
-        for st in bp["blocks"]:
+        for st in bp["steps"]:
             sid = st["id"]
             tid = (self.p.get("tasks") or {}).get(sid, {}).get("orca_task")
             t = tasks.get(tid) or {}
@@ -2646,16 +2693,16 @@ class Ship:
         """Passes until one acts on nothing, at most PASSES; --once is one."""
         lost = [] if self.dry else self.dangling()
         for e in lost:
-            self.did.append("ledger: %s %s was sent and never recorded — Orca's state decides" % (e["op"], e.get("block") or ""))
+            self.did.append("ledger: %s %s was sent and never recorded — Orca's state decides" % (e["op"], e.get("step") or ""))
         run, coord = (self.rec.get("orca_run"), self.rec.get("coordinator")) if self.dry else self.ensure_run()
         for e in lost:
             # after ensure_run: the coordinator the crash left may be gone; a failed update here is
             # sent again by start(), which finds the `unknown` shell line while Orca still says ready
             if e["op"] == "shell" and e.get("task"):
-                self.call("task-update", e["block"], ["orchestration", "task-update", "--id", e["task"], "--status", "failed",
+                self.call("task-update", e["step"], ["orchestration", "task-update", "--id", e["task"], "--status", "failed",
                                                       "--result", "interrupted: the command's result was never recorded",
                                                       "--run", run, "--from", coord])
-                report(self.pid, e["block"], "failed", "interrupted shell block: not run again blindly")
+                report(self.pid, e["step"], "failed", "interrupted shell step: not run again blindly")
         lines = []
         for n in range(1 if once else PASSES):
             _cache.pop("fetched", None)   # a pinned ship's decision docs: fetched at most once a pass
@@ -2676,11 +2723,11 @@ class Ship:
         return lines
 
     def finish_if_ended(self):
-        """Every block ended in the plan: the ship is marked ended (the tick stops visiting it) and its
+        """Every step ended in the plan: the ship is marked ended (the tick stops visiting it) and its
         coordinator terminal closed, so a finished ship leaves no tab in Orca. The Run stays: Orca has
         no run delete, and its history is the record."""
         st = plan_status(self.pid)
-        if self.rec.get("ended") or not all((st.get(s["id"]) or {}).get("status") in ENDED for s in self.bp["blocks"]):
+        if self.rec.get("ended") or not all((st.get(s["id"]) or {}).get("status") in ENDED for s in self.bp["steps"]):
             return
         self.rec["ended"] = helmlib.now()
         coord = self.rec.get("coordinator")
@@ -2688,7 +2735,7 @@ class Ship:
             _, err = orca()._call(None, ["terminal", "close", "--terminal", coord, "--tab"], timeout=60)
             self.rec["coordinator_closed"] = not err
         self.save()
-        self.did.append("every block ended: the ship is marked ended%s" % (", its coordinator %s closed" % coord if coord and self.rec["coordinator_closed"] else ""))
+        self.did.append("every step ended: the ship is marked ended%s" % (", its coordinator %s closed" % coord if coord and self.rec["coordinator_closed"] else ""))
 
 
 def brake_refusal():
@@ -2774,7 +2821,7 @@ def apply_ship(pid, path, dry=False, once=False, as_json=False, quiet=False, lau
     """One ship: the digest, the lock, the passes. Returns the exit code."""
     bp = load_blueprint(path, pid)
     ship = Ship(pid, bp, dry, launch)
-    d, sd = blueprintlib.digest(bp), blueprintlib.block_digests(bp)
+    d, sd = blueprintlib.digest(bp), blueprintlib.step_digests(bp)
     rec = ship.rec
     if rec.get("pin") and rec.get("file") and os.path.realpath(path) != os.path.realpath(rec["file"]):
         # a pinned ship is keyed on its pin: its text is the plan's copy, never a checkout's file,
@@ -2805,7 +2852,7 @@ def apply_ship(pid, path, dry=False, once=False, as_json=False, quiet=False, lau
             rec = ship.rec
         clash = ship.clash()
         if clash:
-            say_once(pid, bp["name"], quiet, "wharf apply: %s refused — block ids already another ship's plan task in plan %s: %s (rename them)"
+            say_once(pid, bp["name"], quiet, "wharf apply: %s refused — step ids already another ship's plan task in plan %s: %s (rename them)"
                      % (bp["name"], pid, ", ".join(clash)))
             return 2
         if not dry and not orca()._app_up():
@@ -2813,14 +2860,14 @@ def apply_ship(pid, path, dry=False, once=False, as_json=False, quiet=False, lau
             return 3
         warned = "; ".join(bp.get("yard_warnings") or [])
         if warned and not dry and rec.get("yard_warned") != warned:
-            # a ship laid before its scope had a yard keeps going; its far block is said once, here
+            # a ship laid before its scope had a yard keeps going; its far step is said once, here
             # and in the tick's log, and a new compile of the same text is refused (blueprintlib.load)
             say("wharf apply: %s: warning — %s (laid before its scope had a yard: it goes on, a new compile is refused)"
                 % (bp["name"], warned))
             rec["yard_warned"] = warned
             ship.save()
         if rec.get("ended") and not dry:
-            rec.pop("ended", None)   # applied again: open, until every block has ended once more
+            rec.pop("ended", None)   # applied again: open, until every step has ended once more
         if not rec.get("digest") and not dry:
             accept(rec, path, d, sd)
             ship.did.append("digest %s recorded (the first apply)" % d[:12])
@@ -2890,7 +2937,7 @@ def apply_ship(pid, path, dry=False, once=False, as_json=False, quiet=False, lau
                                                                  ship.rec.get("orca_run") or "—", ship.rec.get("coordinator") or "—"))
     for x in ship.did:
         say("  %s" % x)
-    width = max([len(s["id"]) for s in bp["blocks"]] + [1])
+    width = max([len(s["id"]) for s in bp["steps"]] + [1])
     for n, rows in passes:
         if len(passes) > 1:
             say(" pass %d" % n)
@@ -2919,7 +2966,7 @@ def dry_run(pid, path, as_json=False):
     here = helmlib.host()
     p = need(pid)
     rec = (p.get("blueprints") or {}).get(bp["name"]) or {}
-    d, sd = blueprintlib.digest(bp), blueprintlib.block_digests(bp)
+    d, sd = blueprintlib.digest(bp), blueprintlib.step_digests(bp)
     refused = bool(rec.get("digest")) and rec["digest"] != d
     reads = None
     if rec.get("orca_run"):
@@ -2950,7 +2997,7 @@ def dry_run(pid, path, as_json=False):
         r = reads["run"] or {}
         say("orca: Run %s (coordinator %s): %d tasks, %d gates, %d dispatches" % (
             r.get("id") or rec["orca_run"], r.get("coordinator_handle") or "?", len(reads["tasks"]), len(reads["gates"]), len(reads["workers"])))
-    width = max([len(s["id"]) for s in bp["blocks"]] + [1])
+    width = max([len(s["id"]) for s in bp["steps"]] + [1])
     for side in ("orca", "plan"):
         say("%s:" % side)
         for act, sid, detail in rows[side]:
@@ -3004,7 +3051,7 @@ def tick_caller(environ=None):
     (S6), because the launch carries the keel's yes to merge (`--by ship`) and a flag that stands for a
     person's yes refuses an unattended caller (AGENTS.md's trap): a session (CLAUDE_CODE_SESSION_ID), a
     dispatched run (CLAUDE_UNATTENDED, DISPATCH_DEPTH past 0), a skipper (SKIPPER_SCOPE) or a ship's
-    block (its env, helmlib.ENV_NAMES) running `wharf apply --once --all` gets today's raise instead.
+    step (its env, helmlib.ENV_NAMES) running `wharf apply --once --all` gets today's raise instead.
     autofinish-run checks the same names again (its ship_caller_refusal): this only keeps the pass
     from asking for what would be refused."""
     env = os.environ if environ is None else environ
@@ -3033,7 +3080,7 @@ def yard_launch(pid, name, path):
     """The launch dict the tick's pass hands ship NAME of plan PID (S6, the yard component's "The
     `--once --all` pass launches"): --watch's default of 2 launches at once, no session (the tick has
     none), and `yard` naming the scope, which start_launch reads to add the landing call
-    (Ship.merge_flags). None off the ship's yard, so its `launch: finish` block is raised as before; a
+    (Ship.merge_flags). None off the ship's yard, so its `launch: finish` step is raised as before; a
     registry that does not read is None too: which host is the yard cannot be told."""
     if common.registry_unreadable():
         return None
@@ -3174,7 +3221,7 @@ def laid_by_here():
     """Who lays the ship, read on the calling Mac — never on the yard, where ssh has carried no
     environment: unattended when CLAUDE_UNATTENDED is set, DISPATCH_DEPTH is not 0, or a ship's env is."""
     raw = os.environ.get("DISPATCH_DEPTH") or "0"
-    # a ship's block (a shell command, an Orca worker) carries the ship's env (helmlib's ENV_NAMES)
+    # a ship's step (a shell command, an Orca worker) carries the ship's env (helmlib's ENV_NAMES)
     # and no CLAUDE_UNATTENDED: no person laid it, and S6 reads `attended` as a person's yes to merge
     unattended = (bool(core().unattended()) or raw != "0"
                   or any(os.environ.get(n) for n in helmlib.ENV_NAMES["ship"]))
@@ -3283,8 +3330,8 @@ def yard_caller(a):
     alias = yard_alias(yard)
     if not alias and yard.lower().endswith("-agent"):   # every node's peer (orca-host's NODE_ROLE)
         # a node's peer: never a wharf-runs/ssh row, which orca-host's node_clash faults (every reader of that
-        # key would reach the node); a node yard is reached by helm send's node road (TODO.md [node-road-left] (a))
-        raise Refused("scope %s's yard %s is a node's peer: wharf apply --yard reaches no node yet (TODO.md "
+        # key would reach the node); a node yard is reached by helm send's node road (issue [node-road-left] (a))
+        raise Refused("scope %s's yard %s is a node's peer: wharf apply --yard reaches no node yet (issue "
                       "[node-road-left] (a)); send the ship with helm send, never a wharf-runs/ssh row for it" % (scope, yard))
     if not alias:
         raise Refused("scope %s's yard %s has no ssh alias here (wharf-runs/ssh: %s:<alias>)" % (scope, yard, yard))
@@ -3520,7 +3567,7 @@ def cmd_orphans(a):
     is neither a registry repo (`<projects>/<name>`) nor a plan's. Reads only."""
     o = orca()
     if not o._app_up():
-        print("wharf status: Orca is not running here (the app's runtime answers the CLI)", file=sys.stderr)
+        print("wharf status: Orca is not running here (%s)" % o.not_running_hint("reads", harness().machine()), file=sys.stderr)
         return 3
     runs_seen, repos_seen = set(), set()
     for pid in helmlib.list_plans():
@@ -3606,43 +3653,43 @@ def cmd_status(a):
         ws = {}
         for w in (reads or {}).get("workers") or []:
             ws.setdefault(w.get("taskId"), []).append(w)
-        blocks = []
+        steps = []
         bp = None
         if blueprint_file(rec):
             try:
                 bp = load_recorded(pid, blueprint_file(rec))
             except blueprintlib.BlueprintError:
                 bp = None
-        ids = [s["id"] for s in bp["blocks"]] if bp else sorted(k for k, v in (p.get("tasks") or {}).items() if v.get("ship") == name)
+        ids = [s["id"] for s in bp["steps"]] if bp else sorted(k for k, v in (p.get("tasks") or {}).items() if v.get("ship") == name)
         for sid in ids:
             t = (p.get("tasks") or {}).get(sid) or {}
             ot = tasks.get(t.get("orca_task")) or {}
             w = (ws.get(t.get("orca_task")) or [{}])[0]
-            blocks.append({"id": sid, "plan": (st.get(sid) or {}).get("status") or "planned",
+            steps.append({"id": sid, "plan": (st.get(sid) or {}).get("status") or "planned",
                            "progress": (st.get(sid) or {}).get("progress"), "orca_task": t.get("orca_task"),
                            "orca": ot.get("status"), "dispatch": w.get("dispatchId"), "dispatch_status": w.get("dispatchStatus")})
         out.append({"ship": name, "file": rec.get("file"), "run": rec.get("orca_run"), "coordinator": rec.get("coordinator"),
-                    "digest": (rec.get("digest") or "")[:12], "blocks": blocks, "ended": rec.get("ended")})
+                    "digest": (rec.get("digest") or "")[:12], "steps": steps, "ended": rec.get("ended")})
     if a.json:
         print(json.dumps(out, ensure_ascii=False, sort_keys=True))
         return 0
     for s in out:
         say("ship %s — Run %s, coordinator %s, digest %s" % (s["ship"], s["run"] or "none yet", s["coordinator"] or "—", s["digest"] or "—"))
-        width = max([len(b["id"]) for b in s["blocks"]] + [1])
-        for b in s["blocks"]:
+        width = max([len(b["id"]) for b in s["steps"]] + [1])
+        for b in s["steps"]:
             say("  %-*s  %-8s orca %-10s %s%s" % (width, b["id"], b["plan"], b["orca"] or "—",
                                                  ("dispatch %s %s" % (b["dispatch"], b["dispatch_status"] or "")) if b["dispatch"] else "",
                                                  ("  · " + b["progress"][:80]) if b["progress"] else ""))
     return 0
 
 
-def ship_of_caller(pid, block, branch, repo=None):
-    """(ship, blueprint) of the ship whose block `block` is, in plan `pid`'s recorded blueprints; None
-    when the plan, or a block of that name in a blueprint of it, is not there. The caller's own record
-    decides — the ship id and the block id wharf starts a session with (DISPATCH_SHIP or DISPATCH_PLAN, DISPATCH_TASK) —
+def ship_of_caller(pid, step, branch, repo=None):
+    """(ship, blueprint) of the ship whose step `step` is, in plan `pid`'s recorded blueprints; None
+    when the plan, or a step of that name in a blueprint of it, is not there. The caller's own record
+    decides — the ship id and the step id wharf starts a session with (DISPATCH_SHIP or DISPATCH_PLAN, DISPATCH_TASK) —
     never a match of branch names across every plan on this Mac. The branch asked about must be the
-    one the plan recorded for that block (wharf's seed of it): a block session that starts some other
-    branch — a handoff, its own next stage — is not that block's successor and goes on as before.
+    one the plan recorded for that step (wharf's seed of it): a step session that starts some other
+    branch — a handoff, its own next stage — is not that step's successor and goes on as before.
     `repo`, when given, must be the blueprint's. A recorded blueprint that is gone or no longer loads is
     raised when nothing else matched: a guard that cannot read its ship must say so, not read as "not
     a ship"."""
@@ -3651,9 +3698,9 @@ def ship_of_caller(pid, block, branch, repo=None):
         if (helmlib.plan_dir(pid) / "plan.json").exists():   # there, but load_plan swallowed why
             raise ValueError("plan %s: plan.json does not parse" % pid)
         return None
-    t = (p.get("tasks") or {}).get(block) or {}
+    t = (p.get("tasks") or {}).get(step) or {}
     if not t.get("ship") or branch not in [b for b in (t.get("branch"), t.get("seeded_branch")) if b]:
-        return None   # no ship's task by that id, or a branch the block was not started on
+        return None   # no ship's task by that id, or a branch the step was not started on
     broke = None
     for name, rec in sorted((p.get("blueprints") or {}).items()):
         if name != t["ship"]:
@@ -3669,7 +3716,7 @@ def ship_of_caller(pid, block, branch, repo=None):
             continue
         if repo and ship_repo(bp, rec)[1].resolve() != Path(repo).resolve():
             continue
-        if block in [st["id"] for st in bp["blocks"]]:
+        if step in [st["id"] for st in bp["steps"]]:
             return name, bp
     if broke:
         raise ValueError("plan %s records a blueprint that does not load (%s)" % (pid, broke))
@@ -3677,26 +3724,26 @@ def ship_of_caller(pid, block, branch, repo=None):
 
 
 def cmd_next(a):
-    """Exit 0 and a line: the caller is a block of a ship and a block follows it (`wharf apply` starts
-    that one). Exit 1, nothing printed: not a ship's block, or nothing follows it — the caller seeds as
+    """Exit 0 and a line: the caller is a step of a ship and a step follows it (`wharf apply` starts
+    that one). Exit 1, nothing printed: not a ship's step, or nothing follows it — the caller seeds as
     before. Exit 2, stderr: the check itself failed."""
     try:
-        pid, block = helmlib.env("ship"), os.environ.get("DISPATCH_TASK")
-        if not (pid and block):
-            return 1   # a session that is not a block of a ship, or wharf's own start (a ship id, no block)
-        hit = ship_of_caller(pid, block, a.branch, a.repo)
+        pid, step = helmlib.env("ship"), os.environ.get("DISPATCH_TASK")
+        if not (pid and step):
+            return 1   # a session that is not a step of a ship, or wharf's own start (a ship id, no step)
+        hit = ship_of_caller(pid, step, a.branch, a.repo)
         if not hit:
             return 1
         name, bp = hit
-        after = [s for s in bp["blocks"] if block in s["deps"]]
+        after = [s for s in bp["steps"] if step in s["deps"]]
         if not after:
             return 1
         ids = [s["id"] for s in after]
         if a.json:
-            print(json.dumps({"ship": name, "plan": pid, "block": block, "next": ids, "file": bp["path"]}, sort_keys=True))
+            print(json.dumps({"ship": name, "plan": pid, "step": step, "next": ids, "file": bp["path"]}, sort_keys=True))
             return 0
-        say("%s is block %s of ship %s (plan %s): next is %s — `wharf apply` (the tick or the skipper) starts it, nothing is seeded here"
-            % (a.branch, block, name, pid, ", ".join(s["id"] + ("" if s["kind"] == "block" else " (a decision)") for s in after)))
+        say("%s is step %s of ship %s (plan %s): next is %s — `wharf apply` (the tick or the skipper) starts it, nothing is seeded here"
+            % (a.branch, step, name, pid, ", ".join(s["id"] + ("" if s["kind"] == "block" else " (a decision)") for s in after)))
         return 0
     except Exception as e:   # an uncaught one would exit 1, which reads as "not a ship"
         print("wharf next: %s" % e, file=sys.stderr)

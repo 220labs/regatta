@@ -50,13 +50,21 @@ The argument after the document picks the renders: `captain` the page, `admiral`
 
 | The occasion | The render | What the reader gets |
 | --- | --- | --- |
-| a reader alone, with time: sent, linked, handed over | **captain**: the page, read in full | the whole document, its tables and its figures |
-| a reader who asked for the deck, reading it alone | **commodore**: the sent deck, about fifty words a slide, with links | the deck, its last slide linking the captain page |
-| a room, someone speaking | **admiral**: the deck, about twenty words a slide | the deck on the screen and the captain page in every hand |
+| a reader alone: sent, linked, handed over | **captain**: the page, read in full | the whole document, the answer and the plan on its first screen |
+| a reader who asks for something short, or for the deck, reading it alone | **commodore**: the sent deck, re-cut to the plan, about fifty words a slide, with links | the plan slide by slide, its last slide linking the captain page |
+| a room that can read first | **captain**, read in silence at the start, then **admiral** | the page in every hand for the first minutes, then the talk |
+| a room, someone speaking | **admiral**: the deck, about twenty words a slide, walking the plan | the deck on the screen and the captain page in every hand |
 
-The admiral deck is never sent alone: without its speaker it says too little, and the page is what
-makes it honest (method.md, section 1). When a reader asks for "the deck" to read by themselves, send
-the commodore, and its link to the page.
+The captain page is the default: a reader alone gets it unless they ask for something shorter. Offer
+a room the silent read whenever the meeting allows a few minutes for it. The admiral deck is never
+sent alone: without its speaker it says too little, and the page is what makes it honest (method.md,
+section 1). When a reader asks for something short or for "the deck" to read by themselves, send the
+commodore, re-cut to the plan (renders-plan D2-C: its slides are the plan's parts, written by hand from
+the document, never a pitch of the options), and its link to the page. A deck of a document with a plan
+shows the plan's total, the first step's date, the date to answer by and the date we will know by on
+screen; `plan.carried` holds both decks to it. Formats accumulate (method.md, section 1, "Formats
+accumulate"): an older commodore deck still builds and checks, and is re-cut when its document gets a
+plan.
 
 ## 3. The brand
 
@@ -80,7 +88,8 @@ render` on the deck (method.md, section 5, "The calibrator").
   block it cannot place (raw HTML, an image, a diagram, indented code) is listed by line and nothing
   is written: rewrite that block in the document. A page someone wrote by hand is overwritten only
   with `--replace`, once its words are all in the document.
-- **The decks:** their words go into one ```` ```deck ```` fence at the document's end, a JSON list
+- **The decks:** their words go into one ```` ```deck ```` fence at the document's end (in a captain review after the decisions, behind a `---` rule and above
+  the open-feedback line, as `/captain`'s template has it), a JSON list
   with one object per slide (`id`, `headline` stating the message, at most three `statements`, the
   `note` the speaker says, optionally a `graphic`); the builder's comment in `bin/pitchlib.py` gives
   every key. `pitch build <document.md>` writes the admiral's slides, and on its first run the deck
@@ -97,7 +106,10 @@ render` on the deck (method.md, section 5, "The calibrator").
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
   spoken deck) and `claims.commodore_must_appear` (the document and the sent deck), keyed by the
-  document's stem.
+  document's stem. A deck the fence of a document with a plan builds needs no entry: the plan's four
+  anchors stand as its pins (`plan.carried`; for a document that is no captain review, only when all four
+  read); add one only for a claim beyond them. A deck built from
+  `slides.json` still owes its entry.
 - `pitch check <document.md>` green before anything is published, every time.
 
 ## 5. Publish, the page first

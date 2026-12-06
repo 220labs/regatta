@@ -94,8 +94,8 @@ const bucketName = (n) => {
     : w.replace(/\s*limit.*$/i, "");
   return { family, win, label: win ? `${family} ${win}` : family };
 };
-// Red at 90 % and up; amber at any point ahead of the clock — earlier than the tier check, which
-// calls a week tight only 10 points ahead of pace or at 80 % (hooks/tier_check.py).
+// Red at 90 % and up; amber at any point ahead of the clock — earlier than review-gate's "tight"
+// (hooks/tier_check.py's AHEAD/LOW: 10 points ahead of pace or 80 %).
 const colour = (p, pace) => (p >= 90 ? "#ff5f57" : pace != null && p > pace ? "#febc2e" : "#28c840");
 
 const ago = (s) => {

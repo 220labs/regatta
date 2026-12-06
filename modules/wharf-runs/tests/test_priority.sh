@@ -9,11 +9,15 @@
 # job, session or network is touched. Every name is synthetic.
 #   bash modules/wharf-runs/tests/test_priority.sh
 set -u
-unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDECODE CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME AUTOFINISH_CALLER_UNATTENDED
+unset WEEKLY_RUN CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDECODE CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME AUTOFINISH_CALLER_UNATTENDED CODEX_SESSION_ID
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
+export BUILDERCOIN_PUBLISH=off   # a coin row's detached put onto the hosts ref (buildercoin's publish): none in a suite
+python3 "$(dirname "$0")/test_start_floor.py" || exit 1
+[ "${1:-}" != --start-floor ] || exit 0
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 H="$(cd "$(dirname "$0")/../hooks" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
@@ -36,8 +40,8 @@ EOF
 chmod +x "$T/launchctl"
 export DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_DEFAULT_ON= DISPATCH_HOST=laptop
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; QL="$HL/Logs/claude-weekly/queue.jsonl"; RUNS="$HL/Logs/claude-weekly/run-seed-runs"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; JD="$HOME"/.local/state/wharf-runs/jobs; QL="$HL/Logs/claude-weekly/queue.jsonl"; RUNS="$HL/Logs/claude-weekly/run-seed-runs"
 QC=(--cap 3 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
 QGIT=(git --git-dir="$T/queue.git")
 cat > "$T/qget.py" <<'PY'
@@ -49,7 +53,7 @@ qget() { local k=$1; shift; "${QGIT[@]}" show "refs/regatta/queue:queue/$k.json"
 qreset() {
   "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
   rm_own "$HL/Caches/run-seed/queue" "$HL/Caches/run-seed/queue-local" "$RUNS"
-  rm_own "$LA"/*.plist; rm -f "$T/calls" "$QL"
+  rm_own "$LA"/*.plist "$JD"/*.plist; rm -f "$T/calls" "$QL"
 }
 BR=claude/laptop/2026-10-28
 enq() { python3 "$QB" enqueue --repo "$T/repo" --branch "$BR-$1" "${QC[@]}" "${@:2}"; }
@@ -75,7 +79,8 @@ check "$(python3 -c 'import json,sys; print([e["topic"] for e in json.load(open(
   "  the second force entry is first in line"
 check "$(python3 "$QB" cap --priority force --cap 6) $(python3 "$QB" cap --priority high --cap 6) $(python3 "$QB" cap --cap 6)" "7 6 6" \
   "dispatch-queue cap: force's cap is the host's plus one, every other rank's the host's"
-check "$(grep -c '"$n" -ge "$(pcap)"' "$B/dispatch") $(grep -c '"$n" -lt "$(pcap)"' "$B/dispatch") $(grep -c '"$n" -ge "$scap"' "$B/dispatch") $(grep -c 'c=$(pcap)' "$B/dispatch")" "2 3 3 0" \
+# Count refusal conditions, excluding the extra cap comparison that selects a refusal's failure code.
+check "$(grep -F '"$n" -ge "$(pcap)"' "$B/dispatch" | grep -c '^[[:space:]]*if ') $(grep -c '"$n" -lt "$(pcap)"' "$B/dispatch") $(grep -c '"$n" -ge "$scap"' "$B/dispatch") $(grep -c 'c=$(pcap)' "$B/dispatch")" "2 3 3 0" \
   "  dispatch's Claude and vendor fire paths (agy and Codex both run run_vendor), its no-queue refusals and --start count against the priority cap"
 
 echo "a requeued run goes back at force (S10; the owner, 2026-10-30), and force's claim rules apply to it"
@@ -101,12 +106,12 @@ python3 "$QB" list --json "${QC[@]}" > "$T/list"
 check "$(python3 -c 'import json,sys; print([e["topic"] for e in json.load(open(sys.argv[1]))["entries"] if e["state"] == "queued"][0])' "$T/list")" "r2" \
   "  the second requeued entry is first in line, ahead of the normal one"
 check "$(qget repo--r1 args)" "['--priority', 'force']" "  its args carry --priority force"
-check "$(python3 -c 'import glob, plistlib, sys; print(" ".join(a for f in glob.glob(sys.argv[1] + "/*.plist") for a in plistlib.load(open(f, "rb"))["ProgramArguments"] if a in ("--priority", "force")))' "$LA")" "--priority force" \
+check "$(python3 -c 'import glob, plistlib, sys; print(" ".join(a for f in glob.glob(sys.argv[1] + "/*.plist") for a in plistlib.load(open(f, "rb"))["ProgramArguments"] if a in ("--priority", "force")))' "$JD")" "--priority force" \
   "  …and the claim's job plist hands --priority force to the fired dispatch"
 
 echo "the claim: force's memory floor (headroom --floor 5: avail 5 %, swap and rate kept)"
 qreset
-printf '%s\n' "*:avail=15,rate=30" > "$REGATTA_CONFIG/wharf-runs/headroom"
+printf '%s\n' "*:avail=15,rate=30" > "$(cfg_own wharf-runs/headroom)"
 enq m1 > /dev/null; fenq mf --priority force > /dev/null
 HEADROOM_SAMPLE="7 1 2" python3 "$QB" enqueue --repo "$T/repo" --branch "$BR-m2" --claim "${QC[@]}" > "$T/out"
 check "$(qget repo--m1 state) $(qget repo--mf state) $(qget repo--m2 state)" "queued claimed queued" "7 % free: under the host's 15 %, over the force's floor — the force entry alone starts"
@@ -123,7 +128,7 @@ eval "$(sed -n '/^roomy() {/,/^}/p' "$B/dispatch")"
   prio=force; HEADROOM_SAMPLE="7 1 2" roomy > /dev/null 2>&1; a=$?
   prio=normal; HEADROOM_SAMPLE="7 1 2" roomy > /dev/null 2>&1; echo "$a $?" ) > "$T/roomy"
 check "$(cat "$T/roomy")" "0 1" "  dispatch's roomy, at 7 % free: room for a force run (dispatch-queue floor), none for a normal one"
-rm -f "$REGATTA_CONFIG/wharf-runs/headroom"
+rm -f "$(cfg_own wharf-runs/headroom)"
 
 echo "who may raise: an unattended caller by its own run's record, never its word (D3-A)"
 qreset
@@ -156,18 +161,18 @@ rec s-run $$ high
 CLAUDE_UNATTENDED=dispatch "$B/dispatch" "$BR-d1" --repo "$T/repo" --priority high --dry-run > "$T/out" 2> "$T/err"
 hasnt "$T/err" "never raises" "  its own run's record high: no raise refusal"
 rm -f "$RUNS/s-run.json"
-printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>org.example.claude.dispatch.repo.d1.202610280900</string><key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>--priority</string><string>force</string></array></dict></plist>\n' \
-  "$B/dispatch" "$BR-d1" > "$LA/org.example.claude.dispatch.repo.d1.202610280900.plist"
+mkdir -p "$JD"; printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>org.example.claude.dispatch.repo.d1.202610280900</string><key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>--priority</string><string>force</string></array></dict></plist>\n' \
+  "$B/dispatch" "$BR-d1" > "$JD/org.example.claude.dispatch.repo.d1.202610280900.plist"
 CLAUDE_UNATTENDED=dispatch DISPATCH_LABEL=org.example.claude.dispatch.repo.d1.202610280900 "$B/dispatch" "$BR-d1" --repo "$T/repo" --priority force --dry-run > "$T/out" 2> "$T/err"
 check "$?" "2" "a DISPATCH_LABEL naming a job's plist that carries force: no exemption, an unattended caller is refused (the landing review)"
-rm_own "$LA"/*.plist
+rm_own "$LA"/*.plist "$JD"/*.plist
 check "$(sed -n '/^if \[ "$prio_given" = 0 \] && \[ "$next" = 1 \]/,/^fi/p' "$B/dispatch" | grep -c 'caller-prio')" "1" \
   "a --next with no --priority takes its own run's rank (caller-prio), never the environment's"
 
 echo "the force mark: an attended session's force needs the owner's words, spent once the dispatch lands"
-# the seeded branch a real --at needs: on origin, a brief, a repo whose contract says physical: none
+# the seeded branch a real --at needs: on origin, a brief, a repo on the worktree workflow
 git init -q --bare "$T/origin.git"; git -C "$T/repo" remote add origin "$T/origin.git" 2>/dev/null
-printf -- '- physical: none\n' > "$T/repo/AGENTS.md"; git -C "$T/repo" add AGENTS.md; git -C "$T/repo" commit -qm contract
+printf -- '# Test repository\n' > "$T/repo/AGENTS.md"; git -C "$T/repo" add AGENTS.md; git -C "$T/repo" commit -qm contract
 git -C "$T/repo" checkout -q -b "$BR-d2"; mkdir -p "$T/repo/docs/handoff"; echo brief > "$T/repo/docs/handoff/2026-10-28-d2.md"
 git -C "$T/repo" add docs; git -C "$T/repo" commit -qm seed; git -C "$T/repo" push -q origin "$BR-d2" main 2>/dev/null; git -C "$T/repo" checkout -q main
 CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-att "$B/dispatch" "$BR-d2" --repo "$T/repo" --priority force --dry-run > "$T/out" 2> "$T/err"; check "$?" "2" "an attended session with no force mark: refused"
@@ -206,10 +211,10 @@ CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-att DISPATCH_LABEL=x "$B/dispatch" "$BR-d2
 echo x > "$FM/s-att"
 CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-att "$B/dispatch" "$BR-d2" --repo "$T/repo" --priority force --on here --at "@$(( $(date +%s) + 7200 ))" > "$T/out" 2> "$T/err"
 check "$?:$([ -f "$FM/s-att" ] && echo kept || echo spent)" "0:spent" "  a dispatch that lands (a one-shot written) spends it: one phrase, one run"
-check "$(ls "$LA" | grep -c "d2")" "1" "  the one-shot's plist written"
-grep -q "<string>--priority</string><string>force</string>" "$LA"/*d2*.plist; check "$?" "0" "  carrying --priority force"
+check "$(ls "$JD" | grep -c "d2")" "1" "  the one-shot's plist written"
+grep -q "<string>--priority</string><string>force</string>" "$JD"/*d2*.plist; check "$?" "0" "  carrying --priority force"
 CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-att "$B/dispatch" "$BR-d2" --repo "$T/repo" --priority force --dry-run > "$T/out" 2> "$T/err"; check "$?" "2" "  so the next force is refused"
-rm_own "$LA"/*.plist
+rm_own "$LA"/*.plist "$JD"/*.plist
 # the owner's terminal: no session variables and no claude above it — a process reparented away from this
 # suite's own parents (the subshell that started it exits at once), so the case holds inside a session too
 # A ps that fails or times out on a loaded runner reads as a session (under_claude() fails closed) and refuses this
@@ -317,6 +322,10 @@ check "$(fm h14 'is force needed? I doubt force helps here')" "none" "  a questi
 fm h10 'use the force' > /dev/null
 check "$(fm h10 '<task-notification>done</task-notification>')" "mark" "a notification leaves the owner's mark as it was"
 check "$(fm h10 'HAIL report from buildbox — done')" "mark" "  and a peer's frame"
+check "$(fm h10 'HAIL moved from the lookout on laptop — moved: peer took it — about demo:claude/laptop/x:docs/force-any-2026-10-31.md')" "mark" \
+  "  and a moved notice's frame (lookout-realtime S8), a doc named force-any in it"
+check "$(fm h5 'HAIL moved from the lookout on laptop — moved: peer took it — about demo:claude/laptop/x:docs/force-any-2026-10-31.md')" "none" \
+  "  which is never the owner's ask"
 # the fourth landing review (2026-10-31): VS Code's blocks, a dash autocorrected, and the refusals themselves pasted back
 check "$(fm h11 '<ide_opened_file>The user opened the file /x/force-phrases/README.md in the IDE.</ide_opened_file>
 thanks')" "none" "VS Code's opened-file block: not the owner's words"
@@ -338,6 +347,43 @@ check "$(fm h12 'that one is stuck, force it')" "mark" "  a determiner elsewhere
 check "$(fm h12 'force it.')" "mark" "  a full stop after force is no code"
 check "$(CLAUDE_UNATTENDED=dispatch fm h6 'use the force')" "none" "an unattended session: never marked (its prompt is dispatch's)"
 check "$(fm '../x' 'use the force') $(ls "$HL/Caches/run-seed" | grep -c '^x$')" "none 0" "a session id that is no plain name: nothing written"
+
+echo "force_mark.py's overrule mark: the owner's word over the brief judge's leak (scope-judge-override)"
+OR="$HL/Caches/run-seed/overrule"
+om() { fm "$@" > /dev/null; [ -f "$OR/$1" ] && echo mark || echo none; }
+rm_own "$OR"
+check "$(om o1 'override')" "mark" "the owner's override: marked"
+check "$(om o1 'and dispatch the next one')" "none" "  the session's next prompt clears it"
+check "$(om o2 "it's clean, overrule the judge")" "mark" "  overrule, in a sentence"
+check "$(om o3 "override, those hosts are mine")" "mark" "  with its reason beside it"
+check "$(fm o3 'next')" "none" "  the overrule word is no force word"
+check "$(om o4 "don't override")" "none" "a refusal: no mark"
+check "$(om o4 'should we override?')" "none" "a question: no mark"
+check "$(om o4 'pass --override')" "none" "the flag named: talk"
+check "$(om o4 'the override flag is new')" "none" "the feature's nouns: talk"
+check "$(om o4 '"override"')" "none" "a quoted word: not the owner's"
+check "$(om o4 'overrides.json changed')" "none" "a word inside a file name"
+check "$(om o4 'the setting was overridden by the env var')" "none" "a past form: a description, no ask (the landing review)"
+check "$(om o4 'git config overrides it')" "none" "  a third-person form"
+check "$(om o4 'the reef bound overruled the cap')" "none" "  overruled"
+check "$(om o4 "I'm overriding methods in python")" "none" "  overriding"
+check "$(om o4 'add an override setting')" "none" "  a config noun after it"
+check "$(om o4 '<pasted_content id="p1">override</pasted_content> what is this?')" "none" "a pasted block"
+check "$(om o4 'HAIL ask from laptop — override')" "none" "hail's frame"
+check "$(om o4 'override' sub)" "none" "a subagent's prompt"
+check "$(CLAUDE_UNATTENDED=dispatch om o5 'override')" "none" "an unattended session: never marked"
+check "$(om o6 'use the force') $([ -f "$FM/o6" ] && echo force)" "none force" "the force word marks force alone"
+: > "$OR/o8.leak"; om o8 'override' > /dev/null
+check "$([ -f "$OR/o8.leak" ] && echo kept)" "kept" "the owner's override keeps pickup's leak record beside the mark"
+om o8 'and now the docs' > /dev/null
+check "$([ -f "$OR/o8.leak" ] && echo kept || echo gone)" "gone" "  a prompt that is no overrule ends the leak's turn: the record goes too"
+check "$(om o7 "--override passes the judge's leak only on the owner's own message this turn saying \"override\" or \"overrule\" (the overrule mark), and this session has none — show the owner the judge's reason and ask")" "none" \
+  "pickup's refusal pasted back: no mark"
+check "$(om o7 "the brief judged a leak by the gate's scope.brief judge: names a depot — nothing seeded. If that is wrong, the owner's own message saying \"override\" lets \`--override\` pass it (the scan stays a hard stop)")" "none" \
+  "  nor its leak refusal"
+check "$(om o7 "reviewed: the brief leaving x is clean by its scan; the gate's judge said leak, passed on the owner's word")" "none" "  nor its receipt line"
+check "$(om o7 "⛔ \`touch x\` writes the overrule mark by hand (\`Library/Caches/run-seed/overrule\` under HOME): it stands for the owner saying \"override\" of the brief judge's leak in their own message, so only wharf-runs' force_mark hook writes it, from the owner's typed message, and only \`pickup seed --from --override\` spends it. Reading it is fine; to pass a judge's leak, ask the owner.")" "none" \
+  "  nor checkpoint's deny"
 
 echo "queue_holds.py: one reader for autofinish, helm and soundings; a torn store holds only its own branches"
 cat > "$T/holds.py" <<'PY'
@@ -477,12 +523,12 @@ python3 "$QB" raise --repo "$T/repo" --branch "$BR-lf" --priority high "${QC[@]}
   "raise on a claimed finish (its job starting it): 0, never 3 (a build or a second start beside it)"
 has "$T/out" "it is claimed on laptop" "  saying so"
 qreset
-printf '%s\n' "*:avail=15,rate=30" > "$REGATTA_CONFIG/wharf-runs/headroom"
+printf '%s\n' "*:avail=15,rate=30" > "$(cfg_own wharf-runs/headroom)"
 fin ln > /dev/null
 : > "$FM/s-suite"; CLAUDE_CODE_SESSION_ID=s-suite fin lf --priority force > /dev/null
 HEADROOM_SAMPLE="7 1 2" python3 "$QB" claim "${QC[@]}" > /dev/null
 check "$(qget repo--lf state) $(qget repo--ln state)" "claimed queued" "7 % free: the forced finish passes the force's floor, the plain one waits"
-rm -f "$REGATTA_CONFIG/wharf-runs/headroom"
+rm -f "$(cfg_own wharf-runs/headroom)"
 qreset
 CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-nomark fin lf --priority force > /dev/null 2> "$T/err"; check "$?" "2" "a finish at --priority force without the force mark: refused"
 has "$T/err" "use the force" "  with force-ok's words"
@@ -569,5 +615,139 @@ qreset
 CLAUDE_UNATTENDED=dispatch "$B/dispatch" --start "/finish x --unattended" "$T/repo" "finish · x" --priority low > /dev/null 2> "$T/err"; check "$?" "2" "--start --priority low: refused"
 has "$T/err" "--start takes --priority normal, high or force" "  naming the three a finish's start takes"
 
-rm -f "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "provider start floors: claims, the sweep, finishes and a floor drop"
+qreset
+SF="$(cfg_own wharf-runs/start-floor)"
+check "$(python3 "$QB" start-floor)" low "an absent start floor: low"
+echo high > "$SF"
+enq sf-normal > /dev/null
+enq sf-high --priority high > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--sf-normal state) $(qget repo--sf-high state)" "queued claimed" "high floor: normal waits, high claimed"
+"$B/dispatch" --queue > "$T/out" 2>&1
+has "$T/out" "held: below the start floor (high)" "dispatch --queue names the hold"
+hasnt "$T/out" "the next step waits for a run to end" "a floor hold is no cap wait"
+cat > "$T/floor-reader.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from queue_holds import Holds
+print(Holds().why(sys.argv[2], sys.argv[3]))
+PY
+python3 "$T/floor-reader.py" "$B" "$T/repo" "$BR-sf-normal" > "$T/out"
+has "$T/out" "its next step waits in dispatch's queue" "the shared stalls and autofinish reader keeps the queued step"
+has "$T/out" "held: below the start floor (high)" "the shared reader carries its floor hold"
+echo low > "$SF"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--sf-normal state)" claimed "floor dropped: the waiting entry claimed at once"
+qreset
+echo codex:high > "$SF"
+printf 'laptop:codex\n' > "$(cfg_own wharf-runs/features)"   # main's road (S8): a Codex entry needs a codex host
+enq sf-codex-normal --arg=--harness --arg=codex --needs codex > /dev/null
+enq sf-codex-high --arg=--harness --arg=codex --needs codex --priority high > /dev/null
+fin sf-codex-finish > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--sf-codex-normal state) $(qget repo--sf-codex-high state) $(qget repo--sf-codex-finish state)" "queued claimed claimed" \
+  "codex:high: its normal build waits, high build and finish pass"
+qreset
+printf 'claude:force\n' > "$SF"
+enq sf-codex --arg=--harness --arg=codex --needs codex > /dev/null
+fin sf-finish > /dev/null
+enq sf-finish-need --needs finish-queue > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--sf-codex state) $(qget repo--sf-finish state) $(qget repo--sf-finish-need state)" "claimed claimed queued" \
+  "force floor: Codex harness and finish kind pass; a build's typed finish-queue need does not"
+python3 "$QB" list --json "${QC[@]}" 2>/dev/null | python3 -c 'import json,sys; e={x["key"]: x for x in json.load(sys.stdin)["entries"]}; print(e["repo--sf-finish-need"].get("start_hold"))' > "$T/out"
+check "$(cat "$T/out")" "held: below the start floor (force)" "  the floor holds it, said on the listing (the build review: any caller can type the need)"
+rm -f "$(cfg_own wharf-runs/features)"
+qreset
+enq sf-arm --env "DISPATCH_ARM=argon-high:2:2026-11-05:0" > /dev/null
+printf 'laptop:codex\n' > "$(cfg_own wharf-runs/features)"
+enq sf-arm-need --env "DISPATCH_ARM=gpt-mid:4:2026-11-05:0" --needs codex --arm-need codex > /dev/null   # a drawn GPT arm: Codex's floor
+enq finish-sf-topic > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--sf-arm state) $(qget repo--sf-arm-need state) $(qget repo--finish-sf-topic state)" "claimed claimed queued" \
+  "vendor coin words (with their arm need) pass; a finish-looking topic grants nothing"
+rm -f "$(cfg_own wharf-runs/features)"
+qreset
+echo unreadable > "$SF"
+enq sf-bad --priority high > /dev/null
+fenq sf-force --priority force > /dev/null
+python3 "$QB" claim "${QC[@]}" > "$T/out" 2> "$T/err"
+check "$(qget repo--sf-bad state) $(qget repo--sf-force state)" "queued claimed" "a malformed floor holds high; force still claimed"
+check "$(grep -c 'start-floor does not read; using force' "$T/err")" 1 "the unreadable floor is said once"
+echo low > "$SF"
+python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--sf-bad state)" claimed "the sweep starts the held entry after the floor drops"
+cat > "$T/floor-race.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("floor_queue", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(q)
+read = q.Path.read_text
+def changed(path, *args, **kwargs):
+    lines = read(path, *args, **kwargs)
+    layer = q.common.CONFIG / q.common.LIVE / q.START_FLOOR_KEY
+    layer.parent.mkdir(parents=True, exist_ok=True)
+    if path == q.common.CONFIG / q.START_FLOOR_KEY:
+        layer.write_text("force\n")
+    return lines
+q.Path.read_text = changed
+print(q.start_floor())
+PY
+check "$(python3 "$T/floor-race.py" "$QB")" force "a live floor raised during the read: the validated newer value wins"
+# Empty, undecodable and dangling keys are present, never the absent default; the live layer too.
+for shape in empty bytes link live; do
+  rm -f "$SF" "$(cfg_own live/wharf-runs/start-floor)"
+  case "$shape" in
+    empty) : > "$SF";;
+    bytes) printf '\377' > "$SF";;
+    link) ln -s "$T/missing-floor" "$SF";;
+    live) echo low > "$SF"; mkdir -p "$(cfg_own live/wharf-runs)"; printf '\377' > "$(cfg_own live/wharf-runs/start-floor)";;
+  esac
+  check "$(python3 "$QB" start-floor 2>/dev/null)" force "a $shape floor fails closed"
+done
+rm -f "$SF" "$(cfg_own live/wharf-runs/start-floor)"
+L="$B/../../regatta/bin/regatta"
+# Limit history asks configured peers too: this case has no peers, and never starts ssh.
+mv "$(cfg_own wharf-runs/ssh)" "$T/ssh-config"
+LIMIT_HOST=laptop "$L" limit set wharf-runs/start-floor '*:high' --on laptop --why test > "$T/out" 2>&1
+check "$?" 0 "regatta limit set accepts the key through its /bin/sh trial reader"
+check "$(LIMIT_HOST=laptop "$L" limit get wharf-runs/start-floor --on laptop | awk '{print $3, $4}')" "*:high live" "regatta limit get reads the key"
+check "$(python3 "$QB" start-floor)" high "the claim reader sees the live floor"
+LIMIT_HOST=laptop "$L" limit set wharf-runs/start-floor '*:invalid' --on laptop --why test > /dev/null 2>&1
+check "$?" 2 "regatta limit refuses an invalid floor"
+LIMIT_HOST=laptop "$L" limit unset wharf-runs/start-floor '*' --on laptop --why test > /dev/null 2>&1
+check "$?" 0 "regatta limit unset accepts the key"
+check "$(python3 "$QB" start-floor)" low "unset restores low"
+mv "$T/ssh-config" "$(cfg_own wharf-runs/ssh)"
+
+echo "the floor on the fire path: a raised floor gives a claim back with no hour's skip"
+qreset
+echo high > "$SF"
+"$B/dispatch" "$BR-d2" --repo "$T/repo" > "$T/out" 2> "$T/err"
+check "$?" 0 "dispatch's enqueue road keeps a start below its floor queued"
+has "$T/out" "held: below the start floor (high)" "the enqueue says the floor hold"
+hasnt "$T/out" "once a slot frees" "it promises no start just because a slot frees"
+qreset
+echo low > "$SF"
+enq d2 > /dev/null
+python3 "$QB" claim "${QC[@]}" > /dev/null
+job=$(qget repo--d2 job)
+echo high > "$SF"
+DISPATCH_LABEL="$job" "$B/dispatch" "$BR-d2" --repo "$T/repo" --from-queue fleet:repo--d2 > "$T/out" 2> "$T/err"
+check "$(qget repo--d2 state)" queued "a floor raised after claim: the fire path returns the entry to queued"
+python3 "$QB" list --json > "$T/out"
+has "$T/out" '"refused_by": {}' "no hour skip after a floor hold"
+echo low > "$SF"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(qget repo--d2 state)" claimed "the returned claim starts at the next claim after the floor drops"
+qreset
+rm -f "$(cfg_own wharf-runs/queue-repo)"
+echo high > "$SF"
+DISPATCH_LOG="$T/floor-direct.log" "$B/dispatch" --start "reply ok" "$T/repo" "floor-test" > "$T/out" 2> "$T/err"
+check "$?" 1 "a direct Claude --start below high: refused"
+has "$T/floor-direct.log" "held: below the start floor (high)" "the direct start says the floor hold"
+DISPATCH_LOG="$T/floor-fired.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.d2.202610280900 "$B/dispatch" "$BR-d2" --repo "$T/repo" > "$T/out" 2> "$T/err"
+has "$T/floor-fired.log" "held: below the start floor (high)" "a fired one-shot with no queue home meets the floor too"
+rm -f "$SF"
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

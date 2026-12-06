@@ -1,8 +1,11 @@
 /* board_selftest.js — test_board.sh's reads inside the helm board (helm-board-ux S3), injected after board.js; never shipped.
    ?selftest=<label> posts [{name, ok, got}] to the parent: the shell's facts at the frame's width and theme, or, with
    ?selftest=reconcile, the poll case — a typed answer and the find field survive three polls, a reorder and their card
-   leaving the board (the doc's "The poll steals a draft" check). Every read is synchronous after load, so a frame that
-   throws posts what it read so far and the error. */
+   leaving the board (the doc's "The poll steals a draft" check). With ?selftest=decide (and decide390), Decide's
+   S11 cases: the groups by why, the counted tabs, the tier line, the memo, the folds a mode makes, keel's keys and
+   confirms on the board's questions, Take N safe, the mode switch and yolo's confirm, step 1 and step 2 on both roads;
+   ?selftest=g8 measures the doc's G8 night. Every read is synchronous after load (the keys' advance waits 160 ms:
+   none is read), so a frame that throws posts what it read so far and the error. */
 (function () {
   var q = new URLSearchParams(location.search), label = q.get('selftest'), out = [], H = window.HELM;
   function read(name, ok, got) { out.push({ name: name, ok: !!ok, got: got === undefined ? '' : String(got) }); }
@@ -10,7 +13,7 @@
   function $(s) { return document.querySelector(s); }
   function $$(s) { return Array.prototype.slice.call(document.querySelectorAll(s)); }
   function post() { parent.postMessage({ board: label, out: out }, '*'); }
-  function key(k) { document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); }
+  function key(k, repeat) { document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, repeat: !!repeat })); }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
   function shell() {
@@ -20,10 +23,17 @@
     read('no sideways scroll', document.documentElement.scrollWidth <= w + 1, document.documentElement.scrollWidth + ' > ' + w);
     read(wide ? 'the side column, no tab bar' : 'the tab bar, no side column', wide ? shown($('#side')) && !shown($('#tabbar')) : shown($('#tabbar')) && !shown($('#side')));
     var views = wide ? $$('#side .vw') : $$('#tabbar .tab');
-    read('the views: five' + (wide ? ' and the Engine room' : ''), views.length === (wide ? 6 : 5), views.map(function (a) { return a.dataset.view; }).join(','));
+    // six since backlog S1 added its read-only view (docs/backlog-approval-2026-11-05.md, option A of its table); the Engine room is the side column's seventh
+    read('the views: six, Backlog the sixth (backlog S1)' + (wide ? ' and the Engine room' : ''), views.length === (wide ? 7 : 6) && views[5].dataset.view === 'backlog', views.map(function (a) { return a.dataset.view; }).join(','));
+    // every label whole, never cut to an ellipsis: a tab that shrinks keeps the page from scrolling sideways, so that read
+    // alone passes a row too tight for its labels; the text's own width against its box, as a cut of 0.1 px rounds away
+    // in scrollWidth (nightly-red-1110). The 921 frame is the row under spacesheep's reserves, its tightest place
+    var cut = views.filter(function (a) { var l = a.querySelector('.vl'), r = document.createRange(); if (!l) return false;
+      r.selectNodeContents(l); return r.getBoundingClientRect().width > l.getBoundingClientRect().width + 0.01; });
+    read('every view\'s label whole', !cut.length, cut.map(function (a) { return a.dataset.view; }).join(','));
     read('the Engine room has its slot', !!document.querySelector('#csheet [data-view="engine"]') && (!wide || shown($('#side [data-view="engine"]'))));
-    var dec = (wide ? $('#side .vw[data-view="decide"] .vb') : $('#tabbar .tab[data-view="decide"] .vb'));
-    read('Decide counts what needs the owner', dec && dec.textContent === String(h.needs_owner), dec && dec.textContent);
+    var dec = (wide ? $('#side .vw[data-view="decide"] .vb') : $('#tabbar .tab[data-view="decide"] .vb')), all = $('.cat[data-cat="all"] b');
+    read('Decide counts what needs the owner, as the All tab does (decisions a mode takes left out)', dec && all && dec.textContent === all.textContent && dec.textContent === '10', dec && dec.textContent);
     // a shipped boat hides on a narrow sea, as the prototype's does: only the boats shown are read
     var boats = $$('#strip .boat').filter(shown), sea = $('#strip .sea'), W = sea ? sea.getBoundingClientRect() : null;
     var sail = boats.filter(function (b) { return !b.classList.contains('shipped'); });
@@ -37,22 +47,22 @@
     var notes = $$('.hnotes .st').map(function (n) { return n.textContent; }).join(' | ');
     read('the header keeps the sheep and talk notes', notes.indexOf(h.sheep) >= 0 && notes.indexOf(h.talk) >= 0, notes);
     read('the h1 says you, never a name', /need you\.$/.test(($('.vh h1') || {}).textContent || ''), ($('.vh h1') || {}).textContent);
-    // every price is effective, $0.07e: Fleet's cards carry costs
-    H.go('fleet');
-    var cost = $$('#main .card .mono').map(function (n) { return n.textContent; }).filter(function (t) { return /\$/.test(t); });
-    read('prices are effective only, as the core\'s usd() prints them ($0.07e, spent/total, no exponent)',
-      cost.slice().sort().join(' ') === ['$0.00000083e', '$0.00083e', '$0.012e/$0.015e', '$0.020e'].sort().join(' '), cost.join(' '));
-    read('a card says what is parked and how much is open', /parked: S4, S5/.test($('#main').textContent) && /3 open/.test($('#main').textContent));
-    H.go('ships');
-    var svg = ($('#main .tl svg') || {}).innerHTML || '';
-    read('Ships draws a milestone, an ask\'s flag, the parked hatch and the open asks', /S3 lands \(2\)/.test(svg) && /⚑D2/.test(svg) && /url\(#tl-hatch\)/.test(svg) && /1\?/.test(svg), svg.length);
+    views12(w);
     H.go('decide');
+    // a card whose title and ref hold a 60-character unbroken path wraps inside the card at a phone's width; .cards clips
+    // its overflow, so the page's scrollWidth alone would never see it (keel-code-wrap, 2026-11-06)
+    var pr = $('#main .card[data-k="pr-1"]'), pt = pr && pr.querySelector('.tt'), pR = pr && pr.getBoundingClientRect();
+    read('a card holding a 60-character unbroken path keeps it inside', pr && pt.scrollWidth <= pt.clientWidth + 1 && pt.getBoundingClientRect().right <= pR.right + 1 && pR.right <= w + 1 && document.documentElement.scrollWidth <= w + 1,
+      pr ? pt.scrollWidth + '/' + pt.clientWidth + ', card right ' + Math.round(pR.right) + ', page ' + document.documentElement.scrollWidth + ' in ' + w : 'no pr-1 card');
     key('?');
     read('? opens the keys sheet', $('#sheet').classList.contains('on') && /\$0\.07e/.test($('#sheet').textContent));
     key('Escape');
     read('esc closes it', !$('#sheet').classList.contains('on'));
-    var th = document.documentElement.dataset.theme; key('t');
-    read('T flips the theme', document.documentElement.dataset.theme !== th, document.documentElement.dataset.theme); key('t');
+    // T steps light → dark → night → light; night is data-theme dark plus data-night, so the state is both
+    // (keel-night-strip, 2026-11-21). Three presses come back to the frame's own theme for the reads after.
+    var ts = function () { var r = document.documentElement; return r.dataset.theme + (r.hasAttribute('data-night') ? '+night' : ''); };
+    var th = ts(); key('t'); var t1 = ts(); key('t'); var t2 = ts(); key('t');
+    read('T steps the theme through light, dark and night', t1 !== th && t2 !== th && t2 !== t1 && ts() === th, [th, t1, t2, ts()].join(' → '));
     key('g'); key('s');
     read('G then S goes to Ships', $('#main').dataset.view === 'ships', $('#main').dataset.view);
     H.go('decide');
@@ -72,15 +82,281 @@
     H.draft(d0, 'D1', '');   // a saved answer cleared is a change to save: the strip stays until a Save takes it
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     read('cleared and saved, the strip goes', !$('#savebar').classList.contains('on') && !H.saved()[d0], $('#savebar').className + ' ' + JSON.stringify(H.saved()));
+    var folds = $$('#main [data-act="feedback"]');
+    read('one feedback box per doc, including single-question docs, folded at rest', folds.length === S.queue.docs.length && !$('#main textarea[data-feedback]') && new Set(folds.map(function (b) { return b.dataset.doc; })).size === folds.length, folds.length);
+    folds[0].click();
+    var fb = $('#main textarea[data-feedback]'), dk = fb.dataset.feedback;
+    fb.focus(); fb.value = 'More context for the whole doc'; fb.dispatchEvent(new Event('input', { bubbles: true }));
+    var next = clone(H.S()); next.as_of += 1; H.apply(next);
+    read('feedback survives a poll with the same focused box', document.activeElement === fb && fb.value === 'More context for the whole doc' && H.drafts()[dk].feedback.text === fb.value);
+    read('feedback offers the doc Save and shared Save', !!fb.closest('[data-docid]').querySelector('[data-act="savedoc"]') && $('#savebar').classList.contains('dirty'));
+    fb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    var entry = H.drafts()[dk].feedback, rc = {};
+    read('feedback-only keyboard Save keeps its draft and marks the doc saved', entry && H.saved()[dk] && H.saved()[dk].items.feedback === entry.text);
+    rc[entry.id] = { id: entry.id, key: dk, doc: dk, kind: 'feedback', state: 'pushed', at: Date.now() / 1000 };
+    H.takeReceipts(rc);
+    read('a feedback receipt clears the focused box and both draft stores', fb.value === '' && !H.drafts()[dk] && !H.saved()[dk]);
+    fb.blur();
+  }
+
+  /* S12: Fleet, Ships and a ship's page at this frame's width and theme */
+  function views12(w) {
+    var phone = w <= 520;
+    function click(el) { if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return !!el; }
+    function noScroll(v) { read(v + ': no sideways scroll', document.documentElement.scrollWidth <= w + 1, document.documentElement.scrollWidth + ' > ' + w); }
+    function txt(el) { return el ? el.textContent : ''; }
+    H.go('fleet');
+    var rows = $$('#main .lanes .row:not(.hd)');
+    read('Fleet: a lane per ship and one loose lane', rows.length === 18 && /loose/.test(txt(rows[17] && rows[17].querySelector('.ln'))), rows.length);
+    var bg = function (r) { return r ? getComputedStyle(r).backgroundColor : ''; };
+    read('Fleet: every other lane striped', rows.length > 2 && bg(rows[0]) !== bg(rows[1]) && bg(rows[0]) === bg(rows[2]), bg(rows[0]) + ' / ' + bg(rows[1]));
+    read('Fleet: a column per status, each counted', $$('#main .lanes .hd > div').length === 6 && /Needs you\s*3/.test(txt($('#main .lanes .hd'))), txt($('#main .lanes .hd')));
+    var cost = $$('#main .fc .spend').map(function (n) { return n.textContent; });
+    read('prices are effective only, as the core\'s usd() prints them ($0.07e, spent/total, no exponent)',
+      cost.slice().sort().join(' ') === ['$0.00000083e', '$0.012e/$0.015e', '$0.020e'].sort().join(' '), cost.join(' '));
+    var l0 = txt(rows[0]);
+    read('Fleet: ship 0\'s lane says what it needs, its run with its last report, its parked step', /3 decisions/.test(l0) && /writing the ladder/.test(l0) && /parked: S4, S5/.test(l0) && /3 open/.test(l0), l0.slice(0, 300));
+    read('Fleet: the loose lane counts the PR to land', /1\s*to land/.test(txt(rows[17])), txt(rows[17]).slice(0, 120));
+    var l2 = txt(rows[2]);
+    read('Fleet: another person\'s card is listed in its lane, never only counted', /PERSONCARD/.test(l2) && !!rows[2].querySelector('.fc.people'), l2.slice(0, 200));
+    read('Fleet: a blocked stall keeps its evidence and its rule → action', /EVIDENCELINE/.test(l2) && /S1 gone 3h → retry/.test(l2) && !!rows[2].querySelector('.fc.block .st.bad'), l2.slice(0, 200));
+    read('Fleet: one line to the Engine room', $$('#main .engine-line a[data-view="engine"]').length === 1);
+    H.find('zzz-no-such-word'); var fcs = $$('#main .fc[data-find]');
+    read('Fleet: find hides the run cards that do not match (the S11 merge kept Decide\'s filter from dropping them)', fcs.length > 0 && fcs.every(function (x) { return x.classList.contains('hid'); }), fcs.filter(function (x) { return !x.classList.contains('hid'); }).length + ' of ' + fcs.length + ' shown');
+    H.find('');
+    noScroll('Fleet');
+    click($('#main [data-group="repos"]'));
+    var rl = $$('#main .lanes .row:not(.hd) .ln').map(function (n) { return n.textContent; });
+    read('Fleet by repos: a lane per repo, then loose', rl.length === 2 && /demo/.test(rl[0]) && /loose/.test(rl[1]), rl.join(' | '));
+    click($('#main [data-group="ships"]'));
+    var clean = clone(H.S()), safeLanes = true;
+    ['constructor', 'toString', 'hasOwnProperty'].forEach(function (id) {
+      var odd = clone(clean); odd.as_of += 1; odd.timeline[0].id = id; odd.timeline[4].id = 'valueOf';
+      odd.columns.forEach(function (c) { c.cards.forEach(function (a) { if (a.plan_id === 'ship0') { a.plan_id = id; a.repo = id; a.by = id; } }); });
+      H.apply(odd);
+      ['ships', 'repos', 'whom'].forEach(function (g) {
+        click($('#main [data-group="' + g + '"]'));
+        var lane = $('#main [data-k="lane-' + g + ':' + id + '"]');
+        safeLanes = safeLanes && !!lane && !!lane.querySelector('.fc.need') && !!lane.querySelector('.fc.run');
+      });
+      click($('#main [data-group="ships"]'));
+    });
+    read('Fleet: inherited property names work as empty or populated lanes in every grouping', safeLanes);
+    H.apply(clean);
+    H.go('ships');
+    var sr = $$('#main .ladder .ship-row'), cardsN = $$('#main .shiplist .sl-card');
+    if (phone) read('Ships at 390: a card per ship, the ladder hidden', cardsN.length === 17 && shown(cardsN[0]) && !shown($('#main .ladder')), cardsN.length);
+    else read('Ships: a ladder row per ship, the cards hidden', sr.length === 17 && shown(sr[0]) && !shown($('#main .shiplist')), sr.length);
+    var nm = phone ? cardsN[0] && cardsN[0].querySelector('.ship') : sr[0] && sr[0].querySelector('.lc .ship'), ow = sr[0] && sr[0].querySelector('.owed');
+    read('Ships: a short name stays whole beside its count for you', !!nm && nm.scrollWidth <= nm.clientWidth + 1 && (phone || shown(ow) && /^3( for you)?$/.test(txt(ow))),
+      nm ? nm.scrollWidth + '/' + nm.clientWidth + ' ' + txt(ow) : 'no name');
+    // board-fixes (2026-11-14): every time in the state's zone, whatever the browser's (headless Chrome here reads its
+    // own); the axis labels never overlap each other or the now pill; a long name ellipsizes and keeps its chip whole
+    var zf = new Intl.DateTimeFormat('en-US', { timeZone: H.S().tz, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }), want = zf.format(new Date(H.S().as_of * 1000));
+    var nowp = $('#main .ladder .lr.axis .nowp');
+    read('Ships: the now pill reads the state\'s zone (' + H.S().tz + ')', phone || txt(nowp) === 'now ' + want, txt(nowp) + ' want ' + want);
+    // the head's stalls line: a failed read whole, the check's own failure apart; a skipper's run (no ship) reads its card
+    var hn = clone(H.S()); hn.as_of += 4; hn.header.stalls_notes = ['peer-x: unreachable (5 s) — refused', 'orca: run R1 names no coordinator: its questions are unread']; H.apply(hn);
+    var nt = txt($('.vh .hnotes'));
+    read('the head names a failed stall read whole, never a count of split text', /the stall check could not read 2 things, first: peer-x: unreachable \(5 s\) — refused/.test(nt) && !/records read/.test(nt), nt);
+    hn = clone(hn); hn.as_of += 1; hn.header.stalls_error = 'stalls: ValueError: boom'; H.apply(hn); nt = txt($('.vh .hnotes'));
+    read('the head says the stall check did not run, whole', /the stall check did not run: stalls: ValueError: boom/.test(nt) && !/could not read/.test(nt), nt);
+    var lr = clone(clean); lr.as_of += 5; lr.columns.forEach(function (c) { if (c.name === 'Running') c.cards.push({ column: 'Running', kind: 'task', title: 'LOOSERUN', by: 'worker', started: lr.as_of - 600, progress: 'LOOSEQUOTE', updated: lr.as_of - 60 }); });
+    H.apply(lr); H.go('fleet');
+    var lc = $$('#main .lanes .fc').filter(function (x) { return /LOOSERUN/.test(txt(x)); })[0];
+    read('Fleet: a run in no ship reads its start and last report from its card', !!lc && /since (\d\d:\d\d|[A-Z][a-z]{2} \d+ [A-Z][a-z]{2})/.test(txt(lc)) && /LOOSEQUOTE/.test(txt(lc)), txt(lc));
+    H.go('ships'); H.apply(clean);
+    if (!phone) {
+      var lab = $$('#main .ladder .lr.axis .tl, #main .ladder .lr.axis .mo2').filter(function (l) { return !l.classList.contains('ax-hid'); }).map(function (l) { return [l.getBoundingClientRect(), l.className.indexOf('mo2') >= 0 ? 'mo2' : 'tl', txt(l)]; });
+      var np = $('#main .ladder .lr.axis .nowp').getBoundingClientRect(), clash = [];   // drawn anew after the trip to Fleet
+      lab.forEach(function (a, i) {
+        if (a[0].left < np.right && a[0].right > np.left && a[0].top < np.bottom && a[0].bottom > np.top) clash.push(a[2] + '/now');
+        lab.slice(i + 1).forEach(function (b) { if (a[1] === b[1] && a[0].left < b[0].right && a[0].right > b[0].left) clash.push(a[2] + '/' + b[2]); });
+      });
+      read('Ships: no axis label overlaps another or the now pill', lab.length > 3 && !clash.length, lab.length + ' shown; ' + clash.join(', '));
+      var lg = clone(H.S()); lg.as_of += 3; lg.timeline[0].plan = 'a very long ship name that cannot fit beside its count for you in the column'; H.apply(lg);
+      var r0 = $('#main .ladder .ship-row[data-k="sr-ship0"]'), nm2 = r0 && r0.querySelector('.lc .ship'), ow2 = r0 && r0.querySelector('.owed');
+      var a2 = nm2 && nm2.getBoundingClientRect(), b2 = ow2 && ow2.getBoundingClientRect();
+      read('Ships: a long name ellipsizes beside its count for you, never over it', !!a2 && !!b2 && a2.right <= b2.left + 0.5 && nm2.scrollWidth > nm2.clientWidth && shown(ow2) && /^3( for you)?$/.test(txt(ow2)),
+        a2 && b2 ? Math.round(a2.right) + ' vs ' + Math.round(b2.left) + ' ' + txt(ow2) : 'no row');
+      H.apply(clean);
+    }
+    var milestone = $(phone ? '#main .shiplist .milestones' : '#main .ladder .milestone');
+    read('Ships: milestones keep their names, dates and open counts in the visible layout', shown(milestone) && /S3 lands/.test(txt(milestone)) && /2 open/.test(txt(milestone)) && /\d\d:\d\d/.test(txt(milestone)), txt(milestone));
+    var ids = sr.map(function (r) { return r.getAttribute('data-k'); });
+    read('Ships: the soonest ETA first, the shipped ships last', ids[0] === 'sr-ship0' && sr.length === 17 && sr[15].classList.contains('shipped') && sr[16].classList.contains('shipped'), ids.slice(0, 2).join() + '…' + ids.slice(-2).join());
+    read('Ships: a due flag per ship, a ring per sailing ship, a burst per shipped one', $$('#main .ladder .duef').length === 17 && $$('#main .ladder .etar:not(.fin)').length === 15 && $$('#main .ladder .etar.fin').length === 2,
+      $$('#main .ladder .duef').length + ' ' + $$('#main .ladder .etar:not(.fin)').length + ' ' + $$('#main .ladder .etar.fin').length);
+    var slips = $$('#main .ladder .slip.late').length, ahead = $$('#main .ladder .slip.ahead').length;
+    read('Ships: the slip in days, late in red and early in green', slips > 0 && ahead > 0 && /^[+−]\d+\.\dd$/.test(txt($('#main .ladder .slip'))), slips + ' late, ' + ahead + ' ahead, ' + txt($('#main .ladder .slip')));
+    var S1 = H.S(), hr = clone(S1), l4 = hr.timeline[4].ladder; hr.as_of += 1; l4.eta = l4.due + 3600; l4.slip_days = 0.0; l4.late = true; H.apply(hr);
+    read('Ships: a ship an hour past due reads 0.0d in amber, never green', !!$('#main [data-k="sr-ship4"] .etar.warn') && /^0\.0d$/.test(txt($('#main [data-k="sr-ship4"] .slip.warn'))), ($('#main [data-k="sr-ship4"] .etar') || {}).className);
+    var far = clone(S1); far.as_of += 2; far.timeline[5].ladder.eta = Date.parse('9999-12-31') / 1000; var t0 = Date.now(); H.apply(far);
+    read('Ships: a year-9999 ETA keeps the axis to months, drawn in time', $$('#main .ladder .lr.axis .tick').length < 200 && Date.now() - t0 < 5000, $$('#main .ladder .lr.axis .tick').length + ' ticks, ' + (Date.now() - t0) + ' ms');
+    var back = clone(S1); back.as_of += 3; H.apply(back);
+    read('Ships: the head counts the ships that will miss their due date', /will miss/.test(txt($('.vh h1'))), txt($('.vh h1')));
+    if (!phone) {
+      click($('#main .ship-row[data-k="sr-ship0"] .tr'));
+      var tk = $$('#main .ladder .lr.task'), dp = $$('#main .ladder .deps path');
+      read('Ships: a click unfolds a ship\'s steps, its dependencies as elbows, a broken one red', tk.length === 4 && dp.length === 3 && $$('#main .ladder .deps path.broken').length === 1,
+        tk.length + ' steps, ' + dp.length + ' elbows, ' + $$('#main .ladder .deps path.broken').length + ' broken');
+      var S0 = H.S(), ov = clone(S0); ov.as_of += 1; ov.timeline[0].bars[2].overrun = true; H.apply(ov);
+      var t2 = $$('#main .ladder .lr.task')[2];
+      read('Ships: a parked step past its ETA stays parked and says so, never a fix round', !!(t2 && t2.querySelector('.tbar.parked')) && /past its ETA/.test(txt(t2)) && !/fix round/.test(txt(t2)), txt(t2));
+      var back = clone(S0); back.as_of += 2; H.apply(back); tk = $$('#main .ladder .lr.task');
+      read('Ships: a blocked step names its blocker, a parked one its hatch', /D2/.test(txt(tk[3])) && !!$('#main .ladder .tbar.parked') && !!$('#main .ladder .tbar.blocked'), txt(tk[3]));
+      click($('#main .ship-row[data-k="sr-ship0"] .tr'));
+      read('Ships: a second click folds it again', !$$('#main .ladder .lr.task').length);
+    }
+    noScroll('Ships');
+    click(phone ? $('#main .shiplist [data-goship="ship0"]') : $('#main .ship-row[data-k="sr-ship0"] a.ship'));
+    read('a ship\'s link opens its page, Ships lit in the views', $('#main').dataset.view === 'ship' && /ship 0/.test(txt($('.vh h1'))) && !!$('.vw.on[data-view="ships"], .tab.on[data-view="ships"]'), $('#main').dataset.view);
+    read('a ship\'s page: six facts, due and ETA with its slip, the spend', $$('#main .facts .fact').length === 6 && /Projected ETA/.test(txt($('#main .facts'))) && /[+−]\d+\.\d d against due/.test(txt($('#main .facts'))) && /\$/.test(txt($('#main .facts'))), txt($('#main .facts')).slice(0, 200));
+    H.find('zzz-no-such-word'); var oc = $$('#main .sec .card[data-find]');
+    read('a ship\'s page: find hides its For you cards that do not match', oc.length > 0 && oc.every(function (x) { return x.classList.contains('hid'); }), oc.filter(function (x) { return !x.classList.contains('hid'); }).length + ' of ' + oc.length + ' shown');
+    H.find('');
+    var on = function () { return txt($('#main .shipbar .modes button.on')); };
+    read('a ship\'s page: the mode switch reads the ship\'s mode (helm\'s default is auto)', $$('#main .shipbar .modes button').length === 4 && on() === 'auto', on());
+    click($('#main .shipbar [data-mode="dnd"]'));
+    var lm = JSON.parse(localStorage.getItem('helm-modes') || '{}');
+    read('a mode picked is kept in this browser and said so', on() === 'dnd' && lm.ship0 && lm.ship0.mode === 'dnd' && lm.ship0.from === 'auto' && /kept in this browser/.test(txt($('#main .shipbar'))), on() + ' ' + JSON.stringify(lm));
+    // the yolo cases read ship 0's asks as main's fixture drew them, with no keel tier: the shared fixture's doc 0 carries
+    // S11's tiers (its D3 conditional stops the doc), and keel's tier decides alone over the fields these cases edit
+    var bare = clone(H.S()); bare.as_of += 1;
+    bare.columns[0].cards.forEach(function (c) { if (c.kind === 'ask' && c.plan_id === 'ship0') { delete c.tier; delete c.cls; delete c.rec; c.recommended = 'A'; c.reversible = /#D2$/.test(c.key) ? 'no' : 'yes'; } });
+    H.apply(bare);
+    click($('#main .shipbar [data-mode="yolo"]'));
+    read('yolo asks first, naming the irreversible picks it would take', $('#sheet').classList.contains('on') && /Switch ship 0 to yolo/.test(txt($('#sheet'))) && $$('#sheet .yolo-list li').length === 2 && /RELAYED one-way ask/.test(txt($('#sheet .yolo-list'))) && on() === 'dnd', txt($('#sheet')).slice(0, 120));
+    var picks = clone(H.S()), correct = true;
+    ['A if probe passes else B', 'A IF probe passes ELSE **option B**', 'A if probe passes else B, else b', 'None until the probe passes', '', 'A if the probe on the yard node shows the bridge answering within the', 'A'].forEach(function (pick, i) {
+      key('Escape'); var conditional = clone(picks); conditional.as_of += 1;
+      var c = conditional.columns[0].cards[0]; c.recommended = pick; c.reversible = i % 2 ? 'yes' : 'no';   // either kind stops the doc's picks
+      if (i === 5) c.tier = ['yours', 'conditional'];   // the poll cut this pick at 80 characters; keel judged the whole one
+      if (i === 6) c.tier = ['yours', 'pre-filled'];   // keel's tier for an open item with no Recommended line: yolo stops
+      H.apply(conditional); click($('#main .shipbar [data-mode="yolo"]'));
+      correct = correct && $$('#sheet .yolo-list li').length === 1 && /RELAYED one-way ask/.test(txt($('#sheet .yolo-list'))) && /takes nothing/.test(txt($('#sheet .yolo-stops')));
+    });
+    read('yolo: a conditional or absent pick stops its whole doc; another doc still has its picks', correct);
+    key('Escape'); var plain = clone(picks); plain.as_of += 1; plain.columns[0].cards[1].recommended = 'A, simplest even if the probe fails';
+    H.apply(plain); click($('#main .shipbar [data-mode="yolo"]'));
+    var plainIf = $$('#sheet .yolo-list li').length === 2 && /simplest even if/.test(txt($('#sheet .yolo-list')));
+    key('Escape'); var money = clone(picks); money.as_of += 1; money.columns[0].cards[1].reversible = 'yes'; money.columns[0].cards[1].tier = ['held', 'money'];
+    H.apply(money); click($('#main .shipbar [data-mode="yolo"]'));
+    read('yolo: a plain pick with an if in its reason still counts, and keel\'s held tier names a Reversible: yes pick', plainIf && $$('#sheet .yolo-list .st.held').length === 1);
+    key('Escape'); var snoozed = clone(picks); snoozed.as_of += 1;
+    snoozed.later = [{ key: snoozed.columns[0].cards[1].key, kind: 'snooze' }];
+    H.apply(snoozed); click($('#main .shipbar [data-mode="yolo"]'));
+    var laterPicks = $$('#sheet .yolo-list li').length === 2;
+    key('Escape'); snoozed.columns[0].cards[1].recommended = 'none until probe'; snoozed.as_of += 1;
+    H.apply(snoozed); click($('#main .shipbar [data-mode="yolo"]'));
+    read('yolo: snoozing hides neither a takeable pick nor a stop on its document', laterPicks && $$('#sheet .yolo-list li').length === 1 && /takes nothing/.test(txt($('#sheet .yolo-stops'))));
+    key('Escape'); var fallback = clone(picks); fallback.as_of += 1;
+    fallback.columns[0].cards = [
+      { kind: 'ask', plan_id: 'ship0', task: 't', key: 'ask:ship0/t#D1', ref: 'docs/a.md#D1', repo: 'demo', branch: 'claude/a', title: 'Fallback A', recommended: 'A', reversible: 'no' },
+      { kind: 'ask', plan_id: 'ship0', task: 't', key: 'ask:ship0/t#D2', ref: 'docs/b.md#D2', repo: 'demo', branch: 'claude/a', title: 'Fallback B', recommended: 'none until probe' },
+      // `ask relay`'s placeholders: `none` is no pick (its doc stops), `unmarked` a pick yolo takes
+      { kind: 'ask', plan_id: 'ship0', task: 't', key: 'ask:ship0/t#D3', ref: 'docs/c.md#D3', repo: 'demo', title: 'Fallback C', recommended: 'none', reversible: 'yes' },
+      { kind: 'ask', plan_id: 'ship0', task: 't', key: 'ask:ship0/t#D4', ref: 'docs/d.md#D4', repo: 'demo', title: 'Fallback D', recommended: 'B', reversible: 'unmarked' },
+      // a guarded ask as strip_guarded leaves it: judged neither way, counted apart (build review, round 1)
+      { kind: 'ask', plan_id: 'ship0', task: 'g', key: 'guarded:0123456789ab', repo: 'guarded', title: 'guarded — open it', reversible: 'no', guarded: true }
+    ];
+    H.apply(fallback); click($('#main .shipbar [data-mode="yolo"]'));
+    read('yolo: without poll rows, documents asked by one task keep separate stops; a relay\'s none stops, its unmarked is taken', $$('#sheet .yolo-list li').length === 3 && /Fallback A/.test(txt($('#sheet .yolo-list'))) && /Fallback D/.test(txt($('#sheet .yolo-list'))) && /Fallback B/.test(txt($('#sheet .yolo-stops'))) && /Fallback C/.test(txt($('#sheet .yolo-stops'))) && !/guarded/.test(txt($('#sheet .yolo-stops')) + txt($('#sheet .yolo-list'))) && /One guarded ask is not judged here/.test(txt($('#sheet .yolo-guarded'))), txt($('#sheet')).slice(0, 300));
+    key('Escape'); var reopened = clone(picks); reopened.as_of += 1; reopened.columns[0].cards[0].reopened = true;
+    H.apply(reopened); click($('#main .shipbar [data-mode="yolo"]'));
+    read('yolo: a reopened ask stops its whole document, even with a plain recommendation', $$('#sheet .yolo-list li').length === 1 && /RELAYED one-way ask/.test(txt($('#sheet .yolo-list'))) && /reopened/.test(txt($('#sheet .yolo-stops'))));
+    key('Escape'); H.apply(picks); click($('#main .shipbar [data-mode="yolo"]'));
+    key('Enter', true); var held = $('#sheet').classList.contains('on') && on() !== 'yolo';   // a held key's repeat
+    key('Enter');
+    read('Return confirms yolo; a held Enter\'s repeat does not', held && !$('#sheet').classList.contains('on') && on() === 'yolo', on());
+    // a mode set on the ship since the pick is the newer word: the pick here is ignored, and back again once it is not
+    var moved = clone(H.S()); moved.as_of += 1; moved.timeline.filter(function (t) { return t.id === 'ship0'; })[0].mode = 'ask'; H.apply(moved);
+    var stale = on() === 'ask' && !/picked here/.test(txt($('#main .shipbar')));
+    var again = clone(moved); again.as_of += 1; again.timeline.filter(function (t) { return t.id === 'ship0'; })[0].mode = 'default'; H.apply(again);
+    stale = stale && on() === 'yolo' && /picked here/.test(txt($('#main .shipbar')));
+    click($('#main .shipbar [data-mode="auto"]'));
+    read('the ship\'s own mode again leaves nothing in this browser; a mode set on the ship since a pick outranks it', stale && on() === 'auto' && !JSON.parse(localStorage.getItem('helm-modes') || '{}').ship0, localStorage.getItem('helm-modes'));
+    read('a ship\'s page: its cards for you and its tasks', $$('#main [data-k="ship-owed"] .card').length === 3 && $$('#main .tasktbl tbody tr').length === 4, $$('#main [data-k="ship-owed"] .card').length + ' cards, ' + $$('#main .tasktbl tbody tr').length + ' tasks');
+    var original = clone(H.S()), compiled = clone(original), joined = true;
+    compiled.columns.forEach(function (col, i) { col.cards = i === 0 ? [compiled.compiled_pick] : []; });
+    var relay = clone(compiled.compiled_pick); relay.key = 'ask:ship0/S1#D1'; relay.plan_id = 'ship0'; delete relay.plan_ids; delete relay.branch;   // a task's relay may carry no branch
+    compiled.columns.filter(function (col) { return col.name === 'Parked / Relayed'; })[0].cards.push(relay);
+    compiled.as_of += 1; H.apply(compiled);
+    ['ship0', 'ship1'].forEach(function (id) {
+      H.ship(id); click($('#main .shipbar [data-mode="yolo"]'));
+      joined = joined && $$('#main [data-k="ship-owed"] .card').length === 1 && /A one-way pick/.test(txt($('#main [data-k="ship-owed"]'))) &&
+        $$('#sheet .yolo-list li').length === 1 && /A one-way pick/.test(txt($('#sheet .yolo-list')));
+      key('Escape');
+    });
+    read('a polled decision appears in For you and yolo on every compiled ship; a later task relay never repeats its pick', joined);
+    H.go('fleet');
+    var fleetJoined = ['ship0', 'ship1'].every(function (id) {
+      return txt($('#main [data-k="lane-ships:' + id + '"] .fc.need .ft')) === '1 decision';
+    });
+    ['repos', 'whom'].forEach(function (g) {
+      click($('#main [data-group="' + g + '"]'));
+      fleetJoined = fleetJoined && $$('#main .fc.need').length === 1 && txt($('#main .fc.need .ft')) === '1 decision';
+    });
+    click($('#main [data-group="ships"]'));
+    var snoozed = clone(compiled); snoozed.as_of += 1; snoozed.later = [{ key: 'compiled-pick' }]; H.apply(snoozed);
+    fleetJoined = fleetJoined && $$('#main .fc.need').length === 0;
+    read('Fleet counts a shared decision once per ship, once per repo or person, and nowhere while Later holds it', fleetJoined);
+    H.apply(original); H.ship('ship0');
+    if (phone) read('a ship\'s page at 390: its steps as cards, the ladder hidden', $$('#main .tasklist .sl-card').filter(shown).length === 4 && !shown($('#main [data-k="ship-ladder"] .ladder')));
+    else read('a ship\'s page: its ladder unfolded on its own axis', $$('#main [data-k="ship-ladder"] .lr.task').length === 4 && !!$('#main [data-k="ship-ladder"] .lr.axis'));
+    milestone = $(phone ? '#main .tasklist .milestones' : '#main .ladder .milestone');
+    read('a ship\'s page: its milestone and open count remain visible', shown(milestone) && /S3 lands/.test(txt(milestone)) && /2 open/.test(txt(milestone)), txt(milestone));
+    noScroll('A ship\'s page');
+    var shortName = clone(H.S()), fits = true, widths = [];
+    ['Fleet dispatch queue capacity and runner eligibility', 'FleetDispatchQueueCapacityAndRunnerEligibility'].forEach(function (topic) {
+      var named = clone(shortName); named.as_of += 1; named.timeline[0].plan = topic; H.apply(named);
+      var title = $('#main .vh h1 .ship.big'), box = title.getBoundingClientRect();
+      fits = fits && txt(title) === topic && title.scrollWidth <= title.clientWidth + 1 && box.right <= w + 1 && document.documentElement.scrollWidth <= w + 1;
+      widths.push(title.scrollWidth + '/' + title.clientWidth + ', page ' + document.documentElement.scrollWidth);
+    });
+    read('a ship\'s page: long and unbroken topics remain complete within the page width', fits, widths.join(' | '));
+    H.apply(shortName);
+    H.go('ships');
+    click(phone ? $('#main .shiplist [data-goship="ship15"]') : $('#main .ship-row[data-k="sr-ship15"] a.ship'));
+    var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches, fired = $$('.fxlayer').length === 1;
+    read('a shipped ship\'s first open sets off the fireworks (the still burst when motion is reduced)', (reduced || fired) && /Shipped/.test(txt($('.vh'))) && !!$('.vh .shipped-line'), 'reduced ' + reduced + ', layer ' + fired);
+    if (window.FX && FX.stop) FX.stop();
+    H.go('ships'); click(phone ? $('#main .shiplist [data-goship="ship15"]') : $('#main .ship-row[data-k="sr-ship15"] a.ship'));
+    read('a second open of it is quiet', !$$('.fxlayer').length, $$('.fxlayer').length);
+    click($('#main [data-act="fireworks"]'));
+    read('"fireworks again" plays them again', reduced || $$('.fxlayer').length === 1, $$('.fxlayer').length);
+    if (window.FX && FX.stop) FX.stop();
+    var receipt = clone(H.S()), directions = true;
+    [-3600, 0, 3600].forEach(function (delta) {
+      var near = clone(receipt), L = near.timeline[15].ladder; near.as_of += 1;
+      L.shipped = L.due + delta; L.slip_days = 0.0; L.late = delta > 0; H.apply(near);
+      var fact = $('#main .fact.shipped .fs');
+      directions = directions && txt(fact).indexOf(delta > 0 ? '0.0 d after due' : delta < 0 ? '0.0 d before due' : 'on time') >= 0 &&
+        !!fact.querySelector(delta > 0 ? '.t-wait' : '.t-ok');
+    });
+    read('a shipped receipt uses the timestamps for before, on time and after due when slip rounds to zero', directions);
+    H.apply(receipt);
+    H.ship('no-such-ship');
+    read('a ship no longer on the board says so', /not on the board/.test(txt($('#main'))));
+    var S0 = H.S(), few = clone(S0); few.as_of += 1; few.timeline = few.timeline.slice(0, 3); H.apply(few);   // three ships: a boat each
+    var boats = $$('#strip .boat'), lone = boats.filter(function (b) { return !b.querySelector('.bn'); });
+    read('the sea: a lone boat opens its ship\'s page', lone.length === 3 && lone.every(function (b) { return /view=ship&ship=ship\d+$/.test(b.getAttribute('href')) && b.dataset.goship; }), lone.length + ' lone of ' + boats.length);
+    var all = clone(S0); all.as_of += 2; H.apply(all);
+    var many = $$('#strip .boat').filter(function (b) { return b.querySelector('.bn'); });
+    read('the sea: past twelve ships, a boat for several opens Ships', many.length > 0 && many.every(function (b) { return b.dataset.view === 'ships' && !b.dataset.goship; }), many.length);
+    H.go('decide');
   }
 
   function round2() {   // round 2: the strip stays, a focused button keeps its focus, a select is typing, the stall count may be unknown
     var S0 = H.S(), waves = $('#strip .waves'), boat = $('#strip .boat'), q1 = clone(S0); q1.as_of += 1; H.apply(q1);
     read('a poll that moves nothing on the strip keeps its waves and boats (their motion goes on)', waves === $('#strip .waves') && boat === $('#strip .boat') && waves.isConnected);
-    var tb = $('#strip [data-act="theme"]'), th = document.documentElement.dataset.theme; tb.focus(); tb.click();
-    read('the theme button keeps its focus when pressed', document.documentElement.dataset.theme !== th && document.activeElement === tb && tb.isConnected, document.activeElement && document.activeElement.outerHTML.slice(0, 60));
-    tb.click(); tb.blur();
-    var sel = document.createElement('select'); sel.innerHTML = '<option>A</option><option>B</option>'; $('#main article.doc .card').appendChild(sel); sel.focus();
+    // the theme is data-theme plus data-night (dark → night keeps data-theme dark), and three presses come back to it
+    var tst = function () { var r = document.documentElement; return r.dataset.theme + (r.hasAttribute('data-night') ? '+night' : ''); };
+    var tb = $('#strip [data-act="theme"]'), th = tst(); tb.focus(); tb.click();
+    read('the theme button keeps its focus when pressed', tst() !== th && document.activeElement === tb && tb.isConnected, document.activeElement && document.activeElement.outerHTML.slice(0, 60));
+    tb.click(); tb.click(); tb.blur();
+    read('three presses of the theme button come back to the theme it started at', tst() === th, tst() + ' from ' + th);
+    var sel = document.createElement('select'); sel.innerHTML = '<option>A</option><option>B</option>'; $('#main article.doc .dq').appendChild(sel); sel.focus();
     th = document.documentElement.dataset.theme; sel.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true }));
     read('a key typed into a select fires no shortcut', document.documentElement.dataset.theme === th);
     sel.blur(); sel.remove();
@@ -98,26 +374,32 @@
     read('an edit after a Save is unsaved again, and a Save keeps what it saved', clean2 && bar.classList.contains('dirty') && H.saved()[d0].items.D1 === 'A', JSON.stringify(H.saved()[d0]));
     H.draft(d0, 'D1', '');
     // the theme set from outside (theme.js following the system): the strip's icon follows, read after the observer
-    window.__th = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = window.__th;
+    // a set from outside writes light or dark, never night: data-night goes with it, as theme.js's set() does
+    window.__th = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.removeAttribute('data-night'); document.documentElement.dataset.theme = window.__th;
   }
   function after() {
     var icon = ($('#strip [data-act="theme"] svg') || {}).innerHTML || '';
-    read('a theme set from outside redraws the strip\'s icon', (window.__th === 'dark') === /circle/.test(icon), window.__th + ' ' + icon.slice(0, 40));
+    // what a press goes to: from light the moon (dark), from dark the stars (night); the sun (light) only in night
+    read('a theme set from outside redraws the strip\'s icon', !/circle/.test(icon) && /M8 2\.5/.test(icon) === (window.__th === 'dark') && /M14\.5 11\.2/.test(icon) === (window.__th === 'light'), window.__th + ' ' + icon.slice(0, 40));
   }
   function reconcile() {
     var S0 = H.S(), find = $('#side .findin');
     find.focus(); find.value = 'tide'; find.setSelectionRange(1, 3);
-    var card = $('#main article.doc .card'), ck = card.getAttribute('data-k');
+    var card = $('#main article.doc .dq'), ck = card.getAttribute('data-k');
     var ta = document.createElement('textarea'); ta.setAttribute('data-k', 'answer'); card.appendChild(ta); ta.value = 'A, and keep the old pin';
     var before = $$('#main article.doc').map(function (a) { return a.getAttribute('data-k'); });
-    // poll 1: the docs in the other order, a new clock, a count moved
-    var S1 = clone(S0); S1.as_of += 30; S1.queue.docs.reverse(); S1.header.needs_owner += 1; H.apply(S1);
+    // poll 1: change the ages as well as the input order: equal ages sort by key, so reversing them alone moves nothing.
+    var S1 = clone(S0); S1.as_of += 30; S1.queue.docs.reverse();
+    S1.queue.docs.forEach(function (d, i) { d.oldest = S1.as_of - (S1.queue.docs.length - i) * 86400; });
+    S1.columns[0].cards.push({ column: S1.columns[0].name, kind: 'pr', key: 'pr-new', title: 'Another pull request', repo: 'demo' });
+    S1.queue.groups.forEach(function (g) { if (g[0] === 'land') g[1].push('pr-new'); }); H.apply(S1);
     var after = $$('#main article.doc').map(function (a) { return a.getAttribute('data-k'); });
-    read('poll 1 reorders the docs', after.join() === before.slice().reverse().join() && after.join() !== before.join(), after.join());
+    read('poll 1 reorders the docs within their groups', after.join() !== before.join() && after.slice().sort().join() === before.slice().sort().join(), after.join());
     read('poll 1 keeps the find field focused, its text and selection', document.activeElement === find && find.value === 'tide' && find.selectionStart === 1 && find.selectionEnd === 3,
       (document.activeElement === find) + ' ' + find.value + ' ' + find.selectionStart + '-' + find.selectionEnd);
     read('poll 1 keeps the typed answer in its card', ta.isConnected && ta.value === 'A, and keep the old pin' && ta.parentNode && ta.parentNode.getAttribute('data-k') === ck);
-    read('poll 1 draws the new count', ($('#side .vw[data-view="decide"] .vb') || {}).textContent === String(S1.header.needs_owner));
+    read('poll 1 draws the new count', ($('#side .vw[data-view="decide"] .vb') || {}).textContent === '11', ($('#side .vw[data-view="decide"] .vb') || {}).textContent);
     // poll 2: the doc's items reordered and a card's title changed
     var S2 = clone(S1); S2.as_of += 30; var d = S2.queue.docs.filter(function (x) { return x.items.indexOf(ck) >= 0; })[0]; d.items.reverse();
     S2.columns[0].cards.forEach(function (c) { if (c.key !== ck) c.title += ' (moved)'; }); H.apply(S2);
@@ -132,18 +414,18 @@
     find.value = ''; find.blur(); ta.value = ''; var S4 = clone(S3); S4.as_of += 30; H.apply(S4);
     read('with no draft a card that left is removed', !ta.isConnected);
     // a focused link holds nothing: its card is drawn once when its key changes, and a view switch leaves one body
-    var link = $('#main article.doc .card a'), lk = link.closest('.card').getAttribute('data-k'), lt = link.closest('.card').querySelector('.t1').textContent;
+    var link = $('#main article.doc .dq button.opt'), lk = link.closest('.dq').getAttribute('data-k'), lt = link.closest('.dq').querySelector('.dq-t').textContent;
     link.focus();
     var S5 = clone(S4); S5.as_of += 30; S5.columns[0].cards.forEach(function (c) { if (c.key === lk) c.key = lk + '~2'; });
     S5.queue.docs.forEach(function (x) { x.items = x.items.map(function (k) { return k === lk ? lk + '~2' : k; }); }); H.apply(S5);
-    read('a focused link\'s card is drawn once when its key changes', $$('#main .card .t1').filter(function (t) { return t.textContent === lt; }).length === 1,
-      $$('#main .card .t1').filter(function (t) { return t.textContent === lt; }).length);
-    $('#main article.doc .card a').focus(); key('g'); key('f');
+    read('a focused option\'s question is drawn once when its key changes', $$('#main .dq .dq-t').filter(function (t) { return t.textContent === lt; }).length === 1,
+      $$('#main .dq .dq-t').filter(function (t) { return t.textContent === lt; }).length);
+    $('#main article.doc .dq button.opt').focus(); key('g'); key('f');
     var bodies = $$('#main > .vbody').filter(function (b) { return !b.hidden; });
     read('a view switch with a focused link leaves one body shown, the new view\'s', bodies.length === 1 && bodies[0].getAttribute('data-k') === 'body-fleet' && !$$('#main article.doc').filter(shown).length,
       bodies.map(function (b) { return b.getAttribute('data-k'); }).join(','));
     H.go('decide');
-    var ta2 = document.createElement('textarea'); ta2.setAttribute('data-k', 'answer2'); $('#main article.doc .card').appendChild(ta2); ta2.value = 'kept while away'; ta2.focus();
+    var ta2 = document.createElement('textarea'); ta2.setAttribute('data-k', 'answer2'); $('#main article.doc .dq').appendChild(ta2); ta2.value = 'kept while away'; ta2.focus();
     H.go('ships');
     bodies = $$('#main > .vbody').filter(function (b) { return !b.hidden; });
     read('a switch away from a typed answer shows the new view alone, the answer kept hidden', bodies.length === 1 && bodies[0].getAttribute('data-k') === 'body-ships' && ta2.isConnected && !shown(ta2),
@@ -151,16 +433,20 @@
     H.go('decide');
     read('back on Decide the typed answer is there', ta2.isConnected && shown(ta2) && ta2.value === 'kept while away');
     // a select and a checkbox: a choice holds, an untouched box does not
-    var c0 = $('#main article.doc .card'), sel = document.createElement('select'); sel.setAttribute('data-k', 'pick');
+    var c0 = $('#main article.doc .dq'), sel = document.createElement('select'); sel.setAttribute('data-k', 'pick');
     sel.innerHTML = '<option>A</option><option>B</option>'; c0.appendChild(sel); sel.value = 'B';
-    var c1 = $$('#main article.doc .card')[1], box = document.createElement('input'); box.type = 'checkbox'; box.setAttribute('data-k', 'box'); c1.appendChild(box);
+    var c1 = $$('#main article.doc .dq')[1], box = document.createElement('input'); box.type = 'checkbox'; box.setAttribute('data-k', 'box'); c1.appendChild(box);
     ta2.value = ''; ta2.blur(); var S6 = clone(H.S()); S6.as_of += 30; H.apply(S6);
     read('a changed select holds its choice; an untouched checkbox holds nothing', sel.isConnected && sel.value === 'B' && !box.isConnected, sel.isConnected + ' ' + box.isConnected);
-    var cs = $$('#main article.doc .card'), us = document.createElement('select'), rg = document.createElement('input');
+    var cs = $$('#main article.doc .dq'), us = document.createElement('select'), rg = document.createElement('input');
     us.innerHTML = '<option>A</option><option>B</option>'; cs[2].appendChild(us); rg.type = 'range'; cs[3].appendChild(rg);
     var gone = [cs[2].getAttribute('data-k'), cs[3].getAttribute('data-k')], S7 = clone(H.S()); S7.as_of += 30;
     S7.columns[0].cards = S7.columns[0].cards.filter(function (c) { return gone.indexOf(c.key) < 0; });
+    var sd = sel.closest('article.doc').dataset.docid, sg = sel.closest('.grp').id;
     S7.queue.docs.forEach(function (x) { x.items = x.items.filter(function (k) { return gone.indexOf(k) < 0; }); }); H.apply(S7);
+    var drawn7 = $$('#main article.doc').filter(function (a) { return a.dataset.docid === sd; });
+    read('a doc that changes group holding a draft is drawn once, in its new group, the draft kept (S11)', drawn7.length === 1 && sel.isConnected && sel.value === 'B' && sel.closest('.grp').id !== sg,
+      drawn7.map(function (a) { return a.closest('.grp').id; }).join(',') + ' from ' + sg + ' ' + sel.isConnected);
     read('an untouched select or range holds nothing: their cards leave', !us.isConnected && !rg.isConnected, us.isConnected + ' ' + rg.isConnected);
     sel.value = 'A';
     round2();
@@ -170,7 +456,7 @@
     var seen = null; function spy(e) { seen = e.defaultPrevented; e.preventDefault(); }   // runs after the board's handler; never navigates
     addEventListener('click', spy);
     function click(el) { seen = null; el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return seen; }
-    var card = $('#main article.doc .card'), ln = document.createElement('a'); ln.href = 'https://example.org/'; ln.target = '_blank'; ln.textContent = 'Course'; card.appendChild(ln);
+    var card = $('#main article.doc .dq'), ln = document.createElement('a'); ln.href = 'https://example.org/'; ln.target = '_blank'; ln.textContent = 'Course'; card.appendChild(ln);
     read('a card\'s link opens: its click is not taken as a view change', click(ln) === false, seen);
     ln.remove();
     H.go('decide'); key('?'); var h2 = $('#sheet h2') || $('#sheet');
@@ -182,7 +468,479 @@
     read('a g left waiting goes stale: an f 5 s later stays on Decide', document.body.dataset.view === 'decide', document.body.dataset.view);
   }
 
-  try { if (label === 'reconcile') reconcile(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
+  function decide() {
+    var S = H.S(), K = H.kdc, docs = S.queue.docs, wide = innerWidth >= 1100, opened = [];
+    window.open = function (u) { opened.push(u); return null; };   // step 2 on a deploy opens the Course page's own tab
+    var spy = function (e) { e.preventDefault(); }; addEventListener('click', spy);   // runs after the board's handler; never navigates
+    function click(el) { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); }
+    function q(d, n) { var k = docs[d].key + '#D' + n; return $$('#main .dq[data-item]').filter(function (x) { return x.dataset.k === k; })[0]; }
+    function dr(d, n) { var x = (H.drafts()[docs[d].key] || {})['D' + n]; return x ? x.text : ''; }
+    function at(el, kopt) { K.K.focus(el, kopt === undefined ? null : kopt, false); }
+    function k2(k, o) { var e = new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, o || {})); (document.activeElement && document.activeElement !== document.body ? document.activeElement : document).dispatchEvent(e); }
+    read('no script error', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+    read('no sideways scroll', document.documentElement.scrollWidth <= innerWidth + 1, document.documentElement.scrollWidth + ' > ' + innerWidth);
+    read('keel\'s controller runs the board\'s questions', !!K && $$('#main .dq[data-item]').length === 12, $$('#main .dq[data-item]').length);
+    // the groups by why: a step waits, one way or held, the rest; one-question docs batched
+    var ids = function (g) { return $$('#g-' + g + ' article.doc, #g-' + g + ' .one').map(function (x) { return x.dataset.docid === docs[0].key ? 0 : docs.map(function (d) { return d.key; }).indexOf(x.dataset.docid); }).join(','); };
+    read('the groups by why: a step waits (0), one way or held (1, 5 and the batched 4), the rest (2 and the batched 3)', ids('waits') === '0' && ids('oneway') === '1,5,4' && ids('rest') === '2,3',
+      ids('waits') + ' | ' + ids('oneway') + ' | ' + ids('rest'));
+    read('a one-question doc sits in its group\'s batch', $$('#g-oneway .batch .one').length === 1 && $$('#g-rest .batch .one').length === 1);
+    // the counted tabs, the tier line, the memo
+    var cats = $$('.cats .cat').map(function (c) { return c.dataset.cat + ' ' + c.querySelector('b').textContent; }).join(', ');
+    read('the counted tabs: All, Decisions, To land, Stuck, Waiting, People, Later', cats === 'all 10, decisions 9, land 1, stuck 0, waiting 0, people 0, later 0', cats);
+    var seg = $$('.spectrum i').map(function (i) { return i.className + ':' + i.style.flexGrow; }).join(' ');
+    read('the tier line: yours, held, irreversible, safe, what the skippers take', seg === 'yours:1 held:1 irreversible:3 safe:4 taken:3', seg);
+    read('the head says the decisions owed, in a sentence', ($('.vh h1') || {}).textContent === '9 decisions need you.', ($('.vh h1') || {}).textContent);
+    // a mode folds what it takes: auto takes the safe questions of the docs left to it
+    var fold = $$('#main .dq.folded').map(function (x) { return x.dataset.k.split('/d').pop() + ' ' + x.querySelector('.who').textContent; }).join(' | ');
+    read('auto folds the safe questions it takes to two lines, saying so', $$('#main .dq.folded').length === 3 && /auto takes A/.test(fold) && /auto takes C/.test(fold) && /auto takes B/.test(fold), fold);
+    var tab = $('.cat[data-cat="land"]'); click(tab);
+    read('a tab filters the feed to its kind', !$$('#main .doc').length && !!$('#g-land') && $('.cat.on').dataset.cat === 'land', $$('#main .doc').length + ' docs');
+    click($('.cat[data-cat="all"]'));
+    read('All brings every group back', $$('#main .dq[data-item]').length === 12);
+    // keel's keys on a board question: ↓ rows, → across, Return chooses, a one-way pick asks for its confirm, Return again takes it
+    var h1 = q(1, 1); at(h1);
+    k2('ArrowDown'); var r1 = K.K.kopt; k2('ArrowRight'); var r2 = K.K.kopt;
+    read('↓ rings the first row\'s first option, → the next', r1 === 'A' && r2 === 'B', r1 + ' ' + r2);
+    k2('Enter');
+    read('Return on a held pick asks for its confirm and saves nothing yet', q(1, 1).classList.contains('confirming') && !dr(1, 1) && /held/i.test(q(1, 1).querySelector('.confirm').textContent), q(1, 1).className);
+    k2('Enter');
+    read('Return again takes it: the pick is this browser\'s draft', dr(1, 1) === 'B' && q(1, 1).querySelector('.opt.pick') && q(1, 1).querySelector('.opt.pick').dataset.letter === 'B', dr(1, 1));
+    var r0 = clone(H.S()); r0.as_of += 30; H.apply(r0);   // the redraw a pick schedules: the doc moves from one way to the rest
+    read('a pick that moves its doc to another group draws it once', $$('#main .dq[data-item]').length === 12 && $$('#main [data-docid="' + docs[1].key.replace(/"/g, '\\"') + '"]').length === 1 && !!q(1, 1).closest('#g-rest'),
+      $$('#main .dq[data-item]').length + ' questions; doc 1 in ' + $$('#main [data-docid="' + docs[1].key.replace(/"/g, '\\"') + '"]').map(function (x) { return x.closest('.grp').id; }).join(','));
+    var age = clone(H.S()); age.as_of += 30; age.queue.docs[1].oldest = new Date(age.as_of * 1000).toISOString(); H.apply(age);
+    read('a doc moved out of one-way sorts after older docs in its new group', ids('rest') === '2,1,3', ids('rest'));
+    r0.as_of = age.as_of + 30; H.apply(r0);
+    at(q(1, 2)); k2('r');
+    read('R takes the recommended on a safe question', dr(1, 2) === '= recommended', dr(1, 2));
+    var t0 = ($('#toast') || {}).textContent; at(q(0, 3)); k2('r');
+    read('R refuses a conditional pick and says why', !dr(0, 3) && /conditional/.test($('#toast').textContent), $('#toast').textContent + ' (was ' + t0 + ')');
+    // the rows as the eye sees them: three short options in one row at 1440, two then one at 720, one a row on a phone
+    at(q(0, 2)); var nrows = K.K.rows(q(0, 2)).length, walk = [];
+    for (var wi = 0; wi < 8 && K.K.cur() === q(0, 2); wi++) { k2('ArrowDown'); walk.push(K.K.cur() === q(0, 2) ? K.K.kopt : 'next'); }
+    var rows = { 1440: 'A free next', 720: 'A C free next', 390: 'A B C free next' }[innerWidth];
+    read('↓ walks the ' + nrows + ' rows (' + rows + '), the words last, then on to the next question', walk.join(' ') === rows && walk.length === nrows + 1 && K.K.cur() === q(0, 3), walk.join(' '));
+    at(q(0, 1)); k2('c');
+    read('a letter picks directly', dr(0, 1) === 'C', dr(0, 1));
+    var wd = $('#free-' + q(0, 1).dataset.id); wd.value = 'Neither: wait for the node'; wd.dispatchEvent(new Event('input', { bubbles: true }));
+    read('typed words are the answer and the letter goes (one answer, never both)', dr(0, 1) === 'Neither: wait for the node' && !q(0, 1).querySelector('button.opt.pick'), dr(0, 1));
+    at(q(0, 1)); k2('j');
+    read('J moves to the next question', K.K.cur() === q(0, 2), K.K.cur() && K.K.cur().dataset.k);
+    // round 1's regressions: a poll during a one-way confirm draws its box again; a ringed question that leaves rings nothing
+    var ir = q(0, 2); at(ir); click(ir.querySelector('button.opt[data-letter="A"]'));
+    var p1 = clone(H.S()); p1.as_of += 30; H.apply(p1);
+    read('a poll during a one-way confirm keeps its words and buttons', q(0, 2).classList.contains('confirming') && q(0, 2).querySelectorAll('.confirm .btns button').length === 2 && /Irreversible/.test(q(0, 2).querySelector('.confirm').textContent),
+      q(0, 2).querySelector('.confirm').textContent.slice(0, 60));
+    k2('Escape');
+    var keep = clone(H.S()); at(q(5, 1)); var gone = q(5, 1).dataset.k, p2 = clone(H.S()); p2.as_of += 30;   // an unanswered one: a fresh pick holds its question until the redraw
+    p2.columns[0].cards = p2.columns[0].cards.filter(function (c) { return c.key !== gone; }); p2.queue.docs.forEach(function (x) { x.items = x.items.filter(function (k) { return k !== gone; }); });
+    var before = JSON.stringify(H.drafts()); H.apply(p2); k2('r');
+    var dd = H.drafts(), bb = JSON.parse(before), diff = []; Object.keys(dd).forEach(function (k) { Object.keys(dd[k]).forEach(function (i) { if (!bb[k] || !bb[k][i] || bb[k][i].text !== dd[k][i].text) diff.push(k.split(':').pop() + '#' + i + '=' + dd[k][i].text); }); });
+    read('a ringed question that left the board rings nothing: R then answers nothing', !diff.length && !K.K.cur(), diff.join(' ') + ' cur=' + (K.K.cur() && K.K.cur().dataset.k));
+    keep.as_of += 60; H.apply(keep);   // the question back for Take's case
+    // round 3: the find field itself re-derives keel's index: a ringed question it hides rings nothing
+    at(q(0, 2)); H.find('small'); var dr0 = JSON.stringify(H.drafts()); k2('r');
+    read('a find that hides the ringed question rings nothing: R answers nothing', JSON.stringify(H.drafts()) === dr0 && !K.K.cur(), K.K.cur() && K.K.cur().dataset.k);
+    H.find('');
+    // the find filter and the keys: a poll leaves the ring where it is drawn
+    H.find('Harbour'); at(q(1, 2)); var fp = clone(H.S()); fp.as_of += 30; H.apply(fp);
+    read('with a find on, a poll keeps the keys on the ringed question', K.K.cur() === q(1, 2), K.K.cur() && K.K.cur().dataset.k);
+    H.find('');
+    // Take N safe, then the irreversible behind one confirm
+    var take = $('[data-take="' + docs[5].key.replace(/"/g, '\\"') + '"]');
+    read('a doc offers Take N safe for its safe questions owed', !!take && /Take 2 safe/.test(take.textContent), take && take.textContent);
+    if (take) click(take);
+    var ta = $$('.takeall').filter(function (x) { return !x.hidden; })[0];
+    read('Take N safe takes the safe picks, then asks once for the irreversible', dr(5, 1) === '= recommended' && dr(5, 2) === '= recommended' && !dr(5, 3) && ta && /Take 1 irreversible/.test(ta.textContent), [dr(5, 1), dr(5, 2), dr(5, 3), ta && ta.textContent].join(' | '));
+    var p4 = clone(H.S()); p4.as_of += 30; H.apply(p4);
+    ta = $$('.takeall').filter(function (x) { return !x.hidden; })[0];
+    read('a redraw keeps Take N\'s second question', !!ta && /Take 1 irreversible/.test(ta.textContent), ta && ta.textContent);
+    if (ta) click(ta.querySelector('[data-takeirr]'));
+    read('its confirm takes the irreversible one', dr(5, 3) === '= recommended' && !$$('.takeall').filter(function (x) { return !x.hidden; }).length, dr(5, 3));
+    // the Mac render round: a kept '= recommended' whose question a poll made yours (conditional) names no pick keel takes:
+    // it goes, never counted or saved; and R on a one-way prose recommendation (no letter) keeps its confirm through a poll
+    var back = clone(H.S()), v0 = clone(back); v0.as_of += 30;
+    v0.columns[0].cards.forEach(function (c) { if (c.key === docs[5].key + '#D3') { c.tier = 'yours'; c.cls = 'conditional'; c.rec = ''; c.recommended = 'C, if the node is up, else A'; } }); H.apply(v0);
+    read('a kept "= recommended" goes once its question is conditional: no pick, owed again', !dr(5, 3) && !q(5, 3).classList.contains('answered') && /open/.test(q(5, 3).querySelector('.chip').textContent), dr(5, 3) + ' ' + q(5, 3).querySelector('.chip').textContent);
+    var v1 = clone(back); v1.as_of += 60;
+    v1.columns[0].cards.forEach(function (c) { if (c.key === docs[0].key + '#D2') { c.tier = 'irreversible'; c.cls = ''; c.rec = ''; c.recommended = 'whichever keeps one host'; } }); H.apply(v1);
+    at(q(0, 2)); k2('r'); var v2 = clone(v1); v2.as_of += 30; H.apply(v2);
+    read('R on a one-way prose recommendation keeps its confirm through a poll', q(0, 2).classList.contains('confirming') && q(0, 2).querySelectorAll('.confirm .btns button').length === 2 && !dr(0, 2), q(0, 2).className + ' ' + dr(0, 2));
+    k2('Escape'); back.as_of = v2.as_of + 30; H.apply(back); H.draft(docs[5].key, 'D3', '= recommended');
+    // round 3: words typed in a doc's only one-way question move it to the rest once, never twice
+    var wq = q(4, 1), ww = $('#free-' + wq.dataset.id); at(wq); ww.focus(); ww.value = 'Not yet: after the node\'s week'; ww.dispatchEvent(new Event('input', { bubbles: true }));
+    var w1 = clone(H.S()); w1.as_of += 30; H.apply(w1);
+    var drawn = function () { return $$('#main [data-docid="' + docs[4].key.replace(/"/g, '\\"') + '"]').map(function (x) { return x.closest('.grp').id; }).join(','); };
+    read('typing keeps its doc where it is drawn, once', drawn() === 'g-oneway' && $$('#main .dq[data-item]').length === 12 && document.activeElement === ww, drawn() + ' ' + $$('#main .dq[data-item]').length);
+    ww.blur(); var w2 = clone(H.S()); w2.as_of += 30; H.apply(w2);
+    read('then, let go, it moves to the rest, once', drawn() === 'g-rest' && $$('#main .dq[data-item]').length === 12 && dr(4, 1) === 'Not yet: after the node\'s week', drawn() + ' ' + $$('#main .dq[data-item]').length);
+    // a letter keel refused is never re-derived: a conditional pick keel tiered shows no flag
+    var c0 = clone(H.S()); c0.as_of += 30; c0.columns[0].cards.forEach(function (c) { if (c.key === docs[0].key + '#D3') { c.recommended = 'B, if the probe passes, else C'; c.rec = ''; } }); H.apply(c0);
+    read('a pick keel names no letter for flags none', q(0, 3).dataset.rec === '' && !q(0, 3).querySelector('.opt.rec'), q(0, 3).dataset.rec);
+    // a row with no keel tier is the owner's: no mode folds it, Take never takes it (fail-closed)
+    var p5 = clone(H.S()); p5.as_of += 30; p5.columns[0].cards.forEach(function (c) { if (c.key === docs[3].key + '#D1') { delete c.tier; delete c.cls; } }); H.apply(p5);
+    read('a row without keel\'s tier reads yours, never folded', q(3, 1).dataset.tier === 'yours' && q(3, 1).dataset.cls === 'no tier' && !q(3, 1).classList.contains('folded'), q(3, 1).dataset.tier + ' ' + q(3, 1).className);
+    var p6 = clone(p5); p6.as_of += 30; p6.columns[0].cards.forEach(function (c) { if (c.key === docs[3].key + '#D1') { c.tier = 'safe'; c.cls = ''; } }); H.apply(p6);
+    // the mode switch: ask unfolds what auto took; yolo asks first, listing what it would take
+    var mb = function (d, m) { return $('[data-modes="' + docs[d].key.replace(/"/g, '\\"') + '"] [data-mode="' + m + '"]'); };
+    click(mb(2, 'ask'));
+    read('ask on a doc unfolds the questions auto took', !q(2, 1).classList.contains('folded') && !q(2, 2).classList.contains('folded') && mb(2, 'ask').classList.contains('on'), q(2, 1).className);
+    click(mb(2, 'auto'));
+    read('auto folds them again', q(2, 1).classList.contains('folded'));
+    H.draft(docs[0].key, 'D1', ''); click(mb(0, 'auto'));
+    read('auto takes the safe blocker and moves the doc to one way or held, clearing its waits label', q(0, 1).classList.contains('folded') && !!q(0, 1).closest('#g-oneway') && !q(0, 1).closest('article.doc').querySelector('.doc-meta .waits'),
+      [q(0, 1).className, (q(0, 1).closest('.grp') || {}).id, !!q(0, 1).closest('article.doc').querySelector('.doc-meta .waits'), dr(0, 1)].join(' | '));
+    click(mb(0, 'ask'));
+    read('ask owes the blocker again and returns the doc to a step waits', !!q(0, 1).closest('#g-waits') && !!q(0, 1).closest('article.doc').querySelector('.doc-meta .waits'));
+    click(mb(0, 'yolo'));
+    var sh = $('#sheet'), stx = sh.textContent;
+    read('yolo asks first: a doc yolo stops at lists no pick as taken (its held D2 is not), and the stop is named', sh.classList.contains('on') && /Switch fleet-queue to yolo/.test(stx) && !/D2 →/.test(stx) && /no held, irreversible or unmarked pick now/.test(stx) && /takes nothing while D3 \(conditional\)/.test(stx), stx.slice(0, 200));
+    k2('Escape');
+    read('esc cancels yolo: the mode stays', !sh.classList.contains('on') && mb(0, 'ask').classList.contains('on'));
+    click(mb(0, 'yolo')); k2('Enter');
+    read('Return confirms yolo, kept in this browser per ship', !sh.classList.contains('on') && mb(0, 'yolo').classList.contains('on') && (JSON.parse(localStorage.getItem('helm-modes'))['fleet-queue'] || {}).mode === 'yolo', localStorage.getItem('helm-modes'));
+    // step 1 and step 2: space opens the question's section, then the whole doc — framed locally, its own tab on a deploy
+    var one = q(4, 1); at(one); k2(' ');
+    read('space opens the question\'s section (step 1)', q(4, 1).dataset.step === '1' && /The hard trade-off/.test((q(4, 1).querySelector('.sect') || {}).textContent || '') && !!q(4, 1).querySelector('.sect table'), q(4, 1).dataset.step);
+    H.onServer = false; k2(' ');
+    read('on a deploy, step 2 opens the Course page in its own tab', opened.length === 1 && opened[0] === docs[4].course && !$('#pane iframe') && !$('.inline-doc'), opened.join(' '));
+    k2(' ', { shiftKey: true });
+    read('shift-space steps back', q(4, 1).dataset.step === '0' && !q(4, 1).querySelector('.sect'), q(4, 1).dataset.step);
+    H.onServer = true; at(q(4, 1)); k2(' '); k2(' ');
+    var fr = innerWidth >= 1300 ? $('#pane iframe') : $('.inline-doc iframe'), want = '/doc?k=' + encodeURIComponent(docs[4].key);
+    read('locally, step 2 frames the whole doc from the server\'s /doc' + (innerWidth >= 1300 ? ', beside the feed' : ', under its question'),
+      fr && fr.getAttribute('src').indexOf(want) === 0 && (innerWidth >= 1300 ? document.body.classList.contains('paned') : q(4, 1).contains(fr)), fr && fr.getAttribute('src'));
+    var q2 = clone(H.S()); q2.as_of += 30; H.apply(q2);
+    var fr2 = innerWidth >= 1300 ? $('#pane iframe') : $('.inline-doc iframe');
+    read('a poll keeps the framed doc, never reloading it', fr2 === fr && fr.isConnected, fr.isConnected + ' ' + !!fr2 + ' ' + (fr2 && fr2.outerHTML.slice(0, 120)) + ' / ' + fr.outerHTML.slice(0, 120));
+    k2('Escape');
+    read('esc closes the whole doc, back to step 1', !$('#pane iframe') && !$('.inline-doc') && !document.body.classList.contains('paned') && q(4, 1).dataset.step === '1', q(4, 1).dataset.step);
+    // the memo: Read it opens it and it leaves Decide
+    var memo = $('#g-memo [data-act="memo-read"]');
+    if (memo) click(memo);
+    setTimeout(function () { read('the Embark memo, read once, leaves Decide', !!memo && !$('#g-memo'), !!memo); }, 0);
+    // ⌘⏎ saves every picked doc
+    k2('Enter', { metaKey: true });
+    var sv = H.saved(), keys = Object.keys(H.drafts());
+    read('⌘⏎ saves every picked doc in this browser', keys.length >= 3 && keys.every(function (k) { return sv[k] && sv[k].sig; }) && !$('#savebar').classList.contains('dirty'), keys.length + ' docs; saved ' + Object.keys(sv).length);
+    // the merge: Engine room beside Decide at every width, and their keys (G E, G D, Escape) do not step on each other
+    H.applyEngine({ at: S.as_of, sources: { hosts: { state: 'ok', at: S.as_of }, ops: { state: 'off', at: null }, budgets: { state: 'off', at: null }, alarms: { state: 'off', at: null }, intake: { state: 'ok', at: S.as_of } },
+      hosts: { at: S.as_of, here: 'host-a', hosts: { 'host-a': { host: 'host-a', os: 'darwin', role: 'mac', at: S.as_of, headroom: { room: true, reason: 'ready' }, limits: { cap: 2 }, runs: [] } },
+        queue: { entries: [{ qid: 'q1', topic: 'demo', repo: 'r', state: 'queued', priority: 'normal', queued_at: S.as_of - 60 }] }, logins: [] }, intake: { open: [] } });
+    at(q(4, 1), 'A'); k2('g'); k2('e');
+    read('G then E opens the Engine room without sideways scroll, and releases keel\'s focus', $('#main').dataset.view === 'engine' && !!$('#main .eroom') && document.documentElement.scrollWidth <= innerWidth + 1 && !K.K.cur(), $('#main').dataset.view + ' ' + document.documentElement.scrollWidth + '/' + innerWidth);
+    click($('table.equeue [data-verb^="e:pin"]'));
+    var ein = document.createElement('input'); $('#main .eroom').appendChild(ein); ein.focus();
+    k2('Escape'); var keptCf = !!$('#main .econfirm') && document.activeElement !== ein;
+    k2('Escape'); ein.remove();
+    read('on the Engine room, esc while typing leaves its confirm open; esc at rest closes it', keptCf && !$('#main .econfirm'), keptCf + ' ' + !!$('#main .econfirm'));
+    click($('table.equeue [data-verb^="e:pin"]')); k2('g'); k2('d');
+    var backOk = $('#main').dataset.view === 'decide' && !!$('#feed');
+    H.go('engine'); var clearedCf = !$('#main .econfirm'); H.go('decide'); k2('j');
+    read('G then D returns to Decide, clears an open Engine confirm, and J focuses from the top', backOk && clearedCf && K.K.cur() === $$('#main .dq[data-item]')[0], [backOk, clearedCf, K.K.i].join(' '));
+    K.K.release();
+    // the S11 render pass's review, round 1: the whole doc opened from its title, then a question stepped to step 2, threw
+    // mid-render below 1300 px (a frame a deeper sync adopted was removed by its old parent)
+    H.onServer = true; var e0 = (window.__errs || []).length, tl = $$('[data-whole]').filter(function (a) { return a.dataset.whole === docs[1].key; })[0];
+    if (tl) click(tl);
+    at(q(1, 1)); k2(' '); k2(' ');
+    var fs = innerWidth >= 1300 ? $$('#pane iframe') : $$('.inline-doc'), es = (window.__errs || []).slice(e0);
+    read('the whole doc from its title, then its question to step 2: no script error, one frame', !!tl && !es.length && fs.length === 1, !!tl + ' ' + fs.length + ' ' + es.join(' | '));
+    k2('Escape'); K.K.release();
+    // …and a poll that takes the doc being typed in from two questions to one draws it once, the words after it kept
+    var k1 = docs[1].key + '#D1', k2k = docs[1].key + '#D2', d1 = q(1, 1), w1 = $('#free-' + d1.dataset.id);
+    at(d1); w1.focus(); w1.value = 'Neither, wait'; w1.dispatchEvent(new Event('input', { bubbles: true }));
+    var p7 = clone(H.S()); p7.as_of += 30; p7.columns[0].cards = p7.columns[0].cards.filter(function (c) { return c.key !== k2k; });
+    p7.queue.docs.forEach(function (x) { x.items = x.items.filter(function (k) { return k !== k2k; }); }); H.apply(p7);
+    var dn = $$('#main [data-docid]').filter(function (x) { return x.dataset.docid === docs[1].key; });
+    read('a poll that leaves the typed doc one question draws it once', dn.length === 1 && $$('[id="free-' + d1.dataset.id + '"]').length === 1, dn.map(function (x) { return x.tagName + '.' + x.className; }).join(', '));
+    w1.value = 'Neither, wait for the node'; w1.dispatchEvent(new Event('input', { bubbles: true }));
+    read('…and the words typed after it reach the draft', ((H.drafts()[docs[1].key] || {}).D1 || {}).text === 'Neither, wait for the node', ((H.drafts()[docs[1].key] || {}).D1 || {}).text + ' ' + k1);
+    w1.blur(); K.K.release();
+    removeEventListener('click', spy);
+    read('no script error after the cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+  function r2() {   // round 2 of S11's render pass's review, on a fresh frame: each case a defect a probe showed
+    var docs = H.S().queue.docs, K = H.kdc;
+    function qq(d, n) { var k = docs[d].key + '#D' + n; return $$('#main .dq[data-item]').filter(function (x) { return x.dataset.k === k; })[0]; }
+    function dr(d, n) { var x = (H.drafts()[docs[d].key] || {})['D' + n]; return x ? x.text : '(none)'; }
+    function click(el) { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); }
+    addEventListener('click', function (e) { e.preventDefault(); });
+    // a ringed folded question is its fold alone; Space opens it, never a step nobody sees
+    var f = $$('#main .dq.folded')[0];
+    K.K.focus(f, null, false);
+    read('a ringed folded question shows no foot', !!f && getComputedStyle(f.querySelector('.dq-f')).display === 'none', f && getComputedStyle(f.querySelector('.dq-f')).display);
+    f.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    f = $$('#main .dq[data-item]').filter(function (x) { return x.dataset.k === (f && f.dataset.k); })[0];
+    read('Space on it opens it, at step 0', !!f && !f.classList.contains('folded') && f.dataset.step === '0', f && f.className + ' ' + f.dataset.step);
+    K.K.release();
+    // a saved pick says saved
+    click(qq(5, 1).querySelector('button.opt[data-letter="A"]')); H.apply(clone(H.S()));   // the redraw a pick schedules
+    var sd = $$('[data-act="savedoc"]').filter(function (b) { return b.dataset.doc === docs[5].key; })[0]; if (sd) click(sd);
+    read('a picked question of a saved doc says saved', !!sd && (qq(5, 1).querySelector('.dq-f .chip') || {}).textContent === 'picked · saved', (qq(5, 1).querySelector('.dq-f .chip') || {}).textContent);
+    // another tab's pick survives this tab's picks, in its doc and in another
+    var o = {}; o[docs[5].key] = { D1: { text: 'B', at: Date.now() } }; localStorage.setItem('helm-drafts', JSON.stringify(o));
+    click(qq(5, 2).querySelector('button.opt[data-letter="A"]'));
+    read('another tab\'s pick survives this tab\'s pick in its doc', dr(5, 1) === 'B' && dr(5, 2) === 'A', dr(5, 1) + ' ' + dr(5, 2));
+    var o2 = H.drafts(); o2[docs[5].key].D3 = { text: 'C', at: Date.now() }; localStorage.setItem('helm-drafts', JSON.stringify(o2));
+    click(qq(2, 1).querySelector('button.opt[data-letter="B"]'));
+    read('…and a pick in another doc', dr(5, 3) === 'C', dr(5, 3));
+    // an unmarked pick: yolo takes it, and every word says so
+    var p = clone(H.S()); p.as_of += 30;
+    p.columns[0].cards.forEach(function (c) { if (c.key === docs[2].key + '#D2') { c.tier = 'yours'; c.cls = 'unmarked'; c.rec = 'C'; c.recommended = 'C'; } });
+    H.apply(p);
+    var tip = qq(2, 2).querySelector('.dq-h .tier').getAttribute('title');
+    read('an unmarked question\'s tier says yolo takes it', /plain yolo takes it/.test(tip), tip);
+    var yb = $$('[data-modes] [data-mode="yolo"]').filter(function (b) { return b.closest('[data-modes]').dataset.modes === docs[2].key; })[0];
+    click(yb);
+    var sh = $('#sheet');
+    read('yolo\'s confirm lists the unmarked pick it would take', sh.classList.contains('on') && /D2 → C/.test(sh.textContent), sh.textContent.replace(/\s+/g, ' ').slice(0, 200));
+    click(sh.querySelector('[data-act="yolo-ok"]'));
+    read('…which yolo then takes', qq(2, 2).classList.contains('folded'), qq(2, 2).className);
+    var d5 = docs[5].key, sd2 = $$('[data-act="savedoc"]').filter(function (b) { return b.dataset.doc === d5; })[0]; if (sd2) click(sd2);
+    var r5 = H.docReceipt(d5);
+    read('S4: a Save records a sent receipt on the doc', !!r5 && r5.state === 'sent' && /sent/.test(($('#main [data-docid="' + d5.replace(/"/g, '\\"') + '"] .rcpt') || {}).textContent || ''), JSON.stringify(r5));
+    var stale = {}, rs5 = H.receipts(); Object.keys(rs5).forEach(function (k) { var x = rs5[k]; if (k === d5 || (x && x.doc === d5)) stale[k] = Object.assign({}, x, { at: Math.round(Date.now() / 1000) - 605 }); }); H.takeReceipts(stale);
+    read('S4: a sent receipt past 10 min turns not drained and names helm act --drain', H.docReceipt(d5).state === 'not drained' && /helm act --drain/.test(H.docReceipt(d5).label), JSON.stringify(H.docReceipt(d5)));
+    H.drainDoc(d5, { sha: '1234567890abcdef' });
+    read('S4: a drained doc clears both helm-drafts and helm-saved, and shows pushed · sha', !H.drafts()[d5] && !H.saved()[d5] && /pushed to the doc's branch · 1234567/.test(($('#main [data-docid="' + d5.replace(/"/g, '\\"') + '"] .rcpt') || {}).textContent || ''), JSON.stringify([H.drafts()[d5], H.saved()[d5], H.docReceipt(d5)]));
+    // the finish review, round 1: a Save the room road never carries (no spacesheep bridge) is refused, not left sent, and its Save comes back
+    H.bridgeWaitMs = 0;
+    var qb = qq(5, 1) && qq(5, 1).querySelector('button.opt[data-letter="B"]'); if (qb) { click(qb); H.apply(clone(H.S())); }
+    var sd3 = $$('[data-act="savedoc"]').filter(function (b) { return b.dataset.doc === d5; })[0]; if (sd3) click(sd3);
+    var r6 = H.docReceipt(d5);
+    read('a Save with no spacesheep bridge is refused, and the doc reads unsaved again', !!qb && !!sd3 && !!r6 && r6.state === 'refused' && /bridge did not load/.test(JSON.stringify(r6)) && !H.saved()[d5], JSON.stringify([!!qb, !!sd3, r6, H.saved()[d5]]));
+    H.bridgeWaitMs = 5000;
+    read('no script error', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+  function g8() {   // the doc's G8: the 106-card night at rest, against the council's prototype at the same counts (19,816 px)
+    var S = H.S(), n = S.columns[0].cards.length, a = S.columns[0].cards.filter(function (c) { return c.kind === 'ask'; }).length, H0 = document.documentElement.scrollHeight;
+    read('the G8 night: 106 owner cards, 55 decisions in 33 docs', n === 106 && a === 55 && S.queue.docs.length === 33, n + ' ' + a + ' ' + S.queue.docs.length);
+    read('the feed at rest is no taller than the prototype\'s own night: ' + H0 + ' px, ' + (H0 / 900).toFixed(1) + ' screens of 900 (G8\'s six-screen target is unmet by the prototype too: 19,816 px)', H0 <= 19816, H0 + ' px');
+    read('no sideways scroll', document.documentElement.scrollWidth <= innerWidth + 1);
+    read('no script error', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+
+  function s6() {
+    var w = innerWidth, wide = w >= 1100, K = H.kdc, emitted = [], clickedUrls = [];
+    window.ss = { emit: function (name, env) { emitted.push([name, env]); } };
+    function click(el) { if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return !!el; }
+    function k2(k, o) { var t = document.activeElement || document; t.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, o || {}))); }
+    function txt(el) { return el ? el.textContent : ''; }
+    addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('a'); if (a) { clickedUrls.push(a.getAttribute('href') || ''); e.preventDefault(); } });
+
+    // 1. Skippers view (G then K)
+    k2('g'); k2('k');
+    read('Skippers: G then K opens Skippers without sideways scroll', $('#main').dataset.view === 'skippers' && !!$('#main .skgrid') && document.documentElement.scrollWidth <= w + 1, $('#main').dataset.view + ' ' + document.documentElement.scrollWidth + '/' + w);
+    var vbSk = $(wide ? '#side .vw[data-view="skippers"] .vb' : '#tabbar .tab[data-view="skippers"] .vb');
+    read('Skippers: head, badge and On watch count live, troubled and open asks',
+      /5 skippers · 1 live, 4 need a look/.test(txt($('.vh h1'))) && /1 open ask/.test(txt($('.vh .vsub'))) && txt(vbSk) === '4' && /4 skippers need a look/.test(txt($('#csheet .watch'))),
+      txt($('.vh h1')) + ' | ' + txt(vbSk));
+    var skOrd = $$('#main .sk').map(function (el) { return el.getAttribute('data-k'); }).sort(function (a, b) {
+      return (+$('#main [data-k="' + a + '"]').dataset.ord) - (+$('#main [data-k="' + b + '"]').dataset.ord);
+    });
+    read('Skippers: troubled skippers lead in health order', skOrd.join(',') === 'sk-alpha,sk-beta,sk-gamma,sk-delta,sk-epsilon', skOrd.join(','));
+    var cols = $$('#main .skcol');
+    read('Skippers: balanced across two columns at >=1100, stacked in one below',
+      wide ? (cols[0].children.length >= 2 && cols[1].children.length >= 2 && cols[0].children.length + cols[1].children.length === 5) : (cols[0].children.length === 5 && cols[1].children.length === 0),
+      cols.map(function (c) { return c.children.length; }).join('+'));
+    var skBeta = $('#main [data-k="sk-beta"]'), skDelta = $('#main [data-k="sk-delta"]');
+    read('Skippers: lease ring, dashed non-lease, context and age meters, Coordinates link',
+      /4m/.test(txt(skBeta.querySelector('.lease'))) && /gen 5/.test(txt(skBeta.querySelector('.lease'))) && /typed/.test(txt(skDelta.querySelector('.lease'))) &&
+      skBeta.querySelectorAll('.meter.warn').length === 2 && !!skBeta.querySelector('.hold a[data-goship="ship0"]'), txt(skBeta).slice(0, 200));
+    var skAlpha = $('#main [data-k="sk-alpha"]'), futBtns = $$('#main [data-k="sk-beta"] .future button.off');
+    read('Skippers: Stop and Hand over drawn disabled with verified-author note; sessionless Hail disabled',
+      futBtns.length === 2 && futBtns.every(function (b) { return b.disabled; }) && /needs a verified author/.test(txt(skBeta.querySelector('.future'))) && skAlpha.querySelector('[data-hail]').disabled,
+      txt(skBeta.querySelector('.sk-f')));
+    var cardUpds = skBeta.querySelectorAll('.upd li').length;
+    click(skBeta.querySelector('[data-act="stream"]'));
+    var sheetUpds = $$('#sheet.on .upd.big li').length;
+    k2('Escape');
+    read('Skippers: 4 updates on card, Read its stream opens full list in sheet, esc closes',
+      cardUpds === 4 && sheetUpds === 5 && !$('#sheet').classList.contains('on'), cardUpds + ' / ' + sheetUpds);
+    var skDq = skBeta.querySelector('.ask .dq'), skShadow = getComputedStyle(skDq).boxShadow, skFree = $('#free-' + skDq.dataset.id);
+    K.K.focus(skDq, null, false); skFree.focus(); skFree.value = 'Rotate after 04:00'; skFree.dispatchEvent(new Event('input', { bubbles: true }));
+    var pSk = clone(H.S()); pSk.as_of += 30; pSk.skippers[4].updates.unshift(['09:20', 'another step green']); H.apply(pSk);
+    read('Skippers: unfocused embedded ask has no card shadow; typing survives a poll and rebalance',
+      skShadow === 'none' && document.activeElement === skFree && skFree.value === 'Rotate after 04:00' && $$('#main .ask .dq').length === 1,
+      skShadow + ' | ' + skFree.value + ' | n=' + $$('#main .ask .dq').length);
+    skFree.blur(); click(skDq.querySelector('button.opt[data-letter="A"]')); H.apply(clone(H.S()));
+    var dirtyOnSk = $('#savebar').classList.contains('dirty') && !!skBeta.querySelector('.ask-h [data-act="savedoc"]');
+    k2('Enter', { metaKey: true });
+    read('Skippers: answering an open ask lights savebar, and ⌘⏎ saves with a receipt on the ask',
+      dirtyOnSk && /sent/.test(txt(skBeta.querySelector('.ask-h .rcpt'))), dirtyOnSk + ' | ' + txt(skBeta.querySelector('.ask-h')));
+    click(skBeta.querySelector('[data-hail="beta"]'));
+    var hta = $('#sheet.on #hailtext'); if (hta) hta.value = 'Check S3 relayed ask now';
+    click($('#sheet [data-act="hail-send"]'));
+    var hailEnv = emitted.map(function (x) { return x[1]; }).filter(function (e) { return e && e.kind === 'hail'; })[0];
+    read('Skippers: Hail sheet sends a 400-char pointer for the skipper\'s session',
+      !$('#sheet').classList.contains('on') && !!hailEnv && hailEnv.key === 'skipper:beta' && hailEnv.session === 'sess-beta-1111' && hailEnv.text === 'Check S3 relayed ask now',
+      JSON.stringify(hailEnv));
+    H.find('gamma');
+    var shownSk = $$('#main .sk').filter(function (x) { return !x.classList.contains('hid'); });
+    H.find('');
+    read('Skippers: find filters watch cards', shownSk.length === 1 && shownSk[0].getAttribute('data-k') === 'sk-gamma', shownSk.length);
+
+    var snzBeforeSk = emitted.filter(function (x) { return x[1] && x[1].kind === 'snooze'; }).length;
+    K.K.focus(skBeta.querySelector('.ask .dq'), null, false); k2('s'); k2('1');
+    var snzAfterSk = emitted.filter(function (x) { return x[1] && x[1].kind === 'snooze'; }).length;
+    var baseSkSnap = clone(H.S()), modSk = clone(baseSkSnap);
+    modSk.skippers[1].asks.push({ key: 'ask:ship0/s2#D2', doc: 'ask:ship0/s2', item: 'D2', repo: 'demo', branch: '', rel: 'docs/r.md',
+      answerable: false, title: 'Branchless relay?', recommended: 'B', reversible: 'yes', ship_id: 'ship0', ship: 'ship 0', task: 's2', status: 'relayed' });
+    modSk.skippers.push(
+      { id: 'typed:s-twin-1', scope: 'twin', host: 'laptop', login: '—', model: 'opus 5.5', mode: 'auto', typed: true, health: 'live', why: '', session: 's-twin-1', ships: [], asks: [], updates: [['09:01', 'first twin']] },
+      { id: 'typed:s-twin-2', scope: 'twin', host: 'laptop', login: '—', model: 'opus 5.5', mode: 'auto', typed: true, health: 'live', why: '', session: 's-twin-2', ships: [], asks: [], updates: [['09:02', 'second twin']] }
+    );
+    H.apply(modSk);
+    var roAsk = $('#main [data-k="skask-ask:ship0/s2#D2"]'), tw2 = $('#main [data-k="sk-typed:s-twin-2"]');
+    click(tw2 && tw2.querySelector('[data-act="stream"]'));
+    var tw2Stream = txt($('#sheet.on')); k2('Escape');
+    click(tw2 && tw2.querySelector('[data-hail]'));
+    var hta2 = $('#sheet.on #hailtext'); if (hta2) hta2.value = 'Hail second twin';
+    click($('#sheet [data-act="hail-send"]'));
+    var twinHail = emitted.map(function (x) { return x[1]; }).filter(function (e) { return e && e.kind === 'hail' && e.session === 's-twin-2'; })[0];
+    H.apply(baseSkSnap);
+    read('Skippers: S snooze shortcut ignored on Skippers; branchless relayed ask is read-only; duplicate-named typed skippers route stream and Hail to the clicked session',
+      snzAfterSk === snzBeforeSk && !!roAsk && !roAsk.querySelector('.dq') && !roAsk.querySelector('[data-act="savedoc"]') &&
+      /second twin/.test(tw2Stream) && !/first twin/.test(tw2Stream) && !!twinHail && twinHail.key === 'skipper:typed:s-twin-2',
+      [snzBeforeSk, snzAfterSk, !!roAsk, tw2Stream.slice(0, 80), JSON.stringify(twinHail)].join(' | '));
+
+    // 2. Reports view (G then R, ←/→ and [/])
+    K.K.release(); k2('g'); k2('r');
+    read('Reports: G then R opens Reports without sideways scroll, Completed lit and future tabs marked not yet',
+      $('#main').dataset.view === 'reports' && txt($('#main .rbar .seg a.on')) === 'Completed' && $$('#main .rbar .seg a.later small').length === 3 && document.documentElement.scrollWidth <= w + 1,
+      txt($('#main .rbar')) + ' ' + document.documentElement.scrollWidth + '/' + w);
+    read('Reports: 7-day strip with scaled bars and 4 summary tiles in effective $e',
+      $$('#main .days .day').length === 7 && /today/.test(txt($('#main .days .day.on'))) && $$('#main .tiles .tile').length === 4 && /\$0\.050e/.test(txt($('#main .tiles'))) && /1 branch launched/.test(txt($('#main .tiles'))),
+      $$('#main .days .day').length + ' | ' + txt($('#main .tiles')));
+    var hadQuietToday = !!$('#main .quietday');
+    k2('ArrowLeft'); var dLeft = ($('#main .days .day.on') || {}).dataset.day, quietLeft = !!$('#main .quietday');
+    k2('['); var dBrk = ($('#main .days .day.on') || {}).dataset.day;
+    k2(']'); k2('ArrowRight'); var dBack = ($('#main .days .day.on') || {}).dataset.day;
+    read('Reports: ← and [ step to an earlier quiet day (quietday banner), → and ] step back to today',
+      !hadQuietToday && dLeft === '2026-11-01' && quietLeft && dBrk === '2026-10-31' && dBack === '2026-11-02' && !$('#main .quietday'),
+      [hadQuietToday, dLeft, quietLeft, dBrk, dBack].join(' '));
+    var listBtn = $('#main [data-act="listmode"][data-mode2="auto"]');
+    var evBefore = $$('#main .rline.ev').length;
+    click(listBtn); var evExpanded = $$('#main .rline.ev').length;
+    click($('#main [data-act="listmode"][data-mode2="auto"]'));
+    read('Reports: Landed by ship and loose, Finished steps, Decided By you and expandable modes, Spend table',
+      $$('#main .rgroup').length === 3 && /#401/.test(txt($('#main .rlists'))) && /step 0/.test(txt($('#main .rlists'))) &&
+      evBefore === 1 && evExpanded === 2 && /the day/.test(txt($('#main .spendt'))),
+      evBefore + '->' + evExpanded + ' groups=' + $$('#main .rgroup').length);
+
+    // 2b. The day report (the issue loop's S16): day-report's report.json as the poll read it
+    click($('#main .rbar [data-seg="day"]'));
+    var drb = txt($('#main .drbody')), drt = txt($('#main .tiles'));
+    read('Day report: the segment opens the latest day, tiles and rows by reason with the report\'s own cost strings, guarded and confidential counted, no sideways scroll',
+      txt($('#main .rbar .seg a.on')) === 'Day report' && $$('#main .tiles .tile').length === 4 && /\$19\.50 \(\$0\.78 effective\)/.test(drt) &&
+      /Fixes of filed issues/.test(drb) && /#42 a clock reads the wrong zone/.test(drb) && /\$12\.50 \(\$0\.50 effective\)/.test(drb) &&
+      /Guarded repos.*\$2\.00/.test(drb) && /Confidential scopes.*\$7\.00/.test(drb) && /Not read in full: mac-b/.test(txt($('#main .drwarn'))) && document.documentElement.scrollWidth <= w + 1,
+      txt($('#main .rbar')) + ' | ' + drt.slice(0, 120) + ' | ' + drb.slice(0, 200) + ' ' + document.documentElement.scrollWidth + '/' + w);
+    var drLink = ($('#main .rbar a.rpage') || {}).href, drSrcs = txt($('#main .drsrcs'));
+    click($('#main .drday[data-day="2026-11-02"]'));
+    var drHref = ($('#main .drchips [data-rf="stopped"]') || { getAttribute: function () { return ''; } }).getAttribute('href');
+    click($('#main .drtabs [data-rtab="yours"]'));
+    var drYours = txt($('#main .drbody'));
+    click($('#main .drtabs [data-rtab="dispatched"]'));
+    click($('#main .drchips [data-rf="stopped"]'));
+    var drStopped = $$('#main .drbody .drow').length;
+    click($('#main .drchips [data-rf="all"]'));
+    read('Day report: the page\'s stable link, an unread source said so, Your sessions under their tab, the filter chips',
+      drLink === 'https://example.invalid/day' && /unread\s*usage on mac-b/.test(drSrcs) && /Look at the board/.test(drYours) && /started fix-bl-bug-42/.test(drYours) && drStopped === 0 && $$('#main .drbody .drow').length === 1 && /day=2026-11-02&rtab=dispatched&rf=stopped$/.test(drHref),
+      [drLink, drSrcs.slice(0, 100), drYours.slice(0, 100), drStopped, drHref].join(' | '));
+    k2('ArrowLeft');
+    var drUnread = txt($('#main .drunread')), drNoTiles = !$('#main .tiles'), drOn = ($('#main .drday.on') || {}).dataset.day;
+    k2(']'); click($('#main .rbar [data-seg="completed"]'));
+    read('Day report: left arrow steps to an unread day, which says why and shows no zeros; Completed comes back',
+      drOn === '2026-11-01' && /Unread, not zero\..*no report was written/.test(drUnread) && drNoTiles && txt($('#main .rbar .seg a.on')) === 'Completed' && $$('#main .days .day').length === 7,
+      [drOn, drUnread, drNoTiles, txt($('#main .rbar .seg a.on'))].join(' | '));
+
+    // 3. The Later shelf (G then L, S then 1/3, Bring back)
+    k2('g'); k2('l');
+    read('Later: G then L opens the empty Later shelf with nothingLater art',
+      $('#main').dataset.view === 'decide' && !!$('.cat.on[data-cat="later"]') && /Nothing put off/.test(txt($('#g-later'))),
+      txt($('#g-later')));
+    click($('.cat[data-cat="all"]'));
+    click($('#main .card[data-k="pr-1"] [data-act="snooze"]'));
+    var prSnz = emitted.filter(function (x) { return x[1] && x[1].kind === 'snooze'; }).pop();
+    var prUntil = prSnz && Date.parse(((prSnz[1].payload || prSnz[1]) || {}).until || '');
+    read('Later: the Later button wakes at the next 07:00 by the clock, never one already past on a stale snapshot',
+      prUntil > Date.now() && prUntil - Date.now() <= 24 * 3600e3 + 60e3, JSON.stringify(prSnz && prSnz[1]));
+    var dq0 = $$('#main .dq[data-item]')[0]; K.K.focus(dq0, null, false); k2('s'); k2('1');
+    var dq1 = $$('#main .dq[data-item]')[0]; K.K.focus(dq1, null, false); k2('s'); k2('3');
+    K.K.release(); k2('g'); k2('l');
+    var latTxt = txt($('#g-later')), latCount = $$('#g-later .card:not(.empty)').length;
+    click($('#g-later [data-act="bringback"]'));
+    read('Later: card Later button and S then 1 / S then 3 snooze questions off Decide with wake labels, Bring back restores',
+      latCount === 3 && /wakes 07:00 tomorrow/.test(latTxt) && /until it changes/.test(latTxt) && $$('#g-later .card:not(.empty)').length === 2,
+      latCount + ' -> ' + $$('#g-later .card:not(.empty)').length + ' | ' + latTxt.slice(0, 180));
+
+    // Verify Bring back on a polled 1-item snoozed doc (open: 0) and yoloStops across a snoozed conditional sibling
+    var prePollSnap = clone(H.S()), pollSnz = clone(prePollSnap);
+    var loneDoc = pollSnz.queue.docs.filter(function (d) { return d.items && d.items.length === 1; })[0];
+    var loneKey = loneDoc.items[0];
+    loneDoc.open = 0;
+    pollSnz.later = [{ key: loneKey, kind: 'snooze', until: null, at: pollSnz.as_of, title: 'Lone snoozed', repo: loneDoc.repo }];
+    var twoDoc = pollSnz.queue.docs.filter(function (d) { return d.items && d.items.length >= 2; })[0];
+    if (twoDoc) {
+      var condC = pollSnz.columns[0].cards.filter(function (c) { return c.key === twoDoc.items[0]; })[0];
+      var safeC = pollSnz.columns[0].cards.filter(function (c) { return c.key === twoDoc.items[1]; })[0];
+      if (condC && safeC) {
+        twoDoc.mode = 'yolo'; twoDoc.ship_id = null;
+        condC.tier = ['yours', 'conditional']; condC.recommended = 'A if green';
+        safeC.tier = ['safe', '']; safeC.rec = 'A'; safeC.recommended = 'A';
+        pollSnz.later.push({ key: condC.key, kind: 'snooze', until: null, at: pollSnz.as_of, title: condC.title, repo: twoDoc.repo });
+      }
+    }
+    H.apply(pollSnz);
+    var bbBtn = $$('#g-later [data-act="bringback"]').filter(function (b) { return b.dataset.card === loneKey; })[0];
+    click(bbBtn);
+    click($('.cat[data-cat="all"]'));
+    var loneRestored = !!$('#main .dq[data-k="' + loneKey + '"]');
+    var safeDq = twoDoc ? $('#main .dq[data-k="' + twoDoc.items[1] + '"]') : null;
+    var yoloHeldBySnoozed = !!safeDq && !safeDq.classList.contains('folded');
+    H.apply(prePollSnap);
+    read('Later: Bring back restores a 1-item doc after a poll, and yoloStops retains snoozed conditional siblings',
+      loneRestored && yoloHeldBySnoozed, loneRestored + ' / ' + yoloHeldBySnoozed);
+
+    // 4. The new-window VS Code route (local server POST vs browser-local vscode://file + vscode: session card)
+    click($('.cat[data-cat="all"]'));
+    var noWtSnap = clone(H.S()); noWtSnap.queue.docs[0].worktree = '';
+    H.onServer = true; H.apply(noWtSnap);
+    var firstDocEl = $('#main [data-docid="' + noWtSnap.queue.docs[0].key + '"]');
+    var noOpenWithoutWt = !!firstDocEl && !firstDocEl.querySelector('[data-act="open"]');
+    var visDq0 = $$('#main .dq[data-item]')[0], visKey0 = visDq0 ? visDq0.dataset.k : '';
+    var cHashSnap = clone(H.S());
+    var cHashCard = cHashSnap.columns[0].cards.filter(function (c) { return c.key === visKey0; })[0];
+    cHashCard.hash = 'c216d5bc09da3578'; cHashCard.tier = ['safe', '']; cHashCard.reversible = 'yes';
+    H.onServer = true; H.apply(cHashSnap);
+    var openBtn = $('#main .dq-f [data-act="open"]'); click(openBtn);
+    var openEnv = emitted.map(function (x) { return x[1]; }).filter(function (e) { return e && e.kind === 'open'; })[0];
+    var cHashDq = $('#main .dq[data-k="' + cHashCard.key + '"]');
+    if (cHashDq && cHashDq.classList.contains('folded')) click(cHashDq.querySelector('button.fold'));
+    cHashDq = $('#main .dq[data-k="' + cHashCard.key + '"]');
+    if (cHashDq) click(cHashDq.querySelector('button.opt[data-letter="A"]'));
+    var savedDrafts = JSON.parse(localStorage.getItem('helm-drafts') || '{}');
+    var keptCHash = (((savedDrafts[cHashCard.key.split('#')[0]] || {})[cHashCard.item]) || {}).hash === 'c216d5bc09da3578';
+    H.onServer = false; H.apply(clone(cHashSnap));
+    clickedUrls.length = 0;
+    click($('#main .dq-f [data-act="vscode-root"]'));
+    var vsInp = $('#sheet.on #vsroot'); if (vsInp) vsInp.value = '/srv/acct-a';
+    click($('#sheet [data-act="vsroot-save"]'));
+    var launchedHref = clickedUrls.filter(function (u) { return /^vscode:\/\/file\//.test(u); })[0] || '';
+    var vsLink = $('#main .dq-f a[href^="vscode://file/"]'), vsCardLink = $('#main .card[data-k="wait-vs"] a[href^="vscode:"]');
+    read('VS Code: local server POSTs open only when worktree exists; Save and open launches vscode://file/ immediately; vscode: card says Open in VS Code',
+      noOpenWithoutWt && !!openEnv && /#D\d+$/.test(openEnv.key) && /^vscode:\/\/file\/srv\/acct-a\/wt\/docs\/d\d+\.md:12$/.test(launchedHref) &&
+      !!vsLink && /^vscode:\/\/file\/srv\/acct-a\/wt\/docs\/d\d+\.md:12$/.test(vsLink.getAttribute('href')) &&
+      !/\/srv\/acct-a/.test(JSON.stringify(H.S())) && !!vsCardLink && txt(vsCardLink) === 'Open in VS Code' && !vsCardLink.hasAttribute('target'),
+      JSON.stringify([noOpenWithoutWt, openEnv && openEnv.key, launchedHref, vsLink && vsLink.getAttribute('href'), vsCardLink && txt(vsCardLink)]));
+    read('Hashes: real 16-hex c-prefixed item_hash is preserved on drafts (only k<15> fallback is stripped)', keptCHash, JSON.stringify(savedDrafts));
+    read('no script error in S6 cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+
+  try { if (label === 'reconcile') reconcile(); else if (/^decide/.test(label)) decide(); else if (/^s6/.test(label)) s6(); else if (label === 'g8') g8(); else if (label === 'r2') r2(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
   // the theme's observer runs after this task: read it, then post
   setTimeout(function () {
     try { if (label === 'reconcile') after(); } catch (e) { read('the case ran (after)', false, e && (e.stack || e.message) || e); }

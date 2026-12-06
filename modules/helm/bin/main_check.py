@@ -108,21 +108,29 @@ def order(run):
 
 def results(jobs):
     failed, unfinished = [], []
+    # A suite's verdict across the run's jobs: the nightly runs in parts at once (check.yml's matrix,
+    # nightly-split, 2026-11-08), each part skipping the steps of the others, so a step skipped in one
+    # part and run in another is that run's verdict. Red anywhere is red; green somewhere is green;
+    # otherwise (cancelled, cut, skipped in every part that ran) it did not finish.
+    seen = {}
     for job in jobs:
         if job.get("conclusion") == "skipped":
             continue  # skipped by its own `if:` (the shares' plan, suite, gather on a runner's night): never meant to run
         steps = [s for s in job.get("steps", []) if str(s.get("name", "")).startswith("nightly ")]
         # Every nightly step skipped: their `if:` kept them off (a repo with no runner variable runs its
         # line in the shares' jobs), or a setup step failed, which is named below. Either way they say
-        # nothing about the suites. A step skipped after others ran is a cut, and counts.
+        # nothing about the suites. A step skipped after others ran is a cut, and counts, unless another
+        # part ran it.
         suites = [] if steps and all(s.get("conclusion") == "skipped" for s in steps) else steps
+        # A cut skips the steps after it, never one before a step that ran: such a step was kept off by its
+        # `if:`. A weekday night's Mac part skips every per-suite step before its `nightly macos-share`
+        # (mac-light, 2026-11-22), and those suites run nowhere else that night: read as cut, each would be a
+        # suite that did not finish.
+        # A cancelled or timed-out step started, so it is the cut's point too: only the steps after it count.
+        ran = [i for i, s in enumerate(suites) if s.get("conclusion") not in ("skipped", None)]
+        suites = [s for i, s in enumerate(suites) if not (ran and i < ran[-1] and s.get("conclusion") == "skipped")]
         for step in suites:
-            name = step["name"][8:]
-            c = step.get("conclusion")
-            if c in ("failure", "timed_out"):
-                failed.append(name)
-            elif c != "success":
-                unfinished.append(name)
+            seen.setdefault(step["name"][8:], []).append(step.get("conclusion"))
         if job.get("conclusion") != "success":
             # Also covers setup failures and runs made before the nightly steps landed.
             setup = [s for s in job.get("steps", []) if s not in steps
@@ -130,6 +138,15 @@ def results(jobs):
             failed += ["%s / %s" % (job.get("name", "check"), s["name"]) for s in setup]
             if not suites and not setup:
                 unfinished.append(job.get("name", "check"))
+    # `nightly macos-share` runs only in a weekday night's Mac part: Sunday's whole-line parts skip it by its `if:`
+    # as the last step, which reads as a cut, and nothing else runs it (the finish review, 2026-11-22)
+    if all(c == "skipped" for c in seen.get("macos-share", ["x"])):
+        seen.pop("macos-share", None)
+    for name, verdicts in seen.items():
+        if any(c in ("failure", "timed_out") for c in verdicts):
+            failed.append(name)
+        elif "success" not in verdicts:
+            unfinished.append(name)
     return sorted(set(failed)), sorted(set(unfinished))
 
 

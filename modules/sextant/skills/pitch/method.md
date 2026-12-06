@@ -26,14 +26,27 @@ silence at the start of a meeting, make the same move.
 So the method keeps both, adds the third genre the two leave open, and holds each to its own rules:
 
 - **The admiral render is spoken**: about twenty words a slide, three statements, large type, a
-  title that states the message, the detail in speaker notes. It is for the room.
+  title that states the message, the detail in speaker notes. It is for the room, and on a captain
+  review it walks the plan: the answer, the steps, the cost, what we need, how we will know.
 - **The captain render is read**: the full document as a page, with its tables and figures, dense
-  on purpose. It is handed to everyone in the room, and it is what a reader alone with time gets.
-  The admiral deck is only honest because the captain page exists.
-- **The commodore render is sent**: the deck for a reader who asked for the deck and reads it
+  on purpose. It is handed to everyone in the room, and it is what a reader alone gets: on a captain
+  review its first screen is the answer and the plan. The admiral deck is only honest because the
+  captain page exists.
+- **The commodore render is sent**: the deck for a reader who asks for something short and reads it
   alone, without a speaker. About fifty words a slide, six blocks, nothing under 40 px, the
   admiral's titles, and links: its last slide links the captain page, so the detail it leaves out is
-  one click away.
+  one click away. On a captain review it is re-cut to the plan by hand, slide by slide, never a pitch
+  of the options (renders-plan D2-C).
+
+Who gets which, by occasion: a reader alone gets the captain page; a reader who asks for something
+short gets the commodore deck, re-cut to the plan, with the page's link on it; a room gets the
+admiral, and where the room can read first, the captain page read in silence at the start, as Amazon
+does, and the admiral after it.
+
+Each deck of a document with a plan shows the plan's four anchors on screen, the total, the first
+step's date, the date to answer by and the date we will know by, and holds no whole date or money
+figure the body lacks (`plan.carried`, section 5). The first reader of a sent deck in the older
+template called it slideware: the deck was faithful to a template that held options and no plan.
 
 A deck sent on its own to be read is a third genre. DocSend's figures put typical sent decks near
 50 words a slide, and Doumont warns that slides do not double as a document sent by e-mail. The
@@ -50,23 +63,45 @@ captain page is generated from it whole (`pitch memo`), and both decks' slides s
 correction they must follow. The commodore is not a second story: it is the admiral's slides with a
 detail layer (`detail`, `links`) and the slides only it carries (`"admiral": false`).
 
+### Formats accumulate
+
+The renders grow by readers, never by replacement (the owner, 2026-11-19, renders-plan D3):
+
+- A format is built once a real reader finds it useful, not because a probe or a model reader prefers it.
+- What one format teaches is carried into the others: the plan the commodore's first reader missed
+  went into the template, the page and both decks at once.
+- None is retired because a newer one exists. A project with several readers may need each; which
+  works for which is learnt one reader at a time. The one page that holds only the plan
+  (renders-plan S4) waits on the shelf until a reader asks for something shorter than the re-cut deck.
+
 ## 2. The admiral render: rules, numbers, sources; and the commodore
+
+**On a captain review the admiral walks the plan**, about seven slides, each with a role: the answer
+(what we build, by when, for how much), the working steps (two or three slides at most; the board's own
+decision is a step's note), the cost, what we need from the captain and by when, how we will know (the
+date and the number), the other ways in one slide, and the ask. `If it fails` and `Not in this plan` sit
+in the notes, where the speaker says them. `/captain` gives each part its slide.
+
+Several rows below come from people who hear pitches for money: Khosla and Paley are venture
+investors, Kawasaki's 10/20/30 rule is for a pitch to investors, and DocSend's figures are startup decks
+sent to investors. Their numbers fit a deck that asks; a plan's deck that informs and asks one yes
+inherits them as house limits, not as findings about its genre. Those rows say so (*investor-sourced*).
 
 | Rule | Value | Where it comes from |
 | --- | --- | --- |
-| Words on screen per slide | **25** hard cap; about **20** the target | Khosla's undated SlideShare deck says "no more than 25"; his dated 2019 deck says fewer than 50; Eric Paley, quoted inside it, says about 15. Twenty is Khosla's five-second rule ("flash slide for 5 secs; test takeaway?") at the measured adult silent-reading speed of about 238 words a minute (Brysbaert 2019). Doumont rejects word counts as arbitrary, so the cap is a house rule, held beside his visual limit |
+| Words on screen per slide | **25** hard cap; about **20** the target | *Investor-sourced.* Khosla's undated SlideShare deck says "no more than 25"; his dated 2019 deck says fewer than 50; Eric Paley, quoted inside it, says about 15. Twenty is Khosla's five-second rule ("flash slide for 5 secs; test takeaway?") at the measured adult silent-reading speed of about 238 words a minute (Brysbaert 2019). Doumont rejects word counts as arbitrary, so the cap is a house rule, held beside his visual limit |
 | Statements per slide | at most **3** | the reader the method was first built for asked for three; one message per slide (Khosla, Doumont) is stricter still |
 | Lines per statement and per title | at most **2** | Doumont's visual limit (2005, p. 69): at a large enough size, no item longer than two lines |
-| Smallest type | **60 px** on a 1080 px canvas, i.e. 30 pt equivalent | Kawasaki's 10/20/30 rule: 30 pt minimum. Above every room rule found: a fiftieth of screen height is 22 px (the 8H rule); one secondary source's 24 pt is 48 px. The Slides runtime's own floor is 24 px and nothing checks it |
+| Smallest type | **60 px** on a 1080 px canvas, i.e. 30 pt equivalent | *Investor-sourced.* Kawasaki's 10/20/30 rule: 30 pt minimum. Above every room rule found: a fiftieth of screen height is 22 px (the 8H rule); one secondary source's 24 pt is 48 px. The Slides runtime's own floor is 24 px and nothing checks it |
 | Contrast | text **4.5:1**, or **3:1** from **44 px**; a painted mark **3:1** against what it sits on | the Slides type's own thresholds; WCAG 2.1 SC 1.4.3 (text) and SC 1.4.11 (non-text). The Slides type calls text "large" from 44 px, stricter than WCAG's 24 px |
 | Colours | only the configured palette, in hex | membership keeps faint greys out; contrast catches two allowed colours that pair badly |
 | The column fits the canvas | within **824 px** of vertical room (1080 minus two 128 px margins), estimated before writing | the runtime does not overflow, it shrinks an over-full box's text to as little as 60% of its size, so a 68 px statement can render near 41 px, under the floor, with nothing visibly wrong |
-| Slide count | about 10, at most **12** | Kawasaki's ten slides for twenty minutes, with slack |
-| Titles | the message as a short sentence with a verb, never a topic | Khosla (2019 deck, p. 68), Alley's assertion-evidence method, Doumont (p. 68–69: "a short sentence (thus including a verb)") |
+| Slide count | about 10, at most **12** | *Investor-sourced.* Kawasaki's ten slides for twenty minutes, with slack |
+| Titles | the message as a short sentence with a verb, never a topic; on a plan, the step's sentence (`Steps 1 and 2 ship by 14 March`) | Khosla (2019 deck, p. 68; *investor-sourced*), Alley's assertion-evidence method, Doumont (p. 68–69: "a short sentence (thus including a verb)") |
 | Where the title sits | at the top margin on every content slide; the cover and the closing line, which are statements, centred | the runtime's layout guide. A first build centred every column and its titles moved visibly between neighbours |
 | No line ends on an article or a short preposition | "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "and", "or", "with" | "…for a / small fee" reads as a stumble; join with a no-break space |
 | Graphics | only where a number is the message, drawn as painted shapes with no text, so the statement count still holds | the best slides in Garner and Alley 2013 carried a graphic every time (100% against 64%); in 105 medical-education lectures the share of slides with images predicted the rating where text density did not (p = 0.015 against 0.815); decoration costs recall (Rey 2012, g = −0.27 to −0.95) and Mayer's coherence principle (d = 0.86). Built, not tested: no check can tell evidence from decoration |
-| A number that must be remembered | on the slide, not only in the notes | Garner et al. 2011: figures printed only on the denser slide set were recalled by **69%** of those who saw them against **39%** of those who only heard them. Judgement, not tested |
+| A number that must be remembered | on the slide, not only in the notes; on a plan, its four anchors (`plan.carried`) | Garner et al. 2011: figures printed only on the denser slide set were recalled by **69%** of those who saw them against **39%** of those who only heard them. Judgement, not tested |
 | Everything else | speaker notes (`<aside>`, at most 4,000 characters), which anyone who opens the deck can read, so they are published text | Khosla's appendix rule; the runtime |
 | Every number on a slide or in its note | appears in the source document | a twenty-word slide is where an invented figure hides best, with no sentence around it to contradict it |
 | Page numbers, footer captions, running headers | none | that first reader, explicitly; resolved over the Slides type's own pinned footer row (section 7) |
@@ -87,7 +122,7 @@ id, titles as messages included, with these limits instead (the `commodore` sect
 
 | Rule | admiral | commodore | Where it comes from |
 | --- | --- | --- | --- |
-| Words on screen per slide | 25 | **50**, link text counted | DocSend's typical sent deck (section 1); Khosla's dated 2019 deck says fewer than 50. Khosla's line limits are not adopted |
+| Words on screen per slide | 25 | **50**, link text counted | *Investor-sourced.* DocSend's typical sent deck (section 1); Khosla's dated 2019 deck says fewer than 50. Khosla's line limits are not adopted |
 | Text blocks besides the title | 3 | **6**: statements, detail lines and links | a house rule; no study behind it |
 | Lines per block and per title | 2 | **3** | a house rule |
 | Smallest type | 60 px | **40 px** | the caption floor (section 4): at 40 px no body line reads as furniture, while at 32 px one repeated on three slides is a running caption |
@@ -116,6 +151,12 @@ paragraph's own text. The palette, contrast, the runtime's limits and the fit es
   under `:root[data-theme="dark"]`; a `body` background; a script from the allowlist at an exact
   version; no CSS `url()` reaching outside the allowlist. A page missing one still renders, and reads
   wrongly in one theme.
+- On a plan-first review its colours hold 4.5:1 for text in both themes: ink, muted and accent on
+  paper, and ink on a code block's raised ground (`captain.contrast`; WCAG 2.1 SC 1.4.3). An older
+  review's page keeps the verdict it had.
+- The plan's steps table keeps its date and cost columns on one line, and under 560 px each step stacks
+  as a block. `pitch memo` gives the table under `## The plan` its class and writes that CSS only into
+  a page whose document has one; every other page stays byte for byte what it was.
 - It is generated: `pitch memo <document>` writes it from the document's Markdown, and the check
   refuses a generated page that differs from what it writes now. A block the converter cannot place
   (raw HTML, an image, a diagram, indented code) is a finding by line, never dropped. A page written by
@@ -191,9 +232,13 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `captain.generator-drift` | a page `pitch memo` wrote that differs from what it writes from the document now |
 | `captain.unplaced` | a generated page whose document now holds a block the converter cannot place |
 | `review.title` | a captain review whose title does not end `(captain review, <date>)`, or with no `For:` line |
-| `review.sections` | a captain review missing a template section, or with them out of order |
-| `review.options` | an option without its four lines, no option at all, or a best three of the wrong length |
+| `review.sections` | a captain review missing a section of its template, or with them out of order: the plan-first five on or after the cutover (`review.plan_from`) or with `## The plan`, else the older five |
+| `review.options` | plan first: `Why not another way` with no bullet, or a bullet not `- **<the way>:** <its cost>`; the older template: an option without its four lines, no option at all, or a best three of the wrong length |
 | `review.decisions` | a captain review's D-list: no item, an id used twice, an item without exactly one `Reversible: yes\|no`, `➤ Recommended:` and `➤ Answer:` |
+| `plan.block` | a plan-first review with no `## The plan`, one not straight after `## The answer`, one missing a part (`We build`, `It costs`, `We need from you`, `We will know by <date>`, `If it fails`, `Not in this plan`), or a steps table not headed Who does what, Done when, By, Cost, or of more than seven rows |
+| `plan.dated` | a step with no done-when, no calendar date under `By` (`14 March`, ISO, or `March 14` as the whole cell), a date the calendar lacks, a date before the step above, or no cost (money, time in figures or words, `four volunteer Saturdays`, or `nothing`); a Cost cell that names a rate and no amount (`40 hours at $60`, `$60/hour`); steps' money (every figure in a Cost cell but one in parentheses, a rate beside the amount, the parts after a total set apart by `:`, `=`, a dash or `of which`, or the parts before their trailing total, `$1.8K page + $0.6K tablet = $2.4K`) that does not add up to `It costs`, steps that cost no money beside an `It costs` that spends some (a figure it opens with or takes `of` or `from`, unless untouched, lent, worth or in parentheses), steps costed in more than one currency, or an `It costs` in another; a need with no date; a test with no date or no number; a month-first or ordinal date in the need or the `We will know by` label (`March 9`, `the 9th of March`: write the day first, `9 March`, or ISO) |
+| `captain.contrast` | on the page of a plan-first review, ink, muted or accent on paper, or ink on raised, under 4.5:1 in either theme |
+| `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
 | `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included |
 | `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines and links |
 | `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p` |
@@ -232,6 +277,31 @@ title passes when it holds an auxiliary, or a verb from a written lexicon in a p
 verb can stand. A true statement whose verb is missing fails loudly with a message saying so, and
 the verb is added (`extra_verbs`).
 
+A plan's titles pass too (renders-plan S2): the lexicon holds the verbs a plan's steps open with
+(`approve`, `open`, `book`, `migrate`, `verify` and some seventy more), in their base form
+only, since their -s forms are as often plural nouns (`Budget totals by region` stays a label; `The
+board approves …` needs `approve` in `extra_verbs`); a numbered plural subject counts (`Steps 1 and 2
+ship by 14 March`), unless a noun follows its verb (`Phases 1 and 2 cost summary`); and `May` after a
+day, or before one inside the title, is the month, never the auxiliary (`Open items from 12 May` is a
+label; `Step 3 may slip a week` keeps its verb). Many plan verbs are nouns too, so after a plural word
+one counts only before an object, never a preposition or a time phrase (`Two steps close the gap`
+passes; `Sales review by region`, `Sales review this week` and `Q4 sales plan` stay labels); after a
+numbered subject a preposition counts only before a date, day-first, month-first or ISO, a number or
+money (`ship by 14 March` and `ship by March 14`, never `cost by region`), and a verb after one has no
+object in a closing year, a month with no day or a time phrase (`Phases 1 and 2 cost 2026`, `Weeks 1 and 2
+plan March 2027` and `Sprints 3 and 4 plan next week` are labels). A money figure stands as a word (`The
+plan costs $3.6K`); a closing year ends the title (`Venue costs 2026` is a label). A head of one or two
+words that names a plan word and is no clause of its own (a verb form after its subject: `Members left`,
+`Plan held`), before a colon or a dash, spaced or not (a hyphen only between spaces), and with no digit on
+both sides of it (`8:30` is a time, `Release 1 - 2` a range), is a kicker, and the title is judged by what
+follows it (`Plan: the next three months`, `Plan—the next three months` and `Costs review: the numbers so
+far` are labels; `Members left: 12 of 40` is a sentence). A refused title whose verb has a numbered or
+plural subject before it is told that what follows the verb does not read as what it acts on. A refused title that opens with a verb the lexicon knows is
+told where the verb must sit, with a subject before it (`We build …`) or before its object (`Build the
+…`), not to add it to `extra_verbs`, which would change nothing; a known verb after `the` is read as a
+noun, and that title keeps the `extra_verbs` advice. The design's held-out list of 70 topic labels is
+refused whole, and the regatta repo's own suite holds it.
+
 **The fit estimate.** Every text block is wrapped greedily at spaces, using advance widths
 measured from the deck's own face in Chrome (canvas `measureText` at 1000 px, in thousandths of an
 em). Summed widths ignore kerning: against Chrome's kerned widths for 400 strings they ran from
@@ -251,7 +321,7 @@ deck too, from the fence alone; once it exists, a plain build rebuilds both. Its
 compares the files on disk with what it would write; `deck.generator-drift` runs it, and also refuses
 a fence nothing has built, or one carrying the commodore's keys with no commodore deck.
 
-**The deck fence.** One ```` ```deck ```` fence at the document's end holds the slides as a JSON list,
+**The deck fence.** One ```` ```deck ```` fence at the document's end (in a captain review, above its open-feedback line) holds the slides as a JSON list,
 the content file's form; a slide may add `detail` (lines only the commodore shows), `links` (`{"text",
 "url"}`, the commodore's) and `"admiral": false` (a slide only the commodore carries). Every check that
 compares a render with its document (the invented-number checks, the pin tables and the commodore's
@@ -265,6 +335,20 @@ review, <date>)` is a captain review, written for the person who decides in the 
 `/captain` (`skills/captain/TEMPLATE.md`). The `review.*` rules hold its shape wherever `pitch check`
 reads it; `pitch review <document>` holds it before any render exists, with no config. The words
 being plain is the reader's test, never a rule.
+
+**The plan first** (renders-plan S1). The template puts the plan straight after the answer: what we
+build, a table of steps (who does what, done when, by what date, at what cost; one to seven), the total,
+what we need from the captain and by when, the date and number we will know by, what happens if it
+fails, and what is not in the plan. The first reader who saw the older template's deck called it
+slideware: the template held options and no plan, and every render was faithful to it. The test for a
+line is whether the person who does step 1 could start from it tomorrow; what is not known yet is
+planned as one capped step that finds it out. `plan.block` holds the parts and `plan.dated` the dates
+and sums, from the document's text alone. The cutover is a date, `review.plan_from` (config.md,
+section 16): a review dated before it, or whose title date does not read, keeps the older template's
+rules, so a landing never turns an adopter's older review red; a review holding `## The plan` is plan
+first at any date. A day and month with no year is its first occurrence from a month before the review
+on. The deck fence sits after the decisions, behind a `---` rule and above the open-feedback line, so
+keel's answer form shows the slides as part of the page, never as feedback.
 
 **The calibrator.** `pitch calibrate glyphs` measures the face into the table `face.glyphs` names;
 `pitch calibrate render` lays every admiral and commodore slide out in headless Chrome and compares line counts and

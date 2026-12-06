@@ -14,6 +14,7 @@ for v in $(env | sed -nE 's/^((DISPATCH|RUN_SEED|SKIPPER|HELM|AUTOFINISH)_[A-Za-
 unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_REPOS_JSON
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d)
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 PIDS=()
 trap 'for p in "${PIDS[@]+"${PIDS[@]}"}"; do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"
@@ -38,11 +39,15 @@ chmod +x "$T/launchctl"
 export DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_DEFAULT_ON= DISPATCH_HOST=laptop AUTOFINISH_HOST=laptop
 git init -q --bare "$T/origin.git"
 git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
-(cd "$T/repo" && printf -- '- check: `true`\n- physical: none\n' > AGENTS.md && echo x > f && git add . && git commit -qm init && git push -q origin main)
+# automerge.yml reads the lander's label where it reads `hold`: a lander road (stuck-ships S5) needs it on main
+mkdir -p "$T/repo/.github/workflows"
+printf '%s\n' "HOLD: \${{ contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.labels.*.name, 'lander-hold') }}" \
+  "            | grep -qxE 'hold|lander-hold'; then" > "$T/repo/.github/workflows/automerge.yml"
+(cd "$T/repo" && printf -- '- check: `true`\n' > AGENTS.md && echo x > f && git add . && git commit -qm init && git push -q origin main)
 git init -q --bare "$T/queue.git"
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 BR=claude/laptop/2026-11-02
-QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; QL="$HL/Logs/claude-weekly/queue.jsonl"
+QB="$B/dispatch-queue"; LA="$HL/LaunchAgents"; JD="$HOME"/.local/state/wharf-runs/jobs; QL="$HL/Logs/claude-weekly/queue.jsonl"
 QL2=(--host laptop --cap 2 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
 QB2=(--host buildbox --cap 2 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch")
 QGIT=(git --git-dir="$T/queue.git")
@@ -61,11 +66,14 @@ qreset() {
   { for p in "${PIDS[@]+"${PIDS[@]}"}"; do kill "$p"; wait "$p"; done; } 2>/dev/null; PIDS=()
   "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null
   rm_own "$HL/Caches/run-seed/queue" "$HL/Caches/run-seed/queue-local" "$HL/Logs/claude-weekly/run-seed-runs"
-  rm_own "$LA"/*.plist; rm -f "$T/calls" "$QL"
+  rm_own "$LA"/*.plist "$JD"/*.plist; rm -f "$T/calls" "$QL"
 }
 mkbranch() {   # NAME: a claude/* branch with a commit of its own, pushed; its tip on stdout
   git -C "$T/repo" checkout -q -B "$BR-$1" main; echo "$1" > "$T/repo/f-$1"; git -C "$T/repo" add "f-$1"
-  git -C "$T/repo" commit -qm "build $1"; git -C "$T/repo" push -q origin "$BR-$1" 2>/dev/null; git -C "$T/repo" checkout -q main
+  git -C "$T/repo" commit -qm "build $1"
+  # qreset reuses names from main: the second tip may diverge from the first, especially across a second boundary.
+  git -C "$T/repo" push -q --force-with-lease origin "$BR-$1" 2>/dev/null || return
+  git -C "$T/repo" checkout -q main
   git -C "$T/repo" rev-parse "$BR-$1"
 }
 RIGHTS='{"by": "sweep", "rule": "A", "from": "laptop"}'
@@ -85,10 +93,21 @@ check "$(qget repo--a kind tip args env)" "finish $TA [] {}" "  kind finish, its
 check "$(qget repo--a finish)" '{"by": "sweep", "from": "laptop", "rule": "A"}' "  its rights as given"
 for bad in '{"by": "sweep", "rule": "A", "merge": true}' '{"by": "someone", "rule": "A"}' '{"by": "typed", "rule": "Z"}' \
            '{"by": "typed", "rule": "A", "prompt": "/finish x --merge"}' '{"by": "typed", "rule": "A", "from": "Not A Host"}' \
-           '{"by": "typed", "rule": "A", "merge": true, "hold": true}' 'not json'; do
+           '{"by": "typed", "rule": "A", "merge": true, "hold": true}' 'not json' \
+           '{"by": "sweep", "rule": "A", "origin_has_tip": false}' '{"by": "sweep", "rule": "A", "origin_has_tip": 1}' \
+           '{"by": "sweep", "rule": "A", "skip": ["acct-c"]}' '{"by": "chain", "rule": "A", "skip": []}' \
+           '{"by": "chain", "rule": "A", "skip": "acct-c"}' '{"by": "chain", "rule": "A", "skip": ["a b"]}' \
+           '{"by": "chain", "rule": "A", "skip_until": 1900000000}' '{"by": "chain", "rule": "A", "skip": ["-x"]}' \
+           '{"by": "chain", "rule": "A", "skip": ["acct-c"], "skip_until": true}' '{"by": "chain", "rule": "A", "skip": ["acct-c"], "skip_until": "soon"}' \
+           '{"by": "sweep", "rule": "A", "chain_by": "handed"}' '{"by": "chain", "rule": "A", "chain_by": "yolo"}' \
+           '{"by": "chain", "rule": "A", "merge": true, "chain_by": "handed"}'; do
   fin bad "$TA" "$bad" "${QL2[@]}" > /dev/null 2> "$T/err"; check "$?" "2" "refused, never queued: $bad"
 done
-check "$(qget repo--bad state)" "" "  nothing of them queued"
+check "$(qget repo--bad state)" "" "  nothing of them queued (a skip rides only a chain relaunch, as a list of logins: overhead S12)"
+fin sk "$TA" '{"by": "chain", "rule": "A", "from": "laptop", "skip": ["acct-c"], "skip_until": 1900000000}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a chain relaunch's put carries the login its claim's pick leaves out"
+check "$(qget repo--sk finish)" '{"by": "chain", "from": "laptop", "rule": "A", "skip": ["acct-c"], "skip_until": 1900000000}' "  stored as given"
+fin chh "$TA" '{"by": "chain", "chain_by": "handed", "owed": ["docs/x.md S1"], "rule": "C", "from": "laptop", "skip": ["acct-c"]}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a handed landing's chain relaunch carries chain_by=handed and owed"
+check "$(qget repo--chh finish)" '{"by": "chain", "chain_by": "handed", "from": "laptop", "owed": ["docs/x.md S1"], "rule": "C", "skip": ["acct-c"]}' "  stored as given"
 CLAUDE_UNATTENDED=1 fin bad "$TA" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' "${QL2[@]}" > /dev/null 2> "$T/err"
 check "$?" "2" "an unattended caller's finish carrying merge: refused (a person's yes)"
 has "$T/err" "an unattended caller never puts one" "  saying why"
@@ -110,7 +129,7 @@ check "$(qget repo--a state prefer prefer_off | cut -d' ' -f1-2)" "queued laptop
 check "$([ -n "$(qget repo--a prefer_off)" ] && [ "$(qget repo--a prefer_off)" != None ] && echo set)" "set" "  …so no peer waits out the grace"
 python3 "$QB" claim "${QB2[@]}" > "$T/out" 2>&1
 check "$(claimed_by a)" "claimed buildbox" "buildbox's claim takes it: the build's claim, for a finish"
-P=$(ls "$LA"/org.example.claude.dispatch.repo.a.q*.plist 2>/dev/null | head -1)
+P=$(ls "$JD"/org.example.claude.dispatch.repo.a.q*.plist 2>/dev/null | head -1)
 check "$(python3 -c 'import plistlib, sys; print(" ".join(plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"][1:]))' "$P" 2>&1)" \
   "$BR-a --repo $(cd "$T/repo" && pwd -P) --finish --from-queue fleet:repo--a" "  its job: dispatch --finish under this claim (the rights stay in the entry)"
 check "$(python3 "$QB" mine fleet:repo--a --label "$(qget repo--a job)" --json --host buildbox | python3 "$T/jget.py" kind tip)" "finish $TA" \
@@ -157,6 +176,9 @@ check "$(qget repo--lowbuild state)" "claimed" "  a low build in the same pass s
 python3 "$QB" list "${QL2[@]}" > "$T/out" 2>&1
 has "$T/out" "a finish below normal is held (priority low): no host claims a landing below normal; raise it with \`autofinish-run <worktree> --priority high\`" "  the listing says why and how to lift it"
 hasnt "$T/out" "waits for a run to end" "  in words that are not the cap's (helm's CAP_RE, the core's ASK_EXEMPT_RE)"
+python3 "$QB" list --json "${QL2[@]}" > "$T/out.json" 2>/dev/null
+check "$(python3 -c 'import json,sys; e={x["key"]: x for x in json.load(open(sys.argv[1]))["entries"]}["repo--lo"]; print(e.get("finish_hold", "")[:44], e.get("start_hold"))' "$T/out.json")" \
+  "a finish below normal is held (priority low) None" "  the JSON listing carries it as finish_hold, apart from the start floor's start_hold (helm's board)"
 TL2=$(mkbranch lo2)
 fin lo2 "$TL2" "$RIGHTS" --priority low "${QL2[@]}" > /dev/null   # no preference: nothing but the floor holds it from a peer
 python3 "$QB" claim --host buildbox --cap 9 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null   # room to spare: one HOME stands for both hosts
@@ -291,16 +313,20 @@ cat > "$T/api_stub.py" <<'PY'
 def api(method, path, body=None, tok=None, timeout=15):
     return 404, None
 PY
-mkdir -p "$T/h/.acct-queue" "$REGATTA_CONFIG/lighthouse"
+mkdir -p "$T/h/.acct-queue" "$(cfg_own lighthouse)"
 python3 - "$T/finish-accounts.json" "$T/h/.acct-queue" <<'PY'
 import json, sys, time
 json.dump({"accounts": [{"label": "acct-queue", "home": sys.argv[2], "primary": True,
                          "rules": {"week_max": 90}}]}, open(sys.argv[1], "w"))
 json.dump({"at": time.time(), "limits": {"five_hour": 10, "seven_day": 92}},
           open(sys.argv[2] + "/usage-probe.json", "w"))
+# signed in (lighthouse's login guard: account never picks a home with no login); the logins file describes no row
+json.dump({"oauthAccount": {"accountUuid": "u-acct-queue"}}, open(sys.argv[2] + "/.claude.json", "w"))
+json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(sys.argv[2] + "/.credentials.json", "w"))
 PY
-printf 'acct-queue:97\n' > "$REGATTA_CONFIG/lighthouse/week-max-finish"
-export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false
+echo '{"logins": {}}' > "$T/finish-logins.json"
+printf 'acct-queue:97\n' > "$(cfg_own lighthouse/week-max-finish)"
+export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false ACCOUNT_LOGINS="$T/finish-logins.json"
 fin e "$TE" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' "${QL2[@]}" > /dev/null
 python3 "$QB" claim "${QB2[@]}" > /dev/null
 JE=$(qget repo--e job)
@@ -316,10 +342,10 @@ GE=$(git -C "$T/wt-e" rev-parse --absolute-git-dir)
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["account"])' "$GE/claude/autofinish.json")" acct-queue \
   "the claim picked a login at 92%, past its build ceiling of 90, under its finish ceiling of 97"
 export ACCOUNTS_FILE="$T/no-accounts.json"
-rm -f "$REGATTA_CONFIG/lighthouse/week-max-finish"
+rm -f "$(cfg_own lighthouse/week-max-finish)"
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("queue"), d.get("from"), d.get("tip"))' "$GE/claude/autofinish.json")" \
   "fleet:repo--e laptop $TE" "  its state there names the queue entry, the putting host and the tip"
-check "$(ls "$LA" | grep -c "$JE")" "0" "  its one-shot plist gone: a login never fires it again"
+check "$(ls "$JD" | grep -c "$JE")" "0" "  its one-shot plist gone: a login never fires it again"
 # a stale job (its entry gone) starts nothing
 python3 "$QB" cancel --repo "$T/repo" --branch "$BR-e" "${QB2[@]}" > /dev/null
 rm -f "$T/start.args"
@@ -336,6 +362,352 @@ DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JM" AUTOFINISH_
 has "$T/out" "not the queued tip ${TM:0:7}" "origin moved past the queued tip: said"
 check "$(qget repo--m state outcome)" "ended failed" "  failed: its tombstone holds the old tip (the sweep judges the new one)"
 
+echo "finish-gone-branch: origin's missing ref ends the first claim; other fetch failures stay queued"
+mkdir -p "$T/gone-git"
+cat > "$T/gone-git/git" <<'SH'
+#!/bin/sh
+for arg; do
+  if [ "$arg" = "+refs/heads/$GONE_FETCH_BRANCH:refs/remotes/origin/$GONE_FETCH_BRANCH" ]; then
+    printf '%s\n' "$GONE_FETCH_ERROR" >&2
+    exit 128
+  fi
+done
+exec "$GONE_REAL_GIT" "$@"
+SH
+chmod +x "$T/gone-git/git"
+export GONE_REAL_GIT="$(command -v git)" LANDED_NO_GH=1
+for kind in unlanded landed empty reset network auth timeout; do
+  name="gone-$kind"; branch="$BR-$name"
+  TG=$(mkbranch "$name")
+  if [ "$kind" = empty ]; then
+    git -C "$T/repo" checkout -q "$branch"
+    git -C "$T/repo" rm -q "f-$name"; git -C "$T/repo" commit -qm "revert the branch's work"
+    git -C "$T/repo" push -q origin "$branch"; git -C "$T/repo" checkout -q main
+    TG=$(git -C "$T/repo" rev-parse "$branch")
+  elif [ "$kind" = reset ]; then
+    git -C "$T/repo" branch -f "$branch" main >/dev/null
+    TG=$(git -C "$T/repo" rev-parse "$branch")
+  fi
+  fin "$name" "$TG" '{"by": "sweep", "rule": "A", "from": "laptop", "origin_has_tip": true}' "${QL2[@]}" > /dev/null
+  python3 "$QB" claim "${QB2[@]}" > /dev/null; JG=$(qget "repo--$name" job)
+  check "$(qget "repo--$name" state attempts)" "claimed 1" "$kind: the first claim"
+  gone_path="$PATH"; fetch_error=""
+  case "$kind" in
+    landed)
+      TLG="$TG"
+      # Rebase-merge: the queued tip has a different sha from the commit on main.
+      GIT_COMMITTER_DATE='2026-12-01T00:00:00Z' git -C "$T/repo" cherry-pick "$TG" >/dev/null
+      git -C "$T/repo" push -q origin main
+      # No local branch or tracking ref: only the entry's queued tip remains as a content candidate.
+      git -C "$T/repo" branch -D "$branch" >/dev/null
+      git -C "$T/repo" update-ref -d "refs/remotes/origin/$branch" ;;
+    network) fetch_error='fatal: Could not resolve host: example.invalid' ;;
+    auth) fetch_error='fatal: Authentication failed' ;;
+    timeout) fetch_error='fatal: connection timed out' ;;
+  esac
+  case "$kind" in
+    network|auth|timeout) gone_path="$T/gone-git:$PATH" ;;
+    *) git --git-dir="$T/origin.git" update-ref -d "refs/heads/$branch" ;;
+  esac
+  rm -f "$T/start.args"
+  PATH="$gone_path" GONE_FETCH_BRANCH="$branch" GONE_FETCH_ERROR="$fetch_error" \
+    DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JG" \
+    AUTOFINISH_DISPATCH="$T/dispatch-start" "$B/dispatch" "$branch" --repo "$T/repo" --finish \
+    --from-queue "fleet:repo--$name" > "$T/out" 2>&1
+  check "$?" 0 "$kind: the queue job exits cleanly"
+  check "$([ -f "$T/start.args" ] && echo started || echo none)" none "$kind: no finish session starts"
+  case "$kind" in
+    network|auth|timeout)
+      check "$(qget "repo--$name" state outcome)" "queued None" "$kind: handed back"
+      has "$T/out" 'handed back to the queue' "$kind: the transient refusal is said" ;;
+    *)
+      outcome=failed; [ "$kind" != landed ] || outcome=launched
+      check "$(qget "repo--$name" state outcome attempts)" "ended $outcome 1" "$kind: final on its first claim"
+      has "$T/out" "origin has no such branch: $branch" "$kind: names the missing branch"
+      python3 "$QB" claim "${QL2[@]}" > /dev/null
+      check "$(qget "repo--$name" state attempts)" "ended 1" "$kind: another host never reclaims it"
+      # Replaying the old job also cannot card or end it twice.
+      DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JG" "$B/autofinish-run" queued \
+        "fleet:repo--$name" --repo "$T/repo" --branch "$branch" > "$T/out" 2>&1 ;;
+  esac
+  cat > "$T/gone-cards.py" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+cards = [r for r in rows if r.get("event") == "card" and r.get("card") == "queue-failed" and r.get("key") == sys.argv[2]]
+assert all(r.get("branch") == sys.argv[3] and "origin has no such branch" in r["why"] for r in cards)
+print(len(cards))
+PY
+  check "$(python3 "$T/gone-cards.py" "$QL" "fleet:repo--$name" "$branch")" \
+    "$([ "$kind" = unlanded ] || [ "$kind" = empty ] || [ "$kind" = reset ] && echo 1 || echo 0)" \
+    "$kind: exactly one failure card for unproved missing work, none otherwise"
+  case "$kind" in network|auth|timeout) python3 "$QB" cancel --repo "$T/repo" --branch "$branch" "${QB2[@]}" > /dev/null ;; esac
+done
+unset GONE_REAL_GIT LANDED_NO_GH
+
+cat > "$T/gone-races.py" <<'PY'
+import importlib.machinery, json, os, subprocess, sys, types
+from unittest.mock import patch
+sys.dont_write_bytecode = True
+af = importlib.machinery.SourceFileLoader("af_gone", sys.argv[1]).load_module()
+repo, branch, tip = sys.argv[2:5]
+args = types.SimpleNamespace(by="sweep", dry=False)
+for stage in ("object", "tracking ref"):
+    for missing in (True, False):
+        t = types.SimpleNamespace(path=repo, branch=branch, tip=tip)
+        def git(where, *a):
+            return "remote" if stage == "tracking ref" and a[-1] == "remote^{commit}" else ""
+        error = (128, "", "fatal: couldn't find remote ref refs/heads/" + branch) if missing else (124, "", "no answer in 30 s")
+        with patch.object(af, "read_origin", return_value="remote"), patch.object(af, "git", side_effect=git), \
+                patch.object(af, "tip_relation", return_value="apart"), patch.object(af, "fetch_main", return_value="origin/main"), \
+                patch.object(af, "quiet_git", return_value=error):
+            why = af.tip_gate(t, args)
+        assert (why == af.gone_branch(branch)) == missing, (stage, why)
+        entry = dict(branch=branch, tip=tip, finish=dict(by="sweep", rule="A", origin_has_tip=True, **{"from": "laptop"}))
+        calls = []
+        def word(verb, *a):
+            calls.append(verb)
+            return (0, json.dumps(entry), "") if verb == "mine" else (0, "", "")
+        def refused(a):
+            a.refused_why, a.fetch_failed = why, args.fetch_failed
+            return af.ORIGIN_RC
+        # The branch disappeared, or origin stopped answering, after queued_worktree succeeded.
+        with patch.dict(os.environ, DISPATCH_LABEL="gone-job", LANDED_NO_GH="1"), \
+                patch.object(af, "queue_word", side_effect=word), patch.object(af, "self_host", return_value="buildbox"), \
+                patch.object(af, "queued_worktree", return_value=(repo, 0, None)), patch.object(af, "read_state", return_value=None), \
+                patch.object(af, "run_main", side_effect=refused):
+            assert af.queued_main(["fleet:gone", "--repo", repo, "--branch", branch]) == 0
+        assert calls == ["mine", "landed" if missing else "refused"], calls
+        print("  ok   %s fetch during a finish start: %s" % (stage, calls[-1]))
+
+def g(*a):
+    return subprocess.check_output(["git", "-C", repo, *a], text=True).strip()
+# A stale local tip that landed must never stand for a newer queued tip, or an absent object.
+g("update-ref", "refs/heads/" + branch, tip)
+new = subprocess.check_output(["git", "-C", repo, "commit-tree", g("rev-parse", "refs/heads/" + branch.replace("landed", "unlanded") + "^{tree}"),
+                               "-p", tip, "-m", "work after the landed tip"], text=True).strip()
+for queued_tip in (new, "f" * 40):
+    entry["tip"] = queued_tip
+    calls.clear()
+    with patch.dict(os.environ, DISPATCH_LABEL="gone-job", LANDED_NO_GH="1"), \
+            patch.object(af, "queue_word", side_effect=word), patch.object(af, "self_host", return_value="buildbox"):
+        assert af.queued_main(["fleet:gone", "--repo", repo, "--branch", branch]) == 0
+    assert calls == ["mine", "failed"], calls
+    print("  ok   a stale landed tip cannot prove queued tip " + queued_tip[:7])
+with patch.dict(os.environ, DISPATCH_LABEL="gone-job"), patch.object(af, "queue_word", side_effect=word), \
+        patch.object(af, "self_host", return_value="buildbox"), patch.object(af, "load_bin", side_effect=RuntimeError("proof unread")):
+    calls.clear()
+    assert af.queued_main(["fleet:gone", "--repo", repo, "--branch", branch]) == 0
+assert calls == ["mine", "failed"], calls
+print("  ok   an unread landed proof never retries a missing origin branch")
+
+# origin's no ends the entry (5) only where the put saw origin hold its tip; a put whose push failed, pinned, own,
+# another host's or unpinned (held_here raised), and an entry put before the field, is handed back (4) as on main.
+gone = (128, "", "fatal: couldn't find remote ref refs/heads/" + branch)
+for kw, code in ((dict(pinned=True), 4), (dict(own=True), 4), (dict(sent=True), 4), ({}, 4),
+                 (dict(sent=True, origin_held=True), 5), (dict(pinned=True, origin_held=True), 5),
+                 (dict(origin_held=True), 5)):
+    with patch.object(af, "worktree_of", return_value=None), patch.object(af, "quiet_git", return_value=gone):
+        got = af.queued_worktree(repo, branch, tip, **kw)
+    assert got[1] == code, (kw, got)
+    print("  ok   a missing origin ref with %s: code %d" % (kw or "no pin", code))
+PY
+python3 "$T/gone-races.py" "$B/autofinish-run" "$T/repo" "$BR-gone-landed" "$TLG" > "$T/out" 2>&1
+check "$?" 0 "both later finish fetches settle a gone branch; vacuous or unread proofs never mark it landed"
+cat "$T/out"
+
+echo "the claimed job's stale copy: a clean unheld worktree moves to origin's tip with a backup branch; dirty or held refuses"
+MAIN_HEAD=$(git -C "$T/repo" rev-parse HEAD)
+TST1=$(mkbranch st)
+git -C "$T/repo" worktree add -q "$T/wt-st" "$BR-st" 2>/dev/null
+git clone -q "$T/origin.git" "$T/peer-st" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-st" origin/main && echo rebased > f-st && git add f-st && git commit -qm "rebased st" && git push -qf origin "$BR-st" 2>/dev/null)
+TST2=$(git -C "$T/peer-st" rev-parse HEAD)
+fin st "$TST2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JST=$(qget repo--st job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JST" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/dispatch" "$BR-st" --repo "$T/repo" --finish --from-queue fleet:repo--st > "$T/out" 2>&1; check "$?" "0" "stale clean worktree: dispatch --finish exits 0"
+check "$([ -f "$T/start.args" ] && echo started || echo none)" "started" "  the finish run started"
+check "$(git -C "$T/wt-st" rev-parse HEAD)" "$TST2" "  the worktree moved to the queued tip"
+BAK_ST="$BR-st-stale-${TST1:0:7}"
+check "$(git -C "$T/wt-st" rev-parse --verify --quiet "refs/heads/$BAK_ST")" "$TST1" "  the old HEAD is kept on local backup branch <branch>-stale-<head7>"
+check "$(git --git-dir="$T/origin.git" rev-parse --verify --quiet "refs/heads/$BAK_ST")" "" "  the backup branch is never pushed to origin"
+check "$(git -C "$T/repo" symbolic-ref --short HEAD) $(git -C "$T/repo" rev-parse HEAD)" "main $MAIN_HEAD" "  the primary checkout is untouched"
+has "$T/out" "backup branch $BAK_ST" "  the job's output names the backup branch"
+has "$HL/Logs/claude-weekly/$(date +%Y-%m-%d)-dispatch-finish-st.log" "backup branch $BAK_ST" "  and the run's log names the backup branch"
+# dirty stale worktree: refused with today's words, handed back
+TSD1=$(mkbranch sd)
+git -C "$T/repo" worktree add -q "$T/wt-sd" "$BR-sd" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-sd" origin/main && echo rebased > f-sd && git add f-sd && git commit -qm "rebased sd" && git push -qf origin "$BR-sd" 2>/dev/null)
+TSD2=$(git -C "$T/peer-st" rev-parse HEAD)
+echo uncommitted > "$T/wt-sd/dirty.txt"
+fin sd "$TSD2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSD=$(qget repo--sd job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSD" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sd" --repo "$T/repo" --finish --from-queue fleet:repo--sd > "$T/out" 2>&1
+has "$T/out" "has uncommitted changes; handed back to the queue" "dirty stale worktree: refused with today's words and handed back"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sd state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sd" rev-parse HEAD) $(git -C "$T/wt-sd" rev-parse --verify --quiet "refs/heads/$BR-sd-stale-${TSD1:0:7}")" "$TSD1 " "  its HEAD untouched and no backup branch written"
+# stale worktree held by a live busy session lock: refused with today's words, handed back
+TSL1=$(mkbranch sl)
+git -C "$T/repo" worktree add -q "$T/wt-sl" "$BR-sl" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-sl" origin/main && echo rebased > f-sl && git add f-sl && git commit -qm "rebased sl" && git push -qf origin "$BR-sl" 2>/dev/null)
+TSL2=$(git -C "$T/peer-st" rev-parse HEAD)
+GSL=$(git -C "$T/wt-sl" rev-parse --absolute-git-dir)
+mkdir -p "$T/cc/sessions" "$GSL/claude"
+python3 - "$$" "$T/wt-sl" "$T/cc/sessions/$$.json" "$GSL/claude/owner.json" "$BR-sl" <<'PY'
+import json, sys, time
+pid, cwd, reg, own, br = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+json.dump({"pid": pid, "sessionId": "s-held01", "cwd": cwd, "status": "running"}, open(reg, "w"))
+json.dump({"session": "s-held01", "branch": br, "seen": int(time.time())}, open(own, "w"))
+PY
+fin sl "$TSL2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSL=$(qget repo--sl job)
+rm -f "$T/start.args"
+CLAUDE_CONFIG_DIR="$T/cc" DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSL" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sl" --repo "$T/repo" --finish --from-queue fleet:repo--sl > "$T/out" 2>&1
+has "$T/out" "the worktree's lock is held by session s-held01, live and running" "held stale worktree (live lock): refused with today's words"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sl state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sl" rev-parse HEAD) $(git -C "$T/wt-sl" rev-parse --verify --quiet "refs/heads/$BR-sl-stale-${TSL1:0:7}")" "$TSL1 " "  its HEAD untouched and no backup branch written"
+# stale worktree held by an unended autofinish.json record: refused with today's words, handed back
+TSR1=$(mkbranch sr)
+git -C "$T/repo" worktree add -q "$T/wt-sr" "$BR-sr" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-sr" origin/main && echo rebased > f-sr && git add f-sr && git commit -qm "rebased sr" && git push -qf origin "$BR-sr" 2>/dev/null)
+TSR2=$(git -C "$T/peer-st" rev-parse HEAD)
+GSR=$(git -C "$T/wt-sr" rev-parse --absolute-git-dir)
+mkdir -p "$GSR/claude"
+python3 - "$GSR/claude/autofinish.json" "$TSR1" <<'PY'
+import datetime, json, sys
+now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+json.dump({"started": now, "session": "s-unended", "tip": sys.argv[2], "by": "sweep", "rule": "A", "ended": None}, open(sys.argv[1], "w"))
+PY
+fin sr "$TSR2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSR=$(qget repo--sr job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSR" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sr" --repo "$T/repo" --finish --from-queue fleet:repo--sr > "$T/out" 2>&1
+has "$T/out" "a run here on ${TSR1:0:7} has not ended: its tree is not moved under it" "held stale worktree (unended record): refused with today's words"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sr state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sr" rev-parse HEAD) $(git -C "$T/wt-sr" rev-parse --verify --quiet "refs/heads/$BR-sr-stale-${TSR1:0:7}")" "$TSR1 " "  its HEAD untouched and no backup branch written"
+# primary checkout checked out on the branch: never touched
+TSP1=$(mkbranch sp)
+git -C "$T/repo" checkout -q "$BR-sp"
+(cd "$T/peer-st" && git checkout -q -B "$BR-sp" origin/main && echo rebased > f-sp && git add f-sp && git commit -qm "rebased sp" && git push -qf origin "$BR-sp" 2>/dev/null)
+TSP2=$(git -C "$T/peer-st" rev-parse HEAD)
+fin sp "$TSP2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSP=$(qget repo--sp job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSP" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sp" --repo "$T/repo" --finish --from-queue fleet:repo--sp > "$T/out" 2>&1
+has "$T/out" "is checked out in the primary checkout here" "primary checkout on the branch: refused, never touched"
+check "$(git -C "$T/repo" rev-parse HEAD) $(qget repo--sp state)" "$TSP1 queued" "  primary checkout HEAD untouched, entry handed back"
+git -C "$T/repo" checkout -q main
+# a worktree ahead of the queued tip (a commit origin lacks, not pushed yet): refused, never rewound (main's refusal)
+TSA1=$(mkbranch sa)
+git -C "$T/repo" worktree add -q "$T/wt-sa" "$BR-sa" 2>/dev/null
+(cd "$T/wt-sa" && echo later > f-sa-later && git add f-sa-later && git commit -qm "unpushed sa")
+TSA2=$(git -C "$T/wt-sa" rev-parse HEAD)
+fin sa "$TSA1" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSA=$(qget repo--sa job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSA" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sa" --repo "$T/repo" --finish --from-queue fleet:repo--sa > "$T/out" 2>&1
+has "$T/out" "its worktree here is at ${TSA2:0:7}, ahead of origin's ${TSA1:0:7}" "worktree ahead of the queued tip: refused, its commits never rewound"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sa state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sa" rev-parse HEAD) $(git -C "$T/wt-sa" rev-parse --verify --quiet "refs/heads/$BR-sa-stale-${TSA2:0:7}")" "$TSA2 " "  its HEAD untouched and no backup branch written"
+# a stale copy whose start then refuses (a typed finish another host put, the worktree's lock seen 5 min ago): the
+# move waits for start()'s own refusals, so the refused start leaves the tree where it was (stale_move)
+TSV1=$(mkbranch sv)
+git -C "$T/repo" worktree add -q "$T/wt-sv" "$BR-sv" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-sv" origin/main && echo rebased > f-sv && git add f-sv && git commit -qm "rebased sv" && git push -qf origin "$BR-sv" 2>/dev/null)
+TSV2=$(git -C "$T/peer-st" rev-parse HEAD)
+GSV=$(git -C "$T/wt-sv" rev-parse --absolute-git-dir); mkdir -p "$GSV/claude"
+printf '{"session": "s-owner-0000-1111", "branch": "%s", "seen": %s}' "$BR-sv" "$(( $(date +%s) - 300 ))" > "$GSV/claude/owner.json"
+fin sv "$TSV2" '{"by": "typed", "rule": "C", "from": "laptop"}' "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSV=$(qget repo--sv job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSV" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sv" --repo "$T/repo" --finish --from-queue fleet:repo--sv > "$T/out" 2>&1
+has "$T/out" "not the one that typed /finish" "stale copy, the start refused by its own lock check: refused"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sv state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sv" rev-parse HEAD) $(git -C "$T/wt-sv" rev-parse --verify --quiet "refs/heads/$BR-sv-stale-${TSV1:0:7}")" "$TSV1 " "  its HEAD never moved and no backup branch written"
+# this host's own put, its worktree amended after the put (diverged, not pushed): work made here, never a stale copy
+TSO1=$(mkbranch so)
+git -C "$T/repo" worktree add -q "$T/wt-so" "$BR-so" 2>/dev/null
+fin so "$TSO1" "$RIGHTS_B" "${QB2[@]}" > /dev/null
+(cd "$T/wt-so" && echo amended > f-so && git add f-so && git commit -q --amend -m "build so, amended after the put")
+TSO2=$(git -C "$T/wt-so" rev-parse HEAD)
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSO=$(qget repo--so job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSO" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-so" --repo "$T/repo" --finish --from-queue fleet:repo--so > "$T/out" 2>&1
+has "$T/out" "its worktree here is at ${TSO2:0:7}, apart from origin's ${TSO1:0:7}" "this host's own put, amended after it: refused, the newer work never set aside"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(git -C "$T/wt-so" rev-parse HEAD) $(git -C "$T/wt-so" rev-parse --verify --quiet "refs/heads/$BR-so-stale-${TSO2:0:7}")" "none $TSO2 " \
+  "  not started, its HEAD untouched and no backup branch written"
+# a worktree ahead of the queued tip whose history walk hits a missing object (merge-base exits 1/128 on stderr):
+# never classed as diverged, refused with "could not judge <head7> against <tip7>" (round 3 verifier, probe3)
+TSX0=$(mkbranch sx)
+git -C "$T/repo" worktree add -q "$T/wt-sx" "$BR-sx" 2>/dev/null
+(cd "$T/wt-sx" && echo mid > f-sx1 && git add f-sx1 && git -c gc.auto=0 commit -qm "mid sx")
+TSX1=$(git -C "$T/wt-sx" rev-parse HEAD)
+(cd "$T/wt-sx" && echo head > f-sx2 && git add f-sx2 && git -c gc.auto=0 commit -qm "head sx")
+TSX2=$(git -C "$T/wt-sx" rev-parse HEAD)
+GOBJ="$(git -C "$T/wt-sx" rev-parse --path-format=absolute --git-common-dir)/objects/${TSX1:0:2}/${TSX1:2}"
+chmod u+w "$GOBJ" && mv "$GOBJ" "$T/saved-sx1"
+fin sx "$TSX0" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSX=$(qget repo--sx job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSX" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sx" --repo "$T/repo" --finish --from-queue fleet:repo--sx > "$T/out" 2>&1
+has "$T/out" "could not judge ${TSX2:0:7} against ${TSX0:0:7}; handed back to the queue" \
+  "ahead worktree with an unreadable intermediate object: refused as unjudged, never moved"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sx state)" "none queued" "  not started, handed back queued"
+check "$(git -C "$T/wt-sx" rev-parse HEAD) $(git -C "$T/wt-sx" rev-parse --verify --quiet "refs/heads/$BR-sx-stale-${TSX2:0:7}")" "$TSX2 " \
+  "  its HEAD untouched and no backup branch written"
+check "$(python3 - "$B/autofinish-run" "$T/wt-sx" "$TSX0" "$BR-sx" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+m = SourceFileLoader("afr_sx", sys.argv[1]).load_module()
+print(m.stale_move(m.Tree(sys.argv[2]), sys.argv[3], sys.argv[4]))
+PY
+)" "could not judge ${TSX2:0:7} against ${TSX0:0:7}" "  stale_move's own re-check refuses an unreadable history walk too"
+mv "$T/saved-sx1" "$GOBJ"
+# exit 0 proves ancestry whatever git warns: a ref named after a sha ("refname … is ambiguous" on stderr) must not
+# turn a behind worktree into "could not judge" (main fast-forwarded it; the landing's round 5). A clone of its own
+git clone -q "$T/wt-sx" "$T/amb-sx" && git -C "$T/amb-sx" tag "$TSX0" "$TSX0"
+check "$(python3 - "$B/autofinish-run" "$T/amb-sx" "$TSX0" "$TSX2" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+m = SourceFileLoader("afr_amb", sys.argv[1]).load_module()
+print(m.ancestor_clean(sys.argv[2], sys.argv[3], sys.argv[4]))
+PY
+)" "True" "ancestor_clean: a clean exit 0 that warns of an ambiguous refname still reads as an ancestor"
+# stale_move runs past refusal(): a stale copy whose queued tip already stopped here is refused without moving the tree
+TSF1=$(mkbranch sf)
+git -C "$T/repo" worktree add -q "$T/wt-sf" "$BR-sf" 2>/dev/null
+(cd "$T/peer-st" && git checkout -q -B "$BR-sf" origin/main && echo rebased > f-sf && git add f-sf && git commit -qm "rebased sf" && git push -qf origin "$BR-sf" 2>/dev/null)
+TSF2=$(git -C "$T/peer-st" rev-parse HEAD)
+GSF=$(git -C "$T/wt-sf" rev-parse --absolute-git-dir); mkdir -p "$GSF/claude"
+python3 - "$GSF/claude/autofinish.json" "$TSF2" <<'PY'
+import json, sys
+json.dump({"started": "2026-11-06T10:00:00-08:00", "session": "s-sf-stop", "tip": sys.argv[2], "by": "sweep",
+           "rule": "A", "ended": "2026-11-06T10:15:00-08:00", "outcome": "stopped", "gate": "G4"}, open(sys.argv[1], "w"))
+PY
+fin sf "$TSF2" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSF=$(qget repo--sf job)
+rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSF" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  "$B/dispatch" "$BR-sf" --repo "$T/repo" --finish --from-queue fleet:repo--sf > "$T/out" 2>&1
+has "$T/out" "no retry on the same tip" "stale copy, queued tip already stopped here: refusal() runs before stale_move"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--sf state outcome)" "none ended failed" \
+  "  not started, tombstoned failed"
+check "$(git -C "$T/wt-sf" rev-parse HEAD) $(git -C "$T/wt-sf" rev-parse --verify --quiet "refs/heads/$BR-sf-stale-${TSF1:0:7}")" "$TSF1 " \
+  "  its HEAD never moved and no backup branch written"
+
 echo "autofinish-run's put: no state, lock or waiter on the putting host"
 qreset
 TU=$(mkbranch u)
@@ -345,12 +717,49 @@ DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by typed --merge --session s-caller > "$T/out" 2>&1; check "$?" "0" "a typed /finish with a queue home: exit 0"
 has "$T/out" "queued: fleet:repo--u (a finish of ${TU:0:7})" "  said as queued, the window named"
 check "$(qget repo--u kind state prefer tip)" "finish queued laptop $TU" "  one fleet entry, preferring this host, at this tip"
-check "$(qget repo--u finish)" '{"by": "typed", "from": "laptop", "hold": false, "merge": true, "rule": "C"}' "  carrying the typed yes to merge"
+check "$(qget repo--u finish)" '{"by": "typed", "from": "laptop", "hold": false, "merge": true, "origin_has_tip": true, "rule": "C"}' "  carrying the typed yes to merge, and that origin held its tip"
+# finish-gone-branch: a put whose push failed never says origin held its tip, so a claim hands origin's no back
+TPF=$(mkbranch pf)
+git --git-dir="$T/origin.git" update-ref -d "refs/heads/$BR-pf"
+git -C "$T/repo" worktree add -q "$T/wt-pf" "$BR-pf" 2>/dev/null
+mkdir -p "$T/nopush-git"
+# only the branch's own push fails: the queue store's write to its own ref still goes through
+printf '#!/bin/sh\nfor a; do case "$a" in *:refs/heads/%s) echo "fatal: unable to access origin" >&2; exit 128 ;; esac; done\nexec "%s" "$@"\n' \
+  "$BR-pf" "$(command -v git)" > "$T/nopush-git/git"; chmod +x "$T/nopush-git/git"
+PATH="$T/nopush-git:$PATH" DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  "$B/autofinish-run" "$T/wt-pf" --by typed --session s-caller > "$T/out" 2>&1
+has "$T/out" "the push failed" "a put whose push failed: said"
+check "$(qget repo--pf finish | python3 -c 'import json,sys; print("origin_has_tip" in json.load(sys.stdin))')" "False" \
+  "  its rights never say origin held the tip"
 check "$(ls "$GU/claude/" 2>/dev/null | grep -cE '^(autofinish\.json|owner\.json|autofinish-waiter\.json)$')" "0" "  and nothing of a run written here: no state, no lock, no waiter"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by sweep --rule A > "$T/out" 2>&1; check "$?" "0" "a second start of that tip while it waits: the finish in hand (exit 0), never a second"
 has "$T/out" "queued already (by typed)" "  its rights kept: a sweep's put never lowers a person's yes"
 check "$(qget repo--u finish | python3 -c 'import json,sys; print(json.load(sys.stdin)["merge"])')" "True" "  the entry still carries the merge"
+
+echo "finish specs with an explicit priority return JSON without raising an existing finish"
+cat > "$T/spec-dispatch" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FINISH_SPEC_CALLS"
+exit 99
+SH
+chmod +x "$T/spec-dispatch"
+SPEC_FORCE="$HL/Caches/run-seed/force"; mkdir -p "$SPEC_FORCE"
+for spec_priority in high force; do
+  : > "$SPEC_FORCE/s-spec"
+  spec_before=$("${QGIT[@]}" rev-parse refs/regatta/queue)
+  DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s-spec \
+    AUTOFINISH_DISPATCH="$T/spec-dispatch" FINISH_SPEC_CALLS="$T/spec.calls" \
+    "$B/autofinish-run" "$T/wt-u" --by typed --priority "$spec_priority" --finish-spec > "$T/spec.json" 2> "$T/spec.err"
+  check "$?" "0" "--finish-spec --priority $spec_priority: exit 0"
+  check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["tip"], d["finish"]["by"], d["origin_has_tip"], d["meta"]["priority"])' "$T/spec.json")" \
+    "$TU typed True $spec_priority" "  $spec_priority: stdout is the finish spec JSON, retaining its priority"
+  check "$("${QGIT[@]}" rev-parse refs/regatta/queue)" "$spec_before" "  $spec_priority: the queued finish is unchanged"
+  check "$([ -f "$T/spec.calls" ] && echo called || echo none)" "none" "  $spec_priority: dispatch never runs, including --claim"
+  check "$([ -f "$SPEC_FORCE/s-spec" ] && echo kept || echo spent)" "kept" "  $spec_priority: the caller's force mark is kept"
+done
+rm -f "$SPEC_FORCE/s-spec"
+
 TS=$(mkbranch s)
 fin s "$TS" "$RIGHTS" "${QL2[@]}" > /dev/null
 fin s "$TS" '{"by": "typed", "rule": "C", "merge": true, "from": "laptop"}' "${QL2[@]}" > "$T/out"; check "$?" "0" "a person's /finish --merge on a tip the sweep queued: taken"
@@ -364,26 +773,36 @@ echo "  a ladder pin on a host that cannot claim a finish goes to the fleet (pri
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1; check "$?" "0" "  a handed landing on a Mac: --dry exit 0"
 has "$T/out" "pinned here: a --by handed launch is judged by this host's plans" "  pinned to the Mac that judges it, as before"
-echo "laptop:-finish-queue" > "$REGATTA_CONFIG/wharf-runs/features"
+FRB=0123456789abcdef0123456789abcdef01234567
+HANDOVER_FIX_ROUND=$FRB DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1
+has "$T/out" "\"fix_round\": \"$FRB\"" "  a fix round's hand-over carries its brief's blob (HANDOVER_FIX_ROUND) in the rights (framework-overhead S11)"
+HANDOVER_FIX_ROUND=1 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1
+hasnt "$T/out" "fix_round" "  …a word that is no blob: none"
+HANDOVER_FIX_ROUND=$FRB DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  "$B/autofinish-run" "$T/wt-u" --by typed --dry > "$T/out" 2>&1
+hasnt "$T/out" "fix_round" "  …a typed launch never does, whatever the env says"
+echo "laptop:-finish-queue" > "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1; check "$?" "0" "  the same on a disabled Mac: --dry exit 0"
 has "$T/out" "not pinned here (a --by handed launch is judged by this host's plans (mode ask holds it)): this host cannot claim a finish" "  said why it is not pinned"
 has "$T/out" "any host with room claims it, this one first" "  put for any host, this one preferred"
 hasnt "$T/out" "--pin laptop" "  no --pin in the put"
-echo "laptop: finish-queue" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "laptop: finish-queue" > "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --dry > "$T/out" 2>&1
 has "$T/out" "pinned here: a --by handed launch" "  with a finish-queue feature line: pinned here"
-echo "laptop:finish-queue,-finish-queue" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "laptop:finish-queue,-finish-queue" > "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --on here --dry > "$T/out" 2>&1
 has "$T/out" "pinned here: --on here" "  a typed --on here stays pinned even on a disabled host"
-rm -f "$REGATTA_CONFIG/wharf-runs/features"
+rm -f "$(cfg_own wharf-runs/features)"
 DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
   "$B/autofinish-run" "$T/wt-u" --by handed --on here --dry > "$T/out" 2>&1
 has "$T/out" "pinned here: --on here" "  …and with no feature line too (the caller's word: it waits unclaimed, as before)"
 echo "  a ladder hold on a host that cannot claim a finish rides in the rights: held, never a merge"
-echo "laptop:-finish-queue" > "$REGATTA_CONFIG/wharf-runs/features"
+echo "laptop:-finish-queue" > "$(cfg_own wharf-runs/features)"
 mkbranch lh > /dev/null
 git -C "$T/repo" checkout -q "$BR-lh"; printf 'a\000b' > "$T/repo/blob.bin"; git -C "$T/repo" add blob.bin
 git -C "$T/repo" commit -qm "a binary"; git -C "$T/repo" push -q origin "$BR-lh" 2>/dev/null; git -C "$T/repo" checkout -q main
@@ -393,7 +812,103 @@ DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
 has "$T/out" "this host cannot claim a finish (no finish-queue), so any host with room takes it, held at a ready PR" "  said as held, not pinned"
 has "$T/out" '"hold": true, "merge": false' "  the put's rights hold it and carry no merge"
 hasnt "$T/out" "--pin laptop" "  no --pin in the put"
-rm -f "$REGATTA_CONFIG/wharf-runs/features"
+echo "  a home that refuses the write on a -finish-queue host: the queue's own tries (S14), then exit 3 with the put line, never a start here"
+echo laptop > "$(cfg_own wharf-runs/host)"
+echo "laptop:chrome,-finish-queue" > "$(cfg_own wharf-runs/features)"
+cat > "$T/dispatch-qf-or-start" <<EOF
+#!/bin/bash
+if [ "\$1" = --queue-finish ]; then
+  echo put >> "$T/puts"
+  exec "$B/dispatch" "\$@"
+fi
+exec "$T/dispatch-start" "\$@"
+EOF
+chmod +x "$T/dispatch-qf-or-start"
+cat > "$T/queue.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+echo push >> "$T/pushes"
+exit 1
+EOF
+chmod +x "$T/queue.git/hooks/pre-receive"
+: > "$T/pushes"; : > "$T/puts"; rm -f "$T/start.args"
+GLH=$(git -C "$T/wt-lh" rev-parse --absolute-git-dir)
+TLH=$(git -C "$T/wt-lh" rev-parse HEAD)
+RLH_REPO=$(cd "$T/repo" && pwd -P); RLH_WT=$(cd "$T/wt-lh" && pwd -P)
+DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller AUTOFINISH_DISPATCH="$T/dispatch-qf-or-start" \
+  "$B/autofinish-run" "$T/wt-lh" --priority high > "$T/out" 2>&1; check "$?" "3" "  a home that refuses the write on a -finish-queue host: exit 3"
+check "$(wc -l < "$T/puts" | tr -d ' '):$(wc -l < "$T/pushes" | tr -d ' ')" "1:3" "  one put, the queue's own three tries; no second put past its exit 6"
+check "$([ -f "$T/start.args" ] && echo started || echo none):$(ls "$GLH/claude/" 2>/dev/null | grep -cE '^(autofinish\.json|owner\.json|autofinish-waiter\.json)$'):$(qget repo--lh state)" \
+  "none:0:" "  starts nothing here and writes no state, lock, waiter or queue entry"
+has "$T/out" "not queued" "  names the queue's refusal"
+has "$T/out" "this host cannot claim a finish (no finish-queue), and the queue did not take it" "  says why, the host fact first"
+has "$T/out" "run again: $B/dispatch --queue-finish --repo $RLH_REPO --branch $BR-lh --tip $TLH --finish '{\"by\": \"override\", \"from\": \"laptop\", \"hold\": false, \"merge\": false, \"origin_has_tip\": true, \"rule\": \"C\"}' --priority high --cwd $RLH_WT --prefer laptop" \
+  "  and prints the retry put line"
+hasnt "$T/out" "starting it here, as before the queue" "  never falls back to start_here"
+echo "  a put the queue alone could not take (exit 1) on a -finish-queue host: no second put, exit 3, never a start here"
+: > "$T/puts"; rm -f "$T/start.args"
+cat > "$T/dispatch-qf-no-home" <<EOF
+#!/bin/bash
+if [ "\$1" = --queue-finish ]; then echo put >> "$T/puts"; echo "dispatch: --queue-finish: no queue home here"; exit 1; fi
+exec "$T/dispatch-start" "\$@"
+EOF
+chmod +x "$T/dispatch-qf-no-home"
+DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller AUTOFINISH_DISPATCH="$T/dispatch-qf-no-home" \
+  "$B/autofinish-run" "$T/wt-lh" --priority high > "$T/out" 2>&1; check "$?" "3" "  exit 3"
+check "$(wc -l < "$T/puts" | tr -d ' '):$([ -f "$T/start.args" ] && echo started || echo none)" "1:none" "  one put, nothing started"
+has "$T/out" "no queue home here" "  the queue's word kept"
+has "$T/out" "run again: $B/dispatch --queue-finish" "  and the put line"
+echo "  a host that does run finishes keeps the fallback"
+cat > "$T/queue.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+echo push >> "$T/pushes"
+exit 1
+EOF
+chmod +x "$T/queue.git/hooks/pre-receive"
+: > "$T/pushes"; : > "$T/puts"; rm -f "$T/start.args" "$(cfg_own wharf-runs/features)"
+DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller AUTOFINISH_DISPATCH="$T/dispatch-qf-or-start" \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/autofinish-run" "$T/wt-lh" --priority high > "$T/out" 2>&1; check "$?" "0" "  a host that does run finishes keeps today's fallback: exit 0"
+check "$(wc -l < "$T/puts" | tr -d ' '):$(wc -l < "$T/pushes" | tr -d ' ')" "1:3" "  one put (the queue's own tries), then fell back"
+has "$T/out" "starting it here, as before the queue" "  said as starting here"
+check "$([ -f "$T/start.args" ] && echo started || echo none)" "started" "  and started here"
+rm -f "$T/pushes" "$T/puts" "$T/start.args"; rm -rf "$GLH/claude"
+cat > "$T/dispatch-qf-moves-origin" <<EOF
+#!/bin/bash
+if [ "\$1" = --queue-finish ]; then
+  p=\$(git -C "$T/origin.git" rev-parse "refs/heads/$BR-lh")
+  c=\$(git -C "$T/origin.git" -c user.name=t -c user.email=t@t commit-tree "\$p^{tree}" -p "\$p" -m "moved while put ran")
+  git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "\$c"
+  echo "queue home refused write"; exit 6
+fi
+exec "$T/dispatch-start" "\$@"
+EOF
+chmod +x "$T/dispatch-qf-moves-origin"
+DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller AUTOFINISH_DISPATCH="$T/dispatch-qf-moves-origin" \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/autofinish-run" "$T/wt-lh" --priority high > "$T/out" 2>&1; check "$?" "6" "  fallback after failed put, origin moved meanwhile (finish-stale-tip (e)): exit 6, nothing started"
+has "$T/out" "moved on to" "    saying origin moved on"
+check "$([ -f "$T/start.args" ] && echo started || echo none):$(ls "$GLH/claude/" 2>/dev/null | grep -c '^autofinish\.json$')" "none:0" "    no start here and no state written"
+git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "$TLH"
+cat > "$T/dispatch-qf-moves-origin-slow" <<EOF
+#!/bin/bash
+if [ "\$1" = --queue-finish ]; then
+  p=\$(git -C "$T/origin.git" rev-parse "refs/heads/$BR-lh")
+  c=\$(git -C "$T/origin.git" -c user.name=t -c user.email=t@t commit-tree "\$p^{tree}" -p "\$p" -m "moved while slow put ran")
+  git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "\$c"
+  sleep 7
+  echo "queue home refused write"; exit 6
+fi
+exec "$T/dispatch-start" "\$@"
+EOF
+chmod +x "$T/dispatch-qf-moves-origin-slow"
+AUTOFINISH_SEND_BUDGET=16 DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  AUTOFINISH_DISPATCH="$T/dispatch-qf-moves-origin-slow" AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/autofinish-run" "$T/wt-lh" --by typed --rule C > "$T/out" 2>&1; check "$?" "6" "  slow failing put leaving < 3 s of check budget still reads origin strictly on fallback: exit 6"
+has "$T/out" "origin's $BR-lh is at" "    origin read ran past STAY_RESERVE and caught the move"
+check "$([ -f "$T/start.args" ] && echo started || echo none):$(ls "$GLH/claude/" 2>/dev/null | grep -c '^autofinish\.json$')" "none:0" "    never started on the stale tip"
+git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "$TLH"
+rm -f "$T/queue.git/hooks/pre-receive" "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/host)" "$T/pushes" "$T/puts" "$T/start.args"
+rm -rf "$GLH/claude"
 
 echo "  claimed on its own host past the handover (OWN_FRESH_S), the panel that typed it holding the lock: its session is no refusal"
 python3 - "$GU/claude" <<'PY'
@@ -420,6 +935,19 @@ DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller AUT
   "$B/autofinish-run" "$T/wt-u" --by typed --rule C > "$T/out" 2>&1; check "$?" "0" "a put the queue cannot confirm (exit 5): exit 0, never a refusal cold_prompt reads as not started"
 has "$T/out" "not confirmed: the queue could not say whether the finish was put (exit 5)" "  saying so, and where to read it"
 qreset
+# finish-stale-tip (f): a pinned finish claimed on its own host after origin moved past its tip is refused at tip_gate
+AUTOFINISH_HOST=laptop DISPATCH_HOST=laptop DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true CLAUDE_CODE_SESSION_ID=s-caller \
+  "$B/autofinish-run" "$T/wt-lh" --on here > "$T/out" 2>&1; check "$?" "0" "pinned finish queued at cap 0 (finish-stale-tip (f))"
+PLH_MOVED=$(git -C "$T/origin.git" -c user.name=t -c user.email=t@t commit-tree "$TLH^{tree}" -p "$TLH" -m "moved while queued")
+git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "$PLH_MOVED"
+python3 "$QB" claim "${QL2[@]}" > /dev/null; JLH=$(qget repo--lh job)
+rm -f "$T/start.args"
+AUTOFINISH_HOST=laptop DISPATCH_HOST=laptop AUTOFINISH_OWN_FRESH_S=0 DISPATCH_LABEL="$JLH" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/dispatch" "$BR-lh" --repo "$T/repo" --finish --from-queue fleet:repo--lh > "$T/out" 2>&1; check "$?" "0" "  pinned claim job runs"
+has "$T/out" "moved on to ${PLH_MOVED:0:7}, past the tip ${TLH:0:7}" "  tip_gate catches origin's move on the pinned local worktree"
+check "$([ -f "$T/start.args" ] && echo started || echo none) $(qget repo--lh state outcome)" "none ended failed" "  failed, nothing started"
+git -C "$T/origin.git" update-ref "refs/heads/$BR-lh" "$TLH"
+qreset; rm -rf "$GLH/claude"
 TX=$(mkbranch x); git -C "$T/repo" checkout -q "$BR-x"; echo more > "$T/repo/f-x2"; git -C "$T/repo" add f-x2
 git -C "$T/repo" commit -qm "more x"; TX2=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" checkout -q main
 fin x "$TX" "$RIGHTS_B" --by s-held --host buildbox --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
@@ -601,7 +1129,7 @@ DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true \
 has "$T/out" "queued: fleet:repo--n (a finish of ${TN:0:7})" "  queued past the stop's tombstone of its own tip"
 has "$T/out" "pinned here (a --by lander start is this host's road, its caps in this host's lander.json)" "  pinned here, as a hand-over is"
 check "$(qget repo--n kind state host tip)" "finish queued laptop $TN" "  one fleet entry, pinned to the putting host"
-check "$(qget repo--n finish)" '{"by": "lander", "from": "laptop", "hold": false, "merge": false, "road": "login", "rule": "C"}' \
+check "$(qget repo--n finish)" '{"by": "lander", "from": "laptop", "hold": false, "merge": false, "origin_has_tip": true, "road": "login", "rule": "C"}' \
   "  its rights: by lander, the road, no merge"
 check "$(python3 "$T/spend.py" "$B/autofinish-run" "$T/wt-n" show | cut -d' ' -f1)" "0" "  the put spends nothing: the claim's start does"
 python3 "$QB" claim "${QB2[@]}" > /dev/null
@@ -681,9 +1209,9 @@ check "$(qget repo--lm finish)" '{"by": "lander", "from": "", "hold": false, "la
 
 echo "finish ceiling: direct picks, cached retries and dispatch auto/bound starts"
 qreset
-echo off > "$REGATTA_CONFIG/wharf-runs/queue-repo"
-export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false
-printf 'acct-queue:97\n' > "$REGATTA_CONFIG/lighthouse/week-max-finish"
+echo off > "$(cfg_own wharf-runs/queue-repo)"
+export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false ACCOUNT_LOGINS="$T/finish-logins.json"
+printf 'acct-queue:97\n' > "$(cfg_own lighthouse/week-max-finish)"
 cat > "$T/finish-picks.py" <<'PY'
 import subprocess, sys, types
 from importlib.machinery import SourceFileLoader
@@ -740,6 +1268,7 @@ from importlib.machinery import SourceFileLoader
 
 sys.dont_write_bytecode = True
 bin, repo, scratch = map(Path, sys.argv[1:4])
+sys.path.insert(0, str(bin))  # dispatch supplies this sibling-module path through PYTHONPATH
 registry = json.loads(Path(os.environ["ACCOUNTS_FILE"]).read_text())
 registry["accounts"][0]["primary"] = False  # the primary's separate pace gate is not this login's rule
 registry["accounts"][0]["rules"]["overdraw"] = False  # a lifted build reads tight, and this asks of the ceiling alone
@@ -766,7 +1295,7 @@ transcripts.mkdir(parents=True, exist_ok=True)
 (transcripts / "preflight.jsonl").write_text(json.dumps({"type": "assistant", "message": {
     "model": "opus", "content": [{"type": "text", "text": common.HANDOVER_LINE}]}}, separators=(",", ":")) + "\n")
 source = (bin / "dispatch").read_text()
-gate = source.split('  why=$(python3 - "$state" "$here" "$branch" "$repo" "$core" "$m"', 1)[1]
+gate = source.split('python3 - "$state" "$here" "$branch" "$repo" "$core" "$m"', 1)[1]
 gate = gate.split("\n", 1)[1].split("\nPY\n", 1)[0]
 for by in ("handed", "yolo"):
     # dispatch passes the worktree and keel's path after --by: the handed judge reads the build's facts there
@@ -787,7 +1316,7 @@ tick.run_cap = lambda s: None
 for action in ("relaunch", "retry"):
     stall = {"action": action, "key": ["preflight", action], "worktree": str(repo), "depth": 1,
              "host": tick.helmlib.host(), "dispatch": {"repo": str(repo)}}
-    memory = tick.Memory([dict(stall, t=1)])
+    memory = tick.Memory([dict(stall, action="seen", t=1)])
     print("tick %s: %s" % (action, tick.decide(stall, memory, 10000, "armed")["action"]))
 PY
 python3 "$T/finish-preflight.py" "$B" "$T/repo" "$T" > "$T/out" 2>&1
@@ -805,7 +1334,7 @@ has "$T/out" "tick retry: refused" "Helm's build retry keeps the normal ceiling"
 echo "queue-entry-vanish: every departure is audited by the store, including the sweep and outbox replay"
 qreset
 # The finish ceiling case above turned the queue home off; this case needs it on.
-echo "$T/queue.git" > "$REGATTA_CONFIG/wharf-runs/queue-repo"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 export ACCOUNTS_FILE="$T/no-accounts.json"; unset ACCOUNT_CLAUDE DISPATCH_CLAUDE
 cat > "$T/departures.py" <<'PY'
 import argparse, importlib.machinery, json, sys, types
@@ -817,7 +1346,7 @@ q.kick_hold = lambda *a: None
 q.drain_land = lambda *a: []
 q.kl = lambda: types.SimpleNamespace(watchdog=lambda *a: None)
 q.claim = lambda *a: []
-q.poll_tend = q.words_tend = lambda *a: None
+q.poll_tend = q.words_tend = lambda *a, **k: None
 q.eligibility = lambda *a, **k: None
 q.tomb_line = lambda *a: None
 q.tomb_spent = lambda *a: True
@@ -843,7 +1372,7 @@ def audited(store, key, action, why):
                and e.get("id") == rows[-1]["id"] and e.get("commit") == rows[-1]["commit"] for e in events())
 
 for store in (q.Fleet(url), q.Local("departures")):
-    q.stores = lambda: [store]
+    q.stores = lambda *a, **k: [store]
     key = "repo--vanish"
     qid = store.name + ":" + key
     old = entry(key, id="old-finish", kind="finish", state="ended", session="s-finish", tip="1" * 40,
@@ -856,7 +1385,7 @@ for store in (q.Fleet(url), q.Local("departures")):
     assert store.do([expired], "stale sweep", defer=False) == ["moved"]
     q.cmd_finished(argparse.Namespace(qid=qid, session="s-finish", outcome="never-started", gate="refused", pr=None, line=None), ctx)
     q.cmd_branch_word(argparse.Namespace(repo=repo, branch=build["branch"], verb="ended", session="s-old-build"), ctx)
-    q.records = lambda: [dict(queue=qid, session="s-old-build", repo=repo, branch=build["branch"], started=1, ended=2)]
+    q.records = lambda strict=False, since=None: [dict(queue=qid, session="s-old-build", repo=repo, branch=build["branch"], started=1, ended=2)]
     q.cmd_sweep(ctx, ctx)
     assert store.entries()[key] == build
     print("  ok   %s: a pinned build replaces a G4 finish tombstone and survives old outcomes, end words and sweeps" % store.name)
@@ -879,7 +1408,7 @@ for store in (q.Fleet(url), q.Local("departures")):
         rec = dict(queue=store.name + ":" + k, session=live["session"], repo=repo, branch=live["branch"], started=q.now())
         if ended:
             rec["ended"] = q.now()
-        q.records = lambda: [rec]
+        q.records = lambda strict=False, since=None: [rec]
         q.cmd_sweep(ctx, ctx)
         assert k not in store.entries()
         audited(store, k, "removed", "its run ended" if ended else "no end recorded")
@@ -887,7 +1416,7 @@ for store in (q.Fleet(url), q.Local("departures")):
 
     k = "repo--expire"
     put(store, dict(old, key=k, id=k))
-    q.records = lambda: []
+    q.records = lambda strict=False, since=None: []
     q.cmd_sweep(ctx, ctx)
     assert k not in store.entries()
     audited(store, k, "removed", "tombstone expired")
@@ -996,6 +1525,555 @@ PY
 python3 "$T/departures.py" "$QB" "$T/queue.git" "$T/repo" "$T/launchctl" > "$T/out" 2>&1
 check "$?" "0" "departure audit and stale cleanup regressions"
 cat "$T/out"
+
+echo "Argon's finish travels to an owner's row with its evidence"
+qreset
+TV=$(mkbranch vendor)
+git -C "$T/repo" worktree add -q "$T/wt-vendor" "$BR-vendor" 2>/dev/null
+python3 - "$T/vendor.json" "$BR-vendor" "$TV" "$T/repo" <<'PY'
+import json,sys
+path,branch,tip,repo=sys.argv[1:]
+run={"mode":"vendor","agent":"antigravity","session":"argon-build","started":1,"ended":2,
+     "outcome":"clean","branch":branch,"tip":tip,"repo":repo}
+review={"agent":"antigravity","session":"argon-build","ended":2,"outcome":"clean","branch":branch,"tip":tip,
+        "project":"repo","rounds":[{"found":0,"check":"green","reviewers":["antigravity"],"findings":"a.py:1 — [S2] build finding"}]}
+json.dump({"run":run,"review":review,"gates":[{"branch":branch,"project":"repo","phase":"build","head":tip,"ts":"2026-11-05T00:00:00+00:00"}]},open(path,"w"))
+PY
+fin vendor "$TV" '{"by":"handed","rule":"C","from":"buildbox"}' "${QB2[@]}" --build-record "$T/vendor.json" > "$T/out"
+check "$?" "0" "an Argon hand-over puts its finish with evidence"
+check "$(qget repo--vendor host prefer)" " " "the entry has no ladder pin or builder preference"
+printf 'agy\n' > "$(cfg_own wharf-runs/only)"
+python3 "$QB" claim "${QB2[@]}" > "$T/out" 2>&1
+check "$(qget repo--vendor state)" "queued" "a builder host cannot claim the finish on Darwin either"
+rm -f "$(cfg_own wharf-runs/only)"
+export AUTOFINISH_STATE_DIR="$T/af-state"
+mkdir -p "$T/af-state"
+rm -f "$T/af-state/landings"
+python3 "$QB" claim "${QL2[@]}" > "$T/out" 2>&1
+check "$(qget repo--vendor state)" "queued" "an owner Mac with landings disarmed does not claim a handed finish"
+"${QGIT[@]}" show "refs/regatta/queue:queue/repo--vendor.json" > "$T/vendor-entry.json"
+elig() { DISPATCH_HOST=laptop python3 - "$QB" "$T/vendor-entry.json" "$1" "${2:-laptop}" <<'PY'
+import importlib.machinery, json, sys
+q = importlib.machinery.SourceFileLoader("fq_elig", sys.argv[1]).load_module()
+e = json.load(open(sys.argv[2]))
+if sys.argv[3]:
+    e["finish"] = dict(e.get("finish") or {}, by=sys.argv[3])
+print(q.eligibility(e, sys.argv[4]) or "eligible")
+PY
+}
+elig '' > "$T/elig-handed"; elig yolo > "$T/elig-yolo"; elig '' buildbox > "$T/elig-other"
+has "$T/elig-handed" "landing switch is off here" "  eligibility() names the switch, so the sweep's unclaimed card can (S5's landing review)"
+has "$T/elig-yolo" "autofinish disarmed here" "  a yolo finish on a disarmed host: eligibility() names it too"
+printf '{"by":"test","ts":"2026-11-05T00:00:00Z"}\n' > "$T/af-state/landings"
+elig '' buildbox > "$T/elig-other-armed"
+check "$( [ -s "$T/elig-other" ] && cmp -s "$T/elig-other" "$T/elig-other-armed" && echo same)" "same" \
+  "  another host's verdict never reads this host's switch: the same, non-empty, with it off and on (round 3)"
+python3 "$QB" claim "${QL2[@]}" > "$T/out" 2>&1
+check "$(claimed_by vendor)" "claimed laptop" "the owner's row claims the Argon finish once landings are armed"
+JV=$(qget repo--vendor job)
+export BUILD_REVIEW_LOG="$T/owner-log/build-review.jsonl" REVIEW_GATE_LOG="$T/owner-log/review-gate.jsonl"
+DISPATCH_LABEL="$JV" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/dispatch" "$BR-vendor" --repo "$T/repo" --finish --from-queue fleet:repo--vendor > "$T/out" 2>&1
+check "$?" "0" "the owner's claim starts its Claude finish"
+has "$T/start.args" "/finish $BR-vendor --unattended --from=buildbox" "the finish keeps the builder's source and judges the owner's ladder"
+check "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["agent"])' "$BUILD_REVIEW_LOG")" "antigravity" "the owner has the vendor review record"
+has "$REVIEW_GATE_LOG" '"phase": "build"' "and the build's gate rows"
+out=$("$B/build-review" covers "$T/wt-vendor" --base origin/main 2>&1)
+check "$?" "1" "vendor evidence gets no review credit by default"
+case "$out" in *"full Claude review"*) echo "  ok   the owner's finish owes its full Claude review";; *) echo "  FAIL missing vendor review policy: $out"; fails=$((fails+1));; esac
+python3 "$QB" started fleet:repo--vendor --label "$JV" --session owner-finish "${QL2[@]}" > /dev/null
+python3 "$QB" finished fleet:repo--vendor --session owner-finish --outcome launched "${QL2[@]}" > /dev/null
+check "$(qget repo--vendor state outcome ran_on)" "ended launched laptop" "the simulated landing ends on the owner's row"
+unset BUILD_REVIEW_LOG REVIEW_GATE_LOG AUTOFINISH_STATE_DIR
+python3 - "$B" "$T/wt-vendor" "$BR-vendor" "$TV" "$T/repo" <<'PY' > "$T/out"
+import importlib.machinery, json, os, sys
+from unittest.mock import patch
+b, wt, branch, tip, repo = sys.argv[1:]
+sys.path.insert(0, b)
+af = importlib.machinery.SourceFileLoader("af_vendor_q", os.path.join(b, "autofinish-run")).load_module()
+calls = []
+argv = ["fleet:repo--v2", "--branch", branch, "--repo", repo]
+def fake_mine(by_val):
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0,
+           "finish": {"by": by_val, "rule": "M" if by_val == "yolo" else "C", "from": "buildbox"},
+           "build_record": {"run": {}}}
+    def qw(*args):
+        calls.append(args)
+        return (0, json.dumps(row), "") if args[0] == "mine" else (0, "", "")
+    return qw
+with patch.object(af, "queue_word", side_effect=fake_mine("handed")), \
+        patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.dict(os.environ, DISPATCH_LABEL="job-v2"):
+    af.queued_main(argv)
+assert calls[-1][0] == "refused", calls
+calls.clear()
+with patch.object(af, "queue_word", side_effect=fake_mine("yolo")):
+    with patch.object(af.common, "autofinish_armed", return_value=None), patch.dict(os.environ, DISPATCH_LABEL="job-v2"):
+        af.queued_main(argv)
+    assert calls[-1][0] == "refused", calls
+    calls.clear()
+    with patch.object(af.common, "autofinish_armed", return_value={"by": "test", "ts": "now"}), \
+            patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.dict(os.environ, DISPATCH_LABEL="job-v2"):
+        af.queued_main(argv)
+    assert calls[-1][0] == "failed", calls
+    calls.clear()
+    import vendorhandover
+    with patch.object(af.common, "autofinish_armed", return_value={"by": "test", "ts": "now"}), \
+            patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(vendorhandover, "receive", side_effect=OSError("disk full")), \
+            patch.dict(os.environ, DISPATCH_LABEL="job-v2"):
+        af.queued_main(argv)
+    assert calls[-1][0] == "refused", calls
+print("ok")
+PY
+check "$(cat "$T/out" | tail -1)" "ok" "queued_main refuses disarmed handed/yolo, fails malformed vendor evidence, and hands back OSError"
+python3 - "$B" "$T/wt-vendor" "$BR-vendor" "$TV" "$T/repo" "$T/vendor-entry.json" <<'PY' > "$T/out"
+import importlib.machinery, json, os, sys
+from unittest.mock import patch
+b, wt, branch, tip, repo, ve_path = sys.argv[1:]
+sys.path.insert(0, b)
+af = importlib.machinery.SourceFileLoader("af_skip_q", os.path.join(b, "autofinish-run")).load_module()
+seen = []
+def go(finish):
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "finish": dict(finish, **{"from": "laptop"})}
+    qw = lambda *a: (0, json.dumps(row), "") if a[0] == "mine" else (0, "", "")
+    def capture(a):
+        a._owed = os.environ.get("HANDOVER_OWED")
+        seen.append(a)
+        return 0
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=capture), \
+            patch.dict(os.environ, DISPATCH_LABEL="job-skip"):
+        af.queued_main(["fleet:repo--skip", "--branch", branch, "--repo", repo])
+go({"by": "chain", "rule": "A", "skip": ["acct-c"], "skip_until": 1900000000})
+go({"by": "sweep", "rule": "A", "skip": ["acct-c"], "skip_until": 1900000000})
+go({"by": "chain", "rule": "A"})
+assert [a.skip_login for a in seen] == [["acct-c"], [], []], [a.skip_login for a in seen]
+assert [a.skip_until for a in seen] == [1900000000, None, None], [a.skip_until for a in seen]
+go({"by": "chain", "rule": "A", "skip": ["acct-c", "acct-b"], "skip_until": 1900000000, "skip_always": ["acct-b"]})
+assert seen[-1].skip_always == ["acct-b"]
+with patch.object(af.time, "time", return_value=1900000001):
+    assert af.live_skip(seen[-1]) == ["acct-b"]
+# chain_by="handed": gated on autofinish_landings(), restores by="handed" + handover + HANDOVER_OWED on another host's claim
+dq = importlib.machinery.SourceFileLoader("dq_skip_q", os.path.join(b, "dispatch-queue")).load_module()
+mixed_rights = {"by": "chain", "rule": "A", "skip": ["acct-c", "acct-b"], "skip_until": 1900000000, "skip_always": ["acct-b"]}
+assert dq.finish_bad({"tip": tip, "finish": mixed_rights}) is None
+for bad in ([], "acct-b", ["acct-other"], [None], ["acct-b"] * 9):
+    assert "skip_always" in dq.finish_bad({"tip": tip, "finish": dict(mixed_rights, skip_always=bad)})
+assert "skip_always" in dq.finish_bad({"tip": tip, "finish": {k: v for k, v in mixed_rights.items() if k != "skip_until"}})
+entry_ch = dict(json.load(open(ve_path)), state="queued",
+                finish={"by": "chain", "chain_by": "handed", "owed": ["docs/x.md S1"], "rule": "C", "from": "buildbox", "skip": ["acct-c"]})
+with patch.dict(os.environ, DISPATCH_HOST="laptop"), patch.object(dq.common, "autofinish_landings", return_value=None):
+    assert "landing switch is off" in (dq.eligibility(entry_ch, "laptop") or ""), dq.eligibility(entry_ch, "laptop")
+    with patch.object(dq, "eligibility", return_value=None), patch.object(dq, "repo_path", return_value=dq.Path(repo)):
+        assert "landing switch is off" in (dq.claimable(entry_ch, "laptop", fleet=False) or ""), dq.claimable(entry_ch, "laptop", fleet=False)
+refused = []
+with patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "queue_word", side_effect=lambda *a: refused.append(a) or ((0, json.dumps(dict(entry_ch, put_at=0)), "") if a[0] == "mine" else (0, "", ""))), \
+        patch.dict(os.environ, DISPATCH_LABEL="job-ch"):
+    af.queued_main(["fleet:repo--ch", "--branch", branch, "--repo", repo])
+assert any(a[:2] == ("refused", "fleet:repo--ch") for a in refused), refused
+seen.clear()
+with patch.object(af.common, "autofinish_landings", return_value={"by": "t"}):
+    go({"by": "chain", "chain_by": "handed", "owed": ["docs/x.md S1"], "rule": "C", "skip": ["acct-c"]})
+assert seen[0].entry_chain_by == "handed" and seen[0]._owed == "docs/x.md S1", (seen[0], getattr(seen[0], "_owed", None))
+with patch.dict(os.environ, HANDOVER_OWED="docs/x.md S1"):
+    assert af.handover_of("handed", "chain", None, chain_handed=True) == (True, ["docs/x.md S1"])
+# A sent handed chain uses only its entry's waivers, even if an older local stop waived other stamps.
+local_stop = {"tip": "a" * 40, "by": "handed", "handover": True, "owed": ["docs/old.md S2"],
+              "ended": "2026-11-13T10:00:00+00:00", "outcome": "stopped", "gate": "no-landing"}
+def start_handover(sent, local_tip, entry_by, owed, local_by="handed"):
+    args = af.argparse.Namespace(**vars(seen[0]))
+    args.sent, args.stale_to, args.entry_chain_by = sent, None, entry_by
+    tree = af.Tree(wt)
+    resolved = []
+    def started(t, args, prev, by, via):
+        resolved.append(by)
+        return t.handover
+    with patch.object(af, "read_state", return_value=dict(local_stop, tip=local_tip, by=local_by)), \
+            patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+            patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+            patch.object(af, "refusal", return_value=None), patch.object(af, "landing", return_value=(None, None, None)), \
+            patch.object(af, "start_here", side_effect=started), \
+            patch.dict(os.environ, HANDOVER_OWED=owed):
+        result = af.start(tree, args)
+    if entry_by == "handed":
+        assert resolved == ["handed"], resolved
+    return result
+assert start_handover(True, "a" * 40, "handed", "") == (True, [])
+assert start_handover(True, "a" * 40, "handed", "docs/new.md S3") == (True, ["docs/new.md S3"])
+assert start_handover(True, tip, "handed", "") == (True, [])
+assert start_handover(False, tip, None, "") == (True, ["docs/old.md S2"])
+assert start_handover(True, "a" * 40, None, "") == (False, [])
+for local_by in ("handed", "lander"):
+    with patch.object(af, "last_stop", return_value="no-landing You've hit your 5-hour limit"), \
+            patch.object(af, "chain_spent", return_value=[]):
+        assert af.chain_refusal(af.Tree(wt), dict(local_stop, tip=tip, by=local_by), claimed=True) is None
+    assert start_handover(True, tip, "handed", "", local_by=local_by) == (True, [])
+    assert start_handover(True, tip, "handed", "docs/new.md S3", local_by=local_by) == (True, ["docs/new.md S3"])
+# Finding 3: queued_main passes --skip-hour on account/limit-wait refusals so pinned entries do not spin into queue-stuck
+ref_calls = []
+def run_refused(why_str):
+    ref_calls.clear()
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "host": "laptop",
+           "finish": {"by": "lander", "road": "limit", "rule": "C", "from": "laptop"}}
+    def qw(*a):
+        ref_calls.append(a)
+        return (0, json.dumps(row), "") if a[0] == "mine" else (0, "", "")
+    def fail_run(args_ns):
+        args_ns.refused_why = why_str
+        return 3
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=fail_run), patch.dict(os.environ, DISPATCH_LABEL="job-lim"):
+        af.queued_main(["fleet:repo--lim", "--branch", branch, "--repo", repo])
+    return ref_calls[-1]
+assert "--skip-hour" in run_refused("no account may run this now — all busy"), ref_calls
+assert "--skip-hour" in run_refused("no login has room now (busy): the limit road waits"), ref_calls
+assert "--skip-hour" not in run_refused("the worktree's lock is held by session 12345678"), ref_calls
+# Finding 4: tomb_state preserves owed, handover, hold (as str), hold_from, and keel_hold after a remote stop
+gd_v = dq.git_in(wt, "rev-parse", "--absolute-git-dir")[1]
+sf_v = dq.Path(gd_v) / "claude" / ("autofinish" + ".json")
+sf_v.parent.mkdir(parents=True, exist_ok=True)
+sf_v.write_text(json.dumps({"started": "2026-11-13T10:00:00+00:00", "session": "s-orig", "tip": tip, "by": "handed",
+                            "rule": "C", "ended": "2026-11-13T10:05:00+00:00", "outcome": "stopped", "gate": "no-landing",
+                            "hold": "mode is ask", "hold_from": "s-orig", "keel_hold": True,
+                            "handover": True, "owed": ["docs/x.md S1"]}))
+with patch.object(dq, "repo_path", return_value=dq.Path(repo)), patch.object(dq, "worktree_of", return_value=wt):
+    dq.tomb_state({"repo": "repo", "branch": branch, "tip": tip, "session": "s-peer", "outcome": "stopped",
+                   "pr": None, "gate": "no-landing", "ran_on": "buildbox",
+                   "finish": {"by": "chain", "chain_by": "handed", "rule": "C", "hold": True, "owed": ["docs/x.md S1"]}},
+                  "2026-11-13T10:20:00+00:00 stopped " + branch + " no-landing hit limit", "laptop")
+ts_v = json.loads(sf_v.read_text())
+assert (ts_v["by"], ts_v["hold"], ts_v["hold_from"], ts_v["keel_hold"], ts_v["handover"], ts_v["owed"], ts_v["host"]) == (
+    "handed", "mode is ask", "s-orig", True, True, ["docs/x.md S1"], "buildbox"), ts_v
+# A peer's stopped handed claim keeps its own waivers: an omitted or empty list waives nothing, even on the
+# same tip as an older local hand-over. Explicit lists also override the legacy continuation's local fallback.
+for finish, want in (({"by": "chain", "chain_by": "handed"}, []),
+                     ({"by": "chain", "chain_by": "handed", "owed": []}, []),
+                     ({"by": "chain", "chain_by": "handed", "owed": ["docs/new.md S3"]}, ["docs/new.md S3"]),
+                     ({"by": "handed"}, []),
+                     ({"by": "chain", "owed": []}, []),
+                     ({"by": "chain"}, ["docs/x.md S1"])):
+    sf_v.write_text(json.dumps(dict(ts_v, ended="2026-11-13T10:05:00+00:00")))
+    with patch.object(dq, "repo_path", return_value=dq.Path(repo)), patch.object(dq, "worktree_of", return_value=wt):
+        dq.tomb_state({"repo": "repo", "branch": branch, "tip": tip, "session": "s-peer-empty", "outcome": "stopped",
+                       "gate": "no-landing", "ran_on": "buildbox", "finish": dict(finish, rule="C")},
+                      "2026-11-13T10:30:00+00:00 stopped " + branch + " no-landing hit limit", "laptop")
+    assert json.loads(sf_v.read_text()).get("owed", []) == want, (finish, sf_v.read_text())
+print("ok")
+PY
+check "$(tail -1 "$T/out")" "ok" "a claimed chain finish's pick skips the entry's logins; another by's entry carries none (overhead S12)"
+
+echo "a fix round's handed finish passes the landing switch where its tip's history bears its brief out (framework-overhead S11)"
+qreset
+TFR=$(mkbranch fixr)
+git -C "$T/repo" checkout -q "$BR-fixr"; mkdir -p "$T/repo/docs/handoff"
+printf '# fixr — handoff\n\nbuild it\n\n## Fix round 2026-11-14\n\n### 1. a finding left\n' > "$T/repo/docs/handoff/2026-11-02-fixr.md"
+git -C "$T/repo" add docs/handoff; git -C "$T/repo" commit -qm "Handoff: the fix round"; TFR=$(git -C "$T/repo" rev-parse HEAD)
+FRBLOB=$(git -C "$T/repo" rev-parse "HEAD:docs/handoff/2026-11-02-fixr.md")
+printf '\n## Build result\n\ndone\n' >> "$T/repo/docs/handoff/2026-11-02-fixr.md"
+git -C "$T/repo" commit -qam "the round notes its result in its brief"; TFR2=$(git -C "$T/repo" rev-parse HEAD)
+git -C "$T/repo" checkout -q main
+fin fixr "$TFR" "{\"by\": \"handed\", \"rule\": \"C\", \"from\": \"laptop\", \"fix_round\": \"$FRBLOB\"}" "${QL2[@]}" > "$T/out"
+check "$?" "0" "a handed finish with fix_round its brief's blob: its rights read"
+fin bad1 "$TFR" "{\"by\": \"sweep\", \"rule\": \"A\", \"from\": \"laptop\", \"fix_round\": \"$FRBLOB\"}" "${QL2[@]}" > "$T/out" 2>&1
+check "$?:$(grep -c 'fix_round goes with a handed finish' "$T/out")" "2:1" "  fix_round on another launch: refused, said why"
+fin bad2 "$TFR" '{"by": "handed", "rule": "C", "from": "laptop", "fix_round": true}' "${QL2[@]}" > "$T/out" 2>&1
+check "$?" "2" "  fix_round that is no blob: refused"
+cat > "$T/fixr.py" <<'PY'
+import importlib.machinery, json, os, sys
+from unittest.mock import patch
+sys.dont_write_bytecode = True   # AGENTS.md's tree-scan trap: no __pycache__ beside the tools
+qb, b, repo, br, tfr, tfr2, blob, plain = sys.argv[1:]
+os.environ["DISPATCH_HOST"] = "laptop"
+q = importlib.machinery.SourceFileLoader("fq_fixr", qb).load_module()
+sys.path.insert(0, b)
+af = importlib.machinery.SourceFileLoader("af_fixr", os.path.join(b, "autofinish-run")).load_module()
+import handover, vendorhandover
+shapes = (("## Build\n## Fix round 2026-11-14\n### 1\n", True), ("## Fix round\n## Next step\n", False),
+          ("## Fix round 2026-11-12\nx\n## D-list\n- **D1 — pick**\n", True), ("# fix round\n## 1. a finding\n", False),
+          ("## Fix round\n## D1 — pick a road\n", False), ("## Fix round\nfix\n# t — handoff, next\nTask: S4\n", False),
+          ("## Fix round\n### D1 — pick\n➤ Answer:\n", False), ("## Fix round\n## D-list\n### D1 — pick\n", False),
+          ("## Fix round\n### 1. a finding\n", True),
+          ("## Build\n~~~\n## Fix round\n~~~\n", False), ("## Fix round\n````\n```\n````\n## Next step\n", False),
+          ("## Build\n````\n```\n## Fix round\n```\n````\n", False), ("## Fix round\n```sh\nx\n```\n", True))
+for text, want in shapes:
+    assert handover.fix_round(text) is want, (text, want)
+print("  ok   handover.fix_round: the last section bar its D-items, CommonMark fences (~~~, longer runs) skipped")
+
+
+def entry(tip, fr=blob, branch=br + "-fixr", record=False):
+    f = {"by": "handed", "rule": "C", "from": "laptop"}
+    if fr:
+        f["fix_round"] = fr
+    e = {"kind": "finish", "repo": repo, "branch": branch, "tip": tip, "finish": f}
+    if record:
+        e["build_record"] = {"run": {}}   # the claim's stop past the switch: vendorhandover.receive, stubbed below
+    return e
+
+
+with patch.object(q.common, "autofinish_landings", return_value=None):
+    for e, what in ((entry(tfr), "its brief's blob at the tip"),
+                    (entry(tfr2), "a round that appended to its brief since: the blob is in the tip's history"),
+                    (entry("f" * 40), "a tip this clone has not fetched: left to the claim, which fetches it")):
+        assert q.eligibility(e, "laptop") is None, (what, q.eligibility(e, "laptop"))
+    print("  ok   eligibility, the switch off: eligible on the blob at the tip, after appends to the brief, or a tip not here yet")
+    for e, what in ((entry(tfr, fr=None), "no fix_round word"), (entry(plain), "a tip with no fix round brief"),
+                    (entry(tfr, branch=br + "-other"), "another topic's brief"),
+                    (entry(tfr, fr="0" * 40), "a blob no commit up to the tip wrote")):
+        why = q.eligibility(e, "laptop") or ""
+        assert "landing switch is off" in why, (what, why)
+    print("  ok     the word without the brief, the brief without the word, another topic's, or a blob the tip never held: the switch decides")
+calls = []
+
+
+def fake_mine(e):
+    row = dict(e, put_at=0)
+
+    def qw(*args):
+        calls.append(args)
+        return (0, json.dumps(row), "") if args[0] == "mine" else (0, "", "")
+    return qw
+
+
+argv = ["fleet:repo--fixr", "--branch", br + "-fixr", "--repo", repo]
+for e, want, what in ((entry(tfr, record=True), "failed", "past the switch, on to the vendor evidence the stand-in stops at"),
+                      (entry(tfr2, record=True), "failed", "  …after the round appended to its brief too"),
+                      (entry(plain, record=True), "refused", "a word its tip does not bear out: refused on the switch"),
+                      (entry(tfr, fr=None, record=True), "refused", "no fix_round word: refused on the switch")):
+    calls.clear()
+    with patch.object(af, "queue_word", side_effect=fake_mine(e)), \
+            patch.object(af.common, "autofinish_landings", return_value=None), \
+            patch.object(af, "queued_worktree", return_value=(repo, 0, "")), \
+            patch.object(vendorhandover, "receive", side_effect=ValueError("the stand-in stops here")), \
+            patch.dict(os.environ, DISPATCH_LABEL="job-fixr"):
+        af.queued_main(argv)
+    assert calls[-1][0] == want, (what, calls)
+    if want == "refused":
+        assert any("landing switch is off" in str(c) for c in calls[-1]), calls[-1]
+    print("  ok     queued_main, the switch off, judged in its worktree: " + what)
+PY
+python3 "$T/fixr.py" "$QB" "$B" "$T/repo" "$BR" "$TFR" "$TFR2" "$FRBLOB" "$TU" > "$T/out" 2>&1
+check "$?" "0" "the fix round's claim (handover.fix_round, eligibility and queued_main)"
+cat "$T/out"
+
+echo "claim-start-room: a claimed finish's start that gives up on the start lock goes back to the queue"
+# A build Mac, 2026-11-17: `dispatch --start … --queued` met another start's lock for 150 s and exited with its claim still
+# held, so the entry sat claimed until the claimer's sweep handed it back as stalled. It goes back now, held only
+# until this host's next claim (--start-held: no hour's skip), with the cap's waiting words
+qreset
+TL=$(mkbranch lk)
+git -C "$T/repo" worktree add -q "$T/wt-lk" "$BR-lk" 2>/dev/null
+fin lk "$TL" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QL2[@]}" > /dev/null; JL=$(qget repo--lk job)
+check "$(qget repo--lk state claimed_by)" "claimed laptop" "a finish claimed here"
+sleep 60 & LKH=$!; PIDS+=("$LKH")
+SLK="$HL/Caches/run-seed/start.lock"; mkdir -p "$SLK"; echo "$LKH" > "$SLK/pid"
+DISPATCH_LOCK_TRIES=2 DISPATCH_LABEL= DISPATCH_LOG="$T/lk.log" "$B/dispatch" --start "/finish $BR-lk --unattended" "$T/wt-lk" "finish · lk" \
+  --queued fleet:repo--lk --job "$JL" > "$T/out" 2>&1; check "$?" "1" "  its start meets another start's lock: not started"
+cat "$T/out" >> "$T/lk.log"
+has "$T/lk.log" "is held for 1 s (another run starting?); the next step waits for a run to end" "  said with the cap's waiting words"
+has "$T/lk.log" "the queued finish fleet:repo--lk is queued again" "  and that the claim went back"
+check "$(qget repo--lk state claimed_by refused_by)" "queued None {}" "  queued again, claimed by none, no hour's skip here (--start-held)"
+check "$(qget repo--lk last_refusal | grep -c 'start.lock is held')" "1" "  its last refusal names the lock"
+kill "$LKH" 2>/dev/null; wait "$LKH" 2>/dev/null; rm_own "$SLK"
+qreset
+
+echo "the put (overhead-roi S1): a claimed finish's run record carries its entry's put"
+# the finish job's DISPATCH_LABEL never reaches this start (autofinish-run's start_env drops it); the claim (--queued) does
+TP=$(mkbranch pt)
+git -C "$T/repo" worktree add -q "$T/wt-pt" "$BR-pt" 2>/dev/null
+fin pt "$TP" "$RIGHTS" "${QL2[@]}" > /dev/null
+python3 "$QB" claim "${QL2[@]}" > /dev/null; JP=$(qget repo--pt job); PP=$(qget repo--pt put_at)
+check "$(qget repo--pt state)" "claimed" "a finish claimed here"
+printf '#!/bin/sh\necho ok\n' > "$T/claude-pt"; chmod +x "$T/claude-pt"   # headless, a stand-in: no screen, no real CLI
+DISPATCH_CLAUDE="$T/claude-pt" DISPATCH_LABEL= DISPATCH_PUT_AT="$PP" DISPATCH_LOG="$T/pt.log" "$B/dispatch" --start "/finish $BR-pt --unattended" \
+  "$T/wt-pt" "finish · pt" --headless --queued fleet:repo--pt --job "$JP" > "$T/out" 2>&1 || { echo "  dispatch --start said:"; sed 's/^/    /' "$T/out"; }
+check "$(python3 -c 'import glob, json, sys
+for f in glob.glob(sys.argv[1] + "/*.json"):
+    d = json.load(open(f))
+    if d.get("queue") == "fleet:repo--pt":
+        print(d.get("put_at") == int(float(sys.argv[2])), type(d.get("put_at")).__name__)' "$HL/Logs/claude-weekly/run-seed-runs" "$PP")" "True int" \
+  "  its record keeps the entry's put_at, with no DISPATCH_LABEL (the claim stands for it)"
+qreset
+
+echo "a remote-less clone's finish tombstone (github-optional S4): spent once its local branch moves on or goes"
+git init -q -b main "$T/tomb-none"; git -C "$T/tomb-none" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$T/tomb-none" branch claude/laptop/2026-11-25-solo
+cat > "$T/tomb.py" <<'TOMB'
+import importlib.machinery, subprocess, sys
+sys.dont_write_bytecode = True
+q = importlib.machinery.SourceFileLoader("dq_tomb", sys.argv[1]).load_module()
+r, b = sys.argv[2], "claude/laptop/2026-11-25-solo"
+tip = subprocess.run(["git", "-C", r, "rev-parse", b], capture_output=True, text=True).stdout.strip()
+e = {"repo": r, "branch": b, "tip": tip}
+kept = q.tomb_spent(e)
+other = q.tomb_spent(dict(e, ran_on="otherhost", tip="0" * 40))
+subprocess.run(["git", "-C", r, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "on"], check=True)
+subprocess.run(["git", "-C", r, "branch", "-f", b, "main"], check=True)
+moved = q.tomb_spent(e)
+subprocess.run(["git", "-C", r, "branch", "-D", "-q", b], check=True)
+gone = q.tomb_spent(e)
+real = q.git_in
+q.git_in = lambda wt, *a, **k: (124, "") if a[:1] == ("rev-parse",) else real(wt, *a, **k)
+faulted = q.tomb_spent(e)
+q.git_in = real
+# the requeue on the same clone: no origin to ask, so its owed op waits for nothing and the hand road asks nothing
+subprocess.run(["git", "-C", r, "branch", b, "main"], check=True)
+w = q.hold_waits({"key": "k", "hold": {"wt": r, "branch": b, "tip": tip, "pid": None}})
+print(kept, moved, gone, other, faulted, q.no_origin(r), w)
+TOMB
+check "$(python3 "$T/tomb.py" "$B/dispatch-queue" "$T/tomb-none")" "False True True False False True None" \
+  "  kept while the local branch is at its tip; spent once it moved on, and once it is gone (no origin to ask); another host's kept; a read that timed out keeps it; a requeue's hold there waits on no origin"
+# the forge as dispatch reads it (the finish review, 2026-11-26): `"forge": "none"` on main beside an origin is none to
+# the requeue and the tombstone too, and a clone whose remotes hold no origin is GitHub's road, as dispatch flips it
+git init -q -b main "$T/tomb-nor"; mkdir -p "$T/tomb-nor/.claude"; echo '{"forge": "none"}' > "$T/tomb-nor/.claude/workflow.json"
+git -C "$T/tomb-nor" add .claude; git -C "$T/tomb-nor" -c user.email=t@t -c user.name=t commit -q -m init
+git -C "$T/tomb-nor" branch claude/laptop/2026-11-25-solo
+git init -q --bare "$T/tomb-nor-origin.git"; git -C "$T/tomb-nor" remote add origin "$T/tomb-nor-origin.git"
+git init -q -b main "$T/tomb-up"; git -C "$T/tomb-up" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$T/tomb-up" remote add upstream "$T/tomb-nor-origin.git"
+cat > "$T/tomb2.py" <<'TOMB'
+import importlib.machinery, subprocess, sys
+sys.dont_write_bytecode = True
+q = importlib.machinery.SourceFileLoader("dq_tomb2", sys.argv[1]).load_module()
+nor, up, b = sys.argv[2], sys.argv[3], "claude/laptop/2026-11-25-solo"
+tip = subprocess.run(["git", "-C", nor, "rev-parse", b], capture_output=True, text=True).stdout.strip()
+pin = q.none_pin({"host": "", "pin_kind": "", "prefer": ""}, nor, "laptop")
+free = q.none_pin({"host": "", "pin_kind": "", "prefer": ""}, up, "laptop")
+print(q.no_origin(nor), q.tomb_spent({"repo": nor, "branch": b, "tip": tip}), q.no_origin(up),
+      pin["host"], pin["pin_kind"], "forge none" in pin.get("pin_why", ""), repr(free["host"]))
+TOMB
+check "$(python3 "$T/tomb2.py" "$B/dispatch-queue" "$T/tomb-nor" "$T/tomb-up")" "True False False laptop typed True ''" \
+  "  forge none set on main beside an origin: none to the requeue (its record's put pinned here) and the tombstone kept while the local branch holds its tip; an upstream-only clone is origin's road, unpinned"
+# the other readers of "is the branch still there" (the finish review's round 2): a relayed entry, a dead one's re-put and a
+# resume's fallback on forge none read the local branch, never origin's empty answer; autofinish reads an upstream-only
+# clone as dispatch does (GitHub's rule), so no finish is put there as none
+cat > "$T/tomb3.py" <<'TOMB'
+import importlib.machinery, os, subprocess, sys
+sys.dont_write_bytecode = True
+q = importlib.machinery.SourceFileLoader("dq_tomb3", sys.argv[1]).load_module()
+nor, up, b = sys.argv[2], sys.argv[3], "claude/laptop/2026-11-25-solo"
+g = lambda *a: subprocess.run(["git", "-C", nor, "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
+rel = {"repo": nor, "branch": b, "relayed_at": q.now(), "ran_on": ""}
+kept = q.relayed_spent(rel, q.host_name(), q.now())
+open_ = q.local_judge(nor, b)[0]
+g("checkout", "-q", b); g("commit", "-q", "--allow-empty", "-m", "work"); g("checkout", "-q", "main")
+ahead = q.local_judge(nor, b)[0]
+g("merge", "-q", "--ff-only", b)
+landed = q.local_judge(nor, b)[0]
+q.records = lambda: []
+fb, _ = q.resume_fallback(nor, b, "laptop", q.now(), [], "id1", "", False)
+g("branch", "-q", "-D", b)
+gone_rel = q.relayed_spent(rel, q.host_name(), q.now())
+gone = q.local_judge(nor, b)[0]
+af = importlib.machinery.SourceFileLoader("af_tomb3", os.path.join(os.path.dirname(sys.argv[1]), "autofinish")).load_module()
+os.environ.pop("AUTOFINISH_GITHUB", None)
+print(kept, open_, ahead, landed, fb["host"], fb["pin_kind"], gone_rel, gone, af.forge_of(up), af.forge_of(nor))
+TOMB
+check "$(python3 "$T/tomb3.py" "$B/dispatch-queue" "$T/tomb-nor" "$T/tomb-up")" \
+  "None landed open landed laptop typed its local branch is gone (forge none) gone github none" \
+  "  forge none: a relayed entry kept while its local branch lives, spent once it is gone; a dead entry judged on local refs (held by main: landed, ahead: open, no branch: gone); a resume's fallback pinned here; an upstream-only clone is GitHub's rule to autofinish"
+
+echo "a claimed finish refused for a reason no wait fixes ends at its first claim; a wait's refusal still goes back (finish-refusal-loop)"
+# the shape a fleet entry looped on 2,053 times: a chain finish put here, its tip's last run here ended never-started at
+# never-started (a session that never replied), so chain_refusal says "no chain relaunch" at every claim
+qreset
+TV=$(mkbranch vp)
+git -C "$T/repo" worktree add -q "$T/wt-vp" "$BR-vp" 2>/dev/null
+GV=$(git -C "$T/wt-vp" rev-parse --absolute-git-dir); mkdir -p "$GV/claude"
+cat > "$T/never.py" <<'PY'
+import json, sys
+st, tip = sys.argv[1:3]
+json.dump({"started": "2026-11-19T10:00:00-08:00", "session": "s-vp", "tip": tip, "by": "chain", "rule": "C",
+           "window": "finish · vp", "account": "acct-pro", "ended": "2026-11-19T10:05:00-08:00",
+           "outcome": "never-started", "pr": None, "gate": "never-started", "queue": "fleet:repo--vp"}, open(st, "w"))
+PY
+python3 "$T/never.py" "$GV/claude/autofinish.json" "$TV"
+fin vp "$TV" '{"by": "chain", "rule": "C", "from": "laptop"}' "${QL2[@]}" > /dev/null; check "$?" "0" "a chain finish of the never-started tip: put"
+python3 "$QB" claim "${QL2[@]}" > /dev/null; check "$(claimed_by vp)" "claimed laptop" "  claimed by the host that put it"
+JV=$(qget repo--vp job); rm -f "$T/start.args"
+DISPATCH_LABEL="$JV" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/dispatch" "$BR-vp" --repo "$T/repo" --finish --from-queue fleet:repo--vp > "$T/out" 2>&1
+has "$T/out" "ended never-started at never-started, not stopped by the network — no chain relaunch" "  refused by chain_refusal"
+has "$T/out" "refused for good on tip ${TV:0:7} (a new commit on the branch is put afresh" "  naming the tip and the move, first"
+check "$([ -f "$T/start.args" ] && echo started || echo none)" "none" "  nothing started"
+check "$(qget repo--vp state outcome)" "ended failed" "  its entry ended at the first claim, never handed back queued"
+has "$QL" '"card": "queue-failed"' "  with its card"
+python3 "$QB" claim "${QL2[@]}" > /dev/null; python3 "$QB" claim "${QB2[@]}" > /dev/null
+check "$(qget repo--vp state)" "ended" "  no host claims it again on that tip"
+fin vp "$TV" '{"by": "chain", "rule": "C", "from": "laptop"}' "${QL2[@]}" > /dev/null; check "$?" "3" "  the tick's next chain put of that tip: refused by its tombstone"
+git -C "$T/wt-vp" commit -q --allow-empty -m "a new commit"; git -C "$T/wt-vp" push -q origin "$BR-vp" 2>/dev/null
+TV2=$(git -C "$T/wt-vp" rev-parse HEAD)
+check "$(git --git-dir="$T/origin.git" rev-parse "$BR-vp") $([ "$TV2" != "$TV" ] && echo new)" "$TV2 new" "  a new tip pushed to the branch"
+fin vp "$TV2" "$RIGHTS" "${QL2[@]}" > /dev/null; check "$?" "0" "a new tip on the branch: put"
+python3 "$QB" claim "${QB2[@]}" > /dev/null; check "$(claimed_by vp)" "claimed buildbox" "  and claimed again"
+check "$(qget repo--vp tip)" "$TV2" "  at the new tip"
+# the rule itself: every chain_refusal word but "has not ended" holds for the tip; a wait's refusal hands it back
+python3 - "$B" "$T/wt-vp" "$BR-vp" "$TV" "$T/repo" <<'PY' > "$T/out"
+import importlib.machinery, json, os, sys
+from unittest.mock import patch
+b, wt, branch, tip, repo = sys.argv[1:]
+sys.path.insert(0, b)
+af = importlib.machinery.SourceFileLoader("af_for_tip", os.path.join(b, "autofinish-run")).load_module()
+t = af.Tree(wt)
+t.tip = tip
+never = {"tip": tip, "session": "s-vp", "ended": "x", "outcome": "never-started", "gate": "never-started"}
+why = af.chain_refusal(t, never)
+assert "no chain relaunch" in why and why.for_tip and why.rc == 3, (why, getattr(why, "for_tip", None))
+assert af.chain_refusal(t, dict(never, tip="b" * 40)).for_tip
+live = af.chain_refusal(t, dict(never, ended=None))
+assert "has not ended" in live and not getattr(live, "for_tip", False), live
+# a run still going on an earlier tip may yet end on this one: a wait, never the tip-bound "last run was on"
+live_other = af.chain_refusal(t, dict(never, tip="b" * 40, ended=None))
+assert "has not ended" in live_other and not getattr(live_other, "for_tip", False), live_other
+stop = {"tip": tip, "session": "s-st", "ended": "x", "outcome": "stopped", "gate": "no-landing"}
+with patch.object(af, "last_stop", return_value="no-landing a review finding"):
+    assert af.chain_refusal(t, stop).for_tip
+with patch.object(af, "last_stop", return_value="no-landing API Error: Connection error."), \
+        patch.object(af, "chain_spent", return_value=["s1", "s2"]):
+    assert "raised, not retried" in af.chain_refusal(t, stop) and af.chain_refusal(t, stop).for_tip
+# refuse() keeps the mark through its one-line copy, which queued_main reads as args.refused_why
+args = af.argparse.Namespace(by="chain", road=None, dry=True, rule="C", sent=False)
+af.refuse(t, args, why)
+assert getattr(args.refused_why, "for_tip", False), args.refused_why
+# final where this host put it; a claim of another host's put judged its own record, not the put's: handed back
+assert af.claim_final(3, False, "chain", args.refused_why) and not af.claim_final(3, True, "chain", args.refused_why)
+calls = []
+def go(rc, refused):
+    calls.clear()
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "finish": {"by": "chain", "rule": "C", "from": "laptop"}}
+    qw = lambda *a: (calls.append(a) or (0, json.dumps(row), "")) if a[0] == "mine" else (calls.append(a) or (0, "", ""))
+    def run(a):
+        a.refused_why = refused
+        return rc
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=run), patch.dict(os.environ, DISPATCH_LABEL="job-vp"):
+        af.queued_main(["fleet:repo--vp", "--branch", branch, "--repo", repo])
+    return calls[-1]
+assert go(3, args.refused_why)[0] == "failed", calls
+assert calls[-1][calls[-1].index("--why") + 1].startswith("refused for good on tip %s (" % tip[:7]), calls
+def go_sent(refused):
+    calls.clear()
+    row = {"branch": branch, "tip": tip, "repo": repo, "put_at": 0, "finish": {"by": "chain", "rule": "C", "from": "buildbox"}}
+    qw = lambda *a: (calls.append(a) or (0, json.dumps(row), "")) if a[0] == "mine" else (calls.append(a) or (0, "", ""))
+    def run(a):
+        a.refused_why = refused
+        return 3
+    with patch.object(af, "queue_word", side_effect=qw), patch.object(af, "queued_worktree", return_value=(wt, 0, "")), \
+            patch.object(af, "run_main", side_effect=run), patch.dict(os.environ, DISPATCH_LABEL="job-vp", AUTOFINISH_HOST="laptop"):
+        af.queued_main(["fleet:repo--vp", "--branch", branch, "--repo", repo])
+    return calls[-1]
+assert go_sent(args.refused_why)[0] == "refused", calls
+assert go(3, af.Refusal("a run on this tip started now (session s1) has not ended"))[0] == "refused", calls
+assert go(5, "dispatch refused: the run cap (3 runs) — the next step waits for a run to end")[0] == "refused", calls
+assert go(3, "a lock in use: another start under way")[0] == "refused", calls
+print("ok")
+PY
+check "$(tail -1 "$T/out")" "ok" "chain_refusal's tip-bound words end the claim, its wait and the run cap hand it back"
 
 echo
 [ "$fails" = 0 ] && echo "test_finish_queue: all passed" || { echo "test_finish_queue: $fails failed"; exit 1; }

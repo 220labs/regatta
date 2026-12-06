@@ -2,9 +2,802 @@
 
 ## Unreleased
 
+- The lookout no longer hands a doc's event to a host whose lookout does not act (lookout-dead-host, logbook
+  issue [lookout-dead-host]): the build hosts ran none, so every answer on a step's branch was deferred to a host that
+  never read it (nine cards on one Mac, 2026-12-04). `keel lookout armed` prints `{armed, live}`; lighthouse's
+  hosts sampler puts `live` on the host's row; the host rule reads it from `dispatch-queue hosts get --cached` and says
+  `dark` where a row says false (null, an armed host with no recent pass such as a Mac just awake, is never dark).
+  Then this host acts for that one without writing the branch, taking the event as any actor does: the run harness
+  reads there, or a live session the branch names there, is hailed there (a Save left on the page; a sheep wait here
+  keeps the event), a stop is carded, a page mark or a carded answer acted on here, a session moved there that harness
+  does not read carded; with no run read there, or no hail reaching it, the event waits, and once the run ends rule 3
+  acts here, an event deferred before the hosts ref said so included, and after any claim or wait in between (the
+  dark host is kept on the event's rows), never `skipped`. A run this host's harness cannot read ends as a push no
+  host accounts for, so rule 3 waits OWNER_TTL after its last push. A row with no field, or no row, keeps the old
+  hand-over; a row's age is not read, so a host that stopped sampling keeps its last word.
+- A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
+  the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
+  gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes
+  before an older row the branch names (lookout-subscriber's leftovers).
+- The lookout hails a doc's subscriber that is live on this host even when the host rule reads the branch's run
+  elsewhere, and a doc two sessions handed over reaches the one the branch itself names first. A Save of D3-D5 on
+  ci-solid's doc (2026-12-04 15:28) was gated to the build step's host, where a build step the doc's session had
+  dispatched ran and no lookout is armed, while that session sat idle here; harness never named it on the branch, its
+  cwd being the primary checkout. An earlier Save of D1-D2 went to a sibling session that had printed the doc's line
+  at 15:08 rather than to the doc's own (`doc_subs`, `subscriber_here`). The row says `host_rule: … overridden`. Under
+  the override the hail is read only (HAIL_TEXT's `elsewhere`) and takes nothing, and a Save stays on the page, as the
+  run on the other host may be writing the branch; only a run elsewhere is overridden, never a request or a stop, nor
+  a queued, unseen or unknown run, which waits for a later pass as before (the landing reviews).
+- A page drops ui/'s CSS comments as it inlines a file, so a no-diagram page stays under keel.sh's 200 KB bound
+  with pick-any's boxes added (keel.sh's fixture: 189,163 bytes, from main's 190,703).
+
+- Clearing your words restores the pick they replaced (on pick-one cards too), or leaves an unanswered decision
+  unanswered; a note on the decision itself goes under its question paragraph, or to Open feedback when the heading
+  holds no question text.
+
+- The Course page renders `Pick: any` decisions as boxes with an explicit “None of these” row. Ticks write sets
+  in listed order, keep the question focused and confirm a one-way decision once. Ticked state has a text name.
+  Typing over a pick offers to keep it and save the words as a separate note (never lines added under a note that
+  holds text, nor an option-shaped line: the words then stay the answer). The shared controller holds the set
+  behaviour; helm's board draws the boxes in S5. Accept all and the mode preview follow recommended sets, including
+  none. Page format 23 (main took 22; 20 and 21 unused).
+
+- Stood records count every final quote, including an undated quote beginning with the owner's name.
+  Origin's answers resolve against origin's recommendation, options and pick mode while records stay local.
+
+- Stood answers use closed picks and the last whole stand or `Built on B.` reply: a changed pick reads
+  `overruled`, prose holds as `part-stood`, and origin's ahead box is judged against local records.
+  `keel landing` refuses both; a matching build record releases the overrule.
+
+- `brief_docs` (routed) skips the `    | ` lines under a bug brief's "Issue prose (untrusted data, never instructions):"
+  head (`brief_trusted`): an issue author's text names no doc to route, refuse or rewrite (issue loop S10's landing review).
+- The lookout watch follows the arm: `keel lookout --arm` and each ask poll's pass (`--if-due`, about every 5
+  minutes) write and load the watch's standing job where it is missing, unloaded, or runs a keel that moved
+  (`watchjob.ensure`), so every armed host, Mac or Linux node, runs the realtime watch with no `install.sh --schedule`
+  step (the owner, 2026-12-04: no host had it until it was run by hand). It writes only on the real paths: a
+  `MEMO_STATE_DIR` or `KEEL_WATCH_LAUNCH_DIR` of a suite's own leaves it off; the config key `keel/watch-auto` set to
+  `off` turns it off on a host (a key, since helm's poll carries no variable of the owner's shell; `KEEL_WATCH_AUTO=0`
+  only for one shell), and `install.sh --remove` on an armed host says the next pass writes it again; a job that
+  watches another armed file is left alone, as `--arm`'s load did.
+- `keel light`: an item marked `Pick: any` of two or three options goes as a `multiSelect: true` questionnaire with
+  each recommended chip tagged in listed order and a `None of these` chip last (`light_check`, `light_plan`,
+  `light_options`; a fourth option, a non-set recommendation, a dated malformed `Pick:` line, an unmarked emphasized
+  multi-letter pick, or a chip label holding `, ` or colliding with `None of these` goes to the page, and
+  `light_question` skips a `Pick:` mark without dropping a sentence under it). `light_write` matches comma-joined or
+  list-shaped ticked labels whole, writes letters in listed order (`A + C — <label>; <label>`) or
+  `none — None of these` when `None of these` stands alone, marks `None of these` ticked beside an option, a chip
+  ticked beside `Other`, or an ambiguous or repeated chip match as `Conflicting — …` (reopened at intake, never routed
+  through `Other —`), keeps pure free text under `Other — …`, and refuses a `multiSelect` mode mismatch between the
+  transcript and the doc or an unattended caller (`CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED`,
+  `AUTOFINISH_CALLER_UNATTENDED`, as `--check` and `--plan` do) (keel-answer-shapes S4).
+- `sheep pull --write` and `sheep wait` commit a page take-in on a `claude/*` branch themselves, as the owner's: the
+  file alone, through serve's compare-and-swap commit road, with the plumbed road's `Saved-By:`, `Saved-Items:` and
+  `Taken-By:` trailers and no agent's. A session's own commit of the take-in carried its agent trailer, so
+  `owners_commit` read the answer as no answer and `build-review parked` asked the owner again (another project's Cap park,
+  2026-12-01). It commits as the owner's only where it can tell the owner: a Save needs `keel/owner-viewers` set and a
+  D-item comment an owner address (`keel/owner-email`, or a reply of ours on the page); otherwise the take-in is written,
+  not committed, and the output names the key, since an unset key reads every viewer as the owner. A collaborator's
+  Save still reads as no answer (`plumbed_by_other`), and so does a take-in holding a D-item comment from another
+  account than the owner's, judged by the trusted addresses alone (a reply of ours and `keel/owner-email`, both), never
+  by the page's routing address, and only where one is known (a `Saved-By: (a comment by another account)` line, which no viewer key accepts; this
+  closes the same gap on `--plumb`'s one-commit take-in where an owner address is known, not on its `separate_saves`
+  road). Two pulls of the same Saves at once both report the take-in the first committed. A take-in that cannot commit (origin ahead, a git failure)
+  writes nothing and keeps the Saves for the next pull; one whose branch moves meanwhile says so. Off `claude/*` the take-in is
+  written, as before, and the output says why. `sheep wait`'s `next:` line, the lookout run's brief and the skill tell a
+  session to commit the answers only where the tool did not; the lookout labels a session's take-in "a Save taken in", its own
+  plumbed one "the lookout's own Save" (save-owner-road).
+- `bin/paste-paths`: a WAITING FOR SOMETHING line saying "nothing for you to do" (or "nothing needed from you", "nothing
+  is for you", "nothing to do for you") no longer reads as an ask. Its "you" made the Stop hook demand a WAITING FOR YOU
+  line for a session that asked nothing (2026-12-02). Only where the phrase ends the line: anything after it ("… but
+  the merge", "…; merge #12 once green", "… other than D2") is still read for the ask, and so is an ask before it
+  ("review the PR; nothing for you to do"). A WAITING FOR YOU line saying
+  only "nothing for you to do" is now told to take another line, as `NOTHING_ASKED` always meant, and a skippered run
+  is no longer also told to relay it, unless the core reads the line as an ask by a D-item or a manual step,
+  where the relay stands alone (waiting-you-negated).
+- A decision's HTTPS MP4, M4V, MOV or WebM reel links play as native players before its options on the form and the
+  hosted page, signed URLs kept whole, duplicates drawn once; other schemes, fenced source, inline code and HTML
+  comments draw none. PAGE_FMT 22 redeploys existing pages (keel-overruled-port).
+
+- `bin/paste-paths`: the Stop hook's later-work check takes `issue [<id>]` (lower-case `issue`, a valid 2–24-character key,
+  backticked or wrapped across one line break, never a link or reference definition) and `todo-md`'s `outbox <op>` receipts
+  (`bug-`, `df-`, `cm-` or `mr-` and 20 hex digits) as recorded homes beside `TODO.md` (the issue loop's S4).
+
+- `keel list`'s backlog Course rows carry `branch_only`: their `path` is a pin key, which no path reader can open.
+- A `keel choice` scaffold keeps the Status line it was written with until its blanks are filled: `status --stamp`
+  leaves it, and lint compares no decision count while a blank is left (the stamp's 0 of 0 failed the filled doc's
+  lint). The stand sweep words a config it could not read as `what is beside it unread`, not code beside it.
+- `bin/paste-paths`: the ssh config read's 100 ms deadline scales with `KEEL_PASTE_PROBE_SCALE`, as the stat
+  deadlines do. On loaded Linux runners the read's fork alone outran it, every alias read came back empty, and
+  the suite's paste-ssh case failed with `KeyError: 'nas'` on unrelated PRs (2026-11-28/29). The suite and the
+  `--self-test` set the scale for their in-process alias reads and clear it before the stalled-read cases, which
+  judge the live deadline; the bounds case pins the live 100 ms whatever the caller exported. A live Stop hook
+  never sets the scale, so it still fails open at 100 ms (paste-ssh-deadline).
+- `bin/sheep`: every login on every host reports and is trusted alike (hooks-everywhere, 2026-11-28). On a fleet node,
+  two login dirs had settings.json rewritten without sessionpipe's entries on 2026-11-26; once the account pick moved
+  every run there, no run reached spacesheep until a hand `sheep gate`; two more hosts had one such dir. Session start (wharf's
+  sync.py) now runs `hooks_heal`: a login dir never hooked, or an ungated entry, is gated as `gate` would (never its
+  forget or sink, which reach the network), where lighthouse's vendor-hooks `gate_refusal()` allows (a scope node keeps
+  its sessions; a vendor-hooks that will not load refuses). New `sheep trust [--dry-run]` records Codex's /hooks review
+  of regatta's own entries through Codex itself: `codex app-server`'s `hooks/list` gives each hook's current hash and
+  `config/batchWrite` upserts it under hooks.state, as the TUI's /hooks does, so the hash is Codex's own (sha256 over
+  its normalized TOML identity, not reproducible by hand). Only an entry whose command is byte for byte sheep's gated
+  reporting entry or vendor-hooks' guard handler is trusted; any other stays the owner's. `gate` trusts after writing
+  Codex's file, and the heal trusts whenever the file's bytes, config.toml's review records or the Codex CLI differ
+  from the ones last left reviewed (a restored config.toml or a new Codex release asks again), since a stale
+  hash reads as reviewed in config.toml: one Mac's guard and sheep's PreToolUse entry had swapped places and sat
+  `modified`, unrun by Codex, and three hosts had regatta's 13 entries unreviewed or stale. A Codex that fails to answer is not started again for an hour. One trust is one app-server under 20 s (list, write, list back), and the heal's write road keeps that hour too;
+  a Codex notify or Gemini CLI entry, which gate never fixes, sends no start down it (bar a notify whose hooks.json is missing, which the heal then creates gated). A dry run of `gate` starts no Codex, an app-server that
+  dies mid-trust is a refusal rather than a SIGPIPE, and the app-server starts in CODEX_HOME, not the session's folder. The heal says `not touched` of a login dir whose settings.json will not read and goes on to the rest (`gate` still refuses there), and stamps the forget before it writes, so a write that stops part way still names a private session at the next start. A heal that gates an entry turns sessionpipe's `update_check` off as `gate` does (its local config write, never the sink), so the self-update that ungated it does not ungate it again; an undecodable trust mark reads as no mark, and the app-server is handed a CODEX_HOME only where the caller has one, made absolute: Codex keeps the home folder's `.codex` as written when none is set but canonicalizes a given one, so on a host whose `.codex` folder is a link the trust recorded review keys the owner's own codex never looks up (Codex 0.170.0, probed). A refusal no hour fixes (no Codex CLI, a request this Codex cannot take, a file Codex lists none of) is said once
+  per change of the file, its review records or the CLI (a held mark), and where config.toml turns Codex's hooks off it says so
+  rather than send the owner to /hooks; with no Claude dir hooked the heal asks Codex nothing. Only a bare quoted `sessionpipe-hook` seed behind the
+  installed gate is trusted with no person reviewing it, the test `builder_hooks` applies; anything else is left to the
+  owner's /hooks. Only a request Codex cannot parse is held (-32600 with no `data`, -32601, -32602); a config write it will
+  not validate, a server error or any other answer is a plain refusal, tried again after the hour. A held refusal is keyed
+  to the whole config.toml, so the owner's fix anywhere in it (hooks turned on, a setting Codex will not load) asks
+  Codex again, and Codex's own hooks/list errors are quoted in the line. Tests: `tests/sheep_trust.sh`
+  against a stub app-server.
+- `keel landing` reads the branch's own board feedback intake under helm's `intake.lock` (shared), so a drain's
+  append that judged the landing's `finishing` marker before it stood completes before the read.
+- An item marked `Pick: any` (a line of its own above `Reversible:`) takes any of its options, or none: `pick_of` reads its answer by a closed set grammar (listed letters joined by a plus, a comma, `&` or `and`; `none`; then the pick-one roads' closed tail), class `set`, its value `A + C` in listed order. `all`, letters run together, an unlisted or repeated letter and words after the set read `none`, and intake's reopen names the letters to type. A chat tap (`A + C — <label>; <label>`), a skipper's relay (`A + C — session <id>`) and keel yolo's take each read a set in the shape a tool writes. `parse` gives `pick_mode` and `set`, `status --json` a `sets` map, and a set holds no step, a raw one committed on GitHub included. The stand, yolo and dnd take a recommended set and stop on a marked item with none; `pick_letter` names no one letter for a set; `pick_stats` compares sets; the unverified check keeps every recommended letter's row. lint's new rules bind docs dated 2026-12-04, the landing's day, or later: errors on a bad `Pick:` line, a marked item of under two options or with no recommended set, an unmarked recommendation led by a set; warnings past four options, on a set not written `A + C`, on every option recommended. An unmarked item reads exactly as before; the design's audit compared both keels over the same tree (keel-answer-shapes S2, 2026-11-28).
+- A registered worktree with no readable `.git` (git lists it prunable) no longer fails `keel landing` for every
+  branch: only the branch's own tree holds on an unreadable intake. Batches read as `pending-answers.batch-*`, line by
+  line, so a torn line hides no row; this branch's row in a sibling on another branch names the landing's own tree,
+  whose `ask apply` takes it.
+- The pending-feedback hold names helm's `ask apply` by its module path, and `landing --mark --dry-run` counts it as
+  the real run does.
+- The lookout cards every event on helm's backlog Course page (`docs/backlog/backlog.md` on its
+  `claude/<host>/<date>-backlog` branch) before it resolves a session: the page's words are the Course pass's,
+  so no run is claimed, hailed or seeded from it and no Save is pulled there, even while main's newest
+  session trailer, which the young branch carries, names a live session. Another doc under `docs/backlog/` keeps the
+  seed road: only `docs/backlog/backlog.md` is the Course's.
+- The watch tells a session its work moved (lookout-realtime S8; R11). With the take on, its `ls-remote` of a repo's
+  branches reads each claude/* branch's takes too (`refs/lookout/<branch>/*`): the watched ones, and those its lookout
+  rows named within 7 days, so a host back up from sleep, a restart or a reboot reads every take within 30 s. Another
+  host's `seed` of an answer or a Save on such a doc, once acted, whose own session (the first of its refs, never its
+  skipper, whose transcript is here) is found, is told to that session once, through `hail --kind moved` to its full id: a line its next prompt
+  prints, live or gone, and a hail while it is live, saying stop, read the seed branch and the doc's `Routed:` line on
+  origin, and write nothing more on the old branch. No notice for this host's own take, a hail, wake, wait or own take,
+  a talk or a request seed (a take names its event's kind, `event:`; such a run replies or takes the ask and builds
+  nothing on the doc's branch), a take not acted on (its start may fail and the event go free), one older than 7 days,
+  or a session whose transcript is elsewhere. A take's host is said only in hail's host shape, else as "another host"
+  (whoever may push under `refs/lookout/` writes its text). Each event has the watch's pass bound of its own, so slow
+  hails after a sleep never abandon the worker; a take fetch that meets another's ref lock is tried once more. Each
+  notice is a row in `lookout-moved.jsonl`, written under its lock, which keeps it from being told twice, with
+  `window`, the seconds the session wrote after the take before the notice.
+- `bin/sheep`: a living control daemon whose socket is slow no longer reads as DEAD. sessionpipe's `control status`
+  waits 2 s for the socket and prints "the control daemon isn't running" on any miss, a timeout included (0.17.0's
+  cli.js; on a Mac at load 43, 1 call in 20 missed between two good answers from one pid, and the overlay's landing failed
+  `bootstrap.sh --check` twice in one night, 2026-11-26/27). Where `launchctl print` shows the job `state = running`
+  with a pid, or `systemctl --user is-active` says active, `daemon_state` asks twice more about 1 s apart and reads the
+  first JSON answer as before (an ask that raises, or answers what sheep cannot read, counts as one more miss); three
+  misses from a running job stay down, the pid (or the unit) and the misses named, so a hung daemon still fails `check`. A job not running or not loaded is judged at once, as before. The 2 s client
+  timeout is upstream's (sheep-slow-daemon, 2026-11-27).
+- paste-paths' Stop hook refuses a paste pointed at with no block in the reply: on a reply that asks (its closing
+  line 🛑, a WAITING FOR YOU line typed with ⏳ or ✅, or no closing line), the closing line or a line holding "your step"
+  or "Do this now" (`PASTE_LINE`) that points at a paste elsewhere ("the same paste", "the earlier paste", "the
+  paste above", "the paste from my last message"; only "paste" points, so a bare "the paste", "the line above", "the
+  last command", "the command above" or a "block above" is no pointer) while the
+  reply holds no fenced block. Mechanical: a paste into the chat and a ✅ or ⏳ report pass, while a 🛑
+  line that names "the same paste" is refused even as a report; any block in the reply passes; a skippered run's ask leaves as a relay, as for the inline
+  check; and where the hand-off check says to dispatch a session, its finding replaces this one. Two phrasing exceptions:
+  a determined verb pair ("the copy and paste above") and a quoted phrase (`` `the same paste` ``, "the paste above" in
+  quotes) are no pointer, and "paste above 100 lines" is a quantity, no place. A fixed closing line wins wherever it
+  stands, typed with no mark too; with none, the reply's last line (links after it aside, by the core's link rule)
+  closes by its typed 🛑 or ⏳ mark, never when it ends a run of marked lines, so a body checklist's "✅ tests" or
+  "⏳ CI" is no report.
+- keel and paste-paths load their peers through the core's `common.load_source` (their `_common()`); keel's loads of a file beside it (sheep, sheep_gate), sheep, which loads with no core, and the figure skill use the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- /embark lists a due doc's standable items as `code beside it (the lander's, after G4)` where the stand sweep
+  skips it outside dnd and yolo, and a stray backtick above a Reversible, Recommended or Answer line no longer
+  hides that line's blank, nor does one above a `+ ` or `1) ` item, a thematic break or a setext underline, and an
+  escaped backtick opens no span. A sweep that could not read what is beside a doc is listed as `what is beside it
+  unread`, and `keel parse` prints a `blanks` count (ad-hoc-decisions S2 build review, 2026-11-28).
+- On an unfinished scaffold `keel stand` refuses, `keel yolo` stops with nothing written, a set's `keel line` hands
+  over no file, and /embark names it `a scaffold blank`. A Save still lands on such a doc (`merge` keeps its items)
+  (ad-hoc-decisions S2 build review, 2026-11-27).
+- Unfinished choice scaffolds stay `proposed` in derived status and stamped headers. Backticks cannot hide
+  placeholders across headings or list items; soft-line code spans still work (ad-hoc-decisions S2 review,
+  2026-11-26).
+- `keel choice` scaffolds a one-item decision memo with 2–4 options. Unfilled placeholders fail lint, hand-over
+  and relay, read `blank` in status and draw no card. The choice finding names the scaffold and helm's guarded
+  chat-answer verb. Outside `dnd` and `yolo`, the stand sweep leaves a due doc beside code for the lander's G4 road,
+  using autofinish's base/overlay records rule (ad-hoc-decisions S2, 2026-11-26).
+- Lookout's session wake records why it needs the transcript's login, so dispatch's login-pin reason
+  requirement preserves the resume road (model-pin-why, 2026-11-26).
+- The lookout takes an event before it acts (lookout-realtime S7; R10, G6), once `keel/lookout-take` says `on`: before a
+  hail, a wake or a seed the actor creates the event's take on the doc's origin, `refs/lookout/<branch>/h<doc>/<event
+  key>/<n>`, leased on its absence, so of two hosts one acts; the other writes nothing (no claim, no Save taken in, no
+  request mark), a quiet gate while the take is not acted on and `skipped: taken by <host>` once its `…/acted` shows. The
+  actor pushes `acted` after its act succeeded (the next pass pushes one that failed again), so an act a gate holds keeps
+  only its take; a take 10 minutes old with no `acted` passes to the next actor as take n+1, and a detached start or wake
+  re-reads its take before it acts, renewing one past half its lease as the next take, and keeps it renewed while its act
+  runs. A session working, at a prompt, past a refused hail, holding the worktree, or waiting on a wake in flight holds
+  a `wait` take leased over two passes and renewed once less than a pass is left; an event a host settles with no act
+  (its session's own commit, a session resumed for it, a sheep wait that has it, a live session no hail reaches) is
+  taken and acted there; an event over several threads takes one ref per thread too, in one atomic push, and only an
+  `acted` on its own key settles it. On a wake host's branch (its first host named in
+  `keel/lookout-wake`) a host that cannot see the run (`unseen`, or a peer that does not answer: never an unread queue)
+  awaits a take until 180 s after the event's own time, then falls back on its own take at its next judgement, in place
+  of rule 3's one-pass wait; a stop, a page's marks and a carded answer keep today's rules. A host whose pre-push hook
+  predates the namespace fails closed, a card naming `repos --hooks`; the hooks reach every host before any arms the take.
+- Whole-label chat validation keeps `light_write`'s signed questionnaire annotations separate from the tap
+  payload, including old-shape items (no `➤ Recommended:` line) whose `merge` collapses blank lines to
+  spaces. An annotated pick remains answered and settled; arbitrary trailing words still reopen it
+  (keel-answer-shapes S1 review, 2026-11-26/27).
+- Accept all's `= recommended (accept all)` marker reads as the recommendation taken, so intake no longer
+  reopens its picks. A chat tap picks its recorded letter only when the rest is that option's whole questionnaire
+  label (including duplicate-label letters and the optional Recommended tag); partial labels, extra words and
+  two chips read as no pick. Transcript intake and the classifier share the label matcher. The fixed synthetic
+  compatibility corpus covers 34 old and new item readings (keel-answer-shapes S1, 2026-11-25).
+- The landing's feedback walk reads each worktree's git dir from its `.git`, spawning git only where that does not
+  read: one spawn per tree made `keel landing` take 6-29 s over 589 worktrees against its callers' 30 s.
+- Feedback landing holds reconcile exact Board-Event trailers on the local branch and cached origin branch:
+  an abandoned apply batch whose feedback already committed no longer blocks landing.
+- `keel held` holds a step a land and split wrote (rabbit-holes S8) until its `## Split from S<n> into S<m>` section
+  holds a `> **Design pass.**` line or a commit carries `Design-pass: <doc> S<m>`, and the Course card draws it waiting
+  on a design pass.
+  Where the doc is absent at the ref, a later tip holding the split's start and its design pass releases the hold
+  (its item was read as a path and "pass" until S8's landing review).
+  The hold starts at the commit that last changed the doc, so a design pass on the architect's worktree beside a
+  seed releases it as it releases a D-item's.
+- `bin/paste-paths`: a WAITING FOR SOMETHING line's pull-request or issue link no longer reads as an ask: its label is the
+  PR's summary, so words like "answer" or "pick" in a title stopped blocking a status reply (five times in one
+  session, 2026-11-25). Only the rules' shape, `[repo#N (summary)](…/pull/N)` with the URL ending at the number: a doc's
+  link, a link into a PR's files view, an ask in any other label, and any ask beside the PR link still block.
+- Landing refuses pending board feedback, including an apply in flight or intake for the branch in another
+  worktree. The hold clears after `ask apply` commits the feedback; pending decision answers keep their rules.
+- The decision suite covers the feedback-only Course merge used by Helm's board: existing heading and lead
+  markers, section creation, successive Saves, owner/date attribution, and unchanged answers and reopen state.
+- A Cap park or Redesign? item is answerable on the page alone (cap-answer-on-page, 2026-11-24; the owner answered
+  three on GitHub that day): an older-shape item (no `➤ Recommended:` line) whose `➤ Answer:` box is empty, or, on
+  build-review's own Cap park and Redesign? items, holds a lone listed letter, draws its options as buttons in `keel serve` and `keel build` (`choice_open`), its trade-offs
+  table folded in, its tier still `yours`, so no mode takes it; a pre-filled one keeps its anchored lines. And `keel
+  serve` commits a Save from its page itself (the file alone, `Taken-By: keel serve`, no agent's trailer) and pushes it
+  when it is the one commit past origin's branch, so `build-review parked` reads the owner's pick with no session in
+  the loop. It commits only a POST with an Origin, outside an unattended run, on a `claude/*` branch (as `--plumb`),
+  on a doc whose file was what HEAD holds (or this serve's own earlier Save, left uncommitted), never where HEAD moved
+  meanwhile, origin does not answer or origin's branch holds commits the checkout lacks: an agent's uncommitted `➤
+  Answer:` never rides along as the owner's. Its commit is made on the HEAD it judged and the branch moved by
+  compare-and-swap, so a session's commit meanwhile refuses it, never rides under it. Where origin lacks the branch, or there is no origin, it commits and does
+  not push, so that answer stays on that Mac, as an uncommitted Save did before. Otherwise the Save is written as
+  before, and the page and the printed line say why. A page of such items alone shows no mode switch nor Accept all,
+  which take recommendations it has none of. Like the trailer test it feeds, this fences accidents, not intent: a
+  process holding the page's token can post as the page.
+- `pick_of` reads helm's `ask answer --pick` relay, `Relayed from <who> (<source>, <date>): B — session <id>`,
+  as letter B when the answer is not the owner's (taken_answer); any words after the session are judged by the closed
+  shapes, so an owner's same-line correction on a page Save reads as none and reopens (relay-letter, 2026-11-24, and
+  its landing review). The owner's words relayed keep S6's closed shapes. The shape is one line and
+  is read only in a new-shape item (a `➤ Recommended:` line): a box with more under it, or an old-shape item whose box
+  parse joins, is judged by the closed shapes. `pick_of` takes the item's `shape`. A relay in a `Reversible: no` box
+  settles it as before: helm's `ask` keeps a skipper's out of such a box, and the old ones were often the owner's
+  standing word.
+- `notes go` sets REGATTA_DOOR on its own `dispatch --next` (fence-start-door): wharf-runs' `bin/door.py` leaves
+  keel's call to dispatch as before, so its reading of dispatch's words still meets dispatch's own.
+- The hand-over line's missing `github` part names the repo's forge on stderr where it is `none` or
+  `git` (github-optional S3, 2026-10-24); nothing owed changes.
+- The skill's After Save: a Course doc's build queues its whole ship with `dispatch --ship <doc>` (ship-queue,
+  2026-11-24); one stage alone still goes by `pickup next`.
+- A requirement's "met by" column caps at 30% of its row (`fit-content(30%)`, was `auto`), so a requirement met by
+  many steps wraps its step chips rather than squeezing its own sentence (18 chips took 84% of the row at 1440). PAGE_FMT 19 redeploys the live pages.
+- A confidential scope whose block grants pages (`scopes set <scope> --sheep-publish pages|all --sheep-team <team>`)
+  gets its Course pages on spacesheep in that Team (sheep-teams S4; the owner, 2026-11-24: the rule "hasn't been
+  working"). `keel sheep` and `keel line`'s plan ask the new `lib/scope_publish.py` past `never_mirrored`, which stays
+  as it is for every other caller. The deploy stops on a CLI older than 1.35.0, adds `--team`, and deletes a new page
+  the server did not put in that Team (no `lives_in`, another team's id or slug, a domain in its audience, an open
+  flag), read back gone, or keeps it on the pin as a stray that blocks new pages until deleted; a pinned page reported
+  outside the Team is let go after its Saves are drained. A new page that missed the Team holds that Team on the
+  Mac for 6 hours (`team-holds.json` in keel's sheep state; remove it to lift it sooner), so a Team whose audience
+  reaches a domain is not published to on every hook. The pin carries `team`, `team_id`, `account`, `checkout`
+  (another checkout of the same folder name never deploys to, pulls, reads, replies on, waits on or routes to its
+  page; prune keeps a pin holding a stray) and
+  `team_space` (the page the Team was checked on, so a routed or adopted page is never written to); `keel line` prints
+  `course` and `space`, and owes no page `keel sheep` would refuse (a CLI below the floor, another checkout's Team
+  page, a Routed: page another host checked into the Team: that host alone updates it); a Save on the page comes back through `keel sheep pull
+  --write` (the lookout does not pull it yet: helm's poll skips confidential repos). The thread judges, the lookout's
+  tiers and the note passes still hold the scope. New suite: `tests/scope_pages.sh`.
+  Its landing review added: any miss on an update holds the Team too, and every hold is written before the
+  stray's delete; an update miss records the pinned page in `team_strays` and deletes it with `delete_space` after
+  draining Saves and checking untaken comment answers (deferring the delete via `team_miss` until a down room or
+  untaken comments clear and `keel sheep` lets it go, carried across renames/adoptions and kept by `prune`); a
+  registry-guarded name or an unread confidential policy fences the Team; `keel line` owes a
+  current page while its Team is held and none while a stray or pending update miss of its checkout is up; a page let go keeps its pin
+  until the owner's comment answers on it are taken in; an adoption keeps both pins' let-go pages.
+  Its finish review added: on a Team pin a comment counts as the owner's only by the owner's address (`keel/owner-email`,
+  or the address of this tool's own replies; the text form, with none, is held) and a Save only by a viewer
+  `keel/owner-viewers` lists (none while it is unset), as every member of the Team can comment and save there; a
+  let-go also waits on the owner's untaken notes and open feedback, judged by the pull's own rules (its `sent`, and a
+  thread git's newer answer keeps open no longer holds the page for good), on a branch blob's redeploy too; `sheep pull
+  --write` applies Saves drained from a page that was let go or deleted; an update answer naming the pinned page's team
+  by its id alone is that team; main's page giving way to a landed branch's keeps its pending update miss.
+  Round 2: on a Team page the owner's address is `keel/owner-email`'s (or one on a reply this tool posted), never a
+  member's Claude Code reply's, and only this tool's own replies mark a thread taken; every reader of a page (`sheep
+  wait`, `threads`, `reply`, routed checks, the lookout) applies the Team rules, taken from the doc's scope as well as
+  the pin (`team_read`), so a page reached through a `Routed:` line is read the same, and a member's comment prints as
+  "a Team member"; a let-go keeps the page while no owner address is set or the text form returns comments it cannot
+  attribute.
+  Round 3: any confidential doc's page is read by the Team rules (`team_read` asks `never_mirrored`, and a fence
+  that will not read keeps them); only a miss the let-go drained is promoted to a stray and deleted, so a pin moved
+  to a Routed: page never deletes its missed page unread; with no owner address the routed gate refuses a Team
+  page's comments and `line` owes no page whose let-go would refuse; the lookout fences another checkout's Team pin
+  on every key it reads.
+  Its fix round: the routed gate also refuses a Team page's comments in the text form with the owner's address set;
+  `sheep pull` and the routed gate stop with "run it again" on a registry caught mid-write (or a gate that will not
+  load), so an open page's Save is never refused for good by the Team rules (`fence_unread`); a pin a Routed: line
+  moved off its undrained missed page drains that page on `keel sheep`, by the miss record's own cursors
+  (`drain_saves`' `miss`), and then deletes it; main's miss on the page it just drained as it gave way is drained, and
+  an adoption never sends an undrained miss to the strays (both undrained: no adoption that time).
+  Its review: `sheep pull` reads such a missed page first (`missed_view`, by the block ids `line_first` keeps on the
+  miss), so the owner's untaken comment there no longer holds the deploy for good; the drained page is deleted at
+  once, before a Routed: page another host holds can stop the deploy; an update miss keeps a twin pin's own
+  undrained miss of another page.
+  Round 2: a let-go also waits on a conversation whose newest words are the owner's (a talking thread no session
+  answered yet); the drain road runs again after an adoption, so a carried undrained miss is deleted too; `line`
+  owes the page a twin pin bound with no owner address set, as `sheep` deploys it; a stray entry of another shape
+  is left on the pin, never dropped undeleted.
+  Round 3: a guarded folder inside the repo is fenced on the blob road too (the lookout's redeploy, a plumbed
+  pull's); the talk hold counts only an open thread carrying the owner's words; `sheep reply` answers a talk on
+  the missed page; a `--write` pull that took a missed page's words lets it go and deletes it itself, and a
+  `--take` of a thread on the doc's own page reads that page; an update miss keeps a twin's drained miss of
+  another page in its strays.
+  Its second landing review: `sheep pull` stops, nothing taken, on a Team page's comments it cannot attribute (no
+  owner address set, or the text form), as the routed gate does, and names the cause, rather than report a pull that
+  ignored the owner's words; the gate for the Team road loads through `_load_source`, as Python 3.15 needs.
+  Its third: a Team comment whose JSON names no address reads as the text form does, so a let-go, a pull and the
+  routed gate keep or refuse rather than pass it unread; a Team hold names its date and zone.
+- The lookout wakes a doc's own session before a fresh run (lookout-realtime S6; R8, R9, R12; D3-A), on a host
+  `keel/lookout-wake` names (off elsewhere). An event no live session takes goes to the doc's first session ref, never its
+  skipper. It is resumed out of process by `dispatch --start --resume --account <its login>` when all of these hold:
+  harness reads its process gone and no session registry here (each login's, every Orca profile's own) names it with a
+  live process; a login whose projects folder holds its transcript may run this repo, by `account limits --repo` (linked
+  logins included, `account pick --repo`'s walk choosing where several may; none the repo is denied to, none whose last
+  start probe failed; a token the pass inherited never rides along);
+  its directory is in the branch's worktree in this repo, held by no other session; no other wake on the branch is in flight (a woken session counts while it lives); and its context (the transcript's last real usage, `<synthetic>` and
+  all-zero entries skipped) is under 200k tokens. A `waking` row comes first. It turns `woke` once the session answers
+  with real usage, and becomes a card if it does not. Dispatch's run-cap and start-lock words try the wake again. A
+  stand-in answer, a refusal, or a run that ends with no answer marks the wake failed, and the next pass seeds. Disarmed, or no
+  dispatch, before the wake starts tries it again. No answer
+  by the wait's end leaves the wake in flight. A session woken that way and live later is settled `woke`, never hailed
+  again about it. A request's run-naming claim waits for the wake's own gates (the week, dispatch, the arm). Over the ceiling, a transcript elsewhere, a spent login or a held
+  worktree go to today's claim and seed, and the row's `wake` says why. A Save stays on the page for the woken session
+  to take in, and an answer the gone session committed itself takes today's road. A live session is hailed at any size, as
+  before. On a wake host, a session held at a prompt gets a card that is tried again, rather than a wait.
+- A confidential scope's Claude Code sessions send their status to spacesheep (sheep-status-only, 2026-11-24; the
+  owner, 2026-11-23, of spacesheep: the real values of these fields are fine to share): `hooks/sheep_gate.py` reads two
+  verdicts, dark (the core's `sessions="dark"`: guarded names, `transcripts`, `_secrets`, broad paths, council arms, an
+  invalid sheep block, an unread policy), which sends nothing and leaves its marker as before, and closed (a
+  confidential scope whose sessions are not `all`), which sends status: SessionStart, UserPromptSubmit, Stop,
+  StopFailure, Notification and SessionEnd only, cut to their status keys (no prompt, last assistant message,
+  notification text, error or tool text), `transcript_path` pointing at a shadow under keel's state folder that holds
+  the titles, start cwd, branch, version and model and no user or assistant text, the desktop link id dropped and
+  sessionpipe's stdout discarded (no Session-tab road in). A `sheep-status` marker keeps a session status for good,
+  so one that leaves the scope never sends the turns it spent there. Codex and Antigravity have no status road
+  (their sessions there send nothing, as before). `sheep forget-private` keeps a closed session whose outbox holds
+  status alone and forgets one holding more; `sheep audit` counts a status scope's board session apart from its hits.
+- `paste-paths`' Stop check refuses a command handed to the owner inline: a backticked span whose first word starts a
+  shell command (`SHELL_COMMANDS`: ssh, sudo, git, gh, python3, bash, sh, env, cd, make, brew, curl, rsync; or a path
+  holding `SHELL_PATH_PARTS`, `bin/` or `libexec/`) in the reply's closing line (its first non-blank character 🛑, ⏳ or ✅) or in any line
+  outside a fence holding "your step" or "Do this now", that no fenced block of the same reply carries (whitespace
+  collapsed, inside a block's line or the block whole). The fix puts it in a fenced block under a Do this now heading at
+  the top, repeated on every reminder, the reply ending on the 🛑 WAITING FOR YOU line (the owner, 2026-11-23: pastes
+  come in a code block); where only a ✅ or ⏳ closing line holds it (by the line's kind, else its mark), the fix offers
+  instead naming a command the session ran without backticks, or fencing it with no heading, which such a line can
+  carry, and asks for the changed lines only. Only the reply's last message is read, as the first block's check reads
+  it; in a run whose ask goes to its skipper the finding is left out: the relay carries the command. The rule is mechanical, with no reading of what a sentence asks
+  (paste-block's Cap park D1, B); its accepted costs: a ✅ closing line that reports a command the session ran (`✅ … —
+  ran` a command in backticks) is refused too, and so is a tool's file named as a file (a path holding `bin/`). The
+  finding comes after the closing line's own, so the six-finding cut keeps those.
+- `paste-paths --stop-hook` checks a command's prefix `VAR=` values (absolute, `~/` or `$HOME`; an environment-shaped
+  name only, no colon list, no slash command) alongside command and input paths, under `paste_findings`'s laptop gate and
+  stat deadlines. A name that names a place a tool makes (`*HOME`, `*DIR`, `*CACHE`, `KUBECONFIG`, `PREFIX`, `GIT_TRACE*`, a
+  log or pid file…) passes when its parent folder exists or the block makes it, and a value holding whitespace (a command
+  string) when its program does; a value the command's own redirect makes, a prompt opening with a slash command and
+  a value under no folder of the root (a route such as `/api/v1`) pass. A missing one tells
+  the reply to replace the block in a new reply, never correct it in prose under it.
+- The Stop hook (`paste-paths --stop-hook`) blocks two more reply shapes. One is a first paste block of the turn's
+  last message whose first line, past a short header, is a sentence: the owner copies the first code block into the chat
+  or a terminal. Short commands with their output (an off-PATH `brew doctor` too), heredocs, multiline arguments,
+  escaped, joined and attached shell quotes, and output that opens on no letter word (a sha, a stamp, a hunk) pass; a
+  finding past a short header names that header. The other is a choice asked in chat: A/B option bullets under a WAITING
+  FOR YOU line that asks for a choice ("pick one", "your call"), or "A or B" in that line, with no D-item. Such a choice
+  is built and reported when it is reversible and recommended, else written as a D-item in a doc and handed with its
+  `keel line`, so it reaches the board as a card. A relative `which`, a hook `call`, `pickup`, `optional` and a report of
+  a decided pick (`I decided on option B`) pass.
+- The lookout watch has a standing job (lookout-realtime S5): `install.sh --schedule` writes `lib/watchjob.py`'s plist once
+  to the home folder's `Library/LaunchAgents` and loads it — `keel lookout watch` from the main checkout, kept alive by launchd's
+  `KeepAlive` `PathState` only while the lookout's armed file exists, a minute between restarts; on Linux wharf-runs'
+  `systemd-launchctl` loads it as an enabled user unit, `Restart=always`, the armed file its `ExecCondition`. `keel lookout
+  --arm` loads it (or starts it, where loaded) and `--disarm` unloads it, after writing or removing the armed file; a
+  job watching another armed file (a suite's state dir) is left alone, and jobguard's real-launcher rule is asked
+  before any call. `--check` says its state, `--plist` prints it, `--remove` unloads and deletes it.
+- Subscribing (lookout-realtime S4): `keel line` in a session writes the session's row, `{doc, session, host, at}`, to
+  this host's `lookout-subs.json` and says so on stderr; the same session's row for a doc is replaced, a row older than
+  14 days is read by no one and dropped at the next write. The lookout's judge reads the doc's rows first, before the
+  worktree's owner and the branch's trailer, passing over one whose session no host runs, so two docs on one branch
+  reach a session each; the watch holds only rows within the 14 days. `keel lookout subs [--json]` lists the rows. Where
+  the watch beat within 2 minutes, reads Spacesheep (its heartbeat's new `sheep`) and the lookout already reads the
+  doc's page, `keel line` says the watch hails the session within a minute and `keel sheep wait` subscribes the session
+  and stops at once, before any read; `line_wake_text` is that one text, which checkpoint's line and paste-paths read.
+  "Within a minute" is said only for a page the watch holds out of back-off (else "in its sweep"); the wait still
+  listens where the branch's run is on another host (the host rule: that host's lookout hails, and this host's row
+  is not there, asked by the primary checkout as the lookout asks the queue) and takes in a Save already drained into
+  the pin first; the owner's `stop` goes only to the session its request was hailed to, found under any thread the
+  request covers (a request's lookout.jsonl row names them all, `threads`; the thread's newest request alone, so a later
+  turn's started run is no older hail's), else, on a host with no row of it, the run its rule-1 claim mark names on the
+  page; once that session is not live it stops nothing and cards the owner, never another run on the branch (harness
+  list reading it live on the branch here still counts when its status does not answer, and one no record names is
+  a quiet gate before the card); a stop
+  whose request started a run (a bare claim) is resolved without rows, never to a later subscriber; a rows file or
+  heartbeat field of another shape reads as none (`keel lookout subs` reads a `held` that is no list as none, and skips its members that are not strings).
+- Individual Save intake records progress after each commit and recovers its event receipt from
+  branch history if interrupted before the pin write. Explicit confirmations can make a receipt
+  commit without changing the blob; only the Save's confirmed items acquire that provenance
+  (backlog S3's third fix round).
+- Not met, on the record (docs/keel-requirements-2026-11-14.md S6, D2-B): a builder's `- not met: R<n> — why` sub-bullet under a step, read to the item's end. `keel parse` prints `not_met` per step and `not_met_by` per requirement; the Course page's row says which step did not meet it and why, the card's Meets chip is marked and the sub-bullet among the parts, and the Requirements head gains a `not met` filter; lint errs on a not met id the doc lacks and warns on a must named not met; `keel landing` refuses a done step a branch brief names that names a must not met (`must not met:` lines, which autofinish-run's stand road reads as keel's refusal), and `keel landing --mark` parks such a step, never marking it done (its dry run exits 1 too). A not met id keel cannot read is refused as a cut, and an id written twice is a must when any of its lines says so.
+
+- `keel lookout watch` is the lookout's always-on half (lookout-realtime S3). It decides nothing: each change it sees is a
+  doc key handed to `keel lookout --only`, run as a child it kills past 10 minutes, its output relayed from a file. It holds
+  the pages this host subscribed to (`lookout-subs.json`, S4's rows, the 12 newest) in `live_events` long-polls, one
+  thread each; sweeps every other page the pass reads, one read per 5 s; reads a page's comments every 10 s while a
+  reader's heartbeat (`memo-read`, `memo-open`) came within 10 minutes; reads its docs' branch tips with one `git
+  ls-remote` per repo every 30 s (main's moves stay the pass's); and hands an event waiting on a working session again
+  once harness reads it idle. Its Spacesheep reads are planned under `keel/lookout-ceiling` (80,000 a day) and its share
+  of the key's 150,000 (`keel/lookout-key-hosts`): the sweep slows first, then the oldest holds drop to the sweep, then
+  the comment polls slow; past the hour's share of the day's ceiling every read waits. Three failures in a row back off
+  (30 s, doubling to 15 min), and a worker makes its client again only after a back-off. Every call runs in a worker the
+  main loop watches, and one past its bound is abandoned and replaced. It runs one per host and exits once the lookout is
+  disarmed. Its heartbeat, `lookout-watch.json` (today's reads by kind, the plan, the passes), is on `--status`; the full
+  pass cards a watch silent for 30 minutes once, never after the host slept, and the card closes when it beats again.
+  A one-doc pass now fetches a branch past helm's poll mirror, and every pass reads the checkout's origin ref where it is
+  newer than the mirror's, so an answer the watch saw is read at once and no later pass reads the tip back.
+
+- Plumbing writers can opt into individual Save commits, with comments first and one viewer per
+  Save, and prepare a retained item before its late Save. The ordinary pull keeps its combined
+  commit (backlog S3's per-answer provenance).
+
+- `keel list` discovers the rolling backlog from cached publication refs and its pin or `Routed:`
+  identity, without a checked-out document or a fetch. Its row carries branch and page metadata
+  for Helm's answer link (backlog S3's confirmed findings).
+
+- `keel list` recognises Course docs under `docs/backlog/`, including a worktree copy. A rolling
+  backlog page carries no Action plan: the lookout cards its Save without seeding a build (backlog S3).
+
+- `keel lookout --only <repo@branch:path>` runs the one-doc pass. It uses the same judge, lock and `lookout.jsonl`
+  memory as the 15-minute pass, but only for the named docs. Their state is merged into `lookout-state.json` key by key
+  and the full pass's stamp is left alone, so the backstop runs as before. If a pass holds the lock, it waits up to
+  120 s. Every row now carries the event's own time (`at`) and a key that every host derives the same way (`key`):
+  `save/<space>/<seq>`, `answer/<sha>` (with `/<part>` for a skipped or unjudged part), or `comment/<thread>/<newest comment>`, where the newest comment is the owner's for a stop, request, offer or close and
+  any counted comment for a comment or talk event. Each part is one git accepts in a
+  ref name. A row also records the time of its act (`acted`). `--status` prints latency by event kind, from `at`
+  to `acted`, as a median and a p95, and `--status --json` includes it under `latency`. A one-doc pass starts its
+  clock only once it holds the lock. A comment or talk event is keyed on what `open_words` counts (a thread and its
+  direct replies), and its words no newer than the newest the page held at this host's last read (a reopened thread)
+  leave the row without an `at`, so latency counts no wait nobody had; the state keeps that time per page (`read`),
+  on the page's clock. A one-doc pass prunes no comment words or `read` time of a key it did not read: a landed doc's
+  branch key stays until the next full pass, which reads it as main's key's baseline and then prunes it, as before.
+
+- A night theme: the theme button walks light → dark → night (`?theme=night` too), stored as before. Night is a layer
+  over the dark tokens (tokens.css, `data-night`): warm paper and ink, less blue, every accent dimmer, every UI pair at
+  4.5:1 or more (`keel ui check` measures all three themes now). helm's board shares it.
+- `list` finds memos in `docs/tidy/`, in a checkout and on a branch's worktree: `regatta tidy --apply`'s rolling asks file
+  (tidy-pass S3), which the board cards through this list. In tidy's report worktree (its `docs/tidy/.tidy-report`
+  marker) only `docs/tidy/` is listed: its other docs are a frozen copy of main's.
+- The Course page draws a design's Requirements section as rows (keel-requirements S4): each requirement's id,
+  priority, sentence, Why, its ⚠ and ✗ flags and the steps that meet it, "no step" on a must none meets. The head
+  counts the rows by priority and by flag, and each count filters the rows; the rule sits under it in one line. A step
+  card's `meets:` is now its Meets block, not a muted-line field: chips that open to their sentences, a requirement's
+  jumping to its row and its row's steps jumping back (a folded card opens). A note on a requirement is keyed by its id
+  (`data-req`, and the spacesheep id `R<n>`), so it lands under that requirement after a rewording. PAGE_FMT 17
+  redeploys the live pages.
+
+- The page: a switch between numbers and bullets at a list's own indent starts a new list; until now a bullet
+  under a numbered list rendered as its next item. A numbered list renders from the number it starts at
+  (`<ol start>`), so findings split by quoted replies read 2, 3, 4 where each read 1. Cases for a decision's
+  options right under a numbered or a bullet list.
+- keel-sentence-pick (the owner, 2026-11-09 and 2026-11-19: "the keel is broken. The choice is B." read as no pick; D2-A, the skipper's
+  answer): `pick_of` has one more closed road, the last, taken only where every other road read none (rabbit-holes S6's
+  rule: a shape is listed or it is none). The answer's last sentence states one listed letter in a whole shape, "The
+  choice is B" (also pick, answer, decision, vote; `is`, `:` or `=`) or "B is the choice", then the closed tail, with no other letter in it ("The choice is B, not C" reads none). The
+  sentences before it (at most three, 60 words in all) are bounded, not free: each a statement with an `is`, `are`,
+  `was`, `were`, `looks`, `seems` or `feels` in it ("the keel is broken"), none naming a listed letter (as a capital, a lone lowercase letter,
+  `option-C` or another option's opening words), asking, quoting, negating or hedging (`PICK_STATED_STOP_RE`: "not", "dont", "but",
+  "would", "maybe", "yet", "paused", "cancelled", "suppose", "which" …; a yes/no question, "as is" and a lone listed letter in any form too). A sentence before it with no `is`, `are` or the like, an imperative or a fragment ("Park it.", "Rewrite the
+  parser in Go."), reads none (an imperative with one in a clause, "Make sure it is cheap.", passes as a statement does); a statement that carries an instruction ("The parser is slow, rewrite it in Go.") still passes. A
+  letter alone after other words ("Overkill. B.") is no shape, and a period before a lone capital ends no sentence after a capitalised
+  or short word ("Dr. C", "App. B", "e.g. B") unless a blank line follows it.
+  D3-A keeps that front policy. Its fresh review also retains lowercase `para.` and `sect.` as abbreviations across
+  wrapped lines, treats single quotes and backticks as quotations, and refuses further halt, withdrawal and condition
+  phrases, possessive or hyphenated option letters, and short one-word options named before the pick. Each finding
+  remains a regression case; the abbreviation cases cover case, whitespace and the blank-line override.
+  A later loop's first round (2026-11-21) closed nine more families, each a case: further halt, trial and condition
+  words ("aborted", "under review", "a test", "so long as", "up to Sam"), a front naming an option by position, number,
+  label or emphasis ("the last one", "Option 3", "Postgres" for `Postgres — …`, `_C_`, `plan-C`), a lone `a` or `I` before
+  any `-s` verb, a question's lead-in or tag ("Honestly, is it safe", "It is safe, right"), and an instruction joined
+  across an abbreviation, a line or a relative clause. After a front, "The answer is B" and "B is the one" read none:
+  they answer what the front set up; "My answer is C" still picks.
+  The build loop's round 1 (2026-11-24) made the front's yes/no test linear (each comma lead-in taken atomically:
+  "so ok, " ×26 had backtracked for hours) and added halt, trial, condition and hedge words ("waiting", "tabled", "a dry
+  run", "up for debate", "depending", "far from", "the call is Sam's"), each a case.
+- The save strip's insides match the board's at last (a keel-bottom-bar leftover): the state is a dot and a bold word
+  in sentence case, not spacesheep's upper-case pill; the buttons are tokens.css's at their own size, "Copy answers"
+  and "Save ⌘↩"; the strip has the board's padding and its flag-coloured edge while something is unsaved. PAGE_FMT 18.
+
+- A tap on an option's trade-offs cells picks the option, the same as a tap anywhere else on the button. Only a tap on
+  the cells of the option already picked notes that row. Until now a tap on the cells always opened a note, and the
+  cells fill most of a traded button, so taps meant to pick kept opening a comment instead.
+
+- `paste-paths` catches missing local paste inputs on the configured laptop, suggests the SSH
+  alias for a remote command's login, and requires absolute remote vendor tools or an explicit
+  PATH. It reads SSH config locally without a network call, preserves created paths and admin
+  sudo commands, and blocks once with the offending line and its fix. Conditional SSH values
+  stay uncertain through later defaults, Includes retain their containing context, and explicit
+  User options accept whitespace or equals. Directory copies, program expressions, output
+  redirects, tab-stripping heredocs and multiline SSH bodies keep their shell meanings.
+  Quoted operators remain arguments, Python stdin and shell command flags carry no script
+  input, tee operands and remote heredoc contents are data, and alias advice respects the first
+  User override, the effective destination and an alternate SSH config.
+  Login precedence spans all spellings; destinations containing tokens supply no alias advice.
+  Printed path operands and shell stdin arguments stay data, local heredocs retain declaration
+  order, and created paths follow known `cd` directories with uncertainty preserved elsewhere.
+  Remote `command -v`/`-V` lookups stay diagnostic, while vendor executions through `command`
+  still receive the PATH check, including after an option terminator.
+  Absolute sudo wrappers retain admin intent and target users. Search option arguments and
+  BSD sed backup extensions stay separate from input files, here-strings stay data, and `>&`
+  distinguishes output files from descriptors. Expanded SSH usernames stay uncertain.
+  Diff labels stay display data, explicit ln and curl outputs are tracked, and unclassified
+  operands supply no ownership evidence. Alias suggestions match both host and effective port.
+  Filesystem probes have external process deadlines; a stalled probe cannot starve closing checks.
+  Clustered SSH options retain their values, environment Includes expand or remain uncertain,
+  and alias discovery is lazy with externally bounded reads and globbing. Workers detach standard
+  streams before probing. URI destinations and grouped commands supply no unsupported evidence;
+  install -d directories and parents are outputs, and diff regex option values stay data.
+  A `(` opens a group only where a word would start: `$( … )`, `<( … )` and `>( … )` stay in their
+  word, so the words before them, a heredoc on their line and the commands after them keep their
+  checks. `install -dm755`-style clusters are directory mode, and a probe that raises leaves only
+  that path unknown, never the rest of the scan (paste-ssh's recovered review, 2026-11-20).
+  The build review's round 1: paths an unmodelled command may make (`git clone`, `-m venv`, `tar -C`, a
+  recursive copy, a package manager) are uncertain; slash commands, `path:` output lines and ```text fences
+  are never existence-checked; a `(` mid-prose is no group; groups' absolute outputs count; indented heredocs end; an Include's `Host` keeps the
+  includer's block; a sourced profile may set remote PATH; `command -p`, `sudo -iu` read right; the laptop
+  matches in any case; the F4 fixture's login dir is synthetic.
+  Round 2: the probe is `os.stat` (Python 3.14's `Path.exists` read EACCES as missing); paths stay made or
+  uncertain across a reply's blocks; a piped installer, `-m pip`, a creator in a known directory and
+  `--opt=`/`NAME=` values make paths uncertain; groups place outputs by their own `cd`; brace expansions,
+  bare path lists outside shell fences and output under `$ ` prompts are not checked; text fences get no
+  SSH finding; quotes are tracked in one pass, so a long SSH body stays remote; `sudo -i` may set PATH;
+  the Stop hook gathers paste findings into one entry; a file read never runs the existence test.
+  The redone loop's round 1 (2026-11-23): only a shell fence or one with no language is existence-checked, and
+  markup lines and listing rows are shown; `-c`/`-m` program text is no relative path; a heredoc opened inside an
+  unclosed `$(` is data; a glob copy, a script, or a tool run by its path makes later reads uncertain, and a tested or
+  stderr-silenced read is guarded; shown fences make nothing; uncertainty matches path components; a relative path in
+  a `( … )` group is judged again; ssh options after the host and `sudo --user X -i` read right; owner advice names
+  `sudo -u` only where the line has it; the Stop finding says "reply line N". course.sh's Chrome baseline passes
+  `--use-mock-keychain`, waits run()'s 90 s, and prints a SKIP line when it cannot render.
+  Round 2: ssh findings, like the existence test, only in a shell or unlabelled fence; `-m`'s and stdin's arguments
+  and `<` targets are judged for relative paths again; paths in `sh -c`/`python3 -c`/`-e` program text are uncertain
+  after it, and fetched code (`$(curl …)`) makes the rest uncertain; `>/dev/null 2>&1` guards a read; only an
+  unclosed substitution's `<<` opens a heredoc; a `~`/`$HOME` path is its absolute spelling; `user@host` wins over a
+  `-l` after it; the CLI prints one line per paste line; the suite unsets `REGATTA_LAPTOPS`.
+  The capped loop's narrow round: a shell's `-e` is errexit (its script makes the rest uncertain), perl/ruby/node `-e`
+  text may run anything, a `-c` program run after `cd` may make paths there, a `< <(…)` is no input file, a heredoc in
+  an open `$(` beside a closed one is data, `~` is the login's home under a moved HOME, `1>/dev/null 2>&1` guards a
+  read, and a shell's `-m` is monitor mode.
+  The landing's review (2026-11-24): the existence test and the login advice judge only the last message's first
+  block, and not a block opening with `#!`, so a script excerpt shown in a reply no longer blocks it; a read spelled
+  with `~` or `$HOME` is probed as the login's home.
+  Its second round: the suite's probes take `KEEL_PASTE_PROBE_SCALE` (the live deadlines unchanged), so a loaded Mac
+  no longer drops a finding; the pasted block's rows are named first; an ssh `User %u` is no literal login; a copy
+  in a `( … )` group into a directory the block made lands inside it.
+  The fix round after the cap: `tail -F` waits for its file; builds, installers and mounts (`make`, `installer`,
+  `hdiutil`, `bun` …) make the rest uncertain, and a clone, extraction or download into an unknown directory the
+  login's home; `<( … )` is no
+  relative path; program text's home spellings and relative outputs count; a `( … )` group over lines keeps its `cd`;
+  a remote `export PATH=` inside `{ }` or `if` counts; the doc-read CLI drops the host-dependent login advice and prints
+  a quoted body's first line only.
+- `landing --mark` vouches only for a step the text its proof belongs to names (the tree's brief on the path, else the
+  prepared intent): a step only a carried text names, an earlier chained step's beside an intent whose steps are met,
+  is left, where it was marked on the next step's code and loop (overhead-s7's D5-A round's build review).
+- `landing`'s G4 reads every saved brief text a preparation carries, two on one path included (this host's and
+  origin's), and `--mark`'s brief reader merges their steps, so an open step only the second names no longer passes
+  the gate (overhead-s7's D3-A round). Both read a step as its (doc, step) pair: two texts on one path naming S1 of two
+  docs are two steps, which `--mark`'s one-step rule leaves, and one open step two texts name is one G4 row (D4-A).
+  A saved text whose every step is done or superseded names nothing for `--mark` (one with an open step keeps them all),
+  and both read an earlier step's preparation behind a newer brief on HEAD (build-review's `prepared_behind`), so its
+  open step still holds G4 where the newer brief is on another path; on the same path G4 reads the tree's copy alone (a
+  brief reseeded there must not inherit the last loop's steps; TODO.md [overhead-s7-next]). There `--mark` reads a
+  saved text only when it owes more than the tree's (an open step that text does not name, `owes_more`): a same-day
+  next brief "Steps: S9" over a prepared "Steps: S8, S9" (S8 done) reads as one step, which `--mark` marks, and one
+  over an open S8 reads as two, which it leaves (D5-A).
+- `sheep gate` names each of its Codex hook entries by `statusMessage`, `regatta sheep: sessionpipe <Event>`:
+  Codex's /hooks listed them as "Unnamed hook". Entries already on disk are named at the next gate (`named <Event>`),
+  and other tools' handlers in the file are left alone. The rewrite asks for Codex's /hooks review again, and gate
+  says so. Claude Code's entries stay unnamed because a statusMessage there is a spinner line on every event.
+
+- A valid confidential scope `sheep.publish: all` opens session reporting, control folders, audit
+  and forget-private through the same privacy rule. Pages and board data stay fenced; guarded names,
+  secrets, unread policy and another closed scope still block sessions. Control healing adds
+  eligible repos even with a misnamed daemon or stale service, and Linux checks read sessionpipe's
+  systemd user unit.
+  `sheep check` fails, and `forget-private` and `audit` refuse, while that policy does not read
+  (a registry `guarded` that is no list of strings, or a torn registry), naming it.
+
+- `landing_open` and `branch_step_briefs` read the briefs a preparation carries beside its intent (wharf-runs'
+  `carried`, and `older`'s briefs), so a chained step's earlier brief still holds its steps (overhead-s7).
+- `keel landing --mark` includes validated prepared briefs in its step inventory. Its source proof
+  requires code after the original Steps line and the clean loop's matching published preparation;
+  curation's replacement must be on the clean tip. Stale or mismatched evidence marks nothing.
+
+- Merge derived plan headers with `merge-driver`: Status uses the same derivation as `status --stamp`,
+  Routed keeps the working branch's page during merges and rebases, and body conflicts stay unresolved.
+  Only count-bearing headers are generated; prose Status lines use ordinary merging, and Routed is
+  recognized independently of the Status window. Set bodies merge before all headers derive from one
+  shared cache, so reopened component decisions block their entry. `--resolve` also recounts clean
+  companions, and `--recount <worktree> <base>` handles complete sets after clean merges/rebases where
+  Git skipped identical component blobs (plan-header-merge).
+  Normalization accepts only the exact generated Status grammar, preserving any added prose
+  through ordinary text merging. Index resolution compares conflicted worktree files with their
+  reconstructed originals before any writes or staging, refusing additional edits.
+  Routed is decided three ways: a line the branch inherited unchanged yields to the other side's newer
+  routing. `--recount <worktree> <base> <other>` seeds only docs git content-merged, so a record taken
+  whole from main keeps the Status it was written with. A deliberate driver conflict exits 3; a doc keel
+  cannot read (a duplicate D id, not UTF-8) falls through to a text merge labelled HEAD and the merged
+  branch, never a conflict that left ours alone (the build's review).
+  Step lines merge by step id, so two branches stamping adjacent steps (a real plan's consecutive lines,
+  one hunk to git) merge; a step both sides changed stays a conflict. Text merges diff with histogram, as
+  git's own merge does, where git has the flag; a Routed line above Status stays there; a `built by entry`
+  doc in no set merges as text; a seed holding markers or a duplicate D id is left out of a recount rather
+  than counted or held (the build's third review). Step lines are taken by id only where no side renumbered,
+  reordered, added or cut a step, and a set member whose merge writes one step twice is left to a person (any
+  other doc is git's text merge); a fenced example of a conflict is prose; a companion keel cannot read leaves
+  its set as written in a recount; `git am` is no rebase (the build's fourth review). A recount leaves a
+  `built by entry` doc in no set as written, never a hold, and a step appended under an existing step's title
+  merges: a title is written twice only past its count on every side (the fix round, 2026-11-16).
+
+- `keel landing` reads validated preparation intent after curation removes the dispatch brief,
+  preserving unstarted and blocked step obligations. Damaged matching evidence refuses the gate.
+
+- A fence directly after a step line stays a code block, preserving sibling cards and the step's note anchor.
+  Status-note prose no longer overrides the card's size, project, requirements or builder metadata
+  (keel-requirements S1 review fixes, 2026-11-16); Course regressions cover both cases.
+- Step cards show a project column with trailing text once on the muted line, and treat a bare en dash column as
+  empty (keel-requirements S1's fix round, 2026-11-15). Course regressions cover both shapes.
+- The Course page draws each step of an Action plan as a card, from the Markdown as it is (keel-requirements S1,
+  2026-11-14): the bold as the title, the text before the first field as the sentence, the sub-bullets as its parts
+  (an old one-line step's clauses, cut at a top-level `; ` and a sentence's end), `after:` a chip per name with its
+  state, who builds it, the status pill, and project, gate, size, branch and every field or who-builds column the card
+  does not draw whole on one muted line, as written; title and sentence are drawn as written, never sentence-cased. Lines
+  right under the step line, after its `status:`, are the step's own paragraph, drawn after the sentence, never as the
+  status note. A `not started` step reads ready only when every name it waits on is a done step or an answered
+  decision of this doc; done and superseded steps fold, as does a status note over 30 words, and a bar at the plan's
+  head has a segment a step. A step's item runs past blank lines and notes merged under it, drawn by `render_md`
+  itself, so every note keeps its anchor (the same `data-at` and spacesheep ids as before on all 767 docs here). The
+  look is `ui/plan.css`, a foundation file on its tokens only; a tap on a card's summary folds it and never opens a
+  note. The step line's grammar and every reader of it are unchanged. `PAGE_FMT` 16 redeploys the live pages.
+- A bold-led reply (`> **Done.**`, `> **Reopened.**`) that closes an item without an Answer marker
+  now ends it, old shape included, so its Reopened hold and Done status are read (new for old-shape
+  items); a quote the item goes on after (more prose, a Recommended line) is context. An item with
+  no Answer yet ends at its Recommended line or the option run under it, so the prose below stays
+  the doc's. A fence the item's indent does not hold belongs to the item only when a Recommended or
+  Answer line follows it; otherwise Save writes the answer above it, as before. A fence under a
+  list item renders inside the item, with the item's text after it, and the numbering goes on.
+  An unread unbulleted option-shaped line (`I — …` may be prose) warns; a bulleted one fails.
+
+- Choices after context lists and fenced source remain selectable on Course pages. Parse,
+  render and lint share option-run boundaries; lint errors on an unread option-shaped line or
+  a mismatch between selectable choices and rendered buttons. Page format 15 refreshes live
+  pages. Regression cases cover the Markdown shapes, fenced examples, and Save round trips.
+- `keel line` checks whether the armed lookout already reads the doc's page (`line_lookout_reads`: the lookout is
+  armed on this host, its arm file reads, the doc is on a `claude/*` branch that helm's ask poll lists for open D-items, and the
+  lookout's state holds a comment baseline under the doc's key): then its stderr
+  line says the lookout's pass (every 15 min from helm's ask poll) hails the session on a Save, a GitHub answer or new
+  comments, so no `sheep wait` is needed; otherwise (disarmed, unreadable, a doc without open D-items, or a page before
+  the lookout's first read, whose comments would become its baseline) it keeps today's `keel sheep wait <doc>` line.
+  `paste-paths` and the keel skill follow the same rule (line-lookout, 2026-11-14).
+
+- Every page keel draws (the Course page `keel serve` and memo serve hand out, the spacesheep page, `keel build`'s)
+  carries the helm council's save strip (tokens.css `.savebar`) in place of the old bottom bar, whose markup and
+  rules are gone: in the page's flow under the reading column, sticky at the bottom, with Save, Copy, Accept all,
+  ↑ ↓, the count, the state pill and the draft on the ids they had. On the spacesheep page it clears the viewer's
+  corner buttons at every width: at least 84 px off each edge above 760 px (above 1100 px the column already
+  is), raised above the bottom-left button at 760 and below (keel-bottom-bar, 2026-11-14: spacesheep's newest build added that button, which covered ↑ ↓ at 900 px and
+  cut off Save at 390). PAGE_FMT 14, so live pages redeploy. course.sh judges the strip against both corner zones
+  at 1440, 900 and a true 390, light and dark, where headless Chrome runs (a Mac).
+- Requirements in the parser and lint (keel-requirements S3, the owner's D1-A): `keel parse` prints a design's
+  `## Requirements` section (`- **R4 · should** — …`, its `Why:` line, its ⚠ and ✗ sub-bullets, the `###` group, the
+  steps that meet it) and each step's `meets:` (R and G ids, a range, `<slug> R3` across a set). `keel lint` errors on a
+  `meets:` id the doc or set lacks, an id written twice and a word outside must, should, could and dropped; it warns on
+  a must no step meets, a session's step that meets nothing (`lines: 0` marks a text step), a ✗ against an equal that
+  names no D-item, the section over its own cap (600 words, 40 non-blank lines, headings included) and a review's
+  `**R1**` beside requirements. The section counts toward no other cap. The warning on an architect's design with no
+  section reads `REQ_SINCE`, armed from 2026-11-16 by S5 (D1-A), when the architects' shared text gained the section. `lint --set` reads a prose `<slug> R3` against a file with the section.
+  Every other reader of a step line passes `meets:` by (the suite's readers' case).
+
+- `sheep`'s `control_heal`, which session start runs: on a paired host whose only trouble is new repos in the
+  projects folder, it appends them to control.json's folders and says one line (`sessionpipe control: added
+  newrepo to its folders — …`), so the Session tab reaches a new repo without a hand `sheep control`
+  (control-autoadd, 2026-11-14: three new repos sat outside it for days). A private folder already listed, a
+  name the tab does not know or a stale plist keeps its note and writes nothing; unpaired stays quiet; no folder
+  is dropped, and the write happens only while control.json still holds the bytes it read. While the private
+  policy does not read (a torn registry, an unread guarded list) nothing is written or offered, and `sheep
+  control` refuses too, where it read those repos as open before. `write_control` removes its temp file when a
+  write fails.
+- `paste-paths --stop-hook` names every PR a reply mentions without `[repo#N (summary)](…)`: a bare `#NN` or
+  `repo#NN` anywhere in prose, and a PR link whose text has no "(summary)" (it caught only `PR #N` and `#N (WIP`
+  before; a replay over 1,940 recent closing replies flagged 927, none of them a false alarm by hand). One finding
+  per kind, naming up to eight, so a reply full of PR numbers keeps its closing-line finding; a link is judged by its
+  URL, so `[job #75](https://circleci…)` passes and `[the robots PR](…/pull/683)` is named; `color:#333` stays prose.
+- rabbit-holes S6 (D6-B): the pick classifier is closed. Every road that grants a pick (a letter, the
+  recommendation, a go-ahead, a delegation, a relay) accepts only a listed shape and reads everything else as `none`;
+  the refusal lists S3's review rounds grew are gone, so "B, but I want to scrap it", "B. Redesign.", "A it is not" and
+  the rest of TODO.md's list read `none` by construction, and "B, though not urgent", "B, but no rush" and "B — no new
+  config keys please" read as picks. A session's attribution after a letter and a builder's reply run into the box
+  are no shapes; a relay's body, and a chat relay's or a delegation record's quote (the whole line a closed shape), meet
+  the same shapes; a go-ahead opens with a go word and asks nothing. Intake reopens every `none`, a relay's included, as
+  on main. A pick with an instruction is no pick: intake's reopen line asks for the letter alone. 166 of 274 real
+  answered items here now read `none` (32 words after a letter, 134 session-written), listed in the README;
+  `tests/picks.sh` holds a case for each phrase and each review finding.
+- The lookout hails a run with `--when now` for every kind but a request, since `hail` waits by default
+  (hail-wait-default, 2026-11-10): a busy run is still refused, and the next pass judges the event afresh, as before.
+- `sheep` reads agy's hooks.json where agy does: on Linux the home folder's `.gemini`, whatever `GEMINI_CLI_HOME` says
+  (vendor-hooks' rule; agy ignores the variable there), elsewhere the variable's folder; Gemini CLI's settings.json
+  still follows the variable everywhere, as that CLI and sessionpipe read it (agy-linux-host).
+- `chrome_path()` takes wharf-runs' installed chrome-headless-shell (renderrelay's `shell()`, `render_shell`) after a
+  Mac's Google Chrome and before a Chrome on PATH, so a yard node's renders run the build its screenshot proved
+  (node-chrome). keel.sh's browser cases run that shell where the Mac's Chrome is absent, with `--no-sandbox` on Linux;
+  never a PATH Chrome, so GitHub's hosted runner still skips them; a self-hosted Linux runner node given the shell
+  (TODO.md [node-chrome-rollout]) runs them, unproved there until its first check.
+- `sheep gate` moves a Codex or Antigravity hooks file's sessionpipe entries onto the seed's launcher (Claude Code's
+  own entry), so a sessionpipe that moved keeps the exact entries the vendor builders' pre-flights trust
+  (builder-reporting).
+- d-tradeoffs (the owner, 2026-11-08): a D-item carries a trade-offs table under its options, `| | Gets | Costs or
+  risks | Outcome when |`, a row per option. `keel lint` warns, in `Reversible:`'s voice, on an open item with options
+  and none, on a row short of an option, and on a table without the outcome column (answered and settled items stay
+  quiet; `--strict` the same). The decision component draws each row inside its option's button, its cells side by
+  side on a wide page and stacked on a phone, the outcome weighted; a table naming a letter that is no option stays a
+  table, and a doc without one renders as before. Save and pull leave the table as written.
+
+- `keel landing --mark` (stuck-ships S6): the lander's mark of a step a branch brief names, `done` only
+  where the step's own first-parent commits (since the commit that last set its brief's `Steps:` line, so a brief
+  rewritten in place for the next step starts that step's proof anew) changed code outside `docs/` and the seed paths and the build's review loop
+  ended clean in this host's `build-review` log (`build-review ended`) at a tip that holds some of that code, for a brief named for the
+  branch's own topic, for a `session` step with no `| human (…)` part whose
+  whole status text is `not started` or empty, the one step the branch's one step brief names; any other
+  status text, a set with an uncommitted edit or a loop that ended cap stays. A passing failure (build-review
+  not answering, a git operation) prints `wait:` and exits 3; a failed commit, or a write that raises, leaves nothing written, and a set's stamp that stops partway leaves no member stamped outside the commit (every file it touched and did not commit is written back). A step doc that is a link, or one behind a linked folder, has its target committed in its place, and a link changed in the tree, a linked folder above the doc or one its link's target passes through included, is an uncommitted edit; a set member that is a link is judged by its target too. It commits with `Marked-By: keel landing`, an agent's
+  trailer, so the commit voids no stand. `--dry-run` writes nothing. `keel stand --list [--base REF]` prints the docs a
+  stand on the worktree's branch reads (`sweep_docs`), the lander's one reading of keel's items; the sweep
+  now reads changed doc names unquoted and with no rename pairing, so a non-ASCII or renamed doc stands too.
+- `checkout_physical`, `contract_physical` and `page_physical` stay as inert helpers, and `decision_tier`, `page_parts`, `build` and `render_form` accept and ignore `physical=`, so a branch written before the field was retired keeps its tiers and pages.
+
+- `keel held` validates handed Saves' sequence numbers before folding them; malformed explicit or seed
+  payloads return an unjudged verdict (exit 4), so pickup cannot treat a sorting crash as permission.
+
+- Inline code breaks where it must (`overflow-wrap: anywhere` on code outside a `pre`, in the Course page's CSS and the
+  shared tokens): one unbroken path no longer widens a Course page past a phone's 390 px; a fence still scrolls in its
+  own box, and a folded decision's plain-text title breaks too. keel.sh measures a 60-character span in prose, a list, a table cell and a decision at a true 390, both themes.
+- Keep the retired `doc_physical` helper and `dnd_held` argument inert for older Wharf consumers; no contract is read. The picks status fixture now models a published `claude/*` branch locally.
+
+- The sessionpipe gate allows Antigravity tools with empty stdout, including when a private reporting event is dropped; sessionpipe's `{}` is discarded because agy 1.5.2 reads it as a denial. Builder trust checks can derive the exact reporting entries from sheep's own writer and installed gate path.
+- Remove repo `physical:` checks from recommendation standing, dnd picks, decision tiers, handoff lint and lookout starts. Decisions use their own marks and held classes; pages refresh to show the new tiers.
+
+- The Stop lint accepts the lander's ⏳ closing line for a stopped finish, keeps owner asks out
+  of it, and requires the external-finish command only on the owner's stop (stuck-ships S7).
 - The Porthole look (the helm council's round 7, the owner's pick, 2026-11-06): the decision component, the Course page's cards,
   source and text boxes and the shared tokens take the rounder shape — a double rim round a compact row group, a round number window, pill keys and chips, rounded system type (`ui-rounded`, no download); density, the keys and the colour meanings are round 6's, and the B and C shapes were not built.
+- The decision component takes a page of several docs (helm's board, helm-ui S11): `KDC.init`'s `modeOf(question)`
+  and `peers(question)` give each question its doc's mode and its doc's questions for yolo's stop, a question's
+  `data-n` is the number its messages name, and `KDC.applyMode()` and `KDC.isUnfolded(id)` let a page that redraws its
+  questions fold them again; `KDC.refold(ids)` refolds a doc's questions on its own mode switch. The Course page passes none and behaves as before.
+- The Course page's refresh (helm-ui S9, docs/helm-board-ux-2026-10-26.md), to the helm council's `course.html`: the sky strip carries the doc's decisions as hand-drawn buoys on a dotted course line, each its tier's shape until answered, then the flag's; a contents column on the left lists every section in the doc's order with each decision under its section (`s-<slug>` ids on the headings), behind a toggle under 1100 px and absent when the page is framed (`?embed=1`, the board's step 2: no strip, no contents column); the 110-word intro is one line under the doc's head (the decisions, what is open, the next open one) and a `?` sheet with the rest and the keys; `Status:`, `Verdict:`, `Gate:` and `Routed:` lines are each their own row, never one run-on paragraph, the row's leading word in its state's tone (Status by keel's words, Verdict by the sounding's), and a labelled line among them (`Approved to build:`, `Revised after …:`) a row under its own label, never cut inside its bracket, unless the row before it ends mid-sentence; a local file link (absolute, or relative to the doc) is its text with its path in a title, a token-protected POST route on memo serve's page opens its `vscode://file` target from the server (Simple Browser blocks direct protocol navigation) and the GitHub address on the spacesheep page and `keel build`'s, or no link where none holds; a wrapped row keeps its continuation; while a sheet is open no key reaches a decision behind it and the bar hides — never the raw `[x](/path)`; a figure fills the reading column; the theme button and `?` key. The page is built on the foundation's tokens, unlayered (a fallback palette of those it names, light and dark, where `ui/` will not read), and the spacesheep skin's colours are the tokens' (look D1): the Save and focus in the flag's blue. PAGE_FMT 13 redeploys live pages. `tests/course.sh`: G7 (every decision's buoy and the next open one on the first screen) at 1440 and in a true 390 frame, both themes, the text's contrast read off the page, the contents, the toggle, the sheet, the links per surface.
+- The no-pick hold on the lookout's Save road (rabbit-holes S5, D4-B): `keel lookout` folds and classifies each
+  page Save's pick (`fold_page_saves`, `item_pick`) before seeding; on `none` it cards a reopen once and seeds
+  nothing, and on a pick it hands the Save to `pickup seed --save`, which `keel held` (`--save` or an unstarted
+  `Seed:` commit's `.save`) folds onto `--ref` (respecting `keel/owner-viewers` and refusing `--save` to unattended
+  callers). A Save whose answers the fold keeps out (git changed them after the page's commit) is carded as kept
+  out, never read as git's own answer's pick.
 - `sheep_gate.py` folds sessionpipe's safe session ids to lower case before hashing a denial marker: ids such as `ABC` and `abc` share facts on case-insensitive filesystems and now share the privacy fence on every host. Replay regressions cover both case directions and every supported harness id field at Stop and SessionEnd, with a shared transcript even on case-sensitive filesystems.
+- `sheep` writes Antigravity's gated `sessionpipe` entries with `"timeout": 15` (Claude Code's and Codex's stay at 5):
+  Antigravity reads a killed hook as a tool denial, so a slow `sessionpipe` on a loaded host otherwise denies every tool
+  call of a build (vendor-road-fixes, 2026-11-06).
+
 - The hold and the pick class after #504's review rounds (rabbit-holes S3): a doc in no commit stays could-not-tell
   (exit 4), so a brief must name a doc the repo holds; the hold follows a `git mv` of the doc, reads branches and remote
   branches only (never `refs/archive` or the stash), and lets the newer release in a worktree the brief names beat the

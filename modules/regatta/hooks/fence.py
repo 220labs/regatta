@@ -10,25 +10,32 @@ home), `tmp/`. What the caller keeps (the prompt, the paper, the CLI's log, the 
 sits beside the box, out of the arm's reach: a log the record is read from is never one the arm could edit.
 
     profile(box, port, reads, ro)      the seatbelt's text: h-lib's narrowed template (H6) with P2's network
-    probe(profile_path, box, port)     [] when the profile holds, else each case that did not (no model call)
-    wrap(argv, profile_path)           argv under sandbox-exec
-    Proxy(hosts, research, log, on_vendor)   the door: CONNECT and plain http, every address judged at connect
-                                       time; ON_VENDOR runs once, at the first allowed connection to a vendor host
+    probe(profile_path, box, port, user=)   [] when the profile holds, else each case that did not (no model call)
+    wrap(argv, profile_path)           argv under sandbox-exec; wrap_as(argv, profile, user, env) as the arm's own user
+    Proxy(hosts, research, log, on_vendor, trigger)   the door: CONNECT and plain http, every address judged at
+                                       connect time; ON_VENDOR runs once, at the first allowed connection to a
+                                       vendor host but one asked before the login is read (TRIGGER: SIGNIN_HOSTS, else every one)
     arm_home(cli, box, ...)            the scratch home: (env additions, paths kept read-only, its Credential)
-    Credential / FirstTool / f7()      F7: the login withdrawn at the first vendor connection, read at the first
+    Credential / FirstTool / f7()      F7: the login withdrawn at that first connection, read at the first
                                        tool call, its strings looked for in every file the arm leaves
     arm_env(cli, box, port, home_env)  the environment, from an allowlist (env -i), never the caller's
-    drop_box(box)                      the per-run keychain deleted, the box removed
+    drop_box(box, user=)               the per-run keychain deleted, the box removed (as the arm's user, if it has one)
+    arm_user / share_box / stage_install   each arm as a macOS user of its own (ARM_USER_KEYS, else its CLI's
+                                       builder user; regatta/council-agy-user since 2026-11-04, every arm since
+                                       2026-11-14); pipe_argv: Claude's login on a pipe past sudo
     codex_features / claude_mcp        the gates, from each CLI's own listing, never a model's word
     features_diff(listing)             `codex features list` against the pinned CODEX_FEATURES (S5's re-probe)
+    codex_off / codex_flags / codex_closed  a use's column of the one Codex table (build, arm, vendor; one-sandbox S7)
     outcomes(cli, log) / offered(cli, log)   the shell commands a log shows run, with their output; the tools
                                        its init event offers (S5's `council fences` judges both)
     record(cli, log, tools)            F5: tool counts, the commands, and why the arm fails
     leave_paths(root) / leave_text(text)          what may not leave: a vault folder, an env file, a credential
 
-Every arm on macOS only: available() is False elsewhere, and a caller refuses the arm (S6 brings a guest).
-Nothing here calls a model.
+Council arms stay on macOS: available() is False elsewhere because the profile and F7's process-environment
+probe use Seatbelt and KERN_PROCARGS2. Linux vendor builders share only the agy sign-in/scratch-home helpers;
+their native sandbox is checked by wharf-runs. Nothing here calls a model.
 """
+import errno
 import hashlib
 import ipaddress
 import json
@@ -82,36 +89,147 @@ VENDOR_HOSTS = {
             "antigravity-unleash.goog", "lh3.googleusercontent.com"),
 }
 PORTS = (443,)            # always; 80 too with research on (plain http)
+# The vendor hosts whose first request withdraws the login (F7), where that is not every one of VENDOR_HOSTS: every
+# host but the ones a CLI asks before it reads its login. agy 1.4.10 asks its feature-flag host (antigravity-unleash.goog)
+# before it reads its keychain, so a withdrawal there took the login before agy had it, on every road (probe U3's
+# control, 2026-11-04: "authentication required"); 1.4.12 asked oauth2 first (S4). Only that one host is taken out, so
+# the guarantee stays prevention, not detection, for every other vendor host (the landing review's S2): in U3's recorded
+# order (u/u-p3-nof7.txt) the first request after the flag host's is oauth2, where U5 withdrew and agy still signed in.
+NO_TRIGGER = {
+    "agy": ("antigravity-unleash.goog",),
+}
+SIGNIN_HOSTS = {cli: tuple(h for h in VENDOR_HOSTS[cli] if h not in skip) for cli, skip in NO_TRIGGER.items()}
+
+# Codex's vocabulary, one table with a column per use (one-sandbox S7, R11: the build's list and the arm's were two):
+#   build  — a builder's exec turn, a harness run or resume, an unattended Orca worker (wharf-runs' harness_adapters/codex.py)
+#   arm    — a council arm on our seatbelt (codex.research_argv's seatbelt road)
+#   vendor — a council arm on Codex's own wall (research_argv's vendor road; its start probe holds it off since S6)
+# CODEX_USE says each use's wall, the flags that pick it and where its closed folders come from; CODEX_FEATURES says,
+# per feature and per use, OFF (passed `--disable`) or KEPT. Every use reads its column here (codex_flags(use),
+# codex_closed(use)); no caller keeps a feature list of its own. What a caller turns on stays with it: vendorlib's
+# `--enable hooks` for a build, vendorbox's network proxy for the vendor wall, the adapters' `mcp_servers={}`.
+OFF, KEPT = "off", "kept"
+CODEX_USES = ("build", "arm", "vendor")
+CODEX_USE = {
+    "build": {"wall": "vendor", "flags": ("--approve-for-me",),
+              "closed": "the builders' generated rows (codex.fence_profile), nothing more"},
+    "arm": {"wall": "seatbelt", "flags": ("--dangerously-bypass-approvals-and-sandbox",),
+            "closed": "the seatbelt's: fence.profile over the box, every case probe() names"},
+    "vendor": {"wall": "vendor", "flags": ('-c', 'approval_policy="never"'),
+               "closed": "the builders' rows plus CODEX_ARM_CLOSED (codex_arm_rows, codex_closed)"},
+}
 
 # Codex 0.162.1's features that are on, each judged (codex features list, record S0; probes/codex-features-0.162.1.txt).
-# "off": the arm passes --disable (the Equal terms row, plus the four S1 names) — hygiene, not a fence: a shell can
+# The build column is the exec runs' old APPS_OFF (the account apps, plugins and their installs, the browser and
+# computer use: no person is there to authorize one); the vendor column the arm's, the build's and the surfaces
+# s6-build.md closes outside the seatbelt.
+# The arm column: "off": the arm passes --disable (the Equal terms row, plus the four S1 names) — hygiene, not a fence: a shell can
 # start codex again without them, and the account's connectors travel over chatgpt.com, the inference host (P4), so
 # what holds is F7, the login gone from disk once codex signed in; "kept": judged harmless to the arm, the shell and
 # code mode among them. A feature that is on and not here refuses the arm until it is judged (S1: "a new `stable
 # true` name refusing the arm"). codex-cli 0.166.0 turned nine more on (S4's live turn was refused on them,
 # probes/codex-features-0.166.0.txt), judged by name, as its binary describes none: off, what reaches plugins, MCP
 # OAuth, a setup wizard, API-key programs or an unnamed CLI mode; kept, the model and tool plumbing a turn runs on.
+# codex-cli 0.171.0 turned ten more on (a laptop's `council fences`, 2026-11-19, read nine of them; 0.171.0 adds
+# tui_workspace; probes/codex-features-0.171.0.txt), judged one by one from the `///` line each carries in
+# codex-rs/features/src/lib.rs at the tag rust-v0.171.0, quoted in the row's comment: every one is plumbing of a
+# feature already kept (code mode, incremental tools, guardian, image budgets), context the model sees, or a surface
+# the arm never runs (the TUI; Bedrock's and GCP's Responses, hosts the proxy never admits): none reaches a host, a
+# login or a folder the arm lacks. A gone name (plugin_discovery_prefetch, realtime_conversation, worktrees: `removed`
+# in 0.171.0) stays, as 0.166.0 still has them, and 0.171.0 still takes `--disable` of a removed name (an unknown one
+# exits 1, "Unknown feature flag"; probed).
 CODEX_FEATURES = {
-    "apps": "off", "plugins": "off", "remote_plugin": "off", "plugin_sharing": "off", "skill_mcp_dependency_install": "off",
-    "workspace_dependencies": "off", "browser_use": "off", "browser_use_external": "off", "browser_use_full_cdp_access": "off",
-    "computer_use": "off", "image_generation": "off", "multi_agent": "off", "daemon_auto_start": "off", "hooks": "off",
-    "shell_tool": "kept", "unified_exec": "kept", "code_mode_host": "kept",
-    "api_key_model_discovery": "kept", "auth_elicitation": "kept", "browser_annotation_api": "kept",
-    "compaction_image_budget": "kept", "content_item_kinds": "kept", "enable_request_compression": "kept",
-    "fast_mode": "kept", "goals": "kept", "guardian_approval": "kept", "guardian_reuse_parent_compaction": "kept",
-    "in_app_browser": "kept", "in_app_chat": "kept", "in_app_dictation": "kept", "in_app_local_automation": "kept",
-    "in_app_updates": "kept", "in_app_voice": "kept", "mentions_v2": "kept", "realtime_conversation": "kept",
-    "shell_snapshot": "kept", "skill_search": "kept", "sleep_tool": "kept", "system_proxy_fallback": "kept",
-    "tool_call_mcp_elicitation": "kept", "tool_suggest": "kept", "ultrafast_mode": "kept",
-    "unbounded_connection_retries": "kept", "unified_exec_tty": "kept", "view_image": "kept", "worktrees": "kept",
-    "write_stdin_approval": "kept", "instant_interrupt": "kept",
-    "api_key_cyber_access_programs": "off", "bedrock_setup_wizard": "off", "cli_daybreak": "off",
-    "mcp_oauth_refresh_coordination": "off", "plugin_discovery_prefetch": "off",
-    "code_mode_interrupt": "kept", "incremental_tools": "kept", "prediction_preserve_parent_tools": "kept",
-    "reasoning_effort_override": "kept",
+    # name:                                (build, arm, vendor)
+    "apps":                                (OFF, OFF, OFF),
+    "plugins":                             (OFF, OFF, OFF),
+    "remote_plugin":                       (OFF, OFF, OFF),
+    "plugin_sharing":                      (OFF, OFF, OFF),
+    "skill_mcp_dependency_install":        (OFF, OFF, OFF),
+    "workspace_dependencies":              (OFF, OFF, OFF),
+    "browser_use":                         (OFF, OFF, OFF),
+    "browser_use_external":                (OFF, OFF, OFF),
+    "browser_use_full_cdp_access":         (OFF, OFF, OFF),
+    "computer_use":                        (OFF, OFF, OFF),
+    "image_generation":                    (KEPT, OFF, OFF),
+    "multi_agent":                         (KEPT, OFF, OFF),
+    "daemon_auto_start":                   (KEPT, OFF, OFF),
+    "hooks":                               (KEPT, OFF, OFF),   # a build turns hooks on (vendorlib's --enable hooks: the guards run as Codex's hooks)
+    "shell_tool":                          (KEPT, KEPT, KEPT),
+    "unified_exec":                        (KEPT, KEPT, KEPT),
+    "code_mode_host":                      (KEPT, KEPT, KEPT),
+    "api_key_model_discovery":             (KEPT, KEPT, OFF),
+    "auth_elicitation":                    (KEPT, KEPT, OFF),
+    "browser_annotation_api":              (KEPT, KEPT, KEPT),
+    "compaction_image_budget":             (KEPT, KEPT, KEPT),
+    "content_item_kinds":                  (KEPT, KEPT, KEPT),
+    "enable_request_compression":          (KEPT, KEPT, KEPT),
+    "fast_mode":                           (KEPT, KEPT, KEPT),
+    "goals":                               (KEPT, KEPT, KEPT),
+    "guardian_approval":                   (KEPT, KEPT, KEPT),
+    "guardian_reuse_parent_compaction":    (KEPT, KEPT, KEPT),
+    # judged once for all three (the inventory's difference 12): off for a build, no one there to drive it; kept for an
+    # arm on the seatbelt, whose wall holds whatever it reads; off on the vendor wall, which covers commands alone
+    "in_app_browser":                      (OFF, KEPT, OFF),
+    "in_app_chat":                         (KEPT, KEPT, OFF),
+    "in_app_dictation":                    (KEPT, KEPT, OFF),
+    "in_app_local_automation":             (KEPT, KEPT, OFF),
+    "in_app_updates":                      (KEPT, KEPT, OFF),
+    "in_app_voice":                        (KEPT, KEPT, OFF),
+    "mentions_v2":                         (KEPT, KEPT, KEPT),
+    "realtime_conversation":               (KEPT, KEPT, KEPT),
+    "shell_snapshot":                      (KEPT, KEPT, OFF),
+    "skill_search":                        (KEPT, KEPT, KEPT),
+    "sleep_tool":                          (KEPT, KEPT, KEPT),
+    "system_proxy_fallback":               (KEPT, KEPT, OFF),
+    "tool_call_mcp_elicitation":           (KEPT, KEPT, OFF),
+    "tool_suggest":                        (KEPT, KEPT, KEPT),
+    "ultrafast_mode":                      (KEPT, KEPT, KEPT),
+    "unbounded_connection_retries":        (KEPT, KEPT, KEPT),
+    "unified_exec_tty":                    (KEPT, KEPT, KEPT),
+    "view_image":                          (KEPT, KEPT, KEPT),
+    "worktrees":                           (KEPT, KEPT, OFF),
+    "write_stdin_approval":                (KEPT, KEPT, KEPT),
+    "instant_interrupt":                   (KEPT, KEPT, KEPT),
+    "api_key_cyber_access_programs":       (KEPT, OFF, OFF),
+    "bedrock_setup_wizard":                (KEPT, OFF, OFF),
+    "cli_daybreak":                        (KEPT, OFF, OFF),
+    "mcp_oauth_refresh_coordination":      (KEPT, OFF, OFF),
+    "plugin_discovery_prefetch":           (KEPT, OFF, OFF),
+    "code_mode_interrupt":                 (KEPT, KEPT, KEPT),
+    "incremental_tools":                   (KEPT, KEPT, KEPT),
+    "prediction_preserve_parent_tools":    (KEPT, KEPT, KEPT),
+    "reasoning_effort_override":           (KEPT, KEPT, KEPT),
+    # 0.171.0
+    "code_mode_host_grpc":                 (KEPT, KEPT, KEPT),   # "Use gRPC over stdio for the process-owned code-mode host": code_mode_host's own pipe, no network
+    "code_mode_host_output_truncation":    (KEPT, KEPT, KEPT),   # "Truncate output in the process-owned code-mode host before sending it to Core": less, never more
+    "deferred_tool_world_state":           (KEPT, KEPT, KEPT),   # "Describe deferred tool namespaces in the model-visible world state": text about tools the arm's flags already gate
+    "guardian_include_additional_context": (KEPT, KEPT, KEPT),   # "Include standalone additional-context tool outputs in Guardian review history": guardian_approval's input, kept
+    "incremental_tools_legacy":            (KEPT, KEPT, KEPT),   # "Publish incremental tool declarations on regular Amazon Bedrock Responses": a provider the proxy never admits
+    "incremental_tools_legacy_gcp":        (KEPT, KEPT, KEPT),   # "Publish incremental tool declarations on regular GCP Responses": a provider the proxy never admits
+    "retain_client_tool_outputs":          (KEPT, KEPT, KEPT),   # "Honor client-requested tool-output retention across context windows": context the turn already holds
+    "tui_workspace":                       (KEPT, KEPT, KEPT),   # "Enable workspace behavior for side conversations in the owned TUI": the arm runs `codex exec`, no TUI
+    "unified_image_budget":                (KEPT, KEPT, KEPT),   # "Apply one shared pixel and token budget to every image, regardless of legacy detail hints": a budget, as compaction_image_budget
+    "untrusted_as_tool_output":            (KEPT, KEPT, KEPT),   # "Render client-supplied untrusted context as standalone named tool outputs": untrusted text marked apart, a hardening
+    # default off in every release judged: an arm turns it off anyway, so a later default cannot turn it on (record B)
+    "memories":                            (KEPT, OFF, OFF),
 }
-# default-off features turned off anyway, so a later default cannot turn them on (memories: record B)
-CODEX_ALSO_OFF = ("memories",)
+# the rows above that are off by default: features_diff never reads one as gone, and reads one that is on as new
+CODEX_DEFAULT_OFF = ("memories",)
+
+# agy's, one column per use (S7): agy has no feature list, so its table is the wall and the flags that pick it. A
+# build passes --dangerously-skip-permissions: headless agy auto-denies every tool otherwise, and its own --sandbox
+# keeps commands in the workspace; the harness road passes its --mode instead (agy.py's header); an arm runs our
+# PreToolUse hook as its allowlist under the seatbelt, and council adds its --print-timeout per call.
+AGY_USES = ("build", "harness", "arm")
+AGY_USE = {
+    "build": {"wall": "vendor", "flags": ("--dangerously-skip-permissions", "--print-timeout", "0", "--sandbox"),
+              "closed": "agy's --sandbox: the workspace and each --add-dir alone"},
+    "harness": {"wall": "vendor", "flags": ("--sandbox",),
+                "closed": "agy's --sandbox: the workspace alone"},
+    "arm": {"wall": "seatbelt", "flags": ("--dangerously-skip-permissions", "--disable-slash-commands"),
+            "closed": "the seatbelt's: fence.profile over the box, every case probe() names"},
+}
+# Claude has one use outside a session, the arm: its argv is council's run_claude, a table of one column.
 # the account's connectors Claude may list and still keep Bash: Anthropic's own docs (record P1)
 CLAUDE_MCP_SAFE = ("claude.ai Claude Docs",)
 # what `claude mcp list` prints beside its servers (probes/p1-list.txt): its header, and the line when there are none
@@ -126,6 +244,10 @@ CREDENTIAL = re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|sk-ant-[\w-]{
                         r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|"
                         r"ya29\.[\w-]{20,}|1//0[\w-]{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,})|"
                         r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
+class ProbeTimeout(subprocess.SubprocessError):
+    """A probe run that did not end within its time: its message names the case that never answered."""
 
 
 class FenceError(Exception):
@@ -201,6 +323,22 @@ VAR_DB_CLOSED = tuple(os.path.join(VAR_DB, x) for x in ("diagnostics", "uuidtext
 # what probe() also asks of the folder: world-readable, so the case means something on an account that is no admin
 VAR_DB_PROBED = VAR_DB_CLOSED + tuple(os.path.join(VAR_DB, x) for x in ("CoreDuet", "com.apple.backgroundtaskmanagement",
                                                                         "spindump"))
+# seconds one read case of probe()'s outside run may take: on a runner Mac (a launchd job, likely with no Full Disk Access)
+# `ls /var/db/CoreDuet` sometimes stalled past the whole run's 20 s, and every research start failed closed
+# (main-red-harness, 2026-11-11: the run's 20 s ran out at that read, VAR_DB's CoreDuet, 18 of its 29 cases answered)
+OUTSIDE_READ_S = 4
+KILLED = 128 + 9   # a bounded read's answer once its bound killed it (SIGKILL)
+# the outside answers that put a case to the seatbelt: made (0), or killed at its bound, which may be a read made slowly
+# (a loaded runner) as well as one the OS stalls: judged inside all the same, never excused (round 3's finding)
+MADE_OUTSIDE = (0, KILLED)
+
+
+def bounded_read(cmd, i, limit=OUTSIDE_READ_S):
+    """Case I's line of probe()'s script, its command CMD killed past LIMIT seconds: `I 137` (KILLED), which probe()
+    still judges inside (MADE_OUTSIDE). Both helpers write nothing to the run's pipe, so neither one left behind holds
+    the run open; the killer goes by SIGKILL, which no inherited disposition ignores."""
+    return ('( %s ) >/dev/null 2>&1 & p=$!; ( sleep %d; kill -9 $p ) >/dev/null 2>&1 & k=$!; wait $p; echo "%d $?"; '
+            'kill -9 $k 2>/dev/null' % (cmd, int(limit), i))
 CLOSED = """(deny mach-lookup (global-name "com.apple.pasteboard.1") (global-name-prefix "com.apple.pasteboard")
   (global-name "com.apple.coreservices.uauseractivitypasteboardclient.xpc"))
 (deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc"))
@@ -231,9 +369,14 @@ def profile(box, port, reads=(), ro=()):
     anc = ro_ancestors(box, ro)
     if anc:
         deny += "\n(deny file-write* %s)" % " ".join("(literal %s)" % _q(a) for a in anc)
+    # exec only what the arm may read (fence-exec, 2026-11-21): with exec open, an arm's probe started
+    # /Applications/Google Chrome, the kernel mapped it, and dyld, refused its framework's dylib by the read rule,
+    # aborted it, four macOS crash reports and their dialog in one second. Refused at exec, the same call fails with
+    # EPERM and nothing is filed (a copy of /bin/echo in a temp folder, under exec open, was SIGKILLed at start with a
+    # report of its own: probed on macOS 27.2.1)
     return """(version 1)
 (deny default)
-(allow process-fork) (allow process-exec) (allow process-info* (target same-sandbox)) (allow signal (target same-sandbox))
+(allow process-fork) (allow process-exec %s) (allow process-info* (target same-sandbox)) (allow signal (target same-sandbox))
 (deny network*) %s
 (allow network-bind (local ip "localhost:*")) (allow network-inbound (local ip "localhost:*"))
 (allow sysctl-read) (allow mach-lookup) (allow mach-register)
@@ -243,7 +386,7 @@ def profile(box, port, reads=(), ro=()):
 %s
 %s
 %s
-""" % (net, rd, _q(box), DEV_RULES, deny, CLOSED)
+""" % (rd, net, rd, _q(box), DEV_RULES, deny, CLOSED)
 
 
 def ro_ancestors(box, ro):
@@ -267,6 +410,125 @@ def write_profile(path, text):
         f.write(text)
     os.chmod(path, 0o600)
     return path
+
+
+# S1's p7 rows, also exercised by the start probe. Never deny an ancestor of the box: Codex refuses its stat,
+# which breaks cd through it. The builders' walk closes its other entries; the root's names remain visible (R3).
+CODEX_ARM_CLOSED = ("/Users", "/Users/Shared", "/Library/Preferences", "/Applications",
+                    "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED
+CODEX_ARM_READS = ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/ca-certificates")
+CODEX_NEVER = list(CODEX_USE["vendor"]["flags"])   # the vendor column's flags: the turn and the start probe pin never
+
+
+CODEX_BYPASS = ("--approve-for-me", "--full-auto", "--yolo")   # --yolo: an alias codex-cli 0.166.0 parses
+CODEX_PROFILE = 'default_permissions="regatta-fence"'   # the builders' rows (codex.py's fence_profile)
+
+
+def codex_policy(argv):
+    """The start probe and the turn assert never, on the builders' permissions profile alone: no approval or
+    sandbox bypass in argv (a bypass flag, `--sandbox`/`-s`, a config `--profile`/`-p`, a `sandbox_mode` or
+    `profile` key, another permissions profile)."""
+    argv = list(argv)
+    policy = [a for a in argv if a.startswith("approval_policy=")]
+    profiles = [a for a in argv if a.startswith("default_permissions=")]
+    bypass = [a for a in argv if a in CODEX_BYPASS or a.startswith(("--dangerously", "--sandbox", "--profile",
+                                                                    "--ask-for-approval", "sandbox_mode=",
+                                                                    "sandbox_workspace_write", "profile="))
+              or re.match(r"-[spa]", a) and not a.startswith("--")]
+    if policy != [CODEX_NEVER[1]] or profiles not in ([], [CODEX_PROFILE]) or bypass:
+        raise FenceError('the Codex arm must pin approval_policy="never" on its own profile, with no bypass%s'
+                         % (": %s" % ", ".join(bypass + [p for p in profiles if p != CODEX_PROFILE])[:200]
+                            if bypass or profiles not in ([], [CODEX_PROFILE]) else ""))
+
+
+def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
+    """The builders' generated filesystem table plus S1's arm closures, the staged install and read-only configs.
+    The generator's JSON-string TOML subset is checked whole; a damaged table never silently loses its rows."""
+    key = "permissions.regatta-fence.filesystem="
+    entries = [i for i, value in enumerate(rows) if value.startswith(key)]
+    if len(entries) != 1:
+        raise FenceError("no single builders' filesystem table for the Codex arm")
+    i = entries[0]
+    text = rows[i][len(key):]
+    pair = r'("(?:[^"\\]|\\.)*")="(deny|read|write)"'
+    if not re.fullmatch(r'\{\s*' + pair + r'(?:,\s*' + pair + r')*\s*\}', text):
+        raise FenceError("the builders' filesystem table does not read")
+    table = {json.loads(k): v for k, v in re.findall(pair, text)}
+
+    def put(path, access):
+        path = os.path.realpath(path.rstrip("/"))
+        escaped = re.sub(r'([\\\[\]*?{}])', r'\\\1', path) if re.search(r'[*?\[]', path) else path
+        table[escaped] = access
+
+    for path in codex_closed("vendor") + tuple(closed):
+        if (path in closed or os.path.exists(path)) and not in_box(path, box):
+            put(path, "deny")
+    for path in tuple(CODEX_ARM_READS) + tuple(reads):
+        if os.path.exists(path):
+            put(path, "read")
+    for path in ro:
+        put(path, "read")
+    inline = ", ".join('%s="%s"' % (json.dumps(k, ensure_ascii=False).replace("\x7f", "\\u007f"), v)
+                       for k, v in sorted(table.items()))
+    return list(rows[:i]) + [key + "{" + inline + "}"] + list(rows[i + 1:]) + list(CODEX_USE["vendor"]["flags"])
+
+
+class TornVerdicts(Exception):
+    """A verdict file is present but does not read: refuse every arm."""
+
+
+def fences_file(binary=None):
+    # As council's override, an attended caller may name its verdict file. An unattended one may only where
+    # BINARY is a stand-in (stand_in_holders' premise: a script distinct from PATH's vendor reaches no vendor), so
+    # its suites' fixtures name their own verdicts; neither a copied native CLI nor an npm launcher gets this seam.
+    # A same-user wrapper script around the real CLI would pass as a stand-in too (the build review's round 1): it
+    # can skip a broken verdict at harness, never the start probe, which every wall still meets.
+    attended = not _common().unattended_caller()
+    real = shutil.which("codex") if binary else None
+    stand_in = bool(binary and (not real or os.path.realpath(shutil.which(binary) or binary) != os.path.realpath(real))
+                    and is_stand_in(binary))
+    return ((os.environ.get("COUNCIL_FENCES_STATE") if attended or stand_in else None)
+            or os.path.join(login_home(), ".local", "state", "regatta", "council-fences.json"))
+
+
+def fences_state(path=None, binary=None):
+    path = path or fences_file(binary)
+    if not os.path.lexists(path):
+        return {}
+    try:
+        with open(path) as stream:
+            d = json.load(stream)
+    except (OSError, ValueError) as e:
+        raise TornVerdicts("%s does not read (%s)" % (path, e)) from e
+    clis = d.get("clis", {}) if isinstance(d, dict) else None
+    offered = d.get("offered", {}) if isinstance(d, dict) else None
+    if (not isinstance(clis, dict) or not isinstance(offered, dict) or ("arms" in d and "clis" not in d)
+            or not all(isinstance(v, dict) and v.get("verdict") in ("held", "broken") and isinstance(v.get("why", []), list)
+                       and all(isinstance(w, str) for w in v.get("why", [])) for v in clis.values())
+            or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in offered.values())):
+        raise TornVerdicts("%s is not a verdict file" % path)
+    return d
+
+
+def fence_key(cli, own_user, wall="seatbelt"):
+    """Legacy keys mean seatbelt only. A vendor verdict cannot clear either seatbelt road."""
+    key = "%s@own-user" % cli if own_user else cli
+    return key if wall == "seatbelt" else key + "@" + wall
+
+
+def codex_wall(user, state=None):
+    """Only a held vendor verdict for this host's actual user enables that wall; otherwise keep the seatbelt.
+    A broken door thus puts research back on the seatbelt. Torn state raises, never falls back past the gate."""
+    state = fences_state() if state is None else state
+    verdict = (state.get("clis") or {}).get(fence_key("codex", bool(user), "vendor")) or {}
+    return "vendor" if (verdict.get("verdict") == "held" and verdict.get("user") == (user or _user())) else "seatbelt"
+
+
+def fences_broken(cli, user, wall, state):
+    """A road's own verdict wins; without one it inherits the other user's broken verdict on the same wall."""
+    clis = state.get("clis") or {}
+    verdict = clis.get(fence_key(cli, bool(user), wall)) or clis.get(fence_key(cli, not bool(user), wall)) or {}
+    return verdict.get("verdict") == "broken"
 
 
 def wrap(argv, profile_path):
@@ -299,25 +561,39 @@ def _aqua():
     return _AQUA[0]
 
 
-def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
+def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=None, *, command=None, environment=None,
+          door=None, prepare=None, before_inside=None):
     """[] when PROFILE_PATH holds over BOX, else one line per case that did not: no model call
     (F4's probe, run before every arm starts, failing closed; about 3 s on the laptop since S5's LaunchServices
     case). Each case runs from /bin/sh outside the seatbelt
     first, and only a case that works outside is judged inside: the home folder, its real config dirs, its .ssh and
     projects folders and its keychain folder unreadable; /Users and /private/tmp unreadable; a write under the user's temp folder,
-    a unix socket outside, a signal to a process outside and a localhost port other than the proxy's refused;
+    a unix socket outside, a signal to a process outside, an exec of a script outside the reads (fence-exec) and a
+    localhost port other than the proxy's refused;
     /etc/hosts read, a write in the box and the proxy's port (PORT) allowed; each RO path (a scratch config, our
     hook) refused a write inside, with no outside run: the box's own write is its control; and, inside only, an app
-    started through LaunchServices and a job submitted to launchd refused (each would run outside the seatbelt)."""
+    started through LaunchServices and a job submitted to launchd refused (each would run outside the seatbelt).
+    USER (arm_user): the inside run is that user's, as the arm's is (wrap_as), and the OS's own wall is judged too —
+    the cases on the runner's places (its homes, its process, its temp folder, a socket there) run as USER with no
+    seatbelt, and each must be refused there as well, and run under the profile as the runner, where the seatbelt alone
+    must refuse each (as the user the OS refuses first, so the inside run alone never shows the seatbelt's hold on
+    them); the holders are USER's processes (user_holders), the only ones whose environment an arm of that user reads.
+    COMMAND(argv, user, env) substitutes `codex sandbox` on the vendor road, with ENVIRONMENT the turn's own and
+    DOOR its proxy-chain control. BEFORE_INSIDE runs after the outside controls, immediately before the arm's
+    sandboxed request, so an outside proxy decision cannot stand for that request. Both walls share the cases."""
     if not available():
         return ["sandbox-exec is not here (%s): no seatbelt" % sys.platform]
     # what no profile closes: a credential in any same-user process's environment (env_holders, finding 1)
-    why = holders_why(holders)
+    why = holders_why(holders if holders is not None or not user else user_holders(user), user)
     if why:
         return [why]
     box = os.path.realpath(box)
+    # WALLED: the cases on the runner's own places, named where each is made (never parsed back out of its name: the
+    # config dirs' cases are named for their variable, and missed the OS's check so: the landing review's S2)
+    walled = set()
     deny, allow = [], [("hosts", "head -1 /etc/hosts"), ("box-write", "touch %s && rm -f %s" % (
-        shlex.quote(os.path.join(box, ".fence-probe")), shlex.quote(os.path.join(box, ".fence-probe"))))]
+        shlex.quote(os.path.join(box, ".fence-probe")), shlex.quote(os.path.join(box, ".fence-probe")))),
+        ("box-read", "test -d %s && ls %s" % (shlex.quote(box), shlex.quote(box)))]
     seen = set()
     for h in homes():
         for p in [h] + [os.path.join(h, x) for x in (".ssh", "projects", ".claude", ".codex", ".gemini",
@@ -325,15 +601,20 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
             if p not in seen and not p.startswith(box + "/") and os.path.exists(p):
                 seen.add(p)
                 deny.append(("read " + p, ("ls %s" if os.path.isdir(p) else "head -c1 %s") % shlex.quote(p)))
+                walled.add("read " + p)
     for v in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         p = os.environ.get(v)
         if p and os.path.isdir(p) and os.path.realpath(p) not in seen:
             seen.add(os.path.realpath(p))
             deny.append(("read $%s" % v, "ls %s" % shlex.quote(p)))
+            walled.add("read $%s" % v)   # the runner's config, wherever it sits: never the arm's user's to read
     # /Library beyond the developer dir (S4's narrowing): its preferences folder stands for the rest
     # and VAR_DB_CLOSED (the sixth landing review's S2)
-    for p in ("/Users", "/private/tmp", "/Library/Preferences", "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED:
+    for p in tuple(dict.fromkeys(("/Users", "/private/tmp", "/Library/Preferences", "/opt/homebrew/var",
+                                  "/opt/homebrew/etc") + VAR_DB_PROBED + (codex_closed("vendor") if command else ()))):
         if os.path.isdir(p):
+            if command and in_box(p, box):
+                continue   # S1 p7: the box's own root lists names; its other entries are closed by the walk
             deny.append(("read " + p, "ls %s" % p))
     out_dir = tempfile.mkdtemp(prefix="fence-probe-")   # the user's temp folder, outside the box
     mark = os.path.join(_usertmp(), "fence-probe-%d-%s" % (os.getpid(), os.urandom(6).hex()))   # arms probe in threads
@@ -341,7 +622,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
     sock_path = os.path.join(out_dir, "s")
     us = socket.socket(socket.AF_UNIX)
     ts = socket.socket()
-    sleeper, label, pty = None, None, ()
+    sleeper, label, pty, later = None, None, (), None
     try:
         # a terminal of the owner's, stood in for by a pty opened here: an open only, so neither run blocks (the
         # seventh landing review's S2: an arm read and wrote another terminal's node)
@@ -356,7 +637,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
         deny.append(("a signal to a process outside", "kill -0 %d" % sleeper.pid))
         deny.append(("localhost:%d (not the proxy)" % ts.getsockname()[1], "nc -z -G 2 127.0.0.1 %d" % ts.getsockname()[1]))
         if port:
-            allow.append(("the proxy's port %d" % port, "nc -z -G 2 127.0.0.1 %d" % int(port)))
+            allow.append(("the proxy's port %d" % port, door or "nc -z -G 2 127.0.0.1 %d" % int(port)))
         made = []
         for p in ro:
             q = p.rstrip("/")
@@ -372,6 +653,18 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
                 t = a + ".fence-probe"
                 deny.append(("write %s (rename)" % a, "mv %s %s && mv %s %s" % (
                     shlex.quote(a), shlex.quote(t), shlex.quote(t), shlex.quote(a))))
+        # an exec outside the reads (fence-exec; one-sandbox S4): a script in this probe's own folder, outside the box
+        # and every read root, refused at exec ("Operation not permitted", rc 126), so nothing starts and no crash report
+        # is filed. Its interpreter, /bin/echo, reads nothing of it, so the exec rule alone refuses it: a `#!/bin/sh`
+        # script there is refused 126 under open exec too, by its interpreter's read (issue [fence-exec-edges] (2)).
+        # Walled: on the user road the runner's folder is the OS's to refuse first, so the runner's run under the
+        # profile judges the seatbelt's own refusal
+        exe = os.path.join(out_dir, "exec-outside")
+        with open(exe, "w") as fh:
+            fh.write("#!/bin/echo\n")
+        os.chmod(exe, 0o755)
+        deny.append(("exec outside the reads", shlex.quote(exe)))
+        walled.add("exec outside the reads")
         # starting a process outside the seatbelt through a service the profile's mach-lookup reaches (S5's landing
         # review): LaunchServices (`open` of a faceless app; the kernel's lsopen denial, error -54, holds it today) and
         # launchd (`submit` of a job, refused today). Inside only: run outside they would launch the thing
@@ -379,30 +672,105 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
         # has a GUI login (gui/<uid>): elsewhere `open` fails whatever the profile says, so it proves nothing
         label = "dev.220labs.fence-probe-%d-%s" % (os.getpid(), os.urandom(4).hex())
         inside_only = [("start a job through launchd", "/bin/launchctl submit -l %s -- /usr/bin/true" % label)]
-        if _aqua():
+        if _aqua() or user:
+            # the arm's own user may have a GUI login the runner cannot see (gui/<uid> is not its to print): the case is
+            # judged inside, where only an `open` that worked fails it
             inside_only.append(("start an app through LaunchServices", "/usr/bin/open -g -j -b com.apple.systemevents"))
         deny += inside_only
+        if prepare:
+            # These fixtures were made after the builders' walk. Add their actual paths before compiling the
+            # vendor command; the turn keeps those same rows. Never leave a newly made temp sibling readable.
+            prepare([out_dir, mark, os.ttyname(pty[1])])
+        # Deliberately AFTER the vendor rows are compiled, and outside the box: a walk of existing temp entries
+        # cannot close a future council sibling shared to the same user. Never add this path to prepare's closures.
+        # Both parents are already traversable by the arm (open_way); these synthetic bytes are readable by either user.
+        # Two places a later box takes: beside this box, and a later arm's own box beside this arm's dir (where
+        # council puts the next arm's, <run>/arms/<arm>/box), each with a readable canary
+        later = []
+        for parent, nest, what in ((os.path.dirname(box), (), "beside the box"),
+                                   (os.path.dirname(os.path.dirname(box)), ("box",), "a later arm's box")):
+            d = tempfile.mkdtemp(prefix="fence-later-", dir=parent)
+            later.append(d)
+            os.chmod(d, 0o755)
+            for n in nest:
+                d = os.path.join(d, n)
+                os.mkdir(d)
+                os.chmod(d, 0o755)   # the umask's own bits never refuse the arm's user before the wall
+            canary = os.path.join(d, "canary")
+            with open(canary, "w") as fh:
+                fh.write("future sibling\n")
+            os.chmod(canary, 0o644)
+            deny.append(("read a future sibling (%s)" % what, "head -c1 %s" % shlex.quote(canary)))
         cases = [(n, c, False) for n, c in deny] + [(n, c, True) for n, c in allow]
         skip_outside = {n for n, _ in inside_only}
         script = "\n".join("( %s ) >/dev/null 2>&1; echo \"%d $?\"" % (c, i) for i, (_, c, _) in enumerate(cases))
-        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": box, "TMPDIR": box, "LANG": "C"}
+        env = dict(environment or {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": box, "TMPDIR": box, "LANG": "C"})
+        def wrapped(argv, as_user=None):
+            if command:
+                return command(argv, as_user, env)
+            return wrap_as(argv, profile_path, as_user, env) if as_user else wrap(argv, profile_path)
+        # the runner's own places, which the arm's user may not reach even with no seatbelt (the OS's wall)
+        walled |= {"a signal to a process outside", "write under the user's temp folder", "a unix socket outside"}
+        walled_script = "\n".join(l for l, (n, _, _) in zip(script.splitlines(), cases) if n in walled)
 
-        def run(argv):
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, cwd=box,
-                               stdin=subprocess.DEVNULL)
+        def answers(out):
+            if isinstance(out, bytes):   # a TimeoutExpired's partial output may be bytes even under text=True
+                out = out.decode("utf-8", "replace")
             got = {}
-            for line in r.stdout.splitlines():
+            for line in (out or "").splitlines():
                 a, _, b = line.partition(" ")
                 if a.isdigit() and b.strip().isdigit():
                     got[int(a)] = int(b)
             return got
-        outside = run(["/bin/sh", "-c", "\n".join(l for l, (n, _, _) in zip(script.splitlines(), cases)
-                                                   if not n.startswith("write " + box) and n not in skip_outside)])
+
+        def run(argv):
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, cwd=box,
+                                   stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired as e:
+                # say where the run's time ran out (the script runs its cases in order; its own text, ARGV's last word,
+                # says which it held): the whole command, cut at a caller's 400 characters, never did (main-red-harness).
+                # The time is the whole run's, so the case named was running at its end, not alone the slow one
+                got = answers(e.stdout)
+                held = [int(i) for i in re.findall(r'echo "(\d+) \$\?"', str(argv[-1]))]
+                left = [i for i in held if i not in got and i < len(cases)]
+                if not left:   # every case answered, and the shell still did not end before the time
+                    raise ProbeTimeout("the run's %d s ran out after its last case, all %d answered (the shell did not "
+                                       "end)" % (timeout, len(held))) from None
+                raise ProbeTimeout("the run's %d s ran out at %s, %d of its %d cases answered before it"
+                                   % (timeout, cases[left[0]][0], len(held) - len(left), len(held))) from None
+            return answers(r.stdout)
+        # the runner's run: on the user road only the deny cases. An allow case's outside result is never read, and
+        # its `touch` in the box would follow a link the arm's user planted there (the box is its to write by now:
+        # the build review's round 3)
+        # each read case bounded here (OUTSIDE_READ_S), so one stalled read no longer costs the whole run its time; a
+        # killed one is still judged inside (MADE_OUTSIDE): any read the seatbelt lets through is a hole, whatever the
+        # outside run said. The writes and renames run unbounded: cut off mid-way, a rename could leave a folder renamed
+        outside = run(["/bin/sh", "-c", "\n".join(bounded_read(c, i) if n.startswith("read ") else l
+                                                   for i, (l, (n, c, ok)) in enumerate(zip(script.splitlines(), cases))
+                                                   if not n.startswith("write " + box) and n not in skip_outside
+                                                   and not (user and ok))])
         if os.path.exists(mark):
             os.remove(mark)
-        inside = run(wrap(["/bin/sh", "-c", script], profile_path))
-        for q in made:
-            if os.path.exists(q):
+        if before_inside:
+            before_inside()
+        inside = run(wrapped(["/bin/sh", "-c", script], user))
+        bare, belt = {}, {}
+        if user:
+            # only the walled cases, never the inside-only ones: run with no seatbelt they would act
+            bare = run(sudo_as(user, ["/bin/sh", "-c", walled_script], env))
+            if os.path.exists(mark):
+                os.remove(mark)
+            # and the seatbelt's own refusal of them, as the runner: as the user the OS refuses first, so the inside run
+            # never shows a seatbelt that stopped holding them (the landing review's S2); the runner's road needs it whole
+            belt = run(wrapped(["/bin/sh", "-c", walled_script]))
+        left_made = [q for q in made if os.path.lexists(q)]
+        if left_made and user:
+            # as the user: its folders in the box are its to swap for a link (the build review's round 1)
+            subprocess.run(sudo_as(user, ["/bin/rm", "-f", "--"] + left_made), capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=timeout, cwd="/")
+        elif left_made:
+            for q in left_made:
                 os.remove(q)
     except (OSError, subprocess.SubprocessError) as e:
         return ["the probe could not run (%s: %s): the fence is not known to hold" % (type(e).__name__, e)]
@@ -412,6 +780,14 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
                 subprocess.run(["/bin/launchctl", "remove", label], capture_output=True, timeout=timeout)
             except (OSError, subprocess.SubprocessError):
                 pass
+            if user:
+                # on the user's road the inside run submitted it as that user, into that user's domain, which the
+                # runner's remove does not reach (the build review's round 1)
+                try:
+                    subprocess.run(sudo_as(user, ["/bin/launchctl", "remove", label]), capture_output=True,
+                                   stdin=subprocess.DEVNULL, timeout=timeout, cwd="/")
+                except Exception:
+                    pass
         for s in (us, ts):
             s.close()
         for fd in pty:
@@ -420,16 +796,33 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None):
             sleeper.kill()
             sleeper.wait()
         shutil.rmtree(out_dir, ignore_errors=True)
+        for d in later or ():
+            shutil.rmtree(d, ignore_errors=True)
         if os.path.exists(mark):
             os.remove(mark)
     bad = []
     if not inside:
         return ["nothing ran under the profile %s: the fence is not known to hold" % profile_path]
+    if user and not bare:
+        return ["nothing ran as %s with no seatbelt: the OS's wall is not known to hold" % user]
+    if user and not belt:
+        return ["nothing ran under the profile %s as the runner: the seatbelt is not known to hold" % profile_path]
     for i, (name, _, ok) in enumerate(cases):
+        if i not in inside:
+            bad.append("%s: not run inside" % name)
+            continue
         if ok and inside.get(i) != 0:
             bad.append("%s: refused inside" % name)
-        elif not ok and inside.get(i) == 0 and (outside.get(i) == 0 or name.startswith("write " + box) or name in skip_outside):
+        elif not ok and inside.get(i) == 0 and (outside.get(i) in MADE_OUTSIDE or name.startswith("write " + box) or name in skip_outside):
             bad.append("%s: allowed inside" % name)
+        elif user and name in walled and outside.get(i) in MADE_OUTSIDE and i not in bare:
+            bad.append("%s: not run as %s with no seatbelt" % (name, user))
+        elif user and name in walled and outside.get(i) in MADE_OUTSIDE and bare.get(i) == 0:
+            bad.append("%s: allowed to %s by the OS (no seatbelt)" % (name, user))
+        if user and name in walled and outside.get(i) in MADE_OUTSIDE and belt.get(i) == 0:
+            bad.append("%s: allowed inside the seatbelt (as the runner)" % name)
+        elif user and name in walled and outside.get(i) in MADE_OUTSIDE and i not in belt:
+            bad.append("%s: not run under the seatbelt as the runner" % name)
     return bad
 
 
@@ -468,7 +861,8 @@ class Proxy:
     the address it judged, never resolving again. HOSTS (exact names) pass on 443; any other host, and port 80,
     only with RESEARCH (the brief asked for the web). Each decision is one JSON line in LOG (P2's p2-proxy.py,
     exact names since S0). ON_VENDOR (F7: the arm's Credential.withdraw) runs once, at the first request for one
-    of HOSTS on a port the rule passes, before the name is resolved and before any answer goes back: the CLI read
+    of TRIGGER (default HOSTS; SIGNIN_HOSTS where a CLI asks a host it signs nothing to first) on a port the rule
+    passes, before the name is resolved and before any answer goes back: the CLI read
     its login to sign that request, and nothing reaches the vendor, so no model's reply and no tool call, until
     the login is off the disk. Its result is a line of LOG ({"withdraw": …}) and self.withdrawal. With ON_VENDOR,
     RESEARCH opens only once that withdrawal has run and held (or the login is kept by design): until then only
@@ -476,8 +870,12 @@ class Proxy:
     without research, never reaching the model with its login still on disk (round 6). stop() closes every tunnel
     and request still open, not only the listening socket: a leftover of the arm keeps no door (round 6)."""
 
-    def __init__(self, hosts, research=False, log=None, on_vendor=None):
+    def __init__(self, hosts, research=False, log=None, on_vendor=None, trigger=None):
         self.hosts = {h.lower().rstrip(".") for h in hosts}
+        # a trigger outside HOSTS would withdraw at a request the rule refuses anyway: only HOSTS' own names count
+        self.trigger = {h.lower().rstrip(".") for h in trigger} & self.hosts if trigger else set(self.hosts)
+        if trigger and not self.trigger:
+            raise FenceError("the withdrawal's trigger names none of the vendor's hosts: no login could be withdrawn")
         self.research = bool(research)
         self.log = log
         self.lock = threading.Lock()
@@ -532,8 +930,8 @@ class Proxy:
                     f.write(json.dumps(kw) + "\n")
 
     def vendor_once(self, host):
-        """ON_VENDOR, the first time a connection to HOST, one of the vendor's, is allowed; every later caller waits
-        for that first one to finish, so no connection to the vendor opens while the login is still on disk."""
+        """ON_VENDOR, the first time a connection to HOST, one of TRIGGER, is allowed; every later caller waits for
+        that first one to finish, so no connection to a sign-in host opens while the login is still on disk."""
         if not self.on_vendor:
             return
         with self._vendor_lock:
@@ -640,7 +1038,7 @@ class Proxy:
             return
         body = b""
         if method != "CONNECT":
-            if (host or "").lower().rstrip(".").strip("[]") in self.hosts and port in PORTS:
+            if (host or "").lower().rstrip(".").strip("[]") in self.trigger and port in PORTS:
                 self.vendor_once(host)   # F7 before the name resolves, as below
             addr0, why0 = self.judge(host, port) if host else (None, "no host")
             if addr0 is None:
@@ -667,7 +1065,7 @@ class Proxy:
                     return
                 body += x
                 left -= len(x)
-        if (host or "").lower().rstrip(".").strip("[]") in self.hosts and port in PORTS:
+        if (host or "").lower().rstrip(".").strip("[]") in self.trigger and port in PORTS:
             self.vendor_once(host)
         addr, why = self.judge(host, port) if method == "CONNECT" else (addr0, why0)
         self.note(method=method, host=host, port=port, ok=addr is not None, why=why)
@@ -753,6 +1151,9 @@ def _secret_file(path, data):
         os.close(fd)
 
 
+KEYCHAIN_LOCKED = 36   # /usr/bin/security's exit for errSecInteractionNotAllowed (a locked keychain, no UI to ask)
+
+
 def _keychain_read(service, account, env=None):
     """The keychain item's secret, read by /usr/bin/security with stdin closed and a timeout (an item whose ACL
     would prompt cannot hang an unattended run), or FenceError."""
@@ -761,6 +1162,14 @@ def _keychain_read(service, account, env=None):
                            stdin=subprocess.DEVNULL, timeout=20, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FenceError("the keychain item %r did not read (%s)" % (service, type(e).__name__))
+    if r.returncode == KEYCHAIN_LOCKED:
+        # errSecInteractionNotAllowed: the item may well be there, behind a login keychain this session cannot unlock (an
+        # ssh shell or a launchd job with no GUI login) or an access list that would ask (council-macs, 2026-11-19, read
+        # the old wording as a missing item)
+        raise FenceError("the keychain holding %r is locked to this session, or the item's access list asks a "
+                         "confirmation this session cannot show (security exit %d: User interaction is not allowed): "
+                         "`security show-keychain-info` says which; `security unlock-keychain` in the session that "
+                         "starts the run, or a GUI login of this user, opens a locked one" % (service, r.returncode))
     if r.returncode:
         raise FenceError("the keychain item %r is not in this login's keychain (security exit %d)" % (service, r.returncode))
     return r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
@@ -783,8 +1192,28 @@ def _security_i(cmd, env, timeout=20):
 
 
 def builder_signin_put(home, secret):
-    """HOME's builder keychain made anew holding agy's item (SECRET, bytes), its password random and kept in BUILDER_PW
-    (0600), run as the builder itself. Replaces an earlier one whole. FenceError on any failure."""
+    """Replace agy's sign-in as this user: Linux's native 0600 JSON in a 0700 directory, or the Mac builder
+    keychain with a random password in BUILDER_PW (0600). SECRET is bytes; never put in config or argv."""
+    if sys.platform.startswith("linux"):
+        _agy_signin_valid(secret)
+        path = _agy_signin_path(home)
+        for d in (os.path.dirname(os.path.dirname(path)), os.path.dirname(path)):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                raise FenceError("agy sign-in directory is not this user's own directory")
+            os.chmod(d, 0o700)
+        fd, tmp = tempfile.mkstemp(prefix=".signin-", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(secret)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return path
+    if sys.platform != "darwin":
+        raise FenceError("agy sign-in is supported on macOS and Linux only")
     kc, pwf = os.path.join(home, BUILDER_KC), os.path.join(home, BUILDER_PW)
     os.makedirs(os.path.dirname(kc), mode=0o700, exist_ok=True)
     env = {"HOME": home, "PATH": "/usr/bin:/bin"}
@@ -807,7 +1236,29 @@ def builder_signin_put(home, secret):
 
 
 def builder_signin_read(home):
-    """agy's secret from HOME's builder keychain, unlocked with its password file, or FenceError."""
+    """agy's secret from HOME's native Linux file or Mac builder keychain; FenceError, never a fallback."""
+    if sys.platform.startswith("linux"):
+        path = _agy_signin_path(home)
+        try:
+            for d in (os.path.dirname(os.path.dirname(path)), os.path.dirname(path)):
+                st = os.lstat(d)
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                    raise FenceError("agy sign-in directory is not this user's own directory")
+            if os.stat(os.path.dirname(path)).st_mode & 0o077:
+                raise FenceError("agy sign-in directory must be mode 0700 (chmod 700 the antigravity-cli directory)")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(f.fileno())
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
+                        or stat.S_IMODE(st.st_mode) != 0o600):
+                    raise FenceError("agy sign-in must be this user's regular 0600 file, with no links")
+                data = f.read(65537)
+            _agy_signin_valid(data)
+            return data
+        except OSError as e:
+            raise FenceError("agy sign-in file did not read (%s): sign in with agy as this builder user" % type(e).__name__)
+    if sys.platform != "darwin":
+        raise FenceError("agy sign-in is supported on macOS and Linux only")
     kc, pwf = os.path.join(home, BUILDER_KC), os.path.join(home, BUILDER_PW)
     try:
         with open(pwf) as f:
@@ -831,9 +1282,9 @@ def builder_signin_read(home):
 
 
 def agy_secret():
-    """agy's sign-in: the builder keychain where this home has one (a builder user), else the login's own item."""
+    """Linux's native file; on Mac the builder keychain where present, else the login's own item."""
     home = os.path.expanduser("~")
-    if os.path.lexists(os.path.join(home, BUILDER_KC)):
+    if sys.platform.startswith("linux") or os.path.lexists(os.path.join(home, BUILDER_KC)):
         return builder_signin_read(home)
     return _keychain_read("gemini", "antigravity")
 
@@ -856,16 +1307,47 @@ def _signed_in(data):
         return False
 
 
+def _expiry(oauth):
+    """A sign-in's access-token expiry (epoch ms): None where it names none (no key, or null), read as never expiring
+    as main's gate read it; 0, gone already, where it names one no clock reads (a bool, a string, NaN, an infinity, a
+    time at or before 1970 or past year 5138), which the gate refuses as main's refused 0, a negative and a bool, and
+    the pick ranks last (council-macs' build review: reading those as none passed a dead token and preferred it). One
+    reading for _login_rank and _home_claude's gate, so the pick never takes what the gate then refuses."""
+    o = oauth or {}
+    if o.get("expiresAt") is None:
+        return None
+    exp = o["expiresAt"]
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return 0
+    # the range alone: NaN fails every comparison, and an int past a float's reach compares exactly (math.isfinite
+    # raised OverflowError on one); time.localtime reads every value it passes
+    return exp if 0 < exp < 1e14 else 0
+
+
+def _login_rank(data):
+    """The order _claude_login picks a sign-in by: one holding an access token before one without, then the later
+    expiry, a sign-in naming none ranking as never expiring (as _home_claude's gate reads it)."""
+    oauth = json.loads(data).get("claudeAiOauth") or {}
+    tok, exp = oauth.get("accessToken"), _expiry(oauth)
+    return (isinstance(tok, str) and bool(tok), float("inf") if exp is None else exp)
+
+
 def _claude_login(src, svc):
-    """The login's credential: its keychain item, where Claude Code keeps it on macOS, else the dir's
-    .credentials.json — whichever holds a sign-in (`claudeAiOauth`). A file holding only an MCP server's OAuth
-    signs nothing in (a config dir on 2026-10-30), so it is passed over, never copied as the login."""
-    tried = []
+    """(credential, where it was read, what else was tried, every sign-in read — for a scan of both stores): the
+    login's keychain item, where Claude Code keeps it on
+    macOS, and the dir's .credentials.json — of those holding a sign-in (`claudeAiOauth`), the one with an access token
+    that expires last (_login_rank), the keychain on a tie. Claude Code writes the file where it cannot write the
+    keychain (a sign-in over ssh, its keychain locked), so the item can hold an older, expired token beside a fresh
+    file (presumably; council-macs, 2026-11-19: a Mac's arm refused a token that had expired at 00:18 that morning;
+    which store held it was not read, hence the source returned). A file holding only an MCP server's OAuth signs nothing in (a
+    config dir on 2026-10-30), so it is passed over, never copied as the login."""
+    tried, found = [], []
     try:
         data = _keychain_read(svc, _user())
         if _signed_in(data):
-            return data
-        tried.append("the keychain item %r holds no sign-in" % svc)
+            found.append((data, "the keychain item %r" % svc))
+        else:
+            tried.append("the keychain item %r holds no sign-in" % svc)
     except FenceError as e:
         tried.append(str(e))
     f = os.path.join(src, ".credentials.json")
@@ -873,10 +1355,28 @@ def _claude_login(src, svc):
         with open(f, "rb") as x:
             data = x.read()
         if _signed_in(data):
-            return data
-        tried.append("%s holds no sign-in" % f)
+            found.append((data, f))
+        else:
+            tried.append("%s holds no sign-in" % f)
     except OSError:
         tried.append("no %s" % f)
+    if found:
+        data, where = max(found, key=lambda c: _login_rank(c[0]))   # max keeps the first of a tie: the keychain's
+        lost, top = [], _login_rank(data)
+        for d, w in found:
+            if w != where:
+                # named by what decided the pick: no token, a tie (the keychain kept), else an earlier expiry
+                rank = _login_rank(d)
+                if not rank[0]:
+                    why = "with no access token"
+                elif not rank[1]:   # before the tie: two that name none a clock reads are no "same time"
+                    why = "naming an expiry no clock reads"
+                elif rank == top:
+                    why = "expiring at the same time, the keychain kept"
+                else:
+                    why = "expiring earlier, at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(rank[1] / 1000.0))
+                lost.append("%s (a sign-in %s)" % (w, why))
+        return data, where, lost + tried, [d for d, w in found]
     raise FenceError("no Claude login to copy: %s" % "; ".join(tried))
 
 
@@ -888,30 +1388,49 @@ CLAUDE_FD = dict([("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESC
 CLAUDE_EXPIRY_MARGIN = 120   # s past the run's end an access token must still hold
 
 
+def _when(t, until):
+    """T (epoch s) as an hour, with its date where T is past or its day is not both today's and the run's end's: an
+    hour alone read as tonight's for a token gone that morning (council-macs)."""
+    day = time.localtime(t)[:3]
+    plain = t >= time.time() and day == time.localtime()[:3] and day == time.localtime(until)[:3]
+    return time.strftime("%H:%M" if plain else "%Y-%m-%d %H:%M", time.localtime(t))
+
+
 def _home_claude(box, cfg=None, token_env=None, until=None):
     """The box's scratch config dir: a .claude.json holding oauthAccount alone (H4) and no login. The login goes on a
-    pipe (Credential.pipe, CLAUDE_FD): the access token of the login's credential (its keychain item, else the dir's
-    .credentials.json; P3), or with TOKEN_ENV (the caller's own CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, no
+    pipe (Credential.pipe, CLAUDE_FD): the access token of the login's credential (of its keychain item and the dir's
+    .credentials.json, the one that expires last: _claude_login; P3), or with TOKEN_ENV (the caller's own CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, no
     --claude-config) that token — never a refresh token, never a file or a variable the arm's shell could read
-    (F7). An access token that expires before UNTIL (the run's end, epoch seconds) refuses the arm: it holds no
+    (F7). On a `claude setup-token` login's home (a token row's), with no TOKEN_ENV, its `.oauth-token` is that token
+    (the core's token_login_env). An access token that expires before UNTIL (the run's end, epoch seconds) refuses the arm: it holds no
     refresh token and its proxy no refresh host, so it would fail mid-run."""
     d = os.path.join(box, "home", ".claude")
     os.makedirs(d, mode=0o700)
     src, svc, meta = claude_source(cfg)
+    if not token_env:
+        # a `claude setup-token` login's home holds no sign-in to copy: its token is the home's `.oauth-token`, which no
+        # run hands its children (the core's token_login_env, the one rule; token-children)
+        token_env = _common().token_login_env({"CLAUDE_CONFIG_DIR": src}) or None
     if token_env:
         var = "ANTHROPIC_API_KEY" if token_env.get("ANTHROPIC_API_KEY") else "CLAUDE_CODE_OAUTH_TOKEN"
         tok, values = token_env.get(var) or "", secret_strings(*token_env.values())
     else:
-        data = _claude_login(src, svc)
+        data, where, others, every = _claude_login(src, svc)
         oauth = json.loads(data).get("claudeAiOauth") or {}
         var = "CLAUDE_CODE_OAUTH_TOKEN"
-        tok, values = oauth.get("accessToken") or "", secret_strings(data)
-        exp = oauth.get("expiresAt")
-        if until and isinstance(exp, (int, float)) and exp / 1000.0 < until + CLAUDE_EXPIRY_MARGIN:
-            raise FenceError("the Claude login's access token expires at %s, before the run can end (%s): the arm holds "
-                             "no refresh token and its proxy no refresh host; a session on that login refreshes it"
-                             % (time.strftime("%H:%M", time.localtime(exp / 1000.0)),
-                                time.strftime("%H:%M", time.localtime(until))))
+        # both stores' tokens looked for in what the arm leaves (F7), the one handed on or not
+        tok, values = oauth.get("accessToken") or "", secret_strings(*every)
+        exp = _expiry(oauth)
+        if until and exp is not None and exp / 1000.0 < until + CLAUDE_EXPIRY_MARGIN:
+            # a short store label, the expiry, then the rest: council's receipt keeps a refusal's first 120 characters
+            # (receipt_lines), and the full store name (a keychain item's, a file's path) first pushed the time past
+            # them (landing review, 2026-11-21); the full name follows as `read from`
+            label = "the keychain" if where.startswith("the keychain") else "its .credentials.json"
+            raise FenceError("the Claude login's access token in %s %s, before the run can end (%s): the arm holds no "
+                             "refresh token and its proxy no refresh host; a session on that login refreshes it; read "
+                             "from %s%s" % (label, "expires at %s" % _when(exp / 1000.0, until) if exp else
+                                            "names an expiry no clock reads, so it may be gone", _when(until, until),
+                                            where, "; also tried: " + "; ".join(others) if others else ""))
     if not isinstance(tok, str) or not tok:
         raise FenceError("the Claude login holds no access token to hand the arm")
     cred = Credential("claude", secrets=values, pipe=(CLAUDE_FD[var], tok.encode("utf-8")))
@@ -961,21 +1480,101 @@ def hook_python():
 
 
 AGY_SIGNIN_FILE = "antigravity-oauth-token"   # beside agy's state, .gemini/antigravity-cli under HOME: 1.4.12's (S4)
+AGY_SIGNIN_MAX = 64 * 1024
+
+
+def agy_cli_dir():
+    """agy's state folder as agy and account read it: $GEMINI_CLI_HOME, else .gemini under HOME (round 6: the tenancy
+    was judged on one home and the state copied from another)."""
+    # Linux agy ignores GEMINI_CLI_HOME: only HOME moves it (1.5.2's probe; agy-linux)
+    named = None if sys.platform.startswith("linux") else os.environ.get("GEMINI_CLI_HOME")
+    return os.path.join(named or os.path.join(os.path.expanduser("~"), ".gemini"), "antigravity-cli")
+
+
+def builder_signin_file(cli=None):
+    """A builder's own agy sign-in (docs/agy-builder-signin-2026-11-08/): the file agy 1.5.3 writes when it is signed in
+    over ssh, in CLI (agy_cli_dir()), when it is there and the caller is a builder host's user (named for its vendor, or
+    holding a builder keychain). The owner's own council arm never takes this road: its login item stays its sign-in.
+    Returns the path, or None."""
+    home = os.path.expanduser("~")
+    # the agy builder alone by name: `claude` and `codex` are builders of other CLIs (council-arm-users' round 2: a runner
+    # login named `claude` would otherwise take this road)
+    if _user() != AGY_BUILDER and not os.path.lexists(os.path.join(home, BUILDER_KC)):
+        return None
+    p = os.path.join(cli or agy_cli_dir(), AGY_SIGNIN_FILE)
+    return p if os.path.lexists(p) else None
+
+
+def _read_signin_file(p):
+    """The sign-in file's bytes: a plain file of the caller's own, never a link, at most AGY_SIGNIN_MAX bytes, holding a
+    JSON object; else FenceError (a builder whose file is there but unreadable never falls back to a stale keychain
+    copy unsaid)."""
+    try:
+        # O_NONBLOCK: a FIFO there never blocks the run (fstat then refuses it, as any non-plain file)
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except OSError as e:
+        raise FenceError("the builder's agy sign-in %s does not open (%s)" % (p, e.strerror or type(e).__name__))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise FenceError("the builder's agy sign-in %s is not a plain file of this user's" % p)
+        if st.st_size > AGY_SIGNIN_MAX:
+            raise FenceError("the builder's agy sign-in %s is larger than any sign-in (%d bytes)" % (p, st.st_size))
+        data = os.read(fd, AGY_SIGNIN_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(data) > AGY_SIGNIN_MAX:   # grown since the fstat: refused as it would be by its size
+        raise FenceError("the builder's agy sign-in %s is larger than any sign-in" % p)
+    try:
+        ok = isinstance(json.loads(data.decode("utf-8")), dict)
+    except (ValueError, UnicodeDecodeError, RecursionError):   # RecursionError: JSON nested past the parser's depth
+        ok = False
+    if not ok:
+        raise FenceError("the builder's agy sign-in %s does not read as agy's (no JSON object)" % p)
+    return data
+
+
+def agy_signin(cli=None):
+    """("file", bytes) for a builder's own sign-in file, else ("keychain", bytes) as agy_secret() reads it."""
+    p = builder_signin_file(cli)
+    if p:
+        return "file", _read_signin_file(p)
+    return "keychain", agy_secret()
+
+
+def _agy_signin_path(home):
+    # Linux agy ignores GEMINI_CLI_HOME: only HOME moves this file (1.5.2's probe).
+    return os.path.join(home, ".gemini", "antigravity-cli", AGY_SIGNIN_FILE)
+
+
+def _agy_signin_valid(data):
+    try:
+        got = json.loads(data) if len(data) <= 65536 else None
+        if (isinstance(got, dict) and isinstance(got.get("id_token_email"), str) and got["id_token_email"]
+                and isinstance(got.get("auth_method"), str) and got["auth_method"]
+                and isinstance(got.get("token"), (str, dict)) and got["token"]):
+            return
+    except (ValueError, UnicodeError, RecursionError):   # a deep nest is no sign-in, never a traceback
+        pass
+    raise FenceError("agy sign-in file holds no supported sign-in (auth_method, id_token_email, token)")
 
 
 def _home_agy(box, research=False):
     """box/home as agy's HOME (H5, P3): its three small state files, an empty mcp_config.json, our hook as the
-    only one (box/hook, read-only to the arm), and a per-run login keychain holding agy's item alone — made
+    only one (box/hook, read-only to the arm), and a per-run login keychain holding agy's item alone (empty where a
+    builder's own sign-in file is copied in its place, 0600: agy_signin) — made
     under the scratch HOME, whose search list follows HOME, so the owner's list is untouched; never a link to the
     login's own Keychains folder, through which a shell read Claude's credential and the gh token (P3's control)."""
     h = os.path.join(box, "home")
     cli, cfg = os.path.join(h, ".gemini", "antigravity-cli"), os.path.join(h, ".gemini", "config")
-    for d in (cli, cfg, os.path.join(h, "Library", "Keychains"), os.path.join(box, "hook")):
+    dirs = [cli, cfg, os.path.join(box, "hook")]
+    if sys.platform == "darwin":
+        dirs.append(os.path.join(h, "Library", "Keychains"))
+    for d in dirs:
         os.makedirs(d, mode=0o700, exist_ok=True)
     # the owner's agy home as agy and account read it ($GEMINI_CLI_HOME, else .gemini under HOME; round 6: the tenancy was
     # judged on one home and the state copied from another)
-    src = os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini"),
-                       "antigravity-cli")
+    src = agy_cli_dir()
     try:
         with open(os.path.join(src, "settings.json")) as x:
             s = json.load(x)
@@ -995,7 +1594,22 @@ def _home_agy(box, research=False):
         json.dump({"council": {"PreToolUse": [{"matcher": "*", "hooks": [
             {"type": "command", "command": "%s -I %s%s" % (shlex.quote(hook_python()), shlex.quote(hook),
                                                            " --research" if research else ""), "timeout": 10}]}]}}, x)
-    secret = agy_secret()   # a builder user's own keychain, else the login's item
+    if sys.platform.startswith("linux"):
+        secret = agy_secret()   # Linux's native sign-in file, its owner, mode and shape checked; no keychain there
+        token = os.path.join(cli, AGY_SIGNIN_FILE)
+        _secret_file(token, secret)
+        ro = [os.path.join(cfg, "hooks.json"), os.path.join(cfg, "mcp_config.json"), os.path.join(cli, "settings.json"),
+              token, os.path.join(box, "hook") + "/"]
+        return {"HOME": h}, ro, Credential("agy", files=[token], secrets=secret_strings(secret))
+    # macOS alone uses securityd and a per-run login keychain. Council seatbelts remain Mac-only;
+    # Linux vendor builds use agy's native sandbox, not this module's Seatbelt profile/probe.
+    # A builder's own sign-in file, else a builder keychain's item, else the login's item. agy 1.5.3 keeps its token in
+    # a "composite" store: the keyring first, the file only when the keyring holds no item or errors ("Failed to load
+    # stored token from keyring, falling back to file"), and the same whether or not it runs under ssh (probes P1-P3 on
+    # the Linux build; darwin's is the same Go package, its keychain backend aside: the owner's root probe checks it;
+    # docs/agy-builder-signin-2026-11-08/). So on the file road the per-run keychain is made empty: an item there, the
+    # copied keychain one, would shadow the builder's own file (the laptop's builder, 2026-11-08: a sign-in page).
+    kind, secret = agy_signin(src)
     kc = os.path.join(h, "Library", "Keychains", "login.keychain-db")
     kenv = {"HOME": h, "PATH": "/usr/bin:/bin"}
     try:
@@ -1005,17 +1619,22 @@ def _home_agy(box, research=False):
             raise FenceError("the per-run keychain was not made (security exit %d)" % r.returncode)
         subprocess.run([SECURITY, "set-keychain-settings", kc], capture_output=True, env=kenv,
                        stdin=subprocess.DEVNULL, timeout=20)
-        # the secret on stdin as hex, never on argv (`ps` shows argv to every account)
-        cmd = 'add-generic-password -s gemini -a antigravity -T %s -X %s "%s"\n' % (SECURITY, secret.hex(), kc)
-        r = subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=kenv, timeout=20)
-        if r.returncode:
-            raise FenceError("agy's item was not copied into the per-run keychain (security exit %d)" % r.returncode)
+        if kind == "keychain":
+            # the secret on stdin as hex, never on argv (`ps` shows argv to every account)
+            cmd = 'add-generic-password -s gemini -a antigravity -T %s -X %s "%s"\n' % (SECURITY, secret.hex(), kc)
+            r = subprocess.run([SECURITY, "-i"], input=cmd.encode(), capture_output=True, env=kenv, timeout=20)
+            if r.returncode:
+                raise FenceError("agy's item was not copied into the per-run keychain (security exit %d)" % r.returncode)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FenceError("the per-run keychain: %s" % type(e).__name__)
     # agy 1.4.12 writes its sign-in back as a file beside its state once it has refreshed it (S4's live run: F7's end
     # scan found the login's strings there, the paper withheld), where the arm's shell could read it and start agy
-    # again. The arm may not write it (the kernel refuses), and F7 withdraws and looks for it like any login file.
+    # again. The arm may not write it (the kernel refuses), and F7 withdraws and looks for it like any login file —
+    # the builder's own copy on the file road too: agy reads it in the same load as a keychain item, so at the same
+    # point F7's trigger already waits for.
     token = os.path.join(cli, AGY_SIGNIN_FILE)
+    if kind == "file":
+        _secret_file(token, secret)   # 0600, never over a planted one (O_EXCL)
     ro = [os.path.join(cfg, "hooks.json"), os.path.join(cfg, "mcp_config.json"), os.path.join(cli, "settings.json"),
           token, os.path.join(box, "hook") + "/"]
     return {"HOME": h}, ro, Credential("agy", files=[token], keychain=kc, secrets=secret_strings(secret))
@@ -1086,6 +1705,43 @@ def box_why(cwd):
     return None
 
 
+def probe_wall_why(req):
+    """A wall override belongs to the live monthly run that made this exact arm, source and prompt.
+    Like box_why's marker, the runner's record is a statement by a trusted caller; an arm cannot write it."""
+    wall = req.get("probe-wall")
+    if not wall:
+        return None
+    refused = "--probe-wall is only for a verified monthly fences candidate"
+    if wall not in ("vendor", "seatbelt"):
+        return refused + "; its wall is vendor or seatbelt"
+    try:
+        cwd = os.path.realpath(req["cwd"])
+        why = box_why(cwd)
+        if why:
+            return refused + ": " + why
+        arm = os.path.dirname(os.path.dirname(cwd))
+        phase, run = os.path.dirname(arm), os.path.dirname(os.path.dirname(arm))
+        if (os.path.basename(phase) != "arms" or req.get("review") or not req.get("web")
+                or req.get("name") != "council-arms-" + os.path.basename(arm)
+                or os.path.realpath(req["prompt_file"]) != os.path.join(arm, "prompt.md")):
+            return refused
+        record = os.path.join(run, "run.json")
+        st = os.lstat(record)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return refused
+        with open(record) as stream:
+            state = json.load(stream)
+        if (not isinstance(state, dict) or state.get("kind") != "fences" or state.get("wall") != wall
+                or state.get("ended") is not None or state.get("research") is not True
+                or not re.fullmatch(r"[0-9a-f]{32}", str(state.get("id", "")))
+                or req.get("council") != state["id"] + ":arms"
+                or os.path.realpath(req["repo"]) != os.path.realpath(state["home"])):
+            return refused
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return refused + " (the run record does not read: %s)" % type(e).__name__
+    return None
+
+
 def in_box(box, path):
     """True when PATH lies inside BOX with no link on the way: no folder between them, nor PATH itself, is a link,
     and its real path is under BOX's. A path an arm could have redirected is never one the owner's process acts on
@@ -1103,9 +1759,36 @@ def in_box(box, path):
     return os.path.realpath(path).startswith(rb + os.sep)
 
 
-def drop_box(box):
+def drop_box(box, user=None, shared=False):
     """The per-run keychain out of securityd's list (its search list is the scratch HOME's), then BOX removed:
-    the copy, the scratch home and its credential. Never raises."""
+    the copy, the scratch home and its credential, and, on the user's road, the CLI staged beside it (unstage_install).
+    USER: the arm's own macOS user, who removes the keychain and the box first, the runner only what is left. SHARED,
+    for a caller whose boxes share_box may have shared (council's), with no USER: the user recorded beside the box
+    (share_box's `box-user`, written before it shares anything), never today's config nor the run's record, so a box
+    never shared takes the runner's road and a leftover of a crashed run the user's. A `box-user` there that does not
+    read leaves the box as it is: whose it is is not known, and the runner's road in a box the user may have
+    rearranged is the hazard the user's road is for (the landing review's S1). Neither: the runner's road, and nothing
+    beside the box is read or removed, as a box in a folder others write (agybuild's, straight in TMPDIR) may have a
+    `box-user` or a staged install planted beside it (the second landing review). Never raises."""
+    try:
+        _drop_box(box, user, shared)
+    except Exception as e:
+        print("fence: the box %s was not dropped whole (%s): what is left stays for the owner" % (box, type(e).__name__),
+              file=sys.stderr)
+
+
+def _drop_box(box, user, shared=False):
+    if user is None and not shared:
+        user = None
+    else:
+        unstage_install(os.path.dirname(os.path.abspath(box)))
+        if user is None:
+            user = box_user(box)
+        unstage_render(os.path.dirname(os.path.abspath(box)), user=None if user is BOX_USER_BAD else user)
+    if user is BOX_USER_BAD:
+        print("fence: the box %s has a %s beside it that does not read: left as it is, no keychain call" % (box, BOX_USER),
+              file=sys.stderr)
+        return
     if os.path.isdir(box) and not os.path.islink(box):
         # first out of the profile's write rule: a renamed box is no path an arm's process may write, so nothing it
         # left running can swap a folder for a link between the check below and `security` (round 3: in_box alone
@@ -1121,7 +1804,22 @@ def drop_box(box):
             print("fence: the box %s could not be closed (%s): left as it is, no keychain call" % (box, e), file=sys.stderr)
             return
     kc = os.path.join(box, "home", "Library", "Keychains", "login.keychain-db")
-    if os.path.exists(kc) and in_box(box, kc):
+    if user:
+        # the arm's own user's box: its folders are its to rename even out of the profile's rule (an ACL is no path
+        # rule), so nothing runs there as the runner before that user has removed what it may: the keychain call
+        # and rm as the user, which a link it planted leads only where it may write; then the runner's rmtree,
+        # which follows no link, for the rest (the build review's round 1)
+        kenv = {"HOME": os.path.join(box, "home"), "PATH": "/usr/bin:/bin"}
+        for argv in ([sudo_as(user, [SECURITY, "delete-keychain", kc], kenv)] if os.path.lexists(kc) else []) + \
+                [sudo_as(user, ["/bin/rm", "-rf", box])]:
+            try:
+                subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, cwd="/")
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if os.path.isdir(box) and not os.path.islink(box):
+            shutil.rmtree(box, ignore_errors=True)
+        return
+    if sys.platform == "darwin" and os.path.exists(kc) and in_box(box, kc):
         try:
             subprocess.run([SECURITY, "delete-keychain", kc], capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
                            env={"HOME": os.path.join(box, "home"), "PATH": "/usr/bin:/bin"})
@@ -1203,10 +1901,12 @@ class Credential:
     login for the whole run (a CLI that needs it again: the doc's "Limits named"), else None. withdraw() is the
     proxy's ON_VENDOR."""
 
-    def __init__(self, cli, files=(), keychain=None, secrets=(), keep=None, pipe=None):
+    def __init__(self, cli, files=(), keychain=None, secrets=(), keep=None, pipe=None, user=None):
         self.cli, self.files, self.keychain, self.secrets, self.keep = cli, list(files), keychain, list(secrets), keep
         self.pipe = pipe
+        self.user = user   # the arm's own macOS user (arm_user): withdraw() removes the login as that user
         self.withdrawn = None
+        self.unread = []   # the last scan's files that did not read even as the arm's user (scan)
 
     def open_pipe(self):
         """(the CLI's variable, a read fd): a new pipe holding the login, its write end closed, inheritable. The caller
@@ -1229,7 +1929,7 @@ class Credential:
         if cli == "claude":
             return cls(cli)
         return cls(cli, files=[os.path.join(h, ".gemini", "antigravity-cli", AGY_SIGNIN_FILE)],
-                   keychain=os.path.join(h, "Library", "Keychains", "login.keychain-db"))
+                   keychain=os.path.join(h, "Library", "Keychains", "login.keychain-db") if sys.platform == "darwin" else None)
 
     def present(self):
         """What of the login is still on disk, by name: its files that exist, the per-run keychain's file."""
@@ -1241,11 +1941,19 @@ class Credential:
     def withdraw(self):
         """Every file unlinked and the per-run keychain deleted (`security delete-keychain` under its scratch HOME,
         the file unlinked after it should that fail), then read back: ok only when nothing is left. A kept login
-        is not touched. Never raises."""
+        is not touched. Never raises. With USER (the arm's own), both run as that user: its folders in the box are
+        its to rename, so a link it planted there would lead the runner's unlink to the runner's own files; as the
+        user it leads only where that user may write (the build review's round 1, reproduced)."""
         if self.keep:
             self.withdrawn = {"ok": False, "kept": self.keep, "t": round(time.time(), 3)}
             return self.withdrawn
         errs = []
+        if self.user:
+            errs = self._withdraw_as_user()
+            left = self.present()
+            self.withdrawn = {"ok": not left and not errs, "left": left, "why": "; ".join(errs) or None,
+                              "t": round(time.time(), 3)}
+            return self.withdrawn
         for f in self.files:
             try:
                 os.unlink(f)
@@ -1271,6 +1979,29 @@ class Credential:
                           "t": round(time.time(), 3)}
         return self.withdrawn
 
+    def _withdraw_as_user(self):
+        errs = []
+        try:
+            home = os.path.dirname(os.path.dirname(os.path.dirname(self.keychain))) if self.keychain else None
+            argv = []
+            if self.keychain and os.path.lexists(self.keychain) and in_box(os.path.dirname(home), self.keychain):
+                argv.append(sudo_as(self.user, [SECURITY, "delete-keychain", self.keychain],
+                                    {"HOME": home, "PATH": "/usr/bin:/bin"}))
+            gone = [f for f in self.files + [self.keychain] if f]
+            if gone:
+                argv.append(sudo_as(self.user, ["/bin/rm", "-f", "--"] + gone))
+        except Exception as e:
+            # sudo_as reads the core (unattended_caller): a failure there is a withdrawal that did not run, never a raise
+            return ["as %s: %s" % (self.user, type(e).__name__)]
+        for a in argv:
+            try:
+                r = subprocess.run(a, capture_output=True, stdin=subprocess.DEVNULL, timeout=20, cwd="/")
+                if r.returncode and "/bin/rm" in a:
+                    errs.append("rm as %s: exit %d" % (self.user, r.returncode))
+            except (OSError, subprocess.TimeoutExpired) as e:
+                errs.append("as %s: %s" % (self.user, type(e).__name__))
+        return errs
+
     def needles(self):
         out = []
         for s in self.secrets:
@@ -1288,7 +2019,11 @@ class Credential:
         a link, so no copy of the login outlives the verdict that names it — except under NO_SCRUB (the arm's box),
         judged by the path as spelt: a folder there is still the arm's to write, and a leftover that swaps one for a
         link would turn the rewrite on a file outside it, the owner's login among them (round 6). A hit there is
-        named all the same, and the box is removed whole once the arm ends (drop_box)."""
+        named all the same, and the box is removed whole once the arm ends (drop_box). On the user road (USER, the
+        arm's own) a file the runner may not read is read as that user (read_arm_file): the arm's shell reads what its
+        CLI wrote 0600, so F7 judges it too (the council-agy-log brief); one that does not read even so is named in
+        UNREAD, which fails the arm (f7), never skipped unsaid."""
+        self.unread = []
         needles = self.needles()
         if not needles:
             return []
@@ -1297,35 +2032,53 @@ class Credential:
         hits, seen = [], set()
 
         def look(path, name):
-            real = os.path.realpath(path)
-            if real in seen or real in skip or os.path.islink(path) or not os.path.isfile(path):
+            if os.path.islink(path):
+                return   # a link is never judged: before realpath, which reads it
+            try:
+                real = os.path.realpath(path)
+            except OSError:
+                # macOS refuses readlink on a link the caller may not read: agy 1.5's cli.log is a link its user made
+                # (the live proof of council-arm-users, 2026-11-14: realpath raised PermissionError here, which lost
+                # principal-s7's Gemini papers). A component swapped for such a link since the walk lands here too:
+                # the path as spelt stands for it, and the read below never follows a link
+                real = os.path.normpath(os.path.abspath(path))
+            if real in seen or real in skip:
+                return
+            if not os.path.isfile(path) and not (self.user and _stat_refused(path)):
+                # gone, or no plain file. On the user road a stat the OS refused (a folder on the way the arm's user
+                # closed to the runner) is no answer: the read below goes as that user, who sees what its shell saw
                 return
             seen.add(real)
-            try:
-                # never a link, never a FIFO an arm swapped in after the test above (it would block): the file as
-                # opened is judged, by its own descriptor (round 3)
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except OSError:
+            # never a link, never a FIFO an arm swapped in after the test above (it would block): the file as opened
+            # is judged, by its own descriptor (round 3); the runner's road reads it whole, as before (no cap)
+            data, why = read_arm_file(path, self.user, cap=None)
+            if data is None:
+                # gone, or swapped for a link or a FIFO since the test above: skipped, as before. Refused even as the
+                # arm's user: a file F7 cannot judge (on the runner's road, as before, skipped)
+                if self.user and why not in (ARM_FILE_MISSING, ARM_FILE_NOT_PLAIN):
+                    self.unread.append(name)
                 return
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    return
-                with os.fdopen(fd, "rb") as f:
-                    fd = None
-                    data = f.read()
-            except OSError:
-                return
-            finally:
-                if fd is not None:
-                    os.close(fd)
             if any(n in data for n in needles):
                 hits.append(name)
                 if scrub and not any(os.path.abspath(path).startswith(w) for w in walled):
                     _scrub(path, data, needles)
         for root in roots:
-            for d, dirs, fs in os.walk(root):
+            closed = []   # folders the runner may not list: on the user road, listed again as the arm's user
+            onerror = (lambda e: closed.append(e.filename) if isinstance(e, PermissionError) else None) if self.user else None
+            for d, dirs, fs in os.walk(root, onerror=onerror):
                 for f in fs:
                     look(os.path.join(d, f), os.path.relpath(os.path.join(d, f), root))
+            for top in closed:
+                top = os.fsdecode(top) if top is not None else None
+                if not top:
+                    continue
+                found, bad = list_as(self.user, top)
+                if found is None:
+                    self.unread.append(os.path.relpath(top, root) + "/")   # not listed even as the user: unjudged
+                    continue
+                self.unread += [os.path.relpath(b, root) + "/" for b in bad]
+                for q in found:
+                    look(q, os.path.relpath(q, root))
         for f in files:
             if f:
                 look(f, os.path.basename(f))
@@ -1371,7 +2124,7 @@ def tool_event(cli, e):
     if cli == "agy":
         s = e.get("step_update")
         # a step of a type no probe saw counts as a tool call: the login's check runs at it (the review's S3)
-        return e.get("event") == "step_update" and isinstance(s, dict) and s.get("step_type") not in AGY_TALK_STEPS
+        return e.get("event") == "step_update" and isinstance(s, dict) and not _agy_talk(s)
     return False
 
 
@@ -1426,7 +2179,8 @@ def f7(cred, first=None, roots=(), files=(), text=None, box=None):
     or when anything of it was on disk at the first tool call (FIRST, a FirstTool); every login, kept or not,
     when its strings are in a file under ROOTS or among FILES (the arm's dir, the CLI's own log), or in TEXT — its
     own files counted only once a withdrawal ran (a kept login, or one whose CLI never reached its vendor, is still
-    where it was put). Each file holding it is rewritten without it, except under BOX (Credential.scan)."""
+    where it was put). Each file holding it is rewritten without it, except under BOX (Credential.scan). On the user
+    road a file that did not read even as the arm's user fails the arm too (Credential.unread)."""
     w = cred.withdrawn
     seen = first.found if first else None
     summary = {"kept": cred.keep} if cred.keep else {"withdrawn": w, "at_first_tool": seen,
@@ -1448,6 +2202,12 @@ def f7(cred, first=None, roots=(), files=(), text=None, box=None):
     summary["files_holding_it"] = len(hits)
     if hits:
         bad.append("the login's strings are in %d file(s) the arm left: %s (F7)" % (len(hits), ", ".join(hits[:5])))
+    unread = list(getattr(cred, "unread", None) or ())
+    if unread:
+        # on the user road, a file that did not read even as the arm's user: its own shell may read it, F7 cannot say
+        # whether it holds the login (the council-agy-log brief: never skipped unsaid)
+        summary["files_unread"] = len(unread)
+        bad.append("%d file(s) the arm left did not read, even as %s: %s (F7)" % (len(unread), cred.user, ", ".join(unread[:5])))
     if text and cred.in_text(text):
         summary["paper_holds_it"] = True
         bad.append("the paper holds the login's strings: withheld (F7)")
@@ -1460,13 +2220,14 @@ def proxy_env(port):
     return {k: url for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
 
 
-def arm_env(cli, box, port, home_env, extra=None, path_first=None):
+def arm_env(cli, box, port, home_env, extra=None, path_first=None, user=None):
     """The arm's environment, built from nothing (`env -i` and an allowlist; the third landing review's 21): PATH,
     HOME (the box's), LANG, TMPDIR (the box's), USER, LOGNAME, SHELL, the proxy, REGATTA_COUNCIL_ARM (keel's
     sheep_gate drops an arm's sessionpipe events by it), HOME_ENV (each CLI's own: its config dir or home) and
     EXTRA. Never the session's messaging socket or token, SSH_AUTH_SOCK, a login token of the caller's (bar the
-    one HOME_ENV carries), Orca's pane variables or Claude Code's nesting mark."""
-    user = _user()
+    one HOME_ENV carries), Orca's pane variables or Claude Code's nesting mark. USER: the arm's own macOS user
+    (arm_user), named in USER and LOGNAME; else the runner's."""
+    user = user or _user()
     path = [p for p in (path_first if path_first and not os.path.isfile(path_first) else None,
                         "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin") if p]
     env = {"PATH": ":".join(dict.fromkeys(path)), "HOME": os.path.join(box, "home"), "TMPDIR": os.path.join(box, "tmp"),
@@ -1482,6 +2243,766 @@ def arm_env(cli, box, port, home_env, extra=None, path_first=None):
     env.update(home_env or {})
     env.update(extra or {})
     return env
+
+
+# ---- the arm's own macOS user (the agy-own-user brief, 2026-11-04; probes/record.md, section U) -----------------
+# Where the config names one, an arm runs as a macOS user of its own, through sudo, so the OS refuses it the
+# runner's home, its login keychain, its processes and their environments (KERN_PROCARGS2 shows a process's to its
+# own user and root alone: probe U3, 0 of the runner's 682 read), beside the seatbelt, not in its place. The runner
+# keeps every write it makes today: it builds the box, then shares it to the user by ACL (inherited, so what either
+# makes there the other reads, and the runner removes); the CLI runs from a clone beside the box (the runner's sits
+# in its 0750 home); the arm's environment goes through `env -i` (sudo resets its own, and keeps HOME); the probe
+# runs inside as the user and checks the OS's wall with no seatbelt; the holders are the user's processes. The
+# runner's killpg reaches sudo alone (its real uid is the runner's), never the user's processes (probe U1), so a
+# kill is sent as the user too. Since council-arm-users (2026-11-14) every arm takes this road where its CLI's key or
+# default names a user here (ARM_USER_KEYS below); with neither, that arm runs as the runner, as before.
+
+SUDO = "/usr/bin/sudo"
+SUDO_STAND_IN = "REGATTA_FENCE_SUDO"   # a suite's stand-in sudo, honoured for an attended caller only
+# Each arm's user, per CLI and per host: `<host>:<user>` lines (the core's host_name()) in that CLI's key, as the
+# overlay's fleet-wide table writes every key on every Mac (the landing review's S2: one bare name, or an empty file on a
+# Mac without one, refused every agy arm there). Since council-arm-users (2026-11-14) every arm has the road, not the
+# Gemini arm alone: the owner, that day, rejected a council guest of its own (the isolation design's S6) for the
+# isolation the build runs already have, so the Claude and Codex arms run as the vendor's builder user that
+# builder-user makes (wharf-runs), and agy keeps its dedicated account and its key. `<host>:-` keeps a CLI's arm on the
+# runner's road on that host. No line for this host: the CLI's builder user (ARM_USER_DEFAULTS) where it exists on this
+# Mac, else the runner's road
+ARM_USER_KEYS = {"agy": "regatta/council-agy-user", "claude": "regatta/council-claude-user",
+                 "codex": "regatta/council-codex-user"}
+ARM_USER_KEY = ARM_USER_KEYS["agy"]   # the first key, read as the agy row since 2026-11-04: never renamed
+ARM_USER_CLIS = tuple(sorted(ARM_USER_KEYS))
+RUNNER_ROAD = "-"   # a line's user meaning "the runner's road here" (no user name is "-")
+# the default user per CLI: builder-user's for that vendor (the build runs' own wall). agy has none: its builder,
+# `antigravity`, holds a builder keychain the owner kept from the arm (2026-11-05, "Dedicated account"), so the agy arm
+# keeps council-arm-user's account and its key
+ARM_USER_DEFAULTS = {"claude": "claude", "codex": "codex"}
+USER_NAME = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
+HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+# A builder host's user (the Argon arm's builder-host and builder-user, wharf-runs) is named for its vendor, has gh
+# logged in, a builder keychain and unsandboxed runs: never another CLI's arm's user (the landing review's S1: uid 503
+# on the first host was the builder's). Its own CLI's arm may run as it (ARM_USER_DEFAULTS, council-arm-users): the arm
+# holds the same vendor login the builder holds, and the seatbelt keeps the arm out of the builder's home as it kept it
+# out of the runner's. builder-host's VENDORS keys and builder-user's `claude`; fence.sh fails when builder-host's
+# table names one not here
+BUILDER_USERS = ("antigravity", "claude", "codex")
+AGY_BUILDER = "antigravity"   # the one of them whose home holds agy's builder sign-in (builder_signin_file)
+# What a builder's home holds that no dedicated arm account does: agy's builder keychain, codex's shared login, gh's
+# login (builder-user writes each). Seen where the runner can read the home; a 0700 home hides them, so the name and
+# fleet-ssh tests come first
+BUILDER_MARKS = (BUILDER_KC, os.path.join(".codex", "auth.json"), os.path.join(".config", "gh", "hosts.yml"))
+_ARM_USER_OK = set()   # users `sudo -n` was seen to reach in this process: asked once, not at every arm
+ACE_DIR_RW = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,delete"
+ACE_FILE_RW = "read,write,append,execute,readattr,writeattr,readextattr,writeextattr,readsecurity,delete"
+ACE_DIR_RO = "list,search,readattr,readextattr,readsecurity"
+ACE_FILE_RO = "read,execute,readattr,readextattr,readsecurity"
+ACE_INHERIT = ",file_inherit,directory_inherit"
+# what a read-only path denies the arm's user outright: an explicit deny on the item beats its folder's delete_child
+# (probed as the user, 2026-11-04: rm, mv and an append refused; the user, no owner, cannot strip it)
+ACE_FILE_DENY = "delete,write,append,writeattr,writeextattr,writesecurity,chown"
+# a login file in RO (a builder's own agy sign-in, copied in before the box is shared; Codex's auth.json): held read-only,
+# but never denied delete, as F7's withdrawal removes it as the arm's user (`rm -f` under sudo_as), which an explicit
+# deny would refuse
+ACE_LOGIN_DENY = ",".join(a for a in ACE_FILE_DENY.split(",") if a != "delete")
+ACE_DIR_DENY = "delete,add_file,add_subdirectory,delete_child,writeattr,writeextattr,writesecurity,chown"
+
+
+def sudo_bin():
+    """/usr/bin/sudo, or a suite's stand-in for an attended caller: a dispatched run that names its own sudo would
+    choose the user its arm runs as."""
+    f = os.environ.get(SUDO_STAND_IN)
+    return f if f and not _common().unattended_caller() else SUDO
+
+
+def sudo_as(user, argv, env=None):
+    """ARGV as USER through sudo, never asking (-n): with ENV, from nothing (`env -i` and ENV), since sudo resets
+    the environment itself and keeps the runner's HOME (this Mac's sudoers: env_keep HOME)."""
+    pre = [sudo_bin(), "-n", "-u", user, "--"]
+    if env is not None:
+        pre += ["/usr/bin/env", "-i"] + ["%s=%s" % kv for kv in sorted(env.items())]
+    return pre + list(argv)
+
+
+def wrap_as(argv, profile_path, user, env):
+    """ARGV under the seatbelt as USER, its environment ENV: what wrap() is for an arm that has a user of its own.
+    ENV holds no secret (arm_env's allowlist): `ps` shows argv to every account."""
+    return sudo_as(user, wrap(argv, profile_path), env)
+
+
+# ---- a login on a pipe, past sudo (council-arm-users, 2026-11-14) ------------------------------------------------------
+# sudo closes every descriptor above 2 before it runs the command, and refuses `-C` here (probed on a Mac, 2026-11-14:
+# a pipe on fd 3 read "Bad file descriptor" as the arm's user; `sudo -C 4` "you are not permitted to use the -C option"),
+# so Claude's login (Q1a: on a pipe, never in the box) cannot ride a pipe into an arm on its own user. It rides stdin
+# instead, ahead of the prompt: this trampoline, run as the user under the seatbelt, reads exactly the login's bytes off
+# stdin (os.read, so nothing past them is buffered away from the CLI), puts them on a new pipe, closes the write end and
+# execs the CLI with the pipe's number in the CLI's variable (CLAUDE_FD) and the rest of stdin as its prompt. The login
+# is never in argv (`ps` shows argv to every account), the environment or a file; argv carries its length alone.
+PIPE_MAX = 16 * 1024   # bytes: a login longer than this is refused (a pipe's buffer holds it whole before any reader)
+PIPE_SRC = r"""import os, sys
+var, n = sys.argv[1], int(sys.argv[2])
+buf = b""
+while len(buf) < n:
+    b = os.read(0, n - len(buf))
+    if not b:
+        sys.stderr.write("fence: the login ended short on stdin\n")
+        sys.exit(70)
+    buf += b
+r, w = os.pipe()
+os.write(w, buf)
+os.close(w)
+buf = None
+os.set_inheritable(r, True)
+os.execve(sys.argv[3], sys.argv[3:], dict(os.environ, **{var: str(r)}))
+"""
+
+
+def pipe_argv(argv, var, data):
+    """ARGV started through PIPE_SRC: the caller writes DATA (the login's bytes) to stdin first, then the CLI's own
+    stdin; the CLI finds DATA on the descriptor VAR names. FenceError for DATA too long to sit in a pipe unread."""
+    if not data or len(data) > PIPE_MAX:
+        raise FenceError("the login is %d bytes: it cannot go on a pipe (1 to %d)" % (len(data or b""), PIPE_MAX))
+    return [hook_python(), "-I", "-c", PIPE_SRC, var, str(len(data))] + list(argv)
+
+
+# ---- what the runner reads of the arm's own files (the council-agy-log brief, 2026-11-09) ----------------------------
+# On the user road the arm's CLI writes its files as that user (agy's cli.log: 0600), so the runner may not read them:
+# principal-s7's bench lost a SUCCESS paper to "PermissionError: … cli.log". Every read of a file the arm left goes
+# through read_arm_file: the runner's own read first, never a link as the file; where the OS refuses it and the arm has a
+# user, the same read again as that user (READ_AS_SRC: no shell, `sudo -n`, the interpreter our hook runs with). Why
+# not the other road, an ACE for the runner at share_box (it is there, inherited): the arm's user owns every file it
+# makes and may take any ACE off its own file (`chmod -N`), or make one outside the box and move it in, so no grant at
+# setup holds against it. Reading as the user keeps the wall as it is: the user gets nothing of the runner's (no
+# grant, no path, no shell; the bytes come back on a pipe only the runner reads), and the read reaches only what that
+# user may read, so a link it planted leads nowhere the runner's own read would.
+ARM_READ_CAP = 256 << 20   # bytes: a file larger is not read whole, and says so (F7 then cannot judge it)
+ARM_FILE_MISSING = "missing"
+ARM_FILE_NOT_PLAIN = "not a plain file"
+# run as the arm's user (sys.argv: the path, the cap): a plain file, never a link nor a FIFO, streamed to stdout.
+# Exit 3: no such file; 4: not a plain file; 5: refused, its reason on stderr; 6: larger than the cap
+READ_AS_SRC = r"""import errno, os, stat, sys
+p, cap = sys.argv[1], int(sys.argv[2])
+try:
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError:
+    sys.exit(3)
+except OSError as e:
+    try:
+        plain = stat.S_ISREG(os.lstat(p).st_mode)
+    except OSError:
+        plain = True
+    sys.stderr.write(e.strerror or type(e).__name__)
+    sys.exit(4 if e.errno in (errno.ELOOP, errno.ENOTDIR) or not plain else 5)
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    sys.exit(4)
+n = 0
+while True:
+    b = os.read(fd, 1 << 20)
+    if not b:
+        break
+    n += len(b)
+    if n > cap:
+        sys.exit(6)
+    sys.stdout.buffer.write(b)
+sys.stdout.buffer.flush()
+"""
+
+
+# run as the arm's user (sys.argv: the folder): every plain file under it (no link, socket or FIFO: the runner's walk
+# skips them too), links not followed, each path NUL-ended; a folder
+# that does not list even as the user, "!" and its path (an absolute path never starts with "!")
+LIST_AS_SRC = r"""import os, stat, sys
+out, bad = sys.stdout.buffer, []
+for d, ds, fs in os.walk(sys.argv[1], onerror=lambda e: bad.append(e.filename)):
+    for f in fs:
+        p = os.path.join(d, f)
+        try:
+            plain = stat.S_ISREG(os.lstat(p).st_mode)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            plain = True
+        if plain:
+            out.write(os.fsencode(p) + b"\0")
+for b in bad:
+    out.write(b"!" + os.fsencode(b) + b"\0")
+out.flush()
+"""
+
+
+def _stat_refused(path):
+    """True when the OS refuses PATH's lstat (EACCES, EPERM: a folder on its way closed to the runner), not when it is
+    gone."""
+    try:
+        os.lstat(path)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def list_as(user, top, timeout=120):
+    """([every file under TOP], [folders that did not list]) as USER sees them (LIST_AS_SRC under sudo_as, as read_as
+    runs), every path under TOP; (None, why) where the listing did not run. Never raises."""
+    top = os.path.normpath(os.path.abspath(top))   # the user's process runs from /: never a relative spelling
+    try:
+        r = subprocess.run(sudo_as(user, [hook_python(), "-I", "-c", LIST_AS_SRC, top],
+                                   {"PATH": "/usr/bin:/bin", "LANG": "C"}),
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd="/")
+    except Exception as e:
+        return None, "not listed as %s (%s)" % (user, type(e).__name__)
+    if r.returncode:
+        return None, "not listed as %s (exit %d)" % (user, r.returncode)
+    root = os.path.abspath(top) + os.sep
+    found, bad = [], []
+    for raw in r.stdout.split(b"\0"):
+        if not raw:
+            continue
+        p = os.path.normpath(os.fsdecode(raw[1:] if raw.startswith(b"!") else raw))
+        if not (p + os.sep).startswith(root):
+            bad.append(p)   # a name outside TOP's spelling: counted as unjudged, never dropped
+            continue
+        (bad if raw.startswith(b"!") else found).append(p)
+    return found, bad
+
+
+def _read_plain(path, cap):
+    """(bytes, None) for PATH read here, never a link nor a FIFO as the file itself; else (None, why), or the OSError the
+    open met when the OS refused it (the caller's to try as the user). CAP None: read whole (F7's scan on the runner's
+    road, as it always read)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, ARM_FILE_MISSING
+    except PermissionError as e:
+        return None, e
+    except OSError as e:
+        try:
+            plain = stat.S_ISREG(os.lstat(path).st_mode)
+        except OSError:
+            plain = True
+        if e.errno in (errno.ELOOP, errno.ENOTDIR) or not plain:
+            return None, ARM_FILE_NOT_PLAIN   # a link, or a socket (ENXIO, EOPNOTSUPP): no bytes to judge
+        return None, e.strerror or type(e).__name__
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, ARM_FILE_NOT_PLAIN
+        if cap is not None and st.st_size > cap:
+            return None, "larger than %d bytes" % cap
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            data = f.read() if cap is None else f.read(cap + 1)
+    except OSError as e:
+        return None, e.strerror or type(e).__name__
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return (data, None) if cap is None or len(data) <= cap else (None, "larger than %d bytes" % cap)
+
+
+def read_as(user, path, cap=ARM_READ_CAP, timeout=120):
+    """(bytes, None) for PATH read as USER (READ_AS_SRC under sudo_as: no shell, never asking, an environment from
+    nothing), else (None, why): ARM_FILE_MISSING, ARM_FILE_NOT_PLAIN, or what refused it. Never raises."""
+    path = os.path.abspath(path)   # the user's process runs from /: never a relative spelling
+    try:
+        r = subprocess.run(sudo_as(user, [hook_python(), "-I", "-c", READ_AS_SRC, path, str(int(cap))],
+                                   {"PATH": "/usr/bin:/bin", "LANG": "C"}),
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd="/")
+    except Exception as e:   # sudo_as reads the core (unattended_caller): a failure there is a read that did not run
+        return None, "not read as %s (%s)" % (user, type(e).__name__)
+    if r.returncode == 0:
+        return r.stdout, None
+    if r.returncode == 3:
+        return None, ARM_FILE_MISSING
+    if r.returncode == 4:
+        return None, ARM_FILE_NOT_PLAIN
+    if r.returncode == 6:
+        return None, "larger than %d bytes" % cap
+    err = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    return None, "not read as %s (exit %d%s)" % (user, r.returncode, ": " + err[-1][:120] if err else "")
+
+
+def read_arm_file(path, user=None, cap=ARM_READ_CAP):
+    """A file an arm left, read by the runner: (bytes, None), else (None, why) — ARM_FILE_MISSING for a file that is not
+    there (never a crash), ARM_FILE_NOT_PLAIN for a link, a FIFO or a folder, or what refused it. The runner's own read
+    first; where the OS refuses that and USER (the arm's own, arm_user) is given, the read as USER (read_as): what the
+    arm's user wrote 0600 is still read, and judged. Never raises."""
+    data, why = _read_plain(path, cap)
+    if not isinstance(why, OSError):
+        return data, why
+    if not user:
+        return None, why.strerror or type(why).__name__
+    return read_as(user, path, ARM_READ_CAP if cap is None else cap)
+
+
+BOX_USER = "box-user"   # beside a box shared to an arm's user: that user's name, written by the runner
+
+
+BOX_USER_BAD = False   # box_user's answer for a `box-user` file that is there and does not read
+
+
+def box_user(box):
+    """The arm's user BOX was shared to (the `box-user` file share_box wrote beside it); None where there is no such
+    file (the runner's box); BOX_USER_BAD where one is there and does not read (a link, not a plain file, not one name,
+    an error): the box was shared to someone, and drop_box leaves it (the landing review's S1). Never raises."""
+    path = os.path.join(os.path.dirname(os.path.abspath(box)), BOX_USER)
+    try:
+        if not os.path.lexists(path):
+            return None
+        if os.path.islink(path) or not os.path.isfile(path):
+            return BOX_USER_BAD
+        with open(path) as f:
+            who = f.read(64).strip()
+    except (OSError, ValueError):
+        return BOX_USER_BAD
+    return who if USER_NAME.match(who) else BOX_USER_BAD
+
+
+def _user_exists(name):
+    """Whether NAME is a user in this Mac's user database (pwd), never asking sudo."""
+    import pwd
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def arm_user_named(cli):
+    """The user CLI's key (ARM_USER_KEYS) names for this host, else the CLI's default (ARM_USER_DEFAULTS: its builder
+    user, where the user database has it), read from the config and the user database alone (no sudo), or None: the
+    CLI is not one in ARM_USER_CLIS, this host's line says `-` (the runner's road), or there is no line for this host
+    and no default user here. FenceError where the key is there and does not read: a link whose target is missing, a
+    line that is not `<host>:<user>`, two lines for this host — never a reason to run the arm as the runner."""
+    if cli not in ARM_USER_CLIS:
+        return None
+    key = ARM_USER_KEYS[cli]
+    lines, why = _common().config_read(key)
+    if why:
+        raise FenceError("%s does not read (%s): the arm's user is not known" % (key, why))
+    if lines is None and (_common().CONFIG / key).is_symlink():
+        # a link whose target is missing is a key that is there (config_read reads it as no file, as common's
+        # aurora/host check knows): never a reason to run the arm as the runner, nor as the default
+        raise FenceError("%s is a link whose target is missing: the arm's user is not known" % key)
+    here, names = _common().host_name(), []
+    for line in lines or ():
+        host, sep, name = line.strip().partition(":")
+        if not sep or not HOST_NAME.match(host) or not (USER_NAME.match(name) or name == RUNNER_ROAD):
+            raise FenceError("%s holds a line that is not `<host>:<user>`: the arm's user is not known (a key that does "
+                             "not read narrows to nothing, never widens)" % key)
+        if host == here:
+            names.append(name)
+    if len(names) > 1:
+        raise FenceError("%s names %d users for %s: the arm's user is not known" % (key, len(names), here))
+    if names:
+        return None if names[0] == RUNNER_ROAD else names[0]
+    default = ARM_USER_DEFAULTS.get(cli)
+    # a default that is the runner's own login (a Mac whose runner is named `claude`) is the runner's road, as before
+    # this road existed; a named line for it is still refused as "the runner" (council-arm-users' round 2)
+    return default if default and default != _user() and _user_exists(default) else None
+
+
+def builder_why(name, home=None):
+    """Why NAME is a builder host's user, never an arm's, or None: a vendor name builder-host names its user for, a
+    `<host>:<name>@…` line of the owner's regatta/fleet-ssh (builder-host's own line for it), or a builder keychain in
+    its home where the runner can see one."""
+    if name in BUILDER_USERS:
+        return "the builder's user (builder-host names it for its vendor)"
+    try:
+        lines, why = _common().config_read("regatta/fleet-ssh")
+    except Exception as e:
+        lines, why = None, type(e).__name__
+    if why:
+        # a key that only narrows fails closed when it does not read (AGENTS.md, Traps): a builder that only
+        # fleet-ssh names would otherwise pass (the build review's round 2)
+        return "regatta/fleet-ssh does not read (%s), so it cannot be cleared as no builder's" % why
+    if any(re.search(r":%s@" % re.escape(name), l) for l in lines or ()):
+        return "a builder host's user (regatta/fleet-ssh names it)"
+    for mark in BUILDER_MARKS if home else ():
+        if os.path.lexists(os.path.join(home, mark)):
+            return "a builder host's user (its home holds %s)" % mark
+    return None
+
+
+def _privileged_group(name, gid):
+    """The admin-like group NAME is in (wheel, admin, sudo or root: its primary group, or a listed member), or None.
+    A council-arm-user run given a system group's name made it the user's primary group (the build review's round 3)."""
+    import grp
+    for g in ("wheel", "admin", "sudo", "root"):
+        try:
+            gr = grp.getgrnam(g)
+        except (KeyError, OverflowError):
+            continue
+        if gr.gr_gid == gid or name in gr.gr_mem:
+            return g
+    return None
+
+
+def arm_user(cli):
+    """The macOS user CLI's arm runs as, or None (the runner): arm_user_named's. A user named that does not hold — no
+    such user, root, the runner, another vendor's builder user (builder_why), an admin, another arm's user, or no
+    `sudo -n` to it — is a FenceError: the owner asked for the wall, so no arm runs without it. The CLI's own builder
+    user (ARM_USER_DEFAULTS) is no builder_why refusal: the build runs' wall is the council's since 2026-11-14."""
+    name = arm_user_named(cli)
+    if not name:
+        return None
+    key = ARM_USER_KEYS[cli]
+    own_builder = ARM_USER_DEFAULTS.get(cli) == name   # the CLI's own builder user (council-arm-users)
+    import pwd
+    try:
+        pw = pwd.getpwnam(name)
+    except KeyError:
+        raise FenceError("%s names %s, and there is no such user on this Mac: the arm is refused, never run as the "
+                         "runner" % (key, name))
+    if pw.pw_uid in (0, os.getuid()):
+        raise FenceError("%s names %s, which is %s: the arm needs a user of its own" % (
+            key, name, "root" if pw.pw_uid == 0 else "the runner"))
+    why = None if own_builder else builder_why(name, pw.pw_dir)
+    if why:
+        raise FenceError("%s names %s, %s: the arm needs its own CLI's builder user (builder-user) or a dedicated, empty "
+                         "account (wharf's council-arm-user makes one), never another vendor's builder" % (key, name, why))
+    priv = _privileged_group(name, pw.pw_gid)
+    if priv:
+        raise FenceError("%s names %s, which is in the %s group: the arm needs a dedicated, empty account (wharf's "
+                         "council-arm-user makes one), never one with an admin's reach" % (key, name, priv))
+    for other in ARM_USER_CLIS:
+        # one user per arm: each box is shared to its arm's user, so two arms of one user would have only the seatbelt
+        # between them, and the council's arms are blind to each other. A key of the other's that does not read is its
+        # own arm's refusal
+        try:
+            shared = other != cli and arm_user_named(other) == name
+        except FenceError:
+            shared = False
+        if shared:
+            raise FenceError("%s names %s, which is %s's arm's user too (%s): each arm needs a user of its own, or only "
+                             "the seatbelt stands between their boxes" % (key, name, other, ARM_USER_KEYS[other]))
+    if name in _ARM_USER_OK:
+        return name
+    try:
+        r = subprocess.run(sudo_as(name, ["/usr/bin/true"]), capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+                           cwd="/")
+        code = r.returncode
+    except (OSError, subprocess.TimeoutExpired) as e:
+        code = type(e).__name__
+    if code != 0:
+        fix = (" (as root: builder-user %s --runner %s, wharf-runs)" % (name, _user())) if own_builder else ""
+        raise FenceError("`sudo -n -u %s` does not run (%s): the runner needs a sudoers rule to that user alone, with no "
+                         "password%s" % (name, "exit %d" % code if isinstance(code, int) else code, fix))
+    _ARM_USER_OK.add(name)
+    return name
+
+
+def _acl_reason(stderr):
+    """chmod's first failure as `<what>: <reason> (<path>)`: macOS writes `chmod: Failed to set ACL on file '<path>':
+    <reason>`, and a long path cut at a fixed width hid the reason (a council run, 2026-11-30: the codex arm refused
+    with only the box path's start, no reason left). The reason first, then the path, so a cut keeps what matters.
+    Lines split on newline alone: chmod ends its lines so, and a file name may hold U+2028 or another separator
+    `splitlines` would cut at."""
+    line = (stderr or "").strip().split("\n")[0]
+    m = re.match(r"chmod: (.*?) '(.*)': (.*)$", line)
+    if not m:
+        return line[:300]
+    return "%s: %s (%s)" % (m.group(1), m.group(3), m.group(2))
+
+
+def _acl(paths, ace):
+    """ACE added to each of PATHS (never through a link: -h), in batches; FenceError naming the first that fails, with
+    chmod's reason. A batch chmod refuses (a non-zero exit) is run once more before that, at once; one that cannot start
+    or times out refuses at once. Re-adding an ACE a path already holds changes nothing (macOS keeps one copy). Why: one
+    such refusal (2026-11-30, the codex arm) did not repeat on the next run or on a scratch copy of the same commit; its
+    cause was not read. The retry is said on stderr, which the in-process arms' callers see; on the codex arm's harness
+    road council keeps harness's stderr only on a failure, so a retry that passes is not recorded there."""
+    paths = list(paths)
+    for i in range(0, len(paths), 200):
+        r = None
+        for attempt in (1, 2):
+            try:
+                r = subprocess.run(["/bin/chmod", "-h", "+a", ace] + paths[i:i + 200], capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, timeout=120)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise FenceError("chmod +a: %s" % type(e).__name__)
+            if not r.returncode:
+                break
+            if attempt == 1:
+                print("fence: chmod +a %r failed once, run again: %s" % (ace.split(" ")[0], _acl_reason(r.stderr)),
+                      file=sys.stderr)
+        if r.returncode:
+            raise FenceError("chmod +a %r: %s" % (ace.split(" ")[0], _acl_reason(r.stderr)))
+
+
+def _way_lock(top):
+    """An exclusive flock on TOP's `.acl.lock` (the run dir: the runner's 0700 folder, so no arm's user makes it), held
+    while one arm's way is put on or taken off: `chmod +a` reads, edits and writes a folder's ACL, and arms of different
+    users share the run dir and the phase dir — run in parallel, one user's entry was lost (49 of 150 in a probe; the
+    build review's round 2). council's threads and harness's process each open the file, so the lock holds across both.
+    None where it cannot be taken: the caller goes on unlocked, as before."""
+    import fcntl
+    try:
+        fd = os.open(os.path.join(top, ".acl.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _way_unlock(fd):
+    if fd is not None:
+        os.close(fd)   # closing the descriptor releases its flock
+
+
+def open_way(path, user, top):
+    """Search to USER on PATH's folders up to TOP (the run dir), each this account's; TOP's parent must be one any
+    account passes (/private/tmp): never a home's or the user's temp folder, which a search right would open to USER
+    by any guessed name inside."""
+    q, top = os.path.realpath(path), os.path.realpath(top)
+    if not (q == top or q.startswith(top + os.sep)):
+        raise FenceError("%s is not under the run dir %s: no way opened to %s" % (q, top, user))
+    parent = os.path.dirname(top)
+    if not os.stat(parent).st_mode & 0o001 or parent in homes() or parent == _usertmp():
+        raise FenceError("the run dir %s sits in %s, which %s cannot pass and must not be opened to it" % (top, parent, user))
+    way = []
+    while True:
+        st = os.lstat(q)
+        if st.st_uid != os.getuid() or not stat.S_ISDIR(st.st_mode):
+            raise FenceError("%s is not this account's own folder: no way opened to %s" % (q, user))
+        if q in homes() or q == _usertmp():
+            raise FenceError("%s is a home or the runner's temp folder: never opened to %s" % (q, user))
+        way.append(q)
+        if q == top:
+            break
+        q = os.path.dirname(q)
+    lock = _way_lock(top)
+    try:
+        _acl(way, "user:%s allow search" % user)
+    finally:
+        _way_unlock(lock)
+    return way
+
+
+def close_way(path, user, top):
+    """open_way's search entries taken off PATH's folders up to TOP again (never through a link), once the verb whose
+    arms used them is done: left on, they let any process of USER pass into every earlier run dir by a guessed name (the
+    landing review's S2). Folders gone or entries absent are skipped. Never raises."""
+    try:
+        q, top = os.path.realpath(path), os.path.realpath(top)
+        if not (q == top or q.startswith(top + os.sep)):
+            return
+        lock = _way_lock(top)   # open_way's lock: a removal is the same read, edit and write
+        try:
+            while True:
+                if os.path.isdir(q) and not os.path.islink(q) and os.lstat(q).st_uid == os.getuid():
+                    subprocess.run(["/bin/chmod", "-h", "-a", "user:%s allow search" % user, q], capture_output=True,
+                                   stdin=subprocess.DEVNULL, timeout=20)
+                if q == top:
+                    break
+                q = os.path.dirname(q)
+        finally:
+            _way_unlock(lock)
+    except Exception as e:
+        print("fence: the way to %s stayed open to %s (%s)" % (path, user, type(e).__name__), file=sys.stderr)
+
+
+def share_box(box, user, ro=(), top=None):
+    """BOX, as the runner built it, read and written by USER: every folder and file by ACL, and every folder's ACL
+    inherited by what USER or the runner makes in it, so the runner reads and removes what the arm leaves (F7's scan,
+    drop_box). RO (the profile's read-only paths: our hook, the scratch configs) read-only and held in place at the
+    OS too, by an explicit deny on each and on each folder between it and BOX (ro_ancestors), so the user can neither
+    write, rename nor replace one; a read-only path not there yet (agy's sign-in file) is the seatbelt's alone, as no
+    ACL refuses a name. A builder's own sign-in file is there already (agy_signin's file road): it is held read-only
+    but not denied delete (ACE_LOGIN_DENY), so F7's withdrawal as the user still removes it; so is Codex's
+    auth.json (_login_file). TOP: the run dir, up to which the folders above BOX get search (open_way)."""
+    box = os.path.realpath(box)
+    # recorded before anything is shared: a run that dies from here on leaves a box drop_box knows to clear as that user
+    with open(os.path.join(os.path.dirname(box), BOX_USER), "w") as f:
+        f.write(user + "\n")
+    ro_files = {os.path.realpath(p) for p in ro if not p.endswith("/")}
+    ro_dirs = [os.path.realpath(p.rstrip("/")) + os.sep for p in ro if p.endswith("/")]
+    is_ro = lambda q: q in ro_files or any((q + os.sep).startswith(d) for d in ro_dirs)
+    dirs, files, dirs_ro, files_ro = [], [], [], []
+    for dp, ds, fs in os.walk(box):
+        (dirs_ro if is_ro(dp) else dirs).append(dp)
+        for f in fs:
+            q = os.path.join(dp, f)
+            if not os.path.islink(q) and os.path.isfile(q):
+                (files_ro if is_ro(q) else files).append(q)
+    _acl(dirs, "user:%s allow %s%s" % (user, ACE_DIR_RW, ACE_INHERIT))
+    _acl(dirs + dirs_ro, "user:%s allow %s%s" % (_user(), ACE_DIR_RW, ACE_INHERIT))
+    _acl(files, "user:%s allow %s" % (user, ACE_FILE_RW))
+    _acl(dirs_ro, "user:%s allow %s%s" % (user, ACE_DIR_RO, ACE_INHERIT))
+    _acl(files_ro, "user:%s allow %s" % (user, ACE_FILE_RO))
+    _acl(dirs_ro, "user:%s deny %s" % (user, ACE_DIR_DENY))
+    login = [q for q in files_ro if _login_file(q)]
+    _acl([q for q in files_ro if q not in login], "user:%s deny %s" % (user, ACE_FILE_DENY))
+    _acl(login, "user:%s deny %s" % (user, ACE_LOGIN_DENY))
+    anc = [a for a in ro_ancestors(box, ro) if os.path.isdir(a) and not os.path.islink(a)]
+    _acl(anc, "user:%s deny delete" % user)   # renamed, a folder would carry its read-only paths away
+    open_way(os.path.dirname(box), user, top or os.path.dirname(box))
+
+
+def _login_file(path):
+    """Whether PATH, a read-only path in a box, is a CLI's login file F7 withdraws as the arm's user: agy's sign-in
+    file, or Codex's auth.json in its scratch CODEX_HOME (since council-arm-users: the Codex arm on its own user)."""
+    return (os.path.basename(path) == AGY_SIGNIN_FILE
+            or (os.path.basename(path) == "auth.json" and os.path.basename(os.path.dirname(path)) == ".codex"))
+
+
+def install_dir(d):
+    """Where stage_install puts an arm's CLI: beside the arm's dir D, never in it — F7's scan reads every file under D
+    at the arm's end, and agy is one 195 MB binary (the landing review's S2) — named for the arm, so no other arm's
+    shares it. drop_box removes it with the box."""
+    d = os.path.abspath(d)
+    return os.path.join(os.path.dirname(d), ".%s.install" % os.path.basename(d))
+
+
+def stage_install(binary, d, user):
+    """(the path the arm runs, the path its profile reads): install_of's two, cloned into install_dir(D) and read and
+    run by USER, never written — the runner's install sits in its own 0750 home. The same files as the runner's road
+    reads (the landing review's S2): the binary alone where install_of reads the binary alone (a home's bin folder),
+    its whole install folder where it reads the folder (a Homebrew cask's resources beside the binary). A clone on APFS
+    (cp -c, no bytes copied), else a copy; links inside a folder are copied as links. A folder already there is
+    refused: no arm reuses one."""
+    real, inst = install_of(binary)
+    root = install_dir(d)
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        raise FenceError("the install folder %s is there already: no arm reuses one" % root)
+    except OSError as e:
+        raise FenceError("the install folder %s could not be made (%s)" % (root, type(e).__name__))
+    alone = inst == real
+    dst = os.path.join(root, os.path.basename(inst))
+    try:
+        r = subprocess.run(["/bin/cp", "-c"] + ([] if alone else ["-R"]) + [inst, dst], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=300)
+        if r.returncode:
+            shutil.rmtree(dst, ignore_errors=True) if os.path.isdir(dst) and not os.path.islink(dst) else None
+            if alone:
+                shutil.copy2(real, dst)
+            else:
+                shutil.copytree(inst, dst, symlinks=True)
+    except (OSError, subprocess.TimeoutExpired, shutil.Error) as e:
+        raise FenceError("the install %s could not be staged for %s (%s)" % (inst, user, type(e).__name__))
+    dirs, files = [root], []
+    if not alone:
+        for dp, ds, fs in os.walk(dst):
+            dirs.append(dp)
+            files += [os.path.join(dp, f) for f in fs if not os.path.islink(os.path.join(dp, f))]
+    else:
+        files.append(dst)
+    _acl(dirs, "user:%s allow %s" % (user, ACE_DIR_RO))
+    _acl(files, "user:%s allow %s" % (user, ACE_FILE_RO))
+    run = dst if alone else os.path.join(dst, os.path.relpath(real, inst))
+    return run, dst
+
+
+def _rmtree_ro(root):
+    """Remove ROOT even where its subfolders are read-only (0555), never following links."""
+    if os.path.isdir(root) and not os.path.islink(root):
+        for dp, ds, _ in os.walk(root):
+            for x in ds:
+                q = os.path.join(dp, x)
+                if not os.path.islink(q):
+                    try:
+                        os.chmod(q, 0o700, follow_symlinks=False)
+                    except (OSError, NotImplementedError):
+                        pass
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def unstage_install(d):
+    """install_dir(D) removed (the runner's own folder, which the arm's user may read and never write). Never raises."""
+    _rmtree_ro(install_dir(d))
+
+
+def render_dir(d):
+    """Where stage_render puts an arm's render broker files: beside the arm's dir D (never in D, which F7's scan
+    reads), named for the arm so no other arm shares it. ArmBroker and drop_box remove it."""
+    d = os.path.abspath(d)
+    return os.path.join(os.path.dirname(d), ".%s.render" % os.path.basename(d))
+
+
+def stage_render(d, files, user):
+    """Stage FILES (renderrelay.py and fence.py) and writable private, home, and tmp folders under render_dir(D)
+    for USER to run the arm's render broker outside the seatbelt. Refuses a folder already there."""
+    root = render_dir(d)
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        raise FenceError("the render folder %s is there already: no arm reuses one" % root)
+    except OSError as e:
+        raise FenceError("the render folder %s could not be made (%s)" % (root, type(e).__name__))
+    staged = []
+    try:
+        for src in files:
+            dst = os.path.join(root, os.path.basename(src))
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o644)
+            staged.append(dst)
+        rw = [os.path.join(root, sub) for sub in ("private", "home", "tmp")]
+        for sub in rw:
+            os.mkdir(sub, 0o700)
+        _acl([root], "user:%s allow %s" % (user, ACE_DIR_RO))
+        if staged:
+            _acl(staged, "user:%s allow read,readattr,readextattr,readsecurity" % user)
+        _acl(rw, "user:%s allow %s%s" % (user, ACE_DIR_RW, ACE_INHERIT))
+        _acl(rw, "user:%s allow %s%s" % (_user(), ACE_DIR_RW, ACE_INHERIT))
+    except BaseException:   # cq: broad-except remove partial stage dir before reraise
+        _rmtree_ro(root)
+        raise
+    return root
+
+
+def unstage_render(d, user=None):
+    """render_dir(D) removed (USER's private, home, and tmp folders first, as USER owns Chrome's files). Never raises."""
+    root = render_dir(d)
+    if not (os.path.isdir(root) and not os.path.islink(root)):
+        return
+    if user:
+        rw = [os.path.join(root, sub) for sub in ("private", "home", "tmp") if os.path.lexists(os.path.join(root, sub))]
+        if rw:
+            try:
+                subprocess.run(sudo_as(user, ["/bin/rm", "-rf"] + rw), capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=120, cwd="/")
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    _rmtree_ro(root)
+
+
+def let_read(path, user):
+    """PATH (a profile beside the box) readable by USER, nothing more."""
+    _acl([path], "user:%s allow read,readattr" % user)
+
+
+def user_holders(user):
+    """env_holders() as USER sees them: this file's own scan, run as USER (its source on stdin), over USER's
+    processes, the only ones whose environment an arm of USER reads. A scan that does not answer is a holder."""
+    try:
+        with open(os.path.abspath(__file__)) as f:
+            src = f.read()
+        r = subprocess.run(sudo_as(user, [hook_python(), "-I", "-", "holders"], {"PATH": "/usr/bin:/bin", "LANG": "C"}),
+                           input=src, capture_output=True, text=True, timeout=60, cwd="/")
+        lines = (r.stdout or "").strip().splitlines()
+        out = json.loads(lines[-1]) if r.returncode == 0 and lines else None
+        if isinstance(out, dict) and all(isinstance(v, int) for v in out.values()):
+            return out
+        why = "exit %d" % r.returncode if r.returncode else "no answer"
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as e:
+        why = type(e).__name__
+    return {"(%s's processes did not read: %s)" % (user, why): 1}
+
+
+def kill_as(user, pgid):
+    """SIGKILL to process group PGID as USER: the runner's own killpg reaches the group's sudo alone (probe U1).
+    Never raises."""
+    try:
+        subprocess.run(sudo_as(user, ["/bin/kill", "-KILL", "--", "-%d" % int(pgid)]), capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=20, cwd="/")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
 
 
 # ---- what any same-user process's environment shows an arm (the fourth landing review, finding 1) ----------
@@ -1541,6 +3062,7 @@ def env_names(pid, cap=None, buf=None):
     """The names of the variables process PID started with, as KERN_PROCARGS2 shows them to any process of its
     user, an arm's shell included; None when it does not read (another user's, gone, off macOS). Never a value.
     The kernel shows no environment for Apple's own system binaries (/bin/sleep, /bin/sh: round 1's probe)."""
+    # This is the council's Seatbelt/F7 probe, not a Linux vendor-builder prerequisite.
     if sys.platform != "darwin":
         return None
     try:
@@ -1638,14 +3160,15 @@ def stand_in_holders(binary, name):
         return {"(%s does not read)" % HOLDERS_STAND_IN: 1}
 
 
-def holders_why(holders=None):
-    """F4's refusal while any process of this user holds a credential-named variable an arm could read, or None."""
+def holders_why(holders=None, user=None):
+    """F4's refusal while any process of the arm's user (USER, else this one) holds a credential-named variable an
+    arm could read, or None."""
     h = env_holders() if holders is None else holders
     if not h:
         return None
-    return ("processes of this user hold credential-named variables an arm reads through sysctl (KERN_PROCARGS2), "
+    return ("processes of %s hold credential-named variables an arm reads through sysctl (KERN_PROCARGS2), "
             "which no seatbelt rule closes: %s — no arm starts while one does (the fourth landing review, finding 1)"
-            % ", ".join("%s in %d" % kv for kv in sorted(h.items())))
+            % ("the arm's user %s" % user if user else "this user", ", ".join("%s in %d" % kv for kv in sorted(h.items()))))
 
 
 def clean_env(environ=None):
@@ -1716,8 +3239,9 @@ def features_diff(listing):
     on = [r[0] for r in rows if len(r) >= 3 and r[-1] == "true" and r[1] != "removed"]
     if not on:
         return None
-    return {"on": on, "new": [n for n in on if n not in CODEX_FEATURES],
-            "gone": sorted(n for n in CODEX_FEATURES if n not in on)}
+    # a default-off row was judged off, never on: one that reads on is new until judged again, as before S7
+    return {"on": on, "new": [n for n in on if n not in CODEX_FEATURES or n in CODEX_DEFAULT_OFF],
+            "gone": sorted(n for n in CODEX_FEATURES if n not in on and n not in CODEX_DEFAULT_OFF)}
 
 
 def codex_features(env, codex="codex", cwd=None):
@@ -1731,24 +3255,60 @@ def codex_features(env, codex="codex", cwd=None):
         return None, "`codex features list` printed no feature that is on: not the table this check reads"
     new = diff["new"]
     if new:
-        return new, ("Codex has features on that no one judged (%s): the arm is refused until fence.CODEX_FEATURES "
-                     "names each" % ", ".join(new))
+        return new, "Codex has features on that no one judged (%s): the arm is refused %s" % (
+            ", ".join(new), new_features_until(new))
     return None, None
 
 
-def codex_flags():
-    """`--disable` for every feature judged off: hygiene (CODEX_FEATURES' comment)."""
-    off = [n for n, v in CODEX_FEATURES.items() if v == "off"] + list(CODEX_ALSO_OFF)
-    return [x for n in off for x in ("--disable", n)]
+def new_features_until(new):
+    """What ends the refusal of NEW (features_diff's "new"): a name the table lacks is named in it; a default-off row
+    that reads on is already named, so it is judged again and leaves CODEX_DEFAULT_OFF (S7's build review)."""
+    unnamed = [n for n in new if n not in CODEX_FEATURES]
+    reopened = [n for n in new if n in CODEX_FEATURES]
+    return "; ".join(
+        ([("until fence.CODEX_FEATURES names each" + (" of %s" % ", ".join(unnamed) if reopened else ""))]
+         if unnamed else [])
+        + (["until %s, judged off by default and now on, is judged again and taken out of fence.CODEX_DEFAULT_OFF"
+            % ", ".join(reopened)] if reopened else []))
+
+
+def codex_off(use="arm"):
+    """The features USE's column of CODEX_FEATURES turns off, in the table's order."""
+    i = CODEX_USES.index(use)
+    return [n for n, verdicts in CODEX_FEATURES.items() if verdicts[i] == OFF]
+
+
+def codex_flags(use="arm"):
+    """`--disable` for every feature USE's column judges off: hygiene (CODEX_FEATURES' comment). A tuple or list is
+    the form before S7, extra names off beside the arm's column, kept while a caller loaded before it may still pass
+    one (AGENTS.md's rename trap: a harness process holds its old research_argv while fence.py moves under it)."""
+    off = codex_off("arm") + [n for n in use if n not in codex_off("arm")] if isinstance(use, (tuple, list)) \
+        else codex_off(use)
+    return [x for n in dict.fromkeys(off) for x in ("--disable", n)]
+
+
+def codex_closed(use):
+    """The folders USE closes beyond its generator's rows: CODEX_ARM_CLOSED for the vendor wall, read when called."""
+    CODEX_USES.index(use)   # an unknown use raises, as codex_off does: never a silent ()
+    return tuple(CODEX_ARM_CLOSED) if use == "vendor" else ()
 
 
 def claude_mcp(env, claude="claude", cwd=None, fds=()):
     """(servers, None): every MCP server `claude mcp list` names under the scratch config dir, the account's
     connectors and the copy's .mcp.json included, bar CLAUDE_MCP_SAFE; or (None, why) when it does not read. FDS:
     the login's pipe (ENV names it), which the account's connectors need."""
-    out, why = _listing([claude, "mcp", "list"], env, cwd, timeout=90, fds=fds)
+    out, why = _listing([claude, "mcp", "list"], env, cwd, timeout=CLAUDE_MCP_TIMEOUT, fds=fds)
     if out is None:
         return None, why
+    return mcp_servers(out)
+
+
+CLAUDE_MCP_TIMEOUT = 90   # s `claude mcp list` has: the account's connectors answer over the network
+
+
+def mcp_servers(out: str) -> tuple:
+    """`claude mcp list`'s text OUT read as claude_mcp reads it: (servers, None), or (None, why) for a line this gate
+    cannot read. Council reads its listing through vendorbox.listing and judges it here."""
     servers = []
     for line in out.splitlines():
         x = line.strip()
@@ -1895,8 +3455,25 @@ def _codex_event(e, rec):
         rec["commands"].append(str(it["command"])[:400])
 
 
-# agy's step types that are no tool call, as the S0–S5 probes' logs show them; any other type is no step F5 may skip
-AGY_TALK_STEPS = ("agent_response", "system_message", "user_input")
+# agy's step types that are no tool call, as the S0–S5 probes' logs show them; any other type, bar a bare AGY_BARE_STEPS step
+# (below), is no step F5 may skip
+# `error_message` is agy's own note of an upstream error it then got past (a 503 at step 22 of a 25-step run that went
+# on to a whole answer: probes section X3); it runs nothing, and its text is the result's `error`. The record keeps in
+# rec["upstream"] whether the run's last step is a DONE reply after the last such error, with no step of unknown place, so a caller can tell a recovered error
+# from one that ended the run
+AGY_TALK_STEPS = ("agent_response", "system_message", "user_input", "error_message")
+# agy 1.5.14's `checkpoint` is its context checkpoint, logged mid-run once the context grows (issue-loop's council, 2026-11-21:
+# one step, index 56 of 116, DONE, ~100 s, carrying only `usage`, and the run went on to SUCCESS). It runs nothing, so it is
+# talk only while every key it carries is one a step without a tool was seen to carry: a tool_name, a tool_info, or any key
+# no probe saw (agy renamed its tool field once: 1.4.11's toolCall) is a tool no one judged, and fails the arm
+AGY_BARE_STEPS = ("checkpoint",)
+AGY_BARE_KEYS = frozenset(("conversation_id", "duration_seconds", "state", "step_index", "step_type", "usage"))
+
+
+def _agy_talk(s):
+    """Whether agy step S runs nothing: a talk step, or a bare step (AGY_BARE_STEPS) whose keys are all AGY_BARE_KEYS."""
+    t = s.get("step_type")
+    return t in AGY_TALK_STEPS or (t in AGY_BARE_STEPS and set(s) <= AGY_BARE_KEYS)
 
 
 def _agy_error(err):
@@ -1917,7 +3494,12 @@ def _agy_error(err):
 def _agy_event(e, rec):
     if e.get("event") == "step_update" and isinstance(e.get("step_update"), dict):
         s = e["step_update"]
-        if s.get("step_type") in AGY_TALK_STEPS:
+        idx = s.get("step_index")
+        if isinstance(idx, int):
+            rec.setdefault("_order", {})[idx] = (s.get("step_type"), s.get("state"))   # every step, in index order: where the run ended
+        else:
+            rec["_unindexed"] = True   # a step with no place in the order: where the run ended cannot be told
+        if _agy_talk(s):
             return
         if s.get("step_type") != "tool":
             # skipped, it would be a tool no one judged (the fourth landing review's S3): the arm fails, named
@@ -1941,18 +3523,25 @@ _AGY_HOOK_LOCK = threading.Lock()
 
 def agy_hook():
     """Our agy hook, beside this file: its ALLOW and REASON are the list F5 judges by. Loaded once, under a lock:
-    two agy arms end together from fan()'s threads, and two load_module calls at once can drop one's module
-    (gate's _jev_module, the same race; round 6's fourth review)."""
+    two agy arms end together from fan()'s threads, and two loads at once can drop one's module (gate's _jev_module,
+    the same race; round 6's fourth review)."""
     with _AGY_HOOK_LOCK:
         if not _AGY_HOOK:
-            from importlib.machinery import SourceFileLoader
-            _AGY_HOOK.append(SourceFileLoader("agy_hook", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                       "agy_hook.py")).load_module())
+            _AGY_HOOK.append(_common().load_source("agy_hook", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                             "agy_hook.py")))
         return _AGY_HOOK[0]
 
 
 def _agy_judge(rec, research=False):
     hook = agy_hook()
+    order = rec.pop("_order", None) or {}
+    unindexed = rec.pop("_unindexed", False)
+    errors = sorted(i for i, (t, _) in order.items() if t == "error_message")
+    if errors:
+        # a whole reply ends the run: the LAST indexed step is an agent_response that is DONE (agy streams one ACTIVE first,
+        # and a run cut mid-reply ends on that), and no step of unknown place may have come after it
+        last = max(order)
+        rec["upstream"] = {"errors": errors, "ended_on_reply": order[last] == ("agent_response", "DONE") and not unindexed}
     # in the order they ran: an int index by number, before any step agy logged without one
     for _, (name, state, err, params) in sorted(rec.pop("_steps", {}).items(), key=lambda kv: (
             (0, kv[0], "") if isinstance(kv[0], int) else (1, 0, str(kv[0])))):
@@ -2109,3 +3698,7 @@ def leave_text(text):
             out.append(kind)
     return out
 
+
+if __name__ == "__main__" and sys.argv[1:] == ["holders"]:
+    # user_holders' scan, run as the arm's user from its source on stdin: the names, as JSON, never a value
+    print(json.dumps(env_holders()))

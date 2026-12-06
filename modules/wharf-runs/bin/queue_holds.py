@@ -17,13 +17,17 @@ when a file is not) — one torn local store held every branch in the fleet befo
 By key, not by the repo's scope: route() also puts an open repo dispatched from a confidential checkout
 there, and a registry read here could name a scope first that route() did not (the landing review). The
 fleet ref, a local store that names no keys, and an answer with no `bad_stores` (an older dispatch-queue)
-hold every branch, as before; `_spawn` is a local store like any (`local=_spawn`), holding by its keys. key_of
+hold every branch, as before; `_spawn` is a local store like any (`local=_spawn`), holding by its keys, and a scope's
+shared store (`scope=<marker hex>`, scope-queue) whose repo did not answer holds every branch routing could place there:
+cached keys prove presence only. A confidential repo exclusive to another scope stays outside that store; an open
+repo may carry a spawn from it, so a missing key never proves absence. key_of
 is dispatch-queue's, copied: loading that file here would start its core and registry in every reader, and a
 case in test_priority.sh fails the moment the two differ. No dispatch-queue at all: nothing held. Python 3.9, stdlib only.
 """
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -59,6 +63,31 @@ def key_of(repo, branch):
     return re.sub(r"[^A-Za-z0-9._-]", "_", "%s--%s" % (os.path.basename(str(repo).rstrip("/")), topic_of(branch)))
 
 
+def holds_no_step(e):
+    """True when queue entry E holds no step its branch waits for: a finish's tombstone, a build kept relayed for its
+    answer, or a ledger job done or parked built (`land`), whose landing's put is the park's own wake (queue-no-eat S3:
+    the run's end parks the job there, so a reader that held the branch for it would never hand the landing on)."""
+    st = e.get("state")
+    if st in ("ended", "relayed", "done"):
+        return True
+    park = e.get("park") if isinstance(e.get("park"), dict) else {}
+    return st == "parked" and park.get("code") == "land"
+
+
+def holds_finish(e):
+    """True when ledger job E would refuse its branch's finish put: relayed for an answer, or parked for any reason but
+    `land` (the landing's put is that park's own wake). The queue answers such a put `busy parked`, so a sweep that
+    let the branch land would put and be refused every tick (queue-no-eat S3's landing review, round 2). Only a
+    reader about to land the branch asks this (autofinish); helm's stalls and sextant's soundings keep holds_no_step."""
+    if not e.get("job_id"):
+        return False
+    st = e.get("state")
+    if st == "relayed":
+        return True
+    park = e.get("park") if isinstance(e.get("park"), dict) else {}
+    return st == "parked" and park.get("code") != "land"
+
+
 class Holds:
     def __init__(self, q=None, timeout=TIMEOUT):
         self.q = str(q) if q else str(HERE / "dispatch-queue")
@@ -76,10 +105,34 @@ class Holds:
     def _read(self):
         if not Path(self.q).exists():
             return [], [], None
+        cmd = [self.q] if os.access(self.q, os.X_OK) and not str(self.q).endswith(".py") else [sys.executable, self.q]
+        # its own session, the whole group stopped at the timeout: a kill of the list's Python alone frees the queue
+        # clone's lock while its git fetch child goes on writing the clone (ship-queue's fifth landing review)
         try:
-            r = subprocess.run([self.q, "list", "--all", "--json"], capture_output=True, text=True, timeout=self.timeout)
-        except (OSError, subprocess.TimeoutExpired):
+            p = subprocess.Popen(cmd + ["list", "--all", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, start_new_session=True)
+        except OSError:
             return None, [], "dispatch's queue gave no answer"
+        try:
+            out, err = p.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            # never a bare communicate(): a descendant that left the group (or sits in the kernel) holds the pipes
+            # open, and the read would wait as long as it lives (ship-queue's fix round, its build review)
+            for f in (p.stdout, p.stderr):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return None, [], "dispatch's queue gave no answer"
+        r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
         if r.returncode != 0:
             said = (r.stderr or r.stdout or "").strip().splitlines()[:1]
             return None, [], "dispatch's queue could not tell (exit %d%s)" % (r.returncode, ": " + said[0] if said else "")
@@ -96,27 +149,63 @@ class Holds:
         bad = [b for b in d.get("bad_stores") or [] if isinstance(b, dict) and b.get("store")]
         return entries, bad or [{"store": "*"}], why
 
-    def why(self, repo, branch, here=None):
+    def why(self, repo, branch, here=None, except_session=None, put_holds=False, finish_holds=False):
+        """PUT_HOLDS: the caller is about to put a plain build (dispatch's typed-send road), so a ledger job relayed or
+        parked, whatever its park, holds the branch: a plain put over it is refused `busy parked` (queue-no-eat S3's
+        landing review), so that caller keeps the road where the refusal reaches the person typing. FINISH_HOLDS: the
+        caller is about to land the branch (autofinish), so a ledger job holds_finish() reads holds it (round 2)."""
         entries, bad, why = self.read()
         if entries is None:
             return "%s: a queued step counts as there" % why
         if bad and self._store_holds(repo, branch, bad):
             return "%s: a queued step counts as there" % why
         for e in self._of(repo, branch):
-            if e.get("state") == "ended":
-                continue   # a finish's tombstone is no next step (ended() reads it)
+            if put_holds and e.get("job_id") and e.get("state") == "relayed":
+                return "its job is relayed in dispatch's queue (%s: its answer, or a person's --person, starts it)" % (e.get("qid") or "an entry")
+            if put_holds and e.get("job_id") and e.get("state") == "parked":
+                park = e.get("park") if isinstance(e.get("park"), dict) else {}
+                return "its job is parked in dispatch's queue (%s: %s)" % (e.get("qid") or "an entry", park.get("reason") or "a person's word clears it")
+            if finish_holds and holds_finish(e):
+                park = e.get("park") if isinstance(e.get("park"), dict) else {}
+                return "its job is %s in dispatch's queue (%s: %s)" % (
+                    e.get("state"), e.get("qid") or "an entry",
+                    "its answer, or a person's --person, starts it" if e.get("state") == "relayed"
+                    else park.get("reason") or "a person's word clears it")
+            if holds_no_step(e):
+                # a finish's tombstone is no next step (ended() reads it), nor a build kept `relayed` for its
+                # skipper's answer (dispatch-queue's RELAYED, ask-resume-road S1): only the answer starts it again;
+                # nor a ledger job done, or parked built for its landing's put (queue-no-eat S3): that put is the wake
+                continue
+            if except_session and e.get("session") == except_session:
+                continue
             if here and e.get("state") == "running" and (e.get("running_on") or "").lower() == here.lower():
                 continue
+            if e.get("state") == "parked":
+                park = e.get("park") if isinstance(e.get("park"), dict) else {}
+                return "its job is parked in dispatch's queue (%s: %s)" % (e.get("qid") or "an entry", park.get("reason") or "a person's word clears it")
             kind = "its finish" if e.get("kind") == "finish" else "its next step"
-            return "%s waits in dispatch's queue (%s %s)" % (kind, e.get("qid") or "an entry", e.get("state") or "?")
+            hold = e.get("start_hold") if e.get("state") == "queued" else None
+            return "%s waits in dispatch's queue (%s %s)%s" % (kind, e.get("qid") or "an entry", e.get("state") or "?",
+                                                               "; " + hold if isinstance(hold, str) and hold else "")
         return None
 
     def ended(self, repo, branch):
         """The branch's finish tombstone (dispatch-queue's finish-as-task: state ended, its tip, the host it ran on,
         its outcome once recorded), or None: one run per tip, read by the sweep of every host. An unreadable queue
-        answers None here: why() holds the branch then."""
+        answers None here: why() holds the branch then. A ledger finish made done (a person's cancel, its `landed` end:
+        queue-no-eat S3) is read as its tombstone, its proof's road the outcome, as dispatch-queue's ledger_put judges a
+        put of its tip, so the sweep waits for a new commit rather than putting a tip the queue refuses each tick."""
         entries = self.read()[0]
-        return next((e for e in self._of(repo, branch) if e.get("state") == "ended"), None) if entries else None
+        for e in self._of(repo, branch) if entries else ():
+            if e.get("kind") != "finish":
+                continue
+            if e.get("state") == "ended":
+                return e
+            if e.get("state") == "done" and e.get("job_id"):
+                road = (e.get("proof") if isinstance(e.get("proof"), dict) else {}).get("road")
+                return dict(e, outcome=road or e.get("outcome") or "done",
+                            gate=None if road == "cancelled" else e.get("gate"))
+        return None
 
     def _of(self, repo, branch):
         words = self._words(repo)
@@ -143,10 +232,36 @@ class Holds:
         return words
 
     @staticmethod
-    def _store_holds(repo, branch, bad):
-        """True when BRANCH of REPO may sit in a store in BAD: any store but a node-local one naming its keys
-        holds every branch; such a store holds the branches whose key it names."""
-        if any(not str(b["store"]).startswith("local=") or not b.get("keys") for b in bad):
-            return True
+    def _store_holds(repo, branch, bad, registry=None):
+        """An unread shared store holds every branch it could route, even when its cached keys omit that branch."""
         k = key_of(repo, branch)
-        return any(k in b["keys"] for b in bad)
+        scoped = []
+        for b in bad:
+            store = str(b["store"])
+            if k in (b.get("keys") or []):
+                return True
+            if store.startswith("scope="):
+                scoped.append(store)
+            elif not (store.startswith("local=") and b.get("keys")):
+                return True
+        if not scoped:
+            return False
+        c = _common()
+        try:
+            reg, torn = c.read_registry() if registry is None else registry
+            if torn:
+                return True
+            scopes = c.confidential_scopes(reg=reg or {})
+            path = Path(str(repo))
+            if not path.is_absolute():
+                path = c.PROJECTS / path
+            inside, split = c.scope_resolver(reg or {}).target(path)
+            if split or not inside:
+                return True   # an open target may be a spawn from any scope; unknown never proves absence
+            for store in scoped:
+                names = {n for n in scopes if c.scope_marker(n) == c.SCOPE_MARK + store[len("scope="):]}
+                if not names or names & inside:
+                    return True
+            return False
+        except Exception:   # no core, no registry or no routing verdict: a next step still counts as there
+            return True

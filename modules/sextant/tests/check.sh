@@ -21,7 +21,10 @@ if [ "${SPARKS_SUITE:-1}" = 0 ]; then echo "  skipped: SPARKS_SUITE=0"
 elif [ "$(uname)" = Darwin ]; then bash "$D/tests/sparks.sh" || rc=1
 else echo "  skipped: the suite needs macOS (say, afconvert), not run on this host (a macOS run of this line covers it; where a pull request's check runs on a Mac, pr merge waits for it)"; fi
 echo "== the rest"
+python3 "$D/tests/intake.py" || rc=1
 ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; }
+grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
+ok $? "the shared sounder instructions name blueprint units steps"
 python3 "$D/bench/redaction/run.py" --help >/dev/null; ok $? "bench/redaction/run.py --help finds the core"
 python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions"; ok $? "bin/sparks and bin/redactions parse"
 python3 "$D/bin/sparks" --help | grep -q 'sparks --route'; ok $? "sparks --help prints its usage"
@@ -127,13 +130,30 @@ grep -q '^## 6b\. `--principal`' "$SK" && grep -q '`principal-architect`' "$SK" 
 ok $? "skills/sounding: --principal picks principal-architect, or sounder at xhigh for a venture"
 for v in run examine receipt check; do grep -q "<principal> $v --doc" "$SK" && python3 "$D/bin/principal" "$v" --help >/dev/null 2>&1; ok $? "  principal $v, which it runs, is a principal verb"; done
 python3 "$D/bin/principal" run --help | grep -q -- '--approved' && python3 "$D/bin/principal" examine --help | grep -q -- '--research'; ok $? "  …and its flags are principal's"
+# the preflight (principal-preflight, 2026-11-16): in section 6b, `principal run --check` comes before `principal run`
+# and the head's spawn, its stop is spelt out, and the synthesis waits on an arm that answered
+python3 - "$SK" <<'ORDER' >/dev/null
+import sys
+sec = open(sys.argv[1]).read().split("## 6b.", 1)[1].split("\n## ", 1)[0]
+pre, run, spawn = sec.find("<principal> run --check --doc"), sec.find("<principal> run --doc"), sec.find("spawn the head on the draft")
+assert 0 <= pre < run < spawn, (pre, run, spawn)
+assert "**stop" in sec[pre:run] and "spawn no head" in sec[pre:run]
+assert "relay the lines it prints" in sec[pre:run] and "ways forward it prints" in sec[pre:run]
+session_way = sec[pre:run].split("a new session", 1)[1]
+assert "from step 1" in session_way and "in that session" in session_way
+assert "`answered: 0`" in sec and "spawn none unless the owner asks for one" in sec
+ORDER
+ok $? "  the preflight stops before any spawn, relays its ways and restarts in a new session where needed; no synthesis on answered: 0"
+python3 "$D/bin/principal" run --help | grep -q -- '--check'; ok $? "  …and --check is principal run's"
 if [ -n "$KEEL" ]; then python3 "$KEEL" lint --help >/dev/null 2>&1 && grep -q '^PRINCIPAL_SINCE' "$KEEL"; ok $? "  keel's principal rule, which --strict runs, is there"; fi
 # the sounding queue (the Sounding's S7): scratch dirs and git only, any OS
 bash "$D/tests/soundings.sh" | tail -1; ok "${PIPESTATUS[0]}" "the sounding queue's suite (tests/soundings.sh)"
 python3 "$D/bin/soundings" --help | grep -q 'soundings next'; ok $? "soundings --help prints its usage"
-# the North Star (Evolve S4): init, show and check against scratch config dirs, any OS
+# the North Star (Evolve S4) and the portfolio (Evolve S6): scratch config and state dirs, any OS
 bash "$D/tests/north_star.sh" >"$T/north_star.log" 2>&1; nr=$?; grep -E '^  FAIL|all passed|failed$' "$T/north_star.log"; ok "$nr" "the North Star's suite (tests/north_star.sh)"
 python3 "$D/bin/sextant" north-star --help | grep -q 'check'; ok $? "sextant north-star --help prints its verbs"
+bash "$D/tests/portfolio.sh" >"$T/portfolio.log" 2>&1; pr2=$?; grep -E '^  FAIL|all passed|failed$' "$T/portfolio.log"; [ "$pr2" = 0 ] || tail -n 30 "$T/portfolio.log"; ok "$pr2" "the portfolio's suite (tests/portfolio.sh)"
+python3 "$D/bin/sextant" portfolio --help | grep -q 'candidates'; ok $? "sextant portfolio --help prints its flags"
 # /sextant (B13): its frontmatter, and the weekly job and the module's own runner (G29), any OS
 SX="$D/skills/sextant/SKILL.md"
 head -3 "$SX" | grep -q '^name: sextant$' && grep -q '^disable-model-invocation: true$' "$SX"; ok $? "skills/sextant: named, and never invoked by the model"
@@ -147,7 +167,9 @@ if [ -f "$TL" ]; then
     = "['builder — cost per landed step — sonnet:high']" ]; ok $? "  its trim: tag line reads as trim's intake"
 else echo "  skipped: plumb is not installed here (the trim: tag's reader)"; fi
 python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])" "$D/libexec/sextant-run"; ok $? "libexec/sextant-run parses"
-bash "$D/tests/schedule.sh" | tail -1; ok "${PIPESTATUS[0]}" "the weekly job's suite (tests/schedule.sh)"
+bash "$D/tests/schedule.sh" >"$T/schedule.log" 2>&1; sr=$?
+grep -E '^  FAIL|all passed|FAILED$' "$T/schedule.log"; [ "$sr" = 0 ] || tail -n 30 "$T/schedule.log"
+ok "$sr" "the weekly job's suite (tests/schedule.sh)"
 # pitch (renders S1): the renders' checker and builder, stdlib Python and temp dirs, any OS
 bash "$D/tests/pitch.sh" >"$T/pitch.log" 2>&1; pr=$?; grep -E '^  FAIL|passed in|failed in' "$T/pitch.log"; [ "$pr" = 0 ] || tail -n 30 "$T/pitch.log"; ok "$pr" "pitch's suite (tests/pitch.sh)"
 sh -n "$D/install.sh"; ok $? "install.sh parses"

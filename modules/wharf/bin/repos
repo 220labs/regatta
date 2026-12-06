@@ -33,8 +33,17 @@
                         .github/repo-settings.json, main protected with main-protection.json's
                         required contexts, and a `hold` label (common.ci_settings; a knowledge
                         repo is only reported, D2); main requiring no check beside automerge.yml
-                        is a HAZARD. --apply sets any repo that differs and invites the account,
-                        but never protection or allow_auto_merge where main lacks check.yml or
+                        is a HAZARD. Every repo's main is protected, CI or not (the owner,
+                        2026-11-17; common.baseline_protection, after the CI settings): an
+                        unprotected main is reported, and --apply gives it the baseline (a PR
+                        required, no review, no check, no force-push, no deletion, admins not
+                        enforced); protection that exists is never overwritten or loosened, a
+                        knowledge repo and one whose workflow.json lists in_place are only
+                        reported (one whose workflow.json cannot be read too, counted bad), and a
+                        403 (an org's private repo on GitHub Free) is said in the line.
+                        --apply sets any repo that differs and invites the account,
+                        but never main-protection.json's protection (the baseline still applies
+                        there) or allow_auto_merge where main lacks check.yml or
                         main-protection.json requires no check or one no job in check.yml has;
                         allow_auto_merge off while main requires no check; never automerge on a
                         knowledge repo; a 403/404 is reported. The owner's token: the laptop. A
@@ -58,7 +67,10 @@
                         (docs/record/branch-reaping-2026-10-04.md section 5). Read-only but for git's
                         object store (merge-tree writes trees no ref names). --reap archives C1
                         and C2 through the session start's archive(), under its guards — the
-                        weekly job's one write; C3–C6 are a list, never acted on (D3 = B).
+                        weekly job's one write; C3–C6 are a list, never acted on (D3 = B), except
+                        `noop`: a probably-launched branch whose three-way merge into main changes
+                        nothing (main holds every hunk it changes), which --reap archives
+                        under the same guards (embark 2026-11-02 D3-A: D3 = B's "main absorbed it").
 
 Reads the registry, repos.json (common.repos_json(): $CLAUDE_REPOS_JSON, else the regatta config
 dir's wharf/repos.json, which an overlay links to its own); a repo lives at ~/projects/<name>. One command answers
@@ -116,11 +128,24 @@ def ssh_works():
         return False
 
 
+def clones_here(name, spec, host=None):
+    """Whether HOST (this host by default) clones NAME: an explicit `hosts` list as it stands (main's rule: the
+    owner's word may name a clone host the scope's berths leave out), else the core's scope rule."""
+    explicit = spec.get("hosts") if isinstance(spec, dict) else None
+    if isinstance(explicit, list):
+        return (host or common.host_name()).lower() in {h.lower() for h in explicit if isinstance(h, str)}
+    reg, torn = common.read_registry()
+    if torn or reg is None:
+        return False
+    # Use the same snapshot for clone hosts and scope berths; the rule itself is the core's (rc-hosts reads it too)
+    reg = dict(reg, repos=dict(reg.get("repos") or {}, **{name: spec}))
+    return common.repo_clones_on(name, reg, host or common.host_name())
+
+
 def status(name, spec, fetch):
     repo = PROJECTS / name
-    host = common.host_name()
     if not (repo / ".git").is_dir():
-        wanted = host in spec.get("hosts", [])
+        wanted = clones_here(name, spec)
         return f"{name:<11} {'MISSING here (repos --clone)' if wanted else 'not cloned here, by choice'}"
     if fetch:
         git(repo, "fetch", "-q", "--prune", "origin")
@@ -225,9 +250,10 @@ def ci_state(repo, spec):
 
 def clone(name, spec):
     repo = PROJECTS / name
-    host = common.host_name()
-    if (repo / ".git").is_dir() or host not in spec.get("hosts", []):
+    if (repo / ".git").is_dir() or not clones_here(name, spec):
         return None
+    if not spec.get("github"):
+        return f"{name}: not cloned — the registry gives no `github`"
     url = f"git@github.com:{spec['github']}.git" if ssh_works() else f"https://github.com/{spec['github']}.git"
     r = subprocess.run(["git", "clone", "-q", url, str(repo)], capture_output=True, text=True, timeout=300)
     if r.returncode:
@@ -342,7 +368,7 @@ def branch_report(checkouts, fetch, classify=False, reap=False, fence=None, scop
             if classify or reap:
                 prs = branches.open_prs(repo, strict=True)
                 _, maybe, pending = branches.survey(repo, prs=prs or {}, reaping=True, reviews=True)
-                classify_repo(repo, maybe + pending, prs, reap)
+                classify_repo(repo, maybe + pending, prs, reap, {b.name for b in maybe})
             print(fenced_line(repo))
             continue
         prs = branches.open_prs(repo, strict=True)
@@ -352,7 +378,7 @@ def branch_report(checkouts, fetch, classify=False, reap=False, fence=None, scop
         for line in autofinish_groups(repo):
             print(line)
         if classify or reap:
-            print("\n".join(classify_repo(repo, maybe + pending, prs, reap)))
+            print("\n".join(classify_repo(repo, maybe + pending, prs, reap, {b.name for b in maybe})))
 
 
 def fenced_line(repo):
@@ -405,17 +431,45 @@ def autofinish_groups(repo, now=None):
 
 
 REAP_REASON = {"C1": "superseded: every commit's patch and every added line are on main",
-               "C2": "superseded: patches on main, content moved"}  # == branches.superseded()'s
+               "C2": "superseded: patches on main, content moved",   # == branches.superseded()'s
+               "noop": "probably launched: merging it changes nothing on main"}
 
 
-def classify_repo(repo, idle, prs, reap):
+PLAIN_DRIVERS = ("-c", "merge.union.driver=git merge-file %A %O %B", "-c", "merge.keel.driver=git merge-file %A %O %B")
+
+
+def merge_noop(repo, b, tgt):
+    """True when every tip of the branch merges into main cleanly and as a no-op: a plain three-way
+    `merge-tree --write-tree` (git >= 2.38) exits 0 with main's own tree, so launching it would give
+    main nothing. Plain, never branches.merge_adds' `-X ours`: that reads a conflict main "won" as no
+    change, and so took R8's whitespace-only branch, which git cherry calls launched (patch-ids skip
+    whitespace) and the design keeps C3 (round 1 of this build's review). Plain for the list files and
+    keel docs too: PLAIN_DRIVERS settles a `merge=union` path (TODO.md, CHANGELOG.md) and a `merge=keel`
+    doc by a plain `git merge-file`, so a real conflict stays one, where the built-in union, list-merge or
+    keel's header merge would settle it as main's text (round 2), and a clean hunk elsewhere in the file
+    stays clean, where a driver of `false` failed every both-sides CHANGELOG (the landing's review). A
+    conflict, an older git or a tip it cannot merge reads False: kept, as C3–C6 are."""
+    want = branches.out(repo, "rev-parse", f"{tgt}^{{tree}}")
+    if not b.tips or not want:
+        return False
+    for tip in b.tips:
+        r = branches.git(repo, *PLAIN_DRIVERS, "merge-tree", "--write-tree", "--no-messages", tgt, tip)  # cq: git-floor an older git fails the call, read as kept
+        if r.returncode != 0 or r.stdout.split("\n", 1)[0].strip() != want:
+            return False
+    return True
+
+
+def classify_repo(repo, idle, prs, reap, probable=()):
     """docs/record/branch-reaping-2026-10-04.md section 5 and E9: one line per idle branch that is not
-    launched — its case (C1–C6), or `empty` — with the facts the weekly judge reads; C7 (live)
-    only counted. With `reap`, C1 and C2 go through branches.archive() under the session start's
+    launched — its case (C1–C6), `empty`, or `noop` (a branch in `probable`, the survey's probably
+    launched, that C1/C2 missed and whose merge into main changes nothing: merge_noop) — with the facts
+    the weekly judge reads; C7 (live) only counted. With `reap`, C1, C2 and noop go through
+    branches.archive() under the session start's
     guards: no worktree, no fresh lock, no carries pointer, idle REAP_AFTER, a GitHub copy only once GitHub said its
     PR is WIP: or absent. That reaches the repos no session opens (granddad, studio: section 8)
     and is the only place C2 is acted on. C3–C6 are never touched (D3 = B, the owner 2026-10-04:
-    a drop verdict has no exit but main absorbing the work; the bestiary first cuts stay)."""
+    a drop verdict has no exit but main absorbing the work; the bestiary first cuts stay), bar a
+    probably-launched one the merge shows main absorbed: noop, that exit."""
     main = branches.main_branch(repo)
     tgt = branches.target(repo, main)
     closed = branches.closed_prs(repo)
@@ -435,10 +489,17 @@ def classify_repo(repo, idle, prs, reap):
         if case == "C7":
             live += 1
             continue
-        line = branches.classify_line(b, case, facts)
-        if reap and case in ("C1", "C2"):
-            held = ("a worktree holds it" if b.worktree is not None else "its lock is fresh" if b.live
-                    else "a carries pointer names it" if b.carried else branches.reap_guard(b, prs))
+        held = ("a worktree holds it" if b.worktree is not None else "its lock is fresh" if b.live
+                else "a carries pointer names it" if b.carried else branches.reap_guard(b, prs))
+        # a branch a carries pointer names stays where classify() put it (never C1/C2, so never noop):
+        # its carrier's PR is still to close, and the weekly section judges it (round 1's review)
+        if case not in ("C1", "C2") and not b.carried and b.name in probable and merge_noop(repo, b, tgt):
+            case, line = "noop", f"noop · {b.name} · {REAP_REASON['noop']}, idle {facts['idle']} d"
+            if not reap:
+                line += f" — held at the reap: {held}" if held else " — archived at the weekly reap (--reap)"
+        else:
+            line = branches.classify_line(b, case, facts)
+        if reap and case in REAP_REASON:
             if held:
                 line += f" — not archived: {held}"
             else:
@@ -455,10 +516,10 @@ def classify_repo(repo, idle, prs, reap):
 # The policy is common.MERGE_POLICY. Six repos still allowed merge commits and squash, without
 # delete-on-merge, until 2026-09-26.
 MERGE_POLICY = common.MERGE_POLICY
-# The hosts that clone as the machine account: every Mac `wharf/hosts` names but the laptop,
-# whose commits are the owner's own (`regatta/laptop`). None without the key: no invitation
+# The hosts that clone as the machine account: every Mac `wharf/hosts` names but the laptops,
+# whose commits are the owner's own (`regatta/laptop`, `regatta/laptops`: common.is_laptop). None without the key: no invitation
 # is checked, as on an install with no machine account.
-MACHINE_HOSTS = [h for h in (common.config_lines("wharf/hosts") or []) if h != common.LAPTOP]
+MACHINE_HOSTS = [h for h in (common.config_lines("wharf/hosts") or []) if not common.is_laptop(h)]
 
 
 def collaborator(slug, tok, apply, knowledge=False):
@@ -525,11 +586,11 @@ def trust_and_host():
             print("  trust: skipped — trust-projects not installed (lighthouse); each new repo asks once")
             break
         r = subprocess.run([str(trust)], capture_output=True, text=True, env=env)
-        # every line but a plain "trusted …", and the exit code: a LOST entry or a failed dir
+        # every line but a plain "trusted …" or "answered …" (the external-imports dialog's No), and the exit code: a LOST entry or a failed dir
         # read as success behind "35/36 trusted" (review, 2026-10-14)
         lines = [l.strip() for l in (r.stdout + r.stderr).splitlines() if l.strip()]
         label = Path(d).name if d else "~/.claude"
-        for l in ([l for l in lines[:-1] if not l.startswith("trusted ")] + lines[-1:]) or ["?"]:
+        for l in ([l for l in lines[:-1] if not l.startswith(("trusted ", "answered "))] + lines[-1:]) or ["?"]:
             print(f"  trust ({label}): {l}")
         if r.returncode:
             print(f"  trust ({label}): FAILED (exit {r.returncode}) — run {trust} again")
@@ -563,7 +624,7 @@ def github_settings(repos, apply):
         # the machine account is the other Mac's: push where the other Mac clones, nowhere else (an employer
         # org's repo is laptop-only, bin/github-repo --owner; 2026-10-18)
         c_bad, c_note = (collaborator(slug, tok, apply, bool(spec.get("knowledge")))
-                         if set(MACHINE_HOSTS) & set(spec.get("hosts", [])) else (0, ""))
+                         if any(clones_here(name, spec, h) for h in MACHINE_HOSTS) else (0, ""))
         bad += c_bad
         off = {k: v for k, v in MERGE_POLICY.items() if cur.get(k) != v}
         if not off:
@@ -580,10 +641,31 @@ def github_settings(repos, apply):
             bad += 1
         # CI and automerge, for a repo whose main carries automerge.yml — read through the API, so
         # it is GitHub's main, not this clone's last fetch (plain `repos` reads the clone)
-        ci_bad, ci = common.ci_settings(slug, common.contents_reader(slug, cur.get("default_branch") or "main", tok),
+        read_main = common.contents_reader(slug, cur.get("default_branch") or "main", tok)
+        ci_bad, ci = common.ci_settings(slug, read_main,
                                         tok=tok, apply=apply, knowledge=bool(spec.get("knowledge")), repo=cur)
         bad += ci_bad
-        print(f"  {name:<16} {line}" + (f" · {ci}" if ci else "") + (f" · {c_note}" if c_note else ""))
+        # then every repo's main protected, CI or not: after ci_settings, so a main it just protected
+        # reads back as protected and is left alone (never loosened or overwritten)
+        if hasattr(common, "baseline_protection"):
+            # in_place from main's workflow.json, or from the registry's `workflow` overlay where
+            # sync.py applies it (main_in_place: one read of each file, a failed one never False)
+            overlay = spec.get("workflow")
+            in_place, src = common.main_in_place(read_main, overlay)
+            if src == "repos.json" and in_place is None and common.in_place_verdict(overlay) is None:
+                # the overlay's in_place does not read: it is repos.json's to fix, not a workflow.json on main
+                b_bad, base = 1, "main baseline not applied — repos.json's workflow overlay: in_place does not read"
+            else:
+                b_bad, base = common.baseline_protection(slug, cur.get("default_branch") or "main", tok=tok,
+                                                         apply=apply, knowledge=bool(spec.get("knowledge")),
+                                                         in_place=in_place,
+                                                         in_place_from=("repos.json's workflow overlay"
+                                                                        if src == "repos.json" else "workflow.json"))
+        else:  # an older core (installed plugins, unpinned) lacks it
+            b_bad, base = 1, "main baseline not checked — an older regatta core lacks it"
+        bad += b_bad
+        print(f"  {name:<16} {line}" + (f" · {ci}" if ci else "") + (f" · {base}" if base else "")
+              + (f" · {c_note}" if c_note else ""))
     sys.exit(1 if bad else 0)
 
 

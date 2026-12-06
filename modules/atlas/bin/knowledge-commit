@@ -66,7 +66,9 @@
 #
 # It never ends what it did not start (F6, 2026-10-25: busy and rebase_own below): a rebase, merge,
 # cherry-pick or revert open in the repo or the worktree refuses either form before it commits, and
-# a rebase of its own that fails is aborted only once proved its own, HEAD then checked back.
+# a rebase of its own that fails is aborted only once proved its own, HEAD then checked back. One
+# exception (2026-11-28): a rebase that provably died before its first pick is quit once its killed
+# checkout is undone (quit_dead_rebase below).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"   # this module: lib/atlaslib.py finds the repos, the core and its peers
 # atlas <python>: run a snippet with atlaslib imported, the rest of the arguments in sys.argv[1:].
@@ -127,11 +129,169 @@ busy() {
     if [ -e "$(git -C "$1" rev-parse --path-format=absolute --git-path "${m%%:*}")" ]; then echo "${m#*:}"; return 0; fi
   done
 }
+# mtime <path>: seconds since the epoch; GNU stat first, since GNU's `stat -f` means something else.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+# quit_dead_rebase <dir>: 0 when the rebase open in <dir> died before its first pick and was quit
+# here, its killed checkout undone; 1 otherwise, the reason on stderr where it judged files. Why
+# (2026-11-28): one Mac's vault held a rebase-merge folder from 2026-11-14 13:08:58 to 11-28. A
+# push-step `git rebase origin/main` was killed while it checked out onto — no `rebase (start)` in
+# the reflog, the index untouched, three of onto's files written in that same second; the likeliest
+# killer is Claude Code's SessionEnd bound on vault_commit (inferred, not observed). Every later call
+# refused, so 101 idea notes Sparks filed, two dreams and two weeks of the vault's records stayed on
+# that Mac's disk. Dead means all of: a rebase-merge folder (never rebase-apply) with no `done` and no
+# `autostash`, HEAD attached to its head-name and equal to its orig-head, no index.lock, and nothing
+# in the folder newer than DEAD_REBASE_AGE (2 h, the 11-22 dream's D2). A `rebase -i` whose todo
+# editor has sat open that long reads the same; quitting it loses only the todo's edits.
+# git's checkout first removes what onto lacks, then writes onto's files, so the tree may hold any mix
+# of HEAD's and onto's copies. Every path `diff HEAD onto` names is judged before anything moves:
+# - the tree has HEAD's copy with HEAD's mode (or both lack it): left;
+# - a name that folds to another name in the diff, HEAD or onto where core.ignorecase is on (a
+#   case-only rename on origin, or a case twin a case-sensitive host added: both names are one file on
+#   the Macs' volumes, so a put-back of one would delete the other): refused;
+# - missing, HEAD has it: checked out from HEAD (the checkout removed it, or was killed between its
+#   unlink and its write; a deletion a session made since cannot be told from that, and is undone);
+# - onto's blob, or a byte prefix of it (git unlinks, then writes, so a cut-short write is a prefix),
+#   written within a minute of the folder: put back to HEAD, removed from tree and index where HEAD
+#   lacks it;
+# - anything else (neither blob, unreadable, written later — a session appended to the kill's copy —
+#   or earlier): the heal is refused, naming each such path, since no rule can tell its edit from
+#   onto's copy.
+# A diff that cannot be read refuses the heal too, and so does any other operation open beside the
+# folder (a merge, cherry-pick, revert or sequencer) or an index that differs from HEAD: the kill
+# left the index untouched, so a staged change is someone's, which a put-back would undo. Left in
+# place, a kill's copy would be committed over whatever origin did to that file since (on that Mac, a
+# memory file origin had deleted would have come back). The put-back runs while the folder still
+# exists, so a parallel vault_commit stands off until `rebase --quit` (which keeps HEAD, the index and
+# the files) ends it last. A parallel knowledge-commit runs the same heal: the folder's identity
+# (head-name, onto, orig-head, head-name's mtime) and HEAD are read again before the put-back and
+# again before the quit, so a heal that judged a folder another run has since quit (and a later
+# rebase replaced) refuses rather than end that rebase; the gap left is the few milliseconds between
+# the last read and the quit.
+DEAD_REBASE_AGE=7200
+# tree_blob <dir> <path>: the blob id the tree's copy would have (a link by its target), empty when
+# absent, `?` when it cannot be read (judged changed, never absent).
+tree_blob() {
+  if [ -L "$1/$2" ]; then printf '%s' "$(readlink "$1/$2")" | git -C "$1" hash-object --stdin 2>/dev/null || echo "?"
+  elif [ -f "$1/$2" ]; then git -C "$1" hash-object -- "$2" 2>/dev/null || echo "?"
+  elif [ -e "$1/$2" ]; then echo "?"
+  fi
+}
+# tree_mode <dir> <path>: the mode git would record for the tree's copy, empty when absent.
+tree_mode() {
+  if [ -L "$1/$2" ]; then echo 120000
+  elif [ -f "$1/$2" ] && [ -x "$1/$2" ]; then echo 100755
+  elif [ -f "$1/$2" ]; then echo 100644
+  elif [ -e "$1/$2" ]; then echo "?"
+  fi
+}
+# onto_prefix <dir> <onto> <path> <scratch>: 0 when the tree's regular file is a byte prefix of onto's
+# blob as checked out (a write the kill cut short; empty included).
+onto_prefix() {
+  local size whole rc
+  [ -f "$1/$3" ] && [ ! -L "$1/$3" ] || return 1
+  git -C "$1" cat-file --filters "$2:$3" > "$4" 2>/dev/null || return 1
+  size=$(wc -c < "$1/$3" | tr -d ' ') && whole=$(wc -c < "$4" | tr -d ' ') && [ -n "$size" ] && [ -n "$whole" ] || return 1
+  # head -c, not cmp -n: BSD's cmp reads EOF on the shorter file as a difference, even inside -n.
+  # An empty file is every blob's prefix (BSD's head refuses -c 0).
+  if [ "$size" = 0 ]; then rc=0; else [ "$size" -le "$whole" ] && head -c "$size" "$4" | cmp -s - "$1/$3"; rc=$?; fi
+  rm -f "$4"; return $rc
+}
+# The fold check: each NUL-separated path of argv[1] (the diff) back with a leading 1 when argv[2]
+# (core.ignorecase) is true and it folds (by case or Unicode form) to another distinct name in the
+# diff or in argv[3] and argv[4] (HEAD's and onto's whole name lists), else 0. In -c, not a
+# heredoc: a sandboxed session's bash 3.2 cannot make a heredoc's temp file.
+FOLD_PY='import collections, sys, unicodedata
+names = lambda f: [p for p in open(f, "rb").read().split(b"\0") if p]
+ps = names(sys.argv[1])
+fold = lambda p: unicodedata.normalize("NFD", p.decode("utf-8", "surrogateescape")).casefold()
+every = set(ps) | set(names(sys.argv[3])) | set(names(sys.argv[4]))
+seen = collections.Counter(fold(p) for p in every) if sys.argv[2] == "true" else collections.Counter()
+sys.stdout.buffer.write(b"".join((b"1" if seen[fold(p)] > 1 else b"0") + p + b"\0" for p in ps))'
+# still_dead <dir> <rebase folder> <born> <onto> <orig-head> <head-name>: 0 while the folder is the
+# dead one judged (no `done`, the same head-name, onto, orig-head and head-name's mtime) and HEAD is
+# still attached to head-name at orig-head, no other operation open, the index still HEAD's.
+still_dead() {
+  local m
+  [ -d "$2" ] && [ ! -e "$2/done" ] && [ "$(mtime "$2/head-name" 2>/dev/null)" = "$3" ] || return 1
+  [ "$(cat "$2/onto" 2>/dev/null)" = "$4" ] && [ "$(cat "$2/orig-head" 2>/dev/null)" = "$5" ] \
+    && [ "$(cat "$2/head-name" 2>/dev/null)" = "$6" ] || return 1
+  [ "$(git -C "$1" symbolic-ref -q HEAD || true)" = "$6" ] && [ "$(git -C "$1" rev-parse HEAD)" = "$5" ] || return 1
+  for m in rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock; do
+    [ ! -e "$(git -C "$1" rev-parse --path-format=absolute --git-path "$m")" ] || return 1
+  done
+  git -C "$1" diff --cached --quiet HEAD -- 2>/dev/null
+}
+quit_dead_rebase() {
+  local d=$1 g onto born newest f t p hb ob tb hm tm flag paths orig head n=0 i
+  local -a back=() odd=() failed=()
+  g=$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-merge)
+  [ -d "$g" ] && [ ! -e "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-apply)" ] || return 1
+  [ ! -e "$g/done" ] && [ ! -e "$g/autostash" ] && [ -f "$g/head-name" ] && [ -f "$g/orig-head" ] && [ -f "$g/onto" ] || return 1
+  head=$(cat "$g/head-name"); orig=$(cat "$g/orig-head"); onto=$(cat "$g/onto")
+  git -C "$d" cat-file -e "$onto^{commit}" 2>/dev/null || return 1
+  born=$(mtime "$g/head-name") && [ -n "$born" ] || return 1
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1
+  newest=$(mtime "$g") && [ -n "$newest" ] || return 1
+  for f in "$g"/*; do t=$(mtime "$f") && [ -n "$t" ] || return 1; [ "$t" -le "$newest" ] || newest=$t; done
+  [ $(( $(date +%s) - newest )) -ge "$DEAD_REBASE_AGE" ] || return 1
+  # The diff goes to a file first: a process substitution's exit is never seen, and a diff that
+  # failed would read as nothing to put back.
+  paths="$g.heal.$$"
+  git -C "$d" diff -z --name-only --no-renames HEAD "$onto" > "$paths" 2>/dev/null \
+    && git -C "$d" ls-tree -r -z --name-only HEAD > "$paths.h" 2>/dev/null \
+    && git -C "$d" ls-tree -r -z --name-only "$onto" > "$paths.o" 2>/dev/null \
+    && python3 -c "$FOLD_PY" "$paths" "$(git -C "$d" config --bool core.ignorecase 2>/dev/null || echo false)" \
+         "$paths.h" "$paths.o" > "$paths.f" \
+    || { rm -f "$paths" "$paths.h" "$paths.o" "$paths.f"; return 1; }
+  rm -f "$paths.h" "$paths.o"
+  while IFS= read -r -d '' p; do
+    flag=${p:0:1}; p=${p:1}
+    hb=$(git -C "$d" rev-parse -q --verify "HEAD:$p" 2>/dev/null || true)
+    ob=$(git -C "$d" rev-parse -q --verify "$onto:$p" 2>/dev/null || true)
+    tb=$(tree_blob "$d" "$p"); tm=$(tree_mode "$d" "$p")
+    hm=$(git -C "$d" --literal-pathspecs ls-tree HEAD -- "$p" 2>/dev/null | cut -d' ' -f1)
+    if [ "$tb" = "$hb" ] && [ "$tm" = "$hm" ]; then continue; fi
+    if [ "$flag" = 1 ]; then odd+=("$p"); continue; fi
+    if [ -z "$tb" ]; then back+=("$p"); continue; fi
+    t=$(mtime "$d/$p") && [ -n "$t" ] || { odd+=("$p"); continue; }
+    if [ "$tb" != "?" ] && [ -n "$ob" ] && [ $(( t - born )) -ge -60 ] && [ $(( t - born )) -le 60 ] \
+       && { [ "$tb" = "$ob" ] || onto_prefix "$d" "$onto" "$p" "$paths"; }; then
+      back+=("$p")
+    else odd+=("$p"); fi
+  done < "$paths.f"
+  rm -f "$paths" "$paths.f"
+  if [ ${#odd[@]} -gt 0 ]; then
+    echo "$(basename "$repo"): a rebase in $d died before its first pick, but ${#odd[@]} file(s) its checkout touched hold neither HEAD's copy nor the kill's; not quit:" >&2
+    for i in "${odd[@]}"; do echo "  $i" >&2; done
+    echo "  Settle each named file, put the kill's other copies back (git -C $d checkout HEAD -- <path>), then rerun; a bare rebase --quit leaves them for the next commit" >&2
+    return 1
+  fi
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1   # a parallel heal moved it meanwhile
+  for p in ${back[@]+"${back[@]}"}; do
+    if git -C "$d" cat-file -e "HEAD:$p" 2>/dev/null; then
+      git -C "$d" --literal-pathspecs checkout -q HEAD -- "$p" && n=$((n + 1)) || failed+=("$p")
+    else
+      git -C "$d" --literal-pathspecs rm -q --cached --ignore-unmatch -- "$p" >/dev/null && rm -f -- "$d/$p" && n=$((n + 1)) || failed+=("$p")
+    fi
+  done
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "$(basename "$repo"): a rebase in $d died before its first pick; ${#failed[@]} file(s) could not be put back, so it is left open:" >&2
+    for i in "${failed[@]}"; do echo "  $i" >&2; done
+    return 1
+  fi
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1
+  git -C "$d" rebase --quit || return 1
+  # On stdout, ahead of the commit's own lines: a caller that reports the last line (sparks) keeps the push verdict.
+  echo "$(basename "$repo"): quit a rebase in $d that died before its first pick ($(( ($(date +%s) - born) / 3600 )) h old, HEAD its orig-head, nothing done); put back $n file(s) its checkout of onto had written or removed"
+  return 0
+}
 # refuse_busy <dir> <what was not done>: exit 1 while an operation is open in <dir>. Before any
 # commit: a `git commit` during someone's merge or cherry-pick would conclude it with our message.
+# A rebase that died before its first pick is quit first where its checkout can be undone (quit_dead_rebase).
 refuse_busy() {
   local op; op=$(busy "$1")
   [ -n "$op" ] || return 0
+  if [ "$op" = rebase ] && quit_dead_rebase "$1"; then op=$(busy "$1"); [ -n "$op" ] || return 0; fi
   echo "$(basename "$repo"): $2 — a $op is in progress in $1, not started here; left as git has it." >&2
   echo "  Settle it first: git -C $1 status (a leftover rebase, HEAD on its branch: git -C $1 rebase --quit keeps HEAD; never --abort, which resets to its orig-head)" >&2
   exit 1
@@ -199,6 +359,8 @@ if [ "${1:-}" = "--in" ]; then
   b=$(git -C "$wt" symbolic-ref --quiet --short HEAD || true)
   [[ "$b" == claude/* ]] || { echo "knowledge-commit: $wt is on '$b', not a claude/* branch" >&2; exit 1; }
   refuse_busy "$wt" "nothing committed or launched"
+  b=$(git -C "$wt" symbolic-ref --quiet --short HEAD || true)   # again: a heal may have run meanwhile
+  [[ "$b" == claude/* ]] || { echo "knowledge-commit: $wt is on '$b', not a claude/* branch" >&2; exit 1; }
   # The primary too: a fast-forward of its main past a leftover rebase is undone by the next `rebase --abort`.
   refuse_busy "$repo" "nothing committed or launched"
   if [ "${1:-}" = "-m" ]; then msgargs=(-m "$2"); shift 2
@@ -317,8 +479,13 @@ try:
     # (`rc` — a permission_mode reaches the phone, review 2026-10-07) is reviewed like any change.
     ok = ok and all(set(new["repos"][k]) <= {"github", "hosts"} for k in added)
     # ...and hosts a list of machines the registry already names (a mis-merged register() once
-    # could write a scope name there)
+    # could write a scope name there): a repo's `hosts` or a scope's `berths`, so a registry that
+    # dropped the open repos' lists (scope-only-berths' rollout) still vouches for its hosts. Not
+    # the core's repo_host_policy: this vouches for names, not placement, and runs from the base
+    # alone with no core loaded (scope-hosts-readers).
     known = {h for v in old["repos"].values() if isinstance(v.get("hosts"), list) for h in v["hosts"]}
+    known |= {h for sc in (old.get("scopes") or {}).values() if isinstance(sc, dict)
+              and isinstance(sc.get("berths"), list) for h in sc["berths"]}
     ok = ok and all(isinstance(new["repos"][k].get("hosts", []), list)
                     and set(new["repos"][k].get("hosts", [])) <= known for k in added)
     # ...under this repo's own owner (github-repo's rule): a new entry gets workspace trust and a
@@ -424,6 +591,8 @@ fi
 branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)
 [ "$branch" = main ] || { echo "knowledge-commit: $repo is on '$branch', not main — refusing" >&2; exit 1; }
 refuse_busy "$repo" "nothing committed"
+branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)   # again: a heal may have run meanwhile
+[ "$branch" = main ] || { echo "knowledge-commit: $repo is on '$branch', not main — refusing" >&2; exit 1; }
 if [ "${1:-}" = "-m" ]; then msgargs=(-m "$2"); shift 2
 elif [ -f "${1:-}" ]; then msgargs=(-F "$1"); shift
 else echo "knowledge-commit: need -m <msg> or a message file" >&2; exit 2; fi

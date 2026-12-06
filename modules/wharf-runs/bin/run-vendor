@@ -9,10 +9,12 @@ builder. Every failure after the first process starts counts against the vendor.
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -21,10 +23,22 @@ from pathlib import Path
 
 import vendorlib as v
 import vendorreview
+import planmerge
+import common  # vendorlib's: already imported there, with the core's hooks on the path
 
 
 class ForNow(v.Refused):
     """A refusal a wait fixes: dispatch says the cap's waiting words for it (exit 4)."""
+
+
+class CheckPending(v.Held):
+    """The check's CI gave no verdict (check --builder's `PENDING CI — …`, exit 75): the build ends its turn held on
+    it, with no retry and no fix turn, as nothing was judged red; a later dispatch of the step checks again
+    (builder-ci-only, 2026-11-28: the local line it fell back to took hours on a loaded node)."""
+
+
+class MainMoved(v.Held):
+    """The prepared base went stale; the launcher rebases, never the builder."""
 
 
 # Refusals a later fire may not meet: a registry mid-write, a login pick that timed
@@ -33,21 +47,963 @@ class ForNow(v.Refused):
 # A builder's hold is its last line, opening WAITING FOR, or the house closing line: never a mention, and never
 # WAITING FOR NOTHING or SOMETHING, which a build that read the rules may end on.
 # The house line may carry no name (a row with no regatta/owner), or a name with a space or an accent.
-# Nor a bare line that is only a wait on the launcher's own next stage: three Codex builds (2026-11-06) ended
+# Nor a line that is only a wait on the launcher's own next stage: three Codex builds (2026-11-06) ended
 # "WAITING FOR launcher checks and review." (the prompt says the launcher runs them), which held each one before
-# its review loop. An allowlist that names the launcher, never a skip list: a bare "WAITING FOR review" may mean
-# the owner's, and any other word (a D-item, the owner, a reason) or the house line still holds (the landing reviews).
-HOLD_RE = re.compile(r"(?![*_`\s]*WAITING FOR:?\s+(?i:(?:the )?launcher(?:'s|’s)?(?: (?:the )?(?:checks?|reviews?|review rounds?|CI)(?:(?:,? and |, |/| & | \+ )(?:the )?(?:checks?|reviews?|review rounds?|CI))*)?)[\W_]*$)[\W_]*(?:(?:[^\W\d_][^,\n]*, )?THIS SESSION IS )?WAITING FOR\b(?! NOTHING| SOMETHING)")
+# its review loop (#577). A wait that opens on the launcher releases, bare or in the house line's pending form, unless
+# it also names a decision: a D-item, a doc, or a person (the owner by role or by regatta/owner's name, you, a
+# skipper). A bare "WAITING FOR review" names no launcher and still holds. S5's landing review, round 3: a whole-line
+# allowlist of stage words held the prompt's own "checks or reviews" and "the launcher's review loop", and a false
+# hold costs the build its review loop, while a released decision wait is still held by the hand-over's judge (an
+# open D-item, an unanswered relay) once the build ends on its hand-over line.
+HOLD_RE = re.compile(r"[\W_]*(?:(?:[^\W\d_][^,\n]*, )?THIS SESSION IS )?WAITING FOR\b(?! NOTHING| SOMETHING)")
+BARE_WAIT_RE = re.compile(r"[*_`\s]*WAITING FOR:?\s+(.*)$")
+LAUNCHER_START_RE = re.compile(r"[\W_]*(?i:(?:the )?launcher(?:'s|’s)?)\b")
+DECISION_RE = re.compile(r"(?i)\bD\d+\b|\.md\b|\b(?:owner|owner's|you|your|skipper|human|person)\b")
+
+
+def build_verb(v, brief):
+    """A build's session verb: `fix` where its brief has an Issue: line (the issue loop's S6, runwhy.py's rule, as
+    dispatch's session_label reads it), else `build`; a runwhy that does not load names it a build."""
+    try:
+        rw = v.common.load_source("vendor_runwhy", str(v.HERE / "runwhy.py"))
+        return "fix" if rw.brief_reason(rw.read_brief(str(brief)))[0] == "issue" else "build"
+    except Exception:  # cq: broad-except the name is a label, never a refusal
+        return "build"
+
+
+def launcher_only(wait):
+    """Whether a wait names the launcher's next stage and nothing a decision would: no D-item, doc or person."""
+    if not LAUNCHER_START_RE.match(wait or ""):
+        return False
+    return not (DECISION_RE.search(wait) or names_owner(wait))
+
+
+def names_owner(wait):
+    """Whether a wait names the owner by regatta/owner's name (DECISION_RE names the owner by role)."""
+    name = (getattr(v.common, "OWNER_NAME", "") or "").strip()
+    return bool(name and re.search(r"(?i)\b%s\b" % re.escape(name.replace("’", "'")), (wait or "").replace("’", "'")))
+
+
+def held_by(answer):
+    """Whether a builder's reply ends on a hold: HOLD_RE's last line, or a waiting or relayed house line, or a pending
+    one whose wait does not name the launcher."""
+    last = ([l for l in (answer or "").splitlines() if l.strip()] or [""])[-1]
+    bare = BARE_WAIT_RE.match(last)
+    if bare and not re.match(r"[*_`\s]*WAITING FOR (?:NOTHING|SOMETHING)\b", last):
+        return not launcher_only(bare.group(1))
+    if HOLD_RE.match(last):
+        return True
+    kind, line, _ = v.common.ending(answer)
+    if kind in ("waiting", "relayed"):
+        return True
+    if kind == "pending":
+        wait = line.split("—", 1)[1] if "—" in (line or "") else ""
+        return not launcher_only(wait)
+    return False
+
+
+# vendor-foreground (the owner's go, 2026-11-20): a builder turn that ends on its own background work. 11 of 27 Google
+# runs since 2026-11-14 (and 5 of 26 Codex runs) ended their last answer "Running X now; waiting for both suites to
+# finish", which the road read as held (a pending house line naming the suites) or as a finished turn with nothing
+# finished, and the round was spent. The prompts now say to run each suite or check in the foreground (FOREGROUND),
+# and a turn that still ends so is continued once per round in its own conversation (CONTINUE_LINE), counted as a turn of that
+# round. The CLI's own word comes first: a codex `command_execution` item started and never completed by the turn's
+# end, an agy `tool` step still ACTIVE at its result (vendorlib.turn and agybuild.turn hand it back as `running`);
+# read from the stream shapes the adapters record: codex's matches a recorded real turn (the principal council
+# isolation probes' p5, a command started and never completed); agy's (1.4.2's step_update states) is unproven, as no
+# recorded agy stream holds a background command, so its text shapes (`task-218`, "in the background") carry it. The
+# text shapes are the fallback, read over the reply's last lines. A false
+# match costs one turn; a real hold, a closing line that ends the build, or a pending line naming a decision is never
+# continued, and a continuation that ends waiting again is judged as before.
+FOREGROUND = ("Run each suite or check you start in the foreground and wait for it to exit: never end a turn while a "
+              "command you started still runs. ")
+# keel-requirements S7 (D2-B, R13, R15): what a builder may drop and how it writes each cut — the same two sentences
+# as dispatch's build prompt, beside `keel step … done`, which rewrites a step's status note whole.
+BUILDER_CUT_RULE = (
+    "Where a doc has `## Requirements` (`must` over `should` over `could`), the lower priority gives way in a "
+    "conflict and two of the same priority become a D-item as above; you may drop a `could`, and a `should` only "
+    "where it breaks a `must` or the step's size window, never a `must`, which leaves the step open and parks it on "
+    "a D-item. Write each cut with its reason as a `- not met: R<n> \u2014 why` sub-bullet under the step, never in "
+    "its status note, which `keel step` rewrites whole."
+)
+CONTINUE_LINE = ("The suites you started are not yet read: the commands your last turn left running may have been "
+                 "stopped when it ended. Wait in the foreground for any that still runs, and stamp no step done on "
+                 "suites you have not seen pass (the launcher's check runs next). Then finish the step and end as the "
+                 "first prompt asked, naming any next brief or ending on the hand-over line.")
+LINK_RE = re.compile(r"https?://|\]\(")   # the house closing's link lines (common.ending's _LINK_RE), set aside
+OWN_WAIT_RES = (
+    ("running … now; waiting for …", re.compile(
+        r"(?i)\b(?:running|re-?running|started|starting|launched|kicked off)\b[^\n]*?\bnow\b[^\n]*?"
+        r"\bwait(?:ing)?\s+(?:for|on|until)\b")),
+    ("in the background", re.compile(r"(?i)\bin the background\b")),
+    ("continue once … completes", re.compile(
+        r"(?i)\b(?:continue|proceed|resume)\s+once\b|\b(?:I['\u2019]?ll|I will|will|then)\s+(?:continue|proceed|finish|report|"
+        r"resume|check|commit|stamp|follow up)\b[^\n]*?\b(?:once|when|after)\b[^\n]*?\b(?:complete[sd]?|finish(?:es|ed)?|"
+        r"done|exit(?:s|ed)?|end(?:s|ed)?|pass(?:es)?)\b")),
+    ("waiting for its suites", re.compile(
+        r"(?i)\bwait(?:ing)?\s+(?:for|on|until)\s+(?:the\s+|both\s+|all\s+|my\s+|its\s+|these\s+|those\s+)?"
+        r"(?:[\w-]+\s+)?(?:suites?|checks?|tests?|commands?|jobs?|tasks?|runs?|builds?)\b")),
+    ("still running", re.compile(r"(?i)\bstill running\b")),
+    ("an agy task id", re.compile(r"\btask-\d+\b")),
+)
+
+
+def own_wait(answer, running=()):
+    """(shape, signal) when a builder's reply ends waiting on work it started itself, else None. `signal` is the CLI's
+    own word (the turn's `running`) where it gave one, and `shape` the text shape matched, or "cli" for the signal alone.
+    Never for a reply HOLD_RE or the house waiting line holds, a closing line that ends the build (done, handed, idle),
+    or a pending line whose wait names a decision or only the launcher."""
+    kind, line, _ = v.common.ending(answer)
+    what = ""
+    if kind == "pending":
+        what = (line.split("—", 1)[1] if "—" in (line or "") else "").strip()
+        if not what or DECISION_RE.search(what) or names_owner(what) or launcher_only(what):
+            return None
+    elif kind or held_by(answer):
+        return None
+    signal = "; ".join(running or ())[:300] or None
+    # the reply's last three lines, closing and link lines aside; a pending line is read as the wait it names
+    lines = [l.strip() for l in (answer or "").splitlines() if l.strip() and not LINK_RE.search(l)][-3:]
+    parts = ["\n".join(l for l in lines if not v.common.closing_kind(l))] + (["waiting for " + what] if what else [])
+    for name, rx in OWN_WAIT_RES:
+        for part in parts:
+            for m in rx.finditer(part):
+                # a wait whose sentence names the launcher is its next stage, never the builder's own work; the
+                # sentence, not the line, as a hard-wrapped reply carries its wait onto the next line (round 1's review)
+                if "launcher" not in sentence_of(part, m.start(), m.end()).lower():
+                    return name, signal
+    return ("cli", signal) if signal else None
+
+
+SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)")
+
+
+def sentence_of(text, start, end):
+    """The sentence of TEXT holding [start, end): from the last sentence end before START to the first at or after
+    END, across line breaks (a dot inside a name such as f.py ends nothing)."""
+    left = max([m.end() for m in SENTENCE_END_RE.finditer(text, 0, start)] or [0])
+    right = SENTENCE_END_RE.search(text, end)
+    return text[left:right.end() if right else len(text)]
+
+
+class Diverging(v.Held):
+    """build-review round's exit 5, or 6 (land and split, S8): an armed divergence rule stopped the loop (rabbit-holes
+    S2)."""
+
+
+CONFLICT_RE = v.CONFLICT_RE   # one definition (vendorlib), shared with the snapshot refusal
+VENDORS = {"codex": ("Codex", "noreply@openai.com"), "antigravity": ("Antigravity", "noreply@google.com")}
+_VENDORS = []
+
+
+def vendor_identity(cli):
+    """(name, noreply address) for CLI's Co-Authored-By trailer, from lighthouse's vendor_hook.py when present."""
+    if not _VENDORS:
+        table = dict(VENDORS)
+        tool = v.common.tool("vendor-hooks")
+        if tool:
+            vh = Path(tool).resolve().parents[1] / "hooks/vendor_hook.py"
+            if vh.is_file():
+                with contextlib.suppress(Exception):
+                    mod = common.load_source("vendor_hook_id", str(vh))
+                    table.update(getattr(mod, "VENDORS", {}))
+        _VENDORS.append(table)
+    return _VENDORS[0][cli]
+
+
+def merge_drivers(wt):
+    """The clone's own union and keel drivers (wharf's list-merge install, as sync.py sets them at a session start),
+    before the launcher merges main: a builder clone no session opened has neither (after-merge-drivers, 2026-12-02).
+    planmerge.settle already settles a conflict confined to plan headers without them, but a conflict beside one sends
+    the header to a merge run, and TODO.md and CHANGELOG.md merge as git's plain union, not by item (an item both sides
+    edited differently now conflicts, as in an owner's clone, where union kept both copies). Written to the clone's
+    common config before this run's first turn, including a restored turn; every worktree of the clone shares that file, and
+    agybuild's git_trust hashes it per turn, so the first install on a clone (or a changed driver line) can hold a
+    sibling run's agy turn once (issue [builder-clone-drivers]: install at builder-host's make instead). Quiet: a
+    failure is no stop, the attributes then merge as text and union, as before."""
+    tool = common.tool("list-merge")
+    if not tool:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run([sys.executable, str(tool), "install", str(wt)], capture_output=True, text=True, timeout=30)
+
+
+def git_id(wt, cli, *args):
+    """vendorlib.git with identity_args: a merge or commit the launcher makes itself (git refuses a non-fast-forward
+    merge before merging where it has no identity and user.useConfigOnly is set)."""
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", *identity_args(wt, cli), "-C", str(wt), *args],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise v.Refused("git %s failed: %s" % (args[0], (r.stdout + r.stderr).strip()[-800:]))
+    return r.stdout.strip()
+
+
+def unmerged(wt):
+    """The unmerged paths, read NUL-separated: a plain --name-only C-quotes a non-ASCII name, which no later
+    `git add` or `git show :<path>` finds."""
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "diff", "--name-only", "-z",
+                        "--diff-filter=U"], capture_output=True)
+    if r.returncode:
+        raise v.Refused("git diff failed: %s" % r.stderr.decode("utf-8", "replace").strip()[-800:])
+    # bytes, decoded as the filesystem's names (a name that is no UTF-8 is no decode error), as dirty_files does
+    return [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
+
+
+def conflict_state(wt, path):
+    """Working file hash (or absence) and exact index stages, before the launcher stages anything."""
+    stages = subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", str(wt),
+                             "ls-files", "--stage", "-z", "--", path], capture_output=True, check=True).stdout
+    if any(entry.startswith(b"160000 ") for entry in stages.split(b"\0")):
+        # A gitlink is a commit, not a blob or a working file. Refuse persistently before reading either, so an
+        # unpopulated submodule and a populated directory never become endlessly retried pre-turn failures.
+        raise MergeHeld("held: unsupported submodule conflict: " + path)
+    f = Path(wt) / path
+    try:
+        mode = f.lstat().st_mode
+        data = os.fsencode(os.readlink(f)) if stat.S_ISLNK(mode) else f.read_bytes()
+        work = (stat.S_IFMT(mode), hashlib.sha256(data).digest())
+    except FileNotFoundError:
+        work = None
+    return work, stages
+
+
+def merge_attributes(wt, path, *names):
+    """Git's attributes for one literal path, including merge drivers and marker length."""
+    fields = subprocess.run(["git", "-C", str(wt), "check-attr", "-z", *names, "--", path],
+                            capture_output=True, check=True).stdout.split(b"\0")
+    return {os.fsdecode(fields[i + 1]): fields[i + 2] for i in range(0, len(fields) - 1, 3)}
+
+
+def merge_marker_size(wt, path):
+    size = merge_attributes(wt, path, "conflict-marker-size")["conflict-marker-size"]
+    return int(size) if size.isdigit() and int(size) > 0 else 7
+
+
+def conflict_snapshot(wt, files):
+    """All conflicts' initial states and which need evidence beyond the text-marker proof: a missing side or a
+    non-text stage or binary driver. Add/add text keeps the text road; gitlinks hold before any file/blob read."""
+    states, nontext = {}, []
+    for path in files:
+        states[path] = conflict_state(wt, path)
+        entries = [entry.split(b"\t", 1)[0].split() for entry in states[path][1].split(b"\0") if entry]
+        attr = merge_attributes(wt, path, "diff", "merge")
+        binary = (attr["diff"] == b"unset" or attr["merge"] in (b"unset", b"binary")
+                  or any(entry[0] == b"120000" for entry in entries))
+        for _, oid, _ in entries:
+            blob = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", os.fsdecode(oid)],
+                                  capture_output=True, check=True).stdout
+            binary = binary or b"\0" in blob[:8000]
+        if binary or not {b"2", b"3"}.issubset({entry[2] for entry in entries}):
+            nontext.append(path)
+    return states, nontext
+
+
+def named(files, cap=40):
+    """FILES for a prompt or a hold line, at most CAP of them named: a long list would pass the fence's message cap
+    and refuse every fire before any turn."""
+    text = ", ".join(files[:cap])
+    return text + (" and %d more (`git diff --name-only --diff-filter=U` lists them)" % (len(files) - cap)
+                   if len(files) > cap else "")
+
+
+VERDICT_MAX = 1024
+NOT_PLAIN = "the merge run's verdict is not a plain file"
+
+
+def read_verdict(path):
+    """The verdict's text, read without following a link (a turn could point it at a file only the launcher may
+    read, and its text becomes the hold reason): "" when absent, NOT_PLAIN for a link, a non-file or one too long."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return NOT_PLAIN   # ELOOP: a link
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > VERDICT_MAX:
+            return NOT_PLAIN
+        return " ".join(os.read(fd, VERDICT_MAX).decode("utf-8", "replace").split())[:300]
+    finally:
+        os.close(fd)
+
+
+def identity_args(wt, cli):
+    """`-c user.name=… -c user.email=…` for each key the worktree's git lacks (a builder login may set neither), so a
+    commit the launcher makes never fails on a missing identity; the vendor's own name and noreply address."""
+    name, addr = vendor_identity(cli)
+    cfg = []
+    for key, val in (("user.name", name), ("user.email", addr)):
+        if subprocess.run(["git", "-C", str(wt), "config", key], capture_output=True).returncode:
+            cfg += ["-c", "%s=%s" % (key, val)]
+    return cfg
 
 CHECK_FOR_NOW = ("ps cannot read", "cannot make")
 CHECK_RETRY_S = int(os.environ.get("VENDOR_CHECK_RETRY_S", "30"))
 
-FOR_NOW = ("does not read", "does not walk", "did not answer", "another vendor launcher", "another session holds")
+FOR_NOW = ("does not read", "does not walk", "did not answer", "another vendor launcher", "another session holds",
+           "vendor-hooks apply")
+
+
+STOP_WAIT_S = 300   # how long a stopped launcher waits on a build-review child it handed the stop to (its git calls are
+                    # bounded at 120 s each; prepare's rollback is a few of them)
+
+
+def run_stoppable(argv, env, wait=STOP_WAIT_S):
+    """subprocess.run's (returncode, stdout, stderr) for ARGV, except at the launcher's own stop: subprocess.run answers an
+    exception in its wait (the SIGTERM handler raises) with SIGKILL, so `build-review prepare` died mid-rewrite, its
+    rollback and finishing marker skipped (the D3-A round's build review, item 7). Here the child gets SIGTERM, which
+    prepare marks and rolls back from, and is waited on up to WAIT (killed past it); a second stop meanwhile is ignored,
+    then the first is raised."""
+    p = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = p.communicate()
+    except BaseException:
+        try:
+            old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        except ValueError:   # off the main thread: no handler to hold
+            old = None
+        try:
+            with contextlib.suppress(OSError):
+                p.send_signal(signal.SIGTERM)
+            try:
+                p.communicate(timeout=wait)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+        finally:
+            if old is not None:
+                signal.signal(signal.SIGTERM, old)
+        raise
+    return p.returncode, out, err
+
+
+def redesign_stands(wt):
+    """Why a vendor build may not take this branch now, or None: a Redesign? question stands on its round ref
+    (build-review hit), whose answer only dispatch's build prompt reads, so a Claude run takes it (the pre-flight's
+    fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review)."""
+    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", str(wt)], capture_output=True, text=True)
+    if r.returncode == 0:
+        return "a Redesign? question stands on the branch (its armed hit %s): a Claude run acts on the owner's answer" % (
+            r.stdout.strip()[:9])
+    if r.returncode == 3:   # no hit; any other exit (1 is an uncaught error's) falls back
+        return None
+    return "build-review hit could not judge the branch (exit %d: %s): a Claude run judges it" % (
+        r.returncode, r.stderr.strip()[-200:])
+
+
+def parked_stands(wt):
+    """Why a vendor build may not take this branch now, or None: a Cap park item stands in its brief (build-review
+    parked, exit 0 or 2), whose answer only dispatch's build prompt reads: B and C change no code, and an open one waits
+    for the owner, so a Claude run takes it, as a standing Redesign? question does (build-cap-park's round 2 verifier:
+    a resumed run's coin could draw a vendor arm that built against an owner's C)."""
+    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "parked", "--read", str(wt)], capture_output=True, text=True)
+    if r.returncode == 3:   # no Cap park item; any other exit (1 is an uncaught error's) falls back
+        return None
+    return "a Cap park item stands in the branch's brief (build-review parked exit %d): a Claude run acts on it" % (
+        r.returncode)
+
+
+def record_arm_model(record_path, cli):
+    """The record's arm model when it runs on CLI, so a direct run-vendor call without --model still runs the arm's model."""
+    if not record_path:
+        return None
+    with contextlib.suppress(OSError, ValueError):
+        d = json.loads(Path(record_path).read_text())
+        arm = d.get("arm") if isinstance(d, dict) else None
+        if isinstance(arm, dict) and arm.get("agent") == cli and isinstance(arm.get("model"), str) and arm["model"]:
+            return arm["model"]
+    return None
+
+
+# The merge-run road (merge-hold-heal, 2026-11-16): a moved main that does not merge cleanly into a vendor build's
+# branch, at the start merge or at the check's CI-road merge, held the build and paged the owner (11 logbook pages in
+# the week to 2026-11-16, each a small overlap). Now it hands the merge to one merge run on the same worktree, and the
+# build goes on from the merged tip. On a builder row (`wharf-runs/only` names the arm's CLI: every vendor build's
+# host, whose user has no Claude login) the run is one fresh turn of the builder's own CLI and model, the launcher's
+# merge left open for it (docs/merge-hold-heal-2026-11-17.md D1-B); elsewhere one short Claude run through dispatch's
+# own --start road and login pick (no login road of its own), named merge-<topic>. Either way the launcher proves the
+# resolution and commits it. One merge run per (branch, main tip); an `ask` branch, the cap reached, a run that could
+# not start, could not resolve, or whose suites failed, holds as before, the merge run's reason in the hold line.
+MERGE_MODEL = "claude-sonnet-5-5"
+MERGE_EFFORT = "high"
+MERGE_TRAILER = "Merge-run: suites passed"
+MERGE_LEDGER = "merge-runs.json"
+MERGE_TIMEOUT = int(os.environ.get("VENDOR_MERGE_TIMEOUT", "3600"))
+MERGE_MODES = ("default", "yolo", "dnd")
+MERGE_WAITS = int(os.environ.get("VENDOR_MERGE_WAITS", "3"))   # refused starts on one main tip before it holds
+MERGE_FLOOR = int(os.environ.get("VENDOR_MERGE_FLOOR", "900"))  # the build's time left below which none starts
+MERGE_VERDICT = "MERGED: suites passed"
+# A merge run left alive (its session not ended) marks the worktree: until a person removes the mark, no merge of
+# main and no push runs here, so nothing that session commits afterwards reaches origin (finish review, 2026-11-18)
+MERGE_LEFT = "merge-run-left"
+
+
+def merge_left(wt):
+    """The mark's text (the merge run's session and why) when a merge run was left alive in WT, else None."""
+    try:
+        f = Path(v.git(wt, "rev-parse", "--absolute-git-dir")) / "claude" / MERGE_LEFT
+        return f.read_text().strip() or "set" if f.exists() else None
+    except (OSError, v.Refused):
+        return None
+
+
+def builder_rows():
+    """The vendor CLIs `wharf-runs/only` makes this host a builder row for: its user runs no Claude (dispatch's
+    vendor fallback says the same), so its merge run is a turn of the builder's own CLI. Unreadable reads as a builder
+    row, the side that starts no Claude."""
+    rows, bad = v.common.config_read("wharf-runs/only")
+    if bad:
+        return set(v.CLIS.values())
+    return {x.strip() for line in rows or [] for x in line.split(",") if x.strip()}
+
+
+class MergeHeld(v.Held):
+    """A merge the road could not settle: the hold the launcher had before it, its reason added."""
+
+
+def merge_mode(hint, branch, repo):
+    """The branch's mode now, as dispatch's fire reads it (helmlib.fire_mode: the ship, a `helm mode --branch`
+    entry, the hint, the scope), so a mode lowered to `ask` since the fire starts no merge run. A read that fails
+    reads as unreadable, which refuses: never higher than the hint."""
+    if hint not in MERGE_MODES:
+        return hint
+    try:
+        lib = v.HERE.parent.parent / "helm" / "bin" / "helmlib.py"
+        helmlib = common.load_source("vendor_merge_helmlib", str(lib))
+        now = helmlib.fire_mode(os.environ.get("DISPATCH_SHIP") or os.environ.get("DISPATCH_PLAN"),
+                                os.environ.get("DISPATCH_TASK"), repo, hint, branch)[0]
+    except Exception:
+        return "unreadable"
+    return hint if now in MERGE_MODES else (now or "unreadable")
+
+
+def merge_suites(wt, files):
+    """The suites of the modules the conflicted files belong to: `bash modules/<m>/tests/check.sh` for each that has
+    one (this repo's layout); [] where none does, and the prompt then names the project's own check."""
+    out = []
+    for f in files:
+        parts = Path(f).parts
+        if len(parts) > 2 and parts[0] == "modules":
+            cmd = "bash modules/%s/tests/check.sh" % parts[1]
+            if (Path(wt) / "modules" / parts[1] / "tests" / "check.sh").is_file() and cmd not in out:
+                out.append(cmd)
+    return out
+
+
+def merge_home(wt):
+    """The ledger's folder: the repo's common git dir, so every worktree of a branch on this host shares one cap."""
+    return Path(v.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "claude"
+
+
+def merge_ledger(home):
+    with contextlib.suppress(OSError, ValueError):
+        rows = json.loads((Path(home) / MERGE_LEDGER).read_text())
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    return []
+
+
+@contextlib.contextmanager
+def ledger_locked(home):
+    """The ledger's write lock: every worktree of the repo shares the file, so its read and write are one step."""
+    Path(home).mkdir(parents=True, exist_ok=True)
+    with (Path(home) / "merge-runs.lock").open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def merge_note(home, row, drop=False, locked=False):
+    """Add, update or (DROP) remove ROW, keyed by branch and main tip, in the repo's ledger: the cap's one record.
+    LOCKED: the caller holds ledger_locked already (a second flock of the file in one process would wait on it)."""
+    with contextlib.nullcontext() if locked else ledger_locked(home):
+        rows = [r for r in merge_ledger(home) if (r.get("branch"), r.get("main")) != (row["branch"], row["main"])]
+        v.save(Path(home) / MERGE_LEDGER, (rows if drop else rows + [row])[-200:])
+
+
+def merge_started(msid, since):
+    """Whether dispatch wrote a run record for session MSID (its --start reached a claude) since SINCE: a start it
+    refused (the run cap, headroom, the login pick, trust) spends no merge run of the cap."""
+    runs = Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
+    for f in runs.glob("*.json") if runs.is_dir() else []:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if f.stat().st_mtime >= since - 5 and json.loads(f.read_text()).get("session") == msid:
+                return True
+    return False
+
+
+def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict):
+    check = str(v.HERE / "check")
+    run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
+           "the project's check (AGENTS.md's check line) through `%s %s --only <script>`, scoped to what the "
+           "conflicted files reach" % (check, wt))
+    return ("%s\n\n"
+            "A vendor build's launcher (%s) could not merge origin/%s (%s) into %s, this worktree's branch: %s conflict. "
+            "You are its merge run: unattended, so decide and never ask. Work only in this worktree. "
+            "1. Run `git merge --no-edit %s` (that commit exactly: do not fetch). "
+            "2. Resolve each conflict keeping both sides' intent, main's change and the branch's, with no conflict "
+            "marker left, read AGENTS.md's Traps for the files you touch, and `git add` each resolved file. "
+            "3. Run %s, and fix what the merge broke (staged too). "
+            "4. Leave the merge open: never commit it and never abort it; the launcher checks your resolution and "
+            "commits the merge itself. "
+            "5. Write the file %s, one line: `MERGED: suites passed` when every conflict is resolved and the suites "
+            "pass, else `HELD: <why>` (a conflict you could not resolve with both intents kept, or a suite still "
+            "failing). Delete nothing else and leave no other file behind. "
+            "Never commit, rebase, reset, push, amend, run /finish, pr or dispatch, change nothing the merge does not "
+            "need, and start no other agent. End your reply with exactly: %s"
+            % (name, cli, main, tip[:12], branch, named(files), tip, run, verdict,
+               v.common.IDLE_PREFIX + "the vendor launcher reads the merge"))
+
+
+MERGE_TURN_MARK = "You are its merge turn"
+
+
+def merge_turn_prompt(cli, main, tip, branch, wt, files, suites, verdict):
+    """The builder's own CLI's merge turn (D1-B): the launcher's merge is open in the tree, conflicts and all."""
+    check = os.environ.get("VENDOR_CHECK") or str(v.HERE / "check")   # the check the launcher's own runs take
+    out = '--out "${TMPDIR:-/tmp}/merge-check-%d"'
+    run = ("; ".join("`%s %s --only '%s' %s`" % (check, wt, s, out % i) for i, s in enumerate(suites, 1)) if suites
+           else "the project's check (AGENTS.md's check line) through `%s %s --only <script> %s`, scoped to what the "
+                "conflicted files reach" % (check, wt, out % 1))
+    return ("This vendor build's launcher (%s) merged origin/%s (%s) into %s, this worktree's branch, and the merge "
+            "stopped on conflicts in: %s. %s: unattended, so decide and never ask. Work only in this worktree. "
+            "1. Resolve each conflicted file in place, keeping both sides' intent, main's change and the branch's, "
+            "with no conflict marker left; read AGENTS.md's Traps for the files you touch. `git add` each resolved "
+            "file if your sandbox lets you write git; otherwise leave it, and the launcher stages it. "
+            "A non-text conflict (binary, symlink or modify/delete) must change in the working file or index stages: change "
+            "the file, delete it if that is the resolution, or explicitly stage your choice. Leaving both unchanged "
+            "holds the merge. "
+            "2. Run %s, and fix what the merge broke, in tracked files only. "
+            "3. Leave the merge open: never commit, abort, reset, rebase, push, fetch or merge again; the launcher "
+            "checks your resolution and commits the merge itself. "
+            "4. Write the file %s, one line: `MERGED: suites passed` when every conflict is resolved and the suites "
+            "pass, else `HELD: <why>` (a conflict you could not resolve with both intents kept, a suite still failing, "
+            "a suite you could not run). Create no other file; delete only a conflicted file whose resolution "
+            "requires deletion. "
+            "Never run /finish, pr or dispatch, and start no other agent. End your answer with: merge turn done"
+            % (cli, main, tip[:12], branch, named(files), MERGE_TURN_MARK, run, verdict))
+
+
+class MergeWait(v.Refused):
+    """dispatch refused the merge run's start (the run cap, headroom, the login pick): nothing ran, so a wait (the
+    start road's exit 4, the queue keeps the entry), never a hold that pages; the check's road holds it."""
+
+
+def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None):
+    """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
+    reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
+    one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
+    dispatch --start, which merges itself. Either resolves the merge but never commits it: an open merge is what keeps a
+    Claude run's own checkpoint from committing and pushing (its Stop and SessionEnd hold while MERGE_HEAD stands), so
+    nothing reaches origin before this launcher proves it — no unmerged path, no conflict marker in a conflicted file,
+    nothing outside the index — and commits the merge itself with MERGE_TRAILER. Anything else is aborted and reset to
+    the old tip, on a stop too. OWNER (session, pause, lock) moves the worktree's lock in GD to a Claude run while it
+    works: the launcher's lock refuses another session's writes. VENDOR_MERGE_RUN, the suites' stand-in of dispatch,
+    stands for a Claude row too."""
+    held = "held: origin/%s does not merge cleanly into %s (%s)" % (main, branch, ", ".join(files)[:300])
+    if mode not in MERGE_MODES:
+        raise MergeHeld("%s; the branch's mode is %s, so no merge run starts: a person resolves it" % (held, mode))
+    exe = os.environ.get("VENDOR_MERGE_RUN")
+    # a builder row's user is walled off from the node's Claude logins (the Argon design's D1-B), so its merge run is
+    # the builder's own CLI (this design's D1-B); a Claude row keeps dispatch's Claude road
+    vendor_road = not exe and v.CLIS[cli] in builder_rows()
+    if vendor_road and turn is None:
+        raise MergeHeld("%s; no merge run: the launcher passed no turn of %s" % (held, cli))
+    if v.git(wt, "status", "--porcelain"):
+        raise MergeHeld("%s; no merge run: the worktree is not clean" % held)
+    if timeout < MERGE_FLOOR:
+        # a run cut by the build's own time cap would spend the tip's one merge run on nothing
+        raise MergeHeld("%s; no merge run: %d s of the build's time left (under %d s)" % (held, timeout, MERGE_FLOOR))
+    home = merge_home(wt)
+    before = v.git(wt, "rev-parse", "HEAD")
+    import uuid
+    msid = str(uuid.uuid4())
+    # in the worktree (checkpoint refuses an unattended run's writes under the git dir and the run records); never
+    # committed: the open merge keeps checkpoint from committing anything, and the launcher removes it first
+    verdict = Path(wt) / (".merge-run-%s" % msid[:8])
+    # never dirt to a Claude run's checkpoint: a stray verdict file alone makes no commit there (the launcher removes it).
+    # Not on the vendor road: an agy turn in a sibling worktree hashes the common dir's info/, and a write during it
+    # holds that turn as tainted; the launcher unlinks the verdict before its untracked check anyway
+    with contextlib.suppress(OSError, v.Refused):
+        if vendor_road:
+            raise OSError("no exclude on the vendor road")
+        exclude = Path(v.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
+        if "/.merge-run-*" not in (exclude.read_text() if exclude.exists() else "").splitlines():
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a") as fh:
+                fh.write("\n/.merge-run-*\n")
+    log = Path(record).parent / ("%s.merge-%s.log" % (Path(record).stem, msid[:8]))
+    row = {"branch": branch, "main": tip, "session": msid, "at": int(time.time()), "outcome": "started"}
+    with ledger_locked(home):
+        mine = [r for r in merge_ledger(home) if r.get("branch") == branch and r.get("main") == tip]
+        done = [r for r in mine if r.get("outcome") != "waiting"]
+        if done:
+            raise MergeHeld("%s; a merge run already ran on main %s (%s%s): a person or a Claude build resolves it"
+                            % (held, tip[:9], done[-1].get("outcome") or "?",
+                               ": " + done[-1]["why"] if done[-1].get("why") else ""))
+        # counted from its start, in the same lock as the check: two launchers on one tip never both start one
+        row["waits"] = int((mine[-1] if mine else {}).get("waits") or 0)
+        prev = dict(mine[-1]) if mine else None   # what a start that never was puts back (its waits kept)
+        merge_note(home, row, locked=True)
+
+    def unspend():
+        """No run started after all: the tip's row as it was before this attempt (a refused start's waits kept)."""
+        with contextlib.suppress(Exception):
+            merge_note(home, prev or row, drop=prev is None)
+    name = v.common.session_name("merge", topic)
+    # dispatch's topic for the NAME (`tr -cs 'A-Za-z0-9-' '-'`, lower case), which `dispatch --end` matches
+    slug = re.sub(r"-+", "-", re.sub(r"[^A-Za-z0-9-]+", "-", "merge · " + topic)).strip("-").lower()
+    repo = os.path.realpath(str(home.parent.parent))   # the toplevel, as dispatch's --start records the run's repo
+    prompt = merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict)
+    exe = exe or str(v.HERE / "dispatch")
+    argv = [exe, "--start", prompt, str(wt), "merge · " + topic, "--session-id", msid,
+            "--model", MERGE_MODEL, "--effort", MERGE_EFFORT,
+            "--model-why", "run-vendor: dedicated Claude merge helper", "--account", "auto"]
+    # a fresh caller of dispatch's Claude road: none of the vendor build's own markers or chain (the merge run is
+    # no vendor session, and its slot is its own); DISPATCH_MERGE_FOR names the build it serves on its record,
+    # which helm's stalls read so the merge run never reads as a build step of its own nor supersedes the build's;
+    # DISPATCH_LOG brings dispatch's own lines (a FAILED refusal) into this capture
+    env = {k: val for k, val in os.environ.items()
+           if not k.startswith("DISPATCH_") and k not in ("REGATTA_BUILD_AGENT", "CLAUDE_CODE_SESSION_ID")}
+    env.update(DISPATCH_MERGE_FOR=str(owner.get("session") or ""), DISPATCH_LOG=str(log))
+    if not vendor_road:
+        print("== vendor merge run: %s on %s (main %s)" % (name, ", ".join(files)[:200], tip[:9]), file=sys.stderr)
+
+    def end_session():
+        """End the merge run's own claude (it lives in its screen, past its watcher) before the launcher touches the
+        tree again; why not, where dispatch could not."""
+        try:
+            r = subprocess.run([exe, "--end", slug, "--repo", repo], env=dict(env, CLAUDE_HOOK_NO_PUSH="1"),
+                               cwd=str(wt), capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            return "its session may still run (dispatch --end: %s)" % ex
+        if r.returncode:
+            return "its session may still run (dispatch --end %s exit %d: %s)" % (
+                slug, r.returncode, (r.stdout + r.stderr).strip()[-200:])
+        return None
+
+    def stop(p):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGTERM)
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+
+    def keep_back(live=False):
+        """A commit the run made kept as refs/merge-runs/<session> and the branch moved back to BEFORE with update-ref,
+        which takes no index lock and leaves the tree as it is (a live session may still work in it). (its ref or None)
+        LIVE (the session could not be ended): the worktree is marked MERGE_LEFT first, so a later merge of main and
+        every push here refuse until a person removes the mark; its index may hold the merge staged on the old tip."""
+        if live:
+            with contextlib.suppress(OSError, v.Refused):
+                gd = Path(v.git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+                gd.mkdir(parents=True, exist_ok=True)
+                (gd / MERGE_LEFT).write_text("merge run %s left alive; reset to %s, then remove this file\n"
+                                             % (msid, before))
+        with contextlib.suppress(v.Refused):
+            head = v.git(wt, "rev-parse", "HEAD")
+            if head != before:
+                kept = "refs/merge-runs/" + msid
+                v.git(wt, "update-ref", kept, head)
+                v.git(wt, "update-ref", "refs/heads/" + branch, before, head)
+                return kept
+        return None
+
+    def moved():
+        """HEAD is not BEFORE after all (a branch keep_back could not move): nothing of it may be pushed."""
+        try:
+            return v.git(wt, "rev-parse", "HEAD") != before
+        except v.Refused:
+            return True
+
+    def undo():
+        """Back to BEFORE: the open merge aborted, a commit the run made anyway kept as refs/merge-runs/<session> and
+        moved off the branch, the tree reset, what is untracked now removed (the tree was clean on entry). (its ref or
+        None)"""
+        with contextlib.suppress(OSError):
+            verdict.unlink()
+        if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                          capture_output=True).returncode == 0:
+            with contextlib.suppress(v.Refused):
+                v.git(wt, "merge", "--abort")
+        kept = keep_back()   # before the reset: a stale index lock fails the reset, never the branch's move
+        with contextlib.suppress(v.Refused):
+            v.git(wt, "reset", "-q", "--hard", before)
+        with contextlib.suppress(v.Refused):
+            v.git(wt, "clean", "-fdq")
+        return kept
+
+    rc, said, started_at, ended, turn_why = None, "", time.time(), None, None
+    marker_sizes = {}
+    if vendor_road:
+        # D1-B: the launcher's own merge, left open, conflicts and all, for one fresh turn of the builder's CLI; its
+        # sandbox may not write git, so the launcher stages what it resolved before proving it
+        name = "%s (%s's own turn)" % (name, cli)
+        began = []   # the model has the merge (merge_turn's started): only then is the tip's merge run spent
+        print("== vendor merge run: %s on %s (main %s)" % (name, ", ".join(files)[:200], tip[:9]), file=sys.stderr)
+        try:
+            m = subprocess.run(["git", "-c", "core.fsmonitor=false", *identity_args(wt, cli), "-C", str(wt),
+                                "merge", "--no-edit", tip], capture_output=True, text=True)
+            # the conflicts of TIP itself, re-read: merge_main merged the name origin/<main>, which a sibling's fetch
+            # may have moved since, and the prompt and the marker proof must cover this merge's own list
+            if m.returncode:
+                files = unmerged(wt) or files
+            if not m.returncode or not unmerged(wt):
+                turn_why = "the launcher's merge of main %s did not stop on its conflicts (exit %d: %s)" % (
+                    tip[:9], m.returncode, (m.stdout + m.stderr).strip()[-200:])
+            else:
+                initial, nontext = conflict_snapshot(wt, files)
+                marker_sizes = {f: merge_marker_size(wt, f) for f in files}
+                prompt = merge_turn_prompt(cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict)
+                turn(prompt, max(1, min(timeout, MERGE_TIMEOUT)), lambda: began.append(1))
+                untouched = [f for f in nontext if conflict_state(wt, f) == initial[f]]
+                if untouched:
+                    turn_why = "the merge turn left non-text conflicts unchanged: " + named(untouched, 10)[:200]
+                rc = 0
+        except subprocess.TimeoutExpired:
+            turn_why = "the merge turn did not end within %d s" % min(timeout, MERGE_TIMEOUT)
+        except v.Tainted:
+            # no more git in this worktree (vendorlib.Tainted): the hold says so and the tree stays as the turn left it
+            row.update(outcome="held", why="the merge turn was tainted", ended=int(time.time()))
+            merge_note(home, row)
+            raise
+        except Exception as ex:
+            if str(ex).startswith("launcher stopped by signal"):
+                undo()
+                if not began:
+                    unspend()   # stopped before its CLI started (the launcher's merge, the limits): nothing spent
+                else:
+                    row.update(outcome="stopped", ended=int(time.time()))
+                    merge_note(home, row)
+                raise
+            if not began:
+                # refused before its CLI started (agy's limits, codex's guards, the fence): no model saw the merge, so
+                # nothing of the tip's cap is spent and the refusal stays its own (a limit's hold, a wait)
+                undo()
+                unspend()
+                raise
+            turn_why = "the merge turn failed: %s" % (str(ex) or type(ex).__name__)
+        except BaseException:
+            undo()
+            if not began:
+                unspend()
+            else:
+                row.update(outcome="stopped", ended=int(time.time()))
+                merge_note(home, row)
+            raise
+        if rc == 0 and subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                                      capture_output=True).returncode == 0:
+            # what the turn resolved, a deletion included, and what it fixed in tracked files; an untracked file stays
+            # out, and the checks below hold on it
+            with contextlib.suppress(v.Refused):
+                v.git(wt, "--literal-pathspecs", "add", "-A", "--", *files)
+            with contextlib.suppress(v.Refused):
+                v.git(wt, "add", "-u")
+    else:
+        try:
+            with owner["lock"]:
+                owner["pause"].set()
+                v.common.write_owner(gd, msid, branch)
+            p = None
+            try:
+                with log.open("a") as out:
+                    p = subprocess.Popen(argv, env=env, cwd=str(wt), stdout=out, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
+                    try:
+                        rc = p.wait(timeout=max(1, min(timeout, MERGE_TIMEOUT)))
+                    except subprocess.TimeoutExpired:
+                        stop(p); ended = end_session()
+                        rc = "timeout"
+            except BaseException:
+                # the launcher's own stop (main's SIGTERM handler raises it here), or a start that never was (a fork
+                # that failed): the run ends with it, the tree goes back, and the stop stays a stop, never a merge hold
+                alive = None
+                if p is not None:
+                    stop(p); alive = end_session()
+                if not alive:
+                    undo()   # else the open merge stays, so the live session's checkpoint commits and pushes nothing
+                else:
+                    # as the time-out road: a commit it made moved off the branch, and the build's end pushes nothing
+                    keep_back(live=True)
+                    with contextlib.suppress(Exception):
+                        sys.exc_info()[1].no_push = True
+                if p is None or not merge_started(msid, started_at):
+                    unspend()
+                else:
+                    with contextlib.suppress(Exception):
+                        row.update(outcome="stopped", ended=int(time.time()))
+                        merge_note(home, row)
+                raise
+        finally:
+            with owner["lock"]:
+                with contextlib.suppress(OSError):
+                    v.common.write_owner(gd, owner.get("session"), branch)
+                owner["pause"].clear()
+    said = read_verdict(verdict)
+    # a verdict the turn staged itself (a `git add -A`) leaves the index with it: out of the index before it goes, or the
+    # proof reads its deletion as a change the run did not stage
+    with contextlib.suppress(OSError):
+        subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "rm", "--cached", "-q", "--ignore-unmatch",
+                        "--", verdict.name], capture_output=True)
+    with contextlib.suppress(OSError):
+        verdict.unlink()
+    failed = ""
+    with contextlib.suppress(OSError):
+        failed = next((l.strip() for l in reversed(log.read_text(errors="replace").splitlines())
+                       if l.strip().startswith("FAILED")), "")[:300]
+    open_merge = subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                                capture_output=True, text=True)
+    head = v.git(wt, "rev-parse", "HEAD")
+    if (not vendor_road and rc not in (0, "timeout") and head == before and open_merge.returncode
+            and not merge_started(msid, started_at)):
+        # dispatch refused the start: nothing ran, the tree untouched, the cap not spent. A wait, counted: a host
+        # the build itself keeps at its run cap would refuse every start, so the tip holds after MERGE_WAITS
+        refused = failed or "dispatch exit %s; log %s" % (rc, log)
+        row.update(outcome="waiting", waits=row.get("waits", 0) + 1, why=refused[:300])
+        if row["waits"] >= MERGE_WAITS:
+            row.update(outcome="held", ended=int(time.time()))
+            merge_note(home, row)
+            raise MergeHeld("%s; its merge run could not start %d times (%s): a person or a Claude build resolves it"
+                            % (held, row["waits"], refused))
+        merge_note(home, row)
+        raise MergeWait("%s; its merge run could not start (%s); the next step waits for a run to end"
+                        % (held, refused))
+    why = None
+    if rc == "timeout" and ended:
+        # its claude may still be working here: never reset under it. The open merge keeps its checkpoint from
+        # committing or pushing; the next fire's own merge refuses on it, so a person ends the session. A merge it
+        # committed anyway is kept as a ref and the branch moved back with update-ref, the tree left as it is, and the
+        # hold is no_push: run()'s end pushes nothing this launcher did not prove (the D1 build's owed finding)
+        kept = keep_back(live=True)
+        kept = "; its commit kept as %s, the branch moved back to %s" % (kept, before[:9]) if kept else ""
+        row.update(outcome="held", why=ended[:300], ended=int(time.time()))
+        merge_note(home, row)
+        ex = MergeHeld("%s; its merge run %s did not end within %d s and %s: the merge is left open, so it can "
+                       "push nothing%s; a person ends that session and resets the worktree to %s"
+                       % (held, name, min(timeout, MERGE_TIMEOUT), ended, kept, before[:12]))
+        ex.no_push = True
+        raise ex
+    def prove():
+        """Why the merge cannot be committed as it stands, or None."""
+        if turn_why:
+            return turn_why
+        if rc == "timeout":
+            return "the merge run did not end within %d s" % min(timeout, MERGE_TIMEOUT)
+        if head != before:
+            return "the merge run committed itself (it leaves the merge for the launcher)"
+        if open_merge.returncode or open_merge.stdout.strip() != tip:
+            return "the merge run left no open merge of main %s" % tip[:9]
+        if said != MERGE_VERDICT:
+            return said or "the merge run wrote no verdict"
+        left = unmerged(wt)
+        if left:
+            return "the merge run left unmerged paths: " + named(left, 10)[:200]
+        if subprocess.run(["git", "-C", str(wt), "diff", "--quiet"]).returncode:
+            return "the merge run left changes it did not stage"
+        if v.git(wt, "ls-files", "--others", "--exclude-standard"):
+            return "the merge run left untracked files"
+        # git reads a staged file as resolved whatever it holds (the Traps: a merge can commit its conflict markers);
+        # read as bytes: a conflicted binary or non-UTF-8 file is no decode error
+        # Include the path's configured marker size, keeping the size captured before the turn even if attributes
+        # changed meanwhile. A Setext `=======` underline is no marker; a path in the index that
+        # git cannot show reads as marked, one resolved by its deletion (out of the index) as resolved
+        def staged_marked(f):
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "show", ":" + f], capture_output=True)
+            if r.returncode:
+                return subprocess.run(["git", "-c", "core.fsmonitor=false", "--literal-pathspecs", "-C", str(wt),
+                                       "ls-files", "--error-unmatch", "--", f], capture_output=True).returncode == 0
+            sizes = {7, marker_sizes.get(f, 7), merge_marker_size(wt, f)}
+            return any(re.search(rb"^(?:<{%d}|>{%d})(?: |\r?$)" % (n, n), r.stdout, re.M) for n in sizes)
+        marked = [f for f in files if staged_marked(f)]
+        if marked:
+            return "the merge run left conflict markers in " + ", ".join(marked)[:200]
+        return None
+
+    try:
+        why = prove()
+        if not why:
+            # proven: the launcher commits the merge, the trailer its last line, with commit_dirty's identity guard (a
+            # builder login may have no user.email); a commit refused anyway (a hook) is the hold below, the merge undone
+            git_id(wt, cli, "commit", "--cleanup=strip", "-m", "Merge origin/%s (%s) into %s, resolved by %s" % (
+                main, tip[:12], branch, name), "-m", MERGE_TRAILER)
+    except Exception as ex:
+        if str(ex).startswith("launcher stopped by signal"):
+            undo()
+            with contextlib.suppress(Exception):
+                row.update(outcome="stopped", ended=int(time.time()))
+                merge_note(home, row)
+            raise
+        # anything the proof or the commit could not do (a refused commit, a git that failed) holds as an unproven
+        # merge, the tree back at the old tip: never a launcher failure that leaves the merge open
+        why = "the launcher could not prove or commit the merge: %s" % (str(ex)[-200:] or type(ex).__name__)
+    except BaseException:
+        undo()
+        raise
+    if why:
+        if failed and failed not in why:
+            why += " (%s)" % failed
+        kept = undo()
+        if kept:
+            why += " (its commit kept as %s)" % kept
+        row.update(outcome="held", why=why[:300], ended=int(time.time()))
+        merge_note(home, row)
+        ex = MergeHeld("%s; its merge run %s did not settle it: %s" % (held, name, why))
+        ex.no_push = moved()   # a branch undo could not move back carries nothing to origin
+        raise ex
+    head = v.git(wt, "rev-parse", "HEAD")
+    row.update(outcome="merged", head=head, ended=int(time.time()))
+    merge_note(home, row)
+    print("== vendor merge run: %s merged main %s at %s" % (name, tip[:9], head[:9]), file=sys.stderr)
+    return head
+
+
+def last_round_line(wt, branch):
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "log", "-1", "--format=%b",
+                        "--grep=^Build-review: round", "refs/build-review/" + branch],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+    return next((l for l in r.stdout.splitlines() if l.startswith("Build-review: round ")), None)
+
+
+# The next move a vendor end's comment says by outcome, as dispatch-queue's VENDOR_NEXT words it (kept in step by
+# test_vendor's VendorEndTests)
+VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
+               "cap": "inspect the round record and address the remaining findings before dispatching again"}
+
+
+def built_past_fork(wt, base):
+    """Whether the branch's net change since its fork from BASE holds a path outside the seed's (a brief, a
+    blueprint): the build a retry resumes. Unreadable reads as not built, so the committed-nothing gate stays."""
+    with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
+        return bool(v.git(wt, "diff", "--name-only", base + "...HEAD", "--", ".",
+                          ":(exclude)docs/handoff", ":(exclude)docs/blueprints").strip())
+    return False
+
+
+def report_fence(state, cli, origin):
+    """Recheck scope before a PR read, without inspecting an ended worktree."""
+    why, fields = v.buildercoin.rotation_gate(state["repo"])
+    why = why or v.common.vendor_refusal(state["repo"], cli)
+    if why or fields.get("confidential") or origin or os.environ.get("DISPATCH_ORIGIN_MARK"):
+        raise v.Held(why or "a confidential scope or origin marker: no vendor end comment")
+
+
+def end_row_started(turns, step):
+    """The vendor end row's `started` (buildercoin's write_row): "1" once a turn ran; no turn, no sample (the design's
+    failure rule; a refusal inside v.turn counts as a turn, so the size guard stays `failed`), so None, no row, and a
+    blip's re-fire (a new session) writes its own; bar a run that opened a step (a --next's `new`): "0", a never-started
+    row trim drops and whose `new` ends step_of's walk, or a plain re-dispatch before the re-fire would read the step
+    before's started row as this step's and keep its arm (coin-fixes-2's build review)."""
+    if turns:
+        return "1"
+    return "0" if str(step or "") == "new" else None
 
 
 def run(a):
     wt = Path(a.worktree).resolve()
-    a.model = a.model or v.model_for(a.cli)
+    a.model = a.model or record_arm_model(a.record, a.cli) or v.model_for(a.cli)
     try:
         v.fence(wt, a.cli, a.origin, paths=True)
     except v.Refused as ex:
@@ -61,7 +1017,7 @@ def run(a):
             raise
         print("vendor pre-flight fallback: " + str(ex), file=sys.stderr)
         return 3
-    why = v.preflight(a.cli, a.model, a.effort, wt)
+    why = v.preflight(a.cli, a.model, a.effort, wt) or redesign_stands(wt) or parked_stands(wt)
     if why:
         if not a.preflight:
             raise ForNow("the vendor pre-flight changed since it passed: " + why)
@@ -90,6 +1046,8 @@ def run(a):
     brief_text = brief.read_text()
     # dispatch's own test on the Claude road: the check alone, the review left to /finish
     finish_only = re.search(r"(?mi)^[ \t*>_-]*review[*_]*:[*_ \t]*finish only", brief_text)
+    docs_only = False   # judged again from the completed diff, never from the seed
+    review_started = False   # a later docs-only fix must still close this run's existing loop
     if blueprintlib.principal(blueprintlib.brief_tier(brief_text)):
         raise v.Refused("principal tiers run Claude; no vendor build")
     branch = v.git(wt, "branch", "--show-current")
@@ -117,6 +1075,9 @@ def run(a):
             raise ForNow("another session holds this worktree")
         v.common.write_owner(gd, sid, branch)
         stop_owner = threading.Event()
+        # merge_run holds the worktree's lock for its own run: the pause and the writes under one lock, as one step
+        merge_owner = {"session": sid, "pause": threading.Event(), "lock": threading.Lock()}
+        state_lock = threading.RLock()
 
         def merge_disk():
             # Keep keys another writer added (dispatch-rc end_run's `ending`):
@@ -126,26 +1087,43 @@ def run(a):
             except (OSError, ValueError):
                 disk = {}
             for k, val in disk.items():
-                if k not in state:
+                # Startup intentionally removes these launcher-owned readings.
+                # Disk backfill must not resurrect a previous run's snapshot.
+                if k not in state and k not in ("initial", "last_builder_call"):
                     state[k] = val
 
         def save_state():
-            merge_disk()
-            v.save(record, state)
+            with state_lock:
+                merge_disk()
+                v.save(record, state)
 
         def keep_owner():
             while not stop_owner.wait(30):
-                try:
-                    v.common.write_owner(gd, sid, branch)
-                except OSError:
-                    return
+                with merge_owner["lock"]:
+                    if merge_owner["pause"].is_set():
+                        continue
+                    try:
+                        v.common.write_owner(gd, sid, branch)
+                    except OSError:
+                        return
 
         owner_thread = threading.Thread(target=keep_owner, daemon=True)
         owner_thread.start()
+        dispatch_mode = ("unreadable" if state.get("mode_unread")
+                         else (os.environ.get("DISPATCH_MODE") or state.get("task_mode") or "default"))
+        state.pop("initial", None)
+        state.pop("last_builder_call", None)
+        state["overhead_cost"] = {}
+        origin_slug = None
+        with contextlib.suppress(v.Refused, OSError):
+            origin_slug = v.common.repo_slug(v.git(primary, "config", "--get", "remote.origin.url"))
         state.update(pid=os.getpid(), proc_start=v.codex._pstart(os.getpid()), turn_pid=None,
-                     branch=branch, wt=str(wt), model=a.model, effort=a.effort,
-                     mode="vendor", cli=v.CLIS[a.cli], agent=a.cli, turns=0, rounds=0,
-                     conversation=None, cost={"openai": {}, "anthropic": {"input_tokens": 0, "output_tokens": 0}},
+                     branch=branch, wt=str(wt), brief=state.get("brief") or str(brief.relative_to(wt)),
+                     review_mode="finish_only" if finish_only else "build", docs_lane=None, dispatch_mode=dispatch_mode,
+                     model=a.model, effort=a.effort,
+                     origin_slug=origin_slug,
+                     mode="vendor", cli=v.CLIS[a.cli], agent=a.cli, turns=0, rounds=0, launcher_commits=0,
+                     conversation=None, completed_turn=0, cost={"openai": {}, "anthropic": {"input_tokens": 0, "output_tokens": 0}},
                      started=int(time.time()))
         save_state()
         # Keep the decision relay and ship across checks and --next, while
@@ -153,9 +1131,14 @@ def run(a):
         routing = {"DISPATCH_SKIPPER", "DISPATCH_MANAGER", "DISPATCH_SKIPPER_ACCOUNT",
                    "DISPATCH_MANAGER_ACCOUNT", "DISPATCH_SHIP", "DISPATCH_PLAN",
                    "DISPATCH_PLAN_SPACE", "DISPATCH_SKIPPER_HOST", "DISPATCH_MANAGER_HOST",
-                   "DISPATCH_TASK", "DISPATCH_MODE"}
+                   "DISPATCH_TASK", "DISPATCH_MODE",
+                   # typed-send's marks: a typed fallback chain's next step keeps the deaf rule, a sent
+                   # ship's block keeps its scope skipper (ask's stand_in closes the file road)
+                   "DISPATCH_SKIPPER_TYPED", "DISPATCH_SKIPPER_SCOPE",
+                   "DISPATCH_SHIP_DOC"}   # a ship step's marker, for its own --next (ship-queue)
         env = {k: val for k, val in os.environ.items() if not k.startswith("DISPATCH_") or k in routing}
         env.update(REGATTA_UNATTENDED="vendor-build", CLAUDE_UNATTENDED="vendor-build",
+                   REGATTA_BUILD_AGENT=a.cli,
                    CLAUDE_CODE_SESSION_ID=sid, DISPATCH_DEPTH=str(state.get("depth") or 0),
                    DISPATCH_REPO=state["repo"], CHECK_HOST=v.common.host_name())
         br = str(v.HERE / "build-review")
@@ -168,37 +1151,368 @@ def run(a):
             return left
 
         def br_call(*args):
-            r = subprocess.run([sys.executable, br, *args], env=env, capture_output=True, text=True)
-            if r.returncode:
-                raise v.Refused("build-review %s: %s" % (args[0], r.stderr.strip() or r.stdout.strip()))
-            return r.stdout.strip()
+            # Preparation and the round ref write commits too. Keep the same
+            # fallback as commit_dirty, without changing the repo's Git config
+            # or replacing an explicit author/committer environment.
+            call_env = dict(env)
+            name, addr = vendor_identity(a.cli)
+            for key, value, fields in (("user.name", name, ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")),
+                                       ("user.email", addr, ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"))):
+                if subprocess.run(["git", "-C", str(wt), "config", key], env=env,
+                                  capture_output=True).returncode:
+                    for field in fields:
+                        call_env.setdefault(field, value)
+            if args[0] == "prepare":
+                # the launcher's stop reaches prepare as SIGTERM, never subprocess.run's SIGKILL, so its rollback and
+                # finishing marker run (run_stoppable); the other verbs keep subprocess.run, which their cases stand in for
+                rc, out, err = run_stoppable([sys.executable, br, *args], call_env)
+            else:
+                r = subprocess.run([sys.executable, br, *args], env=call_env, capture_output=True, text=True)
+                rc, out, err = r.returncode, r.stdout, r.stderr
+            if args[0] == "round" and rc in (0, 5, 6):
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    state["last_round"] = last_round_line(wt, branch)
+            if rc in (5, 6) and args[0] == "round":
+                # an armed divergence rule: the round is recorded and the loop stops on a Redesign? question, never a
+                # refusal (rabbit-holes S2; until then a vendor build ended `failed` on it). Exit 6, D11-B's land and
+                # split (S8), takes the same road here: this launcher marks no step and writes no split, so the owner
+                # judges a vendor build's split (`redesign` writes the item for any armed hit, `end` takes diverging)
+                raise Diverging(out.strip())
+            if rc:
+                error = v.Held if args[0] == "prepare" else v.Refused
+                raise error("build-review %s: %s" % (args[0], err.strip() or out.strip()))
+            return out.strip()
 
+        def recorded_grant(found):
+            """The last recorded round's grant count, as build-review's `end` judges a clean end (grant_count); the
+            verifier's `found` where the record does not read."""
+            with contextlib.suppress(Exception):
+                d = json.loads(br_call("show", str(wt)))
+                r = (d.get("rounds") or [])[-1]
+                mod = common.load_source("run_vendor_build_review", br)
+                return mod.grant_count(str(wt), r, d.get("repo"), "build")
+            return found
+
+        # The turn's callbacks and the checkpoint watcher write and dump STATE from their own threads: every write
+        # and its save under state_lock ("dictionary changed size during iteration" killed one or the other)
         def pid(p):
-            state.update(turn_pid=p)
+            started = v.codex._pstart(p)
+            with state_lock:
+                state.update(turn_pid=p, turn_proc_start=started)
+                save_state()
+
+        def redesign_road():
+            """The question's road on an exit 5 (rabbit-holes S2), as dispatch's build prompt has a Claude build take it:
+            the Redesign? D-item from the round ref's evidence (no Recommended line: the owner's, D1-A), committed and
+            pushed, the record ended diverging, the item relayed by helm's ask; never a repeated round. (outcome, why)."""
+            out = br_call("redesign", str(wt)).split()
+            item, doc = out[0], wt / out[1]
+            if out[2:3] == ["answered"]:
+                # the hit's item was answered already (a hit the pre-flight did not see): a Claude run acts on it
+                state["redesign"] = {"item": item, "doc": str(out[1]), "answered": True}
+                save_state()
+                return "held", "%s in %s is answered: a Claude run acts on it (build-review answer)" % (item, out[1])
+            push()
+            br_call("end", str(wt), "--outcome", "diverging", "--why", "%s redesign" % item)
+            ask = Path(v.common.tool("ask") or v.HERE.parent.parent / "helm" / "bin" / "ask")
+            r = subprocess.run([sys.executable, str(ask), "relay", str(doc), item], env=env, cwd=str(wt),
+                               capture_output=True, text=True)
+            said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+            for line in said:
+                print("== vendor redesign: %s" % line)
+            last = said[-1].strip() if said else ""
+            # `ask relay` exits 0 with no skipper too (its WAITING line): only a RELAYED line says someone has the
+            # question, which helm's stalls read before skipping the card (S2's build review, round 4)
+            relayed = r.returncode == 0 and any("RELAYED TO " in l for l in said)
+            state["redesign"] = {"item": item, "doc": str(out[1]), "relay_exit": r.returncode, "relayed": relayed,
+                                 "line": last}
             save_state()
+            return "held", "%s redesign in %s: %s" % (item, out[1], last or "the relay printed nothing (exit %d)" % r.returncode)
+
+        cost_phase = "initial_build"
 
         def usage(cost):
-            v.add_cost(state["cost"], cost)
-            save_state()
+            with state_lock:
+                v.add_cost(state["cost"], cost)
+                v.add_cost(state.setdefault("overhead_cost", {}).setdefault(cost_phase, {}), cost)
+                save_state()
 
         def thread(t):
-            state["conversation"] = t
+            with state_lock:
+                state["conversation"] = t
+                save_state()
+
+        def dirty_files():
+            r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt),
+                                "status", "--porcelain=v1", "-z", "-uall"], capture_output=True)
+            if r.returncode:
+                raise v.Refused("git status failed: " + r.stderr.decode("utf-8", "replace").strip()[-800:])
+            if not r.stdout:
+                return []
+            parts = r.stdout.split(b"\0")
+            paths, i = [], 0
+            while i < len(parts) and parts[i]:
+                entry = parts[i]
+                xy, rel = entry[:2].decode("ascii", "replace"), os.fsdecode(entry[3:])
+                if "U" in xy or xy in ("DD", "AA"):
+                    raise v.Refused("builder left unmerged paths: " + rel)
+                paths.append(rel)
+                i += 2 if xy[:1] in ("R", "C") else 1
+            return paths
+
+        def commit_dirty():
+            # Never stage, commit, or leave committed a path the vendor fence closes (.codex/, .gemini/, leave_paths).
+            v.fence(wt, a.cli, a.origin, paths=True)
+            paths = dirty_files()
+            if not paths:
+                return
+            for rel in paths:
+                p = wt / rel
+                if p.is_file() and not p.is_symlink():
+                    try:
+                        data = p.read_bytes()
+                    except OSError as ex:
+                        raise v.Refused("cannot read %s: %s" % (rel, ex)) from ex
+                    if CONFLICT_RE.search(data):
+                        raise v.Refused("builder left conflict markers in " + rel)
+            v.git(wt, "add", "-A")
+            try:
+                v.fence(wt, a.cli, a.origin, paths=True)
+            except BaseException:
+                with contextlib.suppress(v.Refused):
+                    v.git(wt, "reset")
+                raise
+            if not v.git(wt, "diff", "--cached", "--name-only"):
+                return
+            name, addr = vendor_identity(a.cli)
+            msg = ("%s: %s turn %d \u2014 committed by the launcher\n\n"
+                   "The builder's sandbox could not write the worktree's git folder, "
+                   "so the launcher committed the turn's changes.\n\n"
+                   "Co-Authored-By: %s <%s>" % (state["topic"], a.cli, state["turns"], name, addr))
+            v.git(wt, *identity_args(wt, a.cli), "commit", "-m", msg)
+            state["launcher_commits"] += 1
             save_state()
+
+        def record_efforts(rnd, review):
+            """The run record keeps each review turn's effort as planned and as run (an agy turn runs at most its
+            model name's level: `xhigh planned, high run`), so no receipt read from it claims an effort not run."""
+            state.setdefault("review_efforts", {})[str(rnd)] = {
+                "cli": review.get("cli"), "model": review.get("model"), "turns": review.get("efforts") or {}}
+            save_state()
+
+        def effort_note(review):
+            """The round record's note where a turn ran below its plan: `efforts: reviewer xhigh planned, high run`."""
+            lowered = ["%s %s planned, %s run" % (role, e["planned"], e["run"])
+                       for role, e in (review.get("efforts") or {}).items() if e["planned"] != e["run"]]
+            return ["efforts: " + " / ".join(lowered)] if lowered else []
+
+        def model_turn(prompt):
+            ident = v.limits_gate(a.cli, wt)
+            state["turns"] += 1
+            with checkpoints.during_turn():
+                try:
+                    result = v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort,
+                                    conversation=state["conversation"], origin=a.origin, on_pid=pid,
+                                    on_usage=usage, on_thread=thread, timeout=remaining, home=home,
+                                    _identity=ident)
+                except subprocess.TimeoutExpired as ex:
+                    ex.turn_cap = True   # the turn's own cap: the end reads it as the time cap, never a git timeout
+                    raise
+            state["last_builder_call"] = int(time.time())
+            # `effort` is the one asked for (the arm's); `effort_run` the one the turn was sent, which an agy model's
+            # name caps (argon-high runs high, whatever is asked)
+            state.update(conversation=result["conversation"], last_answer=result["last_answer"],
+                         turn_pid=None, completed_turn=state["turns"], effort_run=result.get("effort") or a.effort)
+            save_state()
+            return result
+
+        def discard_continuation(key):
+            """A failed continuation undone back to the head pushed after its first turn (`continued[key].pushed`): a
+            moved tip kept as refs/vendor-continued/<topic>-<session>-t<turn> and the branch moved back with update-ref,
+            which takes no index lock (a stale lock fails a reset, never the move: keep_back's road), then the tree reset
+            and cleaned, a nested repo included, never ignored files. Each git step may fail on its own, so the result is
+            proven after: HEAD the pushed head and the tree clean, else a hold that pushes nothing (no_push), as nothing
+            of what is left may reach origin as the first turn's work (the fix round's review)."""
+            rec = state["continued"][key]
+            pushed = rec.get("pushed")
+            # Half-finished work is recoverable off-branch before any reset or clean.
+            # A refused snapshot leaves the worktree intact for inspection.
+            # A fresh commit, so its Reason line marks it never-restorable to another host too; its receipt is marked
+            # before the reset, and a clean end (or rescue) retires it from the side ref under a recovery ref
+            try:
+                saved = checkpoints.snapshot("cut continuation", fresh=True)
+                if saved:
+                    rec["snapshot"] = checkpoints.discarded(saved)
+                    save_state()
+            except v.Tainted:
+                raise
+            except (v.Refused, OSError, subprocess.SubprocessError) as ex:
+                if str(ex).startswith("launcher stopped by signal"):
+                    raise   # a stop stays a stop, never a hold (quiet()'s rule)
+                held = v.Held("continuation kept in the worktree: its snapshot failed: " + str(ex))
+                held.no_push = True
+                raise held from ex
+
+            def quiet(*args):
+                """v.git, its refusal dropped (the proof below judges what is left), but never a stop: main's signal
+                handler raises the launcher's stop as a Refused, which ends the run as a stop (round 1's review)."""
+                try:
+                    return v.git(wt, *args)
+                except v.Refused as ex:
+                    if str(ex).startswith("launcher stopped by signal"):
+                        raise
+                    return None
+
+            head = quiet("rev-parse", "HEAD")
+            if pushed and head and head != pushed:
+                kept = "refs/vendor-continued/%s-%s-t%d" % (state["topic"], str(sid)[:8], state["turns"])
+                if quiet("update-ref", kept, head) is not None:
+                    rec["kept"] = kept
+                quiet("update-ref", "refs/heads/" + branch, pushed, head)
+            st = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "status", "--porcelain", "-uall"],
+                                capture_output=True)
+            quiet("reset", "-q", "--hard", pushed or "HEAD")
+            quiet("clean", "-ffdq")
+            if rec.get("kept") or st.returncode or st.stdout:
+                rec["discarded"] = True
+            left = None
+            try:
+                now = v.git(wt, "rev-parse", "HEAD")
+                if pushed and now != pushed:
+                    left = "HEAD is %s, not the pushed %s" % (now[:12], pushed[:12])
+                else:
+                    # unstripped, so the first entry's leading status column keeps its path whole (v.git strips)
+                    dirt = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "status", "--porcelain",
+                                           "-uall"], capture_output=True, text=True, errors="replace")
+                    if dirt.returncode:
+                        left = "git status failed: " + dirt.stderr.strip()[-300:]
+                    elif dirt.stdout.strip():
+                        left = "the tree still holds " + ", ".join(l[3:] for l in dirt.stdout.splitlines()[:5])
+            except v.Refused as ex:
+                if str(ex).startswith("launcher stopped by signal"):
+                    raise
+                left = str(ex)[:300]
+            if left:
+                rec["undone"] = False
+                save_state()
+                held = v.Held("a failed continuation could not be undone (%s)%s: nothing is pushed; a person resets the "
+                              "worktree to %s" % (left, "; its commit kept as " + rec["kept"] if rec.get("kept") else "",
+                                                  (pushed or "the pushed head")[:12]))
+                held.no_push = True
+                raise held
 
         def build_turn(prompt):
-            state["turns"] += 1
-            result = v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort,
-                            conversation=state["conversation"], origin=a.origin, on_pid=pid,
-                            on_usage=usage, on_thread=thread, timeout=remaining, home=home)
-            state.update(conversation=result["conversation"], last_answer=result["last_answer"],
-                         turn_pid=None)
-            save_state()
-            # before push(), which refuses a dirty tree: a D-item left uncommitted is still a hold (the except pushes)
-            if HOLD_RE.match(([l for l in result["last_answer"].splitlines() if l.strip()] or [""])[-1]):
+            result = model_turn(prompt)
+            # a turn that ended on its own background work: continued once, in this conversation (vendor-foreground;
+            # FOREGROUND's header). Keyed by the prompted turn, one per round's prompt, never by `rounds`, which the
+            # docs lane's reset repeats. Its work is committed and pushed first, as a finished turn's is, and a
+            # continuation the limits or the vendor refuse leaves the first turn judged as before, its own uncommitted
+            # edits discarded back to that pushed head: a continuation costs a turn, never the run. The time cap ends
+            # the run, as a cut turn does on main. Its own answer, waiting again or held, is judged as before
+            state["prompted"] = (state.get("prompted") or 0) + 1
+            wait = own_wait(result["last_answer"], result.get("running"))
+            key = str(state["prompted"])
+            if wait and key not in (state.get("continued") or {}):
+                rnd = state.get("rounds") or 0
+                state.setdefault("continued", {})[key] = {"round": rnd, "turn": state["turns"],
+                                                          "shape": wait[0], "signal": wait[1]}
+                save_state()
+                print("== vendor continue: round %d, turn %d ended on its own work (%s%s)"
+                      % (rnd, state["turns"], wait[0], "; " + wait[1] if wait[1] else ""))
+                # the first turn's work committed and pushed as a finished turn's is; a refusal there (conflict
+                # markers, a push blip) sends no continuation, and the first turn is judged below as on main, where a
+                # held answer swallows that refusal and holds (round 2's review)
+                try:
+                    commit_dirty()
+                    push()
+                    checkpoints.completed()
+                    # the head a failed continuation goes back to: an agy turn may commit (it holds the git dirs)
+                    state["continued"][key]["pushed"] = v.git(wt, "rev-parse", "HEAD")
+                    save_state()
+                    before = None
+                except v.Held:
+                    raise
+                except v.Refused as ex:
+                    if str(ex).startswith("launcher stopped by signal"):
+                        raise
+                    before = ex
+                    state["continued"][key]["failed"] = "not continued: " + str(ex)[:300]
+                    save_state()
+                    print("== vendor continue: not continued (%s); judging the first turn" % str(ex)[:200])
+                if before is None:
+                    try:
+                        result = model_turn(CONTINUE_LINE)
+                    except v.Tainted:
+                        raise
+                    except (v.Refused, subprocess.TimeoutExpired) as ex:   # codex's time cap is TimeoutExpired
+                        if str(ex).startswith("launcher stopped by signal"):
+                            raise
+                        # the time cap ends the run as a cut turn does on main: the end handler pushes committed work
+                        # only, so a continuation's half-done edits are never committed as the first turn's (round 2's
+                        # review), while a commit an agy continuation made itself is pushed, as a cut agy turn's is on
+                        # main; a vendor or limits refusal before the cap judges the first turn
+                        if isinstance(ex, subprocess.TimeoutExpired) or deadline - time.monotonic() <= 0:
+                            raise
+                        state["turn_pid"] = None
+                        state["continued"][key]["failed"] = str(ex)[:300]
+                        # what the cut continuation half-wrote is never committed as the first turn's work: main never
+                        # commits a failed turn's edits (round 2's second review). Back to the head pushed after the
+                        # first turn, whatever the continuation did: an agy one may have committed (its git dirs), so a
+                        # moved tip is kept under a ref, as keep_back keeps a merge run's, and moved off the branch; the
+                        # reset comes before dirty_files, which refuses an unmerged path; `-ff` removes a nested repo
+                        # the continuation made, which commit_dirty would commit as a gitlink (the fix round)
+                        discard_continuation(key)
+                        save_state()
+                        print("== vendor continue: the continuation did not run to its end (%s); judging the first turn"
+                              % str(ex)[:200])
+            # before push(), which refuses a dirty tree: a D-item left uncommitted is still a hold, which the
+            # launcher commits for the builder where its sandbox could not (main's vendor-road fixes)
+            if held_by(result["last_answer"]):
+                try:
+                    commit_dirty()
+                except v.Held:
+                    raise
+                except v.Refused:
+                    pass
                 raise v.Held("builder held: " + result["last_answer"][-500:])
+            commit_dirty()
             push()
+            checkpoints.completed()
+
+        def merge_turn(prompt, seconds, started=None):
+            """merge_run's runner on a builder row (D1-B): one fresh turn of the build's own CLI and model on the open
+            merge, its cost the build's, its conversation its own (never one the build resumes), and no build turn of
+            the arm's (`turns` counts those: a hold at the start merge stays a hold before any turn). STARTED is told
+            once its CLI runs (its pid): a refusal before that spends no merge run."""
+            ident = v.limits_gate(a.cli, wt)
+            state["merge_turns"] = (state.get("merge_turns") or 0) + 1
+            save_state()
+            try:
+                # spent once the model has the merge: codex takes its prompt as it starts (its pid); agy is sent it only
+                # after its init event, and its "nothing sent" refusals (no init, a sign-in that does not match, the
+                # Linux sandbox) come before that, so its start is the thread, told just before the send
+                agy_road = a.cli == "antigravity"
+
+                def on_pid(n):
+                    if started and not agy_road:
+                        started()
+                    pid(n)
+
+                def on_thread(t):
+                    if started and agy_road:
+                        started()
+                return v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort, conversation=None, origin=a.origin,
+                              on_pid=on_pid, on_thread=on_thread, on_usage=usage, timeout=seconds, home=home,
+                              _identity=ident)
+            finally:
+                state["turn_pid"] = None
+                save_state()
 
         def push():
+            left = merge_left(wt)
+            if left:
+                raise v.Refused("not pushing: a merge run was left alive in this worktree (%s)" % left)
+            v.fence(wt, a.cli, a.origin, paths=True)
             # Explicit ref: pre-push judges this same branch; never force.
             v.git(wt, "push", "origin", "HEAD:refs/heads/" + branch)
             if v.git(wt, "status", "--porcelain"):
@@ -214,12 +1528,21 @@ def run(a):
         def check_failures():
             """The failing commands and their logs' tails, for the fix turn: the logs sit where the builder's profile
             refuses it, and a check-only failure has no verdict text to carry."""
-            lines, k = [], 0
+            lines, k, ci = [], 0, 0
             for line in summary():
                 m = re.match(r"\S+ rc=(\d+) \d+s ", line)
-                if line.startswith("INTERRUPTED"):
+                if line.startswith(("INTERRUPTED", "FAILED")):
                     lines.append(line)
                 if not m:
+                    continue
+                if line[m.end():].startswith("CI "):
+                    # check's CI road (a build's check takes the PR's CI since check-ci-every-repo): the n-th
+                    # failing context's log is ci-<n>.log, the failed jobs' text check_ci.py fetched
+                    if m.group(1) != "0":
+                        ci += 1
+                        lines.append(line)
+                        for log in sorted(checks[-1].glob("ci-%02d.log" % ci)):
+                            lines += log.read_text(errors="replace").splitlines()[-60:]
                     continue
                 ran = " — this Mac has no " not in line   # bin/check gives that line no log
                 k += ran
@@ -229,16 +1552,116 @@ def run(a):
                         lines += log.read_text(errors="replace").splitlines()[-30:]
             return "\nThe check failed:\n" + ("\n".join(lines)[-12000:] or "(it left no summary)") + "\n"
 
+        # ship-queue: a step `dispatch --ship` queued gets dispatch's note for it (carry notes in and out, no next
+        # brief: its later steps wait on the queue already) in place of the next-step sentence
+        ship_note = os.environ.get("DISPATCH_SHIP_NOTE", "").strip()
+        closing_prompt = (
+            (ship_note + " " if ship_note else
+             "If a next step is needed, write its brief "
+             "and name it in your final answer; the launcher schedules it after a clean end. ")
+            + "When this is the last step and nothing is open, end your final answer with exactly: "
+            + v.common.HANDOVER_LINE
+        )
+
         def fix_turn(text):
             v.fence(wt, a.cli, a.origin, text)
             build_turn("Fix only the confirmed WRONG S1/S2 findings below, and any failing check shown below; "
-                       "commit the fixes. The launcher's network and review rules still hold.\n" + text)
+                       "commit the fixes (or leave them in the worktree if your sandbox refuses git writes). "
+                       "The launcher's network, step-stamp and review rules still hold. "
+                       + FOREGROUND + closing_prompt + "\n" + text)
 
-        def check():
+        prepared = False
+
+        def prepare():
+            nonlocal prepared
+            mod = common.load_source("run_vendor_build_review", br)
+            if mod.in_place(wt, primary, "origin/" + main):
+                return   # in_place keeps its checks and whole review, with no curation
+            # main merged first, by the start merge's road (planmerge, then one merge run): the curated commit then
+            # forks from the main it is rebased onto, so a main that moved with a conflict during the build or under a
+            # round's check (MainMoved) is settled as main's launcher settles it, never held as a rebase conflict (the
+            # D6-B round's review; the Claude road's prompt merges main before prepare too). Wrapped as check_once's
+            # merge road is: a fetch blip, a merge run that could not start (MergeWait) or the fence holds, never a
+            # `failed` build charged to the arm; a stop stays a stop (the D6-B round's review, round 2)
+            try:
+                merge_main()
+            except v.Refused as ex:
+                if isinstance(ex, v.Held) or str(ex).startswith("launcher stopped"):
+                    raise   # a hold (a merge run's own MergeHeld included) holds as it is; a stop stays a stop
+                out = v.Held("held: the preparation could not merge main; %s" % ex)
+                out.no_push = getattr(ex, "no_push", False)   # a merge run that may still run: nothing pushed
+                raise out
+            name, addr = vendor_identity(a.cli)
+            message = record.parent / (record.stem + ".message")
+            paths = v.git(wt, "diff", "--name-only", "origin/" + main + "...HEAD").splitlines()
+            modules = sorted({p.split("/")[1] for p in paths if p.startswith("modules/") and len(p.split("/")) > 2})
+            subject = "%s: %s" % (", ".join(modules) or "Build", state["topic"])
+            # the curated commit lands on main as it is (finish keeps a retained preparation), so its body says what
+            # the build did: the brief's task and the builder's own commit subjects, never a fixed placeholder
+            # (overhead-s7's build review, round 1)
+            # the dispatched brief's text (a builder may have rewritten the file for the next step: round 2)
+            intent = brief_text or (state.get("preparation") or {}).get("intent") or ""
+            task = next((l.split(":", 1)[1].strip() for l in intent.splitlines() if l.startswith("Task:")), "") or next(
+                (l.strip() for l in intent.splitlines()
+                 if l.strip() and not l.startswith("#") and not re.match(r"^[A-Za-z][\w -]*:\s", l)), "")
+            # newest first, as git log gives them (reversed into the body below). A re-preparation's history holds the
+            # earlier curated commit (its subject this one's, or the preparation's own tip): its `- ` lines are that
+            # build's subjects, carried rather than dropped (the landing review's S3)
+            done = []
+            curated = (state.get("preparation") or {}).get("tip")
+            for rec in v.git(wt, "log", "--no-merges", "--format=%H%x00%s%x00%b%x1e", "origin/" + main + "..HEAD").split("\x1e"):
+                sha, _, rest = rec.strip("\n").partition("\x00")
+                s_, _, b_ = rest.partition("\x00")
+                if not sha:
+                    continue
+                if s_ == subject or sha == curated:
+                    done += [l[2:].strip() for l in reversed(b_.splitlines()) if l.startswith("- ") and l[2:].strip()]
+                elif (s_.strip() and s_ != "Docs: remove the completed build brief"
+                      and not re.search(r" turn \d+ — committed by the launcher$", s_)
+                      and not s_.startswith("Docs: restore ")):
+                    # the launcher's checkpoints and build-review's restore commits say nothing the build did (round
+                    # 2's verifier): never a line of the curated message main keeps
+                    done.append(s_)
+            hw = mod.core().tool("helloworld")
+
+            def passes(line):
+                # prepare's message scan refuses the whole message for one sha, cross-repo ref or private word, and
+                # the launcher would write the same message on every retry: each line meets the scan alone first,
+                # and one it refuses stays out (round 2)
+                if not hw:
+                    return True
+                try:
+                    return subprocess.run([sys.executable, str(hw), "check-message", "--subject", subject,
+                                           "--body-file", "-", "--repo", str(wt)], input=line + "\n",
+                                          capture_output=True, text=True, timeout=60).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    return False
+            task = task if task and passes(task) else ""
+            done = [l for l in done if passes("- " + l)]
+            body = "\n\n".join(x for x in ((task or "The brief's task, built and reviewed by the vendor launcher."),
+                                           "\n".join("- " + l for l in reversed(done))) if x)
+            message.write_text("%s\n\n%s\n\nCo-Authored-By: %s <%s>\n" % (subject, body, name, addr))
+            args = ["prepare", str(wt), "--base", "origin/" + main, "--message-file", str(message)]
+            # An explicitly rewritten next brief stays on the branch for --next.
+            if brief.exists() and not (brief.name in (state.get("last_answer") or "") and
+                    v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt))) != env.get("DISPATCH_BRIEF")):
+                args += ["--brief", str(brief)]
+            else:
+                # no brief named: one at the receipt's path that differs from the intent is this road's rewritten next
+                # brief, kept for --next, never taken off as this build's intent (D3-A)
+                args += ["--keep-brief"]
+            state["preparation"] = json.loads(br_call(*args))
+            prepared = True
+            save_state()
+
+        def check_once(merged=0):
             exe = os.environ.get("VENDOR_CHECK") or str(v.HERE / "check")
             checks.append(record.parent / ("%s.check-%d" % (record.stem, len(checks) + 1)))
             for attempt in (1, 2):
-                p = subprocess.Popen([exe, str(wt), "--builder", "--out", str(checks[-1])], env=env, start_new_session=True)
+                args = [exe, str(wt), "--builder", "--out", str(checks[-1])]
+                if prepared:
+                    args.append("--ci-no-merge")
+                p = subprocess.Popen(args, env=env, start_new_session=True)
                 try:
                     rc = p.wait(timeout=remaining())
                 except BaseException:
@@ -251,7 +1674,11 @@ def run(a):
                     raise
                 # a refusal of the load the slots exist for (ps under fork pressure, a slot folder not made) passes
                 # on a re-run a little later: one wait, then it is read as any other refusal
-                if rc == 2 and attempt == 1 and any(w in " ".join(summary()) for w in CHECK_FOR_NOW):
+                # 75 (EX_TEMPFAIL, since the CI road took --builder): CI could not answer and this host has no room
+                # for the local line; nothing ran, so it is no red check and no fix turn answers it. One wait too.
+                if rc == 75 and (summary() or [""])[-1].startswith("PENDING"):
+                    raise CheckPending(summary()[-1])
+                if rc in (2, 75) and attempt == 1 and (rc == 75 or any(w in " ".join(summary()) for w in CHECK_FOR_NOW)):
                     time.sleep(CHECK_RETRY_S)
                     continue
                 break
@@ -259,141 +1686,483 @@ def run(a):
             # command only this branch's line names is left for /finish to run, as the Claude road's prompt says.
             if rc == 2:
                 raise v.Held("the check refused: " + " ".join(summary()[-1:]))
+            if rc == 75:
+                raise v.Held("the check could not run: " + " ".join(summary()[-1:]))
+            # check's CI road merges a moved main and waits on the PR's head: a conflict there, or a head moved under
+            # it, is no red tree a fix turn can answer (the prompt forbids merging). A conflict takes the start
+            # merge's road (merge_main: a merge run, then the check again on the merged tip); a head moved holds
+            last = (summary() or [""])[-1]
+            if rc == 1 and last.startswith("FAILED main moved;"):
+                raise MainMoved(last)
+            # (a prepared tree's check runs --ci-no-merge and is prepared again on MainMoved, never merged here)
+            # Twice at most: a check that still meets a conflict its launcher's own merge did not (main moving under
+            # both, a check that reads another main) holds as before rather than loop
+            if rc == 1 and last.startswith("FAILED merge of origin/main conflicted") and merged < 2 and not prepared:
+                try:
+                    merge_main()
+                except v.Refused as ex:
+                    # a fetch blip, a lock, the time cap: this road held on main, and holds still; a stop stays a stop
+                    if isinstance(ex, v.Held) and not isinstance(ex, MergeHeld) or str(ex).startswith("launcher stopped"):
+                        raise
+                    out = v.Held("held: the check could not judge this tree (%s); %s" % (last[:200], ex))
+                    out.no_push = getattr(ex, "no_push", False)   # a merge run that may still run: nothing pushed
+                    raise out
+                return check_once(merged + 1)
+            if rc == 1 and last.startswith(("FAILED merge of origin/main", "FAILED CI head moved")):
+                raise v.Held("held: the check could not judge this tree; a person or a Claude build resolves it (%s)"
+                             % last[:300])
             return rc in (0, 3)
 
-        outcome, exit_code, why = "failed", 1, "launcher failed"
-        base_tip = None
-        main = v.main_name(wt)   # the main checkout's workflow.json, as dispatch's after_merge reads it
-        try:
-            home = homes.enter_context(v.vendor_home(a.cli, wt))
+        def check():
+            for attempt in (1, 2):
+                try:
+                    return check_once()
+                except MainMoved as ex:
+                    if not prepared or attempt == 2:
+                        raise v.Held("the prepared base kept moving; no builder repair requested: %s" % ex)
+                    prepare()
+
+        def merge_main():
+            """Merge the fetched origin main into the branch. A conflict confined to keel plan headers is settled by
+            keel's own rule (planmerge, plan-header-merge); any other goes to one merge run (merge_run, merge-hold-heal),
+            which settles it or raises MergeHeld with its reason; then keel recounts the merged plan headers. The tree
+            is never left mid-merge."""
             v.git(wt, "fetch", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
+            before_merge = v.git(wt, "rev-parse", "HEAD")
+            merging = v.git(wt, "rev-parse", "origin/" + main)   # the sha merged, read once: a fetch may move the name
+            left = merge_left(wt)
+            if left:
+                raise v.Held("held: a merge run was left alive in this worktree (%s): a person ends that session, "
+                             "resets the worktree and removes the mark" % left)
+            if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                              capture_output=True).returncode == 0:
+                # a merge open before this one is no merge of ours to abort: a merge run whose session `dispatch --end`
+                # could not end leaves its merge open, and may still be working in it (merge_run's time-out hold)
+                raise v.Held("held: a merge is already open in this worktree (a merge run that may still run left "
+                             "it): a person ends that session and resets the worktree")
             try:
-                v.git(wt, "merge", "--no-edit", "origin/" + main)
-            except v.Refused:
-                # Never leave the tree mid-merge: every later fire's --ff-only would fail on it.
-                conflicts = v.git(wt, "diff", "--name-only", "--diff-filter=U")
-                with contextlib.suppress(v.Refused):
-                    v.git(wt, "merge", "--abort")
-                if not conflicts:
-                    raise   # a lock, an untracked file: no conflict, so the fetch's road, a wait
-                raise v.Held("held: origin/%s does not merge cleanly into %s; a person or a Claude "
-                             "build resolves it (%s)" % (main, branch, conflicts[:300].replace("\n", ", ")))
-            # Main may introduce a protected path after the initial pre-flight scan.
+                git_id(wt, a.cli, "merge", "--no-edit", merging)   # the sha read above, the merge run's tip
+            except v.Refused as refused:
+                # Read before settle stages them: a commit refused after it still holds, naming the files
+                # (the landing's review), never the fetch's wait. NUL-separated: a quoted name is no path
+                try:
+                    conflicts = unmerged(wt)
+                except Exception:
+                    # never left mid-merge, a list that will not read included
+                    with contextlib.suppress(v.Refused):
+                        v.git(wt, "merge", "--abort")
+                    raise
+                try:
+                    if not planmerge.settle(wt, v.common):
+                        raise v.Refused("not a plan header conflict")
+                    # strip: MERGE_MSG's "# Conflicts:" lines never reach a settled merge's message
+                    git_id(wt, a.cli, "commit", "--no-edit", "--cleanup=strip")
+                except v.Refused:
+                    # Never leave the tree mid-merge: every later fire's --ff-only would fail on it.
+                    with contextlib.suppress(v.Refused):
+                        v.git(wt, "merge", "--abort")
+                    if not conflicts:
+                        raise refused   # a lock, an untracked file: no conflict, so the fetch's road, a wait
+                    state.setdefault("merge_runs", []).append({"at": int(time.time()),
+                                                               "files": conflicts[:20]})
+                    save_state()
+                    try:
+                        head = merge_run(wt, gd, cli=a.cli, branch=branch, main=main, tip=merging,
+                                         topic=state.get("topic") or branch,
+                                         mode=merge_mode(dispatch_mode, branch, state.get("repo")),
+                                         files=conflicts, record=record, owner=merge_owner,
+                                         timeout=remaining(), turn=merge_turn)
+                    except MergeHeld as ex:
+                        state["merge_runs"][-1].update(outcome="held", why=str(ex)[-300:])
+                        save_state()
+                        raise
+                    state["merge_runs"][-1].update(outcome="merged", head=head)
+                    save_state()
+            if not planmerge.recount(wt, v.common, before_merge, merging):
+                raise v.Held("held: merged plan headers could not be recounted")
+            # Main may introduce a protected path after the initial pre-flight scan, and a merge run wrote the tree
             v.fence(wt, a.cli, a.origin, paths=True)
+
+        outcome, exit_code, why = "failed", 1, "launcher failed"
+        tainted = False
+        base_tip = None
+        # the review record's end, once taken: a stop raised after it (the restore push) must not end it again, as a
+        # second `end --outcome held` reopens a held record and replaces its reason with the stop's (the D5-A round)
+        review_ended = False
+        main = v.main_name(wt)   # the main checkout's workflow.json, as dispatch's after_merge reads it
+        import vendorcheckpoint
+        checkpoints = None
+        checkpoint_final = False
+        try:
+            merge_drivers(wt)   # install before any restored turn captures its git trust digest
+            checkpoints = vendorcheckpoint.Checkpoints(wt, a.cli, state, save_state, lock=state_lock)
+            home = homes.enter_context(v.vendor_home(a.cli, wt))
+            restored = checkpoints.restore(discard=getattr(a, "discard_wip", False))
+            recovered = checkpoints.recovery_note()   # a snapshot kept, not restored: the builder starts from the tip
+            # a plan-header conflict settles by keel's rule, any other goes to one merge run; one neither settles holds
+            # Restored work is still uncommitted. Let the builder finish that turn first;
+            # preparation/check then merges current main through the usual road.
+            if not restored:
+                merge_main()
             # Launcher housekeeping is not a builder commit. A vendor that
-            # fails before committing still gets its separate Claude retry.
+            # fails before committing still gets its one vendor retry.
             base_tip = v.git(wt, "rev-parse", "HEAD")
             first_brief = v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt)))
             env["DISPATCH_BRIEF"] = first_brief
-            prompt = ("Build the task in the brief at %s. Read it and AGENTS.md, including its Traps, "
+            name, addr = vendor_identity(a.cli)
+            title = v.common.session_name(build_verb(v, brief), state["topic"])
+            prompt = ("%s\n\n"
+                      "Build the task in the brief at %s. Read it and AGENTS.md, including its Traps, "
                       "with your own tools before editing. Work only here on %s. You are unattended; "
                       "decide routine details; leave an unresolved decision as a committed D-item and make your last line "
-                      "start WAITING FOR, naming the doc and the D-item (only then: a finished build ends on its summary, never WAITING FOR the "
+                      "start WAITING FOR, naming the doc and the D-item (only then: a finished build ends on its summary, or on its last step with the hand-over line below; never WAITING FOR the "
                       "launcher's checks or reviews). "
                       "Commit small changes with clear module-prefixed messages and the trailer "
-                      "%s. The launcher runs checks and review rounds. "
+                      "Co-Authored-By: %s <%s> (if your sandbox refuses git writes, leave the clean edits in the worktree "
+                      "for the launcher to commit). "
+                      "When the brief names steps of a Course doc (a `Steps:` line, or a task to build S<n> of docs/<doc>.md), "
+                      "mark each one done once its suites pass \u2014 `python3 modules/keel/bin/keel step <doc> S<n> done --branch %s --stamp` \u2014 "
+                      "and include that change: a landing may not stamp, and keel's landing gate refuses a branch whose step is "
+                      "still open. %s "
+                      "Complete the wrap-up before your last response: capture learnings, add the touched modules' "
+                      "CHANGELOG lines, remove test state and settle real open items. Keep the brief for the launcher: "
+                      "it saves its intent, curates and rebases with a raw backup and an exact publication lease "
+                      "before each whole review, then runs checks and review rounds. "
                       "Never fetch, merge, rebase, push, run /finish, pr, dispatch, or start other agents. "
-                      "Leave design step stamps to the landing. If a next step is needed, write its brief "
-                      "and name it in your final answer; the launcher schedules it after a clean end." %
-                      (brief, branch, "Co-Authored-By: Codex <noreply@openai.com>" if a.cli == "codex" else
-                       "Co-Authored-By: Antigravity <noreply@google.com>"))
+                      % (title, brief.relative_to(wt), branch, name, addr, branch, BUILDER_CUT_RULE))
+            prompt += FOREGROUND
+            if a.cli in ("codex", "antigravity") and v.agybuild.renderrelay.broker_chrome(cli=a.cli):
+                # agybuild.turn and vendorlib.turn name the relay in the turn's KEEL_CHROME and CHROME (renderrelay's header); before the
+                # closing line, which stays the prompt's last
+                prompt += ("Headless Chrome cannot start inside your sandbox: run it as \"$KEEL_CHROME\" with Chrome's "
+                           "own flags (--headless=new, --window-size=W,H, --screenshot=PATH, --dump-dom) and one local "
+                           "page under this worktree or your temp folder ($TMPDIR); the launcher runs it outside the "
+                           "sandbox, with no network; keel's and helm's render cases that find Chrome through keel's chrome_path use "
+                           "it by themselves (keel.sh's cases that name the Mac's Chrome by path cannot, and are not "
+                           "yours to fix). ")
+            prompt += closing_prompt
+            if restored:
+                prompt += "\n\n" + restored
+            elif recovered:
+                prompt += "\n\n" + recovered
+            # A retry over a branch that already holds its build (the run before failed mid review loop) resumes:
+            # the turn is told the build is there, and a turn that finds nothing to add is no failure, so the
+            # loop starts at the check (vendor-end-loud's landing review: the one retry was spent on "committed nothing")
+            # Only the failed run's own commits count (its record's `built`, carried as vendor_retry_built): a later
+            # step on a branch that holds an earlier step's build is no resume (the landing review's second round)
+            # A run stopped on a usage limit after its build turn committed resumes the same way (vendor_limit_built,
+            # the queue's sticky mark: account-drain S5's landing review), with no failure to fix
+            yes = ("1", "True", "true")
+            retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
+            limit_resume = str(state.get("vendor_limit_built") or "") in yes
+            resuming = (retry_resume or limit_resume) and built_past_fork(wt, "origin/" + main)
+            if resuming and retry_resume:
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
+                           "its check and review loop. Read what the branch holds, finish what the brief still asks and "
+                           "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
+                           "check and review rounds go on from this tip.")
+            elif resuming:
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later on "
+                           "a usage limit, in its check and review loop. Read what the branch holds and finish what the "
+                           "brief still asks; commit nothing when nothing is left, and the launcher's check and review "
+                           "rounds go on from this tip.")
             if state.get("note"):
                 prompt += "\n\n" + state["note"]
+            if state.get("vendor_retry_why"):
+                prompt += "\n\nVendor retry after failed run: " + state["vendor_retry_why"]
             build_turn(prompt)
-            if v.git(wt, "rev-parse", "HEAD") == base_tip:
+            if v.git(wt, "rev-parse", "HEAD") == base_tip and not resuming and not restored:
                 raise v.Refused("the builder committed nothing: " + (state.get("last_answer") or "")[-300:])
             n = 0
-            # The configured cap can change while a check, review or fix turn runs.
-            while n < int(br_call("cap")):
+            diverged = False   # an exit 5 ended the record diverging itself: no end after the loop
+            # The configured cap can change while a check, review or fix turn runs. A pass with no review (finish
+            # only, or the docs lane) is bounded by the configured cap, never the lane's one review round: the lane
+            # caps reviews, not check repairs (S6's landing review).
+            check_only = finish_only
+            while n < int(br_call("cap", "--repo", str(wt)) if check_only else br_call("cap", str(wt))):
                 n += 1
+                if not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
+                    prepare()
                 reviewed_green = green = check()
-                if finish_only:
-                    # no review, so no build-review record: the Claude road keeps none for this brief either
+                docs_only = not json.loads(br_call("lane", str(wt)))["build_loop"]
+                check_only = finish_only or docs_only
+                if finish_only or docs_only:
+                    # A docs build starts no review, but a check fix may have left an existing loop to close.
                     if not green:
                         state["rounds"] = n
                         fix_turn(check_failures())
                         green = check()
+                        if not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
+                            docs_only = check_only = False
+                            # a check fix introduced code: it still owes its review. The docs passes before it were
+                            # check repairs, which the lane does not count against its review cap: count only the
+                            # review rounds this session's loop recorded (S6's second landing review: two docs passes
+                            # then a code fix ended `cap` with no review)
+                            shown = br_call("show", str(wt))
+                            loop_rec = json.loads(shown) if shown != "none" else None
+                            n = (len(loop_rec.get("rounds") or []) if isinstance(loop_rec, dict) and loop_rec.get("session") == sid
+                                 and loop_rec.get("branch") == branch and not loop_rec.get("ended") else 0)
+                            continue
                     if green:
                         if v.git(wt, "status", "--porcelain"):
                             raise v.Refused("check left uncommitted changes")
+                        shown = br_call("show", str(wt)) if not finish_only else "none"
+                        existing = json.loads(shown) if shown != "none" else None
+                        if (isinstance(existing, dict) and existing.get("session") == sid
+                                and existing.get("branch") == branch and existing.get("rounds")
+                                and not existing.get("ended")):
+                            review_started = True
+                            left = existing["rounds"][-1].get("left") or 0
+                            open_s1 = any(r.get("open_s1") for r in existing["rounds"])
+                            try:
+                                br_call("round", str(wt), "--found", "0", "--fixed", "0", "--left", str(left),
+                                        "--check", "green", "--note", "check repair left only docs; no further review")
+                            except Diverging:
+                                save_state()
+                                outcome, why = redesign_road()
+                                diverged = True
+                                break
+                            state["rounds"] = n
+                            if left or open_s1:
+                                outcome, why = "held", "docs-only check repair left unresolved review findings"
+                                break
+                        elif not finish_only:
+                            import vendorhandover
+                            state["docs_lane"] = vendorhandover.docs_lane(wt, v.git(wt, "rev-parse", "HEAD"))
+                            state["review_mode"] = "docs_only"
                         outcome, why, exit_code = "clean", "check clean; the review is /finish's", 0
                         break
                     continue
                 cli = v.reviewer_cli(a.cli)
+                rmodel = a.model if cli == a.cli else v.model_for(cli)
+                if cli != a.cli:
+                    state["review_model"] = rmodel
+                    save_state()
+                if "initial" not in state:
+                    # The same cut as Claude's first reviewer spawn. Snapshot
+                    # before on_usage adds any review or subsequent fix turn.
+                    state["initial"] = dict(cut=int(time.time()), rule="review-marker",
+                                            cost=json.loads(json.dumps(state["cost"])))
+                    save_state()
+                cost_phase = "review_reviewers"
                 review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-%d" % n),
-                                             base="origin/" + main, origin=a.origin, on_pid=pid, on_usage=usage, timeout=remaining)
+                                             base="origin/" + main, origin=a.origin, model=rmodel,
+                                             on_pid=pid, on_usage=usage, timeout=remaining, intent=brief_text)
+                cost_phase = "review_fixes"
                 state["turn_pid"] = None
                 state["rounds"] = n
+                record_efforts(n, review)
                 found = review["found"]
                 if review["open_s1"]:
                     outcome, why = "held", "an S1 remains unverifiable"
-                elif found or not green:
+                elif found or review.get("at_bar") or not green:
+                    # an S3 the bar counts (class-a's class A) is fixed too: `found` leaves S3s out
                     fix_turn(Path(review["verdicts"]).read_text() + ("" if green else check_failures()))
                     green = check()
-                args = ["round", str(wt), "--fixed", str(found if outcome != "held" else 0),
-                        "--check", "green" if green and reviewed_green else "red", "--reviewers", cli]
+                    docs_only = not json.loads(br_call("lane", str(wt)))["build_loop"]
+                    check_only = finish_only or docs_only
+                # the lane's last round, its review clean and only the check fixed after it: recorded green, so the
+                # build ends clean and /finish reviews the fix (S6's landing review: a red first check left a small
+                # build capped with no hand-over). Read after the fix turn so a fix that grew the diff into the full
+                # lane runs its next round instead of failing `end --outcome clean`, and only where the lane still cuts
+                # the loop below the configured cap (test_check_only_fix_at_cap_cannot_end_clean)
+                repaired_at_cap = False
+                if (green and not reviewed_green and not docs_only and outcome != "held"
+                        and not found and not review.get("at_bar")):
+                    cut = int(br_call("cap", str(wt)))
+                    # the lane's own cap against the configured one, never the granted cap a rule continue raised (S8's
+                    # landing review: a small lane's repaired round ended cap after a continue)
+                    repaired_at_cap = n >= cut and int(br_call("cap", "--lane", str(wt))) < int(br_call("cap", "--repo", str(wt)))
+                args = ["round", str(wt), "--fixed", str(max(found, review.get("at_bar") or 0) if outcome != "held" else 0),
+                        "--check", "green" if green and (reviewed_green or docs_only or repaired_at_cap) else "red",
+                        "--reviewers", cli]
                 notes = ["UNRUN by this check, /finish runs it: " + l[6:] for l in summary() if l.startswith("UNRUN ")]
+                notes += effort_note(review)
                 if not reviewed_green and green:
-                    notes.append("check fixed; the changed tree awaits its next review")
+                    notes.append("check fixed; only docs remain" if docs_only
+                                 else "check fixed after the review; /finish reviews the fix" if repaired_at_cap
+                                 else "check fixed; the changed tree awaits its next review")
                 if notes:
                     args += ["--note", "; ".join(notes)]
                 args += ["--verdicts", review["verdicts"]] if review["raised"] else ["--found", "0"]
-                br_call(*args)
+                try:
+                    br_call(*args)
+                except Diverging:
+                    save_state()
+                    outcome, why = redesign_road()
+                    diverged = True
+                    break
+                review_started = True
                 save_state()
                 if outcome == "held":
                     break
-                if not found and green and reviewed_green:
+                # the bar (build-review's BAR_KEY), as the round just recorded judged it (its own read of the live key,
+                # and of whether the fixes' road is open: below_road), never this loop's earlier read: confirmed
+                # findings below it are fixed in passing and grant no round
+                if not recorded_grant(found) and green and (reviewed_green or docs_only or repaired_at_cap):
                     if v.git(wt, "status", "--porcelain"):
                         raise v.Refused("check left uncommitted changes")
                     outcome, why, exit_code = "clean", "review and check clean", 0
                     break
             else:
                 outcome, why = "cap", "build-review round cap"
-            if not finish_only:
+                # the narrow round past the cap (build-review's header; the owner's pick of 2026-11-08): the capped
+                # round's findings all fixed and its check green, one more review reads that fix alone; clean ends the
+                # loop clean, a finding keeps the cap. `narrow` answers 0 granted, 3 none; any other exit is no grant
+                grant = None
+                if not finish_only and not docs_only:
+                    nr = subprocess.run([sys.executable, br, "narrow", str(wt), "--json"], env=env,
+                                        capture_output=True, text=True)
+                    with contextlib.suppress(ValueError):
+                        grant = json.loads(nr.stdout) if nr.returncode == 0 else None
+                    if not (isinstance(grant, dict) and grant.get("granted")):
+                        grant = None
+                review = None
+                if grant:
+                    cli = v.reviewer_cli(a.cli)
+                    rmodel = a.model if cli == a.cli else v.model_for(cli)
+                    if cli != a.cli:
+                        state["review_model"] = rmodel
+                        save_state()
+                    try:
+                        cost_phase = "review_reviewers"
+                        review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-narrow"),
+                                                     base="origin/" + main, origin=a.origin, model=rmodel,
+                                                     on_pid=pid, on_usage=usage, timeout=remaining, narrow=grant,
+                                                     intent=brief_text)
+                    except v.Held:   # a hold (a fence, a reviewer not ready, a tainted turn) holds as in any round
+                        raise
+                    except v.Refused as ex:   # the optional round that did not run leaves the cap as it was
+                        # a signal is a stop, never the round's own refusal: it ends as every other stop does
+                        # (`failed`, `stopped` on the end row), so trim never reads a bootout as the arm's cap
+                        if str(ex).startswith("launcher stopped by signal"):
+                            raise
+                        why = "build-review round cap; the narrow round did not run: %s" % ex
+                        state["turn_pid"] = None
+                if review:
+                    state["turn_pid"] = None
+                    state["rounds"] = n + 1
+                    state["narrow"] = {"from": grant["from"], "to": grant["to"]}
+                    record_efforts("narrow", review)
+                    args = ["round", str(wt), "--fixed", "0", "--check", "green", "--reviewers", cli,
+                            "--note", "; ".join(["narrow round over %s..%s" % (grant["from"][:9], grant["to"][:9])]
+                                                + effort_note(review))]
+                    args += ["--verdicts", review["verdicts"]] if review["raised"] else ["--found", "0"]
+                    try:
+                        br_call(*args)
+                    except Diverging:   # the narrow round is a round: an armed rule's exit 5 asks Redesign? too
+                        save_state()
+                        outcome, why = redesign_road()
+                        diverged = True
+                        review = None
+                    save_state()
+                    if not review:
+                        pass
+                    elif review["open_s1"]:
+                        outcome, why = "held", "an S1 remains unverifiable"
+                    elif not review["found"]:
+                        if v.git(wt, "status", "--porcelain"):
+                            raise v.Refused("check left uncommitted changes")
+                        outcome, why, exit_code = "clean", "review and check clean, the last a narrow round over the fix", 0
+                    else:
+                        why = "build-review round cap; the narrow round found %d real" % review["found"]
+            if not finish_only and (not docs_only or review_started) and not diverged:
                 br_call("end", str(wt), "--outcome", outcome, "--why", why)
+                review_ended = True
+                if outcome in ("held", "cap"):
+                    # end restored the dispatch brief for a later fire. A refused push keeps the outcome: falling into
+                    # the handler below made a held or capped run "failed" and lost its reason (the D5-A round's build
+                    # review); the restored brief is committed, and the next push carries it
+                    try:
+                        push()
+                    except v.Refused as ex:
+                        if str(ex).startswith("launcher stopped by signal"):
+                            raise   # a stop stays a stop (`stopped`), as the narrow round's handler keeps it
+                        why = "%s; the restored brief was not pushed: %s" % (why, ex)
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
-            why = str(ex)
+            why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
+            # a usage limit (account-drain S5, R16): `limit`, which the queue's vendor end puts back for any host with
+            # the work kept (its snapshot published first), never a park for a person or the one failure retry
+            limit = isinstance(ex, v.LimitStop)
+            if limit:
+                outcome = "limit"
+                state["limit"] = why[:300]
             exit_code = 1   # a clean end refused after the loop set 0 is no success
-            # No vendor ran yet (the launcher's fetch failed, a blip): a wait the next fire retries, never a lost
-            # build and never a Claude retry; no review record is ended, so the next fire's loop starts clean.
-            before_turn = (outcome == "failed" and not state.get("turns")
+            # No vendor ran yet (the launcher's fetch failed, a blip, a limit before the first turn): a wait the next
+            # fire retries, never a lost build and never a Claude retry; no review record is ended, so the next fire's
+            # loop starts clean.
+            before_turn = (outcome in ("failed", "limit") and not state.get("turns")
                            and not why.startswith("launcher stopped by signal") and not state.get("ending"))
             if before_turn:
                 exit_code, why = 4, "refused for now: before any vendor turn: " + why
             # a tainted turn (vendorlib.Tainted): no more git here, so no review record's end and no push
             tainted = isinstance(ex, v.Tainted)
+            state["checkpoint_unsafe"] = tainted or bool(getattr(ex, "no_push", False))
+            if checkpoints and state.get("turns") and not state["checkpoint_unsafe"]:
+                try:
+                    checkpoints.attempt("run ended: " + outcome)
+                except v.Tainted:
+                    tainted = state["checkpoint_unsafe"] = True
+                except v.Refused as stop:   # a second signal during the last save: the end is still recorded
+                    state["checkpoint_error"] = str(stop)[:500]
+                checkpoint_final = True
             with contextlib.suppress(v.Refused):
-                if not before_turn and not finish_only and not tainted:
-                    br_call("end", str(wt), "--outcome", "held", "--why", ("failed: " if outcome == "failed" else "") + why)
-            if not tainted:
+                if (not before_turn and not finish_only and (not docs_only or review_started) and not tainted
+                        and not review_ended):
+                    br_call("end", str(wt), "--outcome", "held", "--why",
+                            {"failed": "failed: ", "limit": "usage limit: "}.get(outcome, "") + why)
+            # a merge run that may still run (merge_run's no_push hold): its tree is no proven tip, so nothing is pushed
+            if not tainted and not getattr(ex, "no_push", False):
                 with contextlib.suppress(v.Refused):
                     push()
         finally:
             stop_owner.set(); owner_thread.join()
+            if checkpoints and state.get("turns") and not tainted and not state.get("checkpoint_unsafe") and not checkpoint_final:
+                try:
+                    checkpoints.attempt("run ended: " + outcome)
+                except v.Tainted:
+                    tainted = state["checkpoint_unsafe"] = True
+                except v.Refused as stop:   # a stop during the last save: the end is still recorded
+                    state["checkpoint_error"] = str(stop)[:500]
+            if not tainted and state.get("rounds") and not state.get("last_round"):
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    state["last_round"] = last_round_line(wt, branch) or state.get("last_round")
             tip = None
-            with contextlib.suppress(v.Refused, OSError):
-                tip = v.git(wt, "rev-parse", "HEAD")
+            if not tainted:
+                with contextlib.suppress(v.Refused, OSError):
+                    tip = v.git(wt, "rev-parse", "HEAD")
             state.update(ended=int(time.time()), exit=exit_code, outcome=outcome,
-                         end_reason=why, turn_pid=None, tip=tip)
-            # dispatch queues this separate run after ending the old claim;
-            # enqueueing here would collide with our still-running entry.
-            # A stop (dispatch --end, --requeue, a signal) is a person's or the queue's: no Claude retry.
+                         end_reason=why, turn_pid=None, tip=tip,
+                         built=bool(tip and base_tip and tip != base_tip))   # this run committed: a retry resumes it
+            if "initial" not in state and state.get("last_builder_call") is not None:
+                state["initial"] = dict(cut=state["last_builder_call"], rule="no-review-in-run",
+                                        cost=json.loads(json.dumps(state["cost"])))
+            # The queue releases the original entry for one retry after this
+            # claim ends. A person's or the queue's stop requests none.
             merge_disk()
             stopped = why.startswith("launcher stopped by signal") or bool(state.get("ending"))
             if state.get("ending"):
                 state["end_reason"] = state["ending"]
-            state["retry_claude"] = (outcome == "failed" and not stopped and state["turns"] > 0
-                                     and state["tip"] == base_tip)
+            if state.get("snapshot") and not state["snapshot"].get("consumed"):
+                saved_line = "snapshot " + vendorcheckpoint.label(state["snapshot"])
+                state["end_reason"] += "; " + saved_line
+                why += "; " + saved_line
+            elif state.get("checkpoint_error"):
+                why += "; snapshot unavailable: " + state["checkpoint_error"]
+                state["end_reason"] += "; snapshot unavailable: " + state["checkpoint_error"]
+            state["stopped"] = stopped   # trim counts a stop as no arm's failure (the end row carries it)
+            state["retry_claude"] = False   # kept for older readers: the vendor draw stands
+            state["retry_vendor"] = outcome == "failed" and not stopped and state["turns"] > 0
             save_state()
             arm = state.get("arm")
-            # no turn, no sample (the design's failure rule; a refusal inside v.turn counts as a turn, so the size
-            # guard stays `failed`): a blip's re-fire writes the run's own row
-            if arm and state["turns"]:
+            started = end_row_started(state["turns"], state.get("arm_step"))
+            if arm and started:
                 from types import SimpleNamespace
                 row = SimpleNamespace(repo=state["repo"], branch=branch, topic=state["topic"], session=sid,
                                       account="", queue=state.get("queue", ""), brief=state.get("brief_class", ""),
-                                      end=state)
+                                      end=state if started == "1" else None, started=started,
+                                      step=str(state.get("arm_step") or ""))
                 try:
                     why_row = v.buildercoin.write_row(arm, row)
                     if why_row:
@@ -401,7 +2170,8 @@ def run(a):
                 except Exception as ex:   # a lost row must not lose --next or the owner's release below
                     print("== vendor end: the rotation row was not written: %s" % ex)
         print("== vendor end: %s — %s" % (outcome, why))
-        # Only --next, never a landing. S5 adds the finish hand-over and readers.
+        # The shell ends this claim before calling --handover. A next step
+        # takes precedence and never also queues a finish.
         own = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-%s\.md" % re.escape(state["topic"]))
         latest = sorted(p for p in (wt / "docs/handoff").glob("*.md") if own.fullmatch(p.name))
         # A next brief is a new file, or this brief rewritten and named in the final answer:
@@ -420,7 +2190,31 @@ def run(a):
             # and a --next claimed on this host would read this ended run as live.
             fcntl.flock(lock, fcntl.LOCK_UN)
             r = subprocess.run([str(v.HERE / "dispatch"), branch, "--next", "--repo", state["repo"]], env=env)
-            if r.returncode:
+            if r.returncode == 0:
+                state["next_scheduled"] = True
+                save_state()
+            elif r.returncode == 6 and next_ready:
+                # a ship step whose vendor wrote a brief for a later step anyway (its note forbids it): that brief
+                # would hold keel's landing, and the later step waits on the queue already, so the run ends held,
+                # naming the brief, never handed over (ship-queue's landing review)
+                state["next_scheduled"] = False
+                state["launch"] = ("declined: a step of a queued ship, and %s names a later step — remove it, "
+                                   "then land the branch" % latest[-1].relative_to(wt))
+                save_state()
+                print("== vendor end: %s" % state["launch"][len("declined: "):])
+                v.common.write_owner(gd, sid, branch, handover=True)
+            elif r.returncode == 6:
+                # a step of a ship queued whole (dispatch --ship): its later steps wait on the queue already, so
+                # there is no next to schedule and this branch lands as a last step does — never "declined",
+                # which vendorhandover reads as no hand-over (ship-queue's landing review)
+                state["next_scheduled"] = False
+                save_state()
+                print("== vendor end: a step of a queued ship — its later steps wait on the queue; the landing is handed over")
+                v.common.write_owner(gd, sid, branch, handover=True)
+            else:
+                state["next_scheduled"] = False
+                state["launch"] = "declined: the next step was not scheduled (dispatch --next exit %d)" % r.returncode
+                save_state()
                 print("== vendor end: the next step was not scheduled (dispatch --next exit %d)" % r.returncode)
                 v.common.write_owner(gd, sid, branch, handover=True)
         elif outcome == "clean":
@@ -435,6 +2229,49 @@ def run(a):
         return exit_code
 
 
+def report_end(worktree, record, cli, origin=""):
+    """After the queue's end word, report a non-clean build through the lander's commenter.
+
+    No PR is created. A stop or before-turn wait remains silent. A refused
+    comment is one log line and never changes the run's recorded outcome.
+    """
+    try:
+        state = json.loads(Path(record).read_text())
+    except (OSError, ValueError) as ex:
+        print("== vendor end: no comment: %s" % str(ex).replace("\n", " "))
+        return
+    if (state.get("outcome") not in ("failed", "held", "cap") or state.get("stopped")
+            or state.get("ending") or state.get("exit") == 4 or state.get("end_reported")
+            or str(state.get("end_reason") or "").startswith("launcher stopped by signal")):
+        return
+    # Mark before the external write: an uncertain response must not post twice.
+    state["end_reported"] = True
+    try:
+        v.save(record, state)
+        report_fence(state, cli, origin)
+        lander = common.load_source("vendor_end_lander", str(v.HERE / "autofinish-run"))
+        from types import SimpleNamespace
+        tree = SimpleNamespace(branch=state["branch"], tip=state.get("tip") or "unknown", primary=state["repo"])
+        # The queue's end word writes the next move; where it never ran (no queue home, a refused word), the
+        # outcome's own move, never "retry not confirmed" for an end that asked for no retry
+        if not state.get("vendor_next"):
+            state["vendor_next"] = (
+                "retry not confirmed: no matching queue entry; inspect the run and dispatch again"
+                if state["outcome"] == "failed" and state.get("retry_vendor")
+                else VENDOR_NEXT.get(state["outcome"], "inspect the failure and dispatch again"))
+        lines = ["Reason: " + str(state.get("end_reason") or "unknown vendor end")[:1000]]
+        if state.get("snapshot") and not state["snapshot"].get("consumed"):
+            import vendorcheckpoint
+            lines.append("Snapshot: " + vendorcheckpoint.label(state["snapshot"]))
+        # Captured while this run owned the tree, before any retry could write a newer round.
+        line = state.get("last_round")
+        lines.append("Last round: `%s` (`refs/build-review/%s`)." % (line or "no round recorded", tree.branch))
+        _, said = lander.comment(tree, state, state["outcome"], "vendor", lines)
+    except Exception as ex:
+        said = "no comment: %s" % ex
+    print("== vendor end: " + str(said).replace("\n", " "))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("worktree")
@@ -445,16 +2282,38 @@ def main():
     ap.add_argument("--record", default="")
     ap.add_argument("--brief", default="")
     ap.add_argument("--preflight", action="store_true")
+    ap.add_argument("--handover", action="store_true", help="queue a clean last step's finish after its build claim ends")
+    ap.add_argument("--handover-spec", default="", help="write a clean last step's S4 finish spec JSON before ended")
+    ap.add_argument("--launch-note", default="", help="record a queue settle launch note on --record")
+    ap.add_argument("--report-end", action="store_true", help="report a non-clean end on its existing PR")
     ap.add_argument("--coin", action="store_true", help="a coin draw's pre-flight uses the current builder on a fence refusal")
     ap.add_argument("--next", action="store_true")
+    ap.add_argument("--discard-wip", action="store_true", help="start without restoring unfinished side-ref work")
     ap.add_argument("--timeout", type=int, default=7200)
     def stopped(signum, frame):
         raise v.Refused("launcher stopped by signal %d" % signum)
-    signal.signal(signal.SIGTERM, stopped)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, stopped)
     args = ap.parse_args()
+    if args.report_end:
+        report_end(args.worktree, args.record, args.cli, args.origin)
+        return 0
+    if args.handover:
+        import vendorhandover
+        vendorhandover.handover(args.worktree, args.record)
+        return 0
+    if args.handover_spec:
+        import vendorhandover
+        return vendorhandover.handover_spec(args.worktree, args.record, args.handover_spec)
+    if args.launch_note:
+        import vendorhandover
+        vendorhandover.mark_launch(args.record, args.launch_note)
+        return 0
+    refusal_why = None
     try:
         code = run(args)
     except (v.Refused, OSError, ValueError) as ex:
+        refusal_why = str(ex)
         if isinstance(ex, ForNow) or any(w in str(ex) for w in FOR_NOW):
             print("run_vendor: refused for now: %s" % ex, file=sys.stderr)
             code = 4
@@ -468,7 +2327,8 @@ def main():
         if not state.get("ended"):
             state.update(ended=int(time.time()), exit=code, turn_pid=None,
                          outcome="fallback" if code == 3 else "held", retry_claude=False,
-                         end_reason="vendor pre-flight fallback" if code == 3 else "vendor start refused")
+                         end_reason=("vendor pre-flight fallback" if code == 3
+                                     else ("vendor start refused: " + refusal_why if refusal_why else "vendor start refused")))
             v.save(args.record, state)
     return code
 

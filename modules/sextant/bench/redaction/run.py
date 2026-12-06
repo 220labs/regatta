@@ -19,7 +19,6 @@ The corpus is invented (docs/idea-redaction-2026-10-04.md, "Considered: Jev"), s
 data goes to TypeSafe. Answers go to DIR/<arm>.jsonl; --score prints the table. Stdlib, 3.9.
 """
 import argparse
-import importlib.machinery
 import json
 import os
 import re
@@ -75,12 +74,12 @@ def core_tool(name):
 
 
 def client():
-    return importlib.machinery.SourceFileLoader("jev", core_tool("jev")).load_module()
+    return common.load_source("jev", core_tool("jev"))
 
 
 def gate_claude(t, *_):
     """sparks.redact's call (idea-redaction E7) with the row flipped to claude: same ask, labels, context."""
-    gate = importlib.machinery.SourceFileLoader("gate", core_tool("gate")).load_module()
+    gate = common.load_source("gate", core_tool("gate"))
     table = os.path.join(tempfile.mkdtemp(prefix="gate-claude-"), "models.json")
     with open(table, "w") as f:
         json.dump({"defaults": {"claude": {"model": "opus"}},

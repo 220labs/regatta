@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Tests for wharf's bin/ci-provider — scratch git repos and a fake `gh` on PATH; no network, no GitHub.
 #   bash modules/wharf/tests/test_ci_provider.sh
+#   bash modules/wharf/tests/test_ci_provider.sh --limits   numeric repository limits alone
 set -u
 M="$(cd "$(dirname "$0")/.." && pwd)"
 B="$M/bin"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 TPL="$M/templates/code"
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
@@ -19,17 +21,19 @@ export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 unset GH_TOKEN GITHUB_TOKEN WHARF_READ_TOKEN
 # share.sh's pool cases assert its default of 2: never the caller's (check.yml's `whole --scoped` step passes it)
 unset CI_SHARE_JOBS
+# mac_lacks and Mac install read only the case's stand-in Homebrew prefix, never this machine's /opt/homebrew or /usr/local
+export CI_RUNNER_BREW=
 : > "$GIT_CONFIG_GLOBAL"
 # A scratch config dir of its own, whatever the caller's REGATTA_CONFIG: every key a case reads is
 # pinned here, so the suite passes the same on a Mac whose login names real hosts and on a runner
 # with none (wharf-runs' suites passed on one Mac only for reading its real config, 2026-10-20).
 export REGATTA_CONFIG="$T/config"
-mkdir -p "$REGATTA_CONFIG/wharf"
+mkdir -p "$(cfg_own wharf)"
 # the runner Mac's keys, synthetic: the ssh alias, its labels (the first of its own names the
 # runner), its user; a case that wants one absent moves it aside and back
-printf 'laptop-ci\n' > "$REGATTA_CONFIG/wharf/ci-runner-ssh"
-printf 'self-hosted\nmacOS\nlaptop\n' > "$REGATTA_CONFIG/wharf/ci-runner-labels"
-printf 'ci\n' > "$REGATTA_CONFIG/wharf/ci-runner-user"
+printf 'laptop-ci\n' > "$(cfg_own wharf/ci-runner-ssh)"
+printf 'self-hosted\nmacOS\nlaptop\n' > "$(cfg_own wharf/ci-runner-labels)"
+printf 'ci\n' > "$(cfg_own wharf/ci-runner-user)"
 
 # A fake gh: required checks in $T/gh/rsc.json, commit statuses in $T/gh/status.json; a PATCH
 # body is kept in $T/gh/patch.json and becomes the new required checks. Every call is logged in
@@ -39,7 +43,8 @@ printf 'ci\n' > "$REGATTA_CONFIG/wharf/ci-runner-user"
 # runs $T/gh/queued.json, and both runner tokens are $TOKEN. Its
 # repository variables are $T/gh/vars/<NAME>.json: a POST or PATCH body becomes one, a GET of
 # none is GitHub's 404; with $T/gh/vars/fail a GET fails with no output at all (gh's own failure), with
-# $T/gh/vars/<NAME>.unread a GET of that one does, and with $T/gh/vars/<NAME>.refuse GitHub refuses its write.
+# $T/gh/vars/<NAME>.unread a GET of that one does, and with $T/gh/vars/<NAME>.refuse GitHub refuses its write;
+# with $T/gh/vars/<NAME>.blind a PATCH is taken and every GET of it after fails (a write whose read-back does not).
 mkdir -p "$T/bin" "$T/gh"
 cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -50,6 +55,12 @@ echo "$args" >> "$D/calls"
 [ -n "${WHARF_READ_TOKEN:-}" ] && echo "$args" >> "$D/leak"
 case "$args" in
   *"/actions/runners/registration-token --jq .token"|*"/actions/runners/remove-token --jq .token") echo "$FAKE_TOKEN" ;;
+  # runners_of pages at 100: page 1 is runners.json, page N runners.page<N>.json (absent: an empty page)
+  *"/actions/runners?per_page=100&page="*) [ -e "$D/runners.fail" ] && { echo "HTTP 403" >&2; exit 1; }
+    [ -e "$D/forkpr.admin" ] && [ "${GH_TOKEN:-}" != "$(cat "$D/forkpr.admin")" ] && { echo "HTTP 404" >&2; exit 1; }
+    n=${args##*page=}; n=${n%% *}
+    if [ "$n" = 1 ]; then cat "$D/runners.json" 2>/dev/null || echo '{"total_count":0,"runners":[]}'
+    else cat "$D/runners.page$n.json" 2>/dev/null || echo '{"total_count":0,"runners":[]}'; fi ;;
   *"/actions/runners") [ -e "$D/runners.fail" ] && { echo "HTTP 403" >&2; exit 1; }
     # with an admin named (forkpr.admin), the runner list is an admin's read too, as on GitHub
     [ -e "$D/forkpr.admin" ] && [ "${GH_TOKEN:-}" != "$(cat "$D/forkpr.admin")" ] && { echo "HTTP 404" >&2; exit 1; }
@@ -76,25 +87,63 @@ json.dump({"strict": d.get("strict"), "contexts": ctx, "checks": ch}, open(sys.a
   *"-X POST "*"/actions/variables --input -") mkdir -p "$D/vars"; cat > "$D/vars/post.json"
     n=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$D/vars/post.json")
     [ -e "$D/vars/$n.refuse" ] && { rm -f "$D/vars/post.json"; echo "HTTP 403" >&2; exit 1; }
-    [ -e "$D/vars/$n.json" ] && { echo "HTTP 409" >&2; exit 1; }; mv "$D/vars/post.json" "$D/vars/$n.json" ;;
+    [ -e "$D/vars/$n.json" ] && { echo "HTTP 409" >&2; exit 1; }; mv "$D/vars/post.json" "$D/vars/$n.json"
+    [ -e "$D/vars/$n.blind" ] && : > "$D/vars/$n.unread"; true ;;
   *"-X PATCH "*"/actions/variables/"*" --input -") n=${args##*/actions/variables/}; n=${n%% *}
     [ -e "$D/vars/$n.refuse" ] && { echo "HTTP 403" >&2; exit 1; }
-    [ -e "$D/vars/$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; cat > "$D/vars/$n.json" ;;
-  *"/actions/variables/"*) n=${args##*/}; { [ -e "$D/vars/fail" ] || [ -e "$D/vars/$n.unread" ]; } && exit 1
+    [ -e "$D/vars/$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    [ -e "$D/vars/$n.502-lost" ] && { cat > /dev/null; echo "HTTP 502" >&2; exit 1; }; cat > "$D/vars/$n.json"
+    [ -e "$D/vars/$n.delay" ] && : > "$D/vars/$n.slow"
+    [ -e "$D/vars/$n.502" ] && { echo "HTTP 502" >&2; exit 1; }
+    if [ -e "$D/vars/$n.stall-write" ]; then
+      sleep 35 & echo "$!" > "$D/vars/$n.stall.pid"; wait "$!"
+    fi
+    [ -e "$D/vars/$n.blind" ] && : > "$D/vars/$n.unread"; true ;;
+  *"-X DELETE "*"/actions/variables/"*) n=${args##*/}
+    [ -e "$D/vars/$n.refuse" ] && { echo "HTTP 403" >&2; exit 1; }
+    [ -e "$D/vars/$n.keep" ] || rm -f "$D/vars/$n.json"
+    [ -e "$D/vars/$n.delete-blind" ] && : > "$D/vars/$n.unread"; true ;;
+  *"/actions/variables/"*) n=${args##*/}
+    if [ -f "$D/vars/$n.race" ]; then
+      # Return the old snapshot, while another session changes the variable and records its reason.
+      python3 - "$D/vars/$n.race" "$D/vars/$n.json" <<'PY'
+import json, pathlib, sys
+trigger, var = map(pathlib.Path, sys.argv[1:])
+old = json.loads(var.read_text()) if var.exists() else None
+race = json.loads(trigger.read_text()); trigger.unlink()
+var.write_text(json.dumps({"name": var.stem, "value": race["value"]}))
+with open(race["history"], "a") as fh:
+    fh.write(json.dumps(race["row"]) + "\n")
+if old is None:
+    print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+print(json.dumps(old))
+PY
+      exit $?
+    fi
+    [ -e "$D/vars/$n.crash" ] && kill -9 "$PPID"
+    if [ -e "$D/vars/$n.slow" ]; then
+      sleep 35 & sleeper=$!; echo "$sleeper" > "$D/vars/$n.slow.pid"; wait "$sleeper"
+    fi
+    { [ -e "$D/vars/fail" ] || [ -e "$D/vars/$n.unread" ]; } && exit 1
     [ -e "$D/vars/$n.json" ] && cat "$D/vars/$n.json" || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
-  # a runner's custom labels set (PUT) or cleared (DELETE) in runners.json, answered as GitHub does
+  # a runner's custom labels set (PUT) or cleared (DELETE) in the page file that lists it, answered as GitHub does
   *"-X PUT "*"/actions/runners/"*"/labels --input -"|*"-X DELETE "*"/actions/runners/"*"/labels")
     [ -e "$D/labels.fail" ] && { echo "HTTP 422" >&2; exit 1; }
     id=${args##*/actions/runners/}; id=${id%%/*}; body='{"labels":[]}'; case "$args" in *PUT*) body=$(cat) ;; esac
-    python3 "$D/setlabels.py" "$D/runners.json" "$id" "$body" ;;
+    python3 "$D/setlabels.py" "$D" "$id" "$body" ;;
   *) echo "fake gh: unhandled $args" >&2; exit 1 ;;
 esac
 EOF
 cat > "$T/gh/setlabels.py" <<'EOF'
-import json, sys
-path, rid, body = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
-d = json.load(open(path))
-r = next(r for r in d["runners"] if r["id"] == rid)
+import glob, json, os, sys
+D, rid, body = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+for path in [os.path.join(D, "runners.json")] + sorted(glob.glob(os.path.join(D, "runners.page*.json"))):
+    d = json.load(open(path))
+    r = next((r for r in d["runners"] if r["id"] == rid), None)
+    if r:
+        break
+else:
+    sys.exit("fake gh: no runner %d" % rid)
 r["labels"] = [l for l in r["labels"] if l.get("type") != "custom"] + [{"name": n, "type": "custom"} for n in body["labels"]]
 json.dump(d, open(path, "w"))
 print(json.dumps({"total_count": len(r["labels"]), "labels": r["labels"]}))
@@ -117,6 +166,15 @@ D="$FAKE_SSH"
 printf '%s\n' "$@" >> "$D/argv"
 tee -a "$D/stdin" | env -u XDG_CONFIG_HOME HOME="$D/home" PATH="$D/rbin:$PATH" bash -c "${@: -1}"
 EOF
+# scp to the fake host: its last two words a local file and <host>:<path under the fake home>; scp.fail cuts it
+cat > "$T/bin/scp" <<'EOF'
+#!/usr/bin/env bash
+D="$FAKE_SSH"
+src="${@: -2:1}"; to="${@: -1}"
+echo "scp ${src##*/} $to" >> "$D/scp"
+[ -e "$D/scp.fail" ] && { echo "fake scp: connection closed" >&2; exit 1; }
+cp "$src" "$D/home/${to#*:}"
+EOF
 cat > "$T/ssh/rbin/launchctl" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in list) cat "$FAKE_SSH/loaded" 2>/dev/null; echo "-	0	com.apple.other" ;; *) echo "launchctl $*" >> "$FAKE_SSH/launchctl" ;; esac
@@ -129,6 +187,14 @@ cat > "$T/ssh/rbin/uname" <<'EOF'
 [ "$1" = -s ] && { echo "${FAKE_SYSTEM:-Darwin}"; exit 0; }
 exec /usr/bin/uname "$@"
 EOF
+# the runner Mac's python3: the real one, except that `python3 -c 'import yaml'` is answered by the stand-in alone, so
+# the probe's mac_lacks reads the case and never the machine the suite runs on: it fails while $FAKE_NO_YAML is set
+# (a login with no PyYAML, a runner Mac's `pip3 install --user` not yet run), passes otherwise
+cat > "$T/ssh/rbin/python3" <<EOF2
+#!/usr/bin/env bash
+if [ "\$1" = -c ] && [ "\$2" = 'import yaml' ]; then [ -z "\${FAKE_NO_YAML:-}" ]; exit; fi
+exec $(command -v python3) "\$@"
+EOF2
 # and its installed locales $FAKE_LOCALES's (unset: C, en_US.UTF-8, C.UTF-8 and the suite's own LANG),
 # written in pieces with a pause and a long tail, as the real one is: a `locale -a | grep -q` reader
 # then meets SIGPIPE under pipefail, as on a Mac (497 of 500 there, 2026-10-27), not a single write
@@ -146,7 +212,7 @@ cat > "$T/ssh/rbin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "curl $*" >> "$FAKE_SSH/curl"; exit 22
 EOF
-chmod +x "$T/bin/ssh" "$T/ssh/rbin/"*
+chmod +x "$T/bin/ssh" "$T/bin/scp" "$T/ssh/rbin/"*
 TOKEN="AAAFAKERUNNERTOKEN0123456789"
 # git as it is, bar what reaches origin, which is no network here: $T/gh/fetch.fail, origin unreachable;
 # $T/gh/default, its default branch (main; `none`: an origin with no branch yet), the one a fetch finds
@@ -158,6 +224,8 @@ case " $* " in
   *" ls-remote --symref origin HEAD "*) [ -e "$FAKE_GH/fetch.fail" ] && { echo "fatal: unable to access origin" >&2; exit 128; }
     [ "$b" = none ] || printf 'ref: refs/heads/%s\tHEAD\n' "$b"; exit 0 ;;
   *" fetch -q origin +refs/heads/$b:"*) [ -e "$FAKE_GH/fetch.fail" ] && exit 128; exit 0 ;;
+  # ship_seed's fetch (ci-cache): the fixture's origin/main stands as it is where a case sets seed.ok
+  *" fetch -q origin main "*) [ -e "$FAKE_GH/seed.ok" ] && exit 0; echo "fatal: couldn't find remote ref" >&2; exit 128 ;;
   *" fetch -q origin "*) echo "fatal: couldn't find remote ref" >&2; exit 128 ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -185,6 +253,772 @@ d = yaml.safe_load(open(sys.argv[1]))
 s = str(eval(sys.argv[2]))
 print(s, end="" if s.endswith("\n") else "\n")' "$1" "$2"; }
 yamlok() { yamlread "$1" '",".join(sorted(d["jobs"])) + "|" + ",".join(sorted(d["workflows"]))'; }
+
+numeric_limit_cases() (
+echo "CI's numeric repository limits (framework overhead S9)"
+fails=0
+setvar() { printf '{"name":"%s","value":"%s"}\n' "$1" "$2" > "$T/gh/vars/$1.json"; }
+# These cases simulate the owner's session, in a scratch home and config; no real fleet or GitHub calls.
+for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CODEX_SESSION_ID
+export HOME="$T/limit-state" REGATTA_CONFIG="$T/limit-config" LIMIT_HOST=host-a CODEX_SESSION_ID=ci-limit-a
+mkdir -p "$HOME" "$(cfg_own)"
+HIST="$T/limit-state/.local/state/regatta/limits.jsonl"
+check "$(python3 -c 'import pathlib,runpy,sys; m=runpy.run_path(sys.argv[1]); t=pathlib.Path(sys.argv[2]).read_text(); print(m["ci_limit_consumer"](t,"check-timeout"),m["ci_limit_consumer"](t,"ci-share-jobs"))' "$CP" "$M/../../.github/workflows/check.yml")" \
+  'True True' "the real workflow consumes both limits in actual YAML fields"
+R="$T/ci-limits"; newrepo "$R"
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+jobs:
+  check:
+    timeout-minutes: ${{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}
+    steps:
+      - run: bash .github/ci/share.sh whole
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+EOF
+L="$M/../regatta/bin/regatta"
+rm -rf "$T/gh/vars"; mkdir -p "$T/gh/vars"
+lim() { "$L" limit "$@" --repo "$R"; }
+field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+# In a pid-namespace sandbox whose PID 1 does not reap orphans, a SIGKILLed child stays in Z (`kill -0` still 0).
+pid_alive() { [ -n "${1:-}" ] && case "$(ps -o state= -p "$1" 2>/dev/null | tr -d ' ')" in ''|Z*) false ;; *) true ;; esac; }
+check "$(lim get check-timeout 2>/dev/null | awk '{print $3}')" 120 "unset timeout reads the workflow default"
+check "$(lim get ci-share-jobs 2>/dev/null | awk '{print $3}')" 2 "unset pool size reads the share default"
+lim set check-timeout 180 --why 'longer check' > "$T/out" 2>&1; check "$?" 0 "create the timeout variable through regatta limit"
+check "$(cat "$T/gh/vars/CI_CHECK_TIMEOUT.json" | field value)" 180 "POST wrote a plain numeric string"
+lim set check-timeout 200 --why 'more time' > "$T/out" 2>&1; check "$?" 0 "update the timeout with PATCH and verify it"
+check "$(lim get check-timeout 2>/dev/null | awk '{print $3}')" 200 "get reads the live variable"
+grep -q 'rollback:' "$T/out"; check "$?" 0 "the writer reports its rollback and new value"
+check "$(lim list 2>/dev/null | wc -l | tr -d ' ')" 2 "repository list reads both variables"
+lim list --all > "$T/out" 2>&1; check "$?" 2 "repository list rejects fleet targeting too"
+lim set ci-share-jobs 3 --why 'three commands' > "$T/out" 2>&1; check "$?" 0 "create the share pool variable"
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 3 "share jobs uses its own variable"
+for key in check-timeout ci-share-jobs; do
+  for value in 0 -1 01 1.5 nope 10000; do
+    lim set "$key" "$value" --why invalid > "$T/out" 2>&1; check "$?" 2 "$key refuses $value before a write"
+  done
+done
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 3 "invalid trials left the variable unchanged"
+for pair in check-timeout:360 ci-share-jobs:9999; do
+  "$CP" --limit trial --key "${pair%:*}" --value "${pair#*:}" > "$T/out" 2>&1
+  check "$?" 0 "the inclusive ceiling is accepted: $pair"
+done
+"$CP" --limit trial --key check-timeout --value 361 > "$T/out" 2>&1
+check "$?" 2 "a timeout above the ceiling is refused"
+"$CP" "$R" --limit set --key check-timeout --value 220 --dry-run > "$T/out" 2>&1
+check "$?" 0 "a dry numeric update previews the write"
+check "$(cat "$T/gh/vars/CI_CHECK_TIMEOUT.json" | field value)" 200 "dry-run leaves the variable untouched"
+lim get check-timeout --all > "$T/out" 2>&1; check "$?" 2 "repository limits reject fleet targeting"
+lim get run-cap > "$T/out" 2>&1; check "$?" 2 "host limits reject repository targeting"
+lim set check-timeout 220 > "$T/out" 2>&1; check "$?" 2 "repository writes require a reason"
+CODEX_SESSION_ID=ci-limit-b lim set check-timeout 150 --why undo > "$T/out" 2>&1
+check "$?" 2 "another session cannot undo a recent increase"
+grep -q 'more time' "$T/out"; check "$?" 0 "the refusal quotes the change's reason"
+CODEX_SESSION_ID=ci-limit-b lim unset check-timeout --why undo > "$T/out" 2>&1
+check "$?" 2 "unset meets the same recent-change guard"
+CODEX_SESSION_ID=ci-limit-b lim unset check-timeout --why 'restore default' --over > "$T/out" 2>&1
+check "$?" 0 "an explicit override deletes and verifies the variable"
+check "$(lim get check-timeout 2>/dev/null | awk '{print $3}')" 120 "unset restores 120 minutes"
+lim unset check-timeout --why 'already default' > "$T/out" 2>&1; check "$?" 0 "unsetting an absent variable is harmless"
+grep -q '(unchanged)' "$T/out"; check "$?" 0 "a no-op unset says unchanged, not read back"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print(r[-1]["repository"],r[-1]["over"],r[-1]["old"],r[-1]["new"])' "$HIST")" \
+  'acme/demo True 200 120' "history keeps repository, override, old and new values"
+git -C "$R" remote set-url origin https://github.com/acme/other.git
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 1 --why 'another repo' > "$T/out" 2>&1
+check "$?" 0 "a different repository has a separate history"
+git -C "$R" remote set-url origin https://github.com/acme/demo.git
+for marker in REGATTA_UNATTENDED CLAUDE_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; do
+  env "$marker=1" "$L" limit set check-timeout 180 --repo "$R" --why denied --over > "$T/out" 2>&1
+  check "$?" 2 "$marker cannot write via regatta limit, even with --over"
+  env "$marker=1" "$CP" "$R" --limit set --key check-timeout --value 180 > "$T/out" 2>&1
+  check "$?" 2 "$marker cannot bypass the refusal through ci-provider"
+done
+REGATTA_UNATTENDED=1 lim get check-timeout > "$T/out" 2>&1; check "$?" 0 "unattended get remains read-only"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.unread"
+lim set check-timeout 180 --why unread > "$T/out" 2>&1; check "$?" 2 "an unread variable is never treated as absent"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.unread"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.refuse"
+lim set check-timeout 180 --why refused --over > "$T/out" 2>&1; check "$?" 2 "GitHub refusing a POST fails the write"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.refuse"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.blind"
+setvar CI_CHECK_TIMEOUT 120
+lim set check-timeout 180 --why blind --over > "$T/out" 2>&1; check "$?" 3 "a write whose read-back fails never reports success"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.blind" "$T/gh/vars/CI_CHECK_TIMEOUT.unread"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.refuse"
+lim unset check-timeout --why refused --over > "$T/out" 2>&1; check "$?" 2 "GitHub refusing DELETE fails the unset"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.refuse"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.keep"
+lim unset check-timeout --why kept --over > "$T/out" 2>&1; check "$?" 3 "a deletion that did not take is caught by read-back"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.keep"
+
+# An acknowledged POST, PATCH or DELETE must leave a receipt even when its read-back fails.
+for op in create update delete; do
+  git -C "$R" remote set-url origin "https://github.com/acme/failed-$op.git"
+  rm -f "$T/gh/vars/CI_SHARE_JOBS.json"
+  if [ "$op" = delete ]; then
+    setvar CI_SHARE_JOBS 3; touch "$T/gh/vars/CI_SHARE_JOBS.delete-blind"
+    lim unset ci-share-jobs --why "failed-$op" > "$T/out" 2>&1; rc=$?
+    old=3; new=2; undo_value=3
+  else
+    [ "$op" = update ] && setvar CI_SHARE_JOBS 2
+    touch "$T/gh/vars/CI_SHARE_JOBS.blind"
+    lim set ci-share-jobs 3 --why "failed-$op" > "$T/out" 2>&1; rc=$?
+    old=2; new=3; undo_value=2
+  fi
+  check "$rc" 3 "an acknowledged $op with failed read-back exits 3, the write recorded"
+  # the row is written at GitHub's acknowledgement, before the read-back (verified None); the failed read-back is
+  # the command's exit and its words, with the rollback
+  check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["old"],r["new"],r["why"],r["session"],r["verified"],bool(r["undo"]))' "$HIST")" \
+    "$old $new failed-$op ci-limit-a None True" "the failed $op keeps values, reason, session and rollback"
+  grep -q 'could not be verified.*rollback: gh api' "$T/out"; check "$?" 0 "the failed $op's read-back is said, with its rollback"
+  rm -f "$T/gh/vars/CI_SHARE_JOBS.unread" "$T/gh/vars/CI_SHARE_JOBS.blind" "$T/gh/vars/CI_SHARE_JOBS.delete-blind"
+  check "$(lim get ci-share-jobs 2>/dev/null | awk '{print $3}')" "$new" "GitHub kept the $op despite the failed read-back"
+  CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs "$undo_value" --why undo > "$T/out" 2>&1
+  check "$?" 2 "another session cannot undo the failed $op without --over"
+done
+
+# A value returned as 2 changes to 3 before the core's first guard. The guard sees the new history,
+# but must refresh its stale value too before it may write a value that used to be a no-op.
+for race in set unset absent over increase; do
+  repo="acme/race-$race"; git -C "$R" remote set-url origin "https://github.com/$repo.git"
+  setvar CI_SHARE_JOBS 2
+  [ "$race" = absent ] && rm -f "$T/gh/vars/CI_SHARE_JOBS.json"
+  python3 - "$T/gh/vars/CI_SHARE_JOBS.race" "$HIST" "$repo" <<'PY'
+import datetime, json, re, sys
+repo = sys.argv[3]
+row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "by": "host-b",
+       "host": re.sub(r"[^a-z0-9-]", "-", "repository-" + repo), "repository": repo,
+       "key": "wharf/ci-share-jobs", "verb": "set", "word": None, "line": "3",
+       "old": "2", "new": "3", "why": "concurrent increase", "session": "ci-limit-b"}
+with open(sys.argv[1], "w") as fh:
+    json.dump({"history": sys.argv[2], "value": "3", "row": row}, fh)
+PY
+  : > "$T/gh/calls"
+  case "$race" in
+    unset) lim unset ci-share-jobs --why racing > "$T/out" 2>&1 ;;
+    over) lim set ci-share-jobs 2 --why racing --over > "$T/out" 2>&1 ;;
+    increase) lim set ci-share-jobs 4 --why racing > "$T/out" 2>&1 ;;
+    *) lim set ci-share-jobs 2 --why racing > "$T/out" 2>&1 ;;
+  esac
+  rc=$?
+  grep -q 'refreshing its value and history' "$T/out"; check "$?" 0 "$race refreshes the guarded snapshot and history after a race"
+  case "$race" in
+    over|increase)
+      check "$rc" 0 "$race is allowed after the refreshed guard"
+      expected=2; [ "$race" = increase ] && expected=4
+      check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" "$expected" "$race writes the value the refreshed guard approved"
+      check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["old"],r["new"],r.get("over",False))' "$HIST")" \
+        "3 $expected $([ "$race" = over ] && echo True || echo False)" "$race records the actual transition and override decision"
+      ;;
+    *)
+      check "$rc" 2 "$race cannot undo the concurrent increase without --over"
+      check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 3 "$race leaves the other session's value unchanged"
+      check "$(grep -c -E 'api -X (POST|PATCH|DELETE).*actions/variables' "$T/gh/calls")" 0 "$race makes no stale API mutation"
+      check "$(python3 -c 'import json,sys; print(sum(json.loads(l).get("repository")==sys.argv[2] for l in open(sys.argv[1])))' "$HIST" "$repo")" 1 "$race records no mutation of its own"
+      ;;
+  esac
+done
+
+# Use the real 25-second adapter deadline: the acknowledgement must reach history even though
+# read-back has produced neither a result nor an error. Stop only this fixture's recorded sleeper.
+git -C "$R" remote set-url origin https://github.com/acme/delayed-read-back.git
+setvar CI_SHARE_JOBS 2; touch "$T/gh/vars/CI_SHARE_JOBS.delay"
+lim set ci-share-jobs 3 --why 'delayed read-back' > "$T/out" 2>&1; rc=$?
+if [ -f "$T/gh/vars/CI_SHARE_JOBS.slow.pid" ]; then kill "$(cat "$T/gh/vars/CI_SHARE_JOBS.slow.pid")" 2>/dev/null || true; fi
+rm -f "$T/gh/vars/CI_SHARE_JOBS.delay" "$T/gh/vars/CI_SHARE_JOBS.slow" "$T/gh/vars/CI_SHARE_JOBS.slow.pid"
+check "$rc" 3 "a read-back past the real deadline exits 3, the write recorded"
+grep -q 'timed out after 25 seconds' "$T/out"; check "$?" 0 "the delayed read-back actually reached the adapter deadline"
+grep -q 'rollback:.*CI_SHARE_JOBS' "$T/out"; check "$?" 0 "the timeout surfaces the acknowledged mutation's rollback"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["old"],r["new"],r["why"],r["session"],r["verified"],bool(r["undo"]))' "$HIST")" \
+  'acme/delayed-read-back 2 3 delayed read-back ci-limit-a None True' "the timed-out read-back retains structured history and rollback"
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 2 --why undo > "$T/out" 2>&1
+check "$?" 2 "another session cannot undo the timed-out mutation without --over"
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 3 "the refused undo leaves the acknowledged value in GitHub"
+
+# A peer's limits.jsonl that cannot be read holds a repository write: a row lives on the hosts that made it and
+# those it reached, so an unread peer may hold the change this write would undo (overhead-s9's landing review).
+git -C "$R" remote set-url origin https://github.com/acme/peers.git
+setvar CI_SHARE_JOBS 2
+mkdir -p "$(cfg_own regatta)" "$T/peer-b"
+printf 'peer-b:peer-b-alias\n' > "$(cfg_own regatta/fleet-ssh)"
+cat > "$T/bin/limit-ssh-down" <<'EOF'
+#!/bin/sh
+exit 255
+EOF
+cat > "$T/bin/limit-ssh-up" <<'EOF'
+#!/bin/sh
+# a reachable peer: the remote command runs here with the peer's own home
+while [ "$1" != "--" ]; do shift; done; shift; shift
+HOME="$LIMIT_PEER_HOME" exec sh -c "$1"
+EOF
+chmod +x "$T/bin/limit-ssh-down" "$T/bin/limit-ssh-up"
+REGATTA_SSH="$T/bin/limit-ssh-down" lim set ci-share-jobs 3 --why 'peer unread' > "$T/out" 2>&1
+check "$?" 2 "an unread peer's history holds a repository write"
+grep -q 'on peer-b could not be read' "$T/out"; check "$?" 0 "the hold names the unread peer"
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 2 "the held write leaves the variable"
+REGATTA_SSH="$T/bin/limit-ssh-down" lim set ci-share-jobs 3 --why 'peer asleep, owner said so' --over > "$T/out" 2>&1
+check "$?" 0 "--over writes past an unread peer"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"],r.get("over",False),r.get("blind"))' "$HIST")" \
+  "acme/peers 3 False ['peer-b']" "the write past an unread peer records blind, not over"
+LIMIT_PEER_HOME="$T/peer-b" REGATTA_SSH="$T/bin/limit-ssh-up" lim set ci-share-jobs 4 --why 'peer reachable' > "$T/out" 2>&1
+check "$?" 0 "a reachable peer lets the write go"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$T/peer-b/.local/state/regatta/limits.jsonl" 2>&1)" \
+  'acme/peers 4' "the row reaches every reachable peer's own history"
+rm -f "$(cfg_own regatta/fleet-ssh)"
+# A host lighthouse/hosts names with no road from here holds it the same way (round 2), and when a write would also
+# undo another session's recent change, both reasons are named at once and a blind-only override never hides an earlier
+# session's change from a later undo (round 3).
+mkdir -p "$(cfg_own lighthouse)"; printf 'host-a\nhost-far\n' > "$(cfg_own lighthouse/hosts)"
+lim set ci-share-jobs 5 --why 'roadless host' > "$T/out" 2>&1
+check "$?" 2 "a roadless host's history holds a repository write"
+grep -q 'on host-far could not be read' "$T/out"; check "$?" 0 "the hold names the roadless host"
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 4 "the held write leaves the variable"
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 2 --why 'undo while blind' > "$T/out" 2>&1
+check "$?" 2 "a roadless undo without --over is refused"
+grep -q 'would undo.*peer reachable.*limits.jsonl on host-far could not be read' "$T/out"
+check "$?" 0 "the refusal names both the change it would undo and the roadless host"
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 5 --why 'raise while blind' --over > "$T/out" 2>&1
+check "$?" 0 "a blind-only increase with --over writes"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["new"],r.get("over",False),r.get("blind"))' "$HIST")" \
+  "5 False ['host-far']" "a blind-only override records blind rather than over"
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 2 --why 'undo after blind raise' > "$T/out" 2>&1
+check "$?" 2 "a blind-only override does not end the guard's walk for a later undo"
+grep -q 'would undo.*peer reachable' "$T/out"; check "$?" 0 "the later undo still names the earlier session's change"
+CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 2 --why 'undo after blind raise' --over > "$T/out" 2>&1
+check "$?" 0 "--over overrides both the undo and the roadless host"
+grep -q -- '--over: would undo.*peer reachable' "$T/out"; check "$?" 0 "--over still reports the undo after a blind-only row"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["new"],r.get("over",False),r.get("blind"))' "$HIST")" \
+  "2 True ['host-far']" "overriding both records over and blind"
+rm -f "$(cfg_own lighthouse/hosts)"
+
+# A variable GitHub will not answer for is "could not tell" (exit 3), never a refusal; an invalid hand-set timeout
+# is said as invalid, never as the live value; Ctrl-C during list --repo stops at once (exit 130).
+touch "$T/gh/vars/fail"
+lim get check-timeout > "$T/out" 2>&1; check "$?" 3 "a get GitHub will not answer exits 3"
+lim list > "$T/out" 2>&1; check "$?" 3 "a list GitHub will not answer exits 3"
+check "$(grep -c 'could not read' "$T/out")" 2 "list says each key it could not read"
+rm -f "$T/gh/vars/fail"
+: > "$T/gh/calls"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.slow.pid"
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.slow"
+check "$(python3 - "$L" "$R" "$T/gh/vars/CI_CHECK_TIMEOUT.slow.pid" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+lim, repo, pidfile = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+p = subprocess.Popen([lim, "limit", "list", "--repo", repo], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     text=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+deadline = time.monotonic() + 10
+while not pidfile.exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+time.sleep(0.05)
+p.send_signal(signal.SIGINT)
+out, _ = p.communicate(timeout=10)
+sleeper = int(pidfile.read_text().strip())
+state = subprocess.run(["ps", "-o", "state=", "-p", str(sleeper)], capture_output=True, text=True).stdout.strip()
+alive = bool(state) and not state.startswith("Z")
+print(p.returncode, "regatta limit: interrupted" in out, "ci-share-jobs" in out, alive)
+PY
+)" '130 True False False' "Ctrl-C during list --repo exits 130, stops the adapter's group and skips the next key"
+check "$(grep -c '/actions/variables/' "$T/gh/calls")" 1 "Ctrl-C during list --repo made only the first key's call"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.slow" "$T/gh/vars/CI_CHECK_TIMEOUT.slow.pid"
+setvar CI_CHECK_TIMEOUT abc
+check "$(lim get check-timeout 2>/dev/null | awk '{print $3, $4}')" 'invalid (CI_CHECK_TIMEOUT=abc)' "an invalid timeout is said as invalid"
+lim get check-timeout > /dev/null 2>&1; check "$?" 3 "an invalid timeout's get exits 3, a config the reader refuses"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.json"
+
+# Round 4 of the landing review (overhead-s9).
+r4_origin=$(git -C "$R" remote get-url origin)
+# An adapter that dies mid-read could not tell (3), never a refusal (2).
+touch "$T/gh/vars/CI_CHECK_TIMEOUT.crash"
+lim get check-timeout > "$T/out" 2>&1; check "$?" 3 "an adapter killed during a get exits 3, not 2"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.crash"
+# One key a checkout refuses never hides the next.
+R3="$T/ci-limits-share-only"; newrepo "$R3"; git -C "$R3" remote set-url origin https://github.com/acme/share-only.git
+printf 'jobs:\n  check:\n    timeout-minutes: 120\n    steps:\n      - run: bash .github/ci/share.sh whole\n        env:\n          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}\n' > "$R3/.github/workflows/check.yml"
+"$L" limit list --repo "$R3" > "$T/out" 2>&1; check "$?" 2 "list refused on one key exits 2"
+grep -q 'does not read CI_CHECK_TIMEOUT' "$T/out"; check "$?" 0 "list names the refused key"
+grep -q '^wharf/ci-share-jobs  acme/share-only  2' "$T/out"; check "$?" 0 "list still reads the next key past a refusal"
+# A 5xx on the write is no refusal: the intent stays and a fresh read settles it.
+git -C "$R" remote set-url origin https://github.com/acme/write-502.git
+setvar CI_SHARE_JOBS 2; touch "$T/gh/vars/CI_SHARE_JOBS.502"
+lim set ci-share-jobs 3 --why 'landed behind a 502' > "$T/out" 2>&1; rc=$?
+rm -f "$T/gh/vars/CI_SHARE_JOBS.502"
+check "$rc" 3 "a write answered 502 that landed exits 3"
+grep -q 'the write landed; rollback:' "$T/out"; check "$?" 0 "the fresh read finds the write behind the 502"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["old"],r["new"],r["verified"])' "$HIST")" \
+  'acme/write-502 2 3 False' "the write behind a 502 is recorded"
+git -C "$R" remote set-url origin https://github.com/acme/write-502-lost.git
+setvar CI_SHARE_JOBS 2; touch "$T/gh/vars/CI_SHARE_JOBS.502-lost"
+lim set ci-share-jobs 3 --why 'lost behind a 502' > "$T/out" 2>&1; rc=$?
+rm -f "$T/gh/vars/CI_SHARE_JOBS.502-lost"
+check "$rc" 3 "a write answered 502 that did not land exits 3, its outcome said unknown"
+grep -q 'outcome is unknown' "$T/out"; check "$?" 0 "the unknown outcome is said with its rollback"
+check "$(python3 -c 'import json,sys; print(sum(json.loads(l).get("repository")=="acme/write-502-lost" for l in open(sys.argv[1])))' "$HIST")" 0 \
+  "a write that did not land records no row"
+# ci-provider itself: acknowledged but unverified is 3 to a direct caller.
+setvar CI_SHARE_JOBS 2; touch "$T/gh/vars/CI_SHARE_JOBS.blind"
+"$CP" "$R" --limit set --key ci-share-jobs --value 4 > "$T/out" 2>&1; check "$?" 3 "a direct write acknowledged but unread exits 3"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.blind" "$T/gh/vars/CI_SHARE_JOBS.unread"
+# The row is written at GitHub's acknowledgement, before the read-back: a second session never meets the new
+# value with no row behind it.
+git -C "$R" remote set-url origin https://github.com/acme/row-first.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.slow.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.delay"
+lim set ci-share-jobs 3 --why 'row first' > "$T/out" 2>&1 &
+core=$!; n=0
+while [ ! -s "$T/gh/vars/CI_SHARE_JOBS.slow.pid" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/row-first 3' "the row is written while the read-back is still running"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.delay" "$T/gh/vars/CI_SHARE_JOBS.slow"
+kill "$(cat "$T/gh/vars/CI_SHARE_JOBS.slow.pid")" 2>/dev/null
+wait "$core"; check "$?" 0 "the read-back then confirms the write"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.slow.pid"
+# A SIGTERM during the write takes the interrupt road: the adapter's group is stopped and the landed write recorded.
+git -C "$R" remote set-url origin https://github.com/acme/sigterm-write.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+lim set ci-share-jobs 3 --why 'terminated' > "$T/out" 2>&1 &
+core=$!; n=0
+while [ ! -s "$T/gh/vars/CI_SHARE_JOBS.stall.pid" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n+1)); done
+stall=$(cat "$T/gh/vars/CI_SHARE_JOBS.stall.pid" 2>/dev/null)
+# the stall's parent is the gh stand-in, its parent the adapter, and the adapter's parent the core
+ghp=$(ps -o ppid= -p "$stall" | tr -d ' '); cpp=$(ps -o ppid= -p "$ghp" | tr -d ' '); corepy=$(ps -o ppid= -p "$cpp" | tr -d ' ')
+kill -TERM "$corepy"
+wait "$core"; rc=$?
+alive=0; pid_alive "$stall" && alive=1
+[ -n "$stall" ] && kill "$stall" 2>/dev/null
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$rc" 3 "a write stopped by SIGTERM exits 3, the landed write recorded"
+grep -q 'stopped by signal 15' "$T/out"; check "$?" 0 "the SIGTERM itself stopped it, not the deadline"
+check "$alive" 0 "the SIGTERM stopped the adapter's gh child too"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/sigterm-write 3' "the write stopped by SIGTERM keeps its row"
+# A hung-up terminal (round 5): SIGHUP with the core's stdout and stderr on a pty whose master is gone, where every
+# print raises EIO; the landed write still gets its row. And under an inherited ignore (nohup) a hang-up cuts nothing.
+cat > "$T/hup.py" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+lim, repo, pidfile, mode = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), sys.argv[4]
+def ppid(pid):
+    return int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout)
+cmd = [lim, "limit", "set", "ci-share-jobs", "3", "--why", mode, "--repo", repo]
+master = stall = None
+if mode == "hangup":
+    master, slave = os.openpty()
+    p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave,
+                         preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
+    os.close(slave)
+else:
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+try:
+    deadline = time.monotonic() + 15
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    stall = int(pidfile.read_text().strip())
+    time.sleep(0.2)
+    if mode == "hangup":
+        core = ppid(ppid(ppid(stall)))   # the stall, the gh stand-in, the adapter, the core
+        os.close(master); master = None
+        os.kill(core, signal.SIGHUP)
+        print(p.wait(timeout=60))
+    else:
+        p.send_signal(signal.SIGHUP)
+        time.sleep(0.3)
+        os.kill(stall, signal.SIGTERM)   # the stalled PATCH then finishes
+        out, _ = p.communicate(timeout=60)
+        print(p.returncode, "stopped by signal" in out)
+finally:
+    if master is not None:
+        os.close(master)
+    for pid in (stall, p.pid):
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+PY
+git -C "$R" remote set-url origin https://github.com/acme/sighup-write.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+check "$(nohup python3 "$T/hup.py" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" hangup 2>/dev/null)" 3 \
+  "a write stopped by SIGHUP on a hung-up terminal exits 3 even when the suite runs under nohup"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/sighup-write 3' "the write stopped by SIGHUP on a hung-up terminal keeps its row"
+git -C "$R" remote set-url origin https://github.com/acme/nohup-write.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+check "$(python3 "$T/hup.py" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" nohup)" '0 False' \
+  "under an inherited ignore (nohup) a hang-up cuts nothing and the write finishes"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/nohup-write 3' "the write under nohup keeps its row"
+
+# Fix round from the second landing (2026-11-13): dead stderr with no signal, the three `armed` windows, SIGINT in
+# writes_held, and a process-group signal during log_on's peer copy.
+cat > "$T/epipe.py" <<'PY'
+import os, subprocess, sys
+lim, repo = sys.argv[1], sys.argv[2]
+r_fd, w_fd = os.pipe()
+os.close(r_fd)
+p = subprocess.Popen([lim, "limit", "set", "ci-share-jobs", "3", "--why", "closed stderr", "--repo", repo],
+                     stdout=subprocess.DEVNULL, stderr=w_fd)
+os.close(w_fd)
+print(p.wait(timeout=15))
+PY
+git -C "$R" remote set-url origin https://github.com/acme/closed-stderr.git
+setvar CI_SHARE_JOBS 2
+check "$(python3 "$T/epipe.py" "$L" "$R")" 0 "a write with stderr a closed pipe and no signal exits 0"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/closed-stderr 3' "the write with stderr a closed pipe keeps its row"
+
+# The third landing's review: a dead stderr silences stderr alone, so stdout's result line still reaches a caller;
+# a reader whose adapter cannot run could not tell (3); an empty timeout and a share value that is no count read as
+# the workflow default, never credited to the variable.
+cat > "$T/epipe_out.py" <<'PY'
+import os, subprocess, sys
+lim, repo = sys.argv[1], sys.argv[2]
+r_fd, w_fd = os.pipe()
+os.close(r_fd)
+p = subprocess.Popen([lim, "limit", "set", "ci-share-jobs", "4", "--why", "closed stderr, live stdout", "--repo", repo],
+                     stdout=subprocess.PIPE, stderr=w_fd, text=True)
+os.close(w_fd)
+out, _ = p.communicate(timeout=15)
+print(p.returncode, "→ 4" in out)
+PY
+git -C "$R" remote set-url origin https://github.com/acme/closed-stderr-out.git
+setvar CI_SHARE_JOBS 2
+check "$(python3 "$T/epipe_out.py" "$L" "$R")" '0 True' "a dead stderr leaves stdout's result line"
+cat > "$T/noexec.py" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+l = importlib.machinery.SourceFileLoader("lim_noexec", sys.argv[1])
+s = importlib.util.spec_from_loader("lim_noexec", l); m = importlib.util.module_from_spec(s); l.exec_module(m)
+m.common.tool = lambda name: pathlib.Path(sys.argv[2])
+print(" ".join(str(m.main([verb] + rest + ["--repo", sys.argv[3]]))
+               for verb, rest in (("get", ["check-timeout"]), ("list", []))))
+PY
+cp "$CP" "$T/ci-provider-noexec"; chmod 644 "$T/ci-provider-noexec"
+check "$(python3 "$T/noexec.py" "$M/../regatta/libexec/limit" "$T/ci-provider-noexec" "$R" 2>/dev/null)" '3 3' \
+  "get and list whose adapter cannot run could not tell (3), never refused (2)"
+setvar CI_CHECK_TIMEOUT ""
+check "$(lim get check-timeout 2>/dev/null | awk '{print $3, $4, $5}')" '120 workflow default' \
+  "an empty timeout variable reads as the workflow default, as check.yml's || does"
+setvar CI_SHARE_JOBS abc
+lim get ci-share-jobs > "$T/out" 2>/dev/null; check "$?" 0 "a share value that is no count reads as the fallback"
+grep -qF '2  workflow default (CI_SHARE_JOBS=abc is no count)' "$T/out"; check "$?" 0 \
+  "…said as the workflow default, never credited to the variable"
+rm -f "$T/gh/vars/CI_CHECK_TIMEOUT.json"; setvar CI_SHARE_JOBS 2
+
+cat > "$T/write_windows.py" <<'PY'
+import importlib.machinery, importlib.util, os, pathlib, signal, subprocess, sys, time
+
+def run_child():
+    _, _, limit_py, repo, pidfile_s, mode = sys.argv
+    pidfile = pathlib.Path(pidfile_s)
+    lines = pathlib.Path(limit_py).read_text(encoding="utf-8").splitlines()
+    loader = importlib.machinery.SourceFileLoader("limit_mod", limit_py)
+    spec = importlib.util.spec_from_loader("limit_mod", loader)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fired = False
+    if mode == "window-a":
+        mod.TIMEOUT = 1
+        def trace(frame, event, _arg):
+            nonlocal fired
+            if not fired and event == "line" and frame.f_code.co_name == "repository_call":
+                if 'why = "ci-provider timed out' in lines[frame.f_lineno - 1]:
+                    fired = True
+                    sys.settrace(None)
+                    os.kill(os.getpid(), signal.SIGTERM)
+            return trace
+        sys.settrace(trace)
+    elif mode == "window-b":
+        def trace(frame, event, _arg):
+            nonlocal fired
+            if not fired and event == "line" and frame.f_code.co_name == "repository_call":
+                if '_SIGS["armed"] = True' in lines[frame.f_lineno - 1]:
+                    fired = True
+                    sys.settrace(None)
+                    end = time.monotonic() + 10
+                    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
+                        time.sleep(0.02)
+                    os.kill(os.getpid(), signal.SIGTERM)
+            return trace
+        sys.settrace(trace)
+    elif mode == "window-c":
+        real_signal = signal.signal
+        def hooked_signal(sig, handler):
+            nonlocal fired
+            old = real_signal(sig, handler)
+            if not fired and sig == signal.SIGTERM and handler is mod._taken:
+                fired = True
+                os.kill(os.getpid(), signal.SIGTERM)
+            return old
+        signal.signal = hooked_signal
+    elif mode == "sigint-record":
+        def trace(frame, event, _arg):
+            nonlocal fired
+            if not fired and event == "line" and frame.f_code.co_name == "record":
+                if "row = {" in lines[frame.f_lineno - 1]:
+                    fired = True
+                    sys.settrace(None)
+                    os.kill(os.getpid(), signal.SIGINT)
+            return trace
+        sys.settrace(trace)
+    sys.exit(mod.main(["set", "ci-share-jobs", "3", "--why", mode, "--repo", repo]))
+
+if sys.argv[1] == "--child":
+    run_child()
+
+limit_py, lim, repo, pidfile_s, mode = sys.argv[1:6]
+pidfile = pathlib.Path(pidfile_s)
+def reset_sigs():
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_DFL)
+t0 = time.monotonic()
+if mode == "sigint-armed":
+    p = subprocess.Popen([lim, "limit", "set", "ci-share-jobs", "3", "--why", mode, "--repo", repo],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=reset_sigs)
+    end = time.monotonic() + 15
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.1)
+    p.send_signal(signal.SIGINT)
+else:
+    p = subprocess.Popen([sys.executable, "-B", __file__, "--child", limit_py, repo, pidfile_s, mode],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=reset_sigs)
+try:
+    out, _ = p.communicate(timeout=20)
+    elapsed = time.monotonic() - t0
+    stall = int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else None
+    alive = False
+    if stall is not None:
+        state = subprocess.run(["ps", "-o", "state=", "-p", str(stall)], capture_output=True, text=True).stdout.strip()
+        alive = bool(state) and not state.startswith("Z")
+    print(p.returncode, "Traceback" in out, alive, elapsed < 10)
+finally:
+    for pid in (
+        int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else None,
+        p.pid,
+    ):
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+PY
+LIM_PY="$M/../regatta/libexec/limit"
+git -C "$R" remote set-url origin https://github.com/acme/window-a.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+check "$(python3 "$T/write_windows.py" "$LIM_PY" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" window-a)" \
+  '-15 False False True' "a SIGTERM in TimeoutExpired is held until the row, stops the adapter and never tracebacks"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/window-a 3' "the write signalled in TimeoutExpired keeps its row"
+
+git -C "$R" remote set-url origin https://github.com/acme/window-b.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+check "$(python3 "$T/write_windows.py" "$LIM_PY" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" window-b)" \
+  '3 False False True' "a SIGTERM right before arming stops the stalled adapter at once, without waiting the 25 s deadline"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/window-b 3' "the write signalled before arming keeps its row"
+
+git -C "$R" remote set-url origin https://github.com/acme/window-c.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 "$T/write_windows.py" "$LIM_PY" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" window-c)" \
+  '2 False False True' "a SIGTERM during handler install is kept and stops before any write begins"
+check "$(cat "$T/gh/vars/CI_SHARE_JOBS.json" | field value)" 2 "the early SIGTERM leaves the variable untouched"
+
+git -C "$R" remote set-url origin https://github.com/acme/sigint-armed.git
+setvar CI_SHARE_JOBS 2; rm -f "$T/gh/vars/CI_SHARE_JOBS.stall.pid"; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+check "$(python3 "$T/write_windows.py" "$LIM_PY" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" sigint-armed)" \
+  '3 False False True' "a SIGINT during a stalled write stops the adapter and settles the write"
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/sigint-armed 3' "the write interrupted while stalled keeps its row"
+
+git -C "$R" remote set-url origin https://github.com/acme/sigint-record.git
+setvar CI_SHARE_JOBS 2; rm -rf "$T/peer-b"; mkdir -p "$(cfg_own regatta)" "$T/peer-b"
+printf 'peer-b:peer-b-alias\n' > "$(cfg_own regatta/fleet-ssh)"
+check "$(LIMIT_PEER_HOME="$T/peer-b" REGATTA_SSH="$T/bin/limit-ssh-up" python3 "$T/write_windows.py" "$LIM_PY" "$L" "$R" "$T/gh/vars/CI_SHARE_JOBS.stall.pid" sigint-record)" \
+  '130 False False True' "a SIGINT after acknowledgement is held across record() and exits 130 with no traceback"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/sigint-record 3' "the write interrupted at record() keeps its local row"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$T/peer-b/.local/state/regatta/limits.jsonl")" \
+  'acme/sigint-record 3' "the write interrupted at record() copies its row to reachable peers too"
+
+cat > "$T/bin/limit-ssh-slow-copy" <<'EOF'
+#!/bin/sh
+while [ "$1" != "--" ]; do shift; done; shift; shift
+case "$1" in
+  *"cat >>"*) : > "$LIMIT_COPY_STARTED"; sleep 1 ;;
+esac
+HOME="$LIMIT_PEER_HOME" exec sh -c "$1"
+EOF
+chmod +x "$T/bin/limit-ssh-slow-copy"
+cat > "$T/group_sig.py" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+lim, repo, started = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+p = subprocess.Popen(
+    [lim, "limit", "set", "ci-share-jobs", "3", "--why", "group-sigterm", "--repo", repo],
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    preexec_fn=lambda: (os.setsid(), signal.signal(signal.SIGTERM, signal.SIG_DFL)),
+)
+end = time.monotonic() + 15
+while not started.exists() and time.monotonic() < end:
+    time.sleep(0.05)
+time.sleep(0.05)
+os.killpg(p.pid, signal.SIGTERM)
+out, _ = p.communicate(timeout=15)
+print(p.returncode, "no log row on" in out, "Traceback" in out)
+PY
+git -C "$R" remote set-url origin https://github.com/acme/group-sigterm.git
+setvar CI_SHARE_JOBS 2; rm -rf "$T/peer-b"; mkdir -p "$T/peer-b"; rm -f "$T/copy.started"
+check "$(LIMIT_PEER_HOME="$T/peer-b" LIMIT_COPY_STARTED="$T/copy.started" REGATTA_SSH="$T/bin/limit-ssh-slow-copy" python3 "$T/group_sig.py" "$L" "$R" "$T/copy.started")" \
+  '-15 False False' "a group SIGTERM during log_on waits out the peer copy in its own session"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$HIST")" \
+  'acme/group-sigterm 3' "the group-signalled write keeps its local row"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["new"])' "$T/peer-b/.local/state/regatta/limits.jsonl")" \
+  'acme/group-sigterm 3' "the group-signalled write finishes copying its row to the peer"
+rm -f "$(cfg_own regatta/fleet-ssh)" "$T/copy.started"
+git -C "$R" remote set-url origin "$r4_origin"
+
+# A checkout with no check.yml is refused in one line, never a traceback.
+R2="$T/ci-limits-bare"; newrepo "$R2"; rm -f "$R2/.github/workflows/check.yml"
+"$CP" "$R2" --limit get --key check-timeout > "$T/out" 2>&1; rc=$?
+check "$rc" 2 "a checkout with no check.yml is refused"
+grep -q 'no readable .github/workflows/check.yml' "$T/out"; check "$?" 0 "the refusal names the missing workflow"
+grep -q 'Traceback' "$T/out"; check "$?" 1 "no traceback for a missing workflow"
+
+# A PATCH that lands and then stalls before GitHub's answer: the deadline stops the adapter's whole group (its gh
+# included), and the core reads the variable afresh from the intent receipt rather than assuming either way.
+git -C "$R" remote set-url origin https://github.com/acme/stalled-write.git
+setvar CI_SHARE_JOBS 2; touch "$T/gh/vars/CI_SHARE_JOBS.stall-write"
+lim set ci-share-jobs 3 --why 'stalled write' > "$T/out" 2>&1; rc=$?
+stall=$(cat "$T/gh/vars/CI_SHARE_JOBS.stall.pid" 2>/dev/null)
+alive=0; pid_alive "$stall" && alive=1
+[ -n "$stall" ] && kill "$stall" 2>/dev/null
+rm -f "$T/gh/vars/CI_SHARE_JOBS.stall-write" "$T/gh/vars/CI_SHARE_JOBS.stall.pid"
+check "$rc" 3 "a write that landed with no answer exits 3, the write recorded"
+grep -q 'the write landed; rollback:.*CI_SHARE_JOBS' "$T/out"; check "$?" 0 "the fresh read finds the write and says its rollback"
+check "$alive" 0 "the deadline stopped the adapter's gh child too"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["repository"],r["old"],r["new"],r["verified"],bool(r["undo"]))' "$HIST")" \
+  'acme/stalled-write 2 3 False True' "the landed write keeps its history and rollback"
+
+# share_jobs falls back to 2 for every one of these raw values. History uses that effective
+# value, while rollback must still restore the exact bytes GitHub held before the write.
+i=0
+for raw in '' nope 01 03 0; do
+  i=$((i+1)); git -C "$R" remote set-url origin "https://github.com/acme/invalid-$i.git"
+  setvar CI_SHARE_JOBS "$raw"
+  check "$(lim get ci-share-jobs 2>/dev/null | awk '{print $3}')" 2 "an invalid share value ($raw) reports the effective default"
+  lim set ci-share-jobs 3 --why 'effective increase' > "$T/out" 2>&1
+  check "$?" 0 "replace the invalid share value ($raw) with 3"
+  check "$(python3 -c 'import json,shlex,sys; r=[json.loads(l) for l in open(sys.argv[1])][-1]; print(r["old"],r["new"],r["raw_old"] == sys.argv[2],shlex.split(r["undo"])[-1] == "value=" + sys.argv[2])' "$HIST" "$raw")" \
+    '2 3 True True' "history records the effective increase and preserves raw $raw for rollback"
+  CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 2 --why undo > "$T/out" 2>&1
+  check "$?" 2 "another session cannot hide or undo the effective increase from $raw"
+  CODEX_SESSION_ID=ci-limit-b lim set ci-share-jobs 4 --why 'further increase' > "$T/out" 2>&1
+  check "$?" 0 "another session may continue the effective increase from $raw to 4"
+done
+
+cp "$R/.github/workflows/check.yml" "$T/limit-workflow.yml"
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+jobs:
+  check:
+    steps:
+      - run: echo unrelated
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+      - run: bash .github/ci/share.sh whole
+EOF
+lim set ci-share-jobs 3 --why 'unrelated binding' --over > "$T/out" 2>&1
+check "$?" 2 "a binding on an unrelated echo step never reaches the share"
+for binding in '1' ''; do
+  cat > "$R/.github/workflows/check.yml" <<EOF
+jobs:
+  check:
+    env:
+      CI_SHARE_JOBS: \${{ vars.CI_SHARE_JOBS }}
+    steps:
+      - run: bash .github/ci/share.sh whole
+        env:
+          CI_SHARE_JOBS: '$binding'
+EOF
+  lim set ci-share-jobs 3 --why 'overridden binding' --over > "$T/out" 2>&1
+  check "$?" 2 "a share step overriding the job binding with '$binding' refuses"
+done
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+env:
+  CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+jobs:
+  check:
+    env:
+      CI_SHARE_JOBS: '1'
+    steps:
+      - run: bash .github/ci/share.sh whole
+EOF
+lim get ci-share-jobs > "$T/out" 2>&1; check "$?" 2 "the job's override stands over the workflow binding"
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+env:
+  CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+jobs:
+  check:
+    steps:
+      - run: exec bash .github/ci/share.sh macos --scoped
+      - run: sh .github/ci/share.sh rest
+EOF
+lim get ci-share-jobs > "$T/out" 2>&1; check "$?" 0 "each share step inherits the workflow binding when it has no override"
+cat >> "$R/.github/workflows/check.yml" <<'EOF'
+      - run: bash .github/ci/share.sh whole
+        env:
+          CI_SHARE_JOBS: '1'
+EOF
+lim get ci-share-jobs > "$T/out" 2>&1; check "$?" 2 "one overridden share step refuses even when other share steps are wired"
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+jobs:
+  check:
+    env:
+      CI_SHARE_JOBS: '1'
+    steps:
+      - run: bash .github/ci/share.sh whole
+        env:
+          CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+EOF
+lim get ci-share-jobs > "$T/out" 2>&1; check "$?" 0 "the share step's variable binding stands over a static job value"
+for header in '|' '>' '|-' '>+' '|2' '>2-'; do
+  cat > "$R/.github/workflows/check.yml" <<EOF
+jobs:
+  check:
+    timeout-minutes: 120
+    steps:
+      - run: $header
+          cat <<'FAKE'
+          timeout-minutes: \${{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}
+          CI_SHARE_JOBS: \${{ vars.CI_SHARE_JOBS }}
+          FAKE
+EOF
+  for key in check-timeout ci-share-jobs; do
+    lim set "$key" 180 --why 'fake consumer' --over > "$T/out" 2>&1
+    check "$?" 2 "a $header block scalar cannot supply the $key consumer"
+  done
+done
+cat > "$R/.github/workflows/check.yml" <<'EOF'
+jobs:
+  check:
+    timeout-minutes: 120
+    steps:
+      - run: echo ok
+        timeout-minutes: ${{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}
+EOF
+lim get check-timeout > "$T/out" 2>&1; check "$?" 2 "a step timeout is not the check job's timeout"
+cp "$T/limit-workflow.yml" "$R/.github/workflows/check.yml"
+printf 'jobs: {}\n' > "$R/.github/workflows/check.yml"
+lim get check-timeout > "$T/out" 2>&1; check "$?" 2 "a workflow without the variable consumer refuses"
+printf "# timeout-minutes: \044{{ fromJSON(vars.CI_CHECK_TIMEOUT || '120') }}\n" >> "$R/.github/workflows/check.yml"
+lim get check-timeout > "$T/out" 2>&1; check "$?" 2 "a comment naming the consumer is no workflow setting"
+check "$(test -d "$REGATTA_CONFIG/live" && echo layer || echo none)" none "repository limits never write a host live layer"
+[ "$fails" = 0 ] && echo "numeric limits: all passed" || echo "numeric limits: $fails failed"
+[ "$fails" = 0 ]
+)
+
+if [ "${1:-}" = --limits ]; then numeric_limit_cases; exit $?; fi
 
 echo "switching"
 R="$T/a"; newrepo "$R"
@@ -387,7 +1221,20 @@ check "$(grep -c 'cancel-in-progress: true' "$R/.github/workflows/check.yml")" "
 check "$(grep -c "^ *group: check-.*pull_request.draft && 'draft' || 'live'" "$R/.github/workflows/check.yml")" "1" "…its group keyed on draft (the 2026-10-25 race)"
 check "$(grep -c "^ *name: \${{ github.event.pull_request.draft && 'check (draft)' || 'check' }}$" "$R/.github/workflows/check.yml")" "1" "…its job named check (draft) on a draft, so a skipped run is never the required check"
 check "$(grep -c "per_page=20" "$TPL/.github/workflows/automerge.yml")" "1" "…the template's automerge reads the last 20 runs, not the newest alone"
-check "$(grep -c "carries hold (read live)" "$TPL/.github/workflows/automerge.yml")" "1" "…and reads hold live before arming, as the draft-keyed group no longer cancels a stale labeled run"
+check "$(grep -c "carries hold or lander-hold (read live)" "$TPL/.github/workflows/automerge.yml")" "1" "…and reads hold and lander-hold live before arming, as the draft-keyed group no longer cancels a stale labeled run"
+check "$(grep -c "contains(github.event.pull_request.labels.*.name, 'lander-hold')" "$TPL/.github/workflows/automerge.yml")" "1" "…and its payload HOLD takes lander-hold beside hold (stuck-ships S5: a road's push onto a ready PR arms nothing)"
+check "$(grep -c 'gh pr merge --auto --rebase --match-head-commit "$SHA" "$PR"' "$TPL/.github/workflows/automerge.yml")" "1" "…and arms at this run's head only, gh's expectedHeadOid (queue-no-eat R11, S9)"
+check "$(grep -c '^[^#]*gh pr merge --auto' "$TPL/.github/workflows/automerge.yml")" "1" "…its one arming call (the header's comment names it too)"
+check "$(grep -c "the head moved past \$SHA; the newer push's run arms it\"; exit 0" "$TPL/.github/workflows/automerge.yml")" "1" "…and a head moved since ends the run green, as this repo's does"
+check "$(grep -c 'h=$(gh pr view "$PR" --json headRefOid -q .headRefOid) && \[ -n "$h" \] && \[ "$h" != "$SHA" \] || exit 1' "$TPL/.github/workflows/automerge.yml")" "1" "…only a head read and found other: one that will not read stays red"
+# this repo's own automerge.yml (curl and GraphQL); the public twin has none: the publish gate refuses a merging workflow
+AM="$M/../../.github/workflows/automerge.yml"
+if [ -f "$AM" ]; then
+  check "$(grep -c 'enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: REBASE, expectedHeadOid: $sha})' "$AM")" "1" \
+    "this repo's automerge arms at this run's head only (expectedHeadOid, R11)"
+  check "$(grep -c 'enablePullRequestAutoMerge' "$AM")" "1" "…its one arming call"
+  check "$(grep -c '"sha\\": \\"$SHA\\"' "$AM")" "1" "…and its direct merge PUT names the head too"
+fi
 check "$(grep -A1 'run: |' "$R/.github/workflows/check.yml" | tail -1 | sed 's/^ *//')" "sh check.sh" "…the same command"
 check "$(python3 -c "import json; d=json.load(open('$R/.github/ci.json')); print(d['provider'], d['check'])")" "self-hosted sh check.sh" "ci.json records self-hosted"
 check "$(ctx "$R/.github/main-protection.json")" "['check']" "main's required check stays check"
@@ -445,7 +1292,17 @@ check "$(test -e "$T/ssh/argv" && echo ssh || echo none)" "none" "…no ssh"
 check "$(grep -c token "$T/gh/calls")" "0" "…no token asked for"
 echo fail > "$T/gh/private"
 "$CP" "$R" --to self-hosted > /dev/null 2>&1; check "$?" "2" "privacy unread: refused, not guessed"
+echo false > "$T/gh/private"; : > "$T/gh/calls"
+"$CP" "$R" --runner token > "$T/tok" 2> "$T/out"; check "$?" "2" "--runner token on a public repo: refused"
+check "$(grep -c token "$T/gh/calls")" "0" "…no token asked for"
+check "$(cat "$T/tok")" "" "…nothing on stdout"
 echo true > "$T/gh/private"
+"$CP" "$R" --runner token > "$T/tok" 2> "$T/out"; check "$?" "0" "--runner token on a private repo"
+check "$(cat "$T/tok")" "$FAKE_TOKEN" "…the token alone on stdout"
+grep -q 'write collaborators' "$T/out"; check "$?" "0" "…the write collaborators named on stderr"
+: > "$T/gh/calls"; "$CP" "$R" --runner token --dry-run > "$T/tok" 2> "$T/out"; check "$?" "0" "--runner token --dry-run"
+check "$(cat "$T/tok"; grep -c registration-token "$T/gh/calls")" "0" "…no token minted, nothing on stdout"
+"$CP" "$R" --runner token --instance 2 > /dev/null 2>&1; check "$?" "2" "--runner token with --instance: refused"
 
 echo "self-hosted: the runner (fake gh, fake ssh)"
 R="$T/r"; newrepo "$R"
@@ -487,6 +1344,9 @@ check "$(grep -c "$TOKEN" "$T/ssh/stdin" 2>/dev/null)" "0" "…none on ssh's std
 check "$(grep -cx 'actions-runners/acme/demo' "$T/ssh/argv")" "$(grep -cx 'install' "$T/ssh/argv")" "one directory per repo, nested owner/repo (J)"
 "$CP" "$R" --runner install > "$T/out" 2>&1; check "$?" "0" "a second install: no-op"
 check "$(cat "$T/ssh/svc")" "started" "…the loaded service not started twice"
+"$CP" "$R" --runner install > "$T/out" 2>&1; grep -q "lacks PyYAML" "$T/out"; check "$?" "1" "a login whose python3 imports yaml: nothing named (mac-share-lane)"
+FAKE_NO_YAML=1 "$CP" "$R" --runner install > "$T/out" 2>&1; check "$?" "0" "a login whose python3 cannot import yaml: install goes on"
+grep -q "⚠ laptop-ci lacks PyYAML for the login's python3 (pip3 install --user pyyaml)" "$T/out"; check "$?" "0" "…and names it, with the owner's step"
 : > "$T/gh/calls"
 "$CP" "$R" > "$T/out" 2>&1
 check "$(grep -c '/actions/runners' "$T/gh/calls")" "0" "status of an actions repo: no runners API call (K)"
@@ -833,7 +1693,7 @@ check "$(python3 "$T/cistate.py" "$B" "$R" doc)" "[]" "bin/repos' docstring name
 check "$(grep -c '"actions"|"self-hosted"|"circleci"' "$CP")" "1" "ci-provider's header gives ci.json's three providers (M)"
 
 echo "the move to wharf: the runner Mac's keys, absent (2026-10-20)"
-mkdir -p "$T/aside"; mv "$REGATTA_CONFIG/wharf/"* "$T/aside/"
+mkdir -p "$T/aside"; W="$(cfg_own wharf)" && mv "${W:?}"/* "$T/aside/"
 R="$T/v1"; newrepo "$R"; cp "$R/.github/workflows/check.yml" "$T/v1.ubuntu.yml"; : > "$T/gh/calls"; rm -f "$T/ssh/argv"
 "$CP" "$R" --to self-hosted > "$T/out" 2>&1; check "$?" "2" "--to self-hosted with no labels key: refused"
 grep -q "ci-runner-labels" "$T/out"; check "$?" "0" "…naming the file to write"
@@ -848,12 +1708,12 @@ check "$(test -e "$T/ssh/argv" && echo ssh || echo none)" "none" "…no ssh"
 "$CP" "$R" --to circleci > /dev/null 2>&1; check "$?" "0" "--to circleci needs no runner key"
 "$CP" "$R" --to actions > /dev/null 2>&1; check "$?" "0" "…nor --to actions"
 "$CP" "$R" > /dev/null 2>&1; check "$?" "0" "…nor status"
-cp "$T/aside/ci-runner-labels" "$REGATTA_CONFIG/wharf/"
+cp "$T/aside/ci-runner-labels" "$(cfg_own wharf)/"
 "$CP" "$R" --to self-hosted > "$T/out" 2>&1; check "$?" "0" "labels without the user key: --to self-hosted works"
 grep -q 'runner Mac as the runner.s user' "$T/out"; check "$?" "0" "…the user left unnamed"
-printf 'self-hosted\nmacOS\n' > "$REGATTA_CONFIG/wharf/ci-runner-labels"
+printf 'self-hosted\nmacOS\n' > "$(cfg_own wharf/ci-runner-labels)"
 "$CP" "$R" --to self-hosted > "$T/out" 2>&1; check "$?" "2" "labels with none of the Mac's own: refused"
-mv "$T/aside/"* "$REGATTA_CONFIG/wharf/"
+mv "$T/aside/"* "$(cfg_own wharf)/"
 
 echo "the move to wharf: what the published file names, and files from before the move"
 R="$T/v2"; newrepo "$R"; grep '^ *#' "$R/.github/workflows/check.yml" > "$T/v2.before"
@@ -1245,11 +2105,11 @@ python3 "$T/reads.py" "$CP" "$T/reads" "$R" --runner install > /dev/null 2>&1
 check "$(cat "$T/reads")" "0 1 1" "--runner install reads the labels and the ssh keys once each (12)"
 python3 "$T/reads.py" "$CP" "$T/reads" "$R" --to self-hosted > /dev/null 2>&1
 check "$(cut -d' ' -f1-2 "$T/reads")" "0 1" "--to self-hosted reads the labels once (12)"
-cp "$REGATTA_CONFIG/wharf/ci-runner-ssh" "$T/ssh.key"; printf -- '-oBatchMode=no\n' > "$REGATTA_CONFIG/wharf/ci-runner-ssh"; rm -f "$T/ssh/argv"
+cp "$REGATTA_CONFIG/wharf/ci-runner-ssh" "$T/ssh.key"; printf -- '-oBatchMode=no\n' > "$(cfg_own wharf/ci-runner-ssh)"; rm -f "$T/ssh/argv"
 "$CP" "$R" --runner status > "$T/out" 2>&1; check "$?" "2" "an ssh alias starting with -: refused (12)"
 check "$(test -e "$T/ssh/argv" && echo ssh || echo none)" "none" "…ssh never run with it (12)"
 grep -q 'ci-runner-ssh' "$T/out"; check "$?" "0" "…naming the file (12)"
-mv "$T/ssh.key" "$REGATTA_CONFIG/wharf/ci-runner-ssh"
+mv "$T/ssh.key" "$(cfg_own wharf/ci-runner-ssh)"
 echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
 
 echo "a job on the runner Mac keeps out of its login's own (the move of eight repos, 2026-10-21)"
@@ -1312,6 +2172,60 @@ printf '#!/bin/sh\n# npm install -g in a comment is no command\nnpm i -g left-pa
 grep -q '⚠ check.sh:3 runs npm install -g' "$T/out"; check "$?" "0" "…its npm -g said, with file and line"
 grep -q '⚠ check.sh:4 runs sudo' "$T/out"; check "$?" "0" "…its sudo said"
 grep -q 'check.sh:2' "$T/out"; check "$?" "1" "…a comment is not"
+
+echo "a job on the runner Mac: a document the line names is not read, every other file is (pick-prose-scan)"
+R="$T/gcg5b"; newrepo "$R"
+printf '#!/bin/sh\ntrue\n' > "$R/check.sh"
+printf -- '- [x1] `add`'"'"'s printed post-install line runs `sudo bash` on an empty file\n' > "$R/TODO.md"
+printf 'sudo true\n' > "$R/notes.txt"
+printf 'grep -q x TODO.md\nsudo bash /dev/null\n' > "$R/lint.sh"
+printf '#!/bin/sh\nsudo true\n' > "$R/runme"
+printf 'sudo true\n' > "$R/plain"
+printf 'ci:\n\tsudo make install\n' > "$R/Makefile"
+printf 'require("child_process").execSync("npm install -g left-pad");\n' > "$R/setup.js"
+mkdir -p "$R/tools"; printf 'sudo true\n' > "$R/tools/lint"; chmod +x "$R/tools/lint"
+printf '#!/bin/sh\nsudo true\n' > "$R/tools/check.txt"; chmod +x "$R/tools/check.txt"; ln -s check.txt "$R/tools/check"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && grep -q x TODO.md' > "$T/out" 2>&1; check "$?" "0" "a document the line names: the switch runs"
+grep -q 'TODO.md:' "$T/out"; check "$?" "1" "…its prose is no host write"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && tools/lint . TODO.md && grep -q bash notes.txt' --force > "$T/out" 2>&1
+grep -q -E 'TODO.md:|notes.txt:' "$T/out"; check "$?" "1" "a document after an argument . or bash: not read either"
+grep -q '⚠ tools/lint:1 runs sudo' "$T/out"; check "$?" "0" "…the executable beside it still read"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && { [ ! -f TODO.md ] || sh lint.sh; } && echo a || sh check.sh TODO.md' --force > "$T/out" 2>&1
+grep -q 'TODO.md:' "$T/out"; check "$?" "1" "…nor beside an || (no pipe into a shell) or as a script's argument"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && sh lint.sh TODO.md' --force > "$T/out" 2>&1
+grep -q '⚠ lint.sh:2 runs sudo' "$T/out"; check "$?" "0" "the same line in a script the check runs: still said"
+grep -q 'TODO.md:' "$T/out"; check "$?" "1" "…and the document beside it still not read"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && ./runme' --force > "$T/out" 2>&1
+grep -q '⚠ runme:2 runs sudo' "$T/out"; check "$?" "0" "no document suffix: read as main read it (runme)"
+for c in 'bash plain' 'bash ./plain' 'bash "plain"' 'bash -o pipefail plain' 'sh < plain' 'cat plain | bash' 'grep -q x plain'; do
+  "$CP" "$R" --to self-hosted --check "sh check.sh && $c" --force > "$T/out" 2>&1
+  grep -q '⚠ plain:1 runs sudo' "$T/out"; check "$?" "0" "a plain file, no extension, no x bit, no #!, as main read it: $c"
+done
+"$CP" "$R" --to self-hosted --check 'sh check.sh && make -f Makefile ci && node setup.js' --force > "$T/out" 2>&1
+grep -q '⚠ Makefile:2 runs sudo' "$T/out"; check "$?" "0" "a Makefile after make -f: still read"
+grep -q '⚠ setup.js:1 runs npm install -g' "$T/out"; check "$?" "0" "…and a .js after node"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && tools/check' --force > "$T/out" 2>&1
+grep -q '⚠ tools/check:2 runs sudo' "$T/out"; check "$?" "0" "a link named as a script, to a .txt: judged by the name on the line"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && tools/check.txt' --force > "$T/out" 2>&1
+grep -q '⚠ tools/check.txt:2 runs sudo' "$T/out"; check "$?" "0" "an executable #! script named .txt, run by its own name: still read"
+printf '#!/bin/sh\nsudo true\n' > "$R/hook.txt"; printf 'sudo true\n' > "$R/tools/run.txt"; chmod +x "$R/tools/run.txt"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && perl hook.txt && tools/run.txt' --force > "$T/out" 2>&1
+grep -q '⚠ hook.txt:2 runs sudo' "$T/out"; check "$?" "0" "a .txt with a #! line, not executable, in a spelling no interpreter rule reads: still read"
+grep -q '⚠ tools/run.txt:1 runs sudo' "$T/out"; check "$?" "0" "an executable .txt with no #! line, run by its name: still read"
+"$CP" "$R" --to self-hosted --check 'sh check.sh && node --eval 1 && python3 tests/eval.py && grep -q x TODO.md | sh-lint' --force > "$T/out" 2>&1
+grep -q 'TODO.md:' "$T/out"; check "$?" "1" "an eval in a flag or a path, a pipe into sh-lint: no shell fed, the document not read"
+words=$(printf '1/env %.0s' $(seq 40)); s0=$SECONDS
+"$CP" "$R" --to self-hosted --check "sh check.sh && env ${words}grep -q x notes.txt" --force > "$T/out" 2>&1
+check "$(( SECONDS - s0 < 30 ))" "1" "a run of 1/env words: no backtracking (it took minutes before round 3)"
+for c in 'bash notes.txt' '/usr/bin/env bash notes.txt' 'if sh notes.txt; then :; fi' '{ true; . notes.txt; }' \
+    'bash ./notes.txt' 'bash "notes.txt"' 'sh < notes.txt' 'bash -e notes.txt' 'bash -euo pipefail notes.txt' \
+    'CI=1 bash notes.txt' 'env FOO=1 bash notes.txt' 'nice -n 5 bash notes.txt' 'timeout 600 sh notes.txt' \
+    'cat notes.txt | sh' 'cat notes.txt |& sh' 'cat notes.txt > >(bash)' 'tee >(sh) < notes.txt' \
+    'bash <(cat notes.txt)' 'eval "$(cat notes.txt)"' 'true
+sh notes.txt'; do
+  "$CP" "$R" --to self-hosted --check "sh check.sh && $c" --force > "$T/out" 2>&1
+  grep -q '⚠ notes.txt:1 runs sudo' "$T/out"; check "$?" "0" "a document an interpreter runs: still read: $c"
+done
 R="$T/gcg6"; newrepo "$R"; W="$R/.github/workflows"
 cat > "$W/release.yml" <<'EOF'
 name: release
@@ -1458,7 +2372,7 @@ check "$(grep -cxF "    $VARLINE" "$R/.github/workflows/check.yml")" "1" "the ol
 
 echo "the self-hosted kind: its one name, an older one read as an alias (2026-10-31)"
 # ci.json files from before the rename name the kind after a runner Mac; wharf/ci-runner-kind lists such names.
-printf 'buildbox\n' > "$REGATTA_CONFIG/wharf/ci-runner-kind"
+printf 'buildbox\n' > "$(cfg_own wharf/ci-runner-kind)"
 provider() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['provider'])" "$1/.github/ci.json"; }
 R="$T/k1"; newrepo "$R"
 "$CP" "$R" --to self-hosted > /dev/null 2>&1; check "$?" "0" "the default name, with an alias listed: --to self-hosted"
@@ -1485,15 +2399,15 @@ R="$T/k2"; newrepo "$R"
 "$CP" "$R" --to buildbox > "$T/out" 2>&1; check "$?" "0" "--to the old name"
 check "$(provider "$R")" "self-hosted" "…writes the kind's own name"
 "$CP" "$R" --to buildbox --runs-on-var POOL > /dev/null 2>&1; check "$?" "0" "…and takes the kind's flags"
-printf 'buildbox\nolderbox\nactions\ncircleci\nself-hosted\n' > "$REGATTA_CONFIG/wharf/ci-runner-kind"
+printf 'buildbox\nolderbox\nactions\ncircleci\nself-hosted\n' > "$(cfg_own wharf/ci-runner-kind)"
 R="$T/k3"; newrepo "$R"; printf '{"provider": "olderbox", "check": "sh check.sh"}\n' > "$R/.github/ci.json"
 "$CP" "$R" > "$T/out" 2>&1; grep -q 'self-hosted (ci.json, by its older name olderbox)' "$T/out"; check "$?" "0" "a second line of the key: an alias too"
 printf '{"provider": "actions", "check": "sh check.sh"}\n' > "$R/.github/ci.json"
 "$CP" "$R" > "$T/out" 2>&1; grep -q 'actions (ci.json)' "$T/out"; check "$?" "0" "…a provider's own name in the key is no alias"
-printf 'buildbox\n' > "$REGATTA_CONFIG/wharf/ci-runner-kind"
+printf 'buildbox\n' > "$(cfg_own wharf/ci-runner-kind)"
 printf '{"provider": ["buildbox"], "check": "sh check.sh"}\n' > "$R/.github/ci.json"
 "$CP" "$R" > "$T/out" 2>&1; grep -q 'Traceback' "$T/out"; check "$?" "1" "…a provider that is no string: no traceback"
-rm -f "$REGATTA_CONFIG/wharf/ci-runner-kind"
+rm -f "$(cfg_own wharf/ci-runner-kind)"
 R="$T/k4"; newrepo "$R"
 "$CP" "$R" --to buildbox > "$T/out" 2>&1; check "$?" "2" "the key gone: the old name is no kind"
 grep -q 'invalid choice' "$T/out"; check "$?" "0" "…said by the usage error"
@@ -1506,11 +2420,11 @@ echo "the pick: lanes, budgets, the trust refusals (lighthouse-ops S1)"
 # lighthouse's keys in the suite's config dir: four lanes (the runner Mac, a Linux guest, hosted ubuntu
 # on one account, a CircleCI org), one budget, the log dir, and this host as the ops host. Usage is
 # the desk's file, written here by hand as `lighthouse ops usage --write` would.
-mkdir -p "$REGATTA_CONFIG/lighthouse" "$REGATTA_CONFIG/regatta" "$T/logs"
-printf '%s\n' "$T/logs" > "$REGATTA_CONFIG/regatta/log-dir"
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own regatta)" "$T/logs"
+printf '%s\n' "$T/logs" > "$(cfg_own regatta/log-dir)"
 # --apply refuses inside a Claude Code session: the suite stands in for the desk's job
 unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED
-LANES="$REGATTA_CONFIG/lighthouse/ci-lanes.json"; BUDGETS="$REGATTA_CONFIG/lighthouse/ci-budgets.json"
+LANES="$(cfg_own lighthouse/ci-lanes.json)"; BUDGETS="$(cfg_own lighthouse/ci-budgets.json)"
 USAGE="$T/logs/ci-usage.json"; PLOG="$T/logs/ci-pick.jsonl"
 "$CP" "$T/a" --pick > "$T/out" 2>&1; check "$?" "2" "no lanes file: refused"
 grep -q "no lanes: write $LANES" "$T/out"; check "$?" "0" "…naming the file to write"
@@ -1526,7 +2440,7 @@ cat > "$BUDGETS" <<'EOF'
  "cci": {"provider": "circleci", "org_slug": "gh/acme", "month_credits": 30000}}}
 EOF
 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$M/../regatta/hooks" \
-  > "$REGATTA_CONFIG/lighthouse/ops-host"
+  > "$(cfg_own lighthouse/ops-host)"
 usage() { # usage <state> [month] [net] [age-s]: the desk's file for gh-main
   python3 -c 'import json,sys,time; s,m,n,age=sys.argv[2],float(sys.argv[3]),float(sys.argv[4]),int(sys.argv[5])
 row={"state":s,"month_used":m,"week_used":m/2,"net_amount":n,"unit":"minutes"} if s=="ok" else {"state":s,"why":"no GITHUB_TOKEN"}
@@ -1539,6 +2453,19 @@ pickrepo() { # pickrepo <dir> [needs-json]: a repo in the variable form, its var
   echo true > "$T/gh/private"; echo false > "$T/gh/forkpr"; echo "$MACRUN" > "$T/gh/runners.json"; }
 varval() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["value"])' "$T/gh/vars/CI_RUNS_ON.json" 2>/dev/null || echo unset; }
 
+# before pk1, in the lanes and usage as first written: later cases leave other lanes and state
+echo "the pick: a document the check line names is no host write (pick-prose-scan)"
+R="$T/pk0"; pickrepo "$R"; usage ok 100
+printf -- '- [x1] `add`'"'"'s printed post-install line runs `sudo bash` on an empty file\n' > "$R/TODO.md"
+printf 'sudo true\n' > "$R/lint.sh"
+sed 's/sh check\.sh/sh check.sh \&\& grep -q x TODO.md/' "$R/.github/workflows/check.yml" > "$T/wf" && cp "$T/wf" "$R/.github/workflows/check.yml"
+grep -q 'grep -q x TODO.md' "$R/.github/workflows/check.yml"; check "$?" "0" "(the check line names TODO.md)"
+"$CP" "$R" --pick > "$T/out" 2>&1
+grep -q 'refused, the check writes' "$T/out"; check "$?" "1" "TODO.md's sudo prose: the self-hosted lane not refused"
+grep -q '  pick: mac' "$T/out"; check "$?" "0" "…and picked"
+sed 's/grep -q x TODO\.md/sh lint.sh/' "$R/.github/workflows/check.yml" > "$T/wf" && cp "$T/wf" "$R/.github/workflows/check.yml"
+"$CP" "$R" --pick > "$T/out" 2>&1
+grep -q "lane mac: refused, the check writes the runner login's own: lint.sh:1 sudo" "$T/out"; check "$?" "0" "…a script the check runs with the same sudo: refused, as on main"
 R="$T/pk1"; pickrepo "$R"; rm -f "$USAGE"
 "$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "a private repo, needs absent, the runner Mac online: picked"
 grep -q '  pick: mac (\["self-hosted","macOS","laptop"\])' "$T/out"; check "$?" "0" "…the Mac lane: needs absent reads as macOS"
@@ -1976,9 +2903,9 @@ if [ -f "$SH" ]; then
   # --scoped: the pull request's merge commit changes b's suite alone, so a and c print their SKIP line in their place
   if [ -f "$P/modules/wharf-runs/bin/check_scope.py" ]; then
     g() { git -C "$P" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
-    g init -q && g checkout -q -b base && g add -A && g commit -qm base && g checkout -q -b head \
-      && echo note > "$P/modules/b/tests/note" && g add -A && g commit -qm head && g checkout -q base \
-      && g merge -q --no-ff --no-edit head
+    g init -q && g checkout -q -b base && g add -A && g commit -qm base && g checkout -q -b topic \
+      && echo note > "$P/modules/b/tests/note" && g add -A && g commit -qm topic && g checkout -q base \
+      && g merge -q --no-ff --no-edit topic
     pool macos --scoped; check "$?" "1" "share.sh macos --scoped at once: b runs and fails"
     check "$(seq_of)" "SKIP a|run b|b-out|rc=1|SKIP c|" "…the SKIP lines unchanged, in the line's order"
     check "$(sed -n '/^=== the macOS share/,$p' "$T/out" | sed -E 's/ [0-9]+s / /' | tr '\n' '|')" \
@@ -2011,6 +2938,34 @@ if "share.sh linux" not in j["suite"]["steps"][-1]["run"]: bad.append("suite's s
 for n in ("check, the macOS share", "check, the rest", "check, the scoped whole line"):
     st = [s for s in j["check"]["steps"] if s.get("name") == n][0]
     if (st.get("env") or {}).get("CI_SHARE_JOBS") != "${{ vars.CI_SHARE_JOBS }}": bad.append(n + " passes no CI_SHARE_JOBS")
+# the twin's macOS job (free CI's S4): advisory (gather never needs it, nothing requires it), on the shares' road alone,
+# behind plan's private-repo refusal, on no pull request (helloworld's nightly holds on any red or queued check of the
+# twin PR), on macos-latest, its share's own timeout inside the job's, and a last step that times it
+m = j.get("macos")
+if not m: bad.append("no macos job")
+else:
+    if m["needs"] != "plan": bad.append("macos needs plan")
+    if "macos" in j["gather"]["needs"]: bad.append("gather waits on the advisory macos job")
+    if m["runs-on"] != "macos-latest": bad.append("macos runs-on")
+    if free not in m["if"] or base not in m["if"]: bad.append("macos's if")
+    if not m["if"].startswith("github.event_name != 'pull_request' &&"): bad.append("macos runs on the twin PR, which the nightly waits on")
+    # a status function drops the implicit success(): a failed plan (a private repo's refusal) would run it, billed
+    if any(f in m["if"] for f in ("cancelled()", "always()", "failure()", "success()")): bad.append("macos's if runs past a failed plan")
+    if m["name"] == "check" or "'check'" in m["name"]: bad.append("macos is named check")
+    if "continue-on-error" in m: bad.append("job-level continue-on-error on macos: its step outcomes are the verdict")
+    if not 0 < int(m["timeout-minutes"]) <= 30: bad.append("macos's timeout")
+    runs = [st.get("run", "") for st in m["steps"]]
+    if not any("share.sh macos" in r and "--scoped" not in r for r in runs): bad.append("macos's share step")
+    # green whatever the share does: its verdict is the notice, not the job's colour
+    sh = [st for st in m["steps"] if "share.sh macos" in st.get("run", "")]
+    su = [st for st in m["steps"] if st.get("id") == "setup"]
+    if not sh or sh[0].get("continue-on-error") is not True or sh[0].get("id") != "share": bad.append("macos's share step can turn the job red")
+    elif not 0 < int(sh[0].get("timeout-minutes", 0)) < int(m["timeout-minutes"]): bad.append("macos's share outlives the job's timeout, which fails the job")
+    if not su or su[0].get("continue-on-error") is not True: bad.append("macos's setup step can turn the job red")
+    if "steps.share.outcome" not in str(m["steps"][-1].get("env")): bad.append("macos's minutes step reads no share outcome")
+    if (m["steps"][-1].get("env") or {}).get("HEAD_SHA") != "${{ github.sha }}": bad.append("macos's minutes step names no head")
+    if "macos-share-minutes" not in m["steps"][-1]["run"] or "always()" not in str(m["steps"][-1].get("if")): bad.append("macos's minutes step")
+    if any(st.get("name") == "check" for st in m["steps"]): bad.append("a macos step named check: share.sh reads the line from it")
 print(bad or "ok")
 PY
   check "$(python3 "$T/roads.py" "$M/../../.github/workflows/check.yml" 2>&1)" "ok" "check.yml: the shares' road beside the runner's, one verdict named check"
@@ -2041,7 +2996,7 @@ a = sys.argv[1:]
 url = next(x for x in a if x.startswith("https://"))
 post = "-X" in a and a[a.index("-X") + 1] == "POST"
 if "api.github.com" in url and not post:
-    ans, code = '{"statuses":[]}', "200"
+    ans, code = (os.environ.get("STATUS_JSON") or '{"statuses":[]}'), "200"
 elif post:
     body = "".join(sys.stdin.read().split())
     open(os.environ["CURL_LOG"], "a").write("%s %s\n" % (url, body))
@@ -2102,7 +3057,417 @@ PY
   check "$(cat "$W/calls")" "" "…nothing triggered"
   grep -q "'gh/acme' is no project slug" "$W/out"; check "$?" "0" "…in one line"
   grep -q 'PROJECT: ${{ vars.CI_LINUX_TARGET }}' "$WF"; check "$?" "0" "the step's env takes the repository variable"
+  # ci-linux-scope S2: the Linux carry judges scope-silent paths by the base's own list, the judge worktree's share.sh
+  grep -q 'cmds="$(bash "$J/.github/ci/share.sh" linux-cmds' "$WF"; check "$?" "0" "the carry reads the base's Linux list (the judge's share.sh linux-cmds)"
+  grep -q 'carry "$BEFORE" "$SHA" --base "origin/$BASE" ${scope\[@\]+"${scope\[@\]}"}' "$WF"; check "$?" "0" "…and passes it to the base's pr carry as --scope"
+  grep -q -E -- '(--scope |--scope$|linux-cmds)' "$M/../../.github/workflows/check.yml"; check "$?" "1" "…the Macs' carry (check.yml) passes none"
   check "$(grep -cF '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' "$WF" "$CP" | cut -d: -f2 | tr '\n' ' ')" "1 1 " "the trigger and the pick read a project slug alike"
+  # carry target_url filter (hosted-ci-never-blocks): a PR local-pass status never counts as a prior Linux run;
+  # an Actions run URL or CircleCI URL does
+  mkdir -p "$W/co/modules/wharf/libexec"
+  printf 'print("CARRY same patch")\n' > "$W/co/modules/wharf/libexec/pr"
+  git -C "$W/co" add modules/wharf/libexec/pr
+  git -C "$W/co" -c user.name=t -c user.email=t@t commit -qm carry-judge
+  git -C "$W/co" push -q origin HEAD:refs/heads/main 2>/dev/null
+  git -C "$W/co" fetch -q origin main 2>/dev/null
+  BEFORE_SHA="$(git -C "$W/co" rev-parse HEAD)"
+  echo next > "$W/co/note.md"; git -C "$W/co" add note.md
+  git -C "$W/co" -c user.name=t -c user.email=t@t commit -qm next
+  git -C "$W/co" push -q origin b 2>/dev/null
+  local_url="https://github.com/acme/demo/pull/7#issuecomment-1"
+  STATUS_JSON="{\"statuses\":[{\"context\":\"ci/circleci: check-linux\",\"state\":\"success\",\"target_url\":\"$local_url\"}]}" \
+    BEFORE="$BEFORE_SHA" step actions > /dev/null
+  grep -q '^check-linux: green, carried from' "$W/out"; check "$?" "1" "carry ignores pr merge's local-pass status target_url"
+  grep -q '"description":"carriedfrom' "$W/calls"; check "$?" "1" "…never posting carried green from it"
+  for run_url in "https://github.com/acme/demo/actions/runs/5" "https://app.circleci.com/pipelines/gh/acme/demo/1"; do
+    rm -rf "$W/tmp/carry-judge"; git -C "$W/co" worktree prune
+    STATUS_JSON="{\"statuses\":[{\"context\":\"ci/circleci: check-linux\",\"state\":\"success\",\"target_url\":\"$run_url\"}]}" \
+      BEFORE="$BEFORE_SHA" step actions > /dev/null
+    grep -q '^check-linux: green, carried from' "$W/out"; check "$?" "0" "carry accepts prior Linux run URL ($run_url)"
+  done
+  # landing-churn: a push whose patch carries waits on the older head's run still going, rather than starting the
+  # share again; a run that ended reads as its own head's verdict; no carry, another workflow's run or a CircleCI
+  # pipeline runs as before. A map-based stand-in curl: each GET answered by the first key its URL holds.
+  mkdir -p "$W/bin2"
+  cat > "$W/bin2/curl" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+url = next(x for x in a if x.startswith("https://"))
+post = "-X" in a and a[a.index("-X") + 1] == "POST"
+def nth(key):   # how many times this key was asked before, counted in a file beside the log
+    f = os.environ["CURL_LOG"] + ".n." + "".join(c for c in key if c.isalnum())
+    n = int(open(f).read()) if os.path.exists(f) else 0
+    open(f, "w").write(str(n + 1))
+    return n
+if post:
+    body = "".join(sys.stdin.read().split())
+    open(os.environ["CURL_LOG"], "a").write("%s %s\n" % (url, body))
+    codes = (os.environ.get("POST_CODES") or "201").split(",")
+    ans, code = "{}", codes[min(nth("post"), len(codes) - 1)]
+else:
+    m = json.load(open(os.environ["GH_MAP"]))
+    key = next((k for k in m if k in url), None)
+    hit = m.get(key)
+    if isinstance(hit, list):   # one answer a read, in turn, the last one kept
+        hit = hit[min(nth(key), len(hit) - 1)]
+    ans, code = json.dumps(hit if hit is not None else {"statuses": []}), "200"
+if "-o" in a:
+    open(a[a.index("-o") + 1], "w").write(ans)
+else:
+    sys.stdout.write(ans)
+if "-w" in a:
+    sys.stdout.write(code)
+PY
+  chmod +x "$W/bin2/curl"
+  # the base's judge: `pr carry` keeps the patch unless NO_CARRY says otherwise
+  printf 'import os, sys\nif os.environ.get("NO_CARRY"):\n    print("RUN its lines differ"); sys.exit(1)\nprint("CARRY same patch")\n' \
+    > "$W/co/modules/wharf/libexec/pr"
+  git -C "$W/co" add modules/wharf/libexec/pr
+  git -C "$W/co" -c user.name=t -c user.email=t@t commit -qm carry-judge-2
+  git -C "$W/co" push -q origin HEAD:refs/heads/main 2>/dev/null
+  git -C "$W/co" fetch -q origin main 2>/dev/null
+  echo again > "$W/co/note.md"; git -C "$W/co" add note.md
+  git -C "$W/co" -c user.name=t -c user.email=t@t commit -qm again
+  git -C "$W/co" push -q origin b 2>/dev/null
+  HEAD_SHA="$(git -C "$W/co" rev-parse HEAD)"
+  ROOT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  R41=https://github.com/acme/demo/actions/runs/41
+  ghmap() { # ghmap <BEFORE state> <BEFORE target> <run 41 status> <run 41 path> <ROOT state[,state…]> [<head state> <head target> [<head description>]]
+    # run 41 is PR 7's (RUN_PR another: a PR that shares the commit)
+    python3 - "$@" > "$W/map.json" <<'PY'
+import json, os, sys
+a = sys.argv[1:] + ["", "", ""]
+# a pending of this file's own Actions road carries the forward's mark; ROOT_OLD=1 is a run of the file before it
+mark = "" if os.environ.get("ROOT_OLD") else "the Linux suites run on GitHub Actions; its gather forwards"
+st = lambda s, u, d="": {"statuses": [{"context": "ci/circleci: check-linux", "state": s, "target_url": u, "description": d}] if s else []}
+root = [st(x, os.environ["R41"], mark if x == "pending" else "") for x in a[4].split(",")]   # "pending,failure": in turn
+m = {"/commits/%s/status" % os.environ["BEFORE_SHA"]: st(a[0], a[1]),
+     "/commits/%s/status" % os.environ["ROOT"]: root if len(root) > 1 else root[0],
+     "/commits/%s/status" % os.environ["HEAD_SHA"]: st(a[5], a[6], a[7]),
+     "/actions/runs/41": {"status": a[2], "head_sha": os.environ["ROOT"], "path": a[3],
+                          "pull_requests": [{"number": int(os.environ.get("RUN_PR") or 7)}]}}
+print(json.dumps(m))
+PY
+  }
+  export BEFORE_SHA ROOT R41 HEAD_SHA
+  step2() { # step2 [env…]: the trigger's step on the map stand-in, the previous head BEFORE_SHA; prints its exit code
+    : > "$W/calls"; : > "$W/ghout"; rm -f "$W"/calls.n.*
+    rm -rf "$W/tmp/carry-judge"; git -C "$W/co" worktree prune
+    (cd "$W/co" && env PATH="$W/bin2:$PATH" GH_MAP="$W/map.json" CURL_LOG="$W/calls" RUNNER_TEMP="$W/tmp" GH_TOKEN=x \
+      CIRCLECI_TOKEN=tok ELSEWHERE=true PROJECT=actions REPO=acme/demo SHA="$HEAD_SHA" BRANCH=b BASE=main PR=7 \
+      GITHUB_OUTPUT="$W/ghout" RUN_URL=https://github.com/acme/demo/actions/runs/1 \
+      ACTIONS_RUNS=https://github.com/acme/demo/actions/runs/ "$@" bash -e "$W/step.sh" > "$W/out" 2>&1); echo "$?"; }
+  states() { grep -o '"state":"[a-z]*","context":"ci/circleci:check-linux","description":"[^"]*","target_url":"[^"]*"' "$W/calls" \
+               | sed -E 's/"state":"([a-z]*)".*"description":"([^"]{0,13})[^"]*","target_url":"[^"]*\/([0-9]+)"/\1:\2:\3/' | tr '\n' ' '; }
+  WCL=check-linux.yml
+  ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending
+  check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the wait: the previous head pending on a run still going, the patch carried"
+  check "$(states)" "pending:waitsonrun41(:41 " "…posts pending on the head, the run waited on its target, and nothing else"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…its output says it waits: no road, no suites, supersede leaves that run going"
+  grep -q 'waits on run 41 on aaaaaaaa, still going' "$W/out"; check "$?" "0" "…saying the run's gather forwards the verdict"
+  ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending,success
+  check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the run ended as the head began to wait (its gather saw no waiter)"
+  check "$(states)" "pending:waitsonrun41(:41 success:carriedfromaa:41 " "…its verdict is read from its own head and posted here"
+  check "$(step2 BEFORE="$BEFORE_SHA" POST_CODES=201,500,201)" "1" "…and when that green is refused"
+  check "$(states)" "pending:waitsonrun41(:41 success:carriedfromaa:41 error:thetriggersto:1 " \
+    "…an error naming this run replaces the wait, never a pending for an ended run (round 3 of the build review)"
+  ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending,failure
+  step2 BEFORE="$BEFORE_SHA" > /dev/null
+  check "$(states)" "pending:waitsonrun41(:41 pending:theLinuxsuite:1 " "…a red is no verdict here (that run saw an older main): this head runs its own share"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…its outputs say so, no waits"
+  check "$(step2 BEFORE="$BEFORE_SHA" POST_CODES=201,500,201)" "1" "…and when the share's pending is then refused"
+  check "$(states)" "pending:waitsonrun41(:41 pending:theLinuxsuite:1 error:therunitwaite:1 " \
+    "…the wait's pending is replaced by an error naming this run, never a pending for an ended run (round 2 of the build review)"
+  ghmap pending "$R41" in_progress ".github/workflows/$WCL" success
+  check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the run's gather posted green on its own head while GitHub still reads it going"
+  check "$(states)" "success:carriedfrom$(printf %.2s "$BEFORE_SHA"):1 " "…its green carries at once, no wait"
+  ROOT_OLD=1 ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending
+  check "$(step2 BEFORE="$BEFORE_SHA")" "0" "a run going under the file before the wait (its pending has no forward's mark)"
+  check "$(states)" "pending:theLinuxsuite:1 " "…is never waited on: its gather has no forward; this head runs its own share (round 2 of the build review)"
+  ghmap pending "$R41" completed ".github/workflows/$WCL" success
+  check "$(step2 BEFORE="$BEFORE_SHA")" "0" "the previous head still pending, its run already ended green"
+  check "$(states)" "success:carriedfrom$(printf %.2s "$BEFORE_SHA"):1 " "…the plain carry from its verdict, no wait"
+  check "$(cat "$W/ghout")" "" "…and no waits output"
+  ghmap pending "$R41" completed ".github/workflows/$WCL" failure
+  step2 BEFORE="$BEFORE_SHA" > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "…its run ended red: nothing carried, the share runs"
+  ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending
+  check "$(step2 BEFORE="$BEFORE_SHA" NO_CARRY=1)" "0" "the previous head's run going, the patch not carried"
+  check "$(states)" "pending:theLinuxsuite:1 " "…the share runs on this head, as before"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…no waits output: supersede stops the older run"
+  grep -q 'nothing carried from .*waiting on run 41, RUN its lines differ' "$W/out"; check "$?" "0" "…saying why"
+  ghmap pending "$R41" in_progress ".github/workflows/check.yml" pending
+  step2 BEFORE="$BEFORE_SHA" > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "a pending that names another workflow's run: never waited on"
+  RUN_PR=8 ghmap pending "$R41" in_progress ".github/workflows/$WCL" pending
+  step2 BEFORE="$BEFORE_SHA" > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "a run of another PR at the same commit: never waited on, its gather forwards to that PR's head (round 3 of the build review)"
+  check "$(tr '\n' ' ' < "$W/ghout")" 'road=actions ids=["helm"] ' "…no waits output"
+  RUN_PR=8 ghmap "" "" in_progress ".github/workflows/$WCL" pending pending "$R41"
+  step2 > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "…nor kept waiting on by a reopen"
+  ghmap pending https://app.circleci.com/pipelines/gh/acme/demo/9 in_progress ".github/workflows/$WCL" pending
+  step2 BEFORE="$BEFORE_SHA" > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "a pending CircleCI pipeline: never waited on (it posts to its own head)"
+  ghmap "" "" in_progress ".github/workflows/$WCL" pending pending "$R41"
+  check "$(step2)" "0" "a head that already waits (a reopen, a draft toggle): no BEFORE"
+  check "$(cat "$W/calls")" "" "…posts nothing"
+  check "$(tr '\n' ' ' < "$W/ghout")" "waits=true " "…and says it waits, so supersede leaves the run going"
+  ghmap "" "" completed ".github/workflows/$WCL" pending pending "$R41"
+  step2 > /dev/null
+  check "$(states)" "pending:theLinuxsuite:1 " "…a waited run that ended (its forward missed): the head runs its own share"
+  ghmap "" "" in_progress ".github/workflows/$WCL" failure pending "$R41"
+  check "$(step2)" "0" "rerun from inside the waited run's gather: GitHub still reads it going, its red already on its own head"
+  check "$(states)" "pending:theLinuxsuite:1 " "…no second wait: the head runs its own share (round 2 of the build review)"
+  ghmap "" "" in_progress ".github/workflows/$WCL" failure pending "$R41" "waits on run 41 (aaaaaaaa): same patch"
+  check "$(step2 POST_CODES=500,201)" "1" "…and when its share's pending is then refused"
+  check "$(states)" "pending:theLinuxsuite:1 error:therunitwaite:1 " "…the wait it still holds is replaced by an error naming this run (round 3 of the build review)"
+  ghmap "" "" in_progress ".github/workflows/$WCL" failure pending https://github.com/acme/demo/actions/runs/1
+  check "$(step2 POST_CODES=500,201)" "1" "a head's own pending refused where it held no wait"
+  check "$(states)" "pending:theLinuxsuite:1 " "…no error posted: nothing stale to replace"
+else
+  echo "  skip the twin has no check-linux.yml"
+fi
+
+echo "check-linux.yml's gather: a cancelled run on a superseded head posts nothing (ci-linux-scope S9)"
+# gather's own step under a stand-in curl, as the trigger's above. The cancelled road reads /pulls/$PR, which a private
+# repo's token reads only with `pull-requests: read` on the job: runs 42953733460 and 42928423789 posted a red on a
+# superseded head without it. Private file, so the twin says skip.
+WF="$M/../../.github/workflows/check-linux.yml"
+if [ -f "$WF" ]; then
+  G="$T/cigather"; mkdir -p "$G/bin" "$G/tmp"
+  cat > "$G/perms.py" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+j = d["jobs"]
+print("workflow", sorted((d.get("permissions") or {}).items()))
+for n in ("trigger", "suite", "gather"):
+    print(n, sorted((j[n].get("permissions") or {}).items()))
+print("gather env", sorted(j["gather"]["steps"][0].get("env") or {}))
+open(sys.argv[2], "w").write(j["gather"]["steps"][0]["run"])
+PY
+  python3 "$G/perms.py" "$WF" "$G/step.sh" > "$G/perms" 2>&1
+  check "$(sed -n 1p "$G/perms")" "workflow [('contents', 'read'), ('statuses', 'write')]" "the workflow's own permissions: no pull-requests read there"
+  check "$(sed -n 2p "$G/perms")" "trigger [('actions', 'read'), ('contents', 'read'), ('pull-requests', 'read'), ('statuses', 'write')]" "…the trigger reads pull requests and runs (the wait), keeps its status write"
+  check "$(sed -n 3p "$G/perms")" "suite [('contents', 'read')]" "…the suite, where the PR's own code runs, reads contents only"
+  check "$(sed -n 4p "$G/perms")" "gather [('actions', 'write'), ('contents', 'read'), ('pull-requests', 'read'), ('statuses', 'write')]" "…gather reads pull requests, keeps its status write, reruns a waiting head's own run"
+  check "$(sed -n 5p "$G/perms")" "gather env ['GH_TOKEN', 'PR', 'REPO', 'RESULT', 'SHA', 'URL']" "…its step's env names what the step reads, the PR's number among them"
+  bash -n "$G/step.sh"; check "$?" "0" "gather's step parses as bash"
+  cat > "$G/bin/curl" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+url = next(x for x in a if x.startswith("https://"))
+post = "-X" in a and a[a.index("-X") + 1] == "POST"
+if post and url.endswith("/rerun"):
+    open(os.environ["CURL_LOG"], "a").write("RERUN %s\n" % url)
+    ans, code = "{}", os.environ.get("RERUN_CODE", "201")
+elif post:
+    body = "".join(sys.stdin.read().split())
+    open(os.environ["CURL_LOG"], "a").write("%s %s\n" % (url, body))
+    ans, code = "{}", os.environ.get("POST_CODE", "201")
+elif "/actions/workflows/" in url:
+    open(os.environ["CURL_LOG"], "a").write("RUNS %s\n" % " ".join(x for x in a if x.startswith("head_sha=")))
+    seq = (os.environ.get("HEAD_RUNS") or '{"workflow_runs":[{"id":76,"run_number":3,"status":"completed"},{"id":77,"run_number":4,"status":"completed"}]}').split("|")
+    k = os.environ["CURL_LOG"] + ".runs"
+    n = int(open(k).read()) if os.path.exists(k) else 0
+    open(k, "w").write(str(n + 1))
+    ans, code = seq[min(n, len(seq) - 1)], "200"
+elif "/pulls/" in url:
+    open(os.environ["CURL_LOG"], "a").write("GET %s\n" % url)
+    pull = os.environ.get("PULL", "")
+    if "," in pull:   # one head a read, in turn: the PR moving between gather's reads
+        n = int(open(os.environ["CURL_LOG"] + ".n").read() or 0) if os.path.exists(os.environ["CURL_LOG"] + ".n") else 0
+        open(os.environ["CURL_LOG"] + ".n", "w").write(str(n + 1))
+        pull = pull.split(",")[min(n, pull.count(","))]
+    if pull == "refused":
+        ans = '{"message":"Resource not accessible by integration","status":"403"}'
+    elif pull == "html":
+        ans = "<html>unicorn</html>"
+    else:
+        ans = '{"number":7,"state":"%s","head":{"sha":"%s"}}' % (os.environ.get("PR_STATE", "open"), pull)
+    code = "200"
+elif "/status" in url:
+    k = os.environ["CURL_LOG"] + ".status"
+    n = int(open(k).read()) if os.path.exists(k) else 0
+    open(k, "w").write(str(n + 1))
+    targets = (os.environ.get("HEAD_TARGETS") or os.environ.get("HEAD_TARGET") or "").split("|")   # one a read, in turn
+    target = targets[min(n, len(targets) - 1)]
+    if n < int(os.environ.get("STATUS_BAD") or 0):   # the first reads answer a 502 page
+        ans, code = "<html>502 Bad Gateway</html>", "502"
+    elif target:
+        ans, code = '{"statuses":[{"context":"ci/circleci: check-linux","state":"%s","target_url":"%s"}]}' % (os.environ.get("HEAD_STATE", "pending"), target), "200"
+    else:
+        ans, code = '{"statuses":[]}', "200"
+else:
+    ans, code = "{}", "404"
+if "-o" in a:
+    open(a[a.index("-o") + 1], "w").write(ans)
+else:
+    sys.stdout.write(ans)
+if "-w" in a:
+    sys.stdout.write(code)
+PY
+  chmod +x "$G/bin/curl"
+  gather() { # gather <result> <PR head|refused|html|h1,h2…>: gather's step as GitHub runs it on head aaa1; prints its exit code
+    : > "$G/calls"; rm -f "$G/calls.n" "$G/calls.runs" "$G/calls.status"
+    (cd "$G" && env PATH="$G/bin:$PATH" CURL_LOG="$G/calls" RUNNER_TEMP="$G/tmp" GH_TOKEN=x REPO=acme/demo SHA=aaa1 \
+      RESULT="$1" PULL="$2" URL=https://github.com/acme/demo/actions/runs/9 PR=7 GATHER_RETRY_S=0 \
+      bash -e "$G/step.sh" > "$G/out" 2>&1); echo "$?"; }
+  posted() { grep -o '"state":"[a-z]*","context":"ci/circleci:check-linux"' "$G/calls" | cut -d'"' -f4 | tr '\n' ' '; }
+  check "$(gather cancelled bbb2)" "0" "cancelled, and the PR has moved on: the job passes"
+  check "$(posted)" "" "…and posts no status: the newer head's run reports"
+  check "$(grep -c '^GET https://api.github.com/repos/acme/demo/pulls/7$' "$G/calls")" "1" "…having read the PR's head"
+  grep -q 'the PR is at bbb2 now: its own run judges it' "$G/out"; check "$?" "0" "…saying so"
+  check "$(gather cancelled aaa1)" "0" "cancelled on the PR's live head: the job exits 0 once GitHub took the failure status"
+  check "$(posted)" "failure " "…and posts check-linux failure, as before"
+  grep -q '"description":"theLinuxsuiteswerecancelledortimedoutonGitHubActions"' "$G/calls"; check "$?" "0" "…saying cancelled or timed out"
+  check "$(gather cancelled refused)" "0" "cancelled, the PR read refused (no pull-requests read): failure status posted, job exits 0"
+  check "$(posted)" "failure " "…fail closed: check-linux failure, never a quiet step aside"
+  grep -q "could not read PR 7's head" "$G/out"; check "$?" "0" "…naming the unread head"
+  check "$(gather cancelled html)" "0" "cancelled, an answer that is no JSON: failure status posted, job exits 0"
+  check "$(posted)" "failure " "…still posting failure, never a pending left for good"
+  check "$(gather success bbb2)" "0" "every suite passed: green"
+  check "$(posted)" "success " "…posted"
+  check "$(grep -c '/pulls/' "$G/calls")" "1" "…then reading the PR's head once, for a head that waits on this run (landing-churn)"
+  check "$(gather failure bbb2)" "0" "a suite failed: failure status posted, job exits 0"
+  check "$(posted)" "failure " "…posted"
+  check "$(POST_CODE=500 gather failure bbb2)" "1" "status POST refused: the job still fails"
+  # landing-churn: the forward. A PR head whose check-linux status names this run (the trigger's wait) gets this run's
+  # verdict too, this run its target; a head that does not wait on it gets nothing.
+  on() { grep -o "statuses/[a-z0-9]* {\"state\":\"[a-z]*\"" "$G/calls" | sed -E 's/statuses\/([a-z0-9]*) \{"state":"([a-z]*)"/\1:\2/' | tr '\n' ' '; }
+  export HEAD_TARGET=https://github.com/acme/demo/actions/runs/9
+  check "$(gather success bbb2)" "0" "the forward: every suite passed, the PR's head waits on this run"
+  check "$(on)" "aaa1:success bbb2:success " "…green on this run's head, then on the head that waits"
+  grep -q 'statuses/bbb2 {"state":"success","context":"ci/circleci:check-linux","description":"carriedfromaaa1:everyLinuxsuitepassedonGitHubActions","target_url":"https://github.com/acme/demo/actions/runs/9"}' "$G/calls"
+  check "$?" "0" "…saying carried, this run its target (a later push carries from it, a rerun forwards again)"
+  check "$(gather failure bbb2)" "0" "a suite failed, the head waits on this run"
+  check "$(on)" "aaa1:failure " "…the red on this run's head only: it tested an older main, no verdict on the head that waits"
+  check "$(grep '^RUNS\|^RERUN' "$G/calls" | tr '\n' ' ')" "RUNS head_sha=bbb2 RERUN https://api.github.com/repos/acme/demo/actions/runs/77/rerun " \
+    "…that head's own newest ended run is rerun, so its trigger runs its own share"
+  check "$(gather cancelled bbb2)" "0" "cancelled (by hand, a timeout) while the head waits on this run"
+  check "$(on)" "aaa1:failure " "…failure on this run's head, where a head that begins to wait reads it"
+  grep -q 'RERUN .*runs/77/rerun' "$G/calls"; check "$?" "0" "…and the waiting head's own run reruns, never a pending left for good"
+  check "$(HEAD_RUNS='{"workflow_runs":[]}' gather failure bbb2)" "0" "a red, the waiting head's own run not found"
+  check "$(on)" "aaa1:failure bbb2:failure " "…the failure goes there, never a pending left for good"
+  check "$(RERUN_CODE=403 gather failure bbb2)" "0" "a red, the rerun refused"
+  check "$(on)" "aaa1:failure bbb2:failure " "…the failure goes there too"
+  check "$(POST_CODE=500 gather success bbb2)" "1" "a status GitHub refuses: the job fails"
+  grep -q 'statuses/bbb2 ' "$G/calls"; check "$?" "0" "…after trying the forward all the same (the waiting head is the live one)"
+  ending='{"workflow_runs":[{"id":77,"run_number":4,"status":"completed"},{"id":78,"run_number":5,"status":"in_progress"}]}'
+  ended='{"workflow_runs":[{"id":77,"run_number":4,"status":"completed"},{"id":78,"run_number":5,"status":"completed"}]}'
+  check "$(HEAD_RUNS="$ending|$ended" gather failure bbb2)" "0" "a red, the waiting head's own run still ending (its trigger posted the wait seconds ago)"
+  check "$(grep '^RERUN' "$G/calls")" "RERUN https://api.github.com/repos/acme/demo/actions/runs/78/rerun" "…waited for, then that newest run reruns (round 2 of the build review)"
+  check "$(on)" "aaa1:failure " "…and no red goes to the waiting head"
+  check "$(HEAD_RUNS="$ending" gather failure bbb2)" "0" "a red, the waiting head's own run never ends within the tries"
+  check "$(grep -c '^RUNS' "$G/calls") $(on)" "6 aaa1:failure bbb2:failure " "…six listings, then the failure goes there"
+  check "$(STATUS_BAD=1 gather success bbb2)" "0" "a green, the waiting head's status read failing once (round 3 of the build review)"
+  check "$(on)" "aaa1:success bbb2:success " "…read again, and the green forwarded"
+  check "$(STATUS_BAD=9 gather success bbb2)" "1" "a green, the waiting head's status never reading"
+  check "$(on)" "aaa1:success " "…the green on this run's head alone"
+  grep -q "status did not read in three tries: a head that waits on this run is not told; rerun this job" "$G/out"
+  check "$?" "0" "…and the job fails saying so, never a quiet exit that leaves the head pending for good"
+  check "$(STATUS_BAD=9 gather cancelled bbb2)" "1" "cancelled, the PR's head status never reading"
+  check "$(on)" "aaa1:failure " "…judged as a head that may wait: the failure on this run's head, never the moved-on exit"
+  grep -q 'its own run judges it' "$G/out"; check "$?" "1" "…which would have posted nothing"
+  check "$(HEAD_RUNS="<html>502</html>|$ended" gather failure bbb2)" "0" "a red, the waiting head's runs listing failing once"
+  check "$(grep '^RERUN' "$G/calls") $(on)" "RERUN https://api.github.com/repos/acme/demo/actions/runs/78/rerun aaa1:failure " \
+    "…listed again and rerun, never an unearned red (round 3 of the build review)"
+  check "$(HEAD_TARGETS="https://github.com/acme/demo/actions/runs/9|https://github.com/acme/demo/actions/runs/12" HEAD_RUNS="$ending" gather failure bbb2)" "0" \
+    "a red, the waiting head's own share started meanwhile (its run still going)"
+  check "$(on)" "aaa1:failure " "…no red over that share's pending (round 3 of the build review)"
+  grep -q 'no longer waits on this run' "$G/out"; check "$?" "0" "…saying so"
+  check "$(gather failure bbb2,ccc3)" "0" "a red, the PR moving on while the waiting head's run is listed"
+  check "$(grep -c '^RERUN' "$G/calls") $(on)" "0 aaa1:failure " "…nothing rerun on the head pushed over, nothing posted there (round 3 of the build review)"
+  check "$(PR_STATE=closed gather failure bbb2)" "0" "a red, the PR closed while its head waited"
+  check "$(on)$(grep -c '^RUNS\|^RERUN' "$G/calls")" "aaa1:failure 0" "…nothing rerun on a closed PR, nothing posted there (round 2 of the build review)"
+  check "$(PR_STATE=closed gather success bbb2)" "0" "a green, the PR closed"
+  check "$(on)" "aaa1:success " "…posted on this run's head alone"
+  check "$(HEAD_STATE=success gather failure bbb2)" "0" "a red on a rerun of a run whose green the head already took"
+  check "$(on)$(grep -c '^RUNS\|^RERUN' "$G/calls")" "aaa1:failure 0" "…the head's green stands: no rerun, no failure there (round 2 of the build review)"
+  check "$(gather cancelled aaa1,bbb2)" "0" "cancelled, the PR moving to a waiting head between gather's reads"
+  check "$(on)" "aaa1:failure " "…the failure on this run's head first"
+  grep -q 'RERUN .*runs/77/rerun' "$G/calls"; check "$?" "0" "…then the head read again: the one that began to wait has its own run rerun"
+  check "$(gather success aaa1)" "0" "the PR's head is this run's own"
+  check "$(on)" "aaa1:success " "…posted once"
+  export HEAD_TARGET=https://github.com/acme/demo/actions/runs/12
+  check "$(gather success bbb2)" "0" "the head runs its own share (another run named)"
+  check "$(on)" "aaa1:success " "…nothing forwarded"
+  check "$(gather cancelled bbb2)" "0" "cancelled, superseded by a head that runs its own share"
+  check "$(on)" "" "…posts nothing, as before"
+  unset HEAD_TARGET
+  check "$(gather success refused)" "0" "the PR will not read after a green"
+  check "$(on)" "aaa1:success " "…the green stands on this run's head"
+  grep -q "no head that waits on this run is told" "$G/out"; check "$?" "0" "…saying no waiting head was told"
+  check "$(grep -c '^GET https://api.github.com/repos/acme/demo/pulls/7$' "$G/calls")" "3" "…after three tries"
+else
+  echo "  skip the twin has no check-linux.yml"
+fi
+
+echo "check-linux.yml's supersede: a head that runs on its own stops the older heads' runs (landing-churn)"
+WF="$M/../../.github/workflows/check-linux.yml"
+if [ -f "$WF" ]; then
+  P="$T/cisup"; mkdir -p "$P/bin"
+  cat > "$P/shape.py" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+c, j = d["concurrency"], d["jobs"]["supersede"]
+print("group", "pull_request.head.sha" in c["group"], "draft" in c["group"])
+print("cancel", c["cancel-in-progress"])
+print("perms", sorted((j.get("permissions") or {}).items()))
+print("needs", j.get("needs"), "waits" in j["if"], "closed" in j["if"], "head.repo.full_name" in j["if"],
+      j["if"].lstrip().startswith("!cancelled()"), "always()" in j["if"])
+print("steps", [s.get("uses", "run") for s in j["steps"]])
+print("trigger outputs", sorted(d["jobs"]["trigger"]["outputs"]))
+open(sys.argv[2], "w").write(j["steps"][0]["run"])
+PY
+  python3 "$P/shape.py" "$WF" "$P/step.sh" > "$P/shape" 2>&1
+  check "$(sed -n 1p "$P/shape")" "group True True" "the concurrency group is per head (and per draft): a push no longer cancels an older head's run"
+  check "$(sed -n 2p "$P/shape")" "cancel \${{ github.event.action == 'closed' }}" "…closed still cancels; a second event for one head queues behind its run"
+  check "$(sed -n 3p "$P/shape")" "perms [('actions', 'write')]" "supersede holds actions: write alone"
+  check "$(sed -n 4p "$P/shape")" "needs trigger True True True True False" "…after the trigger, skipped when it waits, on closed too, never for a fork, never in a cancelled run"
+  check "$(sed -n 5p "$P/shape")" "steps ['run']" "…one step, no checkout: no PR code beside that token"
+  check "$(sed -n 6p "$P/shape")" "trigger outputs ['ids', 'road', 'routing', 'waits']" "the trigger says whether it waits"
+  bash -n "$P/step.sh"; check "$?" "0" "supersede's step parses as bash"
+  cat > "$P/bin/curl" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+a = sys.argv[1:]
+url = next(x for x in a if x.startswith("https://"))
+if "-X" in a and a[a.index("-X") + 1] == "POST":
+    open(os.environ["CURL_LOG"], "a").write("POST %s\n" % url)
+    sys.stdout.write("202")
+    sys.exit(0)
+listing = os.environ.get("LISTING", "")
+if listing == "refused":
+    sys.stdout.write('{"message":"Not Found"}')
+elif "status=in_progress" in a:
+    sys.stdout.write(listing)
+else:
+    sys.stdout.write('{"workflow_runs":[]}')
+PY
+  chmod +x "$P/bin/curl"
+  sup() { # sup <closed true|false> <listing>: the step on head ccc3, this run 9 (run number 20) of PR 7; prints its exit code
+    : > "$P/calls"
+    (cd "$P" && env PATH="$P/bin:$PATH" CURL_LOG="$P/calls" GH_TOKEN=x REPO=acme/demo SHA=ccc3 BRANCH=claude/t/b RUN_ID=9 \
+      RUN_NUMBER=20 PR=7 CLOSED="$1" LISTING="$2" bash -e "$P/step.sh" > "$P/out" 2>&1); echo "$?"; }
+  stopped() { sed -E 's/.*runs\/([0-9]+)\/cancel/\1/' "$P/calls" | tr '\n' ' '; }
+  pr7='"pull_requests":[{"number":7}],"head_repository":{"full_name":"acme/demo"}'
+  RUNS='{"workflow_runs":[{"id":5,"run_number":10,"head_sha":"aaa1",'"$pr7"'},{"id":9,"run_number":20,"head_sha":"ccc3",'"$pr7"'},
+    {"id":6,"run_number":15,"head_sha":"ccc3",'"$pr7"'},{"id":7,"run_number":30,"head_sha":"bbb2",'"$pr7"'},
+    {"id":8,"run_number":12,"head_sha":"ddd4","pull_requests":[{"number":99}],"head_repository":{"full_name":"acme/demo"}},
+    {"id":4,"run_number":11,"head_sha":"fff6","pull_requests":[{"number":7}],"head_repository":{"full_name":"fork/demo"}},
+    {"id":10,"run_number":13,"head_sha":"eee5","pull_requests":[]}]}'
+  check "$(sup false "$RUNS")" "0" "a new head that runs its own share"
+  check "$(stopped)" "10 5 " "…stops the older heads' runs of this PR (a run GitHub lists with no PR included), never its own head's or this run"
+  check "$(sup true "$RUNS")" "0" "closed"
+  check "$(stopped)" "10 5 6 " "…stops this PR's other older runs"
+  check "$(grep -c 'runs/7/cancel' "$P/calls")" "0" "a newer head's run is never stopped, by a late supersede or on closed (round 1 of the build review)"
+  check "$(grep -c 'runs/8/cancel\|runs/4/cancel' "$P/calls")" "0" "…nor another PR's run from the same branch, nor a fork's"
+  check "$(sup false refused)" "0" "the runs will not read: the job still passes (a run left going costs time, no verdict)"
+  check "$(stopped)" "" "…stopping nothing"
+  grep -q 'the in_progress runs of claude/t/b did not read: left going' "$P/out"; check "$?" "0" "…saying so"
 else
   echo "  skip the twin has no check-linux.yml"
 fi
@@ -2120,11 +3485,11 @@ grep -q "lane mac: refused, could not read whether acme/demo runs fork pull requ
 WHARF_READ_TOKEN=adm1n "$CP" "$R" --pick > "$T/out" 2>&1
 grep -q 'lane mac: eligible' "$T/out"; check "$?" "0" "the login cannot read it, the desk's read token can (the 404 on every pass, 2026-11-02): the Mac lane eligible"
 check "$(sort -u "$T/gh/tokcalls")" "api repos/acme/demo/actions/permissions/fork-pr-workflows-private-repos
-api repos/acme/demo/actions/runners" "…the token used for the two admin reads (the setting, the runner list), never for another call"
+api repos/acme/demo/actions/runners?per_page=100&page=1" "…the token used for the two admin reads (the setting, the runner list), never for another call"
 check "$([ -e "$T/gh/leak" ] && echo leaked || echo none)" "none" "…and WHARF_READ_TOKEN reaches no child: ci-provider pops it at its start"
 echo false > "$T/gh/forkpr"; rm -f "$T/gh/tokcalls"
 WHARF_READ_TOKEN=adm1n "$CP" "$R" --pick > "$T/out" 2>&1
-check "$(cat "$T/gh/tokcalls" 2>/dev/null)" "api repos/acme/demo/actions/runners" "…a login that reads the setting itself: the token only where the login could not"
+check "$(cat "$T/gh/tokcalls" 2>/dev/null)" "api repos/acme/demo/actions/runners?per_page=100&page=1" "…a login that reads the setting itself: the token only where the login could not"
 rm -f "$T/gh/forkpr.admin" "$T/gh/tokcalls" "$T/gh/leak"
 echo false > "$T/gh/forkpr"; echo fail > "$T/gh/private"; "$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "2" "privacy unread: the whole pick refused"
 grep -q 'could not read whether acme/demo is private' "$T/out"; check "$?" "0" "…saying so"
@@ -2160,15 +3525,15 @@ printf '{"at":%d,"repo":"acme/demo"}\n' "$(($(date +%s) - 1200))" > "$PLOG"
 grep -q '  pick: mac, unchanged' "$T/out"; check "$?" "0" "…but a run queued before the pick's last flip never makes the new lane stale (landing review)"
 rm -f "$PLOG"
 CLAUDE_CODE_SESSION_ID=s-1 "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "2" "--apply inside a Claude Code session: refused, the desk's job applies"
-echo other-host > "$REGATTA_CONFIG/lighthouse/ops-host"
+echo other-host > "$(cfg_own lighthouse/ops-host)"
 "$CP" "$R" --pick --apply --dry-run > "$T/out" 2>&1; check "$?" "0" "--apply --dry-run off the ops host: runs, writes nothing"
 grep -q 'would update variable CI_RUNS_ON' "$T/out"; check "$?" "0" "…saying what it would write"
 "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "2" "--apply off the ops host: refused"
 grep -q "not lighthouse/ops-host's other-host" "$T/out"; check "$?" "0" "…naming the host it writes on"
-rm -f "$REGATTA_CONFIG/lighthouse/ops-host"; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "2" "…no ops host at all: refused, the desk is off"
+rm -f "$(cfg_own lighthouse/ops-host)"; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "2" "…no ops host at all: refused, the desk is off"
 check "$(varval)" '["self-hosted","macOS","laptop"]' "…and the variable untouched"
 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$M/../regatta/hooks" \
-  > "$REGATTA_CONFIG/lighthouse/ops-host"
+  > "$(cfg_own lighthouse/ops-host)"
 R="$T/pk5"; newrepo "$R"; "$CP" "$R" --to self-hosted > /dev/null 2>&1; usage ok 100
 printf '{"provider": "self-hosted", "check": "sh check.sh", "needs": []}\n' > "$R/.github/ci.json"
 python3 -c 'import json,sys,time; print(json.dumps({"as_of":int(time.time()),"ci":{"lanes":{"mac":{"queued_s_p50":900}}}}))' > "$T/logs/ops.jsonl"
@@ -2261,7 +3626,7 @@ R="$T/pk6"; newrepo "$R"; "$CP" "$R" --to circleci > /dev/null 2>&1
 "$CP" "$R" --apply > /dev/null 2>&1; check "$?" "2" "--apply without --pick: a usage error"
 
 echo "capabilities: a runner's custom labels from wharf/ci-runner-caps.json (2026-10-31)"
-CAPS="$REGATTA_CONFIG/wharf/ci-runner-caps.json"
+CAPS="$(cfg_own wharf/ci-runner-caps.json)"
 R="$T/cap1"; newrepo "$R"; mkdir -p "$R/.helloworld"; "$CP" "$R" --to self-hosted > /dev/null 2>&1
 printf 'jobs:\n  merge:\n    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || vars.CI_RUNS_ON) }}\n' > "$R/.github/workflows/automerge.yml"
 rm -rf "$T/gh/runners.fail" "$T/gh/vars"; mkdir -p "$T/gh/vars"
@@ -2308,6 +3673,16 @@ grep -qF 'variable CI_RUNS_ON (["self-hosted","macOS","browser"]): fast' "$T/out
 : > "$T/gh/calls"; "$CP" "$R" --runner caps > "$T/out" 2>&1; check "$?" "0" "a second run"
 check "$(grep -c -- '-X PUT\|-X DELETE' "$T/gh/calls")" "0" "…writes nothing"
 grep -q 'runner fast: already browser, whole-line' "$T/out"; check "$?" "0" "…says each runner already right"
+# a runner past GitHub's first page (32 runners, 30 a page: two were "no runner", 2026-11-11) is read, not "no runner"
+cp "$T/gh/runners.json" "$T/runners.p1"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["total_count"]=len(d["runners"])+1; json.dump(d,open(sys.argv[1],"w"))' "$T/gh/runners.json"
+echo '{"total_count":4,"runners":[{"id":24,"name":"late","status":"online","labels":[]}]}' > "$T/gh/runners.page2.json"
+echo '{"fast": ["browser", "whole-line"], "slow": [], "late": ["browser"]}' > "$CAPS"; : > "$T/gh/calls"
+"$CP" "$R" --runner caps > "$T/out" 2>&1; check "$?" "0" "a runner on the list's second page"
+grep -q 'lists late: acme/demo has no runner of that name' "$T/out"; check "$?" "1" "…is found, not called absent"
+check "$(grep -c -- '-X PUT repos/acme/demo/actions/runners/24/labels' "$T/gh/calls")" "1" "…and gets its capabilities"
+grep -q 'runner late: browser (read back)' "$T/out"; check "$?" "0" "…read back from the page that lists it"
+cp "$T/runners.p1" "$T/gh/runners.json"; rm -f "$T/gh/runners.page2.json"
 echo '{"fast": ["gpu"], "spare": []}' > "$CAPS"
 "$CP" "$R" --runner caps --name spare > "$T/out" 2>&1; check "$?" "0" "--name: one runner only"
 check "$(customs)" "fast=browser,whole-line slow= spare=" "…spare cleared, fast left though the table differs"
@@ -2508,11 +3883,11 @@ installs "hosted images: nothing asked" browser,whole-line '    runs-on: ubuntu-
 grep -q 'would not carry' "$T/out"; check "$?" "1" "…nothing warned of"
 echo '{"laptop": []}' > "$CAPS"; printf 'jobs:\n  check:\n    runs-on: [self-hosted, macOS, browser]\n' > "$WF2"
 "$CP" "$R2" --runner install --dry-run > /dev/null 2>&1; check "$?" "2" "a table row with no capabilities: refused whatever the workflows say"
-printf 'self-hosted\nmacOS\nmacos-arm\n' > "$T/rv.labels"; cp "$REGATTA_CONFIG/wharf/ci-runner-labels" "$T/rv.labels.keep"; cp "$T/rv.labels" "$REGATTA_CONFIG/wharf/ci-runner-labels"
+printf 'self-hosted\nmacOS\nmacos-arm\n' > "$T/rv.labels"; cp "$REGATTA_CONFIG/wharf/ci-runner-labels" "$T/rv.labels.keep"; cp "$T/rv.labels" "$(cfg_own wharf/ci-runner-labels)"
 echo '{"macos-arm": ["browser"]}' > "$CAPS"; printf 'jobs:\n  check:\n    runs-on: macos-arm\n' > "$WF2"
 "$CP" "$R2" --runner install --dry-run > "$T/out" 2>&1
 grep -q 'config.sh --name macos-arm --labels browser,macos-arm;' "$T/out"; check "$?" "0" "the key's label shaped like a hosted image: kept, as caps judges it"
-cp "$T/rv.labels.keep" "$REGATTA_CONFIG/wharf/ci-runner-labels"
+cp "$T/rv.labels.keep" "$(cfg_own wharf/ci-runner-labels)"
 rm -f "$R2/.github/workflows/nightly.yml"
 # the variable form beside what caps cannot read: capabilities registered, the variable left on them
 echo '{"laptop": ["browser", "whole-line"]}' > "$CAPS"; rm -rf "$T/gh/vars"; mkdir -p "$T/gh/vars"
@@ -2574,12 +3949,12 @@ check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["value"
 "$CP" "$R2" --runner caps > "$T/out" 2>&1; check "$?" "0" "…and --runner caps drops it"
 check "$(customs)" "laptop=browser,whole-line" "…leaving the capabilities"
 rm -rf "$T/gh/vars"
-printf 'self-hosted\nmacOS\nlaptop\n' > "$REGATTA_CONFIG/wharf/ci-runner-labels"
+printf 'self-hosted\nmacOS\nlaptop\n' > "$(cfg_own wharf/ci-runner-labels)"
 printf 'jobs:\n  check:\n    runs-on: [self-hosted, macOS, browser]\n' > "$WF2"
-printf 'buildbox\n' > "$REGATTA_CONFIG/wharf/ci-runner-kind"; printf '{"provider": "buildbox", "check": "sh check.sh"}\n' > "$R2/.github/ci.json"
+printf 'buildbox\n' > "$(cfg_own wharf/ci-runner-kind)"; printf '{"provider": "buildbox", "check": "sh check.sh"}\n' > "$R2/.github/ci.json"
 "$CP" "$R2" --runner install --dry-run > "$T/out" 2>&1
 grep -q 'no repository variable set' "$T/out"; check "$?" "0" "install on a ci.json naming the old kind: read as the kind"
-rm -f "$REGATTA_CONFIG/wharf/ci-runner-kind" "$R2/.github/ci.json"
+rm -f "$(cfg_own wharf/ci-runner-kind)" "$R2/.github/ci.json"
 # a variable holding one label: a fleet's, read as caps reads it
 echo '{"laptop": ["browser"]}' > "$CAPS"; rm -rf "$T/gh/vars"; mkdir -p "$T/gh/vars"; printf 'jobs:\n  check:\n    runs-on: %s\n' "$VARON" > "$WF2"
 echo '{"name":"CI_RUNS_ON","value":"\"shared\""}' > "$T/gh/vars/CI_RUNS_ON.json"
@@ -2711,8 +4086,11 @@ case "$1" in
   build) ctx="${@: -1}"; tag=; prev=; for a in "$@"; do [ "$prev" = -t ] && tag=$a; prev=$a; done
     # the reference grammar podman's containers/image applies: lower case, separators between letters and digits
     printf '%s' "${tag#localhost/}" | grep -Eqx '[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*' || { echo "fake podman: invalid reference format: $tag" >&2; exit 125; }
-    for f in Containerfile entry.sh runner.tar.gz; do [ -f "$ctx/$f" ] || { echo "fake podman: no $f in the context" >&2; exit 1; }; done
-    rm -rf "$D/img/$(key "$tag")"; mkdir -p "$D/img/$(key "$tag")"; cp "$ctx/Containerfile" "$ctx/entry.sh" "$ctx/runner.tar.gz" "$D/img/$(key "$tag")/" ;;
+    # every file the Containerfile COPYs, as a real build fails on a missing one (the checkout seed's too, ci-download)
+    # and the lockfiles' tar (ci-cache); a context written before it (an old install's Containerfile) COPYs none
+    need="Containerfile entry.sh runner.tar.gz seed.bundle"; ! grep -q '^COPY locks.tar' "$ctx/Containerfile" || need="$need locks.tar"
+    for f in $need; do [ -f "$ctx/$f" ] || { echo "fake podman: no $f in the context" >&2; exit 1; }; done
+    rm -rf "$D/img/$(key "$tag")"; mkdir -p "$D/img/$(key "$tag")"; for f in $need; do cp "$ctx/$f" "$D/img/$(key "$tag")/"; done ;;
   image) case "$2" in exists) [ -d "$D/img/$(key "$3")" ] ;; prune) echo "pruned $*" >> "$D/prune" ;; *) exit 125 ;; esac ;;
   rmi) rm -rf "$D/img/$(key "$2")" ;;
   volume) case "$2" in create) mkdir -p "$D/vol/${@: -1}" ;; rm) [ -d "$D/vol/$3" ] && rm -rf "$D/vol/$3" ;;
@@ -2748,7 +4126,7 @@ case "$1" in
   show-environment) [ -e "$D/nousersd" ] && exit 1; echo "HOME=$HOME" ;;
   daemon-reload) echo daemon-reload >> "$D/systemctl" ;;
   reset-failed) echo "reset-failed $2" >> "$D/systemctl" ;;
-  is-active) [ -e "$D/active" ] ;;
+  is-active) case "${@: -1}" in *-rebuild.*) [ -e "$D/rebuilding" ] ;; *) [ -e "$D/active" ] ;; esac ;;
   start) echo "start $2" >> "$D/systemctl"
     rc=0; podman run --rm -v "$(sed -n 's/^Volume=//p' "$u")" "$(sed -n 's/^Image=//p' "$u")" $(sed -n 's/^Exec=//p' "$u") < /dev/null || rc=$?
     echo "exit $rc" >> "$D/systemctl"; [ "$rc" = 0 ] && touch "$D/active"; true ;;
@@ -2805,7 +4183,7 @@ exit "$(cat "$FAKE_SSH/listener" 2>/dev/null || echo 0)"
 EOF
   chmod +x "$1/config.sh" "$1/bin/Runner.Listener"
 }
-CAPS="$REGATTA_CONFIG/wharf/ci-runner-caps.json"
+CAPS="$(cfg_own wharf/ci-runner-caps.json)"
 UNITS="$RH/.config/containers/systemd"
 echo true > "$T/gh/private"; echo false > "$T/gh/forkpr"; rm -f "$T/gh/fetch.fail" "$T/gh/default" "$T/gh/runners.fail"
 R="$T/lx"; newrepo "$R"; mkdir -p "$R/.helloworld"; "$CP" "$R" --to self-hosted > /dev/null 2>&1
@@ -2873,6 +4251,61 @@ grep -q 'websockets-15.0.1-py3-none-any.whl' "$T/ssh/img/localhost_ci-runner-lnx
 grep -qF "FROM docker.io/library/ubuntu@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c" "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"; check "$?" "0" "…over the pinned base"
 check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/runner.tar.gz" "$DIST/fake-linux.tar.gz" && echo same || echo differs)" "same" "…from the tarball verified on the host"
 grep -q '^USER runner$' "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"; check "$?" "0" "…its jobs as an unprivileged user"
+# ci-download (2026-11-30): the per-job tools baked at check.yml's and tools.json's pins, where REGATTA_LINUX_CACHE names
+PIN="$(grep -Eo '@anthropic-ai/claude-code@[0-9]+(\.[0-9]+)*' "$M/../../.github/workflows/check.yml" | head -1)"
+grep -qF "v=\"${PIN##*@}\"; if [ -n \"\$v\" ]" "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"; check "$?" "0" "…the image bakes the CLI at check.yml's pin (${PIN##*@})"
+grep -qF "$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools"]["ruff"]["assets"]["linux-x86_64"]["sha256"])' "$M/settings/tools.json")" "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"; check "$?" "0" "…and ruff at tools.json's sum"
+grep -q '^ENV REGATTA_LINUX_CACHE=/opt/regatta-linux$' "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"; check "$?" "0" "…named to linux-tools.sh by REGATTA_LINUX_CACHE"
+check "$(test -f "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" && echo there || echo none)" "there" "…and a checkout seed in the context, empty where none was sent"
+# check-linux's suite job checks out from the image's seed (ci-download, ci-checkout): the workflow's own step, run
+# against a scratch origin, fetches only the PR head and main over a seed behind main, and any failure leaves the
+# workspace empty for actions/checkout. .github/workflows/check-linux.yml is private (off the allowlist): the twin
+# has none, and says skip.
+CL="$M/../../.github/workflows/check-linux.yml"
+if [ -f "$CL" ]; then
+  K="$T/seedstep"; mkdir -p "$K"
+  python3 - "$CL" "$K/step.sh" <<'PY'
+import sys
+L = open(sys.argv[1], encoding="utf-8").read().splitlines()
+i = next(n for n, l in enumerate(L) if l.strip() == "- name: seed the checkout")
+r = next(n for n in range(i, len(L)) if L[n].strip() == "run: |")
+pad = len(L[r + 1]) - len(L[r + 1].lstrip())
+e = next(n for n in range(r + 1, len(L)) if L[n].startswith(" " * (pad - 4) + "- "))
+open(sys.argv[2], "w").write("\n".join(l[pad:] for l in L[r + 1:e]) + "\n")
+PY
+  grep -q 'if: steps.seed.outputs.done != .true.' "$CL"; check "$?" "0" "check-linux's actions/checkout runs only where the seed step did not check out"
+  # origin: main three commits on from the seed's, and a PR head off main that no branch of the seed holds
+  git init -q --bare -b main "$K/origin.git"; git -C "$K/origin.git" config uploadpack.allowAnySHA1InWant true
+  git init -q -b main "$K/src"
+  # the suite's global config is empty, and a runner's hostname gives git no address to guess: each commit names its own
+  sc() { git -C "$K/src" -c user.name=t -c user.email=t@t commit "$@"; }
+  for n in 1 2 3; do echo "$n" > "$K/src/f"; git -C "$K/src" add f; sc -qm "c$n"; done
+  git clone -q --bare "$K/src" "$K/seed.git"
+  for n in 4 5 6; do echo "$n" > "$K/src/f"; sc -qam "c$n"; done
+  git -C "$K/src" checkout -q -b pr; echo pr > "$K/src/g"; git -C "$K/src" add g; sc -qm pr
+  git -C "$K/src" push -q "$K/origin.git" main pr
+  head="$(git -C "$K/src" rev-parse pr)"; main="$(git -C "$K/src" rev-parse main)"
+  git -C "$K/origin.git" update-ref -d refs/heads/pr   # the head reachable by its sha alone, as a PR's is
+  seedrun() {  # $1 workspace, $2 head; prints the step's output and its GITHUB_OUTPUT
+    mkdir -p "$1"; : > "$1.out"
+    mkdir -p "$1.rt"   # the runner's temp folder, where the step's first line copies the interface counters (ci-cache)
+    ( cd "$1" && env CI_CHECKOUT_SEED="${SEED:-$K/seed.git}" TOKEN=t HEAD_SHA="$2" URL="file://$K/origin.git" GITHUB_OUTPUT="$1.out" \
+        RUNNER_TEMP="$1.rt" \
+        bash -e -o pipefail "$K/step.sh" ) > "$1.log" 2>&1; echo "rc=$? $(cat "$1.out")"
+  }
+  check "$(seedrun "$K/ws" "$head")" "rc=0 done=true" "…the seed step checks the PR head out over a seed behind main"
+  check "$(git -C "$K/ws" rev-parse HEAD) $(git -C "$K/ws" rev-parse origin/main)" "$head $main" "…HEAD the head, origin/main origin's main, not the seed's"
+  check "$(git -C "$K/ws" for-each-ref refs/heads | wc -l | tr -d ' ') $(git -C "$K/ws" status --porcelain | wc -l | tr -d ' ')" "0 0" "…no local branch left (actions/checkout leaves none), the tree clean"
+  check "$(grep -ci authorization "$K/ws/.git/config")" "0" "…and no token written to .git/config"
+  # the counters are Linux's /proc/net/dev: a Mac has none, and the step goes on without them
+  check "$(test -s "$K/ws.rt/fetch-meter/start" && echo read || echo none)" "$([ -r /proc/net/dev ] && echo read || echo none)" "…and the interface counters read first where the host has them, for the job's download report (ci-cache)"
+  check "$(seedrun "$K/bad" 0123456789abcdef0123456789abcdef01234567) $(ls -A "$K/bad" | wc -l | tr -d ' ')" "rc=0  0" "…a head origin lacks: no output, the workspace empty for actions/checkout"
+  mkdir -p "$K/full"; : > "$K/full/x"
+  check "$(seedrun "$K/full" "$head") $(ls -A "$K/full")" "rc=0  x" "…a workspace not empty: left as it is"
+  check "$(SEED="$K/none" seedrun "$K/noseed" "$head")" "rc=0 " "…and no seed: nothing done"
+else
+  echo "  skip the twin has no check-linux.yml"
+fi
 grep -v '^#' "$T/ssh/img/localhost_ci-runner-lnx1/Containerfile" | grep -qw sudo; check "$?" "1" "…with no sudo in the image"
 check "$(cat "$RH/actions-runners/acme/demo/.runner" 2>/dev/null)" '{"agentName": "lnx1", "gitHubUrl": "https://github.com/acme/demo"}' "…the registration's .runner copied out of the volume to the host"
 check "$(ls -A "$T/ssh/vol/ci-runner-lnx1-state" | tr '\n' ' ')" ".credentials .env .runner " "…the registration itself in the state volume"
@@ -3007,7 +4440,7 @@ FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 "$CP" "$R" --runner install $LX > "$T/out" 2>
 grep -q "node-ci holds a runner already (.*ci-runner-lnx9.container)" "$T/out"; check "$?" "0" "…naming it"
 # a dedicated runner host may hold more (wharf/linux-runner-slots, 2026-11-05): the probe passes the count, and
 # the probe's `room` lets install past the other-runner check; podman marked missing stops each case right after that check, so no state moves
-SLOTS="$REGATTA_CONFIG/wharf/linux-runner-slots"; echo 'node-ci:2' > "$SLOTS"; cp "$CAPS" "$T/caps.keep"
+SLOTS="$(cfg_own wharf/linux-runner-slots)"; echo 'node-ci:2' > "$SLOTS"; cp "$CAPS" "$T/caps.keep"
 echo '{"lnx1": ["linux-share"], "lnx1-2": ["linux-share"], "lnx1-3": ["linux-share"]}' > "$CAPS"
 "$CP" "$R" --runner install --dry-run $LX --instance 2 > "$T/out" 2>&1; check "$?" "0" "a second instance where linux-runner-slots says 2 (lnx1-2, listed): planned"
 "$CP" "$R" --runner install --dry-run $LX --instance 3 > "$T/out" 2>&1; check "$?" "2" "…a third: refused"
@@ -3078,6 +4511,13 @@ check "$(grep -c 'registration-token' "$T/gh/calls")" "0" "…before any token"
 FAKE_SYSTEM=Linux "$CP" "$R" --runner remove --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2 > "$T/out" 2>&1; check "$?" "2" "a configured repo removing a sibling's name: refused"
 grep -q "holds runner name lnx9-2 for another registration: nothing removed" "$T/out"; check "$?" "0" "…the same ownership check protects remove"
 check "$(grep -c 'remove-token' "$T/gh/calls")" "0" "…before a remove token"
+# and --runner seed (ci-cache's build review, round 1): this repo's directory would have built the sibling's image
+: > "$T/ssh/scp"
+(unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED
+ FAKE_SYSTEM=Linux "$CP" "$R" --runner seed --host node-ci --name lnx9 --labels self-hosted,Linux --instance 2) > "$T/out" 2>&1
+check "$?" "2" "a configured repo seeding a sibling's name: refused"
+grep -q "holds runner name lnx9-2 for another registration: nothing sent" "$T/out"; check "$?:$(wc -c < "$T/ssh/scp" | tr -d ' ')" "0:0" "…before any copy"
+check "$(cksum "$IMG/kept")" "$(printf '%s\n' "$before" | grep "$IMG/kept")" "…the sibling's image untouched"
 # Recheck on the host, too: a name can be claimed after the caller's probe, before its install.
 cat > "$T/nameheld.py" <<'PY'
 import hashlib, importlib.machinery, importlib.util, os, sys
@@ -3253,7 +4693,7 @@ echo "a Linux runner's berth parts: ubuntu 26.04, the live cap, the weekly rebui
 rm -rf "$RH/actions-runners/acme" "$UNITS" "$RH/.config/systemd" "$T/ssh/img" "$T/ssh/vol"
 rm -f "$T/ssh/active" "$T/ssh/runopts" "$T/ssh/checkargs" "$T/ssh/checkpy" "$T/ssh/checkout" "$T/ssh/checkrc" "$T/ssh/nopodman" \
   "$T/ssh/nosubuids" "$T/ssh/nosubgids" "$T/ssh/nolinger" "$T/ssh/nouserns" "$T/ssh/nousersd" "$T/ssh/listener" \
-  "$REGATTA_CONFIG/wharf/ci-runner-limits"
+  "$(cfg_own wharf/ci-runner-limits)"
 echo '{"lnx1": ["linux-share"]}' > "$CAPS"
 echo "{\"total_count\":1,\"runners\":[$LXRUN]}" > "$T/gh/runners.json"
 U2="$RH/.config/systemd/user"; RD="$RH/actions-runners/acme/demo"; CF="$T/ssh/img/localhost_ci-runner-lnx1/Containerfile"
@@ -3274,6 +4714,9 @@ grep -qF "ExecStart=/bin/sh $RD/rebuild.sh ci-runner-lnx1 $DIST/fake-linux.tar.g
 grep -qxF 'CPUWeight=20' "$U2/ci-runner-lnx1-rebuild.service"; check "$?" "0" "…at the runner's weight"
 grep -qF 'enable --now ci-runner-lnx1-rebuild.timer' "$T/ssh/systemctl"; check "$?" "0" "…enabled"
 check "$(test -x "$RD/rebuild.sh" && echo yes || echo no)" "yes" "…rebuild.sh beside the image's context"
+# parsed whole first: its EXIT trap's rm sets the status after a syntax error, so a script that dies at its last line
+# still exits 0 (an apostrophe inside ${…} did, ci-cache's merge, 2026-12-02)
+sh -n "$RD/rebuild.sh" > "$T/out" 2>&1; check "$?:$(cat "$T/out")" "0:" "…and it parses under sh"
 read -r rbsh rbscript rbargs < <(sed -n 's/^ExecStart=//p' "$U2/ci-runner-lnx1-rebuild.service")
 rb() { env HOME="$RH" PATH="$T/ssh/rbin:$PATH" sh "$rbscript" $rbargs; }
 : > "$T/ssh/podman"; rm -f "$T/ssh/prune"; rb > "$T/out" 2>&1; check "$?" "0" "the weekly rebuild, run as its timer runs it"
@@ -3286,27 +4729,116 @@ grep -q "is not the pinned build: --runner install fetches it again" "$T/out"; c
 check "$(grep -c '^podman build' "$T/ssh/podman")" "0" "…and nothing built"
 cp "$T/tgz.keep" "$DIST/fake-linux.tar.gz"
 
-echo 'cpus=2,memory=8g' > "$REGATTA_CONFIG/wharf/ci-runner-limits"
+echo "ci-cache (2026-12-02): the lockfiles' npm cache, one seed a host, --runner seed"
+SEEDS="$DIST/seed/acme/demo"
+grep -q '^COPY locks.tar /tmp/locks.tar$' "$CF"; check "$?" "0" "the image copies the lockfiles' tar"
+grep -qF 'npm ci --ignore-scripts --no-audit --no-fund --cache "$c"' "$CF"; check "$?" "0" "…and fills an npm cache from each lockfile, no install script run"
+grep -q '^ENV NPM_CONFIG_CACHE=/opt/regatta-linux/npm-cache$' "$CF"; check "$?" "0" "…named to every job's npm by NPM_CONFIG_CACHE"
+check "$([ "$(grep -n '^COPY locks.tar' "$CF" | cut -d: -f1)" -lt "$(grep -n '^COPY seed.bundle' "$CF" | cut -d: -f1)" ] && echo before)" "before" "…before the seed, so a new seed rebuilds the seed's layer alone"
+check "$(test -f "$T/ssh/img/localhost_ci-runner-lnx1/locks.tar" && echo there || echo none)" "there" "…an empty tar in the context where none was sent"
+grep -qF " $SEEDS' " "$U2/ci-runner-lnx1-rebuild.service" || grep -qF " $SEEDS" "$U2/ci-runner-lnx1-rebuild.service"; check "$?" "0" "the weekly rebuild is given the host's seed folder"
+# origin/main with a lockfile: its package.json beside it; one inside a node_modules and one with no package.json are left out
+mkdir -p "$R/ext/node_modules/dep" "$R/lone"
+echo '{"name":"ext"}' > "$R/ext/package.json"; echo '{"lockfileVersion":3}' > "$R/ext/package-lock.json"
+echo '{}' > "$R/ext/node_modules/dep/package.json"; echo '{}' > "$R/ext/node_modules/dep/package-lock.json"; echo '{}' > "$R/lone/package-lock.json"
+git -C "$R" add -A -f && git -C "$R" -c user.name=t -c user.email=t@t commit -qm locks && git -C "$R" update-ref refs/remotes/origin/main HEAD
+TIP=$(git -C "$R" rev-parse HEAD)
+touch "$T/gh/seed.ok"; : > "$T/ssh/scp"; : > "$T/ssh/podman"; : > "$T/ssh/systemctl"; : > "$T/gh/calls"; : > "$T/ssh/argv"
+(unset REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; export CLAUDE_UNATTENDED=1; lx seed > "$T/out" 2>&1); check "$?" "2" "--runner seed from an unattended run: refused (a live write to the host)"
+grep -q "an unattended caller is refused it (CLAUDE_UNATTENDED=1); --dry-run says what it would do" "$T/out"; check "$?" "0" "…saying who, and the dry run"
+check "$(wc -c < "$T/ssh/argv" | tr -d ' '):$(wc -c < "$T/ssh/scp" | tr -d ' ')" "0:0" "…before any ssh or copy"
+# the cases below are a person's calls: the markers a dispatched run of this suite carries are dropped for them
+lxseed() { (unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; "$@"); }
+lxseed lx seed > "$T/out" 2>&1; rc=$?; check "$rc" "0" "--runner seed on an installed Linux runner"; [ "$rc" = 0 ] || tail -20 "$T/out" | sed 's/^/    | /'
+check "$(cat "$SEEDS/seed.tip" 2>/dev/null)" "$TIP" "…the host's seed folder names origin/main's tip"
+check "$(git bundle list-heads "$SEEDS/seed.bundle" 2>/dev/null | cut -d' ' -f1)" "$TIP" "…beside its bundle"
+check "$(tar -tf "$SEEDS/locks.tar" 2>/dev/null | tr '\n' ' ')" "ext/package.json ext/package-lock.json " "…and the lockfiles' tar: the lockfile with its package.json, none from a node_modules, none alone"
+check "$(ls "$SEEDS" | tr '\n' ' ')" "locks.tar seed.bundle seed.tip " "…nothing left aside"
+grep -q '^podman build -q -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman"; check "$?" "0" "…the image built again with the build's cache"
+check "$(grep -c -- '--no-cache' "$T/ssh/podman")" "0" "…never the weekly rebuild's no cache"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…from the folder's seed"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/locks.tar" "$SEEDS/locks.tar" && echo same || echo differs)" "same" "…and its lockfiles"
+check "$(ls "$RD/image" | tr '\n' ' ')" "Containerfile entry.sh " "…the context left with neither copy"
+check "$(grep -c 'token' "$T/gh/calls")" "0" "…nothing minted"
+check "$(grep -c '^stop \|^start ' "$T/ssh/systemctl")" "0" "…and no unit touched: the job after the next takes the image"
+grep -qF "the checkout seed: origin/main at ${TIP:0:8}, 0 MB, sent" "$T/out"; check "$?" "0" "…the seed's commit said"
+grep -qF "the lockfiles: 1 package-lock.json on origin/main, sent for the image's npm cache" "$T/out"; check "$?" "0" "…and the lockfiles counted"
+grep -qF "rebuilt localhost/ci-runner-lnx1 (the build's cache kept): the job after the next takes it" "$T/out"; check "$?" "0" "…and when a job takes it"
+cp "$SEEDS/locks.tar" "$T/locks.1"; : > "$T/ssh/scp"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "0" "--runner seed again, origin/main where it was"
+check "$(grep -c 'seed.bundle' "$T/ssh/scp")" "0" "…no bundle sent: the host holds origin/main's tip (ten runners a host, one copy)"
+grep -qF "the host holds origin/main at ${TIP:0:8} already, no bundle sent" "$T/out"; check "$?" "0" "…said"
+check "$(grep -c 'locks.tar' "$T/ssh/scp")" "1" "…the lockfiles sent all the same"
+check "$(cmp -s "$SEEDS/locks.tar" "$T/locks.1" && echo same || echo differs)" "same" "…byte for byte the tar sent before, so the image's npm layer stays cached"
+git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty -m later && git -C "$R" update-ref refs/remotes/origin/main HEAD
+TIP2=$(git -C "$R" rev-parse HEAD); touch "$T/ssh/scp.fail"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a copy to the host that fails: refused"
+grep -q "the checkout seed was not sent (scp -q -o" "$T/out" && grep -q "the seed was not sent (above): the image is as it was" "$T/out"; check "$?" "0" "…saying so"
+check "$(cat "$SEEDS/seed.tip"):$(ls "$SEEDS" | grep -c '\.new')" "$TIP:0" "…the host's seed as it was, no part left aside"
+check "$(grep -c '^podman build' "$T/ssh/podman")" "0" "…and nothing built"
+rm -f "$T/ssh/scp.fail"
+# the seed's rebuild takes the runner's pin from its weekly unit, never this tool's (the build review, round 1): with
+# this tool's pin moved past the install's (another tarball), it builds from the unit's and fetches nothing
+printf 'a newer runner\n' > "$T/newer.tar.gz"; cp "$U2/ci-runner-lnx1-rebuild.service" "$T/unit.keep"
+(unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED
+ FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 python3 "$T/freshlx.py" "$CP" "$R" seed "$T/newer.tar.gz" $LX) > "$T/out" 2>&1; rc=$?
+check "$rc:$(cat "$SEEDS/seed.tip")" "0:$TIP2" "--runner seed with this tool's pin past the install's: built, the new seed in the folder"
+check "$(grep -c '^podman build -q -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman")" "1" "…with the build's cache"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/runner.tar.gz" "$DIST/fake-linux.tar.gz" && echo same || echo differs)" "same" "…from the tarball the install pinned"
+printf '[Service]\n' > "$U2/ci-runner-lnx1-rebuild.service"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a runner with no weekly unit to read its pin from: refused"
+grep -q "no weekly rebuild unit of ci-runner-lnx1 to read its pin from: --runner install first" "$T/out"; check "$?:$(grep -c '^podman build' "$T/ssh/podman")" "0:0" "…saying so, nothing built"
+# the unit deleted by hand: the same refusal, never a silent stop under pipefail (the landing review)
+rm -f "$U2/ci-runner-lnx1-rebuild.service"; : > "$T/ssh/podman"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "a runner whose weekly unit is gone: refused"
+grep -q "no weekly rebuild unit of ci-runner-lnx1 to read its pin from: --runner install first" "$T/out"; check "$?:$(grep -c '^podman build' "$T/ssh/podman")" "0:0" "…saying so, nothing built"
+cp "$T/unit.keep" "$U2/ci-runner-lnx1-rebuild.service"
+# a weekly rebuild and a seed's rebuild queue on one lock (flock, where the host has it)
+grep -qF 'exec flock "$(dirname "$0")/rebuild.lock" /bin/sh "$0" "$@"' "$RD/rebuild.sh"; check "$?" "0" "rebuild.sh holds the runner's rebuild lock"
+read -r rbsh rbscript rbargs < <(sed -n 's/^ExecStart=//p' "$U2/ci-runner-lnx1-rebuild.service")
+: > "$T/ssh/podman"; rb > "$T/out" 2>&1; check "$?" "0" "the weekly rebuild after it"
+grep -q '^podman build -q --no-cache -t localhost/ci-runner-lnx1 image$' "$T/ssh/podman"; check "$?" "0" "…no cache, as before"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…with the folder's newest seed"
+cp "$RD/rebuild.sh" "$T/rb.keep"; printf '#!/bin/sh\necho old\n' > "$RD/rebuild.sh"
+lxseed lx seed > "$T/out" 2>&1; check "$?" "2" "--runner seed on a runner installed before the seed folder: refused"
+grep -q "no image context in .* that takes a seed folder: --runner install first" "$T/out"; check "$?" "0" "…naming the install it needs"
+cp "$T/rb.keep" "$RD/rebuild.sh"; chmod 755 "$RD/rebuild.sh"
+echo old > "$RD/seed.bundle"
+lx install > "$T/out" 2>&1; check "$?" "0" "an install over a seed kept beside the runner (before ci-cache)"
+check "$(test -e "$RD/seed.bundle" && echo kept || echo gone)" "gone" "…that copy goes once the host's folder holds one"
+check "$(cmp -s "$T/ssh/img/localhost_ci-runner-lnx1/seed.bundle" "$SEEDS/seed.bundle" && echo same || echo differs)" "same" "…and the image is built from the folder's"
+"$CP" "$R" --runner seed --dry-run $LX > "$T/out" 2>&1; check "$?" "0" "--runner seed --dry-run"
+grep -q "would: fetch origin/main here; ask node-ci which commit its seed holds" "$T/out" && grep -q "actions-runners/.dist/seed/acme/demo/seed.tip) and send the bundle where that is not origin/main's tip" "$T/out"; check "$?" "0" "…the plan, with the host's folder"
+: > "$T/ssh/argv"
+lxseed "$CP" "$R" --runner seed --host node-ci --name mac1 --labels self-hosted,macOS,mac1 > "$T/out" 2>&1; check "$?" "2" "--runner seed with a Mac's labels: refused"
+grep -q "a runner Mac keeps its workspace and has no image" "$T/out"; check "$?" "0" "…saying why"
+check "$(wc -c < "$T/ssh/argv" | tr -d ' ')" "0" "…before any ssh"
+FAKE_SYSTEM=Linux FAKE_ARCH=x86_64 lxseed python3 "$T/freshlx.py" "$CP" "$R" seed "$DIST/fake-linux.tar.gz" --host node-ci --name lnx9 --labels self-hosted,Linux > "$T/out" 2>&1
+check "$?" "2" "--runner seed for a runner the host does not hold: refused"
+grep -q "node-ci holds no runner lnx9 of acme/demo: --runner install first; nothing sent" "$T/out"; check "$?" "0" "…before anything is sent"
+rm -f "$T/gh/seed.ok"
+
+echo 'cpus=2,memory=8g' > "$(cfg_own wharf/ci-runner-limits)"
 check "$("$CP" --runner limits 2>&1)" "cpus=2,memory=8g" "--runner limits: the live limit's value, as install reads it"
 check "$(cd "$(dirname "$CP")/.." && bin/ci-provider --runner limits 2>&1)" "cpus=2,memory=8g" "…the limits file's trial read, from the module's folder"
 lx install > "$T/out" 2>&1; check "$?" "0" "a reinstall with a new cap"
 grep -qxF 'PodmanArgs=--cpus=2 --memory=8g --memory-swap=8g' "$UNITS/ci-runner-lnx1.container"; check "$?" "0" "…the unit rewritten with it"
 for bad in 'cpus=3 memory=12g' 'cpus=0,memory=12g' 'cpus=3,memory=100m' 'cpus=3,memory=12G' 'memory=12g,cpus=3'; do
-  printf '%s\n' "$bad" > "$REGATTA_CONFIG/wharf/ci-runner-limits"
+  printf '%s\n' "$bad" > "$(cfg_own wharf/ci-runner-limits)"
   "$CP" --runner limits > "$T/out" 2>&1; check "$?" "2" "a cap it cannot read ($bad): refused, never the default"
 done
 grep -q "want one line \`cpus=<cores>,memory=<n>g\`" "$T/out"; check "$?" "0" "…saying the shape"
 : > "$T/ssh/argv"; : > "$T/gh/calls"
 "$CP" "$R" --runner install $LX > "$T/out" 2>&1; check "$?" "2" "install with that cap: refused"
 check "$(wc -c < "$T/ssh/argv" | tr -d ' '):$(wc -c < "$T/gh/calls" | tr -d ' ')" "0:0" "…before any ssh or GitHub call"
-rm -f "$REGATTA_CONFIG/wharf/ci-runner-limits"
-mkdir -p "$REGATTA_CONFIG/live/wharf"
-printf '%s\n' 'cpus=2,memory=8g' > "$REGATTA_CONFIG/live/wharf/ci-runner-limits"
+rm -f "$(cfg_own wharf/ci-runner-limits)"
+mkdir -p "$(cfg_own live/wharf)"
+printf '%s\n' 'cpus=2,memory=8g' > "$(cfg_own live/wharf/ci-runner-limits)"
 check "$("$CP" --runner limits 2>&1)" "cpus=2,memory=8g" "--runner limits: the live layer's value (what regatta limit set writes)"
-printf '%s\n' 'cpus=3,memory=12G' > "$REGATTA_CONFIG/live/wharf/ci-runner-limits"
+printf '%s\n' 'cpus=3,memory=12G' > "$(cfg_own live/wharf/ci-runner-limits)"
 "$CP" --runner limits > "$T/out" 2>&1; check "$?" "2" "a live-layer cap it cannot read: refused"
 grep -qF "$REGATTA_CONFIG/live/wharf/ci-runner-limits is" "$T/out"; check "$?" "0" "…naming the live layer's file, where the value came from"
-rm -rf "$REGATTA_CONFIG/live/wharf"
+rm -rf "$(cfg_own live/wharf)"
 check "$("$CP" --runner limits 2>&1)" "cpus=3,memory=12g" "no live value: the default"
 "$CP" --runner limits --host node-ci --name lnx1 > "$T/out" 2>&1; check "$?" "2" "--runner limits with a runner named: refused (it reads the key alone)"
 FAKE_NPROC=2 lx install > "$T/out" 2>&1; check "$?" "0" "a 2-core host"
@@ -3318,8 +4850,10 @@ printf 'ok   cpu.max reads 3 cores\nall cases passed\n' > "$T/ssh/checkout"; ech
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "0" "--runner check: the cases, in a container of the runner's image"
 grep -q 'all cases passed' "$T/out"; check "$?" "0" "…their lines printed"
 grep -q 'cpu.max reads %s cores' "$T/ssh/checkpy"; check "$?" "0" "…the cases' python handed to the container"
-check "$(tr '\n' ' ' < "$T/ssh/checkargs")" "3 12g 169.254.169.254:80 192.0.2.12:22 198.51.100.7:22 198.51.100.7:7400 -- github.com:443 " \
+check "$(tr '\n' ' ' < "$T/ssh/checkargs" | sed 's/ -- [a-z-]*=.*$/ /')" "3 12g 169.254.169.254:80 192.0.2.12:22 198.51.100.7:22 198.51.100.7:7400 -- github.com:443 " \
   "…the unit's cap, then every listener on each of the host's addresses (wildcard ones on each, loopback and link-local skipped) and the metadata service, then github.com"
+check "$(tr '\n' ' ' < "$T/ssh/checkargs" | grep -c -E ' -- github.com:443 -- (cli=[0-9.]+ )?ruff=[0-9.]+ shellcheck=[0-9.]+ seed-days=14 main-at=[0-9]+ $')" "1" \
+  "…and after a second --, the bake's words: the pins this repo reads, the seed's limit, origin/main's commit time here (ci-cache)"
 check "$(tr '\n' ' ' < "$T/ssh/runopts")" "--cap-drop=ALL --security-opt=no-new-privileges --cpus=3 --memory=12g --memory-swap=12g " "…with the unit's own options"
 grep -q 'ci-runner-lnx1-state:/state:ro' "$T/ssh/podman"; check "$?" "0" "…and its state volume, read-only"
 # the options are the unit's, never the check's own: a unit that lost one is checked without it, and a key the check
@@ -3341,7 +4875,24 @@ FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" 
 check "$(grep -c 'a case failed above' "$T/out"):$(grep -c 'could not tell' "$T/out")" "0:1" "…as could not tell, never as a failed case"
 "$CP" "$R" --runner check --dry-run $LX > "$T/out" 2>&1; check "$?" "0" "--runner check --dry-run"
 grep -q "nothing written, nothing minted" "$T/out"; check "$?" "0" "…says what it would read"
-FAKE_SYSTEM=Linux "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "--runner check with a Mac's labels: refused"
+FAKE_SYSTEM=Linux "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "--runner check with a Mac's labels on a Linux host: refused"
+"$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "0" "--runner check, a runner Mac whose python3 imports yaml: passes"
+grep -q "python3 imports yaml" "$T/out"; check "$?" "0" "…said"
+FAKE_NO_YAML=1 "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "…its python3 unable to import yaml: refused"
+grep -q "✗ laptop-ci lacks PyYAML for the login's python3 (pip3 install --user pyyaml)" "$T/out"; check "$?" "0" "…naming the missing tool and the owner's step"
+mkdir -p "$T/ssh/pbin" "$T/ssh/brew/bin"
+printf '#!/bin/sh\nexit 1\n' > "$T/ssh/pbin/python3"
+printf '#!/bin/sh\nexit 0\n' > "$T/ssh/brew/bin/brew"
+printf '#!/bin/sh\nexit 0\n' > "$T/ssh/brew/bin/python3"
+chmod +x "$T/ssh/pbin/python3" "$T/ssh/brew/bin/brew" "$T/ssh/brew/bin/python3"
+printf '%s\n' "$T/ssh/pbin:$PATH" > "$RD/.path"
+"$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "…a configured runner reads the job's frozen .path, not ssh's PATH"
+mv "$RD/.runner" "$T/runner.keep"
+CI_RUNNER_BREW="$T/ssh/brew" FAKE_NO_YAML=1 "$CP" "$R" --runner check > "$T/out" 2>&1
+check "$?" "0" "…before install (or after remove), stale .path ignored and Homebrew's prefix read ahead of ssh's PATH"
+mv "$T/runner.keep" "$RD/.runner"; rm -rf "$RD/.path" "$T/ssh/pbin" "$T/ssh/brew"
+"$CP" "$R" --runner check --dry-run > "$T/out" 2>&1; check "$?" "0" "--runner check --dry-run with a Mac's labels"
+grep -q "ask whether the login's python3 imports yaml" "$T/out"; check "$?" "0" "…says what it would read"
 mv "$T/ssh/rbin/ss" "$T/ssh/rbin/ss.off"; printf '#!/bin/sh\nexit 0\n' > "$T/ssh/rbin/ss"; chmod +x "$T/ssh/rbin/ss"; : > "$T/ssh/checkargs"
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" "--runner check on a host whose ss lists no listener: refused, never a vacuous pass"
 grep -q "read no address or no listener" "$T/out"; check "$?" "0" "…saying so"
@@ -3356,33 +4907,114 @@ check "$(ls "$U2" 2>/dev/null | grep -c rebuild):$(test -e "$RD/rebuild.sh" && e
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" "--runner check with no unit installed: refused"
 grep -q "no unit .*ci-runner-lnx1.container: --runner install first" "$T/out"; check "$?" "0" "…saying so"
 
-# the cases themselves, on this machine: what is readable everywhere (a stand-in cgroup, a listener here)
-mkdir -p "$T/cg"; echo "300000 100000" > "$T/cg/cpu.max"; echo $((12 << 30)) > "$T/cg/memory.max"
-python3 - "$CP" "$T/cg" > "$T/out" 2>&1 <<'PY'; check "$?" "0" "the cases' python, run here"
-import importlib.machinery, importlib.util, os, socket, subprocess, sys
+# the cases themselves, on this machine: what is readable everywhere (a stand-in cgroup, stand-in roots, a listener here).
+# Each run's crash or timeout is printed with the run's name and the rest still run, each broken run's report again
+# at the end, and on a failure the output's last 40 lines are printed: a runner job's log is the only place the cause
+# shows (cgroup-case-red, 2026-11-10: main's nightly crashed here on two runner Macs, and the log said only rc 1)
+mkdir -p "$T/cg" "$T/cg2"; echo "300000 100000" > "$T/cg/cpu.max"; echo $((12 << 30)) > "$T/cg/memory.max"
+cat > "$T/cases.py" <<'PY'
+import importlib.machinery, importlib.util, os, socket, subprocess, sys, traceback
 l = importlib.machinery.SourceFileLoader("cp", sys.argv[1]); s = importlib.util.spec_from_loader("cp", l)
 m = importlib.util.module_from_spec(s); l.exec_module(m)
 srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(); port = srv.getsockname()[1]
 shut = socket.socket(); shut.bind(("127.0.0.1", 0)); gone = shut.getsockname()[1]; shut.close()
-env = dict(os.environ, RUNNER_CHECK_CGROUP=sys.argv[2])
+# the socket walk's roots stood in: this Mac's own /tmp is no container's, and a link there into a folder that never
+# answers held every run to its timeout (nightly-red-1110, main's nightly 2026-11-10)
+roots = os.path.join(sys.argv[2], "roots"); os.makedirs(roots)
+# and /home stood in too: a Mac's is an autofs mount, which a launchd runner job's listing met with EINTR (main's
+# nightly 2026-11-11), and a Linux host's holds its logins
+logins = os.path.join(sys.argv[2], "logins"); os.makedirs(logins)
+env = dict(os.environ, RUNNER_CHECK_CGROUP=sys.argv[2], RUNNER_CHECK_HOME=logins,
+           RUNNER_CHECK_ROOTS=roots + ":" + os.path.join(sys.argv[2], "no-such-root"))
+broke = []
+def text(b):
+    return (b or b"").decode(errors="replace") if not isinstance(b, str) else b
+def run(what, args, env, pre=""):
+    """One run of the cases; a crash (an exit other than the cases' 0 or 8) or a timeout is printed, named, and the
+    next run still goes. Unbuffered (-u), so a run killed at its timeout has printed the cases it passed: where it hung.
+    PRE: python run before the cases, in their process (a stand-in for what the OS does)"""
+    try:
+        r = subprocess.run([sys.executable, "-u", "-c", pre + m.RUNNER_CHECK_PY] + args, env=env, capture_output=True,
+                           text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired as e:   # its message is the whole script: name the run instead
+        broke.append("BROKE %s: no end in %ss; it printed:\n%s%s" % (what, e.timeout, text(e.stdout), text(e.stderr)))
+    except Exception:
+        broke.append("BROKE %s:\n%s" % (what, traceback.format_exc()))
+    else:
+        if r.returncode in (0, 8):
+            return r
+        # its traceback, or where a signal stopped it (no traceback): the last cases it printed
+        last = "it printed, last:\n" + "\n".join(r.stdout.splitlines()[-5:]) + "\n"
+        broke.append("BROKE %s: rc %d\n%s" % (what, r.returncode, r.stderr or last))
+    print(broke[-1])
+    return subprocess.CompletedProcess(args, -1, "", "")
 # a capability stand-in: a non-root process's status with the bounding set a unit without DropCapability leaves
 st = os.path.join(sys.argv[2], "status")
 z = "0000000000000000"
 open(st, "w").write("NoNewPrivs:\t1\nCapInh:\t%s\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t00000000a80425fb\nCapAmb:\t%s\n" % (z, z, z, z))
-r = subprocess.run([sys.executable, "-c", m.RUNNER_CHECK_PY, "3", "12g", "--"], env=dict(env, RUNNER_CHECK_STATUS=st),
-                   capture_output=True, text=True, timeout=120)
+r = run("a bounding set left", ["3", "12g", "--"], dict(env, RUNNER_CHECK_STATUS=st))
 print(r.stdout)
 open(st, "w").write("NoNewPrivs:\t1\nCapInh:\t%s\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t%s\nCapAmb:\t%s\n" % (z, z, z, z, z))
-r = subprocess.run([sys.executable, "-c", m.RUNNER_CHECK_PY, "3", "12g", "--"], env=dict(env, RUNNER_CHECK_STATUS=st),
-                   capture_output=True, text=True, timeout=120)
+r = run("every set empty", ["3", "12g", "--"], dict(env, RUNNER_CHECK_STATUS=st))
 print(r.stdout)
-r = subprocess.run([sys.executable, "-c", m.RUNNER_CHECK_PY, "3", "12g", "127.0.0.1:%d" % port, "127.0.0.1:%d" % gone,
-                    "--", "127.0.0.1:%d" % port], env=env, capture_output=True, text=True, timeout=120)
+r = run("the listeners", ["3", "12g", "127.0.0.1:%d" % port, "127.0.0.1:%d" % gone, "--", "127.0.0.1:%d" % port], env)
 print("rc", r.returncode); print(r.stdout.replace(str(port), "PORT"))
 open(os.path.join(sys.argv[2], "cpu.max"), "w").write("max 100000\n")
-r = subprocess.run([sys.executable, "-c", m.RUNNER_CHECK_PY, "3", "12g", "--"], env=env, capture_output=True, text=True, timeout=120)
+r = run("an uncapped cgroup", ["3", "12g", "--"], env)
 print(r.stdout)
+# sockets: one three folders down (read), one four down (past the walk's reach), and links the walk must pass by: one
+# to a folder holding a socket, one to a socket, one to a folder that does not exist
+def sock(d, n):
+    os.makedirs(d, exist_ok=True); here = os.getcwd(); os.chdir(d)   # a relative bind: AF_UNIX paths are short
+    u = socket.socket(socket.AF_UNIX); u.bind(n); u.close(); os.chdir(here)
+sock(os.path.join(roots, "a", "b", "c"), "found.sock")
+sock(os.path.join(roots, "a", "b", "c", "d"), "deep.sock")
+sock(os.path.join(sys.argv[2], "elsewhere"), "linked.sock")
+os.symlink(os.path.join(sys.argv[2], "elsewhere"), os.path.join(roots, "to-dir"))
+os.symlink(os.path.join(sys.argv[2], "elsewhere", "linked.sock"), os.path.join(roots, "to-sock"))
+os.symlink(os.path.join(sys.argv[2], "never"), os.path.join(roots, "dangling"))
+r = run("the sockets", ["3", "12g", "--"], env)
+print(r.stdout.replace(roots, "ROOTS"))
+# a stat that never returns cannot be made here, so the walk's source is read: os.walk would stat each link's target
+print("walk uses os.walk:", "os.walk(" in m.RUNNER_CHECK_PY)
+# the FAIL line names five: a root's own socket before its subfolders' (os.walk's top-down order), so an engine's
+# /run/docker.sock is never crowded out by five under /run/user
+for i in range(5):
+    sock(os.path.join(roots, "a"), "s%d.sock" % i)
+sock(roots, "top.sock")
+r = run("the sockets' order", ["3", "12g", "--"], env)
+print("order:", [l for l in r.stdout.replace(roots, "ROOTS").splitlines() if "no socket" in l])
+# a listing the OS interrupts or refuses: a stand-in scandir in the cases' own process (a real autofs /home cannot be
+# made here). eintr-once is interrupted once, then lists; eintr always; closed is refused
+pre = """import errno, os
+_real, _met = os.scandir, set()
+def _scandir(p=".", _real=_real):
+    s = os.fsdecode(p)
+    if s.endswith("/eintr-once") and s not in _met:
+        _met.add(s); raise InterruptedError(errno.EINTR, "Interrupted system call", s)
+    if s.endswith("/eintr"):
+        raise InterruptedError(errno.EINTR, "Interrupted system call", s)
+    if s.endswith("/closed"):
+        raise PermissionError(errno.EACCES, "Permission denied", s)
+    return _real(p)
+os.scandir = _scandir
+"""
+for n in ("eintr-once", "eintr", "closed", "h/eintr-once"):
+    os.makedirs(os.path.join(sys.argv[2], n))
+cg = sys.argv[2]
+# the home and the walk each meet an interruption of their own (two paths: the stand-in interrupts each once)
+r = run("a listing interrupted once", ["3", "12g", "--"], dict(
+    env, RUNNER_CHECK_HOME=os.path.join(cg, "h", "eintr-once"),
+    RUNNER_CHECK_ROOTS=":".join(os.path.join(cg, n) for n in ("eintr-once", "eintr", "closed", "no-such-root"))), pre)
+print("listing:", [l.replace(cg, "CG") for l in r.stdout.splitlines() if "no /home" in l or "no socket" in l or "could not list" in l])
+for n in ("eintr", "closed"):
+    r = run("a home that does not list (%s)" % n, ["3", "12g", "--"], dict(env, RUNNER_CHECK_HOME=os.path.join(cg, n)), pre)
+    print("home %s:" % n, [l for l in r.stdout.splitlines() if "no /home" in l])
+if broke:   # again, last: the failure printout is the output's tail, and a first run's report would sit above it
+    print("\n".join(broke))
+sys.exit(3 if broke else 0)
 PY
+python3 "$T/cases.py" "$CP" "$T/cg" > "$T/out" 2>&1; rc=$?; check "$rc" "0" "the cases' python, run here"; [ "$rc" = 0 ] || tail -40 "$T/out" | sed 's/^/    | /'
 grep -qx 'rc 8' "$T/out"; check "$?" "0" "…a reached target fails it, with the cases' own code"
 grep -qx 'ok   cpu.max reads 3 cores' "$T/out"; check "$?" "0" "…cpu.max read as cores"
 grep -qx 'ok   memory.max reads 12g' "$T/out"; check "$?" "0" "…memory.max as the cap"
@@ -3391,6 +5023,58 @@ grep -qx 'ok   127.0.0.1:PORT reached (the positive case: the network works)' "$
 grep -qx 'FAIL cpu.max reads 3 cores: max 100000' "$T/out"; check "$?" "0" "…an uncapped cgroup fails"
 grep -qx 'FAIL no capability: CapBnd 00000000a80425fb' "$T/out"; check "$?" "0" "…a bounding set left whole fails it, though CapEff is 0"
 grep -qx 'ok   no capability' "$T/out"; check "$?" "0" "…every set empty passes it"
+check "$(grep -c '^ok   no socket: no container engine' "$T/out")" "4" "…no socket under the stand-in roots: passes, in each run before the sockets"
+grep -qx "FAIL no socket: no container engine's, no agent's: ROOTS/a/b/c/found.sock" "$T/out"; check "$?" "0" \
+  "…a socket three folders down named alone: the one four down past the walk, a link to a socket or to its folder never followed"
+grep -qx 'walk uses os.walk: False' "$T/out"; check "$?" "0" "…by a walk that never reads a link's target (no os.walk, whose is_dir() does)"
+grep -q "^order: \[\"FAIL no socket: no container engine's, no agent's: ROOTS/top.sock, " "$T/out"; check "$?" "0" \
+  "…a root's own socket named before its subfolders' (top-down, as os.walk was)"
+grep -qxF "listing: [\"ok   no /home: no login's files\", \"ok   no socket: no container engine's, no agent's\", 'note 2 folder(s) the walk could not list: CG/eintr (Interrupted system call), CG/closed (Permission denied)']" "$T/out"; check "$?" "0" \
+  "…a listing interrupted once is tried again and lists (an autofs /home, main's nightly 2026-11-11); a root interrupted twice or refused is named, never a crash"
+grep -qxF "home eintr: [\"FAIL no /home: no login's files: it does not list (Interrupted system call)\"]" "$T/out"; check "$?" "0" \
+  "…a /home that does not list fails its case, saying why (an unread /home may hold a login's files)"
+grep -qxF "home closed: [\"FAIL no /home: no login's files: it does not list (Permission denied)\"]" "$T/out"; check "$?" "0" "…a refused one too"
+# the bake's cases (ci-cache, 2026-12-02), over a stand-in of the image's folder (RUNNER_CHECK_BAKE): Node, the CLI and
+# the quality tools at the pins the caller names, a seed judged against the caller's origin/main, each lockfile on the
+# seed's main installed by the image's npm with the network refused
+BK="$T/bake"; mkdir -p "$BK/node-v22.9.0-linux-x64/bin" "$BK/claude-code-1.2.3" "$BK/quality-tools/ruff-0.1" "$BK/src/ext"
+touch "$BK/node-v22.9.0-linux-x64/.complete" "$BK/claude-code-1.2.3/.complete" "$BK/quality-tools/ruff-0.1/.complete"
+printf '#!/bin/sh\necho "npm $*" >> "%s/npm.log"\n[ -e "%s/npm.ok" ] || { echo "npm error code ENOTCACHED" >&2; exit 1; }\n' "$BK" "$BK" > "$BK/node-v22.9.0-linux-x64/bin/npm"
+chmod +x "$BK/node-v22.9.0-linux-x64/bin/npm"
+echo '{"name":"ext"}' > "$BK/src/ext/package.json"; echo '{"lockfileVersion":3}' > "$BK/src/ext/package-lock.json"
+git -C "$BK/src" init -q -b main && git -C "$BK/src" add -A \
+  && GIT_AUTHOR_DATE="@1796000000 +0000" GIT_COMMITTER_DATE="@1796000000 +0000" git -C "$BK/src" -c user.name=t -c user.email=t@t commit -qm seed \
+  && git clone -q --bare "$BK/src" "$BK/seed.git"
+bk() { # bk <words…>: the cases with the bake's words, the isolation ones stood in as above
+  RUNNER_CHECK_BAKE="$BK" RUNNER_CHECK_CGROUP="$T/cg" RUNNER_CHECK_HOME="$T/cg/logins" RUNNER_CHECK_ROOTS="$T/cg/no-such-root" \
+    python3 -c "$(python3 -c 'import importlib.machinery as M, importlib.util as U, sys
+l = M.SourceFileLoader("cp", sys.argv[1]); s = U.spec_from_loader("cp", l); m = U.module_from_spec(s); l.exec_module(m); print(m.RUNNER_CHECK_PY)' "$CP")" 3 12g -- "$@" 2>&1; }
+echo "300000 100000" > "$T/cg/cpu.max"; touch "$BK/npm.ok"
+bk -- cli=1.2.3 ruff=0.1 seed-days=14 main-at=$((1796000000 + 3 * 86400)) > "$T/out"
+grep -qx 'ok   the image bakes Node 22' "$T/out"; check "$?" "0" "the bake's cases: Node 22 in the image"
+grep -qx "ok   the image bakes the claude CLI 1.2.3, check.yml's pin" "$T/out"; check "$?" "0" "…the CLI at the pin the caller names"
+grep -qx "ok   the image bakes ruff 0.1, tools.json's pin" "$T/out"; check "$?" "0" "…a quality tool at its pin"
+check "$(grep -c 'shellcheck' "$T/out")" "0" "…a tool the caller names no pin for is not judged"
+grep -qx "ok   the checkout seed's main is 3 day(s) behind origin/main" "$T/out"; check "$?" "0" "…the seed judged against the caller's origin/main, by commit time"
+grep -qx "ok   the npm cache holds ext/package-lock.json's packages (npm ci --offline)" "$T/out"; check "$?" "0" "…and the seed's lockfile installed from the npm cache"
+grep -qx 'npm ci --offline --ignore-scripts --no-audit --no-fund' "$BK/npm.log"; check "$?" "0" "…by the image's own npm, the network refused, no install script"
+rm -f "$BK/npm.ok"
+bk -- cli=1.2.4 ruff=0.1 shellcheck=0.2 seed-days=14 main-at=$((1796000000 + 15 * 86400)) > "$T/out"; check "$?" "8" "an image behind the repo's pins: the check fails"
+grep -q "^FAIL the image bakes the claude CLI 1.2.4, check.yml's pin: not under .*: each job installs it until --runner install bakes it" "$T/out"; check "$?" "0" "…a CLI pin past the image, with what bakes it"
+grep -q "^FAIL the image bakes shellcheck 0.2, tools.json's pin: " "$T/out"; check "$?" "0" "…a quality tool the image lacks"
+grep -qx "FAIL the checkout seed's main is 15 day(s) behind origin/main: more than 14: each checkout fetches the rest; --runner seed sends origin/main" "$T/out"; check "$?" "0" "…a seed more than the limit behind"
+grep -q "^FAIL the npm cache holds ext/package-lock.json's packages (npm ci --offline): npm error code ENOTCACHED: its job downloads them" "$T/out"; check "$?" "0" "…a lockfile the cache does not hold, in npm's words"
+mv "$BK/seed.git" "$BK/seed.keep"
+bk -- seed-days=14 > "$T/out"; check "$?" "8" "an image with no seed"
+grep -q "^FAIL the checkout seed holds main: no seed under .*: --runner seed sends origin/main" "$T/out"; check "$?" "0" "…fails its case, naming the verb"
+bk > "$T/out"; check "$(grep -c 'bakes\|seed\|npm' "$T/out")" "0" "no second -- : the bake is not judged (a caller before ci-cache)"
+: > "$T/ssh/runopts"; : > "$T/ssh/podman"
+echo "three 100000" > "$T/cg2/cpu.max"; echo $((12 << 30)) > "$T/cg2/memory.max"
+python3 "$T/cases.py" "$CP" "$T/cg2" > "$T/out" 2>&1; rc=$?; check "$rc" "3" "a run of the cases that crashes: the block fails"; [ "$rc" = 3 ] || tail -40 "$T/out" | sed 's/^/    | /'
+check "$(grep -c '^BROKE .*: rc 1$' "$T/out")" "6" "…each crashed run named, with its exit, and again at the end"
+check "$(tail -40 "$T/out" | grep -c '^BROKE a bounding set left: rc 1$' | sed 's/^[1-9][0-9]*$/in/')" "in" "…the first one inside the printout's 40 lines"
+grep -q "^ValueError: invalid literal for int" "$T/out"; check "$?" "0" "…and its traceback printed"
+grep -qx 'FAIL cpu.max reads 3 cores: max 100000' "$T/out"; check "$?" "0" "…and the run after them still goes"
 rm -f "$T/ssh/nopodman" "$T/ssh/nosubuids" "$T/ssh/nolinger" "$CAPS"; rm -rf "$RH/actions-runners/acme" "$T/lxtar" "$UNITS" "$T/ssh/img" "$T/ssh/vol"
 echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
 FAKE_SYSTEM=Darwin FAKE_ARCH=arm64 python3 - "$CP" > "$T/out" 2>&1 <<'PY'; check "$?" "0" "the pinned builds by system and architecture"
@@ -3408,6 +5092,116 @@ PY
 check "$(sed -n 1p "$T/out")" "actions-runner-osx-arm64 actions-runner-osx-x64 actions-runner-linux-x64 actions-runner-linux-arm64 actions-runner-linux-arm64" "…macOS's two, Linux's two (aarch64 and arm64 alike)"
 check "$(sed -n 2,3p "$T/out" | tr '\n' '|')" "refused: Linux ppc64le|refused: FreeBSD x86_64|" "…another architecture or system: refused"
 
+echo "fetch-meter.sh: what a job downloads at job time, by phase and by package manager (ci-cache)"
+FM="$M/../../.github/ci/fetch-meter.sh"
+if [ ! -f "$FM" ]; then
+  echo "  skip no .github/ci/fetch-meter.sh here"
+else
+  F="$T/fm"; mkdir -p "$F/st" "$F/real" "$F/sum"
+  netf() { # netf <rx> <tx>: the stand-in /proc/net/dev, one interface beside lo (whose bytes never count)
+    printf '%s\n' 'Inter-|   Receive                                                |  Transmit' \
+      ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed' \
+      '    lo: 999999999 5 0 0 0 0 0 0 999999999 5 0 0 0 0 0 0' "  eth0: $1 9 0 0 0 0 0 0 $2 9 0 0 0 0 0 0" > "$F/net"; }
+  # the bake and the job's summary are a case's own words (BAKED, SUMMARY), never the runner's: a job that runs this
+  # suite in a baked image carries both, and its summary is not this suite's to write
+  fm() { env REGATTA_LINUX_CACHE="${BAKED:-}" GITHUB_STEP_SUMMARY="${SUMMARY:-}" FETCH_METER_DIR="$F/st" FETCH_METER_NET="$F/net" \
+           PATH="$F/real:$PATH" bash "$FM" "$@"; }
+  # a package manager that "downloads": it adds its first argument's bytes to the interface, says its words, exits 7
+  cat > "$F/real/npm" <<'EOS'
+#!/usr/bin/env bash
+rx=$(awk '$1 == "eth0:" {print $2}' "$FM_NET"); tx=$(awk '$1 == "eth0:" {print $10}' "$FM_NET")
+sed -i.bak "s/^  eth0: $rx /  eth0: $((rx + $1)) /" "$FM_NET" && rm -f "$FM_NET.bak"
+echo "real npm $* <$(cat)>"; exit 7
+EOS
+  chmod +x "$F/real/npm"; export FM_NET="$F/net"
+  netf 700000 1000; cp "$F/net" "$F/st/start"
+  netf 1000000 2000; fm mark checkout; check "$?" "0" "a mark after the checkout"
+  bin="$(fm shims)"; check "$bin" "$F/st/bin" "shims: the wrappers' folder, under the job's state"
+  check "$(ls "$bin" | grep -c -x -e npm)" "1" "…a wrapper of a package manager this PATH holds"
+  check "$(test -e "$bin/uv" && echo wrapped || echo none)" "$(command -v uv > /dev/null && echo wrapped || echo none)" "…and none of one it lacks: a suite's command -v reads as before"
+  netf 1000000 2000; fm mark tools
+  out="$(echo piped | env -i PATH="$bin:$F/real:/usr/bin:/bin" FM_NET="$F/net" FETCH_METER_NET="$F/net" npm 3000000 ci --prefix "a b")"; check "$?" "7" "a wrapped call, the environment cleared: the real tool's exit"
+  check "$out" "real npm 3000000 ci --prefix a b <piped>" "…its arguments whole, its stdin the caller's"
+  out="$(env PATH="$bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 view x < /dev/null)"; check "$out" "real npm 0 view x <>" "a second call that downloads nothing"
+  check "$(cut -f1,2 "$F/st/named" | tr '\t\n' ' ,')" "npm 3000000,npm 0," "…each recorded with the bytes that arrived while it ran"
+  rx=$(awk '$1 == "eth0:" {print $2}' "$F/net"); netf $((rx + 5000000)) 9000; fm mark suite
+  fm report demo > "$F/out" 2>&1; check "$?" "0" "the report, on a runner whose image bakes nothing"
+  grep -qx 'fetch-meter: demo — checkout 0.3 MB, tools 0, suite 7.6 MB down; 0.0 MB up' "$F/out"; check "$?" "0" "…the phases by the interface's bytes, lo left out"
+  grep -qx '  npm 3000000 ci --prefix a b: 2.9 MB (downloaded at job time)' "$F/out"; check "$?" "0" "…a named call that downloaded"
+  grep -qx '  npm 0 view x: 0 (nothing downloaded: a cache hit, or no fetch)' "$F/out"; check "$?" "0" "…and one that did not"
+  grep -qx 'fetch-meter: id=demo checkout=300000 tools=0 suite=8000000 named=3000000 up=8000 flags=0' "$F/out"; check "$?" "0" "…the line a reader parses"
+  check "$(grep -c '^::warning' "$F/out")" "0" "…no flag where the image bakes nothing (a hosted runner downloads by design)"
+  BAKED=/opt/x SUMMARY="$F/sum/md" fm report demo > "$F/out" 2>&1; check "$?" "0" "the report on a runner whose image bakes"
+  grep -q '^fetch-meter: demo — setup 0.7 MB, checkout 0.3 MB' "$F/out"; check "$?" "0" "…the runner's own setup first: a fresh container's counters start at zero"
+  grep -q '^::warning title=job-time install (demo)::npm 3000000 ci --prefix a b downloaded 2.9 MB in this job: the runner image should hold it' "$F/out"; check "$?" "0" "…a named install flagged"
+  grep -q '^::warning title=job-time download (demo)::the suite downloaded 4.8 MB through no package manager the meter wraps' "$F/out"; check "$?" "0" "…the suite's unnamed bytes flagged"
+  check "$(grep -c '^::warning' "$F/out"):$(grep -o 'flags=[0-9]*' "$F/out")" "2:flags=2" "…nothing else: a call under the floor is a hit"
+  grep -q '^\*\*fetch-meter\*\* `demo`: .* 2 flagged$' "$F/sum/md" && grep -q '^- npm 3000000 ci' "$F/sum/md"; check "$?" "0" "…and the job's summary row"
+  netf 1000000 2000; : > "$F/st/marks"; fm mark checkout; netf 30000000 2000; : > "$F/st/named"
+  { echo "checkout 30000000 2000"; echo "tools 31000000 2000"; echo "suite 31000000 2000"; } > "$F/st/marks"
+  BAKED=/opt/x fm report demo > "$F/out" 2>&1
+  grep -q '^::warning title=stale checkout seed (demo)::the checkout fetched 27.9 MB: .* ci-provider --runner seed refreshes it' "$F/out"; check "$?" "0" "a checkout past the seed's limit: flagged, naming the verb"
+  grep -q '^::warning title=job-time install (demo)::linux-tools.sh downloaded 1.0 MB on a runner whose image bakes its tools' "$F/out"; check "$?" "0" "…and a tools step that downloaded"
+  rm -rf "$F/st"; fm report demo > "$F/out" 2>&1; check "$?:$(cat "$F/out")" "0:fetch-meter: demo — no reading (this head's linux-tools.sh marks none)" "no marks (a head before the meter): one line, never a failure"
+  env -u RUNNER_TEMP -u FETCH_METER_DIR bash "$FM" mark x > /dev/null 2>&1; check "$?" "2" "a mark with no state folder: refused, never written at the root"
+  # a TERM sent to the wrapper alone reaches the tool it waits on
+  printf '#!/bin/sh\ntrap "echo got-term > %s/term; exit 0" TERM\necho $$ > %s/pid\nsleep 30 &\nwait\n' "$F" "$F" > "$F/real/pip"; chmod +x "$F/real/pip"
+  mkdir -p "$F/st"; fm shims > /dev/null
+  (env PATH="$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" pip install x > /dev/null 2>&1 & echo $! > "$F/wpid"; wait) &
+  for _ in $(seq 50); do [ -s "$F/pid" ] && break; sleep 0.1; done
+  kill -TERM "$(cat "$F/wpid")" 2>/dev/null; wait
+  check "$(cat "$F/term" 2>/dev/null)" "got-term" "a TERM to a wrapper reaches the tool it waits on"
+  # a background child starts with INT ignored, which a Python tool keeps: the wrapper puts it back (perl), so a
+  # forwarded INT reaches it (the build review, round 1)
+  printf '#!/usr/bin/env python3\nimport signal\nprint(signal.getsignal(signal.SIGINT) is signal.default_int_handler)\n' > "$F/real/pip3"
+  chmod +x "$F/real/pip3"; fm shims > /dev/null
+  check "$(env PATH="$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" pip3 < /dev/null)" "$(command -v perl > /dev/null && echo True || echo False)" "…and an INT reaches a Python tool, its handler its own"
+  # the walk to the real tool passes over any meter's wrapper: its own folder spelt with a trailing slash, and a
+  # nested run's folder of the same tool (the build review, round 1: either looped wrapper to wrapper)
+  check "$(env PATH="$F/st/bin/:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 x < /dev/null)" "real npm 0 x <>" "a wrapper on its folder spelt another way: the real tool, never itself"
+  mkdir -p "$F/st2"; inner="$(env FETCH_METER_DIR="$F/st2" PATH="$F/st/bin:$F/real:/usr/bin:/bin" bash "$FM" shims)"
+  # bounded from outside (a Mac has no timeout): a loop would fork until the limit
+  check "$(python3 -c 'import subprocess, sys
+try:
+    r = subprocess.run(sys.argv[1:], timeout=20, capture_output=True, text=True, stdin=subprocess.DEVNULL); print(r.stdout, end="")
+except subprocess.TimeoutExpired:
+    print("timed out")' env PATH="$inner:$F/st/bin:$F/real:/usr/bin:/bin" FETCH_METER_NET="$F/net" npm 0 y)" "real npm 0 y <>" "…and under a nested run's wrappers of the same tool: the real tool once"
+  # the report takes from the suite's bytes only its own outermost calls: a tools-step install is flagged once, by
+  # the tools step's line, and a nested call is its caller's (the build review, round 1)
+  netf 1000000 2000; cp "$F/net" "$F/st/start"; : > "$F/st/named"
+  { echo "checkout 1000000 2000"; echo "tools 51000000 2000"; echo "suite 81000000 2000"; } > "$F/st/marks"
+  printf 'npm\t50000000\tinstall -g --prefix /c/claude-code-9.9.9\t1\t1\nnpm\t4000000\trun check\t2\t1\nnpm\t4000000\trun compile\t2\t2\n' > "$F/st/named"
+  BAKED=/opt/x fm report demo > "$F/out" 2>&1
+  check "$(grep -o 'named=[0-9]*' "$F/out"):$(grep -c '^::warning' "$F/out")" "named=4000000:3" "a tools-step install and a nested call: the suite's own outermost call alone taken, three flags"
+  grep -q '^::warning title=job-time install (demo)::linux-tools.sh downloaded 47.7 MB' "$F/out"; check "$?" "0" "…the install flagged once, by the tools step"
+  check "$(grep -c '::npm install -g' "$F/out")" "0" "…never again by its call"
+  grep -q '^::warning title=job-time download (demo)::the suite downloaded 24.8 MB through no package manager' "$F/out"; check "$?" "0" "…the suite's own unnamed bytes still flagged"
+  grep -qx '    npm run compile: 3.8 MB (downloaded at job time)' "$F/out"; check "$?" "0" "…and the nested call listed under its caller"
+  WFL="$M/../../.github/workflows/check-linux.yml"
+  if [ -f "$WFL" ]; then
+    grep -qF 'cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start"' "$WFL"; check "$?" "0" "check-linux.yml reads the counters before any checkout"
+    grep -qF 'bash "$d/fetch-meter.sh" report "${{ matrix.id }}"' "$WFL"; check "$?" "0" "…and reports after the suite, whatever its verdict"
+  else echo "  skip the twin has no check-linux.yml"; fi
+  # the suite's exit is the step's, in both workflows: the share.sh line keeps its code, the meter's two lines follow
+  # it and never fail the step, and the step ends on that code (the landing review: a grep of `exit "$rc"` alone
+  # matched gather's last line, and the nightly had no case)
+  cat > "$F/exitshape.py" <<'PY'
+import sys, yaml
+import os
+for path, job in ((sys.argv[1], "suite"), (sys.argv[2], "nightly-linux")):
+    if not os.path.exists(path):   # the twin publishes check.yml, never check-linux.yml
+        print(job, "skip"); continue
+    run = yaml.safe_load(open(path))["jobs"][job]["steps"][-1]["run"]
+    ls = [x.strip() for x in run.strip().splitlines() if x.strip() and not x.strip().startswith("#")]
+    i = next((k for k, x in enumerate(ls) if "share.sh" in x and "linux" in x), -1)
+    ok = (i >= 0 and ls[i].startswith("rc=0;") and ls[i].endswith("|| rc=$?") and ls[-1] == 'exit "$rc"'
+          and any("fetch-meter.sh" in x and "mark suite || true" in x for x in ls[i + 1:-1])
+          and any("fetch-meter.sh" in x and "report" in x and x.endswith("|| true") for x in ls[i + 1:-1]))
+    print(job, "ok" if ok else "bad")
+PY
+  check "$(python3 "$F/exitshape.py" "$WFL" "$(dirname "$WFL")/check.yml" 2>&1 | tr '\n' ' ')" "$([ -f "$WFL" ] && echo "suite ok" || echo "suite skip") nightly-linux ok " "…the suite's own exit the step's, in check-linux.yml and the nightly"
+fi
+
 echo "check-linux.yml: the suites' runs-on from CI_LINUX_RUNS_ON, ubuntu-latest by default (linux-runner)"
 WF="$M/../../.github/workflows/check-linux.yml"
 if [ -f "$WF" ]; then
@@ -3416,14 +5210,38 @@ import json, re, sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 ro = d["jobs"]["suite"]["runs-on"]
 print(ro)
-m = re.fullmatch(r"\$\{\{ fromJSON\(vars\.(\w+) \|\| '(.*)'\) \}\}", ro)
+m = re.fullmatch(r"\$\{\{ fromJSON\(matrix\.runs_on \|\| vars\.(\w+) \|\| '(.*)'\) \}\}", ro)
 name, default = m.group(1), m.group(2)
 # GitHub's `||` takes the variable unless it is unset or empty, and fromJSON parses what it gets
 for v in ({}, {name: ""}, {name: '["self-hosted","Linux","linux-share"]'}):
     print(json.dumps(json.loads(v.get(name) or default)))
 PY
-  check "$(sed -n 1p "$T/out")" "\${{ fromJSON(vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}" "the suite job's runs-on reads the repository variable"
+  check "$(sed -n 1p "$T/out")" "\${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '\"ubuntu-latest\"') }}" "the suite job's runs-on reads the temporary override, then the repository variable"
   check "$(sed -n 2,4p "$T/out" | tr '\n' '|')" '"ubuntu-latest"|"ubuntu-latest"|["self-hosted", "Linux", "linux-share"]|' "…unset or empty: GitHub's hosted ubuntu-latest; set: the runner's labels"
+  # heavy-suites-fast: a matrix value ahead of the variable is still a variable route to the tool, so caps judges
+  # the Linux jobs by CI_LINUX_RUNS_ON as before; the matrix-led form is also listed unread (its rows may name any
+  # label), and it is the only unread runs-on of this repo's workflows
+  check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("cp", sys.argv[1]); c=u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c); import glob; t=[(f, open(f).read()) for f in sorted(glob.glob(sys.argv[2] + "/.github/workflows/*.yml"))]; print(c.by_variable("${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '"'"'\"ubuntu-latest\"'"'"') }}"), c.by_variable("${{ fromJSON(matrix.runs_on) }}"), c.by_variable("${{ fromJSON(matrix.box || vars.CI_RUNS_ON) }}"), c.by_variable("${{ matrix.runs_on || vars.CI_RUNS_ON }}"), sorted({v.startswith("${{ fromJSON(matrix.runs_on || vars.") for _, v, labels, _ in c.literal_runs_on(t) if labels is None}))' "$CP" "$M/../..")" \
+    "True False False False [True]" "…matrix.runs_on ahead of the variable reads as the variable's route; alone, another key or outside fromJSON it does not; only the matrix-led form is unread"
+  # …so a matrix-led runs-on whose rows name gpu keeps caps' refusal to take gpu off its only runner (main's guard)
+  cat > "$T/gpu.py" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+l = m.SourceFileLoader("cp", sys.argv[1]); c = u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c)
+wf = ("jobs:\n  t:\n    runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_RUNS_ON) }}\n    strategy:\n      matrix:\n"
+      "        id: [a, b]\n        include:\n          - id: b\n            runs_on: '[\"self-hosted\",\"gpu\"]'\n")
+c.load_caps = lambda: {"box1": ["linux-share"]}
+c.slug = lambda repo: "o/r"
+lab = lambda n, t="custom": {"name": n, "type": t}
+c.runners_of = lambda s: ([{"id": 1, "name": "box1", "labels": [lab("self-hosted", "read-only"), lab("Linux", "read-only"),
+                                                                 lab("gpu"), lab("linux-share")]}], None)
+c.variable = lambda s, name, timeout=None: ('["self-hosted","linux-share"]', None)
+try:
+    c.caps(".", True, texts=[("gpu.yml", wf)])
+    print("written")
+except c.Refusal as e:
+    print("refused" if "names gpu" in str(e) else "refused otherwise: %s" % e)
+PY
+  check "$(python3 "$T/gpu.py" "$CP" 2>&1 | tail -1)" "refused" "…a matrix-led runs-on whose rows name gpu: caps refuses to take gpu off its only runner"
   check "$(grep -c 'export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp"' "$WF")" "1" "…a self-hosted job's suite step keeps to the job's own HOME and TMPDIR"
   check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys; l=m.SourceFileLoader("cp", sys.argv[1]); c=u.module_from_spec(u.spec_from_loader("cp", l)); l.exec_module(c); print(c.LINUX_RUNS_VAR, c.trigger_reads_runs_on(sys.argv[2]))' "$CP" "$M/../..")" \
     "CI_LINUX_RUNS_ON True" "…the variable the pick moves, which it reads this checkout's workflow for"
@@ -3438,6 +5256,9 @@ if [ ! -f "$LTS" ]; then
 elif [ "$(uname -s)" != Linux ] || ! command -v xz > /dev/null || ! /usr/bin/python3 -c 'import yaml' 2> /dev/null; then
   echo "  skip linux-tools.sh runs on Linux, with xz and the system python3's PyYAML"
 else
+  # a runner whose image bakes the tools (ci-download) exports their cache and seed to every job, this suite's too:
+  # these cases build their own cache, so the runner's would answer in its place (nine cases red in the image, 2026-11-30)
+  unset REGATTA_LINUX_CACHE CI_CHECKOUT_SEED
   LT="$T/lt"; LH="$LT/hm"; JH1="$LT/job1/home"; JH2="$LT/job2/home"   # the login's HOME, two jobs' own
   mkdir -p "$LT/stub" "$LT/srv" "$LH" "$LT/cache" "$LT/pkg/node-v22.99.0-linux-a/bin"
   case "$(uname -m)" in aarch64|arm64) NA=arm64 ;; *) NA=x64 ;; esac
@@ -3463,6 +5284,24 @@ while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; -fsSLO) here=1 ;; http*
 cp "$LT_LOG/srv/${url##*/}" "$out"
 EOF
   printf '#!/usr/bin/env bash\necho "sudo $*" >> "$LT_LOG/sudo"; exit 1\n' > "$LT/stub/sudo"
+  # the quality gate's two binaries (code-quality S3): stand-in archives the stub curl serves, pinned by sum in a
+  # table of the case's own (QUALITY_TOOLS_JSON), never the real release
+  /usr/bin/python3 - "$LT" <<'PY'
+import hashlib, io, json, os, sys, tarfile
+lt = sys.argv[1]
+tools = {}
+for name, version in (("ruff", "1.0"), ("shellcheck", "2.0")):
+    path = os.path.join(lt, "srv", "%s-stand-in.tar.gz" % name)
+    with tarfile.open(path, "w:gz") as tf:
+        data = ("#!/bin/sh\necho %s stand-in\n" % name).encode()
+        info = tarfile.TarInfo("%s-x/%s" % (name, name))
+        info.size, info.mode = len(data), 0o755
+        tf.addfile(info, io.BytesIO(data))
+    sha = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    asset = {"url": "https://releases.invalid/%s-stand-in.tar.gz" % name, "sha256": sha}
+    tools[name] = {"version": version, "sync": [], "assets": {k: asset for k in ("linux-x86_64", "linux-arm64")}}
+json.dump({"tools": tools}, open(os.path.join(lt, "tools.json"), "w"))
+PY
   # the runner image's websockets, for the system python3 these cases run: a stand-in, unset by the case that lacks it
   mkdir -p "$LT/py/websockets/sync"; echo 'version = "15.0.1"' > "$LT/py/websockets/version.py"
   : > "$LT/py/websockets/__init__.py"; : > "$LT/py/websockets/sync/__init__.py"; echo 'connect = None' > "$LT/py/websockets/sync/client.py"
@@ -3472,22 +5311,39 @@ EOF
   ltrun() { # ltrun <job>: linux-tools.sh as job <job> of a self-hosted runner, its own RUNNER_TEMP, one tool cache
     mkdir -p "$LT/job$1"
     (env HOME="$LH" PATH="$LT/stub:$PATH" LT_LOG="$LT" RUNNER_ENVIRONMENT=self-hosted RUNNER_TEMP="$LT/job$1" \
-       RUNNER_TOOL_CACHE="$LT/cache" GIT_CONFIG_GLOBAL="$LH/.gitconfig-login" bash "$LTS" > "$LT/out$1" 2>&1); echo "$?"; }
+       RUNNER_TOOL_CACHE="$LT/cache" GIT_CONFIG_GLOBAL="$LH/.gitconfig-login" QUALITY_TOOLS_JSON="$LT/tools.json" \
+       bash "$LTS" > "$LT/out$1" 2>&1); echo "$?"; }
   LT_LOG="$LT"; export LT_LOG
   check "$(ltrun 1)" "0" "the first job on a persistent runner"
   check "$(grep -c "$NODE.tar.xz" "$LT/curl")" "1" "…Node fetched once, checked against nodejs.org's sums"
   check "$(grep -c 'npm install -g --prefix' "$LT/npm")" "1" "…the CLI installed into a prefix of its own"
   check "$(test -e "$LT/sudo" && echo sudo || echo none)" "none" "…no sudo"
-  CLIV="$(grep -o '@anthropic-ai/claude-code@[0-9.]*' "$M/../../.github/workflows/check.yml" | head -1)"; CLIV="${CLIV##*@}"
-  check "$(cut -d: -f1-2 "$JH1/.linux-path")" "$LT/cache/regatta-linux/claude-code-$CLIV/bin:$LT/cache/regatta-linux/$NODE/bin" "…the PATH, in the job's own HOME: the kept CLI, then the kept Node"
+  CLIV="$(grep -Eo '@anthropic-ai/claude-code@[0-9]+(\.[0-9]+)*' "$M/../../.github/workflows/check.yml" | head -1)"; CLIV="${CLIV##*@}"
+  check "$(cut -d: -f2,5 "$JH1/.linux-path")" "$LT/cache/regatta-linux/claude-code-$CLIV/bin:$LT/cache/regatta-linux/$NODE/bin" "…the PATH, in the job's own HOME: the kept CLI, then the kept Node"
+  check "$(cut -d: -f1 "$JH1/.linux-path")" "$LT/job1/fetch-meter/bin" "…before them the meter's wrappers, the job's own (ci-cache)"
+  check "$(ls "$LT/job1/fetch-meter/bin" | grep -c -x npm)" "1" "…npm's among them"
+  check "$(cut -d' ' -f1 "$LT/job1/fetch-meter/marks" | tr '\n' ' ')" "checkout tools " "…and the job's phases marked: the checkout's end, the tools step's"
+  check "$(cut -f1,3 "$LT/job1/fetch-meter/named" | grep -c "^npm	install -g --prefix")" "1" "…the CLI's install into an image that bakes none named by the meter"
+  check "$(cut -d: -f3-4 "$JH1/.linux-path")" "$LT/cache/regatta-linux/quality-tools/ruff-1.0:$LT/cache/regatta-linux/quality-tools/shellcheck-2.0" "…between them the quality gate's ruff and shellcheck, fetched by sum into the tool cache"
+  grep -q 'ruff stand-in' "$LT/out1"; check "$?" "0" "…and they run"
   check "$(git config --file "$JH1/.gitconfig" user.name)" "CI" "…git config --global in the job's own file"
   check "$(ls -A "$LH" | tr '\n' ' ')" "" "…the runner login's HOME untouched"
   grep -q '9.9.9 (Claude Code)' "$LT/out1"; check "$?" "0" "…and the CLI runs"
   check "$(ltrun 2)" "0" "the next job on the same runner"
   check "$(grep -c "$NODE.tar.xz" "$LT/curl")" "1" "…Node kept, not fetched again"
+  check "$(grep -c 'stand-in.tar.gz' "$LT/curl")" "2" "…nor the quality gate's tools (one fetch each, job 1's)"
   check "$(grep -c 'npm install' "$LT/npm")" "1" "…nor the CLI installed again"
-  check "$(grep -c 'kept from an earlier job' "$LT/out2")" "2" "…both said"
+  check "$(grep -c 'kept (' "$LT/out2")" "3" "…each said: Node, the quality tools and the CLI"
   check "$(test -s "$JH2/.linux-path" && echo own || echo none)" "own" "…the PATH in this job's own HOME"
+  # the runner image's bake (ci-download, 2026-11-30): REGATTA_LINUX_CACHE names a cache that is already whole, as
+  # RUNNER_CONTAINERFILE leaves /opt/regatta-linux, so a fresh container's job downloads and installs nothing
+  cp -R "$LT/cache/regatta-linux" "$LT/baked"; : > "$LT/curl"; : > "$LT/npm"; mkdir -p "$LT/jobb"
+  (env HOME="$LH" PATH="$LT/stub:$PATH" LT_LOG="$LT" RUNNER_ENVIRONMENT=self-hosted RUNNER_TEMP="$LT/jobb" \
+     RUNNER_TOOL_CACHE="$LT/empty-cache" REGATTA_LINUX_CACHE="$LT/baked" GIT_CONFIG_GLOBAL="$LH/.gitconfig-login" \
+     QUALITY_TOOLS_JSON="$LT/tools.json" bash "$LTS" > "$LT/outb" 2>&1); check "$?" "0" "a job on an image that bakes the tools"
+  check "$(cat "$LT/curl" "$LT/npm" | wc -l | tr -d ' ')" "0" "…downloads and installs nothing: no curl, no npm, not even nodejs.org's sums"
+  check "$(grep -c 'kept (' "$LT/outb")" "3" "…Node, the quality tools and the CLI each said kept"
+  check "$(test -e "$LT/empty-cache" && echo made || echo none)" "none" "…and the runner's own tool cache untouched"
   if ! env -u PYTHONPATH /usr/bin/python3 -c 'import websockets' 2> /dev/null; then
     mkdir -p "$LT/job4"
     (env -u PYTHONPATH HOME="$LH" PATH="$LT/stub:$PATH" LT_LOG="$LT" RUNNER_ENVIRONMENT=self-hosted RUNNER_TEMP="$LT/job4" \
@@ -3661,6 +5517,201 @@ grep -q "⚠ share runners not recorded at" "$T/out"; check "$?" "0" "…in one 
 chmod 755 "$T/ro"
 cp "$T/lanes.lx" "$LANES"; cp "$T/budgets.lx" "$BUDGETS"; mv "$T/gh/rsc.lx" "$T/gh/rsc.json"; rm -rf "$T/gh/vars"; rm -f "$PLOG" "$STATE"
 echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+
+echo "the pick: a lane's share_runs_on, CI_RUNS_ON moving with the Linux share (mac-share-lane, 2026-11-06)"
+cp "$LANES" "$T/lanes.ms"; cp "$BUDGETS" "$T/budgets.ms"; cp "$T/gh/rsc.json" "$T/gh/rsc.ms"
+MSFULL='["self-hosted","macOS","laptop","browser"]'; MSSHARE='["self-hosted","macOS","mac-share"]'
+cat > "$LANES" <<'EOF'
+{"lanes": [
+ {"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "share_runs_on": ["self-hosted", "macOS", "mac-share"], "runs": ["macos"]},
+ {"name": "oauth", "provider": "circleci", "runs": ["linux"], "account": "cci-o", "projects": {"acme/demo": "gh/acme/demo"}}]}
+EOF
+cat > "$BUDGETS" <<'EOF'
+{"reserve": 0.2, "accounts": {"cci-o": {"provider": "circleci", "org_slug": "gh/acme", "month_credits": 30000}}}
+EOF
+FULLR='{"id":7,"name":"laptop","status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"},{"name":"laptop"},{"name":"browser"}]}'
+SHARER='{"id":8,"name":"laptop-ci","status":"online","busy":false,"labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"},{"name":"mac-share"}]}'
+msrunners() { # msrunners both|full: the full-line runner (browser) beside the share runner (mac-share), or alone
+  case "$1" in full) echo "{\"total_count\":1,\"runners\":[$FULLR]}" ;; *) echo "{\"total_count\":2,\"runners\":[$FULLR,$SHARER]}" ;; esac > "$T/gh/runners.json"; }
+msrow() { python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; r=[x for x in r if x["variable"]=="CI_RUNS_ON"]; print(len(r), json.dumps(r[-1]["new"], separators=(",", ":")), r[-1].get("share"), r[-1]["undo"])' "$PLOG"; }
+R="$T/ms"; tworepo "$R"; msrunners both; ousage 1000 1000
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "the share on, a plain-form check.yml: picked (the landing review)"
+grep -qF "pick: mac ($MSFULL)" "$T/out"; check "$?" "0" "…runs_on, never the share labels: a push would take them too"
+grep -q "not the split form" "$T/out"; check "$?" "0" "…saying why"
+python3 - "$R/.github/workflows/check.yml" "$FULLLINE" <<'PYS'
+import re, sys
+p, line = sys.argv[1], sys.argv[2]
+t = open(p).read()
+open(p, "w").write(re.sub(r"runs-on: \$\{\{ fromJSON\(vars\.CI_RUNS_ON \|\| [^\n]*", lambda m: line, t, count=1))
+PYS
+grep -qF "vars.CI_RUNS_ON_FULL" "$R/.github/workflows/check.yml"; check "$?" "0" "…the fixture now the split form"
+"$CP" "$R" --pick > "$T/out" 2>&1; grep -qF "pick: mac ($MSFULL)" "$T/out"; check "$?" "0" "the split form, CI_RUNS_ON_FULL unset: runs_on still"
+grep -q "CI_RUNS_ON_FULL holds no label list" "$T/out"; check "$?" "0" "…saying why"
+python3 -c 'import json,sys; json.dump({"name": "CI_RUNS_ON_FULL", "value": sys.argv[2]}, open(sys.argv[1], "w"))' "$T/gh/vars/CI_RUNS_ON_FULL.json" "$MSFULL"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "the share on, the lane with a share_runs_on, both runners online: picked"
+grep -qF "pick: mac ($MSSHARE)" "$T/out"; check "$?" "0" "…the lane's share labels, the PR check running only the macOS share"
+grep -q 'share CI_LINUX_ELSEWHERE: true, stays' "$T/out"; check "$?" "0" "…the share itself stays on"
+check "$(varval)" "unset" "…without --apply nothing is written"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "--apply"
+check "$(varval)" "$MSSHARE" "…CI_RUNS_ON holds the share labels, the browser runner not asked"
+check "$(msrow)" "1 $MSSHARE True gh api -X DELETE repos/acme/demo/actions/variables/CI_RUNS_ON" "…logged as every flip is: the new labels, share on, the call that undoes it"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "a second pick: unchanged, the lane's share labels matching it"
+check "$(msrow | cut -d' ' -f1)" "1" "…and nothing more logged"
+msrunners full; "$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "3" "the share on, no online runner with the share labels: exit 3, the current lane failing"
+grep -q 'lane mac: refused, no online runner labelled self-hosted, macOS, mac-share' "$T/out"; check "$?" "0" "…the lane judged as having no runner by the share labels, though the browser runner is online"
+grep -q 'no lane: every eligible lane is refused or over budget' "$T/out"; check "$?" "0" "…no lane: CI_RUNS_ON stays"
+check "$(varval)" "$MSSHARE" "…unchanged"
+msrunners both
+ousage 23000 1000; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "the Linux lane's org past its reserve: the share goes off"
+grep -q 'share CI_LINUX_ELSEWHERE: true → false' "$T/out"; check "$?" "0" "…said"
+check "$(share) $(varval)" "false $MSFULL" "…and CI_RUNS_ON moved back in the same pass, the browser labels again"
+check "$(msrow)" "2 $MSFULL False gh api -X PATCH repos/acme/demo/actions/variables/CI_RUNS_ON -f name=CI_RUNS_ON -f value='$MSSHARE'" "…logged: share off, the PATCH that restores the share labels"
+msrunners full; "$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "the share off, only the browser runner online: eligible by runs_on"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…unchanged: the share labels play no part while it is off"
+msrunners both; ousage 1000 1000; "$CP" "$R" --pick --apply > "$T/out" 2>&1
+grep -q 'the share went off 0 min ago' "$T/out"; check "$?" "0" "back under budget, off moments ago: the share held off"
+check "$(share) $(varval)" "false $MSFULL" "…and CI_RUNS_ON with it"
+backproj; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "off two hours ago: the share comes on"
+check "$(share) $(varval)" "true $MSSHARE" "…and CI_RUNS_ON moves to the share labels in the same pass"
+check "$(msrow)" "3 $MSSHARE True gh api -X PATCH repos/acme/demo/actions/variables/CI_RUNS_ON -f name=CI_RUNS_ON -f value='$MSFULL'" "…logged: share on, the PATCH that restores the full labels"
+touch "$T/gh/vars/CI_LINUX_ELSEWHERE.unread"; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "the share's variable unread, CI_RUNS_ON on the share labels (the landing review)"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…the list in force kept: nothing moves on one read error"
+check "$(varval) $(msrow | cut -d' ' -f1)" "$MSSHARE 3" "…nothing written, nothing logged"
+echo "{\"total_count\":1,\"runners\":[$SHARER]}" > "$T/gh/runners.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "…only the share runner online: the lane judged by the list in force, no card"
+rm -f "$T/gh/vars/CI_LINUX_ELSEWHERE.unread"; msrunners both
+touch "$T/gh/vars/CI_RUNS_ON.refuse"; ousage 23000 1000; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "3" "the share going off, CI_RUNS_ON's move off the share labels refused: exit 3"
+grep -q 'share CI_LINUX_ELSEWHERE left on: CI_RUNS_ON not moved off lane mac' "$T/out"; check "$?" "0" "…said"
+check "$(share) $(varval)" "true $MSSHARE" "…the share left on, so no pull request runs the whole line on the share runner"
+rm -f "$T/gh/vars/CI_RUNS_ON.refuse"
+echo "{\"total_count\":1,\"runners\":[$SHARER]}" > "$T/gh/runners.json"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "3" "the share going off with the browser runner offline: the lane refused, exit 3"
+check "$(share) $(varval)" "false $MSFULL" "…CI_RUNS_ON moved to runs_on first all the same, before the share went off"
+check "$(msrow)" "4 $MSFULL False gh api -X PATCH repos/acme/demo/actions/variables/CI_RUNS_ON -f name=CI_RUNS_ON -f value='$MSSHARE'" "…logged as its own row, share off"
+msrunners both; ousage 1000 1000; backproj; "$CP" "$R" --pick --apply > "$T/out" 2>&1
+check "$(share) $(varval)" "true $MSSHARE" "back on: the share labels again"
+cp "$R/.github/ci.json" "$T/ci.ms"; printf '{"provider": "self-hosted", "check": "sh check.sh", "needs": ["macos", "browser"]}\n' > "$R/.github/ci.json"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "a repo whose needs name browser, the share on"
+check "$(varval)" "$MSFULL" "…runs_on, as the share labels lack browser"
+cp "$T/ci.ms" "$R/.github/ci.json"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$(share) $(varval)" "true $MSSHARE" "needs back to macos: the share labels again"
+ousage 23000 1000; "$CP" "$R" --pick --apply --dry-run > "$T/out" 2>&1; check "$?" "0" "a dry run of the share going off"
+check "$(grep -c 'would update variable CI_RUNS_ON:' "$T/out")" "1" "…one move of CI_RUNS_ON said, as the real run makes"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…the lanes judged after it"
+python3 -c 'import json,time; print(json.dumps({"workflow_runs":[{"id":1,"created_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-2400))}]}))' > "$T/gh/queued.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "a report of the share going off, a run queued 40 min on the share labels (the landing review)"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…the lane kept, as --apply keeps it: the move off the share labels is a flip"
+check "$(grep -c 'a check sat queued' "$T/out")" "0" "…the run queued before it never makes the lane stale"
+rm -f "$T/gh/queued.json"
+touch "$T/gh/vars/CI_LINUX_ELSEWHERE.blind"; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "3" "the share's write taken, its read-back failing: exit 3"
+rm -f "$T/gh/vars/CI_LINUX_ELSEWHERE.blind" "$T/gh/vars/CI_LINUX_ELSEWHERE.unread"
+check "$(share) $(varval)" "false $MSFULL" "…CI_RUNS_ON stays on runs_on, never moved back to the share labels"
+setvar CI_LINUX_ELSEWHERE true; touch "$T/gh/vars/CI_LINUX_ELSEWHERE.blind"; "$CP" "$R" --pick --apply > "$T/out" 2>&1
+check "$?" "3" "the same with CI_RUNS_ON already on runs_on (the share runner offline when the share came on): exit 3"
+rm -f "$T/gh/vars/CI_LINUX_ELSEWHERE.blind" "$T/gh/vars/CI_LINUX_ELSEWHERE.unread"
+check "$(share) $(varval)" "false $MSFULL" "…CI_RUNS_ON never moved onto the share labels"
+setvar CI_LINUX_ELSEWHERE true; ousage 1000 1000; rm -f "$PLOG"
+python3 -c 'import json,time; print(json.dumps({"workflow_runs":[{"id":2,"created_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-2400))}]}))' > "$T/gh/queued.json"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "a run queued 40 min on runs_on while the share wants share_runs_on: not skipped as stale"
+check "$(varval)" "$MSSHARE" "…CI_RUNS_ON moves onto the online share runner"
+rm -f "$PLOG"; echo "{\"total_count\":1,\"runners\":[$SHARER]}" > "$T/gh/runners.json"
+python3 -c 'import json,time; print(json.dumps({"workflow_runs":[{"id":99,"event":"schedule","created_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-2400))}]}))' > "$T/gh/queued.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "a schedule run queued 40 min on CI_RUNS_ON_FULL while CI_RUNS_ON holds share_runs_on: not stale"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…lane mac kept"
+check "$(grep -c 'a check sat queued' "$T/out")" "0" "…not counted against CI_RUNS_ON"
+python3 -c 'import json,time; print(json.dumps({"workflow_runs":[{"id":100,"event":"pull_request","created_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-2400))}]}))' > "$T/gh/queued.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "3" "a pull_request run queued 40 min on share_runs_on: stale, exit 3 with no fallback lane"
+grep -q 'lane mac: skipped, a check sat queued 40 min on it' "$T/out"; check "$?" "0" "…lane mac skipped"
+rm -f "$T/gh/queued.json"; msrunners both
+touch "$T/gh/vars/CI_RUNS_ON_FULL.unread"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "CI_RUNS_ON_FULL unread while the share is on: exit 0"
+check "$(varval)" "$MSSHARE" "…the list in force stays"
+setvar CI_LINUX_ELSEWHERE false; ousage 23000 1000
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "CI_RUNS_ON_FULL unread while the share is off: never read as SHARE_UNREAD"
+check "$(varval)" "$MSFULL" "…CI_RUNS_ON moves off the share labels onto runs_on"
+rm -f "$T/gh/vars/CI_RUNS_ON_FULL.unread"
+setvar CI_LINUX_ELSEWHERE true; ousage 1000 1000
+python3 -c 'import json,sys; json.dump({"name":"CI_RUNS_ON_FULL","value":"[\"\"]"},open(sys.argv[1],"w"))' "$T/gh/vars/CI_RUNS_ON_FULL.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; grep -q "CI_RUNS_ON_FULL holds no label list" "$T/out"; check "$?" "0" "CI_RUNS_ON_FULL with a blank label: rejected"
+python3 -c 'import json,sys; json.dump({"name":"CI_RUNS_ON_FULL","value":sys.argv[2]},open(sys.argv[1],"w"))' "$T/gh/vars/CI_RUNS_ON_FULL.json" "$MSFULL"
+"$CP" "$R" --pick --apply > /dev/null 2>&1
+echo true > "$T/gh/forkpr"; ousage 23000 1000
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "3" "the share going off on a repo with fork PR workflows on: exit 3"
+grep -q "share CI_LINUX_ELSEWHERE left on: CI_RUNS_ON not moved off lane mac" "$T/out"; check "$?" "0" "…refuses to move CI_RUNS_ON onto self-hosted runs_on"
+check "$(share) $(varval)" "true $MSSHARE" "…neither self-hosted runs_on nor false written"
+echo false > "$T/gh/forkpr"; ousage 1000 1000
+cat > "$LANES" <<'EOF'
+{"lanes": [
+ {"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "share_runs_on": ["mac-share"], "runs": ["macos"]},
+ {"name": "oauth", "provider": "circleci", "runs": ["linux"], "account": "cci-o", "projects": {"acme/demo": "gh/acme/demo"}}]}
+EOF
+python3 -c 'import json,sys; json.dump({"name":"CI_RUNS_ON","value":"[\"mac-share\"]"},open(sys.argv[1],"w"))' "$T/gh/vars/CI_RUNS_ON.json"
+rm -f "$PLOG"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "a 1-label share_runs_on: resolved to its lane"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…unchanged, not (none of the lanes)"
+python3 -c 'import json,time; print(json.dumps({"workflow_runs":[{"id":3,"event":"pull_request","created_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-2400))}]}))' > "$T/gh/queued.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "3" "…a queued pull_request run marks the 1-label share_runs_on lane stale"
+grep -q 'lane mac: skipped, a check sat queued 40 min on it' "$T/out"; check "$?" "0" "…skipped by stale_lane"
+rm -f "$T/gh/queued.json"; msrunners full
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "3" "…and with its runner offline, exit 3 on cur_lane"
+cat > "$LANES" <<'EOF'
+{"lanes": [{"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "share_runs_on": ["self-hosted", "macOS", "mac-share"], "runs": ["macos"]}]}
+EOF
+python3 -c 'import json,sys; json.dump({"name":"CI_RUNS_ON","value":sys.argv[2]},open(sys.argv[1],"w"))' "$T/gh/vars/CI_RUNS_ON.json" "$MSSHARE"
+echo "{\"total_count\":1,\"runners\":[$SHARER]}" > "$T/gh/runners.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "no Linux share lane while CI_LINUX_ELSEWHERE is true: judged by share_runs_on"
+grep -q 'no lane runs the Linux share; left as it is' "$T/out" && grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…left as it is, share_on kept true"
+msrunners both; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "…--apply with both runners online"
+check "$(share) $(varval)" "true $MSSHARE" "…CI_RUNS_ON stays on share_runs_on while CI_LINUX_ELSEWHERE stays true"
+cat > "$LANES" <<'EOF'
+{"lanes": [
+ {"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "share_runs_on": ["self-hosted", "macOS", "mac-share"], "runs": ["macos"]},
+ {"name": "gha", "runs_on": "ubuntu-latest", "runs": ["linux", "public"], "account": "gh-u", "projects": {"acme/other": "actions"}}]}
+EOF
+echo "{\"total_count\":1,\"runners\":[$SHARER]}" > "$T/gh/runners.json"
+"$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "0" "no Linux share lane for this repo while CI_LINUX_ELSEWHERE is true: judged by share_runs_on"
+grep -q 'no lane runs the Linux share for acme/demo; left as it is' "$T/out" && grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…left as it is, share_on kept true"
+msrunners both; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "…--apply with both runners online"
+check "$(share) $(varval)" "true $MSSHARE" "…CI_RUNS_ON stays on share_runs_on"
+R2="$T/msplain"; newrepo "$R2"; "$CP" "$R2" --to self-hosted --runs-on-var CI_RUNS_ON > /dev/null 2>&1
+"$CP" "$R2" --pick > "$T/out" 2>&1; check "$(grep -c 'share labels:' "$T/out")" "0" "a repo without CI_LINUX_ELSEWHERE: no share-labels gate warning"
+cat > "$LANES" <<'EOF'
+{"lanes": [
+ {"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "runs": ["macos"]},
+ {"name": "oauth", "provider": "circleci", "runs": ["linux"], "account": "cci-o", "projects": {"acme/demo": "gh/acme/demo"}}]}
+EOF
+rm -f "$T/gh/vars/CI_RUNS_ON.json" "$PLOG"; "$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "a lane with no share_runs_on, the share on"
+check "$(varval)" "$MSFULL" "…CI_RUNS_ON is runs_on, as before"
+check "$(msrow | cut -d' ' -f1-3)" "1 $MSFULL None" "…the log row carries no share field"
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…a second pick: unchanged"
+for bad in '"mac", "runs_on": ["self-hosted", "macOS"], "share_runs_on": "mac-share", "runs": ["macos"]' \
+           '"mac", "runs_on": ["self-hosted", "macOS"], "share_runs_on": [], "runs": ["macos"]' \
+           '"mac", "runs_on": ["self-hosted", "macOS"], "share_runs_on": ["self-hosted", "macos"], "runs": ["macos"]' \
+           '"mac", "runs_on": "macos-latest", "share_runs_on": ["self-hosted", "macOS"], "runs": ["macos"]' \
+           '"mac", "runs_on": ["self-hosted", "Linux", "n"], "share_runs_on": ["self-hosted", "Linux"], "runs": ["linux"], "projects": {"acme/demo": "actions"}' \
+           '"mac", "provider": "circleci", "share_runs_on": ["self-hosted", "macOS"], "runs": ["linux"], "account": "cci-o"'; do
+  printf '{"lanes": [{"name": %s}]}\n' "$bad" > "$LANES"
+  "$CP" "$R" --pick > "$T/out" 2>&1; check "$?" "2" "a share_runs_on that is no label list, or on a lane that cannot carry one: refused ($(printf '%s' "$bad" | cut -c1-70))"
+  grep -q 'lane mac' "$T/out"; check "$?" "0" "…naming the lane"
+done
+cat > "$LANES" <<'EOF'
+{"lanes": [
+ {"name": "mac", "runs_on": ["self-hosted", "macOS", "laptop", "browser"], "share_runs_on": ["self-hosted", "macOS", "mac-share"], "runs": ["macos"]},
+ {"name": "oauth", "provider": "circleci", "runs": ["linux"], "account": "cci-o", "projects": {"acme/demo": "gh/acme/demo"}}]}
+EOF
+R="$T/mslit"; newrepo "$R"; "$CP" "$R" --to self-hosted > /dev/null 2>&1
+echo '      # the share: vars.CI_LINUX_ELSEWHERE' >> "$R/.github/workflows/check.yml"
+mkdir -p "$R/.circleci"; printf '%s\n' "$SLUG_O" > "$R/.circleci/project-slug"
+echo '          PROJECT: ${{ vars.CI_LINUX_TARGET }}' > "$R/.github/workflows/check-linux.yml"
+rm -rf "$T/gh/vars"; mkdir -p "$T/gh/vars"; setvar CI_LINUX_ELSEWHERE true; rm -f "$PLOG"
+echo '{"strict":false,"contexts":["check","ci/circleci: check-linux"],"checks":[{"context":"check","app_id":null},{"context":"ci/circleci: check-linux","app_id":-1}]}' > "$T/gh/rsc.json"
+echo true > "$T/gh/private"; echo false > "$T/gh/forkpr"; ousage 1000 1000; msrunners full
+"$CP" "$R" --pick --apply > "$T/out" 2>&1; check "$?" "0" "a literal runs-on, the share on: no variable routes the share labels"
+grep -q 'pick: mac, unchanged' "$T/out"; check "$?" "0" "…the lane judged by runs_on, as before"
+cp "$T/lanes.ms" "$LANES"; cp "$T/budgets.ms" "$BUDGETS"; cp "$T/gh/rsc.ms" "$T/gh/rsc.json"; rm -rf "$T/gh/vars"; rm -f "$PLOG" "$USAGE"
+echo '{"total_count":0,"runners":[]}' > "$T/gh/runners.json"
+
+numeric_limit_cases || fails=$((fails+1))
 
 echo "the review of 2026-10-21: the suite's own git config (15)"
 check "$(git config --global --list 2>/dev/null | wc -l | tr -d ' ')" "0" "git reads the suite's global config, not the caller's (15)"
