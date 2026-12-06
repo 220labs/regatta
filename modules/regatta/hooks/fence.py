@@ -25,6 +25,7 @@ sits beside the box, out of the arm's reach: a log the record is read from is ne
                                        2026-11-14); pipe_argv: Claude's login on a pipe past sudo
     codex_features / claude_mcp        the gates, from each CLI's own listing, never a model's word
     features_diff(listing)             `codex features list` against the pinned CODEX_FEATURES (S5's re-probe)
+    codex_off / codex_flags / codex_closed  a use's column of the one Codex table (build, arm, vendor; one-sandbox S7)
     outcomes(cli, log) / offered(cli, log)   the shell commands a log shows run, with their output; the tools
                                        its init event offers (S5's `council fences` judges both)
     record(cli, log, tools)            F5: tool counts, the commands, and why the arm fails
@@ -99,8 +100,30 @@ NO_TRIGGER = {
 }
 SIGNIN_HOSTS = {cli: tuple(h for h in VENDOR_HOSTS[cli] if h not in skip) for cli, skip in NO_TRIGGER.items()}
 
+# Codex's vocabulary, one table with a column per use (one-sandbox S7, R11: the build's list and the arm's were two):
+#   build  — a builder's exec turn, a harness run or resume, an unattended Orca worker (wharf-runs' harness_adapters/codex.py)
+#   arm    — a council arm on our seatbelt (codex.research_argv's seatbelt road)
+#   vendor — a council arm on Codex's own wall (research_argv's vendor road; its start probe holds it off since S6)
+# CODEX_USE says each use's wall, the flags that pick it and where its closed folders come from; CODEX_FEATURES says,
+# per feature and per use, OFF (passed `--disable`) or KEPT. Every use reads its column here (codex_flags(use),
+# codex_closed(use)); no caller keeps a feature list of its own. What a caller turns on stays with it: vendorlib's
+# `--enable hooks` for a build, vendorbox's network proxy for the vendor wall, the adapters' `mcp_servers={}`.
+OFF, KEPT = "off", "kept"
+CODEX_USES = ("build", "arm", "vendor")
+CODEX_USE = {
+    "build": {"wall": "vendor", "flags": ("--approve-for-me",),
+              "closed": "the builders' generated rows (codex.fence_profile), nothing more"},
+    "arm": {"wall": "seatbelt", "flags": ("--dangerously-bypass-approvals-and-sandbox",),
+            "closed": "the seatbelt's: fence.profile over the box, every case probe() names"},
+    "vendor": {"wall": "vendor", "flags": ('-c', 'approval_policy="never"'),
+               "closed": "the builders' rows plus CODEX_ARM_CLOSED (codex_arm_rows, codex_closed)"},
+}
+
 # Codex 0.162.1's features that are on, each judged (codex features list, record S0; probes/codex-features-0.162.1.txt).
-# "off": the arm passes --disable (the Equal terms row, plus the four S1 names) — hygiene, not a fence: a shell can
+# The build column is the exec runs' old APPS_OFF (the account apps, plugins and their installs, the browser and
+# computer use: no person is there to authorize one); the vendor column the arm's, the build's and the surfaces
+# s6-build.md closes outside the seatbelt.
+# The arm column: "off": the arm passes --disable (the Equal terms row, plus the four S1 names) — hygiene, not a fence: a shell can
 # start codex again without them, and the account's connectors travel over chatgpt.com, the inference host (P4), so
 # what holds is F7, the login gone from disk once codex signed in; "kept": judged harmless to the arm, the shell and
 # code mode among them. A feature that is on and not here refuses the arm until it is judged (S1: "a new `stable
@@ -116,37 +139,97 @@ SIGNIN_HOSTS = {cli: tuple(h for h in VENDOR_HOSTS[cli] if h not in skip) for cl
 # in 0.171.0) stays, as 0.166.0 still has them, and 0.171.0 still takes `--disable` of a removed name (an unknown one
 # exits 1, "Unknown feature flag"; probed).
 CODEX_FEATURES = {
-    "apps": "off", "plugins": "off", "remote_plugin": "off", "plugin_sharing": "off", "skill_mcp_dependency_install": "off",
-    "workspace_dependencies": "off", "browser_use": "off", "browser_use_external": "off", "browser_use_full_cdp_access": "off",
-    "computer_use": "off", "image_generation": "off", "multi_agent": "off", "daemon_auto_start": "off", "hooks": "off",
-    "shell_tool": "kept", "unified_exec": "kept", "code_mode_host": "kept",
-    "api_key_model_discovery": "kept", "auth_elicitation": "kept", "browser_annotation_api": "kept",
-    "compaction_image_budget": "kept", "content_item_kinds": "kept", "enable_request_compression": "kept",
-    "fast_mode": "kept", "goals": "kept", "guardian_approval": "kept", "guardian_reuse_parent_compaction": "kept",
-    "in_app_browser": "kept", "in_app_chat": "kept", "in_app_dictation": "kept", "in_app_local_automation": "kept",
-    "in_app_updates": "kept", "in_app_voice": "kept", "mentions_v2": "kept", "realtime_conversation": "kept",
-    "shell_snapshot": "kept", "skill_search": "kept", "sleep_tool": "kept", "system_proxy_fallback": "kept",
-    "tool_call_mcp_elicitation": "kept", "tool_suggest": "kept", "ultrafast_mode": "kept",
-    "unbounded_connection_retries": "kept", "unified_exec_tty": "kept", "view_image": "kept", "worktrees": "kept",
-    "write_stdin_approval": "kept", "instant_interrupt": "kept",
-    "api_key_cyber_access_programs": "off", "bedrock_setup_wizard": "off", "cli_daybreak": "off",
-    "mcp_oauth_refresh_coordination": "off", "plugin_discovery_prefetch": "off",
-    "code_mode_interrupt": "kept", "incremental_tools": "kept", "prediction_preserve_parent_tools": "kept",
-    "reasoning_effort_override": "kept",
+    # name:                                (build, arm, vendor)
+    "apps":                                (OFF, OFF, OFF),
+    "plugins":                             (OFF, OFF, OFF),
+    "remote_plugin":                       (OFF, OFF, OFF),
+    "plugin_sharing":                      (OFF, OFF, OFF),
+    "skill_mcp_dependency_install":        (OFF, OFF, OFF),
+    "workspace_dependencies":              (OFF, OFF, OFF),
+    "browser_use":                         (OFF, OFF, OFF),
+    "browser_use_external":                (OFF, OFF, OFF),
+    "browser_use_full_cdp_access":         (OFF, OFF, OFF),
+    "computer_use":                        (OFF, OFF, OFF),
+    "image_generation":                    (KEPT, OFF, OFF),
+    "multi_agent":                         (KEPT, OFF, OFF),
+    "daemon_auto_start":                   (KEPT, OFF, OFF),
+    "hooks":                               (KEPT, OFF, OFF),   # a build turns hooks on (vendorlib's --enable hooks: the guards run as Codex's hooks)
+    "shell_tool":                          (KEPT, KEPT, KEPT),
+    "unified_exec":                        (KEPT, KEPT, KEPT),
+    "code_mode_host":                      (KEPT, KEPT, KEPT),
+    "api_key_model_discovery":             (KEPT, KEPT, OFF),
+    "auth_elicitation":                    (KEPT, KEPT, OFF),
+    "browser_annotation_api":              (KEPT, KEPT, KEPT),
+    "compaction_image_budget":             (KEPT, KEPT, KEPT),
+    "content_item_kinds":                  (KEPT, KEPT, KEPT),
+    "enable_request_compression":          (KEPT, KEPT, KEPT),
+    "fast_mode":                           (KEPT, KEPT, KEPT),
+    "goals":                               (KEPT, KEPT, KEPT),
+    "guardian_approval":                   (KEPT, KEPT, KEPT),
+    "guardian_reuse_parent_compaction":    (KEPT, KEPT, KEPT),
+    # judged once for all three (the inventory's difference 12): off for a build, no one there to drive it; kept for an
+    # arm on the seatbelt, whose wall holds whatever it reads; off on the vendor wall, which covers commands alone
+    "in_app_browser":                      (OFF, KEPT, OFF),
+    "in_app_chat":                         (KEPT, KEPT, OFF),
+    "in_app_dictation":                    (KEPT, KEPT, OFF),
+    "in_app_local_automation":             (KEPT, KEPT, OFF),
+    "in_app_updates":                      (KEPT, KEPT, OFF),
+    "in_app_voice":                        (KEPT, KEPT, OFF),
+    "mentions_v2":                         (KEPT, KEPT, KEPT),
+    "realtime_conversation":               (KEPT, KEPT, KEPT),
+    "shell_snapshot":                      (KEPT, KEPT, OFF),
+    "skill_search":                        (KEPT, KEPT, KEPT),
+    "sleep_tool":                          (KEPT, KEPT, KEPT),
+    "system_proxy_fallback":               (KEPT, KEPT, OFF),
+    "tool_call_mcp_elicitation":           (KEPT, KEPT, OFF),
+    "tool_suggest":                        (KEPT, KEPT, KEPT),
+    "ultrafast_mode":                      (KEPT, KEPT, KEPT),
+    "unbounded_connection_retries":        (KEPT, KEPT, KEPT),
+    "unified_exec_tty":                    (KEPT, KEPT, KEPT),
+    "view_image":                          (KEPT, KEPT, KEPT),
+    "worktrees":                           (KEPT, KEPT, OFF),
+    "write_stdin_approval":                (KEPT, KEPT, KEPT),
+    "instant_interrupt":                   (KEPT, KEPT, KEPT),
+    "api_key_cyber_access_programs":       (KEPT, OFF, OFF),
+    "bedrock_setup_wizard":                (KEPT, OFF, OFF),
+    "cli_daybreak":                        (KEPT, OFF, OFF),
+    "mcp_oauth_refresh_coordination":      (KEPT, OFF, OFF),
+    "plugin_discovery_prefetch":           (KEPT, OFF, OFF),
+    "code_mode_interrupt":                 (KEPT, KEPT, KEPT),
+    "incremental_tools":                   (KEPT, KEPT, KEPT),
+    "prediction_preserve_parent_tools":    (KEPT, KEPT, KEPT),
+    "reasoning_effort_override":           (KEPT, KEPT, KEPT),
     # 0.171.0
-    "code_mode_host_grpc": "kept",                   # "Use gRPC over stdio for the process-owned code-mode host": code_mode_host's own pipe, no network
-    "code_mode_host_output_truncation": "kept",      # "Truncate output in the process-owned code-mode host before sending it to Core": less, never more
-    "deferred_tool_world_state": "kept",             # "Describe deferred tool namespaces in the model-visible world state": text about tools the arm's flags already gate
-    "guardian_include_additional_context": "kept",   # "Include standalone additional-context tool outputs in Guardian review history": guardian_approval's input, kept
-    "incremental_tools_legacy": "kept",              # "Publish incremental tool declarations on regular Amazon Bedrock Responses": a provider the proxy never admits
-    "incremental_tools_legacy_gcp": "kept",          # "Publish incremental tool declarations on regular GCP Responses": a provider the proxy never admits
-    "retain_client_tool_outputs": "kept",            # "Honor client-requested tool-output retention across context windows": context the turn already holds
-    "tui_workspace": "kept",                         # "Enable workspace behavior for side conversations in the owned TUI": the arm runs `codex exec`, no TUI
-    "unified_image_budget": "kept",                  # "Apply one shared pixel and token budget to every image, regardless of legacy detail hints": a budget, as compaction_image_budget
-    "untrusted_as_tool_output": "kept",              # "Render client-supplied untrusted context as standalone named tool outputs": untrusted text marked apart, a hardening
+    "code_mode_host_grpc":                 (KEPT, KEPT, KEPT),   # "Use gRPC over stdio for the process-owned code-mode host": code_mode_host's own pipe, no network
+    "code_mode_host_output_truncation":    (KEPT, KEPT, KEPT),   # "Truncate output in the process-owned code-mode host before sending it to Core": less, never more
+    "deferred_tool_world_state":           (KEPT, KEPT, KEPT),   # "Describe deferred tool namespaces in the model-visible world state": text about tools the arm's flags already gate
+    "guardian_include_additional_context": (KEPT, KEPT, KEPT),   # "Include standalone additional-context tool outputs in Guardian review history": guardian_approval's input, kept
+    "incremental_tools_legacy":            (KEPT, KEPT, KEPT),   # "Publish incremental tool declarations on regular Amazon Bedrock Responses": a provider the proxy never admits
+    "incremental_tools_legacy_gcp":        (KEPT, KEPT, KEPT),   # "Publish incremental tool declarations on regular GCP Responses": a provider the proxy never admits
+    "retain_client_tool_outputs":          (KEPT, KEPT, KEPT),   # "Honor client-requested tool-output retention across context windows": context the turn already holds
+    "tui_workspace":                       (KEPT, KEPT, KEPT),   # "Enable workspace behavior for side conversations in the owned TUI": the arm runs `codex exec`, no TUI
+    "unified_image_budget":                (KEPT, KEPT, KEPT),   # "Apply one shared pixel and token budget to every image, regardless of legacy detail hints": a budget, as compaction_image_budget
+    "untrusted_as_tool_output":            (KEPT, KEPT, KEPT),   # "Render client-supplied untrusted context as standalone named tool outputs": untrusted text marked apart, a hardening
+    # default off in every release judged: an arm turns it off anyway, so a later default cannot turn it on (record B)
+    "memories":                            (KEPT, OFF, OFF),
 }
-# default-off features turned off anyway, so a later default cannot turn them on (memories: record B)
-CODEX_ALSO_OFF = ("memories",)
+# the rows above that are off by default: features_diff never reads one as gone, and reads one that is on as new
+CODEX_DEFAULT_OFF = ("memories",)
+
+# agy's, one column per use (S7): agy has no feature list, so its table is the wall and the flags that pick it. A
+# build passes --dangerously-skip-permissions: headless agy auto-denies every tool otherwise, and its own --sandbox
+# keeps commands in the workspace; the harness road passes its --mode instead (agy.py's header); an arm runs our
+# PreToolUse hook as its allowlist under the seatbelt, and council adds its --print-timeout per call.
+AGY_USES = ("build", "harness", "arm")
+AGY_USE = {
+    "build": {"wall": "vendor", "flags": ("--dangerously-skip-permissions", "--print-timeout", "0", "--sandbox"),
+              "closed": "agy's --sandbox: the workspace and each --add-dir alone"},
+    "harness": {"wall": "vendor", "flags": ("--sandbox",),
+                "closed": "agy's --sandbox: the workspace alone"},
+    "arm": {"wall": "seatbelt", "flags": ("--dangerously-skip-permissions", "--disable-slash-commands"),
+            "closed": "the seatbelt's: fence.profile over the box, every case probe() names"},
+}
+# Claude has one use outside a session, the arm: its argv is council's run_claude, a table of one column.
 # the account's connectors Claude may list and still keep Bash: Anthropic's own docs (record P1)
 CLAUDE_MCP_SAFE = ("claude.ai Claude Docs",)
 # what `claude mcp list` prints beside its servers (probes/p1-list.txt): its header, and the line when there are none
@@ -334,7 +417,7 @@ def write_profile(path, text):
 CODEX_ARM_CLOSED = ("/Users", "/Users/Shared", "/Library/Preferences", "/Applications",
                     "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED
 CODEX_ARM_READS = ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/ca-certificates")
-CODEX_NEVER = ['-c', 'approval_policy="never"']
+CODEX_NEVER = list(CODEX_USE["vendor"]["flags"])   # the vendor column's flags: the turn and the start probe pin never
 
 
 CODEX_BYPASS = ("--approve-for-me", "--full-auto", "--yolo")   # --yolo: an alias codex-cli 0.166.0 parses
@@ -377,7 +460,7 @@ def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
         escaped = re.sub(r'([\\\[\]*?{}])', r'\\\1', path) if re.search(r'[*?\[]', path) else path
         table[escaped] = access
 
-    for path in tuple(CODEX_ARM_CLOSED) + tuple(closed):
+    for path in codex_closed("vendor") + tuple(closed):
         if (path in closed or os.path.exists(path)) and not in_box(path, box):
             put(path, "deny")
     for path in tuple(CODEX_ARM_READS) + tuple(reads):
@@ -387,7 +470,7 @@ def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
         put(path, "read")
     inline = ", ".join('%s="%s"' % (json.dumps(k, ensure_ascii=False).replace("\x7f", "\\u007f"), v)
                        for k, v in sorted(table.items()))
-    return list(rows[:i]) + [key + "{" + inline + "}"] + list(rows[i + 1:]) + CODEX_NEVER
+    return list(rows[:i]) + [key + "{" + inline + "}"] + list(rows[i + 1:]) + list(CODEX_USE["vendor"]["flags"])
 
 
 class TornVerdicts(Exception):
@@ -528,7 +611,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     # /Library beyond the developer dir (S4's narrowing): its preferences folder stands for the rest
     # and VAR_DB_CLOSED (the sixth landing review's S2)
     for p in tuple(dict.fromkeys(("/Users", "/private/tmp", "/Library/Preferences", "/opt/homebrew/var",
-                                  "/opt/homebrew/etc") + VAR_DB_PROBED + (CODEX_ARM_CLOSED if command else ()))):
+                                  "/opt/homebrew/etc") + VAR_DB_PROBED + (codex_closed("vendor") if command else ()))):
         if os.path.isdir(p):
             if command and in_box(p, box):
                 continue   # S1 p7: the box's own root lists names; its other entries are closed by the walk
@@ -3156,8 +3239,9 @@ def features_diff(listing):
     on = [r[0] for r in rows if len(r) >= 3 and r[-1] == "true" and r[1] != "removed"]
     if not on:
         return None
-    return {"on": on, "new": [n for n in on if n not in CODEX_FEATURES],
-            "gone": sorted(n for n in CODEX_FEATURES if n not in on)}
+    # a default-off row was judged off, never on: one that reads on is new until judged again, as before S7
+    return {"on": on, "new": [n for n in on if n not in CODEX_FEATURES or n in CODEX_DEFAULT_OFF],
+            "gone": sorted(n for n in CODEX_FEATURES if n not in on and n not in CODEX_DEFAULT_OFF)}
 
 
 def codex_features(env, codex="codex", cwd=None):
@@ -3171,15 +3255,42 @@ def codex_features(env, codex="codex", cwd=None):
         return None, "`codex features list` printed no feature that is on: not the table this check reads"
     new = diff["new"]
     if new:
-        return new, ("Codex has features on that no one judged (%s): the arm is refused until fence.CODEX_FEATURES "
-                     "names each" % ", ".join(new))
+        return new, "Codex has features on that no one judged (%s): the arm is refused %s" % (
+            ", ".join(new), new_features_until(new))
     return None, None
 
 
-def codex_flags(extra_off=()):
-    """`--disable` for every feature judged off: hygiene (CODEX_FEATURES' comment)."""
-    off = list(dict.fromkeys([n for n, v in CODEX_FEATURES.items() if v == "off"] + list(CODEX_ALSO_OFF) + list(extra_off)))
-    return [x for n in off for x in ("--disable", n)]
+def new_features_until(new):
+    """What ends the refusal of NEW (features_diff's "new"): a name the table lacks is named in it; a default-off row
+    that reads on is already named, so it is judged again and leaves CODEX_DEFAULT_OFF (S7's build review)."""
+    unnamed = [n for n in new if n not in CODEX_FEATURES]
+    reopened = [n for n in new if n in CODEX_FEATURES]
+    return "; ".join(
+        ([("until fence.CODEX_FEATURES names each" + (" of %s" % ", ".join(unnamed) if reopened else ""))]
+         if unnamed else [])
+        + (["until %s, judged off by default and now on, is judged again and taken out of fence.CODEX_DEFAULT_OFF"
+            % ", ".join(reopened)] if reopened else []))
+
+
+def codex_off(use="arm"):
+    """The features USE's column of CODEX_FEATURES turns off, in the table's order."""
+    i = CODEX_USES.index(use)
+    return [n for n, verdicts in CODEX_FEATURES.items() if verdicts[i] == OFF]
+
+
+def codex_flags(use="arm"):
+    """`--disable` for every feature USE's column judges off: hygiene (CODEX_FEATURES' comment). A tuple or list is
+    the form before S7, extra names off beside the arm's column, kept while a caller loaded before it may still pass
+    one (AGENTS.md's rename trap: a harness process holds its old research_argv while fence.py moves under it)."""
+    off = codex_off("arm") + [n for n in use if n not in codex_off("arm")] if isinstance(use, (tuple, list)) \
+        else codex_off(use)
+    return [x for n in dict.fromkeys(off) for x in ("--disable", n)]
+
+
+def codex_closed(use):
+    """The folders USE closes beyond its generator's rows: CODEX_ARM_CLOSED for the vendor wall, read when called."""
+    CODEX_USES.index(use)   # an unknown use raises, as codex_off does: never a silent ()
+    return tuple(CODEX_ARM_CLOSED) if use == "vendor" else ()
 
 
 def claude_mcp(env, claude="claude", cwd=None, fds=()):

@@ -82,7 +82,7 @@ import sys
 from importlib.machinery import SourceFileLoader
 f = SourceFileLoader("fence", sys.argv[1]).load_module()
 with open(sys.argv[2], "w") as o:
-    for n in sorted(f.CODEX_FEATURES):
+    for n in sorted(set(f.CODEX_FEATURES) - set(getattr(f, "CODEX_DEFAULT_OFF", ()))):
         o.write("%-40s stable             true\n" % n)
 PY
 

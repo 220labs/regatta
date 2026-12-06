@@ -205,7 +205,9 @@ class Ctx:
             caller_unattended=lambda: None,
             fence_bounded=lambda p, tmp: [],
             _bin=lambda: cli_script,
-            APPS_OFF=(),
+            # codex.use_argv/off_argv: the core table's build column, the only one a worker may ask for
+            use_argv=lambda use: ["--approve-for-me"] if use == "build" else sys.exit("use_argv(%r)" % use),
+            off_argv=lambda use: [] if use == "build" else sys.exit("off_argv(%r)" % use),
         )
     def fail(self, msg, code=1):
         raise SystemExit("%d: %s" % (code, msg))

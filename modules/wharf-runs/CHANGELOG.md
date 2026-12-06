@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- one-sandbox S7: the Codex adapter's `APPS_OFF` and `ARM_VENDOR_OFF` are gone: an exec run, an Orca worker and a
+  research turn read their column of the core's one table (`codex.use_argv`, `codex.off_argv`), and agy's `_argv` its
+  agy column (`fence.AGY_USE`). `builder-user` makes the account through wharf's `vendoruser.py`, so it runs from a
+  checkout, never a copy in /tmp. agy.py's header no longer says a build never passes `--dangerously-skip-permissions`.
+
 - queue-no-eat S4's landing over account-drain S5: a vendor run's usage limit before any turn, at its pre-flight or
   run-vendor's own refusal, settles `wait vendor-limit` with its host skip, as S5's after-turn limit does, never a
   classless refusal; the sweep hands a claimed vendor entry's `limit` end to S5's limit settle, no budget counted.

@@ -218,7 +218,7 @@ PY
 python3 - "$M/hooks" "$T/features.txt" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); import fence
 with open(sys.argv[2], "w") as f:
-    for n in sorted(fence.CODEX_FEATURES):
+    for n in sorted(set(fence.CODEX_FEATURES) - set(fence.CODEX_DEFAULT_OFF)):
         f.write("%-40s stable             true\n" % n)
     f.write("%-40s removed            true\n" % "sqlite")
     f.write("%-40s stable             false\n" % "memories")
@@ -242,6 +242,43 @@ f = fence.codex_flags()
 print("shell_tool" in f, "code_mode_host" in f, "unified_exec" in f, "memories" in f, "apps" in f, "plugins" in f, "multi_agent" in f)
 PY
 )" "False False False True True True True" "codex_flags: hygiene — the connectors, sub-agents and memories off, the shell and code mode never"
+check "$(G <<'PY'
+rows = fence.CODEX_FEATURES.values()
+print(all(isinstance(r, tuple) and len(r) == len(fence.CODEX_USES) and set(r) <= {fence.OFF, fence.KEPT} for r in rows),
+      sorted(fence.CODEX_USE) == sorted(fence.CODEX_USES), fence.CODEX_FEATURES["in_app_browser"],
+      "hooks" in fence.codex_off("build"), "memories" in fence.codex_off("build"), "in_app_browser" in fence.codex_off("arm"),
+      set(fence.codex_off("build")) | set(fence.codex_off("arm")) <= set(fence.codex_off("vendor")))
+PY
+)" "True True ('off', 'kept', 'off') False False False True" \
+  "one Codex table (one-sandbox S7): a verdict per use on every row, in_app_browser judged once for all three, a build keeps its hooks, the vendor wall closes all the others close"
+check "$(G <<'PY'
+print(fence.CODEX_NEVER == list(fence.CODEX_USE["vendor"]["flags"]), fence.codex_closed("vendor") == fence.CODEX_ARM_CLOSED,
+      fence.codex_closed("build"), fence.codex_closed("arm"), fence.CODEX_USE["arm"]["wall"], fence.CODEX_USE["vendor"]["wall"],
+      fence.AGY_USE["build"]["flags"][:1], fence.AGY_USE["harness"]["flags"], fence.AGY_USE["arm"]["wall"],
+      "memories" in fence.features_diff("apps stable true\n")["gone"])
+PY
+)" "True True () () seatbelt vendor ('--dangerously-skip-permissions',) ('--sandbox',) seatbelt False" \
+  "  each use's flags, wall and closed folders read from the table; agy's table names a build's skip-permissions; a default-off row is never gone"
+check "$(G <<'PY'
+print(fence.features_diff("apps stable true\nmemories stable true\n")["new"],
+      fence.codex_flags(("apps", "shell_snapshot")) == fence.codex_flags("arm") + ["--disable", "shell_snapshot"])
+try:
+    fence.codex_closed("vendors"); print("silent")
+except ValueError:
+    print("raised")
+PY
+)" "['memories'] True
+raised" \
+  "  a default-off row read on is new, as before S7; codex_flags keeps its old tuple form for a caller loaded before; an unknown use raises"
+check "$(G <<'PY'
+print(fence.new_features_until(["memories"]))
+print(fence.new_features_until(["brand_new"]))
+print(fence.new_features_until(["brand_new", "memories"]))
+PY
+)" "until memories, judged off by default and now on, is judged again and taken out of fence.CODEX_DEFAULT_OFF
+until fence.CODEX_FEATURES names each
+until fence.CODEX_FEATURES names each of brand_new; until memories, judged off by default and now on, is judged again and taken out of fence.CODEX_DEFAULT_OFF" \
+  "  a default-off row read on is refused with what ends it: judged again, not named (round 2)"
 check "$(G <<PY
 import os; print(fence.claude_mcp(dict(os.environ), "$T/bin/claude"))
 PY

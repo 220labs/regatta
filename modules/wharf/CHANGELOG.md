@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- one-sandbox S7: `bin/vendoruser.py`, the one account maker for a vendor CLI's macOS user (the group, the user, the
+  deny entries, the runner's sudoers rule with its mode set), public; `council-arm-user` and wharf-runs' `builder-user`
+  call it. council's agy arm takes its flags from the core's `fence.AGY_USE`.
+
 - `repos --clone` leaves out trust-projects' `answered …` lines (an entry given the external-imports dialog's No) as it
   leaves out `trusted …`, printing only the summary and what failed.
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,

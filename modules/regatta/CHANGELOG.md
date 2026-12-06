@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- one-sandbox S7: one Codex table in `hooks/fence.py`. `CODEX_FEATURES` gives each feature a verdict per use (build,
+  arm, vendor), `in_app_browser` judged once for all three, and `CODEX_USE` each use's wall, flags and closed folders;
+  `codex_off`, `codex_flags(use)` and `codex_closed(use)` read a column (`codex_flags()` stays the arm's, `CODEX_NEVER`
+  the vendor column's flags). `AGY_USE` does the same for agy's build, harness and arm. Every flag set is unchanged.
+
 - Limit-reader cases cover eleven builder weights, named Neon xhigh and the 2026-12-05 size defaults.
 
 - one-sandbox S6's round 1: a vendor start whose rows stall or will not compose falls back or refuses; `wrap()`

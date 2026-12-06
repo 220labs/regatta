@@ -52,8 +52,10 @@ What bounds an unattended agy run, each checked before agy starts (exit 2, nothi
   an agy whose --help lists --sandbox (sandbox_flag).
 - MODE: `accept-edits` (edits, every shell command soft-denied: the branch's probe, `ls` included), unless
   `<config>/wharf-runs/agy-mode` says `auto` (agy's edits-and-safe-commands mode; "not available for this
-  account" on the owner's login in 1.4.2). Never `--dangerously-skip-permissions`: whether an unattended agy build
-  may run commands is the owner's call (TODO.md [agy-mode]). `--sandbox` keeps a command off files outside the workspace while the model does not ask to leave it,
+  account" on the owner's login in 1.4.2). This harness road never passes `--dangerously-skip-permissions`; a
+  dispatched build does (agybuild.py's turns call _argv with no mode: headless agy auto-denies every tool otherwise),
+  as the core's one agy table says (fence.AGY_USE, its build and harness columns; one-sandbox S7 corrected this line,
+  which read "Never" for both). `--sandbox` keeps a command off files outside the workspace while the model does not ask to leave it,
   and on this harness road git does not run inside it in a linked worktree (its git dir lies outside, and no
   `--add-dir` is passed here; agybuild.py passes `git_dirs`): the branch's probes.
 
@@ -577,9 +579,9 @@ def effort_for(model, effort):
 def _argv(req, log, run_mode, conversation=None, add_dirs=()):
     argv = [exe(), "--input-format", "stream-json", "--output-format", "stream-json"]
     # A dispatched build must run shell tools headlessly. The interactive harness
-    # retains its configured mode; a builder uses the explicit permission flag.
-    argv += ["--mode", run_mode] if run_mode else ["--dangerously-skip-permissions", "--print-timeout", "0"]
-    argv += ["--sandbox", "--log-file", log]
+    # retains its configured mode; a builder uses the explicit permission flag: the core's agy table, a column each
+    argv += (["--mode", run_mode] if run_mode else []) + list(_fence().AGY_USE["harness" if run_mode else "build"]["flags"])
+    argv += ["--log-file", log]
     for directory in add_dirs:
         argv += ["--add-dir", str(directory)]
     if req.get("model"):
@@ -609,6 +611,20 @@ def _who(log, wait):
 def _init_wait():
     """How long agy has to print its `init` (HARNESS_AGY_INIT_WAIT, default 60 s); without one the run is killed."""
     return _wait("HARNESS_AGY_INIT_WAIT", 60)
+
+
+def _fence():
+    """The core's fence (its hooks/fence.py), for agy's table of uses (fence.AGY_USE; one-sandbox S7): the one this
+    process already loaded, else one load. Never re-run under a live caller: a reload resets fence's module state, the
+    platform a test pins on it included (S7's build review: every Linux AntigravityTests case then met the wall)."""
+    import sys as real   # this module's `sys` may be a test's platform stand-in
+    f = real.modules.get("fence")
+    if f is None or not hasattr(f, "AGY_USE"):
+        import common
+        f = common.load_source("fence", os.path.join(os.path.dirname(os.path.abspath(common.__file__)), "fence.py"))
+    if not hasattr(f, "AGY_USE"):   # an older installed core (unpinned): refused by name, never an AttributeError
+        raise RuntimeError("the core predates one-sandbox S7 (no agy table in fence.py): update the regatta plugin")
+    return f
 
 
 def _child_env():

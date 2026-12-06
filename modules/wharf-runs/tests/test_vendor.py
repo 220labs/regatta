@@ -10963,8 +10963,9 @@ class ResearchWallTests(unittest.TestCase):
         argv = v.codex.research_argv({"web": True}, "/copy", "/codex", 4321, wall="vendor", rows=self.rows,
                                      extra_set={"GIT_CONFIG_PARAMETERS": "'safe.directory'='/copy'", "KEEL_CHROME": "/client"})
         off = {argv[i + 1] for i, word in enumerate(argv) if word == "--disable"}
-        self.assertTrue(set(v.codex.APPS_OFF).issubset(off))
-        self.assertTrue({n for n, verdict in self.fence.CODEX_FEATURES.items() if verdict == "off"}.issubset(off))
+        self.assertTrue(set(self.fence.codex_off("build")).issubset(off))
+        self.assertTrue(set(self.fence.codex_off("arm")).issubset(off))
+        self.assertEqual(set(self.fence.codex_off("vendor")), off)
         self.assertIn("shell_snapshot", off)
         self.assertIn('approval_policy="never"', argv)
         self.assertIn('mcp_servers={}', argv)

@@ -15,6 +15,8 @@
 #     group-readable by `staff` and the OS's wall must not lean on that alone;
 #   - /etc/sudoers.d/council-arm-NAME: USER may run commands as NAME with no password, and nothing else — no root, no
 #     other user — checked with `visudo -c` before it is put in place.
+# The group, the user, the deny entries and the sudoers rule are the one account maker's, wharf's bin/vendoruser.py,
+# which builder-user calls too (one-sandbox S7); the checks on an account already there are this script's.
 # What it never does: create a password anyone knows (a random one, unprinted: the arm needs no login), install or sign
 # in a vendor CLI, log in gh, or make a keychain — the arm runs the runner's agy from a copy staged per run and signs in
 # from the per-run keychain the runner makes (fence.stage_install, fence.arm_home). It refuses a NAME that is a builder
@@ -39,7 +41,7 @@ while [ $# -gt 0 ]; do
     --runner) [ $# -ge 2 ] || { echo "council-arm-user: name the runner (--runner USER, the account council runs as)" >&2; exit 2; }
               runner="$2"; shift 2;;
     --check) check=1; shift;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0;;
+    -h|--help) sed -n '2,/^set -u$/p' "$0" | sed '$d'; exit 0;;
     -*) echo "council-arm-user: unknown flag $1" >&2; exit 2;;
     *) [ -z "$name" ] || { echo "council-arm-user: one NAME" >&2; exit 2; }; name="$1"; shift;;
   esac
@@ -53,13 +55,15 @@ case "$name" in root|"$runner") echo "council-arm-user: $name is root or the run
 [ "$(id -u)" = 0 ] || { echo "council-arm-user: run as root (sudo)" >&2; exit 2; }
 id "$runner" >/dev/null 2>&1 || { echo "council-arm-user: no user $runner on this Mac" >&2; exit 2; }
 
+VU="$(cd "$(dirname "$0")" && pwd -P)/vendoruser.py"
+[ -f "$VU" ] || { echo "council-arm-user: no vendoruser.py beside it ($VU): run it from a regatta checkout, never a copy" >&2; exit 2; }
+
 failed=0
 say() { printf '%-6s %s\n' "$1" "$2"; [ "$1" = FAIL ] && failed=1; return 0; }
 home="$USERS/$name"
-acl="user:$name deny list,search,readattr,readextattr,readsecurity"
 
 # an account already there: never one a builder uses (its gh, its builder keychain), whatever its name, and only one
-# this script made (its full name, as sysadminctl below writes it) and outside admin: a person's account or any other
+# this script made (its full name, as vendoruser.py's sysadminctl writes it) and outside admin: a person's account or any other
 # is never hidden, regrouped or handed to the runner's sudo (the build review's round 2)
 if id "$name" >/dev/null 2>&1; then
   for f in Library/Keychains/builder-agy.keychain-db .config/gh/hosts.yml; do
@@ -80,80 +84,16 @@ if id "$name" >/dev/null 2>&1; then
   fi
 fi
 
-# the group, then the user with it as primary group, hidden
-# an existing group only one this script made (its full name) and no system group: a NAME like wheel or admin would
-# make that group the arm's primary one (the build review's round 3)
-if dscl . -read "/Groups/$name" PrimaryGroupID >/dev/null 2>&1; then
-  greal=$(dscl . -read "/Groups/$name" RealName 2>/dev/null | sed -e '1s/^RealName:[[:space:]]*//' | tr -d '\n' | sed -e 's/^[[:space:]]*//')
-  ggid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
-  if [ "$greal" != "$name council arm" ] || ! [ "${ggid:-0}" -ge 501 ] 2>/dev/null; then
-    say FAIL "a group $name already exists that this script did not make (gid ${ggid:-?}): never the arm's (pick another NAME)"
-    exit 1
-  fi
-  say ok "group $name"
-elif [ "$check" = 1 ]; then say FAIL "group $name missing"
-else dseditgroup -o create -r "$name council arm" "$name" && say made "group $name" || say FAIL "group $name"; fi
-gid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
-
-if id "$name" >/dev/null 2>&1; then say ok "user $name"
-elif [ "$check" = 1 ]; then say FAIL "user $name missing"
-else
-  # no endless producer (builder-user's trap: a CI runner's children ignore SIGPIPE, so `tr </dev/urandom | head` hangs)
-  pw=$(python3 -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(32)))')
-  [ "${#pw}" -eq 32 ] || { say FAIL "no random password made (python3): user $name not made"; exit 1; }
-  sysadminctl -addUser "$name" -fullName "$name council arm" -password "$pw" >/dev/null 2>&1 && say made "user $name (random password, unprinted)" || say FAIL "user $name"
-  unset pw
-fi
-if id "$name" >/dev/null 2>&1; then
-  if [ "$(dscl . -read "/Users/$name" IsHidden 2>/dev/null | awk '{print $2}')" = 1 ]; then say ok "hidden"
-  elif [ "$check" = 1 ]; then say FAIL "not hidden from the login window"
-  else { dscl . -create "/Users/$name" IsHidden 1 && say made "hidden"; } || say FAIL "hidden"; fi
-  if [ -n "$gid" ]; then
-    cur=$(dscl . -read "/Users/$name" PrimaryGroupID 2>/dev/null | awk '{print $2}')
-    if [ "$cur" = "$gid" ]; then say ok "primary group $gid"
-    elif [ "$check" = 1 ]; then say FAIL "primary group $cur, not $gid"
-    else { dscl . -create "/Users/$name" PrimaryGroupID "$gid" && dsmemberutil flushcache && say made "primary group $gid"; } || say FAIL "primary group $gid"; fi
-  fi
-  if dsmemberutil checkmembership -U "$name" -G staff 2>/dev/null | grep -q 'not a member'; then say ok "out of staff"
-  else say warn "$name reads as a member of staff (the deny entries below are the wall)"; fi
-fi
-
-# the deny entry on every other home
-for h in "$USERS"/*; do
-  [ -d "$h" ] || continue
-  u=$(basename "$h")
-  case "$u" in Shared|Guest|"$name"|.*) continue;; esac
-  id "$u" >/dev/null 2>&1 || continue
-  if ls -led "$h" 2>/dev/null | grep -qF "user:$name deny list,search"; then say ok "deny entry on $h"
-  elif [ "$check" = 1 ]; then say FAIL "no deny entry on $h"
-  else chmod +a "$acl" "$h" && say made "deny entry on $h" || say FAIL "deny entry on $h"; fi
-done
-if id "$name" >/dev/null 2>&1; then
-  for h in "$USERS"/*; do
-    u=$(basename "$h"); case "$u" in Shared|Guest|"$name"|.*) continue;; esac
-    id "$u" >/dev/null 2>&1 || continue
-    if (cd / && sudo -u "$name" /bin/ls "$h") >/dev/null 2>&1; then say FAIL "$name can list $h"; else say ok "$name cannot list $h"; fi
-  done
-fi
-
-# the runner's sudo to NAME alone, no password: checked before it is put in place, never edited in place
-rule="$SUDOERS/council-arm-$name"
-want="$runner ALL=($name) NOPASSWD: ALL"
-if [ -L "$rule" ] || { [ -e "$rule" ] && [ ! -f "$rule" ]; }; then say FAIL "$rule is a link or no plain file: not touched"
-elif [ -f "$rule" ] && [ "$(cat "$rule")" = "$want" ]; then say ok "sudoers rule $rule"
-elif [ "$check" = 1 ]; then say FAIL "no sudoers rule $rule (or another one)"
-else
-  tmp=$(mktemp "$SUDOERS/.council-arm-XXXXXX") || { say FAIL "a temp file in $SUDOERS"; tmp=""; }
-  if [ -n "$tmp" ]; then
-    printf '%s\n' "$want" > "$tmp" && chmod 0440 "$tmp" && chown root:wheel "$tmp" && visudo -cf "$tmp" >/dev/null 2>&1 \
-      && mv -f "$tmp" "$rule" && say made "sudoers rule $rule: $runner as $name, no password" \
-      || { rm -f "$tmp"; say FAIL "sudoers rule $rule (visudo -c refused it, or it could not be put in place)"; }
-  fi
-fi
-if id "$name" >/dev/null 2>&1 && [ -f "$rule" ]; then
-  if (cd / && sudo -u "$runner" sudo -n -u "$name" /usr/bin/true) >/dev/null 2>&1; then say ok "$runner runs as $name with no password"
-  else say FAIL "$runner cannot run as $name with sudo -n"; fi
-fi
+# the group, the user, the deny entries and the runner's sudo: the one account maker both user tools call
+# (vendoruser.py beside this file; one-sandbox S7). An existing group is taken only where this script made it (its full
+# name) and it is no system group: a NAME like wheel or admin would make that group the arm's primary one (the build
+# review's round 3). The user's password is random and unprinted; the rule is checked by `visudo -c` before it is put
+# in place, never edited in place.
+vu() { local rc; python3 -I "$VU" "$@"; rc=$?; [ "$rc" = 3 ] && exit 1; [ "$rc" = 0 ] || failed=1; }
+only=""; [ "$check" = 1 ] && only=--check   # vendoruser.py's report-only flag
+vu account "$name" --full "$name council arm" --hidden --own ${only:+"$only"}
+vu deny "$name" --homes "$USERS" ${only:+"$only"}
+vu sudoers "$name" --runner "$runner" --dir "$SUDOERS" ${only:+"$only"}
 
 # the host as fence's host_name() reads it for the runner: its config dir's wharf-runs/host first (a builder host's row
 # name), then the Mac's LocalHostName — a line under another name leaves the road off with no word (the second landing

@@ -1281,8 +1281,11 @@ def run_agy(rec, row, prompt, d, box, timeout, research, user=None):
         rec["login"] = "unknown"   # agy names no account: its /usage and /quota answer limits only (1.4.8)
         rec["version"] = cli_version(agy_bin())
         log = os.path.join(d, "agy.jsonl")
-        argv = ["--dangerously-skip-permissions", "--print-timeout", "%ds" % int(timeout), "--disable-slash-commands",
-                "--input-format", "stream-json", "--output-format", "stream-json"]
+        # the core's agy table; an older installed core (unpinned) has none: its flags as they stood before S7
+        use = getattr(fence, "AGY_USE", {}).get("arm") or {"flags": ("--dangerously-skip-permissions",
+                                                                     "--disable-slash-commands")}
+        argv = list(use["flags"]) + ["--print-timeout", "%ds" % int(timeout),
+                                     "--input-format", "stream-json", "--output-format", "stream-json"]
         if row.get("model"):
             argv += ["--model", row["model"]]
         argv.append("-p=")
@@ -2149,6 +2152,12 @@ def judge_arm(arm, rec, d, last_tools, cases=FENCE_CASES):
     return out
 
 
+def _new_until(new):
+    """The core's words for what ends the refusal of NEW; an older installed core's, where it has none."""
+    until = getattr(fence, "new_features_until", None)
+    return until(new) if until else "until fence.CODEX_FEATURES names each"
+
+
 def fences_table(state, judged, features, cases=FENCE_CASES):
     """The table the owner reads: a row per case, a column per arm, then each arm's verdict and its steps."""
     arms = list(judged)
@@ -2191,8 +2200,8 @@ def fences_table(state, judged, features, cases=FENCE_CASES):
         else:
             lines.append("codex features: %d on, against the pinned list: %s; gone since pinned: %s" % (
                 len(features["on"]),
-                "NEW, unjudged (the Codex arm is refused until fence.CODEX_FEATURES names each): %s"
-                % ", ".join(features["new"]) if features["new"] else "every one judged",
+                "NEW, unjudged (the Codex arm is refused %s): %s"
+                % (_new_until(features["new"]), ", ".join(features["new"])) if features["new"] else "every one judged",
                 ", ".join(features["gone"]) or "none"))
     return [l.rstrip() for l in lines]
 

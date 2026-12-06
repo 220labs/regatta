@@ -886,6 +886,25 @@ PY
 )" "launchd None None old new
 None" "caller_unattended: launchd's start (no session, no terminal app, no tty) is unattended; the new name before the old"
 
+check "$(python3 - "$B/harness_adapters/codex.py" "$B/harness_adapters/agy.py" <<'PY'
+import importlib.util as u, sys, types
+def load(name, path):
+    s = u.spec_from_file_location(name, path); m = u.module_from_spec(s); s.loader.exec_module(m); return m
+cx, ag = load("cx_old", sys.argv[1]), load("ag_old", sys.argv[2])
+old = types.ModuleType("fence"); old.codex_flags = lambda extra_off=(): ["--disable", "apps"]
+sys.modules["fence"] = old; cx._fence = lambda: old
+common = types.ModuleType("common"); common.__file__ = "/nowhere/common.py"; common.load_source = lambda n, p: old
+sys.modules["common"] = common
+for f in (lambda: cx.use_argv("build"), lambda: cx.off_argv("build"), ag._fence):
+    try:
+        f(); print("ran")
+    except RuntimeError as e:
+        print(str(e).split(" (")[0])
+PY
+)" "the core predates one-sandbox S7
+the core predates one-sandbox S7
+the core predates one-sandbox S7" "an older installed core (no table of uses): the Codex and agy argvs refuse by name, never an AttributeError (S7's round 2)"
+
 echo "codex: bounded — a timeout, a rate limit (vendor-fence, F6)"
 H_BOUND_QUIET=1 H_LIMIT=2 HARNESS_START_WAIT=30 STUB_CODEX_LATE=4 STUB_CODEX_THREAD=th-tttt0005 HC run --harness codex --cwd "$CW" --name late --prompt x > /dev/null 2>&1
 check "$?" 142 "the suite's own bound: a harness call past H_LIMIT ends, exit 142, and fails its case (the runner's 90-minute hang)"
@@ -1517,7 +1536,7 @@ export STUB_FEATURES="$RS/features.txt"
 python3 -c 'import sys
 from importlib.machinery import SourceFileLoader
 f = SourceFileLoader("fence", sys.argv[1]).load_module()
-open(sys.argv[2], "w").write("".join("%-40s stable             true\n" % n for n in sorted(f.CODEX_FEATURES)))' \
+open(sys.argv[2], "w").write("".join("%-40s stable             true\n" % n for n in sorted(set(f.CODEX_FEATURES) - set(getattr(f, "CODEX_DEFAULT_OFF", ())))))' \
   "$B/../../regatta/hooks/fence.py" "$STUB_FEATURES"
 nrec() { ls "$HARNESS_RUNS_DIR"/codex-*.json 2>/dev/null | wc -l | tr -d ' '; }
 lastev() { ls -t "$HARNESS_RUNS_DIR"/codex-*.jsonl | head -1; }

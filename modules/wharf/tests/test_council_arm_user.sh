@@ -117,6 +117,35 @@ check "$(A arm.x --runner sam >/dev/null; echo $?)/$(ls "$SD")" "2/" \
 check "$(A 'Bad;name' --runner sam >/dev/null; echo $?)/$(A arm-x >/dev/null; echo $?)/$(A arm-x --runner nobody-here >/dev/null; echo $?)" "2/2/2" \
   "a name that is not one, no runner, or a runner not on this Mac: refused before anything runs"
 
+echo "council-arm-user: the one account maker (vendoruser.py) keeps the shell tools' refusals"
+printf 'arm-y 700\n' >> "$DS/groups"; printf 'arm-y\tarm-y  council arm\n' >> "$DS/greal"
+out=$(A arm-y --runner sam); rc=$?
+check "$rc/$(ls "$SD")" "1/" "a group whose full name differs by an inner space is not the arm's: refused, nothing written (round 1)"
+printf 'arm-z 701\n' >> "$DS/groups"; printf 'arm-z\tarm-z council arm\377\n' >> "$DS/greal"
+out=$(LC_ALL=C A arm-z --runner sam); rc=$?
+check "$rc/$(ls "$SD")" "1/" "  …and one whose full name is not text: refused, no deny entry or sudoers rule after it (round 1)"
+hasnt "$out" "made   deny entry" "  …the deny step never ran"
+stub sudo 'DS='"$DS"' SD='"$SD"'
+[ "$1" = -u ] || exit 9; who="$2"; shift 2
+if [ "$1" = /bin/ls ]; then sleep 5; exit 1; fi
+if [ "$1" = sudo ] && [ "$2" = -n ] && [ "$3" = -u ]; then grep -qs "^$who ALL=($4) NOPASSWD: ALL$" "$SD/council-arm-$4" && exit 0; exit 1; fi
+exit 9'
+out=$(VENDORUSER_TIMEOUT_S=1 A arm-x --runner sam --check); rc=$?
+check "$rc" 1 "a proof whose sudo does not answer in its bound fails the run (round 1)"
+has "$out" "FAIL   could not tell whether arm-x can list $U/sam: sudo did not answer in 1 s" "  …saying so, never \`ok … cannot list\`"
+printf 'arm-t 702\n' >> "$DS/groups"; printf 'arm-t\tarm-t council arm \n' >> "$DS/greal"
+out=$(A arm-t --runner sam); rc=$?
+check "$rc/$(ls "$SD")" "1/" "a group whose full name has a trailing space is not the arm's: refused, as the shell's read refused it (round 2)"
+echo "slow 520 20" >> "$DS/users"; mkdir -p "$U/slow"
+stub id 'DS='"$DS"'
+if [ "$1" = -u ] && [ $# = 1 ]; then echo 0; exit 0; fi
+n="${!#}"; [ "$n" = slow ] && sleep 5
+grep -q "^$n " "$DS/users" || exit 1; echo "uid=$(grep "^$n " "$DS/users" | cut -d" " -f2)($n)"'
+out=$(VENDORUSER_TIMEOUT_S=1 A arm-x --runner sam); rc=$?
+check "$rc/$(ls "$SD")" "1/" "a home whose owner's lookup does not answer stops the run, never skipped: no sudoers rule after it (round 2)"
+has "$out" "FAIL   deny arm-x stopped: \`id slow\` did not answer in 1 s" "  …saying which lookup"
+hasnt "$out" "deny entry on $U/sam" "  …and no home is judged past it"
+
 FENCE_PY="$B/../../regatta/hooks/fence.py"
 if [ -f "$FENCE_PY" ]; then
   check "$(python3 -c "import re,sys; f=open(sys.argv[1]).read(); s=open(sys.argv[2]).read(); print(sorted(eval(re.search(r'^BUILDER_USERS = (.*)$', f, re.M).group(1))) == sorted(re.search(r'^BUILDER_USERS=\"(.*)\"', s, re.M).group(1).split()))" "$FENCE_PY" "$B/council-arm-user")" "True" \

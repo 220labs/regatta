@@ -381,11 +381,9 @@ def _codex_terminal(ctx, where, path, name, req):
             fence = cx.fence_bounded(path, box.temp)
         except cx.FenceStalled as e:
             ctx.fail(str(e), 1)
-        cmd = [cx._bin(), "--approve-for-me", "-C", path] + fence
-        if mark:
-            for f in cx.APPS_OFF:
-                cmd += ["--disable", f]
-            cmd += ["-c", "mcp_servers={}"]
+        cmd = [cx._bin()] + cx.use_argv("build") + ["-C", path] + fence
+        if mark:   # the build column of the core's one Codex table (fence.CODEX_FEATURES)
+            cmd += cx.off_argv("build") + ["-c", "mcp_servers={}"]
         if req.get("model"):
             cmd += ["-m", req["model"]]
         if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
