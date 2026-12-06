@@ -723,7 +723,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual([p["part"] for p in parts], ["%d/%d" % (i + 1, len(parts)) for i in range(len(parts))])
         check_job = text[text.index("\n  check:\n"):text.index("\n  carry:\n")]
         names = re.findall(r"\n      - name: nightly ([^\n]+)\n", check_job)
-        self.assertEqual(len(names), 21)
+        self.assertEqual(len(names), 22)
         self.assertEqual(names[-1], "macos-share")
         for name in names[:-1]:
             self.assertEqual(sum(" %s " % name in p["suites"] for p in parts), 1, name)
@@ -803,7 +803,7 @@ class Workflow(unittest.TestCase):
         chain = canonical[2].split(" && ")
         steps = re.findall(r"      - name: nightly ([^\n]+)\n        if: ([^\n]+)\n        run: \|\n          ([^\n]+)", text)
         self.assertEqual([s[2] for s in steps], chain)
-        self.assertEqual(len(steps), 20)
+        self.assertEqual(len(steps), 21)
         # each step's name is the suite it runs, so a card's "Failed: wharf" means wharf's suite
         named = {"marketplace": "claude plugin validate --strict .", "regatta": "bash modules/regatta/tests/check.sh",
                  "regatta-classes": "bash modules/regatta/tests/classes.sh", "todo-md": "python3 modules/wharf/bin/todo-md lint .",

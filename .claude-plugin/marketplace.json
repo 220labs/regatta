@@ -81,6 +81,11 @@
       "description": "One book of accounts and contacts for every comms rig, with the caller and send rules that decide what goes out, drafts or refuses."
     },
     {
+      "name": "gmail-rig",
+      "source": "./modules/gmail-rig",
+      "description": "Gmail sign-in and credential custody over Google's loopback OAuth2 flow with PKCE, one custodian per account on comms' shared book and rules."
+    },
+    {
       "name": "imessage-rig",
       "source": "./modules/imessage-rig",
       "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac."

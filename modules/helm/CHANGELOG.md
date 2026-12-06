@@ -31,6 +31,8 @@
   counts live runs only. A typed `helm backlog publish` between passes builds with the last pass's lift while it is
   under two hours old. Every guard is unchanged; a sounding stays Sextant's road.
 - `stalls.py` (issue loop S13): `S3` (`max lifetime`) retries via `ACTIONS` (`"S3": "retry"`, carrying `owner` and `cut.limit` when present) so the tick retries lifetime ends and closes escalated S3 issues on proof as it closes `S1` run-gone issues; a run the cap cut after a closing line or with open asks is still raised, never retried.
+- `main_check_cases.py` counts `nightly gmail-rig` in `check.yml`'s nightly step list (`comms` S5).
+
 - The stall judge raises no queued-on-a-cooling-login card for an entry that only prefers its login (`--login-prefer`,
   account-drain S3): a preference walks on at fire time.
 
