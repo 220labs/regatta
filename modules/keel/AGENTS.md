@@ -62,6 +62,11 @@ Read `README.md` first: it is the chart. For an agent:
   suffix-only fallback: no records list makes even a Markdown doc beside code. prose: these are cross-reader contracts.
   The derived summary and stamped header use `keel_derive`, so a blank verdict alone cannot keep them proposed.
   Code spans share soft-line continuations, never a heading or another option's list item.
+- A pick-any card uses `item_pick_of` for saved answers: a second set parser would lose S2's closed tails and
+  labelled relays. Only the first option run is interactive; later runs are context, or their duplicate letters
+  could produce a set S2 refuses. A title's note goes after `.dq-h`, never inside its grid. The decision suite
+  covers the reader seam, later runs and the note's real merge; browser cases cover both widths and all themes.
+  prose: the reader's classification and a header grid's layout depend on the supplied item and DOM.
 - Reel extraction preserves explicit Markdown targets exactly. Only bare URLs lose prose punctuation:
   a period, comma or semicolon can be part of a signed query. Exercise both page rendering roads.
 - A stood item's build record is its last unfenced reply: `> **Applied.** Built on B.` (a marked set uses

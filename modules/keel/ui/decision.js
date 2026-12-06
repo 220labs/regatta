@@ -2,11 +2,11 @@
    (docs/helm-council-2026-11-01/fable/r6/decision.js) on keel's own markup, served by decision_js() as window.KDC.
    The Course page's form owns the answers: each decision's hidden `#ans-D<n>` box is what Save, Copy and the
    draft read, as before S8. This file owns what the owner sees and presses:
-   - one answer per question: a letter, or the owner's own words in the last row, never both — picking a letter
-     empties the words, typing words unpicks the letter at once (the council's round 6b);
+   - one answer per question: a letter, a marked set, or words; words replacing a pick offer to become a note
+     beside it, only on the owner's tap (keel-answer-shapes S3, D1-D);
    - the guard: a one-way pick (tier irreversible or held) waits for its confirm, inline, Return again or the
      button; R takes only a plain pick (never a conditional, reopened, unmarked or absent one); Accept all takes
-     every one-letter, unconditional `Reversible: yes` pick, then offers the irreversible ones behind one confirm
+     every one-letter or one-set, unconditional `Reversible: yes` pick, then offers the irreversible ones behind one confirm
      (actions D1, answered C); a held or the owner's own is never taken in bulk;
    - the keys: ↓ ↑ walk the visual rows of a question's buttons to the nearest by x, and only from the last row
      (or the first) on to the next question; ← → across a row and on in reading order, the words last; J K
@@ -17,13 +17,19 @@
 (function () {
   'use strict';
   var KDC = window.KDC = {};
+  /* a words edit's prior pick, per question element: never a DOM attribute, which helm's redraw strips between
+     keystrokes (its reconcile drops every attribute the new markup lacks), so a typed letter never becomes it */
+  var KEPT = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function keptOf(s) { return KEPT ? KEPT.get(s) : s._kdcKept; }
+  function keep(s, v) { if (KEPT) { if (v === undefined) KEPT.delete(s); else KEPT.set(s, v); } else s._kdcKept = v; }
+  KDC.kept = keptOf;
   var REC_TAKEN = /^=\s*recommended(?:\s*\(accept all\))?$/i;
   KDC.ACCEPT_ALL = '= recommended (accept all)';
   KDC.MODES = ['ask', 'auto', 'dnd', 'yolo'];
   KDC.TAKES = { ask: [], auto: ['safe'], dnd: ['safe', 'irreversible'], yolo: ['safe', 'irreversible', 'held'] };
   /* plain yolo as keel's yolo() runs it: an unmarked pick taken too, and nothing at all while an open decision is
      reopened, conditional or has no pick (all or nothing: the run stops, writing none) */
-  KDC.YOLO_STOPS = ['reopened', 'conditional', 'no pick'];
+  KDC.YOLO_STOPS = ['reopened', 'conditional', 'no pick', 'no set'];
   KDC.MODE_SAYS = { ask: 'nothing answers but you', auto: 'takes the safe picks (helm\'s default mode)', dnd: 'takes safe and irreversible picks; holds money, deletion, publish, a third party',
                     yolo: 'takes every plain pick, unmarked ones too; while one is reopened, conditional or has no pick, takes nothing' };
   /* a page of several docs (helm's board, helm-ui S11) gives each question an id of its own (`data-id`) and its number
@@ -50,12 +56,79 @@
     return /^[A-Z]$/.test(v) && letters(s).indexOf(v) >= 0 ? v : null;
   };
   KDC.oneWay = function (s) { return s.dataset.tier === 'irreversible' || s.dataset.tier === 'held'; };
+  /* A decision marked `Pick: any` takes a set. Its box holds the letters in listed order
+     (`A + C`), `none` for the empty set, or the recommendation's marker; anything else is the owner's own words. */
+  function multi(s) { return s.dataset.pick === 'any'; }
+  function recSet(s) { var r = s.dataset.rec || ''; return r === 'none' ? [] : r ? r.split(/\s*\+\s*/) : null; }
+  function noneBtn(s) { return s.querySelector('button.opt[data-none]'); }
+  /* a typed set's letters (upper case, as written) or [] for "none", by S2's walk; null for anything else. `(A) + (C)`,
+     `A + C___` and `a, c` before a tab stay words, as S2 reads them; keel's bare page holds the same walk (bareSet) */
+  function readSet(t) {
+    if (/\uFEFF/.test(t || '')) return null;   // whitespace to JS, a character to S2's Python: never a set
+    t = (t || '').trim();
+    if (/^none(?:\s+of\s+(?:them|these|the\s+above))?[ .!]*$/i.test(t)) return [];
+    var L = /[*_]{0,2}([A-Za-z])[*_]{0,2}(?![\w'’]|-\w)/y, S = /\s*(?:,\s*and\b|,|\+|&|\band\b)\s*/iy, C = /[*_)\]]*/y;
+    var i = /^[\s(\[*_]*/.exec(t)[0].length, p = [], e;
+    for (;;) {
+      L.lastIndex = i; var m = L.exec(t); if (!m) return null;
+      p.push(m[1]); e = L.lastIndex; S.lastIndex = e;
+      var j = S.exec(t), n = null; if (j) { L.lastIndex = S.lastIndex; n = L.exec(t); }
+      // S2's pronoun break: an `I` before a lower-case word or an apostrophe ends the run, unless a capital follows its joiner
+      if (m[1] === 'I' && !(n && /[A-Z]/.test(n[1])) && /^[*_]*(?:\s+[a-z]|['’])/.test(t.slice(m.index + m[0].search(/[A-Za-z]/) + 1))) return null;
+      if (!n) break;
+      i = S.lastIndex;
+    }
+    C.lastIndex = e; C.exec(t);
+    return /^[ .!]*$/.test(t.slice(C.lastIndex)) ? p.map(function (x) { return x.toUpperCase(); }) : null;
+  }
+  KDC.chosenSet = function (s, v) {
+    var raw = v || '';   // readSet judges the text untrimmed: JS trims what S2 keeps (U+FEFF)
+    v = raw.trim();
+    if (!v) return null;
+    if (REC_TAKEN.test(v)) return recSet(s);
+    // S2 read the initial answer's full grammar; do not reinterpret its relays or closed tails here.
+    if (v === s.dataset.answer) return s.dataset.set ? (s.dataset.set === 'none' ? [] : s.dataset.set.split(' + ')) : null;
+    // S2's closed forms, no wider: the text walked as S2's _set_lead walks it (SET_OPEN_RE, SET_LETTER_RE with its
+    // lookahead, SET_SEP_RE, SET_CLOSE_RE), then only spaces, full stops and `!`; "none of these" too
+    var parts = readSet(raw), all = letters(s);
+    if (!parts || !parts.every(function (p, i) { return all.indexOf(p) >= 0 && parts.indexOf(p) === i; })) return null;
+    return all.filter(function (l) { return parts.indexOf(l) >= 0; });
+  };
+  /* a pick the box holds, as words for a person: `B`, `A + C`, `none of them` */
+  function pickWords(s, v) {
+    if (multi(s)) { var set = KDC.chosenSet(s, v); return set === null ? '' : set.length ? set.join(' + ') : 'none of them'; }
+    return KDC.chosen(s, v) || '';
+  }
 
   /* the page as the box says: the picked row, the words row, answered */
   KDC.sync = function (s) {
     var v = box(s).value, c = KDC.chosen(s, v), w = words(s), mine = !c && !REC_TAKEN.test(v.trim()) ? v : '';
+    if (multi(s)) {
+      var set = KDC.chosenSet(s, v);
+      mine = set === null && !REC_TAKEN.test(v.trim()) ? v : '';
+      Array.prototype.forEach.call(s.querySelectorAll('button.opt[data-letter]'), function (b) {
+        var on = !!set && set.indexOf(b.dataset.letter) >= 0; b.classList.toggle('pick', on); });
+      var nb = noneBtn(s), none = !!set && !set.length;
+      if (nb) nb.classList.toggle('pick', none);
+      Array.prototype.forEach.call(s.querySelectorAll('button.opt.chk'), function (b) {
+        var label = b.classList.contains('pick') ? 'Ticked' : 'Not ticked', mark = b.querySelector('.box');
+        if (mark) { mark.title = label; mark.querySelector('.sr').textContent = label; }
+      });
+    } else
     Array.prototype.forEach.call(s.querySelectorAll('button.opt[data-letter]'), function (b) { b.classList.toggle('pick', b.dataset.letter === c); });
-    if (w && document.activeElement !== w && w.value !== mine) w.value = mine;
+    var kp = s.querySelector('.keep');
+    if (kp) {   // the words took a pick's place: offer to keep both, the words as a note
+      var kept = keptOf(s) || '';
+      kp.hidden = !(kept && mine.trim());
+      if (!kp.hidden) kp.innerHTML = '<span>Your words replaced <b>' + esc(pickWords(s, kept) || kept) + '</b>.</span>' +
+        '<button type="button" class="btn sm go" data-act="keepnote">Keep ' + esc(pickWords(s, kept) || kept) + ' — save the words as a note</button>';
+    }
+    if (w && document.activeElement !== w) {
+      if (w.value !== mine) w.value = mine;
+      // the words edit ended on a pick (a letter or set typed, then the row let go): forget the pick it replaced, so a
+      // later edit offers, and its clearing restores, the pick on screen, never an older one
+      if (!mine.trim() && v.trim() && keptOf(s) !== undefined) keep(s);
+    }
     if (w) w.closest('.opt').classList.toggle('pick', !!mine.trim());
     s.classList.toggle('answered', !!v.trim());
     var p = KDC.pending;
@@ -63,9 +136,17 @@
   };
   KDC.syncAll = function () { KDC.items().forEach(KDC.sync); applyMode(); };
 
-  function confirmHTML(s, l) {
-    var tier = s.dataset.tier, cls = s.dataset.cls, word = tier + (cls ? ' · ' + cls : ''), t = l ? optText(s, l) : '';
-    var what = l ? 'You chose ' + l + ' — “' + esc(t.slice(0, 90)) + (t.length > 90 ? '…' : '') + '”.' : 'You chose the recommendation.';
+  function confirmHTML(s, l, rec) {
+    var tier = s.dataset.tier, cls = s.dataset.cls, word = tier + (cls ? ' · ' + cls : ''), t = l && l !== 'none' ? optText(s, l) : '';
+    var what = l === 'none' ? 'You chose none of them.' : l ? 'You chose ' + l + ' — “' + esc(t.slice(0, 90)) + (t.length > 90 ? '…' : '') + '”.' : 'You chose the recommendation.';
+    if (multi(s)) {   // say what the tap does: a tick of a ticked row takes it away
+      var now = KDC.chosenSet(s, box(s).value), off = !!now && (l === 'none' ? !now.length : now.indexOf(l) >= 0);
+      // Take and R write the recommendation whatever the boxes hold: say that, never a tick (the build review's round 2)
+      what = (rec || !l ? 'You take the recommendation: ' + esc(pickWords(s, '= recommended') || s.dataset.rec || 'as written') :
+        (off ? 'You untick ' : 'You tick ') +
+        (l === 'none' ? '“None of these”' : l + (t ? ' — “' + esc(t.slice(0, 90)) + (t.length > 90 ? '…' : '') + '”' : ''))) +
+        '. Asked once: after this, tick and untick freely.';
+    }
     return '<div class="cw"><b>' + esc(word.charAt(0).toUpperCase() + word.slice(1)) + '.</b> ' +
       (tier === 'held' ? 'A mode short of yolo holds this pick (' + esc(cls) + '). ' : 'The doc marks this decision one-way: a revert does not undo it. ') + what +
       '</div><div class="btns"><button type="button" class="btn sm" data-act="cancel">Cancel <span class="k">esc</span></button>' +
@@ -74,20 +155,34 @@
   /* a letter (or null for the recommendation's marker) into the box; a one-way pick asks first */
   KDC.pick = function (s, l, how) {
     how = how || {};
+    if (multi(s) && !how.rec && l !== 'none' && letters(s).indexOf(l) < 0) return 'refused';
+    if (multi(s) && s.dataset.confirmed) how.confirmed = true;   // a one-way pick-any asks once, not per tick
     if (KDC.oneWay(s) && !how.confirmed) {
       var was = KDC.pending && KDC.pending.id !== s.dataset.id ? sec(KDC.pending.id) : null;
       KDC.pending = { id: s.dataset.id, letter: l, rec: !!how.rec };
       if (was) KDC.sync(was);   // one confirm on the page: the decision asked before lets its box go
       if (s.classList.contains('folded')) { unfolded[s.dataset.id] = 1; applyMode(); }   // a confirm is never asked out of sight
-      s.querySelector('.confirm').innerHTML = confirmHTML(s, l);
+      s.querySelector('.confirm').innerHTML = confirmHTML(s, l, !!how.rec);
       KDC.sync(s); return 'confirm';
     }
     KDC.pending = null;
+    keep(s);
+    if (multi(s)) s.dataset.confirmed = '1';
+    if (multi(s) && !how.rec) {   // a tick toggles its letter; none clears the letters, and unticks itself
+      var set = KDC.chosenSet(s, box(s).value), cur = set || [], was = set !== null && !set.length, next;
+      if (l === 'none') next = was ? null : [];
+      else { next = cur.slice(); var at = next.indexOf(l); if (at >= 0) next.splice(at, 1); else next.push(l);
+             next = letters(s).filter(function (x) { return next.indexOf(x) >= 0; }); if (!next.length) next = null; }
+      box(s).value = next === null ? '' : next.length ? next.join(' + ') : 'none';
+      if (words(s)) words(s).value = '';
+      KDC.sync(s); cfg.changed();
+      return 'ticked';
+    }
     box(s).value = how.rec ? '= recommended' : l;
     if (words(s)) words(s).value = '';
     KDC.sync(s); cfg.changed();
     if (window.FX && window.FX.light) setTimeout(function () { window.FX.light(s.querySelector('.opt.pick')); }, 20);
-    return 'picked';
+    return multi(s) ? 'ticked' : 'picked';
   };
   KDC.confirm = function () {
     var p = KDC.pending; if (!p) return null;
@@ -111,7 +206,21 @@
   };
   KDC.free = function (s) {   // the words row: typed words are the answer at once, and the letter goes
     var w = words(s); if (!w) return;
-    unfolded[s.dataset.id] = 1; KDC.pending = null; box(s).value = w.value; KDC.sync(s); cfg.changed();
+    var v = box(s).value;
+    // Presence marks a words edit even when it began without a pick; later keystrokes cannot become its prior pick.
+    if (keptOf(s) === undefined) keep(s, pickWords(s, v) ? v.trim() : '');
+    unfolded[s.dataset.id] = 1; KDC.pending = null;
+    if (!w.value.trim()) { box(s).value = keptOf(s); keep(s); }   // words deleted: restore the pick or the empty state
+    else box(s).value = w.value;
+    KDC.sync(s); cfg.changed();
+  };
+  /* the words, kept as a note under the decision; the pick they replaced, back in the box */
+  KDC.keepNote = function (s) {
+    var w = words(s), kept = keptOf(s); if (!w || !kept) return;
+    // Save the words first: a host with no note adapter cannot silently discard them.
+    if (!cfg.note || cfg.note(s, w.value) === false) return;
+    w.value = ''; box(s).value = kept; keep(s);
+    KDC.sync(s); cfg.changed();
   };
 
   /* Accept all: the safe one-letter picks at once; the irreversible ones behind one confirm; done() saves */
@@ -126,7 +235,7 @@
     safe.forEach(function (s) { box(s).value = KDC.ACCEPT_ALL; KDC.sync(s); });
     if (safe.length) cfg.changed();
     var ta = $('takeall'), took = 'Took ' + safe.length + ' safe pick' + (safe.length === 1 ? '' : 's') + '.';
-    var note = left ? took + ' ' + left + ' left for you: held, the owner\'s own (conditional, unmarked, reopened), or a pick that is not one letter.' : '';
+    var note = left ? took + ' ' + left + ' left for you: held, the owner\'s own (conditional, unmarked, reopened), or with no recommendation that is one letter or one set.' : '';
     if (!irr.length || !ta) { done(safe.length, note); return safe.length; }
     ta.innerHTML = '<span class="tw">' + took + ' <b>Also the ' + irr.length + ' irreversible?</b> ' + irr.map(function (s) {
       var t = optText(s, s.dataset.rec); return esc(nm(s)) + ' → ' + esc(s.dataset.rec) + (t ? ': ' + esc(t.slice(0, 60)) + (t.length > 60 ? '…' : '') : ''); }).join(' · ') +
@@ -137,7 +246,7 @@
   };
   KDC.takeIrr = function (yes) {
     var q = KDC._irr; if (!q) return; KDC._irr = null; $('takeall').hidden = true;
-    if (yes) { q.list.forEach(function (id) { var s = sec(id); if (!box(s).value.trim()) { box(s).value = KDC.ACCEPT_ALL; KDC.sync(s); } }); cfg.changed(); }
+    if (yes) { q.list.forEach(function (id) { var s = sec(id); if (!box(s).value.trim()) { box(s).value = KDC.ACCEPT_ALL; if (multi(s)) s.dataset.confirmed = '1'; KDC.sync(s); } }); cfg.changed(); }
     q.done(q.n + (yes ? q.list.length : 0), yes ? q.note : (q.note ? q.note + ' ' : '') + 'Not now: ' + q.list.length + ' irreversible left.');
   };
 
@@ -177,9 +286,9 @@
   /* ── keys: the board's controller, on this page's decisions ── */
   var K = KDC.K = { i: -1, kopt: null };
   K.cur = function () { return KDC.items().filter(vis)[K.i] || null; };
-  K.buttons = function (s) { return Array.prototype.slice.call(s.querySelectorAll('button.opt[data-letter], .opt.free')).filter(vis); };
-  K.keyOf = function (b) { return b.classList.contains('free') ? 'free' : b.dataset.letter; };
-  K.btn = function (s, k) { return k === 'free' ? s.querySelector('.opt.free') : k == null ? null : s.querySelector('button.opt[data-letter="' + k + '"]'); };
+  K.buttons = function (s) { return Array.prototype.slice.call(s.querySelectorAll('button.opt[data-letter], button.opt[data-none], .opt.free')).filter(vis); };
+  K.keyOf = function (b) { return b.classList.contains('free') ? 'free' : b.dataset.none ? 'none' : b.dataset.letter; };
+  K.btn = function (s, k) { return k === 'free' ? s.querySelector('.opt.free') : k === 'none' ? noneBtn(s) : k == null ? null : s.querySelector('button.opt[data-letter="' + k + '"]'); };
   /* the buttons grouped into the rows the eye sees: a new row wherever a button starts lower */
   K.rows = function (s) {
     var rows = [];
@@ -276,7 +385,7 @@
   K.choose = function (s, k) {
     if (k === 'free') { var w = words(s); if (w) { w.closest('.opt').classList.add('open'); w.focus(); } return; }
     K.focus(s, k, false);
-    if (KDC.pick(s, k) === 'picked') K.advance(s);
+    if (KDC.pick(s, k) === 'picked') K.advance(s);   // a tick (pick any) stays on its question: more may follow
   };
   K.handle = function (e) {
     var t = e.target, t0 = (e.composedPath && e.composedPath()[0]) || t, mod = e.metaKey || e.ctrlKey, k = e.key;
@@ -293,7 +402,7 @@
     var nb = t && t.closest && t !== document.body ? t.closest('button, a, summary, [role="button"]') : null;   // a summary: a step card's fold (keel-requirements S1)
     if (nb && (k === 'Enter' || k === ' ')) {
       var host = nb.closest('.dq[data-item]');
-      if (!(host && nb.matches('button.opt[data-letter], .opt.free') && k === 'Enter')) return;   // any other control keeps its own keys
+      if (!(host && nb.matches('button.opt[data-letter], button.opt[data-none], .opt.free') && k === 'Enter')) return;   // any other control keeps its own keys
       e.preventDefault(); K.i = KDC.items().filter(vis).indexOf(host);
       if (KDC.pending && KDC.pending.id === host.dataset.id) { if (KDC.confirm() === 'picked') K.advance(host); return; }
       K.choose(host, K.keyOf(nb)); return;
@@ -314,7 +423,11 @@
       if (K.kopt == null) { K.focus(s, s.dataset.rec && K.btn(s, s.dataset.rec) ? s.dataset.rec : K.order(s)[0]); return; }
       K.choose(s, K.kopt); return;
     }
-    if ((k === 'r' || k === 'R') && !e.shiftKey) { e.preventDefault(); K.focus(s, s.dataset.rec || null, false); if (KDC.takeRec(s) === 'picked') K.advance(s); return; }
+    if ((k === 'r' || k === 'R') && !e.shiftKey) {
+      e.preventDefault(); var rec = s.dataset.rec || null;
+      K.focus(s, multi(s) && rec && rec !== 'none' ? recSet(s)[0] : rec, false);
+      if (KDC.takeRec(s) === 'picked') K.advance(s); return;
+    }
     if (/^[a-fA-F]$/.test(k) && !e.shiftKey) {
       var l = k.toUpperCase();
       if (letters(s).indexOf(l) >= 0) { e.preventDefault(); K.choose(s, l); }
@@ -324,8 +437,9 @@
   /* clicks: an option picks (a one-way one asks), the words row opens, the confirm's and Accept all's buttons answer */
   KDC.click = function (b) {
     var s = b.closest('.dq[data-item]'); if (!s) return;
-    if (KDC.pending && KDC.pending.id === s.dataset.id && KDC.pending.letter === b.dataset.letter) { KDC.confirm(); return; }
-    K.focus(s, b.dataset.letter, false); KDC.pick(s, b.dataset.letter);
+    var l = b.dataset.none ? 'none' : b.dataset.letter;
+    if (KDC.pending && KDC.pending.id === s.dataset.id && KDC.pending.letter === l) { KDC.confirm(); return; }
+    K.focus(s, l, false); KDC.pick(s, l);
   };
   function onClick(e) {
     if (e.target.closest && e.target.closest('video, audio')) return;   // a player keeps focus even with an option ringed
@@ -340,6 +454,8 @@
       if (act === 'cancel') { KDC.cancel(); return; }
       if (act === 'unfold' && s) { unfolded[s.dataset.id] = 1; applyMode(); K.focus(s, null, false); return; }
       if (act === 'takeirr' || act === 'notnow') { KDC.takeIrr(act === 'takeirr'); return; }
+      if (act === 'note' && s) { if (cfg.note) cfg.note(s, ''); return; }
+      if (act === 'keepnote' && s) { KDC.keepNote(s); return; }
     }
     if (!s) return;
     var f = e.target.closest('.opt.free');
@@ -357,6 +473,14 @@
     }
     KDC.items().forEach(function (s) {
       var w = words(s);
+      // Progressive note controls keep unmarked decision_html unchanged (R2); hosts opt in with cfg.note.
+      if (w && cfg.note && !s.querySelector('.keep')) {
+        var keep = document.createElement('div'); keep.className = 'keep'; keep.hidden = true;
+        s.querySelector('.dq-f').insertAdjacentElement('beforebegin', keep);
+        var note = document.createElement('button'); note.type = 'button'; note.className = 'btn ghost sm';
+        note.dataset.act = 'note'; note.title = 'A note on this decision, your pick stays: saved under its question, or in Open feedback, marked with it, when it has none'; note.textContent = '✎ Note';
+        s.querySelector('.dq-f').appendChild(note);
+      }
       if (w) w.addEventListener('input', function () { KDC.free(s); });
     });
     document.addEventListener('keydown', K.handle);
@@ -367,7 +491,7 @@
     document.addEventListener('pointerdown', function () { lastPointer = Date.now(); }, true);
     document.addEventListener('focusin', function (e) {
       if (Date.now() - lastPointer < 400 || !e.target.closest) return;
-      var b = e.target.closest('.dq button.opt[data-letter], .dq .opt.free'), s = b && b.closest('.dq[data-item]');
+      var b = e.target.closest('.dq button.opt[data-letter], .dq button.opt[data-none], .dq .opt.free'), s = b && b.closest('.dq[data-item]');
       if (!s || (K.cur() === s && K.kopt === K.keyOf(b))) return;
       K.focus(s, K.keyOf(b), false);
     });

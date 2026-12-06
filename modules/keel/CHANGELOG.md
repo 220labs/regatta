@@ -28,6 +28,20 @@
   the override the hail is read only (HAIL_TEXT's `elsewhere`) and takes nothing, and a Save stays on the page, as the
   run on the other host may be writing the branch; only a run elsewhere is overridden, never a request or a stop, nor
   a queued, unseen or unknown run, which waits for a later pass as before (the landing reviews).
+- A page drops ui/'s CSS comments as it inlines a file, so a no-diagram page stays under keel.sh's 200 KB bound
+  with pick-any's boxes added (keel.sh's fixture: 189,163 bytes, from main's 190,703).
+
+- Clearing your words restores the pick they replaced (on pick-one cards too), or leaves an unanswered decision
+  unanswered; a note on the decision itself goes under its question paragraph, or to Open feedback when the heading
+  holds no question text.
+
+- The Course page renders `Pick: any` decisions as boxes with an explicit “None of these” row. Ticks write sets
+  in listed order, keep the question focused and confirm a one-way decision once. Ticked state has a text name.
+  Typing over a pick offers to keep it and save the words as a separate note (never lines added under a note that
+  holds text, nor an option-shaped line: the words then stay the answer). The shared controller holds the set
+  behaviour; helm's board draws the boxes in S5. Accept all and the mode preview follow recommended sets, including
+  none. Page format 23 (main took 22; 20 and 21 unused).
+
 - Stood records count every final quote, including an undated quote beginning with the owner's name.
   Origin's answers resolve against origin's recommendation, options and pick mode while records stay local.
 

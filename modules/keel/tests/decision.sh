@@ -348,7 +348,7 @@ print(" | ".join(out))
 PY
 )" "True True | True True | True True | 3 1" "an empty row keeps its id on the page, ids in page order, and the trade-offs table folds past a cost table above it"
 has "$T/trade.html" 'var tro = t.closest(".opt .tro[data-at]"), ob = tro && tro.closest("button.opt");' "a tap on a folded row's cells notes it only on the option already picked; elsewhere it picks"
-has "$T/trade.html" 'if (tro && main.contains(tro) && ob && ob.classList.contains("pick")) {' "…the gate reads the option's pick"
+has "$T/trade.html" 'if (tro && main.contains(tro) && ob && ob.classList.contains("pick") && !ob.closest('\''.dq[data-pick="any"]'\'')) {' "…the gate reads the option's pick, with pick-any cells left to toggle"
 has "$T/trade.html" 's.querySelectorAll("button.opt[data-letter]").forEach(function(x){ x.classList.toggle("pick", x === b); });' "…and a page without the component moves the pick with its box, so the gate reads the answer there too"
 has "$T/trade.html" 'else if (el.closest("button.opt")) { var g = el.closest(".opts"); g.parentNode.insertBefore(box, g.nextSibling); }' "…and its note box goes under the options, never inside a button"
 printf '{"items": {"D1": "B", "D3": "A"}, "feedback": ""}' > "$T/trade.json"
@@ -618,6 +618,232 @@ has "$T/code.html" '<code>regatta check</code></pre>' "fenced source renders ins
 has "$T/code.html" '<span class="ot">keep <code>regatta check</code>' "inline source renders inside an option"
 has "$T/code.html" '.dq code, .dq pre { color: var(--ink); background: var(--wash); }' "source carries a text/surface pair independent of the selected row"
 
+echo "pick-any: the renderer and S2's reader"
+python3 - "$B/keel" "$T" <<'PY' || fails=$((fails+1))
+import json, re, sys
+from html.parser import HTMLParser
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+loader = SourceFileLoader("any_page", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = m
+loader.exec_module(m)
+t = Path(sys.argv[2])
+def item(n, mark="", rec="B", rev="yes", answer="", trade=True):
+    rows = "\n  | | Gets | Outcome when |\n  | --- | --- | --- |\n" + "".join(
+        "  | %s | one suite | tonight |\n" % l for l in "ABCD") if trade else ""
+    return ("- **D%d — Which suites?**\n" % n + "".join("  - %s — suite %s\n" % (l, l) for l in "ABCD")
+            + rows + "\n" + ("  Pick: %s\n" % mark if mark else "") + "  Reversible: %s\n\n" % rev
+            + "  ➤ Recommended: %s\n\n  ➤ Answer:\n" % rec + ("  %s\n" % answer if answer else "") + "\n")
+
+text = "# Answer shapes\n\n" + item(1) + item(2, "any", "A + C") + item(3, "any", "none", "no", trade=False) + item(4)
+# A missing set stops yolo for its whole doc; a separate fixture keeps it out of the ordinary mode cases.
+(t / "any.md").write_text(text)
+(t / "any.html").write_text(m.build(text, "any.md", draw=False))
+bad = "# No recommended set\n\n" + item(1, "any", "author leaves it to you") + item(2, "any", "A + C")
+(t / "no-set.html").write_text(m.build(bad, "no-set.md", draw=False))
+
+class Rows(HTMLParser):
+    def __init__(self, markup):
+        super().__init__()
+        self.buttons, self.picked, self.flags, self.boxes = [], [], [], 0
+        self.feed(markup)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "button" and "opt" in a.get("class", "").split():
+            letter = a.get("data-letter", "none")
+            self.buttons.append(letter)
+            if "pick" in a.get("class", "").split(): self.picked.append(letter)
+            if "rec" in a.get("class", "").split(): self.flags.append(letter)
+        if a.get("class") == "box": self.boxes += 1
+
+for answer in ("", "C + A", "a, c", "A and C, please", "none of these", "= recommended",
+               "= recommended (accept all)", "Relayed from helper (chat, 2026-12-04): A + C — session s-1",
+               "A + A", "AC", "A + C but only after testing"):
+    lines, items, _ = m.parse(item(2, "any", "A + C", answer=answer))
+    it = items[0]
+    ctx = {"lines": lines, "anchors": {}}
+    markup = m.decision_html(it, ctx)
+    rows = Rows(markup)
+    cls, value = m.item_pick_of(it)
+    expected = ["A", "C"] if cls == "recommended" else ["none"] if value == "none" else m.set_letters(value) if cls == "set" else []
+    assert rows.picked == expected, (answer, rows.picked, expected)
+    assert rows.buttons == list("ABCD") + ["none"] and rows.boxes == 5
+    assert rows.flags == ["A", "C"]
+    assert 'title="Ticked"' in markup if expected else 'title="Ticked"' not in markup
+    assert 'data-none="1" data-letter' not in markup
+    assert ctx["note_at"][it["id"]] is None and "note_at" not in it and it["start"] not in ctx["anchors"]   # title-only: no body note
+print("  ok   full S2 grammar renders as classified: sets, none, markers and relays; refusals stay words")
+later = item(2, "any", "A + C").replace("  Pick: any", "  If A needs details:\n  - A — a detail\n  - B — another detail\n\n  Pick: any")
+lines, items, _ = m.parse(later)
+assert len(m.option_runs(m.item_option_lines(items[0], lines))) == 2   # a real second run, or the case cannot fail
+assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).buttons == list("ABCD") + ["none"]
+errs, _ = m.lint(later, strict=True)
+assert not [e for e in errs if "disagree" in e], errs
+print("  ok   a later option run is context: it cannot duplicate letters or add an unlisted set member")
+assert m.PAGE_FMT == 23
+lines, items, _ = m.parse(item(3, "any", "none", answer="= recommended"))
+assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).flags == ["none"]
+# A title-only decision's note goes to Open feedback through real merge, as before S3, and the pick stays.
+out, rep = m.merge(text, {"items": {"D4": "B"}, "comments": [{"at": m.parse(text)[1][3]["start"],
+    "quote": "- **D4 — Which suites?**", "text": "keep a failed run for 90"}], "feedback": ""})
+assert m.parse(out)[1][3]["answer"] == "B" and not rep["reopened"] and rep["notes_to_feedback"] == 1
+assert out.index("keep a failed run for 90") > out.index("## Open feedback")
+# A wrapped question takes its note under its last line, whole; the page names that line.
+wrapped = item(1).replace("- **D1 — Which suites?**\n", "- **D1 — Which suites?** The question runs on a line\n  that wraps here.\n")
+lines, items, _ = m.parse(wrapped)
+page = m.build(wrapped, "w.md", draw=False)
+data = json.loads(re.search(r"<script>window\.MEMO = (.*?);</script>", page, re.S).group(1).replace("<\\/", "</"))
+assert data["items"][0]["noteAt"] == items[0]["start"] + 1 and data["items"][0]["noteDoc"], data["items"][0]
+out, rep = m.merge(wrapped, {"items": {}, "comments": [{"at": items[0]["start"] + 1, "quote": "that wraps here.",
+    "text": "a title note"}], "feedback": ""})
+assert "runs on a line\n  that wraps here.\n\n  **" in out and rep["notes"] == 1, out
+# A mark written after the Recommended line is read by S2 and drawn nowhere.
+late = item(2, "", "A + C").replace("  ➤ Recommended: A + C\n", "  ➤ Recommended: A + C\n\n  Pick: any\n")
+lines, items, _ = m.parse(late)
+assert items[0]["pick_mode"] == "any" and "Pick: any" not in m.decision_html(items[0], {"lines": lines, "anchors": {}})
+# A reason after the recommended set shows on the card, as a pick-one's does; the bare set leaves it to the flags.
+for rec_, shown in (("A + C — both cheap, D later", True), ("A + C", False), ("none: nothing pays", True)):
+    lines, items, _ = m.parse(item(2, "any", rec_))
+    out_ = m.decision_html(items[0], {"lines": lines, "anchors": {}})
+    assert ("Recommended:" in out_) is shown and (not shown or rec_.split(" ", 3)[-1] in out_), (rec_, shown)
+print("  ok   format 23; none recommended is flagged; a note under a context-free decision preserves its answer on Save")
+PY
+
+echo "pick-any: controller state in Node (no layout)"
+if command -v node >/dev/null 2>&1; then
+  node - "$U/decision.js" "$B/keel" <<'JS' || fails=$((fails+1))
+const assert = require('assert'), fs = require('fs'), vm = require('vm');
+const ids = {}, cards = [], notes = [];
+function classes() {
+  const values = new Set();
+  return {contains: x => values.has(x), add: x => values.add(x), remove: x => values.delete(x),
+    toggle(x, on) { if (on) values.add(x); else values.delete(x); }};
+}
+function card(id, pick, rec, tier) {
+  const s = {dataset: {id, pick, rec, tier, shape: 'new', cls: ''}, classList: classes()};
+  const wrow = {classList: classes()}, w = {value: '', addEventListener() {}, closest: () => wrow};
+  const keep = {hidden: true, innerHTML: ''}, confirm = {innerHTML: ''};
+  const rows = ['A', 'B', 'C', 'none'].map(l => {
+    const text = {textContent: ''}, mark = {title: '', querySelector: () => text};
+    return {dataset: l === 'none' ? {none: '1'} : {letter: l}, classList: classes(),
+      querySelector: sel => sel === '.box' ? mark : null};
+  });
+  s.querySelectorAll = sel => sel === 'button.opt.chk' ? rows : sel === 'button.opt[data-letter]' ? rows.slice(0, 3) : [];
+  s.querySelector = sel => sel === '.keep' ? keep : sel === '.confirm' ? confirm : sel === 'button.opt[data-none]' ? rows[3] :
+    sel.endsWith(' .ot') ? {textContent: 'an option'} : null;
+  s._rows = rows; s._keep = keep;
+  ids['card-' + id] = s; ids['ans-' + id] = {value: ''}; ids['free-' + id] = w; cards.push(s);
+  return s;
+}
+const a = card('D1', 'any', 'A + C', 'safe'), b = card('D2', 'any', 'none', 'irreversible'), c = card('D3', '', 'B', 'safe');
+const context = {window: {}, document: {activeElement: null, getElementById: id => ids[id],
+  querySelectorAll: sel => sel === '.dq[data-item]' ? cards : [], addEventListener() {}},
+  localStorage: {getItem: () => null}, setTimeout() {}, innerHeight: 900};
+vm.createContext(context); vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
+const k = context.window.KDC, value = s => ids['ans-' + s.dataset.id].value;
+k.init({note: (s, text) => {notes.push([s.dataset.id, text]); return true;}});
+for (const pick of ['', 'any']) {
+  const s = card(pick === 'any' ? 'D101' : 'D100', pick, 'B', 'safe'), w = ids['free-' + s.dataset.id];
+  context.document.activeElement = w;
+  for (const phrase of ['Actually defer this', 'A different approach']) {
+    for (let i = 1; i <= phrase.length; i++) {
+      w.value = phrase.slice(0, i); k.free(s);
+    }
+    w.value = ''; k.free(s);
+    assert.equal(value(s), '', pick + ': clearing stays unanswered');
+    assert.equal(s.classList.contains('answered'), false, pick + ': answered class cleared');
+    assert.equal(s._keep.hidden, true, pick + ': no note offer without a prior pick');
+  }
+}
+context.document.activeElement = null;
+console.log('  ok   incremental typing then clearing without a prior pick stays unanswered, pick-one and pick-any');
+assert.equal(k.pick(a, 'C'), 'ticked'); k.pick(a, 'A'); assert.equal(value(a), 'A + C');
+k.pick(a, 'A'); assert.equal(value(a), 'C'); k.pick(a, 'C'); assert.equal(value(a), '');
+k.pick(a, 'none'); assert.equal(value(a), 'none'); assert(a._rows[3].classList.contains('pick'));
+assert.equal(a._rows[3].querySelector('.box').title, 'Ticked'); k.pick(a, 'none'); assert.equal(value(a), '');
+assert.equal(k.takeRec(a), 'ticked'); assert.equal(value(a), '= recommended');
+k.pick(a, 'B'); assert.equal(value(a), 'A + B + C');
+assert.equal(k.chosenSet(a, 'A + A'), null); assert.equal(k.chosenSet(a, 'A + Z'), null);
+assert.equal(k.chosenSet(a, 'A AND C').join(' + '), 'A + C'); assert.equal(k.chosenSet(a, 'a, c').join(' + '), 'A + C');
+for (const v of ['none of them', 'None of these', 'none.']) assert.equal(k.chosenSet(a, v).length, 0, v);
+assert.equal(k.chosenSet(a, 'A + C.').join(' + '), 'A + C'); assert.equal(k.chosenSet(a, '*A* + C').join(' + '), 'A + C');
+assert.equal(k.chosenSet(a, '(A + C)').join(' + '), 'A + C');
+for (const v of ['(A) + (C)', 'A) + C', '***A*** + C', 'A + ___C', '___A___', 'A + C___', 'a\n.', 'a, c\t.']) assert.equal(k.chosenSet(a, v), null, JSON.stringify(v));   // S2 reads none
+assert.equal(k.chosenSet(a, '***A***').join(' + '), 'A'); assert.equal(k.chosenSet(a, 'a, c!').join(' + '), 'A + C');
+a.dataset.answer = '(A) + (C)'; a.dataset.set = ''; assert.equal(k.chosenSet(a, '(A) + (C)'), null);   // S2's no-set word stands
+// the bare page's reader, as keel's page JS holds it
+const bareSet = new Function(fs.readFileSync(process.argv[3], "utf8").match(/function bareSet\(t, all\) \{.*\}/)[0] + '; return bareSet;')();
+assert.deepEqual(bareSet('A + C.'), ['A', 'C']); assert.deepEqual(bareSet('*A* + C'), ['A', 'C']); assert.deepEqual(bareSet('(A + C)'), ['A', 'C']);
+assert.deepEqual(bareSet('none of these'), []); assert.equal(bareSet('(A) + (C)'), null); assert.equal(bareSet('defer it'), null);
+for (const v of ['___A___', 'A + C___', 'a\n.']) assert.equal(bareSet(v), null, JSON.stringify(v));
+for (const v of ['I and c', 'a, I and c', "I'd say A", '\uFEFFA + C', 'A\uFEFF+ C', 'none\uFEFF']) assert.equal(bareSet(v), null, JSON.stringify(v));   // S2: none
+assert.deepEqual(bareSet('I and C'), ['I', 'C']); assert.deepEqual(bareSet('C and I.'), ['C', 'I']);
+for (const v of ['\uFEFFA + C', 'A + C\uFEFF', '\uFEFFnone']) assert.equal(k.chosenSet(a, v), null, JSON.stringify(v));
+assert.equal(bareSet('A + D', ['A', 'B', 'C']), null); assert.equal(bareSet('A + A', ['A', 'B', 'C']), null); assert.deepEqual(bareSet('C + A', ['A', 'B', 'C']), ['C', 'A']);
+// …and its tap, the page's own fallback KDC (no decision.js): a typed set keeps every letter it names
+const bareSrc = fs.readFileSync(process.argv[3], "utf8"), bareAt = bareSrc.indexOf('var KDC = window.KDC || {');
+const bareKDC = new Function('$', 'REC_TAKEN', 'bareSet', 'changed', 'window',
+  bareSrc.slice(bareAt, bareSrc.indexOf('done(0); } };', bareAt) + 'done(0); } };'.length) + '; return KDC;')(
+  id => ids[id], /^=\s*recommended(?:\s*\(accept all\))?$/i, bareSet, () => {}, {confirm: () => true});
+const bare = card('D6', 'any', 'A + C', 'safe');
+const tap = l => { const r = bare._rows.find(x => (l === 'none' ? x.dataset.none : x.dataset.letter === l)); r.closest = () => bare; bareKDC.click(r); return value(bare); };
+for (const [typed, l, want] of [['A + C.', 'B', 'A + B + C'], ['*A* + C', 'B', 'A + B + C'], ['(A + C)', 'B', 'A + B + C'],
+    ['none of these', 'none', ''], ['A + C', 'C', 'A'], ['A + D', 'B', 'B'], ['(A) + (C)', 'B', 'B']]) {
+  ids['ans-D6'].value = typed; assert.equal(tap(l), want, typed + ' then ' + l);
+}
+assert.equal(bare._rows[1].classList.contains('pick'), true); assert.equal(bare._rows[1].querySelector('.box').title, 'Ticked');
+// the page's note adapter (keel's page JS, given to KDC.init): ✎ Note focuses; Keep's words open a note of their own, never
+// lines under a note that holds text (merge drops them once its first line is placed) nor an option-shaped line
+const noteAt = bareSrc.indexOf('note: function(s, text){'), noteEnd = bareSrc.indexOf('changed(); return true; } });', noteAt) + 'changed(); return true; }'.length;
+const made = [], flashed = [], focused = [], nts = {};
+const adapter = new Function('notes', 'noteKey', 'openNote', 'flash', 'changed', 'return ' + bareSrc.slice(noteAt + 'note: '.length, noteEnd))(
+  nts, (at, row) => at + '|' + row, (el, text) => { nts['4|'] = {ta: {value: text, focus() { focused.push(1); }}}; made.push(text); },
+  (t) => flashed.push(t), () => {});
+const here = {getAttribute: n => n === 'data-at' ? '4' : null}, ncard = {dataset: {id: 'D9'}, querySelector: () => here};
+assert.equal(adapter(ncard, ''), true); assert.deepEqual(made, ['']);
+assert.equal(adapter(ncard, 'my words'), true); assert.equal(nts['4|'].ta.value, 'my words');
+assert.equal(adapter(ncard, 'more words'), false); assert.equal(nts['4|'].ta.value, 'my words'); assert(/has a note already/.test(flashed.pop()));
+assert.equal(adapter(ncard, ''), true); assert.equal(focused.length, 2);
+delete nts['4|']; assert.equal(adapter(ncard, 'Neither, but A:\n- A — too slow\n- B — too costly'), false); assert(/shaped like an option/.test(flashed.pop()));
+assert.equal(made.length, 1);
+a.dataset.answer = 'A and C, please'; a.dataset.set = 'A + C';
+assert.equal(Array.from(k.chosenSet(a, a.dataset.answer)).join(' + '), 'A + C');
+assert.equal(k.pick(b, 'A'), 'confirm'); assert.equal(value(b), '');
+assert.equal(k.confirm(), 'ticked'); k.pick(b, 'C'); assert.equal(value(b), 'A + C'); assert.equal(k.pending, null);
+assert.equal(k.takeRec(b), 'ticked'); k.pick(b, 'none'); assert.equal(value(b), '');
+k.pick(c, 'B'); const w = ids['free-D3']; context.document.activeElement = w; w.value = 'A'; k.free(c); w.value = 'A caveat'; k.free(c);
+assert.equal(k.kept(c), 'B'); assert.equal(c.dataset.kept, undefined); assert.equal(value(c), 'A caveat'); assert.equal(c._keep.hidden, false);
+k.keepNote(c); assert.equal(value(c), 'B'); assert.deepEqual(notes.pop(), ['D3', 'A caveat']);
+w.value = 'another caveat'; k.free(c); w.value = ''; k.free(c); assert.equal(value(c), 'B');
+k.takeRec(a); const aw = ids['free-D1']; aw.value = 'a set note'; k.free(a); k.keepNote(a);
+assert.equal(value(a), '= recommended'); assert.deepEqual(notes.pop(), ['D1', 'a set note']);
+w.value = 'must remain'; k.free(c); k.init({note: null}); k.keepNote(c); assert.equal(value(c), 'must remain');
+// a words edit that ended on a typed pick forgets the pick it replaced: a later edit cleared restores the pick on screen
+const f = card('D7', '', 'B', 'safe'), fw = ids['free-D7']; k.pick(f, 'B');
+context.document.activeElement = fw; fw.value = 'A'; k.free(f); assert.equal(value(f), 'A'); assert.equal(k.kept(f), 'B');
+context.document.activeElement = null; k.syncAll(); assert.equal(k.kept(f), undefined); assert.equal(fw.value, '');
+context.document.activeElement = fw; fw.value = 'x'; k.free(f); assert.equal(k.kept(f), 'A'); fw.value = ''; k.free(f); assert.equal(value(f), 'A');
+const g = card('D8', 'any', 'A + C', 'safe'), gw = ids['free-D8']; k.pick(g, 'A');
+gw.value = 'A + C'; k.free(g); context.document.activeElement = null; k.syncAll();
+context.document.activeElement = gw; gw.value = 'y'; k.free(g); gw.value = ''; k.free(g); assert.equal(value(g), 'A + C');
+context.document.activeElement = null;
+// a one-way card's confirm says what the press does: Take writes the recommendation, a tick of a ticked row unticks it
+const e = card('D5', 'any', 'B', 'irreversible'); ids['ans-D5'].value = 'A + B';
+assert.equal(k.takeRec(e), 'confirm'); assert(/You take the recommendation: B\b/.test(e.querySelector('.confirm').innerHTML), e.querySelector('.confirm').innerHTML);
+k.cancel(); assert.equal(k.pick(e, 'A'), 'confirm'); assert(/You untick A\b/.test(e.querySelector('.confirm').innerHTML));
+k.cancel(); assert.equal(k.pick(e, 'C'), 'confirm'); assert(/You tick C\b/.test(e.querySelector('.confirm').innerHTML)); k.cancel();
+const d = card('D4', 'any', '', 'yours'); d.dataset.cls = 'no set';
+assert(k.yoloStopped()); assert.equal(k.takes(a, 'yolo'), false); assert.equal(k.takeRec(d), 'refused');
+console.log('  ok   real controller: canonical sets, None, spoken state, confirm once, notes preserve words, no-set stop');
+JS
+else
+  echo "  skip the controller state: no node"
+fi
+
 # run <name> <probe js>: the page with a probe that writes its log into <pre id="probe">, at 1440 wide (RUN_W), read back.
 # The probed copy is run-<name>.html, never <name>.html: `run trade … "$T/trade.html"` once wrote the contrast probe into
 # the very page the later runs load, so the note case ran it too and read its leftover "A" (tradeoffs-red, 2026-11-09).
@@ -629,6 +855,20 @@ probe = "<script>addEventListener('load',function(){var log=[],$=function(i){ret
         "});</script>"
 open(sys.argv[2], "w").write(h + probe)
 PY
+  if [ "${RUN_W:-1440}" -lt 500 ]; then
+    mv "$T/run-$1.html" "$T/run-$1-inner.html"
+    python3 - "$T/run-$1-inner.html" "$T/run-$1.html" "$RUN_W" <<'PY'
+import sys
+from pathlib import Path
+inner, outer, width = sys.argv[1:]
+p = Path(inner)
+p.write_text(p.read_text() + '''<script>new MutationObserver(function(){var p=document.getElementById('probe');
+if(p)parent.postMessage({probe:p.textContent},'*');}).observe(document.body,{childList:true,subtree:true});</script>''')
+Path(outer).write_text('''<!doctype html><body style="margin:0"><iframe src="%s" style="width:%spx;height:1800px;border:0"></iframe>
+<script>addEventListener('message',function(e){if(!e.data||!e.data.probe)return;var p=document.getElementById('probe')||document.createElement('pre');
+p.id='probe';p.textContent=e.data.probe;document.body.appendChild(p);});</script></body>''' % (p.as_uri(), width))
+PY
+  fi
   local ud="$T/ud-$1" end=$((SECONDS + 90)) cp
   "$CHROME" --headless=new --disable-gpu --no-first-run --use-mock-keychain --user-data-dir="$ud" --virtual-time-budget=6000 \
     --window-size="${RUN_W:-1440}",1800 --dump-dom "file://$T/run-$1.html" 2>/dev/null > "$T/run-$1.dom" & cp=$!
@@ -636,9 +876,93 @@ PY
   kill "$cp" 2>/dev/null; sleep 0.3; kill -0 "$cp" 2>/dev/null && kill -KILL "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
   sed -n 's/.*<pre id="probe">\([^<]*\)<.*/\1/p' "$T/run-$1.dom"
 }
+# A Mac's Chrome only, as course.sh's browser cases: a Linux Chrome may exit before a page loads (sandboxes, AppArmor).
 if [ "$(uname -s)" != Darwin ] || [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
   echo "  skip the keys in Chrome: no headless Chrome on this Mac, or not a Mac"
 else
+  echo "pick-any: the prototype's 21 clicks, wide and a true phone frame, in all three themes"
+  ANY='var errors=[],n=0,extra=0;
+    var ok=function(pass,name){n++;if(!pass)errors.push(name);};
+    var more=function(pass,name){extra++;if(!pass)errors.push(name);};
+    var card=function(i){return $("card-D"+i);},v=function(i){return $("ans-D"+i).value;};
+    var button=function(i,l){return card(i).querySelector(l==="none"?"button[data-none]":"button[data-letter="+l+"]");};
+    var tap=function(i,l){button(i,l).querySelector(".ot").click();};
+    var picked=function(i){return Array.from(card(i).querySelectorAll("button.opt.pick[data-letter]")).map(function(b){return b.dataset.letter;}).join(" + ");};
+    [1,2].forEach(function(i){
+      var w=$("free-D"+i);w.focus();
+      ["Actually defer this","A different approach"].forEach(function(phrase){
+        for(var n=1;n<=phrase.length;n++){w.value=phrase.slice(0,n);w.dispatchEvent(new Event("input",{bubbles:true}));}
+        w.value="";w.dispatchEvent(new Event("input",{bubbles:true}));
+        more(v(i)===""&&!card(i).classList.contains("answered")&&!card(i).querySelector("button.opt.pick")&&card(i).querySelector(".keep").hidden,"D"+i+" clears text without selecting an intermediate letter");
+      });w.blur();
+    });
+    tap(1,"B");ok(v(1)==="B","D1 B");
+    tap(1,"C");ok(v(1)==="C","D1 C replaces B");
+    tap(2,"C");tap(2,"A");ok(v(2)==="A + C","listed order");
+    tap(2,"B");ok(v(2)==="A + B + C","add B");
+    tap(2,"B");ok(v(2)==="A + C","untick B");
+    button(2,"A").querySelector(".tro .trv").click();ok(v(2)==="C"&&!card(2).querySelector(".note"),"ticked cells untick, no note");
+    button(2,"A").querySelector(".tro .trv").click();ok(v(2)==="A + C"&&!card(2).querySelector(".note"),"cells tick again");
+    tap(2,"none");ok(v(2)==="none"&&picked(2)==="","None clears letters");
+    tap(2,"D");ok(v(2)==="D"&&!button(2,"none").classList.contains("pick"),"D clears None");
+    tap(2,"D");ok(v(2)===""&&!card(2).classList.contains("answered"),"last untick is unanswered");
+    $("take-D2").click();ok(v(2)==="= recommended"&&picked(2)==="A + C","Take flags whole set");
+    tap(2,"B");ok(v(2)==="A + B + C","tick after Take");
+    tap(3,"A");ok(v(3)===""&&card(3).classList.contains("confirming"),"one-way asks before first tick");
+    card(3).querySelector("[data-act=confirm]").click();ok(v(3)==="A","one-way confirms");
+    tap(3,"C");ok(v(3)==="A + C"&&!card(3).classList.contains("confirming"),"second tick asks no second confirm");
+    tap(4,"B");ok(v(4)==="B","pick before words");
+    var w=$("free-D4");w.focus();w.value="but keep a failed run for 90";w.dispatchEvent(new Event("input",{bubbles:true}));
+    ok(v(4)===w.value&&!card(4).querySelector(".keep").hidden,"words replace pick and offer a note");
+    card(4).querySelector("[data-act=keepnote]").click();ok(v(4)==="B"&&card(4).querySelector(".note textarea").value==="but keep a failed run for 90","Keep restores pick, words in note");
+    button(1,"C").querySelector(".tro .trv").click();ok(v(1)==="C"&&card(1).querySelectorAll(".note").length===1,"pick-one cells still note");
+    ok(card(2).querySelectorAll("button[data-letter]").length===4&&!button(2,"none").hasAttribute("data-letter"),"None is no option letter");
+    var prefix="ar"+"ia-";
+    ok(!Array.from(document.querySelectorAll("*")).some(function(e){return e.getAttributeNames().some(function(a){return a.indexOf(prefix)===0;});}),"no forbidden attributes");
+    more(button(2,"A").querySelector(".box .sr").textContent==="Ticked"&&button(2,"D").querySelector(".box .sr").textContent==="Not ticked","state in words");
+    tap(2,"none");tap(2,"none");more(v(2)==="","None unticks itself");
+    tap(2,"C");tap(2,"A");w=$("free-D2");w.focus();w.value="explain this set";w.dispatchEvent(new Event("input",{bubbles:true}));
+    card(2).querySelector("[data-act=keepnote]").click();more(v(2)==="A + C"&&card(2).querySelector(".note textarea").value==="explain this set","set with a note");
+    tap(4,"B");w=$("free-D4");w.focus();w.value="A";w.dispatchEvent(new Event("input",{bubbles:true}));w.value="A caveat";w.dispatchEvent(new Event("input",{bubbles:true}));
+    w.value="";w.dispatchEvent(new Event("input",{bubbles:true}));more(v(4)==="B","deleting words restores original pick");w.blur();
+    $("take-D3").click();tap(3,"none");more(v(3)===""&&!card(3).classList.contains("confirming"),"Take None then untick, confirmed once");
+    KDC.K.focus(card(2),"C",false);button(2,"C").focus();
+    var key=function(k){document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:k,bubbles:true,cancelable:true}));};
+    key("Enter");more(v(2)==="A","Return toggles focused row");
+    KDC.K.focus(card(2),"none",false);button(2,"none").focus();key("Enter");more(v(2)==="none","Return picks None");
+    $("save").click();setTimeout(function(){
+      var draft=JSON.parse(localStorage.getItem("memo-form:"+MEMO.slug));
+      more(draft.items.D2==="none"&&draft.items.D4==="B"&&draft.comments.some(function(c){return c.text==="explain this set";}),"Save draft carries set and notes separately");
+      more(KDC.K.cur()===card(2),"tick keeps the question focus");
+      more(document.documentElement.scrollWidth<=innerWidth+1,"no sideways overflow");
+      more(innerWidth===390||innerWidth===1280,"actual viewport width");
+      var p=document.createElement("pre");p.id="probe";p.textContent=errors.length?"FAIL "+errors.join("; "):n+" clicks; "+extra+" extra checks passed";document.body.appendChild(p);
+    },300);'
+  for theme in light dark night; do
+    python3 - "$T/any.html" "$T/any-$theme.html" "$theme" <<'PY'
+import sys
+from pathlib import Path
+page = Path(sys.argv[1]).read_text()
+theme = "document.documentElement.dataset.theme='%s';" % ("dark" if sys.argv[3] == "night" else sys.argv[3])
+if sys.argv[3] == "night": theme += "document.documentElement.dataset.night='';"
+Path(sys.argv[2]).write_text(page + "<script>" + theme + "</script>")
+PY
+    for width in 1280 390; do
+      out=$(RUN_W="$width" run "any-$theme-$width" "$ANY" "$T/any-$theme.html")
+      check "$out" "21 clicks; 15 extra checks passed" "pick-any at $width px, $theme: sets, None, confirmation, keyboard, note, Save and spoken state"
+    done
+  done
+  out=$(run any-modes 'var s=$("card-D2"),irr=$("card-D3"),folded=function(i){return $("card-D"+i).classList.contains("folded");};
+    ["auto","dnd","yolo"].forEach(function(m){KDC.setMode(m);log.push(m+":"+folded(2)+","+folded(3));});KDC.setMode("ask");
+    $("acceptall").click();log.push($("ans-D2").value+":"+s.querySelectorAll("button.opt.pick").length);
+    $("takeall").querySelector("[data-act=takeirr]").click();log.push($("ans-D3").value+":"+irr.querySelector("button[data-none]").classList.contains("pick"));
+    irr.querySelector("button[data-letter=A]").click();log.push($("ans-D3").value+":"+irr.classList.contains("confirming"));
+    var p=document.createElement("pre");p.id="probe";p.textContent=log.join(" | ");document.body.appendChild(p);' "$T/any.html")
+  check "$out" 'auto:true,false | dnd:true,true | yolo:true,true | = recommended (accept all):2 | = recommended (accept all):true | A:false' "modes and Accept all take recommended sets and none, the one-way bulk confirm only once"
+  out=$(run no-set 'KDC.setMode("yolo");var s=$("card-D1"),p=document.createElement("pre");p.id="probe";
+    p.textContent=KDC.yoloStopped()+":"+document.querySelectorAll(".dq.folded").length+":"+KDC.takeRec(s);document.body.appendChild(p);' "$T/no-set.html")
+  check "$out" 'true:0:refused' "no recommended set: yolo stops the doc and Take refuses"
+
   echo "code contrast, in Chrome"
   # Each read finishes the page's transitions first: .opt fades its background in (transition: background var(--fast))
   # while its text colour flips at once, so a read in the same tick met a picked row's flag-ink text on the list's

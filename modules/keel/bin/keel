@@ -2315,6 +2315,8 @@ def option_errors(it, lines, warnings=None):
             LINK_SURFACE.update(was)
         expected = [o[0] for opts, _ in runs.values() for o in opts]
         primary = [o[0] for o in next(iter(runs.values()), ([], 0))[0]]
+        if it.get("pick_mode") == "any" and it["options"]:
+            expected = primary   # a pick-any card draws later runs as context lines, never buttons (decision_html)
         if rendered.letters != expected or primary != [o[0] for o in it["options"]]:
             errors.append("%s (line %d): parsed options and drawn buttons disagree (options %s; buttons %s)"
                           % (it["id"], it["start"] + 1, ", ".join(expected) or "none",
@@ -8038,10 +8040,21 @@ def ui_asset(name):
         raise Stop("foundation file %s will not read (%s)" % (name, getattr(e, "strerror", None) or e))
 
 
+# CSS comments stay in ui/ (the reasoning lives there) and leave the page: about 12.7 KB of a no-diagram page's
+# 200 KB bound in keel.sh, which pick-any's boxes (keel-answer-shapes S3) pushed past it. A comment-shaped text inside
+# a CSS string would be cut too; ui/'s CSS holds none, and keel.sh's "comments leave the page" case reads every file.
+CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+
+
+def ui_css(name):
+    """A foundation CSS file as a page inlines it: its comments dropped."""
+    return CSS_COMMENT_RE.sub("", ui_asset(name))
+
+
 def foundation_css(layer=None):
     """tokens.css and fx.css; with `layer`, inside `@layer <layer>` so a page's own unlayered CSS wins every rule both
     set (the Course page's until S9), its @property lifted out ahead of the layer."""
-    css = ui_asset("tokens.css") + "\n" + ui_asset("fx.css")
+    css = ui_css("tokens.css") + "\n" + ui_css("fx.css")
     if layer:
         props = re.findall(r"@property [^{]+\{[^}]*\}", css)
         for p in props:
@@ -8080,7 +8093,7 @@ REC_TAKEN_RE = re.compile(r"^=\s*recommended(?:\s*\(accept all\))?$", re.I)
 
 
 def decision_css():
-    return ui_asset("decision.css").replace("</", "<\\/")
+    return ui_css("decision.css").replace("</", "<\\/")
 
 
 def decision_js():
@@ -8089,7 +8102,7 @@ def decision_js():
 
 def plan_css():
     """ui/plan.css: the Action plan's step cards (keel-requirements S1), on the foundation's tokens only."""
-    return ui_asset("plan.css").replace("</", "<\\/")
+    return ui_css("plan.css").replace("</", "<\\/")
 
 
 def decision_tier(it, lines, physical=None):
@@ -8212,6 +8225,15 @@ def decision_html(it, ctx):
     a = ans.strip()
     picked = (rl if REC_TAKEN_RE.match(a) else a if re.fullmatch(r"[A-Z]", a) and a in dict(it["options"]) else "") if a else ""
     mine = ans if not picks else ("" if picked or REC_TAKEN_RE.match(a) else ans)
+    # S2 owns the grammar: render its reading, including closed tails and labelled relays.
+    multi = bool(new and it.get("pick_mode") == "any" and it["options"])
+    rs = rec_set(it) if multi else None
+    pset = None
+    if multi:
+        picked = ""
+        pick_cls, value = item_pick_of(it)
+        pset = rs if pick_cls == "recommended" else set_letters(value) if pick_cls == "set" else None
+        mine = "" if (pset is not None or REC_TAKEN_RE.match(a)) else ans
     flag = '<span class="recflag" role="img" title="recommended" data-art="flag"></span>'
     bare = ctx.get("bare")   # the page goes without decision.js: the answer box itself is the field, no words row
     free = "" if bare else ('<div class="opt free%s%s" role="button" tabindex="0" title="Your own words, instead of a letter"><span class="kcw">'
@@ -8262,6 +8284,31 @@ def decision_html(it, ctx):
 
     def group(opts):   # the words row goes into the last group drawn (WORDS_AT), filled in once all are
         rows = []
+        if multi and drawn:
+            # S2 reads only the first run as choices; later runs are context, never extra set members.
+            return '<ul>%s</ul>' % "".join('<li>%s — %s</li>' % (l, t) for l, t in opts)
+        if multi and not drawn:
+            for letter, text in opts:
+                on = pset is not None and letter in pset
+                rows.append('<button type="button" class="opt chk%s%s%s" data-letter="%s"><span class="kcw">'
+                            '<span class="kc">%s</span>%s</span><span class="ot">%s</span><span class="box" role="img" '
+                            'title="%s"><span class="sr">%s</span></span>%s</button>'
+                            % (" rec" if rs and letter in rs else "", " pick" if on else "", " traded" if letter in trade else "",
+                               letter, letter, flag if rs and letter in rs else "", text,
+                               "Ticked" if on else "Not ticked", "Ticked" if on else "Not ticked", tro(letter)))
+            none_on, none_rec = pset is not None and not pset, rs is not None and not rs
+            rows.append('<button type="button" class="opt chk none%s%s" data-none="1" title="Take none of them">'
+                        '<span class="kcw"><span class="kc">∅</span>%s</span><span class="ot">None of these</span>'
+                        '<span class="box" role="img" title="%s"><span class="sr">%s</span></span></button>'
+                        % (" rec" if none_rec else "", " pick" if none_on else "", flag if none_rec else "",
+                           "Ticked" if none_on else "Not ticked", "Ticked" if none_on else "Not ticked"))
+            rows.append("\x00WORDS\x00")
+            drawn.append(1)
+            plain_ = [html.unescape(re.sub(r"<[^>]+>", "", t)) for _, t in opts]
+            short = len(opts) >= 3 and max(len(t) for t in plain_) <= 44 and not trade
+            return '<div class="opts%s" role="group" title="Options for %s: tick any"%s>%s</div>' % (
+                " grid" if short else "", i, ' style="--cols:%d"' % (2 if len(opts) == 4 else min(3, len(opts))) if short else "",
+                "".join(rows))
         # the trade-offs rows are the first run's, the options parse read: a second run ("If A, then which: - A — …")
         # is another question, and never shows them (the third landing review)
         fold = not drawn
@@ -8279,7 +8326,19 @@ def decision_html(it, ctx):
             "".join(rows))
     # the older pre-filled shape keeps its options as anchored lines (notes, spacesheep comments), never picks; one
     # with nothing pre-filled draws them as picks (choice_open)
-    body = reel_html(it, lines) + card_body(it, src, ctx, pick=group if picks else False)
+    if multi:
+        # S2 reads the mark anywhere before the Answer line, after ➤ Recommended too: blank it wherever the card draws
+        fence, stop = fenced(lines), it["answer_line"] if it["answer_line"] is not None else it["end"]
+        mid_at = it["rec_end"] if it["rec_end"] is not None else stop
+        src = [("" if ((it["start"] < k < it["body_end"] or mid_at <= k < stop) and not fence[k] and PICK_MARK_RE.match(l))
+                else l) for k, l in enumerate(src)]
+    card = card_body(it, src, ctx, pick=group if picks else False)
+    # A note on the decision itself goes under its question paragraph's last line, the anchor render_md gave it, so a
+    # wrapped question is never split; a heading with no question text has no such line, and its note goes to Open
+    # feedback, as before S3 (the build review: a note inside the body reads as the author's text to parse and tiers).
+    at_ = re.match(r'\s*<[a-z0-9]+\b[^>]*?\bdata-at="(\d+)"', card) if it["inline"] else None
+    ctx.setdefault("note_at", {})[it["id"]] = int(at_.group(1)) if at_ else None   # ctx, never the item: readers digest items
+    body = reel_html(it, lines) + card
     mid = between(it, src)
     mid = render_md(mid, it["rec_end"], 0, ctx, pick=group if picks else False) if any(l.strip() for l in mid) else ""
     if drawn:
@@ -8296,6 +8355,11 @@ def decision_html(it, ctx):
         cond = '<span>Recommended: %s <em>— conditional, so no mode takes it</em></span>' % rec_html(it)
     elif new and not rec:
         cond = "<span>No recommended pick <em>— the author left it to you</em></span>"
+    elif multi and rs is not None:
+        # the flags on the boxes say the set; a reason after it (REC_SET_END_RE's tail) still shows, as a pick-one's does
+        n_ = SET_NONE_RE.match(rec)
+        end_ = n_.end() if n_ else (_set_lead(rec) or ((), len(rec)))[1]
+        cond = "<span>Recommended: %s</span>" % rec_html(it) if re.search(r"\w", rec[end_:]) else ""
     elif new and rec != rl:
         cond = "<span>Recommended: %s</span>" % rec_html(it)
     if cond:
@@ -8304,21 +8368,28 @@ def decision_html(it, ctx):
         cls = "no pick"   # the card's words only (R's refusal, the badge): decision_tier's `pre-filled` stays the modes'
     word = tier + (" · " + cls if cls else "")
     what = html.escape(plain(dict(it["options"]).get(rl, rec)), quote=False)
+    if multi and rs is not None:
+        what = html.escape(" + ".join(rs) if rs else "none of them", quote=False)
+    # The controller adds the note controls: unmarked decision_html stays byte-identical (R2).
     foot = ('<span class="chip" id="chip-%s">open</span>' % i + ("" if bare or tier == "yours" else '<button type="button" class="btn ghost sm" id="take-%s" '
             'title="Take the recommendation (R)">Take the recommendation <span class="k">R</span></button>' % i) if picks else
             '<span class="chip" id="chip-%s">recommendation</span><button type="button" class="btn ghost sm" id="reset-%s" hidden>'
             'Back to the recommendation</button>' % (i, i))
     return (
         '<section class="dq t-%(tier)s%(ans)s" id="card-%(id)s" data-id="%(id)s" data-item data-shape="%(shape)s" data-tier="%(tier)s" '
-        'data-cls="%(cls)s" data-rec="%(rl)s"%(ss)s>'
-        '<header class="dq-h"><span class="dq-n">%(id)s</span><h3 class="dq-t">%(title)s</h3><span class="dq-m">%(reo)s'
+        'data-cls="%(cls)s" data-rec="%(rl)s"%(any)s%(ss)s>'
+        '<header class="dq-h"><span class="dq-n">%(id)s</span><h3 class="dq-t">%(title)s</h3><span class="dq-m">%(reo)s%(anychip)s'
         '<span class="tier %(tier)s" title="%(says)s"><span class="tb" data-buoy="%(tier)s"></span>%(word)s</span></span></header>'
         '<div class="dq-ctx body">%(body)s</div>%(cond)s%(mid)s%(free)s'
         '%(confirm)s<footer class="dq-f">%(foot)s%(hint)s</footer>'
         '<textarea id="ans-%(id)s" rows="2"%(hid)s>%(val)s</textarea>%(fold)s'
         '</section>' % {
             "tier": tier, "ans": " answered" if a else "", "id": i, "shape": it["shape"], "cls": html.escape(cls, quote=True),
-            "rl": rl, "ss": ' data-ss-id="%s"' % i if "ss" in ctx else "", "title": inline(it["title"]),
+            "rl": (" + ".join(rs) or "none") if (multi and rs is not None) else rl,
+            "any": (' data-pick="any" data-answer="%s" data-set="%s"' % (
+                html.escape(a, quote=True), set_text(pset) if pset is not None else "")) if multi else "",
+            "anychip": '<span class="pickany" title="Tick any of the options, or none">pick any</span>' if multi else "",
+            "ss": ' data-ss-id="%s"' % i if "ss" in ctx else "", "title": inline(it["title"]),
             "reo": '<span class="reopened">reopened</span>' if cls == "reopened" else "",
             "says": html.escape(DECISION_TIER_SAYS["unmarked" if cls == "unmarked" else tier] + (" (%s)" % cls if cls else ""), quote=True), "word": html.escape(word, quote=False),
             "body": body, "cond": cond, "mid": ('<div class="body">%s</div>' % mid) if mid else "",
@@ -8329,7 +8400,7 @@ def decision_html(it, ctx):
             "confirm": "" if bare else '<div class="confirm %s"></div>' % tier,
             "hint": "" if bare or not picks else (
                 '<span class="hint"><span class="kc">↑</span><span class="kc">↓</span><span class="kc">←</span>'
-                '<span class="kc">→</span> move · <span class="kc">⏎</span> choose' + (' · <span class="kc">R</span> recommended' if new else '')
+                '<span class="kc">→</span> move · <span class="kc">⏎</span> %s' % ("tick" if multi else "choose") + (' · <span class="kc">R</span> recommended' if new else '')
                 + '</span>'),
             "fold": "" if bare or not new else (
                 '<button type="button" class="fold" data-act="unfold" title="Open it to answer it yourself"><span class="dq-n">%s</span>'
@@ -8793,6 +8864,7 @@ JS = r"""
     box.appendChild(h); box.appendChild(ta);
     if (el.tagName === "TR") { var t = el.closest(".tbl"); t.parentNode.insertBefore(box, t.nextSibling); }
     else if (el.tagName === "LI") el.appendChild(box);
+    else if (el.classList.contains("dq-t")) el.closest(".dq-h").insertAdjacentElement("afterend", box);
     else if (el.closest("button.opt")) { var g = el.closest(".opts"); g.parentNode.insertBefore(box, g.nextSibling); }
     else el.parentNode.insertBefore(box, el.nextSibling);
     for (var d = box.parentNode && box.parentNode.closest && box.parentNode.closest("details"); d; d = d.parentNode && d.parentNode.closest ? d.parentNode.closest("details") : null) d.open = true;   // a note inside a folded step card shows
@@ -8821,7 +8893,31 @@ JS = r"""
   var REC_TAKEN = /^=\s*recommended(?:\s*\(accept all\))?$/i;  // the two markers, never "= recommended, but…"
   // a page without the component (decision_js would not read) draws no Take and no Accept all, whose guard lives
   // there; an option tapped is its letter in the visible box, as before S8, and Save works
+  // the bare page's reading of a typed set, KDC.chosenSet's walk (S2's, its pronoun break and its whitespace): null for
+  // words, an unlisted or repeated
+  // letter included (`A + D` stays the owner's words, never `A` with D dropped by the next tap)
+  function bareSet(t, all) { if (/\uFEFF/.test(t || "")) return null; t = (t || "").trim(); if (/^none(?:\s+of\s+(?:them|these|the\s+above))?[ .!]*$/i.test(t)) return []; var L = /[*_]{0,2}([A-Za-z])[*_]{0,2}(?![\w'’]|-\w)/y, S = /\s*(?:,\s*and\b|,|\+|&|\band\b)\s*/iy, C = /[*_)\]]*/y, i = /^[\s(\[*_]*/.exec(t)[0].length, p = [], e, m; for (;;) { L.lastIndex = i; m = L.exec(t); if (!m) return null; p.push(m[1].toUpperCase()); e = L.lastIndex; S.lastIndex = e; var j = S.exec(t), n = null; if (j) { L.lastIndex = S.lastIndex; n = L.exec(t); } if (m[1] === "I" && !(n && /[A-Z]/.test(n[1])) && /^[*_]*(?:\s+[a-z]|['’])/.test(t.slice(m.index + m[0].search(/[A-Za-z]/) + 1))) return null; if (!n) break; i = S.lastIndex; } C.lastIndex = e; C.exec(t); if (!/^[ .!]*$/.test(t.slice(C.lastIndex))) return null; return p.every(function(x, j){ return (!all || all.indexOf(x) >= 0) && p.indexOf(x) === j; }) ? p : null; }
   var KDC = window.KDC || { click: function(b){ var s = b.closest("[data-item]"); if (!s) return;
+                              if (s.dataset.pick === "any") {
+                                if (/^(irreversible|held)$/.test(s.dataset.tier) && !s.dataset.confirmed) {
+                                  if (!window.confirm("This decision is one-way. Confirm before ticking its options?")) return;
+                                  s.dataset.confirmed = "1";
+                                }
+                                var bx = $("ans-" + s.dataset.id), v = bx.value.trim();
+                                var set = v === s.dataset.answer ? s.dataset.set : REC_TAKEN.test(v) ? s.dataset.rec : v;
+                                var all = Array.from(s.querySelectorAll("button.opt[data-letter]")).map(function(x){ return x.dataset.letter; });
+                                var cur = bareSet(set, all), none = !!cur && !cur.length, l = b.dataset.letter;
+                                cur = cur || [];
+                                if (b.dataset.none) v = none ? "" : "none";
+                                else v = all.filter(function(x){ return x === l ? cur.indexOf(x) < 0 : cur.indexOf(x) >= 0; }).join(" + ");
+                                bx.value = v;
+                                s.querySelectorAll("button.opt.chk").forEach(function(x){
+                                  var on = x.dataset.none ? v === "none" : v.split(" + ").indexOf(x.dataset.letter) >= 0;
+                                  x.classList.toggle("pick", on); var mark = x.querySelector(".box");
+                                  mark.title = on ? "Ticked" : "Not ticked"; mark.querySelector(".sr").textContent = mark.title;
+                                });
+                                changed(); return;
+                              }
                               $("ans-" + s.getAttribute("data-id")).value = b.getAttribute("data-letter");
                               // the pick moves with the box, as KDC.sync does: the trade-offs tap rule reads `.pick`
                               s.querySelectorAll("button.opt[data-letter]").forEach(function(x){ x.classList.toggle("pick", x === b); });
@@ -8835,7 +8931,8 @@ JS = r"""
     // always noted (the second landing review), and as the cells fill most of a traded button the owner's taps
     // kept opening a note instead of picking ("it always brought up a comment instead", keel-tro-pick)
     var tro = t.closest(".opt .tro[data-at]"), ob = tro && tro.closest("button.opt");
-    if (tro && main.contains(tro) && ob && ob.classList.contains("pick")) {
+    // A pick-any row unticks wherever it is tapped, its cells included; its note is the footer's.
+    if (tro && main.contains(tro) && ob && ob.classList.contains("pick") && !ob.closest('.dq[data-pick="any"]')) {
       if (!(window.getSelection && String(window.getSelection()))) openNote(tro, "", true);
       return;
     }
@@ -8848,6 +8945,7 @@ JS = r"""
     if (t.closest("a,button,textarea,input,label,.note,summary")) return;   // a summary folds its step's card (keel-requirements S1)
     if (window.getSelection && String(window.getSelection())) return;  // selecting text, not noting
     var el = t.closest("[data-at]");
+    if (el && el.classList.contains("dq-t")) return;   // a decision's title focuses its card; its note is ✎ Note's (S3)
     if (el && main.contains(el)) openNote(el, "", true);
   });
 
@@ -9113,7 +9211,24 @@ JS = r"""
     });
   });
 
-  KDC.init({ slug: M.slug, changed: changed, flash: flash, save: function(){ if (!$("save").disabled) $("save").click(); } });
+  M.items.forEach(function(it){   // a decision's note: under its question paragraph, else on the title (to Open feedback)
+    var card = $("card-" + it.id), el = it.noteDoc && card.querySelector('.dq-ctx [data-at="' + it.noteAt + '"]');
+    if (!el) { el = card.querySelector(".dq-t"); el.setAttribute("data-at", it.noteAt); el.setAttribute("data-q", it.noteQuote); }
+    el.setAttribute("data-notehere", "1");   // one element per anchor, so a restored draft opens where it was written
+  });
+  KDC.init({ slug: M.slug, changed: changed, flash: flash, save: function(){ if (!$("save").disabled) $("save").click(); },
+             note: function(s, text){   // a note beside the pick, through the page's usual Save and draft
+               var el = s.querySelector("[data-notehere]"); if (!el) return false;
+               var key = noteKey(+el.getAttribute("data-at"), el.getAttribute("data-row") || "");
+               if (!text) { if (notes[key]) notes[key].ta.focus(); else openNote(el, "", true); changed(); return true; }   // ✎ Note
+               // Keep's words get a note of their own, or stay the answer: merge keeps a placed note's first line and drops
+               // lines added under it (a Save of this load or a restored draft's), and a line shaped `A — …` under the
+               // question would read as the decision's own option, its letter given a new meaning
+               var why = notes[key] && notes[key].ta.value.trim() ? s.dataset.id + " has a note already, and words added to a saved note are lost"
+                 : /^\s*(?:[-*]\s+)?\*{0,2}[A-Z]\*{0,2}\s*[—–-]\s+\S/m.test(text) ? "a line shaped like an option (“A — …”) would read as one of " + s.dataset.id + "'s options" : "";
+               if (why) { flash("Your words stay your answer: " + why + ".", "Kept"); return false; }
+               if (notes[key]) { notes[key].ta.value = text; notes[key].ta.focus(); } else openNote(el, text, true);
+               changed(); return true; } });
   pristine = JSON.stringify(current());  // the page as the doc stands: a restored draft is Unsaved
   apply(loadDraft());
   refresh();
@@ -9699,9 +9814,12 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
     if feedback_line is not None:
         tail = [l for l in lines[feedback_line + 1:] if l.strip() != "---"]
         existing_feedback = "\n".join(tail).strip()
+    note_at = {k: v for k, v in (ctx.get("note_at") or {}).items() if v is not None}   # decision_html's, per item id
     data = {"slug": slugify(title), "title": title,
             "items": [{"id": it["id"], "title": it["title"], "answer": it["answer"] or "", "shape": it["shape"],
-                       "recommended": it["recommended"], "picks": it["shape"] == "new" or choice_open(it)} for it in items]}
+                       "recommended": it["recommended"], "picks": it["shape"] == "new" or choice_open(it),
+                       "noteAt": note_at.get(it["id"], it["start"]), "noteDoc": it["id"] in note_at,
+                       "noteQuote": lines[note_at.get(it["id"], it["start"])].strip()} for it in items]}
     if post:
         data["post"] = post
     if sheep:
@@ -9716,7 +9834,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
     picks = sum(1 for it in items if it["shape"] == "new" or choice_open(it))
     say = ["%d decision%s." % (n, "" if n == 1 else "s")] if n or not sheep else []
     if picks:
-        say.append("Pick a letter, or write your own words instead: one answer per decision." + (
+        say.append("Pick a letter (tick any on a pick-any item), or write your own words. A note can stay beside the pick." + (
             " A one-way pick asks first." if new else ""))
     if picks < n:
         say.append("%s pre-filled with the recommendation; leave it, or say otherwise."
@@ -11811,7 +11929,9 @@ DEPLOY_MIN = 6
 # Save ⌘↩) and the night theme's button. 19 (2026-11-22, keel-metby-column) a requirement's met-by column capped at
 # 30% of its row (ui/plan.css), so a page published before it stops squeezing a much-met requirement's sentence.
 # 22 (2026-12-04, keel-overruled-port-redo) HTTPS reel players above options, player focus, exact targets (20-21 unused).
-PAGE_FMT = 22
+# 23 (2026-12-05, keel-answer-shapes S3, renumbered when it met main's 22): pick-any boxes, None of these, and the note
+# offer.
+PAGE_FMT = 23
 # The receipt (2026-10-20, the owner: "I don't think I've ever seen a receipt"). ss.emit returns nothing,
 # so all a Save could say was "handed over"; nothing ever came back. Now a pull that takes the page's
 # Saves answers on two paths: a live_push `replace` of the page's hidden RECEIPT_ID block, which every

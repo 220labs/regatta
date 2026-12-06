@@ -3338,7 +3338,7 @@ echo "the reading heartbeat (crew design S6): memo-read into reads.jsonl, and sh
 has "$S/page.html" '"read": "memo-read"' "the page carries the heartbeat's event name"
 check "$(python3 -c 'import re,sys; h=open(sys.argv[1]).read(); i=h.index("if (M.emit && M.read)"); b=h[i:i+900]; print(all(t in b for t in ("isTrusted", "\"wheel\", \"keydown\", \"pointerdown\", \"touchstart\"", "visibilityState", "60000", "15000")), "scroll" in b or "pointermove" in b)' "$S/page.html")" \
       "True False" "…counting only trusted wheel, keydown, pointerdown, touchstart while visible, once a minute on a 15 s timer — no scroll, no pointermove"
-check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[22]" "…and the pin is PAGE_FMT 22: an older page is redeployed with it"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["fmt"] for k, v in d.items() if k.endswith("docs/s.md")])' "$S/state/sheep.json")" "[23]" "…and the pin is PAGE_FMT 23: an older page is redeployed with it"
 # a state of its own, so the cursors and logs above stay as the cases after them expect
 RS="$S/state-r" RM="$T/state-r"; mkdir -p "$RS"
 SMKEY=$(python3 -c 'import json,sys; print([k for k in json.load(open(sys.argv[1])) if k.endswith("docs/s.md")][0])' "$S/state/sheep.json")
@@ -4979,7 +4979,24 @@ lacks "$T/dia.html" 'class="fig mmd"' "…no cached build, no fetch: no picture"
 has "$T/dia.err" "diagrams show as source" "…and the build says the diagrams show as source"
 has "$T/dia.html" '<pre data-at="' "mermaid: another fence stays code"
 "$B/keel" build "$K/one.md" -o "$T/nodia.html" > /dev/null
+# The bound catches Mermaid inlined (megabytes). Main's page was 190 KB before pick-any (keel-answer-shapes S3) added
+# 11 KB; ui/'s CSS comments leave the page instead (ui_css, about 12.7 KB), so the bound stays.
 check "$([ "$(wc -c < "$T/nodia.html")" -lt 200000 ] && echo small)" "small" "mermaid: a page with no diagram stays small"
+lacks "$T/nodia.html" 'pick any (keel-answer-shapes S3)' "…ui/'s CSS comments leave the page"
+cat > "$T/css_strings.py" <<'PY'
+import sys
+for f in sys.argv[1:]:
+    s, i, q = open(f, encoding="utf-8").read(), 0, ""
+    while i < len(s):
+        if q:
+            if s[i] == "\\": i += 1
+            elif s[i] == q: q = ""
+            elif s.startswith("/*", i) or s.startswith("*/", i): print(f.rsplit("/", 1)[-1])
+        elif s.startswith("/*", i): i = s.find("*/", i + 2) + 1 or len(s)
+        elif s[i] in "\"'": q = s[i]
+        i += 1
+PY
+check "$(python3 "$T/css_strings.py" "$(dirname "$B")/ui/"*.css)" "" "…and no ui/ CSS string holds a comment mark ui_css would cut"
 check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(" ".join(u.split("/")[2] for u in m.MERMAID_URLS if u.endswith("/mermaid@%s/dist/mermaid.min.js" % m.MERMAID_VERSION)))' "$B/keel")" "cdn.jsdelivr.net unpkg.com" "mermaid: both sources are the pinned version's dist file"
 has "$B/../vendor/mermaid/README.md" "$(sed -n 's/^MERMAID_SHA256 = "\([0-9a-f]*\)".*/\1/p' "$B/keel")" "…and its README names the same hash"
 has "$B/../vendor/mermaid/README.md" "$(sed -n 's/^MERMAID_VERSION = "\([0-9.]*\)".*/\1/p' "$B/keel")" "…and the same version"

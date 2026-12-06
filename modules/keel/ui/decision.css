@@ -191,3 +191,38 @@
   .dq.folded > .fold { grid-template-columns: 34px minmax(0, 1fr); padding: 14px 16px; }
   .dq-f .hint { display: none !important; }
 }
+
+/* pick any (keel-answer-shapes S3): a decision marked `Pick: any`. One pick fills its row; a set never does:
+   every row carries a box at its right, a ticked row takes the flag's wash and a filled box, and the recommended
+   rows keep their flag and edge whether ticked or not, so the owner sees the set recommended and the set chosen at
+   once. "None of these" is a row of its own: an empty set is an answer, an empty box is not. */
+.dq .pickany { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: var(--r-chip);
+  font: 600 12.5px/1 var(--sans); color: var(--flag); background: var(--flag-wash); }
+.dq[data-pick="any"] .opt .box { align-self: center; display: inline-grid; place-items: center; width: 24px; height: 24px;
+  border: 1.5px solid var(--rule-strong); border-radius: 8px; background: var(--surface); transition: background var(--fast), border-color var(--fast); }
+.dq[data-pick="any"] .opt.pick { background: var(--flag-wash); }
+.dq[data-pick="any"] .opt.pick .ot { color: var(--ink); }
+.dq[data-pick="any"] .opt.pick .recflag { color: var(--flag); }
+.dq[data-pick="any"] .opt.pick .kc { background: var(--flag); color: var(--flag-ink); border-color: var(--flag); }
+.dq[data-pick="any"] .opt.pick .box { background: var(--flag); border-color: var(--flag); }
+.dq[data-pick="any"] .opt.pick .box::after { content: ""; width: 12px; height: 6px; border-left: 2px solid var(--flag-ink);
+  border-bottom: 2px solid var(--flag-ink); transform: rotate(-45deg) translate(1px, -1px); }
+.dq[data-pick="any"] .opt.pick .tro { border-top-color: var(--rule); }
+.dq[data-pick="any"] .opt.pick .trl { color: var(--graphite); }
+.dq[data-pick="any"] .opt.pick .trv { color: var(--ink-2); }
+.dq[data-pick="any"] .opt.pick .trc.when .trv { color: var(--ink); }
+.dq[data-pick="any"] .opt.pick.kfocus { box-shadow: inset 0 0 0 2px var(--ink); }
+.dq[data-pick="any"] .opt.none .ot { color: var(--ink-2); }
+.dq[data-pick="any"] .opt.none .kc { font-size: 12px; }
+.dq[data-pick="any"] .opts.grid .opt.pick { background: var(--flag-wash); border-color: var(--flag); }
+.dq[data-pick="any"] .opts.grid .opt.none { grid-column: 1 / -1; min-height: 48px; }
+.dq[data-pick="any"].answered:not(.focus) .opts .opt:not(.pick):not(.rec) .box { opacity: .55; }
+/* the words that took a pick's place: one tap keeps both, the words as a note under the decision */
+.dq .keep { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 10px 0 0 42px; padding: 10px 14px; border-radius: 18px;
+  background: var(--flag-wash); font: 400 14.5px/21px var(--sans); color: var(--ink); }
+.dq .keep[hidden] { display: none; }
+.dq .keep span { flex: 1 1 12rem; min-width: 0; }
+@media (max-width: 520px) {
+  .dq .keep { margin-left: 0; }
+  .dq[data-pick="any"] .opt .box { grid-column: 3; grid-row: 1; }
+}
