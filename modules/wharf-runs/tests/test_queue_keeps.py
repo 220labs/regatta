@@ -1120,6 +1120,50 @@ with patch.object(q, "free_fields", side_effect=lambda *x: seen.append(x) or {"p
     op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
 ok(op.get("free") == {"prefer": "laptop", "freed_at": 250} and seen and seen[0][0].get("branch") == "claude/laptop/2026-11-25-vn2",
    "a retried vendor build's clean end with a recorded --next carries free_fields over that next, as relayed_end does")
+print("  a vendor cap follows its build-review park, never an un-wakeable person park")
+E, k = lrun("vcp", args=["--harness", "codex"])
+nxt = ljob("vcp", id="vcp-next", by="sess-run", args=[])
+run(E, {"op": "put", "key": k, "entry": nxt})
+rec = {"mode": "vendor", "outcome": "cap", "turns": 3, "session": "sess-run", "ended": 260,
+       "end_reason": "build-review round cap", "tip": SHA3,
+       "cap_park": {"road": "fix-round", "line": "the next step waits for a run to end", "at": 250}}
+with patch.object(q, "free_fields", return_value={"prefer": "buildbox", "freed_at": 260}):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(op["outcome"] == "ended" and r == (True, "queued") and E[k]["id"] == "vcp-next" and E[k]["step"] == 2,
+   "a cap's dispatched fix round settles ended and takes its recorded next (%s)" % (r,))
+ok(E[k]["history"][-1]["outcome"] == "ended" and E[k]["history"][-1]["cls"] is None
+   and E[k]["prefer"] == "buildbox" and not E[k].get("park"),
+   "  no failure spent or person park, and the next takes free_fields")
+E, k = lrun("vca", args=["--harness", "agy"])
+rec = dict(rec, cap_park={"road": "ask", "line": "RELAYED TO the skipper — D1", "at": 250})
+op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "parked") and E[k]["park"]["wake"] == "answer" and E[k]["park"]["at"] == 260
+   and E[k]["outcome"] == "cap" and E[k]["history"][-1]["cls"] is None,
+   "a relayed cap question parks for its answer, preserving the vendor cap and end time (%s)" % (r,))
+ok(q.vendor_said(op, r[1]) == rec["cap_park"]["line"], "  the next move says the relay, never dispatch --person")
+ok("--harness" not in (E[k].get("args") or []) and not q.vendor_road(E[k]),
+   "  the parked question is on the Claude road: only a Claude run acts on a Cap park answer")
+ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "vca-answer",
+           "from": "buildbox", "at": 500}) == (True, "queued"), "  the answer really wakes the cap's parked job")
+for st in ("claimed", "waiting"):
+    # the claim's started word lost: the cap's question still parks for its answer (the landing review: an
+    # `asked` settle is refused "no run" off a running entry, and the sweep re-issued it every pass)
+    E, k = lrun("vcs", state=st, args=["--harness", "codex"])
+    op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "parked") and E[k]["park"]["wake"] == "answer" and E[k]["outcome"] == "cap",
+       "  a %s entry's cap question parks for its answer (%s)" % (st, r))
+for outcome in ("cap", "held"):
+    E, k = lrun("vcu", args=["--harness", "codex"])
+    old = dict(rec, outcome=outcome)
+    if outcome == "cap":
+        old.pop("cap_park")
+    op = q.vendor_end_op(k, E[k], old, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "parked") and not E[k]["park"].get("wake"),
+       "  %s without its own cap park keeps the existing person hold" % outcome)
 for code, wake in (("never-started", None), ("ask", "answer")):
     E = {"repo--pa": dict(ljob("pa"), state=q.PARKED, park={"reason": "r", "cls": "budget", "code": code, "at": 1, "by": "laptop", "wake": wake})}
     put = {"op": "put", "key": "repo--pa", "entry": ljob("pa", id="pa-copy", by="skipper")}

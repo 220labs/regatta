@@ -3874,7 +3874,7 @@ check "$(git -C "$PW" diff --name-only HEAD~1 HEAD)" "docs/handoff/2026-11-20-ca
 has "$(git -C "$PW" log -1 --format=%B)" "Stood-By: build-review park" "  under an agent trailer, never read as the owner's"
 check "$(git -C "$PW" log -1 --format=%B "refs/build-review/$PB" | grep '^Build-review:' | cut -d' ' -f1-3)" "Build-review: park 1" "  the park counted on the round ref, every host's count"
 check "$(cat "$PK/dispatch.calls")" "$(cd "$PW" && pwd -P)|$PB --next --repo $(cd "$T/repo" && pwd -P)" "  dispatch --next from the worktree, so dispatch hands this run off"
-check "$(cat "$PK/dispatch.arm")" "-" "  with DISPATCH_ARM=-: no builder coin, so a vendor arm's capped loop (which never parks) never takes the round"
+check "$(cat "$PK/dispatch.arm")" "-" "  with DISPATCH_ARM=-: the cap's fix round takes the Claude road without a builder coin"
 check "$(printf '%s\n' "$out" | tail -1)" "⏳ THIS SESSION IS WAITING FOR SOMETHING — queued $PB (normal); the next step waits for a run to end; the skipper finishes it" "  the run ends on the line dispatch gave it"
 check "$(js "$(git -C "$PW" rev-parse --absolute-git-dir)/claude/build-review.json" 'd["parked"]["road"]')" "fix-round" "  the record keeps the park's road"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import handover; print(handover.fix_round(open(sys.argv[2]).read()))' "$B" "$PBRIEF")" "False" \

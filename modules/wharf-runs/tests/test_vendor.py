@@ -1612,6 +1612,10 @@ class VendorEndTests(unittest.TestCase):
     def test_the_default_next_move_follows_the_outcome(self):
         self.assertIn("resolve the hold", self.q.vendor_default_next({"outcome": "held"}))
         self.assertIn("remaining findings", self.q.vendor_default_next({"outcome": "cap"}))
+        fix = {"outcome": "cap", "cap_park": {"road": "fix-round", "line": "WAITING — the next step waits"}}
+        # a fix-round receipt the settle cannot use (no recorded next) keeps the cap's own move (the landing review)
+        self.assertIn("remaining findings", self.q.vendor_default_next(fix, {}))
+        self.assertEqual(self.q.vendor_default_next(fix, {"next": {"id": "n"}}), "WAITING — the next step waits")
         self.assertIn("retry not confirmed", self.q.vendor_default_next({"outcome": "failed", "retry_vendor": True}))
         self.assertNotIn("retry", self.q.vendor_default_next({"outcome": "failed", "retry_vendor": False}))
 
@@ -1676,7 +1680,7 @@ class VendorEndTests(unittest.TestCase):
                 self.assertEqual(self.q.apply_op({"shop/build": current}, op), (False, "moved"))
                 self.assertEqual(current["state"], "waiting")
 
-    def sweep_dead_vendor(self, entries, rec, rescued=(), cards=None):
+    def sweep_dead_vendor(self, entries, rec, rescued=(), cards=None, *, at=100):
         store = SimpleNamespace(name='fixture', offline=False, entries=lambda: entries,
             do=lambda ops, message: [self.q.apply_op(entries, op)[1] for op in ops])
         ctx = SimpleNamespace(launchctl='fixture')
@@ -1685,8 +1689,8 @@ class VendorEndTests(unittest.TestCase):
             retirement_view={}, reconcile_retired_scopes=None, kick_hold=None,
             rc_mod=SimpleNamespace(builder_refresh=lambda: None,refresh_soon=lambda: None),
             drain_land=[], migrate_local=[], kl=SimpleNamespace(watchdog=lambda *args: None),
-            records=[rec], rec_alive=False, stores=[store], now=100, outbox_ops=[], claim=[],
-            free_fields={'running_on':None,'freed_at':100}, redraw_op=None, eligibility=None,
+            records=[rec], rec_alive=False, stores=[store], now=at, outbox_ops=[], claim=[],
+            free_fields={'running_on':None,'freed_at':at}, redraw_op=None, eligibility=None,
             kicks_dir=T/'no-dead-vendor-kicks', sample_soon=None, poll_tend=None,
             close_cards=[], answers_sweep=None, card=None, event=None)
         with contextlib.ExitStack() as mocks:
@@ -1695,6 +1699,51 @@ class VendorEndTests(unittest.TestCase):
             if cards is not None:
                 mocks.enter_context(patch.object(self.q,'card',side_effect=lambda kind,qid,e,why,*a,**k: cards.append(why)))
             self.assertEqual(self.q.cmd_sweep(ctx,ctx),0)
+
+    def test_sweep_recovers_a_cap_fix_round_without_completion_proof(self):
+        for cli in ("codex", "agy"):
+            for age in (1, self.q.SWEEP - 1, self.q.SWEEP, self.q.SWEEP + 1):
+                with self.subTest(cli=cli, age=age):
+                    e = dict(self.entry(), args=["--harness", cli], needs=[cli, "keep"], env={},
+                             job_id="cap-job", step=1, lease_n=1, history=[])
+                    entries = {"shop/build": e}
+                    nxt = dict(id="fix-round", repo=e["repo"], branch=e["branch"], state="queued", session="",
+                               by=e["session"], args=[], needs=["keep"], env={}, **{"from": "laptop"})
+                    self.assertEqual(self.q.apply_op(entries, dict(op="put", key="shop/build", entry=nxt)),
+                                     (True, "next recorded"))
+                    rec = self.record(cli=cli, outcome="cap", queue="fixture:shop/build", started=12,
+                                      cap_park=dict(road="fix-round", line="the fix round is queued", at=19))
+                    self.sweep_dead_vendor(entries, rec, at=rec["ended"] + age)
+                    current = entries["shop/build"]
+                    self.assertEqual((current["state"], current["id"], current["step"]), ("queued", "fix-round", 2))
+                    self.assertEqual(current["args"], [], "the original vendor step must not be retried")
+                    self.assertEqual((current["history"][-1]["outcome"], current["history"][-1]["cls"]), ("ended", None))
+                    self.assertEqual(self.q.step_counted(current), [])
+                    self.assertNotIn("next", current)
+                    self.assertNotIn("park", current)
+                    self.assertNotIn("vendor_retries", current)
+
+    def test_sweep_still_requires_completion_proof_for_clean_vendor_ends(self):
+        for cli in ("codex", "agy"):
+            for retry in (False, True):
+                for age in (self.q.SWEEP - 1, self.q.SWEEP):
+                    with self.subTest(cli=cli, retry=retry, age=age):
+                        e = dict(self.entry(), args=["--harness", cli], needs=[cli, "keep"], env={},
+                                 job_id="clean-job", step=1, lease_n=1, history=[], vendor_retries=int(retry),
+                                 next=dict(id="fix-round", repo="shop", branch="claude/laptop/build", args=[]))
+                        entries = {"shop/build": e}
+                        # Even a leftover cap receipt cannot make a clean end a proof of completion.
+                        rec = self.record(cli=cli, outcome="clean", queue="fixture:shop/build", started=12,
+                                          cap_park=dict(road="fix-round", line="an earlier cap's fix round", at=19))
+                        self.sweep_dead_vendor(entries, rec, at=rec["ended"] + age)
+                        self.assertEqual((e["step"], e["next"]["id"]), (1, "fix-round"))
+                        if age < self.q.SWEEP:
+                            self.assertEqual((e["state"], e["history"]), ("running", []))
+                        else:
+                            self.assertEqual(e["state"], "queued")
+                            self.assertEqual((e["history"][-1]["cls"], e["history"][-1]["code"]),
+                                             ("unknown", "end-unproved"))
+                            self.assertEqual(len(self.q.step_counted(e)), 1)
 
     def test_a_dead_vendor_claim_waits_a_bounded_time_then_dies_naming_rescues_reason(self):
         import vendorcheckpoint as c
@@ -1877,6 +1926,82 @@ class VendorEndTests(unittest.TestCase):
             self.assertEqual(self.q.cmd_branch_word(a, a), 0)
             end.assert_not_called()
         self.assertEqual(written["vendor_retries"], 1)
+
+    def supervisor_cap_end(self, cli, road, *, outcome="cap", next_step=False):
+        root = Path(tempfile.mkdtemp(dir=T))
+        e = dict(self.entry(), repo=str(root), args=["--harness", cli], needs=[cli, "keep"], env={},
+                 job_id="cap-job", step=1, lease_n=1, history=[])
+        key = "shop/build"
+        entries = {key: e}
+        if next_step:
+            nxt = dict(id="fix-round", repo=str(root), branch=e["branch"], state="queued", session="",
+                       by=e["session"], args=[], needs=["keep"], env={}, priority="high",
+                       job_id="cap-job", step=1, lease_n=0, history=[], **{"from": "laptop"})
+            self.assertEqual(self.q.apply_op(entries, dict(op="put", key=key, entry=nxt)), (True, "next recorded"))
+        rec = self.record(repo=str(root), cli=cli, outcome=outcome,
+                          end_reason="its review loop ended cap: 3 rounds, 2 real left")
+        if road:
+            rec["cap_park"] = dict(road=road, line="cap park: " + road, at=19)
+        path = root / "vendor.json"
+        path.write_text(json.dumps(rec))
+        ops = []
+
+        def apply(batch, message):
+            ops.extend(copy.deepcopy(batch))
+            return [self.q.apply_op(entries, op)[1] for op in batch]
+
+        store = SimpleNamespace(name="fixture", offline=False, do=apply, view=lambda: (entries, False))
+        cards = []
+        with patch.object(self.q, "stores", return_value=[]), patch.object(self.q, "_HOST", None), \
+                patch.object(self.q, "host_name", return_value="laptop"), \
+                patch.object(self.q, "find", return_value=[(store, key, e, False)]), \
+                patch.object(self.q, "free_fields", return_value={"prefer": "buildbox", "freed_at": 20}), \
+                patch.object(self.q, "park_card", side_effect=lambda *args: cards.append(args)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            # dispatch's queue_ended cap path, including the flags that once overwrote the receipt's settle.
+            self.assertEqual(self.q.main(["ended", "--repo", str(root), "--branch", e["branch"],
+                                          "--session", "first", "--vendor-record", str(path),
+                                          "--outcome", "failed", "--cls", "unfinished", "--code", "cap", "--park"]), 0)
+        return entries[key], ops[-1], json.loads(path.read_text()), cards
+
+    def test_supervisor_cap_fix_round_takes_its_recorded_next(self):
+        for cli in ("codex", "agy"):
+            with self.subTest(cli=cli):
+                entry, op, rec, cards = self.supervisor_cap_end(cli, "fix-round", next_step=True)
+                self.assertEqual((op["outcome"], op["cls"]), ("ended", None))
+                self.assertEqual((entry["state"], entry["id"], entry["step"]), ("queued", "fix-round", 2))
+                self.assertEqual((entry["history"][-1]["outcome"], entry["history"][-1]["cls"]), ("ended", None))
+                self.assertEqual(entry["prefer"], "buildbox")
+                self.assertNotIn("next", entry)
+                self.assertNotIn("park", entry)
+                self.assertEqual(cards, [])
+                self.assertEqual(rec["vendor_next"], rec["cap_park"]["line"])
+
+    def test_supervisor_cap_ask_parks_for_its_answer(self):
+        for cli in ("codex", "agy"):
+            with self.subTest(cli=cli):
+                entry, op, rec, cards = self.supervisor_cap_end(cli, "ask")
+                self.assertEqual((op["outcome"], op["park"]["wake"]), ("cap", "answer"))
+                self.assertEqual((entry["state"], entry["park"]["wake"], entry["outcome"]), ("parked", "answer", "cap"))
+                # only a Claude run acts on the Cap park answer: the parked entry is on the Claude road (the landing review)
+                self.assertNotIn("--harness", entry.get("args") or [])
+                self.assertFalse(self.q.vendor_road(entry))
+                self.assertIsNone(entry["history"][-1]["cls"])
+                self.assertEqual(rec["vendor_next"], rec["cap_park"]["line"])
+                self.assertEqual(len(cards), 1)
+                resume = dict(op="resume", key="shop/build", repo=entry["repo"], branch=entry["branch"],
+                              copy_id="answer", **{"from": "buildbox"}, at=40)
+                self.assertEqual(self.q.apply_op({"shop/build": entry}, resume), (True, "queued"))
+
+    def test_supervisor_without_a_usable_cap_park_keeps_its_person_hold(self):
+        for cli in ("codex", "agy"):
+            for outcome, road in (("cap", None), ("cap", "fix-round"), ("cap", "unknown"), ("held", "ask")):
+                with self.subTest(cli=cli, outcome=outcome, road=road):
+                    entry, op, rec, cards = self.supervisor_cap_end(cli, road, outcome=outcome)
+                    self.assertEqual((op["outcome"], op["cls"]), ("failed", "unfinished"))
+                    self.assertEqual((entry["state"], entry["step"]), ("parked", 1))
+                    self.assertIsNone(entry["park"].get("wake"))
+                    self.assertEqual(len(cards), 1)
 
     def test_a_clean_retry_and_a_later_put_keep_the_branchs_retry_count(self):
         e = dict(self.entry(), vendor_retries=1)
@@ -2150,6 +2275,22 @@ class VendorTests(unittest.TestCase):
         self.record.write_text(json.dumps({"session":self._testMethodName, "repo":str(self.repo), "topic":"build", "arm":arm}))
         self.audit=self.root / "audit.jsonl"
         os.environ["AUDIT"]=str(self.audit)
+        # Exercise the real park (brief commits and round ref), with no live dispatcher or relay.
+        for key, verb in (("BUILD_REVIEW_DISPATCH", "dispatch"), ("BUILD_REVIEW_ASK", "ask")):
+            stub = self.root / ("park-" + verb)
+            stub.write_text('#!%s\n' % sys.executable +
+                            'import json, os, sys\nfrom pathlib import Path\n'
+                            'p = Path(__file__).with_suffix(".calls")\n'
+                            'with p.open("a") as f: f.write(json.dumps([sys.argv[1:], os.environ.get("DISPATCH_ARM"), '
+                            'os.environ.get("CLAUDE_CODE_SESSION_ID")]) + "\\n")\n' +
+                            ('assert sys.argv[2:3] == ["--next"] and os.environ.get("DISPATCH_ARM") == "-"\n'
+                             'print("the next step waits for a run to end")\n'
+                             'sys.exit(int(os.environ.get("PARK_DISPATCH_RC", "0")))\n' if verb == "dispatch" else
+                             'assert sys.argv[1] == "relay" and sys.argv[3].startswith("D")\n'
+                             'print("RELAYED TO the skipper — " + sys.argv[3])\n'))
+            stub.chmod(0o755)
+            p = patch.dict(os.environ, {key: str(stub)})
+            p.start(); self.addCleanup(p.stop)
         # each case's own review logs (mac-light, 2026-11-22): every case's repo is `repo` on `claude/laptop/build`, so a
         # class-wide log let a neighbour's gate rows, stamped in whole seconds, read as this run's when the two met in
         # one second, and a docs-only hand-over was declined ("lacks its run, review or gate rows"); test_vendor.sh's
@@ -3133,6 +3274,8 @@ sys.exit(m.main())
         return json.loads((Path(gd)/"claude/build-review.json").read_text())
 
     def test_round_cap(self):
+        self.assertIn("codex", (Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/only").read_text(),
+                      "park runs on a vendor-only builder row")
         r=self.launch(ALWAYS_FIND="1"); self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
         state=json.loads(self.record.read_text()); self.assertEqual(state["outcome"],"cap",r.stdout+r.stderr)
         self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
@@ -3140,6 +3283,59 @@ sys.exit(m.main())
         rel = self.brief.relative_to(self.wt).as_posix()
         self.assertEqual(v.git(self.wt, "show", "refs/remotes/origin/claude/laptop/build:" + rel),
                          self.brief.read_text().strip())
+        self.assertEqual(state["cap_park"]["road"], "fix-round", r.stdout + r.stderr)
+        self.assertIn("## Build fix round", self.brief.read_text())
+        calls = [json.loads(x) for x in (self.root / "park-dispatch.calls").read_text().splitlines()]
+        self.assertEqual(calls, [[["claude/laptop/build", "--next", "--repo", str(self.repo)], "-", state["session"]]])
+        self.assertEqual(r.stdout.splitlines()[-1], state["cap_park"]["line"])
+
+    def test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start(self):
+        r = self.launch(ALWAYS_FIND="1", PARK_DISPATCH_RC="2")
+        state = self.state()
+        self.assertEqual((r.returncode, state["outcome"], state["cap_park"]["road"]), (1, "cap", "ask"), r.stdout + r.stderr)
+        self.assertIn("RELAYED TO", state["cap_park"]["line"])
+        self.assertIn("D1 — Cap park", self.brief.read_text())
+        self.assertTrue((self.root / "park-ask.calls").is_file())
+        self.assertIn("Ask:", v.git(self.wt, "log", "-1", "--format=%B"))
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), v.git(self.wt, "rev-parse", "origin/claude/laptop/build"))
+        self.assertFalse(state["retry_vendor"])
+
+    def test_a_refused_push_after_an_ask_park_keeps_the_person_hold(self):
+        # the landing review: the question committed by park never reached origin, so no receipt reaches the queue
+        hook = self.root / "origin.git/hooks/pre-receive"
+        hook.write_text('#!/bin/sh\nwhile read old new ref; do\n'
+                        '  git log -1 --format=%B "$new" | grep -q "^Ask:" && exit 1\n'
+                        'done\nexit 0\n')
+        hook.chmod(0o755)
+        r = self.launch(ALWAYS_FIND="1", PARK_DISPATCH_RC="2")
+        state = self.state()
+        self.assertEqual((state["outcome"], state["retry_vendor"]), ("cap", False), r.stdout + r.stderr)
+        self.assertIn("cap park done; its push was refused", state["end_reason"])
+        self.assertIsNone(state["cap_park"])
+        self.assertEqual(self.br_record()["parked"]["road"], "ask")
+
+    def test_a_refused_park_preserves_the_cap_without_a_failure_retry(self):
+        hook = self.root / "repo/.git/hooks/pre-commit"
+        hook.write_text('#!/bin/sh\n! grep -q "## Build fix round" docs/handoff/2026-11-04-build.md\n')
+        hook.chmod(0o755)
+        r = self.launch(ALWAYS_FIND="1")
+        state = self.state()
+        self.assertEqual((r.returncode, state["outcome"], state["retry_vendor"]), (1, "cap", False), r.stdout + r.stderr)
+        self.assertIn("cap park: build-review park:", state["end_reason"])
+        self.assertIsNone(state["cap_park"])
+        self.assertEqual(self.br_record()["outcome"], "cap")
+
+    def test_a_second_capped_run_relays_instead_of_dispatching_another_fix_round(self):
+        first = self.launch(ALWAYS_FIND="1")
+        self.assertEqual(self.state()["cap_park"]["road"], "fix-round", first.stdout + first.stderr)
+        state = self.state()
+        state["session"] += "-fix-round"
+        self.record.write_text(json.dumps(state))
+        r = self.launch(ALWAYS_FIND="1")
+        state = self.state()
+        self.assertEqual((state["outcome"], state["cap_park"]["road"]), ("cap", "ask"), r.stdout + r.stderr)
+        self.assertIn("RELAYED TO", state["cap_park"]["line"])
+        self.assertEqual(len((self.root / "park-dispatch.calls").read_text().splitlines()), 1)
 
     def test_a_refused_push_after_a_capped_end_keeps_the_cap(self):
         # the D5-A round's build review: the push of the restored brief after `end --outcome cap` fell into the run's
@@ -3154,6 +3350,11 @@ sys.exit(m.main())
         self.assertEqual(state["outcome"],"cap",r.stdout+r.stderr)
         self.assertIn("the restored brief was not pushed",state["end_reason"],r.stdout+r.stderr)
         self.assertTrue(self.brief.is_file(), r.stdout + r.stderr)
+        # no park after a refused end push: its fix round's dispatch would publish past the fence (the landing review)
+        self.assertIn("no cap park: the end was not pushed", state["end_reason"])
+        self.assertIsNone(state["cap_park"])
+        self.assertFalse((self.root / "park-dispatch.calls").exists())
+        self.assertNotIn("parked", self.br_record())
 
     def test_a_stop_in_the_restore_push_after_a_held_end_keeps_the_held_reason(self):
         # the D5-A round's build review: a stop raised from the push of the restored brief after `end --outcome held`
@@ -3221,6 +3422,41 @@ sys.exit(m.main())
         self.assertTrue(all("git diff %s %s" % (nr["from"],state["narrow"]["to"]) in p for p in narrow))
         self.assertEqual(calls[-1]["mode"],"review")
         self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
+
+    def test_post_fix_green_check_at_cap_grants_the_narrow_round(self):
+        cap = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/build-review-rounds"
+        old_cap = cap.read_text()
+        cap.write_text("1\n")
+        self.addCleanup(cap.write_text, old_cap)
+        check = self.root / "check-after-fix"
+        count = self.root / "check-count"
+        check.write_text('#!%s\n' % sys.executable +
+                         'from pathlib import Path\nimport sys\n'
+                         'p = Path(__file__).with_name("check-count")\n'
+                         'n = int(p.read_text()) + 1 if p.exists() else 1\np.write_text(str(n))\n'
+                         'sys.exit(1 if n == 1 else 0)\n')
+        check.chmod(0o755)
+        r = self.launch(VENDOR_CHECK=str(check))
+        self.assertEqual((r.returncode, self.state()["outcome"]), (0, "clean"), r.stdout + r.stderr)
+        rec = self.br_record()
+        self.assertEqual(rec["rounds"][0]["check"], "green")
+        self.assertIn("narrow", rec["rounds"][1])
+        self.assertEqual(count.read_text(), "2", "the narrow round runs no new check")
+
+    def test_red_check_fixed_in_docs_after_a_clean_review_ends_clean(self):
+        # below the cap a check repaired after its review records red, so build-review grants the review the tree
+        # still owes; a green there with nothing found and no code moved refused it, ending `failed` (the landing review)
+        r = self.launch(CLEAN_REVIEWS="1", CHECK_FAIL_ONCE=str(self.root / "checked"),
+                        DOCS_FIRST_FIX=str(self.root / "docs-fix"))
+        self.assertEqual((r.returncode, self.state()["outcome"]), (0, "clean"), r.stdout + r.stderr)
+        self.assertEqual([x["check"] for x in self.br_record()["rounds"]], ["red", "green"])
+
+    def test_post_fix_red_check_at_cap_cannot_grant_a_narrow_round(self):
+        r = self.launch(ALWAYS_FIND="1", CHECK_RC="1")
+        self.assertEqual(self.state()["outcome"], "cap", r.stdout + r.stderr)
+        rounds = self.br_record()["rounds"]
+        self.assertEqual([r["check"] for r in rounds], ["red", "red"])
+        self.assertFalse(any(r.get("narrow") for r in rounds))
 
     def test_narrow_round_reads_the_findings_a_wrong_fix_left(self):
         # round 2's verifier: a fix turn that changes another file than the finding's passes a review of the slice
@@ -4667,6 +4903,7 @@ First step description.
         import vendorhandover as hand
         br = hand.review_tool()
         record = br.load(br.where(self.wt)[0])
+        # The first check was repaired after its review and below the cap: recorded red, so the grown fix's review is granted.
         self.assertEqual((record["outcome"], [x["check"] for x in record["rounds"]]), ("clean", ["red", "green"]))
 
     def test_small_review_fix_leaving_docs_keeps_its_check_repairs(self):
@@ -5975,6 +6212,11 @@ class PreparedVendorTests(unittest.TestCase):
 
     test_build_review_fix_clean = VendorTests.test_build_review_fix_clean
     test_round_cap = VendorTests.test_round_cap
+    br_record = VendorTests.br_record
+    test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start = VendorTests.test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start
+    test_a_refused_park_preserves_the_cap_without_a_failure_retry = VendorTests.test_a_refused_park_preserves_the_cap_without_a_failure_retry
+    test_a_refused_push_after_an_ask_park_keeps_the_person_hold = VendorTests.test_a_refused_push_after_an_ask_park_keeps_the_person_hold
+    test_post_fix_green_check_at_cap_grants_the_narrow_round = VendorTests.test_post_fix_green_check_at_cap_grants_the_narrow_round
     test_a_refused_push_after_a_capped_end_keeps_the_cap = VendorTests.test_a_refused_push_after_a_capped_end_keeps_the_cap
     test_small_lane_runs_one_reviewer = VendorTests.test_small_lane_runs_one_reviewer
     test_docs_lane_runs_no_review_or_round = VendorTests.test_docs_lane_runs_no_review_or_round
@@ -6548,6 +6790,14 @@ class AntigravityTests(unittest.TestCase):
     test_prompt_first_line_privacy_gate_and_step_stamp_rule = VendorTests.test_prompt_first_line_privacy_gate_and_step_stamp_rule
     test_prompt_builder_cut_rule = VendorTests.test_prompt_builder_cut_rule
     test_round_cap = VendorTests.test_round_cap
+    br_record = VendorTests.br_record
+    test_a_second_capped_run_relays_instead_of_dispatching_another_fix_round = VendorTests.test_a_second_capped_run_relays_instead_of_dispatching_another_fix_round
+    test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start = VendorTests.test_cap_park_relays_and_publishes_its_item_when_the_round_cannot_start
+    test_a_refused_park_preserves_the_cap_without_a_failure_retry = VendorTests.test_a_refused_park_preserves_the_cap_without_a_failure_retry
+    test_a_refused_push_after_an_ask_park_keeps_the_person_hold = VendorTests.test_a_refused_push_after_an_ask_park_keeps_the_person_hold
+    test_post_fix_green_check_at_cap_grants_the_narrow_round = VendorTests.test_post_fix_green_check_at_cap_grants_the_narrow_round
+    test_post_fix_red_check_at_cap_cannot_grant_a_narrow_round = VendorTests.test_post_fix_red_check_at_cap_cannot_grant_a_narrow_round
+    test_red_check_fixed_in_docs_after_a_clean_review_ends_clean = VendorTests.test_red_check_fixed_in_docs_after_a_clean_review_ends_clean
     test_a_refused_push_after_a_capped_end_keeps_the_cap = VendorTests.test_a_refused_push_after_a_capped_end_keeps_the_cap
     test_confidential_refused = VendorTests.test_confidential_refused
     test_origin_refused = VendorTests.test_origin_refused

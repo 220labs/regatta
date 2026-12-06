@@ -45,6 +45,11 @@ who the owner is and where an overlay lives are config, below; the code names no
 A landing meeting a build's unwritten split asks the owner through Redesign? (exit 5). It never takes over that
 split: finish-phase `split` and `end --outcome land-split` require a recorded round in this session's own finish loop.
 
+Codex and Antigravity caps use `build-review park` too, including on builder rows. The vendor record's `cap_park`
+receipt lets the queue take its recorded fix round as the next step or park its question with `wake: answer`.
+A round records a green post-fix check green where the loop ends on it and on its last round, so a repaired green
+check at the cap earns the narrow round; below the cap a check repaired after its review stays red, so its review is granted.
+
 Normal dispatch briefs name `Tier: worker`, `sr-worker` or `principal-worker`; omit model, effort and
 login flags. Exceptional `--model` or `--effort` pins need `--model-why TEXT`, and a named `--account`
 (a preference) or `--account-pin` (a bind) needs `--account-why TEXT`. Reasons travel with the entry and appear in the queue and board;

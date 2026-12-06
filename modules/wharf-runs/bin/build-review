@@ -6564,8 +6564,8 @@ def park(wt, d, branch, repo, session, dry=False):
             why_ask = "the park was counted on this host's round ref and %s, so another host could not count it" % werr
         else:
             disp = park_tool("BUILD_REVIEW_DISPATCH", HERE / "dispatch")
-            # no builder coin (DISPATCH_ARM=-, dispatch's "the caller drew none"): a vendor arm's capped loop never runs
-            # park, so its cap would reach nobody (round 1's verifier); the fix round is a Claude run's, as an answer's is
+            # No builder coin: the fix round is a Claude run's, as an answer's is. Vendor caps use this same road,
+            # including on a builder row whose fleet queue sends the round to a host that can run Claude.
             r = subprocess.run([disp, branch, "--next", "--repo", repo], cwd=str(wt), capture_output=True, text=True,
                                env=dict(os.environ, DISPATCH_ARM="-")) if disp else None
             out = ((r.stdout or "") + (r.stderr or "")).strip() if r else ""

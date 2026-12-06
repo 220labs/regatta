@@ -83,11 +83,19 @@ Read `README.md` first: it is the chart. For an agent:
   cannot protect undelivered feedback. prose: retained intake outlives the consumer process and its checkout.
 - A broker's stdout EOF can precede its process exit. Collect startup stderr with a bounded wait after EOF;
   `poll()` alone can discard the refusal's diagnostic. prose: pipe closure and process reaping can race.
+- A vendor round's `check` records a repaired green check green only where the loop ends on it and on its last
+  round, where the narrow round reads it: below the cap a green there, with nothing found and no code moved, makes
+  build-review refuse the review the tree still owes, and the build ends failed. After a cap, keep park's receipt on the vendor record:
+  the queue uses its fix-round or answer road, while an absent receipt retains the existing person hold.
+  Test `ended --vendor-record` with the supervisor's cap flags too: its generic failure word must preserve
+  the receipt's settlement, and a direct `vendor_end_op` case cannot prove that caller path.
+  prose: the check result and the cap's next move depend on what the launcher actually ran.
 - A supervisor's clean exit and a vendor record's published tip are no completion proof by themselves. Check
   the current clean HEAD, match a vendor record's tip even in a proof fallback, read origin back and judge
   the final reply before settling built. A rejected settle must never fall back to launching a separate
   landing; a deferred yard launch requires a successful settle exit and one confirmed built park, even
-  without a finish spec. An ended record recovered by the sweep stays unproved.
+  without a finish spec. An ended clean record recovered by the sweep stays unproved;
+  a capped record's fix-round receipt with a recorded next hands off that next without proving completion.
   The queue's prescribed pending ending completes a build only with this run's recorded continuation;
   that continuation clears no open ask or owed stamp. Stamp-only pending endings keep the hand-over judge's waivers.
   prose: the worktree and lease can move between a record, its proof and the settle, which the S4 cases exercise.

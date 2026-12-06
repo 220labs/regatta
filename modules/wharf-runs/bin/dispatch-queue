@@ -3812,7 +3812,8 @@ def ledger_tomb(e):
 def vendor_said(op, result):
     """The next move a vendor end's comment says, from its op's word and the result the queue gave it (S3's review): a
     ledger build's park says its park, a waiting --replace says it took the job, anything else the op's own words."""
-    if op.get("op") == "settle" and result == "parked" and op.get("outcome") != "ended":
+    if (op.get("op") == "settle" and result == "parked" and op.get("outcome") != "ended"
+            and _as_dict(op.get("park")).get("wake") != "answer"):
         return "parked for a person (%s): `dispatch <branch> --person` queues it again" % (op.get("code") or "its end")
     if op.get("op") == "settle" and result == "replaced":
         return "a person's waiting --replace took the branch's job"
@@ -3967,10 +3968,16 @@ VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
 VENDOR_LIMIT_WAIT = 3600
 
 
-def vendor_default_next(rec):
+def vendor_default_next(rec, e=None):
     """The next move a vendor end's comment says when no queue entry confirmed one: the outcome's own move; for a
-    failure that asked for its retry, that the retry was not confirmed."""
+    failure that asked for its retry, that the retry was not confirmed. A cap's park receipt says it only where the
+    settle takes its road: its question, or its fix round recorded as entry E's next (E None: no entry to judge)."""
     rec = rec or {}
+    park = _as_dict(rec.get("cap_park"))
+    if rec.get("outcome") == "cap" and park.get("line") and (
+            park.get("road") == "ask" or (park.get("road") == "fix-round"
+                                          and (e is None or isinstance(e.get("next"), dict)))):
+        return park["line"]
     if rec.get("outcome") == "failed" and rec.get("retry_vendor"):
         return "retry not confirmed: no matching queue entry; inspect the run and dispatch again"
     return VENDOR_NEXT.get(rec.get("outcome"), "inspect the failure and dispatch again")
@@ -4061,7 +4068,7 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     snapshot, completion = recovery.get("vendor_snapshot"), recovery.get("vendor_snapshot_completion")
     if note:
         why = why[:max(0, 198 - len(note))] + "; " + note
-    next_move = VENDOR_NEXT.get(outcome, "inspect the failure and dispatch again")
+    next_move = vendor_default_next(rec, e)
     if retry:
         next_move = "re-queued once on the same vendor arm"
     elif outcome == "failed" and e.get("vendor_retries"):
@@ -4117,27 +4124,48 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
                       vendor_retry_at=now())
     if not ledger(e):
         return {"op": "set", "key": k, "fields": fields, "cond": cond}
+    return vendor_end_settle(k, e, rec, repo, h, qid, cond, fields, why, retry)
+
+
+def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
+                      cond: dict, fields: dict, why: str, retry: bool) -> dict:
+    """Settle a ledger build from its vendor end and any cap park receipt."""
+    outcome = rec["outcome"]
     end_at = int(_num(rec.get("ended"))) or None   # the run's own end, never the settling sweep's time (S3's review)
     # S3: a ledger build's vendor end settles (S8 classes it further and folds the retry into the step's budget): the one
     # retry is an unknown end, queued again with the retry's words; a clean end is the run's end (its next, or parked
-    # built); a held, capped or spent failure parks for a person, as today's tombstone waited for one
+    # built); a cap's park supplies its next move; other held, capped or spent failures park for a person
     if retry:
         # queued again: the retry's words only, never the failed attempt's tip, outcome or end (a later park or landing
         # would read that tip as the job's: S3's review); vendor_next stays for the caller's record
         rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
         return settle_op(k, e, cond, "failed", "unknown", "vendor failed", why, end_at, rf)
-    if outcome == "clean":
+    cap_park = _as_dict(rec.get("cap_park")) if outcome == "cap" else {}
+    if outcome == "clean" or (cap_park.get("road") == "fix-round" and isinstance(e.get("next"), dict)):
         # the run's end, as a plain build's: no tip on the settle, so its built park takes its landing's put at any tip
         # (an `ended` settle carries no origin proof until S4; a tip here refused every later landing: S3's review)
-        op = settle_op(k, e, cond, "ended", None, "vendor clean", why, end_at,
+        op = settle_op(k, e, cond, "ended", None, "vendor clean" if outcome == "clean" else "vendor cap fix-round", why, end_at,
                        {f: v for f, v in fields.items() if f != "tip"})
         if isinstance(e.get("next"), dict):
             # the holder's recorded --next takes this host's held_here pin, as relayed_end gives a plain end's (the
             # landing review: a next step claimed from origin's older tip elsewhere lacked the build's work)
             op["free"] = free_fields(dict(e["next"], key=k), repo, h, end_at or now(), qid)
         return op
+    if cap_park.get("road") == "ask":
+        # Park wrote the cap's question: its answer wakes the job, including a relay that could not be delivered.
+        # A park with the answer's wake, never an `asked` settle: ledger_settle takes `asked` from a running entry only,
+        # and an entry whose started word was lost (claimed or waiting) must park all the same (the landing review)
+        # `claude`: only a Claude run acts on the Cap park answer (a vendor fire's pre-flight refuses while the item
+        # stands, the answered one included), so the parked entry turns to the Claude road (the landing review)
+        op = settle_op(k, e, cond, "cap", None, "vendor cap ask", why, end_at, fields)
+        op["park"] = {"reason": "waits for an answer", "wake": "answer", "claude": True}
+        return op
     op = settle_op(k, e, cond, outcome, None, "vendor %s" % outcome, why, end_at, fields)
     op["park"] = {"reason": "its vendor build ended %s: %s" % (outcome, why)}
+    if cap_park.get("road") == "fix-round":
+        # park counted its fix round on the round ref, but the queue holds no next for it (a put the queue did not
+        # record as this run's next): a person's, said so, since the branch's next cap asks rather than dispatching
+        op["park"]["reason"] += "; a fix round was counted on the round ref but not recorded as this entry's next"
     return op
 
 
@@ -4819,6 +4847,8 @@ def ledger_settle(entries, k, cur, op):
         ledger_park(cur, t, op["park"].get("reason") or "its run ended %s" % out,
                     op["park"].get("cls") or "person", code or out, a["host"], wake=op["park"].get("wake"))
         settle_fields(cur, op, claim=False)
+        if op["park"].get("claude"):
+            claude_turn(cur)   # a vendor cap's question: its answer is a Claude run's (vendor_end_settle)
         return True, PARKED
     if cls == "wait":
         cur.update(state="queued")
@@ -12700,8 +12730,10 @@ def _sweep(a, ctx, vendor_rescued=()):
                                                   (rec.get("session"), rec.get("wt"), rec.get("branch"))))
                     # every live state, as main did: vendor_end_op's own guard keeps only the ends it settles (a limit,
                     # a clean retry's keep_clean on a claim whose started word was lost: round 2's review)
+                    # A cap's ended op transfers its recorded fix round; it does not claim build completion.
                     if ledger(e) and e.get("kind") != FINISH and st == "running" \
-                            and rec.get("closing") != RELAYED and (not vendor_op or vendor_op.get("outcome") == "ended"):
+                            and rec.get("closing") != RELAYED and (
+                                not vendor_op or (vendor_op.get("outcome") == "ended" and rec.get("outcome") != "cap")):
                         # Let the fire path judge the hand-over and settle it first. A record of an
                         # exit alone is never R4 proof, even if the supervisor disappeared afterwards.
                         ended_at = int(_num(rec.get("ended"))) or t
@@ -15194,12 +15226,16 @@ def cmd_fire(a, ctx):
 def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
     """Settle or record a vendor build end in cmd_branch_word and return (vendor_next, handled)."""
     op = vendor_end_op(k, e, rec, repo, h, "%s:%s" % (s.name, k))
+    # A usable cap receipt already chose its next move. The supervisor's generic failed/unfinished cap flags
+    # are a fallback, not a replacement for that receipt's ended settle or answer park.
+    cap_settled = op and rec.get("outcome") == "cap" and (op.get("outcome") == "ended"
+                                                          or _as_dict(op.get("park")).get("wake") == "answer")
     if op and ledger(e) and rec.get("outcome") == "clean" and (
             getattr(a, "outcome", None) == "built" or getattr(a, "finish_spec", None)):
         op = build_ended_op(k, e, {"session": a.session}, a, repo, h, "%s:%s" % (s.name, k),
                             int(_num(rec.get("ended"))) or now(),
                             fields=op.get("fields"))
-    elif op and ledger(e) and ((getattr(a, "cls", None) and getattr(a, "park", False))
+    elif op and ledger(e) and not cap_settled and ((getattr(a, "cls", None) and getattr(a, "park", False))
                                or (rec.get("outcome") == "clean" and getattr(a, "outcome", None))):
         # a clean record with no word of its own (an older supervisor's `ended --vendor-record`) keeps
         # vendor_end_op's settle, never a counted failure (S4's landing review). A word with no why (the cap

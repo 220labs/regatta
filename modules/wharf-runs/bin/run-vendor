@@ -2,7 +2,8 @@
 """run_vendor's launcher, called by dispatch after its slot and worktree checks.
 
 The launcher fetches/merges once, pushes after each turn, checks, reviews and
-resumes the same builder conversation for fixes. Only a clean end may --next.
+resumes the same builder conversation for fixes. A clean end may schedule its
+successor; a capped review loop parks for a bounded fix round or an answer.
 Exit 3 means pre-flight failed before a vendor ran: dispatch uses today's
 builder. Every failure after the first process starts counts against the vendor.
 """
@@ -1120,6 +1121,7 @@ def run(a):
         state.update(pid=os.getpid(), proc_start=v.codex._pstart(os.getpid()), turn_pid=None,
                      branch=branch, wt=str(wt), brief=state.get("brief") or str(brief.relative_to(wt)),
                      review_mode="finish_only" if finish_only else "build", docs_lane=None, dispatch_mode=dispatch_mode,
+                     cap_park=None,
                      model=a.model, effort=a.effort,
                      origin_slug=origin_slug,
                      mode="vendor", cli=v.CLIS[a.cli], agent=a.cli, turns=0, rounds=0, launcher_commits=0,
@@ -1879,7 +1881,8 @@ def run(a):
             # only, or the docs lane) is bounded by the configured cap, never the lane's one review round: the lane
             # caps reviews, not check repairs (S6's landing review).
             check_only = finish_only
-            while n < int(br_call("cap", "--repo", str(wt)) if check_only else br_call("cap", str(wt))):
+            last_recorded = False
+            while not last_recorded and n < int(br_call("cap", "--repo", str(wt)) if check_only else br_call("cap", str(wt))):
                 n += 1
                 if not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
                     prepare()
@@ -1973,8 +1976,14 @@ def run(a):
                     # the lane's own cap against the configured one, never the granted cap a rule continue raised (S8's
                     # landing review: a small lane's repaired round ended cap after a continue)
                     repaired_at_cap = n >= cut and int(br_call("cap", "--lane", str(wt))) < int(br_call("cap", "--repo", str(wt)))
+                # a green check is recorded green where the loop ends on it (reviewed green, docs only, repaired at the
+                # lane's cap) and on the loop's last round, where only the narrow round reads it; below the cap a check
+                # repaired after its review stays red, so build-review grants the review that tree still owes (a green
+                # there with nothing found and no code moved refused the next round: the landing review)
+                last_round = n >= int(br_call("cap", "--repo", str(wt)) if check_only else br_call("cap", str(wt)))
                 args = ["round", str(wt), "--fixed", str(max(found, review.get("at_bar") or 0) if outcome != "held" else 0),
-                        "--check", "green" if green and (reviewed_green or docs_only or repaired_at_cap) else "red",
+                        "--check", "green" if green and (reviewed_green or docs_only or repaired_at_cap or last_round)
+                        else "red",
                         "--reviewers", cli]
                 notes = ["UNRUN by this check, /finish runs it: " + l[6:] for l in summary() if l.startswith("UNRUN ")]
                 notes += effort_note(review)
@@ -1996,6 +2005,12 @@ def run(a):
                 save_state()
                 if outcome == "held":
                     break
+                if last_round and green and not found and not review.get("at_bar") and not (
+                        reviewed_green or docs_only or repaired_at_cap):
+                    # recorded green as the last round: a cap raised since may not add a round, which build-review
+                    # refuses after a green round that found nothing (the landing review); the cap road (the loop's
+                    # else) reads it, so the loop ends by its condition, never a break
+                    last_recorded = True
                 # the bar (build-review's BAR_KEY), as the round just recorded judged it (its own read of the live key,
                 # and of whether the fixes' road is open: below_road), never this loop's earlier read: confirmed
                 # findings below it are fixed in passing and grant no round
@@ -2069,6 +2084,7 @@ def run(a):
             if not finish_only and (not docs_only or review_started) and not diverged:
                 br_call("end", str(wt), "--outcome", outcome, "--why", why)
                 review_ended = True
+                end_pushed = True
                 if outcome in ("held", "cap"):
                     # end restored the dispatch brief for a later fire. A refused push keeps the outcome: falling into
                     # the handler below made a held or capped run "failed" and lost its reason (the D5-A round's build
@@ -2079,6 +2095,36 @@ def run(a):
                         if str(ex).startswith("launcher stopped by signal"):
                             raise   # a stop stays a stop (`stopped`), as the narrow round's handler keeps it
                         why = "%s; the restored brief was not pushed: %s" % (why, ex)
+                        end_pushed = False
+                # a refused push (the vendor fence, a merge run left, the network) skips the park: its fix round's
+                # dispatch would push past the fence, and its question would never reach origin; no receipt keeps the
+                # queue's person hold (the landing review)
+                if outcome == "cap" and end_pushed:
+                    # The cap is still this run's outcome. Park owns the bounded fix round or the D-item, as on
+                    # Claude's road; a refusal must keep the cap rather than turn it into a failed vendor retry.
+                    try:
+                        out = br_call("park", str(wt))
+                        print(out)
+                        state["cap_park"] = json.loads(br_call("show", str(wt))).get("parked")
+                        save_state()
+                    except v.Refused as ex:
+                        if str(ex).startswith("launcher stopped by signal"):
+                            raise
+                        why = "%s; cap park: %s" % (why, ex)
+                    else:
+                        try:
+                            push()   # the ask's brief too: park's dispatch pushes only on the fix-round road
+                        except v.Refused as ex:
+                            if str(ex).startswith("launcher stopped by signal"):
+                                raise
+                            why = "%s; cap park done; its push was refused: %s" % (why, ex)
+                            if (state.get("cap_park") or {}).get("road") == "ask":
+                                # its question never reached origin: no receipt, so the queue keeps the person hold,
+                                # as for a refused end push (the landing review)
+                                state["cap_park"] = None
+                                save_state()
+                elif outcome == "cap":
+                    why = "%s; no cap park: the end was not pushed" % why
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "held" if isinstance(ex, v.Held) else "failed"
@@ -2226,6 +2272,8 @@ def run(a):
             if owner and owner.get("session") == sid:
                 with contextlib.suppress(OSError):
                     (gd / "owner.json").unlink()
+        if outcome == "cap" and state.get("cap_park"):
+            print(state["cap_park"]["line"])
         return exit_code
 
 
@@ -2258,6 +2306,9 @@ def report_end(worktree, record, cli, origin=""):
             state["vendor_next"] = (
                 "retry not confirmed: no matching queue entry; inspect the run and dispatch again"
                 if state["outcome"] == "failed" and state.get("retry_vendor")
+                # a cap's park already chose its move (dispatch-queue's vendor_default_next reads it the same way)
+                else (state.get("cap_park") or {}).get("line") if state["outcome"] == "cap"
+                and (state.get("cap_park") or {}).get("line")
                 else VENDOR_NEXT.get(state["outcome"], "inspect the failure and dispatch again"))
         lines = ["Reason: " + str(state.get("end_reason") or "unknown vendor end")[:1000]]
         if state.get("snapshot") and not state["snapshot"].get("consumed"):

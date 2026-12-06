@@ -33,6 +33,16 @@
   The judge's refusal travels atomically with its built settle, and asks preserve local work. The fresh
   queue handler normalizes older supervisors' `--park` words too, retaining the same budget and answer wake.
 
+- Codex and Antigravity caps run `build-review park`, including on builder rows: one Claude fix round on the
+  fleet, then a committed and relayed Cap park item when the round is spent or cannot start. The vendor record
+  keeps the park receipt; queue settlement takes the recorded next step or parks with `wake: answer`.
+  A refused park keeps the cap and spends no vendor failure retry; a refused end push skips the park. A repaired green
+  check on the loop's last round is recorded green, so it can grant the narrow review over that fix; below the cap it
+  stays red, so its review is granted.
+  The supervisor's generic cap flags preserve receipt-backed fix-round and answer settlements; CLI cases cover
+  both vendor arms. An answered cap question resumes on the Claude road, which alone acts on a Cap park answer.
+  Sweep recovery also takes a cap's recorded fix round without spending failure budget; clean ends still require
+  completion proof, including clean retries carrying an older cap receipt.
 - A yard node installs its own lookout (node-ask-poll, 2026-12-05): node-up's `up` schedules helm's ask poll, which runs
   keel's 15-minute lookout pass, and arms the lookout where it is not armed, which also writes and loads its watch. A node
   rebuilt from its definition had neither until both were run by hand. An armed node is never armed again, since a new arm
