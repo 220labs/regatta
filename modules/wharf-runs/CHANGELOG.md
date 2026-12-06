@@ -18,8 +18,9 @@
   keel's 15-minute lookout pass, and arms the lookout where it is not armed, which also writes and loads its watch. A node
   rebuilt from its definition had neither until both were run by hand. An armed node is never armed again, since a new arm
   moves the answers the next pass counts. The config key `keel/node-lookout` set to `off` leaves the arm to the owner.
-  `up`'s verdict fails a node with no ask-poll timer, or one disarmed without that key (a key present that will not
-  read counts as off).
+  A node whose queue is paused (`wharf-runs/queue-repo` off) stays disarmed until the up after the pause, since with no
+  queue home an armed pass would start runs on it. `up`'s verdict fails a node with no ask-poll timer, or one disarmed
+  without that key or a pause (a key present that will not read counts as off, and says so).
 - one-sandbox S7: the Codex adapter's `APPS_OFF` and `ARM_VENDOR_OFF` are gone: an exec run, an Orca worker and a
   research turn read their column of the core's one table (`codex.use_argv`, `codex.off_argv`), and agy's `_argv` its
   agy column (`fence.AGY_USE`). `builder-user` makes the account through wharf's `vendoruser.py`, so it runs from a
