@@ -58,7 +58,9 @@ Token-backed Claude rows (`"token_secret": "<spec>"` in the registry): long-live
 `claude setup-token` logins, delivered from the vault's `_secrets` folder into `<home>/.oauth-token`
 (mode 0600, mtime at mint) by `bin/account-tokens`, never printed or logged. While `<home>/.oauth-token`
 does not read yet (between the registry edit and delivery), a row whose home still holds its own OAuth
-sign-in falls back to that sign-in so its sessions keep starting (`token_oauth_fallback`). Once delivered,
+sign-in falls back to that sign-in so its sessions keep starting (`token_oauth_fallback`): its own means the
+stored e-mail matches the row's (its `email`, else its logins entry's), so a row with none on record is refused
+with the deliver line, and doctor never records a token row's e-mail. Once delivered,
 this tool's own starts (`run`, its probes) add `CLAUDE_CODE_OAUTH_TOKEN` from that file (`start_env`); what it prints never holds it: `env_of`, and so
 `pick --json`'s and `limits --json`'s `env`, has CLAUDE_CONFIG_DIR alone, with `token_file` beside it for a launcher
 to read the token from, and `account env` prints a shell substitution of the file. `login_ids` and
@@ -2458,13 +2460,24 @@ def token_oauth_fallback(a):
     v = bool(token_row(a) and token_secret_of(a) and not token_active(a) and oauth_signin_held(a))
     if v:
         # a home switched from one account's OAuth sign-in to another's token keeps the old oauthAccount (login_of's
-        # token branch drops it for that reason): never fall back onto a sign-in whose e-mail is not the row's
+        # token branch drops it for that reason): fall back only onto a sign-in whose e-mail is the row's own, a
+        # positive match as login_of asks, so a row with no e-mail on record (or a malformed one, or a stored
+        # account with none) is refused with the deliver line, as before the fallback. The expected e-mail is read
+        # as the guard reads it (guard_source), so doctor says what a pick does (the via-orca token review)
         stored = (_stored_oauth_account(a) or {}).get("emailAddress")
-        want = row_email(a)
-        if isinstance(stored, str) and isinstance(want, str) and stored.strip().lower() != want.strip().lower():
-            v = False
+        want = _fallback_email(a)
+        v = isinstance(stored, str) and isinstance(want, str) and stored.strip().lower() == want.strip().lower()
     a["_tok_fallback"] = (h, v)
     return v
+
+
+def _fallback_email(a):
+    """The e-mail a token row's OAuth fallback must match: the row's own `email`, else its logins entry's, read as the
+    login guard reads the file (guard_logins); None when neither reads as a non-empty string."""
+    if isinstance(a.get("email"), str) and a["email"].strip():
+        return a["email"].strip()
+    e = (guard_logins() or {}).get(a.get("label"))
+    return e["email"].strip() if isinstance(e, dict) and isinstance(e.get("email"), str) and e["email"].strip() else None
 
 
 def uses_token_mode(a):
@@ -9261,7 +9274,11 @@ def doctor_local(reg, logins, peer=None, record=True):
         elif not want:
             if email and uses_token_mode(a) and email != (_stored_oauth_account(a) or {}).get("emailAddress"):
                 email = None   # login_of's registry e-mail on a token row is an expectation, never an observed sign-in
-            if email:
+            if email and token_row(a):
+                # never recorded for a token row, delivered or on its OAuth fallback (cmd_setup skips them too): the
+                # fallback matches by this e-mail, so recording the home's sign-in would vouch for itself
+                f(lab, "info", f"{email}: a token login's e-mail is the owner's to record")
+            elif email:
                 f(lab, "info", f"{email} recorded in the logins file" if record else f"{email}: the laptop records it",
                   record={"email": email, "plan": st.get("subscriptionType"), "org_type": seat_of(a)})
             else:

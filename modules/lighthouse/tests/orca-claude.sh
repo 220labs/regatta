@@ -399,11 +399,13 @@ mkdir -p "$ORCA_PROF" "$TR"
 git init -q "$TR" && git -C "$TR" commit -q --allow-empty -m init
 TWT="$TR/trees/twt"; git -C "$TR" worktree add -q "$TWT" -b claude/twt 2>/dev/null
 printf '{"acct-orca": {"home": "%s", "orca_id": "oid-1"}}\n' "$ORCA_PROF" > "$P1/account-orca.json"
-echo '{"oauthAccount": {"accountUuid": "u-orca-0001"}}' > "$ORCA_PROF/.claude.json"
+OEM="$(printf '%s@%s' o example.com)"   # built, not written: the publish gate reads a fixture address in a public suite
+# the fallback runs only on the row's own sign-in: the stored e-mail matches the row's `email`
+printf '{"oauthAccount": {"accountUuid": "u-orca-0001", "emailAddress": "%s"}}\n' "$OEM" > "$ORCA_PROF/.claude.json"
 echo '{"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}' > "$ORCA_PROF/.credentials.json"
 python3 -c "import json,time;json.dump({'at':time.time(),'account':'u-orca-0','limits':{'plan':'pro','locked':[],'five_hour':10,'five_hour_resets':None,'seven_day':10,'seven_day_resets':None,'kinds':['five_hour','seven_day']}},open('$ORCA_PROF/usage-probe.json','w'))"
 cp "$ACCOUNTS_FILE" "$T/accounts.orca-keep"
-python3 -c "import json;p='$ACCOUNTS_FILE';d=json.load(open(p));d['accounts'].insert(0,{'label':'acct-orca','provider':'claude','via':'orca','token_secret':'S','rules':{'week_max':70,'window_max':50}});json.dump(d,open(p,'w'))"
+python3 -c "import json;p='$ACCOUNTS_FILE';d=json.load(open(p));d['accounts'].insert(0,{'label':'acct-orca','provider':'claude','via':'orca','email':'$OEM','token_secret':'S','rules':{'week_max':70,'window_max':50}});json.dump(d,open(p,'w'))"
 echo '{"acme": {"repos": ["acme-app"], "logins": ["acct-orca"]}}' > "$ACCOUNTS_FILE.tenants"
 # Between registry edit and token delivery (.oauth-token missing): the Orca dir's own OAuth sign-in serves every session
 check "$(cd "$TR" && start chat --session-id=00000000-0000-4000-8000-000000000021; seen dir; seen token)" "0

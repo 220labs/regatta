@@ -6259,6 +6259,31 @@ GUP="$(printf '%s' 'g@example.com' | tr g G)"   # built, not written: the publis
 printf '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "%s"}}\n' "$GUP" > "$ORCA_LOC/.claude.json"
 check "$(OAKE pick --json) $(tok_field "['account']")" "0 seat-orca" \
   "…and keeps the row's own sign-in, e-mail compared case-blind"
+# A row with no e-mail on record anywhere never falls back: its own sign-in is unproven (main refused it too)
+echo '{"oauthAccount": {"accountUuid": "u-orca-1001", "emailAddress": "g@example.com"}}' > "$ORCA_LOC/.claude.json"
+check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" ACCOUNT_LOGINS="$T/orca-tok-logins-main.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" \
+  ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop python3 "$B/account" pick --json > "$T/out" 2>&1; echo $?) $(tok_field "['account']")" "0 main" \
+  "OAuth fallback refuses a token row with no e-mail on record, its home's sign-in unproven"
+# doctor never records a token row's e-mail from its home's sign-in, which the fallback would then match against itself
+echo '{"logins": {"seat-orca": {"macs": ["laptop"]}, "main": {"email": "m@example.com", "macs": ["laptop"]}}}' > "$T/orca-tok-logins-bare.json"
+OAKE_D() { ACCOUNTS_FILE="$T/accounts.orca-tok-em.json" ACCOUNT_LOGINS="$T/orca-tok-logins-bare.json" ACCOUNT_ORCA_FILE="$T/orca-loc-map.json" \
+  ACCOUNT_NOW=$WED ACCOUNT_HOST=laptop python3 "$B/account" "$@" > "$T/out" 2>&1; echo $?; }
+OAKE_D doctor --local > /dev/null
+has "$T/out" "g@example.com: a token login's e-mail is the owner's to record" "doctor names a falling-back token row's e-mail without recording it"
+check "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['logins']['seat-orca'].get('email'))" "$T/orca-tok-logins-bare.json")" "None" \
+  "…and the logins file stays without it"
+# the fallback's expected e-mail is read as the login guard reads the logins file, never through _logins_for_row
+cat > "$T/fb-src.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sp = importlib.util.spec_from_loader("a", importlib.machinery.SourceFileLoader("a", sys.argv[1]))
+m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+m.guard_logins = lambda: {"seat": {"email": "g@example.com"}}
+m._logins_for_row = lambda: ({"seat": {"email": "other@example.com"}}, None)
+print(m._fallback_email({"label": "seat"}), m._fallback_email({"label": "seat", "email": " m@example.com "}),
+      m._fallback_email({"label": "seat", "email": "  "}), m._fallback_email({"label": "nobody"}))
+PY
+check "$(ACCOUNTS_FILE="$T/accounts.orca-tok.json" python3 "$T/fb-src.py" "$B/account")" "g@example.com m@example.com g@example.com None" \
+  "the fallback's e-mail: the row's own, else the guard's read of the logins file; a blank row e-mail reads as none"
 # While the token row runs on its OAuth fallback, allowed still names no VS Code profile for it: `account vscode`
 # refuses a token row, delivered or not (the via-orca token review)
 mkdir -p "$HOME/projects/orca-ten-app"
