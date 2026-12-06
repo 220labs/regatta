@@ -822,7 +822,7 @@ def compile_book(
             items = f.get(kind)
             if not isinstance(items, list):
                 continue
-            for raw_e in items:
+            for raw_idx, raw_e in enumerate(items):
                 if not isinstance(raw_e, dict):
                     label = _safe_word(raw_e)
                     nkey = (kind, _name_key(label))
@@ -832,9 +832,10 @@ def compile_book(
                     continue
                 e, want = dict(raw_e), raw_e.get("_closed")
                 for internal_k in ("_twin", "_over", "_file", "_closed_by", "_notes",
-                                   "_want", "_label", "_default_read", "_default_send"):
+                                   "_want", "_label", "_default_read", "_default_send", "_index"):
                     e.pop(internal_k, None)
                 e["_file"] = file_scope
+                e["_index"] = raw_idx  # its place in its file's list: an edit changes exactly this entry
                 raw_val = e.get(key)
                 if kind == "accounts":
                     closed, notes = account_problems(e, file_scope, reg_info, raw_reg, home, projects)
@@ -1085,17 +1086,27 @@ def load_book(
 # ---------------------------------------------------------------- R13: is the sender who the From line says
 
 
-def _header_pairs(headers: object) -> list[tuple[str, str]]:
-    """The (name, value) pairs of a header list; an entry that is no pair of strings is left out."""
+def _header_pairs(headers: object) -> list[tuple[str, str]] | None:
+    """The (name, value) pairs of a header list, or None when any entry is no pair of strings.
+
+    Dropping a bad entry would move the field below it up to "first", where a forged result reads as the
+    provider's own, so a list holding one fails whole."""
     if not isinstance(headers, (list, tuple)):
-        return []
-    return [(e[0], e[1]) for e in headers
-            if isinstance(e, (list, tuple)) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], str)]
+        return None
+    pairs = []
+    for e in headers:
+        if not (isinstance(e, (list, tuple)) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], str)):
+            return None
+        pairs.append((e[0], e[1]))
+    return pairs
 
 
 def one_from(headers: Sequence[Sequence[str]]) -> str | None:
     """The message's one From address, A-Z lowered, or None: two From fields, two mailboxes, or none."""
-    fields = [v for n, v in _header_pairs(headers) if isinstance(n, str) and isinstance(v, str) and n.lower() == "from"]
+    pairs = _header_pairs(headers)
+    if pairs is None:
+        return None
+    fields = [v for n, v in pairs if n.lower() == "from"]
     if len(fields) != 1:
         return None
     boxes = [a for _, a in email.utils.getaddresses(fields) if a]
@@ -1150,8 +1161,8 @@ def sender_ok(
     if addr is None:
         return False, None
     domain = addr.rsplit("@", 1)[1].lower()
-    fields = [v for n, v in _header_pairs(headers) if isinstance(n, str) and isinstance(v, str)
-              and n.lower() == "authentication-results"]
+    pairs = _header_pairs(headers) or []
+    fields = [v for n, v in pairs if n.lower() == "authentication-results"]
     serv, results = authres(fields[0]) if fields else (None, [])
     by: dict[str, list[dict[str, Any]]] = {}
     for r in results:
@@ -1188,8 +1199,7 @@ def sender_ok(
     # organisation's own internal mark, and only for the account's own domain
     acct_addr = (acct or {}).get("address")
     acct_dom = acct_addr.rsplit("@", 1)[1].lower() if isinstance(acct_addr, str) and "@" in acct_addr else ""
-    marks = [v.strip().lower() for n, v in _header_pairs(headers)
-             if isinstance(n, str) and isinstance(v, str) and n.lower() == "x-ms-exchange-organization-authas"]
+    marks = [v.strip().lower() for n, v in pairs if n.lower() == "x-ms-exchange-organization-authas"]
     shape_ok = not fields or (len(by.get("compauth", [])) == 1 and not any(r["result"] == "fail" for r in results))
     internal = (bool(acct_dom) and (acct or {}).get("same_tenant") == "trusted" and marks == ["internal"]
                 and shape_ok and domain == acct_dom)

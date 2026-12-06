@@ -43,6 +43,11 @@ def _clean_out(text: str) -> str:
     return commslib.scrub_pii(text)
 
 
+def _cell(val: object, keep: bool = False) -> str:
+    """One table cell, scrubbed on its own; `keep` prints a value comms made itself (an id) as it is."""
+    return str(val) if keep else _clean_out(str(val))
+
+
 def _scrub_json(val: Any) -> Any:
     if isinstance(val, str):
         return _clean_out(val)
@@ -117,18 +122,13 @@ def cmd_contacts(a: argparse.Namespace) -> int:
         if not rows:
             print("no waiting proposals")
             return 0
-        w_id = max(len(str(r["id"])) for r in rows)
-        w_dp = max(len(str(r["display"])) for r in rows)
-        w_dm = max(len(str(r["domain"])) for r in rows)
-        w_ch = max(len(str(r["channel"])) for r in rows)
-        w_ac = max(len(str(r["account"])) for r in rows)
-        w_tr = max(len(str(r["tier"])) for r in rows)
-        for r in rows:
-            line = "%-*s  %-*s  %-*s  %-*s  %-*s  %-*s  %s" % (
-                w_id, r["id"], w_dp, r["display"], w_dm, r["domain"],
-                w_ch, r["channel"], w_ac, r["account"], w_tr, r["tier"], r["age"],
-            )
-            print(_clean_out(line))
+        # Each cell is scrubbed alone: scrubbing the joined line would read an id's digits and a name's
+        # digits beside it as one number and hide the id the owner types into `contact accept`.
+        cells = [[_cell(r["id"], keep=commslib.PROPOSAL_ID.fullmatch(str(r["id"])) is not None)]
+                 + [_cell(r[k]) for k in ("display", "domain", "channel", "account", "tier", "age")] for r in rows]
+        widths = [max(len(c[i]) for c in cells) for i in range(6)]
+        for c in cells:
+            print("  ".join("%-*s" % (widths[i], c[i]) for i in range(6)) + "  " + c[6])
         return 0
     rows = commslib.visible_contacts(book, caller, channel=a.channel, match=a.match)
     if a.json:
@@ -252,20 +252,22 @@ def cmd_sends(a: argparse.Namespace) -> int:
     if not rows:
         print("no accounts visible")
         return 0
-    w_id = max(len(str(r["account"])) for r in rows)
-    w_rg = max(len(str(r["rig"])) for r in rows)
-    w_tr = max(len(str(r["tier"])) for r in rows)
-    for r in rows:
-        line = (
+    # The names are scrubbed alone; the counts and the cost are comms' own numbers and print as they are.
+    names = [(_cell(r["account"]), _cell(r["rig"]), _cell(r["tier"])) for r in rows]
+    w_id = max(len(n[0]) for n in names)
+    w_rg = max(len(n[1]) for n in names)
+    w_tr = max(len(n[2]) for n in names)
+    for i, r in enumerate(rows):
+        acct, rig, tier = names[i]
+        print((
             "%-*s  %-*s  %-*s  tried=%d  sent=%d  drafted=%d  refused=%d"
             "  not_proved=%d  attended_draft=%d  confirm_auto=%d  reply_calls=%d  cost=$%.2f"
         ) % (
-            w_id, r["account"], w_rg, r["rig"], w_tr, r["tier"],
+            w_id, acct, w_rg, rig, w_tr, tier,
             r["tried"], r["sent"], r["drafted"], r["refused"],
             r["not_proved"], r["attended_draft"], r["confirm_auto"],
             r["reply_calls"], r["cost_usd"],
-        )
-        print(_clean_out(line))
+        ))
     return 0
 
 

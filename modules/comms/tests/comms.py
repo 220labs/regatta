@@ -659,7 +659,8 @@ def run_suite(T: Path) -> None:
 
     # Verify the book loader's closed shapes and live counts against book-example.json's `_closed`.
     book = commslib.load_book()
-    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
+    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False,
+                                         "capless": True, "acme-info": True}
     # The ledgers get a state dir of their own: the suite's other books walk the shared one.
     draft_state = T / "draft-state"
     draft_state.mkdir(mode=0o700)
@@ -1543,6 +1544,7 @@ def make_mod(name, src, path_str):
 def run_cases(lib):
     callers = {
         ("open:", False, False): lib.Caller("open:", attended=False, terminal=False, reg=data["reg"]),
+        ("open:", False, True): lib.Caller("open:", attended=False, terminal=True, reg=data["reg"]),
         ("open:", True, False): lib.Caller("open:", attended=True, terminal=False, reg=data["reg"]),
         ("open:", True, True): lib.Caller("open:", attended=True, terminal=True, reg=data["reg"]),
         ("open:venture", False, False): lib.Caller("open:venture", attended=False, terminal=False, reg=data["reg"]),
@@ -1560,7 +1562,8 @@ def run_cases(lib):
         ("torn:", True, False): lib.Caller("torn:", attended=True, terminal=False, reg=None),
     }
     book = lib.compile_book(data["reg"], data["shared"], [("acme", data["acme"]), ("beta", data["beta"])])
-    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False}
+    book["state"]["send_permission"] = {"me": True, "venture": True, "acme-code": True, "beta-mail": False,
+                                         "capless": True, "acme-info": True}
     book["_paths"] = {"home": None, "config": None, "state": data["draft_state"], "projects": None}
     torn_book = lib.compile_book(None, None, ())
     torn_book["torn_registry"] = True
@@ -1578,11 +1581,13 @@ def run_cases(lib):
                 facts_in = {"flags": fl, **data["draft_facts"].get(acct_id + target, {"to_addrs": [], "text": ""})}
             got = str(lib.decide(cur_b, caller, verb, acct_id, target, facts_in, sends_today=0, headers=data["headers"]))
         except Exception:
-            return 1
+            got = None
         if got != expected:
             mismatches += 1
     return mismatches
 
+# The unmutated code must pass every case, or a mutation's mismatches would prove nothing.
+baseline = run_cases(base_lib)
 missed, stale = [], []
 for why, fname, old, new in data["mutations"]:
     base_txt = orig_lib if fname == "commslib.py" else orig_st
@@ -1604,7 +1609,7 @@ for why, fname, old, new in data["mutations"]:
         sys.modules["comms_state"] = base_st
     if cnt == 0:
         missed.append(why)
-print(json.dumps({"total": len(data["mutations"]), "missed": missed, "stale": stale}))
+print(json.dumps({"total": len(data["mutations"]), "baseline": baseline, "missed": missed, "stale": stale}))
 """
 
 
@@ -1638,6 +1643,18 @@ def _run_sender_and_mutate_tests(
     want_true = {"g-pass", "g-case", "g-dkim-aligned", "g-replyto", "o-pass", "o-bestguess", "o-internal", "o-internal-dmarc-none"}
     check("sender_ok returns exact verdict across all 33 headers.json fixtures",
           {k for k, v in all_hdr_res.items() if v}, want_true)
+    acct_untrusted = {"rig": "outlook", "address": em("code", "employer.example")}
+    check("the Internal mark counts only on an account marked same_tenant: trusted (R23)",
+          commslib.sender_ok("outlook", acct_untrusted, HEADERS["o-internal"])[0], False)
+    frm = ["From", em("sam", "example.com")]
+    ar_fail = ["Authentication-Results", "mx.google.com; dmarc=fail header.from=example.com"]
+    ar_forged = ["Authentication-Results", "mx.google.com; dmarc=pass header.from=example.com"]
+    check("a header list with an entry that is no pair of strings fails whole, never promoting a lower field",
+          (commslib.sender_ok("gmail", None, [frm, ar_fail, ar_forged])[0],
+           commslib.sender_ok("gmail", None, [frm, ar_fail + ["x"], ar_forged])[0],
+           commslib.sender_ok("gmail", None, [frm, [ar_fail[0], None], ar_forged])[0],
+           commslib.one_from([["From", None], frm])),
+          (False, False, False, None))
 
     box = T / "mut_box"
     box.mkdir(parents=True, exist_ok=True)
@@ -1667,8 +1684,8 @@ def _run_sender_and_mutate_tests(
         check("all 43 mutate.py mutations exit cleanly", res.stderr.strip(), "")
         return
     rep = json.loads(res.stdout)
-    check("all 43 mutate.py mutations apply and are caught",
-          (rep["total"], rep["stale"], rep["missed"]), (43, [], []))
+    check("all 43 mutate.py mutations apply and are caught, the unmutated code passing every case",
+          (rep["total"], rep["baseline"], rep["stale"], rep["missed"]), (43, 0, [], []))
 
 
 def _run_s3_hardening_tests(
@@ -2402,6 +2419,57 @@ def _run_landing_review_regressions(commslib: Any, box: Path, now: dt.datetime, 
            2, False,
            0, 0o755, True,
            0, 2))
+
+    # Round 2. A write under a checkout two confidential scopes share is refused before anything lands there.
+    for r in ("shared", "a2", "b2"):
+        init_repo(lpj / r, exclude="/.regatta/comms.json\n/.regatta/comms-state/")
+    reg3 = json.loads(json.dumps(reg))
+    reg3["repos"].update({"shared": {}, "a2": {}, "b2": {}})
+    reg3["scopes"]["sa"] = {"repos": ["shared", "a2"], "confidential": True, "berths": ["node-a"]}
+    reg3["scopes"]["sb"] = {"repos": ["shared", "b2"], "confidential": True, "berths": ["node-a"]}
+    reg3_p = lcfg / "wharf" / "repos3.json"
+    reg3_p.write_text(json.dumps(reg3), encoding="utf-8")
+    rc_sh, _, err_sh = run_cli(["contact", "propose", "Kim Probe", "--channel", "whatsapp"], cwd=lpj / "a2",
+                               extra_env={**lenv, "CLAUDE_REPOS_JSON": str(reg3_p)})
+    sh_clean = not os.path.lexists(lpj / "shared" / ".regatta" / "comms-state")
+
+    # An edit changes the live entry the book showed, never a closed one of the same name before it.
+    (ext / "book.json").write_text(json.dumps({"v": 1, "accounts": [], "contacts": [
+        {"name": "Sam Twin", "scopes": []},
+        {"name": "Sam Twin", "scopes": ["public"], "handles": {"whatsapp": "Sam Twin"}},
+    ]}), encoding="utf-8")
+    term_c = commslib.Caller("open:", attended=True, terminal=True, reg=reg)
+    set_row = commslib.set_contact_send(commslib.load_book(**kw), term_c, name="Sam Twin", send="auto")
+    live_send = next(c["send"] for c in commslib.load_book(**kw)["contacts"] if c["name"] == "Sam Twin")
+    commslib.remove_contact(commslib.load_book(**kw), term_c, name="Sam Twin")
+    left = json.loads((ext / "book.json").read_text(encoding="utf-8"))["contacts"]
+    add_closed = ""
+    try:
+        commslib.add_contact(commslib.load_book(**kw), term_c, name="Sam Twin", channel="telegram", handle="Sam Twin")
+    except commslib.Refused as e:
+        add_closed = str(e)
+
+    # The proposals table scrubs each cell alone, so an id ending in digits beside a name starting with digits shows.
+    draws2 = iter(["abcd1234"])
+    setattr(rand, real_hex.__name__, lambda _n=None: next(draws2))
+    try:
+        commslib.record_proposal(book, open_c, name="567 Team", channel="whatsapp", handle="567 Team")
+    finally:
+        setattr(rand, real_hex.__name__, real_hex)
+    _, out_prop, _ = run_cli(["contacts", "--proposed"], cwd=lhm, extra_env=lenv)
+
+    # A time without a zone is refused, not read as local time.
+    naive_refused = False
+    try:
+        commslib.log_send(work["acme"], verb="send", road="auto", exit_code=0, caller=acme_c,
+                          ts=dt.datetime(2026, 12, 5, 23, 30), book=book)  # noqa: DTZ001 the naive time under test
+    except commslib.Refused:
+        naive_refused = True
+
+    check("landing review round 2: shared anchor write, live entry edits, table cells, naive stamp",
+          (rc_sh, sh_clean, set_row["scopes"], live_send, [c.get("scopes") for c in left],
+           "other scopes" in add_closed, "p-abcd1234" in out_prop, naive_refused),
+          (2, True, ["public"], "auto", [[]], True, True, True))
 
 
 def _prepare_standalone_env(made: Path) -> None:

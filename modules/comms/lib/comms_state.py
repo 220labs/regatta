@@ -276,6 +276,24 @@ def anchor_checkout(
     return top if safe_isdir(top) else None
 
 
+
+def refuse_shared_anchor(
+    scope_name: str,
+    anchor: Path,
+    reg: dict[str, Any] | None,
+    projects_dir: Path | str | None = None,
+    config_dir: Path | str | None = None,
+) -> None:
+    """Refuse a write under `anchor` when another confidential scope's anchor is the same checkout: what one
+    scope keeps there would sit in the other's."""
+    real = os.path.realpath(anchor)
+    for other in sorted(common.confidential_scopes(reg=reg or {})):
+        if other == scope_name:
+            continue
+        a = anchor_checkout(other, reg, projects_dir=projects_dir, config_dir=config_dir)
+        if a is not None and os.path.realpath(a) == real:
+            raise Refused("refused: the scope's anchor checkout is another confidential scope's too")
+
 def scope_berths(scope_name: str, reg: dict[str, Any] | None) -> tuple[str, ...]:
     scopes = (reg or {}).get("scopes") or {}
     sc = scopes.get(scope_name)
@@ -576,6 +594,7 @@ def account_paths(
         raise Refused("refused: the scope's anchor checkout is not on this host")
     base = anchor / COMMS_STATE_REL
     if create:
+        refuse_shared_anchor(str(file_scope), anchor, eff_reg, projects_dir=pj, config_dir=cfg)
         ensure_git_exclude(anchor, "/.regatta/comms-state/")
         ensure_dir_0700(anchor / ".regatta")
         ensure_dir_0700(base)
@@ -636,6 +655,9 @@ def parse_iso_utc(raw: object) -> dt.datetime | None:
 
 
 def format_iso_utc(when: dt.datetime | None = None) -> str:
+    if when is not None and when.tzinfo is None:
+        # astimezone would read it as local time, while parse_iso_utc reads a naive string as UTC.
+        raise Refused("refused: a time without a time zone")
     t = (when or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     return t.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1216,6 +1238,7 @@ def _proposal_dir_for_caller(
             return None, None
         base = anchor / COMMS_STATE_REL
         if create:
+            refuse_shared_anchor(caller.scope, anchor, book.get("raw_reg"), projects_dir=pj, config_dir=cfg)
             ensure_git_exclude(anchor, "/.regatta/comms-state/")
             ensure_dir_0700(anchor / ".regatta")
             ensure_dir_0700(base)
@@ -1447,6 +1470,7 @@ def _book_target_path(
     anchor = anchor_checkout(file_scope, book.get("raw_reg"), projects_dir=pj, config_dir=cfg)
     if anchor is None:
         raise Refused("refused: the scope's anchor checkout is not on this host")
+    refuse_shared_anchor(file_scope, anchor, book.get("raw_reg"), projects_dir=pj, config_dir=cfg)
     return anchor / SCOPE_BOOK_REL, anchor
 
 
@@ -1486,6 +1510,17 @@ def _save_raw_book(
     write_atomic_0600(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", own_dir=not linked)
 
 
+def _raw_entry_of(raw: Mapping[str, Any], live: Mapping[str, Any]) -> int:
+    """The index in the raw file's contacts of the live entry `live`, which the loader kept; refused when the
+    file no longer holds it there (edited since the book was read)."""
+    idx = live.get("_index")
+    contacts = raw.get("contacts")
+    if (not isinstance(idx, int) or not isinstance(contacts, list) or not 0 <= idx < len(contacts)
+            or not isinstance(contacts[idx], dict) or name_key(contacts[idx].get("name")) != name_key(live.get("name"))):
+        raise Refused("refused: the book changed since it was read; run it again")
+    return idx
+
+
 def add_contact(
     book: Mapping[str, Any],
     caller: Any,
@@ -1508,7 +1543,14 @@ def add_contact(
     with file_lock(st_dir / "comms" / ".book.lock"):
         raw = _load_raw_book_for_edit(target_path, file_scope, anchor)
         contacts = raw["contacts"]
-        existing = next((c for c in contacts if isinstance(c, dict) and name_key(c.get("name")) == name_key(clean_name)), None)
+        live = next((c for c in book["contacts"] if c.get("_file") == file_scope
+                     and name_key(c.get("name")) == name_key(clean_name)), None)
+        if live is not None:
+            existing = contacts[_raw_entry_of(raw, live)]
+        else:
+            # No live entry: a closed one of that name is the one to repair (a second would close both).
+            existing = next((c for c in contacts if isinstance(c, dict)
+                             and name_key(c.get("name")) == name_key(clean_name)), None)
         if channel == MAIL:
             for c in contacts:
                 if not isinstance(c, dict) or c is existing:
@@ -1562,9 +1604,7 @@ def set_contact_send(book: Mapping[str, Any], caller: Any, *, name: str, send: s
     _hm, _cfg, st_dir, _pj = resolve_roots(book=book)
     with file_lock(st_dir / "comms" / ".book.lock"):
         raw = _load_raw_book_for_edit(target_path, file_scope, anchor)
-        hit = next((x for x in raw["contacts"] if isinstance(x, dict) and name_key(x.get("name")) == name_key(c["name"])), None)
-        if hit is None:
-            raise Refused("no such contact")
+        hit = raw["contacts"][_raw_entry_of(raw, c)]
         hit["send"] = send
         _save_raw_book(target_path, raw, file_scope, anchor, book)
     return dict(hit)
@@ -1593,10 +1633,7 @@ def remove_contact(
     _hm, _cfg, st_dir, _pj = resolve_roots(book=book)
     with file_lock(st_dir / "comms" / ".book.lock"):
         raw = _load_raw_book_for_edit(target_path, file_scope, anchor)
-        idx = next((i for i, x in enumerate(raw["contacts"])
-                    if isinstance(x, dict) and name_key(x.get("name")) == name_key(c["name"])), None)
-        if idx is None:
-            raise Refused("no such contact")
+        idx = _raw_entry_of(raw, c)
         hit = raw["contacts"][idx]
         if channel:
             handles = hit.get("handles") or {}
@@ -1735,7 +1772,7 @@ def _check_rig_root(
         if scope_name is not None and ff:
             counts["scope_faults"].setdefault(scope_name, []).extend(ff)
         if scope_bad:
-            counts["no_acct"][rig]["token" if (entry / "token.json").exists() else "folder"] += 1
+            counts["no_acct"][rig]["token" if os.path.lexists(entry / "token.json") else "folder"] += 1
             continue
         hit = expected.get((rig, entry.name))
         if hit is not None:
@@ -1747,7 +1784,7 @@ def _check_rig_root(
             if not on_berth(conf_acct, raw_reg, host=host):
                 counts["off_berth"][rig] += 1
                 continue
-        kind = "token" if (entry / "token.json").exists() else "folder"
+        kind = "token" if os.path.lexists(entry / "token.json") else "folder"
         counts["no_acct"][rig][kind] += 1
 
 
