@@ -704,6 +704,70 @@ class Nightly(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_helm_narratives_share_the_quota_in_shard_and_plain_runs(self):
+        # Run the real scheduler with cheap suites. A shared counter detects overlap across all side parts.
+        worker = '''import fcntl, json, os, sys, time
+from pathlib import Path
+state = Path(os.environ["POOL_STATE"])
+def change(delta):
+    with state.open("r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        v = json.load(f)
+        v["active"] += delta
+        v["peak"] = max(v["peak"], v["active"])
+        if delta > 0:
+            v["calls"].append(sys.argv[1:])
+        f.seek(0); json.dump(v, f); f.truncate()
+change(1)
+time.sleep(0.15)
+change(-1)
+sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_helm", "new"]))
+'''
+        for args, fail in ((["--shard", "ships"], False), ([], False), (["--shard", "ships"], True)):
+            with self.subTest(args=args, fail=fail), tempfile.TemporaryDirectory() as temp:
+                tree = Path(temp)
+                tests = tree / "tests"
+                tests.mkdir()
+                source = ROOT / "modules/helm/tests/check.sh"
+                (tests / "check.sh").write_text(source.read_text())
+                lib = tree / "lib"
+                lib.mkdir()
+                (lib / "find_core.py").write_text("def hooks(): return %r\n" % str(ROOT / "modules/regatta/hooks"))
+                (tree / "worker.py").write_text(worker)
+                shell = '#!/bin/sh\nexec python3 "$POOL_WORKER" "$(basename "$0" .sh)" "${HELM_NAMES:-all}"\n'
+                # Serial parts do nothing; side parts really compete for the shared worker budget.
+                serial = re.search(r'^SERIAL="([^"]+)"', source.read_text(), re.M)[1].split()
+                for name in serial:
+                    (tests / name).write_text("pass\n" if name.endswith(".py") else "exit 0\n")
+                for name in ("test_ask", "test_helm", "test_board", "test_engine", "test_charter", "test_digest", "test_scope_doc"):
+                    (tests / (name + ".sh")).write_text(shell)
+                # An unselected test_helm would fork internally. Refuse it so that cannot hide behind one slot.
+                (tests / "test_helm.sh").write_text('test -n "${HELM_NAMES:-}" || exit 64\n' + shell)
+                stub = tree / "stub"
+                stub.mkdir()
+                for name in ("node", "npm", "tar"):
+                    p = stub / name
+                    p.write_text("#!/bin/sh\nexit 0\n")
+                    p.chmod(0o755)
+                (tree / "vscode").mkdir()
+                quota = tree / "quota"
+                quota.mkdir()
+                (quota / "cpu.max").write_text("100000 100000\n")
+                state = tree / "state.json"
+                state.write_text(json.dumps(dict(active=0, peak=0, calls=[])))
+                env = dict(os.environ, REGATTA_CGROUP_DIR=str(quota), POOL_STATE=str(state),
+                           POOL_WORKER=str(tree / "worker.py"), PATH=str(stub) + os.pathsep + os.environ["PATH"],
+                           FAIL_NEW="yes" if fail else "")
+                env.pop("HELM_CHECK_JOBS", None)
+                env.pop("HELM_NAMES", None)
+                r = subprocess.run(["bash", str(tests / "check.sh")] + args, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, int(fail), r.stdout + r.stderr)
+                data = json.loads(state.read_text())
+                self.assertEqual((data["active"], data["peak"]), (0, 1))
+                self.assertEqual([c for c in data["calls"] if c[0] == "test_helm"],
+                                 [["test_helm", "old"], ["test_helm", "new"]])
+
     def test_nightly_parts_hold_every_suite_once(self):
         # check.yml splits the scheduled run into parts (nightly-split, 2026-11-08): every `nightly <id>`
         # step sits in exactly one part, a part never cancels the others, and every other event (and the

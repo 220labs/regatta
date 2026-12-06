@@ -158,6 +158,30 @@ check "$(grep -cx dispatched "$T/out")" 1 "the selected shard executes once"
 printf 'id: [wharf-runs-dispatch]\n' > "$T/share/.circleci/parts/check-linux.yml"
 bash "$T/share/.github/ci/share.sh" linux-ids > "$T/out" 2>&1
 check "$?" 2 "a missing shard in CircleCI's static matrix is refused"
+# A command guarded on a file (keel's and helm's: `{ [ ! -f F ] || bash <path>; }`) whose script lists shards is one id
+# per shard too, the guard kept on each; `whole` still runs it once, as the line names it (suite-cap-split, 2026-12-03)
+cat > "$T/share/.github/workflows/check.yml" <<'YAML'
+jobs:
+  check:
+    steps:
+      - name: check
+        run: |
+          { [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh; } && { [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh --x; }
+YAML
+mkdir -p "$T/share/modules/g/tests" "$T/share/modules/g/hooks"; : > "$T/share/modules/g/hooks/gate.py"
+printf '#!/bin/sh\ncase "$#:$1" in\n  1:--list-shards) printf "one\\ta b\\ntwo\\tc\\n" ;;\n  2:--shard) echo "shard:$2" ;;\n  0:) echo whole ;;\n  *) echo "other:$*" ;;\nesac\n' > "$T/share/modules/g/tests/check.sh"
+printf 'g-one\ng-two\n' > "$T/share/.github/ci/linux-ids"
+printf 'id: [g-one, g-two]\n' > "$T/share/.circleci/parts/check-linux.yml"
+check "$(bash "$T/share/.github/ci/share.sh" ids | cut -f1 | tr '\n' ' ')" "g-one g-two g " "a guarded command with shards is one id per shard; a guard around other words stays one id, the module's"
+check "$(bash "$T/share/.github/ci/share.sh" ids | sed -n 2p | cut -f2)" "{ [ ! -f modules/g/hooks/gate.py ] || bash modules/g/tests/check.sh --shard two; }" "  the selector sits before the guard's close"
+bash "$T/share/.github/ci/share.sh" linux g-two > "$T/out" 2>&1
+check "$?:$(grep -c '^shard:two$' "$T/out")" "0:1" "  its Linux job runs that shard once"
+rm -f "$T/share/modules/g/hooks/gate.py"
+bash "$T/share/.github/ci/share.sh" linux g-two > "$T/out" 2>&1
+check "$?:$(grep -c '^shard:' "$T/out")" "0:0" "  and passes, running nothing, where the guarded file is absent (a twin without it)"
+: > "$T/share/modules/g/hooks/gate.py"
+CI_SHARE_JOBS=1 bash "$T/share/.github/ci/share.sh" whole > "$T/out" 2>&1
+check "$?:$(grep -c '^whole$' "$T/out"):$(grep -c '^shard:' "$T/out")" "0:1:0" "  whole runs the guarded script once, unsharded"
 
 # The real check lines name wharf-runs once (a Mac's lanes; an older branch's check.sh), and share.sh
 # expands it into one id per shard. Exercise the shares with the same stand-in suites, so CI wiring

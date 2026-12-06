@@ -5,14 +5,17 @@
 #   bash modules/lighthouse/tests/check.sh
 #   LIGHTHOUSE_CHECK_JOBS=1 bash …   (one after another, as before ci-parallel: to bisect a flake)
 # Suites side by side (ci-parallel, 2026-11-22): one after another they were 893 s on a Linux runner, account
-# alone 381 of it (check-linux run 44993791630), so LIGHTHOUSE_CHECK_JOBS suites (unset: 6) run at
-# once, longest first, each to its own log, printed whole in name order once all have ended. No suite writes a
+# alone 381 of it (check-linux run 44993791630), so LIGHTHOUSE_CHECK_JOBS suites (unset: min(6, cgroup
+# CPU quota), R16) run at once, longest first, each to its own log, printed whole in name order once all have ended. No suite writes a
 # fixed path another reads (each mktemps its own; the /tmp strings in hooks.sh and parity.sh are text fed to a
 # guard). The suites stay in this script's process group, and a signal stops each one's whole tree.
 set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 rc=0
-jobs="${LIGHTHOUSE_CHECK_JOBS:-6}"
+jobs="${LIGHTHOUSE_CHECK_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(6))' "$D/../lib" 2>/dev/null || echo 6)
+fi
 case "$jobs" in ''|*[!0-9]*|0) echo "FAIL LIGHTHOUSE_CHECK_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2;; esac
 suites=()
 for s in "$D"/*.sh; do

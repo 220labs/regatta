@@ -265,6 +265,16 @@
   retirement is held, a superseded completion consumes its snapshot, and a setext heading no longer reads as
   a conflict marker (one `CONFLICT_RE`, in vendorlib).
 
+- `.github/ci/share.sh` expands a guarded command, `{ [ ! -f F ] || bash <path>; }`, whose script answers
+  `--list-shards` into one id per shard, the guard on each (suite-cap-split / `ci-solid` S2): keel's and helm's check
+  line commands, now `keel-<shard>` and `helm-<shard>` on the Linux list and CircleCI's matrix. `whole` still runs such
+  a command once, unsharded. `test_shards` covers the expansion, the guard and `whole`, and `test_check` verifies matrix
+  expansion when `routing` is empty.
+- `tests/test_vendor.sh` (`ci-solid` S2, R16): when `TEST_VENDOR_JOBS` is unset, defaults to `min(6, cgroup CPU quota)`
+  via `regatta`'s `hooks/cgroup.py`.
+- `tests/test_agy.sh` (`ci-solid`'s fix round): the harness waits stay deadlines a starting run never meets (30, 30
+  and 10 s, from 10, 5 and 2), so a loaded runner's slow start no longer fails "starts" with exit 1.
+
 - `dispatch-queue` / `dispatch` (issue loop S10): built-in `landings` need (`--needs landings`) requires a host whose
   `autofinish` landing switch is on (bypassed only on a vendor arm's build, whose finish hands off to a landing host;
   rejected on an `only` host). When no host currently has the landing switch on, enqueueing with `--needs landings` still

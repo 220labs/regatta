@@ -744,13 +744,24 @@ def run_child():
     spec.loader.exec_module(mod)
     fired = False
     if mode == "window-a":
-        mod.TIMEOUT = 1
+        stalled, deadline = False, mod.TIMEOUT
         def trace(frame, event, _arg):
-            nonlocal fired
+            nonlocal fired, stalled
             if not fired and event == "line" and frame.f_code.co_name == "repository_call":
-                if 'why = "ci-provider timed out' in lines[frame.f_lineno - 1]:
+                line = lines[frame.f_lineno - 1]
+                if not stalled and "proc.communicate(timeout=TIMEOUT)" in line and frame.f_locals.get("verb") == "set":
+                    # the write's own deadline, 1 s, starts once the write is in (its intent receipt, then the stalled
+                    # PATCH); the reads keep theirs. A 1 s deadline on every call let a loaded runner's adapter start
+                    # outrun it: nothing was sent and no row was owed (ci-solid's check-linux run 47677536405)
+                    stalled = True
+                    end = time.monotonic() + 30
+                    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
+                        time.sleep(0.02)
+                    mod.TIMEOUT = 1
+                if 'why = "ci-provider timed out' in line:
                     fired = True
                     sys.settrace(None)
+                    mod.TIMEOUT = deadline   # the settling read after it keeps its own
                     os.kill(os.getpid(), signal.SIGTERM)
             return trace
         sys.settrace(trace)
@@ -761,7 +772,7 @@ def run_child():
                 if '_SIGS["armed"] = True' in lines[frame.f_lineno - 1]:
                     fired = True
                     sys.settrace(None)
-                    end = time.monotonic() + 10
+                    end = time.monotonic() + 30
                     while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
                         time.sleep(0.02)
                     os.kill(os.getpid(), signal.SIGTERM)
@@ -797,11 +808,14 @@ pidfile = pathlib.Path(pidfile_s)
 def reset_sigs():
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, signal.SIG_DFL)
-t0 = time.monotonic()
+# "At once" is timed from the stall's start (its pid file's mtime), else from the start: never through a loaded runner's
+# Python and adapter starts, which alone passed 10 s (ci-solid's check-linux run 47677536405). 20 s stays under the
+# 25 s deadline a write that missed its stop would wait out from its adapter's start.
+t0 = time.time()
 if mode == "sigint-armed":
     p = subprocess.Popen([lim, "limit", "set", "ci-share-jobs", "3", "--why", mode, "--repo", repo],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=reset_sigs)
-    end = time.monotonic() + 15
+    end = time.monotonic() + 30
     while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
         time.sleep(0.05)
     time.sleep(0.1)
@@ -810,14 +824,15 @@ else:
     p = subprocess.Popen([sys.executable, "-B", __file__, "--child", limit_py, repo, pidfile_s, mode],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=reset_sigs)
 try:
-    out, _ = p.communicate(timeout=20)
-    elapsed = time.monotonic() - t0
+    out, _ = p.communicate(timeout=60)
+    done = time.time()
     stall = int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else None
+    elapsed = done - (pidfile.stat().st_mtime if stall is not None else t0)
     alive = False
     if stall is not None:
         state = subprocess.run(["ps", "-o", "state=", "-p", str(stall)], capture_output=True, text=True).stdout.strip()
         alive = bool(state) and not state.startswith("Z")
-    print(p.returncode, "Traceback" in out, alive, elapsed < 10)
+    print(p.returncode, "Traceback" in out, alive, elapsed < 20)
 finally:
     for pid in (
         int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else None,
@@ -2839,7 +2854,7 @@ cp "$T/lanes.gha" "$LANES"; cp "$T/budgets.gha" "$BUDGETS"; mv "$T/gh/rsc.gha" "
 SH="$M/../../.github/ci/share.sh"
 if [ -f "$SH" ]; then
   bash "$SH" linux-ids > "$T/out" 2>&1 || true
-  check "$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(isinstance(v, list) and "plugin" in v and "helm" in v)' "$T/out" 2>&1)" "True" "share.sh linux-ids: the Linux list as one JSON array, the Actions road's matrix"
+  check "$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(isinstance(v, list) and "plugin" in v and "helm-ask-old" in v)' "$T/out" 2>&1)" "True" "share.sh linux-ids: the Linux list as one JSON array, the Actions road's matrix"
   bash "$SH" linux-ids HEAD > "$T/out" 2>&1 || true
   check "$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(isinstance(v, list) and "plugin" in v)' "$T/out" 2>&1)" "True" "share.sh linux-ids BASE: a JSON array of the ids reached (nothing changed: the whole list)"
   # the list is linux-ids beside share.sh; CircleCI's static matrix must hold the same ids, where it is

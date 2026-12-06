@@ -9,6 +9,13 @@
 
 - Limit-reader cases cover eleven builder weights, named Neon xhigh and the 2026-12-05 size defaults.
 
+- `hooks/cgroup.py` (`ci-solid` S2, R16): `cgroup_quota`, `cgroup_cpus` and `pool_jobs` read cgroup v2 `cpu.max`
+  (walking the active `/proc/self/cgroup` ancestor chain when no override directory is named) and bound a suite's
+  default worker pool to `min(default, ceil(quota))`, at least 1, covered in `tests/check.sh`. A path holding `..` (the
+  process outside the namespace's cgroup root) reads no quota, so the default stands.
+- `tests/jobs_refusal.py` (`ci-solid` S2's fix round): the core's suite runs helm's and keel's check.sh with a worker count
+  of 00, 01 and twenty digits, each bounded from outside, and expects the refusal before any part runs.
+
 - one-sandbox S6's round 1: a vendor start whose rows stall or will not compose falls back or refuses; `wrap()`
   refuses after any refusal and wants the probed rows whole; `codex_policy` refuses every sandbox and profile override.
 - `spawn_gate`'s final refusals past the split check carry `caller`, the first caller's folder inside a confidential

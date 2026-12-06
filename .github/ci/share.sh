@@ -41,7 +41,8 @@
 # The line is check.yml's `check` step, so a module that appends its check there lands in the rest
 # until it joins the Linux list. An id is `plugin` for `claude plugin validate`, the module for its
 # tests/check.sh, `<module>-<shard>` for tests/check.sh --shard NAME (and one per shard for a plain
-# check.sh whose script answers --list-shards: wharf-runs'), `<module>-<script>` for another script,
+# check.sh whose script answers --list-shards: wharf-runs'; or for one inside a file guard, `{ [ ! -f F ] ||
+# bash …/check.sh; }`, the guard on each shard: keel's and helm's), `<module>-<script>` for another script,
 # `line-<n>` for any other command (its place in the line). In the private repo, on a pull request only: a push, the nightly run and a hand start
 # run the whole line on a Mac (check.yml), so every Darwin branch is still run each week: with the Linux share on,
 # a weekday night runs `macos` here and the Linux list on Linux runners (mac-light, 2026-11-22).
@@ -98,6 +99,17 @@ print("\n".join(cmds))
 PY
 }
 
+plain_or_guarded() {
+    # <cmd> <path>: the command is `bash <path>` alone, or that inside one file guard, `{ [ ! -f F ] || bash <path>; }`
+    [ "$1" = "bash $2" ] && return 0
+    # the parts as variables: a brace written inside ${…} is a parse risk under bash 3.2
+    local head='{ [ ! -f ' tail=" ] || bash $2; }" file
+    file="${1#"$head"}"; file="${file%"$tail"}"
+    [ "$head$file$tail" = "$1" ] || return 1
+    case "$file" in ""|*[!A-Za-z0-9_./-]*) return 1 ;; esac
+    return 0
+}
+
 ids() {
     local cmds
     cmds="$(line_of "$repo")" || return 2
@@ -119,8 +131,10 @@ ids() {
                         [ -z "$shard" ] || id="$id-$shard"
                         # a plain `bash <module>/tests/check.sh` whose script lists shards is one row per
                         # shard: the line keeps one command (a Mac's lanes; a branch's older check.sh), the
-                        # shares judge and run each shard by its own id (wharf-runs-linux's landing review)
-                        if [ -z "$shard" ] && [ "$cmd" = "bash $path" ] && grep -q -e '--list-shards)' "$repo/$path" 2>/dev/null; then
+                        # shares judge and run each shard by its own id (wharf-runs-linux's landing review). A command
+                        # guarded on a file, `{ [ ! -f F ] || bash <path>; }` (keel's and helm's, which the twin may lack
+                        # a peer for), is one row per shard too, the guard kept on each (suite-cap-split, 2026-12-03)
+                        if [ -z "$shard" ] && plain_or_guarded "$cmd" "$path" && grep -q -e '--list-shards)' "$repo/$path" 2>/dev/null; then
                             # its status first, then cut: a failed partition check's FAIL line must not become ids
                             # stdout alone: a shell's warning on stderr (a locale, BASH_ENV) is no shard name
                             errf="$(mktemp)"
@@ -132,7 +146,10 @@ ids() {
                             if printf '%s\n' "$shards" | grep -qv '^[a-z0-9-]*$'; then
                                 echo "share.sh: $path --list-shards printed a name that is no shard's: $(printf '%s' "$shards" | grep -v '^[a-z0-9-]*$' | head -1)" >&2; return 2
                             fi
-                            for shard in $shards; do printf '%s-%s\t%s --shard %s\n' "$id" "$shard" "$cmd" "$shard"; done
+                            # the selector right after the script's path: the end of a plain command, before a guard's `; }`.
+                            # Variables, not quotes, in the substitution: bash 3.2 keeps a quoted replacement's quotes
+                            pat="bash $path"
+                            for shard in $shards; do rep="bash $path --shard $shard"; printf '%s-%s\t%s\n' "$id" "$shard" "${cmd/$pat/$rep}"; done
                             continue
                         fi
                     fi
@@ -351,6 +368,7 @@ case "${1:-}" in
         # `whole` runs a command ids split into shards once, as the line names it (a Mac's three lanes),
         # not shard by shard in one lane each; every shard of it shares one module's scope verdict
         kind=(); eid=(); cmd=(); note=(); ref=()
+        shard_re='^(.*) --shard [a-z0-9-]+([ ;}].*)?$'   # the selector's name ends at a space, `;` or `}` (ids()'s sed)
         line=""; [ "$1" != whole ] || { line="$(line_of "$repo")" || exit 2; }
         ran_base=""; ran_i=""; n=0
         while IFS=$'\t' read -r id c; do
@@ -363,7 +381,8 @@ case "${1:-}" in
                 sk="$(printf '%s\n' "$verdict" | awk -F'\t' -v id="$id" '$1 == id && $2 == "SKIP" { print $3; exit }')"
                 if [ -n "$sk" ]; then kind[n]=SKIP; note[n]="$sk"; n=$((n + 1)); continue; fi
             fi
-            base="${c% --shard *}"
+            # the command less its selector, which a guarded command holds before its `; }`
+            base="$c"; [[ "$c" =~ $shard_re ]] && base="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
             if [ -n "$line" ] && [ "$base" != "$c" ] && printf '%s\n' "$line" | grep -Fxq -- "$base"; then
                 if [ "$base" = "$ran_base" ]; then kind[n]=IN; ref[n]="$ran_i"; n=$((n + 1)); continue; fi
                 ran_base="$base"; ran_i=$n; c="$base"

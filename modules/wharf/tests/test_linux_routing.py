@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -45,14 +46,22 @@ class LinuxRouting(unittest.TestCase):
 
     def test_scoping_gives_rows_only_to_listed_ids(self):
         self.policy["rest_labels"] = []
-        self.assertEqual([r["id"] for r in self.rows(ids=["helm", "atlas"])], ["helm"])
+        self.assertEqual([r["id"] for r in self.rows(ids=["wharf", "atlas"])], ["wharf"])
         self.assertEqual(self.rows(ids=["atlas"]), [])
+        self.assertEqual(self.rows(ids=["helm-ask-old", "keel-dlist", "atlas"]), [])
         self.policy["rest_labels"] = ["X64"]
-        self.assertEqual([r["id"] for r in self.rows(ids=["helm", "atlas"])], ["helm", "atlas"])
+        self.assertEqual([r["id"] for r in self.rows(ids=["wharf", "atlas"])], ["wharf", "atlas"])
         self.assertEqual([r["id"] for r in self.rows(ids=["atlas"])], ["atlas"])
         # never a row for an id outside the list, light or heavy
-        for ids in (["atlas"], ["helm"], ["helm", "atlas"]):
+        for ids in (["atlas"], ["wharf"], ["wharf", "atlas"]):
             self.assertLessEqual({r["id"] for r in self.rows(ids=ids)}, set(ids))
+
+    def test_committed_policy_frees_light_and_shard_jobs(self):
+        self.assertEqual(self.committed_policy.get("rest_labels", []), [])
+        for shard in ("helm-ask-old", "helm-ask-new", "helm-ships", "helm-rest",
+                      "keel-dlist", "keel-side", "keel-rest"):
+            self.assertIn(shard, self.ids)
+            self.assertNotIn(shard, self.committed_policy["suites"])
 
     def test_rest_labels_send_light_suites_to_their_own_pool(self):
         self.policy["rest_labels"] = ["X64"]
@@ -112,7 +121,7 @@ class LinuxRouting(unittest.TestCase):
 
     def test_bad_configuration_fails_instead_of_widening(self):
         for key, value in (("enabled", "true"), ("suites", ["unknown"]), ("labels", []),
-                           ("suites", ["helm", "helm"]), ("labels", ["ARM64", "arm64"]),
+                           ("suites", ["wharf", "wharf"]), ("labels", ["ARM64", "arm64"]),
                            ("labels", ["ARM64", "fast"]), ("labels", ["linux-share"]),
                            ("rest_labels", ["arm64"]), ("rest_labels", ["slow"]), ("rest_labels", "X64"),
                            ("rest_labels", ["X64", "x64"])):
@@ -132,6 +141,48 @@ class LinuxRouting(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("linux-routing:", result.stderr)
+
+    def test_empty_include_keeps_the_workflows_id_axis(self):
+        # An empty include adds nothing to the id axis; it must never become the matrix itself.
+        # Execute the actual planning steps with both S2 undo/light-only cases, offline.
+        workflows = [(ROOT / ".github/workflows/check.yml", "nightly-plan", "nightly-linux", "routing")]
+        pr = ROOT / ".github/workflows/check-linux.yml"
+        if pr.exists():
+            workflows.append((pr, "trigger", "suite", "include"))
+        light = [i for i in self.ids if i not in self.policy["suites"]]
+        self.assertGreater(len(light), 1)
+        for path, plan, job, output in workflows:
+            jobs = yaml.safe_load(path.read_text())["jobs"]
+            matrix = jobs[job]["strategy"]["matrix"]
+            self.assertEqual(set(matrix), {"id", "include"})
+            self.assertEqual(matrix["id"], "${{ fromJSON(needs.%s.outputs.ids) }}" % plan)
+            self.assertEqual(matrix["include"], "${{ fromJSON(needs.%s.outputs.routing || '[]') }}" % plan)
+            step = next(s for s in jobs[plan]["steps"] if "linux-routing.py" in s.get("run", ""))
+            for enabled, ids in ((True, light), (False, self.ids)):
+                with self.subTest(workflow=path.name, enabled=enabled), tempfile.TemporaryDirectory() as temp:
+                    tree = Path(temp)
+                    ci = tree / ".github/ci"
+                    ci.mkdir(parents=True)
+                    for name in ("linux-routing.py", "linux-ids"):
+                        shutil.copyfile(CI / name, ci / name)
+                    # The nightly gets its axis from share.sh; its partition is covered by test_shards.sh.
+                    (ci / "share.sh").write_text(
+                        '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = linux-ids ] || exit 64\nprintf "%s\\n" "$IDS"\n')
+                    policy = dict(self.committed_policy, enabled=enabled, rest_labels=[])
+                    (ci / "linux-fast.json").write_text(json.dumps(policy))
+                    result_file = tree / "output"
+                    env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(BASE), IDS=json.dumps(ids),
+                               GITHUB_OUTPUT=str(result_file))
+                    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tree, env=env,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    values = dict(line.split("=", 1) for line in result_file.read_text().splitlines())
+                    self.assertEqual(json.loads(values[output]), [])
+                    if plan == "nightly-plan":
+                        self.assertEqual(json.loads(values["ids"]), ids)
+                    # The id axis above still supplies one job per requested id, all on the lane fallback.
+                    self.assertEqual(jobs[job]["runs-on"],
+                                     '${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || \'"ubuntu-latest"\') }}')
 
     def test_workflows_use_the_same_policy_without_changing_caps_or_job_names(self):
         pr = ROOT / ".github/workflows/check-linux.yml"

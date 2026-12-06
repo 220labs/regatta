@@ -28,6 +28,9 @@
 - Discord rig S2: the secrets guard closes `discord-rig/bot.json` in configured and native config dirs, and the channel plugin's `.env` in Claude homes or `DISCORD_STATE_DIR`. Existing credential denials and neighbouring-file allowances run beside the new cases, including all three CLIs' payloads.
 - parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
   reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
+- `tests/check.sh` (`ci-solid` S2, R16): when `LIGHTHOUSE_CHECK_JOBS` is unset, defaults to `min(6, cgroup CPU quota)`
+  via `regatta`'s `hooks/cgroup.py`.
+
 - `drain plan` (account-drain S5): the steer's weight per vendor, needed ÷ achieved over its draining logins (fixed
   week resets only; not the primary, a lend row, a row S6's room keeps out of every lift, or a login the registry
   narrows, read once with the room), ¼ to 4, expiring at the earliest of their

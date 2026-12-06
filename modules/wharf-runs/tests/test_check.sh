@@ -941,7 +941,9 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   bash "$T/sc/.github/ci/share.sh" linux-cmds > "$T/lxc.out" 2>&1; check "$?" "0" "share.sh linux-cmds: exit 0"
   check "$(grep -c 'plugin validate' "$T/lxc.out")" "0" "…no \`plugin\` (no module's suite, left out as \`scope\` leaves it)"
   check "$(grep -cx 'bash modules/regatta/tests/check.sh' "$T/lxc.out")" "1" "…the core's suite, one command a line"
-  check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -c '^wharf-runs-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
+  # every module whose script lists shards (wharf-runs, and keel's and helm's guarded commands since suite-cap-split):
+  # counted from the Linux list itself, apart from what share.sh derives, so a lost selector fails here
+  check "$(grep -c -- '--shard' "$T/lxc.out")" "$(grep -cE '^(wharf-runs|keel|helm)-' "$T/sc/.github/ci/linux-ids")" "…a shard id is its own command"
   echo "the Macs' PR job is scoped: share.sh macos --scoped (free-ci S3)"
   # A fixture repo: three module suites that each leave a `ran-<name>` file, a on the Linux list, c declaring
   # nothing, so the macOS share holds b and c. A pull request's checkout is a merge commit: HEAD^1 the base.
@@ -1162,7 +1164,7 @@ PYLINE
   # one live job reports `check` (none on a draft), a carried head's on the automerge lane, any other's
   # where check.yml ran it before the carry moved.
   cat > "$T/jobs.py" <<'PYJOBS'
-import itertools, json, os, re, subprocess, sys
+import itertools, json, os, re, subprocess, sys, tempfile
 import yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 def ev(expr, ctx):
@@ -1315,6 +1317,50 @@ for event, cron, whole, elsewhere, target, want_mac, want_linux in (
     if lx != ([("nightly-plan", "nightly-plan", ["quick"])] + [("nightly-linux (%s)" % i, "nightly-linux", night_lane(i))
                                                               for i in night_ids] if want_linux else []):
         print("  FAIL %s: the Linux jobs %s" % (said, lx)); bad += 1
+# An empty include list (enabled false, or light-only ids with rest_labels empty) still expands every id onto the bare lane
+pr_wf = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "check-linux.yml")
+pr_jobs = yaml.safe_load(open(pr_wf))["jobs"] if os.path.isfile(pr_wf) else {}
+for empty_case in ("disabled", "light-only"):
+    empty_ids = night_ids if empty_case == "disabled" else [night_ids[1]]
+    empty_env = dict(os.environ, CI_LINUX_RUNS_ON=json.dumps(lane))
+    if empty_case == "light-only":
+        empty_rows = subprocess.run([sys.executable, os.path.join(ci, "linux-routing.py"), json.dumps(empty_ids)],
+                                    capture_output=True, text=True, check=True, env=empty_env).stdout.strip()
+    else:
+        with tempfile.TemporaryDirectory() as tmp_ci:
+            for fname in ("linux-routing.py", "linux-ids"):
+                with open(os.path.join(ci, fname)) as src, open(os.path.join(tmp_ci, fname), "w") as dst:
+                    dst.write(src.read())
+            with open(os.path.join(tmp_ci, "linux-fast.json"), "w") as dst:
+                json.dump(dict(fast, enabled=False), dst)
+            empty_rows = subprocess.run([sys.executable, os.path.join(tmp_ci, "linux-routing.py"), json.dumps(empty_ids)],
+                                        capture_output=True, text=True, check=True, env=empty_env).stdout.strip()
+    if empty_rows != "[]":
+        print("  FAIL empty routing (%s): stdout %r, want '[]'" % (empty_case, empty_rows)); bad += 1
+        continue
+    empty_ctx = {"github": {"event_name": "schedule", "event": {"schedule": "17 9 * * 1-6", "repository": {"private": True}}},
+                 "vars": {"CI_RUNS_ON": '["mac"]', "CI_RUNS_ON_FULL": '["full"]', "CI_RUNS_ON_AUTOMERGE": '["quick"]',
+                          "CI_SKIP_MAIN_PUSH": "", "CI_LINUX_ELSEWHERE": "true", "CI_LINUX_TARGET": "actions",
+                          "CI_LINUX_RUNS_ON": json.dumps(lane)},
+                 "needs": {"nightly-plan": {"result": "success", "outputs": {"ids": json.dumps(empty_ids), "routing": empty_rows}}},
+                 "inputs": {}}
+    empty_ctx["matrix"] = matrix_of(jobs["nightly-linux"], empty_ctx)
+    got_empty = [(ev(jobs["nightly-linux"]["name"], dict(empty_ctx, matrix=r)), ev(jobs["nightly-linux"]["runs-on"], dict(empty_ctx, matrix=r)))
+                 for r in matrix_rows(jobs["nightly-linux"], empty_ctx)]
+    want_empty = [("nightly-linux (%s)" % i, lane) for i in empty_ids]
+    if got_empty != want_empty:
+        print("  FAIL empty routing nightly (%s): got %s, want %s" % (empty_case, got_empty, want_empty)); bad += 1
+    if "suite" in pr_jobs:
+        pr_ctx = {"github": {"event_name": "pull_request", "event": {"repository": {"private": True}}},
+                  "vars": dict(empty_ctx["vars"]),
+                  "needs": {"trigger": {"result": "success", "outputs": {"ids": json.dumps(empty_ids), "routing": empty_rows}}},
+                  "inputs": {}}
+        pr_ctx["matrix"] = matrix_of(pr_jobs["suite"], pr_ctx)
+        got_pr = [(ev(pr_jobs["suite"]["name"], dict(pr_ctx, matrix=r)), ev(pr_jobs["suite"]["runs-on"], dict(pr_ctx, matrix=r)))
+                  for r in matrix_rows(pr_jobs["suite"], pr_ctx)]
+        want_pr = [("suite (%s)" % i, lane) for i in empty_ids]
+        if got_pr != want_pr:
+            print("  FAIL empty routing pr (%s): got %s, want %s" % (empty_case, got_pr, want_pr)); bad += 1
 print("bad=%d" % bad)
 PYJOBS
   python3 "$T/jobs.py" "$ROOT/.github/workflows/check.yml" > "$T/jobs.out" 2>&1

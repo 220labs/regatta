@@ -10,10 +10,73 @@
 # a copy in its own temp dir, never in the tree: node_modules there (130 MB, 9,000 files) would be
 # copied by peers.sh and walked by the core's check and the scoped check's scope (round-1 review).
 #   bash modules/helm/tests/check.sh
+#   bash modules/helm/tests/check.sh --list-shards     (the partition, nothing run)
+#   bash modules/helm/tests/check.sh --shard NAME      (one group: a Linux job's)
+#   HELM_CHECK_JOBS=1 bash …                           (one side part after another, unset: min(8, cgroup CPU quota))
+# Shards (suite-cap-split, 2026-12-03): the whole suite ran 22.7 min (median) on the fastest Linux runner and past
+# the 40-minute step on the slower ones, so check-linux runs it as one job per shard (`helm-<shard>` ids, .github/ci/
+# share.sh reads --list-shards), as wharf-runs' shards do; a plain run is every part, as before. Within a run the
+# serial parts go first, in their order, then the side-by-side ones together. Every suite here passes on Linux.
+# test_ask runs its whole narrative twice, under the old names and the new (rename S5), one after the other: its two
+# halves are shards of their own, `test_ask:old` and `test_ask:new` (HELM_NAMES, which the suite reads), so neither
+# job waits on both. A plain run still runs test_ask whole, both halves. test_helm's two passes each consume
+# a worker slot, in its ships shard and in a plain run, rather than forking inside one slot.
 set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 M="$(cd "$D/.." && pwd)"
 rc=0
+# the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
+# run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
+SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py"
+SIDE="test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc vscode"
+SHARDS="ask-old ask-new ships rest"
+shard_parts() {
+  case "$1" in
+    ask-old) echo "test_ask:old" ;;
+    ask-new) echo "test_ask:new" ;;
+    ships) echo "test_helm:old test_helm:new" ;;
+    rest) echo "$SERIAL test_board test_engine test_charter test_digest test_scope_doc vscode" ;;
+    *) return 2 ;;
+  esac
+}
+# every part in exactly one shard (a side part's two name halves, `<part>:old` and `<part>:new`, count as the part once),
+# and no shard naming a part this script does not run: a misspelt or a new part fails here, before a Linux job could
+# leave it out unseen
+listed=""; for sh in $SHARDS; do
+  got=$(shard_parts "$sh") || { echo "FAIL shard partition: $sh names no group"; exit 2; }; listed="$listed $got"; done
+whole=""
+for p in $listed; do
+  case "$p" in
+    *:old|*:new)
+      b="${p%:*}"; other="$b:old"; [ "$p" != "$other" ] || other="$b:new"
+      case " $SIDE " in *" $b "*) ;; *) echo "FAIL shard partition: $p halves $b, no side-by-side part"; exit 2 ;; esac
+      case " $listed " in *" $other "*) ;; *) echo "FAIL shard partition: $p without $other"; exit 2 ;; esac
+      [ "$(printf '%s\n' $listed | grep -cxF -- "$p")" = 1 ] || { echo "FAIL shard partition: $p is in more than one shard"; exit 2; }
+      [ "${p#*:}" = new ] || whole="$whole $b" ;;
+    *:*) echo "FAIL shard partition: $p names no half (old or new)"; exit 2 ;;
+    *) whole="$whole $p" ;;
+  esac
+done
+for p in $SERIAL $SIDE $whole; do
+  n=0; for q in $whole; do [ "$q" != "$p" ] || n=$((n + 1)); done
+  case " $SERIAL $SIDE " in *" $p "*) ;; *) n=0 ;; esac
+  [ "$n" = 1 ] || { echo "FAIL shard partition: $p is in $n shards"; exit 2; }
+done
+PARTS="$SERIAL $SIDE"
+case "$#:${1:-}" in
+  0:) ;;
+  1:--list-shards) for sh in $SHARDS; do printf '%s\t%s\n' "$sh" "$(shard_parts "$sh")"; done; exit 0 ;;
+  2:--shard) PARTS="$(shard_parts "$2")" || { echo "FAIL unknown shard: $2"; exit 2; } ;;
+  *) echo "usage: $0 [--list-shards | --shard NAME]" >&2; exit 2 ;;
+esac
+want() { case " $PARTS " in *" $1 "*) return 0 ;; esac; return 1; }
+jobs="${HELM_CHECK_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(8))' "$M/lib" 2>/dev/null || echo 8)
+fi
+# a leading zero or five digits refused too: `[ n -lt 00 ]` is never true and a 20-digit count is no integer to `[`, and
+# either left the side loop below spinning (round 1 of the fix round's review)
+case "$jobs" in ''|*[!0-9]*|0*|?????*) echo "FAIL HELM_CHECK_JOBS must be a whole number from 1 to 9999, got [$jobs]"; exit 2;; esac
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import common' "$M/lib" \
   || { echo "FAIL: the core does not load here (its line above)"; rc=1; }
 # Full Google Chrome dies on a Mac builder login with no display session (renderrelay's note): fall back to render_shell.
@@ -24,30 +87,48 @@ try: ok = ok or b"</html>" in subprocess.run([c, "--headless=new", "--disable-gp
 except (OSError, subprocess.TimeoutExpired): pass
 print("" if ok else (m.render_shell() or "/nonexistent/no-chrome"))' "$M/../keel/bin/keel" 2>/dev/null) && [ -n "$kc" ] && export KEEL_CHROME="$kc"
 fi
-echo "== peers"; bash "$D/peers.sh" || rc=1
-echo "== hooks"; bash "$D/hooks.sh" || rc=1
-echo "== landing cards"; bash "$D/landing.sh" || rc=1
-echo "== feedback intake"; bash "$D/test_feedback.sh" || rc=1
-echo "== vendor records"; bash "$D/test_vendor_records.sh" || rc=1
-echo "== main check"; bash "$D/test_main_check.sh" || rc=1
-echo "== lander tick"; bash "$D/test_lander_tick.sh" || rc=1   # stuck-ships S3: the tick's lander roads
-echo "== backlog"; python3 -B "$D/test_backlog.py" || rc=1
-python3 -B "$D/test_backlog_course.py" || rc=1
-python3 -B "$D/test_backlog_start.py" || rc=1
-node "$D/backlog_proof.js" || rc=1
-echo "== issues"; python3 -B "$D/test_issues.py" || rc=1
-echo "== bug writer"; python3 -B "$D/test_bug_writer.py" || rc=1   # the issue loop S2: issue_open's quiet road, the outbox
-echo "== skipper token"; python3 -B "$D/test_skipper_token.py" || rc=1
-echo "== skipper wake"; python3 -B "$D/test_skipper_wake.py" || rc=1
+# a serial part's label: the list drives the run, so a part in SERIAL runs (or fails here, with no label), and no
+# part runs that SERIAL lacks (round-1 review: a call line beside the list could leave a new part out of every shard)
+label() {
+  case "$1" in
+    peers.sh) echo peers ;;
+    hooks.sh) echo hooks ;;
+    landing.sh) echo "landing cards" ;;
+    test_feedback.sh) echo "feedback intake" ;;
+    test_vendor_records.sh) echo "vendor records" ;;
+    test_main_check.sh) echo "main check" ;;
+    test_lander_tick.sh) echo "lander tick" ;;   # stuck-ships S3: the tick's lander roads
+    test_backlog.py) echo backlog ;;
+    test_backlog_course.py) echo "backlog course" ;;
+    test_backlog_start.py) echo "backlog start" ;;
+    backlog_proof.js) echo "backlog proof" ;;
+    test_issues.py) echo issues ;;
+    test_bug_writer.py) echo "bug writer" ;;   # the issue loop S2: issue_open's quiet road, the outbox
+    test_skipper_token.py) echo "skipper token" ;;
+    test_skipper_wake.py) echo "skipper wake" ;;
+    *) return 1 ;;
+  esac
+}
+for p in $SERIAL; do
+  want "$p" || continue
+  l="$(label "$p")" || { echo "FAIL $p: a serial part with no label in check.sh"; rc=1; continue; }
+  echo "== $l"
+  # by the extension word, never an `*.<ext>` pattern, which covers would read as running every such file
+  case "${p##*.}" in
+    py) python3 -B "$D/$p" ;;
+    js) node "$D/$p" ;;
+    *) bash "$D/$p" ;;
+  esac || rc=1
+done
 # test_ask, test_helm, test_board, test_engine, test_charter, test_digest, test_scope_doc and the extension share nothing (each its own mktemp dir; the suites their own config dir
 # and HOME, the extension npm's cache in the caller's HOME): side by side,
 # each printed whole in this order once it ends (suite-time, 2026-10-23)
-O=$(mktemp -d); pids=()
+O=$(mktemp -d); pids=(); running=()   # pids: start order, for wait and print; running: the pool's
 # cut short (Ctrl-C, check's TERM, CI's timeout): the suites are ended too — background jobs ignore
 # SIGINT — and what each printed so far is shown, not deleted unseen with $O (landing review)
 # each job's children too (the extension's npm, tsc, vsce), by parent pid, never a -f pattern (AGENTS.md Traps)
-halt() { for p in ${pids[@]+"${pids[@]}"}; do pkill -TERM -P "$p" 2>/dev/null; done
-  kill ${pids[@]+"${pids[@]}"} 2>/dev/null
+halt() { for p in ${running[@]+"${running[@]}"}; do pkill -TERM -P "$p" 2>/dev/null; done
+  kill ${running[@]+"${running[@]}"} 2>/dev/null
   for f in "$O"/*; do [ -f "$f" ] && [ -s "$f" ] && { echo "== $(basename "$f") (cut short)"; cat "$f"; }; done; exit "$1"; }
 trap 'rm -rf "$O"' EXIT; trap 'halt 130' INT; trap 'halt 143' TERM
 vscode() {
@@ -60,10 +141,33 @@ vscode() {
   mkdir "$O/vscode-build" && tar -C "$M/vscode" --exclude=./node_modules --exclude=./out --exclude='*.vsix' -cf - . \
     | tar -C "$O/vscode-build" -xf - && cd "$O/vscode-build" && npm ci --no-audit --no-fund --ignore-scripts && npm run check
 }
-for s in test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc; do bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); done
-vscode > "$O/vscode" 2>&1 & pids+=($!)
+# this run's side parts in SIDE's order, a name half (`test_ask:old`) in its part's place, at most $jobs at once
+side=""
+for s in $SIDE; do for p in $PARTS; do
+  case "$p" in
+    "$s")
+      if [ "$s" = test_helm ]; then side="$side $s:old $s:new"; else side="$side $p"; fi ;;
+    "$s:old"|"$s:new") side="$side $p" ;;
+  esac
+done; done
+for s in $side; do
+  while :; do
+    # a slot is read from the parts still running, pruned once seen ended, as lighthouse's pool does: a pid kept after
+    # its part ended could be handed to another process and hold the slot (the fix round's second review)
+    live=()
+    for p in ${running[@]+"${running[@]}"}; do kill -0 "$p" 2>/dev/null && live+=("$p"); done
+    running=(${live[@]+"${live[@]}"})
+    [ "${#running[@]}" -lt "$jobs" ] && break
+    sleep 0.1
+  done
+  case "$s" in
+    vscode) vscode > "$O/vscode" 2>&1 & pids+=($!); running+=($!) ;;
+    *:*) HELM_NAMES="${s#*:}" bash "$D/${s%%:*}.sh" > "$O/$s" 2>&1 & pids+=($!); running+=($!) ;;
+    *) bash "$D/$s.sh" > "$O/$s" 2>&1 & pids+=($!); running+=($!) ;;
+  esac
+done
 i=0
-for s in test_ask test_helm test_board test_engine test_charter test_digest test_scope_doc vscode; do
+for s in $side; do
   wait "${pids[$i]}" || rc=1; i=$((i+1))
   echo "== $s"; cat "$O/$s"; rm -f "$O/$s"
 done

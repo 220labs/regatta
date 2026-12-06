@@ -21,8 +21,9 @@ if [ "$got" != "2|node-x-antigravity:agy agy |./wharf-runs/features ./wharf-runs
   echo "FAIL run by itself with a live config dir, test_vendor.py must refuse and write nothing: got [$got] $out"; exit 1
 fi
 echo "ok   run by itself with a live config dir outside its temp root: refused (exit 2), the dir as it was (builder-config-leak)"
-# Workers (ci-parallel, 2026-11-22): the cases are bound by process and git work, not CPU (one Python startup and
-# a git push after another), so TEST_VENDOR_JOBS slices (unset: 6) run at once, slice k of n each (test_vendor.py's
+# Workers (ci-parallel, 2026-11-22): the cases are bound by process and git work (one Python startup and a git push
+# after another), so TEST_VENDOR_JOBS slices run at once, unset 6, or fewer where the cgroup's CPU quota is smaller (R16,
+# ci-solid S2: each slice still starts processes, which a 3-CPU runner shares), slice k of n each (test_vendor.py's
 # load_tests), each with a T, HOME, config dir and CODEX_HOME of its own, as the whole suite has. Named cases
 # ("$@", a hand run's class or case) and TEST_VENDOR_JOBS=1 run in one process, as before. Each slice's lines stream
 # as they come, prefixed `[k]`, so a cut shard (a step timeout's TERM, or a KILL) still shows how far each slice got
@@ -31,7 +32,10 @@ echo "ok   run by itself with a live config dir outside its temp root: refused (
 # Which classes (test_vendor.py's load_tests): every class, on Linux too since vendor-linux (2026-11-22: VendorTests pins
 # the Linux builder wall to a Mac's answer, its MAC_WALL_SITE); TEST_VENDOR_CLASSES / TEST_VENDOR_EXCLUDE narrow a run.
 export TEST_VENDOR_EXCLUDE="${TEST_VENDOR_EXCLUDE-}" TEST_VENDOR_CLASSES="${TEST_VENDOR_CLASSES:-}"
-jobs="${TEST_VENDOR_JOBS:-6}"
+jobs="${TEST_VENDOR_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; h = core_path.hooks(); h and sys.path.insert(0, h); import cgroup; print(cgroup.pool_jobs(6))' "$(dirname "$0")/../lib" 2>/dev/null || echo 6)
+fi
 case "$jobs" in ''|*[!0-9]*|0) echo "FAIL TEST_VENDOR_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2;; esac
 if [ $# -gt 0 ] || [ "$jobs" = 1 ]; then
   python3 "$(dirname "$0")/test_vendor.py" "$B" "$T" "$@"; exit $?

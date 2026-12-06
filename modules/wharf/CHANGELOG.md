@@ -73,6 +73,8 @@
   before provisioning can treat them as empty capacity under R6. Its provisioning templates join
   `autofinish_exclude` with the live installer that loads them.
 
+- Routing cases execute PR and nightly planning with light-only ids and routing disabled: an empty
+  `include` preserves the separate id axis and the share lane fallback (ci-solid S2).
 - The finish skill's open-items checks hold on keel's `overruled:` and `unread answer:` lines,
   before and after taking answers in.
 
@@ -100,6 +102,11 @@
 
 - `todo-md lint` exempts a bug brief's quoted issue prose in its blueprint copy too (`docs/blueprints/…bl-bug-…`),
   which `pickup seed` writes beside the handoff (issue loop S10's landing review).
+- `.github/ci/linux-fast.json` (`ci-solid` S2): empties `rest_labels` (`[]`) and drops the `helm` and `keel` ids (now sharded)
+  from `suites`, so light suites and the seven shards run on any share runner (the bare lane) while the five remaining
+  heavy ids keep `ARM64`.
+- `test_ci_provider`'s signal-window cases hold on a loaded runner (`ci-solid`'s fix round): window-a's 1 s deadline
+  applies to the write alone, once its PATCH is in, and "at once" is timed from the stall's start, under 20 s.
 - one-sandbox S6 review: wall forwarding belongs in `run_fan`, restoring `council run --dry` and passing both
   explicit fences walls to the arm. Regression cases exercise the actual fan closure and preserve dry-run
   acceptance and refusal rows.

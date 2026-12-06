@@ -4952,10 +4952,13 @@ rows = [
 ]
 open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
 PY
+# the sleep is the probe's alone (its SLOW_GIT_PROBE): the dispatch outlasts the row's 1-s limit, while the pass's own git
+# calls on the repo (outbox_row_landed's and the rest) run at full speed — each slept 5 s too, 170 s of this case and 324 s
+# of the next one's on a Linux run (suite-cap-split, 2026-12-03)
 cat > "$T/slow-git-bin/git" <<EOF
 #!/bin/sh
-case " \$* " in
-  *" $X "*) sleep "\${GIT_REPO_SLEEP:-5}" ;;
+case "\${SLOW_GIT_PROBE:-}: \$* " in
+  1:*" $X "*) sleep "\${GIT_REPO_SLEEP:-5}" ;;
 esac
 exec "$REAL_GIT" "\$@"
 EOF
@@ -4965,7 +4968,7 @@ cat > "$T/dispatch-git-probe" <<'EOF'
 import os, subprocess, sys
 av = sys.argv[1:]
 repo = av[av.index("--repo") + 1]
-subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True)
+subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, env=dict(os.environ, SLOW_GIT_PROBE="1"))
 os.execv(os.environ["REAL_STUB"], [os.environ["REAL_STUB"]] + av)
 EOF
 chmod +x "$T/dispatch-git-probe"
@@ -4990,8 +4993,8 @@ open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
 PY
 cat > "$T/slow-git-bin/git" <<EOF
 #!/bin/sh
-case " \$* " in
-  *" $X "*|*" $X_R2 "*) sleep 5 ;;
+case "\${SLOW_GIT_PROBE:-}: \$* " in
+  1:*" $X "*|1:*" $X_R2 "*) sleep 5 ;;
 esac
 exec "$REAL_GIT" "\$@"
 EOF

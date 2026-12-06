@@ -26,9 +26,12 @@ mkdir -p "$HD/Library/Logs/claude-weekly/run-seed-runs" "$HD/.gemini/config"
 # git's identity: a moved HOME drops the caller's (AGENTS.md's trap)
 printf '[user]\n\tname = t\n\temail = acct-t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
+# The waits are deadlines a run that starts never meets, each ended early by what it waits for: shortened to 10, 5
+# and 2 s, a loaded runner's start outran them (check-linux run 47677536405: "a run asked xhigh on
+# gemini-4-hydrogen-xhigh starts" exited 1 while its stand-in had been called; ci-solid's fix round)
 export HARNESS_AGY="$T/bin/agy" STUB_AGY_CALLS="$T/agy.calls" STUB_AGY_PIDS="$T/agy.pids" HARNESS_RUNS_DIR="$T/hruns" \
        HARNESS_DISPATCH="$T/dispatch" HARNESS_ACCOUNT="$T/account" STUB_ACCOUNT_CALLS="$T/account.calls" \
-       HARNESS_START_WAIT=10 HARNESS_AGY_INIT_WAIT=5 HARNESS_AGY_WHO_WAIT=2 DISPATCH_RC_VENDORS=1
+       HARNESS_START_WAIT=30 HARNESS_AGY_INIT_WAIT=30 HARNESS_AGY_WHO_WAIT=10 DISPATCH_RC_VENDORS=1
 mkdir -p "$T/bin"
 # Linux: an agy run starts only as a builder user walled off from its owner (D1-B; the adapter's builder_wall, the
 # harness road's since agy-linux-host). This uid stands as one: its receipt names `nobody`, another uid whose home it

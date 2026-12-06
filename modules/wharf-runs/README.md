@@ -593,12 +593,13 @@ Vendor builds (`run_vendor`) keep the start cap, memory and provider floor check
 once (a Mac's whole line runs it in lanes); `share.sh` splits it into one id per shard. The PR's
 `check-linux` runs the eight that passed on Linux (#500, 2026-11-05; `pickup` waited a day for the self-hosted runners' `lsof`); and `queue` (two jobs, `queue-1` and `queue-2`, since queue-halves) since its finish cases judge a prepared host by
 stand-ins (mac-share-speed, 2026-11-06); `check-ci` and `vendor` since ci-parallel and vendor-linux (2026-11-22); the macOS share runs `wharf-runs-macos`, only the suites' darwin parts (test_harness_mac.sh, test_rc_hosts_mac.sh, test_vendor_mac.sh; mac-light, 2026-11-22).
-`test_vendor` runs `TEST_VENDOR_JOBS` slices at once (unset: 6), each in its own scratch dirs; `TEST_VENDOR_JOBS=1`
+`test_vendor` runs `TEST_VENDOR_JOBS` slices at once (unset: 6, or the cgroup's CPU quota where that is smaller), each in its own scratch dirs; `TEST_VENDOR_JOBS=1`
 or a named class runs it in one process.
 `test_harness` needs macOS's research seatbelt, and `test_rc_hosts` compiles and signs the TCC
 launcher; both stay in `macos`.
 `share.sh` names a command ending in `tests/check.sh --shard NAME` as `<module>-NAME`, and a plain
-`bash <module>/tests/check.sh` whose script answers `--list-shards` as one such id per shard. Both Actions matrices
+`bash <module>/tests/check.sh` whose script answers `--list-shards` as one such id per shard, as it does that command inside
+a file guard, `{ [ ! -f F ] || bash <module>/tests/check.sh; }` (keel's and helm's), the guard on each shard. Both Actions matrices
 read `share.sh linux-ids`; CircleCI's static matrix must match `.github/ci/linux-ids`.
 
 ## Vendor builds

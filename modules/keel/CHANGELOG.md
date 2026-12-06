@@ -61,6 +61,15 @@
   `off` turns it off on a host (a key, since helm's poll carries no variable of the owner's shell; `KEEL_WATCH_AUTO=0`
   only for one shell), and `install.sh --remove` on an armed host says the next pass writes it again; a job that
   watches another armed file is left alone, as `--arm`'s load did.
+- `tests/check.sh` runs in shards (suite-cap-split / `ci-solid` S2): `--list-shards` prints the partition and `--shard NAME`
+  runs one group, `dlist` (the module's validate, landing, overruled, plan_merge, keel.sh), `side` (paste-paths, owed, test_lookout,
+  sheep_gate, bounded to `min(4, cgroup CPU quota)` via `regatta`'s `hooks/cgroup.py`, R16; `KEEL_CHECK_JOBS` overrides)
+  and `rest` (the nine suites after them), so check-linux runs `keel-<shard>` jobs on the bare share lane. The whole
+  suite ran 12.1 min (median) on the fastest Linux runner and 36 to 40 on the slower ones. A plain run is every part in
+  the same order, as before; a part no shard names fails the script's partition check.
+  `KEEL_CHECK_JOBS` takes 1 to 9999 without a leading zero, as helm's does, and an unknown shard fails the partition.
+  The side pool counts only parts still running, as helm's does.
+
 - `keel light`: an item marked `Pick: any` of two or three options goes as a `multiSelect: true` questionnaire with
   each recommended chip tagged in listed order and a `None of these` chip last (`light_check`, `light_plan`,
   `light_options`; a fourth option, a non-set recommendation, a dated malformed `Pick:` line, an unmarked emphasized

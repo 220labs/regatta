@@ -2673,6 +2673,102 @@ check "$(python3 -I "$T/ipi.py" "$M/hooks" 2>&1)" "[] ['dreams', 'evolve'] ['evo
   "  no tree: none; a negation off the entries: both; a tracked un-ignored record: not its entry; ignored files only: both; unread: none"
 rm -f "$T/ipi.py"
 
+echo "cgroup: cpu.max reader and suite worker pool bounds (ci-solid R16)"
+cat > "$T/cg_cases.py" <<'PY'
+import os, subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import cgroup
+
+with tempfile.TemporaryDirectory() as tmp:
+    t = Path(tmp)
+    # Missing directory or file -> None, pool_jobs returns default
+    assert cgroup.cgroup_cpus(t / "missing") is None
+    assert cgroup.pool_jobs(6, t / "missing") == 6
+    assert cgroup.pool_jobs(0, t / "missing") == 1
+
+    # Uncapped ("max") and malformed values -> None, default kept
+    for raw in ("max 100000\n", "", "bad\n", "0 100000\n", "-100 100000\n",
+                "100000 0\n", "100000\n", "100000 100000 extra\n"):
+        (t / "cpu.max").write_text(raw)
+        assert cgroup.cgroup_cpus(t) is None, raw
+        assert cgroup.pool_jobs(6, t) == 6, raw
+
+    # Integer, fractional (ceil), sub-1 (floor at 1), non-standard period, and default cap
+    for raw, want_cpus, default, want_jobs in (
+        ("200000 100000\n", 2.0, 6, 2),
+        ("200000 100000\n", 2.0, 1, 1),
+        ("250000 100000\n", 2.5, 6, 3),
+        ("50000 100000\n", 0.5, 6, 1),
+        ("800000 100000\n", 8.0, 6, 6),
+        ("50000 20000\n", 2.5, 4, 3),
+    ):
+        (t / "cpu.max").write_text(raw)
+        assert abs(cgroup.cgroup_cpus(t) - want_cpus) < 1e-9, raw
+        assert cgroup.pool_jobs(default, t) == want_jobs, (raw, default)
+
+    # Nested cgroup chain via /proc/self/cgroup: tightest ancestor wins
+    root = t / "cg"
+    leaf = root / "user.slice" / "app.slice" / "job.service"
+    leaf.mkdir(parents=True)
+    proc = t / "proc_cgroup"
+    proc.write_text("0::/user.slice/app.slice/job.service\n")
+    (root / "user.slice" / "cpu.max").write_text("max 100000\n")
+    (root / "user.slice" / "app.slice" / "cpu.max").write_text("200000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # leaf missing cpu.max, parent slice caps at 2
+    (leaf / "cpu.max").write_text("max 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # leaf uncapped, parent slice still caps at 2
+    (leaf / "cpu.max").write_text("300000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # parent tighter than leaf
+    (leaf / "cpu.max").write_text("150000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # ceil(1.5) == 2, leaf tighter than parent
+    # outside the namespace root: no quota is read, not a sibling's nor the root's
+    (root / "job.scope").mkdir()
+    (root / "job.scope" / "cpu.max").write_text("100000 100000\n")
+    (root / "cpu.max").write_text("100000 100000\n")
+    proc.write_text("0::/../../job.scope\n")
+    assert cgroup.pool_jobs(6, root, proc) == 6
+    (root / "cpu.max").unlink()
+
+    # CLI and REGATTA_CGROUP_DIR
+    (t / "cpu.max").write_text("250000 100000\n")
+    env = dict(os.environ, REGATTA_CGROUP_DIR=str(t))
+    out = subprocess.check_output([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py"), "6"], env=env, text=True)
+    assert out.strip() == "3", out
+    for bad_args in ([], ["0"], ["abc"], ["6", "7"]):
+        r = subprocess.run([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py")] + bad_args,
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 2, (bad_args, r)
+print("ok")
+PY
+check "$(python3 -I "$T/cg_cases.py" "$M/hooks" 2>&1)" "ok" \
+  "  cgroup_cpus, pool_jobs, nested ancestor chains, malformed cpu.max and CLI"
+rm -f "$T/cg_cases.py"
+if [ -f "$ROOT/modules/helm/lib/find_core.py" ] && [ -f "$ROOT/modules/wharf-runs/lib/core_path.py" ]; then
+  mkdir -p "$T/cg2"; printf '200000 100000\n' > "$T/cg2/cpu.max"
+  for mod in helm keel lighthouse; do
+    check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(8), cgroup.pool_jobs(4), cgroup.pool_jobs(6))' "$ROOT/modules/$mod/lib")" \
+      "2 2 2" "  $mod's find_core loads cgroup.pool_jobs capped to 2 under 2-core cpu.max"
+  done
+  check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; sys.path.insert(0, core_path.hooks()); import cgroup; print(cgroup.pool_jobs(6))' "$ROOT/modules/wharf-runs/lib")" \
+    "2" "  wharf-runs core_path loads cgroup.pool_jobs capped to 2 under 2-core cpu.max"
+  for spec in "helm:HELM_CHECK_JOBS" "keel:KEEL_CHECK_JOBS" "lighthouse:LIGHTHOUSE_CHECK_JOBS"; do
+    mod="${spec%%:*}"; var="${spec#*:}"
+    grep -q 'cgroup\.pool_jobs(' "$ROOT/modules/$mod/tests/check.sh"; rc=$?
+    check "$rc:$(env "$var=0" bash "$ROOT/modules/$mod/tests/check.sh" >/dev/null 2>&1; echo $?)" "0:2" \
+      "  $mod/tests/check.sh uses cgroup.pool_jobs and rejects $var=0"
+  done
+  # a leading zero or a count `[` cannot read left the side loop spinning (ci-solid's fix-round review): refused at once
+  for spec in "helm:HELM_CHECK_JOBS" "keel:KEEL_CHECK_JOBS"; do
+    mod="${spec%%:*}"; var="${spec#*:}"
+    # bounded from outside (no `timeout` on a Mac): a regression would run the suite's parts, or spin
+    check "$(python3 "$M/tests/jobs_refusal.py" "$ROOT/modules/$mod/tests/check.sh" "$var")" "2:True 2:True 2:True" \
+      "  $mod/tests/check.sh refuses $var of 00, 01 and twenty digits before any part runs"
+  done
+  check "$(grep -c 'cgroup\.pool_jobs(6)' "$ROOT/modules/wharf-runs/tests/test_vendor.sh")" "1" \
+    "  wharf-runs/tests/test_vendor.sh uses cgroup.pool_jobs(6)"
+fi
+
 echo "the council's fence: tests/fence.sh (its own scratch HOME)"
 bash "$M/tests/fence.sh" || fails=$((fails+1))
 

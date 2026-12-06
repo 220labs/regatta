@@ -20,6 +20,8 @@
 
 - Stall retries retain the builder coin's `neon-xhigh:10:…` word, including its two-digit coin.
 
+- `tests/check.sh` schedules test_helm's old/new narratives as separate bounded workers in the `ships` shard
+  and plain runs, keeping both within a one-worker cgroup quota (ci-solid S2 review).
 - The backlog's issue-reference fixture constructs its synthetic citation through a variable so online TODO
   lint does not treat its key as a real logbook dependency (S17 review).
 - stalls: a vendor run record that ends `limit` (account-drain S5: a usage limit after a turn, exit 1, no retry flag) reads
@@ -39,6 +41,20 @@
   `bugs` a takeable bug in ready is judged too; a dispatch refusal records `dispatch_refused` and redispatches the
   same seed a day on (only while its own seed alone reads it at sea, at most three times; an unanswered dispatch keeps
   `ops:auto`), and the at-sea read keeps what put each bug at sea (`sea_by`). keel's `brief_docs` skips the brief's quoted prose, and todo-md's lint exempts the blueprint copy.
+- `tests/check.sh` runs in shards (suite-cap-split / `ci-solid` S2): `--list-shards` prints the partition and `--shard NAME`
+  runs one group, `ask-old` and `ask-new` (test_ask's two name halves, `HELM_NAMES=old|new`, which ran one after the
+  other), `ships` (test_helm) and `rest` (every other part), so check-linux runs `helm-<shard>` jobs on the bare share
+  lane. The whole suite ran 22.7 min (median) on the fastest Linux runner and up to its 40-minute step on the slower
+  ones. A plain run is every part, as before; a part no shard names fails the script's partition check. Side-by-side
+  jobs are bounded to `min(8, cgroup CPU quota)` via `regatta`'s `hooks/cgroup.py` (R16; `HELM_CHECK_JOBS` overrides).
+  `HELM_CHECK_JOBS` takes 1 to 9999 without a leading zero (`00` or a twenty-digit count left the side loop spinning),
+  and a shard `shard_parts` does not know fails the partition check.
+  The side pool counts only parts still running, pruned once seen ended, so a reused pid holds no slot.
+- test_ask's two outbox-timeout cases (a row that times out while another repo's is retried; two timeouts stop the
+  pass) sleep only in the stand-in dispatch's own git call, which still outlasts the row's 1-s limit: the stub slept
+  5 s on every git call naming the repo, the pass's own included, 170 s and 324 s of each name half on a Linux run
+  and a source of their failures under load. Every assertion is unchanged.
+
 - The backlog's starter reads its pass's room from `drain plan --json` (account-drain S6, the backlog seam): under this
   host's `lighthouse/drain` mode `on`, each start that every arm the builder odds draw holds its share of 3 points of
   slack for is one more, so `helm/backlog-starts-pass` and `-queue-max` rise for that pass to 6 at most (an owner's 0
