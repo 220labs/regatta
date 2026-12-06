@@ -2726,7 +2726,7 @@ CCUR=$(curate "$CRAW" "curated")
 clog() { ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-curated.log; }
 "$B/dispatch" $CB --repo "$T/repo" > /dev/null 2>&1
 has "$(clog)" "== $CB reset from ${CRAW:0:7} to ${CCUR:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${CRAW:0:7})" "a copy whose every change origin holds: reset, in one line"
-has "$(clog)" "FAILED: no docs/handoff" "  and the run went on past the origin step (it stops at the missing brief)"
+has "$(clog)" "FAILED: refused for good, no docs/handoff" "  and the run went on past the origin step (it stops at the missing brief)"
 hasnt "$(clog)" "has diverged from origin" "  never the diverged refusal"
 check "$(git -C "$CW" rev-parse HEAD)" "$CCUR" "  the worktree at origin's tip"
 check "$(git -C "$T/repo" rev-parse --verify --quiet "refs/heads/$CB-local-pre-reset")" "$CRAW" "  the old tip on the local backup branch <branch>-local-pre-reset"
@@ -2783,7 +2783,7 @@ QUIET=
 if part_on 2; then
 echo "missing brief"
 "$B/dispatch" claude/laptop/2026-10-02-nobrief --repo "$T/repo"
-has "$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-nobrief.log)" "FAILED: no docs/handoff" "no brief is a failure, not a blind run"
+has "$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-nobrief.log)" "FAILED: refused for good, no docs/handoff" "no brief is a permanent failure"
 
 echo "a prepared build's brief comes back from its receipt at the fire (overhead-s7 D1-B)"
 # build-review prepare curated the brief off the branch and published it; the run stopped before its end, so only
@@ -2797,7 +2797,7 @@ PTIP=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" checkout -q main
 git --git-dir="$T/repo/.git" send-pack "$T/origin.git" "$PB:refs/heads/$PB" >/dev/null 2>&1
 "$B/dispatch" $PB --repo "$T/repo"   # no receipt yet: dispatch makes the worktree, and nothing restores the brief
 PL=$(ls "$HOME"/Library/Logs/claude-weekly/*-dispatch-prepped.log)
-has "$PL" "FAILED: no docs/handoff/<YYYY-MM-DD>-prepped.md on $PB" "  no receipt: the fire refuses as before"
+has "$PL" "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-prepped.md on $PB" "  no receipt: the fire refuses permanently"
 WP=$(git -C "$T/repo" worktree list --porcelain | sed -n 's/^worktree \(.*prepped\)$/\1/p')
 PG="$(git -C "$WP" rev-parse --absolute-git-dir)/claude"; mkdir -p "$PG"
 prep_receipt() {   # INTENT: a published receipt, as landingready.prepare writes it
@@ -6757,6 +6757,43 @@ DISPATCH_PIN=bound DISPATCH_MAX_RUNS=0 DISPATCH_LOG="$HA/qbound.log" DISPATCH_LA
 check "$(qget repo--demo host)" "" "  a bound run's DISPATCH_PIN=bound pins no host: the host pin is DISPATCH_HOST_PIN"
 qreset
 
+echo "queue-land-reclass: dispatch carries the lifetime exit and its landing refusal"
+python3 - "$B/dispatch" "$T" > "$T/end-word.out" <<'PY'
+import json, os, pathlib, shlex, subprocess, sys
+source = pathlib.Path(sys.argv[1]).read_text(); root = pathlib.Path(sys.argv[2])
+spy = root / "end-spy.py"
+spy.write_text('import json, os, sys\nwith open(os.environ["END_CALLS"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")\n')
+state = root / "end-state.json"; calls = root / "end-calls.jsonl"
+login = root / "end-login"; transcript = login / "projects/t/end-sid.jsonl"
+transcript.parent.mkdir(parents=True, exist_ok=True)
+defs = "\n".join(source[source.index(name + "() {"):source.index("\n}\n", source.index(name + "() {")) + 3]
+                 for name in ("_classify_build_end", "queue_ended", "queue_declined"))
+setup = 'start=0; probe=0; sid=end-sid; fromq=fleet:repo--demo; repo=repo; branch=claude/laptop/demo; qctx=(--host h); qback=\n'
+setup += 'requeued_end() { return 1; }; queue_on() { return 0; }\n'
+setup += 'Q=%s; state=%s\n' % (shlex.quote(str(spy)), shlex.quote(str(state)))
+setup += 'wt=%s; core=; here=; p_review=; p_keel=; dforge=; yolo=0; mode=default; handed=0; ho_declined=0\n' % shlex.quote(str(root))
+setup += 'yolo_judge() { queue_declined "landing switch is off" no-handover; return 1; }\n'
+setup += 'declined() { queue_declined "$1"; }; _head_origin_tip() { printf "' + 'a' * 40 + ' 1\\n"; }\n'
+# a built run's `closing` of waiting (a handed build's approved hand-over) never turns a landing refusal into an ask
+for rc, closing, code, reply in ((4, "waiting", "cut", ""), (0, "waiting", "no-handover", ""),
+                                  (0, "done", "no-handover", ""), (0, "waiting", "ask", "WAITING FOR docs/plan.md D1")):
+    state.write_text(json.dumps({"closing": closing, "mode": "headless"})); calls.write_text("")
+    transcript.unlink(missing_ok=True)
+    if reply:
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}) + "\n")
+    script = setup + defs + '\nrc=%d; queue_ended rc\n' % rc
+    subprocess.run(["bash", "-u", "-c", script], env=dict(os.environ, END_CALLS=str(calls), CLAUDE_CONFIG_DIR=str(login)), check=True)
+    rows = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert len(rows) == 1, rows
+    assert rows[0][rows[0].index("--code") + 1] == code, rows
+    assert rows[0][rows[0].index("--outcome") + 1] == ("failed" if rc else "asked" if reply else "built"), rows
+    if rc:
+        assert rows[0][rows[0].index("--cls") + 1] == "unfinished", rows
+    assert "--park" not in rows[0], rows
+print("ok")
+PY
+check "$? $(cat "$T/end-word.out")" "0 ok" "exit 4 retries unfinished; one settle carries each refusal or owner ask"
+
 # claim-after-failed-start (2026-11-03): a claimed entry's job that fails before its run starts claims for the
 # slot its `failed` word frees (dispatch's cleanup), under the run end's own guards; a refusal, a signal, a probe
 # and a one-shot that held no slot claim nothing
@@ -6769,8 +6806,36 @@ DISPATCH_QUEUE_NOW=$(( $(date +%s) + 60 )) python3 "$QB" enqueue --repo "$T/repo
 check "$(qget repo--nobrief state) $(qget repo--next1 state)" "claimed queued" "  one entry claimed here, the next queued behind it"
 DISPATCH_MAX_RUNS=5 qfire "$QPF" > /dev/null 2>&1
 tail -c +$((qf0 + 1)) "$QLF" > "$T/qlf-new"   # this fire's bytes: an earlier case wrote the same FAILED line to the day's log
-has "$T/qlf-new" "FAILED: no docs/handoff/" "  the claimed job fails before its run starts (its branch holds no brief)…"
+has "$T/qlf-new" "FAILED: refused for good, no docs/handoff/" "  the claimed job fails permanently before its run starts (its branch holds no brief)…"
 check "$(qget repo--nobrief state):$(qget repo--next1 state claimed_by)" ":claimed laptop" "  …its entry goes, and its exit claims the next entry for the slot it freed"
+qreset
+echo "a missing brief on a branch whose work landed ends the build without starting a run"
+BL=claude/laptop/2026-12-05-landed-no-brief
+saved_origin_main=$(git --git-dir="$T/origin.git" rev-parse -q --verify refs/heads/main)
+saved_tracking_main=$(git -C "$T/repo" rev-parse -q --verify refs/remotes/origin/main)
+saved_main=${saved_origin_main:-$(git -C "$T/repo" rev-parse main)}
+blob=$(printf 'landed content\n' | git -C "$T/repo" hash-object -w --stdin)
+GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" read-tree "$saved_main"
+GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" update-index --add --cacheinfo "100644,$blob,landed-content"
+tree=$(GIT_INDEX_FILE="$T/landed.idx" git -C "$T/repo" write-tree); rm -f "$T/landed.idx"
+built_tip=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m built)
+landed_main=$(git -C "$T/repo" commit-tree "$tree" -p "$saved_main" -m landed)
+git -C "$T/repo" update-ref "refs/heads/$BL" "$built_tip"
+git -C "$T/repo" update-ref refs/heads/landed-main-fixture "$landed_main"
+git -C "$T/repo" send-pack "$T/origin.git" "$BL:refs/heads/$BL" refs/heads/landed-main-fixture:refs/heads/main >/dev/null 2>&1
+check "$?" "0" "  the scratch origin holds both the built tip and its landed content"
+python3 "$QB" enqueue --repo "$T/repo" --branch "$BL" --needs keep --claim "${QC[@]}" > /dev/null
+check "$(qget repo--landed-no-brief state)" "claimed" "  the legacy build is claimed before its fire"
+QPF=$(qplists "$HA" | head -1); QLF=$(qenv "$QPF" DISPATCH_LOG)
+DISPATCH_MAX_RUNS=5 qfire "$QPF" > /dev/null 2>&1
+has "$QLF" "no brief needed: $BL is landed" "  the fire proves the current tip landed before restoring a brief"
+# the landing review's round 2: an --after merge of origin/main is no tip a landing holds, so the proof reads the tip first
+check "$(awk '/landed.py" judge "\$wt" "\$branch" --required-tip/ && !j {j=NR} /^  \[ \$\{#afters\[@\]\} -eq 0 \] \|\| after_merge/ && !m {m=NR} END {print (j && m && j < m) ? "before" : "after"}' "$B/dispatch")" \
+  "before" "  the no-brief landed proof reads the tip before an --after merge"
+check "$(qget repo--landed-no-brief state)" "" "  the landed proof clears the legacy build; ledger builds retain done (test_queue_keeps)"
+if [ -n "$saved_origin_main" ]; then git --git-dir="$T/origin.git" update-ref refs/heads/main "$saved_origin_main"; else git --git-dir="$T/origin.git" update-ref -d refs/heads/main; fi
+if [ -n "$saved_tracking_main" ]; then git -C "$T/repo" update-ref refs/remotes/origin/main "$saved_tracking_main"; else git -C "$T/repo" update-ref -d refs/remotes/origin/main; fi
+git -C "$T/repo" update-ref -d refs/heads/landed-main-fixture
 qreset
 python3 "$QB" enqueue --repo "$T/repo" --branch $BR --arg=--account --arg=acct-x --claim "${QC[@]}" > /dev/null
 QPR=$(qplists "$HA" | head -1)
@@ -8715,13 +8780,13 @@ rm -f "$RUNS/00000000-000091-repo.s4q.json"
 check "$(s4get repo--s4q state)" "queued" "S4 fromq: live prev-run after() wait settles as wait (re-queued, not parked)"
 check "$(s4get repo--s4q not_before | grep -c '^[0-9][0-9]*$')" "1" "  carrying a wait backoff (not_before)"
 
-# 5. unfinished: WAITING, cut (DISPATCH_MAX_H), cap-review
+# 5. owner asks, lifetime retries (DISPATCH_MAX_H), and review cap parks
 s4reset
 python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--headless --claim "${QC[@]}" > /dev/null
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY=$'Built.\nSAM, THIS SESSION IS WAITING FOR YOU — tests failed'; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished waiting" "S4 fromq: WAITING parks immediately as unfinished/waiting"
+check "$(s4get repo--s4q state park.cls park.code park.wake)" "parked person ask answer" "S4 fromq: WAITING parks as an ask that an answer wakes"
 check "$(grep -c '"card": "queue-parked"' "$HA/Library/Logs/claude-weekly/queue.jsonl" 2>/dev/null)" "1" "  and files R18 queue-parked card"
 
 s4reset
@@ -8729,7 +8794,7 @@ python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--head
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" S4REPLY="WAITING FOR docs/s4-plan.md D1"; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished waiting" "S4 plain WAITING FOR: parks without an owner-name prefix"
+check "$(s4get repo--s4q state park.cls park.code park.wake)" "parked person ask answer" "S4 plain WAITING FOR: parks without an owner-name prefix"
 
 s4reset
 : > "$T/s4.af"
@@ -8738,7 +8803,9 @@ python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --arg=--yolo --arg=--head
 QP=$(qplists "$HA" | head -1)
 (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$T/s4afrun" \
   AUTOFINISH_STATE_DIR="$T/s4afstate" DISPATCH_MAX_H=0.0003 S4SLEEP=120 S4REPLY="Still working."; qfire "$QP") > /dev/null 2>&1
-check "$(s4get repo--s4q state park.cls park.code)" "parked unfinished cut" "S4 fromq: MAX_H cut parks immediately as unfinished/cut"
+S4CUT_STATE=$(s4get repo--s4q state)
+case "$S4CUT_STATE" in queued|claimed) S4CUT_STATE=ready;; esac
+check "$S4CUT_STATE $(s4get repo--s4q history.-1.cls history.-1.code continue)" "ready unfinished cut True" "S4 fromq: MAX_H cut retries as unfinished/cut (a new claim may already hold it)"
 check "$(wc -c < "$T/s4.af" 2>/dev/null | tr -d ' ')" "0" "  never launching autofinish"
 
 s4reset

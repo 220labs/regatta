@@ -107,3 +107,9 @@ Read `README.md` first: it is the chart. For an agent:
 - A synthetic dispatcher start waits for the current call's claim receipt before appending its header.
   A fixed delay can publish before `size0` is sampled, making that start look like old log output.
   prose: whether preflight outlasts the fixture's delay depends on the host's load.
+- The fresh queue handler owns lifetime retries and owner waits: an older supervisor may still send
+  `--park` for either. `build_ended_op` keeps a cut in its unfinished budget and gives a wait its answer wake.
+  prose: a long-lived shell keeps the policy text it opened before deployment.
+- The landing judge runs before the build settle. Carry its refusal with that settle; an earlier standalone
+  reclassification finds no park. Asked settles keep the freed host fields that protect unpublished work.
+  prose: the judge, queue write and answer can interleave; the supervisor and ledger cases cover their order.

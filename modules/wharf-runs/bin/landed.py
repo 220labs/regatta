@@ -372,6 +372,34 @@ def merged_upstream(repo, branch, tips, main, fetch=True):
     return None
 
 
+def closed_unmerged(repo, branch, required_tip="", seen=""):
+    """A closed, unmerged PR superseded this branch's known work, or None. An open PR, missing object,
+    unanswered origin/API or a tip past the closed head keeps the job. SEEN includes a newer origin probe even
+    when heads() cached an earlier read in this process. A name alone proves nothing."""
+    try:
+        _, live = heads(repo, branch)
+        prs = _prs(repo, branch)
+        if not prs or any(p.get("state") == "open" for p in prs):
+            return None
+        tips = list(dict.fromkeys(t for t in [live, required_tip, seen] + [
+            _out(repo, "rev-parse", "--verify", "-q", "%s^{commit}" % ref) for ref in (
+                "refs/heads/%s" % branch, "refs/archive/%s" % branch, "refs/archive/origin/%s" % branch)] if t))
+        if not tips or any(not _exists(repo, t) for t in tips):
+            return None
+        for pr in prs:
+            head = (pr.get("head") or {}).get("sha") or ""
+            if pr.get("state") != "closed" or pr.get("merged_at") or not pr.get("closed_at") \
+                    or (pr.get("base") or {}).get("ref") != main_name(repo) or not head:
+                continue
+            if not _exists(repo, head):
+                _git(repo, "fetch", "-q", "origin", "refs/pull/%s/head" % pr.get("number"))
+            if _exists(repo, head) and all(_anc(repo, t, head) for t in tips):
+                return "its PR #%s closed unmerged at %s" % (pr.get("number"), head[:7])
+    except Unknown:
+        pass
+    return None
+
+
 def proofs_file(repo):
     top = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(top or (Path(repo) / ".git")) / "claude" / "after-landed.json"
@@ -650,7 +678,8 @@ def reset():
 
 
 if __name__ == "__main__":
-    # landed.py judge REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]: one line, `<verdict> <why>`;
+    # landed.py judge REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--required-tip SHA] [--no-fetch]:
+    # one line, `<verdict> <why>`;
     # BRANCH may be an --after word, OTHER:BRANCH, judged in OTHER's clone (after_repo);
     # landed.py sighting REPO BRANCH: the JSON enqueue records; landed.py main REPO: the main's name;
     # exit 0 landed, 3 waiting or gone, 4 unknown (never 1: a crash exits 1, AGENTS.md's probe trap)
@@ -668,22 +697,24 @@ if __name__ == "__main__":
         print(main_name(a[1]))
         sys.exit(0)
     if len(a) < 3 or a[0] not in ("judge", "sighting"):
-        print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--no-fetch]", file=sys.stderr)
+        print("usage: landed.py judge|sighting REPO BRANCH [--seen SHA] [--sighting SHA[:FORK]]... [--required-tip SHA] [--no-fetch]", file=sys.stderr)
         sys.exit(2)
     verb, repo, br, rest = a[0], a[1], a[2], a[3:]
     if verb == "judge" and after_word(br):
         # an --after word as dispatch carries it: REPO:BRANCH is judged in that repo's clone here (after_repo)
         repo, br = after_repo(br, repo), after_word(br)[1]
-    fetch, seen, sights = "--no-fetch" not in rest, "", []
+    fetch, seen, sights, required_tip = "--no-fetch" not in rest, "", [], ""
     for i, x in enumerate(rest):
         if x == "--seen" and i + 1 < len(rest):
             seen = rest[i + 1]
+        if x == "--required-tip" and i + 1 < len(rest):
+            required_tip = rest[i + 1]
         if x == "--sighting" and i + 1 < len(rest):
             sha, _, fork = rest[i + 1].partition(":")
             sights.append({"sha": sha, "fork": fork})
     if verb == "sighting":
         print(json.dumps(sighting(repo, br, fetch)))
         sys.exit(0)
-    v, why, _ = judge(repo, br, sights, seen, fetch)
+    v, why, _ = judge(repo, br, sights, seen, fetch, required_tip=required_tip)
     print("%s %s" % (v, why))
     sys.exit({"landed": 0, "waiting": 3, "gone": 3}.get(v, 4))

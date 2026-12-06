@@ -71,7 +71,7 @@ def holds_no_step(e):
     if st in ("ended", "relayed", "done"):
         return True
     park = e.get("park") if isinstance(e.get("park"), dict) else {}
-    return st == "parked" and park.get("code") == "land"
+    return st == "parked" and park.get("code") in ("land", "launch-declined", "no-handover")
 
 
 def holds_finish(e):
@@ -85,7 +85,7 @@ def holds_finish(e):
     if st == "relayed":
         return True
     park = e.get("park") if isinstance(e.get("park"), dict) else {}
-    return st == "parked" and park.get("code") != "land"
+    return st == "parked" and park.get("code") not in ("land", "launch-declined", "no-handover")
 
 
 class Holds:

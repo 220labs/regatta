@@ -217,6 +217,17 @@ updated write restores its own day files and lease numbers from its local copy. 
 (`dispatch --queue --moves`) reads the log, `--audit` each host's copy against the ref, and a torn
 hosts row, which holds the protocol switch S2 waits on, is cleared by retiring its host.
 
+Lifetime cuts (exit 4) settle as `unfinished`: two further lifetimes may continue the build, and a third
+cut parks it at its existing budget. Landing refusals retain their reason as `launch-declined` or
+`no-handover` parks, still woken by a finish put; an owner question is an `ask` park woken by an answer.
+The judge's refusal travels with the built settle; a later refusal shares its session and lease, so it cannot
+change a newer job. The fresh queue handler applies the cut and answer rules even when an older supervisor
+still sends `--park`; an ask keeps any host pin protecting unpublished work until the answer arrives.
+A missing brief first checks whether the current build tip landed; a proved tip settles `landed`, and
+an absent brief without that proof refuses for good. The park sweep also settles landed branches that
+remain on origin, or proves a park superseded by a closed unmerged PR holding every known tip. Open PRs,
+later work, missing objects and unanswered reads keep that closed-PR proof from settling the park.
+
 ## A dead entry's card, and its one re-put
 
 An entry that ends with nothing run (`queue-failed`, `queue-host-failed`, `queue-not-queued`) files one stall

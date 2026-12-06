@@ -150,6 +150,39 @@ git clone -q "$T/origin.git" "$T/lost" 2>/dev/null; git -C "$T/lost" remote set-
 python3 "$L" judge "$T/lost" "$BR-one" > "$T/out"; check "$?" "4" "an origin that does not answer: could not tell (exit 4, never 1)"
 check "$(python3 "$L" main "$T/repo")" "main" "main: the repo's main (workflow.json's, else main)"
 
+echo "a closed unmerged PR proves supersession only while it holds every known tip"
+SC=$(pred closed-park)
+python3 - "$L" "$T/repo" "$BR-closed-park" "${SC%%:*}" > "$T/closed-proof.out" <<'PY'
+import importlib.util, sys
+from unittest.mock import patch
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("closed_landed", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+repo, branch, tip = sys.argv[2:]
+pr = {"number": 17, "state": "closed", "merged_at": None, "closed_at": "2026-12-01T12:00:00Z",
+      "head": {"ref": branch, "sha": tip}, "base": {"ref": "main"}}
+with patch.object(m, "_prs", return_value=[pr]):
+    assert "#17 closed unmerged" in m.closed_unmerged(repo, branch, required_tip=tip)
+    assert m.closed_unmerged(repo, branch, required_tip="f" * 40) is None
+    newer = m._must(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "later commit").strip()
+    assert m.closed_unmerged(repo, branch, required_tip=tip, seen=newer) is None
+    # A closed PR with an older head cannot cover this branch, even while its name matches.
+    pr["head"]["sha"] = m._out(repo, "rev-parse", "origin/main")
+    assert m.closed_unmerged(repo, branch, required_tip=tip) is None
+    pr["head"]["sha"] = tip
+    with patch.object(m, "_prs", return_value=[pr, dict(pr, state="open")]):
+        assert m.closed_unmerged(repo, branch, required_tip=tip) is None
+    with patch.object(m, "_prs", side_effect=m.Unknown("API unavailable")):
+        assert m.closed_unmerged(repo, branch, required_tip=tip) is None
+    pr["merged_at"] = pr["closed_at"]
+    assert m.closed_unmerged(repo, branch, required_tip=tip) is None
+    pr["merged_at"] = None
+    with patch.object(m, "heads", side_effect=m.Unknown("origin unavailable")):
+        assert m.closed_unmerged(repo, branch, required_tip=tip) is None
+print("ok")
+PY
+check "$? $(cat "$T/closed-proof.out")" "0 ok" "closed PR proof keeps open PRs, later or missing work, merged PRs and unanswered reads"
+
 echo "the entry and the claim: --after holds it until the predecessor landed (a bare-origin fixture)"
 qreset
 SA=$(pred alpha); SA=${SA%%:*}

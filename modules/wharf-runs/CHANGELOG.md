@@ -25,6 +25,14 @@
   reply, so a requeued claim can start on the same tip, as long as the run left nothing behind: no closing line,
   ⚠ or launch marker, no login or limit end, no push and HEAD unmoved. Anything else keeps its outcome; the
   lander cases cover both end-reason fields, retry permission and those preserved outcomes.
+- Dispatch settles lifetime cuts as `unfinished`, continuing them within the existing two-retry budget.
+  A declined landing records its reason on the queue park; owner questions wake on an answer, while
+  landing refusals and missing hand-overs still admit a finish put. A missing brief on a proved landed
+  tip settles done; other missing briefs refuse for good. The sweep proves parked jobs landed even
+  while their branches remain, or superseded by a closed unmerged PR that covers their known work.
+  The judge's refusal travels atomically with its built settle, and asks preserve local work. The fresh
+  queue handler normalizes older supervisors' `--park` words too, retaining the same budget and answer wake.
+
 - A yard node installs its own lookout (node-ask-poll, 2026-12-05): node-up's `up` schedules helm's ask poll, which runs
   keel's 15-minute lookout pass, and arms the lookout where it is not armed, which also writes and loads its watch. A node
   rebuilt from its definition had neither until both were run by hand. An armed node is never armed again, since a new arm
@@ -405,8 +413,8 @@
   `run-vendor --handover-spec`, `autofinish-run --finish-spec`); a `built` settle atomically records the finish landing
   (`ledger_to_finish`, preferring `ran_on` when unpinned and stamping `freed_at`), takes `--next` (`ledger_take_next`)
   without replacing a running entry, or parks (`land`). `after()` settles live previous-run wait timeouts as `wait`
-  (`prev-running`) and immediately parks `WAITING FOR YOU`, `DISPATCH_MAX_H`/`MAX_S` cuts, and `cap-review` as
-  `unfinished`; both `dispatch` and `dispatch-rc` (`JOB_ENV`) drop `DISPATCH_QUEUE_JOB` and `DISPATCH_QUEUE_SPAWN`
+  (`prev-running`); owner waits park as asks, `DISPATCH_MAX_H`/`MAX_S` cuts retry within their unfinished budget,
+  and `cap-review` parks as `unfinished`. Both `dispatch` and `dispatch-rc` (`JOB_ENV`) drop `DISPATCH_QUEUE_JOB` and `DISPATCH_QUEUE_SPAWN`
   from child sessions.
 - queue-no-eat S3 leftovers: fire-path `FAILED: refused for good` settles as `job`; `mine` refuses claimed/waiting jobs
   holding `replace` (settling `wait`/`replaced`, unreserving, exit 3); `_sweep` files R18 `queue-parked` after

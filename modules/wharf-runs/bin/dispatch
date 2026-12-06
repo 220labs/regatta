@@ -3949,7 +3949,7 @@ if text and core:
     except Exception:
         pass
 if st.get("cut") or reason.startswith("max lifetime") or irc == 4:
-    print("failed\x1funfinished\x1fcut\x1f1\x1f%s" % (reason or "cut at its lifetime cap").replace("\n", " "))
+    print("failed\x1funfinished\x1fcut\x1f0\x1f%s" % (reason or "cut at its lifetime cap").replace("\n", " "))
     sys.exit(0)
 STOPS = ("ended by dispatch --end", "ended for its landing")
 if reason.startswith(STOPS) or ending.startswith(STOPS):
@@ -4010,6 +4010,7 @@ else:
 PY
 }
 queue_ended() {   # [rc|vendor]
+  local queue_end_pending=1 ho_decline_reason="" ho_decline_code="" decline_args=()
   [ "$start$probe" = 00 ] && [ -n "${sid:-}" ] || return 0
   # a run that lost its claim ran no step: its end word would remove an entry that may read running under this session
   # (a `started` push that landed but read as down); claim_back hands it back at once (queue-claim-dead), the sweep where
@@ -4097,6 +4098,9 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     if [ "$ecode" = waiting ]; then
       yolo_judge "${rc:-0}" || true
       ho_judged=1
+      python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
+        --outcome asked --code ask --why "$([ "${ho_decline_code:-}" = ask ] && printf '%s' "${ho_decline_reason:-$ewhy}" || printf '%s' "$ewhy")" "${qctx[@]}"
+      return $?
     elif [ "$yolo" = 1 ] || [ "$mode" = dnd ] || [ "$handed" = 1 ] || [ "$ecode" = cut ] || [ "$ecode" = cap-review ]; then
       local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
       declined "$ewhy"
@@ -4148,8 +4152,11 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
   fi
   rm -f "$specf"
   if [ "$on" = 1 ] && [ -n "$tip" ]; then
+    # The judge ran before this settle. Carry its refusal in the same write as the built park,
+    # including when the queue home is down and this word waits in the outbox.
+    [ -z "$ho_decline_reason" ] || decline_args=(--code "$ho_decline_code" --why "$ho_decline_reason")
     eout=$(python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
-      --outcome built --tip "$tip" --tip-on-origin "${qctx[@]}"); erc=$?
+      --outcome built --tip "$tip" --tip-on-origin ${decline_args[@]+"${decline_args[@]}"} "${qctx[@]}"); erc=$?
   else
     local m="$mode"; [ "$yolo" = 1 ] && m=yolo; [ "$handed" = 1 ] && m=handed
     [ "${ho_declined:-0}" = 1 ] || declined "its build completion could not be proved"
@@ -4164,6 +4171,7 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
     ho_judged=1
     return "$erc"
   fi
+  queue_end_pending=0
   # `settled: stale` is another store's entry for the branch: never this entry's word (the second landing review)
   case "$(printf '%s\n' "$eout" | grep -vx 'settled: stale')" in
     "settled: parked") :;;   # a deferred yard launch may take its confirmed built park
@@ -4183,6 +4191,22 @@ sys.exit(0 if isinstance(a, str) and common.ending(a)[0] == "relayed" else 1)' "
       fi;;
   esac
   return "$erc"
+}
+queue_declined() {   # REASON [CODE]: follow this run's end word with its landing refusal
+  [ "$start$probe" = 00 ] && [ -n "${sid:-}" ] && [ "${rc:-0}" = 0 ] || return 0
+  [ -n "${qback:-}" ] && return 0
+  requeued_end && return 0
+  [ -n "$fromq" ] || queue_on || return 0
+  # the reason alone says an owner's question: on the built road a `closing` of waiting is a handed build's approved
+  # hand-over, so a later refusal of its landing (the switch, origin's tip) stays a landing park, never an ask
+  local code="${2:-launch-declined}"
+  case "$1" in "open for "*|"its last reply stops for "*|"its relayed or waiting question"*) code=ask;; esac
+  if [ "${queue_end_pending:-0}" = 1 ]; then
+    ho_decline_reason="$1"; ho_decline_code="$code"
+    return 0
+  fi
+  python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
+    --launch-reason "$1" --launch-code "$code" "${qctx[@]}"
 }
 # ask-resume-road S7 (docs/ask-resume-road-2026-11-06.md, "The fire path"): every build asks the answer store, through
 # helm's `ask stored` (helm owns the D-list reader and the pending rows; dispatch-queue's verbs read no doc). Three calls:
@@ -5935,6 +5959,7 @@ declined() {   # one refusal, one next action, in the record helm reads for its 
   action="${action:-repair the named refusal, then retry the hand-over}"
   echo "== $m: no launch — $reason; to land: $action"
   note_launch "no launch — $reason; to land: $action"
+  queue_declined "$reason"
   ho_declined=1
 }
 no_handover() {   # RC — a default or ask run with no hand-over: its record says so, and helm cards a done one
@@ -5947,8 +5972,10 @@ no_handover() {   # RC — a default or ask run with no hand-over: its record sa
   [ -n "$(jobs | grep -v "/${DISPATCH_LABEL:-/}\.plist\$" | head -1)" ] && return 0
   if [ "$mode" = ask ]; then
     note_launch "no launch — no hand-over: the mode is ask, the owner lands it; to land: run /finish on this branch"
+    queue_declined "no hand-over: the mode is ask, the owner lands it" no-handover
   else
     note_launch "no launch — no hand-over: the landing switch was off at the build's start (bin/autofinish arm --landings); to land: run /finish on this branch"
+    queue_declined "no hand-over: the landing switch was off at the build start" no-handover
   fi
   # its note is the record's reason, as declined's is: queue_ended's generic decline must not replace it, or helm's
   # NO_HANDOVER card for a done build reads "its launch never started" (the fix round's review)
@@ -6613,8 +6640,27 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
       host_fail "$branch here has diverged from origin (${sout:-stalecopy exit $src}); not running" diverged; exit 1
     fi
   fi
-  [ ${#afters[@]} -eq 0 ] || after_merge || exit 1
+  # A landing curates away the brief. Prove this tip before trying to restore or retry the finished build, and before
+  # an --after merge: a merge of origin/main made here is no tip origin's landing holds, so it would never read landed
   rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
+  if [ -z "$rel" ]; then
+    local_tip=$(git -C "$wt" rev-parse HEAD)
+    landed_why=$(python3 "$here/bin/landed.py" judge "$wt" "$branch" --required-tip "$local_tip" 2>/dev/null); landed_rc=$?
+    landed_why=$(printf '%s\n' "$landed_why" | tail -n 1)
+    if [ "$landed_rc" = 0 ]; then
+      echo "== no brief needed: $branch is $landed_why"
+      if [ -n "$fromq" ]; then
+        if ! python3 "$Q" landed "$fromq" --label "${DISPATCH_LABEL:-}" --tip "$local_tip" --why "$landed_why" "${qctx[@]}"; then
+          host_fail "the queue refused this tip's landed proof here (its own judge could not tell); not running" landed-refused
+          exit 1
+        fi
+        q_done; queue_claim
+      fi
+      exit 0
+    fi
+  fi
+  [ ${#afters[@]} -eq 0 ] || after_merge || exit 1
+  [ -n "$rel" ] || rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
   if [ -z "$rel" ]; then
     # overhead-s7 D1-B: a build that prepared for its landing (build-review prepare curated its brief off the branch)
     # and stopped before its `end` (a limit, a crash, a restart, helm's stall road) gets the brief back from the
@@ -6635,7 +6681,7 @@ print("qeid=%s qpin=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}
          echo "FAILED: no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch, and its preparation receipt did not restore it ($(printf '%s\n' "$rout" | tail -1)); not running"; exit 1;;
     esac
   fi
-  [ -n "$rel" ] || { set_fail_class job no-brief; echo "FAILED: no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
+  [ -n "$rel" ] || { set_fail_class job no-brief; echo "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
   brief="$wt/$rel"
   # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
   # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a

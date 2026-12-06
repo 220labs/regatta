@@ -763,6 +763,7 @@ ok(r == (True, "queued") and E[k]["branch"].endswith("12-01-n5") and E[k]["lease
 class ViewStore:
     """A store for a road's own verb: view() and do() over ENTRIES through apply_op, as the home's round answers."""
     offline = None
+    name = "fleet"
 
     def __init__(self, entries):
         self.entries = entries
@@ -772,6 +773,120 @@ class ViewStore:
 
     def do(self, ops, msg=""):
         return [q.apply_op(self.entries, o)[1] for o in ops]
+
+
+print("  queue-land-reclass: lifetime cuts, landing refusals and stale words")
+for reason, expected in (("max lifetime 8.0 h", "unfinished"), ("exit 4", "unfinished"), ("exit 40", "unknown")):
+    reset()
+    enqueue("sweep-cut", "--claim")
+    e = entry("sweep-cut")
+    # Put this fixture's claimed build on the ledger, independently of the fleet rollout switch.
+    s = fleet()
+    s.do([{"op": "set", "key": "repo--sweep-cut", "cond": {"id": e["id"]},
+           "fields": {"job_id": "sweep-cut-job", "lease_n": 1, "step": 1, "step_since": 0, "history": []}}], "prepare cut fixture")
+    cli("started", "fleet:repo--sweep-cut", "--label", e["job"], "--session", "sweep-cut-session", *CTX)
+    at = q.now()
+    folder = own(q.logdir() / "run-seed-runs")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sweep-cut.json").write_text(json.dumps({"mode": "rc", "session": "sweep-cut-session", "repo": REPO,
+        "branch": e["branch"], "topic": "sweep-cut", "queue": "fleet:repo--sweep-cut", "started": at,
+        "ended": at + 1, "end_reason": reason}))
+    rc, _, err = cli("sweep", *CTX, "--cap", "0", at=at + q.SWEEP + 2)
+    after = entry("sweep-cut") or {}
+    ok(rc == 0 and (after.get("history") or [{}])[-1].get("cls") == expected
+       and bool(after.get("continue")) == (expected == "unfinished"),
+       "the sweep that wins the end race reads %s as %s (%s)" % (reason, expected, err[-80:]))
+reset()
+E, k = lrun("cut")
+args = SimpleNamespace(repo=REPO, branch=E[k]["branch"], session="sess-run", verb="ended",
+                       outcome="failed", cls="unfinished", code="cut", park=True)
+with patch.object(q, "stores", return_value=[]), patch.object(q, "find", side_effect=lambda *a, **kw: [(ViewStore(E), k, E[k], False)]), \
+        patch.object(q, "free_fields", return_value={"host": "laptop", "pinned_why": "work origin lacks"}), patch.object(q, "event"):
+    q.cmd_branch_word(args, {})
+ok(E[k]["state"] == "queued" and E[k].get("continue") and E[k].get("host") == "laptop"
+   and E[k]["history"][-1]["cls"] == "unfinished", "an older supervisor's cut still retries unfinished with its held work kept")
+for cut in range(2, 4):
+    run(E, {"op": "claim", "key": k, "host": "laptop", "at": 300 + cut, "job": "cut-%d" % cut})
+    E[k].update(state="running", session="cut-%d" % cut)
+    run(E, q.build_ended_op(k, E[k], {"session": E[k]["session"]}, args, REPO, "laptop", "fleet:" + k, 400 + cut))
+    ok(E[k]["state"] == ("queued" if cut == 2 else "parked"), "unfinished cut %d respects its budget" % cut)
+ok(E[k]["park"]["cls"] == "budget" and len(q.step_counted(E[k])) == 3, "the third cut parks with three counted attempts")
+
+for code in ("ask", "launch-declined", "no-handover"):
+    E, k = lrun("decline")
+    run(E, q.end_op(k, E[k], {"session": "sess-run"}, at=250))
+    before = copy.deepcopy(E[k])
+    op = q.launch_declined_op(k, E[k], "sess-run", "D1 needs an answer" if code == "ask" else "landing switch is off", code)
+    ok(op is not None and run(E, op) == (True, "set") and E[k]["park"]["code"] == code
+       and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"), "a %s refusal records its reason and wake" % code)
+    ok(len(E[k]["history"]) == 1 and E[k]["history"][0]["end"] == 250 and not q.step_counted(E[k]),
+       "reclassification adds no attempt or budget spend")
+    nxt = ljob("decline", id="decline-finish", kind=q.FINISH, tip=SHA3, finish={"by": "handed"})
+    result = run(E, {"op": "put", "key": k, "entry": nxt})
+    ok(result[0] == (code != "ask"), "a landing put wakes %s only when landing is its wake" % code)
+    if code == "ask":
+        ok(run(E, {"op": "resume", "key": k, "repo": REPO, "branch": E[k]["branch"], "copy_id": "answer-copy", "from": "laptop"})[0],
+           "an owner answer wakes the ask park")
+    E[k] = copy.deepcopy(before)
+    ok(q.launch_declined_op(k, E[k], "older-session", "old refusal", code) is None, "another session cannot reclass this park")
+    E[k]["lease_n"] += 1
+    ok(q.launch_declined_op(k, E[k], "sess-run", "late refusal", code) is None, "a later lease refuses the old session")
+    E[k] = before
+    stale = q.launch_declined_op(k, E[k], "sess-run", "late refusal", code)
+    E[k]["park"] = dict(E[k]["park"], code="budget")
+    ok(run(E, stale)[0] is False, "a CAS retry cannot replace a newer park")
+
+    E, k = lrun("built-decline")
+    args = SimpleNamespace(outcome="built", tip=SHA3, tip_on_origin=True, code=code,
+                           why="D1 needs an answer" if code == "ask" else "landing switch is off")
+    with patch.object(q, "free_fields", return_value={}):
+        op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+    ok(run(E, op) == (True, "parked") and E[k]["park"]["code"] == code
+       and E[k]["park"]["reason"] == args.why and E[k]["park"]["wake"] == ("answer" if code == "ask" else "landed"),
+       "a built settle carries the judge's %s refusal atomically" % code)
+
+E, k = lrun("ask-held")
+args = SimpleNamespace(outcome="asked", code="ask", why="WAITING FOR docs/plan.md D1")
+with patch.object(q, "free_fields", return_value={"host": "laptop", "pinned_why": "work origin lacks"}):
+    op = q.build_ended_op(k, E[k], {"session": "sess-run"}, args, REPO, "laptop", "fleet:" + k, 300)
+ok(run(E, op) == (True, "parked") and E[k]["park"]["wake"] == "answer"
+   and E[k]["park"]["reason"] == args.why and E[k].get("host") == "laptop"
+   and E[k].get("pinned_why") == "work origin lacks" and not q.step_counted(E[k]),
+   "an owner ask keeps its reason and local work without spending the retry budget")
+
+E, k = lrun("landed-build", state="claimed")
+with patch.object(q, "landed_mod", return_value=SimpleNamespace(judge=lambda *a, **kw: ("landed", "content proof", None))), \
+        patch.object(q, "event"):
+    q.end_claim(SimpleNamespace(verb="landed", tip=SHA3, why="content proof", qid="fleet:" + k), ViewStore(E), k,
+                q.claim_condition(E[k]), "laptop")
+ok(E[k]["state"] == "done" and E[k]["proof"]["road"] == "landed" and E[k]["proof"]["tip"] == SHA3,
+   "a missing-brief build with its tip proved landed settles done")
+E, k = lrun("no-brief", state="claimed")
+with patch.object(q, "park_card"), patch.object(q, "event"):
+    q.end_claim(SimpleNamespace(verb="failed", why="FAILED: refused for good, no docs/handoff/brief.md", qid="fleet:" + k),
+                ViewStore(E), k, q.claim_condition(E[k]), "laptop")
+ok(E[k]["state"] == "parked" and E[k]["park"]["cls"] == "job", "a permanent missing brief parks as a job fault, without host retries")
+
+E, k = lrun("offline-decline")
+end = q.end_op(k, E[k], {"session": "sess-run"})
+later = q.launch_declined_op(k, E[k], "sess-run", "D1 needs an answer", "ask")
+run(E, end)
+ok(later is not None and run(E, later) == (True, "set") and E[k]["park"]["wake"] == "answer",
+   "an offline end and refusal replay in order into the ask park")
+ok(run(E, later)[0] is False, "a replayed refusal never rewrites the park twice")
+
+pk = dict(ljob("spent"), state=q.PARKED, park={"by": "laptop", "code": "budget"}, tip=SHA3)
+for verdict, closed, road in (("landed", None, "landed"), ("waiting", "PR #7 closed unmerged", "superseded"),
+                               ("unknown", None, None), ("waiting", None, None)):
+    lm = SimpleNamespace(judge=lambda *a, **kw: (verdict, "content proof", None), closed_unmerged=lambda *a, **kw: closed)
+    with patch.object(q, "landed_mod", return_value=lm), patch.object(q, "no_origin", return_value=False), \
+            patch.object(q, "origin_tip", return_value=SHA3):
+        proof = q.park_spent(pk, "laptop")
+    ok((proof[0] if proof else None) == road, "a %s park with closed=%s gives %s" % (verdict, bool(closed), road))
+    if proof:
+        E = {pk["key"]: copy.deepcopy(pk)}
+        ok(run(E, q.spent_op(pk["key"], pk, proof[1], 900, q.PARKED, road=proof[0])) == (True, "done")
+           and E[pk["key"]]["proof"]["road"] == road, "the sweep preserves the proof road")
 
 
 E, k = lrun("n8", kind=q.FINISH, tip=SHA3, needs=["finish-queue", "keep"])
@@ -816,6 +931,10 @@ ok(E[k]["state"] == "parked" and E[k].get("host") == "laptop" and E[k].get("pinn
 
 print("  round 2's review: the readers, the answer's --next, a vendor retry's words, the peer's cancel")
 qh = importlib.machinery.SourceFileLoader("qh_keeps", str(B / "queue_holds.py")).load_module()
+for code in ("launch-declined", "no-handover", "ask"):
+    e = dict(ljob("read-decline"), state="parked", park={"code": code})
+    ok(qh.holds_no_step(e) == (code != "ask") and qh.holds_finish(e) == (code == "ask"),
+       "the shared queue reader keeps the %s wake consistent with finish puts" % code)
 ok(qh.holds_no_step({"state": "parked", "park": {"code": "land"}}) and qh.holds_no_step({"state": "done"})
    and not qh.holds_no_step({"state": "parked", "park": {"code": "budget"}}) and not qh.holds_no_step({"state": "queued"}),
    "autofinish's readers hold no branch for a done job or a built park (its landing's put is the wake), only another park")
@@ -989,7 +1108,7 @@ q._RETIRED["v"] = {"gonehost"}
 with patch.object(q, "origin_tip", return_value=""), patch.object(q, "no_origin", return_value=False):
     got = q.park_spent(pk, "laptop")
 q._RETIRED.pop("v", None)
-ok(got == "origin's branch is gone", "  one a retired host names is any host's: proved once origin's branch is gone (%s)" % got)
+ok(got == ("superseded", "origin's branch is gone"), "  one a retired host names is any host's: proved once origin's branch is gone (%s)" % (got,))
 
 print("  S3's landing review: the fixes it confirmed")
 E, k = lrun("vn", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"], vendor_retries=1,
@@ -1192,11 +1311,17 @@ for code in ("waiting", "cut", "cap-review"):
                      "--outcome", "failed", "--cls", "unfinished", "--code", code, "--why", code + " stop",
                      "--park", *CTX, host="laptop", at=10050)
     u = entry(tp)
-    ok(rc == 0 and u["state"] == "parked" and (u.get("park") or {}).get("cls") == "unfinished"
-       and (u.get("park") or {}).get("code") == code,
-       "S4 unfinished %s: parked with unfinished class (%s)" % (code, u))
-ok(sum(1 for ev in events("card") if ev.get("card") == "queue-parked" and str(ev.get("branch") or "").startswith("claude/laptop/2026-11-14-s4u-")) == 3,
-   "  filing R18 queue-parked card for unfinished stops")
+    if code == "cut":
+        ok(rc == 0 and u["state"] == "queued" and u.get("continue") and u["history"][-1]["cls"] == "unfinished",
+           "S4 older cut with --park: retries within its unfinished budget (%s)" % (u,))
+    elif code == "waiting":
+        ok(rc == 0 and u["state"] == "parked" and u["park"]["code"] == "ask" and u["park"]["wake"] == "answer"
+           and not q.step_counted(u), "S4 older waiting with --park: an answer wakes it, no retry budget spent (%s)" % (u,))
+    else:
+        ok(rc == 0 and u["state"] == "parked" and u["park"]["cls"] == "unfinished" and u["park"]["code"] == code,
+           "S4 unfinished %s: parked with unfinished class (%s)" % (code, u))
+ok(sum(1 for ev in events("card") if ev.get("card") == "queue-parked" and str(ev.get("branch") or "").startswith("claude/laptop/2026-11-14-s4u-")) == 2,
+   "  filing R18 queue-parked cards for the answer and review stops")
 
 e = s4_claim("s4unk", at=10000)
 rc, _, err = cli("failed", "fleet:repo--s4unk", "--label", e["job"], "--cls", "unknown", "--code", "crash",
@@ -1399,6 +1524,35 @@ cli("sweep", *CTX, host="laptop", at=10050 + q.LAND_PARK_BOUND + 100)
 ok(len([ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]) == 1,
    "  and files at most once")
 subprocess.run(["git", "-C", REPO, "branch", "-D", "claude/laptop/2026-11-14-s4lp"], capture_output=True)
+
+# queue-land-reclass's landing review: a built park the judge refused is carded past the same bound as `land`,
+# and one parked as an owner's question at once
+for code, at_once in (("launch-declined", False), ("ask", True)):
+    br = "claude/laptop/2026-11-14-s4lr" + code[:3]
+    subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+    e, _ = s4_start("s4lr" + code[:3], host="laptop", at=20000, sid="s-lr" + code)
+    cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lr" + code,
+        "--outcome", "built", "--tip", SHA3, "--tip-on-origin", "--code", code, "--why", "refused: " + code,
+        *CTX, host="laptop", at=20050)
+    cards = lambda: [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+    ok(entry("s4lr" + code[:3]).get("park", {}).get("code") == code and len(cards()) == (1 if at_once else 0),
+       "a built %s park is carded %s (%s)" % (code, "at once" if at_once else "not before the bound", cards()))
+    cli("sweep", *CTX, host="laptop", at=20050 + q.LAND_PARK_BOUND + 10)
+    ok(len(cards()) == 1, "  and files one queue-parked card past LAND_PARK_BOUND, %s (%s)" % (code, cards()))
+    subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
+
+# round 2: a later refusal that reclasses this session's `land` park to an owner's question is carded at once
+br = "claude/laptop/2026-11-14-s4lrre"
+subprocess.run(["git", "-C", REPO, "branch", "-f", br, "main"], check=True)
+e, _ = s4_start("s4lrre", host="laptop", at=30000, sid="s-lrre")
+cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrre",
+    "--outcome", "built", "--tip", SHA3, "--tip-on-origin", *CTX, host="laptop", at=30050)
+rc, _, err = cli("ended", "--repo", REPO, "--branch", e["branch"], "--session", "s-lrre",
+                 "--launch-reason", "open for the owner: D1", "--launch-code", "ask", *CTX, host="laptop", at=30060)
+re_cards = [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]
+ok(rc == 0 and entry("s4lrre").get("park", {}).get("code") == "ask" and len(re_cards) == 1,
+   "a reclass to an owner's question files one queue-parked card at once (%s %s)" % (err, re_cards))
+subprocess.run(["git", "-C", REPO, "branch", "-D", br], capture_output=True)
 
 # dead claimed entry whose run record read ended -> host or unknown in _sweep, never ended->built (land)
 e = s4_claim("s4deadrec", host="laptop", at=10000)
