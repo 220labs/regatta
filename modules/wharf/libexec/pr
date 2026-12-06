@@ -163,6 +163,33 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30).stdout.strip()
 
 
+def record_finish_ready(pr, branch):
+    """Freeze the ready head in the owning finish's protected state before releasing draft."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return
+    gd = git("rev-parse", "--absolute-git-dir")
+    if not os.path.isabs(gd):
+        return
+    path = Path(gd) / "claude/autofinish.json"
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(state, dict) or state.get("session") != sid or state.get("ended"):
+        return
+    head = (pr.get("head") or {}).get("sha") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or head != git("rev-parse", "HEAD"):
+        sys.exit("pr: NOT readied — the PR head is not this finish's checked HEAD; push first")
+    state.update(ready_head=head, ready_pr=pr["number"], ready_branch=branch)
+    tmp = path.with_name(".%s.%d" % (path.name, os.getpid()))
+    try:
+        tmp.write_text(json.dumps(state) + "\n")
+        os.replace(tmp, path)
+    except OSError as ex:
+        sys.exit("pr: NOT readied — its head receipt could not be saved: %s" % ex)
+
+
 
 def pr_link(slug, pr):
     """`[repo#N (title)](url)`: the form keel's Stop hook asks of every PR a reply names (the owner, 2026-11-11:
@@ -3034,6 +3061,7 @@ def main():
                     sys.exit(f"pr: {pr['html_url']} is labelled `hold`, but its body could not be cleaned — left as it is")
                 pr = edited
             pr["_held"] = False
+        record_finish_ready(pr, branch)
         if not common.ready_pr(pr, tok):
             sys.exit(f"pr: {pr['html_url']} is still a draft — GitHub would not mark it ready")
         if not lift_lander_hold(slug, tok, pr, branch):

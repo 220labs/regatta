@@ -45,7 +45,7 @@ pr.common.token = lambda: "tok"
 pr.common.forge = lambda *a, **k: os.environ.get("PR_FORGE") or "github"   # the origin is a local bare repo; GitHub is what is faked here
 pr.common.repo_slug = lambda url: None if os.environ.get("PR_FORGE") else "o/r"
 pull = {"number": 7, "title": "WIP: x", "body": "", "draft": True, "html_url": "u7", "base": {"repo": {"full_name": "o/r"}},
-        "head": {"sha": os.environ.get("PR_HEAD", "")}}
+        "head": {"sha": os.environ.get("PR_HEAD") or pr.git("rev-parse", "HEAD")}}
 if os.environ.get("PR_BOARD_READY"):   # a PR `pr ready` readied: its curated title, no tool's hold note (a board land's)
     pull.update(title="Docs: board", body="Report.", draft=False)
 if os.environ.get("PR_CI_HOLD"):
@@ -168,6 +168,17 @@ run "$T/good.out" STRAYS
 has "$T/good.out" "STRAYS []" "rebuilt from the merge-base and rebased: no strays"
 run "$T/good-ready.out" ready --title t --body-file /dev/null
 has "$T/good-ready.out" "READIED" "  and pr ready readies it"
+# S8: the ready action freezes the checked head in its owning finish's protected state.
+GD=$(g rev-parse --absolute-git-dir); mkdir -p "$GD/claude"
+printf '{"session":"ready-fixture","ended":null}\n' > "$GD/claude/autofinish.json"
+CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-head.out" ready --title t --body-file /dev/null
+has "$T/ready-head.out" "READIED" "a finish with an owned state is readied"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["ready_head"],d["ready_pr"],d["ready_branch"])' "$GD/claude/autofinish.json")" \
+  "$(g rev-parse HEAD) 7 claude/t/topic" "ready records the PR and exact head in the owning session's state"
+PR_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLAUDE_CODE_SESSION_ID=ready-fixture run "$T/ready-moved.out" ready --title t --body-file /dev/null
+has "$T/ready-moved.out" "PR head is not this finish's checked HEAD" "a moved PR head refuses before readiness"
+lacks "$T/ready-moved.out" "READIED" "  the mismatched PR is never readied"
+rm -f "$GD/claude/autofinish.json"
 PR_CI_HOLD=1 run "$T/ci-ready.out" ready --title t --body-file /dev/null
 has "$T/ci-ready.out" "API DELETE /repos/o/r/issues/7/labels/hold" "curation carries CI hold ownership across the body edit and releases it"
 PR_CI_HOLD=1 run "$T/ci-held.out" ready --hold --title t --body-file /dev/null

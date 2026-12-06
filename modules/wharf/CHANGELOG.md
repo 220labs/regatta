@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- queue-no-eat S8: `pr ready` freezes the PR and checked head in the owning finish session's protected state
+  before leaving draft. A mismatched head or failed receipt write refuses readiness; the queue can detect a
+  later head change even in the same finish session.
+
 - Runner-add's landing review, after the owner's one more cap (2026-12-06): `--runner install` indexes the caps
   row it resolved, so an instance listed through its base or host no longer crashes; a reinstall adds no unit and
   is refused on a host past R6 only where it raises the memory charge, while a fresh name beside an uncapped unit
