@@ -17,6 +17,12 @@
   hand-over; a row's age is not read, so a host that stopped sampling keeps its last word.
 - Paste-path fixtures construct synthetic issue citations through a variable, preserving their runtime cases
   while keeping their keys out of online TODO lint (S17 review).
+- A confidential scope's Team page names no path of this host in a link's title, and gives a local link GitHub's
+  address only when the doc's own repo holds the file (a worktree's doc included, and the lookout's blob road through
+  its checkout's folder); a file of another repo is its text, as no Team member should learn that repo or its owner
+  (`team_href`; sheep-pages-carry S4, docs/sheep-pages-carry-split-2026-12-04.md). The owner's own pages keep each path
+  as a title and every repo's address. A block's quote, an answer box and the page's data still carry the doc's text
+  as written: S5 to S7 strip them.
 - A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
   the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
   gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes

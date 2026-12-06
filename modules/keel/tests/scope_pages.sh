@@ -1111,5 +1111,67 @@ senv env MEMO_SHEEP_STATE="$FR3" "$B/keel" sheep pull "$CD" > "$T/fp2.out" 2>&1
 lacks "$T/fp2.out" "is read first" "…so the next pull reads the doc's own page"
 rm -f "$S/comments.json"
 
+echo "sheep-pages-carry S4: a Team page's links carry no path as a title, and GitHub's address only for the doc's own repo"
+# a doc of the Team's scope linking a file of its own repo, one of another repo by path, and one of it by a relative path
+CX="$T/carry"; mkdir -p "$CX/st"
+LD="$P/crew/docs/links.md"
+python3 - "$LD" "$P" <<'PYL'
+import sys
+dst, P = sys.argv[1:3]
+open(dst, "w").write("""# Links for the crew
+
+Context: [our plan](%s/crew/docs/d.md#L3), [their notes](%s/hush/docs/d.md) and [next door](../../hush/docs/d.md).
+
+- **D1 — Ship it?** Body.
+  A — now
+  B — later
+  ➤ Recommended: A
+  ➤ Answer:
+
+---
+
+## Open feedback
+""" % (P, P))
+PYL
+git -C "$P/crew" add docs/links.md; git -C "$P/crew" commit -qm links -- docs/links.md; git -C "$P/crew" push -q origin claude/x 2>/dev/null
+printf 'ok\n' > "$S/mode"
+senv env MEMO_SHEEP_STATE="$CX/st" "$B/keel" sheep "$LD" > "$CX/s1.out" 2>&1; rc=$?
+check "$rc $(grep -c "title=\"$P/" "$S/page.html") $(grep -c 'href="https://github.com/owner/crew/blob/claude/x/docs/d.md#L3"' "$S/page.html")" \
+  "0 0 1" "a Team doc with local links deploys: no link carries this host's path as its title, its own repo's file keeps its GitHub address"
+lacks "$S/page.html" "github.com/owner/hush" "…another repo's file never as that repo's address, by path or relative"
+has "$S/page.html" '<span class="path">their notes</span>' "…the other repo's link stays as its text"
+cat > "$CX/s4.py" <<'PY'
+import sys, importlib.util as u, importlib.machinery as mc
+l = mc.SourceFileLoader("m", sys.argv[1]); m = u.module_from_spec(u.spec_from_loader("m", l)); l.exec_module(m)
+doc, P, wt = sys.argv[2:5]
+t = open(doc).read()
+f = {"rel": "docs/links.md", "sha": "0" * 40, "branch": "claude/x", "read": "", "edit": "", "doc": doc}
+was = dict(m.LINK_SURFACE)
+a = m.render_form(t, doc, sheep=f)[0]
+b = m.render_form(t, doc, sheep=dict(f, team="t-crew"))[0]
+print("open", ('title="%s/hush' % P) in a, "github.com/owner/hush/" in a)
+print("team", ('title="%s' % P) in b, "github.com/owner/crew/blob/" in b, "github.com/owner/hush" in b, m.LINK_SURFACE == was)
+blob = dict(f, doc=None, team="t-crew")
+c = m.render_form(t, "links.md", sheep=dict(blob, base_dir=P + "/crew/docs"))[0]
+d = m.render_form(t, "links.md", sheep=blob)[0]
+print("blob", "github.com/owner/crew/blob/" in c, ('title="%s' % P) in c, "github.com/owner/crew/blob/" in d)
+m.LINK_SURFACE.update(base=wt + "/docs")
+print("worktree", (m.team_href(P + "/crew/docs/d.md") or "None").startswith("https://github.com/owner/crew/"),
+      m.team_href(P + "/hush/docs/d.md"))
+# a checkout outside the projects root: a path in it through a missing `projects/` folder is its own repo's, yet
+# local_href would find the other repo under the projects root
+print("outside", m.team_href(wt + "/projects/hush/docs/d.md"))
+m.LINK_SURFACE.update(base=None)
+print("nobase", m.team_href(P + "/crew/docs/d.md"))
+PY
+git -C "$P/crew" worktree add -q -b claude/wt "$T/crew-wt" claude/x 2>/dev/null
+check "$(senv python3 "$CX/s4.py" "$B/keel" "$LD" "$P" "$T/crew-wt" 2>&1)" \
+  "open True True
+team False True False True
+blob True False False
+worktree True None
+outside None
+nobase None" "an open render keeps each path as a title and every repo's address; a Team render drops the titles, keeps only its own repo's address and leaves the link surface as it found it; the blob road takes the checkout's folder (none known: text); a worktree's doc links its own repo by GitHub's address, and a checkout outside the projects root never another repo's"
+
 echo
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi

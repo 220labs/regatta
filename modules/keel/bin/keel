@@ -6434,6 +6434,7 @@ def _local_base(path):
 # navigation in its iframe; render_form replaces these intermediate hrefs). A file not here falls back to GitHub; "github" everywhere
 # else (local_href, else plain text) — the spacesheep page and `keel build`'s, which `/keel --form` publishes as an
 # Artifact read anywhere. render_form sets it for the page it draws.
+# no_paths (a Team page's render): no path as a title, and GitHub's address only for the doc's own repo (team_href).
 LINK_SURFACE = {"to": "github", "base": None}   # base: the doc's folder, a relative file link resolved against it
 INLINE_LOCAL_RE = re.compile(r"(?<!!)" + LOCAL_LINK_RE.pattern)   # never an image: `![x](/path)` stays as written
 REL_LINK_RE = re.compile(r"(?<!!)\[([^\]\n]+)\]\(((?![a-z][a-z0-9+.-]*:|#|/|~/|&lt;)[^)\s]+)\)", re.I)
@@ -6455,7 +6456,8 @@ def inline(s):
     """Escape, then bold / code / links / strike. Nothing in the memo is ever raw HTML. A local file link is
     its text, its path in a title, with the href its surface takes (LINK_SURFACE): the file's GitHub address
     where one holds it (local_href), or `vscode://file` on a page read on this Mac; with neither, the text alone —
-    never the raw `[x](/path)` (helm-ui S9: every path printed raw was long, unclickable noise)."""
+    never the raw `[x](/path)` (helm-ui S9: every path printed raw was long, unclickable noise). On a Team page
+    (LINK_SURFACE's no_paths) no path is a title, and only a file of the doc's own repo gets an address (team_href)."""
     s = html.escape(s, quote=False)
     codes = []
 
@@ -6474,11 +6476,14 @@ def inline(s):
                 return m.group(0)
             path = os.path.normpath(os.path.join(LINK_SURFACE["base"], path))
             t = path + ("#" + frag if frag else "")
-        u = (vscode_href(path, frag) if LINK_SURFACE["to"] == "vscode" else None) or local_href(t)
-        title = html.escape(path, quote=True)
+        # a Team page (other people read it): GitHub's address only for a file of the doc's own repo, else text
+        u = team_href(t) if LINK_SURFACE.get("no_paths") else \
+            (vscode_href(path, frag) if LINK_SURFACE["to"] == "vscode" else None) or local_href(t)
+        # the path as a title, for the owner's own pages; none on a Team page, which other people read
+        title = "" if LINK_SURFACE.get("no_paths") else ' title="%s"' % html.escape(path, quote=True)
         if u:
-            return '<a href="%s" title="%s" rel="noopener">%s</a>' % (html.escape(u, quote=True), title, m.group(1))
-        return '<span class="path" title="%s">%s</span>' % (title, m.group(1))
+            return '<a href="%s"%s rel="noopener">%s</a>' % (html.escape(u, quote=True), title, m.group(1))
+        return '<span class="path"%s>%s</span>' % (title, m.group(1))
     s = re.sub(r"`([^`]+)`", keep, s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
     s = re.sub(r"~~(.+?)~~", r"<s>\1</s>", s)
@@ -6493,6 +6498,39 @@ def inline(s):
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" rel="noopener">\1</a>', s)
     s = re.sub(r"\x00(\d+)\x00", lambda m: "<code>%s</code>" % codes[int(m.group(1))], s)
     return s
+
+
+def _repo_slug_of(path):
+    """The GitHub owner/repo of the checkout holding PATH (as written, else under this Mac's projects root), or None:
+    a worktree and its primary checkout are one repo. A folder that will not stat (a guarded one: PermissionError on
+    Python 3.9) is no repo."""
+    for c in local_candidates(str(path)):
+        try:
+            d = c
+            while not d.exists() and d != d.parent:
+                d = d.parent
+            if not d.exists() or d == d.parent:
+                continue
+            repo = _local_repo(d if d.is_dir() else d.parent)
+        except OSError:
+            continue
+        if repo:
+            return repo[1]
+    return None
+
+
+def team_href(target):
+    """A local link's address on a confidential scope's Team page (sheep-pages-carry S4): its GitHub address only when
+    the doc's own repo holds the file, else None (the link is its text). A file of another repo would name that repo,
+    its owner and its path to the Team's members, and it may be another scope's. No doc folder known: None. The address
+    is kept only when it names the doc's own repo: local_href tries the path as written, then under the projects root,
+    so a checkout outside that root can resolve to another repo there (build review round 1)."""
+    base = LINK_SURFACE.get("base")
+    home = _repo_slug_of(base) if base else None
+    if not home or _repo_slug_of(target.partition("#")[0]) != home:
+        return None
+    u = local_href(target)
+    return u if u and u.startswith("https://github.com/%s/" % home) else None
 
 
 def cell_text(c):
@@ -9772,7 +9810,12 @@ def render_form(text, source_name, post=None, sheep=None, figs=None, draw=True, 
     was = dict(LINK_SURFACE)
     doc = doc or (sheep or {}).get("doc")
     src = Path(doc or source_name).expanduser()
-    LINK_SURFACE.update(to="vscode" if post and not sheep else "github", base=str(src.resolve().parent) if doc and src.is_file() else None)
+    base = str(src.resolve().parent) if doc and src.is_file() else None
+    if base is None and (sheep or {}).get("team"):
+        base = (sheep or {}).get("base_dir")   # a Team page off the blob road: team_href needs the doc's repo
+    LINK_SURFACE.update(to="vscode" if post and not sheep else "github", base=base,
+                        # a Team page is read by the Team's members: no link names this host's path (team_href)
+                        no_paths=bool((sheep or {}).get("team")))
     try:
         page, ctx = _render_form(text, source_name, post=post, sheep=sheep, figs=figs, draw=draw, deadline=deadline,
                                  src=src)
@@ -9789,6 +9832,7 @@ def render_form(text, source_name, post=None, sheep=None, figs=None, draw=True, 
             page = re.sub(r'(<a\b[^>]*\bhref=")(vscode://file[^"]+)"', route, page)
         return page, ctx
     finally:
+        LINK_SURFACE.clear()   # a key only this render set (no_paths) must not outlive it
         LINK_SURFACE.update(was)
 
 
@@ -13124,7 +13168,11 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     view, edit = urls(slug, branch, rel) if slug else ("", "")
     shown, site = pin.get("receipt"), pin.get("url")
     page, ctx = sheep_page(text, name, {"rel": rel, "sha": sha, "branch": branch, "read": view, "edit": edit,
-                                          "receipt": shown, "site": site, "doc": p},
+                                          "receipt": shown, "site": site, "doc": p,
+                                          # the blob road's doc folder in its checkout: a Team page's own-repo links
+                                          # keep their GitHub address there too
+                                          "base_dir": None if p else str(Path(top) / os.path.dirname(rel)),
+                                          "team": block["team"] if block else None},
                          figs=figs_on_disk(p) if p else src.get("figs"),
                          deadline=deadline)
     import time
