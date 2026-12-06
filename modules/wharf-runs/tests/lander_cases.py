@@ -3056,7 +3056,7 @@ finally:
     git(W, "reset", "-q", "--hard", saved_head)
     clear_store()
 
-print("queue-claim-dead: a run dispatch ended on its lost queue claim, before its first turn, lets its tip go again")
+print("queue-claim-dead: a run dispatch ended on its lost queue claim lets its tip go again")
 clear_store()
 os.makedirs(m.RUNS, exist_ok=True)
 lost_sid = "c1a1d0ed-0000-0000-0000-000000000001"
@@ -3072,11 +3072,63 @@ def lost_record(reason, key="end_reason"):
 try:
     for key, reason in (("end_reason", "never started: its claim moved (S14)"), ("ending", "never started: its claim moved (S14)")):
         lost_record(reason, key)
-        with patch.object(m, "last_reply", return_value=""):
-            got = READ_OUTCOME(tree(), lost_sid, 0)
-        check(got[:3], ("never-started", None, m.REFUSED), "read_outcome: a run whose record's %s is the lost claim's reads "
-              "never-started at `refused`, nothing ran" % key)
+        for reply in (None, "", "Now the bundle, the answered item, and the brief."):
+            with patch.object(m, "last_reply", return_value=reply):
+                got = READ_OUTCOME(tree(), lost_sid, 0)
+            label = "%s, %s" % (key, "partial first turn" if reply else "no reply (%r)" % reply)
+            check(got[:3], ("never-started", None, m.REFUSED),
+                  "read_outcome: lost claim (%s) reads never-started at `refused`" % label)
+            check(bool(got[3]), True, "  %s: the refusal keeps its diagnostic lines" % label)
+            set_prev(session=lost_sid, outcome=got[0], pr=got[1], gate=got[2])
+            check(m.refusal(tree(), state(), "sweep", sent=True), None,
+                  "  %s: a requeued claim may start on the same tip" % label)
+
+        # A real stop or a closed reply keeps its outcome even if dispatch lost its claim.
+        done = m.common.FINISH_LINES[0]
+        for label, reply, expected in (
+                ("warning", "⚠ step 4 — open items remain", ("stopped", None, "G4")),
+                ("warning before launch", "⚠ step 4 — open items remain\nShipped: merged #42\n" + done,
+                 ("stopped", None, "G4")),
+                ("launched", "Shipped: merged #42\n" + done, ("launched", 42, None)),
+                ("rollback launch", "rollback: revert #42\n" + done, ("launched", 42, None)),
+                ("closed stop", "No landing completed.\n" + m.common.WAITING_PREFIX + "resolve the open item",
+                 ("stopped", None, "no-landing")),
+                ("done without launch", done, ("stopped", None, "no-landing"))):
+            with patch.object(m, "last_reply", return_value=reply):
+                got = READ_OUTCOME(tree(), lost_sid, 0)
+            check(got[:3], expected, "lost claim (%s): %s keeps its outcome" % (key, label))
+            set_prev(session=lost_sid, outcome=got[0], pr=got[1], gate=got[2])
+            why = m.refusal(tree(), state(), "sweep", sent=True)
+            check(bool(getattr(why, "same_tip", False)), True,
+                  "  %s: the same tip stays refused" % label)
+
+        # A run that left something behind keeps its stop: text past a closing line, a launch marker with no
+        # closing line, a login end, a push of the branch, a moved HEAD (lost-claim-stop's review).
+        partial = "Now the bundle, the answered item, and the brief."
+        for label, reply, pushed, moved in (
+                ("text after a closing line", "Shipped: merged #42\n" + done + "\nOne more note.", None, False),
+                ("launch marker, no closing line", "Shipped: merged #42", None, False),
+                ("login end", "Not logged in · Please run /login", None, False),
+                ("a push of the branch", partial, "abc1234", False),
+                ("a moved HEAD", partial, None, True)):
+            t = tree()
+            if moved:
+                t.tip = "0" * 40
+            with patch.object(m, "last_reply", return_value=reply), \
+                    patch.object(m, "push_sent", return_value=pushed):
+                got = READ_OUTCOME(t, lost_sid, 0)
+            check(got[:2], ("stopped", None), "lost claim (%s): %s keeps a stop" % (key, label))
+            check(got[2] != m.REFUSED, True, "  %s: never read as a refused start" % label)
+
     lost_record("never started: its claim moved (S14)")
+    st = set_prev(session=lost_sid, ended=None, outcome=None, gate=None, pr=None)
+    with patch.object(m, "read_outcome", READ_OUTCOME), \
+            patch.object(m, "last_reply", return_value="Now the bundle, the answered item, and the brief."), \
+            redirect_stdout(io.StringIO()):
+        m.record(tree(), st, 0, 1, None, [])
+    check((state()["outcome"], state()["gate"]), ("never-started", m.REFUSED),
+          "record() persists a partial reply on a lost claim as a refused start")
+    check(start("sweep")[0], 0, "  the next start on that unchanged tip succeeds")
     set_prev(session=lost_sid, outcome="never-started", gate=m.REFUSED)
     for by in ("sweep", "typed", "override"):
         check(judge(by), (0, ""), "  the same tip starts again (%s)" % by)
@@ -3088,6 +3140,9 @@ try:
     check(judge("sweep")[0], 3, "  a never-started run with any other end (no reply, a CLI stuck at a dialog): still no retry on the same tip")
     with patch.object(m, "last_reply", return_value=""):
         check(READ_OUTCOME(tree(), lost_sid, 0)[2], "never-started", "  and read_outcome keeps its `never-started` gate")
+    with patch.object(m, "last_reply", return_value="Now the bundle, the answered item, and the brief."):
+        check(READ_OUTCOME(tree(), lost_sid, 0)[:3], ("stopped", None, "no-landing"),
+              "  an ordinary end with a partial reply stays stopped at no-landing")
     os.remove(lost_rec)
     check(judge("sweep")[0], 3, "  a never-started state whose run record is gone: no retry on the same tip, as before")
 finally:

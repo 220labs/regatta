@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `autofinish-run` reads a lost queue claim as `never-started` at `refused` even when the session wrote a
+  reply, so a requeued claim can start on the same tip, as long as the run left nothing behind: no closing line,
+  ⚠ or launch marker, no login or limit end, no push and HEAD unmoved. Anything else keeps its outcome; the
+  lander cases cover both end-reason fields, retry permission and those preserved outcomes.
 - one-sandbox S7: the Codex adapter's `APPS_OFF` and `ARM_VENDOR_OFF` are gone: an exec run, an Orca worker and a
   research turn read their column of the core's one table (`codex.use_argv`, `codex.off_argv`), and agy's `_argv` its
   agy column (`fence.AGY_USE`). `builder-user` makes the account through wharf's `vendoruser.py`, so it runs from a

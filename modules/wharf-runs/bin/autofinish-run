@@ -364,10 +364,12 @@ refusals and both write:
     commit is refused, whatever that run's outcome — a stop repeats itself on the same tip, and
     a run still going is not started twice. One exception: a run dispatch refused before any
     session existed (the run cap, its start lock: gate `refused`, `not-launched` before 2026-10-17 and
-    read both ways) never ran, so it may start. Nor did a run dispatch ended on its lost queue claim before its
-    first turn (`never started: its claim moved`, CLAIM_LOST_END: recorded `never-started` at `refused` since
-    queue-claim-dead, and an older record read so through its run record), so it may start again once the queue
-    hands its entry back.
+    read both ways) never ran, so it may start. A run dispatch ended on its lost queue claim
+    (`never started: its claim moved`, CLAIM_LOST_END) also reads `never-started` at `refused` when it left
+    nothing behind (claim_lost_unstarted: no closing line, ⚠ or launch marker in its last reply, which may come
+    minutes in, no login or limit end, no push, HEAD unmoved). It may start again once the queue hands its entry
+    back; a real stop, a launched reply or a run that pushed or moved HEAD keeps its outcome.
+    An older never-started record reads its lost claim through its run record (queue-claim-dead).
     `--by chain` (the tick, orchestration B3) is judged by chain_refusal() instead:
     it relaunches only a tip whose last run stopped at `no-landing` with the network, sleep, a login's
     usage limit or dispatch's lifetime cap (CUT_WORDS: only on a tip not relaunched before) as the branch's last autofinished line
@@ -452,7 +454,8 @@ After the end, in `finally`, whatever happened before:
                      words, else `stop`; no ⚠ and no launch: `nothing-to-land` or `no-landing`
                      (an ending /finish never writes, R16)
       never-started  no reply in the transcript: gate `never-started` and the screen's last lines
-                     (the watcher's hardcopy), or `refused` when dispatch refused to start;
+                     (the watcher's hardcopy), or `refused` when dispatch refused to start, including a
+                     lost queue claim whose run left nothing behind (claim_lost_unstarted);
   - autofinish.json updated (`ended`, `outcome`, `pr`, `gate`); a stop posted as one comment on the
     branch's PR through hooks/common.py's api — a step 1 stop (G1r or G1) whose own loop ended held or cap
     (build-review-finish.json, this run's session) with its **Do this now** line, the fix
@@ -674,8 +677,8 @@ BY_WORDS = ("sweep", "override", "brief", "typed", "yolo", "dnd", "chain", "ship
 REFUSED = common.REFUSED   # the gate of a start dispatch refused before any session; was "not-launched"
 REFUSED_GATES = common.REFUSED_GATES   # read both forever: old run records and dated logs keep the old word
 DIED = "died"
-# dispatch's end of a run whose queue claim moved or went unconfirmed before its first turn (queue_claim_lost): the
-# run was ended before anything landed, so its tip may start again, as a start dispatch refused (queue-claim-dead)
+# dispatch's end of a run whose queue claim moved or went unconfirmed (queue_claim_lost): a run that left nothing
+# behind (claim_lost_unstarted) reads as a refused start and its tip may go again (queue-claim-dead)
 CLAIM_LOST_END = "never started: its claim moved"
 DIED_WHY = "the runner died before an outcome: the Mac lost power or the process was killed; nothing merged"
 PRE_START_S = 600   # a state this young with no run record yet: its child may still be writing the bundle
@@ -3540,8 +3543,8 @@ def claim_lost_end(rec):
 
 
 def claim_lost_start(prev):
-    """True when PREV, a never-started run of this worktree, was ended by dispatch on its lost queue claim, before any
-    turn: a state written before read_outcome judged such a run `refused` (queue-claim-dead) reads its run record."""
+    """True when PREV, a never-started run of this worktree, was ended by dispatch on its lost queue claim:
+    a state written before read_outcome judged such a run `refused` (queue-claim-dead) reads its run record."""
     if not isinstance(prev, dict) or prev.get("outcome") != "never-started" or not prev.get("session"):
         return False
     try:
@@ -3550,15 +3553,31 @@ def claim_lost_start(prev):
         return False
 
 
+def claim_lost_unstarted(t, sid, text):
+    """True when a run dispatch ended on its lost claim left nothing a stop must record: its reply (it may run for
+    minutes before the claim's start word fails) has no closing line anywhere, no text past one, no ⚠, no launch
+    marker, and its last line is no login, limit or network end, which keep their own roads; the session pushed
+    nothing to the branch, and the worktree's HEAD is still the tip this run started on (lost-claim-stop's review)."""
+    if text:
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        last = lines[-1] if lines else ""
+        if common.ending(text) != (None, None, None) or "⚠" in text or "Shipped:" in text \
+                or ROLLBACK_RE.search(text) or LOGIN_RE.search(last) or ANY_LIMIT_RE.match(last) or S4_RE.match(last):
+            return False
+    if push_sent(sid, t.branch):
+        return False
+    return not t.tip or git(t.path, "rev-parse", "HEAD") == t.tip
+
+
 def read_outcome(t, sid, log_from):
     """(outcome, pr, gate, lines): lines is what the log, the record and a comment quote."""
     path, rec = run_record(sid)
     if not path:
         return "never-started", None, REFUSED, tail_lines(t.runlog, log_from) or ["(dispatch wrote nothing)"]
-    text = last_reply(sid)
-    if not text and claim_lost_end(rec):
-        # its queue claim moved or went unconfirmed, and dispatch ended it before its first turn: nothing ran, so the
-        # start reads as refused, and the same tip may go again once the queue hands it back (queue-claim-dead)
+    text = last_reply(sid) or ""
+    if claim_lost_end(rec) and claim_lost_unstarted(t, sid, text):
+        # Dispatch refused the start after losing its claim, and the session left nothing behind: the handed-back
+        # tip may go again
         return "never-started", None, REFUSED, tail_lines(t.runlog, log_from) or ["(%s)" % (
             rec.get("end_reason") or rec.get("ending"))]
     if not text:
