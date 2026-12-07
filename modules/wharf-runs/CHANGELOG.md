@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `dispatch --ship` finds a hand-started step's branch from its `claude/*` commit messages past `origin/<main>`
+  (`messages_naming`: `… (<slug> S<n>)`, `build(s) S<n> of/in <doc>`, `Ship:`, `Steps:`, `keel step`, ignoring revert
+  commits and fenced/indented blocks), using `git log --stdin` and `git for-each-ref --contains` filtered to active
+  tips so large ref counts never hit `ARG_MAX`, shared commits credit every containing branch, and stale local refs
+  never bleed in, failing closed on git errors (the base goes on stdin as `^<base>`, which git before 2.42 takes).
+  A date-less `(<slug> S<n>)` subject match is refused where that commit's tree holds another doc of the slug and not
+  this one, or its branch names another doc of the slug; a branch stacked on the naming commit is credited only with
+  the steps its own brief names, and a step branch is read both here and on origin. Backup copies (including stacked `-raw`, `-raw<n>`,
+  `-stale-<sha>`, `-local-pre-reset`, `-local-pre-reset-<n>`) fold to their owning branch in brief, commit, and direct
+  branch discovery and drop when that branch is absent; a step whose `elsewhere` discovery names two or more distinct
+  branches is held naming them until settled by the doc's status line or own topic (ship-steps S1, 2026-12-07).
 - The owner's claim keeps a slot for a slot-share peer (`<host>-antigravity`, `<host>-codex`) whose entry ranks ahead:
   an entry this host lacks a feature for, which a live peer on this Mac would take, holds one slot per peer at its rank.
   Until now the owner skipped it, so every slot its runs freed went to its next Claude entry at once, ranked behind; on

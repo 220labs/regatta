@@ -215,6 +215,215 @@ has "$T/out" "branch $BRP-fork-s2" "  S2 still plans its own seed"
 hasnt "$T/out" "elsewhere" "  and never names the other branch"
 git -C "$R" branch -q -D claude/elsewhere/2026-11-01-fork-s2
 
+echo "ship-steps S1: hand-started step found by its commits, backup folding, ambiguity hold and fail-closed"
+# a branch of another topic whose brief names no step, but whose commit subject says `(fork S2)`: S2's, never seeded again
+git -C "$R" checkout -q -b claude/elsewhere/2026-11-01-hand main
+mkdir -p "$R/docs/handoff"; printf '# x\nTask: started by hand\n' > "$R/docs/handoff/2026-11-01-hand.md"; echo h > "$R/h"
+git -C "$R" add -A; git -C "$R" commit -qm "left: the table read (fork S2)"
+check "$(git -C "$R" ls-tree --name-only HEAD docs/handoff/)" "docs/handoff/2026-11-01-hand.md" "  (its brief, naming no step, is committed)"
+# a second hand-started branch whose commit body says `Build S3 of <doc>:` (the real hand-started shape)
+git -C "$R" checkout -q -b claude/elsewhere/2026-11-01-buildmsg main
+mkdir -p "$R/docs/handoff"; printf '# y\nTask: started by hand\n' > "$R/docs/handoff/2026-11-01-buildmsg.md"; echo b3 > "$R/b3"
+git -C "$R" add -A; git -C "$R" commit -qm "$(printf 'right: custom topic\n\nBuild S3 of docs/fork-2026-11-20.md: a new module')"
+git -C "$R" checkout -q main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "hand-started steps' dry run exits 0"
+has "$T/out" "branch claude/elsewhere/2026-11-01-hand" "  S2 is the branch whose commit subject names it"
+has "$T/out" "branch claude/elsewhere/2026-11-01-buildmsg" "  S3 is the branch whose commit body says Build S3 of <doc>:"
+hasnt "$T/out" "branch $BRP-fork-s2" "  plans no seed of S2"
+hasnt "$T/out" "branch $BRP-fork-s3" "  nor of S3"
+has "$T/out" "waits on: claude/elsewhere/2026-11-01-hand (S2), claude/elsewhere/2026-11-01-buildmsg (S3)" "  S4 waits on both"
+has "$T/out" "would seed and queue 2, queue 0; 2 queued or live already" "  two to seed, S2 and S3 live"
+git -C "$R" branch -q -D claude/elsewhere/2026-11-01-buildmsg
+# backup copies (single and stacked: -stale-<sha>, -local-pre-reset-2, -raw, -raw-local-pre-reset) fold to the owning branch
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-stale-abc1234 claude/elsewhere/2026-11-01-hand
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-local-pre-reset-2 claude/elsewhere/2026-11-01-hand
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-raw claude/elsewhere/2026-11-01-hand
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-raw-local-pre-reset claude/elsewhere/2026-11-01-hand
+git -C "$R" checkout -q claude/elsewhere/2026-11-01-hand; echo h2 > "$R/h2"; git -C "$R" add -A; git -C "$R" commit -qm "more work"
+git -C "$R" checkout -q main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "backup copies (including stacked) beside hand branch: exits 0"
+has "$T/out" "branch claude/elsewhere/2026-11-01-hand" "  S2 is still the owning branch"
+hasnt "$T/out" "hand-stale-abc1234" "  never the -stale backup's name"
+hasnt "$T/out" "hand-local-pre-reset-2" "  nor -local-pre-reset-2's"
+hasnt "$T/out" "hand-raw" "  nor -raw / stacked -raw-local-pre-reset"
+hasnt "$T/out" "each name S2" "  never falsely held as ambiguous"
+# a second branch forked directly off hand (sharing the exact naming commit SHA): --contains credits BOTH branches, so S2 is held
+git -C "$R" checkout -q -b claude/elsewhere/2026-11-02-hand-fork claude/elsewhere/2026-11-01-hand-stale-abc1234
+echo hf > "$R/hf"; git -C "$R" add -A; git -C "$R" commit -qm "forked follow-up"
+git -C "$R" checkout -q main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "shared naming commit on two branches: dry run exits 0"
+has "$T/out" "branches claude/elsewhere/2026-11-01-hand, claude/elsewhere/2026-11-02-hand-fork each name S2" "  S2 held, naming both branches"
+hasnt "$T/out" "branch $BRP-fork-s2" "  never seeded"
+has "$T/out" "waits on S2, held" "  S4 held after ambiguous S2"
+# an own-topic branch whose naming evidence lives only on a -stale-<sha> backup settles ambiguity too
+git -C "$R" checkout -q -b claude/elsewhere/2026-11-03-fork-s2 main
+mkdir -p "$R/docs/handoff"; printf '# ot\nSteps: S2 of docs/fork-2026-11-20.md\n' > "$R/docs/handoff/2026-11-03-fork-s2.md"
+echo ot > "$R/ot"; git -C "$R" add -A; git -C "$R" commit -qm "own topic (fork S2)"
+git -C "$R" branch -q claude/elsewhere/2026-11-03-fork-s2-stale-def5678 claude/elsewhere/2026-11-03-fork-s2
+git -C "$R" rm -q docs/handoff/2026-11-03-fork-s2.md; git -C "$R" reset -q --soft main
+git -C "$R" commit -qm "own topic curated work"
+git -C "$R" checkout -q main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "curated own-topic branch with -stale backup alongside two elsewhere branches: exits 0"
+has "$T/out" "branch claude/elsewhere/2026-11-03-fork-s2" "  own-topic branch settles S2 via its -stale backup"
+hasnt "$T/out" "each name S2" "  no false ambiguity hold"
+git -C "$R" branch -q -D claude/elsewhere/2026-11-03-fork-s2 claude/elsewhere/2026-11-03-fork-s2-stale-def5678
+# a doc status line naming a curated branch whose naming commit lives only on -stale-<sha> settles ambiguity too
+git -C "$R" checkout -q claude/elsewhere/2026-11-01-hand
+git -C "$R" reset -q --soft main; git -C "$R" commit -qm "left: curated implementation"
+git -C "$R" checkout -q main
+git -C "$R" branch -q -D claude/elsewhere/2026-11-01-hand-raw claude/elsewhere/2026-11-01-hand-raw-local-pre-reset
+git -C "$OTHER" fetch -q origin; git -C "$OTHER" checkout -q -B main origin/main
+python3 - "$OTHER/docs/fork-2026-11-20.md" <<'PY'
+import sys
+p = sys.argv[1]
+out = [l.replace("status: not started", "status: wip claude/elsewhere/2026-11-01-hand") if l.startswith("- **S2 ") else l
+       for l in open(p).read().splitlines(True)]
+open(p, "w").writelines(out)
+PY
+git -C "$OTHER" commit -qam "stamp S2 wip"; git -C "$OTHER" push -q origin main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "status-named curated branch (evidence on -stale backup) with two elsewhere branches: exits 0"
+has "$T/out" "branch claude/elsewhere/2026-11-01-hand" "  status-named curated branch settles S2"
+hasnt "$T/out" "each name S2" "  no false ambiguity hold when status names the live branch"
+git -C "$OTHER" checkout -q HEAD~1 -- docs/fork-2026-11-20.md && git -C "$OTHER" commit -qm "restore S2" && git -C "$OTHER" push -q origin main
+# non-matching mentions (revert subject, negated build, seed mention) and orphaned single/stacked backups do not hijack S2
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-raw claude/elsewhere/2026-11-01-hand-stale-abc1234
+git -C "$R" branch -q claude/elsewhere/2026-11-01-hand-raw-local-pre-reset claude/elsewhere/2026-11-01-hand-stale-abc1234
+git -C "$R" branch -q -D claude/elsewhere/2026-11-01-hand claude/elsewhere/2026-11-01-hand-local-pre-reset-2 claude/elsewhere/2026-11-02-hand-fork
+git -C "$R" checkout -q -b claude/elsewhere/2026-11-01-noise main
+echo n > "$R/n"; git -C "$R" add -A
+git -C "$R" commit -qm "$(printf 'Revert "left: build S2 of docs/fork-2026-11-20.md: a new module"\n\ndo not build S2 of docs/fork-2026-11-20.md\nRouted-By: pickup seed (docs/fork-2026-11-20.md)')"
+git -C "$R" checkout -q main
+"$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2>&1; check "$?" "0" "orphaned single/stacked backups and non-matching commits: exits 0"
+has "$T/out" "branch $BRP-fork-s2" "  S2 plans its own seed (orphaned backups and noise ignored)"
+hasnt "$T/out" "2026-11-01-hand" "  orphaned backups (including stacked -raw-local-pre-reset) never named"
+hasnt "$T/out" "2026-11-01-noise" "  non-matching commit never hijacks S2"
+git -C "$R" branch -q -D claude/elsewhere/2026-11-01-hand-stale-abc1234 claude/elsewhere/2026-11-01-hand-raw claude/elsewhere/2026-11-01-hand-raw-local-pre-reset claude/elsewhere/2026-11-01-noise
+# unit checks: msg_steps reverts/fences/indents/multi-step/path/punctuation, _docs_in_text prose/fences, fail-closed, orphaned backup skip
+check "$(python3 - "$B" "$R" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import shipqueue as q
+rel = "docs/fork-2026-11-20.md"
+a = sorted(q.msg_steps("mod: two steps (fork S2, S3)", rel))
+b = sorted(q.msg_steps("mod: work\n\nBuilds s2, s3 of /work/docs/fork-2026-11-20.md:", rel))
+q_ok = sorted(q.msg_steps("Seed: x\n\n> Build S3 of docs/fork-2026-11-20.md\n", rel))
+st_p = sorted(q.msg_steps("work\n\nSteps: S3 of docs/fork-2026-11-20.md:\n", rel))
+negs = [
+    'Revert "mod: one (fork S2)"\n\nnever build S2 of docs/fork-2026-11-20.md',
+    'Revert "right: build S3 of docs/fork-2026-11-20.md: a new module"',
+    'Revert "run keel step docs/fork-2026-11-20.md S3 done"',
+    "docs: example\n\n```\nBuild S3 of docs/fork-2026-11-20.md\n```\n",
+    "docs: example\n\n    Build S3 of docs/fork-2026-11-20.md\n",
+    "docs: example\n\n```\nSteps: S3 of docs/fork-2026-11-20.md\n```\n",
+    "docs: example\n\n~~~\nSteps: S3 of docs/fork-2026-11-20.md\n~~~\n",
+    "docs: example\n\n```\nkeel step docs/fork-2026-11-20.md S3 done\n```\n",
+]
+c = [sorted(q.msg_steps(m, rel)) for m in negs]
+docs_neg = [sorted(q._docs_in_text(m)) for m in negs[-4:] + ["Build S2 of the fork plan", "Steps: S2 of the plan\n"]]
+r = Path(sys.argv[2])
+refs = q.branch_refs(r)
+bad_ref = bad_base = bad_brief_strict = "ok"
+try:
+    q.messages_naming(r, dict(refs, **{"claude/no/such": (0, "here")}), rel, "main")
+except q.Stop:
+    bad_ref = "stop"
+try:
+    q.messages_naming(r, dict(refs, **{"claude/x/2026-11-01-a": (0, "here")}), rel, "no-such-main")
+except q.Stop:
+    bad_base = "stop"
+try:
+    q._branch_names_other_doc(r, "claude/no/2026-12-01-x", rel, None, ["refs/heads/no-such-ref-xyz"], strict=True)
+except q.Stop:
+    bad_brief_strict = "stop"
+bad_brief_soft = q._branch_names_other_doc(r, "claude/no/2026-12-01-x", rel, None, ["refs/heads/no-such-ref-xyz"], strict=False)
+orph_m = q.messages_naming(r, {"claude/no/2026-12-01-gone-raw": (100, "here")}, rel, "main")
+orph_b = q.briefs_naming(r, {"claude/no/2026-12-01-gone-raw": (100, "here")}, rel)
+print(a, b, q_ok, st_p, all(x == [] for x in c), all(x == [] for x in docs_neg), bad_ref, bad_base, bad_brief_strict, bad_brief_soft, orph_m == {}, orph_b == {})
+PY
+)" "['S2', 'S3'] ['S2', 'S3'] ['S3'] ['S3'] True True stop stop stop True True True" "  msg_steps/docs_in_text fences/prose/punctuation, fail-closed and orphaned backup skip"
+# cross-doc isolation (same slug, older dated doc) and stale local ref filtering in messages_naming
+CD="$T/s1-cross"; mkdir -p "$CD"
+git init -q --bare "$CD/o.git" && git clone -q "$CD/o.git" "$CD/r" 2>/dev/null && mkdir -p "$CD/r/docs"
+printf '%s\n' "# Old Fork" "" "## Action plan" "" \
+  '- **S2 — old** — a · session `worker` | project `r` | — · after: — · lines: 100 · status: not started' \
+  > "$CD/r/docs/fork-2026-10-01.md"
+( cd "$CD/r" && git add -A && git commit -qm "init old fork" && git push -q origin HEAD:main \
+  && git checkout -q -b claude/h/2026-10-02-old-left && mkdir -p docs/handoff \
+  && printf '# old\nShip: docs/fork-2026-10-01.md S2\n' > docs/handoff/2026-10-02-old-left.md \
+  && echo old > old.txt && git add -A && git commit -qm "old left: table (fork S2)" \
+  && git push -q origin claude/h/2026-10-02-old-left && git checkout -q main \
+  && echo old > old.txt \
+  && printf '%s\n' "# New Fork" "" "## Action plan" "" \
+       '- **S2 — new** — a · session `worker` | project `r` | — · after: — · lines: 100 · status: not started' \
+       '- **S3 — next** — b · session `worker` | project `r` | — · after: S2 · lines: 100 · status: not started' \
+       > docs/fork-2026-11-20.md \
+  && git add -A && git commit -qm "land old + add new fork" && git push -q origin HEAD:main \
+  && git checkout -q -b claude/h/2026-11-21-old-late main && mkdir -p docs/handoff \
+  && printf '# late\nShip: docs/fork-2026-10-01.md S2\n' > docs/handoff/2026-11-21-old-late.md \
+  && echo late > late.txt && git add -A && git commit -qm "old late: table (fork S2)" \
+  && git checkout -q main )
+printf '#!/bin/sh\necho "{\\"entries\\": []}"\n' > "$CD/dq"; chmod +x "$CD/dq"
+python3 "$S" queue docs/fork-2026-11-20.md --repo "$CD/r" --dry-run --dispatch "$CD/dq" > "$T/out" 2>&1; check "$?" "0" "same-slug older doc isolation: dry run exits 0"
+has "$T/out" "S2   seed+queue" "  new fork S2 plans its own seed (not done from rebase-merged older fork)"
+hasnt "$T/out" "2026-10-02-old-left" "  older same-slug branch ignored"
+hasnt "$T/out" "2026-11-21-old-late" "  same-slug branch whose brief names older doc ignored too"
+has "$T/out" "S3   seed+queue" "  S3 still waits on new S2 seed"
+# stale local ref after origin reset does not bleed into for-each-ref --contains attribution, and prose `Build S2 of the fork plan` does not trigger cross-doc rejection
+( cd "$CD/r" \
+  && git checkout -q -b claude/h/2026-12-01-stale main && echo s1 > s1.txt && git add -A \
+  && GIT_AUTHOR_DATE="1700000100 +0000" GIT_COMMITTER_DATE="1700000100 +0000" git commit -qm "left: table (fork S2)" \
+  && git checkout -q -b claude/h/2026-12-02-live claude/h/2026-12-01-stale && echo s2 > s2.txt && git add -A \
+  && GIT_AUTHOR_DATE="1700000200 +0000" GIT_COMMITTER_DATE="1700000200 +0000" git commit -qm "$(printf 'live follow-up\n\nBuild S2 of the fork plan')" \
+  && git push -q origin claude/h/2026-12-02-live \
+  && git checkout -q -b tmp-reset main && echo u > u.txt && git add -A \
+  && GIT_AUTHOR_DATE="1700000200 +0000" GIT_COMMITTER_DATE="1700000200 +0000" git commit -qm "unrelated reset" \
+  && git push -q origin tmp-reset:claude/h/2026-12-01-stale && git fetch -q origin \
+  && git checkout -q main && git branch -q -D tmp-reset )
+python3 "$S" queue docs/fork-2026-11-20.md --repo "$CD/r" --dry-run --dispatch "$CD/dq" > "$T/out" 2>&1; check "$?" "0" "stale local ref after origin reset and prose Build S2 of the fork plan: dry run exits 0"
+has "$T/out" "branch claude/h/2026-12-02-live" "  S2 resolves uniquely to live branch despite prose Build S2 of the fork plan"
+hasnt "$T/out" "2026-12-01-stale" "  stale local ref does not bleed into attribution"
+hasnt "$T/out" "each name S2" "  no false ambiguity hold from superseded local ref"
+
+# the landing review's round 1: both copies of a branch read, another slug's doc no bar, a commit made before the doc
+# reached its branch, and a next step's seed stacked on a hand branch's naming commit credited with its own steps only
+FX="$T/s1-fix"; mkdir -p "$FX"
+git init -q --bare "$FX/o.git" && git clone -q "$FX/o.git" "$FX/r" 2>/dev/null
+( cd "$FX/r" && echo pre > pre.txt && git add -A && git commit -qm "pre: before the doc" && git branch -q pre-doc \
+  && mkdir -p docs && cp "$CD/r/docs/fork-2026-11-20.md" docs/ && git add -A && git commit -qm "add the fork doc" \
+  && git push -q origin HEAD:main \
+  && git checkout -q -b claude/h/2026-12-01-fork-s2 main && mkdir -p docs/handoff \
+  && printf '# s2\nShip: docs/fork-2026-11-20.md S2\n' > docs/handoff/2026-12-01-fork-s2.md && git add -A \
+  && GIT_AUTHOR_DATE="1700000100 +0000" GIT_COMMITTER_DATE="1700000100 +0000" git commit -qm "Seed: fork-s2" \
+  && git checkout -q -b tmp-cur main && echo cur > cur.txt && git add -A \
+  && GIT_AUTHOR_DATE="1700000200 +0000" GIT_COMMITTER_DATE="1700000200 +0000" git commit -qm "wharf: the left reads the table" \
+  && git push -q origin tmp-cur:claude/h/2026-12-01-fork-s2 \
+  && git checkout -q -b claude/h/2026-12-01-fork-s3 main && echo o > o.txt && git add -A \
+  && git commit -qm "$(printf 'helm: the probe\n\nBuild S1 of docs/other-2026-11-01.md: the probe')" \
+  && echo r > r.txt && git add -A && git commit -qm "wharf: the right writes (fork S3)" \
+  && git checkout -q -b claude/h/2026-12-01-fork-s4 pre-doc && echo j > j.txt && git add -A \
+  && git commit -qm "wharf: the join (fork S4)" \
+  && git checkout -q -b claude/h/2026-12-01-hand main && echo t > t.txt && git add -A \
+  && git commit -qm "wharf: the table (fork S1)" \
+  && git checkout -q -b claude/h/2026-12-02-beside-x && mkdir -p docs/handoff \
+  && printf '# beside\nSteps: S3 of docs/fork-2026-11-20.md\n' > docs/handoff/2026-12-02-beside-x.md && git add -A \
+  && git commit -qm "Seed: beside-x" \
+  && git checkout -q main && git branch -q -D tmp-cur pre-doc && git fetch -q origin )
+check "$(python3 - "$B" "$FX/r" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import shipqueue as q
+r, rel = Path(sys.argv[2]), "docs/fork-2026-11-20.md"
+refs = q.branch_refs(r)
+both = q.names_step(r, "claude/h/2026-12-01-fork-s2", "fork-s2", rel, "S2", main="main", refs=refs)
+slug = q.names_step(r, "claude/h/2026-12-01-fork-s3", "fork-s3", rel, "S3", main="main", refs=refs)
+pre = q.names_step(r, "claude/h/2026-12-01-fork-s4", "fork-s4", rel, "S4", main="main", refs=refs)
+found = q.messages_naming(r, refs, rel, "main")
+print(refs["claude/h/2026-12-01-fork-s2"][1], both, slug, pre, sorted(n for _, n in found.get("S1", [])))
+PY
+)" "origin True True True ['claude/h/2026-12-01-hand']" "  the older local copy's brief, another slug's doc, a pre-doc commit, a stacked seed (round 1)"
+
 echo "local main behind origin's doc: the seeds base on origin/main, never refused"
 git -C "$OTHER" fetch -q origin; git -C "$OTHER" checkout -q -B main origin/main
 printf '\n<!-- revised -->\n' >> "$OTHER/docs/fork-2026-11-20.md"; git -C "$OTHER" commit -qam "revise the doc"; git -C "$OTHER" push -q origin main

@@ -7,7 +7,10 @@ owner: "I want all steps of the ship to be queued when we start the build").
         no branch or queue entry already: a seed branch (`pickup seed`'s road) whose brief points at the doc's step,
         put on the queue (`dispatch <branch>`) waiting on the branches of the steps its `after:` names that are not
         done (the brief's `After:` line, which dispatch reads as --after: the claim waits until each has landed, and
-        the run merges origin/<main> first). A step whose seed branch exists with no queue entry is put again, so a
+        the run merges origin/<main> first). A step's branch is also found by its own commits past origin/<main>
+        (`messages_naming`: `… (<slug> S<n>)`, `build(s) S<n> of <doc>`, backup copies folded to their owning branch);
+        a step whose `elsewhere` briefs or commits name more than one distinct branch is held naming them until
+        settled (ship-steps S1, 2026-12-07). A step whose seed branch exists with no queue entry is put again, so a
         second run repairs a first one cut short and queues nothing twice. --dry-run prints the plan only: step,
         branch, what it waits on. It fetches origin's main and claude/* refs, and landed.py may keep a proof, but it
         seeds and queues nothing. Each put is `dispatch --queue-only`: a topic another branch's entry holds (two
@@ -92,7 +95,27 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 # keel's step_human_part, as written there (test_ship.sh holds the two copies together)
 HUMAN_PART = re.compile(r"\|\s*human\b(?!\s*\(\s*(?:no|none|—|-|–)\s*\))")
 DONE = ("done", "superseded")
+# a backup copy of a branch, folded to its owning branch in brief and commit discovery (stacked suffixes stripped too):
+# `-raw` (finish's), `-raw2`, `-stale-<sha>` (autofinish-run's), `-local-pre-reset`, `-local-pre-reset-2`
+BACKUP_RE = re.compile(r"(?:-(?:raw\d*|stale-[0-9a-f]{6,40}|local-pre-reset(?:-\d+)?))+$")
 NEXT_SHIP, NEXT_NOT, NEXT_UNKNOWN, NEXT_REFUSE = 0, 3, 4, 5
+
+
+def _git_in(repo, text, *args, timeout=60):
+    """git with TEXT on stdin and landed's sanitized environment; timeout answers 124, OSError 125."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    for k in [k for k in env if k.startswith("GIT_") and k not in ("GIT_TERMINAL_PROMPT", "GIT_SSH", "GIT_SSH_COMMAND",
+                                                                   "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")]:
+        env.pop(k, None)
+    if not env.get("GIT_SSH_COMMAND"):
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    try:
+        return subprocess.run(["git", "-C", str(repo)] + list(args), input=text, capture_output=True, text=True,
+                              errors="replace", timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "timeout")
+    except OSError as x:
+        return subprocess.CompletedProcess(args, 125, "", str(x))
 
 
 class Stop(Exception):
@@ -210,7 +233,7 @@ def _brief_steps(t, rel):
     if ship and _doc_is(ship[0], rel):
         ids.add(ship[1])
     for m in re.finditer(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", t, re.M):   # keel's brief_steps reads a fenced line too
-        if _doc_is(m.group("doc"), rel):
+        if _doc_is(m.group("doc").rstrip(".,;:)`>"), rel):
             ids.update(re.split(r"\s*,\s*", m.group("ids")))
     # keel's own text filter: a quoted or indented line (a lookout's thread) names no step the run builds
     own = "\n".join(l for l in t.split("The threads, as the lookout read them:", 1)[0].split("\n")
@@ -302,48 +325,329 @@ def _status_names_branch(repo, ref, rel, sid, name):
     return False
 
 
-def _msg_names_step(repo, base, ref, rel, sid):
-    """True when a commit message in BASE..REF explicitly names SID of REL (Ship:, Steps:, or `build(s) SID of REL`)."""
-    r = git(repo, "log", "--format=%B%x00", "%s..%s" % (base, ref))
+def _docs_in_text(text):
+    """Set of `.md` doc paths explicitly named in TEXT as a build target (`Ship:`, `Steps:`, `keel step`, `build(s)`).
+    Revert commit subjects return an empty set; fenced and 4-space/tab-indented code blocks are ignored."""
+    t = text or ""
+    subj = t.strip().split("\n", 1)[0]
+    if re.match(r'^Revert\s+"', subj):
+        return set()
+    docs = set()
+    ship = brief_ship(t)
+    if ship:
+        doc = ship[0].rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    body = own_lines(t)
+    for m in re.finditer(r"^Steps:\s*S\d+(?:\s*,\s*S\d+)*\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", body, re.M):
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    own_t = "\n".join(l for l in body.split("The threads, as the lookout read them:", 1)[0].split("\n")
+                      if not re.match(r"^\s*>", l))
+    for m in KEEL_STEP_CMD_RE.finditer(own_t):
+        head = own_t[own_t.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+(?:run\s+|call\s+)?[`'\"]?\s*(?:python3?\s+)?(?:[^\s`'\"]*/)?$",
+                     head, re.I):
+            continue
+        docs.add(m.group("doc"))
+    for m in re.finditer(r"\bbuilds?\s+S\d+(?:\s*,\s*S\d+)*\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", body, re.I):
+        head = body[body.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+$", head, re.I):
+            continue
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if doc.endswith(".md"):
+            docs.add(doc)
+    return docs
+
+
+def _msg_step_parts(msg, rel):
+    """(explicit_rel_ids, slug_only_ids) of REL named by commit message MSG.
+    Revert commits (`Revert "..."`) return empty sets. Explicit-rel matches (`Ship:`, `Steps:`, `keel step`,
+    `build(s) S<n> of/in <doc>` over own_lines) name REL directly; slug-only matches (`(<slug> S<n>)` at subject end)
+    name only the date-less slug and require cross-doc isolation checks before attributing a branch."""
+    text = msg or ""
+    subj = text.strip().split("\n", 1)[0]
+    if re.match(r'^Revert\s+"', subj):
+        return set(), set()
+    body = own_lines(text)
+    explicit = set(_brief_steps(body, rel))
+    for m in re.finditer(r"\bbuilds?\s+(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)",
+                         body, re.I):
+        head = body[body.rfind("\n", 0, m.start()) + 1:m.start()]
+        if re.search(r"\b(?:not|never|don['’]?t|do not)\s+$", head, re.I):
+            continue
+        doc = m.group("doc").rstrip(".,;:)`>")
+        if _doc_is(doc, rel):
+            explicit.update(x.upper() for x in re.split(r"\s*,\s*", m.group("ids")))
+    slug_ids = set()
+    slug = slug_of(rel)
+    if slug:
+        m = re.search(r"\(%s\s+(?P<ids>S\d+(?:\s*,\s*S\d+)*)\)\s*$" % re.escape(slug), subj)
+        if m:
+            slug_ids.update(re.split(r"\s*,\s*", m.group("ids")))
+    return explicit, slug_ids - explicit
+
+
+def msg_steps(msg, rel):
+    """Step ids of REL a commit message names as its build: a Ship:/Steps: line, a `keel step` command,
+    `build(s) S<n>[, S<m>] of/in <doc>`, or the repo's subject form `… (<slug> S<n>[, S<m>])`."""
+    explicit, slug_ids = _msg_step_parts(msg, rel)
+    return explicit | slug_ids
+
+
+def _commit_has_rel(repo, sha, rel, strict=False):
+    """False when commit SHA's tree lacks REL but holds another doc of REL's slug (a date-less `(<slug> S<n>)` then
+    names that doc's step); True otherwise, a commit made before REL reached its branch included."""
+    d = os.path.dirname(rel)
+    r = git(repo, "ls-tree", "--name-only", sha, *(["--", d + "/"] if d else []), timeout=60)
+    if r.returncode:
+        if strict:
+            raise Stop("could not inspect tree of commit %s for %s (git ls-tree exit %d): %s"
+                       % (sha[:12], rel, r.returncode, r.stderr.strip()[:200]))
+        return False
+    files = [f.strip() for f in r.stdout.splitlines() if f.strip()]
+    if rel in files:
+        return True
+    return not any(f.endswith(".md") and slug_of(f) == slug_of(rel) for f in files)
+
+
+def _branch_names_other_doc(repo, own, rel, base, cand_refs, cache=None, strict=False):
+    """True when branch OWN (its own-topic briefs across CAND_REFS, build-intent refs, or commits in BASE..ref)
+    explicitly names another doc of REL's slug as its build target."""
+    if cache is not None and own in cache:
+        return cache[own]
+    own_topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1])
+    docs = set()
+    for ref in cand_refs:
+        texts = briefs_at(repo, ref, own_topic)
+        if texts is None:
+            if strict:
+                raise Stop("could not read briefs of %s for cross-doc check" % ref)
+            if cache is not None:
+                cache[own] = True
+            return True
+        for t in texts:
+            docs.update(_docs_in_text(t))
+    for t in _intent_briefs(repo, own, own_topic):
+        docs.update(_docs_in_text(t))
+    if base:
+        for ref in cand_refs:
+            r = git(repo, "log", "--format=%B%x00", "%s..%s" % (base, ref), timeout=120)
+            if r.returncode:
+                if strict:
+                    raise Stop("could not read commits of %s for cross-doc check (git log exit %d): %s"
+                               % (ref, r.returncode, r.stderr.strip()[:200]))
+                if cache is not None:
+                    cache[own] = True
+                return True
+            for msg in r.stdout.split("\0"):
+                if msg.strip():
+                    docs.update(_docs_in_text(msg))
+    # only another doc of REL's own slug makes a `(<slug> S<n>)` ambiguous; a branch that also builds a doc of
+    # another slug still says which of this slug's docs it builds
+    other = any(not _doc_is(d, rel) and slug_of(d) == slug_of(rel) for d in docs)
+    if cache is not None:
+        cache[own] = other
+    return other
+
+
+def _msg_names_step(repo, base, ref, rel, sid, own=None, cand_refs=None):
+    """True when a commit message in BASE..REF explicitly names SID of REL (or via date-less `(<slug> S<n>)` where
+    REL exists in that commit's tree and the branch does not explicitly name another doc)."""
+    r = git(repo, "log", "--format=%x00%H%x01%B", "%s..%s" % (base, ref))
     if r.returncode != 0:
         return False
-    pat = re.compile(r"\bbuilds?\s+%s\s+(?:of|in)\s+[`<]?%s[`>]?" % (re.escape(sid), re.escape(rel)), re.I)
-    # the repo's subject form for a step's build: `… (<slug> S<n>)` at the subject's end
-    subj = re.compile(r"\(%s\s+%s\)\s*$" % (re.escape(slug_of(rel)), re.escape(sid)))
-    for msg in r.stdout.split("\0"):
-        if not msg.strip():
+    other_cache = {}
+    branch = own or BACKUP_RE.sub("", _ref_branch(ref))
+    cands = cand_refs if cand_refs is not None else [ref]
+    for rec in r.stdout.split("\0"):
+        sha, sep, msg = rec.partition("\x01")
+        if not sep:
             continue
-        if sid in _brief_steps(msg, rel) or pat.search(msg) or subj.search(msg.strip().split("\n", 1)[0]):
+        sha = sha.strip()
+        if not sha or not msg.strip():
+            continue
+        explicit, slug_ids = _msg_step_parts(msg, rel)
+        if sid in explicit:
             return True
+        if sid in slug_ids and _commit_has_rel(repo, sha, rel):
+            if not branch or not _branch_names_other_doc(repo, branch, rel, base, cands, cache=other_cache):
+                return True
     return False
+
+
+def _step_branch_direct(repo, step, topic, refs, rel, main=None):
+    """The step's branch by its status line or its own `<slug>-s<n>` topic (never `elsewhere`)."""
+    for tok in re.findall(r"claude/[A-Za-z0-9._/-]+", step.get("status_text") or ""):
+        tok = tok.rstrip(".,;)")
+        own = re.match(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-(?P<t>[a-z0-9-]+)$", tok)
+        # a branch the status names counts only where its brief or commits name this doc's step: `after claude/… lands`
+        # names another step's branch, whose landing says nothing of this one
+        if tok in refs and own and names_step(repo, tok, own.group("t"), rel, step["id"], main=main, refs=refs):
+            return tok
+    pat = re.compile(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-%s$" % re.escape(topic))
+    for _, n in sorted(((t, n) for n, (t, _) in refs.items() if pat.match(n)), reverse=True):
+        if names_step(repo, n, topic, rel, step["id"], main=main, refs=refs):
+            return n
+    return None
 
 
 def step_branch(repo, step, topic, refs, rel, elsewhere=None, main=None):
     """The step's branch: one its status names (not done), else the newest `claude/<host>/<date>-<topic>` ref whose
-    brief (at its tip, `-raw`, build-intent ref, status/commit record, or history past origin/<main>) names this doc's
-    step — a hand-named branch of the same topic, or another doc's of the same slug, is not this step's — else the
-    newest branch of any topic whose brief names it (ELSEWHERE, from briefs_naming: a step started by hand or by an old
-    --next chain, so it is never seeded twice)."""
-    for tok in re.findall(r"claude/[A-Za-z0-9._/-]+", step.get("status_text") or ""):
-        tok = tok.rstrip(".,;)")
-        own = re.match(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-(?P<t>[a-z0-9-]+)$", tok)
-        # a branch the status names counts only where its brief names this doc's step: `after claude/… lands`
-        # names another step's branch, whose landing says nothing of this one
-        if tok in refs and own and names_step(repo, tok, own.group("t"), rel, step["id"], main=main):
-            return tok
-    pat = re.compile(r"^claude/[^/]+/\d{4}-\d{2}-\d{2}-%s$" % re.escape(topic))
-    for _, n in sorted(((t, n) for n, (t, _) in refs.items() if pat.match(n)), reverse=True):
-        if names_step(repo, n, topic, rel, step["id"], main=main):
-            return n
+    brief (at its tip, backup copies, build-intent ref, status/commit record, or history past origin/<main>) names this
+    doc's step — a hand-named branch of the same topic, or another doc's of the same slug, is not this step's — else the
+    newest branch of any topic whose brief or commits name it (ELSEWHERE, from briefs_naming: a step started by hand or
+    by an old --next chain, so it is never seeded twice)."""
+    direct = _step_branch_direct(repo, step, topic, refs, rel, main=main)
+    if direct:
+        return direct
     hits = (elsewhere or {}).get(step["id"]) or []
     return max(hits)[1] if hits else None
 
 
-def briefs_naming(repo, refs, rel):
-    """{step id: [(time, branch)]} of every claude/* branch (here or on origin, a `-raw` backup or build-intent ref
-    read as its branch) whose brief names a step of REL, whatever its topic."""
+def _ref_branch(ref):
+    if ref.startswith("refs/heads/"):
+        return ref[len("refs/heads/"):]
+    if ref.startswith("refs/remotes/origin/"):
+        return ref[len("refs/remotes/origin/"):]
+    return ""
+
+
+def _branch_candidate_refs(repo, name, refs=None):
+    """(own_refs, backup_refs) for branch NAME: when REFS (branch_refs) is given, NAME here and on origin and every
+    BACKUP_RE backup in REFS folding to NAME, both spellings (absent ones are the caller's to drop); otherwise reads local and origin refs matching NAME and its
+    BACKUP_RE backups."""
+    if refs is not None:
+        # both spellings, here and on origin, as main's names_step read them: the older copy may hold the brief a
+        # curated newer tip dropped (names_step's rev-parse filter drops the one that does not exist)
+        own_refs = ["refs/heads/" + name, "refs/remotes/origin/" + name] if name in refs else []
+        backup_refs = []
+        for bn in sorted(refs):
+            if bn != name and BACKUP_RE.sub("", bn) == name:
+                backup_refs += ["refs/heads/" + bn, "refs/remotes/origin/" + bn]
+        return own_refs, backup_refs
+    own_refs = ["refs/heads/" + name, "refs/remotes/origin/" + name]
+    backup_refs = []
+    r = git(repo, "for-each-ref", "--format=%(refname)",
+            "refs/heads/%s-*" % name, "refs/remotes/origin/%s-*" % name)
+    if r.returncode == 0:
+        for ref in r.stdout.splitlines():
+            ref = ref.strip()
+            bn = _ref_branch(ref)
+            if bn and bn != name and BACKUP_RE.sub("", bn) == name:
+                backup_refs.append(ref)
+    return own_refs, backup_refs
+
+
+def messages_naming(repo, refs, rel, main):
+    """{step id: [(time, branch)]} of every claude/* branch whose own commits (past origin/<main>) name a step of REL
+    as their build (msg_steps): a step started by hand under a brief with no Steps: line whose commits still say which
+    step they build (comms-rigs S5, 2026-12-05). Uses `git log --stdin` (no ARG_MAX cliff) and `for-each-ref --contains`
+    filtered against `names` so shared commits credit every containing active tip without stale-ref bleed. Date-less
+    `(<slug> S<n>)` subject matches require REL in that commit's tree and reject branches naming another doc. Backup
+    copies (BACKUP_RE) fold to their owning branch and drop when that branch is gone; git errors raise Stop."""
+    names = {}
+    by_own = {}
+    for n, (t, where) in refs.items():
+        own = BACKUP_RE.sub("", n)
+        if own not in refs:
+            continue
+        ref = "refs/heads/" + n if where == "here" else "refs/remotes/origin/" + n
+        names[ref] = (n, t)
+        by_own.setdefault(own, []).append(ref)
+    if not names:
+        return {}
+    base = "refs/remotes/origin/" + main
+    if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+        base = "refs/heads/" + main
+        if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
+            raise Stop("could not resolve base branch %s for commit scan of %s" % (main, rel))
+    # `^<base>` is a revision every git takes on --stdin; `--not` there needs git 2.42 (the oldest runner Mac has 2.37)
+    stdin_refs = "\n".join(sorted(names) + ["^" + base]) + "\n"
+    slug = slug_of(rel)
+    grep_args = (["--grep", "(%s S" % slug] if slug else []) + ["--grep", rel]
+    r = _git_in(repo, stdin_refs, "log", "--stdin", "--format=%x00%H%x01%B", "-F", "-i", *grep_args, timeout=300)
+    if r.returncode:
+        raise Stop("could not read the claude/* commits naming %s (git log exit %d): %s"
+                   % (rel, r.returncode, r.stderr.strip()[:200]))
+    found, other_cache, own_cache = {}, {}, {}
+
+    def own_sids(own):
+        """REL's steps OWN's own-topic briefs (on its refs) and build-intent ref name; Stop when one does not read."""
+        if own not in own_cache:
+            topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", own.rsplit("/", 1)[-1])
+            sids = set()
+            for ref in by_own.get(own) or []:
+                texts = briefs_at(repo, ref, topic)
+                if texts is None:
+                    raise Stop("could not read the briefs of %s naming %s" % (ref, rel))
+                for t in texts:
+                    sids.update(_brief_steps(t, rel))
+            for t in _intent_briefs(repo, own, topic):
+                sids.update(_brief_steps(t, rel))
+            own_cache[own] = sids
+        return own_cache[own]
+
+    for rec in r.stdout.split("\0"):
+        sha, sep, msg = rec.partition("\x01")
+        if not sep:
+            continue
+        sha = sha.strip()
+        if not sha:
+            continue
+        explicit, slug_ids = _msg_step_parts(msg, rel)
+        if slug_ids and not _commit_has_rel(repo, sha, rel, strict=True):
+            slug_ids = set()
+        if not explicit and not slug_ids:
+            continue
+        c = git(repo, "for-each-ref", "--contains", sha, "--format=%(refname)",
+                "refs/heads/claude", "refs/remotes/origin/claude", timeout=120)
+        if c.returncode:
+            raise Stop("could not map commit %s naming %s to its claude/* branches (git for-each-ref exit %d): %s"
+                       % (sha[:12], rel, c.returncode, c.stderr.strip()[:200]))
+        for ref in c.stdout.splitlines():
+            ref = ref.strip()
+            if ref not in names:
+                continue
+            n, _ = names[ref]
+            own = BACKUP_RE.sub("", n)
+            if own not in refs:
+                continue
+            t = refs[own][0]
+            sids = set(explicit)
+            if slug_ids and not _branch_names_other_doc(
+                    repo, own, rel, base, by_own.get(own) or [ref], cache=other_cache, strict=True):
+                sids.update(slug_ids)
+            # a branch stacked on the naming commit (a `pickup seed --beside` of the next step) carries it, but its
+            # own brief says which steps it builds: credit it only with those
+            mine = own_sids(own)
+            if mine:
+                sids &= mine
+            for sid in sids:
+                if (t, own) not in found.setdefault(sid, []):
+                    found[sid].append((t, own))
+    return found
+
+
+def several_named(elsewhere, sid):
+    """The words for a step whose `elsewhere` discovery (briefs or commits) names more than one distinct branch, backup
+    copies folded first; "" when 0 or 1 branch names it."""
+    names = sorted({n for _, n in (elsewhere or {}).get(sid) or []})
+    if len(names) < 2:
+        return ""
+    return "branches %s each name %s" % (", ".join(names), sid)
+
+
+def briefs_naming(repo, refs, rel, main=None):
+    """{step id: [(time, branch)]} of every claude/* branch (here or on origin, a backup copy or build-intent ref
+    read as its branch) whose brief names a step of REL, whatever its topic; with MAIN, also one whose own commits
+    name it as their build (messages_naming)."""
     names = {}
     for n, (t, where) in refs.items():
+        own = BACKUP_RE.sub("", n)
+        if own not in refs:
+            continue
         names["refs/heads/" + n if where == "here" else "refs/remotes/origin/" + n] = (n, t)
     if not names:
         return {}
@@ -357,7 +661,7 @@ def briefs_naming(repo, refs, rel):
         if ref not in names or not m:
             continue
         n, t = names[ref]
-        own = n[:-len("-raw")] if n.endswith("-raw") else n
+        own = BACKUP_RE.sub("", n)
         if own not in refs:
             continue
         # only the branch's own brief speaks for it: a brief of another topic its tree carries (a `pickup seed
@@ -372,6 +676,11 @@ def briefs_naming(repo, refs, rel):
         for sid in _brief_steps(shown.stdout, rel):
             if (t, own) not in found.setdefault(sid, []):
                 found[sid].append((t, own))
+    if main:
+        for sid, hits in messages_naming(repo, refs, rel, main).items():
+            for hit in hits:
+                if hit not in found.setdefault(sid, []):
+                    found[sid].append(hit)
     for own in sorted(_intent_refs(repo)):
         if own not in refs:
             continue
@@ -411,11 +720,13 @@ def newest_blob(repo, ref, topic):
     return found[-1][1] if found else ""
 
 
-def names_step(repo, name, topic, rel, sid, main=None):
-    """True when NAME's brief (at its tip, `-raw`, published/retired build-intent ref, its status/commit record, or the
-    newest commit touching its brief past origin/<main>) names REL's step SID."""
-    for ref in ("refs/heads/" + name, "refs/remotes/origin/" + name, "refs/heads/%s-raw" % name,
-                "refs/remotes/origin/%s-raw" % name):
+def names_step(repo, name, topic, rel, sid, main=None, refs=None):
+    """True when NAME's brief (at its tip, BACKUP_RE backup copies, published/retired build-intent ref, its
+    status/commit record on tip or backups, or the newest commit touching its brief past origin/<main>) names REL's
+    step SID."""
+    own_refs, backup_refs = _branch_candidate_refs(repo, name, refs=refs)
+    all_refs = own_refs + backup_refs
+    for ref in all_refs:
         for t in briefs_at(repo, ref, topic) or []:
             if sid in _brief_steps(t, rel):
                 return True
@@ -430,15 +741,17 @@ def names_step(repo, name, topic, rel, sid, main=None):
         if git(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
             base = None
     pat = "docs/handoff/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-%s.md" % topic
-    for ref in ("refs/heads/" + name, "refs/remotes/origin/" + name):
-        if git(repo, "rev-parse", "--verify", "--quiet", ref).returncode != 0:
-            continue
+    existing_all = [r for r in all_refs if git(repo, "rev-parse", "--verify", "--quiet", r).returncode == 0]
+    existing_own = [r for r in own_refs if r in existing_all]
+    for ref in existing_own:
         if _status_names_branch(repo, ref, rel, sid, name):
             return True
-        if not base:
-            continue
-        if _msg_names_step(repo, base, ref, rel, sid):
+    if not base:
+        return False
+    for ref in existing_all:
+        if _msg_names_step(repo, base, ref, rel, sid, own=name, cand_refs=existing_all):
             return True
+    for ref in existing_own:
         r = git(repo, "log", "-1", "--format=%H", "%s..%s" % (base, ref), "--", pat)
         sha = r.stdout.strip() if r.returncode == 0 else ""
         if not sha:
@@ -662,8 +975,10 @@ def plan(repo, rel, dispatch, fetch=True):
     items = {i["id"]: i for i in parsed.get("items") or []}
     slug, today, host = slug_of(rel), datetime.date.today().isoformat(), host_name()
     refs = branch_refs(repo)
-    elsewhere = briefs_naming(repo, refs, rel)
-    entries = queue_entries(dispatch, repo, [topic_of(slug, s["n"]) for s in steps])
+    elsewhere = briefs_naming(repo, refs, rel, main=main)
+    else_topics = [re.sub(r"^\d{4}-\d{2}-\d{2}-", "", b.rsplit("/", 1)[-1])
+                   for hits in elsewhere.values() for _, b in hits]
+    entries = queue_entries(dispatch, repo, [topic_of(slug, s["n"]) for s in steps] + else_topics)
     rname = repo.name
     entries = [e for e in entries if not entry_done(e)]   # a done or cancelled job queues nothing (round 2's review)
     queued = {e.get("branch") for e in entries if e.get("branch") and Path(str(e.get("repo") or "")).name == rname}
@@ -674,7 +989,11 @@ def plan(repo, rel, dispatch, fetch=True):
         row = {"id": s["id"], "n": s["n"], "what": s["what"], "topic": topic, "tier": tier_of(s.get("who")),
                "after": s.get("after") or [], "status": s.get("status"), "branch": None, "waits": [], "why": ""}
         proj = project_of(s.get("who"))
-        b = step_branch(repo, s, topic, refs, rel, elsewhere, main=main) if s.get("status") not in DONE else None
+        direct = _step_branch_direct(repo, s, topic, refs, rel, main=main) if s.get("status") not in DONE else None
+        b = direct
+        if not b and s.get("status") not in DONE:
+            hits = elsewhere.get(s["id"]) or []
+            b = max(hits)[1] if hits else None
         if b and b not in queued:
             # the branch the queue's entry of this topic names, where it is this step's too, before a newer seed: a
             # second host's --ship that lost the race (its put refused on the clash, the fix round) holds a newer
@@ -682,8 +1001,8 @@ def plan(repo, rel, dispatch, fetch=True):
             # (only an entry that holds the key as the queue's put reads it: entry_holds)
             qb = next((e.get("branch") for e in entries if e.get("topic") == topic and e.get("branch") in refs
                        and Path(str(e.get("repo") or "")).name == rname and entry_holds(e)), None)
-            if qb and qb != b and names_step(repo, qb, topic, rel, s["id"], main=main):
-                b = qb
+            if qb and qb != b and names_step(repo, qb, topic, rel, s["id"], main=main, refs=refs):
+                b = direct = qb
         if s.get("status") in DONE:
             row["state"] = "done"
         elif s.get("kind") == "human" or HUMAN_PART.search("%s %s" % (s.get("kind"), s.get("who") or "")):
@@ -694,6 +1013,11 @@ def plan(repo, rel, dispatch, fetch=True):
             # keel reads any step that is not a session's as no session's build (a `project` step, a kindless one)
             row["state"], row["why"] = "held", ("project %s, not a session's build" % tier_of(s.get("who"))
                                                 if s.get("kind") == "project" else "no session names who builds it")
+        elif not direct and b and several_named(elsewhere, s["id"]):
+            # one step's `elsewhere` commits or briefs name more than one branch: never a guess at which builds it
+            row["state"], row["why"] = "held", ("%s: stamp the live branch in the doc (keel step %s %s wip --branch "
+                                                "<branch> --stamp) or drop the stale one"
+                                                % (several_named(elsewhere, s["id"]), rel, s["id"]))
         elif b and b in holders:
             # one branch whose brief names two steps (Steps: S2, S3) is the first row's: this row puts nothing (a put
             # would wait on its own branch, which the queue refuses), and its dependents wait on that branch (round 5)
