@@ -26,6 +26,14 @@
   (`team_href`; sheep-pages-carry S4, docs/sheep-pages-carry-split-2026-12-04.md). The owner's own pages keep each path
   as a title and every repo's address. A block's quote, an answer box and the page's data still carry the doc's text
   as written: S5 to S7 strip them.
+- `lib/scope_publish.py` holds the Team page audit's judge (`audit_pages`, its report `audit_lines`, `read_pins`), with
+  no CLI and no keel loaded; `sheep audit --pages` runs it from S2 of docs/sheep-pages-carry-split-2026-12-04.md. It asks
+  a pin's scope with no checkout too, so a Routed: page whose pin holds the page alone is judged as routed; it compares
+  a Team by the pin's `team_id`, else the id list_teams gives, and an id that resolves neither way reads unread, never
+  out of place; a page get_space finds gone counts as gone only where list_teams under the key gives the page's own
+  Team id, never on the pin's `team_id` alone (another account's key reads every page so): unread, exit 1, otherwise.
+  The page `line_first` gave up for a Routed: one, which it leaves up, is read back and held to the scope's Team too,
+  and a pin whose page another pin checked into the same Team is judged by that pin's binding, as keel's `team_twin`.
 - A subscriber told read only under the override is told once and the event is no longer settled (`told`): it stays
   the run's host's and is carded after OWNER_TTL with nothing taking it, as a plain hand-over is. A GitHub answer
   gets its own read-only text (`elsewhere-answer`). A newer subscriber at work on the doc's branch itself now comes

@@ -20,9 +20,12 @@ word and publishes personal), checked before any deploy: a deploy-then-delete on
     scope_publish(common, gate, path, repo, rel, layer)  the scope's block for this doc, or None (fenced)
     cli_floor_problem(version_text)                       why the CLI cannot deploy to a Team, or None
     team_problem(team, res, update)                       why the server's answer is no page in that Team, or None
+    audit_pages(pins, is_private, block_of, read_space, team_id_of)  `sheep audit --pages`' judgement of this host's pins
+    audit_lines(r) / read_pins(state)                     its report and exit, and keel's pins as it reads them
 
 Nothing here names a host, a login or a person. Stdlib, Python 3.9.
 """
+import json
 import re
 from pathlib import Path
 
@@ -141,3 +144,168 @@ def team_problem(team, res, update, pin_team_id=None):
         if DOMAIN_RE.search(said):
             return "the team's audience reaches a domain (lives in: %s)" % lives
     return None
+
+
+def _routed(pins, space):
+    """True when no pin on this host ever checked SPACE into a Team (`team_space`), deployed it (`space` with a `url`),
+    let it go or lost it: a Routed: line's page another host made, whose Team binding that host holds (keel's
+    routed_elsewhere, without its checkout test: this host's pins all count)."""
+    for q in pins.values():
+        if not isinstance(q, dict):
+            continue
+        if q.get("team_space") == space or (q.get("space") == space and q.get("url")) or q.get("old_space") == space:
+            return False
+        if space in (q.get("let_go") or []):
+            return False
+    return True
+
+
+def audit_pages(pins, is_private, block_of, read_space, team_id_of=None):
+    """`sheep audit --pages`' judgement (read-only; docs/sheep-teams-2026-11-03.md S4's G2, carried by
+    docs/sheep-pages-carry-split-2026-12-04.md S1): every page keel's pins on this host (PINS, sheep.json) hold for a
+    private repo, held to where it may live. IS_PRIVATE(repo): the gate's private_part, from one read of the registry
+    the caller made. BLOCK_OF(top, repo, rel): scope_publish() on the pin's checkout TOP, asked for every judged pin,
+    TOP None where the pin names none (a Routed: page's pin holds the page alone): the caller finds a checkout.
+    READ_SPACE(space): ("ok", get_space's answer), ("gone", None) or ("unread", why). TEAM_ID_OF(team): the Team's id
+    as list_teams gives it under the caller's key, else None.
+    A hit: a stray whose delete has not finished (`team_strays`), an update miss waiting to be let go (`team_miss`,
+    once, though it is still the pinned page), a page with no Team or never checked into its Team (`team_space`), a
+    scope that names no Team now or another, and a page get_space reads in another Team or in none. A Routed: line's
+    page another host checked in is judged by get_space alone. Named, never counted: a page the pin let go (not read
+    back), a routed page in its Team, and a page get_space no longer finds, but only where TEAM_ID_OF gives the
+    page's own Team id (the pin's, where it has one): another account's key reads every page so (claim 5). The page
+    `line_first` gave up for a Routed: one (`gave_up_space`), which it leaves up, is read back and held to the scope's
+    Team as well: a hit outside it, unread where it does not read, passing in it or gone. A pin whose page another pin
+    checked into the same Team from the same checkout is judged by that pin's binding (keel's team_twin). A Team
+    is compared by id, the pin's `team_id`, else TEAM_ID_OF's, never by a name (R7); an id that resolves neither way,
+    or an answer with no team field, leaves the page unread, never a hit (claim 3).
+    Returns {hits, left, unread, routed: [(key, words or space)], gone: [(key, space, routed)], read}."""
+    out = {"hits": [], "left": [], "gone": [], "unread": [], "routed": [], "read": 0}
+    for key, pin in sorted(pins.items()):
+        if not isinstance(pin, dict) or "@" not in key:
+            continue
+        repo = key.split("@", 1)[0]
+        try:
+            if not is_private(repo):
+                continue
+        except Exception:   # cq: broad-except a gate that will not answer for a repo: judged, as a private one
+            pass
+        team = pin.get("team")
+        for st in pin.get("team_strays") or []:
+            if isinstance(st, dict) and st.get("space"):
+                out["hits"].append((key, "page %s was put outside team %s and its delete has not finished"
+                                    % (st.get("url") or st["space"], team or "?")))
+        miss = pin.get("team_miss")
+        if isinstance(miss, dict) and miss.get("space"):
+            out["hits"].append((key, "page %s was reported outside team %s and waits to be let go and deleted"
+                                % (miss.get("url") or miss["space"], team or "?")))
+        for s in pin.get("let_go") or []:
+            out["left"].append((key, s))
+        space, top, rel = pin.get("space"), pin.get("repo_path"), key.partition("@")[2].partition(":")[2]
+        block = block_of(top, repo, rel)   # claim 1: `keel sheep` leaves a Routed: page's pin with the page alone
+        gave, told = pin.get("gave_up_space"), set(pin.get("let_go") or []) | {
+            x.get("space") for x in (pin.get("team_strays") or []) + [miss] if isinstance(x, dict)}
+        if gave and gave not in told | {space}:   # line_first leaves this host's page up: held to the Team too
+            if block is None:
+                out["unread"].append((key, "the scope, or a checkout of %s, does not read here, or names no Team: "
+                                           "page %s, given up for a Routed: page, is not judged" % (repo, gave)))
+            else:
+                bucket, item = _read_back(gave, gave, block["team"], "", False, read_space, team_id_of)
+                if bucket in ("hits", "unread"):   # gone, or in its Team: the given-up page passes
+                    out[bucket].append((key, "page %s, given up for a Routed: page: %s" % (gave, item[0])))
+        if not space or (isinstance(miss, dict) and miss.get("space") == space):
+            continue   # no page; or the miss above, still pinned until its drain: one hit, not two
+        out["read"] += 1
+        shown = pin.get("url") or space
+        # keel's team_twin: another pin that checked this page into the same Team from the same checkout binds it
+        bound = pin
+        if team and pin.get("team_space") != space:
+            bound = next((q for k2, q in sorted(pins.items()) if k2 != key and isinstance(q, dict)
+                          and q.get("team") == team and q.get("team_space") == space
+                          and q.get("checkout") == pin.get("checkout")), pin)
+        team_space = bound.get("team_space")
+        routed = bool(block) and team_space != space and _routed(pins, space)
+        if block is None and team_space != space and _routed(pins, space):   # this host never made it
+            out["unread"].append((key, "the scope, or a checkout of %s, does not read here: whether page %s is a "
+                                       "Routed: page in its Team is not judged" % (repo, shown)))
+            continue
+        if not routed:
+            if not team:
+                out["hits"].append((key, "a private repo's page with no Team (%s)" % shown))
+                continue
+            if team_space != space:
+                out["hits"].append((key, "page %s was never checked into team %s" % (shown, team)))
+                continue
+        if block is None:
+            out["hits"].append((key, "its scope names no Team now (or no checkout of %s is on this host): page %s "
+                                     "stays in team %s" % (repo, shown, team)))
+            continue
+        want = block["team"] if routed else team
+        if block["team"] != want:
+            out["hits"].append((key, "the scope's Team is %s, page %s is in %s" % (block["team"], shown, team)))
+            continue
+        pinned_id = "" if routed else str(bound.get("team_id") or "")
+        bucket, item = _read_back(space, shown, want, pinned_id, routed, read_space, team_id_of)
+        if bucket:
+            out[bucket].append((key,) + item)
+    return out
+
+
+def _read_back(space, shown, want, pinned_id, routed, read_space, team_id_of):
+    """audit_pages' read of one page in team WANT: (bucket, item) for its answer, or (None, None) where it passes."""
+    listed = str((team_id_of(want) if team_id_of else None) or "")
+    how, got = read_space(space)
+    # gone only where list_teams under this key gives the page's own Team id: the pin's team_id alone never
+    # suffices (keel's deploy writes it on every pin), and another account's key reads every page gone (claim 5)
+    if how == "gone" and (not listed or pinned_id and listed != pinned_id):
+        return "unread", ("get_space finds no page %s, and list_teams under this key gives team %s %s: a key off the "
+                          "Team reads every page so" % (shown, want, "id %s, not %s" % (listed, pinned_id)
+                                                        if listed else "no id"),)
+    if how == "gone":
+        return "gone", (space, routed)
+    if how != "ok":
+        return "unread", ("get_space %s: %s" % (space, got),)
+    holder = got.get("space") if isinstance(got, dict) and isinstance(got.get("space"), dict) else got
+    if not isinstance(holder, dict) or ("team" not in holder and not (isinstance(got, dict) and "team" in got)):
+        return "unread", ("get_space %s answered with no team field" % space,)
+    seen = team_of(got)
+    if seen and not seen.get("id") and want not in team_names(seen):
+        return "unread", ("get_space names page %s's team with no id" % shown,)
+    want_id = pinned_id or listed
+    same = bool(seen) and (want in team_names(seen) or bool(want_id) and str(seen.get("id") or "") == want_id)
+    if not same and seen and not want_id:
+        return "unread", ("get_space reads page %s in team %s, and team %s's id did not read (no team_id on the pin, "
+                          "none from list_teams)" % (shown, seen.get("id") or seen.get("name"), want),)
+    if not same:   # by id only: another Team's slug names another scope
+        return "hits", ("get_space reads page %s in team %s, not %s"
+                        % (shown, (seen or {}).get("id") or (seen or {}).get("name") or "none", want),)
+    return ("routed", (space,)) if routed else (None, None)
+
+
+def audit_lines(r):
+    """audit_pages' answer R as `sheep audit --pages` prints it, and its exit: 1 on a hit or an unread page."""
+    out = ["left: %s — page %s was let go as not its Team's (not read back: it may be deleted already)" % x
+           for x in r["left"]]
+    out += ["routed: %s — page %s is another host's Team page; get_space reads it in its Team" % x for x in r["routed"]]
+    out += ["gone: %s (%s) — get_space finds no such page; %s" % (k, s, "the host that made it deploys a new one, this "
+            "host none" if routed else "keel's next deploy makes a new one") for k, s, routed in r["gone"]]
+    out += ["PAGE out of its Team: %s — %s" % x for x in r["hits"]]
+    out += ["UNREAD: %s — %s" % x for x in r["unread"]]
+    out.append("pages: %d private repo pin(s) read, %d out of place, %d gone, %d unread" % (
+        r["read"], len(r["hits"]), len(r["gone"]), len(r["unread"])) + (
+        " — `spacesheep delete <uuid>` is the owner's; keel never deletes outside its own deploy" if r["hits"] else ""))
+    return out, 1 if r["hits"] or r["unread"] else 0
+
+
+def read_pins(state):
+    """keel's page pins on this host ({key: pin}), its sheep.json in STATE as keel reads it; ValueError when it will not
+    read."""
+    try:
+        v = json.loads((Path(state) / "sheep.json").read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise ValueError("keel's pins do not read (%s: %s)" % (Path(state) / "sheep.json", e))
+    if not isinstance(v, dict):
+        raise ValueError("keel's pins are no map (%s)" % (Path(state) / "sheep.json"))
+    return v

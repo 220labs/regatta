@@ -1173,5 +1173,86 @@ worktree True None
 outside None
 nobase None" "an open render keeps each path as a title and every repo's address; a Team render drops the titles, keeps only its own repo's address and leaves the link surface as it found it; the blob road takes the checkout's folder (none known: text); a worktree's doc links its own repo by GitHub's address, and a checkout outside the projects root never another repo's"
 
+echo "sheep-pages-carry S1: the audit's judge, by the lib alone (no CLI, no keel)"
+mkdir -p "$T/au"
+cat > "$T/au/judge.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import scope_publish as sp
+asked = []
+def block_of(top, repo, rel):
+    asked.append(top)
+    return None if top == "/nowhere/gone" else {"publish": "pages", "team": "t-crew"}
+def team(i, n): return ("ok", {"space": {"id": "x", "team": {"id": i, "name": n}}})   # get_space's schema: id, name
+PAGES = {"sp-1": team("a81e-team", "t-crew"), "sp-R": team("a81e-team", "t-crew"), "sp-W": team("b92f-other", "t-other"), "sp-U": ("unread", "the CLI did not answer")}
+mine = lambda t: "a81e-team" if t == "t-crew" else None
+def pin(space, **kw):
+    p = dict({"space": space, "url": "https://spacesheep.dev/@sam/" + space, "team": "t-crew", "team_space": space,
+              "team_id": "a81e-team", "repo_path": "/nowhere/crew"}, **kw)
+    return {k: v for k, v in p.items() if v is not None}
+def run(name, pins, ids=mine):
+    lines, rc = sp.audit_lines(sp.audit_pages(pins, lambda r: r != "open", block_of, lambda s: PAGES.get(s, ("gone", None)), ids))
+    print(name, rc, " | ".join(ln.replace("https://spacesheep.dev/@sam/", "") if ln[0] in "PUg" else ln.split(" — ")[0] for ln in lines))
+run("ok", {"crew@claude/x:docs/d.md": pin("sp-1", let_go=["sp-L"]), "open@claude/x:docs/d.md": {"space": "sp-o", "url": "u"}})
+del asked[:]
+run("routed", {"crew@claude/r:docs/d.md": {"space": "sp-R"}})
+print("asked", asked)
+run("no-team-id", {"crew@claude/x:docs/d.md": pin("sp-1", team_id=None)})
+run("no-team-id-unresolved", {"crew@claude/x:docs/d.md": pin("sp-1", team_id=None)}, lambda t: None)
+run("other-team", {"crew@claude/x:docs/d.md": pin("sp-W")})
+run("unread", {"crew@claude/x:docs/d.md": pin("sp-U")})
+run("gone", {"crew@claude/x:docs/d.md": pin("sp-G")})
+run("gone-off-key", {"crew@claude/x:docs/%s.md" % n: pin("sp-G" + n) for n in "abc"}, lambda t: None)
+run("gone-other-id", {"crew@claude/x:docs/d.md": pin("sp-G")}, lambda t: "c03a-team")
+run("no-team-id-other", {"crew@claude/x:docs/d.md": pin("sp-W", team_id=None)})
+run("pin-id-only", {"crew@claude/x:docs/d.md": pin("sp-1")}, lambda t: None)
+run("routed-gone", {"crew@claude/r:docs/d.md": {"space": "sp-RG"}})
+run("routed-no-scope", {"crew@claude/r:docs/d.md": {"space": "sp-R", "repo_path": "/nowhere/gone"}})
+run("open-no-scope", {"crew@claude/x:docs/d.md": {"space": "sp-O", "url": "u", "repo_path": "/nowhere/gone"}})
+PAGES["sp-N"] = ("ok", {"space": {"id": "x", "team": {"name": "t-crew"}}})
+run("team-no-id", {"crew@claude/x:docs/d.md": pin("sp-N")})
+PAGES["sp-P"] = ("ok", {"space": {"id": "x", "team": None}})   # a personal page: get_space reads it in no Team
+run("twin", {"crew@claude/a:docs/d.md": pin("sp-1"), "crew@claude/b:docs/d.md": pin("sp-1", url=None, team_space="sp-0", gave_up_space="sp-G9")})
+run("gave-up", {"crew@claude/r:docs/d.md": {"space": "sp-R", "gave_up_space": "sp-P"}})
+run("gave-up-in-team", {"crew@claude/r:docs/d.md": {"space": "sp-R", "gave_up_space": "sp-1"}})
+run("gave-up-told", {"crew@claude/r:docs/a.md": {"gave_up_space": "sp-U", "let_go": ["sp-X"]}, "crew@claude/r:docs/b.md": {"space": "sp-R", "gave_up_space": "sp-W", "let_go": ["sp-W"]}})
+run("gave-up-no-scope", {"crew@claude/x:docs/d.md": pin("sp-1", gave_up_space="sp-P", repo_path="/nowhere/gone")})
+PY
+AJ=$(python3 "$T/au/judge.py" "$B/../lib" 2>&1)
+aj() { printf '%s\n' "$AJ" | grep "^$1 " | head -1; }
+check "$(aj ok)" "ok 0 left: crew@claude/x:docs/d.md | pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 0 unread" \
+  "a pinned page get_space reads in its Team passes; a let-go page is named, not counted; an open repo's pin is not judged"
+check "$(aj routed) $(aj asked)" "routed 0 routed: crew@claude/r:docs/d.md | pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 0 unread asked [None]" \
+  "a Routed: page whose pin holds the page alone passes, its scope asked with no checkout (claim 1)"
+check "$(aj no-team-id)" "no-team-id 0 pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 0 unread" \
+  "a pin with no team_id is held to the id list_teams gives its Team (claim 3)"
+check "$(aj no-team-id-unresolved)" "no-team-id-unresolved 1 UNREAD: crew@claude/x:docs/d.md — get_space reads page sp-1 in team a81e-team, and team t-crew's id did not read (no team_id on the pin, none from list_teams) | pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 1 unread" \
+  "…and where that id does not resolve, the page is unread, never out of its Team"
+check "$(aj other-team)" "other-team 1 PAGE out of its Team: crew@claude/x:docs/d.md — get_space reads page sp-W in team b92f-other, not t-crew | pages: 1 private repo pin(s) read, 1 out of place, 0 gone, 0 unread" \
+  "a page get_space reads in another Team is out of place"
+check "$(aj unread)" "unread 1 UNREAD: crew@claude/x:docs/d.md — get_space sp-U: the CLI did not answer | pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 1 unread" \
+  "a get_space that does not answer is unread"
+check "$(aj gone)" "gone 0 gone: crew@claude/x:docs/d.md (sp-G) — get_space finds no such page; keel's next deploy makes a new one | pages: 1 private repo pin(s) read, 0 out of place, 1 gone, 0 unread" \
+  "a page get_space finds gone, under a key on its Team, is named, not counted"
+check "$(aj gone-off-key | cut -d' ' -f2) $(aj gone-off-key | grep -o "a key off the Team reads every page so" | wc -l | tr -d ' ') $(aj gone-off-key | sed 's/.*| //')" "1 3 pages: 3 private repo pin(s) read, 0 out of place, 0 gone, 3 unread" \
+  "three gone pages, their pins carrying team_id, under a key off the Team are unread, exit 1, never gone (claim 5)"
+check "$(aj gone-other-id | cut -d' ' -f1-3)" "gone-other-id 1 UNREAD:" "…and so is a gone page where list_teams gives its Team another id than the pin's"
+check "$(aj no-team-id-other | cut -d' ' -f1-7)" "no-team-id-other 1 PAGE out of its Team:" "a pin with no team_id, its page in another Team than list_teams' id: out of place"
+check "$(aj pin-id-only | cut -d' ' -f1-2)" "pin-id-only 0" "the pin's team_id suffices for a page get_space reads in its Team, list_teams unread"
+check "$(aj routed-gone | sed 's/ | .*//')" "routed-gone 0 gone: crew@claude/r:docs/d.md (sp-RG) — get_space finds no such page; the host that made it deploys a new one, this host none" \
+  "a Routed: page get_space finds gone is named, not counted, and never promised to this host's next deploy"
+check "$(aj routed-no-scope | cut -d' ' -f1-3)" "routed-no-scope 1 UNREAD:" "a Routed: pin whose scope or checkout does not read here is unread, never a page with no Team"
+check "$(aj open-no-scope | cut -d' ' -f1-7)" "open-no-scope 1 PAGE out of its Team:" "…but a page this host deployed itself, its scope granting no Team, is out of place"
+check "$(aj team-no-id | cut -d' ' -f1-3)" "team-no-id 1 UNREAD:" "a get_space team named with no id is unread, never out of place"
+check "$(aj twin)" "twin 0 pages: 2 private repo pin(s) read, 0 out of place, 0 gone, 0 unread" \
+  "a pin line_first moved onto a page another pin checked into the Team is judged by that pin's binding (team_twin)"
+check "$(aj gave-up | cut -d' ' -f1-16)" "gave-up 1 routed: crew@claude/r:docs/d.md | PAGE out of its Team: crew@claude/r:docs/d.md — page sp-P, given up" \
+  "the page line_first gave up and left is read back: a personal page there is out of place"
+check "$(aj gave-up-in-team)" "gave-up-in-team 0 routed: crew@claude/r:docs/d.md | pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 0 unread" \
+  "…a given-up page get_space reads in the scope's Team passes"
+check "$(aj gave-up-told | sed 's/.*| pages/pages/')" "pages: 1 private repo pin(s) read, 0 out of place, 0 gone, 1 unread" "…read with no page pinned, and never twice: a let-go page is named only"
+check "$(aj gave-up-no-scope | grep -c 'page sp-P, given up for a Routed: page, is not judged')" "1" \
+  "…and where the scope does not read here, the given-up page is unread"
+
 echo
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi
