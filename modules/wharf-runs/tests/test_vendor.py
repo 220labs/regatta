@@ -1307,10 +1307,24 @@ for f in [f for f in git("diff", "--name-only", "-z", "--diff-filter=U").stdout.
 if what == "stray":
     open(os.path.join(wt, "stray.txt"), "w").write("left behind\n")
 said = "MERGED: suites passed"
-for check, tree, suite, out in re.findall(r"`(\S+) (\S+) --only '([^']+)' --out \"\$\{TMPDIR:-/tmp\}/([\w-]+)\"`", prompt):
-    r = subprocess.run([check, tree, "--only", suite, "--out", os.path.join(os.environ.get("TMPDIR", "/tmp"), out)])
+for raw in re.findall(r"`(CHECK_SLOT_DIR=[^`]+ --only [^`]+ --out [^`]+)`", prompt):
+    import shlex
+    words = shlex.split(raw)
+    cenv = dict(os.environ)
+    while words and "=" in words[0] and not words[0].startswith("-"):
+        ek, ev = words.pop(0).split("=", 1)
+        cenv[ek] = ev
+    if "<script>" in words:
+        continue
+    r = subprocess.run(words, env=cenv)
     if r.returncode:
+        suite = words[words.index("--only") + 1]
         said = "HELD: %s failed (exit %d)" % (suite, r.returncode); break
+if what == "link-check":
+    check_dir = re.search(r"Create no other file outside ([^;]+);", prompt).group(1)
+    if os.path.isdir(check_dir) and not os.path.islink(check_dir):
+        import shutil; shutil.rmtree(check_dir)
+    os.symlink(os.environ["MERGE_LINK_TO"], check_dir)
 verdict = re.search(r"Write the file (\S+), one line", prompt).group(1)
 if what == "link":
     os.symlink(os.environ["MERGE_LINK_TO"], verdict)
@@ -1893,6 +1907,86 @@ class VendorEndTests(unittest.TestCase):
         self.assertTrue(self.q.apply_op({'shop/build': e}, op)[0])
         self.assertEqual((e['state'], e.get('vendor_retries')), ('queued', None))
 
+    def test_a_pending_end_requeues_twice_as_a_timed_wait_with_work_and_built_kept_then_parks(self):
+        saved = dict(ref='refs/wip/claude/laptop/build', sha='c' * 40, files=2, added=5, deleted=1, pushed=False)
+        why = 'PENDING CI — command refused: gh pr checks (exit 1, server error)'
+        e = self.entry()
+        # An unpublished snapshot holds the claim first, as limit and failure retries do.
+        op = self.op(e, self.record(outcome='pending', end_reason=why, snapshot=saved, built=True, ended=100))
+        self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
+        self.assertEqual(e['state'], 'waiting')
+        saved['pushed'] = True
+        # First pending end: requeued ~30 min out, work and built flag kept, no failure retry or host skip.
+        op = self.op(e, self.record(outcome='pending', end_reason=why, snapshot=saved, built=True, ended=100))
+        self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
+        self.assertEqual((e['state'], e['not_before'], e['vendor_pending_retries'], e['vendor_pending_built']),
+                         ('queued', 100 + self.q.VENDOR_PENDING_WAIT, 1, True))
+        self.assertEqual(self.q.VENDOR_PENDING_WAIT, 1800)
+        self.assertIn('re-queued to check CI again in 30 min (1/2)', e['vendor_next'])
+        self.assertNotIn('vendor_retries', e)
+        self.assertNotIn('refused_by', e)
+        self.assertEqual(e['vendor_snapshot'], saved)
+        for k in ('args', 'env', 'priority', 'needs'):
+            self.assertEqual(e[k], self.entry()[k], k)
+        # Claims before not_before are refused both by claimable and CAS apply_op; at not_before they succeed.
+        with patch.object(self.q, 'eligibility', return_value=None):
+            self.assertTrue(self.q.claimable(e, 'buildbox', 1899).startswith('not before its retry time'))
+        self.assertEqual(self.q.apply_op({'shop/build': e},
+                                         {'op': 'claim', 'key': 'shop/build', 'host': 'buildbox', 'at': 1899}),
+                         (False, 'taken'))
+        self.assertEqual(self.q.apply_op({'shop/build': e},
+                                         {'op': 'claim', 'key': 'shop/build', 'host': 'buildbox', 'at': 1900}),
+                         (True, 'claimed'))
+        e.update(state='running', session='second', running_on='buildbox')
+        # Second pending end (built=False on this check-only resume): sticky vendor_pending_built stays True.
+        op = self.op(e, self.record(session='second', outcome='pending', end_reason=why, built=False, ended=2000))
+        self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
+        self.assertEqual((e['state'], e['not_before'], e['vendor_pending_retries'], e['vendor_pending_built']),
+                         ('queued', 2000 + self.q.VENDOR_PENDING_WAIT, 2, True))
+        self.assertIn('(2/2)', e['vendor_next'])
+        # Third pending end: parks for a person instead of requeuing a third time.
+        e.update(state='running', session='third', running_on='laptop', claimed_by='laptop', claimed_at=3810)
+        op = self.op(e, self.record(session='third', outcome='pending', end_reason=why, built=False, ended=4000))
+        self.assertEqual(self.q.apply_op({'shop/build': e}, op), (True, 'set'))
+        self.assertEqual((e['state'], e['outcome']), ('ended', 'pending'))
+        self.assertIn('CI pending waits spent', e['vendor_next'])
+        # Ledger entry through the supervisor's ended --vendor-record CLI: 2 timed waits (0 budget), then park + card.
+        root = Path(tempfile.mkdtemp(dir=T))
+        led = dict(self.entry(), repo=str(root), job_id='pending-job', step=1, lease_n=1, history=[])
+        entries = {'shop/build': led}
+        cards = []
+        store = SimpleNamespace(name='fixture', offline=False, view=lambda: (entries, False),
+                                do=lambda batch, message: [self.q.apply_op(entries, x)[1] for x in batch])
+        for i, (sid, ended_at, built) in enumerate((('s1', 500, True), ('s2', 2400, False), ('s3', 4300, False)), 1):
+            led.update(state='running', session=sid, running_on='laptop', claimed_by='laptop', claimed_at=ended_at - 10,
+                       lease_n=i)
+            path = root / ('vendor-%d.json' % i)
+            path.write_text(json.dumps(self.record(repo=str(root), session=sid, outcome='pending',
+                                                   end_reason=why, built=built, ended=ended_at, snapshot=saved)))
+            with patch.object(self.q, 'stores', return_value=[]), patch.object(self.q, '_HOST', None), \
+                    patch.object(self.q, 'host_name', return_value='laptop'), \
+                    patch.object(self.q, 'find', return_value=[(store, 'shop/build', led, False)]), \
+                    patch.object(self.q, 'free_fields', return_value={'running_on': None, 'freed_at': ended_at,
+                                                                      'host': 'laptop',
+                                                                      'pinned_why': 'held here: its worktree holds work'}), \
+                    patch.object(self.q, 'park_card', side_effect=lambda *args: cards.append(args)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.q.main(['ended', '--repo', str(root), '--branch', led['branch'],
+                                              '--session', sid, '--vendor-record', str(path)]), 0)
+            written = json.loads(path.read_text())
+            if i <= 2:
+                self.assertEqual((led['state'], led['not_before'], led['vendor_pending_retries'], led['vendor_pending_built']),
+                                 ('queued', ended_at + 1800, i, True))
+                self.assertEqual((led['host'], led['pinned_why']), ('laptop', 'held here: its worktree holds work'))
+                self.assertEqual([a.get('cls') for a in self.q.step_counted(led)], [], 'timed CI waits spend no budget')
+                self.assertEqual(cards, [])
+                self.assertIn('re-queued to check CI again in 30 min (%d/2)' % i, written['vendor_next'])
+            else:
+                self.assertEqual((led['state'], led['park']['cls'], led['park']['code']),
+                                 ('parked', 'unfinished', 'vendor-ci-pending'))
+                self.assertEqual(len(cards), 1)
+                self.assertIn('parked for a person (vendor-ci-pending)', written['vendor_next'])
+
     def test_delayed_end_cannot_replace_a_newer_entry(self):
         op = self.op(self.entry(), self.record())
         e = dict(self.entry(), id="replacement")
@@ -2064,7 +2158,9 @@ class VendorEndTests(unittest.TestCase):
 
     def test_report_silences_stops_and_a_before_turn_wait(self):
         record = T / (self._testMethodName + ".json")
-        for changes in ({"stopped": True}, {"ending": "queue stop"}, {"exit": 4}, {"outcome": "clean"}):
+        for changes in ({"stopped": True}, {"ending": "queue stop"}, {"exit": 4}, {"outcome": "clean"},
+                        {"outcome": "pending",
+                         "vendor_next": "re-queued to check CI again in 30 min (1/2), its work kept"}):
             record.write_text(json.dumps(self.record(**changes)))
             with patch.object(self.runner, "report_fence") as fence, contextlib.redirect_stdout(io.StringIO()) as out:
                 self.runner.report_end("/unused", record, "antigravity")
@@ -2096,6 +2192,7 @@ class VendorEndTests(unittest.TestCase):
     def test_a_held_end_the_queue_never_worded_says_its_own_next_move(self):
         # no queue home, or a refused end word: the record has no vendor_next; a held end asked for no retry
         for outcome, retry, want in (("held", False, "resolve the hold"), ("cap", False, "remaining findings"),
+                                     ("pending", False, "wait not confirmed"),
                                      ("failed", True, "retry not confirmed")):
             record = T / ("%s-%s.json" % (self._testMethodName, outcome))
             record.write_text(json.dumps(self.record(outcome=outcome, retry_vendor=retry, tip=None)))
@@ -2113,7 +2210,7 @@ class VendorEndTests(unittest.TestCase):
             self.assertNotIn("`None`", body)
             if outcome != "failed":
                 self.assertNotIn("retry not confirmed", body)
-        self.assertEqual(self.runner.VENDOR_NEXT, {k: self.q.VENDOR_NEXT[k] for k in ("held", "cap")})
+        self.assertEqual(self.runner.VENDOR_NEXT, {k: self.q.VENDOR_NEXT[k] for k in ("held", "cap", "pending")})
 
     def test_a_limit_stop_after_its_build_marks_the_next_run_a_resume(self):
         # account-drain S5's landing review: a stop on a usage limit after the build turn committed (a review or fix turn
@@ -2519,12 +2616,14 @@ class VendorTests(unittest.TestCase):
 
     def test_a_pending_ci_check_ends_the_turn_at_once(self):
         # check --builder's PENDING (CI on the branch's road with no verdict): no retry, no fix turn, no local line;
-        # the build ends held on it until the step is dispatched again (builder-ci-only, 2026-11-28)
+        # the build ends `pending` so the queue requeues it as a timed wait (builder-ci-only; vendor-pending-retry)
         calls=self.root / "check.calls"
         r=self.launch(CLEAN_REVIEWS="1",CHECK_RC="75",VENDOR_CHECK_RETRY_S="0",CHECK_CALLS=str(calls),
                       CHECK_SUMMARY="PENDING CI — no CI verdict within --ci-wait: no CI verdict on this tree\\n")
         self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
-        s=self.state(); self.assertEqual(s["outcome"],"held",r.stdout+r.stderr)
+        s=self.state(); self.assertEqual(s["outcome"],"pending",r.stdout+r.stderr)
+        self.assertEqual((s["failure_class"], s["failure_code"], s["retry_vendor"], s["built"]),
+                         ("wait", "vendor-ci-pending", False, True))
         self.assertIn("PENDING CI — no CI verdict within --ci-wait",s["end_reason"]); self.assertFalse(s["retry_claude"])
         self.assertEqual(calls.read_text().splitlines(),["call"])
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
@@ -3037,6 +3136,21 @@ sys.exit(m.main())
         self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
         prompt = self.calls()[0]["prompt"]
         self.assertIn("stopped later on a usage limit", prompt)
+        self.assertNotIn("Vendor retry after failed run", prompt)
+
+    def test_a_run_after_a_pending_ci_wait_over_its_build_resumes_and_may_commit_nothing(self):
+        # vendor-pending-retry: a build requeued after CheckPending carries vendor_pending_built, so its resume turn
+        # knows the build is already committed on the branch and proceeds to check/review when nothing is left to commit
+        self.small_seed()
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        d = self.state(); d.update(vendor_pending_built="1"); self.record.write_text(json.dumps(d))
+        r = self.launch(NO_COMMIT="1", CLEAN_REVIEWS="1", BUILD_ANSWER="Nothing left to add.")
+        s = self.state()
+        self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
+        prompt = self.calls()[0]["prompt"]
+        self.assertIn("stopped later waiting on CI", prompt)
         self.assertNotIn("Vendor retry after failed run", prompt)
 
     def test_a_later_steps_retry_over_an_earlier_build_still_must_commit(self):
@@ -4045,6 +4159,61 @@ sys.exit(m.main())
         merged = s["merge_runs"][-1]["head"]
         self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, merged).returncode, 0)
         self.assertNotIn(".merge-run-", v.git(self.wt, "ls-tree", "-r", "--name-only", merged))
+
+    def test_merge_turn_runs_real_check_inside_the_worktree_with_home_caches_denied(self):
+        # #1177 (vendor-pending-retry): the merge turn's suites write --out and check slots inside the worktree (never
+        # temp parent folders or the home folder's Library caches, which Seatbelt and --sandbox deny), and the launcher
+        # removes and unstages .merge-check-* before proving the merge, without following a symlink outside the worktree
+        suite = self.repo / "modules/m/tests/check.sh"
+        suite.parent.mkdir(parents=True)
+        suite.write_text('grep -q "branch side" modules/m/x.py && grep -q "main side" modules/m/x.py\n')
+        (self.repo / "AGENTS.md").write_text("# m\n\n- check: `bash modules/m/tests/check.sh`\n")
+        (self.repo / "modules/m/x.py").write_text("start\n")
+        self.git("add", "AGENTS.md", "modules"); self.git("commit", "-qm", "module m"); self.git("push", "-q", "origin", "main")
+        v.git(self.wt, "merge", "--no-edit", "main")
+        tip = VendorTests.conflict_on_main(self, "modules/m/x.py")
+        # Delegate `--only` (the merge turn's sandboxed call) to the real bin/check with HOME walled off (0o555) and ps
+        # refused (as macOS Seatbelt refuses setuid /bin/ps), so real bin/check fails immediately if CHECK_SLOT_DIR,
+        # --out, pass memory or pstart still depend on HOME or /bin/ps instead of the worktree's .merge-check-* folder.
+        ro_home = self.root / "ro-home"
+        ro_home.mkdir(); ro_home.chmod(0o555)
+        nops = self.root / "no-ps-bin"
+        nops.mkdir()
+        (nops / "ps").write_text("#!/bin/sh\nexit 1\n")
+        (nops / "ps").chmod(0o755)
+        wrap = self.root / "real-only-check"
+        wrap.write_text('#!/bin/sh\n'
+                        'for a in "$@"; do\n'
+                        '  if [ "$a" = --only ]; then PATH="%s:$PATH" HOME="%s" CHECK_LOGS="%s/logs" exec "%s" "$@"; fi\n'
+                        'done\n'
+                        'exit 0\n' % (nops, ro_home, ro_home, B / "check"))
+        wrap.chmod(0o755)
+        try:
+            r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=str(wrap), MERGE_TURN="addall", CLEAN_REVIEWS="1")
+        finally:
+            ro_home.chmod(0o755)
+        s = self.state()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(s["merge_runs"][-1]["outcome"], "merged", r.stdout + r.stderr)
+        merged = s["merge_runs"][-1]["head"]
+        self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, merged).returncode, 0)
+        tree_files = v.git(self.wt, "ls-tree", "-r", "--name-only", merged)
+        self.assertNotIn(".merge-check-", tree_files)
+        self.assertNotIn(".merge-run-", tree_files)
+        self.assertEqual(list(self.wt.glob(".merge-check-*")), [])
+        # A symlink placed at .merge-check-* is unlinked without deleting anything inside its target outside the worktree.
+        outside_dir = self.root / "outside-keep"
+        outside_dir.mkdir()
+        (outside_dir / "keep.txt").write_text("safe\n")
+        self.brief.parent.mkdir(parents=True, exist_ok=True); self.brief.write_text("Build it.\n")
+        v.git(self.wt, "add", "-f", str(self.brief)); v.git(self.wt, "commit", "-qm", "next fire brief")
+        VendorTests.conflict_on_main(self, "modules/m/y.py")
+        self.record.write_text(json.dumps({"session": "second", "repo": str(self.repo), "topic": "build"}))
+        r = self.launch(VENDOR_MERGE_RUN="", VENDOR_CHECK=str(wrap), MERGE_TURN="link-check",
+                        MERGE_LINK_TO=str(outside_dir), CLEAN_REVIEWS="1")
+        self.assertEqual(self.state()["merge_runs"][-1]["outcome"], "merged", r.stdout + r.stderr)
+        self.assertEqual((outside_dir / "keep.txt").read_text(), "safe\n")
+        self.assertEqual(list(self.wt.glob(".merge-check-*")), [])
 
     def test_a_non_ascii_conflicted_path_is_staged_and_proven(self):
         # round 1's review: the conflict list is read NUL-separated, so a name git would C-quote is staged and its

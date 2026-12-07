@@ -33,9 +33,9 @@ class ForNow(v.Refused):
 
 
 class CheckPending(v.Held):
-    """The check's CI gave no verdict (check --builder's `PENDING CI — …`, exit 75): the build ends its turn held on
-    it, with no retry and no fix turn, as nothing was judged red; a later dispatch of the step checks again
-    (builder-ci-only, 2026-11-28: the local line it fell back to took hours on a loaded node)."""
+    """The check's CI gave no verdict (check --builder's `PENDING CI — …`, exit 75): the build ends `pending`, with no
+    failure retry and no fix turn, as nothing was judged red; the queue puts it back as a timed wait (twice, then
+    parks) so a later dispatch checks again (builder-ci-only, 2026-11-28; vendor-pending-retry, 2026-12-05)."""
 
 
 class MainMoved(v.Held):
@@ -559,13 +559,21 @@ def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict):
 MERGE_TURN_MARK = "You are its merge turn"
 
 
-def merge_turn_prompt(cli, main, tip, branch, wt, files, suites, verdict):
+def merge_turn_prompt(cli, main, tip, branch, wt, files, suites, verdict, out_dir=None):
     """The builder's own CLI's merge turn (D1-B): the launcher's merge is open in the tree, conflicts and all."""
+    import shlex
     check = os.environ.get("VENDOR_CHECK") or str(v.HERE / "check")   # the check the launcher's own runs take
-    out = '--out "${TMPDIR:-/tmp}/merge-check-%d"'
-    run = ("; ".join("`%s %s --only '%s' %s`" % (check, wt, s, out % i) for i, s in enumerate(suites, 1)) if suites
-           else "the project's check (AGENTS.md's check line) through `%s %s --only <script> %s`, scoped to what the "
-                "conflicted files reach" % (check, wt, out % 1))
+    # Inside the worktree, where every vendor sandbox can stat and write: Seatbelt denies temp parent folders outside
+    # the turn's scratch leaf (breaking BSD mkdir -p), the home folder's Library is denied for slots and pass cache,
+    # and macOS Seatbelt denies setuid /bin/ps (CHECK_NO_PS=1 under this turn's private CHECK_SLOT_DIR).
+    base = Path(out_dir) if out_dir is not None else Path(wt) / ".merge-check"
+    env_pre = "CHECK_SLOT_DIR=%s CHECK_PASS_TTL=0 CHECK_NO_PS=1" % shlex.quote(str(base / "slots"))
+    qcheck, qwt = shlex.quote(str(check)), shlex.quote(str(wt))
+    out = lambda i: "--out %s" % shlex.quote(str(base / ("merge-check-%d" % i)))
+    run = ("; ".join("`%s %s %s --only %s %s`" % (env_pre, qcheck, qwt, shlex.quote(s), out(i))
+                     for i, s in enumerate(suites, 1)) if suites
+           else "the project's check (AGENTS.md's check line) through `%s %s %s --only <script> %s`, scoped to what the "
+                "conflicted files reach" % (env_pre, qcheck, qwt, out(1)))
     return ("This vendor build's launcher (%s) merged origin/%s (%s) into %s, this worktree's branch, and the merge "
             "stopped on conflicts in: %s. %s: unattended, so decide and never ask. Work only in this worktree. "
             "1. Resolve each conflicted file in place, keeping both sides' intent, main's change and the branch's, "
@@ -579,10 +587,29 @@ def merge_turn_prompt(cli, main, tip, branch, wt, files, suites, verdict):
             "checks your resolution and commits the merge itself. "
             "4. Write the file %s, one line: `MERGED: suites passed` when every conflict is resolved and the suites "
             "pass, else `HELD: <why>` (a conflict you could not resolve with both intents kept, a suite still failing, "
-            "a suite you could not run). Create no other file; delete only a conflicted file whose resolution "
+            "a suite you could not run). Create no other file outside %s; delete only a conflicted file whose resolution "
             "requires deletion. "
             "Never run /finish, pr or dispatch, and start no other agent. End your answer with: merge turn done"
-            % (cli, main, tip[:12], branch, named(files), MERGE_TURN_MARK, run, verdict))
+            % (cli, main, tip[:12], branch, named(files), MERGE_TURN_MARK, run, verdict, base))
+
+
+def drop_scratch(path: Path) -> None:
+    """Remove a launcher scratch path in the worktree without following a symlink outside it."""
+    import shutil
+    with contextlib.suppress(OSError):
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def clean_merge_scratch(wt: object, *paths: Path) -> None:
+    """Unstage (if a turn ran `git add -A`) and remove the launcher's merge scratch paths."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "rm", "-r", "--cached", "-q",
+                        "--ignore-unmatch", "--", *(p.name for p in paths)], capture_output=True, timeout=20)
+    for p in paths:
+        drop_scratch(p)
 
 
 class MergeWait(v.Refused):
@@ -622,6 +649,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     # in the worktree (checkpoint refuses an unattended run's writes under the git dir and the run records); never
     # committed: the open merge keeps checkpoint from committing anything, and the launcher removes it first
     verdict = Path(wt) / (".merge-run-%s" % msid[:8])
+    check_dir = Path(wt) / (".merge-check-%s" % msid[:8])
     # never dirt to a Claude run's checkpoint: a stray verdict file alone makes no commit there (the launcher removes it).
     # Not on the vendor road: an agy turn in a sibling worktree hashes the common dir's info/, and a write during it
     # holds that turn as tainted; the launcher unlinks the verdict before its untracked check anyway
@@ -724,8 +752,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         """Back to BEFORE: the open merge aborted, a commit the run made anyway kept as refs/merge-runs/<session> and
         moved off the branch, the tree reset, what is untracked now removed (the tree was clean on entry). (its ref or
         None)"""
-        with contextlib.suppress(OSError):
-            verdict.unlink()
+        drop_scratch(verdict)
+        drop_scratch(check_dir)
         if subprocess.run(["git", "-C", str(wt), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
                           capture_output=True).returncode == 0:
             with contextlib.suppress(v.Refused):
@@ -758,7 +786,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             else:
                 initial, nontext = conflict_snapshot(wt, files)
                 marker_sizes = {f: merge_marker_size(wt, f) for f in files}
-                prompt = merge_turn_prompt(cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict)
+                prompt = merge_turn_prompt(cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict, check_dir)
                 turn(prompt, max(1, min(timeout, MERGE_TIMEOUT)), lambda: began.append(1))
                 untouched = [f for f in nontext if conflict_state(wt, f) == initial[f]]
                 if untouched:
@@ -844,13 +872,9 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
                     v.common.write_owner(gd, owner.get("session"), branch)
                 owner["pause"].clear()
     said = read_verdict(verdict)
-    # a verdict the turn staged itself (a `git add -A`) leaves the index with it: out of the index before it goes, or the
-    # proof reads its deletion as a change the run did not stage
-    with contextlib.suppress(OSError):
-        subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "rm", "--cached", "-q", "--ignore-unmatch",
-                        "--", verdict.name], capture_output=True)
-    with contextlib.suppress(OSError):
-        verdict.unlink()
+    # scratch files the turn staged itself (a `git add -A`) leave the index with them: out of the index before they go,
+    # or the proof reads their deletion as a change the run did not stage
+    clean_merge_scratch(wt, verdict, check_dir)
     failed = ""
     with contextlib.suppress(OSError):
         failed = next((l.strip() for l in reversed(log.read_text(errors="replace").splitlines())
@@ -971,7 +995,8 @@ def last_round_line(wt, branch):
 # The next move a vendor end's comment says by outcome, as dispatch-queue's VENDOR_NEXT words it (kept in step by
 # test_vendor's VendorEndTests)
 VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
-               "cap": "inspect the round record and address the remaining findings before dispatching again"}
+               "cap": "inspect the round record and address the remaining findings before dispatching again",
+               "pending": "wait not confirmed: no matching queue entry; inspect CI and dispatch again"}
 
 
 def built_past_fork(wt, base):
@@ -1856,22 +1881,24 @@ def run(a):
             # loop starts at the check (vendor-end-loud's landing review: the one retry was spent on "committed nothing")
             # Only the failed run's own commits count (its record's `built`, carried as vendor_retry_built): a later
             # step on a branch that holds an earlier step's build is no resume (the landing review's second round)
-            # A run stopped on a usage limit after its build turn committed resumes the same way (vendor_limit_built,
-            # the queue's sticky mark: account-drain S5's landing review), with no failure to fix
+            # A run stopped on a usage limit or waiting on CI after its build turn committed resumes the same way
+            # (vendor_limit_built, account-drain S5; vendor_pending_built, vendor-pending-retry), with no failure to fix
             yes = ("1", "True", "true")
             retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
             limit_resume = str(state.get("vendor_limit_built") or "") in yes
-            resuming = (retry_resume or limit_resume) and built_past_fork(wt, "origin/" + main)
+            pending_resume = str(state.get("vendor_pending_built") or "") in yes
+            resuming = (retry_resume or limit_resume or pending_resume) and built_past_fork(wt, "origin/" + main)
             if resuming and retry_resume:
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
                            "its check and review loop. Read what the branch holds, finish what the brief still asks and "
                            "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
                            "check and review rounds go on from this tip.")
             elif resuming:
-                prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later on "
-                           "a usage limit, in its check and review loop. Read what the branch holds and finish what the "
+                stopped_on = "waiting on CI" if pending_resume and not limit_resume else "on a usage limit"
+                prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later %s, "
+                           "in its check and review loop. Read what the branch holds and finish what the "
                            "brief still asks; commit nothing when nothing is left, and the launcher's check and review "
-                           "rounds go on from this tip.")
+                           "rounds go on from this tip." % stopped_on)
             if state.get("note"):
                 prompt += "\n\n" + state["note"]
             if state.get("vendor_retry_why"):
@@ -2135,6 +2162,12 @@ def run(a):
             state["failure_class"] = "unfinished" if isinstance(ex, v.Held) or getattr(ex, "turn_cap", False) else "unknown"
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
+            # CheckPending (vendor-pending-retry): `pending`, which the queue requeues as a timed wait (~30 min, twice)
+            # before parking for a person
+            if isinstance(ex, CheckPending):
+                outcome = "pending"
+                state["failure_class"] = "wait"
+                state["failure_code"] = "vendor-ci-pending"
             # a usage limit (account-drain S5, R16): `limit`, which the queue's vendor end puts back for any host with
             # the work kept (its snapshot published first), never a park for a person or the one failure retry
             limit = isinstance(ex, v.LimitStop)
@@ -2164,7 +2197,7 @@ def run(a):
                 if (not before_turn and not finish_only and (not docs_only or review_started) and not tainted
                         and not review_ended):
                     br_call("end", str(wt), "--outcome", "held", "--why",
-                            {"failed": "failed: ", "limit": "usage limit: "}.get(outcome, "") + why)
+                            {"failed": "failed: ", "limit": "usage limit: ", "pending": "pending CI: "}.get(outcome, "") + why)
             # a merge run that may still run (merge_run's no_push hold): its tree is no proven tip, so nothing is pushed
             if not tainted and not getattr(ex, "no_push", False):
                 with contextlib.suppress(v.Refused):
@@ -2295,7 +2328,8 @@ def report_end(worktree, record, cli, origin=""):
     except (OSError, ValueError) as ex:
         print("== vendor end: no comment: %s" % str(ex).replace("\n", " "))
         return
-    if (state.get("outcome") not in ("failed", "held", "cap") or state.get("stopped")
+    if (state.get("outcome") not in ("failed", "held", "cap", "pending") or state.get("stopped")
+            or (state.get("outcome") == "pending" and str(state.get("vendor_next") or "").startswith("re-queued"))
             or state.get("ending") or state.get("exit") == 4 or state.get("end_reported")
             or str(state.get("end_reason") or "").startswith("launcher stopped by signal")):
         return

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `stalls.py`: a vendor run record that ends `pending` (`vendor-pending-retry`: CI gave no verdict within `--ci-wait` or
+  a `gh` read was refused) reads as queued (`pending: queued again`), as a retry or `limit` stop does, and `run_ends`
+  emits no digest row for requeued vendor attempts in `queued_runs` while the queue holds the branch; once its CI waits
+  are spent and it parks, it raises and digests as before.
+
 - `digestlib.py`: a run whose review loop ended at its cap and whose fix round the queue holds (build-review park's
   `--next`, taken by the settle since wharf-runs' cap fix-round road) owes its next step to the queue, no decision
   hailed; dispatch's launch note for it, "a next step is queued", already reads to `stalls.py` as the queue's

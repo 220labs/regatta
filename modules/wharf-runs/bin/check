@@ -888,12 +888,16 @@ case "$n" in ''|*[!0-9]*|0*) refuse "CHECK_SLOTS must be a number from 1 (got $n
 mkdir -p "$sd/queue" || refuse "cannot make $sd"
 pstart() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | xargs; }
 me_start="$(pstart $$)"
+# inside a macOS sandbox (run-vendor's merge turn), setuid /bin/ps is refused: a turn-private CHECK_SLOT_DIR opts in
+[ -n "$me_start" ] || { [ "${CHECK_NO_PS:-}" = 1 ] && [ -n "${CHECK_SLOT_DIR:-}" ] && me_start=no-ps; }
+unset CHECK_NO_PS
 # an empty start would make this run's holder look dead to every other check
 [ -n "$me_start" ] || refuse "ps cannot read this run's start time"
 # a holder (slot dir or ticket file) is live when its pid runs and started when it said it did; a
 # ps that fails (fork pressure, the load the slots exist for) reads as live — fail closed, never a third run
 alive() {
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  [ "${2:-}" != no-ps ] || return 0
   local s; s="$(pstart "$1")"; [ -z "$s" ] || [ "$s" = "$2" ]
 }
 slot_live() {   # <slot> <its pid as read>

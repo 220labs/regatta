@@ -79,8 +79,11 @@ for patch_fields in ({"outcome":"held","exit":4,"end_reason":"vendor start refus
                      {"outcome":"failed","exit":1,"end_reason":"the builder committed nothing","retry_claude":True},
                      {"outcome":"failed","exit":1,"end_reason":"agy turn timed out","retry_claude":False,"retry_vendor":True},
                      # account-drain S5: a usage limit after a turn, exit 1 and no retry flag, put back by the queue
-                     {"outcome":"limit","exit":1,"end_reason":"usage limit: You've hit your usage limit","retry_claude":False}):
-    st.update({"retry_vendor":False, **patch_fields})
+                     {"outcome":"limit","exit":1,"end_reason":"usage limit: You've hit your usage limit","retry_claude":False},
+                     # vendor-pending-retry: a CI pending wait requeued by the queue, exit 1 and no retry flag
+                     {"outcome":"pending","exit":1,"end_reason":"PENDING CI — no CI verdict within --ci-wait","retry_claude":False,
+                      "vendor_next":"re-queued to check CI again in 30 min (1/2), its work kept"}):
+    st.update({"retry_vendor":False, "vendor_next":"", **patch_fields})
     qout=[]
     qchecks=[]
     def pending(r,b,**kw):
@@ -93,8 +96,75 @@ for patch_fields in ({"outcome":"held","exit":4,"end_reason":"vendor start refus
         assert qout[0]["why"]=="retry queued",qout
     elif st.get("outcome")=="limit":
         assert qout[0]["why"]=="limit: queued again",qout
+    elif st.get("outcome")=="pending":
+        assert qout[0]["why"]=="pending: queued again",qout
     s,u=judge(view(False),queued=lambda r,b,**kw:False)
     assert len(s)==1 and s[0]["class"]=="S1" and s[0]["action"]=="raise" and not u
+st.update(outcome="pending",exit=1,retry_claude=False,retry_vendor=False,
+          end_reason="PENDING CI — no CI verdict within --ci-wait",
+          vendor_next="parked for a person (vendor-ci-pending): `dispatch <branch> --person` queues it again")
+s,u=judge(view(False),queued=lambda r,b,**kw:True)
+assert len(s)==1 and s[0]["class"]=="S1" and s[0]["action"]=="raise" and not u
+# Offline-outbox 3rd pending end, _sweep-settled 3rd pending end (no vendor_next), and an earlier requeued pending
+# entry later parked (e.g. branch-gone) all raise S1 even though Holds.why returns truthy for parked ledger jobs.
+class _StubHolds:
+    why_text = ""
+    def why(self, r, b, here=None):
+        return self.why_text
+    def read(self):
+        return ({}, [], None)
+sholds = _StubHolds()
+with patch.object(stalls, "queue_reader", return_value=sholds):
+    qr = stalls.QueueRead()
+    for vnext, qwhy in (
+        ("queue home did not answer: this end waits in this host's outbox and replays when it does "
+         "(parked for a person (vendor-ci-pending): `dispatch <branch> --person` queues it again)",
+         "its job is parked in dispatch's queue (fleet:repo--t: its vendor build ended pending after 2 CI waits)"),
+        (None,
+         "its job is parked in dispatch's queue (fleet:repo--t: its vendor build ended pending after 2 CI waits)"),
+        ("re-queued to check CI again in 30 min (1/2), its work kept",
+         "its job is parked in dispatch's queue (fleet:repo--t: its branch left origin)"),
+    ):
+        st.pop("vendor_next", None)
+        if vnext is not None:
+            st["vendor_next"] = vnext
+        sholds.why_text = qwhy
+        qout = []
+        s, u = judge(view(False), queued=qr, queued_out=qout)
+        assert len(s) == 1 and s[0]["class"] == "S1" and s[0]["action"] == "raise" and not u and not qout, (vnext, qwhy, s, qout)
+    # A subsequent genuinely queued pending wait on the same QueueRead resets last_parked and records queued_out.
+    st["vendor_next"] = "re-queued to check CI again in 30 min (1/2), its work kept"
+    sholds.why_text = "its next step waits in dispatch's queue (fleet:repo--t queued)"
+    qout = []
+    assert judge(view(False), queued=qr, queued_out=qout) == ([], [])
+    assert len(qout) == 1 and qout[0]["why"] == "pending: queued again", qout
+# A skippered/ship-tracked vendor build requeued on CheckPending (whose build-review.json ended `held` and whose
+# VENDOR_PENDING_WAIT == HANDOVER_GRACE) emits no run_ends row while in queued_runs (`held`), and digests once parked.
+import digestlib
+br_dir = os.path.join(sys.argv[2], ".git", "claude")
+os.makedirs(br_dir, exist_ok=True)
+with open(os.path.join(br_dir, "build-review.json"), "w") as f:
+    json.dump({"session": "vendor-run", "rounds": [{"check": None}], "ended": 50, "outcome": "held"}, f)
+st.update(manager="sk-1", outcome="pending", exit=1, ended=50,
+          end_reason="PENDING CI — no CI verdict within --ci-wait",
+          vendor_next="re-queued to check CI again in 30 min (1/2), its work kept")
+vw_pend = view(False)
+qout_pend = []
+s_pend, u_pend = stalls.judge_runs("buildbox-agy", vw_pend, [("buildbox-agy", "vendor.json", dict(st))],
+                                   set(), set(), 50 + 1805, queued=lambda r, b, **kw: True, queued_out=qout_pend)
+assert (s_pend, u_pend) == ([], []) and len(qout_pend) == 1, (s_pend, u_pend, qout_pend)
+assert stalls.run_ends({"buildbox-agy": vw_pend}, s_pend, u_pend, set(), qout_pend, 50 + 1805) == []
+st["vendor_next"] = "parked for a person (vendor-ci-pending): `dispatch <branch> --person` queues it again"
+vw_park = view(False)
+qout_park = []
+s_park, u_park = stalls.judge_runs("buildbox-agy", vw_park, [("buildbox-agy", "vendor.json", dict(st))],
+                                   set(), set(), 50 + 1805, queued=lambda r, b, **kw: True, queued_out=qout_park)
+ends_park = stalls.run_ends({"buildbox-agy": vw_park}, s_park, u_park, set(), qout_park, 50 + 1805)
+assert len(s_park) == 1 and s_park[0]["class"] == "S1" and not qout_park and len(ends_park) == 1, (s_park, qout_park, ends_park)
+assert digestlib.owed(ends_park[0])[1:3] == ("owner", True), digestlib.owed(ends_park[0])
+st.pop("manager", None)
+os.unlink(os.path.join(br_dir, "build-review.json"))
+st.pop("vendor_next",None)
 st.update(outcome="failed",exit=1,retry_claude=False,retry_vendor=False,end_reason="vendor process failed")
 s,u=judge(view(False)); assert len(s)==1 and s[0]["action"]=="raise" and not u
 st.update(outcome="clean",launch="queued: finish")

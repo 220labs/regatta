@@ -164,6 +164,45 @@ def call_words(args: tuple) -> str:
     return " ".join(words)
 
 
+# Fixed shapes for a refused gh call (vendor-pending-retry, 2026-12-05): rate limit before auth (GitHub's primary and
+# secondary rate limits answer HTTP 403), never a slice of stderr itself, which may hold a token, URL or scope name.
+GH_REFUSALS = (
+    ("rate limit", re.compile(
+        r"rate limit|abuse detection|too many requests|\bhttp(?:/\d+(?:\.\d+)?)?\s+429\b", re.I)),
+    ("auth", re.compile(
+        r"gh auth login|not logged into|authentication failed|bad credentials|requires authentication"
+        r"|(?<!\.)\b(?:invalid|expired|revoked)\s+(?:oauth\s+|access\s+)?token\b"
+        r"|\btoken\b[^/\r\n]*?(?<!\.)\b(?:invalid|expired|revoked)\b"
+        r"|insufficient[_ ]scopes|resource not accessible"
+        r"|saml enforcement|\bhttp(?:/\d+(?:\.\d+)?)?\s+40[13]\b", re.I)),
+    ("server error", re.compile(
+        r"\bhttp(?:/\d+(?:\.\d+)?)?\s+5\d\d\b|bad gateway|service unavailable|gateway timeout"
+        r"|internal server error|something went wrong while executing your query", re.I)),
+    ("network", re.compile(
+        r"error connecting to|could not resolve host|no such host|connection refused"
+        r"|connection reset|tls handshake timeout|i/o timeout|network is unreachable", re.I)),
+)
+
+
+def gh_refusal(stderr: object) -> object:
+    """A fixed shape for gh's refusal from STDERR, or None: stderr itself is never echoed."""
+    text = str(stderr or "")
+    if not text:
+        return None
+    for shape, pat in GH_REFUSALS:
+        if pat.search(text):
+            return shape
+    return None
+
+
+def refused_why(args: tuple, returncode: int, stderr: object = "") -> str:
+    """A refused command's Unavailable message: the call words, exit code, and gh's fixed refusal shape when known."""
+    shape = gh_refusal(stderr) if args and Path(str(args[0])).name == "gh" else None
+    if shape:
+        return "command refused: %s (exit %d, %s)" % (call_words(args), returncode, shape)
+    return "command refused: %s (exit %d)" % (call_words(args), returncode)
+
+
 def internal(e: BaseException) -> str:
     """An exception check_ci did not expect, as its type and where it was raised (`KeyError at check_ci.py:<n> in
     hold`), never its message, which may hold a remote URL. The innermost frame in this module's own files,
@@ -245,8 +284,8 @@ class CI:
         except OSError as e:
             raise Unavailable("command could not answer: %s (%s)" % (call_words(args), type(e).__name__)) from None
         if p.returncode not in ok:
-            # the call and its exit code only: its output stays captured (a refused remote may echo credentials)
-            raise Unavailable("command refused: %s (exit %d)" % (call_words(args), p.returncode))
+            # the call, exit code and fixed gh shape only: output stays captured (a refused remote may echo credentials)
+            raise Unavailable(refused_why(args, p.returncode, p.stderr))
         return p if raw else p.stdout.strip()
 
     def patient(self, call, *args, **kwargs):
@@ -310,7 +349,7 @@ class CI:
             return []
         if p.returncode == 1 and not p.stdout.strip():
             # an auth or HTTP error: no answer, named as run() names a refusal, never as an unreadable one
-            raise Unavailable("command refused: gh pr checks (exit 1)")
+            raise Unavailable(refused_why(("gh", "pr", "checks"), p.returncode, p.stderr))
         try:
             rows = json.loads(p.stdout)
         except ValueError:

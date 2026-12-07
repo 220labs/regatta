@@ -4017,11 +4017,16 @@ VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                "cap": "inspect the round record and address the remaining findings before dispatching again",
                "clean": "build clean; landing or the next step follows",
                "limit": "re-queued on its vendor's usage limit, its work kept; another builder host takes it back, "
-                        "or this one after its hour where its worktree holds the work"}
+                        "or this one after its hour where its worktree holds the work",
+               "pending": "wait not confirmed: no matching queue entry; inspect CI and dispatch again"}
 # account-drain S5 (R16): a vendor build stopped on a usage limit goes back queued, its work kept, as a Claude build's
 # `--why limit` requeue does. The host whose login met the limit skips it this long (`refused_by`, `refused_until`), a
 # ledger entry's too, settled `wait`, which spends none of the step's budget
 VENDOR_LIMIT_WAIT = 3600
+# vendor-pending-retry (2026-12-05): a vendor build whose CI gave no verdict (CheckPending: a refused gh read or slow CI)
+# requeues as a fleet-wide timed wait (~30 min out) with its work and sticky built flag kept, at most twice, then parks
+VENDOR_PENDING_WAIT = 1800
+VENDOR_PENDING_MAX = 2
 
 
 def vendor_default_next(rec, e=None):
@@ -4113,7 +4118,7 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     """
     outcome = rec.get("outcome")
     keep_clean = outcome == "clean" and e.get("vendor_retries")
-    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap", "limit") and not keep_clean)
+    if (rec.get("mode") != "vendor" or (outcome not in ("failed", "held", "cap", "limit", "pending") and not keep_clean)
             or rec.get("stopped") or rec.get("ending") or rec.get("exit") == 4
             or str(rec.get("end_reason") or "").startswith("launcher stopped by signal")):
         return None
@@ -4139,6 +4144,8 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
     retirement_owed = isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")
     if outcome == "limit":
         return vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why)
+    if outcome == "pending":
+        return vendor_pending_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why)
     if retry and ((isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed):
         # Keep the claim until rescue publishes the work. The next sweep reads the repaired
         # record and releases the retry; neither untracked-only work nor an offline end may escape.
@@ -4175,7 +4182,8 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
         # Sticky within this step: a later check/review failure may add no commits to its earlier build.
         fields.update(state="queued", session="", started=None, args=args, model_why=model_why,
                       vendor_retries=(_whole(e.get("vendor_retries")) + 1 if ledger(e) else 1), vendor_retry_why=why, vendor_started=not override, event_at=now(),
-                      vendor_retry_built=bool(rec.get("built")) or bool(e.get("vendor_retry_built")),
+                      vendor_retry_built=bool(rec.get("built") or e.get("vendor_retry_built")
+                                              or e.get("vendor_limit_built") or e.get("vendor_pending_built")),
                       # the retry's own stamp, which a claim keeps (it restamps event_at): helm's stuck judge reads the
                       # newest hand-back by it, a retry being no refusal (stalls' _refused_last), as fallback_at
                       vendor_retry_at=now())
@@ -4267,7 +4275,9 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     # sticky: a stop after the build turn committed (a review or fix turn met the limit) makes the next run a resume,
     # as a failure retry over a built branch is, or a builder that rightly adds nothing fails "committed nothing" (the
     # S5 landing review); a later limit stop whose run built nothing keeps an earlier stop's build
-    fields["vendor_limit_built"] = bool(rec.get("built")) or bool(e.get("vendor_limit_built"))
+    fields["vendor_limit_built"] = bool(rec.get("built") or e.get("vendor_limit_built")
+                                        or e.get("vendor_retry_built") or e.get("vendor_pending_built"))
+    fields.update(vendor_pending_built=None, vendor_retry_why=None, vendor_retry_built=None)
     # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
     fields["refused_by"] = dict(_as_dict(e.get("refused_by")), **{h: t})
     fields["refused_until"] = dict(_as_dict(e.get("refused_until")), **{h: t + VENDOR_LIMIT_WAIT})
@@ -4277,6 +4287,53 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     # tip as the job's), as the failure retry's settle drops them; vendor_next stays for the caller's record
     rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
     return settle_op(k, e, cond, "limit", "wait", "vendor limit", why, int(_num(rec.get("ended"))) or None, rf)
+
+
+def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
+                      cond: dict, fields: dict, why: str, recovery: dict,
+                      retirement_owed: bool, rescue_why: object = None) -> dict:
+    """A vendor end on CheckPending (CI gave no verdict: a refused gh read or --ci-wait spent): requeued as a timed wait
+    (~30 min out, at most twice per step) with its draw, routing, rank, arguments, work and sticky built flag kept and no
+    failure budget spent, once origin holds any snapshot; on the third pending end it parks for a person."""
+    n = _whole(e.get("vendor_pending_retries"))
+    end_at = int(_num(rec.get("ended"))) or None
+    t = now()
+    built = bool(rec.get("built") or e.get("vendor_pending_built")
+                 or e.get("vendor_retry_built") or e.get("vendor_limit_built"))
+    if n >= VENDOR_PENDING_MAX:
+        said = ("parked for a person (vendor-ci-pending): `dispatch <branch> --person` queues it again"
+                if ledger(e) else "CI pending waits spent on this branch; inspect CI and dispatch again")
+        pf = dict(fields, vendor_next=said, vendor_pending_built=built,
+                  vendor_limit_built=None, vendor_retry_why=None, vendor_retry_built=None)
+        if not ledger(e):
+            return {"op": "set", "key": k, "fields": pf, "cond": cond}
+        pf.update({f: v for f, v in free_fields(e, repo, h, end_at or t, qid).items()
+                   if f not in ("running_on", "freed_at")})
+        op = settle_op(k, e, cond, "pending", "unfinished", "vendor-ci-pending", why, end_at, pf)
+        op["park"] = {"reason": ("its vendor build ended pending after %d CI waits: %s" % (n, why))[:200],
+                      "cls": "unfinished"}
+        return op
+    snapshot = recovery.get("vendor_snapshot")
+    if (isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed:
+        waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
+                  or (recovery.get("vendor_snapshot_completion") or {}).get("note")
+                  or "origin has not acknowledged the vendor snapshot")
+        return vendor_retry_hold(k, e, rec, repo, h, qid, cond, why, recovery, retirement_owed, waited)
+    until = (end_at or t) + VENDOR_PENDING_WAIT
+    said = "re-queued to check CI again in %d min (%d/%d), its work kept" % (
+        VENDOR_PENDING_WAIT // 60, n + 1, VENDOR_PENDING_MAX)
+    fields = dict(fields, vendor_next=said)
+    fields.update(free_fields(e, repo, h, t, qid))
+    fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
+    fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t,
+                  vendor_pending_at=t, vendor_pending_retries=n + 1,
+                  vendor_pending_built=built, vendor_limit_built=None,
+                  vendor_retry_why=None, vendor_retry_built=None)
+    if not ledger(e):
+        fields["not_before"] = until
+        return {"op": "set", "key": k, "fields": fields, "cond": cond}
+    rf = {f: v for f, v in fields.items() if f not in ("tip", "outcome", "end_why", "ended_at", "ran_on")}
+    return settle_op(k, e, cond, "pending", "wait", "vendor-ci-pending", why, end_at, rf, until=until)
 
 
 # S2 of docs/queue-no-eat-2026-11-16.md: the job ledger (ledger.py's transitions, ported). A ledger entry carries a job
@@ -4402,6 +4459,8 @@ def ledger_restart(cur, person):
         cur.pop(f, None)
     if person:
         cur["step_since"] = next_i(cur)
+        for f in ("vendor_pending_retries", "vendor_pending_at"):
+            cur.pop(f, None)
 
 
 def step_fresh(cur):
@@ -4692,7 +4751,9 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
     cur.update(kind=FINISH, tip=tip, finish=finish, state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}), freed_at=t, priority="normal", rank=RANKS["normal"])
     for f in ("after", "arm_need", "after_clear_at", "vendor_retries", "vendor_started", "vendor_retry_why",
-              "vendor_retry_built", "vendor_limit_built", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why", "vendor_snapshot", "vendor_snapshot_completion",
+              "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
+              "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
+              "vendor_snapshot", "vendor_snapshot_completion",
               "account", "prefer_off", "prefer_why", *VENDOR_WAIT_FIELDS):
         cur.pop(f, None)
     if cur.get("pinned_why") and not cur.get("pin_kind"):
@@ -4779,7 +4840,8 @@ def settle_built(cur, op, out, host, proof, t):
     built job becomes its landing (the finish's rights) or parks built, and an `ended` one parks built until its
     landing's put takes it (ledger_put) or a person's word, a vendor end's words riding on."""
     nxt = cur.pop("next", None)
-    cur.pop("not_before", None)
+    for f in ("not_before", "vendor_pending_retries", "vendor_pending_at", "vendor_pending_built"):
+        cur.pop(f, None)
     if isinstance(nxt, dict):
         ledger_take_next(cur, nxt, host, t)
         settle_fields(cur, dict(op, fields=op.get("free")), claim=False)
@@ -5399,13 +5461,14 @@ def apply_op(entries, op):
     cur = entries.get(k)
     fields = op.get("fields") or {}
     snapshot = fields.get("vendor_snapshot")
-    if (kind in ("set", "settle") and fields.get("state") == "queued" and fields.get("vendor_retries")
+    requeued_vendor = fields.get("vendor_retries") or fields.get("vendor_pending_retries")
+    if (kind in ("set", "settle") and fields.get("state") == "queued" and requeued_vendor
             and isinstance(snapshot, dict) and not snapshot.get("consumed") and not snapshot.get("pushed")):
         # Older deferred ends may already contain a queued retry. Recompute from the
         # ended record on the next sweep, never replay an unpaid publication receipt.
         return False, "vendor snapshot publication is owed"
     completion = fields.get("vendor_snapshot_completion")
-    if (kind in ("set", "settle") and fields.get("state") == "queued" and fields.get("vendor_retries")
+    if (kind in ("set", "settle") and fields.get("state") == "queued" and requeued_vendor
             and isinstance(completion, dict) and not completion.get("consumed") and not completion.get("superseded")):
         return False, "vendor snapshot retirement publication is owed"
     if cur and cur.get("state") == TRANSFERRING and kind != "claim" and op.get("migration") != cur.get("id") \
@@ -5457,6 +5520,7 @@ def apply_op(entries, op):
         got = ledger_put(entries, k, cur, new, op)
         unparked = got is UNPARKED
         was = cur.get("state")   # before an unpark reads it as queued: a relayed build's run ended (round 1's review)
+        was_pending_park = unparked and park_of(cur).get("code") == "vendor-ci-pending"
         if unparked:
             # read as the queued entry it now is; the clearing put is the person's or the wake's word, which no other
             # session's waiter holds back (its guard is for a queued step's put, never a park's answer)
@@ -5495,6 +5559,9 @@ def apply_op(entries, op):
                     step_fresh(new)
                     ledger_restart(new, True)
                     new["step"] = (_whole(cur.get("step")) or 1) + 1
+            if (not fin and not cur_fin and not ledger(cur) and cur.get("state") == "ended"
+                    and cur.get("outcome") == "pending" and cur.get("vendor_pending_built")):
+                new["vendor_pending_built"] = True
             entries[k] = new
             return True, "queued"
         if fin and not cur_fin and cur.get("state") in LIVE:
@@ -5546,6 +5613,15 @@ def apply_op(entries, op):
                     new[f] = cur[f]
                     if f == "refused_by":
                         new["refused_until"] = dict(_as_dict(cur.get("refused_until")))
+            if not fin and not cur_fin and not fresh_tip:
+                if cur.get("vendor_pending_built") and (not unparked or was_pending_park):
+                    new["vendor_pending_built"] = True
+                if not unparked and cur.get("vendor_limit_built"):
+                    new["vendor_limit_built"] = True
+                if not unparked and not op.get("person"):
+                    for f in ("vendor_pending_retries", "vendor_pending_at") + (() if ledger(cur) else ("not_before",)):
+                        if cur.get(f) and not new.get(f):
+                            new[f] = cur[f]
             if (not new.get("host") or held_same(new, cur)) and not (fin != cur_fin) \
                     and cur.get("pin_kind") == "typed" and cur.get("host") and new.get("by") and new.get("by") == cur.get("by") \
                     and (new.get("prefer") or cur["host"]).lower() == cur["host"].lower():   # an --on elsewhere is a newer word
@@ -5706,7 +5782,7 @@ def apply_op(entries, op):
         h = op["host"]
         if cur.get("state") != "queued" or not _match(cur, op.get("cond")):
             return False, "taken"
-        if ledger(cur) and _num(cur.get("not_before")) > _num(op.get("at")):
+        if (ledger(cur) or cur.get("vendor_pending_retries")) and _num(cur.get("not_before")) > _num(op.get("at")):
             return False, "taken"   # a step's backoff settled since the claimer's view (R12; ledger.py claims through claimable)
         on = (cur.get("running_on") or "").lower()
         if on and on != h.lower():
@@ -9751,6 +9827,8 @@ def start_job(ctx, store, key, e, label):
             env["DISPATCH_VENDOR_RETRY_BUILT"] = "1"   # the failed run had committed: the retry resumes its build
     if e.get("vendor_limit_built"):
         env["DISPATCH_VENDOR_LIMIT_BUILT"] = "1"   # a run stopped on a usage limit had committed: the next resumes it
+    if e.get("vendor_pending_built"):
+        env["DISPATCH_VENDOR_PENDING_BUILT"] = "1"   # a run waiting on CI had committed: the next resumes it
     # one claim per chain (claim-after-failed-start's landing review, S1): a job a failed job's exit claim starts
     # carries the mark, and its own failed exit claims nothing, so a host-wide failure (origin down, a broken
     # worktree add) ends each chain at the slots free when its one exit claim ran, never a cascade through the

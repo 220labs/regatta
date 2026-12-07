@@ -168,7 +168,8 @@ elif a == ['pr', 'checks', '17', '--json', 'name,bucket,link']:
         import signal; os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
     if d.get('checks_error') or d.get('checks_errors', 0) > d.get('errs', 0):
         d['errs'] = d.get('errs', 0) + 1; save()
-        print('HTTP 503 ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
+        msg = d.get('checks_stderr', 'HTTP 503')
+        print(msg + ' ' + os.environ.get('GH_TOKEN', ''), file=sys.stderr); sys.exit(1)
     if d.get('checks_malformed'):
         print(d['checks_malformed']); sys.exit(0)
     if (d.get('dirty') or d.get('dirty_views')) and dirty():
@@ -632,7 +633,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         # gives no verdict (gh gone quiet, the --ci-wait window) is PENDING, exit 75, never FAILED
         self.builder_contract()
         self.env['CHECK_CI_BACKOFF'] = '0'   # a refused read is tried again first (the next case): no pause here
-        for state, args, why in (({'checks_error': True}, (), 'command refused: gh pr checks (exit 1)'),
+        for state, args, why in (({'checks_error': True}, (), 'command refused: gh pr checks (exit 1, server error)'),
                                  ({}, ('--ci-wait', '0'), 'no CI verdict within --ci-wait')):
             with self.subTest(why=why):
                 self.set_state(pr=True, **state)
@@ -1659,7 +1660,7 @@ First step description.
         p = self.run_check('--ci-pending', '30')
         self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
         self.assertEqual((self.out / 'summary').read_text().splitlines()[-1],
-                         "PENDING CI — command refused: gh pr checks (exit 1): local inputs passed, the verdict on head "
+                         "PENDING CI — command refused: gh pr checks (exit 1, server error): local inputs passed, the verdict on head "
                          "%s (on origin, its PR open) is owed" % self.g('rev-parse', 'HEAD')[:12])
         self.assertTrue(json.loads(self.state.read_text()).get('pushed'))
         self.assertFalse((self.root / 'local').exists())
@@ -1668,7 +1669,7 @@ First step description.
         # local line answers, inside the window
         self.set_state(pr=True, checks_error=True)
         p = self.local('--ci-pending', '30')
-        self.assertIn('(command refused: gh pr checks (exit 1))', p.stdout)
+        self.assertIn('(command refused: gh pr checks (exit 1, server error))', p.stdout)
         (self.root / 'local').unlink()
         self.set_state(pr=True, offline=True)
         p = self.local('--ci-pending', '30')
@@ -2696,7 +2697,7 @@ First step description.
                 ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
         # a 503 with no JSON is a refusal, its exit code named: final, never waited on
         self.assertNotIsInstance(e.exception, m.Timeout)
-        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1)')
+        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1, server error)')
         self.assertEqual(tick[0], 0)
         # and through check, a refused gh: the local line, said once, never a retry
         self.set_state(pr=True, offline=True)
@@ -3185,17 +3186,54 @@ First step description.
         self.assertNotIn("main's PR CI runs", p.stdout)
         self.assertTrue((self.root / 'local').exists())
 
-    def test_refused_checks_name_their_exit_code(self):
+    def test_refused_checks_name_their_exit_code_and_fixed_shape_without_echoing_stderr(self):
         from unittest.mock import patch
         m = self.ci_module()
         self.out.mkdir()
-        self.set_state(pr=True, pushed=True, checks_error=True)
-        with patch.dict(os.environ, self.env, clear=True):
-            ci = m.CI(self.wt, self.out, 1, False)
-            ci.slug = 'example/checks'
-            with self.assertRaises(m.Unavailable) as e:
-                ci.checks(17)
-        self.assertEqual(str(e.exception), 'command refused: gh pr checks (exit 1)')
+        cases = (
+            ('HTTP 503 https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1, server error)'),
+            ('GraphQL: Something went wrong while executing your query', 'command refused: gh pr checks (exit 1, server error)'),
+            ('gh: API rate limit exceeded for acct (HTTP 403)', 'command refused: gh pr checks (exit 1, rate limit)'),
+            ('HTTP 429 Too Many Requests', 'command refused: gh pr checks (exit 1, rate limit)'),
+            ('gh: To get started with GitHub CLI, please run:  gh auth login', 'command refused: gh pr checks (exit 1, auth)'),
+            ('HTTP 401: Bad credentials', 'command refused: gh pr checks (exit 1, auth)'),
+            ('HTTP 403: Resource not accessible by personal access token', 'command refused: gh pr checks (exit 1, auth)'),
+            ('error connecting to api.github.com', 'command refused: gh pr checks (exit 1, network)'),
+            ('gh: token expired for api.github.com', 'command refused: gh pr checks (exit 1, auth)'),
+            ('gh: revoked access token', 'command refused: gh pr checks (exit 1, auth)'),
+            ('unclassified failure at https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/503', 'command refused: gh pr checks (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/403', 'command refused: gh pr checks (exit 1)'),
+            ('unclassified failure at https://secret.example.invalid/pull/429', 'command refused: gh pr checks (exit 1)'),
+            ('unclassified token note at https://secret.example.invalid/private', 'command refused: gh pr checks (exit 1)'),
+        )
+        for stderr_msg, want in cases:
+            with self.subTest(stderr_msg=stderr_msg):
+                self.set_state(pr=True, pushed=True, checks_error=True, checks_stderr=stderr_msg)
+                with patch.dict(os.environ, self.env, clear=True):
+                    ci = m.CI(self.wt, self.out, 1, False)
+                    ci.slug = 'example/checks'
+                    with self.assertRaises(m.Unavailable) as e:
+                        ci.checks(17)
+                got = str(e.exception)
+                self.assertEqual(got, want)
+                self.assertNotIn(self.env['GH_TOKEN'], got)
+                self.assertNotIn('secret.example.invalid', got)
+        # non-gh commands keep their plain exit-code wording even when stderr mentions HTTP 403 or rate limit
+        self.assertEqual(m.refused_why(('git', 'push', 'origin', 'HEAD'), 128, 'HTTP 403 rate limit secret'),
+                         'command refused: git push (exit 128)')
+        # and through check --builder, the fixed shape reaches PENDING CI without echoing stderr
+        self.builder_contract()
+        self.env['CHECK_CI_BACKOFF'] = '0'
+        for stderr_msg, shape in (('gh: not logged into any GitHub hosts', 'auth'),
+                                  ('You have exceeded a secondary rate limit (HTTP 403)', 'rate limit'),
+                                  ('HTTP 502 Bad Gateway', 'server error')):
+            self.set_state(pr=True, checks_error=True, checks_stderr=stderr_msg)
+            p = self.run_check('--builder')
+            self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+            summary = (self.out / 'summary').read_text()
+            self.assertIn('PENDING CI — command refused: gh pr checks (exit 1, %s)' % shape, summary)
+            self.assertNotIn(self.env['GH_TOKEN'], p.stdout + p.stderr + summary)
 
     def test_follows_a_workflow_with_a_non_ascii_name(self):
         self.confidential()

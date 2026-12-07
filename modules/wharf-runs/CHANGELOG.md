@@ -35,6 +35,18 @@
   starts is no start) is passed over for an hour; a stale publication, a peer at its own cap, a switched-off lane or a
   record (`run-seed/peer-holds.json`) that will not read or write keeps nothing, and a slot is recorded before it is
   kept. queue.jsonl's `peer-slot-kept` and the no-room line name the peer and the entry.
+- `run-vendor` / `dispatch-queue` / `dispatch` / `check` / `check_ci.py` (`vendor-pending-retry`): `CheckPending` (a
+  refused `gh` read or no CI verdict within `--ci-wait`) ends `pending` (`failure_class="wait"`,
+  `failure_code="vendor-ci-pending"`) rather than `held`, and `vendor_end_op` requeues the entry as a timed wait
+  (`not_before` `1800` s out, at most twice per step, with its work, pin, draw, arguments and sticky
+  `vendor_pending_built` resume flag kept across limit/retry transitions and no failure budget spent) before parking on
+  the third `pending` end (`report_end` stays silent while requeued and comments once parked or unconfirmed; a person's
+  unpark resets the pending wait count). `check_ci.py` sorts refused `gh` calls into fixed shapes (`rate limit`, `auth`,
+  `server error`, `network`) without echoing `stderr`. `run-vendor`'s sandboxed merge turn gives `check --only` an `--out`
+  and `CHECK_SLOT_DIR` (`CHECK_PASS_TTL=0`, `CHECK_NO_PS=1`) inside the worktree's `.merge-check-<id>` scratch folder and
+  unstages and removes it before proving the merge, so sandboxes that deny the home folder's caches, temp parent folders
+  or macOS's setuid `/bin/ps` never hold the merge.
+
 - One path still holds on every unattended road: a change to `regatta/board-keys` in the overlay's `bootstrap.sh`
   (`board_keys_change`), the passkey pin boardsign trusts, lands by a person's `/finish` only. It compares the two
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`

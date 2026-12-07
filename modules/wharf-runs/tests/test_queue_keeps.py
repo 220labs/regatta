@@ -2095,6 +2095,170 @@ ok(vc["state"] == "parked" and "3 rounds, 2 real left" in json.dumps(vc.get("par
    and cards and "3 rounds, 2 real left" in cards[0],
    "a vendor cap end's park and card name its round record (%s, %s)" % (vc.get("park"), cards))
 
+# vendor-pending-retry (2026-12-05): CheckPending requeues twice as a ~30 min timed wait (work, pin and sticky built
+# flag kept, 0 budget spent, DISPATCH_VENDOR_PENDING_BUILT exported), parks on the third pending end, resets on a
+# person's unpark, and strips vendor_pending_* when transitioning to a finish step.
+E, k = lrun("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+pwhy = "PENDING CI — no CI verdict within --ci-wait"
+for step_i, (end_t, built) in enumerate(((400, True), (2300, False)), 1):
+    E[k].update(state="running", running_on="laptop", session="sess-%d" % step_i, lease_n=step_i)
+    rec = {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "sess-%d" % step_i, "ended": end_t,
+           "end_reason": pwhy, "tip": SHA3, "built": built}
+    with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": end_t, "prefer": "laptop"}):
+        op = q.vendor_end_op(k, E[k], rec, REPO, "laptop", "fleet:" + k)
+    r = run(E, op)
+    ok(r == (True, "queued") and E[k]["not_before"] == end_t + 1800 and E[k]["vendor_pending_retries"] == step_i
+       and E[k]["vendor_pending_built"] is True and not q.step_counted(E[k]),
+       "pending CI wait %d requeues 30 min out with sticky built and 0 budget (%s, %s)" % (step_i, r, E[k]))
+    if step_i == 1:
+        reput = dict(ljob("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                          args=["--harness", "codex", "--priority", "high"]),
+                     id="s4vpend-prio", priority="high")
+        nl_E = {k: {f: v for f, v in E[k].items() if f not in q.LEDGER_FIELDS}}
+        nl_E[k]["not_before"] = end_t + 1800
+        nl_new = {f: v for f, v in reput.items() if f not in q.LEDGER_FIELDS}
+        r_nl = run(nl_E, {"op": "put", "key": k, "entry": nl_new})
+        ok(r_nl == (True, "replaced") and not q.ledger(nl_E[k]) and nl_E[k].get("vendor_pending_retries") == 1
+           and nl_E[k].get("vendor_pending_built") is True and nl_E[k].get("not_before") == end_t + 1800
+           and isinstance(nl_E[k].get("vendor_pending_at"), int),
+           "non-ledger put over a queued pending wait keeps vendor_pending_* and not_before (%s, %s)" % (r_nl, nl_E[k]))
+        r_put = run(E, {"op": "put", "key": k, "entry": reput})
+        ok(r_put == (True, "replaced") and E[k].get("vendor_pending_retries") == 1
+           and E[k].get("vendor_pending_built") is True and E[k].get("not_before") == end_t + 1800
+           and isinstance(E[k].get("vendor_pending_at"), int),
+           "a non-person put over a queued pending wait keeps vendor_pending_* and not_before (%s, %s)" % (r_put, E[k]))
+import plistlib
+sctx = SimpleNamespace(rch="", launchctl=str(T / "launchctl"), prefix="org.example.claude", jobbin=str(B / "dispatch"))
+lbl, _ = q.start_job(sctx, fleet(), k, E[k], "org.example.claude.pend")
+pfile = next(x for x in q.run_plists(lbl) if x.exists())
+penv = plistlib.loads(pfile.read_bytes())["EnvironmentVariables"]
+ok(penv.get("DISPATCH_VENDOR_PENDING_BUILT") == "1",
+   "start_job forwards DISPATCH_VENDOR_PENDING_BUILT=1 to dispatch (%s)" % (penv,))
+E[k].update(state="running", running_on="laptop", session="sess-3", lease_n=3)
+rec = {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "sess-3", "ended": 4200,
+       "end_reason": pwhy, "tip": SHA3, "built": False}
+with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": 4200,
+                                                  "host": "buildbox", "pinned_why": "held here: worktree ahead"}):
+    op = q.vendor_end_op(k, E[k], rec, REPO, "buildbox", "fleet:" + k)
+r = run(E, op)
+ok(r == (True, "parked") and E[k]["park"]["code"] == "vendor-ci-pending" and E[k]["park"]["cls"] == "unfinished"
+   and E[k].get("host") == "buildbox" and E[k].get("pinned_why") == "held here: worktree ahead",
+   "third pending CI end parks for a person and keeps free_fields' held pin (%s, %s)" % (r, E[k]))
+# Cross-wait sticky built: a run stopped on limit (built=True), resumed into pending (built=False), then failed
+# (built=False) preserves built across all three transitions within the step.
+E_cw, k_cw = lrun("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"])
+with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": 100}):
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "sess-run",
+                               "ended": 100, "end_reason": "usage limit", "built": True},
+                              REPO, "laptop", "fleet:" + k_cw))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-2", lease_n=2)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "cw-2",
+                               "ended": 200, "end_reason": pwhy, "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    ok(E_cw[k_cw].get("vendor_pending_built") is True and "vendor_limit_built" not in E_cw[k_cw],
+       "pending wait after a limit-resumed run inherits sticky built and replaces vendor_limit_built (%s)" % (E_cw[k_cw],))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-3", lease_n=3)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "failed", "turns": 1, "session": "cw-3",
+                               "ended": 2100, "end_reason": "agy turn timed out", "built": False,
+                               "model": "gpt-big", "effort": "high"},
+                              REPO, "laptop", "fleet:" + k_cw))
+    ok(E_cw[k_cw].get("vendor_retry_built") is True,
+       "failure retry after a pending-resumed run inherits sticky built (%s)" % (E_cw[k_cw],))
+    # Subsequent pending or limit wait after that earlier failed retry clears vendor_retry_why and vendor_retry_built
+    # so start_job and run-vendor take the wait-resume prompt instead of the stale failure-retry prompt.
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-4", lease_n=4)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "cw-4",
+                               "ended": 2800, "end_reason": pwhy, "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    lbl_cw1, _ = q.start_job(sctx, fleet(), k_cw, E_cw[k_cw], "org.example.claude.cwpend")
+    env_cw1 = plistlib.loads(next(x for x in q.run_plists(lbl_cw1) if x.exists()).read_bytes())["EnvironmentVariables"]
+    ok(E_cw[k_cw].get("vendor_pending_built") is True
+       and "vendor_retry_why" not in E_cw[k_cw] and "vendor_retry_built" not in E_cw[k_cw]
+       and env_cw1.get("DISPATCH_VENDOR_PENDING_BUILT") == "1"
+       and "DISPATCH_VENDOR_RETRY_WHY" not in env_cw1 and "DISPATCH_VENDOR_RETRY_BUILT" not in env_cw1,
+       "pending wait after failed retry clears stale vendor_retry_why/vendor_retry_built (%s, %s)" % (E_cw[k_cw], env_cw1))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-5", lease_n=5,
+                      vendor_retry_why="stale failure", vendor_retry_built=True)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "cw-5",
+                               "ended": 4700, "end_reason": "usage limit", "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    lbl_cw2, _ = q.start_job(sctx, fleet(), k_cw, E_cw[k_cw], "org.example.claude.cwlim")
+    env_cw2 = plistlib.loads(next(x for x in q.run_plists(lbl_cw2) if x.exists()).read_bytes())["EnvironmentVariables"]
+    ok(E_cw[k_cw].get("vendor_limit_built") is True and "vendor_pending_built" not in E_cw[k_cw]
+       and "vendor_retry_why" not in E_cw[k_cw] and "vendor_retry_built" not in E_cw[k_cw]
+       and env_cw2.get("DISPATCH_VENDOR_LIMIT_BUILT") == "1"
+       and "DISPATCH_VENDOR_RETRY_WHY" not in env_cw2 and "DISPATCH_VENDOR_RETRY_BUILT" not in env_cw2,
+       "limit wait after failed retry clears stale vendor_retry_why/vendor_retry_built (%s, %s)" % (E_cw[k_cw], env_cw2))
+    # Non-person queued put after pending -> limit preserves sticky vendor_limit_built alongside vendor_pending_retries.
+    reput_cw = dict(ljob("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                         args=["--harness", "codex", "--priority", "high"]),
+                    id="s4vpendcw-prio", priority="high")
+    r_cwput = run(E_cw, {"op": "put", "key": k_cw, "entry": reput_cw})
+    ok(r_cwput == (True, "replaced") and E_cw[k_cw].get("vendor_limit_built") is True
+       and E_cw[k_cw].get("vendor_pending_retries") == 2,
+       "non-person put after pending-to-limit transition keeps vendor_limit_built (%s, %s)" % (r_cwput, E_cw[k_cw]))
+    # Non-ledger 3rd pending end (state=ended, outcome=pending, vendor_pending_built=True) preserves vendor_pending_built on re-dispatch put.
+    nl3 = {k_cw: {"id": "nl3-1", "key": k_cw, "repo": str(REPO), "branch": "claude/laptop/2026-11-25-s4vpendcw",
+                  "topic": "s4vpendcw", "state": "running", "running_on": "laptop", "session": "nl3-s",
+                  "args": ["--harness", "codex"], "env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                  "needs": [], "queued_at": 100, "put_at": 100,
+                  "vendor_pending_retries": 2, "vendor_pending_built": True}}
+    r_nl3_end = run(nl3, q.vendor_end_op(k_cw, nl3[k_cw],
+                                         {"mode": "vendor", "outcome": "pending", "turns": 1, "session": "nl3-s",
+                                          "ended": 5000, "end_reason": pwhy, "built": False},
+                                         REPO, "laptop", "fleet:" + k_cw))
+    r_nl3_put = run(nl3, {"op": "put", "key": k_cw,
+                          "entry": {"id": "nl3-2", "key": k_cw, "repo": str(REPO),
+                                    "branch": "claude/laptop/2026-11-25-s4vpendcw", "topic": "s4vpendcw",
+                                    "state": "queued", "args": ["--harness", "codex"],
+                                    "env": {"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                                    "needs": [], "queued_at": 5100, "put_at": 5100}})
+    ok(r_nl3_end == (True, "set") and r_nl3_put == (True, "queued")
+       and nl3[k_cw].get("state") == "queued" and nl3[k_cw].get("vendor_pending_built") is True
+       and "vendor_pending_retries" not in nl3[k_cw],
+       "re-dispatch put after 3rd non-ledger pending end keeps vendor_pending_built (%s, %s, %s)"
+       % (r_nl3_end, r_nl3_put, nl3[k_cw]))
+E_put = copy.deepcopy(E)
+person_entry = dict(ljob("s4vpend", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex"]),
+                    id="s4vpend-person", put_at=4300, queued_at=4300)
+r_pput = run(E_put, {"op": "put", "key": k, "person": True, "entry": person_entry})
+ok(r_pput == (True, "replaced") and E_put[k]["state"] == "queued"
+   and "vendor_pending_retries" not in E_put[k] and "vendor_pending_at" not in E_put[k]
+   and "not_before" not in E_put[k] and E_put[k].get("vendor_pending_built") is True,
+   "a person's put over a vendor-ci-pending park resets retries/not_before and keeps vendor_pending_built (%s, %s)"
+   % (r_pput, E_put[k]))
+lbl2, _ = q.start_job(sctx, fleet(), k, E_put[k], "org.example.claude.pend2")
+pfile2 = next(x for x in q.run_plists(lbl2) if x.exists())
+ok(plistlib.loads(pfile2.read_bytes())["EnvironmentVariables"].get("DISPATCH_VENDOR_PENDING_BUILT") == "1",
+   "start_job after dispatch --person still forwards DISPATCH_VENDOR_PENDING_BUILT=1")
+r = run(E, {"op": "unpark", "key": k, "person": True, "cond": {"id": E[k]["id"], "job_id": E[k]["job_id"]}})
+ok(r == (True, "queued") and "vendor_pending_retries" not in E[k] and "not_before" not in E[k],
+   "a person's unpark resets vendor_pending_retries and not_before (%s, %s)" % (r, E[k]))
+E[k].update(state="running", running_on="laptop", session="sess-land", lease_n=4,
+            vendor_pending_retries=1, vendor_pending_built=True, vendor_pending_at=5000)
+r = run(E, q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "built",
+                       proof={"tip": SHA3, "tip_on_origin": True}))
+ok(r == (True, "parked") and E[k]["park"]["code"] == "land"
+   and not any(f in E[k] for f in ("vendor_pending_retries", "vendor_pending_built", "vendor_pending_at")),
+   "settle_built without finish strips vendor_pending_* on land park (%s, %s)" % (r, E[k]))
+r = run(E, {"op": "unpark", "key": k, "person": True, "cond": {"id": E[k]["id"], "job_id": E[k]["job_id"]}})
+ok(r == (True, "queued") and "vendor_pending_built" not in E[k],
+   "unparking a land park does not resurrect vendor_pending_built (%s, %s)" % (r, E[k]))
+E[k].update(state="running", running_on="laptop", session="sess-5", lease_n=5,
+            vendor_pending_retries=1, vendor_pending_built=True, vendor_pending_at=5500)
+r = run(E, q.settle_op(k, E[k], q.claim_condition(E[k]), "built", None, "built", "built",
+                       finish={"by": "yolo", "rule": "M", "from": "laptop", "origin_has_tip": True,
+                               "hold": False, "merge": False},
+                       proof={"tip": SHA3, "tip_on_origin": True}))
+ok(r == (True, "queued") and E[k]["kind"] == q.FINISH
+   and not any(f in E[k] for f in ("vendor_pending_retries", "vendor_pending_built", "vendor_pending_at")),
+   "ledger_to_finish strips vendor_pending_* fields (%s, %s)" % (r, E[k]))
+
 reset()
 print("%d failed" % len(fails) if fails else "  all S14, queue-no-eat S3 and S4 cases ok")
 sys.exit(1 if fails else 0)

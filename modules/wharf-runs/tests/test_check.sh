@@ -9,7 +9,7 @@ T=$(cd "$(mktemp -d)" && pwd -P); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"
 fails=0
 check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 # this suite runs inside unattended /finish runs too; its cases set CLAUDE_UNATTENDED themselves
-unset CLAUDE_UNATTENDED REGATTA_UNATTENDED TURN_RELEASE
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED TURN_RELEASE CHECK_NO_PS
 # A hand run of check.sh may set this flag; nested fixtures select their own share.
 unset WHARF_RUNS_SKIP_LINUX_OK
 # PyYAML, installed per user on the Macs (the workflow cases read check.yml with it): keep its site when HOME moves
@@ -117,6 +117,18 @@ mkdir -p "$T/slots/slot-1"
 until_ "grep -q waiting '$T/young.out'"; check "$?" "0" "no pid, younger than 2 min: a holder still writing, waited for"
 rmdir "$T/slots/slot-1"; wait $y; check "$?" "0" "…and taken once it goes"
 "$B/check" --local "$G" > /dev/null; check "$(ls -A "$T/slots/queue" | wc -l | tr -d ' ')" "0" "no ticket left in the queue"
+# macOS Seatbelt refuses setuid /bin/ps: refused by default or on the shared slot dir, allowed under CHECK_NO_PS=1 + CHECK_SLOT_DIR
+mkdir -p "$T/nops"
+printf '#!/bin/sh\nexit 1\n' > "$T/nops/ps"; chmod +x "$T/nops/ps"
+PATH="$T/nops:$PATH" "$B/check" --local "$G" > "$T/nops1.out" 2>&1; check "$?" "2" "a refused ps without CHECK_NO_PS=1 exits 2"
+check "$(grep -c "ps cannot read this run's start time" "$T/nops1.out")" "1" "…saying ps cannot read"
+env -u CHECK_SLOT_DIR CHECK_NO_PS=1 PATH="$T/nops:$PATH" "$B/check" --local "$G" > "$T/nops2.out" 2>&1; check "$?" "2" "CHECK_NO_PS=1 without an explicit CHECK_SLOT_DIR still refuses"
+CHECK_NO_PS=1 CHECK_SLOT_DIR="$T/priv-slots" PATH="$T/nops:$PATH" "$B/check" --local "$G" > "$T/nops3.out" 2>&1; check "$?" "0" "CHECK_NO_PS=1 under a turn-private CHECK_SLOT_DIR runs without ps"
+check "$(ls -A "$T/priv-slots/queue" | wc -l | tr -d ' ')" "0" "…and cleans up its private slot ticket"
+mkdir -p "$T/nops-leak"
+printf '# x\n\n- check: `printf "NO_PS=%%s\\n" "${CHECK_NO_PS:-unset}"`\n' > "$T/nops-leak/AGENTS.md"
+CHECK_NO_PS=1 CHECK_SLOT_DIR="$T/priv-slots2" PATH="$T/nops:$PATH" "$B/check" --local "$T/nops-leak" --out "$T/nops-leak-out" > /dev/null 2>&1
+check "$(grep -hc '^NO_PS=unset$' "$T/nops-leak-out"/*.log 2>/dev/null)" "1" "…and unsets CHECK_NO_PS before running child suites"
 # a run between taking its slot and dropping its ticket: one holder, never also one ahead
 sleep 60 & lp=$!; ls="$(TZ=UTC LC_ALL=C ps -o lstart= -p $lp | xargs)"
 mkdir -p "$T/slots/slot-1"; echo $lp > "$T/slots/slot-1/pid"; echo "$ls" > "$T/slots/slot-1/start"

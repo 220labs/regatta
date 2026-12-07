@@ -652,20 +652,18 @@ class QueueRead:
     on a pass whose queue.jsonl holds a card of theirs (an after card from the last AFTER_CARD_DAYS)."""
 
     def __init__(self):
-        self.reader, self.made, self.bad, self.last_bad = None, False, None, None
+        self.reader, self.made, self.bad, self.last_bad, self.last_parked = None, False, None, None, False
 
     def entries(self):
         """The queue's entries as this pass read them, or None when it gave none (S10(e)'s asleep test)."""
         if not self.made:
             self(None, None)
-        if not self.reader:
-            return None
-        return self.reader.read()[0]
+        return self.reader.read()[0] if self.reader else None
 
     def __call__(self, repo, branch, here=None):
         """True when the queue holds BRANCH of REPO (a name). `last_bad`: this answer held only because the
-        queue (or the store the branch routes to) does not read, the card's why; `bad`: any answer of the pass
-        did, the pass's note."""
+        queue (or the store the branch routes to) does not read; `last_parked`: the entry is parked."""
+        self.last_parked = False
         if not self.made:
             self.made = True
             try:
@@ -679,6 +677,7 @@ class QueueRead:
             return False
         why = self.reader.why(repo, branch, here=here) if self.reader else None
         self.last_bad = why if why and why.endswith("counts as there") else None
+        self.last_parked = bool(why and why.startswith("its job is parked in dispatch's queue"))
         self.bad = self.bad or self.last_bad
         return bool(why)
 
@@ -1095,13 +1094,15 @@ def judge_runs(host, view, all_records, live_ids, asked, now, live_count=None, r
                                     _num(st.get("ended")) or since, action="raise", harness=st.get("agent")))
                 continue
             retry = st.get("retry_claude") or st.get("retry_vendor")
-            # a usage limit after a turn (account-drain S5) ends exit 1 with no retry flag, and the queue's vendor end
-            # puts the same entry back: queued, as a retry is, never an S1 for the owner while it waits
+            # a usage limit (account-drain S5) or requeued CI pending wait (vendor-pending-retry) is queued, not an S1
             limit = st.get("outcome") == "limit"
-            if (st.get("exit") == 4 or retry or limit) and queued is not None and queued(repo, st.get("branch")):
+            pending = st.get("outcome") == "pending" and not any(
+                w in str(st.get("vendor_next") or "") for w in ("parked for a person", "CI pending waits spent"))
+            if ((st.get("exit") == 4 or retry or limit or pending) and queued is not None
+                    and queued(repo, st.get("branch")) and not (pending and getattr(queued, "last_parked", False))):
                 if queued_out is not None:
-                    why_q = ("unreadable queue" if getattr(queued, "last_bad", False)
-                             else ("retry queued" if retry else "limit: queued again" if limit else "in dispatch's queue"))
+                    why_q = ("unreadable queue" if getattr(queued, "last_bad", False) else ("retry queued" if retry
+                             else "limit: queued again" if limit else "pending: queued again" if pending else "in dispatch's queue"))
                     queued_out.append({"host": host, "repo": repo, "branch": st.get("branch"),
                                        "topic": st.get("topic"), "run": name, "why": why_q})
                 continue
@@ -1361,7 +1362,9 @@ def run_ends(views, stalls, unsure, asked, queued_runs, now, all_records=None, s
             ended, reason = _num(st.get("ended")), str(st.get("end_reason") or "")
             if not ended or now - ended > DIGEST_HORIZON or not (st.get("manager") or st.get("plan")):
                 continue
-            if NO_DIGEST.match(reason) or REQUEUED_END.match(reason) or REQUEUED_END.match(str(st.get("ending") or "")):
+            if ((st.get("mode") == "vendor" and (h, name) in held)
+                    or NO_DIGEST.match(reason) or REQUEUED_END.match(reason)
+                    or REQUEUED_END.match(str(st.get("ending") or ""))):
                 continue
             repo = repo_name(st.get("repo"))
             started = _num(st.get("started")) or 0
