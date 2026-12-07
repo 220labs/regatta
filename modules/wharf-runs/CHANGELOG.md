@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `dispatch-queue`: a builder whose owner's fresh slot-share publication carries no Antigravity block (or the
+  publisher's "no enabled antigravity row" answer) is ineligible for an agy step at claim, said on its queue line,
+  and its sweep's `inelig_<host>` word names why on the card; its claim lets go of a preference for the step
+  (`prefer_off`), so another agy host may take it (agy-owner-publish, 2026-12-06).
+  agybuild's fence gate held every agy build and review there, and each claimed step parked for a person's word
+  (ships-default S2 on a yard node's builder). The gate's fail-closed rule is unchanged: a block that holds for another
+  reason (a torn registry, a repo's own refused verdict) is still the pre-flight's. A builder's sweep no longer turns a
+  held-pinned vendor entry to the Claude road its `only` line refuses. `dispatch-rc`'s `builder_agy_refusal` reads it.
 - `yard-node`: a scope node walks its node folder's `logins` key beside its scope's login (the owner, 2026-12-06: a
   second token login on a scope node). A label another confidential scope's login names refuses the render.
   `up` walks such a login only where the tenancy it hands over keeps every repo of the scope off it (`scope_extras`),

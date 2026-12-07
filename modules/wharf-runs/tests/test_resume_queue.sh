@@ -1075,6 +1075,14 @@ for why in (q.UNREAD_WHY, "acct-x " + q.LOGIN_UNREAD):
     q.eligibility = (lambda w: lambda e, h, feats=None: w)(why)
     check(q.held_vendor_turn(vend, "laptop"), None, "an eligibility that did not read (%s): no turn" % why[:30])
 q.eligibility = real_elig
+# agy-owner-publish's build review: on a builder whose `only` line refuses the Claude road, the turn would leave the entry
+# pinned to a host that claims it neither way, with no inelig_ word or card: no turn
+real_only = q.only_refusal
+q.only_refusal = lambda e: None if "codex" in (e.get("needs") or []) else "this host takes only entries that need codex"
+check((q.host_name(), q.held_vendor_turn(vend, "laptop")), ("laptop", None),
+      "a builder's only line refuses the turned entry: no turn (the entry keeps its vendor road)")
+q.only_refusal = real_only
+check(q.held_vendor_turn(vend, "laptop") is not None, True, "  …the same entry on a host with no only line still turns")
 check(open(q.__file__).read().count("turn = held_vendor_turn(e, h)"), 1, "the sweep's held re-judge asks it, for a pin still held here")
 PY
 grp s7turn "ask-resume-road S7: the sweep's held re-judge turns a held-pinned vendor entry to the Claude road (56)"

@@ -5079,6 +5079,11 @@ def held_vendor_turn(e, h):
         claude_turn(t)
         if eligibility(t, h, feats):
             return None
+        if h == host_name() and only_refusal(t):
+            # a builder's `only` line refuses the Claude road: the turn would leave the entry pinned to a host that
+            # claims it neither way, with no inelig_ word or card (agy-owner-publish's build review: its owner-
+            # publication refusal, and main's agy_here one, made such turns on a builder)
+            return None
         return {"args": t.get("args") or [], "env": t.get("env") or {}, "needs": t.get("needs") or [], "arm_need": None,
                 "model_why": t.get("model_why")}   # None pops the vendor arm's reason through the set op
     except Exception as x:   # noqa: BLE001  # cq: broad-except a turn that cannot be judged is no turn
@@ -8095,8 +8100,9 @@ def eligibility(e, h, feats=None):
     clone hosts, and the feature line against E's needs. The one function the claim's `claimable` calls
     (and the sweep's unclaimed card, for every host the config names): what a host's own state decides — its
     room, its hour's skip, its clone, a build entry's yolo rule — stays in `claimable`, bar a few reads made for this host
-    alone (h == host_name()): its `wharf-runs/only` line and finish-queue readiness, agy's presence for an agy build, and a
-    finish's landing switches, so the sweep's unclaimed card can name them. Another host's verdict reads none of them. `stopped` joins here once
+    alone (h == host_name()): its `wharf-runs/only` line and finish-queue readiness, agy's presence for an agy build and,
+    on a builder, its owner's slot-share Antigravity block (dispatch-rc's builder_agy_refusal, a live file: the enqueue
+    and resume verdicts read it too), and a finish's landing switches, so the sweep's unclaimed card can name them. Another host's verdict reads none of them. `stopped` joins here once
     host-power's key exists on main (the design doc's S5, "Not built here")."""
     pin = e.get("host")
     if pin and (not isinstance(pin, str) or pin.lower() != h):   # a pin that is no string is no pin to this host
@@ -8152,6 +8158,18 @@ def eligibility(e, h, feats=None):
             # the line is the owner's word that this host is a builder's; the agy road's own agy is this host's to
             # judge (an Argon draw's `--needs agy` alone is its own road's, with its pre-flight's Opus fallback)
             return "%s declares agy, but no agy here the adapter would run (installed, the guards entry, --sandbox)" % h
+        if AGY_NEED in needs and h == host_name():
+            # a builder whose owner publishes no Antigravity block: agybuild's fence gate would hold every agy build or
+            # review it ran, parked for a person's word, so it claims none and the sweep's inelig_ word lets another agy
+            # host take it (agy-owner-publish, 2026-12-06). Any agy need, an Argon draw's too: its pre-flight fallback
+            # would spend the arm, and a review's hold parks a built branch. A rule that does not load holds nothing
+            # here: the pre-flight still fails closed
+            try:
+                why_ag = rc_mod().builder_agy_refusal()
+            except Exception:   # noqa: BLE001  # cq: broad-except a rule that does not load holds nothing
+                why_ag = None
+            if why_ag:
+                return "%s's %s" % (h, why_ag)
     # the landing switches are this host's own word: judged here too, so the sweep records the host ineligible and the
     # unclaimed card names the switch, where claimable()'s refusal alone left a vendor yolo/dnd finish (an entry with no
     # needs) queued with no card on a disarmed fleet (S5's landing review)
@@ -8346,7 +8364,8 @@ def refusal_active(e, h, t):
 
 def agy_host_why():
     """Why this host may not run an agy build, or None: the agy need's rule (eligibility's) for this host alone, read
-    by dispatch's agy road at its start, a one-shot with no queue home included (no claim judged it)."""
+    by dispatch's agy road at its start, a one-shot with no queue home included (no claim judged it). The owner's
+    Antigravity block (builder_agy_refusal) is left to that road's pre-flight: a builder has a queue home."""
     h = host_name()
     feats = features()
     if AGY_NEED not in feats.get(h, set()):

@@ -663,11 +663,49 @@ DISPATCH_RC_ME=builder-agy "$B/dispatch" --sweep > /dev/null 2>&1
 check "$(qget repo--bagy state) $([ -f "$PO" ] && echo yes || echo no)" "queued yes" "owner publication stale (shared-cap 0): the sweep refuses the claim and loads the poll"
 DISPATCH_RC_ME=builder-agy DISPATCH_QUEUE_NOW=$(( t0 + 60 )) "$B/dispatch" --poll > /dev/null 2>&1
 check "$(qget repo--bagy state) $([ -f "$PO" ] && echo yes || echo no)" "queued yes" "  still stale at t0 + POLL: the poll's pass keeps the poll loaded"
-printf '{"at": %s, "cap": 1, "registry_sha256": "%s", "runs": [], "slots": 0}\n' "$(date +%s)" "$rsha" > "$T/bshare/$me_u/runs.json"
+# with its Antigravity block: an owner whose registry holds no agy row publishes none, and its builder claims no agy step
+# (the case below)
+now=$(date +%s)
+printf '{"at": %s, "cap": 1, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "eligible": true, "why": "allowed", "repos": {}, "fence": {"at": %s, "repos": {}}}}\n' \
+  "$now" "$rsha" "$now" "$now" > "$T/bshare/$me_u/runs.json"
 DISPATCH_RC_ME=builder-agy DISPATCH_QUEUE_NOW=$(( t0 + 120 )) "$B/dispatch" --poll > "$T/out" 2>&1
 check "$(qget repo--bagy state claimed_by)" "claimed laptop" "  owner publication fresh at t0 + 2*POLL: the poll's pass claims the builder's entry"
 check "$([ -f "$PO" ] && echo yes || echo no)" "no" "  and unloads the poll once the builder reaches its shared cap (1 of 1)"
 rm_own "$T/bshare"
+
+echo "  a builder whose owner publishes no Antigravity block claims no agy step: its sweep says why, another agy host takes it"
+# agy-owner-publish (2026-12-06): agybuild's fence gate holds every agy build and review on such a builder, so a claim
+# there parked the step for a person's word (ships-default S2 on a yard node's builder, whose owner's registry lacked
+# an antigravity row); _ag_publisher publishes a block only where one stands
+qreset
+mkdir -p "$T/bshare/$me_u" "$T/bshare/builder-agy" "$T/bshare2/$me_u" "$T/bshare2/builder-agy"
+printf 'laptop:agy\nbuildbox:agy\n' > "$(cfg_own wharf-runs/features)"
+now=$(date +%s)
+printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0}\n' "$now" "$rsha" > "$T/bshare/$me_u/runs.json"
+HOME="$T/home-b" python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-12-06-nag --host buildbox --needs agy "${QC[@]}" > /dev/null
+DISPATCH_RC_ME=builder-agy DISPATCH_QUEUE_NOW=$now python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--nag state inelig_laptop)" "queued $now" "a fresh owner publication with no Antigravity block: the builder's sweep claims nothing and writes its word"
+DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+has "$T/out" "not here: laptop's owner publishes no Antigravity block in the slot share" "  the queue line names why"
+printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "probed_at": %s, "eligible": false, "why": "no enabled antigravity row in owner accounts.json", "repos": {}}}\n' \
+  "$now" "$rsha" "$now" "$now" > "$T/bshare/$me_u/runs.json"
+DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+has "$T/out" "not here: laptop's owner's Antigravity publication says no enabled antigravity row" "  nor one whose block says the owner's agy rows are all disabled"
+printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "probed_at": %s, "eligible": false, "why": "limits unknown (owner accounts.json unreadable)", "repos": {}}}\n' \
+  "$now" "$rsha" "$now" "$now" > "$T/bshare/$me_u/runs.json"
+DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+check "$(grep -c "laptop's owner" "$T/out")" "0" "  a block that holds for another reason (a torn registry) is the pre-flight's, as before: no claim refusal"
+printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0}\n' "$now" "$rsha" > "$T/bshare/$me_u/runs.json"
+DISPATCH_RC_ME=builder-agy python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+DISPATCH_RC_ME=builder-agy python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
+check "$(qget repo--nag state):$(grep -c "not here: laptop's owner publishes no Antigravity block" "$T/out")" "queued:1" "  its claim pass refuses it too, for that reason"
+# buildbox, another builder whose owner publishes the block (its own slot share)
+echo "$T/bshare2" > "$(cfg_own wharf-runs/slot-share)"
+printf '{"at": %s, "cap": 2, "registry_sha256": "%s", "runs": [], "slots": 0, "antigravity": {"at": %s, "eligible": true, "why": "allowed", "repos": {}, "fence": {"at": %s, "repos": {}}}}\n' \
+  "$now" "$rsha" "$now" "$now" > "$T/bshare2/$me_u/runs.json"
+DISPATCH_HOST=buildbox DISPATCH_RC_ME=builder-agy python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--nag state claimed_by inelig_laptop)" "claimed buildbox $now" "  another agy host, whose owner publishes the block, claims it"
+rm_own "$T/bshare" "$T/bshare2"
 rm -f "$(cfg_own wharf/repos.json)" "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/builder-source)"
 
 echo "  the poll's pass: one ls-remote; a claim only when the ref moved or an entry is claimable here"

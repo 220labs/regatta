@@ -1674,6 +1674,38 @@ def builder_refusal():
     return None
 
 
+# _publish_antigravity's early return for an owner whose agy rows are all disabled: a standing state, as no row is
+AG_NO_ROW = "no enabled antigravity row in owner accounts.json"
+
+
+def builder_agy_refusal():
+    """Why this builder user may not take an agy step by its owner's fresh publication, or None (agy-owner-publish,
+    2026-12-06); worded after the host's name (`<host>'s owner …`). agybuild's `_builder_fence_gate` holds every agy
+    build and review whose owner's runs.json carries no `antigravity` block, and the owner publishes one only while its
+    accounts registry holds an antigravity row (_ag_publisher), so a builder whose owner had none parked each agy step it
+    claimed, waiting on a person's `--person` (ships-default S2, on a yard node's builder). Judged only on a publication
+    that reads and is fresh, and only for what the gate would hold whatever else it read: no block, or the publisher's
+    no-enabled-row answer, whatever its age (the gate holds a stale one too). Anything else — no builder here, a
+    publication that does not read or is stale (builder_refusal refuses every claim then), a block that holds for
+    another reason (a torn registry, a repo's own verdict) — is left to the pre-flight, whose fail-closed rule is
+    unchanged. A block missing for a moment (an owner's first publication before its probe) clears at the next sweep,
+    as every inelig_ word does."""
+    if common is None:
+        return None
+    try:
+        source, owner = builder_state()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if source is None:
+        return None
+    ag = owner.get("antigravity")
+    if not isinstance(ag, dict):
+        return "owner publishes no Antigravity block in the slot share, so agy's pre-flight would hold the build"
+    if not isinstance(ag.get("fence"), dict) and ag.get("eligible") is False and ag.get("why") == AG_NO_ROW:
+        return "owner's Antigravity publication says %s, so agy's pre-flight would hold the build" % AG_NO_ROW
+    return None
+
+
 # ---- the registry a builder reads, refreshed by its own sweep (builder-registry-refresh, 2026-11-11) -----------------
 #
 # A builder user's config dir holds a copy of the owner's scope registry (wharf/repos.json, its owner's home rewritten to
@@ -2055,7 +2087,7 @@ def _publish_antigravity(mine):
               and r.get("enabled", True) is not False and isinstance(r.get("label"), str) and r["label"].strip()]
     if not labels:
         return {"at": now_s, "probed_at": now_s, "eligible": False,
-                "why": "no enabled antigravity row in owner accounts.json", "repos": {}}
+                "why": AG_NO_ROW, "repos": {}}
     acct = acct_env or str(common.tool("account") or "")
     if not acct or not os.path.isfile(acct):
         return {"at": now_s, "probed_at": now_s, "eligible": False,
