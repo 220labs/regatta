@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The owner's claim keeps a slot for a slot-share peer (`<host>-antigravity`, `<host>-codex`) whose entry ranks ahead:
+  an entry this host lacks a feature for, which a live peer on this Mac would take, holds one slot per peer at its rank.
+  Until now the owner skipped it, so every slot its runs freed went to its next Claude entry at once, ranked behind; on
+  2026-12-06 no agy lane claimed for over eight hours while 26 `needs agy` entries waited, every builder row reading its
+  shared cap full with no run of its own (agy-claim-stall). Only the open fleet's entries keep one, never a run's own
+  `--next`, a finish or an entry needing no feature the peer's line grants, nor an agy step while the owner's own
+  publication carries no Antigravity block (its builders refuse those, dispatch-rc's `agy_block_refusal`). The owner
+  stops at the lower of its cap and the peer's published one (the peer counts the whole Mac against it), less the slots
+  kept; a stop only the landing slot makes holds builds alone, so a landing behind still takes its slot. A peer that
+  starts no run within `PEER_GRACE` (20 min) of passes that kept its slot in a row (a claim that dies before its run
+  starts is no start) is passed over for an hour; a stale publication, a peer at its own cap, a switched-off lane or a
+  record (`run-seed/peer-holds.json`) that will not read or write keeps nothing, and a slot is recorded before it is
+  kept. queue.jsonl's `peer-slot-kept` and the no-room line name the peer and the entry.
 - One path still holds on every unattended road: a change to `regatta/board-keys` in the overlay's `bootstrap.sh`
   (`board_keys_change`), the passkey pin boardsign trusts, lands by a person's `/finish` only. It compares the two
   sides' files (boardsign's `committed_words` and every line naming the key), never a diff's text, so a `-diff`

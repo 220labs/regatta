@@ -9638,6 +9638,183 @@ def start_job(ctx, store, key, e, label):
     raise Refused("launchctl bootstrap failed: %s" % (r.stderr.strip() or r.returncode), 1)
 
 
+# ---- a slot kept for a slot-share peer (agy-claim-stall, 2026-12-07) ---------------------------------------------
+#
+# A builder user on this Mac (`<host>-antigravity`, `<host>-codex`) shares the Mac's run cap with the owner (busy()'s
+# peer_slots). The owner's claim judged only what it could take itself: an entry needing a feature it lacks was
+# skipped, never a rank stop, so each slot an owner run freed went to the owner's next Claude entry, ranked behind the
+# builders' entries, at once (its watcher claims at the run's end; a builder only sweeps). On 2026-12-06 every builder
+# row read its shared cap full with no run of its own, and no agy lane claimed for over eight hours while 26 `needs agy`
+# entries waited, three of them ranked ahead of the Claude entry the owner took at 01:02. Now an entry of the open fleet
+# this host lacks a feature for, which a live peer on this Mac could take (not a peer's own --next, which takes its
+# run's slot, nor one the builder's own line refuses), holds one slot per peer at its rank: the owner stops at the lower
+# of its cap and the peer's published one (its own row's; with the owner's it makes its shared cap, counted over the
+# whole Mac) less the slots kept. The owner claims nothing ranked behind it into that slot.
+# The grace counts passes that kept a free slot in a row (PEER_GAP apart at most): a peer that starts no run within
+# PEER_GRACE of them is passed over for SKIP, so a peer that cannot claim (its login, its publication, its own refusal,
+# a claim that dies before its run starts) idles at most PEER_GRACE of one slot an hour. A kept slot is recorded
+# before it is kept: a record that will not read or write keeps nothing, the claim as it was.
+PEER_GRACE = 2 * SWEEP   # s: a peer's builder sweep is SWEEP; two passes, as BERTH_FRESH
+PEER_GAP = SWEEP + 60    # s: passes keeping a slot further apart than this start a new grace (the owner sweeps each SWEEP)
+PEER_HOLDS = "peer-holds.json"   # under cache(): {row: {"since": epoch, "kept_at": epoch, "lapsed": epoch | absent}}
+
+
+def share_peers(h):
+    """{row: publication} of the slot share's other users on this Mac that may claim now: their own folder and file
+    (dispatch-rc's read_peer), a publication under PEER_FRESH and its own slots under its cap. A row is `<h>-<user>`
+    (builder-host's `<host>-VENDOR`; a builder made with another --host name gets no slot kept, as before). None on a
+    builder (its `only` line) and wherever no share is configured."""
+    m = rc_mod()
+    d = m.slot_share()
+    if not d or any(only_here()):
+        return {}
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return {}
+    out, me = {}, m._me()
+    for name in names:
+        if name == me or name.startswith("."):
+            continue
+        try:
+            _, data = m.read_peer(d, name)
+        except (OSError, ValueError, KeyError):   # a peer whose file does not read is no live peer
+            continue
+        cap, slots = data.get("cap"), data.get("slots")
+        if not m.fresh(data) or (type(cap) is int and type(slots) is int and slots >= cap):
+            continue
+        out[row_name("%s-%s" % (h, name))] = data
+    return out
+
+
+def own_agy_refusal():
+    """Why this owner's builders would refuse every agy step (dispatch-rc's agy_block_refusal of its own fresh
+    publication), or None: no share, a publication that does not read or is stale, a block that reads."""
+    m = rc_mod()
+    d = m.slot_share()
+    if not d:
+        return None
+    try:
+        _, data = m.read_peer(d, m._me())
+        return m.agy_block_refusal(data) if m.fresh(data) else None
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):   # unread: the grace bounds what is kept
+        return None
+
+
+def peer_cap(peers, p, raw_cap):
+    """The count under which peer P could claim: its published cap (its own row's; the lower of that and the owner's
+    is its shared cap, so RAW_CAP bounds it here), never above RAW_CAP."""
+    c = (peers.get(p) or {}).get("cap")
+    return min(c, raw_cap) if type(c) is int and c > 0 else raw_cap
+
+
+def peer_taker(e, h, peers, fleet=False, scope=None, agy_refused=False):
+    """The peer row of PEERS that would take E, which this host H refused for lacking a feature, or None: its
+    config verdict (claimable for another host: the berths, the features, its refusal within the hour, the fences)
+    and its lane switch by this host's copy (switched_off, prefer_wait's reader: one that does not read holds nothing,
+    and PEER_GRACE bounds the slot kept meanwhile). An entry whose branch runs somewhere (a run's own --next) needs no
+    free slot and keeps none, nor does an agy step while AGY_REFUSED (own_agy_refusal: every builder here refuses it)."""
+    needs = e.get("needs") if isinstance(e.get("needs"), list) else []
+    if e.get("running_on") or e.get("kind") == FINISH or (agy_refused and AGY_NEED in needs):
+        return None
+    try:
+        feats = features()
+    except (OSError, ValueError):
+        return None
+    for p in sorted(peers):
+        # a builder takes only entries needing a feature its row's line grants (its `only` line), never its own
+        # `<row>-store`, which builtin_met grants any other host's judgement
+        if not feats.get(p, set()) & set(needs) or p + STORE_SUFFIX in needs:
+            continue
+        try:
+            if claimable(e, p, fleet=fleet, scope=scope) is None and not switched_off(p, switch_lane(e)):
+                return p
+        except Exception:   # noqa: BLE001  # cq: broad-except a verdict that cannot be read keeps no slot
+            pass
+    return None
+
+
+def peer_started(e):
+    """True when E's claim became a run: a peer's progress, which a claim that dies before its run starts is not (a
+    vendor retry keeps its earlier run's vendor_started through the claim, so only the state says)."""
+    return e.get("state") == "running"
+
+
+def peer_holds_read():
+    """The record of slots kept for peers, or None when it does not read or cannot be written (then nothing is
+    kept: a grace that cannot be recorded would never lapse)."""
+    p = cache() / PEER_HOLDS
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if not os.access(p.parent, os.W_OK) or (p.exists() and not os.access(p, os.W_OK)):
+            return None
+        d = json.loads(p.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(d, dict) else None
+
+
+def peer_holds_write(rec):
+    p = cache() / PEER_HOLDS
+    tmp = p.with_name("%s.%d" % (PEER_HOLDS, os.getpid()))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(rec, sort_keys=True))
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def _peer_rec(rec, p, t):
+    """P's record as read at T: empty when any stamp lies ahead of T (a clock that stepped back) or its lapse ran out."""
+    r = rec.get(p) or {}
+    stamps = [_num(r.get(k)) for k in ("since", "kept_at", "lapsed")]
+    if any(s > t for s in stamps) or (stamps[2] and t - stamps[2] >= SKIP):
+        return {}
+    return r
+
+
+def peer_lapsed(rec, p, t):
+    """True when peer P keeps no slot at T: its lapse has not run out, or a grace still running (its last kept slot
+    under PEER_GAP ago) is PEER_GRACE old."""
+    r = _peer_rec(rec, p, t)
+    if _num(r.get("lapsed")):
+        return True
+    since, kept = _num(r.get("since")), _num(r.get("kept_at"))
+    return bool(since) and t - kept <= PEER_GAP and t - since >= PEER_GRACE
+
+
+def peer_holds_settle(rec, bit, seen, started, t):
+    """REC after one claim pass. A peer whose slot was kept (BIT) extends its grace, or starts one when its last kept
+    slot is over PEER_GAP ago, and lapses once it is PEER_GRACE old. A peer that started a run since its grace began
+    (STARTED: the newest claimed_at of its entries that became runs), or has nothing here to take (not in SEEN), is
+    forgotten, as is a lapse past SKIP or a stamp ahead of T."""
+    out = {}
+    for p in set(rec) | set(bit):
+        r = dict(_peer_rec(rec, p, t))
+        since, kept, lapsed = _num(r.get("since")), _num(r.get("kept_at")), _num(r.get("lapsed"))
+        if p not in seen or (since and started.get(p, 0) >= since):
+            r, since, lapsed = {}, 0, 0
+        if p in bit and not lapsed:
+            if not since or t - kept > PEER_GAP:
+                r["since"] = since = t
+            r["kept_at"] = t
+            if t - since >= PEER_GRACE:
+                r["lapsed"] = t
+        elif since and not lapsed and t - kept <= PEER_GAP and t - since >= PEER_GRACE:
+            r["lapsed"] = t   # its grace ran out on a pass that kept nothing for it (peer_lapsed held the slot back)
+        if r:
+            out[p] = r
+    return out
+
+
 def claim(ctx, out=None, sample=True):
     """_claim, then this host's row sampled (S2 of docs/fleet-page-2026-11-01.md: "from the sweep and at each
     claim"), detached and at most once a SAMPLE_GAP; not in a DarkWake, nor on a host that claims nothing (its
@@ -9684,6 +9861,17 @@ def _claim(ctx, out=None):
     recs = records()
     open_topics = {r.get("topic") for r in recs if not r.get("ended")}
     refused_here = []   # S12: entries preferring this host that it will not take for its own state (prefer_release)
+    # agy-claim-stall: entries this host lacks a feature for that a slot-share peer on this Mac would take, as
+    # (rank, qid, entry, peer row); each peer's newest claim seen in this pass; and the peers that had one to take
+    peers_live, peer_cands, peer_started_at, peer_seen, agy_off = [], [], {}, set(), []
+
+    def peers_here():
+        if not peers_live:
+            try:
+                peers_live.append(share_peers(h))
+            except (OSError, ValueError):   # peers that cannot be read keep no slot
+                peers_live.append({})
+        return peers_live[0]
 
     def own_of(e):
         """A live run's own --next: its branch runs here, or its topic has a record not ended (the loop's `own`)."""
@@ -9765,7 +9953,23 @@ def _claim(ctx, out=None):
         for k, e in entries.items():
             if "%s:%s" % (s.name, k) in reclaimed:
                 continue
+            cb = e.get("claimed_by")
+            if isinstance(cb, str) and cb.lower() != h and cb.lower().startswith(h + "-") and peer_started(e):
+                peer_started_at[cb.lower()] = max(peer_started_at.get(cb.lower(), 0), _num(e.get("claimed_at")))
             why_not = claimable(e, h, fleet=open_fleet(s), floor=floors, scope=scope_of_store(s))
+            # the open fleet's entries alone: a node-local folder or a scope's store is no store a builder user reads
+            if why_not and e.get("state") == "queued" and why_not.startswith(h + " ") and " lacks " in why_not \
+                    and open_fleet(s) and peers_here():
+                if not agy_off:
+                    agy_off.append(bool(own_agy_refusal()))
+                p = peer_taker(e, h, peers_here(), fleet=True, agy_refused=agy_off[0])
+                try:
+                    prk = rank(e) if p else None
+                except (TypeError, ValueError):   # an entry is data: a priority or time that does not read keeps no slot
+                    prk = None
+                if prk is not None:
+                    peer_seen.add(p)
+                    peer_cands.append((prk, "%s:%s" % (s.name, k), e, p))
             if why_not:
                 if e.get("kind") == FINISH and why_not.startswith("finish-queue"):
                     print("not claimed %s:%s: %s" % (s.name, k, why_not), file=sys.stderr)
@@ -9851,6 +10055,47 @@ def _claim(ctx, out=None):
     tag = "%d-%s" % (os.getpid(), uuid.uuid4().hex[:8])
     full, build_full, landing_slot, no_room, own_stop = None, None, None, [], False
     own_kept = None   # the own cap a landing's last own slot was kept under, for the recount once it is claimed
+    # agy-claim-stall: the record, read once; {peer: qid} kept this pass; and per peer its best entry ranked ahead of
+    # this pass's last candidate whose after test passed, judged here, before any start lock (the test reads origin)
+    peer_rec, peer_bit, peer_best = [peer_holds_read()] if peer_cands else [], {}, {}
+    if peer_rec and peer_rec[0] is not None:
+        last_rk = max(c[0] for c in cands)
+        for prk, pq, pe, p in sorted(peer_cands, key=lambda c: c[0]):
+            if prk >= last_rk:
+                break
+            if p in peer_best or peer_lapsed(peer_rec[0], p, now()):
+                continue
+            try:
+                waits = after_holds(pq, pe, cached=after_cached)
+            except Exception:   # noqa: BLE001  # cq: broad-except an after test that could not judge keeps no slot
+                waits = True
+            if not waits:
+                peer_best[p] = (prk, pq)
+
+    def peer_kept(rk, n, raw_cap):
+        """[(peer, qid)]: each peer whose best entry ranks ahead of RK and that could claim at this Mac's count N (its
+        published cap, under RAW_CAP)."""
+        return [(p, pq) for p, (prk, pq) in sorted(peer_best.items())
+                if prk < rk and n < peer_cap(peers_here(), p, raw_cap)]
+
+    def peer_why(why, total):
+        """WHY, a slot kept for a peer, with the count TOTAL, or None: a recount keeps the peer's words."""
+        if "; a slot kept for " not in (why or ""):
+            return None
+        return re.sub(r"^the run cap \(\d+ of", "the run cap (%d of" % total, why)
+
+    def peer_holds_keep(kept_for):
+        """Record the slots KEPT_FOR before they are kept: True once written (or already recorded this pass)."""
+        bit = dict(peer_bit, **dict(kept_for))
+        if set(bit) == set(peer_bit):
+            return True
+        new = peer_holds_settle(peer_rec[0], bit, peer_seen, peer_started_at, now())
+        if not peer_holds_write(new):
+            event("peer-holds-unwritten", host=h)
+            return False
+        peer_rec[0] = new
+        peer_bit.update(kept_for)
+        return True
     narrowed, after_err, landing_claimed, kept_stop, dropped = False, False, False, None, set()
     lock_stop = False   # the pass stopped on a held start lock: no re-claim waits on it again (landing-slot-s3 (3))
 
@@ -9986,6 +10231,28 @@ def _claim(ctx, out=None):
             # takes that run's slot, never a free one (landing-slot's landing review)
             eff_cap = raw_cap - 1 if (landings and not is_fin and e.get("priority") != "force" and raw_cap >= 2
                                       and not (own and absorbed(e))) else raw_cap
+            # agy-claim-stall: a slot kept per slot-share peer whose entry ranks ahead of this one (never against a
+            # live run's own --next, which takes its run's slot, not a free one)
+            kept_for = peer_kept(rk, n, raw_cap) if n < eff_cap and not (own and absorbed(e)) else []
+            # recorded before it is kept: a grace that cannot be written would never lapse, so it keeps nothing
+            # the room is the lowest of this entry's cap and each kept peer's (it claims under its own, counting the
+            # whole Mac); a stop only the landing's narrowing makes holds builds alone, as the cap branch below does
+            peer_room = min([raw_cap] + [peer_cap(peers_here(), p, raw_cap) for p, _ in kept_for])
+            if kept_for and n >= min(eff_cap, peer_room) - len(kept_for) and peer_holds_keep(kept_for):
+                no_room.append(qid)
+                if kept and not kept_stop:
+                    kept_stop = qid
+                ctx.no_room = "the run cap (%d of %d busy on %s; %s)" % (n, ctx.cap, h, "; ".join(
+                    "a slot kept for %s: %s ranks ahead" % (p, pq) for p, pq in kept_for))
+                if n < peer_room - len(kept_for) and landings:
+                    narrowed = True
+                    landing_slot = landing_slot or landings[0]
+                    build_full = n
+                    own_stop = own_stop or own
+                else:
+                    full = n
+                    own_stop = own
+                continue
             if n >= eff_cap:
                 no_room.append(qid)
                 if kept and not kept_stop:
@@ -10089,6 +10356,16 @@ def _claim(ctx, out=None):
         event("claimed", key=qid, host=h, label=label, priority=e.get("priority"), queued_at=e.get("queued_at"),
               event_at=ev, claim_s=t - ev)
         out.append((qid, label, log))
+    if peer_bit or peer_rec or os.path.exists(cache() / PEER_HOLDS):
+        # agy-claim-stall: a kept slot extends its peer's grace (recorded as it was kept); a grace past PEER_GRACE lapses;
+        # a peer that started a run since, or has nothing here, is forgotten
+        rec = peer_rec[0] if peer_rec else peer_holds_read()
+        if rec is not None:
+            new = peer_holds_settle(rec, peer_bit, peer_seen, peer_started_at, now())
+            if new != rec and not peer_holds_write(new):
+                event("peer-holds-unwritten", host=h)
+        if peer_bit:
+            event("peer-slot-kept", host=h, peers=sorted(peer_bit), keys=[peer_bit[p] for p in sorted(peer_bit)])
     if narrowed and not after_err and not lock_stop and full is None and not landings and not landing_claimed and not reclaimed:
         ctx._reclaim = frozenset(dropped)
         ctx.no_room = None
@@ -10108,7 +10385,7 @@ def _claim(ctx, out=None):
             else:
                 build_full = total
             if (ctx.no_room or "").startswith("the run cap ("):
-                ctx.no_room = cap_why(total, kept_qid=kept_stop)
+                ctx.no_room = peer_why(ctx.no_room, total) or cap_why(total, kept_qid=kept_stop)
             elif (ctx.no_room or "").startswith("the own run cap ("):
                 # the landing the own slot was kept for is claimed: the own reason no longer names it, and its count,
                 # read before that landing took the slot, is read again (own-cap's fix round)
@@ -10124,15 +10401,15 @@ def _claim(ctx, out=None):
             total = busy(ctx.launchctl)
             if full is not None or not landing_slot:
                 full = total
-                ctx.no_room = cap_why(full)
+                ctx.no_room = peer_why(ctx.no_room, full) or cap_why(full)
             else:
                 build_full = total
-                ctx.no_room = cap_why(total, land_qid=landing_slot)
+                ctx.no_room = peer_why(ctx.no_room, total) or cap_why(total, land_qid=landing_slot)
         except Exception:
             pass
     if no_room:
         kw = {"landing": landing_slot, "why": "last slot kept for %s; the next step waits for a run to end" % landing_slot} if landing_slot else {}
-        if (ctx.no_room or "").startswith(("the own run cap (", "wharf-runs/own-cap ")):
+        if (ctx.no_room or "").startswith(("the own run cap (", "wharf-runs/own-cap ")) or "; a slot kept for " in (ctx.no_room or ""):
             kw["why"] = ctx.no_room
         event("no-room", host=h, keys=no_room, busy=full if full is not None else build_full, cap=ctx.cap, **kw)
         # S12: what prefers this host and found no room here goes to any host with room now, not after the grace

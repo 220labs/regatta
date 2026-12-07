@@ -724,6 +724,116 @@ check "$(qget repo--nag state claimed_by inelig_laptop)" "claimed buildbox $now"
 rm_own "$T/bshare" "$T/bshare2"
 rm -f "$(cfg_own wharf/repos.json)" "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/only)" "$(cfg_own wharf-runs/features)" "$(cfg_own wharf-runs/builder-source)"
 
+echo "  agy-claim-stall: the owner keeps a slot for a slot-share peer's entry ranked ahead; a stale peer or a lapsed grace keeps none"
+# the peer is this suite's own user (read_peer wants a real one), its row laptop-<user>; the owner a stand-in name
+PH="$HL/Caches/run-seed/peer-holds.json"; QC1=(--cap 1 "${QC[@]:2}")
+qreset; rm_own "$PH"
+me_u=$(id -un); mkdir -p "$T/pshare/$me_u"
+echo "$T/pshare" > "$(cfg_own wharf-runs/slot-share)"
+echo "laptop-$me_u:agy" > "$(cfg_own wharf-runs/features)"
+pub() { printf '{"at": %s, "cap": %s, "runs": [], "slots": %s}\n' "$1" "${3:-3}" "${2:-0}" > "$T/pshare/$me_u/runs.json"; }
+ownclaim() { DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$1 python3 "$QB" claim "${QC1[@]}" > /dev/null 2>&1; }
+pub "$(date +%s)"; t0=$(date +%s)
+DISPATCH_QUEUE_NOW=$t0 enq pk-agy --needs agy
+DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-own
+ownclaim $(( t0 + 2 ))
+check "$(qget repo--pk-own state) $(qget repo--pk-agy state)" "queued queued" "an agy entry ranked ahead, the peer live: the owner leaves its one free slot (main took pk-own)"
+has "$QL" "\"event\": \"peer-slot-kept\"" "  queue.jsonl says the slot was kept"
+has "$QL" "a slot kept for laptop-$me_u: fleet:repo--pk-agy ranks ahead" "  and the no-room line names the peer and the entry"
+pub 1
+ownclaim $(( t0 + 3 ))
+check "$(qget repo--pk-own state)" "claimed" "  the peer's publication stale: no slot kept, the owner claims its own"
+qreset; rm_own "$PH"; pub "$(date +%s)"
+DISPATCH_QUEUE_NOW=$t0 enq pk-own2
+DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-agy2 --needs agy
+ownclaim $(( t0 + 2 ))
+check "$(qget repo--pk-own2 state)" "claimed" "the owner's own entry ranked ahead of the peer's: claimed, no slot kept"
+qreset; rm_own "$PH"; pub "$(date +%s)" 1 1
+DISPATCH_QUEUE_NOW=$t0 enq pk-agy3 --needs agy
+DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-own3
+DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 2 )) python3 "$QB" claim --cap 2 "${QC[@]:2}" > /dev/null 2>&1
+check "$(qget repo--pk-own3 state)" "claimed" "the peer at its own cap (1 of 1, the owner's 2): no slot kept for it, the owner claims its own"
+qreset; rm_own "$PH"; pub "$(date +%s)" 0 2
+DISPATCH_QUEUE_NOW=$t0 enq pk-o1; DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-o2
+DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 2 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+DISPATCH_QUEUE_NOW=$(( t0 + 3 )) enq pk-agy5 --needs agy; DISPATCH_QUEUE_NOW=$(( t0 + 4 )) enq pk-o3
+DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 5 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--pk-o1 state) $(qget repo--pk-o2 state) $(qget repo--pk-o3 state)" "claimed claimed claimed" \
+  "the Mac at 2 of the owner's 3, the peer's published cap 2: it could not claim, so no slot is kept for it"
+qreset; rm_own "$PH"; pub "$(date +%s)" 0 2
+DISPATCH_QUEUE_NOW=$t0 enq pk-agy6 --needs agy; DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-o4; DISPATCH_QUEUE_NOW=$(( t0 + 2 )) enq pk-o5
+DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 3 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--pk-o4 state) $(qget repo--pk-o5 state)" "claimed queued" \
+  "the peer's published cap 2 under the owner's 3: the owner stops at 1, the slot under the peer's cap kept (main filled the Mac)"
+phigh() {   # KEY: its priority made high in the scratch queue ref by plumbing (the put's own flag is refused unattended)
+  local tip blob tree
+  tip=$("${QGIT[@]}" rev-parse refs/regatta/queue)
+  blob=$("${QGIT[@]}" show "$tip:queue/$1.json" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["priority"]="high"; print(json.dumps(d))' | "${QGIT[@]}" hash-object -w --stdin)
+  GIT_INDEX_FILE="$T/pidx" "${QGIT[@]}" read-tree "$tip"
+  GIT_INDEX_FILE="$T/pidx" "${QGIT[@]}" update-index --cacheinfo 100644,"$blob","queue/$1.json"
+  tree=$(GIT_INDEX_FILE="$T/pidx" "${QGIT[@]}" write-tree)
+  "${QGIT[@]}" update-ref refs/regatta/queue "$(echo high | "${QGIT[@]}" commit-tree "$tree")"
+}
+pland() {   # the owner's state of its landing, whatever key the put gave it
+  local k; for k in $("${QGIT[@]}" ls-tree --name-only refs/regatta/queue queue/ 2>/dev/null); do
+    case "$k" in *pk-fin*) "${QGIT[@]}" show "refs/regatta/queue:$k" | python3 "$T/qget.py" state;; esac; done
+}
+( fixture_finish_ready )   # this host reads as one prepared to land (its stand-ins, named on the calls below alone)
+FR=(WHARF_RUNS_LAUNCHCTL="$(cfg_own finish-ready)/launchctl" HELLOWORLD_WORDLIST="$(cfg_own finish-ready)/wordlist.txt")
+qreset; rm_own "$PH"; pub "$(date +%s)"
+DISPATCH_QUEUE_NOW=$t0 enq pk-o6
+DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 1 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+DISPATCH_QUEUE_NOW=$(( t0 + 2 )) enq pk-agy7 --needs agy; phigh repo--pk-agy7
+DISPATCH_QUEUE_NOW=$(( t0 + 3 )) enq pk-b7; phigh repo--pk-b7
+env "${FR[@]}" DISPATCH_QUEUE_NOW=$(( t0 + 4 )) python3 "$QB" enqueue --kind finish --repo "$T/repo" \
+  --branch claude/laptop/2026-10-27-pk-fin --tip "$(git -C "$T/repo" rev-parse HEAD)" \
+  --finish '{"by": "sweep", "rule": "A", "from": "laptop"}' "${QC[@]}" > /dev/null
+env "${FR[@]}" DISPATCH_RC_ME=owner-x DISPATCH_QUEUE_NOW=$(( t0 + 5 )) python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+check "$(qget repo--pk-agy7 state) $(qget repo--pk-b7 state) $(pland)" "queued queued claimed" \
+  "a high build behind the peer's high entry waits on the landing's slot; the landing behind it still takes its own"
+qreset; rm_own "$PH"; pub "$(date +%s)"
+DISPATCH_QUEUE_NOW=$t0 enq pk-agy4 --needs agy
+DISPATCH_QUEUE_NOW=$(( t0 + 1 )) enq pk-own4
+ownclaim $(( t0 + 2 ))
+check "$(qget repo--pk-own4 state)" "queued" "a grace's first pass: the slot kept"
+ownclaim $(( t0 + 2 + 600 ))
+check "$(qget repo--pk-own4 state)" "queued" "  ten minutes on, the peer's sweep not yet come: still kept"
+ownclaim $(( t0 + 2 + 1201 ))
+check "$(qget repo--pk-own4 state) $(qget repo--pk-agy4 state)" "claimed queued" "  past PEER_GRACE with no claim by the peer: it lapses, the owner claims its own"
+cat > "$T/peerset.py" <<'PY'
+import importlib.machinery, importlib.util, json, sys
+ld = importlib.machinery.SourceFileLoader("dq", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))
+ld.exec_module(q)
+E, P = json.load(open(sys.argv[2])), sys.argv[3]   # a queued agy entry as the put made it; the peer's row
+t, g, s, gap = 10000, q.PEER_GRACE, q.SKIP, q.PEER_GAP
+B = {"p": "fleet:k"}
+r = q.peer_holds_settle({}, B, {"p"}, {}, t)
+r2 = q.peer_holds_settle(r, B, {"p"}, {}, t + 600)
+r3 = q.peer_holds_settle(r2, {}, {"p"}, {}, t + g)
+print(r == {"p": {"since": t, "kept_at": t}},
+      q.peer_holds_settle(r, {}, {"p"}, {"p": t + 5}, t + 9) == {},                     # it started a run since: forgotten
+      q.peer_holds_settle(r, {}, set(), {}, t + 9) == {},                               # nothing here to take: forgotten
+      q.peer_holds_settle(r, B, {"p"}, {}, t + gap + 1)["p"]["since"] == t + gap + 1,   # kept again after a gap: a new grace
+      q.peer_lapsed(r2, "p", t + g), not q.peer_lapsed(r2, "p", t + g - 1),
+      not q.peer_lapsed(r, "p", t + g),                                                 # kept long ago: no grace runs, none lapses
+      r3 == {"p": {"since": t, "kept_at": t + 600, "lapsed": t + g}},
+      q.peer_lapsed(r3, "p", t + g + s - 1), q.peer_holds_settle(r3, {}, {"p"}, {}, t + g + s) == {},
+      q.peer_holds_settle({"p": {"since": t + 100, "kept_at": t + 100}}, B, {"p"}, {}, t) == {"p": {"since": t, "kept_at": t}},
+      q.peer_cap({"p": {"cap": 2}}, "p", 3) == 2 and q.peer_cap({}, "p", 3) == 3,
+      [q.peer_taker(dict(E, **x), "laptop", {P: {}}, agy_refused=r) for x, r in (
+          ({}, False), ({"running_on": P}, False), ({}, True), ({"kind": q.FINISH}, False),
+          ({"needs": ["agy", P + q.STORE_SUFFIX]}, False), ({"needs": ["keep"]}, False))] == [P] + [None] * 5,
+      q.peer_started({"state": "running"}) and not q.peer_started({"state": "claimed", "vendor_started": True}),
+      bool(q.rc_mod().agy_block_refusal({"cap": 2})) and q.rc_mod().agy_block_refusal({"antigravity": {"eligible": True}}) is None)
+PY
+qreset; DISPATCH_QUEUE_NOW=$t0 enq pk-ut --needs agy
+"${QGIT[@]}" show refs/regatta/queue:queue/repo--pk-ut.json > "$T/pk-ut.json"
+check "$(python3 "$T/peerset.py" "$QB" "$T/pk-ut.json" "laptop-$me_u" 2>/dev/null)" "True True True True True True True True True True True True True True True" \
+  "peer_holds_settle: kept passes in a row run the grace; a started run or nothing to take forgets it; it lapses at PEER_GRACE for SKIP; the peer takes it unless a --next, the owner's own Antigravity refusal, a finish, its own -store or no granted need; only a run counts as started"
+qreset; rm_own "$PH" "$T/pshare"
+rm -f "$(cfg_own wharf-runs/slot-share)" "$(cfg_own wharf-runs/features)"
+
 echo "  the poll's pass: one ls-remote; a claim only when the ref moved or an entry is claimable here"
 qreset
 DISPATCH_QUEUE_NOW=$(date +%s) python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-p2 --refused "the cap" "${QC[@]}" > /dev/null

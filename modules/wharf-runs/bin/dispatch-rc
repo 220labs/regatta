@@ -1698,6 +1698,13 @@ def builder_agy_refusal():
         return None
     if source is None:
         return None
+    return agy_block_refusal(owner)
+
+
+def agy_block_refusal(owner):
+    """builder_agy_refusal's verdict on the owner's publication OWNER (a dict that read): the words, or None. The
+    owner's claim asks it of its own publication too, keeping no slot for an agy step its builders would refuse
+    (dispatch-queue's peer slots, agy-claim-stall)."""
     ag = owner.get("antigravity")
     if not isinstance(ag, dict):
         return "owner publishes no Antigravity block in the slot share, so agy's pre-flight would hold the build"
