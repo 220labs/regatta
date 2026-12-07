@@ -464,6 +464,10 @@ check "$(CHECK_MAP_SRC=m CHECK_MAP="$(cat "$R/.claude/check-scope.json")" bc bro
   "…with a map the sidecar's paths are the map's to place: unplaced, the whole line"
 check "$(sc bro/x.py | head -1)" "SCOPE	the whole line: bro/x.py changed, outside modules/" \
   "…and a line with no sidecar command leaves bro/ a plain path: the whole line"
+BS="$T/sidecar"; mkdir -p "$BS/modules/c/tests" "$BS/.github/ci"; : > "$BS/modules/c/tests/check.sh"; : > "$BS/.github/ci/bro.sh"
+( cd "$BS" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm one ) > /dev/null 2>&1
+check "$(CHECK_CMDS="bash modules/c/tests/check.sh" python3 "$B/check_scope.py" "$BS" HEAD bro/x.py | cut -f1 | tr '\n' ' ')" "SCOPE SKIP " \
+  "…but a checkout holding the sidecar's script places bro/ even for a subset of the line (share.sh's Linux list)"
 # an in_place entry the base's own .gitignore ignores is local state (pr route's judge): a records PR's paths under it
 # reach no suite, as docs/ does; the same entry tracked and not ignored is the vault's, and runs the whole line
 L="$T/lstate"; mkdir -p "$L/modules/c/tests" "$L/.claude"; : > "$L/modules/c/tests/check.sh"

@@ -147,8 +147,10 @@ matches = lambda p, gs: any(fnmatch.fnmatchcase(p, g) for g in gs)
 SIDECAR = ("bro/", ".bro/")
 sidecar_cmd = lambda c: re.search(r"(^|\s)\.github/ci/bro\.sh(;|\s|$)", c) is not None
 side = None   # the first changed sidecar path
-# a line with no sidecar command (a fork, another repo) leaves bro/ a plain path, which runs the whole line
-has_side = any(sidecar_cmd(c) for c in cmds)
+# a line with no sidecar command (a fork, another repo) leaves bro/ a plain path, which runs the whole line; the
+# checkout's own script counts too, as the line's guard runs the command wherever it is: share.sh's scope and
+# linux-ids and pr's scope_silent pass the Linux list alone, which never holds that line-<n> command
+has_side = any(sidecar_cmd(c) for c in cmds) or os.path.isfile(os.path.join(wt, ".github/ci/bro.sh"))
 claimed, mapped = {}, []   # claimed: command index -> the first changed path its globs match; mapped: paths the map placed
 # own: modules whose own suite runs; deep: changes other modules' suites follow (code, not a suite or prose)
 own, deep, roots, why_all = set(), set(), False, None
